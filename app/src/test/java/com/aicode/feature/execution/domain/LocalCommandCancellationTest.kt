@@ -26,6 +26,8 @@ class LocalCommandCancellationTest {
                     ready.complete(reader.readLine())
                     reader.readLine()
                 }
+            } catch (_: java.io.IOException) {
+                // 取消时 terminateCommandOnCancellation 会销毁进程并关闭输出流，阻塞中的 readLine 抛 IOException 属预期
             } finally {
                 cancellationHook.dispose()
             }
