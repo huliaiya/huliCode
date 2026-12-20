@@ -48,7 +48,7 @@ class PluginIndexClientDownloadCancellationTest {
         val serverThread = Thread {
             try {
                 server.accept().use { socket ->
-                    socket.soTimeout = 5_000
+                    socket.soTimeout = 500
                     val input = socket.getInputStream()
                     var headerEnd = 0
                     while (headerEnd != 0x0D0A0D0A) {
@@ -65,11 +65,21 @@ class PluginIndexClientDownloadCancellationTest {
                         flush()
                     }
                     requestChecked.countDown()
-                    try {
-                        disconnected.set(input.read() < 0)
-                    } catch (_: SocketTimeoutException) {
-                    } catch (_: IOException) {
-                        disconnected.set(true)
+                    // 取消后客户端关闭 socket 可能存在短暂延迟：循环读至 EOF/异常或超时，
+                    // 避免单次 read 恰逢 SocketTimeoutException 就判定未断开（flaky）。
+                    val deadline = System.currentTimeMillis() + 5_000
+                    while (System.currentTimeMillis() < deadline) {
+                        try {
+                            if (input.read() < 0) {
+                                disconnected.set(true)
+                                break
+                            }
+                        } catch (_: SocketTimeoutException) {
+                            // 连接尚未关闭，继续等到 deadline
+                        } catch (_: IOException) {
+                            disconnected.set(true)
+                            break
+                        }
                     }
                 }
             } catch (_: IOException) {
