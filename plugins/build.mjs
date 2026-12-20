@@ -117,7 +117,7 @@ function parseArgs(argv) {
 
 function createReporter(plugin, outfile, watch) {
   return {
-    name: 'aicode-plugin-reporter',
+    name: 'hulicode-plugin-reporter',
     setup(pluginBuild) {
       pluginBuild.onEnd(async (result) => {
         if (result.errors.length > 0) return;

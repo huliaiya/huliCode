@@ -1,7 +1,7 @@
 {
   "name": "@jieapi/plugin-sdk",
   "version": "0.2.0",
-  "description": "TypeScript SDK for building AiCode plugins",
+  "description": "TypeScript SDK for building HuliCode plugins",
   "license": "MIT",
   "type": "commonjs",
   "main": "dist/index.js",
@@ -13,10 +13,10 @@
       "default": "./dist/index.js"
     },
     "./page": {
-      "types": "./types/aicode.d.ts"
+      "types": "./types/hulicode.d.ts"
     },
     "./page/vue": {
-      "types": "./types/aicode-vue.d.ts"
+      "types": "./types/hulicode-vue.d.ts"
     }
   },
   "files": [
@@ -28,18 +28,18 @@
     "node": ">=12"
   },
   "keywords": [
-    "aicode",
+    "hulicode",
     "plugin",
     "sdk"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jieapi/AiCode.git",
+    "url": "git+https://github.com/jieapi/HuliCode.git",
     "directory": "plugins/sdk"
   },
-  "homepage": "https://github.com/jieapi/AiCode/tree/main/plugins/sdk",
+  "homepage": "https://github.com/jieapi/HuliCode/tree/main/plugins/sdk",
   "bugs": {
-    "url": "https://github.com/jieapi/AiCode/issues"
+    "url": "https://github.com/jieapi/HuliCode/issues"
   },
   "publishConfig": {
     "access": "public"

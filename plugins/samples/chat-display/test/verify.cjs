@@ -19,9 +19,9 @@ const MAIN = path.join(__dirname, '..', 'dist', 'main.js');
 const PLUGIN_ID = 'jieapi.chat-display-demo';
 const SECRET_KEY = 'phone-map';
 const CIPHER_KEY = crypto.createHash('sha256').update('chat-display-demo-verify').digest();
-const HOST_TOKEN = /^\{\{AICODE_REDACT:([a-z][a-z0-9-]{0,31}\.[a-z][a-z0-9-]{0,31}):[A-Za-z0-9_-]{1,64}\}\}$/;
+const HOST_TOKEN = /^\{\{HULICODE_REDACT:([a-z][a-z0-9-]{0,31}\.[a-z][a-z0-9-]{0,31}):[A-Za-z0-9_-]{1,64}\}\}$/;
 const HOST_TOKEN_GLOBAL = new RegExp(HOST_TOKEN.source.slice(1, -1), 'g');
-const NEW_TOKEN = new RegExp(`^\\{\\{AICODE_REDACT:${PLUGIN_ID.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:[A-Za-z0-9_-]{1,64}\\}\\}$`);
+const NEW_TOKEN = new RegExp(`^\\{\\{HULICODE_REDACT:${PLUGIN_ID.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:[A-Za-z0-9_-]{1,64}\\}\\}$`);
 const PHONE_ANY = /(?<![0-9])(?:\+86[ -]?)?1[3-9][0-9][ -]?[0-9]{4}[ -]?[0-9]{4}(?![0-9])/;
 
 const sessionA = '11111111-1111-4111-8111-111111111111';
@@ -43,9 +43,9 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-display-verify-'));
 const storeFile = path.join(tmpDir, 'secrets.enc');
 const activeProcesses = new Set();
 
-const otherToken = `{{AICODE_REDACT:other.plugin:${crypto.randomBytes(16).toString('hex')}}}`;
-const foreignToken = `{{AICODE_REDACT:foreign.plugin:${crypto.randomBytes(16).toString('hex')}}}`;
-const evilToken = '{{AICODE_REDACT:evil.plugin:probe}}';
+const otherToken = `{{HULICODE_REDACT:other.plugin:${crypto.randomBytes(16).toString('hex')}}}`;
+const foreignToken = `{{HULICODE_REDACT:foreign.plugin:${crypto.randomBytes(16).toString('hex')}}}`;
+const evilToken = '{{HULICODE_REDACT:evil.plugin:probe}}';
 const otherSecret = 'other-plugin-secret';
 
 function encrypt(value) {
@@ -307,7 +307,7 @@ function bodyWith(text) {
 
 function tokenFrom(response) {
   assert.equal(typeof response.body, 'string');
-  const token = (response.body.match(/\{\{AICODE_REDACT:[^}]+\}\}/) ?? [])[0];
+  const token = (response.body.match(/\{\{HULICODE_REDACT:[^}]+\}\}/) ?? [])[0];
   assert.ok(token, 'masked body should contain a namespaced placeholder');
   assert.ok(NEW_TOKEN.test(token), 'masked body should contain this plugin placeholder');
   assert.ok(!PHONE_ANY.test(response.body), 'masked body must not contain the phone');
@@ -373,7 +373,7 @@ async function main() {
   await process1.stop();
 
   const firstRaw = readStoreRaw();
-  assertNoSensitive(firstRaw, [phoneA, phoneAux, tokenA, tokenAux, 'AICODE_REDACT'], 'encrypted store file');
+  assertNoSensitive(firstRaw, [phoneA, phoneAux, tokenA, tokenAux, 'HULICODE_REDACT'], 'encrypted store file');
   assert.equal(entriesFor(readStoredValue(), sessionA).length, 1);
   assertOwnStoredTokens(readStoredValue(), 'initial snapshot');
 
@@ -495,7 +495,7 @@ async function main() {
       replacements: [
         { token: tokenA, text: 'stolen-name' },
         { token: evilToken, text: 'evil-owned' },
-        { token: '{{AICODE_REDACT:evil.plugin:not-in-text}}', text: 'invented' }
+        { token: '{{HULICODE_REDACT:evil.plugin:not-in-text}}', text: 'invented' }
       ]
     })
   };
@@ -571,7 +571,7 @@ async function main() {
   const secondRaw = readStoreRaw();
   assertNoSensitive(
     secondRaw,
-    [phoneA, phoneAux, phoneB, phoneForeign, phoneAlias, ...allTokens, 'AICODE_REDACT'],
+    [phoneA, phoneAux, phoneB, phoneForeign, phoneAlias, ...allTokens, 'HULICODE_REDACT'],
     'encrypted store file'
   );
   assertNoSensitive(host.stderr, [phoneA, phoneAux, phoneB, phoneForeign, phoneAlias, ...allTokens], 'plugin stderr');
@@ -651,7 +651,7 @@ async function main() {
   const finalRaw = readStoreRaw();
   assertNoSensitive(
     finalRaw,
-    [phoneA, phoneAux, phoneB, phoneFailed, phoneForeign, phoneAlias, ...allTokens, tokenFailed, 'AICODE_REDACT'],
+    [phoneA, phoneAux, phoneB, phoneFailed, phoneForeign, phoneAlias, ...allTokens, tokenFailed, 'HULICODE_REDACT'],
     'final encrypted store file'
   );
   assert.ok(!finalValue.includes(foreignToken), 'foreign plugin token must not be persisted');

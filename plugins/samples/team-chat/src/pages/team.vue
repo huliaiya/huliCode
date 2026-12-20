@@ -235,7 +235,7 @@ async function loadModels(index: number, providerId?: string): Promise<void> {
   }
   member.modelState = 'loading';
   try {
-    const result = await aicode.model.listModels({ providerId: providerId });
+    const result = await hulicode.model.listModels({ providerId: providerId });
     member.models = result.models || [];
     member.modelState = 'ready';
     if (member.models.length === 1) member.model = member.models[0].id;
@@ -249,7 +249,7 @@ async function loadModels(index: number, providerId?: string): Promise<void> {
 async function loadProviders(): Promise<void> {
   setStatus('加载供应商…');
   try {
-    const result = await aicode.model.listProviders();
+    const result = await hulicode.model.listProviders();
     providers.value = result.providers.filter((provider) => provider.enabled && provider.hasKey);
     for (let index = 0; index < members.length; index++) {
       const member = members[index];
@@ -276,7 +276,7 @@ async function applyMembers(): Promise<void> {
       const member = members[index];
       if (handles[index]) {
         try {
-          await aicode.model.close(handles[index]);
+          await hulicode.model.close(handles[index]);
         } catch (_) {
           // 插件重载或页面重开后旧句柄可能已被宿主清理。
         }
@@ -286,7 +286,7 @@ async function applyMembers(): Promise<void> {
       const meta = member.models.find((item) => item.id === member.model);
       member.supportsTools = !meta || meta.supportsTools !== false;
       member.supportsVision = !meta || meta.supportsVision !== false;
-      const created = await aicode.model.create({
+      const created = await hulicode.model.create({
         providerId: member.providerId,
         model: member.model,
         name: memberName(index),
@@ -430,14 +430,14 @@ function setApproval(pending: { approval?: ApprovalState | null } | null): void 
 async function executeHostTool(name: string, args: Record<string, unknown>): Promise<unknown> {
   const timer = setInterval(async () => {
     try {
-      const pending = await aicode.tools.pending(sessionId);
+      const pending = await hulicode.tools.pending(sessionId);
       setApproval(pending);
     } catch (_) {
       // 页面关闭或会话失效时忽略，execute 本身会返回错误。
     }
   }, 700);
   try {
-    return await aicode.tools.execute(name, args, { sessionId: sessionId, timeoutMs: 120000 });
+    return await hulicode.tools.execute(name, args, { sessionId: sessionId, timeoutMs: 120000 });
   } finally {
     clearInterval(timer);
     setApproval(null);
@@ -449,7 +449,7 @@ async function resolveApproval(choice: 'allow' | 'deny' | 'always'): Promise<voi
   const requestId = approval.value.id;
   approvalBusy.value = true;
   try {
-    await aicode.tools.resolve(requestId, choice);
+    await hulicode.tools.resolve(requestId, choice);
     setStatus('已提交审批：' + choice);
   } catch (e) {
     setStatus((e.code ? e.code + ': ' : '') + (e.message || String(e)), true);
@@ -508,7 +508,7 @@ async function requestMember(index: number, messages: HistoryItem[], message: Ch
       streamed += '\n\n';
       message.content = streamed;
     }
-    const result = await aicode.model.stream({
+    const result = await hulicode.model.stream({
       handleId: handles[index],
       messages: current,
       tools: tools,
@@ -639,7 +639,7 @@ async function sendGroupMessage(): Promise<void> {
 }
 
 onMounted(() => {
-  aicode.context().then((context) => {
+  hulicode.context().then((context) => {
     if (context && context.pluginId) sessionId = 'plugin:' + context.pluginId + ':team-chat';
   }).catch(() => {});
   void loadProviders();
@@ -652,8 +652,8 @@ onMounted(() => {
     html, body { height: 100%; margin: 0; }
     body {
       font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-      background: var(--aicode-page-bg, var(--aicode-bg, #ffffff));
-      color: var(--aicode-on-surface, #1f2328);
+      background: var(--hulicode-page-bg, var(--hulicode-bg, #ffffff));
+      color: var(--hulicode-on-surface, #1f2328);
     }
     .app {
       max-width: 860px;
@@ -666,92 +666,92 @@ onMounted(() => {
     }
     header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
     h1 { margin: 0; font-size: 19px; }
-    .hint { margin: 0; color: var(--aicode-subtle-text, #59636e); font-size: 12px; }
+    .hint { margin: 0; color: var(--hulicode-subtle-text, #59636e); font-size: 12px; }
     .members { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     @media (max-width: 640px) { .members { grid-template-columns: 1fr; } }
     .member {
-      border: 1px solid var(--aicode-outline, #d0d7de);
+      border: 1px solid var(--hulicode-outline, #d0d7de);
       border-radius: 12px;
       padding: 10px;
       display: flex;
       flex-direction: column;
       gap: 8px;
-      background: var(--aicode-surface, #f6f8fa);
+      background: var(--hulicode-surface, #f6f8fa);
     }
     .member-head { display: flex; align-items: center; gap: 8px; }
     .member-head strong { flex-shrink: 0; }
-    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--aicode-subtle-text, #59636e); }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--hulicode-subtle-text, #59636e); }
     input, select, button {
       font: inherit;
       color: inherit;
-      background: var(--aicode-page-bg, #ffffff);
-      border: 1px solid var(--aicode-outline, #d0d7de);
+      background: var(--hulicode-page-bg, #ffffff);
+      border: 1px solid var(--hulicode-outline, #d0d7de);
       border-radius: 8px;
       padding: 8px 10px;
       min-width: 0;
     }
     button {
       cursor: pointer;
-      background: var(--aicode-primary, #0969da);
+      background: var(--hulicode-primary, #0969da);
       border-color: transparent;
-      color: var(--aicode-on-primary, #ffffff);
+      color: var(--hulicode-on-primary, #ffffff);
       font-weight: 600;
     }
     button:disabled { opacity: .55; cursor: default; }
     .actions { display: flex; gap: 8px; }
     .actions button:first-child {
-      background: var(--aicode-page-bg, #ffffff);
+      background: var(--hulicode-page-bg, #ffffff);
       color: inherit;
-      border-color: var(--aicode-outline, #d0d7de);
+      border-color: var(--hulicode-outline, #d0d7de);
     }
     .chat {
       flex: 1;
       min-height: 160px;
       overflow: auto;
-      border: 1px solid var(--aicode-outline, #d0d7de);
+      border: 1px solid var(--hulicode-outline, #d0d7de);
       border-radius: 12px;
       padding: 10px;
       display: flex;
       flex-direction: column;
       gap: 8px;
-      background: var(--aicode-page-bg, #ffffff);
+      background: var(--hulicode-page-bg, #ffffff);
     }
     .bubble {
       border-radius: 10px;
       padding: 8px 10px;
-      background: var(--aicode-surface, #f6f8fa);
-      border: 1px solid var(--aicode-outline, #d0d7de);
+      background: var(--hulicode-surface, #f6f8fa);
+      border: 1px solid var(--hulicode-outline, #d0d7de);
       white-space: pre-wrap;
       word-break: break-word;
     }
-    .bubble.user { align-self: flex-end; background: var(--aicode-primary-container, #ddf4ff); }
-    .bubble.error { border-color: var(--aicode-error, #cf222e); }
-    .bubble-head { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--aicode-subtle-text, #59636e); margin-bottom: 3px; }
+    .bubble.user { align-self: flex-end; background: var(--hulicode-primary-container, #ddf4ff); }
+    .bubble.error { border-color: var(--hulicode-error, #cf222e); }
+    .bubble-head { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--hulicode-subtle-text, #59636e); margin-bottom: 3px; }
     .bubble-body { font-size: 14px; line-height: 1.45; }
     .bubble-image { display: block; max-width: 100%; max-height: 220px; margin-top: 6px; border-radius: 8px; }
     .composer { display: flex; gap: 8px; }
     .composer input { flex: 1; }
-    .composer #pick-image { flex-shrink: 0; background: var(--aicode-page-bg, #ffffff); color: inherit; border-color: var(--aicode-outline, #d0d7de); }
+    .composer #pick-image { flex-shrink: 0; background: var(--hulicode-page-bg, #ffffff); color: inherit; border-color: var(--hulicode-outline, #d0d7de); }
     .attachment { display: flex; align-items: center; gap: 8px; font-size: 12px; }
     .attachment[hidden] { display: none; }
-    .attachment img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; border: 1px solid var(--aicode-outline, #d0d7de); }
-    .attachment button { padding: 6px 10px; background: var(--aicode-page-bg, #ffffff); color: inherit; border-color: var(--aicode-outline, #d0d7de); }
+    .attachment img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; border: 1px solid var(--hulicode-outline, #d0d7de); }
+    .attachment button { padding: 6px 10px; background: var(--hulicode-page-bg, #ffffff); color: inherit; border-color: var(--hulicode-outline, #d0d7de); }
     .approval {
-      border: 1px solid var(--aicode-warning, #bf8700);
+      border: 1px solid var(--hulicode-warning, #bf8700);
       border-radius: 12px;
       padding: 10px;
       display: flex;
       flex-direction: column;
       gap: 6px;
-      background: var(--aicode-warning-container, #fff8c5);
+      background: var(--hulicode-warning-container, #fff8c5);
     }
     .approval[hidden] { display: none; }
     .approval-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
-    .approval-tool { color: var(--aicode-subtle-text, #59636e); font-size: 12px; }
+    .approval-tool { color: var(--hulicode-subtle-text, #59636e); font-size: 12px; }
     .approval-summary { margin: 0; font-size: 13px; }
     .approval-details { margin: 0; max-height: 120px; overflow: auto; font-size: 11px; white-space: pre-wrap; word-break: break-word; }
     .approval .actions button { padding: 6px 10px; }
-    .approval .actions button[data-choice="reject"] { background: var(--aicode-page-bg, #ffffff); color: var(--aicode-error, #cf222e); border-color: var(--aicode-error, #cf222e); }
-    .status { margin: 0; min-height: 18px; font-size: 12px; color: var(--aicode-subtle-text, #59636e); }
-    .status.error { color: var(--aicode-error, #cf222e); }
+    .approval .actions button[data-choice="reject"] { background: var(--hulicode-page-bg, #ffffff); color: var(--hulicode-error, #cf222e); border-color: var(--hulicode-error, #cf222e); }
+    .status { margin: 0; min-height: 18px; font-size: 12px; color: var(--hulicode-subtle-text, #59636e); }
+    .status.error { color: var(--hulicode-error, #cf222e); }
 </style>

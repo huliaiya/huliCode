@@ -9,7 +9,7 @@ const { buildSync } = require('esbuild');
 
 const sample = path.resolve(__dirname, '..');
 const sdkEntry = path.resolve(__dirname, '../../../sdk/src/index.ts');
-const runtime = path.join(os.tmpdir(), `aicode-chat-bridge-test-${process.pid}.cjs`);
+const runtime = path.join(os.tmpdir(), `hulicode-chat-bridge-test-${process.pid}.cjs`);
 buildSync({
   entryPoints: [path.join(sample, 'src/index.ts')],
   outfile: runtime,

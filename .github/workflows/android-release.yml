@@ -68,20 +68,20 @@ jobs:
       - name: Restore release keystore
         env:
           # keystore 文件以 base64 存入 Secret，避免二进制文件被破坏。
-          # 还原到 app/aicode.jks，与 build.gradle.kts 期望的位置一致。
-          KEYSTORE_BASE64: ${{ secrets.AICODE_KEYSTORE_BASE64 }}
+          # 还原到 app/hulicode.jks，与 build.gradle.kts 期望的位置一致。
+          KEYSTORE_BASE64: ${{ secrets.HULICODE_KEYSTORE_BASE64 }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > app/aicode.jks
-          echo "keystore restored ($(stat -c%s app/aicode.jks) bytes)"
+          echo "$KEYSTORE_BASE64" | base64 -d > app/hulicode.jks
+          echo "keystore restored ($(stat -c%s app/hulicode.jks) bytes)"
 
       - name: Generate keystore.properties
         env:
-          KEYSTORE_PASSWORD: ${{ secrets.AICODE_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.AICODE_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.AICODE_KEY_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ secrets.HULICODE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.HULICODE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.HULICODE_KEY_PASSWORD }}
         run: |
           cat > app/keystore.properties <<EOF
-          storeFile=aicode.jks
+          storeFile=hulicode.jks
           storePassword=$KEYSTORE_PASSWORD
           keyAlias=$KEY_ALIAS
           keyPassword=$KEY_PASSWORD
@@ -125,9 +125,9 @@ jobs:
           echo "✓ 三个 release APK 的 versionName 均与 tag ${GITHUB_REF_NAME} 一致"
 
       # 给三个 APK 重命名为「包名-架构-版本」格式，架构用真实 ABI 名便于用户识别：
-      #   aicode-arm64-v1.0.0-rc1.apk      (armsolo)
-      #   aicode-x86_64-v1.0.0-rc1.apk     (x86solo)
-      #   aicode-universal-v1.0.0-rc1.apk  (universal，含两套镜像)
+      #   hulicode-arm64-v1.0.0-rc1.apk      (armsolo)
+      #   hulicode-x86_64-v1.0.0-rc1.apk     (x86solo)
+      #   hulicode-universal-v1.0.0-rc1.apk  (universal，含两套镜像)
       - name: Package APKs and R8 mappings by flavor
         run: |
           set -e
@@ -147,7 +147,7 @@ jobs:
               echo "::error::missing R8 mapping for ${f}: ${mapping}"
               exit 1
             fi
-            out="dist/aicode-${abi[$f]}-${ver}"
+            out="dist/hulicode-${abi[$f]}-${ver}"
             cp "$src" "${out}.apk"
             gzip -c "$mapping" > "${out}-mapping.txt.gz"
             echo "packaged ${out}.apk and ${out}-mapping.txt.gz"
@@ -225,12 +225,12 @@ jobs:
           name: Release ${{ steps.release.outputs.tag }}
           body: ${{ steps.changelog.outputs.body }}
           prerelease: ${{ steps.prerelease.outputs.is_prerelease }}
-          # 产物名约定 aicode-<abi>-<版本>.apk（见 Rename 步骤），故 glob 把 ABI 段放 aicode- 紧后、版本段用 * 兜底。
-          # 不要写成 aicode-*-<abi>.apk——那会把 abi 误放末段，与 aicode-<abi>-<ver> 永远匹配不上（rc3 翻车原因）。
+          # 产物名约定 hulicode-<abi>-<版本>.apk（见 Rename 步骤），故 glob 把 ABI 段放 hulicode- 紧后、版本段用 * 兜底。
+          # 不要写成 hulicode-*-<abi>.apk——那会把 abi 误放末段，与 hulicode-<abi>-<ver> 永远匹配不上（rc3 翻车原因）。
           files: |
-            dist/aicode-universal-*.apk
-            dist/aicode-arm64-*.apk
-            dist/aicode-x86_64-*.apk
-            dist/aicode-*-mapping.txt.gz
+            dist/hulicode-universal-*.apk
+            dist/hulicode-arm64-*.apk
+            dist/hulicode-x86_64-*.apk
+            dist/hulicode-*-mapping.txt.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

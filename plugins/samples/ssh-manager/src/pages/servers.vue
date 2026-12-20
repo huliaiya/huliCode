@@ -1,100 +1,100 @@
 <template>
-  <div id="app" class="aicode-page" v-cloak>
-    <header class="aicode-page-header">
-      <aicode-icon-button label="返回" @click="handleBackButton">
+  <div id="app" class="hulicode-page" v-cloak>
+    <header class="hulicode-page-header">
+      <hulicode-icon-button label="返回" @click="handleBackButton">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <line x1="19" y1="12" x2="5" y2="12"></line>
           <polyline points="12 19 5 12 12 5"></polyline>
         </svg>
-      </aicode-icon-button>
-      <h1 class="aicode-page-title">{{ pageTitle }}</h1>
-      <aicode-icon-button v-if="view === 'list'" label="新建" @click="openEdit(null)">
+      </hulicode-icon-button>
+      <h1 class="hulicode-page-title">{{ pageTitle }}</h1>
+      <hulicode-icon-button v-if="view === 'list'" label="新建" @click="openEdit(null)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <line x1="12" y1="5" x2="12" y2="19"></line>
           <line x1="5" y1="12" x2="19" y2="12"></line>
         </svg>
-      </aicode-icon-button>
-      <button v-if="view === 'edit'" class="aicode-text-button" :disabled="saving" @click="save">保存</button>
+      </hulicode-icon-button>
+      <button v-if="view === 'edit'" class="hulicode-text-button" :disabled="saving" @click="save">保存</button>
     </header>
 
     <div class="page-content">
       <section v-show="view === 'list'" class="view">
-        <aicode-group title="SSH 服务器">
+        <hulicode-group title="SSH 服务器">
           <template v-if="servers.length">
             <template v-for="(server, index) in servers" :key="server.id">
-              <div v-if="index > 0" class="aicode-divider"></div>
-              <aicode-swipe-row @delete="remove(server)">
-                <aicode-row
+              <div v-if="index > 0" class="hulicode-divider"></div>
+              <hulicode-swipe-row @delete="remove(server)">
+                <hulicode-row
                   :title="server.name || server.host"
                   :subtitle="server.username + '@' + server.host + ':' + server.port"
                   :badge="statusLabel(server.status)"
-                  @click="openDetail(server)"></aicode-row>
-              </aicode-swipe-row>
+                  @click="openDetail(server)"></hulicode-row>
+              </hulicode-swipe-row>
             </template>
           </template>
-          <aicode-empty v-else text="暂无 SSH 服务器" />
-        </aicode-group>
+          <hulicode-empty v-else text="暂无 SSH 服务器" />
+        </hulicode-group>
         <p class="hint">App 启动时会自动连接启用项；连接由常驻插件进程维护。</p>
         <div class="warning">
-          密码和私钥路径明文保存在插件数据目录 <code>data://servers.json</code>，不会进入 AiCode 备份。建议使用受限账号，私钥放在插件数据目录。
+          密码和私钥路径明文保存在插件数据目录 <code>data://servers.json</code>，不会进入 HuliCode 备份。建议使用受限账号，私钥放在插件数据目录。
         </div>
       </section>
 
       <section v-show="view === 'detail'" class="view">
-        <aicode-group title="连接信息" :collapsible="false">
-          <div class="aicode-info-row"><span>名称</span><span>{{ current ? current.name : '' }}</span></div>
-          <div class="aicode-divider aicode-divider-flat"></div>
-          <div class="aicode-info-row"><span>地址</span><span>{{ current ? current.username + '@' + current.host + ':' + current.port : '' }}</span></div>
-          <div class="aicode-divider aicode-divider-flat"></div>
-          <div class="aicode-info-row"><span>认证</span><span>{{ current && current.auth === 'password' ? '密码' : '私钥' }}</span></div>
-          <div class="aicode-divider aicode-divider-flat"></div>
-          <div class="aicode-info-row"><span>状态</span><span :class="['status', current ? current.status : 'offline']">{{ statusLabel(current ? current.status : 'offline') }}</span></div>
-          <div class="aicode-divider aicode-divider-flat"></div>
-          <div class="aicode-info-row"><span>启动连接</span><span>{{ current && current.enabled !== false ? '是' : '否' }}</span></div>
-        </aicode-group>
+        <hulicode-group title="连接信息" :collapsible="false">
+          <div class="hulicode-info-row"><span>名称</span><span>{{ current ? current.name : '' }}</span></div>
+          <div class="hulicode-divider hulicode-divider-flat"></div>
+          <div class="hulicode-info-row"><span>地址</span><span>{{ current ? current.username + '@' + current.host + ':' + current.port : '' }}</span></div>
+          <div class="hulicode-divider hulicode-divider-flat"></div>
+          <div class="hulicode-info-row"><span>认证</span><span>{{ current && current.auth === 'password' ? '密码' : '私钥' }}</span></div>
+          <div class="hulicode-divider hulicode-divider-flat"></div>
+          <div class="hulicode-info-row"><span>状态</span><span :class="['status', current ? current.status : 'offline']">{{ statusLabel(current ? current.status : 'offline') }}</span></div>
+          <div class="hulicode-divider hulicode-divider-flat"></div>
+          <div class="hulicode-info-row"><span>启动连接</span><span>{{ current && current.enabled !== false ? '是' : '否' }}</span></div>
+        </hulicode-group>
         <p v-if="current && current.error" class="warning">{{ current.error }}</p>
         <div class="action-bar">
-          <aicode-button :disabled="busy || !current || current.status === 'online'" @click="connect(current)">连接</aicode-button>
-          <aicode-button :disabled="busy || !current || current.status === 'offline'" @click="disconnect(current)">断开</aicode-button>
-          <aicode-button @click="openEdit(current)">编辑</aicode-button>
+          <hulicode-button :disabled="busy || !current || current.status === 'online'" @click="connect(current)">连接</hulicode-button>
+          <hulicode-button :disabled="busy || !current || current.status === 'offline'" @click="disconnect(current)">断开</hulicode-button>
+          <hulicode-button @click="openEdit(current)">编辑</hulicode-button>
         </div>
       </section>
 
       <section v-show="view === 'edit'" class="view">
-        <aicode-group title="基本信息" :collapsible="false">
-          <aicode-field label="名称">
-            <aicode-input v-model="form.name" placeholder="production" />
-          </aicode-field>
-          <aicode-field label="Host">
-            <aicode-input v-model="form.host" placeholder="192.168.1.10" />
-          </aicode-field>
-          <aicode-field label="端口">
-            <aicode-input v-model.number="form.port" placeholder="22" />
-          </aicode-field>
-          <aicode-field label="用户名">
-            <aicode-input v-model="form.username" placeholder="root" />
-          </aicode-field>
-          <aicode-field label="认证方式">
-            <aicode-segmented v-model="form.auth" :options="authOptions" />
-          </aicode-field>
-          <aicode-field v-if="form.auth === 'key'" label="私钥路径">
-            <aicode-input v-model="form.privateKeyPath" placeholder="data://id_ed25519" />
-          </aicode-field>
-          <aicode-field v-if="form.auth === 'key'" label="私钥口令（可选）">
-            <aicode-input v-model="form.passphrase" type="password" />
-          </aicode-field>
-          <aicode-field v-if="form.auth === 'password'" label="密码">
-            <aicode-input v-model="form.password" type="password" />
-          </aicode-field>
-          <div class="aicode-scope-row">
-            <span class="aicode-scope-label">App 启动时连接</span>
-            <aicode-switch v-model="form.enabled"></aicode-switch>
+        <hulicode-group title="基本信息" :collapsible="false">
+          <hulicode-field label="名称">
+            <hulicode-input v-model="form.name" placeholder="production" />
+          </hulicode-field>
+          <hulicode-field label="Host">
+            <hulicode-input v-model="form.host" placeholder="192.168.1.10" />
+          </hulicode-field>
+          <hulicode-field label="端口">
+            <hulicode-input v-model.number="form.port" placeholder="22" />
+          </hulicode-field>
+          <hulicode-field label="用户名">
+            <hulicode-input v-model="form.username" placeholder="root" />
+          </hulicode-field>
+          <hulicode-field label="认证方式">
+            <hulicode-segmented v-model="form.auth" :options="authOptions" />
+          </hulicode-field>
+          <hulicode-field v-if="form.auth === 'key'" label="私钥路径">
+            <hulicode-input v-model="form.privateKeyPath" placeholder="data://id_ed25519" />
+          </hulicode-field>
+          <hulicode-field v-if="form.auth === 'key'" label="私钥口令（可选）">
+            <hulicode-input v-model="form.passphrase" type="password" />
+          </hulicode-field>
+          <hulicode-field v-if="form.auth === 'password'" label="密码">
+            <hulicode-input v-model="form.password" type="password" />
+          </hulicode-field>
+          <div class="hulicode-scope-row">
+            <span class="hulicode-scope-label">App 启动时连接</span>
+            <hulicode-switch v-model="form.enabled"></hulicode-switch>
           </div>
-        </aicode-group>
+        </hulicode-group>
         <p v-if="form.auth === 'key'" class="hint">私钥建议使用 data:// 路径，文件放在插件数据目录，避免容器重建后丢失。</p>
-        <p v-if="error" class="aicode-error">{{ error }}</p>
+        <p v-if="error" class="hulicode-error">{{ error }}</p>
       </section>
     </div>
   </div>
@@ -190,11 +190,11 @@ export default defineComponent({
       mounted: function () {
         var self = this;
         this.load().then(function () { return self.refreshStatus(); });
-        if (window.aicode && aicode.ui && aicode.ui.onBack) {
-          aicode.ui.onBack(this.handleBack);
+        if (window.hulicode && hulicode.ui && hulicode.ui.onBack) {
+          hulicode.ui.onBack(this.handleBack);
         }
-        if (window.aicode && aicode.events) {
-          aicode.events.on(function (event) {
+        if (window.hulicode && hulicode.events) {
+          hulicode.events.on(function (event) {
             if (!event || event.name !== 'ssh.status' || !event.payload) return;
             var payload = event.payload;
             var server = self.servers.find(function (item) { return item.id === payload.serverId; });
@@ -208,7 +208,7 @@ export default defineComponent({
       methods: {
         load: function () {
           var self = this;
-          return aicode.fs.read('data://servers.json').then(function (res) {
+          return hulicode.fs.read('data://servers.json').then(function (res) {
             var parsed = {};
             try { parsed = res && res.content ? JSON.parse(res.content) : {}; } catch (e) {}
             self.servers = (Array.isArray(parsed.servers) ? parsed.servers : []).map(function (server: Partial<ServerForm>) {
@@ -237,14 +237,14 @@ export default defineComponent({
         },
         refreshStatus: function () {
           var self = this;
-          return aicode.invoke('ui.status').then(function (res) {
+          return hulicode.invoke('ui.status').then(function (res) {
             if (res && Array.isArray(res.servers)) self.mergeStatus(res.servers);
           }).catch(function (e) {
             self.error = e.message || String(e);
           });
         },
         saveConfig: function () {
-          return aicode.fs.write('data://servers.json', JSON.stringify({ servers: this.servers }, null, 2));
+          return hulicode.fs.write('data://servers.json', JSON.stringify({ servers: this.servers }, null, 2));
         },
         openDetail: function (server: ServerForm) {
           this.current = server;
@@ -275,7 +275,7 @@ export default defineComponent({
         },
         handleBackButton: function () {
           if (!this.handleBack()) {
-            aicode.ui.close().catch(function () {});
+            hulicode.ui.close().catch(function () {});
           }
         },
         save: function () {
@@ -297,11 +297,11 @@ export default defineComponent({
             this.servers.push(data);
           }
           this.saveConfig()
-            .then(function () { return aicode.invoke('ui.reload'); })
+            .then(function () { return hulicode.invoke('ui.reload'); })
             .then(function (res) {
               if (res && Array.isArray(res.servers)) self.mergeStatus(res.servers);
               self.view = 'list';
-              aicode.toast('已保存');
+              hulicode.toast('已保存');
             })
             .catch(function (e) { self.error = e.message || String(e); })
             .then(function () { self.saving = false; });
@@ -313,7 +313,7 @@ export default defineComponent({
           this.view = 'list';
           this.saveConfig()
             .then(function () {
-              aicode.invoke('ui.disconnect', { serverId: server.id }).catch(function () {});
+              hulicode.invoke('ui.disconnect', { serverId: server.id }).catch(function () {});
               return self.refreshStatus();
             })
             .catch(function (e) { self.error = e.message || String(e); });
@@ -322,17 +322,17 @@ export default defineComponent({
           var self = this;
           if (!server) return;
           this.busy = true;
-          aicode.invoke('ui.connect', { serverId: server.id })
+          hulicode.invoke('ui.connect', { serverId: server.id })
             .then(function () { return self.refreshStatus(); })
-            .catch(function (e) { aicode.toast(e.message || String(e)); })
+            .catch(function (e) { hulicode.toast(e.message || String(e)); })
             .then(function () { self.busy = false; });
         },
         disconnect: function (server?: ServerForm) {
           var self = this;
           if (!server) return;
-          aicode.invoke('ui.disconnect', { serverId: server.id })
+          hulicode.invoke('ui.disconnect', { serverId: server.id })
             .then(function () { return self.refreshStatus(); })
-            .catch(function (e) { aicode.toast(e.message || String(e)); });
+            .catch(function (e) { hulicode.toast(e.message || String(e)); });
         },
         statusLabel: function (status: string) {
           if (status === 'online') return '已连接';
@@ -348,10 +348,10 @@ export default defineComponent({
     html, body { margin: 0; padding: 0; }
     [hidden], [v-cloak] { display: none !important; }
     body {
-      background: var(--aicode-page-bg);
-      color: var(--aicode-on-surface);
-      font-family: var(--aicode-font-sans);
-      font-size: calc(14px * var(--aicode-font-scale));
+      background: var(--hulicode-page-bg);
+      color: var(--hulicode-on-surface);
+      font-family: var(--hulicode-font-sans);
+      font-size: calc(14px * var(--hulicode-font-scale));
       line-height: 1.5;
       -webkit-text-size-adjust: 100%;
     }
@@ -366,16 +366,16 @@ export default defineComponent({
     }
     .hint {
       margin: 4px 4px 0;
-      color: var(--aicode-on-surface-variant);
-      font-size: calc(12px * var(--aicode-font-scale));
+      color: var(--hulicode-on-surface-variant);
+      font-size: calc(12px * var(--hulicode-font-scale));
     }
     .warning {
       margin: 8px 0;
       padding: 10px 12px;
       border-radius: 10px;
-      background: color-mix(in srgb, var(--aicode-error) 12%, transparent);
-      color: var(--aicode-error);
-      font-size: calc(12px * var(--aicode-font-scale));
+      background: color-mix(in srgb, var(--hulicode-error) 12%, transparent);
+      color: var(--hulicode-error);
+      font-size: calc(12px * var(--hulicode-font-scale));
     }
     .action-bar {
       display: flex;
@@ -387,10 +387,10 @@ export default defineComponent({
       display: inline-block;
       padding: 1px 8px;
       border-radius: 999px;
-      font-size: calc(11px * var(--aicode-font-scale));
+      font-size: calc(11px * var(--hulicode-font-scale));
       white-space: nowrap;
     }
-    .status.online { background: color-mix(in srgb, var(--aicode-success) 18%, transparent); color: var(--aicode-success); }
-    .status.connecting { background: color-mix(in srgb, var(--aicode-warning) 18%, transparent); color: var(--aicode-warning); }
-    .status.offline { background: color-mix(in srgb, var(--aicode-error) 14%, transparent); color: var(--aicode-error); }
+    .status.online { background: color-mix(in srgb, var(--hulicode-success) 18%, transparent); color: var(--hulicode-success); }
+    .status.connecting { background: color-mix(in srgb, var(--hulicode-warning) 18%, transparent); color: var(--hulicode-warning); }
+    .status.offline { background: color-mix(in srgb, var(--hulicode-error) 14%, transparent); color: var(--hulicode-error); }
 </style>

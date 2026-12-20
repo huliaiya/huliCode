@@ -2,5 +2,5 @@ import { createApp } from 'vue';
 import App from './ball.vue';
 
 const app = createApp(App);
-if (window.AicodeUI) app.use(window.AicodeUI);
+if (window.HuliCodeUI) app.use(window.HuliCodeUI);
 app.mount('#app');

@@ -1,43 +1,43 @@
 <template>
   <div class="config-view">
-    <aicode-group title="服务接入凭证">
+    <hulicode-group title="服务接入凭证">
       <div class="field-block">
         <div class="field-title">API 端点 (Endpoint)</div>
-        <aicode-input v-model="config.endpoint" placeholder="https://api.example.com/v1"></aicode-input>
+        <hulicode-input v-model="config.endpoint" placeholder="https://api.example.com/v1"></hulicode-input>
       </div>
-      <aicode-divider></aicode-divider>
+      <hulicode-divider></hulicode-divider>
       <div class="field-block">
         <div class="field-title">API 密钥 (Token)</div>
-        <aicode-input v-model="config.apiKey" placeholder="sk-..." type="password"></aicode-input>
+        <hulicode-input v-model="config.apiKey" placeholder="sk-..." type="password"></hulicode-input>
       </div>
-      <aicode-divider></aicode-divider>
+      <hulicode-divider></hulicode-divider>
       <div class="field-block">
         <div class="field-title">运行环境</div>
-        <aicode-segmented v-model="config.environment" :options="envOptions"></aicode-segmented>
+        <hulicode-segmented v-model="config.environment" :options="envOptions"></hulicode-segmented>
       </div>
-    </aicode-group>
+    </hulicode-group>
 
-    <aicode-group title="行为偏好">
+    <hulicode-group title="行为偏好">
       <div class="demo-row">
         <div>
           <div class="demo-label">自动同步配置</div>
           <p class="demo-hint">每次启动插件时从远程更新规则</p>
         </div>
-        <aicode-switch v-model="config.autoSync"></aicode-switch>
+        <hulicode-switch v-model="config.autoSync"></hulicode-switch>
       </div>
-      <aicode-divider></aicode-divider>
+      <hulicode-divider></hulicode-divider>
       <div class="demo-row">
         <div>
           <div class="demo-label">详细调试日志</div>
           <p class="demo-hint">向应用日志打印完整的请求与响应包</p>
         </div>
-        <aicode-switch v-model="config.verboseLog"></aicode-switch>
+        <hulicode-switch v-model="config.verboseLog"></hulicode-switch>
       </div>
-    </aicode-group>
+    </hulicode-group>
 
     <div class="action-bar">
-      <aicode-button variant="primary" style="flex: 1;" @click="saveConfig">保存配置</aicode-button>
-      <aicode-button variant="secondary" @click="resetConfig">重置</aicode-button>
+      <hulicode-button variant="primary" style="flex: 1;" @click="saveConfig">保存配置</hulicode-button>
+      <hulicode-button variant="secondary" @click="resetConfig">重置</hulicode-button>
     </div>
 
     <p class="demo-hint" style="text-align: center; margin-top: 16px;">
@@ -90,8 +90,8 @@ export default defineComponent({
   methods: {
     loadConfig: function () {
       var self = this;
-      if (!window.aicode || !window.aicode.fs) return;
-      aicode.fs.read('data://config.json').then(function (res) {
+      if (!window.hulicode || !window.hulicode.fs) return;
+      hulicode.fs.read('data://config.json').then(function (res) {
         if (res && res.content) {
           try {
             self.config = Object.assign({}, DEFAULT_CONFIG, JSON.parse(res.content));
@@ -101,21 +101,21 @@ export default defineComponent({
     },
     saveConfig: function () {
       var self = this;
-      if (!window.aicode || !window.aicode.fs) {
+      if (!window.hulicode || !window.hulicode.fs) {
         alert('保存成功 (演示模式)');
         return;
       }
       var json = JSON.stringify(self.config, null, 2);
-      aicode.fs.write('data://config.json', json).then(function () {
-        aicode.toast('配置已成功保存！');
+      hulicode.fs.write('data://config.json', json).then(function () {
+        hulicode.toast('配置已成功保存！');
       }).catch(function (err) {
-        aicode.toast('保存失败：' + (err.message || err));
+        hulicode.toast('保存失败：' + (err.message || err));
       });
     },
     resetConfig: function () {
       this.config = Object.assign({}, DEFAULT_CONFIG);
-      if (window.aicode && aicode.toast) {
-        aicode.toast('已重置为默认值');
+      if (window.hulicode && hulicode.toast) {
+        hulicode.toast('已重置为默认值');
       }
     }
   }
@@ -132,8 +132,8 @@ export default defineComponent({
       padding: 12px 16px;
     }
     .field-title {
-      font-size: calc(13px * var(--aicode-font-scale));
-      color: var(--aicode-on-surface-variant);
+      font-size: calc(13px * var(--hulicode-font-scale));
+      color: var(--hulicode-on-surface-variant);
       margin-bottom: 6px;
     }
     .action-bar {

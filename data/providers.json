@@ -103,8 +103,8 @@
     ]
   },
   {
-    "id": "aicode",
-    "name": "AiCode",
+    "id": "hulicode",
+    "name": "HuliCode",
     "type": "OPENAI",
     "baseUrl": "https://ai.murk.top/v1",
     "isRecommended": true,

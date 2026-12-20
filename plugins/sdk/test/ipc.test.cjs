@@ -239,7 +239,7 @@ test('FrameDecoder and encodeFrame reject invalid magic, version, and oversized 
 });
 
 test('PluginIpcServer enforces token auth, cleans stale sock, sets 0600 mode, and handles bidirectional RPC/events', async () => {
-  const tmpDir = makeTempDir('aicode-ipc-auth-');
+  const tmpDir = makeTempDir('hulicode-ipc-auth-');
   const sockPath = path.join(tmpDir, 'nested', 'plugin.sock');
   fs.mkdirSync(path.dirname(sockPath), { recursive: true });
   fs.writeFileSync(sockPath, 'stale');
@@ -359,7 +359,7 @@ test('PluginIpcServer enforces token auth, cleans stale sock, sets 0600 mode, an
 });
 
 test('PluginIpcServer streams >4 MiB binary and AsyncIterable payloads in 64 KiB chunks without head-of-line blocking, and supports STREAM_END cancellation', async () => {
-  const tmpDir = makeTempDir('aicode-ipc-stream-');
+  const tmpDir = makeTempDir('hulicode-ipc-stream-');
   const sockPath = path.join(tmpDir, 'stream.sock');
   const largeBuffer = crypto.randomBytes(5 * 1024 * 1024 + 123); // > 5 MiB
 
@@ -554,7 +554,7 @@ test('PluginIpcServer streams >4 MiB binary and AsyncIterable payloads in 64 KiB
 });
 
 test('PluginIpcServer keeps a 20 MiB stream bounded and preserves terminal metadata', async () => {
-  const tmpDir = makeTempDir('aicode-ipc-20m-');
+  const tmpDir = makeTempDir('hulicode-ipc-20m-');
   const socketPath = path.join(tmpDir, 'stream.sock');
   const total = 20 * 1024 * 1024;
   const source = Buffer.alloc(total, 0x5a);
@@ -602,7 +602,7 @@ test('PluginIpcServer keeps a 20 MiB stream bounded and preserves terminal metad
 });
 
 test('PluginIpcServer exposes upload payloadStream and returns bytesWritten after EOF', async () => {
-  const tmpDir = makeTempDir('aicode-ipc-upload-');
+  const tmpDir = makeTempDir('hulicode-ipc-upload-');
   const socketPath = path.join(tmpDir, 'upload.sock');
   const server = new PluginIpcServer({
     socketPath,
@@ -685,11 +685,11 @@ test('CoalescedEventSender merges same-key deltas within window and flushes befo
 
 test('definePlugin activates UDS transport when env vars exist and falls back to NDJSON otherwise', async () => {
   const sdkIndexPath = path.join(__dirname, '..', 'dist', 'index.js');
-  const tmpDir = makeTempDir('aicode-ipc-e2e-');
+  const tmpDir = makeTempDir('hulicode-ipc-e2e-');
   const sockPath = path.join(tmpDir, 'e2e.sock');
   const token = 'e2e-token-xyz';
 
-  // 1) Child process with AICODE_IPC_SOCKET & AICODE_IPC_TOKEN
+  // 1) Child process with HULICODE_IPC_SOCKET & HULICODE_IPC_TOKEN
   const pluginScript = `
     const sdk = require(${JSON.stringify(sdkIndexPath)});
     sdk.definePlugin({
@@ -710,7 +710,7 @@ test('definePlugin activates UDS transport when env vars exist and falls back to
   `;
 
   const child = spawn(process.execPath, ['-e', pluginScript], {
-    env: { ...process.env, AICODE_IPC_SOCKET: sockPath, AICODE_IPC_TOKEN: token },
+    env: { ...process.env, HULICODE_IPC_SOCKET: sockPath, HULICODE_IPC_TOKEN: token },
     stdio: ['pipe', 'pipe', 'pipe']
   });
 
@@ -803,8 +803,8 @@ test('definePlugin activates UDS transport when env vars exist and falls back to
     });
   `;
   const envNoUds = { ...process.env };
-  delete envNoUds.AICODE_IPC_SOCKET;
-  delete envNoUds.AICODE_IPC_TOKEN;
+  delete envNoUds.HULICODE_IPC_SOCKET;
+  delete envNoUds.HULICODE_IPC_TOKEN;
   const fallbackChild = spawn(process.execPath, ['-e', ndjsonScript], {
     env: envNoUds,
     stdio: ['pipe', 'pipe', 'pipe']
@@ -830,7 +830,7 @@ test('definePlugin activates UDS transport when env vars exist and falls back to
       return new Promise((r) => lineWaiters.push(r));
     }
 
-    fallbackChild.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tool.invoke', params: { handler: 'hello', args: { name: 'AiCode' } } }) + '\n');
+    fallbackChild.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tool.invoke', params: { handler: 'hello', args: { name: 'HuliCode' } } }) + '\n');
     const hostCallMsg = await nextJson();
     assert.equal(hostCallMsg.method, 'host.app.isForeground');
     fallbackChild.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: hostCallMsg.id, result: true }) + '\n');
@@ -841,7 +841,7 @@ test('definePlugin activates UDS transport when env vars exist and falls back to
 
     const respMsg = await nextJson();
     assert.equal(respMsg.id, 1);
-    assert.deepEqual(respMsg.result, { greeted: 'AiCode', fg: true });
+    assert.deepEqual(respMsg.result, { greeted: 'HuliCode', fg: true });
 
     fallbackChild.stdin.end();
     const code = await new Promise((r) => fallbackChild.once('exit', r));
@@ -853,7 +853,7 @@ test('definePlugin activates UDS transport when env vars exist and falls back to
 
 test('definePlugin supports backend.invoke dispatch and sdk.workspaces host calls', async () => {
   const sdkIndexPath = path.join(__dirname, '..', 'dist', 'index.js');
-  const tmpDir = makeTempDir('aicode-ipc-backend-');
+  const tmpDir = makeTempDir('hulicode-ipc-backend-');
   const sockPath = path.join(tmpDir, 'backend.sock');
   const token = 'backend-token-123';
 
@@ -874,7 +874,7 @@ test('definePlugin supports backend.invoke dispatch and sdk.workspaces host call
   `;
 
   const child = spawn(process.execPath, ['-e', pluginScript], {
-    env: { ...process.env, AICODE_IPC_SOCKET: sockPath, AICODE_IPC_TOKEN: token },
+    env: { ...process.env, HULICODE_IPC_SOCKET: sockPath, HULICODE_IPC_TOKEN: token },
     stdio: ['pipe', 'pipe', 'pipe']
   });
 
@@ -1057,7 +1057,7 @@ test('plugin.schema.json defines contributes.executionBackends with expected fie
 
 test('definePlugin supports workflow.invoke async generator streaming over UDS, emitWorkflowEvent, and NDJSON fallback', async () => {
   const sdkIndexPath = path.join(__dirname, '..', 'dist', 'index.js');
-  const tmpDir = makeTempDir('aicode-ipc-workflow-');
+  const tmpDir = makeTempDir('hulicode-ipc-workflow-');
   const sockPath = path.join(tmpDir, 'workflow.sock');
   const token = 'workflow-token-123';
 
@@ -1099,7 +1099,7 @@ test('definePlugin supports workflow.invoke async generator streaming over UDS, 
 
   // 1) UDS mode
   const child = spawn(process.execPath, ['-e', pluginScript], {
-    env: { ...process.env, AICODE_IPC_SOCKET: sockPath, AICODE_IPC_TOKEN: token },
+    env: { ...process.env, HULICODE_IPC_SOCKET: sockPath, HULICODE_IPC_TOKEN: token },
     stdio: ['pipe', 'pipe', 'pipe']
   });
 
@@ -1135,7 +1135,7 @@ test('definePlugin supports workflow.invoke async generator streaming over UDS, 
           args: {
             sessionId: 's1',
             turnId: 't1',
-            userRequest: 'AiCode',
+            userRequest: 'HuliCode',
             mode: 'build',
             workspacePath: '/srv/app'
           }
@@ -1162,8 +1162,8 @@ test('definePlugin supports workflow.invoke async generator streaming over UDS, 
     assert.deepEqual(streamedEvents, [
       { type: 'reasoning.delta', text: 'thinking...' },
       { type: 'assistant.delta', text: 'Hello ' },
-      { type: 'assistant.delta', text: 'AiCode' },
-      { type: 'completed', content: 'Hello AiCode' }
+      { type: 'assistant.delta', text: 'HuliCode' },
+      { type: 'completed', content: 'Hello HuliCode' }
     ]);
     assert.deepEqual(endFrame.meta, {
       ok: true,
@@ -1243,8 +1243,8 @@ test('definePlugin supports workflow.invoke async generator streaming over UDS, 
 
   // 2) NDJSON fallback mode (both async generator and emitWorkflowEvent + missing handler)
   const envNoUds = { ...process.env };
-  delete envNoUds.AICODE_IPC_SOCKET;
-  delete envNoUds.AICODE_IPC_TOKEN;
+  delete envNoUds.HULICODE_IPC_SOCKET;
+  delete envNoUds.HULICODE_IPC_TOKEN;
   const fallbackChild = spawn(process.execPath, ['-e', pluginScript], {
     env: envNoUds,
     stdio: ['pipe', 'pipe', 'pipe']
@@ -1418,7 +1418,7 @@ test('plugin.schema.json defines contributes.sessions with expected fields and c
 
 test('definePlugin supports sessions.invoke dispatch and sdk.sessions host calls', async () => {
   const sdkIndexPath = path.join(__dirname, '..', 'dist', 'index.js');
-  const tmpDir = makeTempDir('aicode-ipc-sessions-');
+  const tmpDir = makeTempDir('hulicode-ipc-sessions-');
   const sockPath = path.join(tmpDir, 'sessions.sock');
   const token = 'sessions-token-123';
 
@@ -1450,7 +1450,7 @@ test('definePlugin supports sessions.invoke dispatch and sdk.sessions host calls
   `;
 
   const child = spawn(process.execPath, ['-e', pluginScript], {
-    env: { ...process.env, AICODE_IPC_SOCKET: sockPath, AICODE_IPC_TOKEN: token },
+    env: { ...process.env, HULICODE_IPC_SOCKET: sockPath, HULICODE_IPC_TOKEN: token },
     stdio: ['pipe', 'pipe', 'pipe']
   });
 

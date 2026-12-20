@@ -5,9 +5,9 @@ const PLUGIN_ID = 'jieapi.chat-display-demo';
 const PLUGIN_ID_PATTERN = PLUGIN_ID.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const PHONE = /(?<![0-9])(?:\+86[ -]?)?1[3-9][0-9][ -]?[0-9]{4}[ -]?[0-9]{4}(?![0-9])/g;
 const PHONE_FULL = /^(?:\+86[ -]?)?1[3-9][0-9][ -]?[0-9]{4}[ -]?[0-9]{4}$/;
-const ANY_REDACT_TOKEN_BODY = '\\{\\{AICODE_REDACT:[^:{}]{1,128}:[A-Za-z0-9_-]{1,64}\\}\\}';
+const ANY_REDACT_TOKEN_BODY = '\\{\\{HULICODE_REDACT:[^:{}]{1,128}:[A-Za-z0-9_-]{1,64}\\}\\}';
 const ANY_REDACT_TOKEN_FULL = new RegExp(`^${ANY_REDACT_TOKEN_BODY}$`);
-const REDACT_TOKEN_BODY = `\\{\\{AICODE_REDACT:${PLUGIN_ID_PATTERN}:[A-Za-z0-9_-]{1,64}\\}\\}`;
+const REDACT_TOKEN_BODY = `\\{\\{HULICODE_REDACT:${PLUGIN_ID_PATTERN}:[A-Za-z0-9_-]{1,64}\\}\\}`;
 const REDACT_TOKEN = new RegExp(REDACT_TOKEN_BODY, 'g');
 const REDACT_TOKEN_FULL = new RegExp(`^${REDACT_TOKEN_BODY}$`);
 const HAS_OWN_TOKEN = new RegExp(REDACT_TOKEN_BODY);
@@ -114,7 +114,7 @@ function maskPhone(map: PhoneMap, phone: string): string {
   }
   let token: string;
   do {
-    token = `{{AICODE_REDACT:${PLUGIN_ID}:${randomBytes(16).toString('hex')}}}`;
+    token = `{{HULICODE_REDACT:${PLUGIN_ID}:${randomBytes(16).toString('hex')}}}`;
   } while (map.has(token));
   map.set(token, phone);
   trimSession(map);

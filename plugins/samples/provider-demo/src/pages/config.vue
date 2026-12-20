@@ -20,16 +20,16 @@ const output = ref<string>('尚未启动');
 
 async function start(): Promise<void> {
   if (starting.value) return;
-  if (!window.aicode) {
+  if (!window.hulicode) {
     output.value = '页面 SDK 未加载';
     return;
   }
   starting.value = true;
   output.value = '启动中…';
   try {
-    const result = await window.aicode.invoke('provider.start');
+    const result = await window.hulicode.invoke('provider.start');
     output.value = JSON.stringify(result, null, 2);
-    window.aicode.toast('演示提供商已启动');
+    window.hulicode.toast('演示提供商已启动');
   } catch (error) {
     output.value = '启动失败：' + (error instanceof Error ? error.message : String(error));
   } finally {
@@ -45,18 +45,18 @@ body {
   padding: 20px;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   line-height: 1.6;
-  color: var(--aicode-text, #1f2328);
-  background: var(--aicode-background, #ffffff);
+  color: var(--hulicode-text, #1f2328);
+  background: var(--hulicode-background, #ffffff);
 }
 h2 { margin: 0 0 8px; font-size: 20px; }
-p, li { color: var(--aicode-text-secondary, #59636e); }
+p, li { color: var(--hulicode-text-secondary, #59636e); }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 button {
   margin-top: 12px;
   padding: 10px 16px;
   border: 0;
   border-radius: 10px;
-  background: var(--aicode-primary, #0969da);
+  background: var(--hulicode-primary, #0969da);
   color: #ffffff;
   font-size: 15px;
 }
@@ -66,7 +66,7 @@ pre {
   padding: 12px;
   border-radius: 10px;
   overflow: auto;
-  background: var(--aicode-surface, #f6f8fa);
+  background: var(--hulicode-surface, #f6f8fa);
   font-size: 12px;
   white-space: pre-wrap;
 }

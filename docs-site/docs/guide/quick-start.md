@@ -1,6 +1,6 @@
 # 快速上手
 
-装好 AiCode、接入一个模型，再发出第一条消息。想先看演示，可以打开[视频教程](/guide/video-tutorials)。
+装好 HuliCode、接入一个模型，再发出第一条消息。想先看演示，可以打开[视频教程](/guide/video-tutorials)。
 
 ## 系统要求
 
@@ -10,7 +10,7 @@
 
 在[文档站首页](/)点「下载 APK」，安装最新正式版的 `universal` 通用包。它兼容两种架构，不确定设备类型时就选它。加速镜像不可用时会改用 GitHub 下载。
 
-如果从 [GitHub Releases](https://github.com/jieapi/aicode/releases/latest) 下载，也可以按架构选更小的包：
+如果从 [GitHub Releases](https://github.com/jieapi/hulicode/releases/latest) 下载，也可以按架构选更小的包：
 
 - `armsolo`：ARM64 设备。
 - `x86solo`：x86_64 设备，如部分模拟器和 Chromebook。
@@ -25,7 +25,7 @@
 
 ## 1. 配置 AI 供应商
 
-AiCode 需要连接你自己的模型服务。先准备供应商的 API Key；还没有账号或 Key，可以看看[免费供应商](/guide/free-providers)。
+HuliCode 需要连接你自己的模型服务。先准备供应商的 API Key；还没有账号或 Key，可以看看[免费供应商](/guide/free-providers)。
 
 1. 打开左上角侧边栏，点「设置 → AI 配置 → AI 供应商」，再点右上角的「＋」。
 2. 有对应预设时，选预设并填入 API Key。没有预设时，选「自定义供应商」，按服务商说明填写名称、上游格式、API Key 和 Base URL；使用官方地址时可以留空。

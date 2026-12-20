@@ -12,8 +12,8 @@
     "types": ["node"],
     "paths": {
       "@jieapi/plugin-sdk": ["./sdk/src/index.ts"],
-      "@jieapi/plugin-sdk/page": ["./sdk/types/aicode.d.ts"],
-      "@jieapi/plugin-sdk/page/vue": ["./sdk/types/aicode-vue.d.ts"]
+      "@jieapi/plugin-sdk/page": ["./sdk/types/hulicode.d.ts"],
+      "@jieapi/plugin-sdk/page/vue": ["./sdk/types/hulicode-vue.d.ts"]
     }
   },
   "include": [

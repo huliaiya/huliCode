@@ -32,7 +32,7 @@ export const actions = {
   'actions.fileInfo': async (rawArgs: PluginArgs): Promise<ActionResult> => {
     const args = rawArgs as FileInfoArgs;
     const path = readString(args, 'path');
-    if (!/^(workspace|aicode|data|plugin):\/\//.test(path)) {
+    if (!/^(workspace|hulicode|data|plugin):\/\//.test(path)) {
       return { message: `工作区外路径：${path}` };
     }
     const stat = await hostCall<FsStatResult>('host.fs.stat', { path });

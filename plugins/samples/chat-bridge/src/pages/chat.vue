@@ -44,7 +44,7 @@
 
         <details class="hint">
           <summary>接入提示：外部消息如何变成 AI 回复</summary>
-          外部消息到达后调用 <code>aicode.chat.sendMessage(sessionId, text)</code>；<code>agent.run.finished</code> hook 会通知页面；随后调用 <code>aicode.chat.listMessages</code>，把最后一条 assistant 文本回传给 QQ / 微信。页面关闭后轮询停止，机器人服务应改用插件进程或自己的后端常驻。
+          外部消息到达后调用 <code>hulicode.chat.sendMessage(sessionId, text)</code>；<code>agent.run.finished</code> hook 会通知页面；随后调用 <code>hulicode.chat.listMessages</code>，把最后一条 assistant 文本回传给 QQ / 微信。页面关闭后轮询停止，机器人服务应改用插件进程或自己的后端常驻。
         </details>
 
         <footer class="composer">
@@ -60,7 +60,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import type { AicodeEvent, AicodeEventPayloads, JsonValue } from '@jieapi/plugin-sdk/page';
+import type { HuliCodeEvent, HuliCodeEventPayloads, JsonValue } from '@jieapi/plugin-sdk/page';
 
 const STORAGE_PATH = 'data://chat-bridge.json';
 const MAX_MESSAGES = 300;
@@ -137,7 +137,7 @@ const permissionArgs = computed(() => {
 });
 
 function apiReady(): boolean {
-  return Boolean(window.aicode && aicode.chat);
+  return Boolean(window.hulicode && hulicode.chat);
 }
 
 function setStatus(text: string, kind = ''): void {
@@ -177,14 +177,14 @@ function clearPermissions(): void {
 
 async function resolvePermission(requestId: string, decision: 'allow' | 'deny'): Promise<void> {
   if (resolvingPermission.value) return;
-  if (!apiReady() || typeof aicode.invoke !== 'function') {
+  if (!apiReady() || typeof hulicode.invoke !== 'function') {
     permissionError.value = '当前 APK 不支持插件代审核。';
     return;
   }
   resolvingPermission.value = true;
   permissionError.value = '';
   try {
-    const result = await aicode.invoke('ui.permissionDecision', {
+    const result = await hulicode.invoke('ui.permissionDecision', {
       requestId: requestId,
       decision: decision
     });
@@ -201,9 +201,9 @@ async function resolvePermission(requestId: string, decision: 'allow' | 'deny'):
 }
 
 async function syncPendingReviews(): Promise<void> {
-  if (!apiReady() || typeof aicode.invoke !== 'function' || !sessionId) return;
+  if (!apiReady() || typeof hulicode.invoke !== 'function' || !sessionId) return;
   try {
-    const result = await aicode.invoke('ui.pageReady', {});
+    const result = await hulicode.invoke('ui.pageReady', {});
     const list = (result && result.pendingReviews) || [];
     list.forEach(queuePermission);
   } catch (error) {
@@ -279,7 +279,7 @@ function refreshMessages(): Promise<void> {
         refreshRequested = false;
         const id = sessionId;
         try {
-          const result = await aicode.chat.listMessages(id, { after: lastTimestamp, limit: 100 });
+          const result = await hulicode.chat.listMessages(id, { after: lastTimestamp, limit: 100 });
           if (id === sessionId && pageVisible) mergeMessages(result.messages || []);
         } catch (error) {
           if (id !== sessionId) continue;
@@ -304,7 +304,7 @@ function refreshMessages(): Promise<void> {
 
 async function readStoredSession(): Promise<string | null> {
   try {
-    const result = await aicode.fs.read(STORAGE_PATH);
+    const result = await hulicode.fs.read(STORAGE_PATH);
     const data = JSON.parse(result.content || '{}');
     return data.sessionId || null;
   } catch (error) {
@@ -314,7 +314,7 @@ async function readStoredSession(): Promise<string | null> {
 
 async function storeSession(id: string): Promise<void> {
   try {
-    await aicode.fs.write(STORAGE_PATH, JSON.stringify({
+    await hulicode.fs.write(STORAGE_PATH, JSON.stringify({
       sessionId: id,
       updatedAt: Date.now()
     }, null, 2));
@@ -325,7 +325,7 @@ async function storeSession(id: string): Promise<void> {
 
 async function loadSession(id: string): Promise<boolean> {
   try {
-    const result = await aicode.chat.listMessages(id, { limit: 50 });
+    const result = await hulicode.chat.listMessages(id, { limit: 50 });
     sessionId = id;
     messages.value = (result.messages || []).filter((message) => {
       return !message.isCompactionMarker && !message.isContextSummary && !message.isCompacted;
@@ -347,7 +347,7 @@ async function loadSession(id: string): Promise<boolean> {
 }
 
 async function startFreshSession(): Promise<string> {
-  const result = await aicode.chat.createSession({ title: '对话桥' });
+  const result = await hulicode.chat.createSession({ title: '对话桥' });
   sessionId = result.session.id;
   messages.value = [];
   lastTimestamp = 0;
@@ -366,7 +366,7 @@ async function initialize(): Promise<void> {
     messages.value = [{
       id: 'local-api',
       role: 'system',
-      content: '当前 APK 没有 aicode.chat 接口，请安装最新版本。',
+      content: '当前 APK 没有 hulicode.chat 接口，请安装最新版本。',
       timestamp: Date.now(),
       local: true,
       error: true
@@ -376,7 +376,7 @@ async function initialize(): Promise<void> {
   if (initializing) return;
   initializing = true;
   try {
-    const context = await aicode.context();
+    const context = await hulicode.context();
     pageVisible = context.visible !== false;
     setStatus('连接中…');
     const stored = await readStoredSession();
@@ -418,7 +418,7 @@ async function sendMessage(): Promise<void> {
   setStatus('已发送，等待 AI…', 'busy');
 
   try {
-    await aicode.chat.sendMessage(sessionId, text);
+    await hulicode.chat.sendMessage(sessionId, text);
   } catch (error) {
     pending.value = false;
     messages.value = messages.value.filter((message) => message.id !== optimisticId);
@@ -432,7 +432,7 @@ async function sendMessage(): Promise<void> {
 async function stopRun(): Promise<void> {
   if (!sessionId || !apiReady()) return;
   try {
-    await aicode.chat.stop(sessionId);
+    await hulicode.chat.stop(sessionId);
     pending.value = false;
     clearPermissions();
     setStatus('已请求停止');
@@ -473,10 +473,10 @@ function onRunFinished(payload: RunFinishedPayload): void {
   });
 }
 
-function handleEvent(event: AicodeEvent): void {
+function handleEvent(event: HuliCodeEvent): void {
   if (!event) return;
   if (event.name === 'chat.messages.changed') {
-    const change = event.payload as AicodeEventPayloads['chat.messages.changed'];
+    const change = event.payload as HuliCodeEventPayloads['chat.messages.changed'];
     if (change.sessionId === sessionId) void refreshMessages();
   } else if (event.name === 'chat.run.finished') {
     onRunFinished(event.payload);
@@ -517,8 +517,8 @@ watch(pending, () => {
 }, { flush: 'post' });
 
 onMounted(() => {
-  if (window.aicode && aicode.events) {
-    offEvents = aicode.events.on(handleEvent);
+  if (window.hulicode && hulicode.events) {
+    offEvents = hulicode.events.on(handleEvent);
   }
   void initialize();
 });
@@ -534,8 +534,8 @@ onBeforeUnmount(() => {
     html, body { height: 100%; margin: 0; }
     body {
       font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-      background: var(--aicode-page-bg, var(--aicode-bg, #ffffff));
-      color: var(--aicode-on-surface, #1f2328);
+      background: var(--hulicode-page-bg, var(--hulicode-bg, #ffffff));
+      color: var(--hulicode-on-surface, #1f2328);
       overflow: hidden;
     }
     .app {
@@ -545,7 +545,7 @@ onBeforeUnmount(() => {
       margin: 0 auto;
       display: flex;
       flex-direction: column;
-      background: var(--aicode-page-bg, var(--aicode-bg, #ffffff));
+      background: var(--hulicode-page-bg, var(--hulicode-bg, #ffffff));
     }
     header {
       display: flex;
@@ -557,7 +557,7 @@ onBeforeUnmount(() => {
     h1 { margin: 0; font-size: 19px; line-height: 1.3; }
     .subtitle {
       margin: 3px 0 0;
-      color: var(--aicode-subtle-text, var(--aicode-on-surface-variant, #59636e));
+      color: var(--hulicode-subtle-text, var(--hulicode-on-surface-variant, #59636e));
       font-size: 12px;
     }
     .header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
@@ -568,12 +568,12 @@ onBeforeUnmount(() => {
       white-space: nowrap;
       padding: 4px 9px;
       border-radius: 999px;
-      background: var(--aicode-surface, #f6f8fa);
-      color: var(--aicode-subtle-text, var(--aicode-on-surface-variant, #59636e));
+      background: var(--hulicode-surface, #f6f8fa);
+      color: var(--hulicode-subtle-text, var(--hulicode-on-surface-variant, #59636e));
       font-size: 11px;
     }
-    .status.busy { color: var(--aicode-primary, #0969da); }
-    .status.error { color: var(--aicode-error, #cf222e); }
+    .status.busy { color: var(--hulicode-primary, #0969da); }
+    .status.error { color: var(--hulicode-error, #cf222e); }
     button {
       appearance: none;
       border: 1px solid transparent;
@@ -581,15 +581,15 @@ onBeforeUnmount(() => {
       padding: 9px 14px;
       font-size: 14px;
       font-family: inherit;
-      background: var(--aicode-primary, #0969da);
-      color: var(--aicode-on-primary, #ffffff);
+      background: var(--hulicode-primary, #0969da);
+      color: var(--hulicode-on-primary, #ffffff);
       cursor: pointer;
     }
     button:disabled { opacity: .55; cursor: default; }
     button.ghost {
       background: transparent;
-      color: var(--aicode-on-surface, #1f2328);
-      border-color: var(--aicode-outline, #d0d7de);
+      color: var(--hulicode-on-surface, #1f2328);
+      border-color: var(--hulicode-outline, #d0d7de);
       padding: 7px 11px;
       font-size: 12px;
     }
@@ -608,11 +608,11 @@ onBeforeUnmount(() => {
       max-width: 360px;
       padding: 20px;
       text-align: center;
-      color: var(--aicode-subtle-text, var(--aicode-on-surface-variant, #59636e));
+      color: var(--hulicode-subtle-text, var(--hulicode-on-surface-variant, #59636e));
       font-size: 13px;
       line-height: 1.7;
     }
-    .empty strong { color: var(--aicode-on-surface, #1f2328); }
+    .empty strong { color: var(--hulicode-on-surface, #1f2328); }
     .bubble {
       max-width: 86%;
       padding: 10px 12px;
@@ -625,14 +625,14 @@ onBeforeUnmount(() => {
     }
     .bubble.user {
       align-self: flex-end;
-      background: var(--aicode-primary, #0969da);
-      color: var(--aicode-on-primary, #ffffff);
+      background: var(--hulicode-primary, #0969da);
+      color: var(--hulicode-on-primary, #ffffff);
       border-bottom-right-radius: 4px;
     }
     .bubble.assistant {
       align-self: flex-start;
-      background: var(--aicode-surface, #f6f8fa);
-      border: 1px solid var(--aicode-outline, #d0d7de);
+      background: var(--hulicode-surface, #f6f8fa);
+      border: 1px solid var(--hulicode-outline, #d0d7de);
       border-bottom-left-radius: 4px;
     }
     .bubble.assistant .copy {
@@ -641,26 +641,26 @@ onBeforeUnmount(() => {
       padding: 0;
       border: 0;
       background: transparent;
-      color: var(--aicode-primary, #0969da);
+      color: var(--hulicode-primary, #0969da);
       font-size: 11px;
       text-align: left;
     }
-    .bubble.error { border-color: var(--aicode-error, #cf222e); }
+    .bubble.error { border-color: var(--hulicode-error, #cf222e); }
     .tool-row {
       align-self: center;
       max-width: 90%;
-      color: var(--aicode-subtle-text, var(--aicode-on-surface-variant, #59636e));
+      color: var(--hulicode-subtle-text, var(--hulicode-on-surface-variant, #59636e));
       font-size: 11px;
       text-align: center;
     }
-    .tool-row.pending { color: var(--aicode-primary, #0969da); }
-    .tool-row.error { color: var(--aicode-error, #cf222e); }
+    .tool-row.pending { color: var(--hulicode-primary, #0969da); }
+    .tool-row.error { color: var(--hulicode-error, #cf222e); }
     .hint {
       margin: 0 16px;
       padding: 9px 11px;
       border-radius: 10px;
-      background: var(--aicode-surface, #f6f8fa);
-      color: var(--aicode-subtle-text, var(--aicode-on-surface-variant, #59636e));
+      background: var(--hulicode-surface, #f6f8fa);
+      color: var(--hulicode-subtle-text, var(--hulicode-on-surface-variant, #59636e));
       font-size: 11px;
       line-height: 1.55;
     }
@@ -672,14 +672,14 @@ onBeforeUnmount(() => {
     .permission {
       margin: 0 16px 10px;
       padding: 12px;
-      border: 1px solid var(--aicode-warning, #9a6700);
+      border: 1px solid var(--hulicode-warning, #9a6700);
       border-radius: 12px;
-      background: var(--aicode-warning-soft, rgba(154, 103, 0, 0.12));
+      background: var(--hulicode-warning-soft, rgba(154, 103, 0, 0.12));
     }
     .permission h2 { margin: 0 0 4px; font-size: 14px; }
     .permission p {
       margin: 0 0 8px;
-      color: var(--aicode-subtle-text, var(--aicode-on-surface-variant, #59636e));
+      color: var(--hulicode-subtle-text, var(--hulicode-on-surface-variant, #59636e));
       font-size: 12px;
       line-height: 1.5;
     }
@@ -689,8 +689,8 @@ onBeforeUnmount(() => {
       padding: 8px;
       overflow: auto;
       border-radius: 8px;
-      background: var(--aicode-surface, #f6f8fa);
-      color: var(--aicode-on-surface, #1f2328);
+      background: var(--hulicode-surface, #f6f8fa);
+      color: var(--hulicode-on-surface, #1f2328);
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 11px;
       line-height: 1.45;
@@ -704,12 +704,12 @@ onBeforeUnmount(() => {
     }
     .permission-actions button.deny {
       background: transparent;
-      color: var(--aicode-error, #cf222e);
-      border-color: var(--aicode-error, #cf222e);
+      color: var(--hulicode-error, #cf222e);
+      border-color: var(--hulicode-error, #cf222e);
     }
     .permission-error {
       margin-top: 8px;
-      color: var(--aicode-error, #cf222e);
+      color: var(--hulicode-error, #cf222e);
       font-size: 12px;
     }
     .composer {
@@ -724,16 +724,16 @@ onBeforeUnmount(() => {
       max-height: 120px;
       resize: none;
       padding: 11px 12px;
-      border: 1px solid var(--aicode-outline, #d0d7de);
+      border: 1px solid var(--hulicode-outline, #d0d7de);
       border-radius: 12px;
-      background: var(--aicode-card-surface, var(--aicode-surface, #ffffff));
+      background: var(--hulicode-card-surface, var(--hulicode-surface, #ffffff));
       color: inherit;
       font: inherit;
       font-size: 14px;
       line-height: 1.4;
       outline: none;
     }
-    textarea:focus { border-color: var(--aicode-primary, #0969da); }
+    textarea:focus { border-color: var(--hulicode-primary, #0969da); }
     .composer-actions { display: flex; gap: 6px; flex-shrink: 0; }
     @media (max-width: 520px) {
       header { padding-top: 12px; }

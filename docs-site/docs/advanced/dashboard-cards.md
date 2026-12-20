@@ -1,6 +1,6 @@
 # 自定义面板 (DIY Dashboard) 与 Adaptive Cards 设计规范指南
 
-本文档定义了 AiCode 在聊天输入框上方「自定义面板 (DIY Dashboard)」中支持的 **Adaptive Cards 声明式微模板规范**。
+本文档定义了 HuliCode 在聊天输入框上方「自定义面板 (DIY Dashboard)」中支持的 **Adaptive Cards 声明式微模板规范**。
 
 AI 助手与开发者可以依据此规范，编写面板脚本（Python / Node / Shell）输出结构化卡片 JSON，从而完全自定义面板在收起态（Compact）与展开态（Expanded）下的排版、配色、进度条、指标卡片及明细信息。
 
@@ -11,7 +11,7 @@ AI 助手与开发者可以依据此规范，编写面板脚本（Python / Node 
 ## 1. 脚本存放路径与管理方式
 
 ### 1.1 默认存放路径
-- **统一脚本目录**：`~/.aicode/scripts/`。本地模式下即容器内 `/root/.aicode/scripts/`，映射至宿主 App 数据目录、容器升级重装时保留；远程模式下为服务器用户 home 下的 `~/.aicode/scripts/`（以远端为准，读写都在远端）。
+- **统一脚本目录**：`~/.hulicode/scripts/`。本地模式下即容器内 `/root/.hulicode/scripts/`，映射至宿主 App 数据目录、容器升级重装时保留；远程模式下为服务器用户 home 下的 `~/.hulicode/scripts/`（以远端为准，读写都在远端）。
 
 ### 1.2 脚本编写与语言支持
 脚本只需将标准 JSON 结果输出到**标准输出 (stdout)** 即可：
@@ -22,74 +22,74 @@ AI 助手与开发者可以依据此规范，编写面板脚本（Python / Node 
 
 ### 1.3 路径解析规则
 在供应商设置项「面板脚本」中，支持以下几种路径填写方式：
-1. **纯文件名**（推荐，如 `demo_balance.py`）：自动在 `~/.aicode/scripts/` 目录下查找；
-2. **相对路径**（如 `scripts/my_panel.py` 或 `.aicode/scripts/my_panel.py`）：自动从 `~/.aicode/` 展开；
-3. **波浪号路径**（如 `~/.aicode/scripts/my_panel.py` 或 `~/my_script.py`）：自动展开为当前执行环境的 home（本地容器为 `/root`，远程为服务器用户 home）；
+1. **纯文件名**（推荐，如 `demo_balance.py`）：自动在 `~/.hulicode/scripts/` 目录下查找；
+2. **相对路径**（如 `scripts/my_panel.py` 或 `.hulicode/scripts/my_panel.py`）：自动从 `~/.hulicode/` 展开；
+3. **波浪号路径**（如 `~/.hulicode/scripts/my_panel.py` 或 `~/my_script.py`）：自动展开为当前执行环境的 home（本地容器为 `/root`，远程为服务器用户 home）；
 4. **容器内绝对路径**（如 `/root/workspace/scripts/quota.py`）。
 
 ---
 
 ## 2. 脚本运行环境与注入的环境变量
 
-执行面板脚本时，AiCode 会自动注入以下环境变量，供脚本自由消费并构建动态面板：
+执行面板脚本时，HuliCode 会自动注入以下环境变量，供脚本自由消费并构建动态面板：
 
 ### Token 类变量
 
 > **关于「输入 Token」的说明**：`LAST_INPUT_TOKENS` 和 `TOTAL_INPUT_TOKENS` 均为 API 返回的**总输入 Token**（即 `input_tokens` / `prompt_tokens` / `promptTokenCount`），**已包含缓存命中部分**。`LAST_CACHED_TOKENS` 是其中命中服务端缓存的部分（子集）。因此，纯新增输入 = `LAST_INPUT_TOKENS` - `LAST_CACHED_TOKENS`。
 >
-> **关于模型变量的说明**：下表 `AICODE_MODEL_*` 系列都跟着**当前渠道**取——你在供应商 → 模型里给该模型填的自定义窗口、单价与能力开关会直接生效，没填的才回退自动识别结果。
+> **关于模型变量的说明**：下表 `HULICODE_MODEL_*` 系列都跟着**当前渠道**取——你在供应商 → 模型里给该模型填的自定义窗口、单价与能力开关会直接生效，没填的才回退自动识别结果。
 
 | 环境变量名 | 示例值 | 说明 |
 | :--- | :--- | :--- |
-| `AICODE_MODEL` | `claude-3-7-sonnet` | 当前选中的生效模型名称 |
-| `AICODE_SESSION_ID` | `sess_98a7bc21` | 当前会话 ID |
-| `AICODE_LAST_INPUT_TOKENS` | `1420` | 最近一次单次 LLM 请求的输入 Token（API 返回的总输入，**含缓存命中**） |
-| `AICODE_LAST_OUTPUT_TOKENS` | `365` | 最近一次单次 LLM 请求生成的输出 Token |
-| `AICODE_LAST_CACHED_TOKENS` | `1024` | 最近一次请求中命中服务端缓存的部分（如 OpenAI `cached_tokens` / Anthropic `cache_read_input_tokens`）。是 `LAST_INPUT_TOKENS` 的子集，取不到时为 0 |
-| `AICODE_TOTAL_INPUT_TOKENS` | `28540` | 当前会话累计的输入 Token（API 返回的总输入，**含缓存命中**） |
-| `AICODE_TOTAL_OUTPUT_TOKENS` | `5420` | 当前会话累计生成的输出 Token |
-| `AICODE_MODEL_CONTEXT_TOKENS` | `200000` | 当前模型的上下文窗口大小（Token）。若模型元数据未获取到则为 0 |
-| `AICODE_MODEL_MAX_INPUT_TOKENS` | `200000` | 模型最大输入 Token 限制。未获取到则为 0 |
-| `AICODE_MODEL_MAX_OUTPUT_TOKENS` | `8192` | 模型最大输出 Token 限制。未获取到则为 0 |
-| `AICODE_MODEL_INPUT_COST_USD_PER_M` | `3.0` | 模型输入单价（美元 / 百万 Token）。未获取到则为 0 |
-| `AICODE_MODEL_OUTPUT_COST_USD_PER_M` | `15.0` | 模型输出单价（美元 / 百万 Token）。未获取到则为 0 |
-| `AICODE_MODEL_CACHE_READ_COST_USD_PER_M` | `0.3` | 模型缓存读取单价（美元 / 百万 Token）。未获取到则为 0 |
-| `AICODE_MODEL_SUPPORTS_TOOLS` | `true` | 模型是否支持工具调用（`true` / `false`） |
-| `AICODE_MODEL_SUPPORTS_VISION` | `false` | 模型是否支持图片输入（`true` / `false`） |
-| `AICODE_MODEL_SUPPORTS_REASONING` | `true` | 模型是否支持思考/推理模式（`true` / `false`） |
-| `AICODE_MESSAGE_COUNT` | `12` | 当前会话的消息总数（含用户和助手消息） |
+| `HULICODE_MODEL` | `claude-3-7-sonnet` | 当前选中的生效模型名称 |
+| `HULICODE_SESSION_ID` | `sess_98a7bc21` | 当前会话 ID |
+| `HULICODE_LAST_INPUT_TOKENS` | `1420` | 最近一次单次 LLM 请求的输入 Token（API 返回的总输入，**含缓存命中**） |
+| `HULICODE_LAST_OUTPUT_TOKENS` | `365` | 最近一次单次 LLM 请求生成的输出 Token |
+| `HULICODE_LAST_CACHED_TOKENS` | `1024` | 最近一次请求中命中服务端缓存的部分（如 OpenAI `cached_tokens` / Anthropic `cache_read_input_tokens`）。是 `LAST_INPUT_TOKENS` 的子集，取不到时为 0 |
+| `HULICODE_TOTAL_INPUT_TOKENS` | `28540` | 当前会话累计的输入 Token（API 返回的总输入，**含缓存命中**） |
+| `HULICODE_TOTAL_OUTPUT_TOKENS` | `5420` | 当前会话累计生成的输出 Token |
+| `HULICODE_MODEL_CONTEXT_TOKENS` | `200000` | 当前模型的上下文窗口大小（Token）。若模型元数据未获取到则为 0 |
+| `HULICODE_MODEL_MAX_INPUT_TOKENS` | `200000` | 模型最大输入 Token 限制。未获取到则为 0 |
+| `HULICODE_MODEL_MAX_OUTPUT_TOKENS` | `8192` | 模型最大输出 Token 限制。未获取到则为 0 |
+| `HULICODE_MODEL_INPUT_COST_USD_PER_M` | `3.0` | 模型输入单价（美元 / 百万 Token）。未获取到则为 0 |
+| `HULICODE_MODEL_OUTPUT_COST_USD_PER_M` | `15.0` | 模型输出单价（美元 / 百万 Token）。未获取到则为 0 |
+| `HULICODE_MODEL_CACHE_READ_COST_USD_PER_M` | `0.3` | 模型缓存读取单价（美元 / 百万 Token）。未获取到则为 0 |
+| `HULICODE_MODEL_SUPPORTS_TOOLS` | `true` | 模型是否支持工具调用（`true` / `false`） |
+| `HULICODE_MODEL_SUPPORTS_VISION` | `false` | 模型是否支持图片输入（`true` / `false`） |
+| `HULICODE_MODEL_SUPPORTS_REASONING` | `true` | 模型是否支持思考/推理模式（`true` / `false`） |
+| `HULICODE_MESSAGE_COUNT` | `12` | 当前会话的消息总数（含用户和助手消息） |
 
 ### 会话状态变量
 
 | 环境变量名 | 示例值 | 说明 |
 | :--- | :--- | :--- |
-| `AICODE_AGENT_STATE` | `streaming` | 当前 Agent 工作状态：`idle`（空闲）/ `loading`（加载中）/ `streaming`（流式输出中）/ `result`（完成）/ `error`（出错） |
-| `AICODE_SESSION_MODE` | `build` | 当前会话模式：`build`（构建）/ `plan`（计划）/ `auto`（自动） |
-| `AICODE_REASONING_EFFORT` | `high` | 当前思考强度档位：`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` |
-| `AICODE_REFRESH_REASON` | `llm` | 本次面板刷新的触发原因：`session`（进入/切换会话，数据就绪后触发）、`llm`（LLM 请求返回后自动刷新）、`done`（AI 一轮任务完成后自动刷新，此时 `AICODE_AGENT_STATE` 为最终状态）、`manual`（手动点击刷新/错误重试）、`button`（卡片内刷新按钮触发） |
+| `HULICODE_AGENT_STATE` | `streaming` | 当前 Agent 工作状态：`idle`（空闲）/ `loading`（加载中）/ `streaming`（流式输出中）/ `result`（完成）/ `error`（出错） |
+| `HULICODE_SESSION_MODE` | `build` | 当前会话模式：`build`（构建）/ `plan`（计划）/ `auto`（自动） |
+| `HULICODE_REASONING_EFFORT` | `high` | 当前思考强度档位：`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` |
+| `HULICODE_REFRESH_REASON` | `llm` | 本次面板刷新的触发原因：`session`（进入/切换会话，数据就绪后触发）、`llm`（LLM 请求返回后自动刷新）、`done`（AI 一轮任务完成后自动刷新，此时 `HULICODE_AGENT_STATE` 为最终状态）、`manual`（手动点击刷新/错误重试）、`button`（卡片内刷新按钮触发） |
 
 ### 工作区变量
 
 | 环境变量名 | 示例值 | 说明 |
 | :--- | :--- | :--- |
-| `AICODE_WORKSPACE` | `/root/workspace` | 当前工作区在容器内的根路径，恒为 `~/workspace`（展开为 `/root/workspace`）；宿主真实路径不会传给脚本 |
-| `AICODE_WORKSPACE_NAME` | `my-app` | 工作区目录名 |
+| `HULICODE_WORKSPACE` | `/root/workspace` | 当前工作区在容器内的根路径，恒为 `~/workspace`（展开为 `/root/workspace`）；宿主真实路径不会传给脚本 |
+| `HULICODE_WORKSPACE_NAME` | `my-app` | 工作区目录名 |
 
 ### 供应商变量
 
 | 环境变量名 | 示例值 | 说明 |
 | :--- | :--- | :--- |
-| `AICODE_PROVIDER_NAME` | `OpenAI API` | 供应商名称 |
-| `AICODE_PROVIDER_TYPE` | `OPENAI` | 上游格式（OPENAI / ANTHROPIC / GEMINI） |
-| `AICODE_PROVIDER_API_KEY` | `sk-...` | 供应商 API Key |
-| `AICODE_PROVIDER_BASE_URL` | `https://api.openai.com/` | 当前 Key 使用的 Base URL（该 Key 配了自定义地址时用它，否则用供应商 Base URL） |
+| `HULICODE_PROVIDER_NAME` | `OpenAI API` | 供应商名称 |
+| `HULICODE_PROVIDER_TYPE` | `OPENAI` | 上游格式（OPENAI / ANTHROPIC / GEMINI） |
+| `HULICODE_PROVIDER_API_KEY` | `sk-...` | 供应商 API Key |
+| `HULICODE_PROVIDER_BASE_URL` | `https://api.openai.com/` | 当前 Key 使用的 Base URL（该 Key 配了自定义地址时用它，否则用供应商 Base URL） |
 
 #### 自定义脚本参数（面板 / DIY 脚本）
 
 在「供应商编辑 → 面板 (DIY)」中可配置任意数量的自定义脚本参数（Key-Value）。
-执行面板脚本时，每个参数会以 `AICODE_KEY_<KEY>` 的形式注入脚本环境变量：
+执行面板脚本时，每个参数会以 `HULICODE_KEY_<KEY>` 的形式注入脚本环境变量：
 
-- KEY 会规整为**大写**，仅保留字母、数字与下划线，例如 ACCOUNT_ID → AICODE_KEY_ACCOUNT_ID；
+- KEY 会规整为**大写**，仅保留字母、数字与下划线，例如 ACCOUNT_ID → HULICODE_KEY_ACCOUNT_ID；
 - 同名键不区分大小写，冲突时以后添加的为准；
 - 参数值支持引用当前供应商的配置占位符，避免敏感信息（如 API Key）重复填写。
 
@@ -107,7 +107,7 @@ AI 助手与开发者可以依据此规范，编写面板脚本（Python / Node 
 :::
 
 示例：配置参数 KEY=ACCOUNT_ID、VALUE=<span v-pre>{{PROVIDER_API_KEY}}</span>，脚本中将注入
-AICODE_KEY_ACCOUNT_ID=<当前 API Key>。
+HULICODE_KEY_ACCOUNT_ID=<当前 API Key>。
 
 
 ---
@@ -606,7 +606,7 @@ Adaptive Cards 使用语义色彩系统，确保在亮色模式（Light Mode）�
 ## 8. AI 助手编写面板脚本的设计建议
 
 1. **利用传入的环境变量**：
-   通过 `os.environ.get("AICODE_LAST_INPUT_TOKENS", "0")` 等读取每次单次请求的真实 Token 数据，无缝拼装出当次请求的 Token 消耗、缓存命中率或费用估算。
+   通过 `os.environ.get("HULICODE_LAST_INPUT_TOKENS", "0")` 等读取每次单次请求的真实 Token 数据，无缝拼装出当次请求的 Token 消耗、缓存命中率或费用估算。
 2. **信息分层**：
    - `compact` 保持单行精炼（如 `[🟢 正常] 5h: 80% | $18.42`）；
    - `body` 提供多列展开、账单细则与操作按钮。

@@ -1,18 +1,18 @@
 <template>
-  <div id="app" class="aicode-page" v-cloak>
+  <div id="app" class="hulicode-page" v-cloak>
     <div class="page-content">
-      <aicode-button variant="primary" :disabled="loading" @click="load">
+      <hulicode-button variant="primary" :disabled="loading" @click="load">
         {{ loading ? '读取中…' : '刷新项目信息' }}
-      </aicode-button>
+      </hulicode-button>
 
-      <aicode-group title="仓库状态">
+      <hulicode-group title="仓库状态">
         <pre class="output">{{ status || '尚无输出' }}</pre>
-      </aicode-group>
+      </hulicode-group>
 
-      <aicode-group title="跟踪的文件">
+      <hulicode-group title="跟踪的文件">
         <div class="hint" v-if="fileCount">{{ fileCount }} 个文件（最多显示 200 个）</div>
         <pre class="output">{{ files || '尚无输出' }}</pre>
-      </aicode-group>
+      </hulicode-group>
     </div>
   </div>
 </template>
@@ -45,8 +45,8 @@ export default defineComponent({
           if (self.loading) return;
           self.loading = true;
           Promise.all([
-            aicode.bash('git status --short --branch', { timeout: 30000 }),
-            aicode.bash('git ls-files | head -200', { timeout: 30000 })
+            hulicode.bash('git status --short --branch', { timeout: 30000 }),
+            hulicode.bash('git ls-files | head -200', { timeout: 30000 })
           ]).then(function (results) {
             self.status = (results[0] && results[0].output) || '（无输出）';
             var files = (results[1] && results[1].output) || '';
@@ -69,10 +69,10 @@ export default defineComponent({
     html, body { margin: 0; padding: 0; }
     [hidden], [v-cloak] { display: none !important; }
     body {
-      background: var(--aicode-page-bg);
-      color: var(--aicode-on-surface);
-      font-family: var(--aicode-font-sans);
-      font-size: calc(14px * var(--aicode-font-scale));
+      background: var(--hulicode-page-bg);
+      color: var(--hulicode-on-surface);
+      font-family: var(--hulicode-font-sans);
+      font-size: calc(14px * var(--hulicode-font-scale));
       line-height: 1.5;
     }
     .page-content {
@@ -90,14 +90,14 @@ export default defineComponent({
       white-space: pre-wrap;
       word-break: break-word;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: calc(12px * var(--aicode-font-scale));
-      color: var(--aicode-on-surface-variant);
+      font-size: calc(12px * var(--hulicode-font-scale));
+      color: var(--hulicode-on-surface-variant);
       max-height: 320px;
       overflow: auto;
     }
     .hint {
       padding: 0 16px 12px;
-      color: var(--aicode-on-surface-variant);
-      font-size: calc(13px * var(--aicode-font-scale));
+      color: var(--hulicode-on-surface-variant);
+      font-size: calc(13px * var(--hulicode-font-scale));
     }
 </style>

@@ -1,6 +1,6 @@
 # 功能总览
 
-第一次用 AiCode？跟着[快速上手](/guide/quick-start)完成第一条对话，或先看[视频教程](/guide/video-tutorials)。已经装好，按你要做的事找下面的教程。
+第一次用 HuliCode？跟着[快速上手](/guide/quick-start)完成第一条对话，或先看[视频教程](/guide/video-tutorials)。已经装好，按你要做的事找下面的教程。
 
 找不到某个入口时，先到[关于与更新](/guide/about)查看自己的 App 版本。「1.12.0 起」表示这个功能从 1.12.0 开始提供。
 

@@ -1,6 +1,6 @@
 # 插件三轴解耦架构与传输/清理设计
 
-> 本文档定义 AiCode 插件系统的下一代扩展架构：将 **执行后端（Execution Backend）**、**Agent 工作流（Agent Workflow）** 与 **会话源（Session Source）** 彻底拆分为三条正交能力轴，支持任意组合，并配套 **工作区双模式发现** 与 **二进制高速传输通道**，同时明确需要移除的旧版耦合 API。
+> 本文档定义 HuliCode 插件系统的下一代扩展架构：将 **执行后端（Execution Backend）**、**Agent 工作流（Agent Workflow）** 与 **会话源（Session Source）** 彻底拆分为三条正交能力轴，支持任意组合，并配套 **工作区双模式发现** 与 **二进制高速传输通道**，同时明确需要移除的旧版耦合 API。
 
 ---
 
@@ -9,12 +9,12 @@
 结合当前仓库实现，现有远程会话与插件适配存在以下结构性限制：
 
 1. **执行后端被写死为全局二元枚举**
-   - `ExecutionMode`（`app/src/main/java/com/aicode/feature/settings/data/repository/ExecutionModeRepository.kt`）仅有 `LOCAL_PROOT` 与 `REMOTE_SSH`。
-   - `DelegatingCommandEngine`、`DelegatingFileAccess`、`DelegatingTerminalSessionProvider` 仅在内置实现之间二选一；`ProjectAicodeRoot`、`SystemPromptProvider`、`FileChangeHub`、`GitRepository`、`PortForwardManager`、`McpManager` 等多处直接判断 `ExecutionMode.REMOTE_SSH`，插件无法作为第三种执行后端接入。
+   - `ExecutionMode`（`app/src/main/java/com/hulicode/feature/settings/data/repository/ExecutionModeRepository.kt`）仅有 `LOCAL_PROOT` 与 `REMOTE_SSH`。
+   - `DelegatingCommandEngine`、`DelegatingFileAccess`、`DelegatingTerminalSessionProvider` 仅在内置实现之间二选一；`ProjectHuliCodeRoot`、`SystemPromptProvider`、`FileChangeHub`、`GitRepository`、`PortForwardManager`、`McpManager` 等多处直接判断 `ExecutionMode.REMOTE_SSH`，插件无法作为第三种执行后端接入。
 2. **工作区发现假定单一父目录**
-   - `WorkspaceRepository`（`app/src/main/java/com/aicode/feature/workspace/data/repository/WorkspaceRepository.kt`）固定扫描本地 `filesDir/projects` 或远程 `remoteWorkspacePath` 子目录，无法原生承接分散在不同目录/主机上的外部工作区。
+   - `WorkspaceRepository`（`app/src/main/java/com/hulicode/feature/workspace/data/repository/WorkspaceRepository.kt`）固定扫描本地 `filesDir/projects` 或远程 `remoteWorkspacePath` 子目录，无法原生承接分散在不同目录/主机上的外部工作区。
 3. **远程 Agent 靠 OpenAI Gateway 与分叉运行器绕行**
-   - `PluginRemoteRunManager` 通过伪装成 OpenAI Provider 加自定义头（`X-AiCode-Session-Id` / `X-AiCode-Subscribe-Only` / `X-AiCode-Operation-Id`）驱动远端执行，遇工具调用直接报错 `REMOTE_TOOL_CALLS_NOT_SUPPORTED`，工具进度再另走 `PluginSessionEventBus` 拼补丁。
+   - `PluginRemoteRunManager` 通过伪装成 OpenAI Provider 加自定义头（`X-HuliCode-Session-Id` / `X-HuliCode-Subscribe-Only` / `X-HuliCode-Operation-Id`）驱动远端执行，遇工具调用直接报错 `REMOTE_TOOL_CALLS_NOT_SUPPORTED`，工具进度再另走 `PluginSessionEventBus` 拼补丁。
    - `AIAgentViewModel` 中存在 `session.executionMode == "remote"` 分叉与硬编码事件名 `ds-harness.session`，并绕开了 `AgentRunManager`（丢失进程级托管、排队、通知、Goal 循环、Room 持久化等通用能力）。
 4. **会话注册仅支持全量覆盖，且生命周期缺失**
    - `host.sessionSource.setSessions`（`PluginSessionHostService` / `PluginSessionRegistry`）每次只能全量替换列表，不支持增量新增/更新/删除，也缺乏删除、重命名、置顶等生命周期 handler。
@@ -71,7 +71,7 @@ data class BackendCapabilities(
 ```
 
 各模块不再判断 `executionModeHolder.currentMode() == ExecutionMode.REMOTE_SSH`，改为读取当前激活后端的 `capabilities`：
-- `ProjectAicodeRoot`：按 `projectConfigLocation` 决定项目级 `.aicode` 放在工作区目录还是 `filesDir/aicode/projects/<key>`。
+- `ProjectHuliCodeRoot`：按 `projectConfigLocation` 决定项目级 `.hulicode` 放在工作区目录还是 `filesDir/hulicode/projects/<key>`。
 - `SystemPromptProvider`：向后端查询环境描述文案与缓存隔离键 `environmentKey`（不再写死 `"local"` / `"remote:..."`）。
 - `FileChangeHub` / `GitRepository` / `PortForwardManager`：按 `fileWatch` / `command` / `portForward` 能力决定是否启用，不按枚举类型分支。
 
@@ -236,8 +236,8 @@ export interface WorkspaceItem {
 保持对轻量插件（只用普通 tools / hooks / uiEntries）的**完全零成本兼容**，为高时效性插件引入独立的二进制高速通道：
 
 #### 1) 传输介质：Unix Domain Socket（`AF_UNIX`）
-- 宿主在 App 私有目录创建 `LocalServerSocket`（或按插件会话创建 socket 文件），路径通过环境变量（如 `AICODE_IPC_SOCKET`）注入进程。
-- PRoot 容器默认已绑定挂载 `.aicode` 相关私有路径，容器内 Node.js（`net.connect({ path })`）与 Python（`socket.AF_UNIX`）均可零依赖直连，无需 TCP 端口协商，也不受网络防火墙影响。
+- 宿主在 App 私有目录创建 `LocalServerSocket`（或按插件会话创建 socket 文件），路径通过环境变量（如 `HULICODE_IPC_SOCKET`）注入进程。
+- PRoot 容器默认已绑定挂载 `.hulicode` 相关私有路径，容器内 Node.js（`net.connect({ path })`）与 Python（`socket.AF_UNIX`）均可零依赖直连，无需 TCP 端口协商，也不受网络防火墙影响。
 
 #### 2) 紧凑二进制多路复用帧格式
 所有高吞吐请求（`fs.*`、`exec.stream`、`pty.*`、`workflow` 流事件）走统一帧格式，**元信息与原始二进制载荷分离**：
@@ -290,8 +290,8 @@ export interface WorkspaceItem {
 | `plugins/schema/plugin.schema.json` | 移除 `contributes.sessionSources` 定义 |
 | `plugins/sdk/types/host.d.ts` | 移除 `SessionSourceSession`（含 `executionMode?: 'remote'`）、`SessionSourceMessage`、`SessionSourcePage`、`SessionSourceEvent` 以及 `HostMethodMap` 中 6 个 `host.sessionSource.*` 方法与 `SESSION_SOURCE_*` 错误码 |
 | `plugins/sdk/src/index.ts` | 移除 `export const sessionSource` |
-| `plugins/sdk/types/aicode.d.ts` | 移除 `sessionSource` 接口声明 |
-| `app/src/main/assets/plugin-ui/aicode.js` | 移除 `sessionSource` 方法代理 |
+| `plugins/sdk/types/hulicode.d.ts` | 移除 `sessionSource` 接口声明 |
+| `app/src/main/assets/plugin-ui/hulicode.js` | 移除 `sessionSource` 方法代理 |
 
 > 清理上述 SDK 与桥接后，按仓库规范运行对账脚本验证一致性：
 > `npm --prefix plugins run check:host-methods`、`check:page-bridge`、`check:manifests`、`typecheck:plugins` 以及 `node scripts/test-plugin-sdk.cjs`。

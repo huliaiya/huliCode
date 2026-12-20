@@ -9,7 +9,7 @@
     <div class="container site-nav__inner">
       <a href="#top" class="site-nav__brand" @click="closeMenu()">
         <img src="/assets/logo.png" :alt="copy.site.nav.logoAlt" class="site-nav__logo" />
-        <span>AiCode</span>
+        <span>HuliCode</span>
       </a>
 
       <nav id="site-navigation" class="site-nav__links" :class="{ 'is-open': menuOpen }" :aria-label="copy.site.nav.label">
@@ -60,7 +60,7 @@
           <i :class="theme === 'dark' ? 'ri-sun-line' : 'ri-moon-line'" aria-hidden="true"></i>
         </button>
         <a
-          href="https://github.com/jieapi/aicode"
+          href="https://github.com/jieapi/hulicode"
           target="_blank"
           rel="noopener noreferrer"
           class="nav-icon-btn"
@@ -102,8 +102,8 @@ const links = computed(() => [
   { label: copy.value.site.nav.links.features, href: "#features" },
   { label: copy.value.site.nav.links.download, href: "#download" },
   { label: copy.value.site.nav.links.sponsors, href: "#sponsors" },
-  { label: copy.value.site.nav.links.docs, href: "https://aicode.murk.top", external: true },
-  { label: copy.value.site.nav.links.changelog, href: "https://github.com/jieapi/aicode/releases", external: true }
+  { label: copy.value.site.nav.links.docs, href: "https://hulicode.murk.top", external: true },
+  { label: copy.value.site.nav.links.changelog, href: "https://github.com/jieapi/hulicode/releases", external: true }
 ]);
 
 function navigateLocale(event) {

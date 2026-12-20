@@ -9,7 +9,7 @@
   },
   "version": "1.1.4",
   "publisher": "demo",
-  "repository": "https://github.com/jieapi/AiCode",
+  "repository": "https://github.com/jieapi/HuliCode",
   "description": {
     "default": "Resident demo plugin: connects enabled SSH servers at app startup and exposes status/exec tools to the AI.",
     "zh-CN": "常驻示例插件：App 启动时连接启用的 SSH 服务器，并向 AI 提供状态查看与远程命令工具。"

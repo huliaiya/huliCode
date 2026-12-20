@@ -119,11 +119,11 @@ const buttonsDisabled = computed(
 );
 
 function post(payload: OverlayPayload): Promise<void> {
-  return aicode.overlay.postMessage(payload as unknown as JsonValue);
+  return hulicode.overlay.postMessage(payload as unknown as JsonValue);
 }
 
 function updateDragRegion(): Promise<void> {
-  return aicode.overlay.setDragRegion({
+  return hulicode.overlay.setDragRegion({
     left: 0,
     top: 0,
     width: expanded.value ? PANEL_WIDTH - 48 : BALL_SIZE,
@@ -141,7 +141,7 @@ async function setExpanded(value: boolean): Promise<void> {
   try {
     await updateDragRegion();
     if (seq !== transitionSeq) return;
-    await aicode.overlay.resize(value ? PANEL_WIDTH : BALL_SIZE, value ? PANEL_HEIGHT : BALL_SIZE, {
+    await hulicode.overlay.resize(value ? PANEL_WIDTH : BALL_SIZE, value ? PANEL_HEIGHT : BALL_SIZE, {
       animate: !reducedMotion,
       x: !value && ballAnchor ? ballAnchor.x : undefined,
       y: !value && ballAnchor ? ballAnchor.y : undefined
@@ -235,12 +235,12 @@ function handleMessage(rawMessage: OverlayMessage): void {
 }
 
 onMounted(async () => {
-  offMessage = aicode.overlay.onMessage(handleMessage);
+  offMessage = hulicode.overlay.onMessage(handleMessage);
   try {
-    const self = await aicode.overlay.self();
+    const self = await hulicode.overlay.self();
     foreground.value = self.foreground === true;
     ballAnchor = { x: self.x, y: self.y };
-    await aicode.overlay.resize(BALL_SIZE, BALL_SIZE);
+    await hulicode.overlay.resize(BALL_SIZE, BALL_SIZE);
     await updateDragRegion();
     initialized.value = true;
     if (request.value && !foreground.value) void setExpanded(true);

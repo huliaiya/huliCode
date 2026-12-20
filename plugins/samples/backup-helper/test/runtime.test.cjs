@@ -24,7 +24,7 @@ function loadRuntime(seed) {
   let seq = 0;
   const pending = new Map();
   const files = new Map();
-  const dirs = new Set(['/data', '/data/backup-export', '/data/backup-import', '/home', '/home/.aicode', '/workspace']);
+  const dirs = new Set(['/data', '/data/backup-export', '/data/backup-import', '/home', '/home/.hulicode', '/workspace']);
 
   const ensureParents = (file) => {
     let dir = file.slice(0, file.lastIndexOf('/'));
@@ -155,14 +155,14 @@ function loadRuntime(seed) {
 
 function seed() {
   return {
-    '/home/.aicode/memory/global.md': '# Global memory\n',
-    '/home/.aicode/skills/demo/SKILL.md': '---\nname: demo\n---\nDemo skill\n',
-    '/home/.aicode/agents/reviewer.md': '---\nname: reviewer\n---\n',
-    '/home/.aicode/mcp.json': '{"mcpServers":{"global":{}}}\n',
-    '/workspace/.aicode/memory/project.md': '# Project memory\n',
-    '/workspace/.aicode/skills/proj/SKILL.md': '---\nname: proj\n---\n',
-    '/workspace/.aicode/agents/helper.md': '---\nname: helper\n---\n',
-    '/workspace/.aicode/mcp.json': '{"mcpServers":{"project":{}}}\n'
+    '/home/.hulicode/memory/global.md': '# Global memory\n',
+    '/home/.hulicode/skills/demo/SKILL.md': '---\nname: demo\n---\nDemo skill\n',
+    '/home/.hulicode/agents/reviewer.md': '---\nname: reviewer\n---\n',
+    '/home/.hulicode/mcp.json': '{"mcpServers":{"global":{}}}\n',
+    '/workspace/.hulicode/memory/project.md': '# Project memory\n',
+    '/workspace/.hulicode/skills/proj/SKILL.md': '---\nname: proj\n---\n',
+    '/workspace/.hulicode/agents/helper.md': '---\nname: helper\n---\n',
+    '/workspace/.hulicode/mcp.json': '{"mcpServers":{"project":{}}}\n'
   };
 }
 
@@ -175,8 +175,8 @@ test('export before hook writes staging data and a manifest', async () => {
   assert.equal(manifest.version, 1);
   assert.ok(manifest.files.some((file) => file.scope === 'global' && file.path === 'memory/global.md'));
   assert.ok(manifest.files.some((file) => file.scope === 'global' && file.path === 'mcp.json'));
-  assert.ok(manifest.files.some((file) => file.scope === 'project' && file.path === '.aicode/skills/proj/SKILL.md'));
-  assert.ok(manifest.files.some((file) => file.scope === 'project' && file.path === '.aicode/mcp.json'));
+  assert.ok(manifest.files.some((file) => file.scope === 'project' && file.path === '.hulicode/skills/proj/SKILL.md'));
+  assert.ok(manifest.files.some((file) => file.scope === 'project' && file.path === '.hulicode/mcp.json'));
   assert.equal(
     env.files.get('/data/backup-export/global/memory/global.md').toString('utf8'),
     '# Global memory\n'
@@ -188,9 +188,9 @@ test('import hook restores from the archive section but leaves host-restored MCP
   await env.invoke('hooks.onExportBefore', {dir: 'data://backup-export'});
   env.copySection('/data/backup-export', '/data/backup-import');
 
-  env.files.set('/home/.aicode/memory/global.md', Buffer.from('changed'));
-  env.files.set('/workspace/.aicode/skills/proj/SKILL.md', Buffer.from('changed'));
-  env.files.set('/home/.aicode/mcp.json', Buffer.from('host-restored'));
+  env.files.set('/home/.hulicode/memory/global.md', Buffer.from('changed'));
+  env.files.set('/workspace/.hulicode/skills/proj/SKILL.md', Buffer.from('changed'));
+  env.files.set('/home/.hulicode/mcp.json', Buffer.from('host-restored'));
 
   const result = await env.invoke('hooks.onImport', {
     dir: 'data://backup-import',
@@ -198,9 +198,9 @@ test('import hook restores from the archive section but leaves host-restored MCP
   });
 
   assert.ok(result.logs.some((line) => line.includes('restored')));
-  assert.equal(env.files.get('/home/.aicode/memory/global.md').toString('utf8'), '# Global memory\n');
-  assert.equal(env.files.get('/workspace/.aicode/skills/proj/SKILL.md').toString('utf8'), '---\nname: proj\n---\n');
-  assert.equal(env.files.get('/home/.aicode/mcp.json').toString('utf8'), 'host-restored');
+  assert.equal(env.files.get('/home/.hulicode/memory/global.md').toString('utf8'), '# Global memory\n');
+  assert.equal(env.files.get('/workspace/.hulicode/skills/proj/SKILL.md').toString('utf8'), '---\nname: proj\n---\n');
+  assert.equal(env.files.get('/home/.hulicode/mcp.json').toString('utf8'), 'host-restored');
 });
 
 test('import falls back to scanning the section when the manifest is missing', async () => {
@@ -208,8 +208,8 @@ test('import falls back to scanning the section when the manifest is missing', a
   await env.invoke('hooks.onExportBefore', {dir: 'data://backup-export'});
   env.copySection('/data/backup-export', '/data/backup-import');
   env.files.delete('/data/backup-import/manifest.json');
-  env.files.set('/home/.aicode/memory/global.md', Buffer.from('changed'));
-  env.files.set('/home/.aicode/mcp.json', Buffer.from('changed'));
+  env.files.set('/home/.hulicode/memory/global.md', Buffer.from('changed'));
+  env.files.set('/home/.hulicode/mcp.json', Buffer.from('changed'));
 
   const result = await env.invoke('hooks.onImport', {
     dir: 'data://backup-import',
@@ -217,6 +217,6 @@ test('import falls back to scanning the section when the manifest is missing', a
   });
 
   assert.ok(result.logs.some((line) => line.includes('restored')));
-  assert.equal(env.files.get('/home/.aicode/memory/global.md').toString('utf8'), '# Global memory\n');
-  assert.equal(env.files.get('/home/.aicode/mcp.json').toString('utf8'), '{"mcpServers":{"global":{}}}\n');
+  assert.equal(env.files.get('/home/.hulicode/memory/global.md').toString('utf8'), '# Global memory\n');
+  assert.equal(env.files.get('/home/.hulicode/mcp.json').toString('utf8'), '{"mcpServers":{"global":{}}}\n');
 });

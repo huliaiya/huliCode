@@ -21,7 +21,7 @@ Shizuku 用于执行 Android 系统命令，需要插件级独立授权；插件
 页面调用：
 
 ```ts
-const result = await aicode.shizuku.exec('settings get global airplane_mode_on', {timeout: 30});
+const result = await hulicode.shizuku.exec('settings get global airplane_mode_on', {timeout: 30});
 ```
 
 进程调用：
@@ -39,7 +39,7 @@ const result = await hostCall('host.shizuku.exec', {
 
 ## 插件提供商
 
-提供商由插件在运行时动态注册，不需要写进 `plugin.json`。插件启动本机服务或拿到上游地址后，调用 `host.providers.register`（页面用 `aicode.providers.register`）登记格式、地址与新端点选项；宿主据此创建「设置 → 提供商」中的普通条目，并复用现有上游适配器。
+提供商由插件在运行时动态注册，不需要写进 `plugin.json`。插件启动本机服务或拿到上游地址后，调用 `host.providers.register`（页面用 `hulicode.providers.register`）登记格式、地址与新端点选项；宿主据此创建「设置 → 提供商」中的普通条目，并复用现有上游适配器。
 
 ```ts
 await hostCall('host.providers.register', {
@@ -69,7 +69,7 @@ await hostCall('host.providers.register', {
 - 服务未就绪时请求直接失败，不会回退到其他渠道。
 - 插件停用或卸载时，其注册的条目一并删除。
 
-清单中不要内嵌上游密钥。凭据可由使用者在提供商条目中填写，或由插件通过加密存储维护。插件 provider 的请求会自动携带 `X-AiCode-Session-Id` 请求头，值为当前 App 会话 ID，插件网关可用它把请求路由到对应会话。
+清单中不要内嵌上游密钥。凭据可由使用者在提供商条目中填写，或由插件通过加密存储维护。插件 provider 的请求会自动携带 `X-HuliCode-Session-Id` 请求头，值为当前 App 会话 ID，插件网关可用它把请求路由到对应会话。
 
 同一局部 ID 再次注册只刷新路由字段（格式、地址、新端点开关），保留使用者改过的名称、模型、Key 与代理配置；本机服务端口变化时也可调用 `setBaseUrl` 单独更新地址。
 
@@ -79,33 +79,33 @@ await hostCall('host.providers.register', {
 
 | 页面调用 | 进程调用 | 作用 |
 | --- | --- | --- |
-| `aicode.providers.register(providerId, options)` | `host.providers.register({providerId, name, format, baseUrl, options?})` | 注册或更新提供商；返回 `{providerId, format, baseUrl, useResponseApi, useResponseWebSocket, created}` |
-| `aicode.providers.unregister(providerId)` | `host.providers.unregister({providerId})` | 注销提供商；不存在时 `removed: false` |
-| `aicode.providers.setBaseUrl(providerId, baseUrl)` | `host.providers.setBaseUrl({providerId, baseUrl})` | 单独更新服务地址 |
-| `aicode.providers.listModels(providerId)` | `host.providers.listModels({providerId})` | 读取配置，返回 `{providerId, models, selectedModel}`，不访问上游 |
-| `aicode.providers.addModel(providerId, model, options?)` | `host.providers.addModel({providerId, model, ...options})` | 追加模型；重复添加视为成功，尚无选中模型时自动选中它 |
-| `aicode.providers.deleteModel(providerId, model)` | `host.providers.deleteModel({providerId, model})` | 返回 `{providerId, model, models, selectedModel, removed}`；不存在时 `removed: false`，删除选中模型时回退到剩余模型 |
-| `aicode.providers.setModelContext(providerId, model, contextTokens)` | `host.providers.setModelContext({providerId, model, contextTokens})` | 写入模型上下文窗口 |
-| `aicode.providers.setApiKey(providerId, apiKey)` | `host.providers.setApiKey({providerId, apiKey})` | 设置单 Key；空串清除，值不回显 |
+| `hulicode.providers.register(providerId, options)` | `host.providers.register({providerId, name, format, baseUrl, options?})` | 注册或更新提供商；返回 `{providerId, format, baseUrl, useResponseApi, useResponseWebSocket, created}` |
+| `hulicode.providers.unregister(providerId)` | `host.providers.unregister({providerId})` | 注销提供商；不存在时 `removed: false` |
+| `hulicode.providers.setBaseUrl(providerId, baseUrl)` | `host.providers.setBaseUrl({providerId, baseUrl})` | 单独更新服务地址 |
+| `hulicode.providers.listModels(providerId)` | `host.providers.listModels({providerId})` | 读取配置，返回 `{providerId, models, selectedModel}`，不访问上游 |
+| `hulicode.providers.addModel(providerId, model, options?)` | `host.providers.addModel({providerId, model, ...options})` | 追加模型；重复添加视为成功，尚无选中模型时自动选中它 |
+| `hulicode.providers.deleteModel(providerId, model)` | `host.providers.deleteModel({providerId, model})` | 返回 `{providerId, model, models, selectedModel, removed}`；不存在时 `removed: false`，删除选中模型时回退到剩余模型 |
+| `hulicode.providers.setModelContext(providerId, model, contextTokens)` | `host.providers.setModelContext({providerId, model, contextTokens})` | 写入模型上下文窗口 |
+| `hulicode.providers.setApiKey(providerId, apiKey)` | `host.providers.setApiKey({providerId, apiKey})` | 设置单 Key；空串清除，值不回显 |
 
 服务启动后可在页面同步配置：
 
 ```ts
-await aicode.providers.register('gateway', {
+await hulicode.providers.register('gateway', {
   name: 'Local Gateway',
   format: 'openai',
   baseUrl: 'http://127.0.0.1:18080/v1'
 });
-await aicode.providers.addModel('gateway', 'local-model', {
+await hulicode.providers.addModel('gateway', 'local-model', {
   contextTokens: 32768,
   supportsTools: true,
   supportsVision: true,
   inputCostUsdPerM: 0,
   outputCostUsdPerM: 0
 });
-const token = (await aicode.secrets.get('gateway-token')).value;
-await aicode.providers.setApiKey('gateway', token);
-const {models, selectedModel} = await aicode.providers.listModels('gateway');
+const token = (await hulicode.secrets.get('gateway-token')).value;
+await hulicode.providers.setApiKey('gateway', token);
+const {models, selectedModel} = await hulicode.providers.listModels('gateway');
 ```
 
 进程中通过 SDK 调用对应的 `host.providers.*`，参数统一放入对象：

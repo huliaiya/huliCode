@@ -1,8 +1,8 @@
 {
-  "name": "aicode-plugin-template",
+  "name": "hulicode-plugin-template",
   "private": true,
   "version": "0.1.0",
-  "description": "AiCode plugin starter",
+  "description": "HuliCode plugin starter",
   "scripts": {
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",

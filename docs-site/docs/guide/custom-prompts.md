@@ -1,9 +1,9 @@
 # 自定义提示词
 
-AiCode 的系统提示词由按编号排列的 Markdown 片段组成。默认片段随 App 内置、升级时更新；你只需要把想改或想新增的片段放进 `prompts.custom/`，就能覆盖或扩展，不用修改 App 本体。
+HuliCode 的系统提示词由按编号排列的 Markdown 片段组成。默认片段随 App 内置、升级时更新；你只需要把想改或想新增的片段放进 `prompts.custom/`，就能覆盖或扩展，不用修改 App 本体。
 
 ::: tip v1.12.0 起
-`<两位数字>-<名称>.md` 命名、按编号新增片段、`.no-builtin` 完全禁用和 <span v-pre>`{{AICODE_*}}`</span> 变量从 v1.12.0 起支持。更早的版本只能放与默认片段完全同名的文件来覆盖，不支持按数字新增、`.no-builtin` 与变量。
+`<两位数字>-<名称>.md` 命名、按编号新增片段、`.no-builtin` 完全禁用和 <span v-pre>`{{HULICODE_*}}`</span> 变量从 v1.12.0 起支持。更早的版本只能放与默认片段完全同名的文件来覆盖，不支持按数字新增、`.no-builtin` 与变量。
 :::
 
 ## 在 App 里修改
@@ -29,16 +29,16 @@ AiCode 的系统提示词由按编号排列的 Markdown 片段组成。默认片
 
 ## 用文件覆盖或新增
 
-文件放在 App 的 AI 配置目录 `~/.aicode/` 下：
+文件放在 App 的 AI 配置目录 `~/.hulicode/` 下：
 
-- **全局**：`~/.aicode/prompts.custom/`，所有项目共享；本地模式下对应容器内的 `/root/.aicode/prompts.custom/`。
-- **项目级**：`<工作区>/.aicode/prompts.custom/`，只对当前工作区生效；本地工作区可随项目提交到 git。远程工作区的项目级覆盖保存在手机端。
+- **全局**：`~/.hulicode/prompts.custom/`，所有项目共享；本地模式下对应容器内的 `/root/.hulicode/prompts.custom/`。
+- **项目级**：`<工作区>/.hulicode/prompts.custom/`，只对当前工作区生效；本地工作区可随项目提交到 git。远程工作区的项目级覆盖保存在手机端。
 
 ::: warning 远程模式下提示词文件仍在手机端
-`prompts.custom/` 由 App 从本机配置目录读取，不会写到 SSH 服务器。在服务器上修改 `~/.aicode/prompts.custom/` 不会影响 AiCode 的提示词；请用「设置 → 提示词」编辑。
+`prompts.custom/` 由 App 从本机配置目录读取，不会写到 SSH 服务器。在服务器上修改 `~/.hulicode/prompts.custom/` 不会影响 HuliCode 的提示词；请用「设置 → 提示词」编辑。
 :::
 
-本地模式下，还可以在终端里用 `vi` / `nano` 直接编辑 `~/.aicode/prompts.custom/`，或让 AI 代写；也可以用文件管理器访问 App 私有目录，见[工作区文件在手机上的位置](/guide/files#工作区文件在手机上的位置)。
+本地模式下，还可以在终端里用 `vi` / `nano` 直接编辑 `~/.hulicode/prompts.custom/`，或让 AI 代写；也可以用文件管理器访问 App 私有目录，见[工作区文件在手机上的位置](/guide/files#工作区文件在手机上的位置)。
 
 ### 命名与优先级
 
@@ -53,7 +53,7 @@ AiCode 的系统提示词由按编号排列的 Markdown 片段组成。默认片
 一个最小目录示例：
 
 ```
-~/.aicode/prompts.custom/
+~/.hulicode/prompts.custom/
 ├── 25-额外要求.md        # 新增，排在 20 与 30 之间
 ├── 50-我的安全规则.md    # 覆盖内置 50-safety.md
 └── agent/
@@ -71,7 +71,7 @@ AiCode 的系统提示词由按编号排列的 Markdown 片段组成。默认片
 - 只作用于主代理；子代理仍按各自定义注入内置片段。
 - `prompts.custom/` 里没有可识别的数字片段时，主代理的系统提示词会为空。
 
-这个开关等价于在全局目录 `~/.aicode/prompts.custom/` 下放一个 `.no-builtin` 文件（存在即生效）。也可以在 App 里随时关掉。
+这个开关等价于在全局目录 `~/.hulicode/prompts.custom/` 下放一个 `.no-builtin` 文件（存在即生效）。也可以在 App 里随时关掉。
 
 ::: danger 这是「完全接管」
 启用后 AI 的行事规则完全由你写的片段决定，务必自备身份、工具说明和安全边界，否则 AI 会缺少必要上下文。重置编号片段不会自动关闭这个开关。
@@ -83,12 +83,12 @@ AiCode 的系统提示词由按编号排列的 Markdown 片段组成。默认片
 
 ::: v-pre
 
-- `{{AICODE_SKILLS}}` / `{{AICODE_SUBAGENTS}}`：可用技能 / 子代理列表。
-- `{{AICODE_MEMORY_GLOBAL}}` / `{{AICODE_MEMORY_PROJECT}}`：全局 / 项目记忆。
-- `{{AICODE_PROJECT_RULES_GLOBAL}}` / `{{AICODE_PROJECT_RULES_PROJECT}}`：全局 / 工作区项目规则。
-- `{{AICODE_WORKSPACE}}` / `{{AICODE_ENVIRONMENT}}` / `{{AICODE_DATE}}`：项目根目录 / 运行环境 / 当前日期。
-- `{{AICODE_PROJECT_RULES}}`：等价于 `{{AICODE_PROJECT_RULES_PROJECT}}`，为兼容旧片段保留。
-- `{{AICODE_SUBAGENT_NAME}}`：当前子代理名称，仅在子代理提示词里有值。
+- `{{HULICODE_SKILLS}}` / `{{HULICODE_SUBAGENTS}}`：可用技能 / 子代理列表。
+- `{{HULICODE_MEMORY_GLOBAL}}` / `{{HULICODE_MEMORY_PROJECT}}`：全局 / 项目记忆。
+- `{{HULICODE_PROJECT_RULES_GLOBAL}}` / `{{HULICODE_PROJECT_RULES_PROJECT}}`：全局 / 工作区项目规则。
+- `{{HULICODE_WORKSPACE}}` / `{{HULICODE_ENVIRONMENT}}` / `{{HULICODE_DATE}}`：项目根目录 / 运行环境 / 当前日期。
+- `{{HULICODE_PROJECT_RULES}}`：等价于 `{{HULICODE_PROJECT_RULES_PROJECT}}`，为兼容旧片段保留。
+- `{{HULICODE_SUBAGENT_NAME}}`：当前子代理名称，仅在子代理提示词里有值。
 :::
 
 变量只替换为纯数据（列表行、文件正文、路径、日期），「可用技能：」这类标题和引导语要自己写在片段里。更多占位符和默认排版，可以在提示词列表里打开 `99-runtime-context.md` 和 `agent/` 下的内置片段查看。
@@ -97,8 +97,8 @@ AiCode 的系统提示词由按编号排列的 Markdown 片段组成。默认片
 
 ## 升级与恢复
 
-- `~/.aicode/prompts/` 每次启动都会被内置版本覆盖，所以默认提示词会随 App 升级自动更新；**不要直接修改这个目录**。
-- `~/.aicode/prompts.custom/` 不会被 App 自动写入或删除，自定义在升级后完整保留。
+- `~/.hulicode/prompts/` 每次启动都会被内置版本覆盖，所以默认提示词会随 App 升级自动更新；**不要直接修改这个目录**。
+- `~/.hulicode/prompts.custom/` 不会被 App 自动写入或删除，自定义在升级后完整保留。
 - 如果你覆盖了 `60-tools-and-paths.md` 这类会随工具变更而更新的片段，升级后不会自动获得新版工具说明。需要时手动同步，或删掉自定义版本让默认版本重新生效。
 - **恢复单个片段**：左滑删除对应覆盖，或直接删掉 `prompts.custom/` 里的那个文件。`agent/` 下的按需覆盖需要手动删除。
 - **恢复所有编号片段**：用右上角「重置自定义提示词」。它会清空项目层和全局层的编号片段，但保留 `agent/` 覆盖和「完全禁用内置提示词」开关。

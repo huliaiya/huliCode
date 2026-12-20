@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="chat_perm_plugin_source">插件请求：%1$s（%2$s）</string>
-    <string name="app_name">AiCode</string>
+    <string name="app_name">HuliCode</string>
     <string name="common_tool_missing_argument">缺少参数：%1$s。</string>
     <string name="plan_mode_invalid_action">无效的 action：%1$s。支持 enter 或 exit。</string>
     <string name="plan_mode_already_active">当前已处于 PLAN（计划）模式。</string>
@@ -384,13 +384,13 @@
     <string name="provider_test_resp_body">响应体</string>
     <string name="provider_test_error_detail">错误堆栈</string>
     <string name="provider_dashboard_test_failed">执行失败</string>
-    <string name="provider_dashboard_no_scripts">~/.aicode/scripts 目录下暂无脚本</string>
+    <string name="provider_dashboard_no_scripts">~/.hulicode/scripts 目录下暂无脚本</string>
     <string name="provider_dashboard_select_title">选择面板脚本</string>
     <string name="provider_dashboard_clear_script">不使用面板脚本 (清空)</string>
     <string name="provider_dashboard_loading">正在加载面板…</string>
     <string name="provider_dashboard_raw_output">原始输出</string>
     <string name="provider_script_params_title">脚本参数</string>
-    <string name="provider_script_params_desc">以 AICODE_KEY_&lt;KEY&gt; 注入面板脚本环境变量</string>
+    <string name="provider_script_params_desc">以 HULICODE_KEY_&lt;KEY&gt; 注入面板脚本环境变量</string>
     <string name="provider_script_params_empty">暂无参数，点击下方添加</string>
     <string name="provider_script_param_key">参数名 (KEY)</string>
     <string name="provider_script_param_key_hint">例如 ACCOUNT_ID</string>
@@ -532,7 +532,7 @@
     <string name="credential_auto_inject_title">自动注入凭证</string>
     <string name="credential_auto_inject_hint">把应用中保存的 git 凭据同步到远程服务器，仅对当前工作区根目录下的仓库生效，不影响服务器其它目录下的仓库</string>
     <string name="credential_auto_inject_prompt_title">自动注入 git 凭证？</string>
-    <string name="credential_auto_inject_prompt_body">是否让 AiCode 把应用中保存的 git 凭据同步到该远程服务器？仅对当前工作区根目录下的仓库生效，不会改动服务器的全局 git 配置。</string>
+    <string name="credential_auto_inject_prompt_body">是否让 HuliCode 把应用中保存的 git 凭据同步到该远程服务器？仅对当前工作区根目录下的仓库生效，不会改动服务器的全局 git 配置。</string>
     <string name="credential_auto_inject_enable">开启</string>
     <string name="common_rename">重命名</string>
     <string name="common_hide">隐藏</string>
@@ -682,7 +682,7 @@
     <!-- About -->
     <string name="about_version">版本</string>
     <string name="about_github_repo">GitHub 仓库</string>
-    <string name="about_star_prompt">支持 AiCode</string>
+    <string name="about_star_prompt">支持 HuliCode</string>
     <string name="about_star_prompt_desc">在 GitHub 为项目点亮 Star</string>
     <string name="about_license">开源许可证</string>
     <string name="about_description">Android 上的通用 AI Coding Agent · Linux 开发环境 · 支持本地与远程 SSH</string>
@@ -722,8 +722,8 @@
     <string name="sponsor_open_link">打开链接</string>
 
     <!-- Star Prompt -->
-    <string name="star_prompt_title">喜欢 AiCode 吗？</string>
-    <string name="star_prompt_message">AiCode 完全开源免费。如果它帮到了你的日常开发，欢迎去 GitHub 点个 Star 支持，让更多开发者看到这个项目。</string>
+    <string name="star_prompt_title">喜欢 HuliCode 吗？</string>
+    <string name="star_prompt_message">HuliCode 完全开源免费。如果它帮到了你的日常开发，欢迎去 GitHub 点个 Star 支持，让更多开发者看到这个项目。</string>
     <string name="star_prompt_action_star">前往 GitHub 点 Star</string>
     <string name="star_prompt_action_later">下次一定</string>
     <string name="star_prompt_action_dismiss">不再提示</string>
@@ -743,7 +743,7 @@
     <string name="about_update_verify_not_newer">安装包版本不高于当前版本</string>
     <string name="about_update_install_failed">没有可用的安装程序</string>
 
-    <string name="agreement_title">欢迎使用 AiCode</string>
+    <string name="agreement_title">欢迎使用 HuliCode</string>
     <string name="agreement_terms">用户协议</string>
     <string name="agreement_privacy">隐私政策</string>
     <string name="agreement_notice_prefix">使用前，请阅读并同意</string>
@@ -753,8 +753,8 @@
     <string name="agreement_notice_suffix">，了解使用规则与数据处理方式。\n\n点击“同意并继续”表示你已阅读并同意上述两份文件。</string>
     <string name="agreement_accept">同意并继续</string>
     <string name="agreement_decline">不同意</string>
-    <string name="agreement_terms_url">https://aicode.murk.top/terms</string>
-    <string name="agreement_privacy_url">https://aicode.murk.top/privacy</string>
+    <string name="agreement_terms_url">https://hulicode.murk.top/terms</string>
+    <string name="agreement_privacy_url">https://hulicode.murk.top/privacy</string>
 
     <!-- Ask User Question -->
     <string name="ask_confirm_title">AI 需要你的确认</string>
@@ -1367,7 +1367,7 @@
     <string name="credential_device_waiting_desc">完成授权后将自动绑定并保存凭据</string>
     <string name="credential_device_success_title">授权成功</string>
     <string name="credential_device_success">已成功关联账号 %1$s 并保存凭据</string>
-    <string name="credential_device_install_required">已登录为 %1$s。还需把 AiCode 安装到你的仓库，之后才能推送/拉取代码。</string>
+    <string name="credential_device_install_required">已登录为 %1$s。还需把 HuliCode 安装到你的仓库，之后才能推送/拉取代码。</string>
     <string name="credential_device_install_now">去安装</string>
     <string name="credential_device_install_later">稍后</string>
     <string name="credential_device_failed_title">授权未能完成</string>
@@ -1745,7 +1745,7 @@
     <!-- Subagent Settings -->
     <string name="settings_subagents">子代理</string>
     <string name="subagents_empty">还没有自定义子代理</string>
-    <string name="subagents_empty_hint">点右上角「+」新建一个，或把 agent 的 .md 定义放进 ~/.aicode/agents/</string>
+    <string name="subagents_empty_hint">点右上角「+」新建一个，或把 agent 的 .md 定义放进 ~/.hulicode/agents/</string>
     <string name="subagents_no_project">当前项目暂无子代理</string>
     <string name="subagents_no_global">暂无全局子代理</string>
     <string name="subagents_delete_confirm_title">删除子代理</string>
@@ -2235,7 +2235,7 @@
     <string name="crash_restart">重启应用</string>
     <string name="crash_exit">退出应用</string>
     <string name="crash_log_hint">完整日志文件位置：%1$s</string>
-    <string name="crash_report_title">AiCode 崩溃报告</string>
+    <string name="crash_report_title">HuliCode 崩溃报告</string>
     <string name="crash_report_time">时间：%1$s</string>
     <string name="crash_report_version">版本：%1$s</string>
     <string name="crash_report_device">设备：%1$s</string>
@@ -2460,7 +2460,7 @@
     <string name="plugins_runtime_support_python">Python</string>
     <string name="plugins_runtime_current_title">当前状态</string>
     <string name="plugins_runtime_hint_ready">插件运行时环境已就绪，需要时会在容器内启动插件进程。</string>
-    <string name="plugins_runtime_hint_uninitialized">容器已安装，但基础环境尚未就绪。请进入终端完成初始化，或执行 aicode 安装所需运行时。</string>
+    <string name="plugins_runtime_hint_uninitialized">容器已安装，但基础环境尚未就绪。请进入终端完成初始化，或执行 hulicode 安装所需运行时。</string>
     <string name="plugins_runtime_hint_not_installed">容器尚未安装，请先进入终端完成安装与初始化。</string>
     <string name="plugins_runtime_hint_checking">正在检测插件运行时环境…</string>
     <string name="plugins_config_card_title">插件专属配置</string>
@@ -2550,7 +2550,7 @@
     <string name="plugins_unofficial_install_title">安装 %1$s</string>
     <string name="plugins_unofficial_install_step">第 %1$d 步，共 3 步</string>
     <string name="plugins_unofficial_risk_notice">如果你不阅读以下内容，可能会发生意料之外的危险后果。</string>
-    <string name="plugins_unofficial_risk_execution">此插件将在你的设备环境中运行第三方代码。AiCode 无法对其行为进行隔离或安全审计，请仅在完全信任作者与来源时继续。</string>
+    <string name="plugins_unofficial_risk_execution">此插件将在你的设备环境中运行第三方代码。HuliCode 无法对其行为进行隔离或安全审计，请仅在完全信任作者与来源时继续。</string>
     <string name="plugins_unofficial_risk_source">该插件并非官方团队发布或审核。官方不对其稳定性、安全性、合规性及后续版本行为承担担保责任。</string>
     <string name="plugins_unofficial_risk_files">插件声明的运行时、工具和页面可能访问它获准使用的宿主能力，并处理文件、网络请求或会话数据。</string>
     <string name="plugins_unofficial_risk_footer">该插件并非官方团队发布。请仅在你完全信任其作者与来源时继续。</string>
@@ -2640,7 +2640,7 @@
     <string name="plugins_enable">启用插件</string>
     <string name="plugins_enable_hint">关闭后，它提供的技能、子代理、工具和页面都不再生效。</string>
     <string name="plugins_hint_damaged">插件文件已损坏或丢失，无法启用。请卸载后重新导入。</string>
-    <string name="plugins_hint_incompatible">这个插件与当前版本的 AiCode 不兼容，无法启用。</string>
+    <string name="plugins_hint_incompatible">这个插件与当前版本的 HuliCode 不兼容，无法启用。</string>
     <string name="plugins_section_summary">简介</string>
     <string name="plugins_section_info">信息</string>
     <string name="plugins_section_dependencies">依赖环境</string>
@@ -2721,7 +2721,7 @@
     <string name="plugins_error_manifest_version">不支持的清单版本：%1$s</string>
     <string name="plugins_error_unsupported_field">此版本不支持的字段：%1$s</string>
     <string name="plugins_error_unsupported_contribution">此版本暂不支持的内容类型：%1$s</string>
-    <string name="plugins_error_api_incompatible">插件要求的插件接口版本（%1$s）与当前 AiCode 不兼容。</string>
+    <string name="plugins_error_api_incompatible">插件要求的插件接口版本（%1$s）与当前 HuliCode 不兼容。</string>
     <string name="plugins_error_duplicate_id">重复的 ID：%1$s</string>
     <string name="plugins_error_file_missing">清单引用的文件不存在：%1$s</string>
     <string name="plugins_error_content_invalid">内容无效：%1$s</string>
@@ -2849,7 +2849,7 @@
     <string name="lsp_runtime_container_maintenance">容器正在维护，请稍后重试</string>
     <string name="lsp_runtime_unsupported_backend">当前执行环境不支持本地语言服务器</string>
     <string name="backup_import_corrupted_or_wrong_password">备份文件已损坏，或口令与备份文件不匹配</string>
-    <string name="backup_import_not_aicode_backup">不是有效的 AiCode 备份文件；如果这是加密备份，请输入导出口令</string>
+    <string name="backup_import_not_hulicode_backup">不是有效的 HuliCode 备份文件；如果这是加密备份，请输入导出口令</string>
     <string name="common_unknown_exception">未知异常</string>
     <string name="ftp_start_failed_port_in_use">启动失败，可能端口被占用</string>
     <string name="update_error_empty_body">响应体为空</string>
@@ -2888,5 +2888,5 @@
     <string name="tool_construct_redirect_outside_workspace">输出重定向可能越出工作区 %1$s</string>
     <string name="tool_construct_unknown">未知构造</string>
     <string name="tool_reason_destructive_command">安全防护：检测到高风险破坏性命令（%1$s），已拒绝执行</string>
-    <string name="tool_permission_file_protected">安全防护：禁止通过工具或命令修改 .aicode/permissions.json（请在设置中管理授权规则）</string>
+    <string name="tool_permission_file_protected">安全防护：禁止通过工具或命令修改 .hulicode/permissions.json（请在设置中管理授权规则）</string>
 </resources>

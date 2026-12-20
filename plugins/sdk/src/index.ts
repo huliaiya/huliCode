@@ -376,7 +376,7 @@ const MIRRORED_GITHUB_HOSTS = new Set([
  * 改了设置后要重启插件进程才会刷新。
  */
 export function githubMirror(): string {
-  return (process.env.AICODE_GITHUB_MIRROR ?? '').trim();
+  return (process.env.HULICODE_GITHUB_MIRROR ?? '').trim();
 }
 
 /**
@@ -504,8 +504,8 @@ export function definePlugin(definition: PluginDefinition): void {
   started = true;
   const handlers = definition.handlers;
 
-  const socketPath = process.env.AICODE_IPC_SOCKET;
-  const token = process.env.AICODE_IPC_TOKEN;
+  const socketPath = process.env.HULICODE_IPC_SOCKET;
+  const token = process.env.HULICODE_IPC_TOKEN;
   if (socketPath && token) {
     const server = new PluginIpcServer({
       socketPath,

@@ -1,9 +1,9 @@
 import type {
-  AicodeBridge,
-  AicodeContext,
-  AicodeErrorCode,
-  AicodeOverlayContext,
-  AicodePageContext,
+  HuliCodeBridge,
+  HuliCodeContext,
+  HuliCodeErrorCode,
+  HuliCodeOverlayContext,
+  HuliCodePageContext,
   FsChange,
   FsChangeEvent,
   ModelInfo,
@@ -17,19 +17,19 @@ type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 type Assert<T extends true> = T;
 
-type Overlay = AicodeBridge['overlay'];
+type Overlay = HuliCodeBridge['overlay'];
 
 export type ContainerInitializationErrorCode = Assert<
-  'CONTAINER_NOT_INITIALIZED' extends AicodeErrorCode ? true : false
+  'CONTAINER_NOT_INITIALIZED' extends HuliCodeErrorCode ? true : false
 >;
 export type ModelInputTokens = Assert<Equal<ModelInfo['inputTokens'], number | null>>;
 export type ModelOutputTokens = Assert<Equal<ModelInfo['outputTokens'], number | null>>;
 export type ContextResult = Assert<Equal<
-  Awaited<ReturnType<AicodeBridge['context']>>,
-  AicodePageContext | AicodeOverlayContext
+  Awaited<ReturnType<HuliCodeBridge['context']>>,
+  HuliCodePageContext | HuliCodeOverlayContext
 >>;
 export type DeleteResult = Assert<Equal<
-  Awaited<ReturnType<AicodeBridge['chat']['deleteSession']>>,
+  Awaited<ReturnType<HuliCodeBridge['chat']['deleteSession']>>,
   { sessionId: string; accepted: boolean }
 >>;
 export type OverlayCreateResult = Assert<Equal<Awaited<ReturnType<Overlay['create']>>, OverlayInfo>>;
@@ -38,11 +38,11 @@ export type OverlayCreateDensity = Assert<Equal<'density' extends keyof OverlayI
 export type OverlayDensity = Assert<Equal<OverlaySelfInfo['density'], number>>;
 export type OverlayForeground = Assert<Equal<OverlaySelfInfo['foreground'], boolean>>;
 export type BackRegistration = Assert<Equal<
-  ReturnType<AicodeBridge['ui']['onBack']>,
+  ReturnType<HuliCodeBridge['ui']['onBack']>,
   Promise<() => void>
 >>;
 
-export function readContext(context: AicodeContext): string {
+export function readContext(context: HuliCodeContext): string {
   if ('overlayId' in context) return context.overlayId + ':' + context.density;
   return context.workspace + ':' + context.contextKey;
 }
@@ -69,9 +69,9 @@ export const fileWatchChanges: FsChangeEvent = {
   truncated: false
 };
 
-type Input = InstanceType<GlobalComponents['AicodeInput']>;
-type Button = InstanceType<GlobalComponents['AicodeButton']>;
-type Dialog = InstanceType<GlobalComponents['AicodeDialog']>;
+type Input = InstanceType<GlobalComponents['HuliCodeInput']>;
+type Button = InstanceType<GlobalComponents['HuliCodeButton']>;
+type Dialog = InstanceType<GlobalComponents['HuliCodeDialog']>;
 
 export const inputProps: Input['$props'] = {
   modelValue: 'hello',

@@ -53,7 +53,7 @@ TypeScript SDK 负责消息收发；使用其他语言或自行接入协议时�
 | --- | --- | --- |
 | `tool.invoke` | `{handler, args}` | 执行 AI 工具 |
 | `hook.invoke` | `{handler, args}` | 执行生命周期 hook |
-| `ui.invoke` | `{handler, args}` | 页面通过 `aicode.invoke` 调用进程；编辑器动作可返回 `edits` |
+| `ui.invoke` | `{handler, args}` | 页面通过 `hulicode.invoke` 调用进程；编辑器动作可返回 `edits` |
 | `backend.invoke` | `{handler, args}` | 执行后端文件、命令、终端与工作区操作 |
 | `workflow.invoke` | `{handler, args}` | 执行 Agent 工作流轮次、取消、压缩或标题生成 |
 
@@ -78,10 +78,10 @@ TypeScript SDK 负责消息收发；使用其他语言或自行接入协议时�
 
 | 环境变量 | 说明 |
 | --- | --- |
-| `AICODE_IPC_SOCKET` | 容器内 Unix Domain Socket 文件路径 |
-| `AICODE_IPC_TOKEN` | 建连首帧握手用的鉴权令牌 |
+| `HULICODE_IPC_SOCKET` | 容器内 Unix Domain Socket 文件路径 |
+| `HULICODE_IPC_TOKEN` | 建连首帧握手用的鉴权令牌 |
 
-使用 `@jieapi/plugin-sdk` 的 `definePlugin(...)` 时，SDK 会自动在 `AICODE_IPC_SOCKET` 创建监听服务端并在就绪后向 `stdout` 发送 `{"jsonrpc":"2.0","method":"ipc.ready","params":{"socket":...}}`。宿主连接后立即发送 `PING` 帧携带 `{"token": "..."}`，校验通过后回复 `PONG` 完成握手；此后 `hostCall`、`emit` 与 `backend.invoke` / `workflow.invoke` 均优先复用该二进制通道，未连接或通道不可用时无缝回退到 `stdin`/`stdout` NDJSON。
+使用 `@jieapi/plugin-sdk` 的 `definePlugin(...)` 时，SDK 会自动在 `HULICODE_IPC_SOCKET` 创建监听服务端并在就绪后向 `stdout` 发送 `{"jsonrpc":"2.0","method":"ipc.ready","params":{"socket":...}}`。宿主连接后立即发送 `PING` 帧携带 `{"token": "..."}`，校验通过后回复 `PONG` 完成握手；此后 `hostCall`、`emit` 与 `backend.invoke` / `workflow.invoke` 均优先复用该二进制通道，未连接或通道不可用时无缝回退到 `stdin`/`stdout` NDJSON。
 
 二进制帧采用 16 字节大端（Big-Endian）帧头，将调度元数据与原始二进制载荷分离（免去 Base64 编码与 JSON 转义开销）：
 
@@ -126,7 +126,7 @@ TypeScript SDK 负责消息收发；使用其他语言或自行接入协议时�
 | `host.fs.readBinary` | `{path}` | `{base64, size}`；单次最多 512 KiB |
 | `host.fs.writeBinary` | `{path, base64}` | Base64 写入；解码后最多 1 MiB |
 
-宿主文件接口的路径规则与[页面文件接口](/advanced/plugin/ui-pages#文件)相同，支持真实路径、`~` 和 `data://`。进程另有 `AICODE_DATA_DIR` 与 `AICODE_WORKSPACE` 环境变量；偏好设置里配置了 GitHub 加速镜像时还会下发 `AICODE_GITHUB_MIRROR`（用法见[系统、密钥与网络](#系统、密钥与网络)）；SSH 模式下，`host.fs.*` 操作远端路径，进程自身的文件操作仍发生在手机容器。
+宿主文件接口的路径规则与[页面文件接口](/advanced/plugin/ui-pages#文件)相同，支持真实路径、`~` 和 `data://`。进程另有 `HULICODE_DATA_DIR` 与 `HULICODE_WORKSPACE` 环境变量；偏好设置里配置了 GitHub 加速镜像时还会下发 `HULICODE_GITHUB_MIRROR`（用法见[系统、密钥与网络](#系统、密钥与网络)）；SSH 模式下，`host.fs.*` 操作远端路径，进程自身的文件操作仍发生在手机容器。
 
 ### 命令与终端
 
@@ -192,7 +192,7 @@ import { githubUrl } from '@jieapi/plugin-sdk';
 const res = await fetch(githubUrl('https://github.com/owner/repo/releases/download/v1.0.0/tool.zip'));
 ```
 
-镜像前缀经环境变量 `AICODE_GITHUB_MIRROR` 在进程启动时下发，改了设置后要重启插件进程才刷新；未配置时 `githubUrl` 原样返回。它只改写 `github.com`、`raw.githubusercontent.com`、`objects.githubusercontent.com`、`codeload.github.com` 上的地址，`api.github.com` 不走镜像。
+镜像前缀经环境变量 `HULICODE_GITHUB_MIRROR` 在进程启动时下发，改了设置后要重启插件进程才刷新；未配置时 `githubUrl` 原样返回。它只改写 `github.com`、`raw.githubusercontent.com`、`objects.githubusercontent.com`、`codeload.github.com` 上的地址，`api.github.com` 不走镜像。
 
 ### 工具与 MCP
 
@@ -469,7 +469,7 @@ handler 返回 `{ data, offset, size, eof, mimeType? }`，规则与 `host.workfl
 
 工具调用绑定发起时的工作区与执行环境。评估或等待审批期间切换工作区、本地 / SSH 模式或 SSH 服务器，会使旧请求失效；应提示使用者在新环境重新发起，不要自动重试写操作。失效请求不会执行，也不会把「始终允许」写入新项目。
 
-页面侧使用 `aicode.tools.list` / `execute` / `pending` / `resolve`，调用形式见[页面工具接口](/advanced/plugin/ui-pages#工具与-mcp)。页面审批流程与模型工具循环见[模型句柄与流式调用](/advanced/plugin/model-handles#审批流程)。
+页面侧使用 `hulicode.tools.list` / `execute` / `pending` / `resolve`，调用形式见[页面工具接口](/advanced/plugin/ui-pages#工具与-mcp)。页面审批流程与模型工具循环见[模型句柄与流式调用](/advanced/plugin/model-handles#审批流程)。
 
 ## handler 约定
 

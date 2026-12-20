@@ -1,29 +1,29 @@
 <template>
-  <div id="app" class="aicode-page" v-cloak>
+  <div id="app" class="hulicode-page" v-cloak>
     <div class="page-content">
-      <aicode-group title="项目">
+      <hulicode-group title="项目">
         <div class="row">
           <div>
             <div class="label">{{ projectLabel }}</div>
             <div class="hint">{{ cleanCommand ? '清理命令：' + cleanCommand : projectHint }}</div>
           </div>
-          <aicode-button variant="secondary" :disabled="detecting || running" @click="refresh">
+          <hulicode-button variant="secondary" :disabled="detecting || running" @click="refresh">
             {{ detecting ? '检测中…' : '刷新' }}
-          </aicode-button>
+          </hulicode-button>
         </div>
-      </aicode-group>
+      </hulicode-group>
 
-      <aicode-group title="缓存占用">
+      <hulicode-group title="缓存占用">
         <pre class="sizes">{{ sizes || '正在统计…' }}</pre>
-      </aicode-group>
+      </hulicode-group>
 
-      <aicode-button variant="primary" :disabled="!cleanCommand || running" @click="clean">
+      <hulicode-button variant="primary" :disabled="!cleanCommand || running" @click="clean">
         {{ running ? '清理中…' : '清理缓存' }}
-      </aicode-button>
+      </hulicode-button>
 
-      <aicode-group title="输出" v-if="output">
+      <hulicode-group title="输出" v-if="output">
         <pre class="output">{{ output }}</pre>
-      </aicode-group>
+      </hulicode-group>
     </div>
   </div>
 </template>
@@ -79,8 +79,8 @@ export default defineComponent({
           self.detecting = true;
           self.output = '';
           Promise.all([
-            aicode.bash('test -f pubspec.yaml && echo flutter; test -f gradlew && echo android', { timeout: 15 }),
-            aicode.bash(SIZES_COMMAND, { timeout: 30 })
+            hulicode.bash('test -f pubspec.yaml && echo flutter; test -f gradlew && echo android', { timeout: 15 }),
+            hulicode.bash(SIZES_COMMAND, { timeout: 30 })
           ]).then(function (results) {
             var kind = (results[0] && results[0].output) || '';
             if (kind.indexOf('flutter') >= 0) {
@@ -104,7 +104,7 @@ export default defineComponent({
           if (!self.cleanCommand || self.running) return;
           self.running = true;
           self.output = '$ ' + self.cleanCommand + '\n';
-          aicode.bash(self.cleanCommand, { timeout: 300 })
+          hulicode.bash(self.cleanCommand, { timeout: 300 })
             .then(function (res) {
               var text = (res && res.output) || '（无输出）';
               if (res && res.exitCode != null) {
@@ -114,7 +114,7 @@ export default defineComponent({
                 text += '\n[输出已截断]';
               }
               self.output += text;
-              return aicode.bash(SIZES_COMMAND, { timeout: 30 });
+              return hulicode.bash(SIZES_COMMAND, { timeout: 30 });
             })
             .then(function (res) {
               self.sizes = (res && res.output) || '（缓存目录已清理）';
@@ -135,10 +135,10 @@ export default defineComponent({
     html, body { margin: 0; padding: 0; }
     [v-cloak] { display: none !important; }
     body {
-      background: var(--aicode-page-bg);
-      color: var(--aicode-on-surface);
-      font-family: var(--aicode-font-sans);
-      font-size: calc(14px * var(--aicode-font-scale));
+      background: var(--hulicode-page-bg);
+      color: var(--hulicode-on-surface);
+      font-family: var(--hulicode-font-sans);
+      font-size: calc(14px * var(--hulicode-font-scale));
       line-height: 1.5;
     }
     .page-content {
@@ -160,16 +160,16 @@ export default defineComponent({
     .label { font-weight: 500; }
     .hint {
       margin-top: 2px;
-      color: var(--aicode-on-surface-variant);
-      font-size: calc(13px * var(--aicode-font-scale));
+      color: var(--hulicode-on-surface-variant);
+      font-size: calc(13px * var(--hulicode-font-scale));
     }
     .sizes {
       margin: 0;
       padding: 12px 16px;
       white-space: pre-wrap;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: calc(12px * var(--aicode-font-scale));
-      color: var(--aicode-on-surface-variant);
+      font-size: calc(12px * var(--hulicode-font-scale));
+      color: var(--hulicode-on-surface-variant);
     }
     .output {
       margin: 0;
@@ -177,8 +177,8 @@ export default defineComponent({
       white-space: pre-wrap;
       word-break: break-word;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: calc(12px * var(--aicode-font-scale));
-      color: var(--aicode-on-surface-variant);
+      font-size: calc(12px * var(--hulicode-font-scale));
+      color: var(--hulicode-on-surface-variant);
       max-height: 320px;
       overflow: auto;
     }

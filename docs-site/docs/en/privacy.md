@@ -1,19 +1,19 @@
 ---
 title: Privacy Policy
-description: Privacy Policy for AiCode, an Android AI coding tool. Learn how local data, third-party services, network requests, logs, and backups are handled.
+description: Privacy Policy for HuliCode, an Android AI coding tool. Learn how local data, third-party services, network requests, logs, and backups are handled.
 ---
 
-# AiCode Privacy Policy
+# HuliCode Privacy Policy
 
 **Last updated: October 23, 2026**
 
-AiCode ("the App") is an open-source AI coding tool for Android, licensed under GPL-3.0. This policy explains how the App handles your information.
+HuliCode ("the App") is an open-source AI coding tool for Android, licensed under GPL-3.0. This policy explains how the App handles your information.
 
 **The developer does not use a developer-operated application backend to collect or centrally store your chats, workspace files, or credentials, and does not sell this data.** The App primarily stores settings and sessions on your device, but this does not mean all data is processed only locally: AI, web search, remote server, and remote backup features send relevant content to the respective services. The App also makes network requests for updates and public configuration data.
 
 ## 1. Accounts and Information Collection
 
-- The App **has no AiCode account system** and does not require an AiCode account. Third-party integrations such as GitHub may require sign-in or authorization with those services and store authorization credentials on your device.
+- The App **has no HuliCode account system** and does not require an HuliCode account. Third-party integrations such as GitHub may require sign-in or authorization with those services and store authorization credentials on your device.
 - The App ships with **no analytics, tracking, advertising, or crash-reporting SDKs**. It does not automatically upload your activity records, chat content, or logs for usage analytics or advertising.
 - The App records runtime and crash diagnostics locally, as described in Section 2. Local recording does not mean automatic uploading.
 - The developer does not remotely read your device data through the App. If you submit an issue, copy crash information, or share logs, that content is provided to your chosen recipient. Review it and remove sensitive information first.
@@ -81,7 +81,7 @@ The App is intended for users capable of software development and is not directe
 
 ## 8. Open Source and Auditable
 
-The App's source code is publicly available on [GitHub](https://github.com/jieapi/aicode) under GPL-3.0, so you can review the code to verify its data handling.
+The App's source code is publicly available on [GitHub](https://github.com/jieapi/hulicode) under GPL-3.0, so you can review the code to verify its data handling.
 
 ## 9. Changes to This Policy
 
@@ -93,5 +93,5 @@ If you have questions about this Privacy Policy, contact us through the followin
 
 - Developer: jieapi (individual developer)
 - Contact email: xiaojieapi@qq.com
-- GitHub Issues: <https://github.com/jieapi/aicode/issues>
-- Project home: <https://github.com/jieapi/aicode>
+- GitHub Issues: <https://github.com/jieapi/hulicode/issues>
+- Project home: <https://github.com/jieapi/hulicode>

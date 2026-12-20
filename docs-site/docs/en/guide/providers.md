@@ -1,6 +1,6 @@
 # AI Vendors & Models
 
-AiCode does not provide models itself — you need to connect at least one model service before you can start chatting. This page covers how to set it up.
+HuliCode does not provide models itself — you need to connect at least one model service before you can start chatting. This page covers how to set it up.
 
 The entry point is "Settings → AI Vendors".
 
@@ -81,7 +81,7 @@ The "Options" in the edit page lets you switch to a vendor's newer protocol:
 
 Keep them off by default. Enable only when you've confirmed the official direct service or relay you're using supports the corresponding new protocol.
 
-When OpenAI's Responses API is enabled, an additional **Responses WebSocket** option is available. It reuses one connection for a single Agent run and sends only new input on follow-up tool turns, which is intended for long tool-heavy runs. It is off by default and requires an upstream that supports Responses WebSocket. If continuation state is lost, AiCode rebuilds the request from local conversation history. An unexpected disconnect after a request is sent is reported without automatically replaying that turn.
+When OpenAI's Responses API is enabled, an additional **Responses WebSocket** option is available. It reuses one connection for a single Agent run and sends only new input on follow-up tool turns, which is intended for long tool-heavy runs. It is off by default and requires an upstream that supports Responses WebSocket. If continuation state is lost, HuliCode rebuilds the request from local conversation history. An unexpected disconnect after a request is sent is reported without automatically replaying that turn.
 
 ## Other Options
 
@@ -89,8 +89,8 @@ When OpenAI's Responses API is enabled, an additional **Responses WebSocket** op
 
 ::: v-pre
 - **Custom request headers**: append custom headers to all requests of this vendor, fully overriding same-named defaults (e.g. setting `User-Agent` replaces the default UA). Values support `{{SESSION_ID}}` (current session id) and `{{API_KEY}}` (the key actually used this time) placeholders, substituted before sending. Only needed when a relay gateway validates specific headers.
-- **Custom dashboard script**: show a balance or usage card above the input box for this vendor. Scripts live in `~/.aicode/scripts/`, support Python, Bash and Node, and can be tested with "Run Test" in the edit page.
-- **Script arguments**: inject extra environment variable `AICODE_KEY_<KEY>` into the dashboard script. Values support placeholders like `{{PROVIDER_API_KEY}}` (current key), `{{BASE_URL}}`, `{{MODEL}}`, substituted before the script runs.
+- **Custom dashboard script**: show a balance or usage card above the input box for this vendor. Scripts live in `~/.hulicode/scripts/`, support Python, Bash and Node, and can be tested with "Run Test" in the edit page.
+- **Script arguments**: inject extra environment variable `HULICODE_KEY_<KEY>` into the dashboard script. Values support placeholders like `{{PROVIDER_API_KEY}}` (current key), `{{BASE_URL}}`, `{{MODEL}}`, substituted before the script runs.
 :::
 
 ## Model Management

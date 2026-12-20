@@ -6,14 +6,14 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const sdkPath = path.join(__dirname, '..', 'app', 'src', 'main', 'assets', 'plugin-ui', 'aicode.js');
+const sdkPath = path.join(__dirname, '..', 'app', 'src', 'main', 'assets', 'plugin-ui', 'hulicode.js');
 const sdkSource = fs.readFileSync(sdkPath, 'utf8');
 
 function loadSdk(onPost) {
   const requests = [];
   const errors = [];
   const window = {
-    __aicodeBridge: {
+    __hulicodeBridge: {
       postMessage(message) {
         const request = JSON.parse(message);
         requests.push(request);
@@ -26,20 +26,20 @@ function loadSdk(onPost) {
     requests,
     errors,
     resolve(request, data) {
-      window.__aicodeResolve(request.id, JSON.stringify({ ok: true, data }));
+      window.__hulicodeResolve(request.id, JSON.stringify({ ok: true, data }));
     },
     reject(request, code, message) {
-      window.__aicodeResolve(request.id, JSON.stringify({ ok: false, error: { code, message } }));
+      window.__hulicodeResolve(request.id, JSON.stringify({ ok: false, error: { code, message } }));
     },
     event(name, payload) {
-      window.__aicodeEvent(JSON.stringify({ name, payload }));
+      window.__hulicodeEvent(JSON.stringify({ name, payload }));
     }
   };
   vm.runInNewContext(sdkSource, {
     window,
     console: { error: (...args) => errors.push(args) }
   }, { filename: sdkPath });
-  harness.sdk = window.aicode;
+  harness.sdk = window.hulicode;
   return harness;
 }
 
@@ -589,10 +589,10 @@ test('ui.onBack asynchronously returns its unregister function', async () => {
   const registration = harness.sdk.ui.onBack(() => { calls++; return true; });
   assert.equal(typeof registration.then, 'function');
   const off = await registration;
-  assert.equal(harness.window.__aicodeBack(), true);
+  assert.equal(harness.window.__hulicodeBack(), true);
   assert.equal(calls, 1);
   off();
-  assert.equal(harness.window.__aicodeBack(), false);
+  assert.equal(harness.window.__hulicodeBack(), false);
   assert.equal(calls, 1);
 });
 

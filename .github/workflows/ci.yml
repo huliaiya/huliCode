@@ -69,7 +69,7 @@ jobs:
         run: node scripts/check-host-methods.mjs
 
       # 插件页面桥对账：PluginWebBridge / PluginOverlayBridge 的 dispatch 分支与
-      # assets/plugin-ui/aicode.js 的 call(...) 必须一一对应，否则运行期 METHOD_UNKNOWN。
+      # assets/plugin-ui/hulicode.js 的 call(...) 必须一一对应，否则运行期 METHOD_UNKNOWN。
       - name: Check plugin page bridge
         run: node scripts/check-page-bridge.mjs
 

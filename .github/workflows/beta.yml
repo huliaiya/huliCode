@@ -1,7 +1,7 @@
 name: Beta Build
 
 # push 到 main 时自动构建一个测试包：universal flavor、正式签名、与 release 同配置（R8/资源压缩），
-# 仅 applicationId 后缀 .beta（com.aicode.beta，可与正式版同机共存）。
+# 仅 applicationId 后缀 .beta（com.hulicode.beta，可与正式版同机共存）。
 # 产物上传到 Actions Artifacts（默认保留 90 天），不进 GitHub Release。
 # 打 v* tag 的正式发版走 android-release.yml；合入前门禁走 ci.yml。
 on:
@@ -46,23 +46,23 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      # beta 用正式签名：从 Secret 还原 keystore 到 app/aicode.jks，并生成 keystore.properties，
+      # beta 用正式签名：从 Secret 还原 keystore 到 app/hulicode.jks，并生成 keystore.properties，
       # 与 android-release.yml 完全一致；缺任一步 beta 包会变成 unsigned。
       - name: Restore release keystore
         env:
-          KEYSTORE_BASE64: ${{ secrets.AICODE_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.HULICODE_KEYSTORE_BASE64 }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > app/aicode.jks
-          echo "keystore restored ($(stat -c%s app/aicode.jks) bytes)"
+          echo "$KEYSTORE_BASE64" | base64 -d > app/hulicode.jks
+          echo "keystore restored ($(stat -c%s app/hulicode.jks) bytes)"
 
       - name: Generate keystore.properties
         env:
-          KEYSTORE_PASSWORD: ${{ secrets.AICODE_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.AICODE_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.AICODE_KEY_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ secrets.HULICODE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.HULICODE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.HULICODE_KEY_PASSWORD }}
         run: |
           cat > app/keystore.properties <<EOF
-          storeFile=aicode.jks
+          storeFile=hulicode.jks
           storePassword=$KEYSTORE_PASSWORD
           keyAlias=$KEY_ALIAS
           keyPassword=$KEY_PASSWORD
@@ -77,7 +77,7 @@ jobs:
       - name: Build universal beta APK
         run: ./gradlew :app:assembleUniversalBeta --stacktrace
 
-      # 产物重命名为 aicode-universal-beta-<sha7>.apk，短 sha 便于区分每次构建。
+      # 产物重命名为 hulicode-universal-beta-<sha7>.apk，短 sha 便于区分每次构建。
       # 同时带上 R8 混淆映射（mapping.txt），供 beta 崩溃报告反混淆。
       - name: Rename APK & collect mapping
         run: |
@@ -85,21 +85,21 @@ jobs:
           mkdir -p dist
           sha7="${GITHUB_SHA::7}"
           cp "app/build/outputs/apk/universal/beta/app-universal-beta.apk" \
-             "dist/aicode-universal-beta-${sha7}.apk"
+             "dist/hulicode-universal-beta-${sha7}.apk"
           # AGP 8.x 的 mapping 输出目录是 variant 驼峰名（flavor + BuildType），
           # 即 outputs/mapping/universalBeta/，不是 outputs/mapping/universal/beta/。
           if [[ -f "app/build/outputs/mapping/universalBeta/mapping.txt" ]]; then
             cp "app/build/outputs/mapping/universalBeta/mapping.txt" \
-               "dist/aicode-universal-beta-${sha7}-mapping.txt"
+               "dist/hulicode-universal-beta-${sha7}-mapping.txt"
           fi
           ls -lh dist/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: aicode-beta-${{ github.sha }}
+          name: hulicode-beta-${{ github.sha }}
           # Artifacts 默认保留 90 天，无需显式配置。
           path: |
-            dist/aicode-universal-beta-*.apk
-            dist/aicode-universal-beta-*-mapping.txt
+            dist/hulicode-universal-beta-*.apk
+            dist/hulicode-universal-beta-*-mapping.txt
           if-no-files-found: error

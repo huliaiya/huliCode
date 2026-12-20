@@ -10,7 +10,7 @@
         </div>
         <div class="cta-section__actions">
           <a
-            href="https://github.com/jieapi/aicode/releases/latest"
+            href="https://github.com/jieapi/hulicode/releases/latest"
             target="_blank"
             rel="noopener noreferrer"
             class="btn btn--lg btn--primary"
@@ -20,7 +20,7 @@
           </a>
           <div class="cta-section__links">
             <a
-              href="https://github.com/jieapi/aicode"
+              href="https://github.com/jieapi/hulicode"
               target="_blank"
               rel="noopener noreferrer"
               class="cta-section__link"

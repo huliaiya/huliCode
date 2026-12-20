@@ -1,33 +1,33 @@
 <template>
-  <div id="app" class="aicode-page" v-cloak>
+  <div id="app" class="hulicode-page" v-cloak>
     <div class="page-content">
-      <aicode-group title="项目">
+      <hulicode-group title="项目">
         <div class="row">
           <div>
             <div class="label">{{ projectLabel }}</div>
             <div class="hint">{{ projectHint }}</div>
           </div>
-          <aicode-button variant="secondary" :disabled="detecting || running" @click="detect">
+          <hulicode-button variant="secondary" :disabled="detecting || running" @click="detect">
             {{ detecting ? '检测中…' : '重新检测' }}
-          </aicode-button>
+          </hulicode-button>
         </div>
-      </aicode-group>
+      </hulicode-group>
 
-      <aicode-group title="构建">
+      <hulicode-group title="构建">
         <div class="field">
           <div class="field-title">构建任务</div>
-          <aicode-select v-model="task" :options="tasks" :disabled="!ready || running"></aicode-select>
+          <hulicode-select v-model="task" :options="tasks" :disabled="!ready || running"></hulicode-select>
           <div class="hint">单次构建最长 5 分钟，超时会中断；更长的构建请在终端中执行。</div>
         </div>
-      </aicode-group>
+      </hulicode-group>
 
-      <aicode-button variant="primary" :disabled="!ready || running" @click="build">
+      <hulicode-button variant="primary" :disabled="!ready || running" @click="build">
         {{ running ? '构建中…' : '开始构建' }}
-      </aicode-button>
+      </hulicode-button>
 
-      <aicode-group title="输出" v-if="output">
+      <hulicode-group title="输出" v-if="output">
         <pre class="output">{{ output }}</pre>
-      </aicode-group>
+      </hulicode-group>
     </div>
   </div>
 </template>
@@ -97,7 +97,7 @@ export default defineComponent({
           var self = this;
           self.detecting = true;
           self.output = '';
-          aicode.bash('test -f pubspec.yaml && echo flutter; test -f gradlew && echo android', { timeout: 15 })
+          hulicode.bash('test -f pubspec.yaml && echo flutter; test -f gradlew && echo android', { timeout: 15 })
             .then(function (res) {
               var out = (res && res.output) || '';
               if (out.indexOf('flutter') >= 0) {
@@ -123,7 +123,7 @@ export default defineComponent({
           if (!self.ready || self.running) return;
           self.running = true;
           self.output = '$ ' + self.task + '\n';
-          aicode.bash(self.task, { timeout: 300 })
+          hulicode.bash(self.task, { timeout: 300 })
             .then(function (res) {
               var text = (res && res.output) || '（无输出）';
               if (res && res.exitCode != null) {
@@ -150,10 +150,10 @@ export default defineComponent({
     html, body { margin: 0; padding: 0; }
     [v-cloak] { display: none !important; }
     body {
-      background: var(--aicode-page-bg);
-      color: var(--aicode-on-surface);
-      font-family: var(--aicode-font-sans);
-      font-size: calc(14px * var(--aicode-font-scale));
+      background: var(--hulicode-page-bg);
+      color: var(--hulicode-on-surface);
+      font-family: var(--hulicode-font-sans);
+      font-size: calc(14px * var(--hulicode-font-scale));
       line-height: 1.5;
     }
     .page-content {
@@ -175,14 +175,14 @@ export default defineComponent({
     .label { font-weight: 500; }
     .hint {
       margin-top: 2px;
-      color: var(--aicode-on-surface-variant);
-      font-size: calc(13px * var(--aicode-font-scale));
+      color: var(--hulicode-on-surface-variant);
+      font-size: calc(13px * var(--hulicode-font-scale));
     }
     .field { padding: 12px 16px; }
     .field-title {
       margin-bottom: 6px;
-      color: var(--aicode-on-surface-variant);
-      font-size: calc(13px * var(--aicode-font-scale));
+      color: var(--hulicode-on-surface-variant);
+      font-size: calc(13px * var(--hulicode-font-scale));
     }
     .output {
       margin: 0;
@@ -190,8 +190,8 @@ export default defineComponent({
       white-space: pre-wrap;
       word-break: break-word;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: calc(12px * var(--aicode-font-scale));
-      color: var(--aicode-on-surface-variant);
+      font-size: calc(12px * var(--hulicode-font-scale));
+      color: var(--hulicode-on-surface-variant);
       max-height: 360px;
       overflow: auto;
     }

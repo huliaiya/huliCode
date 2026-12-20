@@ -1,5 +1,5 @@
 {
-  "name": "aicode-plugin-demo-ssh-manager",
+  "name": "hulicode-plugin-demo-ssh-manager",
   "version": "1.0.0",
   "private": true,
   "dependencies": {

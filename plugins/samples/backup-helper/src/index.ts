@@ -56,11 +56,11 @@ interface ImportArgs extends PluginArgs {
 }
 
 const SOURCES: BackupSource[] = [
-  { scope: 'global', root: '~/.aicode', entries: ['memory', 'skills', 'agents', 'mcp.json'] },
+  { scope: 'global', root: '~/.hulicode', entries: ['memory', 'skills', 'agents', 'mcp.json'] },
   {
     scope: 'project',
     root: '',
-    entries: ['.aicode/memory', '.aicode/skills', '.aicode/agents', '.aicode/mcp.json']
+    entries: ['.hulicode/memory', '.hulicode/skills', '.hulicode/agents', '.hulicode/mcp.json']
   }
 ];
 
@@ -215,7 +215,7 @@ async function restoreSection(
       const data = await hostCall<BinaryInfo>('host.fs.readBinary', {
         path: `${stagingDir}/${file.scope}/${relPath}`
       });
-      const target = file.scope === 'global' ? `~/.aicode/${relPath}` : relPath;
+      const target = file.scope === 'global' ? `~/.hulicode/${relPath}` : relPath;
       await hostCall('host.fs.writeBinary', { path: target, base64: data.base64 });
       restored += 1;
     } catch {

@@ -3,8 +3,8 @@ import path from 'path';
 import { definePlugin, emit, hostCall, log, type PluginArgs, type PluginHandler } from '@jieapi/plugin-sdk';
 
 const DATA_DIR =
-  process.env.AICODE_DATA_DIR ||
-  path.join(process.env.HOME || '/root', '.aicode', 'plugins', 'data', 'demo.ssh-manager');
+  process.env.HULICODE_DATA_DIR ||
+  path.join(process.env.HOME || '/root', '.hulicode', 'plugins', 'data', 'demo.ssh-manager');
 const CONFIG_PATH = path.join(DATA_DIR, 'servers.json');
 const CONNECT_TIMEOUT_MS = 25000;
 const DEFAULT_EXEC_TIMEOUT_SECONDS = 30;

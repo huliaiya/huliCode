@@ -15,8 +15,8 @@ const stripped = transformSync(vueScript, { loader: 'ts' }).code
   .replace('export default', 'const __component =');
 const source = `${stripped}\nVue.createApp(__component).mount('#app');`;
 const script = new vm.Script(source, { filename: 'memory.vue' });
-const GLOBAL = '/root/.aicode/memory';
-const PROJECT = '/root/workspace/.aicode/memory';
+const GLOBAL = '/root/.hulicode/memory';
+const PROJECT = '/root/workspace/.hulicode/memory';
 
 function memory(name, description, content) {
   return `---\nname: "${name}"\ndescription: "${description}"\n---\n${content}`;
@@ -144,8 +144,8 @@ function createPage(t, initial = {}, setup = () => {}) {
         };
       }
     },
-    AicodeUI: {},
-    aicode: sdk,
+    HuliCodeUI: {},
+    hulicode: sdk,
     setTimeout(handler) {
       const id = Symbol('timer');
       env.timers.set(id, handler);

@@ -16,7 +16,7 @@ const router = window.VueRouter.createRouter({
 });
 
 const app = createApp(App);
-if (window.AicodeUI) app.use(window.AicodeUI);
+if (window.HuliCodeUI) app.use(window.HuliCodeUI);
 app.use(router);
 router.isReady().then(() => {
   app.mount('#app');

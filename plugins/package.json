@@ -1,7 +1,7 @@
 {
-  "name": "aicode-plugin-build",
+  "name": "hulicode-plugin-build",
   "private": true,
-  "description": "AiCode 插件源码构建工具链",
+  "description": "HuliCode 插件源码构建工具链",
   "engines": {
     "node": ">=18"
   },

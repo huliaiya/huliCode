@@ -1,7 +1,7 @@
 import { emitWorkflowEvent, hostCall, sessions, workspaces } from '@jieapi/plugin-sdk';
 import type {
   AgentHttpBeforePayload,
-  AicodeErrorCode,
+  HuliCodeErrorCode,
   AppInfo,
   ChatMessageDisplayHookPayload,
   ChatMessageDisplayHookResult,
@@ -122,7 +122,7 @@ export type AgentHttpBeforeWireFields = Assert<
 export const chatDisplayPayload = {
   sessionId: 'session-1',
   messageId: 'message-1',
-  text: 'call {{AICODE_REDACT:demo.hooks:phone_1}}'
+  text: 'call {{HULICODE_REDACT:demo.hooks:phone_1}}'
 } satisfies ChatMessageDisplayHookPayload;
 
 export type ChatDisplayPayloadFields = Assert<
@@ -132,7 +132,7 @@ export type ChatDisplayPayloadFields = Assert<
 export const chatDisplayMultiResult = {
   replacements: [
     {
-      token: '{{AICODE_REDACT:demo.hooks:phone_1}}',
+      token: '{{HULICODE_REDACT:demo.hooks:phone_1}}',
       text: '13800138000'
     } satisfies ChatMessageDisplayReplacement
   ]
@@ -201,16 +201,16 @@ export type BackendFsOperations = Assert<Equal<ExecutionBackendFsOp,
 >>;
 export type SessionCursor = Assert<Equal<ExternalSessionPage['nextCursor'], JsonValue | undefined>>;
 export type BackendErrorCodes = Assert<
-  'BACKEND_NOT_FOUND' | 'WORKSPACE_INVALID' extends AicodeErrorCode ? true : false
+  'BACKEND_NOT_FOUND' | 'WORKSPACE_INVALID' extends HuliCodeErrorCode ? true : false
 >;
 export type WorkflowErrorCodes = Assert<
-  'WORKFLOW_NOT_FOUND' | 'WORKFLOW_FAILED' extends AicodeErrorCode ? true : false
+  'WORKFLOW_NOT_FOUND' | 'WORKFLOW_FAILED' extends HuliCodeErrorCode ? true : false
 >;
 export type ContainerInitializationErrorCode = Assert<
-  'CONTAINER_NOT_INITIALIZED' extends AicodeErrorCode ? true : false
+  'CONTAINER_NOT_INITIALIZED' extends HuliCodeErrorCode ? true : false
 >;
 export type SessionSourceErrorCodes = Assert<
-  'SESSION_SOURCE_NOT_FOUND' | 'SESSION_SOURCE_INVALID' extends AicodeErrorCode ? true : false
+  'SESSION_SOURCE_NOT_FOUND' | 'SESSION_SOURCE_INVALID' extends HuliCodeErrorCode ? true : false
 >;
 export type SessionsUpsertParams = Assert<
   Equal<

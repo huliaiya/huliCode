@@ -5,7 +5,7 @@
   "name": { "zh-CN": "补全词表示例", "en": "Completion Words Demo" },
   "publisher": "demo",
   "version": "1.0.0",
-  "repository": "https://github.com/jieapi/aicode",
+  "repository": "https://github.com/jieapi/hulicode",
   "description": {
     "zh-CN": "演示用纯资源插件为 Kotlin 文件补充代码提示词。",
     "en": "Demonstrates a resource-only plugin adding completion words for Kotlin files."

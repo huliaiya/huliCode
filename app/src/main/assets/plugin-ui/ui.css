@@ -1,10 +1,10 @@
 /*
- * AiCode 插件页面组件库。
+ * HuliCode 插件页面组件库。
  *
  * 尺寸与排版对齐设置页的 Compose 组件：
  * 顶栏 64dp / 标题 22sp，分组标题 13sp，卡片圆角 14dp 无边框，
  * 行高 11dp 上下、图标 16dp、标题 16sp、副标题 14sp、分隔线左右 16dp。
- * 颜色与间距来自 /__aicode/theme.css 注入的 CSS 变量。
+ * 颜色与间距来自 /__hulicode/theme.css 注入的 CSS 变量。
  */
 
 /* WebView 默认的点击高亮是浅蓝色，与 App 的灰/主题色反馈不一致；按压态由各组件自己给。 */
@@ -13,15 +13,15 @@ html {
 }
 
 /* ── 页面与顶栏 ── */
-.aicode-page {
+.hulicode-page {
   display: flex;
   flex-direction: column;
   min-height: 100%;
-  background: var(--aicode-page-bg);
-  color: var(--aicode-on-surface);
+  background: var(--hulicode-page-bg);
+  color: var(--hulicode-on-surface);
 }
 
-.aicode-page-header {
+.hulicode-page-header {
   position: sticky;
   top: 0;
   z-index: 10;
@@ -30,14 +30,14 @@ html {
   gap: 4px;
   min-height: 64px;
   padding: 0 8px;
-  background: var(--aicode-page-bg);
+  background: var(--hulicode-page-bg);
 }
 
-.aicode-page-title {
+.hulicode-page-title {
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: calc(22px * var(--aicode-font-scale));
+  font-size: calc(22px * var(--hulicode-font-scale));
   font-weight: 600;
   line-height: 1.25;
   overflow: hidden;
@@ -45,7 +45,7 @@ html {
   white-space: nowrap;
 }
 
-.aicode-icon-button {
+.hulicode-icon-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -56,94 +56,94 @@ html {
   border: none;
   border-radius: 24px;
   background: transparent;
-  color: var(--aicode-on-surface);
+  color: var(--hulicode-on-surface);
   font-size: 24px;
   line-height: 1;
   cursor: pointer;
 }
 
-.aicode-icon-button:active {
-  background: var(--aicode-surface-variant);
+.hulicode-icon-button:active {
+  background: var(--hulicode-surface-variant);
 }
 
-.aicode-icon-button svg {
+.hulicode-icon-button svg {
   width: 22px;
   height: 22px;
 }
 
 /* ── 分组与卡片 ── */
-.aicode-group {
+.hulicode-group {
   display: flex;
   flex-direction: column;
 }
 
-.aicode-group-header {
+.hulicode-group-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--aicode-space-sm);
+  gap: var(--hulicode-space-sm);
   width: 100%;
   padding: 16px 16px 8px 12px;
   border: none;
   background: transparent;
-  color: var(--aicode-on-surface-variant);
+  color: var(--hulicode-on-surface-variant);
   font: inherit;
-  font-size: calc(13px * var(--aicode-font-scale));
+  font-size: calc(13px * var(--hulicode-font-scale));
   font-weight: 400;
   text-align: left;
   cursor: default;
 }
 
-.aicode-group-header[data-collapsible="true"] {
+.hulicode-group-header[data-collapsible="true"] {
   cursor: pointer;
 }
 
-.aicode-group-header .aicode-chevron {
+.hulicode-group-header .hulicode-chevron {
   width: 16px;
   height: 16px;
   flex: none;
-  color: var(--aicode-subtle-text);
+  color: var(--hulicode-subtle-text);
   transform: rotate(90deg);
   transition: transform 0.15s ease;
 }
 
-.aicode-group-header:active,
-.aicode-segment:active,
-.aicode-button:active,
-.aicode-text-button:active {
+.hulicode-group-header:active,
+.hulicode-segment:active,
+.hulicode-button:active,
+.hulicode-text-button:active {
   filter: brightness(0.96);
 }
 
-.aicode-group-header[data-expanded="false"] .aicode-chevron {
+.hulicode-group-header[data-expanded="false"] .hulicode-chevron {
   transform: rotate(0deg);
 }
 
-.aicode-card {
+.hulicode-card {
   overflow: hidden;
-  background: var(--aicode-card-surface);
+  background: var(--hulicode-card-surface);
   border: none;
   border-radius: 14px;
 }
 
 /* ── 列表行 ── */
-.aicode-row {
+.hulicode-row {
   display: flex;
   align-items: center;
   width: 100%;
   padding: 11px 16px;
   border: none;
   background: transparent;
-  color: var(--aicode-on-surface);
+  color: var(--hulicode-on-surface);
   text-align: left;
   font: inherit;
   cursor: pointer;
 }
 
-.aicode-row:active {
-  background: var(--aicode-surface-variant);
+.hulicode-row:active {
+  background: var(--hulicode-surface-variant);
 }
 
-.aicode-row-icon {
+.hulicode-row-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -151,51 +151,51 @@ html {
   height: 16px;
   flex: none;
   margin-right: 12px;
-  color: var(--aicode-on-surface);
+  color: var(--hulicode-on-surface);
 }
 
-.aicode-row-icon svg {
+.hulicode-row-icon svg {
   width: 16px;
   height: 16px;
 }
 
-.aicode-row-main {
+.hulicode-row-main {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
 }
 
-.aicode-row-title {
+.hulicode-row-title {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
   overflow: hidden;
-  color: var(--aicode-on-surface);
-  font-size: calc(16px * var(--aicode-font-scale));
+  color: var(--hulicode-on-surface);
+  font-size: calc(16px * var(--hulicode-font-scale));
   font-weight: 400;
   line-height: 1.4;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.aicode-row-title-text {
+.hulicode-row-title-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.aicode-row-subtitle {
+.hulicode-row-subtitle {
   overflow: hidden;
-  color: var(--aicode-on-surface-variant);
-  font-size: calc(14px * var(--aicode-font-scale));
+  color: var(--hulicode-on-surface-variant);
+  font-size: calc(14px * var(--hulicode-font-scale));
   line-height: 1.4;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.aicode-row-chevron {
+.hulicode-row-chevron {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -203,259 +203,259 @@ html {
   height: 18px;
   flex: none;
   margin-left: 4px;
-  color: var(--aicode-subtle-text);
+  color: var(--hulicode-subtle-text);
 }
 
-.aicode-row-chevron svg {
+.hulicode-row-chevron svg {
   width: 18px;
   height: 18px;
 }
 
-.aicode-divider {
+.hulicode-divider {
   height: 0.5px;
   margin: 0 16px;
-  background: var(--aicode-subtle-border);
+  background: var(--hulicode-subtle-border);
 }
 
-.aicode-divider-flat {
+.hulicode-divider-flat {
   margin: 0 16px;
 }
 
 /* ── 徽章 ── */
-.aicode-badge {
+.hulicode-badge {
   display: inline-flex;
   align-items: center;
   flex: none;
   height: 20px;
   padding: 0 6px;
   border-radius: 6px;
-  background: var(--aicode-surface-variant);
-  color: var(--aicode-on-surface-variant);
-  font-size: calc(11px * var(--aicode-font-scale));
+  background: var(--hulicode-surface-variant);
+  color: var(--hulicode-on-surface-variant);
+  font-size: calc(11px * var(--hulicode-font-scale));
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
 }
 
-.aicode-badge-plugin {
-  background: var(--aicode-primary-soft);
-  color: var(--aicode-primary);
+.hulicode-badge-plugin {
+  background: var(--hulicode-primary-soft);
+  color: var(--hulicode-primary);
 }
 
-.aicode-badge-enabled {
-  background: var(--aicode-tertiary-soft);
-  color: var(--aicode-tertiary);
+.hulicode-badge-enabled {
+  background: var(--hulicode-tertiary-soft);
+  color: var(--hulicode-tertiary);
 }
 
 /* ── 信息行与文本 ── */
-.aicode-info-row {
+.hulicode-info-row {
   display: flex;
   justify-content: space-between;
-  gap: var(--aicode-space-md);
+  gap: var(--hulicode-space-md);
   padding: 12px 16px;
-  font-size: calc(14px * var(--aicode-font-scale));
+  font-size: calc(14px * var(--hulicode-font-scale));
 }
 
-.aicode-info-row > span:first-child {
-  color: var(--aicode-on-surface-variant);
+.hulicode-info-row > span:first-child {
+  color: var(--hulicode-on-surface-variant);
 }
 
-.aicode-info-row > span:last-child {
+.hulicode-info-row > span:last-child {
   text-align: right;
   word-break: break-all;
 }
 
-.aicode-text {
+.hulicode-text {
   margin: 0;
   padding: 12px 16px;
-  font-size: calc(14px * var(--aicode-font-scale));
+  font-size: calc(14px * var(--hulicode-font-scale));
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 /* ── Markdown ── */
-.aicode-markdown {
+.hulicode-markdown {
   padding: 12px 16px;
-  font-size: calc(14px * var(--aicode-font-scale));
+  font-size: calc(14px * var(--hulicode-font-scale));
   line-height: 1.6;
   word-break: break-word;
 }
 
 /* GitHub Markdown 样式动态加载为 .markdown-body；覆盖底色与排版，保持插件卡片观感。 */
-.aicode-markdown.markdown-body {
+.hulicode-markdown.markdown-body {
   padding: 12px 16px;
   background: transparent;
-  color: var(--aicode-on-surface);
+  color: var(--hulicode-on-surface);
   font-family: inherit;
-  font-size: calc(14px * var(--aicode-font-scale));
+  font-size: calc(14px * var(--hulicode-font-scale));
   line-height: 1.6;
 }
 
-.aicode-markdown.markdown-body pre {
+.hulicode-markdown.markdown-body pre {
   padding: 10px;
-  background: var(--aicode-surface-variant);
+  background: var(--hulicode-surface-variant);
   border-radius: 8px;
 }
 
-.aicode-markdown.markdown-body code {
-  background: var(--aicode-surface-variant);
+.hulicode-markdown.markdown-body code {
+  background: var(--hulicode-surface-variant);
   color: inherit;
-  font-family: var(--aicode-font-mono);
+  font-family: var(--hulicode-font-mono);
 }
 
-.aicode-markdown.markdown-body pre code,
-.aicode-markdown.markdown-body pre code.hljs {
+.hulicode-markdown.markdown-body pre code,
+.hulicode-markdown.markdown-body pre code.hljs {
   padding: 0;
   background: transparent;
-  font-size: calc(13px * var(--aicode-font-scale));
+  font-size: calc(13px * var(--hulicode-font-scale));
 }
 
-.aicode-markdown h1,
-.aicode-markdown h2,
-.aicode-markdown h3,
-.aicode-markdown h4 {
+.hulicode-markdown h1,
+.hulicode-markdown h2,
+.hulicode-markdown h3,
+.hulicode-markdown h4 {
   margin: 14px 0 6px;
-  font-size: calc(16px * var(--aicode-font-scale));
+  font-size: calc(16px * var(--hulicode-font-scale));
   line-height: 1.4;
 }
 
-.aicode-markdown h1:first-child,
-.aicode-markdown h2:first-child,
-.aicode-markdown h3:first-child {
+.hulicode-markdown h1:first-child,
+.hulicode-markdown h2:first-child,
+.hulicode-markdown h3:first-child {
   margin-top: 0;
 }
 
-.aicode-markdown p {
+.hulicode-markdown p {
   margin: 6px 0;
 }
 
-.aicode-markdown ul,
-.aicode-markdown ol {
+.hulicode-markdown ul,
+.hulicode-markdown ol {
   margin: 6px 0;
   padding-left: 20px;
 }
 
-.aicode-markdown li {
+.hulicode-markdown li {
   margin: 2px 0;
 }
 
-.aicode-markdown pre {
+.hulicode-markdown pre {
   margin: 8px 0;
   padding: 10px;
   overflow: auto;
-  background: var(--aicode-surface-variant);
+  background: var(--hulicode-surface-variant);
   border-radius: 8px;
 }
 
-.aicode-markdown code {
+.hulicode-markdown code {
   padding: 1px 4px;
   border-radius: 4px;
-  background: var(--aicode-surface-variant);
-  font-family: var(--aicode-font-mono);
-  font-size: calc(13px * var(--aicode-font-scale));
+  background: var(--hulicode-surface-variant);
+  font-family: var(--hulicode-font-mono);
+  font-size: calc(13px * var(--hulicode-font-scale));
 }
 
-.aicode-markdown pre code {
+.hulicode-markdown pre code {
   padding: 0;
   background: transparent;
 }
 
 /* ── 空态 ── */
-.aicode-empty {
+.hulicode-empty {
   padding: 12px 16px;
-  color: var(--aicode-on-surface-variant);
-  font-size: calc(14px * var(--aicode-font-scale));
+  color: var(--hulicode-on-surface-variant);
+  font-size: calc(14px * var(--hulicode-font-scale));
   line-height: 1.5;
   text-align: left;
 }
 
 /* ── 表单 ── */
-.aicode-field {
+.hulicode-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 12px 16px;
-  color: var(--aicode-on-surface-variant);
-  font-size: calc(13px * var(--aicode-font-scale));
+  color: var(--hulicode-on-surface-variant);
+  font-size: calc(13px * var(--hulicode-font-scale));
 }
 
-.aicode-input,
-.aicode-select,
-.aicode-textarea {
+.hulicode-input,
+.hulicode-select,
+.hulicode-textarea {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  min-height: max(56px, calc(32px + 24px * var(--aicode-font-scale)));
+  min-height: max(56px, calc(32px + 24px * var(--hulicode-font-scale)));
   margin: 0;
   padding: 16px;
   border: none;
-  border-radius: var(--aicode-radius-md-large);
+  border-radius: var(--hulicode-radius-md-large);
   outline: none;
-  box-shadow: inset 0 0 0 1px var(--aicode-text-field-border);
-  background: var(--aicode-text-field-bg, var(--aicode-card-surface));
-  color: var(--aicode-on-surface);
-  caret-color: var(--aicode-primary);
+  box-shadow: inset 0 0 0 1px var(--hulicode-text-field-border);
+  background: var(--hulicode-text-field-bg, var(--hulicode-card-surface));
+  color: var(--hulicode-on-surface);
+  caret-color: var(--hulicode-primary);
   font: inherit;
-  font-size: calc(14px * var(--aicode-font-scale));
-  line-height: calc(21px * var(--aicode-font-scale));
-  letter-spacing: calc(0.25px * var(--aicode-font-scale));
+  font-size: calc(14px * var(--hulicode-font-scale));
+  line-height: calc(21px * var(--hulicode-font-scale));
+  letter-spacing: calc(0.25px * var(--hulicode-font-scale));
 }
 
-.aicode-input,
-.aicode-textarea {
+.hulicode-input,
+.hulicode-textarea {
   -webkit-appearance: none;
   appearance: none;
 }
 
-.aicode-input::placeholder,
-.aicode-textarea::placeholder {
-  color: var(--aicode-on-surface-variant);
-  font-size: calc(16px * var(--aicode-font-scale));
-  line-height: calc(24px * var(--aicode-font-scale));
-  letter-spacing: calc(0.5px * var(--aicode-font-scale));
+.hulicode-input::placeholder,
+.hulicode-textarea::placeholder {
+  color: var(--hulicode-on-surface-variant);
+  font-size: calc(16px * var(--hulicode-font-scale));
+  line-height: calc(24px * var(--hulicode-font-scale));
+  letter-spacing: calc(0.5px * var(--hulicode-font-scale));
   opacity: 1;
 }
 
-.aicode-input:focus,
-.aicode-select:focus,
-.aicode-textarea:focus {
-  box-shadow: inset 0 0 0 2px var(--aicode-primary);
-  background: var(--aicode-text-field-focused-bg);
+.hulicode-input:focus,
+.hulicode-select:focus,
+.hulicode-textarea:focus {
+  box-shadow: inset 0 0 0 2px var(--hulicode-primary);
+  background: var(--hulicode-text-field-focused-bg);
 }
 
-.aicode-input:disabled,
-.aicode-select:disabled,
-.aicode-textarea:disabled {
-  box-shadow: inset 0 0 0 1px var(--aicode-text-field-disabled-border);
-  background: var(--aicode-text-field-bg, var(--aicode-card-surface));
-  color: var(--aicode-text-field-disabled-text);
-  -webkit-text-fill-color: var(--aicode-text-field-disabled-text);
+.hulicode-input:disabled,
+.hulicode-select:disabled,
+.hulicode-textarea:disabled {
+  box-shadow: inset 0 0 0 1px var(--hulicode-text-field-disabled-border);
+  background: var(--hulicode-text-field-bg, var(--hulicode-card-surface));
+  color: var(--hulicode-text-field-disabled-text);
+  -webkit-text-fill-color: var(--hulicode-text-field-disabled-text);
   opacity: 1;
 }
 
-.aicode-input:disabled::placeholder,
-.aicode-textarea:disabled::placeholder {
-  color: var(--aicode-text-field-disabled-text);
+.hulicode-input:disabled::placeholder,
+.hulicode-textarea:disabled::placeholder {
+  color: var(--hulicode-text-field-disabled-text);
 }
 
-.aicode-textarea {
+.hulicode-textarea {
   display: block;
   min-height: 180px;
   resize: vertical;
 }
 
-.aicode-password-field {
+.hulicode-password-field {
   position: relative;
   min-width: 0;
 }
 
-.aicode-password-field > .aicode-input {
+.hulicode-password-field > .hulicode-input {
   display: block;
   padding-right: 52px;
 }
 
-.aicode-password-toggle {
+.hulicode-password-toggle {
   position: absolute;
   top: 50%;
   right: 4px;
@@ -468,115 +468,115 @@ html {
   border: none;
   border-radius: 50%;
   background: transparent;
-  color: var(--aicode-on-surface-variant);
+  color: var(--hulicode-on-surface-variant);
   transform: translateY(-50%);
   cursor: pointer;
 }
 
-.aicode-password-toggle svg {
+.hulicode-password-toggle svg {
   width: 20px;
   height: 20px;
 }
 
-.aicode-password-toggle:active:not(:disabled) {
-  background: var(--aicode-surface-variant);
+.hulicode-password-toggle:active:not(:disabled) {
+  background: var(--hulicode-surface-variant);
 }
 
-.aicode-password-toggle:focus-visible {
-  outline: 2px solid var(--aicode-primary);
+.hulicode-password-toggle:focus-visible {
+  outline: 2px solid var(--hulicode-primary);
   outline-offset: -4px;
 }
 
-.aicode-password-toggle:disabled {
-  color: var(--aicode-text-field-disabled-text);
+.hulicode-password-toggle:disabled {
+  color: var(--hulicode-text-field-disabled-text);
   cursor: default;
 }
 
 /* ── 按钮 ── */
-.aicode-button {
+.hulicode-button {
   min-height: 44px;
   padding: 0 16px;
-  border: 1px solid var(--aicode-subtle-border);
+  border: 1px solid var(--hulicode-subtle-border);
   border-radius: 8px;
-  background: var(--aicode-surface-variant);
-  color: var(--aicode-on-surface);
+  background: var(--hulicode-surface-variant);
+  color: var(--hulicode-on-surface);
   font: inherit;
-  font-size: calc(15px * var(--aicode-font-scale));
+  font-size: calc(15px * var(--hulicode-font-scale));
   cursor: pointer;
 }
 
-.aicode-button:disabled {
+.hulicode-button:disabled {
   opacity: 0.5;
 }
 
-.aicode-button-primary {
+.hulicode-button-primary {
   border-color: transparent;
-  background: var(--aicode-primary);
-  color: var(--aicode-on-primary);
+  background: var(--hulicode-primary);
+  color: var(--hulicode-on-primary);
 }
 
-.aicode-button-danger {
+.hulicode-button-danger {
   border-color: transparent;
   background: transparent;
-  color: var(--aicode-error);
+  color: var(--hulicode-error);
 }
 
-.aicode-button-compact {
+.hulicode-button-compact {
   min-height: 36px;
   padding: 0 12px;
-  font-size: calc(13px * var(--aicode-font-scale));
+  font-size: calc(13px * var(--hulicode-font-scale));
 }
 
-.aicode-actions {
+.hulicode-actions {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
 }
 
-.aicode-error {
+.hulicode-error {
   margin: 0;
-  color: var(--aicode-error);
-  font-size: calc(13px * var(--aicode-font-scale));
+  color: var(--hulicode-error);
+  font-size: calc(13px * var(--hulicode-font-scale));
 }
 
 /* ── 顶栏文字按钮（如「保存」） ── */
-.aicode-text-button {
+.hulicode-text-button {
   min-height: 48px;
   padding: 0 12px;
   border: none;
   background: transparent;
-  color: var(--aicode-primary);
+  color: var(--hulicode-primary);
   font: inherit;
-  font-size: calc(16px * var(--aicode-font-scale));
+  font-size: calc(16px * var(--hulicode-font-scale));
   font-weight: 500;
   cursor: pointer;
 }
 
-.aicode-text-button:disabled {
+.hulicode-text-button:disabled {
   opacity: 0.5;
 }
 
 /* ── 浮动标签输入框（对齐 AppTextField） ── */
-.aicode-outlined-field {
+.hulicode-outlined-field {
   position: relative;
   margin: 8px 16px 12px;
 }
 
-.aicode-text-field[data-label="true"] {
-  padding-top: calc(8px * var(--aicode-font-scale));
+.hulicode-text-field[data-label="true"] {
+  padding-top: calc(8px * var(--hulicode-font-scale));
 }
 
-.aicode-field-label {
+.hulicode-field-label {
   position: absolute;
-  top: calc(50% + 4px * var(--aicode-font-scale));
+  top: calc(50% + 4px * var(--hulicode-font-scale));
   left: 16px;
   z-index: 1;
   max-width: calc(100% - 32px);
   overflow: hidden;
-  color: var(--aicode-on-surface-variant);
-  font-size: calc(16px * var(--aicode-font-scale));
-  line-height: calc(24px * var(--aicode-font-scale));
-  letter-spacing: calc(0.5px * var(--aicode-font-scale));
+  color: var(--hulicode-on-surface-variant);
+  font-size: calc(16px * var(--hulicode-font-scale));
+  line-height: calc(24px * var(--hulicode-font-scale));
+  letter-spacing: calc(0.5px * var(--hulicode-font-scale));
   white-space: nowrap;
   text-overflow: ellipsis;
   transform: translateY(-50%);
@@ -585,116 +585,116 @@ html {
   cursor: text;
 }
 
-.aicode-text-field[data-multiline="true"] > .aicode-field-label {
-  top: calc(16px + 20px * var(--aicode-font-scale));
+.hulicode-text-field[data-multiline="true"] > .hulicode-field-label {
+  top: calc(16px + 20px * var(--hulicode-font-scale));
 }
 
-.aicode-text-field[data-password="true"] > .aicode-field-label {
+.hulicode-text-field[data-password="true"] > .hulicode-field-label {
   max-width: calc(100% - 68px);
 }
 
-.aicode-text-field[data-filled="true"] > .aicode-field-label,
-.aicode-text-field:focus-within > .aicode-field-label {
-  top: calc(8px * var(--aicode-font-scale));
-  font-size: calc(12px * var(--aicode-font-scale));
-  line-height: calc(16px * var(--aicode-font-scale));
-  letter-spacing: calc(0.4px * var(--aicode-font-scale));
+.hulicode-text-field[data-filled="true"] > .hulicode-field-label,
+.hulicode-text-field:focus-within > .hulicode-field-label {
+  top: calc(8px * var(--hulicode-font-scale));
+  font-size: calc(12px * var(--hulicode-font-scale));
+  line-height: calc(16px * var(--hulicode-font-scale));
+  letter-spacing: calc(0.4px * var(--hulicode-font-scale));
 }
 
-.aicode-text-field:focus-within > .aicode-field-label {
-  color: var(--aicode-primary);
+.hulicode-text-field:focus-within > .hulicode-field-label {
+  color: var(--hulicode-primary);
 }
 
-.aicode-field-outline {
+.hulicode-field-outline {
   position: absolute;
-  top: calc(8px * var(--aicode-font-scale));
+  top: calc(8px * var(--hulicode-font-scale));
   right: 0;
   bottom: 0;
   left: 0;
   min-width: 0;
   margin: 0;
   padding: 0 12px;
-  border: 1px solid var(--aicode-text-field-border);
-  border-radius: var(--aicode-radius-md-large);
+  border: 1px solid var(--hulicode-text-field-border);
+  border-radius: var(--hulicode-radius-md-large);
   pointer-events: none;
 }
 
-.aicode-text-field[data-label="false"] > .aicode-field-outline {
+.hulicode-text-field[data-label="false"] > .hulicode-field-outline {
   top: 0;
 }
 
-.aicode-field-outline > legend {
+.hulicode-field-outline > legend {
   width: 0;
   max-width: calc(100% - 8px);
   height: 0;
   padding: 0;
   overflow: hidden;
-  font-size: calc(12px * var(--aicode-font-scale));
-  line-height: calc(16px * var(--aicode-font-scale));
-  letter-spacing: calc(0.4px * var(--aicode-font-scale));
+  font-size: calc(12px * var(--hulicode-font-scale));
+  line-height: calc(16px * var(--hulicode-font-scale));
+  letter-spacing: calc(0.4px * var(--hulicode-font-scale));
   white-space: nowrap;
   visibility: hidden;
 }
 
-.aicode-field-outline > legend > span {
+.hulicode-field-outline > legend > span {
   padding: 0 4px;
 }
 
-.aicode-text-field[data-filled="true"] > .aicode-field-outline > legend,
-.aicode-text-field:focus-within > .aicode-field-outline > legend {
+.hulicode-text-field[data-filled="true"] > .hulicode-field-outline > legend,
+.hulicode-text-field:focus-within > .hulicode-field-outline > legend {
   width: auto;
 }
 
-.aicode-text-field:focus-within > .aicode-field-outline {
+.hulicode-text-field:focus-within > .hulicode-field-outline {
   padding: 0 11px;
   border-width: 2px;
-  border-color: var(--aicode-primary);
+  border-color: var(--hulicode-primary);
 }
 
-.aicode-text-field .aicode-input,
-.aicode-text-field .aicode-textarea,
-.aicode-text-field .aicode-select {
+.hulicode-text-field .hulicode-input,
+.hulicode-text-field .hulicode-textarea,
+.hulicode-text-field .hulicode-select {
   box-shadow: none;
 }
 
-.aicode-text-field[data-label="true"][data-filled="false"]:not(:focus-within) .aicode-input::placeholder,
-.aicode-text-field[data-label="true"][data-filled="false"]:not(:focus-within) .aicode-textarea::placeholder {
+.hulicode-text-field[data-label="true"][data-filled="false"]:not(:focus-within) .hulicode-input::placeholder,
+.hulicode-text-field[data-label="true"][data-filled="false"]:not(:focus-within) .hulicode-textarea::placeholder {
   color: transparent;
   -webkit-text-fill-color: transparent;
 }
 
-.aicode-text-field[data-disabled="true"] > .aicode-field-label {
-  color: var(--aicode-text-field-disabled-text);
+.hulicode-text-field[data-disabled="true"] > .hulicode-field-label {
+  color: var(--hulicode-text-field-disabled-text);
   cursor: default;
 }
 
-.aicode-text-field[data-disabled="true"] > .aicode-field-outline {
-  border-color: var(--aicode-text-field-disabled-border);
+.hulicode-text-field[data-disabled="true"] > .hulicode-field-outline {
+  border-color: var(--hulicode-text-field-disabled-border);
 }
 
-.aicode-outlined-field-body {
+.hulicode-outlined-field-body {
   margin: 16px;
 }
 
-.aicode-outlined-field-body .aicode-textarea {
+.hulicode-outlined-field-body .hulicode-textarea {
   min-height: 220px;
 }
 
 /* ── 作用域分段按钮 ── */
-.aicode-scope-row {
+.hulicode-scope-row {
   display: flex;
   align-items: center;
-  gap: var(--aicode-space-md);
+  gap: var(--hulicode-space-md);
   padding: 4px 16px 16px;
 }
 
-.aicode-scope-label {
+.hulicode-scope-label {
   flex: none;
-  color: var(--aicode-on-surface-variant);
-  font-size: calc(14px * var(--aicode-font-scale));
+  color: var(--hulicode-on-surface-variant);
+  font-size: calc(14px * var(--hulicode-font-scale));
 }
 
-.aicode-segmented {
+.hulicode-segmented {
   position: relative;
   display: flex;
   width: 100%;
@@ -702,21 +702,21 @@ html {
   padding: 3px;
   box-sizing: border-box;
   border-radius: 12px;
-  background: var(--aicode-surface-variant);
+  background: var(--hulicode-surface-variant);
 }
 
-.aicode-segmented-thumb {
+.hulicode-segmented-thumb {
   position: absolute;
   top: 3px;
   bottom: 3px;
   left: 3px;
   border-radius: 9px;
-  background: var(--aicode-card-surface);
+  background: var(--hulicode-card-surface);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
   transition: transform 0.2s cubic-bezier(0.2, 0, 0, 1);
 }
 
-.aicode-segment {
+.hulicode-segment {
   position: relative;
   z-index: 1;
   flex: 1;
@@ -726,55 +726,55 @@ html {
   border: none;
   border-radius: 9px;
   background: transparent;
-  color: var(--aicode-on-surface-variant);
+  color: var(--hulicode-on-surface-variant);
   font: inherit;
-  font-size: calc(14px * var(--aicode-font-scale));
+  font-size: calc(14px * var(--hulicode-font-scale));
   font-weight: 400;
   cursor: pointer;
 }
 
-.aicode-segment[aria-pressed="true"] {
-  color: var(--aicode-on-surface);
+.hulicode-segment[aria-pressed="true"] {
+  color: var(--hulicode-on-surface);
   font-weight: 600;
 }
 
-.aicode-segment:disabled {
+.hulicode-segment:disabled {
   cursor: default;
 }
 
-.aicode-segmented-disabled {
+.hulicode-segmented-disabled {
   opacity: 0.55;
 }
 
 /* ── 多选 ── */
-.aicode-checkbox {
+.hulicode-checkbox {
   position: relative;
   width: 22px;
   height: 22px;
   flex: none;
   margin-right: 12px;
-  border: 2px solid var(--aicode-outline);
+  border: 2px solid var(--hulicode-outline);
   border-radius: 6px;
 }
 
-.aicode-checkbox[data-checked="true"] {
-  border-color: var(--aicode-primary);
-  background: var(--aicode-primary);
+.hulicode-checkbox[data-checked="true"] {
+  border-color: var(--hulicode-primary);
+  background: var(--hulicode-primary);
 }
 
-.aicode-checkbox[data-checked="true"]::after {
+.hulicode-checkbox[data-checked="true"]::after {
   content: '';
   position: absolute;
   top: 2px;
   left: 6px;
   width: 5px;
   height: 10px;
-  border: solid var(--aicode-on-primary);
+  border: solid var(--hulicode-on-primary);
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
 
-.aicode-selection-bar {
+.hulicode-selection-bar {
   position: fixed;
   right: 16px;
   bottom: 16px;
@@ -784,26 +784,26 @@ html {
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  border: 1px solid var(--aicode-subtle-border);
+  border: 1px solid var(--hulicode-subtle-border);
   border-radius: 14px;
-  background: var(--aicode-card-surface);
+  background: var(--hulicode-card-surface);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
 }
 
-.aicode-selection-bar > span {
+.hulicode-selection-bar > span {
   flex: 1;
-  color: var(--aicode-on-surface-variant);
-  font-size: calc(13px * var(--aicode-font-scale));
+  color: var(--hulicode-on-surface-variant);
+  font-size: calc(13px * var(--hulicode-font-scale));
 }
 
 /* ── 左滑删除（尺寸与动画对齐 SwipeToDeleteRow） ── */
-.aicode-swipe-row {
+.hulicode-swipe-row {
   position: relative;
   overflow: hidden;
-  background: var(--aicode-card-surface);
+  background: var(--hulicode-card-surface);
 }
 
-.aicode-swipe-action {
+.hulicode-swipe-action {
   position: absolute;
   top: 2px;
   right: 0;
@@ -820,40 +820,40 @@ html {
   background: #EF4444;
   color: #fff;
   font: inherit;
-  font-size: calc(14px * var(--aicode-font-scale));
+  font-size: calc(14px * var(--hulicode-font-scale));
   font-weight: 600;
   cursor: pointer;
   transform-origin: right center;
 }
 
-.aicode-swipe-action:active {
+.hulicode-swipe-action:active {
   filter: brightness(0.94);
 }
 
-.aicode-swipe-action svg {
+.hulicode-swipe-action svg {
   width: 20px;
   height: 20px;
   flex: none;
 }
 
-.aicode-swipe-content {
+.hulicode-swipe-content {
   position: relative;
-  background: var(--aicode-card-surface);
+  background: var(--hulicode-card-surface);
   touch-action: pan-y;
 }
 
 /* ── 页面切换 ── */
-@keyframes aicode-view-in {
+@keyframes hulicode-view-in {
   from { opacity: 0; transform: translateX(12px); }
   to { opacity: 1; transform: none; }
 }
 
-.aicode-view-enter {
-  animation: aicode-view-in 0.18s ease;
+.hulicode-view-enter {
+  animation: hulicode-view-in 0.18s ease;
 }
 
 /* ── 开关（对齐 AppSwitch 42×24） ── */
-.aicode-switch {
+.hulicode-switch {
   position: relative;
   width: 42px;
   height: 24px;
@@ -861,50 +861,50 @@ html {
   padding: 0;
   border: none;
   border-radius: 12px;
-  background: var(--aicode-switch-track, #e2e8f0);
+  background: var(--hulicode-switch-track, #e2e8f0);
   cursor: pointer;
   transition: background 0.2s ease;
 }
 
-.aicode-switch[aria-checked="true"] {
-  background: var(--aicode-primary);
+.hulicode-switch[aria-checked="true"] {
+  background: var(--hulicode-primary);
 }
 
-.aicode-switch:disabled {
+.hulicode-switch:disabled {
   opacity: 0.4;
   cursor: default;
 }
 
-.aicode-switch-thumb {
+.hulicode-switch-thumb {
   position: absolute;
   top: 2px;
   left: 2px;
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: var(--aicode-switch-thumb, #ffffff);
+  background: var(--hulicode-switch-thumb, #ffffff);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
   transition: left 0.2s ease;
 }
 
-.aicode-switch[aria-checked="true"] .aicode-switch-thumb {
+.hulicode-switch[aria-checked="true"] .hulicode-switch-thumb {
   left: 20px;
 }
 
 /* ── 底部弹窗（对齐 AdaptiveModalBottomSheet） ── */
-@keyframes aicode-sheet-mask-in {
+@keyframes hulicode-sheet-mask-in {
   from { opacity: 0; }
 }
 
-@keyframes aicode-sheet-in {
+@keyframes hulicode-sheet-in {
   from { transform: translate3d(0, 100%, 0); }
 }
 
-@keyframes aicode-dialog-in {
+@keyframes hulicode-dialog-in {
   from { opacity: 0; transform: scale(0.96); }
 }
 
-.aicode-sheet-mask {
+.hulicode-sheet-mask {
   position: fixed;
   inset: 0;
   z-index: 100;
@@ -913,16 +913,16 @@ html {
   justify-content: flex-end;
 }
 
-.aicode-sheet-scrim {
+.hulicode-sheet-scrim {
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.32);
-  animation: aicode-sheet-mask-in 0.2s ease;
+  animation: hulicode-sheet-mask-in 0.2s ease;
   transition: opacity 0.2s ease;
   pointer-events: none;
 }
 
-.aicode-sheet {
+.hulicode-sheet {
   position: relative;
   z-index: 1;
   display: flex;
@@ -931,19 +931,19 @@ html {
   max-height: 85%;
   overflow: hidden;
   border-radius: 28px 28px 0 0;
-  background: var(--aicode-surface);
-  color: var(--aicode-on-surface);
+  background: var(--hulicode-surface);
+  color: var(--hulicode-on-surface);
   padding-bottom: env(safe-area-inset-bottom);
-  animation: aicode-sheet-in 0.25s cubic-bezier(0.2, 0, 0, 1);
+  animation: hulicode-sheet-in 0.25s cubic-bezier(0.2, 0, 0, 1);
   transition: transform 0.22s cubic-bezier(0.2, 0, 0, 1);
   will-change: transform;
 }
 
-.aicode-sheet-dragging {
+.hulicode-sheet-dragging {
   transition: none;
 }
 
-.aicode-sheet-grabber {
+.hulicode-sheet-grabber {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -957,24 +957,24 @@ html {
   -webkit-user-select: none;
 }
 
-.aicode-sheet-grabber:active {
+.hulicode-sheet-grabber:active {
   cursor: grabbing;
 }
 
-.aicode-sheet-handle {
+.hulicode-sheet-handle {
   width: 32px;
   height: 4px;
   flex: none;
   margin: 0;
   border-radius: 2px;
-  background: var(--aicode-outline);
+  background: var(--hulicode-outline);
   opacity: 0.4;
 }
 
-.aicode-sheet-header {
+.hulicode-sheet-header {
   display: flex;
   align-items: center;
-  gap: var(--aicode-space-md);
+  gap: var(--hulicode-space-md);
   padding: 16px;
   flex: none;
   touch-action: none;
@@ -982,48 +982,48 @@ html {
   -webkit-user-select: none;
 }
 
-.aicode-sheet-title {
+.hulicode-sheet-title {
   flex: 1;
   min-width: 0;
   margin: 0;
-  color: var(--aicode-on-surface);
-  font-size: calc(18px * var(--aicode-font-scale));
+  color: var(--hulicode-on-surface);
+  font-size: calc(18px * var(--hulicode-font-scale));
   font-weight: 600;
 }
 
-.aicode-sheet-body {
+.hulicode-sheet-body {
   padding: 0 16px 24px;
   overflow: auto;
   overscroll-behavior: contain;
 }
 
 @media (min-width: 600px) {
-  .aicode-sheet-mask {
+  .hulicode-sheet-mask {
     align-items: center;
     justify-content: center;
     padding: 24px 16px;
   }
 
-  .aicode-sheet {
+  .hulicode-sheet {
     width: 100%;
     max-width: 560px;
     max-height: 85%;
     padding-bottom: 0;
     border-radius: 16px;
-    animation-name: aicode-dialog-in;
+    animation-name: hulicode-dialog-in;
   }
 
-  .aicode-sheet-grabber {
+  .hulicode-sheet-grabber {
     display: none;
   }
 
-  .aicode-sheet-header {
+  .hulicode-sheet-header {
     touch-action: auto;
   }
 }
 
 /* ── 对话框（对齐 AlertDialog） ── */
-.aicode-dialog-mask {
+.hulicode-dialog-mask {
   position: fixed;
   inset: 0;
   z-index: 110;
@@ -1035,7 +1035,7 @@ html {
   background: rgba(0, 0, 0, 0.32);
 }
 
-.aicode-dialog {
+.hulicode-dialog {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -1047,23 +1047,23 @@ html {
   padding: 24px;
   border-radius: 28px;
   outline: none;
-  background: var(--aicode-dialog-surface);
-  color: var(--aicode-on-surface);
-  font-family: var(--aicode-font-sans);
-  animation: aicode-dialog-in 0.15s ease;
+  background: var(--hulicode-dialog-surface);
+  color: var(--hulicode-on-surface);
+  font-family: var(--hulicode-font-sans);
+  animation: hulicode-dialog-in 0.15s ease;
 }
 
-.aicode-dialog-title {
+.hulicode-dialog-title {
   flex: none;
   margin: 0 0 16px;
   overflow-wrap: anywhere;
-  font-size: calc(24px * var(--aicode-font-scale));
+  font-size: calc(24px * var(--hulicode-font-scale));
   font-weight: 600;
-  line-height: calc(32px * var(--aicode-font-scale));
+  line-height: calc(32px * var(--hulicode-font-scale));
   letter-spacing: 0;
 }
 
-.aicode-dialog-body {
+.hulicode-dialog-body {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1073,32 +1073,32 @@ html {
   overscroll-behavior: contain;
 }
 
-.aicode-dialog-message {
+.hulicode-dialog-message {
   margin: 0;
-  color: var(--aicode-on-surface-variant);
-  font-size: calc(14px * var(--aicode-font-scale));
-  line-height: calc(21px * var(--aicode-font-scale));
-  letter-spacing: calc(0.25px * var(--aicode-font-scale));
+  color: var(--hulicode-on-surface-variant);
+  font-size: calc(14px * var(--hulicode-font-scale));
+  line-height: calc(21px * var(--hulicode-font-scale));
+  letter-spacing: calc(0.25px * var(--hulicode-font-scale));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.aicode-dialog-form {
+.hulicode-dialog-form {
   width: 100%;
-  --aicode-text-field-bg: transparent;
-  --aicode-text-field-focused-bg: transparent;
+  --hulicode-text-field-bg: transparent;
+  --hulicode-text-field-focused-bg: transparent;
 }
 
-.aicode-dialog-form .aicode-outlined-field {
+.hulicode-dialog-form .hulicode-outlined-field {
   flex: none;
   margin: 0;
 }
 
-.aicode-dialog-form .aicode-field {
+.hulicode-dialog-form .hulicode-field {
   padding: 0;
 }
 
-.aicode-dialog-actions {
+.hulicode-dialog-actions {
   display: flex;
   flex: none;
   flex-wrap: wrap-reverse;
@@ -1106,7 +1106,7 @@ html {
   gap: 12px 8px;
 }
 
-.aicode-dialog-button {
+.hulicode-dialog-button {
   box-sizing: border-box;
   min-width: 58px;
   min-height: 40px;
@@ -1114,23 +1114,23 @@ html {
   border: none;
   border-radius: 20px;
   background: transparent;
-  color: var(--aicode-primary);
+  color: var(--hulicode-primary);
   font: inherit;
-  font-size: calc(14px * var(--aicode-font-scale));
+  font-size: calc(14px * var(--hulicode-font-scale));
   font-weight: 500;
-  line-height: calc(20px * var(--aicode-font-scale));
+  line-height: calc(20px * var(--hulicode-font-scale));
   letter-spacing: 0;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
 
-.aicode-dialog-button:active:not(:disabled),
-.aicode-dialog-button:focus-visible {
-  background: var(--aicode-primary-soft);
+.hulicode-dialog-button:active:not(:disabled),
+.hulicode-dialog-button:focus-visible {
+  background: var(--hulicode-primary-soft);
 }
 
-.aicode-dialog-button:disabled {
-  color: var(--aicode-on-surface);
+.hulicode-dialog-button:disabled {
+  color: var(--hulicode-on-surface);
   opacity: 0.38;
   cursor: default;
 }

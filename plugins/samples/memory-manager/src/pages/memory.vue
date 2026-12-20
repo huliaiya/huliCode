@@ -1,134 +1,134 @@
 <template>
-  <div id="app" class="aicode-page" :class="{ 'selection-active': selectionMode }" v-cloak>
-    <header class="aicode-page-header">
-      <aicode-icon-button label="返回" @click="handleBackButton">
+  <div id="app" class="hulicode-page" :class="{ 'selection-active': selectionMode }" v-cloak>
+    <header class="hulicode-page-header">
+      <hulicode-icon-button label="返回" @click="handleBackButton">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <line x1="19" y1="12" x2="5" y2="12"></line>
           <polyline points="12 19 5 12 12 5"></polyline>
         </svg>
-      </aicode-icon-button>
-      <h1 class="aicode-page-title">{{ pageTitle }}</h1>
-      <aicode-icon-button v-if="view === 'list'" label="多选" :class="{ active: selectionMode }"
+      </hulicode-icon-button>
+      <h1 class="hulicode-page-title">{{ pageTitle }}</h1>
+      <hulicode-icon-button v-if="view === 'list'" label="多选" :class="{ active: selectionMode }"
         @click="toggleSelectionMode">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <polyline points="9 11 12 14 22 4"></polyline>
           <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
         </svg>
-      </aicode-icon-button>
-      <aicode-icon-button v-if="view === 'list'" label="新建" @click="openEdit(null)">
+      </hulicode-icon-button>
+      <hulicode-icon-button v-if="view === 'list'" label="新建" @click="openEdit(null)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <line x1="12" y1="5" x2="12" y2="19"></line>
           <line x1="5" y1="12" x2="19" y2="12"></line>
         </svg>
-      </aicode-icon-button>
-      <aicode-icon-button v-if="view === 'detail'" label="编辑" @click="editCurrent">
+      </hulicode-icon-button>
+      <hulicode-icon-button v-if="view === 'detail'" label="编辑" @click="editCurrent">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path>
         </svg>
-      </aicode-icon-button>
-      <button v-if="view === 'edit'" class="aicode-text-button"
+      </hulicode-icon-button>
+      <button v-if="view === 'edit'" class="hulicode-text-button"
         :disabled="saving || !!conflict || contextKey === null" @click="save">保存</button>
     </header>
 
     <div class="page-content">
-      <p v-if="notice" class="aicode-text" role="status">{{ notice }}</p>
-      <p v-if="refreshError" class="aicode-error" role="alert">{{ refreshError }}</p>
+      <p v-if="notice" class="hulicode-text" role="status">{{ notice }}</p>
+      <p v-if="refreshError" class="hulicode-error" role="alert">{{ refreshError }}</p>
       <section v-show="view === 'list'" class="view">
-        <aicode-group title="全局记忆" collapsible v-model:expanded="globalExpanded">
+        <hulicode-group title="全局记忆" collapsible v-model:expanded="globalExpanded">
           <template v-if="globalItems.length">
             <template v-for="(item, index) in globalItems" :key="item.fileName">
-              <div v-if="index > 0" class="aicode-divider"></div>
-              <aicode-swipe-row :disabled="selectionMode" @delete="deleteItem(item)">
-                <aicode-row
+              <div v-if="index > 0" class="hulicode-divider"></div>
+              <hulicode-swipe-row :disabled="selectionMode" @delete="deleteItem(item)">
+                <hulicode-row
                   :title="item.name"
                   :subtitle="item.description || '（无描述）'"
                   :badge="scopeLabel(item.scope)"
                   :selectable="selectionMode"
                   :selected="isSelected(item)"
-                  @click="handleRowClick(item)"></aicode-row>
-              </aicode-swipe-row>
+                  @click="handleRowClick(item)"></hulicode-row>
+              </hulicode-swipe-row>
             </template>
           </template>
-          <aicode-empty v-else text="暂无全局记忆" />
-        </aicode-group>
+          <hulicode-empty v-else text="暂无全局记忆" />
+        </hulicode-group>
 
-        <aicode-group title="项目记忆" collapsible v-model:expanded="projectExpanded">
+        <hulicode-group title="项目记忆" collapsible v-model:expanded="projectExpanded">
           <template v-if="projectItems.length">
             <template v-for="(item, index) in projectItems" :key="item.fileName">
-              <div v-if="index > 0" class="aicode-divider"></div>
-              <aicode-swipe-row :disabled="selectionMode" @delete="deleteItem(item)">
-                <aicode-row
+              <div v-if="index > 0" class="hulicode-divider"></div>
+              <hulicode-swipe-row :disabled="selectionMode" @delete="deleteItem(item)">
+                <hulicode-row
                   :title="item.name"
                   :subtitle="item.description || '（无描述）'"
                   :badge="scopeLabel(item.scope)"
                   :selectable="selectionMode"
                   :selected="isSelected(item)"
-                  @click="handleRowClick(item)"></aicode-row>
-              </aicode-swipe-row>
+                  @click="handleRowClick(item)"></hulicode-row>
+              </hulicode-swipe-row>
             </template>
           </template>
-          <aicode-empty v-else text="当前项目暂无项目记忆" />
-        </aicode-group>
+          <hulicode-empty v-else text="当前项目暂无项目记忆" />
+        </hulicode-group>
       </section>
 
       <section v-show="view === 'detail'" class="view">
-        <aicode-group title="信息" :collapsible="false">
-          <div class="aicode-info-row">
+        <hulicode-group title="信息" :collapsible="false">
+          <div class="hulicode-info-row">
             <span>范围</span>
             <span>{{ currentItem ? scopeLabel(currentItem.scope) : '' }}</span>
           </div>
-          <div class="aicode-divider aicode-divider-flat"></div>
-          <div class="aicode-info-row">
+          <div class="hulicode-divider hulicode-divider-flat"></div>
+          <div class="hulicode-info-row">
             <span>文件</span>
             <span>{{ currentItem ? currentItem.fileName : '' }}</span>
           </div>
-        </aicode-group>
-        <aicode-group title="摘要" :collapsible="false">
-          <p class="aicode-text">{{ currentItem ? (currentItem.description || '（无描述）') : '' }}</p>
-        </aicode-group>
-        <aicode-group title="指令正文" :collapsible="false">
-          <aicode-markdown :text="currentItem ? currentItem.content : ''" />
-        </aicode-group>
+        </hulicode-group>
+        <hulicode-group title="摘要" :collapsible="false">
+          <p class="hulicode-text">{{ currentItem ? (currentItem.description || '（无描述）') : '' }}</p>
+        </hulicode-group>
+        <hulicode-group title="指令正文" :collapsible="false">
+          <hulicode-markdown :text="currentItem ? currentItem.content : ''" />
+        </hulicode-group>
       </section>
 
       <section v-show="view === 'edit'" class="view">
-        <aicode-group v-if="conflict" title="编辑冲突" :collapsible="false">
-          <p class="aicode-error" role="alert">{{ conflict }}</p>
-          <aicode-button v-if="!contextConflict" compact :disabled="saving" @click="reloadEdit">重新载入</aicode-button>
-          <aicode-button compact :disabled="saving" @click="discardEdit">放弃编辑</aicode-button>
-        </aicode-group>
-        <aicode-group title="基本信息" :collapsible="false">
-          <aicode-field label="名称">
-            <aicode-input v-model="form.name" :disabled="!!editingItem || saving"
+        <hulicode-group v-if="conflict" title="编辑冲突" :collapsible="false">
+          <p class="hulicode-error" role="alert">{{ conflict }}</p>
+          <hulicode-button v-if="!contextConflict" compact :disabled="saving" @click="reloadEdit">重新载入</hulicode-button>
+          <hulicode-button compact :disabled="saving" @click="discardEdit">放弃编辑</hulicode-button>
+        </hulicode-group>
+        <hulicode-group title="基本信息" :collapsible="false">
+          <hulicode-field label="名称">
+            <hulicode-input v-model="form.name" :disabled="!!editingItem || saving"
               placeholder="例如 project-conventions" />
-          </aicode-field>
-          <aicode-field label="描述">
-            <aicode-input v-model="form.description" :disabled="saving" placeholder="一句话摘要，会注入系统提示词" />
-          </aicode-field>
-          <div class="aicode-scope-row">
-            <span class="aicode-scope-label">作用域</span>
-            <aicode-segmented v-model="form.scope" :options="scopeOptions" :disabled="!!editingItem || saving" />
+          </hulicode-field>
+          <hulicode-field label="描述">
+            <hulicode-input v-model="form.description" :disabled="saving" placeholder="一句话摘要，会注入系统提示词" />
+          </hulicode-field>
+          <div class="hulicode-scope-row">
+            <span class="hulicode-scope-label">作用域</span>
+            <hulicode-segmented v-model="form.scope" :options="scopeOptions" :disabled="!!editingItem || saving" />
           </div>
-        </aicode-group>
-        <aicode-group title="指令正文" :collapsible="false">
-          <div class="aicode-outlined-field aicode-outlined-field-body">
-            <aicode-textarea v-model="form.content" :disabled="saving" placeholder="记忆的具体内容" />
+        </hulicode-group>
+        <hulicode-group title="指令正文" :collapsible="false">
+          <div class="hulicode-outlined-field hulicode-outlined-field-body">
+            <hulicode-textarea v-model="form.content" :disabled="saving" placeholder="记忆的具体内容" />
           </div>
-        </aicode-group>
-        <p v-if="error" class="aicode-error">{{ error }}</p>
+        </hulicode-group>
+        <p v-if="error" class="hulicode-error">{{ error }}</p>
       </section>
     </div>
 
-    <div v-if="selectionMode" class="aicode-selection-bar">
+    <div v-if="selectionMode" class="hulicode-selection-bar">
       <span>已选 {{ selected.length }} 项</span>
-      <aicode-button compact @click="toggleSelectAll">{{ allSelected ? '取消全选' : '全选' }}</aicode-button>
-      <aicode-button compact variant="danger" :disabled="!selected.length" @click="batchDelete">
+      <hulicode-button compact @click="toggleSelectAll">{{ allSelected ? '取消全选' : '全选' }}</hulicode-button>
+      <hulicode-button compact variant="danger" :disabled="!selected.length" @click="batchDelete">
         {{ batchConfirm ? '确认删除' : '删除' }}
-      </aicode-button>
+      </hulicode-button>
     </div>
   </div>
 </template>
@@ -309,11 +309,11 @@ export default defineComponent({
         refreshContext: async function () {
           var request = ++this.contextRequest;
           try {
-            var context = await aicode.context();
+            var context = await hulicode.context();
             if (this.disposed || request !== this.contextRequest) return false;
             if (typeof context.contextKey !== 'string') throw new Error('无法获取页面上下文');
-            GLOBAL_ROOT = context.home + '/.aicode/memory';
-            PROJECT_ROOT = context.workspace + '/.aicode/memory';
+            GLOBAL_ROOT = context.home + '/.hulicode/memory';
+            PROJECT_ROOT = context.workspace + '/.hulicode/memory';
             this.contextError = '';
             if (this.setContext(context.contextKey)) this.loadAll();
             return true;
@@ -376,7 +376,7 @@ export default defineComponent({
           this.watchErrors = { global: '', project: '' };
           ['global', 'project'].forEach(async function (scope) {
             try {
-              var stop = await aicode.fs.watch(self.rootFor(scope), { recursive: false }, function (payload) {
+              var stop = await hulicode.fs.watch(self.rootFor(scope), { recursive: false }, function (payload) {
                 if (!self.isCurrent(epoch)) return;
                 if (payload && payload.contextKey != null && payload.contextKey !== self.contextKey) return;
                 if (payload && payload.error) {
@@ -398,7 +398,7 @@ export default defineComponent({
         },
         readMemory: async function (scope, fileName) {
           try {
-            var read = await aicode.fs.read(this.rootFor(scope) + '/' + fileName, { contextKey: this.contextKey });
+            var read = await hulicode.fs.read(this.rootFor(scope) + '/' + fileName, { contextKey: this.contextKey });
             return this.parseMemory(read.content, fileName, scope);
           } catch (e) {
             if (e && e.code === 'NOT_FOUND') return null;
@@ -408,7 +408,7 @@ export default defineComponent({
         listScope: async function (scope, epoch) {
           var result;
           try {
-            result = await aicode.fs.list(this.rootFor(scope), { contextKey: this.contextKey });
+            result = await hulicode.fs.list(this.rootFor(scope), { contextKey: this.contextKey });
           } catch (e) {
             if (e && e.code === 'NOT_FOUND') return [];
             throw e;
@@ -610,7 +610,7 @@ export default defineComponent({
         },
         handleBackButton: function () {
           if (!this.handleBack()) {
-            aicode.ui.close().catch(function () {});
+            hulicode.ui.close().catch(function () {});
           }
         },
         save: async function () {
@@ -634,7 +634,7 @@ export default defineComponent({
               if (!this.isCurrent(epoch) || !this.checkBaseline(latest)) return;
             }
             if (!this.isCurrent(epoch) || this.conflict) return;
-            await aicode.fs.write(this.rootFor(targetScope) + '/' + fileName, text, { contextKey: contextKey });
+            await hulicode.fs.write(this.rootFor(targetScope) + '/' + fileName, text, { contextKey: contextKey });
             if (!this.isCurrent(epoch)) return;
             this.saving = false;
             this.editingItem = null;
@@ -642,7 +642,7 @@ export default defineComponent({
             this.currentItem = null;
             this.view = 'list';
             this.requestRefresh([targetScope]);
-            aicode.toast('已保存').catch(function () {});
+            hulicode.toast('已保存').catch(function () {});
           } catch (e) {
             if (e && e.code === 'STALE_CONTEXT') await this.refreshContext();
             if (this.isCurrent(epoch)) this.error = (e && e.message) || String(e);
@@ -655,13 +655,13 @@ export default defineComponent({
           var contextKey = this.contextKey;
           try {
             if (!await this.checkContext(epoch)) return;
-            await aicode.fs.delete(this.rootFor(item.scope) + '/' + item.fileName, { contextKey: contextKey });
+            await hulicode.fs.delete(this.rootFor(item.scope) + '/' + item.fileName, { contextKey: contextKey });
             if (!this.isCurrent(epoch)) return;
-            await aicode.toast('已删除');
+            await hulicode.toast('已删除');
             if (this.isCurrent(epoch)) await this.requestRefresh([item.scope]);
           } catch (e) {
             if (e && e.code === 'STALE_CONTEXT') await this.refreshContext();
-            if (this.isCurrent(epoch)) await aicode.toast('删除失败：' + ((e && e.message) || e));
+            if (this.isCurrent(epoch)) await hulicode.toast('删除失败：' + ((e && e.message) || e));
           }
         },
         batchDelete: async function () {
@@ -689,17 +689,17 @@ export default defineComponent({
           for (var i = 0; i < targets.length; i++) {
             if (!this.isCurrent(epoch)) return;
             try {
-              await aicode.fs.delete(this.rootFor(targets[i].scope) + '/' + targets[i].fileName, { contextKey: contextKey });
+              await hulicode.fs.delete(this.rootFor(targets[i].scope) + '/' + targets[i].fileName, { contextKey: contextKey });
             } catch (e) {
               if (e && e.code === 'STALE_CONTEXT') {
                 await this.refreshContext();
                 return;
               }
-              if (this.isCurrent(epoch)) await aicode.toast('删除失败：' + ((e && e.message) || e));
+              if (this.isCurrent(epoch)) await hulicode.toast('删除失败：' + ((e && e.message) || e));
             }
           }
           if (!this.isCurrent(epoch)) return;
-          await aicode.toast('已删除');
+          await hulicode.toast('已删除');
           if (!this.isCurrent(epoch)) return;
           this.selected = [];
           this.selectionMode = false;
@@ -709,13 +709,13 @@ export default defineComponent({
 
       mounted: function () {
         var self = this;
-        if (aicode.ui && aicode.ui.onBack) {
-          aicode.ui.onBack(this.handleBack).then(function (stop) {
+        if (hulicode.ui && hulicode.ui.onBack) {
+          hulicode.ui.onBack(this.handleBack).then(function (stop) {
             if (self.disposed) stop();
             else self.backStop = stop;
           });
         }
-        this.eventsStop = aicode.events.on(this.handleLifecycle);
+        this.eventsStop = hulicode.events.on(this.handleLifecycle);
         this.refreshContext();
       },
       beforeUnmount: function () {
@@ -736,10 +736,10 @@ export default defineComponent({
     html, body { margin: 0; padding: 0; }
     [hidden], [v-cloak] { display: none !important; }
     body {
-      background: var(--aicode-page-bg);
-      color: var(--aicode-on-surface);
-      font-family: var(--aicode-font-sans);
-      font-size: calc(14px * var(--aicode-font-scale));
+      background: var(--hulicode-page-bg);
+      color: var(--hulicode-on-surface);
+      font-family: var(--hulicode-font-sans);
+      font-size: calc(14px * var(--hulicode-font-scale));
       line-height: 1.5;
       -webkit-text-size-adjust: 100%;
     }
@@ -758,7 +758,7 @@ export default defineComponent({
       flex-direction: column;
       gap: 8px;
     }
-    .aicode-icon-button.active {
-      background: var(--aicode-surface-variant);
+    .hulicode-icon-button.active {
+      background: var(--hulicode-surface-variant);
     }
 </style>

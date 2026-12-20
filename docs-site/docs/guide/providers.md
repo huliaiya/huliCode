@@ -1,6 +1,6 @@
 # AI 供应商与模型
 
-AiCode 不自带模型。需要先接一个供应商，给它添加模型，再回聊天页选择模型。入口是「设置 → AI 配置 → AI 供应商」。
+HuliCode 不自带模型。需要先接一个供应商，给它添加模型，再回聊天页选择模型。入口是「设置 → AI 配置 → AI 供应商」。
 
 ## 添加第一个供应商
 
@@ -88,7 +88,7 @@ AiCode 不自带模型。需要先接一个供应商，给它添加模型，再�
 
 **余额/用量面板**
 
-把脚本放在 `~/.aicode/scripts/` 下，支持 Python、Bash、Node。编辑页选「面板脚本」，点「运行测试」可以预览。脚本参数以 `AICODE_KEY_<KEY>` 环境变量注入（KEY 会转大写，只保留字母、数字和下划线）；参数值支持 `{{PROVIDER_API_KEY}}`、`{{BASE_URL}}`、`{{MODEL}}` 等占位符。完整变量、占位符和卡片 JSON 见[自定义面板](/advanced/dashboard-cards)。
+把脚本放在 `~/.hulicode/scripts/` 下，支持 Python、Bash、Node。编辑页选「面板脚本」，点「运行测试」可以预览。脚本参数以 `HULICODE_KEY_<KEY>` 环境变量注入（KEY 会转大写，只保留字母、数字和下划线）；参数值支持 `{{PROVIDER_API_KEY}}`、`{{BASE_URL}}`、`{{MODEL}}` 等占位符。完整变量、占位符和卡片 JSON 见[自定义面板](/advanced/dashboard-cards)。
 :::
 
 

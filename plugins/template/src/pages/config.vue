@@ -1,56 +1,56 @@
 <template>
-  <div class="aicode-page">
-    <header class="aicode-page-header">
-      <h1 class="aicode-page-title">Hello 插件</h1>
-      <aicode-badge text="配置页示例" kind="plugin" />
+  <div class="hulicode-page">
+    <header class="hulicode-page-header">
+      <h1 class="hulicode-page-title">Hello 插件</h1>
+      <hulicode-badge text="配置页示例" kind="plugin" />
     </header>
 
-    <aicode-group title="运行环境">
-      <aicode-info-row label="插件 ID" :value="ctx ? ctx.pluginId : '加载中…'" />
-      <aicode-info-row label="页面 ID" :value="ctx ? ctx.pageId : '加载中…'" />
-      <aicode-info-row label="工作区" :value="ctx ? ctx.workspaceName : '—'" />
-    </aicode-group>
+    <hulicode-group title="运行环境">
+      <hulicode-info-row label="插件 ID" :value="ctx ? ctx.pluginId : '加载中…'" />
+      <hulicode-info-row label="页面 ID" :value="ctx ? ctx.pageId : '加载中…'" />
+      <hulicode-info-row label="工作区" :value="ctx ? ctx.workspaceName : '—'" />
+    </hulicode-group>
 
-    <aicode-group title="配置">
-      <aicode-field label="问候语">
-        <aicode-input v-model="greeting" placeholder="输入一句问候" />
-      </aicode-field>
+    <hulicode-group title="配置">
+      <hulicode-field label="问候语">
+        <hulicode-input v-model="greeting" placeholder="输入一句问候" />
+      </hulicode-field>
       <div class="actions">
-        <aicode-button variant="primary" :disabled="saving" @click="save">
+        <hulicode-button variant="primary" :disabled="saving" @click="save">
           {{ saving ? '保存中…' : '保存' }}
-        </aicode-button>
-        <aicode-button :disabled="calling" @click="callEcho">
+        </hulicode-button>
+        <hulicode-button :disabled="calling" @click="callEcho">
           {{ calling ? '调用中…' : '调用 echo 工具' }}
-        </aicode-button>
+        </hulicode-button>
       </div>
       <p class="hint">
         配置写入插件私有目录 <code>data://config.json</code>，卸载插件时自动清理。
       </p>
-    </aicode-group>
+    </hulicode-group>
 
-    <aicode-group title="结果">
+    <hulicode-group title="结果">
       <pre v-if="output">{{ output }}</pre>
-      <aicode-empty v-else text="点击按钮查看结果" />
-    </aicode-group>
+      <hulicode-empty v-else text="点击按钮查看结果" />
+    </hulicode-group>
   </div>
 </template>
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
-import type { AicodePageContext } from '@jieapi/plugin-sdk/page';
+import type { HuliCodePageContext } from '@jieapi/plugin-sdk/page';
 
-const ctx = ref<AicodePageContext | null>(null);
-const greeting = ref('你好，AiCode');
+const ctx = ref<HuliCodePageContext | null>(null);
+const greeting = ref('你好，HuliCode');
 const saving = ref(false);
 const calling = ref(false);
 const output = ref('');
 
 onMounted(async () => {
   try {
-    const context = await aicode.context();
+    const context = await hulicode.context();
     if ('overlayId' in context) return;
     ctx.value = context;
-    const file = await aicode.fs.read('data://config.json');
+    const file = await hulicode.fs.read('data://config.json');
     const saved = JSON.parse(file.content) as { greeting?: string };
     if (saved.greeting) greeting.value = saved.greeting;
   } catch {
@@ -61,12 +61,12 @@ onMounted(async () => {
 async function save(): Promise<void> {
   saving.value = true;
   try {
-    await aicode.fs.write(
+    await hulicode.fs.write(
       'data://config.json',
       JSON.stringify({ greeting: greeting.value }, null, 2)
     );
     output.value = '已写入 data://config.json';
-    await aicode.toast('已保存');
+    await hulicode.toast('已保存');
   } catch (error) {
     output.value = '保存失败：' + (error as Error).message;
   } finally {
@@ -77,7 +77,7 @@ async function save(): Promise<void> {
 async function callEcho(): Promise<void> {
   calling.value = true;
   try {
-    const result = await aicode.invoke<{ text: string }>('tools.echo', { text: greeting.value });
+    const result = await hulicode.invoke<{ text: string }>('tools.echo', { text: greeting.value });
     output.value = 'tools.echo 返回：' + JSON.stringify(result, null, 2);
   } catch (error) {
     output.value = '调用失败：' + (error as Error).message;
@@ -96,7 +96,7 @@ async function callEcho(): Promise<void> {
 
 .hint {
   margin: 12px 0 0;
-  color: var(--aicode-text-secondary, #59636e);
+  color: var(--hulicode-text-secondary, #59636e);
   font-size: 13px;
   line-height: 1.6;
 }
@@ -106,7 +106,7 @@ pre {
   padding: 12px;
   border-radius: 10px;
   overflow: auto;
-  background: var(--aicode-surface, #f6f8fa);
+  background: var(--hulicode-surface, #f6f8fa);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   white-space: pre-wrap;
