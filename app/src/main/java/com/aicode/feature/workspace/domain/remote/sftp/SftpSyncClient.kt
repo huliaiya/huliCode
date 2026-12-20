@@ -46,22 +46,29 @@ class SftpSyncClient(
         }
 
     private fun doConnect(host: String, port: Int, username: String, auth: RemoteAuth) {
-        sshClient = SSHClient().apply {
-            setConnectTimeout(CONNECT_TIMEOUT_MS)
-            setTimeout(READ_TIMEOUT_MS)
-            addHostKeyVerifier(hostKeyVerifier)
-            connect(host, port)
-
+        val client = SSHClient()
+        try {
+            client.setConnectTimeout(CONNECT_TIMEOUT_MS)
+            client.setTimeout(READ_TIMEOUT_MS)
+            client.addHostKeyVerifier(hostKeyVerifier)
+            client.connect(host, port)
             when (auth) {
-                is RemoteAuth.Password -> authPassword(username, auth.password)
+                is RemoteAuth.Password -> client.authPassword(username, auth.password)
                 is RemoteAuth.PrivateKey -> {
                     val pem = privateKeyStore.readPem(auth.privateKeyPath)
                     val passwordFinder = auth.passphrase?.let { PasswordUtils.createOneOff(it.toCharArray()) }
-                    authPublickey(username, loadKeys(pem, null, passwordFinder))
+                    client.authPublickey(username, client.loadKeys(pem, null, passwordFinder))
                 }
             }
+            sftpClient = client.newSFTPClient()
+            sshClient = client
+        } catch (e: Exception) {
+            // 认证/建 SFTP 通道失败时已建立的 SSH 连接必须关闭，避免泄漏连接与线程
+            runCatching { client.disconnect() }
+            sftpClient = null
+            sshClient = null
+            throw e
         }
-        sftpClient = sshClient?.newSFTPClient()
     }
 
     private fun doDisconnect() {

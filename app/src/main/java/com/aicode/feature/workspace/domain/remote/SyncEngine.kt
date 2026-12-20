@@ -108,11 +108,13 @@ class SyncEngine(
     }
 
     /** 上传成功后记录指纹；仅当与旧记录同尺寸（原地改写）才补算哈希，避免典型上传都全量读盘。 */
-    private fun recordUploaded(rel: String, file: File) {
+    // 上传前抓取快照指纹：若上传期间文件又被修改，记录的是“已上传的那一版”，
+    // 后续变更事件才能发现差异并重传（上传后再取指纹会把新指纹标成已同步导致永久漏传）。
+    private fun snapshotFingerprint(rel: String, file: File): FileFingerprint {
         val size = file.length()
         val stored = fingerprints[rel]
         val sha = if (stored != null && stored.size == size) sha256Of(file) else null
-        fingerprints[rel] = FileFingerprint(size, file.lastModified(), sha)
+        return FileFingerprint(size, file.lastModified(), sha)
     }
 
     private fun saveIndex() {
@@ -268,8 +270,9 @@ class SyncEngine(
                         continue
                     }
                     try {
+                        val snapshot = snapshotFingerprint(rel, file)
                         syncClient.uploadFile(file.absolutePath, rPath)
-                        recordUploaded(rel, file)
+                        fingerprints[rel] = snapshot
                         delay(FILE_SYNC_DELAY_MS)
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
@@ -313,8 +316,9 @@ class SyncEngine(
                 } else if (!shouldUpload(relativePath, file)) {
                     FileLogger.d(TAG, "Sync: 未变化，跳过上传 $remotePath")
                 } else {
+                    val snapshot = snapshotFingerprint(relativePath, file)
                     syncClient.uploadFile(localPath, remotePath)
-                    recordUploaded(relativePath, file)
+                    fingerprints[relativePath] = snapshot
                     FileLogger.i(TAG, "Sync: Uploaded to $remotePath")
                     delay(FILE_SYNC_DELAY_MS)
                 }

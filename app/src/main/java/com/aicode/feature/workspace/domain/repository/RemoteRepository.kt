@@ -421,13 +421,14 @@ class RemoteRepository @Inject constructor(
         auth: RemoteAuth,
         protocol: RemoteProtocol
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        var client: com.aicode.feature.workspace.domain.remote.RemoteSyncClient? = null
         try {
-            val client = when (protocol) {
+            val created = when (protocol) {
                 RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
                 RemoteProtocol.FTP -> FtpSyncClient()
             }
-            client.connect(host, port, username, auth)
-            client.disconnect()
+            client = created
+            created.connect(host, port, username, auth)
             Result.success(Unit)
         } catch (e: Exception) {
             val pending = hostKeyVerifier.consumePending()
@@ -437,26 +438,31 @@ class RemoteRepository @Inject constructor(
                 )
             }
             Result.failure(Exception(friendlySshError(e), e))
+        } finally {
+            runCatching { client?.disconnect() }
         }
     }
 
     suspend fun listRemoteDirectories(connectionId: String, path: String): Result<List<String>> = withContext(Dispatchers.IO) {
+        var client: com.aicode.feature.workspace.domain.remote.RemoteSyncClient? = null
         try {
             val connEntity = dao.getConnectionById(connectionId) ?: return@withContext Result.failure(Exception("Connection not found"))
             val conn = connEntity.toDomainModel()
             
-            val client = when (conn.protocol) {
+            val created = when (conn.protocol) {
                 RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
                 RemoteProtocol.FTP -> FtpSyncClient()
             }
+            client = created
             val auth = resolveAuth(connEntity)
             
-            client.connect(conn.host, conn.port, conn.username, auth)
-            val files = client.listFiles(path).filter { it.isDirectory }.map { it.name }
-            client.disconnect()
+            created.connect(conn.host, conn.port, conn.username, auth)
+            val files = created.listFiles(path).filter { it.isDirectory }.map { it.name }
             Result.success(files)
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            runCatching { client?.disconnect() }
         }
     }
 

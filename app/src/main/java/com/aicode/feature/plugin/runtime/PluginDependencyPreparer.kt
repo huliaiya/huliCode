@@ -107,6 +107,8 @@ class PluginDependencyPreparer @Inject constructor(
             replaceNodeModules(runtime.installDir, installed)
             PluginDependencyResult.Ready(sha256(dependencyFile))
         } catch (e: Exception) {
+            // 取消必须向上传播，不能当普通失败吞掉
+            if (e is kotlinx.coroutines.CancellationException) throw e
             FileLogger.w(TAG, "[${runtime.pluginId}] 依赖准备失败", e)
             PluginDependencyResult.Failed(
                     appContext.getString(
@@ -147,6 +149,8 @@ class PluginDependencyPreparer @Inject constructor(
             terminalProvider.startPluginCommand(command, title, pluginId)
         } catch (e: ContainerNotInitializedException) {
             return CommandResult(1, e.message.orEmpty())
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             return CommandResult(1, e.message ?: e.javaClass.simpleName)
         }
@@ -192,8 +196,18 @@ class PluginDependencyPreparer @Inject constructor(
 
     private fun replaceNodeModules(pluginDir: File, source: File) {
         val target = File(pluginDir, "node_modules")
-        deleteTree(target)
-        source.copyRecursively(target, overwrite = true)
+        val backup = File(pluginDir, ".node_modules.bak-${System.currentTimeMillis()}")
+        // 先备份旧依赖再替换，失败时回滚，避免复制中途失败后插件既无旧依赖也无新依赖。
+        val backupCreated = target.exists() && target.renameTo(backup)
+        if (target.exists()) deleteTree(target)
+        try {
+            source.copyRecursively(target, overwrite = true)
+            if (backupCreated) deleteTree(backup)
+        } catch (e: Exception) {
+            deleteTree(target)
+            if (backupCreated) backup.renameTo(target)
+            throw e
+        }
     }
 
     private fun deleteTree(file: File) {

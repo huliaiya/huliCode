@@ -56,6 +56,9 @@ class MessagePersistenceUseCaseHistoryCacheTest {
             )
         }
         // 把插入触发的失效通知同步消化掉，之后的缓存命中不受版本号抖动影响。
+        // Room 的 InvalidationTracker 可能在后台线程完成异步刷新，等待其收敛后再开始断言。
+        db.invalidationTracker.refreshVersionsSync()
+        Thread.sleep(100)
         db.invalidationTracker.refreshVersionsSync()
 
         val first = useCase.buildHistory("s1", "pending")

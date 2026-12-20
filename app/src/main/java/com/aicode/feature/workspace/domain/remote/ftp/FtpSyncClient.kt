@@ -113,13 +113,27 @@ class FtpSyncClient : RemoteSyncClient {
             mutex.withLock {
                 val localFile = File(localPath)
                 localFile.parentFile?.mkdirs()
-                FileOutputStream(localFile).use { fos ->
-                    val success = ftpClient.retrieveFile(remotePath, fos)
-                    if (!success) {
-                        val detail = "FTP 下载失败: $remotePath, reply=${ftpClient.replyCode} ${ftpClient.replyString.trim()}"
-                        if (FTPReply.isNegativePermanent(ftpClient.replyCode)) throw RemoteFileRejectedException(detail)
-                        throw IOException(detail)
+                // 先下载到临时文件，成功后再替换目标：失败不会先截断/清空已有本地文件。
+                val tmp = File(localFile.parentFile, "${localFile.name}.aicode-part")
+                try {
+                    FileOutputStream(tmp).use { fos ->
+                        val success = ftpClient.retrieveFile(remotePath, fos)
+                        if (!success) {
+                            val detail = "FTP 下载失败: $remotePath, reply=${ftpClient.replyCode} ${ftpClient.replyString.trim()}"
+                            if (FTPReply.isNegativePermanent(ftpClient.replyCode)) throw RemoteFileRejectedException(detail)
+                            throw IOException(detail)
+                        }
                     }
+                    if (!tmp.renameTo(localFile)) {
+                        if (localFile.exists()) localFile.delete()
+                        if (!tmp.renameTo(localFile)) {
+                            tmp.copyTo(localFile, overwrite = true)
+                            tmp.delete()
+                        }
+                    }
+                } catch (e: Exception) {
+                    tmp.delete()
+                    throw e
                 }
             }
         }
