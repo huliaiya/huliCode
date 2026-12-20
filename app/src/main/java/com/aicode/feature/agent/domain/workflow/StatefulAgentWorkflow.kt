@@ -142,6 +142,9 @@ class StatefulAgentWorkflow @Inject constructor(
         /** 模型直出图片落盘目录（与 GenerateImageTool 保持一致）。 */
         const val GENERATED_IMAGE_DIR = "~/.aicode/generated-images"
         const val MAX_GENERATED_IMAGE_BYTES = 20L * 1024 * 1024
+
+        /** 单轮对话的最大 LLM 迭代次数（也覆盖 truncated 自动续写），防止失控循环无限请求。 */
+        const val MAX_ITERATIONS_PER_RUN = 120
     }
 
     /**
@@ -571,6 +574,14 @@ class StatefulAgentWorkflow @Inject constructor(
         var overflowRecoveryAttempted = false
 
         while (!state.isFinished && actionQueue.isNotEmpty()) {
+            if (state.iterations >= MAX_ITERATIONS_PER_RUN) {
+                state = state.copy(
+                    isFinished = true,
+                    error = "Iteration limit reached ($MAX_ITERATIONS_PER_RUN). Stop and report the current progress.",
+                    errorCode = "ITERATION_LIMIT"
+                )
+                break
+            }
             val action = actionQueue.removeFirst()
             val (newState, effects) = reduce(state, action)
             state = newState

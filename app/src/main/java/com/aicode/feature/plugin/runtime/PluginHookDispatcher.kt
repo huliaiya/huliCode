@@ -860,7 +860,15 @@ class PluginHookDispatcher @Inject constructor(
         val sanitized = pluginId.map { c ->
             if (c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '-') c else '_'
         }.joinToString("")
-        return toolName.startsWith("plugin__${sanitized}__")
+        val rawPrefix = "plugin__${sanitized}__"
+        if (toolName.startsWith(rawPrefix)) return true
+        // 与 PluginToolAdapter.buildNamespacedName 一致：超长工具名截断为 64 字符 + 哈希后缀，
+        // 长插件 ID 的完整前缀不会出现在工具名里，需按截断后的前缀匹配（否则可绕过自审限制）。
+        if (toolName.length == 64 && rawPrefix.length > 54) {
+            val truncatedPrefix = rawPrefix.take(54).trimEnd('_', '-')
+            if (truncatedPrefix.isNotEmpty() && toolName.startsWith(truncatedPrefix)) return true
+        }
+        return false
     }
 
     private suspend fun hooksFor(event: String, mode: String): List<Pair<String, PluginHook>> =

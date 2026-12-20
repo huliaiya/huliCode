@@ -293,7 +293,8 @@ class PluginExecutionBackendAdapter(
                     runtime = definition.runtime,
                     handler = streamHandler,
                     args = args,
-                    method = BACKEND_INVOKE_METHOD
+                    method = BACKEND_INVOKE_METHOD,
+                    timeoutMs = effectiveTimeout + RPC_OVERHEAD_MS
                 ).collect { chunk ->
                     val type = chunk.meta["type"]?.stringVal()
                     when {
@@ -530,7 +531,8 @@ class PluginExecutionBackendAdapter(
                             put("op", "readStream")
                             put("path", path)
                         },
-                        method = BACKEND_INVOKE_METHOD
+                        method = BACKEND_INVOKE_METHOD,
+                        timeoutMs = FILE_STREAM_TIMEOUT_MS
                     ).collect { chunk ->
                         if (chunk.payload.isNotEmpty()) temporary.appendBytes(chunk.payload)
                     }
@@ -716,7 +718,8 @@ class PluginExecutionBackendAdapter(
                         put("overwrite", overwrite)
                     },
                     payload = bytes,
-                    method = BACKEND_INVOKE_METHOD
+                    method = BACKEND_INVOKE_METHOD,
+                    timeoutMs = FILE_STREAM_TIMEOUT_MS
                 )
             }
             val meta = unwrapMeta(result)
@@ -737,7 +740,8 @@ class PluginExecutionBackendAdapter(
                             put("op", "readStream")
                             put("path", path)
                         },
-                        method = BACKEND_INVOKE_METHOD
+                        method = BACKEND_INVOKE_METHOD,
+                        timeoutMs = FILE_STREAM_TIMEOUT_MS
                     ).collect { chunk ->
                         if (chunk.payload.isNotEmpty()) temporary.appendBytes(chunk.payload)
                     }
@@ -976,7 +980,8 @@ class PluginExecutionBackendAdapter(
                             put("op", "stream")
                             put("tabId", id)
                         },
-                        method = BACKEND_INVOKE_METHOD
+                        method = BACKEND_INVOKE_METHOD,
+                        timeoutMs = Long.MAX_VALUE
                     ).collect { chunk ->
                         if (chunk.payload.isNotEmpty()) {
                             emit(chunk.payload)
@@ -1047,6 +1052,9 @@ class PluginExecutionBackendAdapter(
         const val BACKEND_INVOKE_METHOD = "backend.invoke"
         const val HEALTH_TIMEOUT_MS = 15_000L
         const val RPC_OVERHEAD_MS = 5_000L
+
+        /** 文件流（读行/上传/下载）的流式总超时；不能落入 120s 默认工具超时。 */
+        const val FILE_STREAM_TIMEOUT_MS = 30 * 60_000L
         const val MAX_FINGERPRINT_BYTES = 8L * 1024 * 1024
         val BINARY_FALLBACK_CODES = setOf(
             "PLUGIN_IPC_UNAVAILABLE",

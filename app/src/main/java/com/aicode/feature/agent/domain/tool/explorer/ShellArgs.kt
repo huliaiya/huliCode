@@ -119,6 +119,8 @@ fun headLinesOf(seg: List<String>): Int? = when {
  */
 fun buildSearchCommand(tokens: List<String>, home: String = "/root"): String? {
     val (rgTokens, pipeSegments) = splitPipes(tokens) ?: return null
+    val expandedArgs = rgTokens.map { expandTilde(it, home) }
+    if (expandedArgs.any { isForbiddenRgArg(it, home) }) return null
     val args = mutableListOf(
         "rg",
         "--line-number",
@@ -127,7 +129,7 @@ fun buildSearchCommand(tokens: List<String>, home: String = "/root"): String? {
         "--color",
         "never"
     )
-    args.addAll(rgTokens.map { shellQuote(expandTilde(it, home)) })
+    args.addAll(expandedArgs.map { shellQuote(it) })
     var command = args.joinToString(" ")
     for (seg in pipeSegments) {
         if (headLinesOf(seg) == null) return null
@@ -147,4 +149,24 @@ fun expandTilde(arg: String, home: String = "/root"): String =
 /** 单引号包裹，shell 命令安全。 */
 fun shellQuote(value: String): String {
     return "'" + value.replace("'", "'\"'\"'") + "'"
+}
+
+/** 可执行命令/读取任意文件的 rg 参数：search 工具免审批执行，必须拒绝。 */
+private val FORBIDDEN_RG_FLAGS = setOf(
+    "--pre", "--pre-glob", "--search-zip", "-z", "--hostname-bin",
+    "--type-add", "--type-clear", "--file", "-f", "--ignore-file"
+)
+
+/** 是否为危险的 rg 参数或指向工作区/配置目录外的绝对路径（search 只能搜当前工作区与技能目录）。 */
+private fun isForbiddenRgArg(arg: String, home: String): Boolean {
+    if (arg.startsWith("-")) {
+        if (arg in FORBIDDEN_RG_FLAGS) return true
+        val flag = arg.substringBefore('=')
+        return flag in FORBIDDEN_RG_FLAGS && arg.contains('=')
+    }
+    if (!arg.startsWith("/")) return false
+    val base = home.trimEnd('/')
+    val ws = "$base/workspace"
+    val aicode = "$base/.aicode"
+    return !(arg == ws || arg.startsWith("$ws/") || arg == aicode || arg.startsWith("$aicode/"))
 }

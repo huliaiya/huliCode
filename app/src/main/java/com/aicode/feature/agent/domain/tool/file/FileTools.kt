@@ -219,7 +219,9 @@ class WriteFileTool @Inject constructor(
         checkVersion(path, key, context.sessionId, existedBefore)?.let { return it }
 
         return fileLock.withLock(key) {
-            checkVersion(path, key, context.sessionId, existedBefore)?.let { return@withLock it }
+            // 锁内重新确认存在性：锁外计算可能看到文件不存在，期间被别的会话创建（TOCTOU）。
+            val existedInLock = fileAccess.exists(path)
+            checkVersion(path, key, context.sessionId, existedInLock)?.let { return@withLock it }
             val result = performWrite(path, args)
             // 写成功后登记新版本；登记失败不能把已成功的写入报成失败（见 EditFileTool 同处注释）。
             if (result is ToolResult.Success) {

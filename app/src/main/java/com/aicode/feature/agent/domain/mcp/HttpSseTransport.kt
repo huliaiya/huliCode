@@ -190,6 +190,11 @@ class HttpSseTransport(
                 ?: throw McpException(message = "MCP server url 非法: $endpoint")
             val resolved = base.resolve(data)
                 ?: throw McpException(message = "SSE endpoint 事件地址非法: $data")
+            // 只允许同源 endpoint（相对路径或同 scheme/host/port 的绝对地址）：
+            // 跨源地址会把 Authorization / 自定义头带往任意主机（凭据外泄 + SSRF）。
+            if (resolved.scheme != base.scheme || resolved.host != base.host || resolved.port != base.port) {
+                throw McpException(message = "SSE endpoint 事件跨源被拒绝: $resolved")
+            }
             postUrl = resolved.toString()
             FileLogger.i(TAG, "收到 SSE endpoint: $postUrl")
             startDeferred?.complete(postUrl!!)

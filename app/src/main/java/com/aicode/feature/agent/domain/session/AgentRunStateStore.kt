@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** 会话当前或最近一轮 AI 运行的快照；[running] 为 false 时 [status] 是终态。 */
@@ -56,26 +57,30 @@ class AgentRunStateStore @Inject constructor() {
 
     fun started(sessionId: String) {
         val now = System.currentTimeMillis()
-        _states.value = _states.value + (sessionId to AgentRunSnapshot(
-            sessionId = sessionId,
-            running = true,
-            status = "running",
-            startedAt = now
-        ))
+        // update{} 是 CAS 循环：多会话/子代理在不同线程并发 started/finished 时不会丢失更新。
+        _states.update { current ->
+            current + (sessionId to AgentRunSnapshot(
+                sessionId = sessionId,
+                running = true,
+                status = "running",
+                startedAt = now
+            ))
+        }
         _events.tryEmit(AgentRunEvent.Started(sessionId, now))
     }
 
     fun finished(sessionId: String, status: String, error: String?) {
         val now = System.currentTimeMillis()
-        val previous = _states.value[sessionId]
-        _states.value = _states.value + (sessionId to AgentRunSnapshot(
-            sessionId = sessionId,
-            running = false,
-            status = status,
-            error = error,
-            startedAt = previous?.startedAt,
-            finishedAt = now
-        ))
+        _states.update { current ->
+            current + (sessionId to AgentRunSnapshot(
+                sessionId = sessionId,
+                running = false,
+                status = status,
+                error = error,
+                startedAt = current[sessionId]?.startedAt,
+                finishedAt = now
+            ))
+        }
         _events.tryEmit(AgentRunEvent.Finished(sessionId, status, error, now))
     }
 

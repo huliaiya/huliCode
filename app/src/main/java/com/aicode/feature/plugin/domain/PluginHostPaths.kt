@@ -2,6 +2,7 @@ package com.aicode.feature.plugin.domain
 
 import com.aicode.feature.workspace.domain.FileAccessProvider
 import com.aicode.feature.workspace.domain.PathHomeResolver
+import com.aicode.feature.workspace.domain.WorkspacePathMapper
 import java.io.File
 import java.io.IOException
 import java.nio.file.FileAlreadyExistsException
@@ -201,6 +202,10 @@ class PluginHostPaths(
             throw PluginHostException("PATH_INVALID", "control character in path")
         }
         if (raw.contains('\\')) throw PluginHostException("PATH_INVALID", "backslash path")
+        // 本机文件夹虚拟前缀是宿主路径映射：插件不允许借此越界访问宿主文件系统。
+        if (raw == WorkspacePathMapper.LOCAL_FS_ROOT || raw.startsWith("${WorkspacePathMapper.LOCAL_FS_ROOT}/")) {
+            throw PluginHostException("PATH_DENIED", "host-only path is not accessible to plugins: $path")
+        }
         if (raw.startsWith(DATA_SCHEME)) {
             val suffix = raw.removePrefix(DATA_SCHEME).trim('/')
             validateDataSuffix(suffix)

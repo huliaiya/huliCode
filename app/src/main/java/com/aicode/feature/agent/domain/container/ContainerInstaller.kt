@@ -454,14 +454,17 @@ class ContainerInstaller @Inject constructor(
                     CompressedFormat.XZ else CompressedFormat.GZIP
                 context.contentResolver.openInputStream(uri)?.use {
                     extractRootfsTo(dest, it, format, onProgress)
-                } ?: FileLogger.w(TAG, "打开导入的 rootfs uri 失败: ${src.uri}")
+                } ?: throw IOException("打开导入的 rootfs uri 失败: ${src.uri}")
             }
             is RootfsSource.RemoteSsh -> { /* 无本地 rootfs，上面已提前 return */ }
         }
         configureResolvConf(dest)
         prootTmpDirFor(profile).mkdirs()
         repairRootfsCompatibility(dest)
-        customInstalledMarker(profile).writeText("custom")
+        // 标记文件可能被不可信 rootfs 里的同名符号链接占位：删掉链接本身再写，避免顺着链接覆盖宿主文件。
+        val marker = customInstalledMarker(profile)
+        if (Files.isSymbolicLink(marker.toPath())) Files.delete(marker.toPath())
+        marker.writeText("custom")
         FileLogger.i(TAG, "自定义容器 rootfs 安装完成：${profile.id}")
     }
 
@@ -482,6 +485,7 @@ class ContainerInstaller @Inject constructor(
         fun fix(path: File) {
             runCatching {
                 val p = path.toPath()
+                if (Files.isSymbolicLink(p)) return@runCatching
                 if (Files.getPosixFilePermissions(p) != target) {
                     Files.setPosixFilePermissions(p, target)
                     fixed++
@@ -509,7 +513,7 @@ class ContainerInstaller @Inject constructor(
             File(rootfs, "usr/share/node_modules/glob/package.json")
         )
         for (f in candidates) {
-            if (!f.isFile) continue
+            if (!f.isFile || Files.isSymbolicLink(f.toPath())) continue
             runCatching {
                 val text = f.readText()
                 if (text.contains("dist/cjs/src/")) {
@@ -694,9 +698,14 @@ class ContainerInstaller @Inject constructor(
             }
 
             entry.isLink -> {
-                // 硬链接：linkName 指向 tar 内已解压的另一文件
+                // 硬链接：linkName 指向 tar 内已解压的另一文件（必须仍在 destDir 内，防止硬链接宿主文件）
                 outFile.parentFile?.mkdirs()
                 val target = File(destDir, entry.linkName)
+                val targetCanonical = target.canonicalPath
+                if (targetCanonical != canonicalRoot && !targetCanonical.startsWith(canonicalRoot + File.separator)) {
+                    FileLogger.w(TAG, "跳过越界硬链接条目: ${entry.name} -> ${entry.linkName}")
+                    return
+                }
                 if (outFile.exists()) outFile.delete()
                 runCatching { Os.link(target.absolutePath, outFile.absolutePath) }
                     .onFailure {
@@ -708,6 +717,8 @@ class ContainerInstaller @Inject constructor(
 
             entry.isFile -> {
                 outFile.parentFile?.mkdirs()
+                // 目标路径若是前序条目创建的符号链接，先删除链接本身再写，避免顺着链接写向宿主。
+                if (Files.isSymbolicLink(outFile.toPath())) Files.delete(outFile.toPath())
                 outFile.outputStream().use { tarIn.copyTo(it) }
                 applyMode(outFile, entry.mode)
             }

@@ -78,14 +78,14 @@ object AgentNotificationFormatter {
         appendLine("<$tag>")
         when (kind) {
             AgentNotificationKind.BACKGROUND_TASK -> {
-                appendLine("  <task-id>$sourceId</task-id>")
-                appendLine("  <title>$title</title>")
-                appendLine("  <command>${command ?: ""}</command>")
+                appendLine("  <task-id>${escapeXml(sourceId)}</task-id>")
+                appendLine("  <title>${escapeXml(title)}</title>")
+                appendLine("  <command>${escapeXml(command ?: "")}</command>")
                 appendLine("  <exit-code>${exitCode ?: ""}</exit-code>")
             }
             AgentNotificationKind.SUBAGENT -> {
-                appendLine("  <subagent-id>$sourceId</subagent-id>")
-                appendLine("  <subagent-title>$title</subagent-title>")
+                appendLine("  <subagent-id>${escapeXml(sourceId)}</subagent-id>")
+                appendLine("  <subagent-title>${escapeXml(title)}</subagent-title>")
                 changedFiles.takeIf { it.isNotEmpty() }?.let { files ->
                     appendLine("  <changed-files>${escapeXml(files.joinToString(", "))}</changed-files>")
                 }
@@ -94,8 +94,8 @@ object AgentNotificationFormatter {
                 }
             }
             AgentNotificationKind.AGENT_MESSAGE -> {
-                appendLine("  <from-id>$sourceId</from-id>")
-                appendLine("  <from-title>$title</from-title>")
+                appendLine("  <from-id>${escapeXml(sourceId)}</from-id>")
+                appendLine("  <from-title>${escapeXml(title)}</from-title>")
                 message?.takeIf { it.isNotBlank() }?.let { appendLine("  <message>${escapeXml(it)}</message>") }
             }
             AgentNotificationKind.MODE_CHANGE -> {

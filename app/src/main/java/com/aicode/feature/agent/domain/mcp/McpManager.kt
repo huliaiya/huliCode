@@ -184,6 +184,9 @@ class McpManager @Inject constructor(
 
     private suspend fun connectOne(cfg: McpServerConfig): McpServerStatus {
         val t0 = System.currentTimeMillis()
+        // 连接失败（含 OAuth 需授权 / 取消）时需关闭已创建的 transport，避免 stdio 子进程 / SSE 长连接泄漏。
+        var closeClient: McpClient? = null
+        var closeTransport: McpTransport? = null
         return try {
             val transportLabel = when {
                 cfg.isStdio -> "stdio"
@@ -227,12 +230,14 @@ class McpManager @Inject constructor(
                     authorizationProvider = { oauthManager.cachedToken(cfg.name) }
                 )
             }
+            closeTransport = transport
             val client = McpClient(
                 serverName = cfg.name,
                 transport = transport,
                 workspacePath = projectPath,
                 backendInstanceId = backendInstanceId
             )
+            closeClient = client
             client.connect()
 
             val tools = client.tools.map { McpTool(client, it) }
@@ -247,12 +252,15 @@ class McpManager @Inject constructor(
             FileLogger.i(TAG, "[${cfg.name}] 连接成功，注册 ${enabledTools.size}/${tools.size} 个工具（${System.currentTimeMillis() - t0}ms）")
             McpServerStatus(cfg.name, McpServerStatus.State.CONNECTED, toolCount = enabledTools.size)
         } catch (e: McpAuthRequiredException) {
+            runCatching { closeClient?.close() ?: closeTransport?.close() }
             FileLogger.i(TAG, "[${cfg.name}] 需要 OAuth 授权（${System.currentTimeMillis() - t0}ms）")
             McpServerStatus(cfg.name, McpServerStatus.State.NEEDS_AUTH)
         } catch (e: CancellationException) {
             // reload 被新的配置/工作区变更取消是正常流程，不当连接失败上报。
+            runCatching { closeClient?.close() ?: closeTransport?.close() }
             throw e
         } catch (e: Exception) {
+            runCatching { closeClient?.close() ?: closeTransport?.close() }
             FileLogger.e(TAG, "[${cfg.name}] 连接失败（${System.currentTimeMillis() - t0}ms）", e)
             McpServerStatus(cfg.name, McpServerStatus.State.FAILED, error = e.message)
         }

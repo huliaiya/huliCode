@@ -107,6 +107,8 @@ object AppProxy {
     val okHttpAuthenticator: Authenticator = object : Authenticator {
         override fun authenticate(route: Route?, response: okhttp3.Response): okhttp3.Request? {
             if (response.code != 407) return null
+            // 已重试过一次仍 407：不再带凭据重试，避免无限认证循环
+            if (response.priorResponse != null) return null
             val url = response.request.url
             providerRegistry?.findByUrl(url.host, url.encodedPath)?.takeIf { it.username.isNotBlank() }?.let { e ->
                 return response.request.newBuilder()

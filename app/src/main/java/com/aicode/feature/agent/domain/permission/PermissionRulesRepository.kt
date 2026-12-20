@@ -30,7 +30,10 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -87,6 +90,7 @@ class PermissionRulesRepository @Inject constructor(
     // ── 外部修改监听：容器内/手工直接编辑 permissions.json 后刷新缓存，UI 与评估即时生效 ──
 
     private val watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val watchStarted = AtomicBoolean(false)
 
     /**
      * 启动配置文件监听：外部修改后按磁盘现状刷新缓存。App 启动调用一次（幂等）。
@@ -94,6 +98,7 @@ class PermissionRulesRepository @Inject constructor(
      * 保持常驻订阅是因为 AI 权限评估随时要读到最新规则（不像纯 UI 列表可以暂停刷新）。
      */
     fun startWatching() {
+        if (!watchStarted.compareAndSet(false, true)) return
         watchScope.launch {
             merge(
                 fileChangeHub.watchAicode(),
@@ -130,7 +135,7 @@ class PermissionRulesRepository @Inject constructor(
         getProjectState(captureProject(workspacePath))
 
     private fun getProjectState(project: ProjectContext): MutableStateFlow<List<PermissionRule>?> =
-        projectStates.getOrPut(project.file.absolutePath) { MutableStateFlow(null) }
+        projectStates.computeIfAbsent(project.file.absolutePath) { MutableStateFlow<List<PermissionRule>?>(null) }
 
     // ── 懒加载 ──────────────────────────────────────────────────
 
@@ -178,7 +183,19 @@ class PermissionRulesRepository @Inject constructor(
         if (parent != null && !parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
             throw IOException("Cannot create permissions directory: ${parent.absolutePath}")
         }
-        file.writeText(JSON.encodeToString(PermissionFile.serializer(), rules.toPermissionFile()))
+        // 原子写：同目录临时文件 + 原子替换，避免中途崩溃/并发编辑留下半截 JSON（读回失败会丢 DENY 规则）。
+        val tmp = File(parent, "${file.name}.tmp")
+        tmp.writeText(JSON.encodeToString(PermissionFile.serializer(), rules.toPermissionFile()))
+        try {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: Exception) {
+            try {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } catch (e2: Exception) {
+                tmp.delete()
+                throw IOException("写入权限文件失败: ${file.absolutePath}", e2)
+            }
+        }
     }
 
     // ── 公共 API ────────────────────────────────────────────────
@@ -246,7 +263,7 @@ class PermissionRulesRepository @Inject constructor(
 
     /** 指定项目的规则流，供管理界面观察。 */
     fun projectRulesFlow(projectName: String): Flow<List<PermissionRule>> {
-        val workspacePath = workspaceRepository.currentPath()
+        val workspacePath = workspacePathForProject(projectName)
         val state = getProjectState(workspacePath)
         return flow {
             ensureProjectLoaded(workspacePath)
@@ -281,17 +298,22 @@ class PermissionRulesRepository @Inject constructor(
     suspend fun removeGlobalRule(rule: PermissionRule) = editGlobal { it.remove(rule) }
 
     suspend fun removeProjectRule(projectName: String, rule: PermissionRule) {
-        val workspacePath = workspaceRepository.currentPath()
+        val workspacePath = workspacePathForProject(projectName)
         editProject(workspacePath) { it.remove(rule) }
     }
 
     /** 把一条项目规则提升为全局：项目删、全局加。 */
     suspend fun promoteToGlobal(projectName: String, rule: PermissionRule) {
-        val workspacePath = workspaceRepository.currentPath()
+        val workspacePath = workspacePathForProject(projectName)
         editProject(workspacePath) { it.remove(rule) }
         editGlobal { if (rule !in it) it.add(rule) }
         FileLogger.i(TAG, "提升为全局: ${rule.toolName} ${rule.pattern}")
     }
+
+    /** 按项目名解析工作区路径；找不到时回退当前工作区。 */
+    private fun workspacePathForProject(projectName: String): String =
+        workspaceRepository.workspaces.value.firstOrNull { it.name == projectName }?.path
+            ?: workspaceRepository.currentPath()
 
     // ── 内部写入 ────────────────────────────────────────────────
 

@@ -2848,4 +2848,6 @@
     <string name="tool_construct_redirect_dynamic">output redirected to a dynamic path %1$s</string>
     <string name="tool_construct_redirect_outside_workspace">output redirect may escape the workspace: %1$s</string>
     <string name="tool_construct_unknown">unknown construct</string>
+    <string name="tool_reason_destructive_command">Safety guard: refused to run a high-risk destructive command (%1$s)</string>
+    <string name="tool_permission_file_protected">Safety guard: tools and shell commands may not modify .aicode/permissions.json (manage permission rules in Settings)</string>
 </resources>

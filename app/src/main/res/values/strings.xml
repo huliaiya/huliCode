@@ -2845,4 +2845,6 @@
     <string name="tool_construct_redirect_dynamic">输出重定向到动态路径 %1$s</string>
     <string name="tool_construct_redirect_outside_workspace">输出重定向可能越出工作区 %1$s</string>
     <string name="tool_construct_unknown">未知构造</string>
+    <string name="tool_reason_destructive_command">安全防护：检测到高风险破坏性命令（%1$s），已拒绝执行</string>
+    <string name="tool_permission_file_protected">安全防护：禁止通过工具或命令修改 .aicode/permissions.json（请在设置中管理授权规则）</string>
 </resources>

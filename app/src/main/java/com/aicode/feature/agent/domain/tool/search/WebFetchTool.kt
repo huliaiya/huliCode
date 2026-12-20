@@ -1,6 +1,7 @@
 package com.aicode.feature.agent.domain.tool.search
 
 import com.aicode.core.util.FileLogger
+import com.aicode.core.util.UrlSafety
 import com.aicode.feature.agent.domain.tool.AgentTool
 import com.aicode.feature.agent.domain.tool.ParameterType
 import com.aicode.feature.agent.domain.tool.ToolParameter
@@ -22,6 +23,7 @@ class WebFetchTool @Inject constructor() : AgentTool() {
         // 较新的桌面 Chrome 版本，搭配下方 sec-ch-ua / sec-fetch-* 请求头以贴近真实浏览器指纹
         const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
         const val MAX_LENGTH = 100_000 // 限制最大提取字符数，防止撑爆上下文
+        const val MAX_REDIRECTS = 5
     }
 
     override val name = "webfetch"
@@ -85,26 +87,43 @@ class WebFetchTool @Inject constructor() : AgentTool() {
 
     private fun fetchDocument(url: String): Document {
         return try {
-            Jsoup.connect(url)
-                .userAgent(USER_AGENT)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-                .header("Accept-Language", "en-US,en;q=0.9")
-                // 真桌面 Chrome 一定会发送的 sec-ch-ua 系列客户端提示
-                .header("Sec-Ch-Ua", "\"Chromium\";v=\"132\", \"Not A(Brand\";v=\"99\", \"Google Chrome\";v=\"132\"")
-                .header("Sec-Ch-Ua-Mobile", "?0")
-                .header("Sec-Ch-Ua-Platform", "\"Windows\"")
-                // Fetch Metadata 请求头，现代浏览器发页面请求时必带
-                .header("Sec-Fetch-Dest", "document")
-                .header("Sec-Fetch-Mode", "navigate")
-                .header("Sec-Fetch-Site", "none")
-                .header("Sec-Fetch-User", "?1")
-                .header("Upgrade-Insecure-Requests", "1")
-                // 3xx 重定向默认即跟随，显式声明；限制响应体大小避免超大页面吃满内存
-                .followRedirects(true)
-                .maxBodySize(5 * 1024 * 1024) // 5MB
-                .timeout(15000) // 15秒超时
-                .ignoreContentType(true)
-                .get()
+            var current = url
+            for (hop in 0..MAX_REDIRECTS) {
+                UrlSafety.rejectReason(current)?.let { throw FetchException(it) }
+                val response = Jsoup.connect(current)
+                    .userAgent(USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    // 真桌面 Chrome 一定会发送的 sec-ch-ua 系列客户端提示
+                    .header("Sec-Ch-Ua", "\"Chromium\";v=\"132\", \"Not A(Brand\";v=\"99\", \"Google Chrome\";v=\"132\"")
+                    .header("Sec-Ch-Ua-Mobile", "?0")
+                    .header("Sec-Ch-Ua-Platform", "\"Windows\"")
+                    // Fetch Metadata 请求头，现代浏览器发页面请求时必带
+                    .header("Sec-Fetch-Dest", "document")
+                    .header("Sec-Fetch-Mode", "navigate")
+                    .header("Sec-Fetch-Site", "none")
+                    .header("Sec-Fetch-User", "?1")
+                    .header("Upgrade-Insecure-Requests", "1")
+                    // 不自动跟随重定向：每一跳都重新做目标地址校验，阻断 "公网 302 -> 内网" 的 SSRF
+                    .followRedirects(false)
+                    .maxBodySize(5 * 1024 * 1024) // 5MB
+                    .timeout(15000) // 15秒超时
+                    .ignoreContentType(true)
+                    .execute()
+                val code = response.statusCode()
+                if (code in 300..399) {
+                    val location = response.header("Location")
+                        ?: throw FetchException("HTTP $code 重定向缺少 Location")
+                    current = try {
+                        java.net.URI(current).resolve(location).toString()
+                    } catch (e: Exception) {
+                        throw FetchException("重定向地址非法：$location")
+                    }
+                    continue
+                }
+                return response.parse()
+            }
+            throw FetchException("重定向次数过多")
         } catch (e: org.jsoup.HttpStatusException) {
             FileLogger.e(TAG, "HTTP 状态码异常: ${e.statusCode} - ${e.getUrl()}", e)
             // 把真实状态码和原始异常描述回传给 AI，不做任何模糊化处理

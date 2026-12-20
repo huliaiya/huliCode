@@ -267,6 +267,7 @@ object AgentModule {
                 chain.proceed(finalRequest)
             }
             .addInterceptor { chain -> pluginHttpHookInterceptor.get().intercept(chain) }
+            .proxyAuthenticator(com.aicode.core.net.AppProxy.okHttpAuthenticator)
             .build()
     }
 

@@ -1202,20 +1202,15 @@ class BrowserManager @Inject constructor(
     /**
      * 把本地文件输入解析为 WebView 可加载的 `file://` URL。
      *
-     * WebView 跑在 App 宿主进程，只能读设备真实文件系统，看不到容器的 PRoot 视图。因此这里先按宿主真实路径
-     * 查找（如 `/storage/emulated/0/...`），命中即用；否则经 [FileAccessProvider] 把容器路径（`~/workspace/...`、
-     * `/etc/...`）映射为宿主真实文件——本地模式直接落到真实文件（相对子资源可正常加载），远程模式下载到临时文件
-     * （仅页面本身可加载，相对子资源会失效）。解析失败时回退为原路径的 `file://`，交由 WebView 报错。
+     * WebView 跑在 App 宿主进程，只能读设备真实文件系统，看不到容器的 PRoot 视图。因此统一经 [FileAccessProvider]
+     * 把容器路径（`~/workspace/...`、`/etc/...`）或已注册的本机文件夹映射为宿主真实文件——本地模式直接落到真实文件
+     * （相对子资源可正常加载），远程模式下载到临时文件（仅页面本身可加载，相对子资源会失效）。
+     * 不再直接接受宿主绝对路径，避免 `navigate("/data/data/...")` 绕开文件访问映射读取 App 私有数据。
      */
     private fun resolveLocalFileUrl(input: String, token: BrowserWorkspaceToken): String {
         requireWorkspace(token)
         val rawPath = if (input.startsWith("file://")) Uri.decode(input.removePrefix("file://")) else input
         if (rawPath.isBlank()) return input
-        val expanded = pathHomeResolver.expandHome(rawPath)
-        if (expanded.startsWith("/")) {
-            val direct = File(expanded)
-            if (direct.exists()) return Uri.fromFile(direct).toString()
-        }
         val host = try {
             val source = fileAccess.backendFor(rawPath)
             requireWorkspace(token)
@@ -1223,8 +1218,8 @@ class BrowserManager @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            FileLogger.w(TAG, "本地文件路径解析失败，按原路径加载: $rawPath", e)
-            return Uri.fromFile(File(expanded)).toString()
+            FileLogger.w(TAG, "本地文件路径解析失败，拒绝加载: $rawPath", e)
+            return "about:blank"
         }
         return Uri.fromFile(host).toString()
     }

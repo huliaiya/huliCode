@@ -67,7 +67,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
          * getText/getHtml/getBackbone/screenshot/console/wait/listTabs 为只读（PLAN 放行）。
          */
         const val BROWSER_TOOL = "browser"
-        private val BROWSER_READ_ONLY_ACTIONS = setOf("getText", "getHtml", "getBackbone", "screenshot", "console", "wait", "listTabs")
+        private val BROWSER_READ_ONLY_ACTIONS = setOf("getText", "getHtml", "getBackbone", "console", "wait", "listTabs")
 
         /**
          * 提权参数：非 AUTO 模式下，命令因内置安全防护（灾难性 rm）被拒时，
@@ -152,6 +152,11 @@ class ToolPermissionPolicyEngine @Inject constructor(
             return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_plan_mode_denied))
         }
 
+        // 工作区项目授权文件可被写入即可自我授权：任何模式下都禁止经工具/命令修改。
+        protectedPermissionFileWrite(toolName, args)?.let { reason ->
+            return EvalResult(Verdict.DENY, emptyList(), denyReason = reason)
+        }
+
         if (mode == com.aicode.feature.agent.domain.model.AgentMode.AUTO) {
             // AUTO 模式放行所有权限；灾难性 rm 防护（根目录/系统目录删除）默认保留，
             // 可在「工具授权」设置中关闭（禁用安全拦截）。遭遇拦截时仍可凭 elevate 参数提权重试。
@@ -160,7 +165,11 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 val command = ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content
                 if (command != null) {
                     val analysis = ShellCommandParser.analyze(command)
-                    checkCatastrophicRm(analysis.segments)?.let { return elevationOrDeny(it, args) }
+                    // 展开包装器（sudo/env/command）与 sh -c 等内层命令后再做灾难性删除判定。
+                    checkCatastrophicRm(ShellCommandParser.expandDeepSegments(analysis.segments))?.let { return elevationOrDeny(it, args) }
+                    if (findDeleteOutsideWorkspace(command)) {
+                        return elevationOrDeny(appContext.getString(R.string.tool_reason_destructive_command, "find -delete"), args)
+                    }
                     // 命令替换/子 shell/绝对路径重定向等无法静态判定的构造，删除目标不可知；
                     // 若同时疑似破坏性，宁可拦下（可提权），避免绕过安全防护。
                     if (!analysis.analyzable && looksDestructive(command, analysis)) {
@@ -358,6 +367,37 @@ class ToolPermissionPolicyEngine @Inject constructor(
         return EvalResult(Verdict.ASK, listOf(PermissionRule.WHOLE_TOOL))
     }
 
+    /** `find` 的 `-delete` 只有在目标为工作区外的绝对/上级路径时才算灾难性；工作区内相对查找（`find . ... -delete`）允许。 */
+    private fun findDeleteOutsideWorkspace(command: String): Boolean {
+        if (!FIND_DELETE_COMMAND.containsMatchIn(command)) return false
+        val targetRe = Regex("(?:^|[;&|()\\n]|`|\\$\\()\\s*(?:find)\\s+([^\\s;&|()]+)")
+        return targetRe.findAll(command).any { m ->
+            val target = m.groupValues[1]
+            when {
+                target == ".." || target.startsWith("../") -> true
+                target.startsWith("/") -> target != "/root/workspace" && !target.startsWith("/root/workspace/")
+                else -> false
+            }
+        }
+    }
+
+    /** 工具参数或 shell 命令是否在改工作区项目授权文件（`.aicode/permissions.json`）。 */
+    private fun protectedPermissionFileWrite(toolName: String, args: Map<String, JsonElement>): String? {
+        val raw = when {
+            toolName == "writeFile" || toolName == "editFile" -> (args["path"] as? JsonPrimitive)?.content
+            toolName == "generateImage" -> (args["output_path"] as? JsonPrimitive)?.content
+            isShellTool(toolName, args) -> ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content
+            else -> null
+        } ?: return null
+        val normalized = raw.replace('\\', '/').lowercase()
+        val hit = if (isShellTool(toolName, args)) {
+            normalized.contains(".aicode/permissions.json")
+        } else {
+            normalized.trimEnd('/').endsWith(".aicode/permissions.json")
+        }
+        return if (hit) appContext.getString(R.string.tool_permission_file_protected) else null
+    }
+
     private fun checkCatastrophicRm(segments: List<List<String>>): String? {
         for (seg in segments) {
             val rmInfo = ShellCommandParser.parseRmInfo(seg)
@@ -376,11 +416,34 @@ class ToolPermissionPolicyEngine @Inject constructor(
             ?.trimEnd('/')
             ?.takeIf { it.startsWith("/") && it != "/" }
 
+    /** 展开 shell 的 ~ / ~+ / ~- / ~user 写法（容器内 home 为 /root，cwd 为工作区）。 */
+    private fun expandShellTilde(raw: String): String {
+        val cwd = "$HOME_DIR/workspace"
+        return when {
+            raw == "~" || raw == "$HOME_TOKEN" || raw == "$HOME_BRACED" -> HOME_DIR
+            raw.startsWith("~/") -> HOME_DIR + raw.drop(1)
+            raw == "~+" || raw == "~-" -> cwd
+            raw.startsWith("~+/") -> cwd + raw.drop(2)
+            raw.startsWith("~-/") -> cwd + raw.drop(2)
+            Regex("^~[A-Za-z0-9_.-]+(/.*)?$").matches(raw) -> {
+                val slash = raw.indexOf('/')
+                if (slash >= 0) HOME_DIR + raw.substring(slash) else HOME_DIR
+            }
+            raw.startsWith("$HOME_TOKEN/") -> HOME_DIR + raw.drop(HOME_TOKEN.length)
+            raw.startsWith("$HOME_BRACED/") -> HOME_DIR + raw.drop(HOME_BRACED.length)
+            else -> raw
+        }
+    }
+
     /** 单个删除目标的裁决：命中受保护范围返回对应原因，否则 null。 */
     private fun catastrophicReasonFor(rawPath: String): String? {
         val raw = rawPath.trim()
         if (raw.isEmpty()) return null
-        val path = normalizePath(raw)
+        // 先把 ~user/~+/$HOME 等展开，相对路径按执行 cwd（/root/workspace）绝对化，再做词法归一化——
+        // 否则 `rm -rf ../..`、`rm -rf ~+`、`rm -rf ~root` 等会绕过根目录/系统目录保护。
+        val expanded = expandShellTilde(raw)
+        val absolute = if (expanded.startsWith("/")) expanded else "$HOME_DIR/workspace/$expanded"
+        val path = normalizePath(absolute)
         val boundRoot = boundWorkspaceRoot()
         return when {
             path == "/" || path == "/*" -> appContext.getString(reasonRmRoot)
@@ -441,10 +504,14 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val deny = rules.filter { it.decision == PermissionDecision.DENY }
 
         // 0) rm 高危操作防护：禁止直接删除系统根目录、工作区根目录或系统关键目录。
-        //    携带提权参数时降级为一次性用户授权。
-        val catastrophicReason = checkCatastrophicRm(analysis.segments)
+        //    携带提权参数时降级为一次性用户授权。先展开包装器/sh -c 等内层命令再判定。
+        val deepSegments = ShellCommandParser.expandDeepSegments(analysis.segments)
+        val catastrophicReason = checkCatastrophicRm(deepSegments)
         if (catastrophicReason != null) {
             return elevationOrDeny(catastrophicReason, args)
+        }
+        if (findDeleteOutsideWorkspace(command)) {
+            return elevationOrDeny(appContext.getString(R.string.tool_reason_destructive_command, "find -delete"), args)
         }
 
         // 1) DENY 优先（含对内置安全白名单的覆盖）：任一段命中 DENY 即拒。
@@ -491,16 +558,20 @@ class ToolPermissionPolicyEngine @Inject constructor(
         }
 
         // 5) 已记忆的 ALLOW：每段都命中 → 放行。
-        // 对 rm 命令进行精细化校验：避免存量或宽泛的 "rm"/"rm -rf" 无目标规则放行高风险删除
+        // 对 rm 命令进行精细化校验：避免存量或宽泛的 "rm"/"rm -rf" 无目标规则放行高风险删除，
+        // 且要求目标集合与记忆规则完全一致（防止 `rm a.txt` 的授权放大为 `rm a.txt b c`）。
+        // 段首带环境赋值的段不套用记忆规则（`LESSOPEN=... less` 等可借白名单程序执行任意命令）。
         val allAllowed = analysis.segments.isNotEmpty() &&
             analysis.segments.all { seg ->
+                if (ShellCommandParser.hasLeadingEnvAssignment(seg)) return@all false
                 val rmInfo = ShellCommandParser.parseRmInfo(seg)
                 allow.any { rule ->
                     if (!ShellCommandParser.matches(rule.pattern, seg)) {
                         false
                     } else if (rmInfo.isRm) {
                         val ruleRmInfo = ShellCommandParser.parseRmInfo(rule.pattern.split(Regex("\\s+")))
-                        ruleRmInfo.targetPaths.isNotEmpty() && (!rmInfo.isRecursive || ruleRmInfo.isRecursive)
+                        ruleRmInfo.isRm && ruleRmInfo.targetPaths == rmInfo.targetPaths &&
+                            (!rmInfo.isRecursive || ruleRmInfo.isRecursive)
                     } else {
                         true
                     }

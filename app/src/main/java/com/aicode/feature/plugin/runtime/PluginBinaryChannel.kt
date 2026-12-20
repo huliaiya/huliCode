@@ -293,8 +293,12 @@ class PluginBinaryChannel(
             next
         }
         try {
-            return withTimeoutOrNull(timeoutMs) { block(id, call) }
-                ?: throw PluginProcessException("PLUGIN_TIMEOUT", "[$pluginId] $method 超时（${timeoutMs}ms）")
+            return if (timeoutMs == Long.MAX_VALUE) {
+                block(id, call)
+            } else {
+                withTimeoutOrNull(timeoutMs) { block(id, call) }
+                    ?: throw PluginProcessException("PLUGIN_TIMEOUT", "[$pluginId] $method 超时（${timeoutMs}ms）")
+            }
         } finally {
             val cancel = synchronized(call) {
                 calls.remove(id, call)

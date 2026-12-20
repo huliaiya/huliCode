@@ -1,6 +1,7 @@
 package com.aicode.feature.plugin.runtime
 
 import com.aicode.core.util.FileLogger
+import com.aicode.feature.agent.domain.container.BackendExecutionContext
 import com.aicode.feature.agent.domain.container.CommandEngine
 import com.aicode.feature.agent.domain.container.ContainerInstaller
 import com.aicode.feature.agent.domain.container.ContainerProfile
@@ -492,10 +493,11 @@ class PluginRuntimeManager @Inject constructor(
         installer.containerPathFor(directory)
     }
 
-    /** 当前工作区在插件可见路径空间里的根：远程用远端绝对路径，本地容器用 `$HOME/workspace`。 */
+    /** 当前工作区在插件可见路径空间里的根：优先用绑定上下文（后台工作流/外部会话）固定的工作区。 */
     private fun workspaceRoot(): String {
-        val backend = executionModeHolder.currentBackend()
-        val currentPath = workspaceRepository.currentPath()
+        val binding = BackendExecutionContext.binding()
+        val backend = binding?.backend ?: executionModeHolder.currentBackend()
+        val currentPath = binding?.workspace?.path ?: workspaceRepository.currentPath()
         return when {
             backend.capabilities.isRemoteEnvironment ->
                 currentPath.ifBlank { backend.workspaceRootDisplay(currentPath) }

@@ -2,6 +2,7 @@ package com.aicode.feature.agent.domain.skill
 
 import com.aicode.core.util.FileLogger
 import com.aicode.feature.workspace.domain.FileAccessProvider
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 
@@ -139,6 +140,21 @@ internal object SkillImporter {
         data class Failed(val error: SkillImportError) : ArchiveRead
     }
 
+    /** 流式读取当前 zip 条目，超过 [limit] 字节立即返回 null（不把超限内容整块读入内存）。 */
+    private fun readBounded(input: InputStream, limit: Long): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > limit) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     /**
      * 读取 zip 到内存并按「最深的、是其祖先目录的技能目录」把每个文件归属到一个技能，避免嵌套技能父子重复。
      * 防 zip-slip、限制条目数与总量；非法包或包内无技能返回 [ArchiveRead.Failed]。
@@ -158,9 +174,10 @@ internal object SkillImporter {
                     if (++count > MAX_ENTRIES) return ArchiveRead.Failed(SkillImportError.INVALID_ARCHIVE)
                     val path = normalize(entry.name)
                     if (path != null) {
-                        val bytes = zip.readBytes()
+                        // 流式限幅读取：不能先 zip.readBytes() 再校验总量（高压缩比条目会先 OOM）。
+                        val bytes = readBounded(zip, MAX_TOTAL_BYTES - total)
+                            ?: return ArchiveRead.Failed(SkillImportError.INVALID_ARCHIVE)
                         total += bytes.size
-                        if (total > MAX_TOTAL_BYTES) return ArchiveRead.Failed(SkillImportError.INVALID_ARCHIVE)
                         entries[path] = bytes
                     }
                     zip.closeEntry()

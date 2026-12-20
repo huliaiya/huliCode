@@ -169,8 +169,13 @@ class McpOAuthManager @Inject constructor(
             .getOrElse { FileLogger.w(TAG, "[${cfg.name}] 刷新令牌前获取元数据失败：${it.message}"); return }
         val refreshed = runCatching { exchangeRefreshToken(metadata, state.registration, refreshToken) }
             .getOrElse { FileLogger.w(TAG, "[${cfg.name}] 刷新令牌失败：${it.message}"); return }
-        tokenStore.putTokens(state.issuer, refreshed)
-        sessions[cfg.name] = state.copy(tokens = refreshed)
+        // RFC 6749 §6：刷新响应可能省略 refresh_token（表示继续使用旧值），不能把旧 refresh token 清空。
+        val merged = refreshed.copy(
+            refreshToken = refreshed.refreshToken ?: state.tokens.refreshToken,
+            scope = refreshed.scope ?: state.tokens.scope
+        )
+        tokenStore.putTokens(state.issuer, merged)
+        sessions[cfg.name] = state.copy(tokens = merged)
     }
 
     /**

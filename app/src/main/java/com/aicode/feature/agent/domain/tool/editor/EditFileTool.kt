@@ -309,13 +309,17 @@ class EditFileTool @Inject constructor(
     private fun parseEdits(args: Map<String, JsonElement>): List<Edit>? {
         val arr = args["edits"] as? JsonArray ?: return null
         if (arr.isEmpty()) return null
-        return arr.mapNotNull { el ->
-            val obj = el as? JsonObject ?: return@mapNotNull null
-            val old = obj["old_string"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val new = obj["new_string"]?.jsonPrimitive?.contentOrNull ?: ""
-            val all = obj["replace_all"]?.jsonPrimitive?.booleanOrNull ?: false
-            Edit(old, new, all)
-        }.takeIf { it.isNotEmpty() }
+        // 严格解析：任一元素结构不合法（非对象 / 缺 old_string 或 new_string）即整批失败，
+        // 不再静默跳过畸形项或把缺失的 new_string 当空串删除。
+        val result = ArrayList<Edit>(arr.size)
+        for (el in arr) {
+            val obj = el as? JsonObject ?: return null
+            val old = (obj["old_string"] as? JsonPrimitive)?.contentOrNull ?: return null
+            val new = (obj["new_string"] as? JsonPrimitive)?.contentOrNull ?: return null
+            val all = (obj["replace_all"] as? JsonPrimitive)?.booleanOrNull ?: false
+            result += Edit(old, new, all)
+        }
+        return result.ifEmpty { null }
     }
 
     /**

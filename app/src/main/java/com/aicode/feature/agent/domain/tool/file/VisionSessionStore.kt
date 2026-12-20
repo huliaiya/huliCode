@@ -24,6 +24,8 @@ class VisionSessionStore @Inject constructor(
         const val TAG = "VisionSessionStore"
         const val SESSION_DIR = "vision-sessions"
         const val MAX_SESSIONS = 100
+        /** 会话 id 仅允许字母数字下划线短横线（防止模型传入路径穿越片段）。 */
+        val ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,32}$")
     }
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -32,12 +34,15 @@ class VisionSessionStore @Inject constructor(
     /** 会话文件目录（宿主路径）。对外只用于占用统计与清理。 */
     val sessionDir: File get() = File(containerInstaller.aicodeDir, SESSION_DIR)
 
-    private fun fileFor(id: String): File = File(sessionDir, "vision-$id.json")
+    private fun fileFor(id: String): File? {
+        if (!ID_PATTERN.matches(id)) return null
+        return File(sessionDir, "vision-$id.json")
+    }
 
-    /** 读取会话历史；会话不存在或文件损坏返回 null。 */
+    /** 读取会话历史；会话不存在、id 非法或文件损坏返回 null。 */
     suspend fun load(id: String): List<AgentMessage>? = mutex.withLock {
-        val file = fileFor(id)
-        if (!file.isFile) return null
+        val file = fileFor(id) ?: return@withLock null
+        if (!file.isFile) return@withLock null
         runCatching { json.decodeFromString<List<AgentMessage>>(file.readText()) }
             .onFailure { FileLogger.w(TAG, "读取识图会话 $id 失败: ${it.message}") }
             .getOrNull()
@@ -45,7 +50,7 @@ class VisionSessionStore @Inject constructor(
 
     /** 覆盖写入会话历史并触发淘汰检查。 */
     suspend fun save(id: String, messages: List<AgentMessage>) = mutex.withLock {
-        val file = fileFor(id)
+        val file = fileFor(id) ?: return@withLock
         file.parentFile?.mkdirs()
         file.writeText(json.encodeToString(messages))
         evictIfNeeded()
@@ -53,7 +58,7 @@ class VisionSessionStore @Inject constructor(
 
     /** 删除会话（首次识图失败时清理，避免留下孤儿文件）。 */
     suspend fun delete(id: String) = mutex.withLock {
-        fileFor(id).delete()
+        fileFor(id)?.delete()
     }
 
     private fun evictIfNeeded() {

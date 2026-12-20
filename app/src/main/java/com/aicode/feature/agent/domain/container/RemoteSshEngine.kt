@@ -8,6 +8,7 @@ import com.aicode.feature.agent.domain.tool.explorer.shellQuote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -62,11 +64,29 @@ class RemoteSshEngine @Inject constructor(
         val session = connection.startExecSession(buildCdCommand(command, projectPath))
         var reachedEof = false
         try {
-            val reader = BoundedLineReader(InputStreamReader(session.inputStream))
+            val stdoutReader = BoundedLineReader(InputStreamReader(session.inputStream))
+            val stderrReader = BoundedLineReader(InputStreamReader(session.errorStream))
             reachedEof = withTimeoutOrNull(effectiveTimeout) {
-                while (true) {
-                    val line = reader.readInterruptibly() ?: break
-                    send(CommandEvent.Line(if (line.truncated) "${line.text}\n$LINE_TRUNCATED_NOTE" else line.text))
+                coroutineScope {
+                    // stderr 必须与 stdout 并发读取：sshj 的 stderr 是独立数据流，不读会丢错误输出，
+                    // 且远端写满 channel 窗口后会阻塞在 stderr 写入，导致 stdout 永不结束直到超时。
+                    val stderrJob = launch(Dispatchers.IO) {
+                        try {
+                            while (true) {
+                                val line = stderrReader.readInterruptibly() ?: break
+                                send(CommandEvent.Line(if (line.truncated) "${line.text}\n$LINE_TRUNCATED_NOTE" else line.text))
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            FileLogger.w(TAG, "读取远程 stderr 异常: ${e.message}")
+                        }
+                    }
+                    while (true) {
+                        val line = stdoutReader.readInterruptibly() ?: break
+                        send(CommandEvent.Line(if (line.truncated) "${line.text}\n$LINE_TRUNCATED_NOTE" else line.text))
+                    }
+                    stderrJob.join()
                 }
                 true
             } ?: false
@@ -154,8 +174,13 @@ class RemoteSshEngine @Inject constructor(
                         output.append("\n")
                     }
                 }
-                appendOutput(session.inputStream)
-                appendOutput(session.errorStream)
+                coroutineScope {
+                    // 与 stdout 并发读取 stderr：串行读到 stdout EOF 后才读 stderr 时，
+                    // 远端大量 stderr 输出可能因 channel 流控与 stdout 互相等待而死锁。
+                    val stderrJob = launch(Dispatchers.IO) { appendOutput(session.errorStream) }
+                    appendOutput(session.inputStream)
+                    stderrJob.join()
+                }
                 true
             } ?: false
         } finally {

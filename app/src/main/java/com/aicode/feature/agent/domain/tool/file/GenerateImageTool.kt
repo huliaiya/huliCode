@@ -3,6 +3,7 @@ package com.aicode.feature.agent.domain.tool.file
 import android.util.Base64
 import com.aicode.core.util.AILogger
 import com.aicode.core.util.FileLogger
+import com.aicode.core.util.UrlSafety
 import com.aicode.feature.agent.data.remote.gemini.GeminiApi
 import com.aicode.feature.agent.data.remote.openai.ImageGenerationRequest
 import com.aicode.feature.agent.data.remote.openai.ImageGenerationResponse
@@ -617,31 +618,48 @@ class GenerateImageTool @Inject constructor(
     }
 
     private fun downloadImageBytes(url: String): ByteArray {
-        val req = Request.Builder().url(url).build()
-        httpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("下载图片失败 HTTP ${resp.code}: $url")
-            val body = resp.body ?: throw IOException("图片响应体为空：$url")
-            val contentLength = body.contentLength()
-            if (contentLength > MAX_IMAGE_BYTES) {
-                throw IOException("图片超过 ${MAX_IMAGE_BYTES / 1024 / 1024}MB 限制")
-            }
-            val initialSize = contentLength.takeIf { it in 1..MAX_IMAGE_BYTES }?.toInt() ?: DEFAULT_BUFFER_SIZE
-            val output = ByteArrayOutputStream(initialSize)
-            body.byteStream().use { input ->
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                var total = 0L
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    total += read
-                    if (total > MAX_IMAGE_BYTES) {
+        // 不自动跟随重定向：逐跳校验目标地址，阻止响应里的图片 URL / 3xx 指向内网服务。
+        val client = httpClient.newBuilder().followRedirects(false).build()
+        var current = url
+        for (hop in 0..3) {
+            UrlSafety.rejectReason(current)?.let { throw IOException(it) }
+            val req = Request.Builder().url(current).build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code in 300..399) {
+                    val location = resp.header("Location")
+                        ?: throw IOException("下载图片重定向缺少 Location: $current")
+                    current = try {
+                        java.net.URI(current).resolve(location).toString()
+                    } catch (e: Exception) {
+                        throw IOException("下载图片重定向地址非法: $location")
+                    }
+                } else {
+                    if (!resp.isSuccessful) throw IOException("下载图片失败 HTTP ${resp.code}: $current")
+                    val body = resp.body ?: throw IOException("图片响应体为空：$current")
+                    val contentLength = body.contentLength()
+                    if (contentLength > MAX_IMAGE_BYTES) {
                         throw IOException("图片超过 ${MAX_IMAGE_BYTES / 1024 / 1024}MB 限制")
                     }
-                    output.write(buffer, 0, read)
+                    val initialSize = contentLength.takeIf { it in 1..MAX_IMAGE_BYTES }?.toInt() ?: DEFAULT_BUFFER_SIZE
+                    val output = ByteArrayOutputStream(initialSize)
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > MAX_IMAGE_BYTES) {
+                                throw IOException("图片超过 ${MAX_IMAGE_BYTES / 1024 / 1024}MB 限制")
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                    return output.toByteArray()
                 }
             }
-            return output.toByteArray()
         }
+        throw IOException("下载图片重定向次数过多: $url")
     }
 
     private fun decodeImageBase64(base64: String): ByteArray {

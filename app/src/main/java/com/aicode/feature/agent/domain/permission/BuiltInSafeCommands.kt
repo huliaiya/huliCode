@@ -34,21 +34,41 @@ object BuiltInSafeCommands {
     /** 自动放行的安全命令前缀（按 token 前缀匹配）。 */
     val SAFE_PREFIXES: List<String> = listOf(
         // —— 目录/文件元信息查看（只读）——
-        "ls", "pwd", "tree", "stat", "file", "du", "df",
+        // 注意：tree（-o 可写文件）、file（-C -m 可写缓存）不收；less/more（LESSOPEN 可执行命令）不收；
+        // sort（-o 可写任意文件）、uniq（第二参数可作输出文件）、date（-s 改系统时间）、hostname（可改主机名）不收。
+        "ls", "pwd", "stat", "du", "df",
         "basename", "dirname", "realpath", "readlink", "lsof",
         // —— 文件内容查看（只读；相对重定向写工作区文件由 ShellCommandParser 既定策略视为可接受）——
-        "cat", "head", "tail", "less", "more", "wc", "nl", "tac", "paste", "column",
+        "cat", "head", "tail", "wc", "nl", "tac", "paste", "column",
         // —— 搜索（只读）——
         "grep", "egrep", "fgrep", "rg", "ack", "zgrep",
         // —— 文本处理（只读，输出到 stdout；不含 sed/awk，二者可 -i/ system 改文件）——
-        "sort", "uniq", "cut", "tr", "fold", "fmt", "expand", "unexpand", "rev", "comm", "diff", "cmp",
+        "cut", "tr", "fold", "fmt", "expand", "unexpand", "rev", "comm", "diff", "cmp",
         // —— 信息/查找/系统监视（只读；不含 env/printenv——会泄环境变量且可派生执行）——
-        "echo", "printf", "date", "whoami", "id", "uname", "hostname", "uptime", "nproc", "cal",
+        "echo", "printf", "whoami", "id", "uname", "uptime", "nproc", "cal",
         "which", "type", "whereis", "locate", "getconf",
         "ps", "top", "free", "htop", "vmstat", "lscpu", "lsblk", "arch", "clear", "history", "true", "false"
     ) + GIT_READ_ONLY_PREFIXES
 
+    /** 搜索类程序的可执行参数：`rg --pre=cmd` 会对每个文件执行外部命令，必须拒绝自动放行。 */
+    private val SEARCH_DANGEROUS_TOKENS = setOf("--pre", "--pre-glob", "--search-zip", "-z", "--hostname-bin", "--type-add")
+
+    /** git 只读子命令中能写文件的选项：`git diff/log/show --output=<file>`。 */
+    private val GIT_DANGEROUS_TOKENS = setOf("--output", "--ext-diff")
+
     /** 该段是否命中任一内置安全前缀。 */
-    fun isSafe(segmentTokens: List<String>): Boolean =
-        SAFE_PREFIXES.any { ShellCommandParser.matches(it, segmentTokens) }
+    fun isSafe(segmentTokens: List<String>): Boolean {
+        // 段首环境变量赋值（LESSOPEN=... / GIT_EXTERNAL_DIFF=... 等）可借白名单程序执行任意命令，不自动放行。
+        if (ShellCommandParser.hasLeadingEnvAssignment(segmentTokens)) return false
+        val program = segmentTokens.firstOrNull()?.substringAfterLast('/')
+        if (program == "rg" || program == "ack" || program == "zgrep") {
+            if (segmentTokens.any { t -> t in SEARCH_DANGEROUS_TOKENS || t.startsWith("--pre=") || t.startsWith("--pre-glob=") || t.startsWith("--hostname-bin=") || t.startsWith("--type-add=") }) {
+                return false
+            }
+        }
+        if (program == "git") {
+            if (segmentTokens.any { t -> t in GIT_DANGEROUS_TOKENS || t.startsWith("--output=") }) return false
+        }
+        return SAFE_PREFIXES.any { ShellCommandParser.matches(it, segmentTokens) }
+    }
 }

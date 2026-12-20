@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -120,7 +121,7 @@ class MessagePersistenceUseCase @Inject constructor(
                 role = role.name,
                 content = sanitizeContent(content),
                 timestamp = nextTimestamp(),
-                toolCallsJson = if (toolCalls.isNotEmpty()) capBytes(json.encodeToString(toolCalls), MAX_SNAPSHOT_BYTES) else null,
+                toolCallsJson = if (toolCalls.isNotEmpty()) encodeBoundedToolCalls(toolCalls) else null,
                 toolCallId = toolCallId,
                 toolName = toolName,
                 toolArgs = toolArgs?.let { capBytes(it, MAX_TOOL_ARGS_BYTES) },
@@ -138,7 +139,33 @@ class MessagePersistenceUseCase @Inject constructor(
                 isContextExcluded = isContextExcluded
             )
         )
+        // 写后立即失效历史缓存（不依赖 Room InvalidationTracker 的异步回调，避免快速续轮读到旧历史）
+        invalidateHistory(sessionId)
         if (workspaceRef != null) pluginObservations.messagesChanged(sessionId, workspaceRef)
+    }
+
+    /**
+     * 序列化 toolCalls 并保证结果不超过 [MAX_SNAPSHOT_BYTES] 且仍是合法 JSON：
+     * 截断字符串会得到非法 JSON，导致下一轮解码失败、整轮工具交互静默消失。
+     * 降级顺序：超长参数替换为占位 → 全部参数置空 → 二分裁剪条数。
+     */
+    private fun encodeBoundedToolCalls(toolCalls: List<ToolCall>): String {
+        val full = json.encodeToString(toolCalls)
+        if (full.toByteArray(Charsets.UTF_8).size <= MAX_SNAPSHOT_BYTES) return full
+        val slim = toolCalls.map { call ->
+            val argsSize = json.encodeToString(call.arguments).toByteArray(Charsets.UTF_8).size
+            if (argsSize > 512) ToolCall(call.id, call.name, mapOf("_truncated" to JsonPrimitive(true))) else call
+        }
+        val slimText = json.encodeToString(slim)
+        if (slimText.toByteArray(Charsets.UTF_8).size <= MAX_SNAPSHOT_BYTES) return slimText
+        val minimal = toolCalls.map { ToolCall(it.id, it.name, emptyMap()) }
+        var keep = minimal.size
+        while (keep > 0) {
+            val candidate = json.encodeToString(minimal.take(keep))
+            if (candidate.toByteArray(Charsets.UTF_8).size <= MAX_SNAPSHOT_BYTES) return candidate
+            keep /= 2
+        }
+        return "[]"
     }
 
     fun invalidateHistory(sessionId: String) {
@@ -155,6 +182,8 @@ class MessagePersistenceUseCase @Inject constructor(
 
     suspend fun updateContent(messageId: String, newContent: String) {
         agentMessageDao.updateMessageContent(messageId, sanitizeContent(newContent))
+        // 不知道 message 所属 session，递增全局版本令所有历史缓存失效
+        dbVersion.incrementAndGet()
     }
 
     /** 清掉指定消息的 thinking 快照（签名校验失败后的降级恢复），并让历史缓存失效。 */

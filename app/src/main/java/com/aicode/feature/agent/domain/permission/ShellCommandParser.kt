@@ -70,6 +70,25 @@ object ShellCommandParser {
     /** 段首环境赋值形如 `NAME=value`。 */
     private val ENV_ASSIGN = Regex("^[A-Za-z_][A-Za-z0-9_]*=.*$")
 
+    /** 常见命令包装器：解析危险命令时剥离其自身与选项，找到真正执行的程序。 */
+    private val WRAPPER_PROGRAMS = setOf("sudo", "command", "exec", "env", "busybox", "nohup", "timeout")
+
+    /** 解释器/壳：可执行任意内层命令，命中「始终允许」时不得只记程序名。 */
+    private val INTERPRETER_PROGRAMS = setOf(
+        "sh", "bash", "dash", "ash", "zsh", "ksh", "fish",
+        "python", "python3", "node", "nodejs", "perl", "ruby", "php", "lua", "eval", "source", "."
+    )
+
+    /** 选项会带参数值（如 `sudo -u root`、`timeout -s KILL`），剥离包装器时需连同值一起跳过。 */
+    private val WRAPPER_FLAGS_WITH_VALUE = setOf(
+        "-u", "--user", "-g", "--group", "-C", "-h", "--host", "-p", "--prompt", "-r", "--role",
+        "-t", "--type", "-T", "--command-timeout", "-U", "--other-user", "-s", "--signal", "-k", "--kill-after"
+    )
+
+    private const val MAX_DEEP_DEPTH = 4
+
+    private fun programName(token: String): String = token.substringAfterLast('/')
+
     fun analyze(command: String): Analysis {
         val segments = mutableListOf<List<String>>()
         var current = mutableListOf<String>()
@@ -592,6 +611,80 @@ object ShellCommandParser {
         return Analysis(segments, blockers.isEmpty(), blockers, hasUnsafeOutputRedirect)
     }
 
+    /** 段首是否存在环境赋值前缀（`FOO=bar cmd`）：这类段的自动放行易被环境变量注入绕过，内置白名单与记忆规则不直接套用。 */
+    fun hasLeadingEnvAssignment(tokens: List<String>): Boolean {
+        var idx = 0
+        while (idx < tokens.size && ENV_ASSIGN.matches(tokens[idx])) idx++
+        return idx > 0
+    }
+
+    /**
+     * 把顶层段展开成「深度段」：剥离环境赋值与 `sudo/env/command/exec/busybox` 等包装器，
+     * 并递归展开 `sh -c '...'`、`eval ...` 等壳的内层命令。仅用于危险命令识别；
+     * 授权匹配/展示仍以 [analyze] 的顶层段为准。
+     */
+    fun expandDeepSegments(segments: List<List<String>>): List<List<String>> {
+        val out = mutableListOf<List<String>>()
+        fun visit(tokens: List<String>, depth: Int) {
+            if (depth > MAX_DEEP_DEPTH) return
+            val stripped = stripWrappers(tokens)
+            if (stripped.isEmpty()) return
+            val prog = programName(stripped[0])
+            if (prog == "eval" && stripped.size > 1) {
+                analyze(stripped.drop(1).joinToString(" ")).segments.forEach { visit(it, depth + 1) }
+                return
+            }
+            if (prog in INTERPRETER_PROGRAMS) {
+                val cIndex = stripped.indexOfFirst {
+                    it == "-c" || (it.startsWith("-") && !it.startsWith("--") && it.contains('c'))
+                }
+                if (prog != "source" && prog != "." && cIndex >= 0 && cIndex + 1 < stripped.size) {
+                    analyze(stripped[cIndex + 1]).segments.forEach { visit(it, depth + 1) }
+                    return
+                }
+            }
+            out += stripped
+        }
+        segments.forEach { visit(it, 0) }
+        return out
+    }
+
+    /** 剥离段首环境赋值与常见包装器（含其选项），返回真正执行的命令 token。 */
+    private fun stripWrappers(tokens: List<String>): List<String> {
+        var t = effectiveTokens(tokens)
+        var guard = 0
+        while (t.isNotEmpty() && guard++ < MAX_DEEP_DEPTH) {
+            val prog = programName(t[0])
+            var next = t
+            when (prog) {
+                "sudo", "command", "exec", "nohup", "busybox" -> {
+                    var i = 1
+                    while (i < t.size && t[i].startsWith("-")) {
+                        i += if (t[i] in WRAPPER_FLAGS_WITH_VALUE && i + 1 < t.size) 2 else 1
+                    }
+                    next = t.drop(i)
+                }
+                "env" -> {
+                    var i = 1
+                    while (i < t.size && (t[i].startsWith("-") || ENV_ASSIGN.matches(t[i]))) i++
+                    next = t.drop(i)
+                }
+                "timeout" -> {
+                    var i = 1
+                    while (i < t.size && t[i].startsWith("-")) {
+                        i += if (t[i] in WRAPPER_FLAGS_WITH_VALUE && i + 1 < t.size) 2 else 1
+                    }
+                    if (i < t.size) i++ // duration
+                    next = t.drop(i)
+                }
+                else -> {}
+            }
+            if (next == t || next.isEmpty()) return t
+            t = next
+        }
+        return t
+    }
+
     /** 跳过段首环境赋值后的有效 token（用于取程序名与匹配）。 */
     private fun effectiveTokens(tokens: List<String>): List<String> {
         var idx = 0
@@ -629,7 +722,7 @@ object ShellCommandParser {
 
     /** 解析该命令段是否为 rm 删除操作及其参数信息（是否递归、通配以及操作目标路径）。 */
     fun parseRmInfo(tokens: List<String>): RmInfo {
-        val eff = effectiveTokens(tokens)
+        val eff = stripWrappers(tokens)
         val program = eff.firstOrNull()
         if (program != "rm" && program?.endsWith("/rm") != true) {
             return RmInfo(isRm = false, isRecursive = false, isWildcard = false, targetPaths = emptyList())
@@ -671,6 +764,8 @@ object ShellCommandParser {
     fun rememberablePrefix(tokens: List<String>): String? {
         val eff = effectiveTokens(tokens)
         val program = eff.firstOrNull() ?: return null
+        // 解释器/包装器可执行任意内层命令：仅记程序名会把任意命令一起放行，故不可记忆。
+        if (programName(program) in INTERPRETER_PROGRAMS || programName(program) in WRAPPER_PROGRAMS) return null
         val rmInfo = parseRmInfo(tokens)
         if (rmInfo.isRm) {
             if (rmInfo.targetPaths.isEmpty() || rmInfo.isRecursive || rmInfo.isWildcard) {

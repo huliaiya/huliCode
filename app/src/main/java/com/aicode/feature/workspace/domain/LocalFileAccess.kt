@@ -185,8 +185,7 @@ class LocalFileAccess @Inject constructor(
         parent?.mkdirs()
 
         val tmp = File.createTempFile(TMP_FILE_PREFIX, TMP_FILE_SUFFIX, parent)
-        // 本函数所有退出路径都会显式清理或改名，不依赖 JVM 退出时的 deleteOnExit。
-        tmp.deleteOnExit()
+        // 本函数所有退出路径都会显式清理或改名，不依赖 JVM 退出时的 deleteOnExit（却会累积路径）。
         try {
             FileOutputStream(tmp).use { out ->
                 out.write(bytes)
@@ -232,12 +231,28 @@ class LocalFileAccess @Inject constructor(
     override fun writeStream(path: String, input: InputStream, overwrite: Boolean): Long {
         val file = resolve(path)
         if (file.exists() && !overwrite) throw FileAlreadyExistsException(file)
-        file.parentFile?.mkdirs()
+        val parent = file.parentFile
+        parent?.mkdirs()
+        // 与 writeAtomically 一样先写同目录临时文件再原子替换：
+        // 中途失败时原目标文件保持不变（旧实现原地 TRUNC，失败还会 delete 原文件导致数据丢失）。
+        val tmp = File.createTempFile(TMP_FILE_PREFIX, TMP_FILE_SUFFIX, parent)
         return try {
-            FileOutputStream(file).use { out -> input.copyTo(out) }
+            var total = 0L
+            FileOutputStream(tmp).use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    total += n
+                }
+                out.flush()
+                out.fd.sync()
+            }
+            replaceTarget(tmp, file)
+            total
         } catch (e: Exception) {
-            // 写入中途失败（如源流读取出错、空间不足）会留下半截文件，清掉再抛出
-            file.delete()
+            if (tmp.exists()) tmp.delete()
             throw e
         }
     }

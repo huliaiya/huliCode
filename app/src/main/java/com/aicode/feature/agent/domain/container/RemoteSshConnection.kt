@@ -425,16 +425,23 @@ class RemoteSshConnection @Inject constructor(
                     try {
                         decision.deferred.await()?.let { return it }
                     } catch (e: CancellationException) {
-                        // 取消时等待者若已被移交通道，必须把它还回池；否则通道会永久占着额度
-                        val handed = if (decision.deferred.isCompleted) {
-                            withContext(NonCancellable) {
-                                runCatching { decision.deferred.await() }.getOrNull()
+                        // 在池锁内原子处理取消：要么 waiter 仍在队列（未被移交，直接移除），
+                        // 要么 releaseSftpChannel 已把 waiter 移除并完成移交——此时取回通道并归还，
+                        // 避免通道既不在 idle 也未租出（名额永久泄漏）。
+                        val handed = withContext(NonCancellable) {
+                            val reclaimed = sftpPoolLock.withLock {
+                                val stillQueued = sftpWaiters.remove(decision.deferred)
+                                !stillQueued && decision.deferred.isCompleted
                             }
-                        } else {
-                            null
+                            if (reclaimed) {
+                                runCatching { decision.deferred.await() }.getOrNull()
+                            } else {
+                                null
+                            }
                         }
-                        sftpPoolLock.withLock { sftpWaiters.remove(decision.deferred) }
-                        if (handed != null) releaseSftpChannel(handed.client)
+                        if (handed != null) {
+                            withContext(NonCancellable) { releaseSftpChannel(handed.client) }
+                        }
                         throw e
                     }
                 }

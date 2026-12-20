@@ -191,13 +191,15 @@ class MemoryTool @Inject constructor(
     private fun parseEdits(args: Map<String, JsonElement>): List<MemoryEdit>? {
         val arr = args["edits"] as? JsonArray ?: return null
         if (arr.isEmpty()) return null
-        return arr.mapNotNull { el ->
-            val obj = el as? JsonObject ?: return@mapNotNull null
-            val old = obj["old_string"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val new = obj["new_string"]?.jsonPrimitive?.contentOrNull ?: ""
-            val all = obj["replace_all"]?.jsonPrimitive?.booleanOrNull ?: false
-            MemoryEdit(old, new, all)
-        }.takeIf { it.isNotEmpty() }
+        val result = ArrayList<MemoryEdit>(arr.size)
+        for (el in arr) {
+            val obj = el as? JsonObject ?: return null
+            val old = (obj["old_string"] as? JsonPrimitive)?.contentOrNull ?: return null
+            val new = (obj["new_string"] as? JsonPrimitive)?.contentOrNull ?: return null
+            val all = (obj["replace_all"] as? JsonPrimitive)?.booleanOrNull ?: false
+            result += MemoryEdit(old, new, all)
+        }
+        return result.ifEmpty { null }
     }
 
     private fun handleDelete(name: String?, scope: MemoryScope, projectRoot: String?): ToolResult {

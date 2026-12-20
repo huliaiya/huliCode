@@ -93,6 +93,12 @@ class WorkspacePathMapper @Inject constructor(
                 .maxByOrNull { it.length } ?: return null
             return LOCAL_FS_ROOT + normalized
         }
+
+        /** 虚拟路径映射到宿主绝对路径时，目标必须落在已注册（用户通过文件树添加）的本机文件夹内。 */
+        private fun isRegisteredLocalHostPath(hostPath: String): Boolean {
+            val normalized = hostPath.trimEnd('/').ifEmpty { "/" }
+            return localFolderRoots.any { normalized == it || normalized.startsWith("$it/") }
+        }
     }
 
     /**
@@ -145,7 +151,7 @@ class WorkspacePathMapper @Inject constructor(
     private fun toHostFile(path: String, root: File): File {
         val wsRoot = resolvedContainerRoot()
         val p = pathHomeResolver.expandHome(path.trim())
-        localFolderHostPath(p)?.let { return File(it) }
+        localFolderHostPath(p)?.takeIf { isRegisteredLocalHostPath(it) }?.let { return File(it) }
         val file = when {
             p == wsRoot || p == "$wsRoot/" || p == CONTAINER_ROOT || p == "$CONTAINER_ROOT/" -> root
             p.startsWith("$wsRoot/") -> File(root, p.removePrefix("$wsRoot/"))

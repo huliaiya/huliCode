@@ -36,7 +36,7 @@ class BrowserTool @Inject constructor(
         const val DEFAULT_WAIT_TIMEOUT_MS = 10_000L
         const val DEFAULT_BACKBONE_DEPTH = 15
         const val DEFAULT_SCREENSHOT_DIR = "~/workspace/.aicode/browser-screenshots"
-        val READ_ONLY_ACTIONS = setOf("getText", "getHtml", "getBackbone", "screenshot", "console", "wait", "listTabs")
+        val READ_ONLY_ACTIONS = setOf("getText", "getHtml", "getBackbone", "console", "wait", "listTabs")
     }
 
     override val name = "browser"
@@ -293,6 +293,13 @@ class BrowserTool @Inject constructor(
                     val timestamp = System.currentTimeMillis()
                     val customPath = args["path"]?.jsonPrimitive?.contentOrNull?.trim()
                     val savePath = if (!customPath.isNullOrEmpty()) customPath else "$DEFAULT_SCREENSHOT_DIR/screenshot_${timestamp}_$resolvedTabId.jpg"
+                    if (!customPath.isNullOrEmpty()) {
+                        val normalized = savePath.replace('\\', '/')
+                        val insideWorkspace = normalized.startsWith("~/workspace/") || !normalized.startsWith("/")
+                        if (!insideWorkspace || normalized.split('/').any { it == ".." }) {
+                            return ToolResult.Error("Screenshot path must stay inside the workspace: $savePath", "SCREENSHOT_PATH_DENIED")
+                        }
+                    }
 
                     try {
                         withContext(Dispatchers.IO) {
@@ -305,6 +312,7 @@ class BrowserTool @Inject constructor(
                         throw e
                     } catch (e: Exception) {
                         FileLogger.e(TAG, "保存截图到文件失败: $savePath", e)
+                        return ToolResult.Error("Failed to save screenshot: $savePath", "SCREENSHOT_SAVE_FAILED")
                     }
 
                     val viewport = browserManager.getViewportInfo(tabId)
