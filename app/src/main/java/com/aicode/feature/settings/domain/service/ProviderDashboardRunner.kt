@@ -232,11 +232,13 @@ class ProviderDashboardRunner @Inject constructor(
 
     private fun buildExecCommand(targetPath: String): String {
         val lower = targetPath.lowercase()
+        // 单引号转义路径，防止路径里的 $()/反引号/双引号造成 shell 注入。
+        val quoted = "'" + targetPath.replace("'", "'\\''") + "'"
         return when {
-            lower.endsWith(".py") -> "python3 \"$targetPath\""
-            lower.endsWith(".js") -> "node \"$targetPath\""
-            lower.endsWith(".sh") || lower.endsWith(".bash") -> "bash \"$targetPath\""
-            else -> "if [ -x \"$targetPath\" ]; then \"$targetPath\"; else bash \"$targetPath\"; fi"
+            lower.endsWith(".py") -> "python3 $quoted"
+            lower.endsWith(".js") -> "node $quoted"
+            lower.endsWith(".sh") || lower.endsWith(".bash") -> "bash $quoted"
+            else -> "if [ -x $quoted ]; then $quoted; else bash $quoted; fi"
         }
     }
 }

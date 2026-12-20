@@ -41,7 +41,7 @@ interface MemorySource {
      * 任一编辑校验失败则整批不写盘（原子），成功后用原 name/description 重新格式化写回。
      */
     fun editMemory(name: String, edits: List<MemoryEdit>): MemoryEditResult {
-        val memory = listMemories().firstOrNull { it.name.equals(name, ignoreCase = true) }
+        val memory = listMemories().firstOrNull { MemorySource.matchesName(it.name, name) }
             ?: return MemoryEditResult.NotFound(name)
         val file = memory.file ?: return MemoryEditResult.NotFound(name)
         if (edits.isEmpty()) {
@@ -101,6 +101,10 @@ interface MemorySource {
             // 全非法字符时回退一个占位名，避免空文件名
             return if (cleaned.isBlank()) "memory" else cleaned
         }
+
+        /** 记忆名匹配：frontmatter 里存的是 sanitize 后的名字，查询时也按 sanitize 后的结果比对（兼容含空格/标点的原名）。 */
+        fun matchesName(storedName: String, query: String): Boolean =
+            storedName.equals(query, ignoreCase = true) || storedName.equals(sanitizeName(query), ignoreCase = true)
 
         /**
          * 解析 memory 名对应的磁盘文件，并校验解析后的 canonical 路径仍落在 [root] 之内，

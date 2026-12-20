@@ -25,7 +25,7 @@ class GlobalMemorySource @Inject constructor(
 
     override fun loadContent(name: String): String? {
         return listMemories()
-            .firstOrNull { it.name.equals(name, ignoreCase = true) }
+            .firstOrNull { MemorySource.matchesName(it.name, name) }
             ?.content
     }
 

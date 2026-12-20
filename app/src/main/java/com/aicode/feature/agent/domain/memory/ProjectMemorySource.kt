@@ -39,7 +39,7 @@ class ProjectMemorySource(
     override fun loadContent(name: String): String? {
         if (projectRoot.isBlank()) return null
         return listMemories()
-            .firstOrNull { it.name.equals(name, ignoreCase = true) }
+            .firstOrNull { MemorySource.matchesName(it.name, name) }
             ?.content
     }
 
