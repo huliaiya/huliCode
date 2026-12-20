@@ -38,9 +38,10 @@ class BackupCryptoTest {
     @Test
     fun encryptStream_writesVersionedHeader() {
         val encryptedBytes = encrypt("payload".toByteArray(Charsets.UTF_8))
+        val magic = "HULICODEBK".toByteArray(Charsets.US_ASCII)
 
-        assertArrayEquals("HULICODEBK".toByteArray(Charsets.US_ASCII), encryptedBytes.copyOfRange(0, 8))
-        assertEquals(2, encryptedBytes[8].toInt())
+        assertArrayEquals(magic, encryptedBytes.copyOfRange(0, magic.size))
+        assertEquals(2, encryptedBytes[magic.size].toInt())
     }
 
     @Test

@@ -1,10 +1,8 @@
 name: Android Release
 
-# 打 Tag（如 v1.0.0）时触发：构建三个签名 Release APK
-#   - universal : arm64-v8a + x86_64，含 arm + x86 两套容器镜像（通用，体积最大）
-#   - armsolo    : 仅 arm64-v8a，仅含 arm 镜像（真机首选，体积约为 universal 的一半）
-#   - x86solo    : 仅 x86_64，仅含 x86 镜像（x86 模拟器/Chromebook，体积约为 universal 的一半）
-# 创建 GitHub Release 并把三个 APK 作为资产发布。
+# 打 Tag（如 v1.0.0）时触发：构建 arm64（armsolo）签名 Release APK
+#   - armsolo    : 仅 arm64-v8a，仅含 arm 镜像（真机首选）
+# 创建 GitHub Release 并把 arm64 APK 作为资产发布。
 on:
   push:
     tags:
@@ -101,8 +99,8 @@ jobs:
       # 省掉第二次 task graph 计算（分开调用时两次都要重算，实测多花数分钟）。
       # 只跑 universal debug 单测：单测逻辑与 flavor 无关，跑全 flavor 6 变体是重复编译。
       # --stacktrace：构建失败时输出完整调用栈，便于在 CI 定位 OOM/内存类根因。
-      - name: Run unit tests and build all flavor Release APKs
-        run: ./gradlew :app:testUniversalDebugUnitTest assembleRelease --stacktrace
+      - name: Run unit tests and build arm64 Release APK
+        run: ./gradlew :app:testUniversalDebugUnitTest :app:assembleArmsoloRelease --stacktrace
 
       # 构建产物可能因 git describe 选中同提交上的其他 tag 而写错 versionName，
       # 发布前直接读取 APK Manifest，严格匹配触发本次构建的 tag。
@@ -113,7 +111,7 @@ jobs:
           set -euo pipefail
           expected="${GITHUB_REF_NAME#v}"
           apkanalyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
-          for flavor in universal armsolo x86solo; do
+          for flavor in armsolo; do
             apk="app/build/outputs/apk/${flavor}/release/app-${flavor}-release.apk"
             actual="$("$apkanalyzer" manifest version-name "$apk")"
             if [[ "$actual" != "$expected" ]]; then
@@ -122,19 +120,16 @@ jobs:
             fi
             echo "✓ ${flavor}: versionName=${actual}"
           done
-          echo "✓ 三个 release APK 的 versionName 均与 tag ${GITHUB_REF_NAME} 一致"
+          echo "✓ arm64 release APK 的 versionName 与 tag ${GITHUB_REF_NAME} 一致"
 
-      # 给三个 APK 重命名为「包名-架构-版本」格式，架构用真实 ABI 名便于用户识别：
-      #   hulicode-arm64-v1.0.0-rc1.apk      (armsolo)
-      #   hulicode-x86_64-v1.0.0-rc1.apk     (x86solo)
-      #   hulicode-universal-v1.0.0-rc1.apk  (universal，含两套镜像)
+      # 给 APK 重命名为「包名-架构-版本」格式：hulicode-arm64-v1.0.0-rc1.apk
       - name: Package APKs and R8 mappings by flavor
         run: |
           set -e
           mkdir -p dist
           ver="${GITHUB_REF_NAME:-manual}"   # tag 如 v1.0.0-rc1；手动触发时为 manual-N
-          declare -A abi=( [armsolo]=arm64 [x86solo]=x86_64 [universal]=universal )
-          for f in universal armsolo x86solo; do
+          declare -A abi=( [armsolo]=arm64 )
+          for f in armsolo; do
             src="app/build/outputs/apk/$f/release/app-$f-release.apk"
             if [[ ! -f "$src" ]]; then
               echo "::warning::missing $src"
@@ -228,9 +223,7 @@ jobs:
           # 产物名约定 hulicode-<abi>-<版本>.apk（见 Rename 步骤），故 glob 把 ABI 段放 hulicode- 紧后、版本段用 * 兜底。
           # 不要写成 hulicode-*-<abi>.apk——那会把 abi 误放末段，与 hulicode-<abi>-<ver> 永远匹配不上（rc3 翻车原因）。
           files: |
-            dist/hulicode-universal-*.apk
             dist/hulicode-arm64-*.apk
-            dist/hulicode-x86_64-*.apk
-            dist/hulicode-*-mapping.txt.gz
+            dist/hulicode-arm64-*-mapping.txt.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
