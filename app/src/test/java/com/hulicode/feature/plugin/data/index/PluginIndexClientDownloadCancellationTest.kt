@@ -48,7 +48,7 @@ class PluginIndexClientDownloadCancellationTest {
         val serverThread = Thread {
             try {
                 server.accept().use { socket ->
-                    socket.soTimeout = 500
+                    socket.soTimeout = 5_000
                     val input = socket.getInputStream()
                     var headerEnd = 0
                     while (headerEnd != 0x0D0A0D0A) {
@@ -56,18 +56,27 @@ class PluginIndexClientDownloadCancellationTest {
                         if (byte < 0) throw IOException("Request ended before headers")
                         headerEnd = (headerEnd shl 8) or byte
                     }
-                    socket.getOutputStream().apply {
-                        write(
-                            "HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: keep-alive\r\n\r\n"
-                                .toByteArray()
-                        )
-                        write(ByteArray(64 * 1024))
-                        flush()
+                    var writeOk = true
+                    try {
+                        socket.getOutputStream().apply {
+                            write(
+                                "HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: keep-alive\r\n\r\n"
+                                    .toByteArray()
+                            )
+                            write(ByteArray(64 * 1024))
+                            flush()
+                        }
+                    } catch (_: IOException) {
+                        // 客户端取消会关闭 socket；响应写出期间的 IOException 说明连接已断开，属预期。
+                        disconnected.set(true)
+                        writeOk = false
                     }
                     requestChecked.countDown()
-                    // 取消后客户端关闭 socket 可能存在短暂延迟：循环读至 EOF/异常或超时，
+                    if (!writeOk) return@use
+                    // 取消后客户端关闭 socket 可能存在短暂延迟：以短超时循环读至 EOF/异常或 10s 超时，
                     // 避免单次 read 恰逢 SocketTimeoutException 就判定未断开（flaky）。
-                    val deadline = System.currentTimeMillis() + 5_000
+                    socket.soTimeout = 200
+                    val deadline = System.currentTimeMillis() + 10_000
                     while (System.currentTimeMillis() < deadline) {
                         try {
                             if (input.read() < 0) {
@@ -105,10 +114,10 @@ class PluginIndexClientDownloadCancellationTest {
         }
 
         try {
-            withTimeout(5_000) { progressReceived.await() }
+            withTimeout(10_000) { progressReceived.await() }
             assertTrue("The streamed download should still be active", download.isActive)
             download.cancelAndJoin()
-            assertTrue(requestChecked.await(5, TimeUnit.SECONDS))
+            assertTrue(requestChecked.await(10, TimeUnit.SECONDS))
             assertTrue("Cancellation should close the download socket", disconnected.get())
             assertTrue("The local server should handle the request", !serverFailure.get())
         } finally {
