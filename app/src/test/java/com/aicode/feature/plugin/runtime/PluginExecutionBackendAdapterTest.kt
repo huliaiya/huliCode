@@ -142,7 +142,7 @@ class PluginExecutionBackendAdapterTest {
             BinaryStreamChunk(payload = "a\nb\n".toByteArray())
         )
         every {
-            runtimeManager.openBinaryStream("demo.cloud", "1.2.0", runtime, "backend.execStream", any(), any(), "backend.invoke")
+            runtimeManager.openBinaryStream("demo.cloud", "1.2.0", runtime, "backend.execStream", any(), any(), "backend.invoke", any())
         } returns flowOf(
             BinaryStreamChunk(meta = buildJsonObject { put("type", "line") }, payload = "line-1\nline-2".toByteArray()),
             BinaryStreamChunk(meta = buildJsonObject { put("type", "exit"); put("exitCode", 0) })
@@ -172,7 +172,7 @@ class PluginExecutionBackendAdapterTest {
     fun commandEngine_streamFallsBackToSyncWhenBinaryUnavailable() = runTest {
         val runtimeManager = mockk<PluginRuntimeManager>()
         every {
-            runtimeManager.openBinaryStream("demo.cloud", "1.2.0", runtime, "backend.execStream", any(), any(), "backend.invoke")
+            runtimeManager.openBinaryStream("demo.cloud", "1.2.0", runtime, "backend.execStream", any(), any(), "backend.invoke", any())
         } returns flow {
             throw PluginProcessException("PLUGIN_IPC_UNAVAILABLE", "no ipc")
         }

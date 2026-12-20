@@ -87,12 +87,7 @@ class ModelApiService @Inject constructor(
                 .build()
 
             val reqHeadersMap = request.headers.names().associateWith { name ->
-                val raw = request.header(name).orEmpty()
-                if (name.equals("Authorization", ignoreCase = true) || name.equals("x-api-key", ignoreCase = true)) {
-                    if (raw.length > 12) raw.take(7) + "..." + raw.takeLast(4) else "***"
-                } else {
-                    raw
-                }
+                redactHeader(name, request.header(name).orEmpty())
             }
             capturedHeaders = reqHeadersMap
 
@@ -258,12 +253,7 @@ class ModelApiService @Inject constructor(
             capturedBody = payload
 
             val reqHeadersMap = request.headers.names().associateWith { name ->
-                val raw = request.header(name).orEmpty()
-                if (name.equals("Authorization", ignoreCase = true) || name.equals("x-api-key", ignoreCase = true)) {
-                    if (raw.length > 12) raw.take(7) + "..." + raw.takeLast(4) else "***"
-                } else {
-                    raw
-                }
+                redactHeader(name, request.header(name).orEmpty())
             }
             capturedHeaders = reqHeadersMap
 
@@ -322,6 +312,21 @@ class ModelApiService @Inject constructor(
             this is java.net.SocketTimeoutException
 
     private data class TestAttempt(val result: ModelTestResult, val failure: Throwable? = null)
+
+    /** 调试面板展示的请求头脱敏：除 Authorization/x-api-key 外，也要掩盖 Gemini 的 x-goog-api-key、Cookie、
+     *  以及自定义头里常见的 api-key/token/secret/password 等敏感字段，避免一键复制泄露凭据。 */
+    private fun redactHeader(name: String, raw: String): String {
+        val lower = name.lowercase()
+        val sensitive = lower == "authorization" || lower == "proxy-authorization" ||
+            lower == "cookie" || lower == "set-cookie" ||
+            lower.contains("api-key") || lower.contains("apikey") ||
+            lower.contains("token") || lower.contains("secret") || lower.contains("password")
+        return if (sensitive) {
+            if (raw.length > 12) raw.take(7) + "..." + raw.takeLast(4) else "***"
+        } else {
+            raw
+        }
+    }
 
     private fun Request.Builder.applyAuth(apiKey: String, type: ProviderType): Request.Builder =
         when (type) {

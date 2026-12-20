@@ -168,5 +168,5 @@ private fun isForbiddenRgArg(arg: String, home: String): Boolean {
     val base = home.trimEnd('/')
     val ws = "$base/workspace"
     val aicode = "$base/.aicode"
-    return !(arg == ws || arg.startsWith("$ws/") || arg == aicode || arg.startsWith("$aicode/"))
+    return !(arg == base || arg == ws || arg.startsWith("$ws/") || arg == aicode || arg.startsWith("$aicode/"))
 }

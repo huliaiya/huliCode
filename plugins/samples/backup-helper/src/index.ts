@@ -73,6 +73,12 @@ function readString(args: PluginArgs, key: string, fallback = ''): string {
   return value === undefined || value === null ? fallback : String(value);
 }
 
+/** 备份清单中的相对路径必须是普通相对路径，不能跳出目标目录。 */
+function isSafeRelativePath(value: string): boolean {
+  if (!value || value.startsWith('/') || value.includes('\\')) return false;
+  return value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+}
+
 async function stat(path: string): Promise<StatInfo> {
   try {
     return await hostCall<StatInfo>('host.fs.stat', { path });
@@ -196,15 +202,20 @@ async function restoreSection(
     ? manifest.files
     : [...(await scanSection(stagingDir, 'global')), ...(await scanSection(stagingDir, 'project'))];
   for (const file of files) {
-    if (skipMcp && String(file.path || '').endsWith('mcp.json')) {
+    const relPath = typeof file.path === 'string' ? file.path : '';
+    if ((file.scope !== 'global' && file.scope !== 'project') || !isSafeRelativePath(relPath)) {
+      skipped.push({ ...file, path: relPath, reason: 'invalid_path' });
+      continue;
+    }
+    if (skipMcp && relPath.endsWith('mcp.json')) {
       skipped.push({ ...file, reason: 'host_restored' });
       continue;
     }
     try {
       const data = await hostCall<BinaryInfo>('host.fs.readBinary', {
-        path: `${stagingDir}/${file.scope}/${file.path}`
+        path: `${stagingDir}/${file.scope}/${relPath}`
       });
-      const target = file.scope === 'global' ? `~/.aicode/${file.path}` : file.path;
+      const target = file.scope === 'global' ? `~/.aicode/${relPath}` : relPath;
       await hostCall('host.fs.writeBinary', { path: target, base64: data.base64 });
       restored += 1;
     } catch {

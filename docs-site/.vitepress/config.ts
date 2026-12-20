@@ -1,9 +1,24 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitepress'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
+
+/** 将 /md/ 后的相对路径解析为 mdRoot 内的真实文件；拒绝路径穿越与目录外目标。 */
+function resolveMdFile(mdRoot: string, rel: string): string | null {
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(rel)
+  } catch {
+    return null
+  }
+  const rootResolved = resolve(mdRoot)
+  const filePath = resolve(rootResolved, decoded)
+  if (filePath !== rootResolved && !filePath.startsWith(rootResolved + sep)) return null
+  if (!existsSync(filePath) || !statSync(filePath).isFile()) return null
+  return filePath
+}
 
 export default defineConfig({
   srcDir: './docs',
@@ -265,8 +280,8 @@ export default defineConfig({
           server.middlewares.use((req, res, next) => {
             if (req.url && req.url.startsWith('/md/')) {
               const rel = req.url.slice(4).split('?')[0].split('#')[0]
-              const filePath = resolve(__dirname, '../docs', decodeURIComponent(rel))
-              if (existsSync(filePath) && statSync(filePath).isFile()) {
+              const filePath = resolveMdFile(resolve(__dirname, '../docs'), rel)
+              if (filePath) {
                 res.setHeader('Content-Type', 'text/plain; charset=utf-8')
                 res.setHeader('Access-Control-Allow-Origin', '*')
                 res.end(readFileSync(filePath, 'utf-8'))
@@ -280,8 +295,8 @@ export default defineConfig({
           server.middlewares.use((req, res, next) => {
             if (req.url && req.url.startsWith('/md/')) {
               const rel = req.url.slice(4).split('?')[0].split('#')[0]
-              const filePath = resolve(__dirname, 'dist/md', decodeURIComponent(rel))
-              if (existsSync(filePath) && statSync(filePath).isFile()) {
+              const filePath = resolveMdFile(resolve(__dirname, 'dist/md'), rel)
+              if (filePath) {
                 res.setHeader('Content-Type', 'text/plain; charset=utf-8')
                 res.setHeader('Access-Control-Allow-Origin', '*')
                 res.end(readFileSync(filePath, 'utf-8'))

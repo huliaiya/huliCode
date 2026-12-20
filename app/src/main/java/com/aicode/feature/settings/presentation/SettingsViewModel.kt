@@ -2520,6 +2520,14 @@ class SettingsViewModel @Inject constructor(
                 val newUri = (profile.rootfsSource as? RootfsSource.LocalFile)?.uri
                 if (old != null && oldUri != newUri) {
                     cleanRootfsWithProgress(profile)
+                    // 清理被替换的旧私有镜像副本（仅 rootfs_images/ 下非 download_ 副本；与 deleteImageCopy 规则一致）
+                    if (oldUri != null && oldUri.startsWith("file://")) {
+                        runCatching {
+                            val path = android.net.Uri.parse(oldUri).path ?: return@runCatching
+                            val oldFile = java.io.File(path)
+                            if (oldFile.parentFile?.name == "rootfs_images" && !oldFile.name.startsWith("download_")) oldFile.delete()
+                        }
+                    }
                 }
                 containerSettingsRepository.upsertCustomProfile(profile)
             }

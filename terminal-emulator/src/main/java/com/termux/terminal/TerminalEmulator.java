@@ -2000,8 +2000,10 @@ public final class TerminalEmulator {
                         if (endOfInput || textParameter.charAt(charIndex) == ';') {
                             try {
                                 int colorToReset = Integer.parseInt(textParameter.substring(lastIndex, charIndex));
-                                mColors.reset(colorToReset);
-                                mSession.onColorsChanged();
+                                if (colorToReset >= 0 && colorToReset < TextStyle.NUM_INDEXED_COLORS) {
+                                    mColors.reset(colorToReset);
+                                    mSession.onColorsChanged();
+                                }
                                 if (endOfInput) break;
                                 charIndex++;
                                 lastIndex = charIndex;

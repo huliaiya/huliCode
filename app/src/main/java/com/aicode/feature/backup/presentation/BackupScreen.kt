@@ -129,8 +129,6 @@ internal fun BackupScreen(
     var password by remember { mutableStateOf("") }
     var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingExportPassword by remember { mutableStateOf("") }
-    var pendingExportOptions by remember { mutableStateOf(BackupOptions()) }
 
     var editingTarget by remember { mutableStateOf<BackupTarget?>(null) }
     var showTargetSheet by remember { mutableStateOf(false) }
@@ -140,18 +138,21 @@ internal fun BackupScreen(
     var restoreTarget by remember { mutableStateOf<BackupTarget?>(null) }
     var restoreName by remember { mutableStateOf<String?>(null) }
     var restorePassword by remember { mutableStateOf("") }
-    var pendingExportPluginIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var networkWorkingTextRes by remember { mutableStateOf(R.string.backup_net_loading) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         if (uri != null) {
-            val pw = pendingExportPassword
-            val opts = pendingExportOptions
-            val pluginIds = pendingExportPluginIds
+            // 从 ViewModel 读：SAF 选择器导致 Activity 重建后仍保留用户填的口令与选项
+            val pw = viewModel.pendingExportPassword
+            val opts = viewModel.pendingExportOptions
+            val pluginIds = viewModel.pendingExportPluginIds
+            viewModel.pendingExportPassword = ""
             scope.launch {
-                val os = withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri) }
+                val os = withContext(Dispatchers.IO) {
+                    runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
+                }
                 if (os != null) {
                     viewModel.export(pw, opts, os, pluginIds)
                 } else {
@@ -267,9 +268,9 @@ internal fun BackupScreen(
             password = password,
             onPasswordChange = { password = it },
             onConfirm = {
-                pendingExportPassword = password
-                pendingExportOptions = exportOptions
-                pendingExportPluginIds = selectedPluginIds
+                viewModel.pendingExportPassword = password
+                viewModel.pendingExportOptions = exportOptions
+                viewModel.pendingExportPluginIds = selectedPluginIds
                 password = ""
                 pendingAction = null
                 exportLauncher.launch("aicode-backup-${System.currentTimeMillis()}.tar.gz")

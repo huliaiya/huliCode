@@ -157,7 +157,8 @@ class PluginIndexSourceRepository @Inject constructor(
         fun normalizeIndexUrl(raw: String): String {
             val text = raw.trim()
             val uri = URI(text)
-            require(uri.scheme == "https" || uri.scheme == "http") { "scheme" }
+            // 只允许 HTTPS：索引与插件包内容都依赖传输完整性，不接受明文 HTTP。
+            require(uri.scheme == "https") { "scheme" }
             require(uri.host != null) { "host" }
             require(uri.userInfo == null) { "userInfo" }
             require(!text.contains('#')) { "fragment" }

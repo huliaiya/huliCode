@@ -78,6 +78,11 @@ class BackupViewModel @Inject constructor(
     private val _networkState = MutableStateFlow<NetworkBackupState>(NetworkBackupState.Idle)
     val networkState: StateFlow<NetworkBackupState> = _networkState.asStateFlow()
 
+    /** 待导出参数存 ViewModel：SAF 文件选择器期间 Activity 重建也不会丢失口令/选项（避免静默导出明文备份）。 */
+    var pendingExportPassword: String = ""
+    var pendingExportOptions: BackupOptions = BackupOptions()
+    var pendingExportPluginIds: Set<String> = emptySet()
+
     val targets: StateFlow<List<BackupTarget>> = targetRepository.targets
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 

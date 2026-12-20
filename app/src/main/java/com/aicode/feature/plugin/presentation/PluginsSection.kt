@@ -1095,8 +1095,11 @@ private fun PluginIndexSettingsSection(
                 maxLines = 6,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
             )
-            val mirrorInvalid = downloadMirror.isNotBlank() &&
-                !downloadMirror.trim().let { it.startsWith("http://") || it.startsWith("https://") }
+            val mirrorTrimmed = downloadMirror.trim()
+            val mirrorInvalid = mirrorTrimmed.isNotEmpty() &&
+                !(mirrorTrimmed.startsWith("https://") &&
+                    mirrorTrimmed.removePrefix("https://").substringBefore('/').isNotBlank() &&
+                    !mirrorTrimmed.contains(' '))
             AppTextField(
                 value = downloadMirror,
                 onValueChange = onSetDownloadMirror,

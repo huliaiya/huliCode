@@ -1377,7 +1377,8 @@ private fun copyImageToPrivate(context: Context, uriString: String, profileId: S
     return runCatching {
         val ext = uri.lastPathSegment?.substringAfterLast('.', "")?.let { ".$it" } ?: ""
         val destDir = File(context.filesDir, "rootfs_images").apply { mkdirs() }
-        val dest = File(destDir, "import_${profileId ?: System.currentTimeMillis()}$ext")
+        // 文件名带时间戳：重复导入同后缀镜像时不会覆盖旧文件导致 URI 不变（否则不会触发 rootfs 重解压）。
+        val dest = File(destDir, "import_${profileId ?: System.currentTimeMillis()}_${System.currentTimeMillis()}$ext")
         context.contentResolver.openInputStream(uri)?.use { input ->
             dest.outputStream().use { output -> input.copyTo(output) }
         } ?: return null

@@ -27,7 +27,7 @@ class PluginStoreSettingsRepository @Inject constructor(
 ) {
     val downloadMirror: Flow<String> = context.pluginStoreSettingsDataStore.data.map { it[KEY].orEmpty() }
 
-    /** 只接受 http(s) 前缀；空白表示关闭加速，非法输入直接忽略。 */
+    /** 只接受 https 且带合法主机的地址；空白表示关闭加速，非法输入直接忽略。 */
     suspend fun setDownloadMirror(url: String) {
         val text = url.trim()
         if (text.isNotEmpty() && !isValidMirror(text)) return
@@ -36,7 +36,7 @@ class PluginStoreSettingsRepository @Inject constructor(
 
     private fun isValidMirror(url: String): Boolean {
         val uri = runCatching { URI(url) }.getOrNull() ?: return false
-        return (uri.scheme == "https" || uri.scheme == "http") && uri.host != null && uri.userInfo == null
+        return uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null
     }
 
     private companion object {

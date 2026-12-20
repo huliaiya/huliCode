@@ -93,11 +93,15 @@ object AppProxy {
      */
     val selector: ProxySelector = object : ProxySelector() {
         override fun select(uri: URI): List<Proxy> {
-            val cfg = config()
             val host = uri.host ?: return listOf(Proxy.NO_PROXY)
+            // 提供商级代理优先于全局 NO_PROXY：专属代理是针对该 host 的显式配置。
+            providerRegistry?.findByUrl(host, uri.path)?.takeIf { it.valid }?.let { e ->
+                return listOf(proxyOf(SelectedProxy(e.type, e.host, e.port, e.username, e.password)))
+            }
+            val cfg = config()
+            if (!cfg.enabled || !cfg.valid) return listOf(Proxy.NO_PROXY)
             if (isNoProxy(host, uri.port, cfg.noProxy)) return listOf(Proxy.NO_PROXY)
-            val sel = selectProxy(host, uri.path) ?: return listOf(Proxy.NO_PROXY)
-            return listOf(proxyOf(sel))
+            return listOf(proxyOf(SelectedProxy(cfg.type, cfg.host, cfg.port, cfg.username, cfg.password)))
         }
 
         override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) = Unit
@@ -316,12 +320,22 @@ object AppProxy {
         }
 
     private suspend fun probe(context: Context, sel: SelectedProxy, probeUrl: String): ProxyTestResult {
+        // 测试时用表单里当前填写的用户名/密码，不读已保存配置（否则带认证代理的测试结果失真）。
+        val testAuthenticator = object : okhttp3.Authenticator {
+            override fun authenticate(route: Route?, response: okhttp3.Response): okhttp3.Request? {
+                if (response.code != 407 || response.priorResponse != null) return null
+                if (sel.username.isBlank()) return null
+                return response.request.newBuilder()
+                    .header("Proxy-Authorization", Credentials.basic(sel.username, sel.password))
+                    .build()
+            }
+        }
         val client = okhttp3.OkHttpClient.Builder()
             .connectTimeout(TEST_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(TEST_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
             .writeTimeout(TEST_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
             .proxy(proxyOf(sel))
-            .proxyAuthenticator(okHttpAuthenticator)
+            .proxyAuthenticator(testAuthenticator)
             .build()
         return try {
             client.newCall(okhttp3.Request.Builder().url(probeUrl.ifBlank { PROBE_URL }).build()).execute().use { resp ->
