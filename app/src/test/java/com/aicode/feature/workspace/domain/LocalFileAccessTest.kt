@@ -1,8 +1,8 @@
 package com.aicode.feature.workspace.domain
 
-import com.aicode.feature.agent.domain.container.ContainerInstaller
-import com.aicode.feature.settings.data.repository.ContainerSettingsRepository
-import com.aicode.feature.workspace.data.repository.WorkspaceRepository
+import com.aicode.feature.execution.domain.ContainerInstaller
+import com.aicode.feature.execution.domain.ContainerSettings
+import com.aicode.feature.workspace.domain.repository.WorkspaceRepository
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.emptyFlow
@@ -23,6 +23,12 @@ import java.nio.file.FileSystemLoopException
 import java.nio.file.Files
 import kotlin.io.FileAlreadyExistsException
 import kotlin.io.NoSuchFileException
+import com.aicode.core.workspace.FileEntry
+import com.aicode.core.workspace.FileReadTooLargeException
+import com.aicode.core.workspace.readBytesBounded
+import com.aicode.core.workspace.sha256Fingerprint
+import com.aicode.feature.execution.domain.PathHomeResolver
+import com.aicode.feature.execution.domain.WorkspacePathMapper
 
 /**
  * LocalFileAccess：以真实临时目录（TemporaryFolder）为宿主的 java.io.File 文件操作。
@@ -47,7 +53,7 @@ class LocalFileAccessTest {
     private fun linkedAccess(): LocalFileAccess {
         val workspace: WorkspaceRepository = mockk()
         val installer: ContainerInstaller = mockk()
-        val settings: ContainerSettingsRepository = mockk()
+        val settings: ContainerSettings = mockk()
         val home: PathHomeResolver = mockk()
         every { workspace.currentPath() } returns tmp.root.absolutePath
         every { installer.aicodeDir } returns File(tmp.root, "global")

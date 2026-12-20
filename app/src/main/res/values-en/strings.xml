@@ -90,6 +90,15 @@
     <string name="settings_startup_session_new_desc">Reuse an empty session, otherwise start a new one</string>
     <string name="settings_startup_session_recent">Recent session</string>
     <string name="settings_startup_session_recent_desc">Open the most recently updated session</string>
+    <string name="settings_default_session_mode">Default mode for new sessions</string>
+    <string name="settings_default_session_mode_remember">Remember last choice</string>
+    <string name="settings_default_session_mode_remember_desc">Reuse the BUILD or AUTO you last picked; PLAN applies to its session only</string>
+    <string name="settings_default_session_mode_build">BUILD</string>
+    <string name="settings_default_session_mode_build_desc">Every new session starts in BUILD; actions needing approval still ask</string>
+    <string name="settings_default_session_mode_plan">PLAN</string>
+    <string name="settings_default_session_mode_plan_desc">New sessions start read-only for planning; switch manually when ready to build</string>
+    <string name="settings_default_session_mode_auto">AUTO</string>
+    <string name="settings_default_session_mode_auto_desc">New sessions skip routine prompts; pick this only once the task scope is clear</string>
     <string name="settings_delete_external_workspace_sessions">Delete external workspace chats</string>
     <string name="settings_delete_external_workspace_sessions_desc">Also delete a workspace\'s chats when an external local workspace is removed</string>
     <string name="settings_general_reply">Reply</string>
@@ -107,6 +116,20 @@
     <string name="settings_max_network_retries_desc">Exponential-backoff retries after a network failure</string>
     <string name="settings_retries_count">%1$d</string>
     <string name="settings_retries_input_hint">0 disables retries</string>
+    <string name="settings_retry_base_delay">Retry base delay</string>
+    <string name="settings_retry_base_delay_desc">Wait before the first retry; doubles on each further retry</string>
+    <string name="settings_retry_max_delay">Retry max delay</string>
+    <string name="settings_retry_max_delay_desc">Cap on a single retry wait; also applies to server-requested waits</string>
+    <string name="settings_retry_delay_input_hint">Seconds; 0 means no wait</string>
+    <string name="settings_retry_delay_none">No wait</string>
+    <string name="settings_github_mirror">GitHub mirror</string>
+    <string name="settings_github_mirror_desc">Accelerates update packages, plugins and repository data from GitHub</string>
+    <string name="github_mirror_state_proxy">Proxy</string>
+    <string name="github_mirror_state_direct">Direct</string>
+    <string name="github_mirror_preset_v6">gh-proxy v6</string>
+    <string name="github_mirror_preset_custom">Custom</string>
+    <string name="github_mirror_input_hint">Leave empty for direct access</string>
+    <string name="github_mirror_invalid">Address must start with http:// or https://</string>
     <string name="settings_general_remote">Remote</string>
     <string name="settings_sftp_channel_limit">SFTP channels</string>
     <string name="settings_sftp_channel_limit_desc">Concurrent file-transfer channels in remote mode; opened on demand, reclaimed after 30s idle</string>
@@ -675,6 +698,7 @@
     <string name="about_ok">OK</string>
     <string name="about_parse_version_failed">Cannot parse the latest version number</string>
     <string name="about_network_error">Network error</string>
+    <string name="about_github_rate_limited">GitHub API rate limit reached, retry in %1$d minutes; signing in to GitHub on the credentials page raises the limit</string>
     <string name="about_auto_check_update">Auto check for updates</string>
     <string name="about_auto_check_update_desc">Check for new versions when the app opens</string>
     <string name="about_update_channel">Update Channel</string>
@@ -683,13 +707,6 @@
     <string name="update_channel_latest">Preview</string>
     <string name="update_channel_latest_desc">Also detects pre-releases (RC)</string>
     <string name="about_no_changelog">No changelog available</string>
-    <string name="about_update_mirror">Download mirror</string>
-    <string name="about_update_mirror_desc">Speeds up update downloads; leave empty to use GitHub directly</string>
-    <string name="about_update_mirror_preset_cdn">gh-proxy CDN (default)</string>
-    <string name="about_update_mirror_preset_v6">gh-proxy preferred node</string>
-    <string name="about_update_mirror_preset_direct">GitHub direct</string>
-    <string name="about_update_mirror_invalid">Address must start with http:// or https://</string>
-    <string name="about_update_mirror_default">Restore default</string>
     <string name="about_update_download_install">Download &amp; install</string>
 
     <!-- Sponsor -->
@@ -719,7 +736,7 @@
     <string name="about_update_apk_ready">Update package is ready — tap Install to finish</string>
     <string name="about_update_need_permission">Allow “install unknown apps” first, then come back and tap Install</string>
     <string name="about_update_download_failed">Download failed</string>
-    <string name="about_update_download_failed_hint">Change the mirror in Settings → About → Download mirror and retry</string>
+    <string name="about_update_download_failed_hint">Change the mirror in Settings → Preferences → Network → GitHub mirror and retry</string>
     <string name="about_update_retry">Retry</string>
     <string name="about_update_verify_not_apk">The downloaded file is not a valid package</string>
     <string name="about_update_verify_package">The package does not match this app</string>
@@ -1802,12 +1819,12 @@
     <string name="mcp_add_env_var">Add Environment Variable</string>
 
     <!-- Permissions Settings -->
-    <string name="perm_rules_short">Choosing "Always Allow" in chat creates remembered rules matched by command or path</string>
+    <string name="perm_rules_short">Choosing "Always Allow" in chat creates remembered rules matched by command or path. Tap + to add a whole-tool deny rule; denied tools are never sent to the AI and cannot be called in any mode</string>
     <string name="perm_current_project">Current project: %1$s</string>
     <string name="perm_current_project_none">Current project (not selected)</string>
-    <string name="perm_no_project_rules">No rules for this project</string>
+    <string name="perm_no_project_rules">No rules for this project. Tap + to add one</string>
     <string name="perm_global">Global</string>
-    <string name="perm_no_global_rules">No global rules</string>
+    <string name="perm_no_global_rules">No global rules. Tap + to add one</string>
     <string name="perm_entire_tool">Entire tool</string>
     <string name="perm_deny">Deny</string>
     <string name="perm_promote_to_global">Promote to global</string>
@@ -1818,6 +1835,33 @@
     <string name="perm_safety_confirm_message">Once disabled, AUTO mode no longer blocks catastrophic deletes and no longer prompts for the Shizuku tool. Proceed with caution.</string>
     <string name="perm_safety_confirm_action">Confirm (%1$d)</string>
     <string name="perm_safety_confirm_action_ready">Confirm</string>
+    <string name="perm_rules_group">Permission rules</string>
+    <string name="perm_tool_denied_globally">Denied globally</string>
+    <string name="perm_tool_add">Add a tool to deny</string>
+    <string name="perm_tool_added">Added</string>
+    <string name="perm_tool_add_sheet_title">Add a tool to deny</string>
+    <string name="perm_tool_add_sheet_desc_global">Pick a tool to deny for every project</string>
+    <string name="perm_tool_add_sheet_desc_project">Pick a tool to deny in the current project</string>
+    <string name="perm_tool_add_sheet_empty">Nothing left to add</string>
+    <string name="tool_desc_bash">Run short commands and wait for the output</string>
+    <string name="tool_desc_shizuku">Operate the host Android system via adb shell</string>
+    <string name="tool_desc_terminal">Persistent terminal sessions for builds, servers and interactive tasks</string>
+    <string name="tool_desc_list">List directory contents</string>
+    <string name="tool_desc_search">Search text content</string>
+    <string name="tool_desc_write_file">Create or rewrite a whole file</string>
+    <string name="tool_desc_edit_file">Edit part of a file</string>
+    <string name="tool_desc_send_file">Send a file to the chat</string>
+    <string name="tool_desc_view_image">View an image</string>
+    <string name="tool_desc_generate_image">Generate an image</string>
+    <string name="tool_desc_websearch">Search the web</string>
+    <string name="tool_desc_webfetch">Fetch a web page</string>
+    <string name="tool_desc_browser">Automate pages in the built-in browser</string>
+    <string name="tool_desc_load_skill">Load a skill body</string>
+    <string name="tool_desc_manage_mcp">Install, remove or list MCP servers</string>
+    <string name="tool_desc_ask_user_question">Ask the user a structured question</string>
+    <string name="tool_desc_todo">Maintain the todo list</string>
+    <string name="tool_desc_memory">Read and write long-term memory</string>
+    <string name="tool_desc_task">Dispatch and manage subagents</string>
 
     <!-- Provider Editor -->
     <string name="provider_section_basic">General</string>
@@ -2170,6 +2214,7 @@
     <string name="workspace_external_unwritable">This directory is not writable. Grant storage permission in system settings and try again</string>
     <string name="workspace_external_exists">This directory is already a workspace</string>
     <string name="workspace_external_unavailable_hint">This directory is currently unavailable (may have been moved or deleted). You can remove the record</string>
+    <string name="workspace_external_records_unreadable">Workspace records could not be read. The operation was cancelled to protect existing data</string>
     <string name="workspace_unavailable_current">Workspace "%1$s" is currently unavailable (the directory may have been moved or deleted)</string>
     <string name="workspace_unavailable_fallback">Workspace "%1$s" is unavailable; switched to "%2$s"</string>
 
@@ -2496,9 +2541,6 @@
     <string name="plugins_store_changelog_prerelease">Pre-release</string>
     <string name="plugins_store_sources_label">Third-party sources</string>
     <string name="plugins_store_sources_hint">One URL per line; the official index is always kept first.</string>
-    <string name="plugins_store_mirror_label">Download mirror</string>
-    <string name="plugins_store_mirror_hint">Accelerates GitHub index and package downloads. Leave empty for direct access.</string>
-    <string name="plugins_store_mirror_invalid">Enter a URL starting with http:// or https://</string>
     <string name="plugins_install_source_official">Source: %1$s (official index)</string>
     <string name="plugins_install_source_community">Source: %1$s (community index)</string>
     <string name="plugins_install_repository_header">Confirm plugin source</string>

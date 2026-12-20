@@ -3,17 +3,17 @@ package com.aicode.feature.editor.data.lsp
 import android.content.Context
 import com.aicode.R
 import com.aicode.core.util.FileLogger
-import com.aicode.feature.agent.domain.container.ContainerInstaller
-import com.aicode.feature.agent.domain.container.ContainerProfile
-import com.aicode.feature.agent.domain.container.ContainerRuntime
-import com.aicode.feature.agent.domain.container.LinuxContainerEngine
-import com.aicode.feature.agent.domain.container.RootfsSource
+import com.aicode.feature.execution.domain.ContainerInstaller
+import com.aicode.feature.execution.domain.ContainerProfile
+import com.aicode.feature.execution.domain.ContainerRuntime
+import com.aicode.feature.execution.domain.LinuxContainerEngine
+import com.aicode.feature.execution.domain.RootfsSource
 import com.aicode.feature.plugin.runtime.PluginTerminalException
 import com.aicode.feature.plugin.runtime.PluginTerminalPoll
 import com.aicode.feature.plugin.runtime.PluginTerminalRunner
-import com.aicode.feature.settings.data.repository.ContainerSettingsRepository
-import com.aicode.feature.settings.data.repository.ExecutionMode
-import com.aicode.feature.settings.data.repository.ExecutionModeHolder
+import com.aicode.feature.execution.domain.ContainerSettings
+import com.aicode.feature.execution.domain.ExecutionMode
+import com.aicode.feature.execution.domain.ExecutionModeHolder
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -53,7 +53,7 @@ class LanguageServerInstaller @Inject constructor(
     private val engine: LinuxContainerEngine,
     private val containerInstaller: ContainerInstaller,
     private val terminalRunner: PluginTerminalRunner,
-    private val containerSettingsRepository: ContainerSettingsRepository,
+    private val containerSettingsRepository: ContainerSettings,
     private val executionModeHolder: ExecutionModeHolder,
     @param:ApplicationContext private val appContext: Context
 ) {

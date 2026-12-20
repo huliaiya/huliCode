@@ -1,7 +1,8 @@
 package com.aicode.feature.plugin.runtime
 
-import com.aicode.feature.agent.domain.container.ExecutionBackend
-import com.aicode.feature.agent.domain.container.RemoteSshConnection
+import com.aicode.core.workspace.model.BrowserWorkspaceToken
+import com.aicode.feature.execution.domain.ExecutionBackend
+import com.aicode.feature.execution.domain.RemoteSshConnection
 import com.aicode.feature.agent.domain.model.AgentContext
 import com.aicode.feature.agent.domain.model.AgentImage
 import com.aicode.feature.agent.domain.model.AgentMode
@@ -14,12 +15,11 @@ import com.aicode.feature.agent.domain.tool.ToolPermissionManager
 import com.aicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.aicode.feature.agent.domain.tool.ToolRegistry
 import com.aicode.feature.agent.domain.tool.ToolResult
-import com.aicode.feature.agent.domain.tool.browser.BrowserWorkspaceToken
 import com.aicode.feature.plugin.domain.PluginHostException
 import com.aicode.feature.plugin.domain.PluginHostPaths
 import com.aicode.feature.plugin.domain.PluginManager
-import com.aicode.feature.settings.data.repository.ExecutionModeHolder
-import com.aicode.feature.workspace.data.repository.WorkspaceRepository
+import com.aicode.feature.execution.domain.ExecutionModeHolder
+import com.aicode.feature.workspace.domain.repository.WorkspaceRepository
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference

@@ -47,8 +47,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aicode.core.theme.Spacing
 import com.aicode.core.theme.semanticColors
-import com.aicode.feature.settings.domain.model.ModelMetadata
-import com.aicode.feature.settings.domain.model.modelMetadataKey
+import com.aicode.feature.agent.domain.provider.model.ModelMetadata
+import com.aicode.feature.agent.domain.provider.model.modelMetadataKey
 import com.aicode.feature.settings.presentation.FetchState
 import androidx.compose.ui.semantics.contentDescription
 import compose.icons.FeatherIcons
@@ -57,6 +57,11 @@ import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.Plus
 import androidx.compose.ui.res.stringResource
 import com.aicode.R
+import com.aicode.core.ui.ModelSearchField
+import com.aicode.core.ui.SettingsDivider
+import com.aicode.core.ui.SettingsGroup
+import com.aicode.core.ui.SettingsGroupHeader
+import com.aicode.core.ui.settingsPageBackground
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

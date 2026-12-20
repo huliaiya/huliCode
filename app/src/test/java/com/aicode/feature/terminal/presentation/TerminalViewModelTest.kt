@@ -4,22 +4,22 @@ import android.app.Application
 import android.content.Context
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
-import com.aicode.feature.agent.domain.container.BackendCapabilities
-import com.aicode.feature.agent.domain.container.ConnectionState
-import com.aicode.feature.agent.domain.container.ContainerInitState
-import com.aicode.feature.agent.domain.container.ExecutionBackend
-import com.aicode.feature.agent.domain.container.LinuxContainerEngine
-import com.aicode.feature.agent.domain.container.RemoteSshConnection
-import com.aicode.feature.settings.data.repository.ExecutionModeHolder
-import com.aicode.feature.terminal.data.repository.TerminalSettings
+import com.aicode.feature.execution.domain.BackendCapabilities
+import com.aicode.feature.execution.domain.ConnectionState
+import com.aicode.feature.execution.domain.ContainerInitState
+import com.aicode.feature.execution.domain.ExecutionBackend
+import com.aicode.feature.execution.domain.LinuxContainerEngine
+import com.aicode.feature.execution.domain.RemoteSshConnection
+import com.aicode.feature.execution.domain.ExecutionModeHolder
+import com.aicode.feature.terminal.domain.model.TerminalSettings
 import com.aicode.feature.terminal.data.repository.TerminalSettingsRepository
-import com.aicode.feature.terminal.domain.RunState
-import com.aicode.feature.terminal.domain.TabInfo
+import com.aicode.feature.execution.domain.RunState
+import com.aicode.feature.execution.domain.TabInfo
 import com.aicode.feature.terminal.domain.TerminalSessionManager
-import com.aicode.feature.terminal.domain.TerminalSessionProvider
+import com.aicode.feature.execution.domain.TerminalSessionProvider
 import com.aicode.feature.terminal.domain.TerminalTab
-import com.aicode.feature.workspace.data.repository.WorkspaceRepository
-import com.aicode.feature.workspace.domain.model.Workspace
+import com.aicode.feature.workspace.domain.repository.WorkspaceRepository
+import com.aicode.core.workspace.model.Workspace
 import com.termux.terminal.TerminalSession
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -318,7 +318,7 @@ class TerminalViewModelTest {
         every { settingsFlow } returns MutableStateFlow(TerminalSettings())
     }
 
-    private fun tab(id: String, title: String, ref: com.aicode.feature.workspace.domain.model.WorkspaceRef): TerminalTab {
+    private fun tab(id: String, title: String, ref: com.aicode.core.workspace.model.WorkspaceRef): TerminalTab {
         val session = mockk<TerminalSession>(relaxed = true)
         return TerminalTab(
             id = id,

@@ -1,8 +1,8 @@
 package com.aicode.feature.workspace.domain
 
 import android.content.Context
-import com.aicode.feature.agent.domain.container.RemoteSshConnection
-import com.aicode.feature.workspace.data.repository.WorkspaceRepository
+import com.aicode.feature.execution.domain.RemoteSshConnection
+import com.aicode.feature.workspace.domain.repository.WorkspaceRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import net.schmizz.sshj.connection.channel.direct.Session
 import java.io.File
@@ -18,6 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
+import com.aicode.core.workspace.AgentConfigKind
+import com.aicode.core.workspace.AgentConfigSnapshot
 
 @Singleton
 class RemoteAgentConfigCache @Inject constructor(

@@ -1,15 +1,15 @@
 package com.aicode.feature.editor.domain.lsp
 
-import com.aicode.feature.agent.domain.container.BackendExecutionBinding
-import com.aicode.feature.agent.domain.container.ContainerProfile
-import com.aicode.feature.agent.domain.container.ExecutionBackendRegistry
+import com.aicode.feature.execution.domain.BackendExecutionBinding
+import com.aicode.feature.execution.domain.ContainerProfile
+import com.aicode.feature.execution.domain.ExecutionBackendRegistry
 import com.aicode.feature.editor.data.EditorSettingsRepository
 import com.aicode.feature.editor.data.lsp.LspChoiceRepository
 import com.aicode.feature.editor.data.lsp.LspLocalRuntime
 import com.aicode.feature.plugin.domain.LspPluginRegistry
 import com.aicode.feature.plugin.overlay.AppForegroundMonitor
-import com.aicode.feature.settings.data.repository.ContainerSettingsRepository
-import com.aicode.feature.workspace.data.repository.WorkspaceRepository
+import com.aicode.feature.execution.domain.ContainerSettings
+import com.aicode.feature.workspace.domain.repository.WorkspaceRepository
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -37,7 +37,7 @@ class LspCoordinator @Inject constructor(
     private val pluginRegistry: LspPluginRegistry,
     private val choices: LspChoiceRepository,
     private val editorSettings: EditorSettingsRepository,
-    private val containerSettings: ContainerSettingsRepository,
+    private val containerSettings: ContainerSettings,
     private val foreground: AppForegroundMonitor
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -144,7 +144,7 @@ class LspCoordinator @Inject constructor(
 
     private fun context(
         binding: BackendExecutionBinding,
-        workspace: com.aicode.feature.workspace.domain.model.Workspace?
+        workspace: com.aicode.core.workspace.model.Workspace?
     ): LspSessionContext {
         return LspSessionContext(
             binding = binding,

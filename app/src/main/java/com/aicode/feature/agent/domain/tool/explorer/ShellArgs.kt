@@ -1,5 +1,7 @@
 package com.aicode.feature.agent.domain.tool.explorer
 
+import com.aicode.core.util.shellQuote
+
 /**
  * explorer 工具（search/list）共用的 shell 参数解析与安全白名单逻辑。
  *
@@ -146,11 +148,6 @@ fun expandTilde(arg: String, home: String = "/root"): String =
         else -> arg
     }
 
-/** 单引号包裹，shell 命令安全。 */
-fun shellQuote(value: String): String {
-    return "'" + value.replace("'", "'\"'\"'") + "'"
-}
-
 /** 可执行命令/读取任意文件的 rg 参数：search 工具免审批执行，必须拒绝。 */
 private val FORBIDDEN_RG_FLAGS = setOf(
     "--pre", "--pre-glob", "--search-zip", "-z", "--hostname-bin",
@@ -170,3 +167,4 @@ private fun isForbiddenRgArg(arg: String, home: String): Boolean {
     val aicode = "$base/.aicode"
     return !(arg == base || arg == ws || arg.startsWith("$ws/") || arg == aicode || arg.startsWith("$aicode/"))
 }
+

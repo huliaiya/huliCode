@@ -18,12 +18,12 @@ import com.aicode.core.theme.Spacing
 import com.aicode.core.theme.isDynamicColorSupported
 import com.aicode.core.theme.semanticColors
 import com.aicode.R
-import com.aicode.feature.settings.data.repository.AppThemeMode
+import com.aicode.core.ui.McpPill
+import com.aicode.feature.settings.domain.model.AppThemeMode
 import com.aicode.feature.settings.data.repository.BackgroundSettingsRepository
-import com.aicode.feature.plugin.domain.PluginPage
-import com.aicode.feature.plugin.domain.PluginUiSlots
-import com.aicode.feature.plugin.presentation.pluginPageIcon
-import com.aicode.feature.plugin.presentation.currentLanguageTag
+import com.aicode.core.plugin.PluginPage
+import com.aicode.core.plugin.PluginUiSlots
+import com.aicode.core.ui.pluginPageIcon
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.BarChart2
 import compose.icons.feathericons.Book
@@ -52,7 +52,11 @@ import compose.icons.feathericons.Users
 import compose.icons.feathericons.Zap
 import com.aicode.feature.onboarding.domain.OnboardingStep
 import com.aicode.feature.onboarding.presentation.onboardingTarget
-import com.aicode.feature.terminal.data.repository.TerminalSettings
+import com.aicode.feature.terminal.domain.model.TerminalSettings
+import com.aicode.core.ui.SettingsDivider
+import com.aicode.core.ui.SettingsGroup
+import com.aicode.core.ui.SettingsGroupHeader
+import com.aicode.core.ui.SettingsRow
 
 /** 设置首页：每个分区一个可点击的二级菜单入口。 */
 @Composable

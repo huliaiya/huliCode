@@ -1,7 +1,7 @@
 package com.aicode.feature.agent.domain.skill
 
 import com.aicode.core.util.FileLogger
-import com.aicode.feature.workspace.domain.FileAccessProvider
+import com.aicode.core.workspace.FileAccessProvider
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.zip.ZipInputStream
@@ -140,6 +140,10 @@ internal object SkillImporter {
         data class Failed(val error: SkillImportError) : ArchiveRead
     }
 
+    /**
+     * 读取 zip 到内存并按「最深的、是其祖先目录的技能目录」把每个文件归属到一个技能，避免嵌套技能父子重复。
+     * 防 zip-slip、限制条目数与总量；非法包或包内无技能返回 [ArchiveRead.Failed]。
+     */
     /** 流式读取当前 zip 条目，超过 [limit] 字节立即返回 null（不把超限内容整块读入内存）。 */
     private fun readBounded(input: InputStream, limit: Long): ByteArray? {
         val out = ByteArrayOutputStream()
@@ -155,10 +159,6 @@ internal object SkillImporter {
         return out.toByteArray()
     }
 
-    /**
-     * 读取 zip 到内存并按「最深的、是其祖先目录的技能目录」把每个文件归属到一个技能，避免嵌套技能父子重复。
-     * 防 zip-slip、限制条目数与总量；非法包或包内无技能返回 [ArchiveRead.Failed]。
-     */
     private fun readArchive(input: InputStream, fallbackName: String): ArchiveRead {
         val entries = LinkedHashMap<String, ByteArray>()
         var total = 0L

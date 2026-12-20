@@ -2,11 +2,11 @@ package com.aicode.feature.workspace.domain
 
 import com.aicode.core.util.BoundedLineReader
 import com.aicode.core.util.FileLogger
-import com.aicode.feature.agent.domain.container.BackendExecutionContext
-import com.aicode.feature.agent.domain.container.RemoteSshConnection
-import com.aicode.feature.agent.domain.container.friendlySshError
-import com.aicode.feature.workspace.data.repository.WorkspaceRepository
-import com.aicode.feature.workspace.domain.WorkspacePathMapper.Companion.CONTAINER_ROOT
+import com.aicode.feature.execution.domain.BackendExecutionContext
+import com.aicode.feature.execution.domain.RemoteSshConnection
+import com.aicode.feature.execution.domain.friendlySshError
+import com.aicode.feature.workspace.domain.repository.WorkspaceRepository
+import com.aicode.feature.execution.domain.WorkspacePathMapper.Companion.CONTAINER_ROOT
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -31,6 +31,14 @@ import java.nio.file.NoSuchFileException
 import java.util.ArrayDeque
 import java.util.EnumSet
 import javax.inject.Inject
+import com.aicode.core.workspace.AgentConfigKind
+import com.aicode.core.workspace.AgentConfigSnapshot
+import com.aicode.core.workspace.FileAccessProvider
+import com.aicode.core.workspace.FileEntry
+import com.aicode.core.workspace.FileReadTooLargeException
+import com.aicode.core.workspace.readBytesBounded
+import com.aicode.core.workspace.sha256Fingerprint
+import com.aicode.feature.execution.domain.WorkspacePathMapper
 
 private const val TAG = "RemoteSftpFileAccess"
 

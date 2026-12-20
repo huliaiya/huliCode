@@ -1,23 +1,23 @@
 package com.aicode.feature.plugin.runtime
 
+import com.aicode.feature.agent.domain.provider.ModelMetadataSource
 import com.aicode.feature.plugin.domain.InstalledPlugin
-import com.aicode.feature.plugin.domain.LocalizedText
+import com.aicode.core.plugin.LocalizedText
 import com.aicode.feature.plugin.domain.PluginContent
 import com.aicode.feature.plugin.domain.PluginHostException
 import com.aicode.feature.plugin.domain.PluginManager
 import com.aicode.feature.plugin.domain.PluginProviderFormats
 import com.aicode.feature.settings.data.local.CustomModelMetadataStore
-import com.aicode.feature.settings.data.remote.ModelMetadataService
-import com.aicode.feature.settings.data.repository.CompactionModelSettingsRepository
-import com.aicode.feature.settings.data.repository.DefaultModelSettingsRepository
-import com.aicode.feature.settings.data.repository.ImageGenModelSettingsRepository
-import com.aicode.feature.settings.data.repository.SubagentTierSettingsRepository
-import com.aicode.feature.settings.data.repository.TitleModelSettingsRepository
-import com.aicode.feature.settings.data.repository.VisionModelSettingsRepository
-import com.aicode.feature.settings.domain.model.AIProviderConfig
-import com.aicode.feature.settings.domain.model.ModelMetadata
-import com.aicode.feature.settings.domain.model.ProviderType
-import com.aicode.feature.settings.domain.repository.AIProviderRepository
+import com.aicode.feature.agent.data.repository.CompactionModelSettingsRepository
+import com.aicode.feature.agent.data.repository.DefaultModelSettingsRepository
+import com.aicode.feature.agent.data.repository.ImageGenModelSettingsRepository
+import com.aicode.feature.agent.data.repository.SubagentTierSettingsRepository
+import com.aicode.feature.agent.data.repository.TitleModelSettingsRepository
+import com.aicode.feature.agent.data.repository.VisionModelSettingsRepository
+import com.aicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.aicode.feature.agent.domain.provider.model.ModelMetadata
+import com.aicode.feature.agent.domain.provider.model.ProviderType
+import com.aicode.feature.agent.domain.repository.AIProviderRepository
 import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -43,7 +43,7 @@ class PluginProviderServiceTest {
     private val providerId = "plugin:demo.provider:echo"
     private val stored = mutableListOf<AIProviderConfig>()
 
-    private val modelMetadataService = mockk<ModelMetadataService>(relaxed = true) {
+    private val modelMetadataService = mockk<ModelMetadataSource>(relaxed = true) {
         coEvery { resolve(any(), any(), any()) } answers {
             ModelMetadata(id = thirdArg<String>(), contextTokens = 128_000)
         }

@@ -1,7 +1,7 @@
 package com.aicode.feature.agent.presentation.component
 
-import com.aicode.feature.agent.presentation.AgentUIMessage
-import com.aicode.feature.agent.presentation.MessageRole
+import com.aicode.feature.agent.domain.model.AgentUIMessage
+import com.aicode.feature.agent.domain.model.MessageRole
 import com.aicode.feature.agent.presentation.hasVisibleContent
 
 /**
@@ -51,7 +51,7 @@ private const val TURN_HEADER_CONTENT_TYPE = "turn-header"
 /** 助手思考独立过程项的 contentType。 */
 internal const val REASONING_CONTENT_TYPE = "reasoning"
 
-/** 轮首用户消息 id → 整轮折叠的持久化 key（与 ViewModel.turnExpansionOverrides 同口径）。 */
+/** 轮首用户消息 id → 整轮折叠的持久化 key（与 ChatExpansionState.turnExpansionOverrides 同口径）。 */
 internal fun turnKeyOf(firstMessageId: String): String = "turn:$firstMessageId"
 
 /**

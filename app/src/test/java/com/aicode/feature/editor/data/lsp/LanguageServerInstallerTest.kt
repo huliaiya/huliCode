@@ -1,15 +1,15 @@
 package com.aicode.feature.editor.data.lsp
 
 import android.content.Context
-import com.aicode.feature.agent.domain.container.CommandResult
-import com.aicode.feature.agent.domain.container.ContainerInstaller
-import com.aicode.feature.agent.domain.container.ContainerProfile
-import com.aicode.feature.agent.domain.container.LinuxContainerEngine
+import com.aicode.feature.execution.domain.CommandResult
+import com.aicode.feature.execution.domain.ContainerInstaller
+import com.aicode.feature.execution.domain.ContainerProfile
+import com.aicode.feature.execution.domain.LinuxContainerEngine
 import com.aicode.feature.plugin.runtime.PluginTerminalPoll
 import com.aicode.feature.plugin.runtime.PluginTerminalRunner
-import com.aicode.feature.settings.data.repository.ContainerSettingsRepository
-import com.aicode.feature.settings.data.repository.ExecutionMode
-import com.aicode.feature.settings.data.repository.ExecutionModeHolder
+import com.aicode.feature.execution.domain.ContainerSettings
+import com.aicode.feature.execution.domain.ExecutionMode
+import com.aicode.feature.execution.domain.ExecutionModeHolder
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -37,7 +37,7 @@ class LanguageServerInstallerTest {
         engine: LinuxContainerEngine,
         installed: Boolean = true,
         terminal: PluginTerminalRunner = mockk(relaxed = true),
-        settings: ContainerSettingsRepository = mockk(relaxed = true)
+        settings: ContainerSettings = mockk(relaxed = true)
     ): LanguageServerInstaller {
         val containerInstaller = mockk<ContainerInstaller>(relaxed = true)
         every { containerInstaller.isInstalledFor(any()) } returns installed
@@ -104,7 +104,7 @@ class LanguageServerInstallerTest {
         coEvery { terminal.poll(any(), any(), any()) } returns
             PluginTerminalPoll(output = "", offset = 0, state = "finished", exitCode = 0, truncated = false)
         coEvery { terminal.close(any(), any()) } returns true
-        val settings = mockk<ContainerSettingsRepository>()
+        val settings = mockk<ContainerSettings>()
         coEvery { settings.resolveRuntimeProfile(false) } returns ContainerProfile.BUILTIN_ALPINE
 
         val installer = installer(

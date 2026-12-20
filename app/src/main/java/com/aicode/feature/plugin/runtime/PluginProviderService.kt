@@ -5,16 +5,16 @@ import com.aicode.feature.plugin.domain.PluginHostPaths
 import com.aicode.feature.plugin.domain.PluginManager
 import com.aicode.feature.plugin.domain.PluginProviderFormats
 import com.aicode.feature.settings.data.local.CustomModelMetadataStore
-import com.aicode.feature.settings.data.remote.ModelMetadataService
-import com.aicode.feature.settings.data.repository.CompactionModelSettingsRepository
-import com.aicode.feature.settings.data.repository.DefaultModelSettingsRepository
-import com.aicode.feature.settings.data.repository.ImageGenModelSettingsRepository
-import com.aicode.feature.settings.data.repository.SubagentTierSettingsRepository
-import com.aicode.feature.settings.data.repository.TitleModelSettingsRepository
-import com.aicode.feature.settings.data.repository.VisionModelSettingsRepository
-import com.aicode.feature.settings.domain.model.AIProviderConfig
-import com.aicode.feature.settings.domain.model.ModelMetadata
-import com.aicode.feature.settings.domain.repository.AIProviderRepository
+import com.aicode.feature.agent.data.repository.CompactionModelSettingsRepository
+import com.aicode.feature.agent.data.repository.DefaultModelSettingsRepository
+import com.aicode.feature.agent.data.repository.ImageGenModelSettingsRepository
+import com.aicode.feature.agent.data.repository.SubagentTierSettingsRepository
+import com.aicode.feature.agent.data.repository.TitleModelSettingsRepository
+import com.aicode.feature.agent.data.repository.VisionModelSettingsRepository
+import com.aicode.feature.agent.domain.provider.ModelMetadataSource
+import com.aicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.aicode.feature.agent.domain.provider.model.ModelMetadata
+import com.aicode.feature.agent.domain.repository.AIProviderRepository
 import java.net.URI
 import java.net.URISyntaxException
 import javax.inject.Inject
@@ -28,6 +28,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import com.aicode.feature.agent.domain.provider.PluginProviderIds
 
 /**
  * 插件运行时的提供商注册与维护入口。
@@ -44,7 +45,7 @@ class PluginProviderService @Inject constructor(
     private val pluginManager: PluginManager,
     private val providerRegistrar: PluginProviderRegistrar,
     private val providerRepository: AIProviderRepository,
-    private val modelMetadataService: ModelMetadataService,
+    private val modelMetadataService: ModelMetadataSource,
     private val customModelMetadataStore: CustomModelMetadataStore,
     private val defaultModelSettingsRepository: DefaultModelSettingsRepository,
     private val visionModelSettingsRepository: VisionModelSettingsRepository,
