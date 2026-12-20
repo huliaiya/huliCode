@@ -100,6 +100,9 @@ class ContextCompactor @Inject constructor(
         var splitIndex = CompactionText.selectTailStartIndex(messages, inputBudget)
         if (force && splitIndex <= 0) splitIndex = messages.lastIndex
         splitIndex = CompactionText.adjustSplitIndex(messages, splitIndex)
+        // 没有可压缩的历史（splitIndex == 0，如保留段已覆盖全部消息）直接返回，
+        // 不要进入压缩流程后在 check(splitIndex > 0) 抛异常（会落成错误卡片并禁用本轮后续压缩）。
+        if (splitIndex <= 0) return unchanged
         // 固定开销（系统提示词 + 工具定义）加上必须原样保留的最近上下文就已经压不到触发线以下时，
         // 压缩只会白花一轮摘要调用，下一次请求又立刻重新触发；窗口小的模型最容易遇到。已经超出预算时仍要试。
         if (!force && currentTokens < inputBudget && splitIndex > 0) {

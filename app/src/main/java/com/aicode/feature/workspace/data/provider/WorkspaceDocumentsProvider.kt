@@ -171,9 +171,25 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
         if (file.canonicalFile == baseDir().canonicalFile) {
             throw FileNotFoundException("Cannot delete the root directory")
         }
-        if (!file.deleteRecursively()) {
+        val ok = runCatching { deleteTreeNoFollow(file) }.getOrDefault(false)
+        if (!ok) {
             throw FileNotFoundException("Failed to delete document: $documentId")
         }
+    }
+
+    /** 递归删除但不跟随符号链接：File.deleteRecursively 会进入目录符号链接指向的外部目录。 */
+    private fun deleteTreeNoFollow(file: File): Boolean {
+        val path = file.toPath()
+        val link = java.nio.file.LinkOption.NOFOLLOW_LINKS
+        if (!java.nio.file.Files.exists(path, link)) return true
+        if (java.nio.file.Files.isDirectory(path, link)) {
+            java.nio.file.Files.newDirectoryStream(path).use { stream ->
+                for (child in stream) {
+                    if (!deleteTreeNoFollow(child.toFile())) return false
+                }
+            }
+        }
+        return java.nio.file.Files.deleteIfExists(path)
     }
 
     override fun getDocumentType(documentId: String): String =

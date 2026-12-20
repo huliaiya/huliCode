@@ -272,15 +272,23 @@ class PluginRuntimeManager @Inject constructor(
         val entry = getOrCreate(pluginId, version, runtime)
         requireActive(pluginId)
         entry.lastUsed = System.currentTimeMillis()
-        return entry.transport.uploadBinary(
-            method = method,
-            metaParams = buildJsonObject {
-                put("handler", handler)
-                put("args", args)
-            },
-            payload = payload,
-            timeoutMs = timeoutMs
-        )
+        return try {
+            entry.transport.uploadBinary(
+                method = method,
+                metaParams = buildJsonObject {
+                    put("handler", handler)
+                    put("args", args)
+                },
+                payload = payload,
+                timeoutMs = timeoutMs
+            )
+        } catch (e: PluginProcessException) {
+            if (e.code == "PLUGIN_EXITED" || (e.code == "PLUGIN_TIMEOUT" && !entry.resident)) {
+                synchronized(processes) { processes.remove(entry.key, entry) }
+                entry.transport.close()
+            }
+            throw e
+        }
     }
 
     /** 通过二进制 IPC 通道开启流式调用（默认 `method = "backend.invoke"`）。 */

@@ -113,7 +113,9 @@ class RepoDataFetcher(
                         }
                     }
                 }
-            } catch (e: Throwable) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 lastError = e
                 FileLogger.d(TAG, "节点连接异常 url=$url: ${e.message}")
             }

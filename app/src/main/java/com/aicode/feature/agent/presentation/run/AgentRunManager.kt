@@ -528,24 +528,31 @@ class AgentRunManager @Inject constructor(
 
         scope.launch {
             subAgentEventBus.events.collect { event ->
-                when (event.type) {
-                    SubAgentEventType.SPAWNED -> {
-                        markSubAgentRunning(event.subSessionId)
-                        spawnSubAgentWorkflow(event)
+                // 单个事件处理失败（DB/流程异常）不能终止整个 collector，否则后续所有子代理事件静默失效。
+                try {
+                    when (event.type) {
+                        SubAgentEventType.SPAWNED -> {
+                            markSubAgentRunning(event.subSessionId)
+                            spawnSubAgentWorkflow(event)
+                        }
+                        SubAgentEventType.STOPPED -> {
+                            markSubAgentFinished(event.subSessionId, SubAgentCardStatus.STOPPED)
+                            stopAgentSession(event.subSessionId)
+                        }
+                        SubAgentEventType.DELETED -> {
+                            markSubAgentFinished(event.subSessionId, SubAgentCardStatus.STOPPED)
+                            clearSessionRuntimeState(event.subSessionId)
+                        }
+                        SubAgentEventType.COMPLETED, SubAgentEventType.FAILED -> {
+                            enqueueSubAgentNotification(event)
+                        }
+                        SubAgentEventType.MESSAGE_FROM_PARENT -> deliverMessageToSubAgent(event)
+                        SubAgentEventType.MESSAGE_FROM_SUB -> deliverMessageToParent(event)
                     }
-                    SubAgentEventType.STOPPED -> {
-                        markSubAgentFinished(event.subSessionId, SubAgentCardStatus.STOPPED)
-                        stopAgentSession(event.subSessionId)
-                    }
-                    SubAgentEventType.DELETED -> {
-                        markSubAgentFinished(event.subSessionId, SubAgentCardStatus.STOPPED)
-                        clearSessionRuntimeState(event.subSessionId)
-                    }
-                    SubAgentEventType.COMPLETED, SubAgentEventType.FAILED -> {
-                        enqueueSubAgentNotification(event)
-                    }
-                    SubAgentEventType.MESSAGE_FROM_PARENT -> deliverMessageToSubAgent(event)
-                    SubAgentEventType.MESSAGE_FROM_SUB -> deliverMessageToParent(event)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    FileLogger.w(TAG, "处理子代理事件失败: ${event.type}", e)
                 }
             }
         }

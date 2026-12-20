@@ -683,7 +683,7 @@ fun CodeEditorScreen(
                                 modifier = Modifier.padding(start = Spacing.sm)
                             )
                             Text(
-                                text = FILE_ENCODING,
+                                text = document.encoding,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1156,9 +1156,6 @@ private fun nonPrintableFlags(showWhitespace: Boolean, showWrapArrow: Boolean): 
     }
     return flags
 }
-
-/** 状态条显示的文本编码；编辑与保存按 UTF-8 处理。 */
-private const val FILE_ENCODING = "UTF-8"
 
 /** 内容渐显时长：给后台语法分析留出窗口，同时不致于让用户觉得打开变慢。 */
 private const val HIGHLIGHT_REVEAL_MS = 200

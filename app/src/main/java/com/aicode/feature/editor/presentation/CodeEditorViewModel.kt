@@ -12,6 +12,7 @@ import com.aicode.feature.agent.domain.tool.FileVersionRegistry
 import com.aicode.feature.editor.data.EditorSettings
 import com.aicode.feature.editor.data.EditorSettingsRepository
 import com.aicode.feature.editor.domain.EditorCompletions
+import com.aicode.feature.editor.domain.FileEncoding
 import com.aicode.feature.editor.domain.PluginCompletionRegistry
 import com.aicode.feature.editor.domain.PluginLanguageRegistry
 import com.aicode.feature.editor.domain.TextMateSetup
@@ -87,7 +88,8 @@ sealed interface EditorUiState {
         val scrollX: Int? = null,
         val scrollY: Int? = null,
         val selectionStart: Int? = null,
-        val selectionEnd: Int? = null
+        val selectionEnd: Int? = null,
+        val encoding: String = "UTF-8"
     ) : EditorUiState
 
     data class TooLarge(val sizeBytes: Long) : EditorUiState
@@ -150,7 +152,9 @@ class CodeEditorViewModel @Inject constructor(
             val scopeName: String?,
             val completionWords: List<String>,
             val fingerprint: String,
-            val fileIdentity: FileIdentity
+            val fileIdentity: FileIdentity,
+            val encoding: FileEncoding,
+            val hadBom: Boolean
         ) : LoadOutcome
 
         data class TooLarge(val sizeBytes: Long) : LoadOutcome
@@ -194,6 +198,9 @@ class CodeEditorViewModel @Inject constructor(
         var saving = false
         var fileUnavailable = false
         var tooLargeBytes = 0L
+        /** 读入时检测到的原文件编码；保存时按同一编码写回，避免 GBK 文件被静默转成 UTF-8。 */
+        var encoding: FileEncoding = FileEncoding.UTF_8
+        var hadBom: Boolean = false
         var viewport: Viewport? = null
         var pendingReveal: EditorReveal? = null
 
@@ -899,13 +906,15 @@ class CodeEditorViewModel @Inject constructor(
         val disk = fileAccess.readBytes(path, MAX_EDITABLE_BYTES)
         val current = sha256Fingerprint(disk)
         if (current != baseline) {
-            return if (looksBinary(disk)) SaveResult.Unavailable else SaveResult.Conflict(disk.toString(Charsets.UTF_8), current)
+            return if (looksBinary(disk)) SaveResult.Unavailable else SaveResult.Conflict(FileEncoding.decode(disk).text, current)
         }
         if (!isScopeCurrent(doc) || !fileAccess.isFile(path) || identifyFile(path) != fileIdentity) {
             return SaveResult.Unavailable
         }
-        fileAccess.writeFile(path, snapshot)
-        val fingerprint = sha256Fingerprint(snapshot.toByteArray(Charsets.UTF_8))
+        // 按读入时的编码写回；原文件带 BOM 时保留 BOM。
+        val payload = if (doc.hadBom) "\uFEFF$snapshot" else snapshot
+        fileAccess.writeFile(path, payload, encoding = doc.encoding.charset)
+        val fingerprint = sha256Fingerprint(payload.toByteArray(doc.encoding.charset))
         runCatching { versions.recordExternal(fileAccess.toDisplayPath(path), fingerprint) }
         return SaveResult.Success(snapshot, revision, fingerprint)
     }
@@ -970,7 +979,10 @@ class CodeEditorViewModel @Inject constructor(
         if (looksBinary(bytes)) return LoadOutcome.Binary
         TextMateSetup.ensureInitialized(context)
         pluginLanguages.refresh()
-        val text = bytes.toString(Charsets.UTF_8)
+        val decoded = FileEncoding.decode(bytes)
+        val text = decoded.text
+        val bom = decoded.encoding.bom
+        val hadBom = bom != null && bytes.size >= bom.size && bom.indices.all { bytes[it] == bom[it] }
         val scope = TextMateSetup.scopeNameFor(doc.path) ?: pluginLanguages.scopeFor(doc.path)
         if (scope != null) {
             runCatching { TextMateLanguage.create(scope, true).destroy() }
@@ -987,7 +999,9 @@ class CodeEditorViewModel @Inject constructor(
             scopeName = scope,
             completionWords = completionWords,
             fingerprint = sha256Fingerprint(bytes),
-            fileIdentity = fileIdentity
+            fileIdentity = fileIdentity,
+            encoding = decoded.encoding,
+            hadBom = hadBom
         )
     }
 
@@ -1019,6 +1033,8 @@ class CodeEditorViewModel @Inject constructor(
                 doc.baseline = outcome.text
                 doc.fingerprint = outcome.fingerprint
                 doc.fileIdentity = outcome.fileIdentity
+                doc.encoding = outcome.encoding
+                doc.hadBom = outcome.hadBom
                 doc.revision = 0L
                 doc.dirty = false
                 doc.fileUnavailable = false
@@ -1170,7 +1186,8 @@ class CodeEditorViewModel @Inject constructor(
                         scrollX = doc.viewport?.scrollX,
                         scrollY = doc.viewport?.scrollY,
                         selectionStart = doc.viewport?.selectionStart,
-                        selectionEnd = doc.viewport?.selectionEnd
+                        selectionEnd = doc.viewport?.selectionEnd,
+                        encoding = doc.encoding.displayName
                     )
                 }
             }
@@ -1192,7 +1209,8 @@ class CodeEditorViewModel @Inject constructor(
             scrollX = doc.viewport?.scrollX,
             scrollY = doc.viewport?.scrollY,
             selectionStart = doc.viewport?.selectionStart,
-            selectionEnd = doc.viewport?.selectionEnd
+            selectionEnd = doc.viewport?.selectionEnd,
+            encoding = doc.encoding.displayName
         )
     }
 
