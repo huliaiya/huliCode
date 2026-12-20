@@ -22,6 +22,8 @@ on:
       - 'docs-site/**'
       - 'LICENSE'
       - '.gitignore'
+  # 允许手动触发，便于验证构建链路（与 beta.yml / android-release.yml 一致）。
+  workflow_dispatch:
 
 # 同分支新提交到来时取消正在跑的旧 run，省 CI 额度。
 concurrency:
