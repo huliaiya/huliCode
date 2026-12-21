@@ -1,6 +1,7 @@
 package com.hulicode.feature.imbridge.runtime
 
 import android.content.Context
+import com.hulicode.R
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.feature.agent.data.repository.DefaultModelSettingsRepository
 import com.hulicode.feature.agent.data.repository.ModelReasoningEffortRepository

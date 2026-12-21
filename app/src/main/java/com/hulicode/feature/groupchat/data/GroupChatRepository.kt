@@ -1,6 +1,7 @@
 package com.hulicode.feature.groupchat.data
 
 import android.content.Context
+import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupChat
