@@ -11,14 +11,14 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License GPL-3.0" /></a>
   <img src="https://img.shields.io/badge/Platform-Android-green.svg" alt="Android Platform" />
-  <a href="https://github.com/jieapi/hulicode/releases"><img src="https://img.shields.io/github/v/release/jieapi/hulicode?display_name=tag&include_prereleases" alt="Latest Release" /></a>
-  <a href="https://ifdian.net/a/jieapi"><img src="https://img.shields.io/badge/Sponsor-Afdian-946ce6.svg" alt="Sponsor on Afdian" /></a>
+  <a href="https://github.com/huliaiya/huliCode/releases"><img src="https://img.shields.io/github/v/release/huliaiya/huliCode?display_name=tag&include_prereleases" alt="Latest Release" /></a>
+  <a href="https://afdian.com/a/hulihulihuli"><img src="https://img.shields.io/badge/Sponsor-Afdian-946ce6.svg" alt="Sponsor on Afdian" /></a>
 </p>
 
-> I've been a bit busy lately, so replies may be slow. If you run into any problems, please open an [Issue](https://github.com/jieapi/hulicode/issues) — I'll handle them all together once things settle down. Thanks for your patience and support.
+> I've been a bit busy lately, so replies may be slow. If you run into any problems, please open an [Issue](https://github.com/huliaiya/huliCode/issues) — I'll handle them all together once things settle down. Thanks for your patience and support.
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/193355?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-193355" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/193355" alt="jieapi%2FHuliCode | Trendshift" width="250" height="55"/></a>
+  <a href="https://trendshift.io/repositories/193355?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-193355" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/193355" alt="huliaiya%2FHuliCode | Trendshift" width="250" height="55"/></a>
 </p>
 
 <p align="center">
@@ -74,7 +74,7 @@ There is nothing to set up beforehand: install the app, configure a model under 
 - **Checkpoints & Undo** — Snapshots are recorded before the agent edits code; one-tap rollback of code, chat history, or both
 - **Skills & Auto Memory** — Global/project-level skills and long-term memory let the AI reuse experience and project conventions across sessions
 - **MCP Protocol** — Connect to local (stdio) or remote (HTTP) MCP servers to dynamically extend AI tool capabilities
-- **Plugin system (preview)** — Install plugins from a local `.zip` or the built-in plugin store to add skills, subagents, AI tools, MCP servers, OpenAI-compatible providers, settings/sidebar pages, run hooks and more in one package, with unified enable/disable and uninstall; plugin logic runs in a container subprocess rather than in the app process. A TypeScript SDK and template are provided for building your own (see the [plugin docs](https://hulicode.murk.top/guide/plugins))
+- **Plugin system (preview)** — Install plugins from a local `.zip` or the built-in plugin store to add skills, subagents, AI tools, MCP servers, OpenAI-compatible providers, settings/sidebar pages, run hooks and more in one package, with unified enable/disable and uninstall; plugin logic runs in a container subprocess rather than in the app process. A TypeScript SDK and template are provided for building your own (see the [plugin docs](https://huliaiya.github.io/huliCode/guide/plugins))
 - **Tool permissions & custom prompts** — Per-tool authorization rules; system prompts can be overridden by the user and survive app upgrades
 
 ### Models & Providers
@@ -105,31 +105,31 @@ There is nothing to set up beforehand: install the app, configure a model under 
 | Item | Description |
 |------|-------------|
 | System requirements | Android 8.0+ (API 26), arm64-v8a / x86_64 |
-| Download | [GitHub Releases](https://github.com/jieapi/hulicode/releases/latest): pick `armsolo` for real devices, `x86solo` for emulators, `universal` for both |
+| Download | [GitHub Releases](https://github.com/huliaiya/huliCode/releases/latest): pick `armsolo` for real devices, `x86solo` for emulators, `universal` for both |
 | Quick start | Settings → AI Vendors to add a model → Container & Images to pick local or SSH → new session and chat |
-| Changelog | [Releases](https://github.com/jieapi/hulicode/releases) (all versions & notes) |
-| User guide | [Online docs](https://hulicode.murk.top): quick start, user manual and advanced guides (same content as the in-app docs) |
+| Changelog | [Releases](https://github.com/huliaiya/huliCode/releases) (all versions & notes) |
+| User guide | [Online docs](https://huliaiya.github.io/huliCode): quick start, user manual and advanced guides (same content as the in-app docs) |
 
 ## Support & Sponsor
 
-If HuliCode is helpful to you, give it a [Star](https://github.com/jieapi/hulicode) — it helps more developers discover the project. You can also support ongoing development on **[Afdian](https://ifdian.net/a/jieapi)**.
+If HuliCode is helpful to you, give it a [Star](https://github.com/huliaiya/huliCode) — it helps more developers discover the project. You can also support ongoing development on **[Afdian](https://afdian.com/a/hulihulihuli)**.
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=jieapi%2Fhulicode&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=huliaiya%2FhuliCode&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=jieapi/hulicode&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=jieapi/hulicode&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=jieapi/hulicode&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=huliaiya/huliCode&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=huliaiya/huliCode&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=huliaiya/huliCode&type=date&legend=top-left" />
  </picture>
 </a>
 
 ## Feedback & Contribution
 
 - **QQ group**: join the [HuliCode QQ group](https://qm.qq.com/q/ByvqODJdIs) (group number: 1107110698) to share tips and feedback
-- **Bug reports**: open an [Issue](https://github.com/jieapi/hulicode/issues) with reproduction steps, device model and OS version
-- **Feature requests**: discuss your ideas in [Issues](https://github.com/jieapi/hulicode/issues)
-- **Contributing**: submit a [Pull Request](https://github.com/jieapi/hulicode/pulls)
+- **Bug reports**: open an [Issue](https://github.com/huliaiya/huliCode/issues) with reproduction steps, device model and OS version
+- **Feature requests**: discuss your ideas in [Issues](https://github.com/huliaiya/huliCode/issues)
+- **Contributing**: submit a [Pull Request](https://github.com/huliaiya/huliCode/pulls)
 
 ## Acknowledgements
 

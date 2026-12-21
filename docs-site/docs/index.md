@@ -21,10 +21,10 @@ hero:
       link: /guide/quick-start
     - theme: alt
       text: 下载 APK
-      link: https://hulicode.murk.top/download
+      link: https://github.com/huliaiya/huliCode/releases/latest
     - theme: alt
       text: GitHub
-      link: https://github.com/jieapi/hulicode
+      link: https://github.com/huliaiya/huliCode
 
 features:
   - title: AI Agent

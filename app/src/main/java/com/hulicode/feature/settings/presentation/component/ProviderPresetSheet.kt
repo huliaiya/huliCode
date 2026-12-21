@@ -41,9 +41,12 @@ import com.hulicode.feature.settings.data.local.ProviderPresetLibrary
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ExternalLink
 
+private const val HULI_PUBLIC_PRESET_ID = "hulicode"
+private const val HULI_PUBLIC_GET_KEY_URL = "https://qun.qq.com/universal-share/share?ac=1&authKey=Cpit7GJpN3qTc%2BtlfCdo2JkKJ5BJLeAjfzJCNLvL4s7DyuDNnohnh%2B853S6m9dlb&busi_data=eyJncm91cENvZGUiOiI5OTI5MTMzODIiLCJ0b2tlbiI6IlNKckV5a2JGZGdoTnpBZS81OTF1ZFR6eW11eDlVMEc2K1JSajZZOEV3bWEwR25RZ1l3MUJsY0E0VExaNCtUTlMiLCJ1aW4iOiIzODEyODA4NTI1In0%3D&data=3WVXpCJXb897kXAQbGDWxXOgx_RE68FxPpnq6W1PKDpv7PiJNUZoYXPTPVlx5j_wk3HaiqfZFO3j8wjFBcdrzg&svctype=4&tempid=h5_group_info"
+
 /**
- * 新增提供商底部弹层：展示自定义提供商与内置官方 provider 列表（来自 api.official.json）。
- * 选择自定义时回调 [onSelectCustom]；选择官方预设时回调 [onSelectOfficial]。
+ * 新增提供商底部弹层：展示自定义提供商与 Huli 公益站预设。
+ * 选择自定义时回调 [onSelectCustom]；选择公益站预设时回调 [onSelectOfficial]。
  */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -54,8 +57,18 @@ internal fun ProviderPresetSheet(
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
-    // 纯本地内存/磁盘/assets 同步直读，零延迟零等待，绝无任何网络加载与转圈
-    val officialPresets = remember { ProviderPresetLibrary.loadOfficial(context) }
+    val huliPublicName = stringResource(R.string.provider_huli_public_name)
+    // 仅保留 Huli 公益站；名称与获取 Key 地址以本版本为准，兼容旧缓存中的旧预设
+    val officialPresets = remember(huliPublicName) {
+        ProviderPresetLibrary.loadOfficial(context)
+            .filter { it.id == HULI_PUBLIC_PRESET_ID }
+            .map {
+                it.copy(
+                    name = huliPublicName,
+                    websiteUrl = HULI_PUBLIC_GET_KEY_URL
+                )
+            }
+    }
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     val sheetContentHeight = screenHeight * 0.85f
     AdaptiveModalBottomSheet(

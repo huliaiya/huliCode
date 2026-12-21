@@ -353,6 +353,6 @@ private fun loadAppIconBitmap(context: Context): ImageBitmap? {
     }.getOrNull()
 }
 
-private const val GITHUB_REPO_URL = "https://github.com/jieapi/hulicode"
-private const val LICENSE_URL = "https://github.com/jieapi/hulicode/blob/main/LICENSE"
+private const val GITHUB_REPO_URL = "https://github.com/huliaiya/huliCode"
+private const val LICENSE_URL = "https://github.com/huliaiya/huliCode/blob/main/LICENSE"
 private const val ICON_PX_DP = 48

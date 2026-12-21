@@ -53,7 +53,7 @@ import androidx.compose.runtime.getValue
 import com.hulicode.core.ui.settingsPageBackground
 
 /** 使用手册在线文档站地址。 */
-private const val USER_GUIDE_DOCS_URL = "https://hulicode.murk.top"
+private const val USER_GUIDE_DOCS_URL = "https://huliaiya.github.io/huliCode"
 
 /** 大屏设置页左侧常驻菜单宽度。 */
 private val SettingsMenuWidth = 320.dp

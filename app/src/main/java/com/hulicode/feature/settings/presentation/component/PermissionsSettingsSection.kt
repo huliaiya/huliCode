@@ -335,6 +335,8 @@ private fun ToolAddSheet(
 private fun toolDescription(name: String): String = when (name) {
     "Bash" -> stringResource(R.string.tool_desc_bash)
     "Shizuku" -> stringResource(R.string.tool_desc_shizuku)
+    "Root" -> stringResource(R.string.tool_desc_root)
+    "PhoneControl" -> stringResource(R.string.tool_desc_phone_control)
     "terminal" -> stringResource(R.string.tool_desc_terminal)
     "list" -> stringResource(R.string.tool_desc_list)
     "search" -> stringResource(R.string.tool_desc_search)

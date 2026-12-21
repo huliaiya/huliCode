@@ -88,7 +88,7 @@ class SponsorCatalog @Inject constructor(
     companion object {
         private const val TAG = "SponsorCatalog"
         const val REMOTE_PATH = "data/sponsors.json"
-        const val DEFAULT_AFDIAN_URL = "https://ifdian.net/a/jieapi"
+        const val DEFAULT_AFDIAN_URL = "https://afdian.com/a/hulihulihuli"
         private val parserJson = Json { ignoreUnknownKeys = true }
 
         internal val DEFAULT_METHODS = listOf(

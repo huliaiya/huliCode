@@ -17,7 +17,7 @@ class SponsorCatalogTest {
                 {
                   "id": "afdian",
                   "name": { "zh": "爱发电", "en": "Afdian" },
-                  "url": "https://ifdian.net/a/jieapi",
+                  "url": "https://afdian.com/a/hulihulihuli",
                   "icon": "heart",
                   "unknownField": true
                 }
@@ -39,7 +39,7 @@ class SponsorCatalogTest {
         assertNotNull(parsed)
         assertEquals(1, parsed!!.methods.size)
         assertEquals("afdian", parsed.methods[0].id)
-        assertEquals("https://ifdian.net/a/jieapi", parsed.methods[0].url)
+        assertEquals("https://afdian.com/a/hulihulihuli", parsed.methods[0].url)
         assertEquals(1, parsed.users.size)
         assertEquals("arsnyeon", parsed.users[0].name)
         assertEquals("https://example.com/u/arsnyeon", parsed.users[0].url)

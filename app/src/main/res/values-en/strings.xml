@@ -182,6 +182,26 @@
     <string name="settings_shizuku_hint_not_running">Tap to open Shizuku and start the service</string>
     <string name="settings_shizuku_hint_denied">Tap to request Shizuku permission</string>
     <string name="settings_shizuku_hint_ready">Authorized — AI can run commands via adb shell</string>
+    <string name="settings_permission_accessibility">Accessibility service</string>
+    <string name="settings_permission_accessibility_desc">Allow AI to read screen content and control the phone after authorization (tap, swipe, input)</string>
+    <string name="settings_permission_root">Root access</string>
+    <string name="settings_root_status_unknown">Not checked</string>
+    <string name="settings_root_status_unavailable">Unavailable</string>
+    <string name="settings_root_status_denied">Not granted</string>
+    <string name="settings_root_status_ready">Granted</string>
+    <string name="settings_root_hint_unknown">Tap to check root access</string>
+    <string name="settings_root_hint_unavailable">No usable root environment detected</string>
+    <string name="settings_root_hint_denied">Tap to retry; allow this app in your root manager if denied</string>
+    <string name="settings_root_hint_ready">Root access granted — AI can run system commands with the Root tool</string>
+    <string name="accessibility_service_label">HuliCode Phone Control</string>
+    <string name="accessibility_service_description">HuliCode accessibility service: lets AI read the current screen and perform taps, swipes and text input after user authorization.</string>
+    <string name="tool_root_permission_title">Confirm Root command</string>
+    <string name="tool_root_permission_details">Runs on the Android system with root privileges.\nTimeout: %1$d s</string>
+    <string name="tool_root_confirmation_reason">Root commands operate directly on the Android system and require per-call confirmation; always-allow is unavailable.</string>
+    <string name="tool_phone_permission_title">Confirm phone control</string>
+    <string name="tool_phone_permission_details">AI will control the phone via the accessibility service.\nAction: %1$s\nArguments: %2$s</string>
+    <string name="tool_phone_control_confirmation_reason">Controlling the phone via the accessibility service requires per-call authorization; always-allow is unavailable.</string>
+    <string name="tool_phone_control_not_ready">Accessibility service is not connected. Enable HuliCode Phone Control in Settings → App Permissions → Accessibility service</string>
     <string name="settings_backup">Backup &amp; Restore</string>
     <string name="settings_sponsor">Sponsor</string>
     <string name="settings_about">About</string>
@@ -403,9 +423,10 @@
     <string name="provider_script_params_count">%1$d parameters configured</string>
     <string name="provider_add_sheet_title">Add Vendor</string>
     <string name="provider_custom">Custom Vendor</string>
+    <string name="provider_huli_public_name">Huli Public Site</string>
     <string name="provider_preset_loading">Loading presets…</string>
     <string name="provider_preset_empty">No matching presets</string>
-    <string name="provider_register_now">Register</string>
+    <string name="provider_register_now">Get Key</string>
     <string name="settings_keepalive_title">Background keepalive</string>
     <string name="settings_keepalive_subtitle">Foreground notification prevents background kill</string>
     <string name="settings_screen_on_title">Keep screen on</string>
@@ -754,8 +775,8 @@
     <string name="agreement_notice_suffix">" to understand the usage rules and data handling practices.\n\nBy tapping “Agree and continue”, you confirm that you have read and agree to both documents."</string>
     <string name="agreement_accept">Agree and continue</string>
     <string name="agreement_decline">Disagree</string>
-    <string name="agreement_terms_url">https://hulicode.murk.top/en/terms</string>
-    <string name="agreement_privacy_url">https://hulicode.murk.top/en/privacy</string>
+    <string name="agreement_terms_url">https://huliaiya.github.io/huliCode/en/terms</string>
+    <string name="agreement_privacy_url">https://huliaiya.github.io/huliCode/en/privacy</string>
 
     <!-- Ask User Question -->
     <string name="ask_confirm_title">AI needs your confirmation</string>
@@ -1845,6 +1866,8 @@
     <string name="perm_tool_add_sheet_empty">Nothing left to add</string>
     <string name="tool_desc_bash">Run short commands and wait for the output</string>
     <string name="tool_desc_shizuku">Operate the host Android system via adb shell</string>
+    <string name="tool_desc_root">Operate the host Android system with root access</string>
+    <string name="tool_desc_phone_control">Read the screen and control the phone via accessibility (tap, swipe, input)</string>
     <string name="tool_desc_terminal">Persistent terminal sessions for builds, servers and interactive tasks</string>
     <string name="tool_desc_list">List directory contents</string>
     <string name="tool_desc_search">Search text content</string>

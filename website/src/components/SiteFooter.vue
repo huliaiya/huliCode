@@ -45,18 +45,18 @@ const columns = computed(() => [
     id: "quickLinks",
     title: copy.value.site.footer.columns.quickLinks.title,
     links: [
-      { label: copy.value.site.footer.columns.quickLinks.links.releases, href: "https://github.com/jieapi/hulicode/releases/latest" },
-      { label: copy.value.site.footer.columns.quickLinks.links.download, href: "https://hulicode.murk.top/download" },
-      { label: copy.value.site.footer.columns.quickLinks.links.guide, href: "https://hulicode.murk.top" },
-      { label: copy.value.site.footer.columns.quickLinks.links.quickStart, href: "https://hulicode.murk.top/guide/quick-start" }
+      { label: copy.value.site.footer.columns.quickLinks.links.releases, href: "https://github.com/huliaiya/huliCode/releases/latest" },
+      { label: copy.value.site.footer.columns.quickLinks.links.download, href: "https://github.com/huliaiya/huliCode/releases/latest" },
+      { label: copy.value.site.footer.columns.quickLinks.links.guide, href: "https://huliaiya.github.io/huliCode" },
+      { label: copy.value.site.footer.columns.quickLinks.links.quickStart, href: "https://huliaiya.github.io/huliCode/guide/quick-start" }
     ]
   },
   {
     id: "contribute",
     title: copy.value.site.footer.columns.contribute.title,
     links: [
-      { label: copy.value.site.footer.columns.contribute.links.issues, href: "https://github.com/jieapi/hulicode/issues" },
-      { label: copy.value.site.footer.columns.contribute.links.pulls, href: "https://github.com/jieapi/hulicode/pulls" }
+      { label: copy.value.site.footer.columns.contribute.links.issues, href: "https://github.com/huliaiya/huliCode/issues" },
+      { label: copy.value.site.footer.columns.contribute.links.pulls, href: "https://github.com/huliaiya/huliCode/pulls" }
     ]
   },
   {

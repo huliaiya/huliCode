@@ -11,18 +11,18 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License GPL-3.0" /></a>
   <img src="https://img.shields.io/badge/Platform-Android-green.svg" alt="Android Platform" />
-  <a href="https://github.com/jieapi/hulicode/releases"><img src="https://img.shields.io/github/v/release/jieapi/hulicode?display_name=tag&include_prereleases" alt="Latest Release" /></a>
-  <a href="https://ifdian.net/a/jieapi"><img src="https://img.shields.io/badge/Sponsor-%E7%88%B1%E5%8F%91%E7%94%B5-946ce6.svg" alt="爱发电赞助" /></a>
+  <a href="https://github.com/huliaiya/huliCode/releases"><img src="https://img.shields.io/github/v/release/huliaiya/huliCode?display_name=tag&include_prereleases" alt="Latest Release" /></a>
+  <a href="https://afdian.com/a/hulihulihuli"><img src="https://img.shields.io/badge/Sponsor-%E7%88%B1%E5%8F%91%E7%94%B5-946ce6.svg" alt="爱发电赞助" /></a>
 </p>
 
 ---
 
-> 最近有点忙，回复可能不够及时。有问题请提交 [Issue](https://github.com/jieapi/hulicode/issues)，过段时间我会统一处理，感谢理解与支持。
+> 最近有点忙，回复可能不够及时。有问题请提交 [Issue](https://github.com/huliaiya/huliCode/issues)，过段时间我会统一处理，感谢理解与支持。
 
 ---
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/193355?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-193355" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/193355" alt="jieapi%2FHuliCode | Trendshift" width="250" height="55"/></a>
+  <a href="https://trendshift.io/repositories/193355?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-193355" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/193355" alt="huliaiya%2FHuliCode | Trendshift" width="250" height="55"/></a>
 </p>
 
 <p align="center">
@@ -78,7 +78,7 @@ HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 
 - **检查点与撤销** — Agent 改代码前自动记录文件快照，对话中可一键回滚代码、对话或两者
 - **技能与自动记忆** — 支持全局/项目级技能（Skills）与长期记忆，AI 可跨会话复用经验与项目约定
 - **MCP 协议** — 支持连接本地（stdio）与远程（HTTP）MCP 服务器，动态扩展 AI 工具能力
-- **插件系统（预览）** — 从本地 `.zip` 或内置插件商店安装插件，一次带来技能、子代理、AI 工具、MCP 服务器、OpenAI 兼容供应商、设置页与侧栏页面、运行 hooks 等能力，统一启停与卸载；插件逻辑在容器子进程中运行，不进入 App 主进程。提供 TypeScript SDK 与模板，可自行开发（详见[插件文档](https://hulicode.murk.top/guide/plugins)）
+- **插件系统（预览）** — 从本地 `.zip` 或内置插件商店安装插件，一次带来技能、子代理、AI 工具、MCP 服务器、OpenAI 兼容供应商、设置页与侧栏页面、运行 hooks 等能力，统一启停与卸载；插件逻辑在容器子进程中运行，不进入 App 主进程。提供 TypeScript SDK 与模板，可自行开发（详见[插件文档](https://huliaiya.github.io/huliCode/guide/plugins)）
 - **工具授权与自定义提示词** — 逐工具配置授权规则，系统提示词支持用户覆盖且 App 升级不丢失
 
 ### 模型与供应商
@@ -109,31 +109,31 @@ HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 
 | 项目 | 说明 |
 |------|------|
 | 系统要求 | Android 8.0+（API 26），arm64-v8a / x86_64 |
-| 下载地址 | [GitHub Releases](https://github.com/jieapi/hulicode/releases/latest)：真机选 `armsolo`、模拟器选 `x86solo`、通用选 `universal` 包 |
+| 下载地址 | [GitHub Releases](https://github.com/huliaiya/huliCode/releases/latest)：真机选 `armsolo`、模拟器选 `x86solo`、通用选 `universal` 包 |
 | 快速上手 | 「设置 → AI 供应商」配模型 →「容器与镜像」选本地或 SSH → 新建会话开始对话 |
-| 更新记录 | [Releases](https://github.com/jieapi/hulicode/releases)（历史版本与更新说明） |
-| 使用指南 | [在线文档](https://hulicode.murk.top)：快速上手、使用手册与进阶教程（与 App 内置文档同源） |
+| 更新记录 | [Releases](https://github.com/huliaiya/huliCode/releases)（历史版本与更新说明） |
+| 使用指南 | [在线文档](https://huliaiya.github.io/huliCode)：快速上手、使用手册与进阶教程（与 App 内置文档同源） |
 
 ## 支持与赞助
 
-如果 HuliCode 对你有帮助，欢迎 [Star](https://github.com/jieapi/hulicode) 支持，让更多开发者看到这个项目；也可以通过 **[爱发电](https://ifdian.net/a/jieapi)** 赞助项目持续维护。
+如果 HuliCode 对你有帮助，欢迎 [Star](https://github.com/huliaiya/huliCode) 支持，让更多开发者看到这个项目；也可以通过 **[爱发电](https://afdian.com/a/hulihulihuli)** 赞助项目持续维护。
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=jieapi%2Fhulicode&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=huliaiya%2FhuliCode&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=jieapi/hulicode&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=jieapi/hulicode&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=jieapi/hulicode&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=huliaiya/huliCode&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=huliaiya/huliCode&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=huliaiya/huliCode&type=date&legend=top-left" />
  </picture>
 </a>
 
 ## 反馈与贡献
 
 - **交流群**：加入 [HuliCode QQ 交流群](https://qm.qq.com/q/ByvqODJdIs)（群号：1107110698），交流使用心得、反馈问题
-- **Bug 反馈**：到 [Issues](https://github.com/jieapi/hulicode/issues) 提交，附上复现步骤、设备型号与系统版本，便于定位
-- **功能建议**：想加新功能或改进，欢迎先在 [Issues](https://github.com/jieapi/hulicode/issues) 讨论
-- **贡献代码**：欢迎提交 [Pull Request](https://github.com/jieapi/hulicode/pulls)
+- **Bug 反馈**：到 [Issues](https://github.com/huliaiya/huliCode/issues) 提交，附上复现步骤、设备型号与系统版本，便于定位
+- **功能建议**：想加新功能或改进，欢迎先在 [Issues](https://github.com/huliaiya/huliCode/issues) 讨论
+- **贡献代码**：欢迎提交 [Pull Request](https://github.com/huliaiya/huliCode/pulls)
 
 ## 致谢
 

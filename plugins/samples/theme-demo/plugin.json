@@ -5,7 +5,7 @@
   "name": { "zh-CN": "港湾主题示例", "en": "Harbor Theme Demo" },
   "publisher": "demo",
   "version": "1.0.1",
-  "repository": "https://github.com/jieapi/hulicode",
+  "repository": "https://github.com/huliaiya/huliCode",
   "description": { "zh-CN": "演示 App 配色、图标、终端和背景的独立应用。", "en": "Demonstrates independently applying App colors, icons, terminal colors, and a background." },
   "license": "GPL-3.0",
   "engines": { "pluginApi": "^1.0.0" },

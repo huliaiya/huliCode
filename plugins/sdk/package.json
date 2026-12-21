@@ -34,12 +34,12 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jieapi/HuliCode.git",
+    "url": "git+https://github.com/huliaiya/huliCode.git",
     "directory": "plugins/sdk"
   },
-  "homepage": "https://github.com/jieapi/HuliCode/tree/main/plugins/sdk",
+  "homepage": "https://github.com/huliaiya/huliCode/tree/main/plugins/sdk",
   "bugs": {
-    "url": "https://github.com/jieapi/HuliCode/issues"
+    "url": "https://github.com/huliaiya/huliCode/issues"
   },
   "publishConfig": {
     "access": "public"

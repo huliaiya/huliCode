@@ -36,11 +36,17 @@ class ToolPermissionPolicyEngine @Inject constructor(
     @param:ApplicationContext private val appContext: Context
 ) {
     private companion object {
-        /** 以 `command` 参数承载 shell 命令、按命令前缀做指令级匹配的工具。 */
-        val SHELL_TOOLS = setOf("Bash", SHIZUKU_TOOL)
-
         /** Shizuku 工具：以 adb shell 身份直接操作宿主 Android 系统，按高危处理（一律弹窗、不可记忆）。 */
         const val SHIZUKU_TOOL = "Shizuku"
+
+        /** Root 工具：以 root 权限直接操作宿主 Android 系统，按高危处理（一律弹窗、不可记忆）。 */
+        const val ROOT_TOOL = "Root"
+
+        /** 无障碍手机控制工具：直接读取界面并执行点击、滑动、输入等，按高危处理（一律弹窗、不可记忆）。 */
+        const val PHONE_CONTROL_TOOL = "PhoneControl"
+
+        /** 以 `command` 参数承载 shell 命令、按命令前缀做指令级匹配的工具。 */
+        val SHELL_TOOLS = setOf("Bash", SHIZUKU_TOOL, ROOT_TOOL)
 
         /**
          * 合并后的终端会话工具：其 `start` 动作承载 shell 命令，需走指令级前缀匹配；
@@ -177,9 +183,14 @@ class ToolPermissionPolicyEngine @Inject constructor(
                     }
                 }
             }
-            // Shizuku 直接操作宿主系统，AUTO 下也不自动放行，仍需逐次确认（除非已开启「禁用安全拦截」）。
-            if (toolName == SHIZUKU_TOOL && !safetyDisabled) {
-                return EvalResult(Verdict.ASK, emptyList(), rememberDisabledReason = appContext.getString(R.string.tool_shizuku_confirmation_reason))
+            // Shizuku / Root / PhoneControl 直接操作宿主系统，AUTO 下也不自动放行，仍需逐次确认（除非已开启「禁用安全拦截」）。
+            if ((toolName == SHIZUKU_TOOL || toolName == ROOT_TOOL || toolName == PHONE_CONTROL_TOOL) && !safetyDisabled) {
+                val reasonRes = when (toolName) {
+                    ROOT_TOOL -> R.string.tool_root_confirmation_reason
+                    PHONE_CONTROL_TOOL -> R.string.tool_phone_control_confirmation_reason
+                    else -> R.string.tool_shizuku_confirmation_reason
+                }
+                return EvalResult(Verdict.ASK, emptyList(), rememberDisabledReason = appContext.getString(reasonRes))
             }
             return EvalResult(Verdict.ALLOW, emptyList())
         }
@@ -213,9 +224,26 @@ class ToolPermissionPolicyEngine @Inject constructor(
             }
         }
 
+        if (toolName == PHONE_CONTROL_TOOL) {
+            val rules = loadRules(project).filter { it.toolName == toolName }
+            if (rules.any { it.pattern == PermissionRule.WHOLE_TOOL && it.decision == PermissionDecision.DENY }) {
+                return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_permission_rule_denied))
+            }
+            return EvalResult(
+                Verdict.ASK,
+                rememberablePatterns = emptyList(),
+                rememberDisabledReason = appContext.getString(R.string.tool_phone_control_confirmation_reason)
+            )
+        }
+
         val rules = loadRules(project).filter { it.toolName == toolName }
         return if (isShellTool(toolName, args)) {
-            evaluateShell(rules, args, forceAsk = toolName == SHIZUKU_TOOL)
+            val forceAskReasonRes = when (toolName) {
+                SHIZUKU_TOOL -> R.string.tool_shizuku_confirmation_reason
+                ROOT_TOOL -> R.string.tool_root_confirmation_reason
+                else -> null
+            }
+            evaluateShell(rules, args, forceAskReasonRes = forceAskReasonRes)
         } else {
             evaluateGeneric(rules, capabilities)
         }
@@ -229,6 +257,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val dangerousCapabilities = setOf(
             ToolCapability.WRITE_WORKSPACE,
             ToolCapability.EXECUTE_COMMANDS,
+            ToolCapability.CONTROL_DEVICE,
             ToolCapability.NETWORK_WRITE,
             ToolCapability.MODIFY_AGENT_CONFIG,
             ToolCapability.MODIFY_CONTAINER_ENV,
@@ -496,7 +525,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
     private fun evaluateShell(
         rules: List<PermissionRule>,
         args: Map<String, JsonElement>,
-        forceAsk: Boolean = false
+        forceAskReasonRes: Int? = null
     ): EvalResult {
         val command = ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content
             ?: return EvalResult(Verdict.ASK, emptyList())
@@ -534,9 +563,9 @@ class ToolPermissionPolicyEngine @Inject constructor(
             )
         }
 
-        // 2) Shizuku 高危工具：无论内置白名单或已记忆规则，一律弹窗且不可记忆。
-        if (forceAsk) {
-            return EvalResult(Verdict.ASK, emptyList(), rememberDisabledReason = appContext.getString(R.string.tool_shizuku_confirmation_reason))
+        // 2) Shizuku / Root 高危工具：无论内置白名单或已记忆规则，一律弹窗且不可记忆。
+        if (forceAskReasonRes != null) {
+            return EvalResult(Verdict.ASK, emptyList(), rememberDisabledReason = appContext.getString(forceAskReasonRes))
         }
 
         // 3) 不可静态判定 → 必须弹窗、不可记忆（内置白名单也不适用）。

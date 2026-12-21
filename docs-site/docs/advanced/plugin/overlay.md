@@ -227,4 +227,4 @@ definePlugin({
 
 ## 参考源码
 
-浮层插件可参考 [`jieapi/hulicode-plugin-desktop-pet`](https://github.com/jieapi/hulicode-plugin-desktop-pet)。
+浮层插件可参考 [`huliaiya/huliCode-plugin-desktop-pet`](https://github.com/huliaiya/huliCode-plugin-desktop-pet)。

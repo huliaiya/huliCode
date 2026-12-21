@@ -32,7 +32,7 @@ data class PluginIndexSource(
 )
 
 object PluginIndexDefaults {
-    const val OFFICIAL_URL = "https://raw.githubusercontent.com/jieapi/HuliCode-Plugins-Store/main/index.json"
+    const val OFFICIAL_URL = "https://raw.githubusercontent.com/jieapi/AiCode-Plugins-Store/main/index.json"
     const val OFFICIAL_NAME = "HuliCode Plugins"
     const val OFFICIAL_ID = "hulicode.official"
 

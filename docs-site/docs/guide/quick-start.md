@@ -10,7 +10,7 @@
 
 在[文档站首页](/)点「下载 APK」，安装最新正式版的 `universal` 通用包。它兼容两种架构，不确定设备类型时就选它。加速镜像不可用时会改用 GitHub 下载。
 
-如果从 [GitHub Releases](https://github.com/jieapi/hulicode/releases/latest) 下载，也可以按架构选更小的包：
+如果从 [GitHub Releases](https://github.com/huliaiya/huliCode/releases/latest) 下载，也可以按架构选更小的包：
 
 - `armsolo`：ARM64 设备。
 - `x86solo`：x86_64 设备，如部分模拟器和 Chromebook。

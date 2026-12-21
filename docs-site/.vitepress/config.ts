@@ -5,6 +5,9 @@ import { defineConfig } from 'vitepress'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
+const base = '/huliCode/'
+const siteUrl = 'https://huliaiya.github.io/huliCode'
+
 /** 将 /md/ 后的相对路径解析为 mdRoot 内的真实文件；拒绝路径穿越与目录外目标。 */
 function resolveMdFile(mdRoot: string, rel: string): string | null {
   let decoded: string
@@ -21,6 +24,7 @@ function resolveMdFile(mdRoot: string, rel: string): string | null {
 }
 
 export default defineConfig({
+  base,
   srcDir: './docs',
   locales: {
     root: {
@@ -43,7 +47,7 @@ export default defineConfig({
       themeConfig: {
         nav: [
           { text: 'Guide', link: '/en/guide/quick-start', activeMatch: '/en/guide/' },
-          { text: 'Download', link: 'https://github.com/jieapi/hulicode/releases/latest' },
+          { text: 'Download', link: 'https://github.com/huliaiya/huliCode/releases/latest' },
           { text: 'User Agreement', link: '/en/terms' },
           { text: 'Privacy', link: '/en/privacy' }
         ],
@@ -74,7 +78,7 @@ export default defineConfig({
         sidebarMenuLabel: 'Menu',
         returnToTopLabel: 'Back to top',
         editLink: {
-          pattern: 'https://github.com/jieapi/hulicode/edit/main/docs-site/docs/:path',
+          pattern: 'https://github.com/huliaiya/huliCode/edit/main/docs-site/docs/:path',
           text: 'Edit this page on GitHub'
         },
         footer: {
@@ -90,10 +94,10 @@ export default defineConfig({
   cleanUrls: true,
   lastUpdated: true,
   sitemap: {
-    hostname: 'https://hulicode.murk.top'
+    hostname: `${siteUrl}/`
   },
   head: [
-    ['link', { rel: 'icon', href: '/logo.png', type: 'image/png' }],
+    ['link', { rel: 'icon', href: `${base}logo.png`, type: 'image/png' }],
     ['meta', { name: 'theme-color', content: '#3c8772' }],
     ['meta', { name: 'keywords', content: 'HuliCode, Android AI 编程, 手机编程, 移动端开发, Linux 终端, PRoot, Termux, AI Agent, MCP 协议, 手机代码编辑器, Git 客户端, 移动工作站, 手机跑终端, 远程 SSH 开发' }],
     ['meta', { name: 'author', content: 'HuliCode Team' }],
@@ -101,18 +105,18 @@ export default defineConfig({
     ['meta', { property: 'og:site_name', content: 'HuliCode' }],
     ['meta', { property: 'og:title', content: 'HuliCode - 手机端 AI 编程工具与内置 Linux 终端' }],
     ['meta', { property: 'og:description', content: 'Android 端全功能 AI 编程工具：内置 Linux 容器与终端、AI Agent 自动修改代码与执行命令、MCP 工具扩展、Git 版本管理与远程 SSH 连接。' }],
-    ['meta', { property: 'og:image', content: 'https://hulicode.murk.top/logo.png' }],
-    ['meta', { property: 'og:url', content: 'https://hulicode.murk.top/' }],
+    ['meta', { property: 'og:image', content: `${siteUrl}/logo.png` }],
+    ['meta', { property: 'og:url', content: `${siteUrl}/` }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
     ['meta', { name: 'twitter:title', content: 'HuliCode - 手机端 AI 编程工具与内置 Linux 终端' }],
     ['meta', { name: 'twitter:description', content: 'Android 端全功能 AI 编程工具：内置 Linux 容器与终端、AI Agent 自动修改代码与执行命令、MCP 工具扩展、Git 版本管理与远程 SSH 连接。' }],
-    ['meta', { name: 'twitter:image', content: 'https://hulicode.murk.top/logo.png' }]
+    ['meta', { name: 'twitter:image', content: `${siteUrl}/logo.png` }]
   ],
   themeConfig: {
     nav: [
       { text: '使用手册', link: '/guide/quick-start', activeMatch: '/guide/' },
       { text: '进阶教程', link: '/advanced/build-android-app', activeMatch: '/advanced/' },
-      { text: '下载', link: 'https://github.com/jieapi/hulicode/releases/latest' },
+      { text: '下载', link: 'https://github.com/huliaiya/huliCode/releases/latest' },
       { text: '用户协议', link: '/terms' },
       { text: '隐私政策', link: '/privacy' }
     ],
@@ -250,7 +254,7 @@ export default defineConfig({
       ]
     },
     socialLinks: [
-      { icon: 'github', link: 'https://github.com/jieapi/hulicode' }
+      { icon: 'github', link: 'https://github.com/huliaiya/huliCode' }
     ],
     search: {
       provider: 'local'
@@ -264,7 +268,7 @@ export default defineConfig({
     sidebarMenuLabel: '菜单',
     returnToTopLabel: '回到顶部',
     editLink: {
-      pattern: 'https://github.com/jieapi/hulicode/edit/main/docs-site/docs/:path',
+      pattern: 'https://github.com/huliaiya/huliCode/edit/main/docs-site/docs/:path',
       text: '在 GitHub 上编辑此页'
     },
     footer: {

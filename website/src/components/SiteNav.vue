@@ -60,7 +60,7 @@
           <i :class="theme === 'dark' ? 'ri-sun-line' : 'ri-moon-line'" aria-hidden="true"></i>
         </button>
         <a
-          href="https://github.com/jieapi/hulicode"
+          href="https://github.com/huliaiya/huliCode"
           target="_blank"
           rel="noopener noreferrer"
           class="nav-icon-btn"
@@ -102,8 +102,8 @@ const links = computed(() => [
   { label: copy.value.site.nav.links.features, href: "#features" },
   { label: copy.value.site.nav.links.download, href: "#download" },
   { label: copy.value.site.nav.links.sponsors, href: "#sponsors" },
-  { label: copy.value.site.nav.links.docs, href: "https://hulicode.murk.top", external: true },
-  { label: copy.value.site.nav.links.changelog, href: "https://github.com/jieapi/hulicode/releases", external: true }
+  { label: copy.value.site.nav.links.docs, href: "https://huliaiya.github.io/huliCode", external: true },
+  { label: copy.value.site.nav.links.changelog, href: "https://github.com/huliaiya/huliCode/releases", external: true }
 ]);
 
 function navigateLocale(event) {

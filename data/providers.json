@@ -1,142 +1,14 @@
 [
   {
-    "id": "openai",
-    "name": "OpenAI",
-    "type": "OPENAI",
-    "baseUrl": "https://api.openai.com/",
-    "isRecommended": false,
-    "badge": null,
-    "websiteUrl": null,
-    "tags": []
-  },
-  {
-    "id": "anthropic",
-    "name": "Anthropic",
-    "type": "ANTHROPIC",
-    "baseUrl": "https://api.anthropic.com/",
-    "isRecommended": false,
-    "badge": null,
-    "websiteUrl": null,
-    "tags": []
-  },
-  {
-    "id": "deepseek",
-    "name": "DeepSeek",
-    "type": "OPENAI",
-    "baseUrl": "https://api.deepseek.com/",
-    "isRecommended": false,
-    "badge": null,
-    "websiteUrl": null,
-    "tags": []
-  },
-  {
-    "id": "google",
-    "name": "Google",
-    "type": "GEMINI",
-    "baseUrl": "https://generativelanguage.googleapis.com/",
-    "isRecommended": false,
-    "badge": null,
-    "websiteUrl": null,
-    "tags": []
-  },
-  {
-    "id": "xai",
-    "name": "xAI (Grok)",
-    "type": "OPENAI",
-    "baseUrl": "https://api.x.ai/",
-    "isRecommended": false,
-    "badge": null,
-    "websiteUrl": null,
-    "tags": []
-  },
-  {
-    "id": "alibaba",
-    "name": "Qwen",
-    "type": "OPENAI",
-    "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    "isRecommended": false,
-    "badge": null,
-    "websiteUrl": null,
-    "tags": []
-  },
-  {
-    "id": "zai",
-    "name": "Z.AI (智谱)",
-    "type": "OPENAI",
-    "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
-    "isRecommended": false,
-    "badge": null,
-    "websiteUrl": null,
-    "tags": []
-  },
-  {
-    "id": "moonshotai",
-    "name": "Kimi",
-    "type": "OPENAI",
-    "baseUrl": "https://api.moonshot.cn/v1",
-    "isRecommended": false,
-    "badge": null,
-    "websiteUrl": null,
-    "tags": []
-  },
-  {
-    "id": "minimax",
-    "name": "MiniMax",
-    "type": "OPENAI",
-    "baseUrl": "https://api.minimax.io/",
-    "isRecommended": false,
-    "badge": null,
-    "websiteUrl": null,
-    "tags": []
-  },
-  {
-    "id": "xiaomi",
-    "name": "MiMo",
-    "type": "OPENAI",
-    "baseUrl": "https://api.xiaomimimo.com/v1",
-    "isRecommended": false,
-    "badge": null,
-    "websiteUrl": "https://platform.xiaomimimo.com?ref=66QSUD",
-    "tags": [
-      "注册送10元",
-      "需实名"
-    ]
-  },
-  {
     "id": "hulicode",
-    "name": "HuliCode",
+    "name": "Huli公益站",
     "type": "OPENAI",
     "baseUrl": "https://ai.murk.top/v1",
     "isRecommended": true,
     "badge": null,
-    "websiteUrl": "https://ai.murk.top",
+    "websiteUrl": "https://qun.qq.com/universal-share/share?ac=1&authKey=Cpit7GJpN3qTc%2BtlfCdo2JkKJ5BJLeAjfzJCNLvL4s7DyuDNnohnh%2B853S6m9dlb&busi_data=eyJncm91cENvZGUiOiI5OTI5MTMzODIiLCJ0b2tlbiI6IlNKckV5a2JGZGdoTnpBZS81OTF1ZFR6eW11eDlVMEc2K1JSajZZOEV3bWEwR25RZ1l3MUJsY0E0VExaNCtUTlMiLCJ1aW4iOiIzODEyODA4NTI1In0%3D&data=3WVXpCJXb897kXAQbGDWxXOgx_RE68FxPpnq6W1PKDpv7PiJNUZoYXPTPVlx5j_wk3HaiqfZFO3j8wjFBcdrzg&svctype=4&tempid=h5_group_info",
     "tags": [
       "签到领额度"
-    ]
-  },
-  {
-    "id": "siliconflow",
-    "name": "SiliconFlow",
-    "type": "OPENAI",
-    "baseUrl": "https://api.siliconflow.cn/v1",
-    "isRecommended": false,
-    "badge": null,
-    "websiteUrl": "https://cloud.siliconflow.cn/i/HNDIQWXd",
-    "tags": [
-      "注册送16元",
-      "需实名"
-    ]
-  },
-  {
-    "id": "qiniu",
-    "name": "七牛云 AI",
-    "type": "OPENAI",
-    "baseUrl": "https://api.qnaigc.com/v1",
-    "isRecommended": true,
-    "badge": null,
-    "websiteUrl": "https://s.qiniu.com/vUryau",
-    "tags": [
-      "注册送300万Token"
     ]
   }
 ]

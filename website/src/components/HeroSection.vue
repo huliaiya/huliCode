@@ -16,7 +16,7 @@
 
         <div class="hero__actions">
           <a
-            href="https://github.com/jieapi/hulicode/releases/latest"
+            href="https://github.com/huliaiya/huliCode/releases/latest"
             target="_blank"
             rel="noopener noreferrer"
             class="btn btn--primary btn--lg"
@@ -25,7 +25,7 @@
             <span>{{ copy.site.hero.download }}</span>
           </a>
           <a
-            href="https://hulicode.murk.top"
+            href="https://huliaiya.github.io/huliCode"
             target="_blank"
             rel="noopener noreferrer"
             class="btn btn--outline btn--lg btn--arrow"

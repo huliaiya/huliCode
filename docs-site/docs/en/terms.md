@@ -5,9 +5,9 @@ description: HuliCode User Agreement covering consent, AI and operational risks,
 
 # HuliCode User Agreement
 
-**Last updated: October 23, 2026**
+**Last updated: December 21, 2026**
 
-HuliCode ("the App") is an open-source AI coding tool for Android maintained by jieapi (an individual developer, "the Developer"). This agreement explains your rights, obligations, and important risks when using the App. Please read it together with the [Privacy Policy](/en/privacy).
+HuliCode ("the App") is an open-source AI coding tool for Android maintained by the HuliCode maintainers ("the Developer"). This agreement explains your rights, obligations, and important risks when using the App. Please read it together with the [Privacy Policy](/en/privacy).
 
 ## 1. Reading and Consent
 
@@ -19,13 +19,13 @@ This agreement applies to use of the App. It does not replace third-party terms 
 
 ## 2. Features and AI-Generated Content
 
-The App provides AI chat and coding assistance, file editing, a terminal and local Linux container, Git, remote SSH, a browser, MCP, skills, subagents, and backups. Available capabilities depend on your device, configuration, permissions, and connected services.
+The App provides AI chat and coding assistance, file editing, a terminal and local Linux container, Git, remote SSH, a browser, Shizuku, accessibility-based phone control, Root, MCP, skills, subagents, and backups. Available capabilities depend on your device, configuration, permissions, and connected services.
 
 AI-generated code, commands, explanations, images, and other content may contain errors, omissions, security vulnerabilities, infringement risks, or material unsuitable for your circumstances. AI responses are not guarantees of accuracy, security, legality, or fitness for purpose, and should not replace necessary professional judgment. Review content before adopting, executing, publishing, or deploying it, and test, verify sources, and obtain authorization as needed.
 
 ## 3. Commands, Files, and Server Operations
 
-Within your selected operating mode and permissions, AI and tools may read, modify, overwrite, or delete files; execute commands; install dependencies; access networks; operate Git repositories; and connect to or modify remote servers. Some operations may run in sequence without a separate confirmation for every step.
+Within your selected operating mode and permissions, AI and tools may read, modify, overwrite, or delete files; execute commands; install dependencies; access networks; operate Git repositories; connect to or modify remote servers; and use Shizuku, Root, or the accessibility service to operate the host Android system (execute system commands, read the screen, tap, swipe, input text, etc.). Some operations may run in sequence without a separate confirmation for every step.
 
 Incorrect instructions, model errors, untrusted project content, or third-party tools may cause data loss, credential exposure, service interruptions, damaged configurations, or unexpected charges. Permission controls, checkpoints, and undo features cannot guarantee prevention or recovery of every loss. A local container does not provide absolute isolation from mounted directories, network resources, or remote servers.
 
@@ -51,7 +51,7 @@ Back up important code, settings, and data regularly, and verify that backups ca
 
 ## 7. Open-Source License and Reserved Rights
 
-The App is open source under GPL-3.0, with source code in the [GitHub repository](https://github.com/jieapi/hulicode). This agreement does not restrict your rights under that license to run, study, copy, modify, or redistribute the software. Exercising those rights remains subject to the license's conditions. Third-party components retain their respective licenses.
+The App is open source under GPL-3.0, with source code in the [GitHub repository](https://github.com/huliaiya/huliCode). This agreement does not restrict your rights under that license to run, study, copy, modify, or redistribute the software. Exercising those rights remains subject to the license's conditions. Third-party components retain their respective licenses.
 
 If this agreement conflicts with GPL-3.0 regarding rights granted by that license, GPL-3.0 prevails. The startup consent process does not impose additional restrictions on those open-source rights.
 
@@ -69,7 +69,6 @@ The Developer may update this agreement to reflect feature changes or legal requ
 
 For questions about this agreement or the App, use the contact details below. GitHub Issues is public; do not post API keys, passwords, or logs containing sensitive information.
 
-- Developer: jieapi (individual developer)
-- Email: xiaojieapi@qq.com
-- GitHub Issues: <https://github.com/jieapi/hulicode/issues>
-- Project homepage: <https://github.com/jieapi/hulicode>
+- Developer: HuliCode maintainers
+- GitHub Issues: <https://github.com/huliaiya/huliCode/issues>
+- Project homepage: <https://github.com/huliaiya/huliCode>

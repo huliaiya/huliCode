@@ -3,6 +3,7 @@ package com.hulicode.feature.settings.presentation.component
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.feature.settings.presentation.SettingsViewModel
+import com.hulicode.feature.settings.presentation.PhoneControlViewModel
 import com.hulicode.feature.settings.presentation.ShizukuViewModel
 import com.hulicode.feature.agent.domain.permission.PermissionRule
 import com.hulicode.feature.agent.domain.permission.PermissionScope
@@ -44,11 +45,20 @@ internal fun SettingsSystemGroupBody(
                     val shizukuViewModel: ShizukuViewModel =
                         androidx.hilt.navigation.compose.hiltViewModel()
                     val shizukuState by shizukuViewModel.state.collectAsStateWithLifecycle()
+                    val phoneControlViewModel: PhoneControlViewModel =
+                        androidx.hilt.navigation.compose.hiltViewModel()
+                    val accessibilityEnabled by phoneControlViewModel.accessibilityEnabled.collectAsStateWithLifecycle()
+                    val rootState by phoneControlViewModel.rootState.collectAsStateWithLifecycle()
                     AppPermissionsSection(
                         shizukuState = shizukuState,
                         onRequestShizukuPermission = { shizukuViewModel.requestPermission() },
                         onOpenShizuku = { shizukuViewModel.openShizukuApp() },
-                        onRefreshShizuku = { shizukuViewModel.refresh() }
+                        onRefreshShizuku = { shizukuViewModel.refresh() },
+                        accessibilityEnabled = accessibilityEnabled,
+                        rootState = rootState,
+                        onOpenAccessibilitySettings = phoneControlViewModel::openAccessibilitySettings,
+                        onRefreshAccessibility = phoneControlViewModel::refreshAccessibility,
+                        onCheckRoot = phoneControlViewModel::checkRoot
                     )
                 }
                 else -> {}

@@ -8,7 +8,7 @@
   },
   "version": "1.1.2",
   "publisher": "demo",
-  "repository": "https://github.com/jieapi/HuliCode",
+  "repository": "https://github.com/huliaiya/huliCode",
   "description": {
     "default": "Shows a floating ball while HuliCode is in the background and expands it into an approval panel when the AI needs permission. Foreground requests are passed straight back to the in-app dialog.",
     "zh-CN": "HuliCode 在后台时显示悬浮球；AI 需要授权时展开审批面板。App 在前台时直接交回应用内确认框，不阻塞审批。"

@@ -745,4 +745,83 @@ class ToolPermissionPolicyEngineTest {
         coVerify { repo.add(PermissionScope.PROJECT, PermissionRule("Bash", "git pull", PermissionDecision.ALLOW)) }
         coVerify { repo.add(PermissionScope.PROJECT, PermissionRule("Bash", "ls", PermissionDecision.ALLOW)) }
     }
+
+    // ── Root / PhoneControl 高危工具 ─────────────────────────────
+
+    @Test
+    fun buildMode_rootAlwaysAsksEvenWithAllowRuleAndIsNotRememberable() = runTest {
+        val e = engine(PermissionRule("Root", "*", PermissionDecision.ALLOW))
+        val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Root", bash("ls -la"), AgentMode.BUILD)
+
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+        assertTrue(r.rememberablePatterns.isEmpty())
+        assertEquals("resource:${R.string.tool_root_confirmation_reason}", r.rememberDisabledReason)
+    }
+
+    @Test
+    fun autoMode_rootStillAsksUnlessSafetyDisabled() = runTest {
+        val e = engine()
+        val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Root", bash("id"), AgentMode.AUTO)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+        assertTrue(r.rememberablePatterns.isEmpty())
+
+        val disabled = engine(safetyDisabled = true)
+        val allowed = disabled.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Root", bash("id"), AgentMode.AUTO)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, allowed.verdict)
+    }
+
+    @Test
+    fun buildMode_phoneControlAlwaysAsksAndIsNotRememberable() = runTest {
+        val e = engine(PermissionRule("PhoneControl", "*", PermissionDecision.ALLOW))
+        val r = e.evaluate(
+            tool(ToolCapability.CONTROL_DEVICE),
+            "PhoneControl",
+            mapOf("action" to JsonPrimitive("tap")),
+            AgentMode.BUILD
+        )
+
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+        assertTrue(r.rememberablePatterns.isEmpty())
+        assertEquals("resource:${R.string.tool_phone_control_confirmation_reason}", r.rememberDisabledReason)
+    }
+
+    @Test
+    fun phoneControl_respectsWholeToolDenyAndPlanMode() = runTest {
+        val denied = engine(PermissionRule("PhoneControl", "*", PermissionDecision.DENY)).evaluate(
+            tool(ToolCapability.CONTROL_DEVICE),
+            "PhoneControl",
+            mapOf("action" to JsonPrimitive("dump")),
+            AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.DENY, denied.verdict)
+
+        val plan = engine().evaluate(
+            tool(ToolCapability.CONTROL_DEVICE),
+            "PhoneControl",
+            mapOf("action" to JsonPrimitive("dump")),
+            AgentMode.PLAN
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.DENY, plan.verdict)
+    }
+
+    @Test
+    fun autoMode_phoneControlStillAsksUnlessSafetyDisabled() = runTest {
+        val e = engine()
+        val r = e.evaluate(
+            tool(ToolCapability.CONTROL_DEVICE),
+            "PhoneControl",
+            mapOf("action" to JsonPrimitive("dump")),
+            AgentMode.AUTO
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+
+        val disabled = engine(safetyDisabled = true)
+        val allowed = disabled.evaluate(
+            tool(ToolCapability.CONTROL_DEVICE),
+            "PhoneControl",
+            mapOf("action" to JsonPrimitive("dump")),
+            AgentMode.AUTO
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, allowed.verdict)
+    }
 }

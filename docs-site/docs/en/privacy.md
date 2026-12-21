@@ -5,7 +5,7 @@ description: Privacy Policy for HuliCode, an Android AI coding tool. Learn how l
 
 # HuliCode Privacy Policy
 
-**Last updated: October 23, 2026**
+**Last updated: December 21, 2026**
 
 HuliCode ("the App") is an open-source AI coding tool for Android, licensed under GPL-3.0. This policy explains how the App handles your information.
 
@@ -49,6 +49,7 @@ These services and network intermediaries may receive network information such a
 - **Web search, web fetching, and the browser**: built-in web search sends queries to Parallel's search service. Web fetching and the browser contact the target websites. When browser input is treated as search terms rather than a URL, it is sent to the default search engine, Bing. Queries, URLs, and page interactions may contain information supplied by you or the AI.
 - **MCP services**: MCP tool calls pass the relevant arguments to your configured local process or remote server. Local MCP processes may themselves access the network. Tool results may subsequently become part of AI context.
 - **Remote servers and development services**: SSH, SFTP, Git, and network commands in the terminal transmit authentication information, commands, files, or repository content to the respective servers. GitHub authorization exchanges authorization information with GitHub and obtains the necessary account or installation information. When credential injection is enabled, relevant credentials are also written into the corresponding local environment or remote server.
+- **Accessibility control and Root**: when AI calls the PhoneControl tool, it reads the active screen's accessibility node tree and, after your per-call confirmation, performs taps, swipes, text input, or global actions. When AI calls the Root tool, the AI-supplied command runs on this device with root privileges only after your per-call confirmation. Screen text and commands may become part of the AI context and be sent to your selected model provider.
 - **Remote backups**: you can upload selected backup content to configured WebDAV or S3-compatible storage. Backups may include sessions, settings, credentials, or workspace files, depending on your export selections. See Section 5 for backup encryption.
 - **File sharing**: when you enable the built-in FTP server, permitted clients can access the shared directory and may have write access. Anonymous access broadens who can connect. Authorizing another app to access a workspace through the system file picker, or explicitly sharing files, also makes the relevant content available to the recipient.
 
@@ -56,7 +57,7 @@ Third parties' retention, use, deletion, and possible cross-border processing of
 
 ## 4. Permissions
 
-The App uses network, storage, notification, foreground service, wake lock, and other permissions as needed for its features. It may request special access to install unknown apps or ignore battery optimizations. Shizuku requires additional authorization from you and can then be used to execute system commands.
+The App uses network, storage, notification, foreground service, wake lock, and other permissions as needed for its features. It may request special access to install unknown apps or ignore battery optimizations. Shizuku, accessibility-based phone control, and Root require additional authorization from you: Shizuku can then execute system commands; after you enable the accessibility service, AI may read the screen and perform taps, swipes, and text input only after your per-call confirmation; and after you grant Root access, AI may execute system commands with root privileges only after your per-call confirmation.
 
 Some permissions, such as network access, are granted by the system at installation and do not prompt for each use. Features requiring runtime permissions or special access request them through the system's authorization mechanisms. You may deny or revoke those authorizations, but dependent features will be affected.
 
@@ -81,7 +82,7 @@ The App is intended for users capable of software development and is not directe
 
 ## 8. Open Source and Auditable
 
-The App's source code is publicly available on [GitHub](https://github.com/jieapi/hulicode) under GPL-3.0, so you can review the code to verify its data handling.
+The App's source code is publicly available on [GitHub](https://github.com/huliaiya/huliCode) under GPL-3.0, so you can review the code to verify its data handling.
 
 ## 9. Changes to This Policy
 
@@ -91,7 +92,6 @@ We may update this policy from time to time. Material changes will be described 
 
 If you have questions about this Privacy Policy, contact us through the following channels. GitHub Issues is public: do not submit API keys, passwords, or logs containing sensitive information.
 
-- Developer: jieapi (individual developer)
-- Contact email: xiaojieapi@qq.com
-- GitHub Issues: <https://github.com/jieapi/hulicode/issues>
-- Project home: <https://github.com/jieapi/hulicode>
+- Developer: HuliCode maintainers
+- GitHub Issues: <https://github.com/huliaiya/huliCode/issues>
+- Project home: <https://github.com/huliaiya/huliCode>

@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.feature.agent.domain.shizuku.ShizukuState
+import com.hulicode.feature.agent.domain.phone.RootState
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Activity
 import compose.icons.feathericons.Bell
@@ -46,6 +47,7 @@ import compose.icons.feathericons.Monitor
 import compose.icons.feathericons.Power
 import compose.icons.feathericons.RefreshCw
 import compose.icons.feathericons.Shield
+import compose.icons.feathericons.Smartphone
 import compose.icons.feathericons.Sun
 import compose.icons.feathericons.Terminal
 import compose.icons.feathericons.Zap
@@ -60,6 +62,8 @@ import com.hulicode.core.ui.SettingsRow
  * - 访问存储空间：展示授权状态，未授权点击申请运行时权限；已被永久拒绝时同样引导去系统设置。
  * - 忽略电池优化 / 自启动管理：跳转系统设置。
  * - Shizuku：展示 adb shell 授权状态，未就绪时点击安装/启动/申请授权。
+ * - 无障碍服务：展示手机控制无障碍服务开关状态，点击跳转系统无障碍设置。
+ * - Root 权限：展示 root 授权状态，点击检测/申请 root 授权。
  * 页面恢复（含从系统设置页或 Shizuku 应用返回）时刷新各权限状态。
  */
 @Composable
@@ -67,7 +71,12 @@ internal fun AppPermissionsSection(
     shizukuState: ShizukuState,
     onRequestShizukuPermission: () -> Unit,
     onOpenShizuku: () -> Unit,
-    onRefreshShizuku: () -> Unit
+    onRefreshShizuku: () -> Unit,
+    accessibilityEnabled: Boolean,
+    rootState: RootState,
+    onOpenAccessibilitySettings: () -> Unit,
+    onRefreshAccessibility: () -> Unit,
+    onCheckRoot: () -> Unit
 ) {
     val context = LocalContext.current
 
@@ -85,6 +94,7 @@ internal fun AppPermissionsSection(
         batteryExempt = isIgnoringBatteryOptimizations(context)
         overlayAllowed = Settings.canDrawOverlays(context)
         onRefreshShizuku()
+        onRefreshAccessibility()
         onPauseOrDispose { }
     }
 
@@ -203,6 +213,28 @@ internal fun AppPermissionsSection(
                 trailing = {
                     Text(
                         text = stringResource(shizukuState.statusRes()),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Smartphone,
+                title = stringResource(R.string.settings_permission_accessibility),
+                subtitle = stringResource(R.string.settings_permission_accessibility_desc),
+                onClick = onOpenAccessibilitySettings,
+                trailing = { PermissionStatusText(allowed = accessibilityEnabled) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Shield,
+                title = stringResource(R.string.settings_permission_root),
+                subtitle = stringResource(rootState.hintRes()),
+                onClick = onCheckRoot,
+                trailing = {
+                    Text(
+                        text = stringResource(rootState.statusRes()),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -384,6 +416,24 @@ private fun ShizukuState.hintRes(): Int = when (this) {
     ShizukuState.NOT_RUNNING -> R.string.settings_shizuku_hint_not_running
     ShizukuState.PERMISSION_DENIED -> R.string.settings_shizuku_hint_denied
     ShizukuState.READY -> R.string.settings_shizuku_hint_ready
+}
+
+/** Root 状态对应的右侧状态文字。 */
+@StringRes
+private fun RootState.statusRes(): Int = when (this) {
+    RootState.UNKNOWN -> R.string.settings_root_status_unknown
+    RootState.UNAVAILABLE -> R.string.settings_root_status_unavailable
+    RootState.DENIED -> R.string.settings_root_status_denied
+    RootState.READY -> R.string.settings_root_status_ready
+}
+
+/** Root 状态对应的副标题（点击提示）。 */
+@StringRes
+private fun RootState.hintRes(): Int = when (this) {
+    RootState.UNKNOWN -> R.string.settings_root_hint_unknown
+    RootState.UNAVAILABLE -> R.string.settings_root_hint_unavailable
+    RootState.DENIED -> R.string.settings_root_hint_denied
+    RootState.READY -> R.string.settings_root_hint_ready
 }
 
 /** 权限无法通过系统弹框授予时，提醒用户去系统设置手动开启。 */

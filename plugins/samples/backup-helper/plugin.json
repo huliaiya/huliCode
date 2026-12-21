@@ -8,7 +8,7 @@
   },
   "version": "1.0.0",
   "publisher": "jieapi",
-  "repository": "https://github.com/jieapi/HuliCode",
+  "repository": "https://github.com/huliaiya/huliCode",
   "description": {
     "default": "Adds memories, skills, MCP configs and subagents to the host backup archive, and restores them after an import. Requires the plugin-level backup event permission.",
     "zh-CN": "把记忆、技能、MCP 配置与子代理写入宿主备份包，并在导入还原后写回。需要在插件详情中单独开启「备份与还原事件」授权。"

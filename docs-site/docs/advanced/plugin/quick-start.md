@@ -7,7 +7,7 @@
 在安装了 Node.js 18+ 和 npm 的开发环境中执行：
 
 ```bash
-npx degit jieapi/HuliCode/plugins/template my-plugin
+npx degit huliaiya/huliCode/plugins/template my-plugin
 cd my-plugin
 npm install
 ```

@@ -93,6 +93,20 @@
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
+        <!-- 无障碍手机控制：AI 通过 PhoneControl 工具读取界面并执行点击/滑动/输入，每次调用需用户授权。 -->
+        <service
+            android:name=".feature.agent.domain.phone.PhoneControlAccessibilityService"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
         <!-- 审批通知上「允许/拒绝」按钮的回传接收器，仅接收本 App 显式 Intent 发的广播。 -->
         <receiver
             android:name=".feature.agent.presentation.notification.AgentApprovalActionReceiver"

@@ -8,7 +8,7 @@ import org.junit.Test
 class GitHubMirrorTest {
 
     private val original =
-        "https://github.com/jieapi/hulicode/releases/download/v1.12.0-rc4/hulicode-arm64-v1.12.0-rc4.apk"
+        "https://github.com/huliaiya/huliCode/releases/download/v1.12.0-rc4/hulicode-arm64-v1.12.0-rc4.apk"
 
     // ---- isValidGitHubMirror ----
 
@@ -71,17 +71,17 @@ class GitHubMirrorTest {
 
     @Test
     fun applyGitHubMirror_coversRawAndAssetHosts() {
-        val raw = "https://raw.githubusercontent.com/jieapi/hulicode/main/data/providers.json"
+        val raw = "https://raw.githubusercontent.com/huliaiya/huliCode/main/data/providers.json"
         assertEquals("https://v6.gh-proxy.org/$raw", applyGitHubMirror(raw, DEFAULT_GITHUB_MIRROR))
         val asset = "https://objects.githubusercontent.com/out/1"
         assertEquals("https://v6.gh-proxy.org/$asset", applyGitHubMirror(asset, DEFAULT_GITHUB_MIRROR))
-        val codeload = "https://codeload.github.com/jieapi/hulicode/zip/refs/heads/main"
+        val codeload = "https://codeload.github.com/huliaiya/huliCode/zip/refs/heads/main"
         assertEquals("https://v6.gh-proxy.org/$codeload", applyGitHubMirror(codeload, DEFAULT_GITHUB_MIRROR))
     }
 
     @Test
     fun applyGitHubMirror_leavesNonGithubHostsUntouched() {
-        val api = "https://api.github.com/repos/jieapi/hulicode/releases"
+        val api = "https://api.github.com/repos/huliaiya/huliCode/releases"
         assertEquals(api, applyGitHubMirror(api, DEFAULT_GITHUB_MIRROR))
         val other = "https://avatars.githubusercontent.com/u/1"
         assertEquals(other, applyGitHubMirror(other, DEFAULT_GITHUB_MIRROR))

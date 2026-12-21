@@ -8,7 +8,7 @@
   },
   "version": "1.0.1",
   "publisher": "demo",
-  "repository": "https://github.com/jieapi/HuliCode",
+  "repository": "https://github.com/huliaiya/huliCode",
   "description": {
     "zh-CN": "在设置中管理现有的全局与项目记忆，直接读写 ~/.hulicode/memory 与工作区 .hulicode/memory。",
     "en": "Manage existing global and project memories in Settings by reading and writing ~/.hulicode/memory and the workspace .hulicode/memory."

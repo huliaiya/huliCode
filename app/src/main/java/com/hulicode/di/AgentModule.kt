@@ -39,6 +39,8 @@ import com.hulicode.feature.agent.domain.tool.container.TerminalSessionTool
 import com.hulicode.feature.agent.domain.tool.explorer.ListFilesTool
 import com.hulicode.feature.agent.domain.tool.explorer.SearchCodeTool
 import com.hulicode.feature.agent.domain.tool.shizuku.ShizukuTool
+import com.hulicode.feature.agent.domain.tool.phone.PhoneControlTool
+import com.hulicode.feature.agent.domain.tool.phone.RootTool
 import com.hulicode.feature.agent.domain.tool.skill.LoadSkillTool
 import com.hulicode.feature.agent.domain.tool.question.AskUserQuestionTool
 import com.hulicode.feature.agent.domain.tool.todo.TodoTool
@@ -376,6 +378,8 @@ object AgentModule {
         generateImageTool: GenerateImageTool,
         executeCommandTool: ExecuteCommandTool,
         shizukuTool: ShizukuTool,
+        rootTool: RootTool,
+        phoneControlTool: PhoneControlTool,
         terminalSessionTool: TerminalSessionTool,
         listFilesTool: ListFilesTool,
         searchCodeTool: SearchCodeTool,
@@ -401,6 +405,8 @@ object AgentModule {
             register("generateImage", generateImageTool)
             register("Bash", executeCommandTool)
             register("Shizuku", shizukuTool)
+            register("Root", rootTool)
+            register("PhoneControl", phoneControlTool)
             register("terminal", terminalSessionTool)
             register("list", listFilesTool)
             register("search", searchCodeTool)

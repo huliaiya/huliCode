@@ -182,6 +182,26 @@
     <string name="settings_shizuku_hint_not_running">点击打开 Shizuku 并启动服务</string>
     <string name="settings_shizuku_hint_denied">点击申请 Shizuku 授权</string>
     <string name="settings_shizuku_hint_ready">已获授权，AI 可通过 adb shell 执行命令</string>
+    <string name="settings_permission_accessibility">无障碍服务</string>
+    <string name="settings_permission_accessibility_desc">允许 AI 在获得授权后读取屏幕内容并控制手机（点击、滑动、输入）</string>
+    <string name="settings_permission_root">Root 权限</string>
+    <string name="settings_root_status_unknown">未检测</string>
+    <string name="settings_root_status_unavailable">不可用</string>
+    <string name="settings_root_status_denied">未授权</string>
+    <string name="settings_root_status_ready">已授权</string>
+    <string name="settings_root_hint_unknown">点击检测 Root 权限</string>
+    <string name="settings_root_hint_unavailable">未检测到可用的 Root 环境</string>
+    <string name="settings_root_hint_denied">点击重试；未授权时请在 Root 管理器中允许本应用</string>
+    <string name="settings_root_hint_ready">已获 Root 授权，AI 可通过 Root 工具执行系统命令</string>
+    <string name="accessibility_service_label">HuliCode 手机控制</string>
+    <string name="accessibility_service_description">HuliCode 无障碍服务：在用户授权后让 AI 读取当前屏幕内容并执行点击、滑动、文本输入等手机控制操作。</string>
+    <string name="tool_root_permission_title">确认执行 Root 命令</string>
+    <string name="tool_root_permission_details">将通过 root 权限在 Android 系统上执行。\n超时：%1$d 秒</string>
+    <string name="tool_root_confirmation_reason">Root 权限会直接操作 Android 系统，需要逐次确认，无法保存为始终允许。</string>
+    <string name="tool_phone_permission_title">确认控制手机</string>
+    <string name="tool_phone_permission_details">AI 将通过无障碍服务控制手机。\n动作：%1$s\n参数：%2$s</string>
+    <string name="tool_phone_control_confirmation_reason">通过无障碍服务控制手机需要逐次授权，无法保存为始终允许。</string>
+    <string name="tool_phone_control_not_ready">无障碍服务未连接，请在「设置 → 软件权限 → 无障碍服务」中开启 HuliCode 手机控制</string>
     <string name="settings_backup">备份与还原</string>
     <string name="settings_sponsor">赞助</string>
     <string name="settings_about">关于</string>
@@ -402,9 +422,10 @@
     <string name="provider_script_params_count">已配置 %1$d 个参数</string>
     <string name="provider_add_sheet_title">添加供应商</string>
     <string name="provider_custom">自定义供应商</string>
+    <string name="provider_huli_public_name">Huli公益站</string>
     <string name="provider_preset_loading">正在加载预设库…</string>
     <string name="provider_preset_empty">未找到匹配的预设</string>
-    <string name="provider_register_now">立即注册</string>
+    <string name="provider_register_now">点击获取 Key</string>
     <string name="settings_keepalive_title">后台运行保活</string>
     <string name="settings_keepalive_subtitle">显示前台通知，防止后台被杀</string>
     <string name="settings_screen_on_title">屏幕常亮</string>
@@ -753,8 +774,8 @@
     <string name="agreement_notice_suffix">，了解使用规则与数据处理方式。\n\n点击“同意并继续”表示你已阅读并同意上述两份文件。</string>
     <string name="agreement_accept">同意并继续</string>
     <string name="agreement_decline">不同意</string>
-    <string name="agreement_terms_url">https://hulicode.murk.top/terms</string>
-    <string name="agreement_privacy_url">https://hulicode.murk.top/privacy</string>
+    <string name="agreement_terms_url">https://huliaiya.github.io/huliCode/terms</string>
+    <string name="agreement_privacy_url">https://huliaiya.github.io/huliCode/privacy</string>
 
     <!-- Ask User Question -->
     <string name="ask_confirm_title">AI 需要你的确认</string>
@@ -1844,6 +1865,8 @@
     <string name="perm_tool_add_sheet_empty">没有可添加的工具</string>
     <string name="tool_desc_bash">执行短时命令，等待结束后返回输出</string>
     <string name="tool_desc_shizuku">以 adb shell 身份操作宿主 Android 系统</string>
+    <string name="tool_desc_root">以 root 权限操作宿主 Android 系统</string>
+    <string name="tool_desc_phone_control">通过无障碍服务读取界面并控制手机（点击、滑动、输入）</string>
     <string name="tool_desc_terminal">持久终端会话：构建、常驻服务与交互式任务</string>
     <string name="tool_desc_list">列出目录内容</string>
     <string name="tool_desc_search">搜索文本内容</string>

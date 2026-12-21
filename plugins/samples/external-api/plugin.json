@@ -8,7 +8,7 @@
   },
   "version": "1.0.0",
   "publisher": "demo",
-  "repository": "https://github.com/jieapi/HuliCode",
+  "repository": "https://github.com/huliaiya/huliCode",
   "description": {
     "default": "Stores an API key in the host's encrypted secret store and calls a Bearer-protected endpoint from an AI tool. Demonstrates host.secrets.* and host.http.request.",
     "zh-CN": "把 API Key 存进宿主加密存储，再由 AI 工具带它对需要 Bearer 认证的接口发起请求。演示 host.secrets.* 与 host.http.request。"
