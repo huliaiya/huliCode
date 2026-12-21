@@ -19,7 +19,9 @@ class ImBridgeStatusTool @Inject constructor(
 ) : AgentTool() {
     override val name = "ImBridgeStatus"
     override val description =
-        "查看原生 QQ / 微信桥接状态：各账号是否连接、启用状态、固定会话、QQ 白名单与待审批数量。"
+        "【仅 HuliCode 原生 QQ/微信桥接功能】查看桥接状态：各账号是否连接、启用状态、固定会话、QQ 白名单与待审批数量。" +
+            "普通打开手机 QQ/微信 App、给联系人发消息不要调用本工具，应直接用 PhoneControl（必要时 Shizuku）；" +
+            "只有用户明确要求查看/管理桥接，或任务与桥接对端相关时才使用。"
     override val permissionPolicy = ToolPermissionPolicy.AUTO_APPROVE
     override val parameters: Map<String, ToolParameter> = emptyMap()
 
@@ -39,7 +41,9 @@ class ImBridgeSendTool @Inject constructor(
 ) : AgentTool() {
     override val name = "ImBridgeSend"
     override val description =
-        "往已绑定的 QQ / 微信聊天账号推送一条文本消息。省略 peerId 时发给最近活跃的对端，用于汇报进度或投递用户要的结果。"
+        "【仅 HuliCode 原生 QQ/微信桥接功能】向桥接会话已绑定的 QQ/微信机器人对端推送文本消息（省略 peerId 时发给最近活跃的桥接对端），" +
+            "通常用于向桥接聊天汇报进度或投递结果。不要用它在手机 QQ/微信 App 里给普通联系人发消息；" +
+            "这类任务应直接用 PhoneControl 或 Shizuku 操作界面。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.NETWORK_WRITE)
 

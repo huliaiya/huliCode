@@ -9,6 +9,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.R
 import com.hulicode.feature.agent.domain.mcp.McpServerEntry
+import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
+import com.hulicode.feature.agent.domain.subagent.SubagentModelTier
+import com.hulicode.feature.agent.domain.subagent.SubagentTierSelection
 import com.hulicode.feature.agent.domain.mcp.McpServerStatus
 import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.settings.presentation.SkillUiEntry
@@ -26,7 +30,11 @@ internal data class SettingsAgentsState(
     val currentProjectName: String?,
     val skillDeleting: Set<String>,
     val subAgents: List<SubAgentUiEntry>,
-    val subAgentDeleting: Set<String>
+    val subAgentDeleting: Set<String>,
+    val providers: List<AIProviderConfig> = emptyList(),
+    val modelMetadata: Map<String, ModelMetadata> = emptyMap(),
+    val subagentTierSelections: Map<SubagentModelTier, SubagentTierSelection> = emptyMap(),
+    val subagentMaxRunning: Int = 20
 )
 
 @Composable
@@ -131,6 +139,16 @@ internal fun SettingsAgentsGroupBody(
                         }
                     )
                 }
+                SettingsSection.SubAgentSettings -> SubagentSettingsSection(
+                    providers = providers,
+                    modelMetadata = modelMetadata,
+                    tierSelections = subagentTierSelections,
+                    maxRunning = subagentMaxRunning,
+                    onLoadMetadata = { viewModel.loadAllModelMetadata() },
+                    onSelectTierModel = { tier, pid, model -> viewModel.setSubagentTierModel(tier, pid, model) },
+                    onClearTierModel = { tier -> viewModel.clearSubagentTier(tier) },
+                    onSetMaxRunning = { viewModel.setSubagentMaxRunning(it) }
+                )
                 SettingsSection.SubAgents -> SubAgentsSection(
                     projectName = currentProjectName,
                     entries = subAgents,

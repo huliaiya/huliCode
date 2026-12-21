@@ -41,8 +41,9 @@ class ShizukuTool @Inject constructor(
     override val name = "Shizuku"
 
     override val description =
-        "通过 Shizuku 在宿主 Android 系统上执行 pm/am/cmd 等命令，用于辅助调试。" +
-            "需已安装、运行并授权 Shizuku；默认每次调用需用户确认。"
+        "通过 Shizuku 在宿主 Android 系统上执行 am/pm/cmd/input/monkey 等命令，可用于启动 App、模拟按键、安装/更新 APK（pm install -r）与系统调试等。" +
+            "需已安装、运行并授权 Shizuku；BUILD 模式默认每次调用需用户确认，AUTO 模式自动放行。" +
+            "普通手机界面操作优先用 PhoneControl；本工具与 QQ/微信桥接无关。"
 
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.EXECUTE_COMMANDS)

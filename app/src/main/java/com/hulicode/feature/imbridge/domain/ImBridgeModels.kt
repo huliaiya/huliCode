@@ -9,7 +9,7 @@ enum class ChannelKind { QQ, WEIXIN }
 @Serializable
 enum class ReplyMode { COMPLETE, STREAM, SUMMARY }
 
-enum class AttachmentKind { IMAGE, FILE }
+enum class AttachmentKind { IMAGE, VIDEO, FILE }
 
 /** 用户发来的图片或文件附件。QQ 提供可下载 URL，微信在通道内已下载解密并携带 bytes。 */
 data class InboundAttachment(

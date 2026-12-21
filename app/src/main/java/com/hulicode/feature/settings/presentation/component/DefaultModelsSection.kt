@@ -43,18 +43,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.annotation.StringRes
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
-import com.hulicode.feature.agent.domain.subagent.SubagentModelTier
-import com.hulicode.feature.agent.domain.subagent.SubagentTierSelection
 import com.hulicode.feature.onboarding.domain.OnboardingStep
 import com.hulicode.feature.onboarding.presentation.onboardingTarget
 import com.hulicode.feature.settings.data.local.ModelSheetCollapseStore
@@ -96,7 +92,6 @@ internal fun DefaultModelsSection(
     titleModel: String,
     imageGenProviderId: String,
     imageGenModel: String,
-    subagentTierSelections: Map<SubagentModelTier, SubagentTierSelection>,
     modelMetadata: Map<String, ModelMetadata>,
     onLoadMetadata: () -> Unit,
     onSelectVisionModel: (providerId: String, model: String) -> Unit,
@@ -106,16 +101,12 @@ internal fun DefaultModelsSection(
     onSelectTitleModel: (providerId: String, model: String) -> Unit,
     onClearTitleModel: () -> Unit,
     onSelectImageGenModel: (providerId: String, model: String) -> Unit,
-    onClearImageGenModel: () -> Unit,
-    onSelectSubagentTierModel: (SubagentModelTier, providerId: String, model: String) -> Unit,
-    onClearSubagentTierModel: (SubagentModelTier) -> Unit
+    onClearImageGenModel: () -> Unit
 ) {
     var showVisionSheet by remember { mutableStateOf(false) }
     var showCompactionSheet by remember { mutableStateOf(false) }
     var showTitleSheet by remember { mutableStateOf(false) }
     var showImageGenSheet by remember { mutableStateOf(false) }
-    // 三档共用一个弹层：记下当前在编辑哪一档即可，不必三个 boolean。
-    var tierSheet by remember { mutableStateOf<SubagentModelTier?>(null) }
 
     LaunchedEffect(Unit) { onLoadMetadata() }
 
@@ -221,34 +212,6 @@ internal fun DefaultModelsSection(
             )
         }
 
-        // 子代理模型档位：AI 派发子代理时按任务难度选档，这里定义「哪一档对应哪个模型」。
-        SettingsGroupHeader(text = stringResource(R.string.settings_subagent_tiers_header))
-        SettingsGroup {
-            SubagentModelTier.entries.forEachIndexed { index, tier ->
-                if (index > 0) SettingsDivider()
-                val selection = subagentTierSelections[tier] ?: SubagentTierSelection()
-                SettingsRow(
-                    icon = tierIcon(tier),
-                    title = stringResource(tierTitleRes(tier)),
-                    onClick = { tierSheet = tier },
-                    trailing = {
-                        Text(
-                            text = if (selection.isConfigured) {
-                                selection.model
-                            } else {
-                                stringResource(R.string.settings_subagent_tier_unconfigured)
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.End,
-                            modifier = Modifier.weight(2f)
-                        )
-                    }
-                )
-            }
-        }
     }
 
     if (showVisionSheet) {
@@ -331,41 +294,6 @@ internal fun DefaultModelsSection(
         )
     }
 
-    tierSheet?.let { tier ->
-        val selection = subagentTierSelections[tier] ?: SubagentTierSelection()
-        ModelSelectionSheet(
-            title = stringResource(tierTitleRes(tier)),
-            noModelsText = stringResource(R.string.subagent_no_models),
-            providers = providers,
-            currentProviderId = selection.providerId,
-            currentModel = selection.model,
-            modelMetadata = modelMetadata,
-            onSelect = { pid, model ->
-                onSelectSubagentTierModel(tier, pid, model)
-                tierSheet = null
-            },
-            onClear = {
-                onClearSubagentTierModel(tier)
-                tierSheet = null
-            },
-            onDismiss = { tierSheet = null }
-        )
-    }
-}
-
-/** 档位显示名：轻量 / 标准 / 强力。 */
-@StringRes
-private fun tierTitleRes(tier: SubagentModelTier): Int = when (tier) {
-    SubagentModelTier.LIGHT -> R.string.settings_subagent_tier_light
-    SubagentModelTier.STANDARD -> R.string.settings_subagent_tier_standard
-    SubagentModelTier.STRONG -> R.string.settings_subagent_tier_strong
-}
-
-/** 档位图标：由弱到强用不同图示，方便一屏扫读。 */
-private fun tierIcon(tier: SubagentModelTier): ImageVector = when (tier) {
-    SubagentModelTier.LIGHT -> FeatherIcons.Zap
-    SubagentModelTier.STANDARD -> FeatherIcons.Sliders
-    SubagentModelTier.STRONG -> FeatherIcons.Cpu
 }
 
 /** 搜索输入的防抖窗口：连续输入时保留上一帧过滤结果，避免每敲一个字都重建整表。 */

@@ -294,7 +294,7 @@ class WeixinChannel(
                     val media = item.optJSONObject("video_item")?.optJSONObject("media") ?: continue
                     val bytes = runCatching { downloadMedia(media) }.getOrNull() ?: continue
                     attachments += InboundAttachment(
-                        kind = AttachmentKind.FILE,
+                        kind = AttachmentKind.VIDEO,
                         name = "weixin-${System.currentTimeMillis()}.mp4",
                         bytes = bytes,
                         size = bytes.size.toLong()
@@ -359,13 +359,16 @@ class WeixinChannel(
             .put("encrypt_query_param", uploaded.downloadParam)
             .put("aes_key", Base64.getEncoder().encodeToString(uploaded.aesKeyHex.toByteArray(Charsets.UTF_8)))
             .put("encrypt_type", 1)
-        val item = if (kind == AttachmentKind.IMAGE) {
-            JSONObject().put("type", 2).put(
+        val item = when (kind) {
+            AttachmentKind.IMAGE -> JSONObject().put("type", 2).put(
                 "image_item",
                 JSONObject().put("media", media).put("mid_size", uploaded.cipherSize)
             )
-        } else {
-            JSONObject().put("type", 4).put(
+            AttachmentKind.VIDEO -> JSONObject().put("type", 5).put(
+                "video_item",
+                JSONObject().put("media", media).put("video_size", uploaded.plainSize.toString())
+            )
+            AttachmentKind.FILE -> JSONObject().put("type", 4).put(
                 "file_item",
                 JSONObject().put("media", media).put("file_name", name).put("len", uploaded.plainSize.toString())
             )
@@ -400,7 +403,11 @@ class WeixinChannel(
             "ilink/bot/getuploadurl",
             JSONObject()
                 .put("filekey", filekey)
-                .put("media_type", if (kind == AttachmentKind.IMAGE) 1 else 3)
+                .put("media_type", when (kind) {
+                    AttachmentKind.IMAGE -> 1
+                    AttachmentKind.VIDEO -> 2
+                    AttachmentKind.FILE -> 3
+                })
                 .put("to_user_id", userId)
                 .put("rawsize", plainSize)
                 .put("rawfilemd5", rawMd5)

@@ -469,7 +469,6 @@ fun SettingsScreen(
             retryBaseDelaySec = retryBaseDelaySec,
             retryMaxDelaySec = retryMaxDelaySec,
             sftpChannelLimit = sftpChannelLimit,
-            subagentMaxRunning = subagentMaxRunning,
             enterToSend = enterToSend,
             autoExpandReasoning = autoExpandReasoning,
             compactionThresholdPercent = compactionThresholdPercent,
@@ -508,8 +507,7 @@ fun SettingsScreen(
             titleProviderId = titleProviderId,
             titleModel = titleModel,
             imageGenProviderId = imageGenProviderId,
-            imageGenModel = imageGenModel,
-            subagentTierSelections = subagentTierSelections
+            imageGenModel = imageGenModel
         ),
         agents = SettingsAgentsState(
             viewModel = viewModel,
@@ -520,7 +518,11 @@ fun SettingsScreen(
             currentProjectName = currentProjectName,
             skillDeleting = skillDeleting,
             subAgents = subAgents,
-            subAgentDeleting = subAgentDeleting
+            subAgentDeleting = subAgentDeleting,
+            providers = providers,
+            modelMetadata = modelMetadata,
+            subagentTierSelections = subagentTierSelections,
+            subagentMaxRunning = subagentMaxRunning
         ),
         plugins = SettingsPluginsState(
             pluginController = pluginController,

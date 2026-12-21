@@ -55,7 +55,7 @@ class SftpSyncClient(
             when (auth) {
                 is RemoteAuth.Password -> client.authPassword(username, auth.password)
                 is RemoteAuth.PrivateKey -> {
-                    val pem = privateKeyStore.readPem(auth.privateKeyPath)
+                    val pem = auth.pemContent?.takeIf { it.isNotBlank() } ?: privateKeyStore.readPem(auth.privateKeyPath)
                     val passwordFinder = auth.passphrase?.let { PasswordUtils.createOneOff(it.toCharArray()) }
                     client.authPublickey(username, client.loadKeys(pem, null, passwordFinder))
                 }

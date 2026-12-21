@@ -50,6 +50,9 @@ class RemoteServerViewModel @Inject constructor(
 
     private val loginKeyMutex = Mutex()
 
+    @Volatile
+    private var pendingConnectionTest: PendingConnectionTest? = null
+
     private val _uiState = MutableStateFlow(
         RemoteServerUiState(
             hostKeys = remoteSshConnection.savedHostKeys(),
@@ -241,24 +244,38 @@ class RemoteServerViewModel @Inject constructor(
         return target
     }
 
-    /** 解析私钥指纹并写入登录密钥库，随后刷新列表。 */
-    private suspend fun registerLoginKey(file: File, passphrase: String? = null) {
+    /** 解析私钥指纹并写入登录密钥库，随后刷新列表；返回新建的密钥条目。 */
+    private suspend fun registerLoginKey(file: File, passphrase: String? = null): SshLoginKey? =
         loginKeyMutex.withLock {
-            val loginKeys = withContext(Dispatchers.IO) {
+            val (created, loginKeys) = withContext(Dispatchers.IO) {
                 val fingerprint = privateKeyStore.fingerprint(privateKeyStore.readPem(file.absolutePath))
-                loginKeyStore.add(
-                    SshLoginKey(
-                        id = UUID.randomUUID().toString(),
-                        name = file.name,
-                        path = file.absolutePath,
-                        fingerprint = fingerprint,
-                        passphrase = passphrase
-                    )
+                val key = SshLoginKey(
+                    id = UUID.randomUUID().toString(),
+                    name = file.name,
+                    path = file.absolutePath,
+                    fingerprint = fingerprint,
+                    passphrase = passphrase
                 )
-                loginKeyStore.entries()
+                loginKeyStore.add(key)
+                key to loginKeyStore.entries()
             }
             _uiState.value = _uiState.value.copy(loginKeys = loginKeys)
+            created
         }
+
+    /** 连接表单直接粘贴的私钥在保存前加密落盘并登记到登录密钥库，返回可用路径。 */
+    private suspend fun prepareAuthForSave(auth: RemoteAuth, connectionName: String): RemoteAuth? {
+        if (auth !is RemoteAuth.PrivateKey) return auth
+        val pem = auth.pemContent?.trim().orEmpty()
+        if (pem.isEmpty()) {
+            return auth.takeIf { it.privateKeyPath.isNotBlank() }
+        }
+        if (!pem.contains("PRIVATE KEY")) return null
+        val staged = withContext(Dispatchers.IO) {
+            stageLoginKey("${connectionName.trim().ifBlank { "ssh_key" }}.pem", pem.toByteArray(Charsets.UTF_8))
+        } ?: return null
+        val key = registerLoginKey(staged, auth.passphrase) ?: return null
+        return RemoteAuth.PrivateKey(key.path, key.passphrase)
     }
 
     /** 编辑登录密钥：更新显示名与口令（私钥内容不可改）。 */
@@ -309,10 +326,16 @@ class RemoteServerViewModel @Inject constructor(
         port: String,
         username: String,
         auth: RemoteAuth,
-        protocol: RemoteProtocol
+        protocol: RemoteProtocol,
+        onResult: ((Boolean, String?) -> Unit)? = null
     ) {
         viewModelScope.launch {
             val p = port.toIntOrNull() ?: defaultPort(protocol)
+            val resolvedAuth = prepareAuthForSave(auth, name)
+            if (resolvedAuth == null) {
+                onResult?.invoke(false, context.getString(R.string.remote_key_import_failed))
+                return@launch
+            }
             val conn = RemoteConnection(
                 id = UUID.randomUUID().toString(),
                 name = name,
@@ -321,7 +344,13 @@ class RemoteServerViewModel @Inject constructor(
                 port = p,
                 username = username.ifBlank { "local" }
             )
-            repository.addConnection(conn, auth)
+            try {
+                repository.addConnection(conn, resolvedAuth)
+            } catch (e: Exception) {
+                onResult?.invoke(false, e.message ?: context.getString(R.string.remote_unknown_error))
+                return@launch
+            }
+            syncSavedConnection(conn, resolvedAuth, onResult)
         }
     }
 
@@ -332,10 +361,16 @@ class RemoteServerViewModel @Inject constructor(
         port: String,
         username: String,
         auth: RemoteAuth,
-        protocol: RemoteProtocol
+        protocol: RemoteProtocol,
+        onResult: ((Boolean, String?) -> Unit)? = null
     ) {
         viewModelScope.launch {
             val p = port.toIntOrNull() ?: defaultPort(protocol)
+            val resolvedAuth = prepareAuthForSave(auth, name)
+            if (resolvedAuth == null) {
+                onResult?.invoke(false, context.getString(R.string.remote_key_import_failed))
+                return@launch
+            }
             val conn = RemoteConnection(
                 id = id,
                 name = name,
@@ -344,7 +379,35 @@ class RemoteServerViewModel @Inject constructor(
                 port = p,
                 username = username.ifBlank { "local" }
             )
-            repository.updateConnection(conn, auth)
+            try {
+                repository.updateConnection(conn, resolvedAuth)
+            } catch (e: Exception) {
+                onResult?.invoke(false, e.message ?: context.getString(R.string.remote_unknown_error))
+                return@launch
+            }
+            syncSavedConnection(conn, resolvedAuth, onResult)
+        }
+    }
+
+    /** 保存后自动连一次：已有指纹则静默通过，首次/变更指纹会弹出确认框并自动同步保存。 */
+    private suspend fun syncSavedConnection(
+        conn: RemoteConnection,
+        auth: RemoteAuth,
+        onResult: ((Boolean, String?) -> Unit)?
+    ) {
+        if (conn.protocol == RemoteProtocol.FTP) {
+            onResult?.invoke(true, null)
+            return
+        }
+        runConnectionTest(conn.host, conn.port, conn.username, auth, conn.protocol) { success, message ->
+            // 连接已成功保存；同步失败只提示，不把已保存的连接回滚。
+            onResult?.invoke(
+                true,
+                if (success) null else context.getString(
+                    R.string.remote_connection_saved_sync_failed,
+                    message ?: context.getString(R.string.remote_unknown_error)
+                )
+            )
         }
     }
 
@@ -409,26 +472,49 @@ class RemoteServerViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             val p = port.toIntOrNull() ?: defaultPort(protocol)
-            try {
-                val result = repository.testConnection(host, p, username, auth, protocol)
-                if (result.isSuccess) {
+            runConnectionTest(host, p, username, auth, protocol) { success, message ->
+                if (success) {
                     onResult(true, context.getString(R.string.remote_connect_success))
                 } else {
-                    onResult(false, context.getString(R.string.remote_connect_failed, result.exceptionOrNull()?.message))
-                }
-            } catch (e: HostKeyConfirmationRequiredException) {
-                // 首次连接/指纹变化：进入确认状态，由连接配置弹窗展示指纹确认区
-                _uiState.value = _uiState.value.copy(
-                    pendingHostKey = PendingHostKeyConfirmation(
-                        host = e.host, port = e.port, keyType = e.keyType,
-                        fingerprint = e.fingerprint, changed = e.changed
+                    onResult(
+                        false,
+                        context.getString(
+                            R.string.remote_connect_failed,
+                            message ?: context.getString(R.string.remote_unknown_error)
+                        )
                     )
-                )
+                }
             }
         }
     }
 
-    /** 确认主机密钥：保存指纹并清除确认状态；调用方随后重测即可直接连通。 */
+    private suspend fun runConnectionTest(
+        host: String,
+        port: Int,
+        username: String,
+        auth: RemoteAuth,
+        protocol: RemoteProtocol,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        try {
+            val result = repository.testConnection(host, port, username, auth, protocol)
+            if (result.isSuccess) onResult(true, null)
+            else onResult(false, result.exceptionOrNull()?.message ?: context.getString(R.string.remote_unknown_error))
+        } catch (e: HostKeyConfirmationRequiredException) {
+            // 首次连接/指纹变化：进入确认状态，由连接配置弹窗展示指纹确认区；确认后自动重试原请求。
+            pendingConnectionTest = PendingConnectionTest(host, port, username, auth, protocol, onResult)
+            _uiState.value = _uiState.value.copy(
+                pendingHostKey = PendingHostKeyConfirmation(
+                    host = e.host, port = e.port, keyType = e.keyType,
+                    fingerprint = e.fingerprint, changed = e.changed
+                )
+            )
+        } catch (e: Exception) {
+            onResult(false, e.message ?: context.getString(R.string.remote_unknown_error))
+        }
+    }
+
+    /** 确认主机密钥：保存指纹并自动重试刚才的连接/同步请求。 */
     fun confirmHostKey() {
         val pending = _uiState.value.pendingHostKey ?: return
         repository.confirmHostKey(pending.host, pending.port, pending.fingerprint)
@@ -436,11 +522,27 @@ class RemoteServerViewModel @Inject constructor(
             pendingHostKey = null,
             hostKeys = remoteSshConnection.savedHostKeys()
         )
+        val retry = pendingConnectionTest
+        pendingConnectionTest = null
+        if (retry != null) {
+            viewModelScope.launch {
+                runConnectionTest(retry.host, retry.port, retry.username, retry.auth, retry.protocol, retry.onResult)
+            }
+        }
     }
 
-    /** 拒绝主机密钥：清除确认状态，不保存指纹。 */
+    /** 拒绝主机密钥：清除确认状态，不保存指纹，并结束等待中的连接/保存回调。 */
     fun rejectHostKey() {
         _uiState.value = _uiState.value.copy(pendingHostKey = null)
+        val retry = pendingConnectionTest
+        pendingConnectionTest = null
+        retry?.onResult?.invoke(false, context.getString(R.string.remote_host_key_rejected))
+    }
+
+    /** 关闭连接弹窗时清理未完成的指纹确认请求，避免下次打开弹窗出现陈旧状态。 */
+    fun cancelPendingConnectionTest() {
+        _uiState.value = _uiState.value.copy(pendingHostKey = null)
+        pendingConnectionTest = null
     }
 
     fun listRemoteDirectories(
@@ -503,4 +605,13 @@ data class PendingHostKeyConfirmation(
     val keyType: String,
     val fingerprint: String,
     val changed: Boolean
+)
+
+private data class PendingConnectionTest(
+    val host: String,
+    val port: Int,
+    val username: String,
+    val auth: RemoteAuth,
+    val protocol: RemoteProtocol,
+    val onResult: (Boolean, String?) -> Unit
 )

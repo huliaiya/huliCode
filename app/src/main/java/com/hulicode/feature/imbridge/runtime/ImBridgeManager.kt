@@ -4,6 +4,7 @@ import android.content.Context
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.feature.agent.data.repository.DefaultModelSettingsRepository
 import com.hulicode.feature.agent.data.repository.ModelReasoningEffortRepository
+import com.hulicode.feature.agent.domain.model.AgentAttachment
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.model.AgentMessageRecord
 import com.hulicode.feature.agent.domain.model.ChatSession
@@ -30,6 +31,7 @@ import com.hulicode.feature.imbridge.data.QqBindClient
 import com.hulicode.feature.imbridge.data.QqBotChannel
 import com.hulicode.feature.imbridge.data.WeixinChannel
 import com.hulicode.feature.imbridge.data.ImBridgeStore
+import com.hulicode.feature.imbridge.data.attachmentKindFor
 import com.hulicode.feature.imbridge.data.buildAttachmentPrompt
 import com.hulicode.feature.imbridge.data.buildImBridgeClient
 import com.hulicode.feature.imbridge.data.cutAtBoundary
@@ -60,6 +62,7 @@ import com.hulicode.feature.imbridge.domain.normalizeIdList
 import com.hulicode.feature.imbridge.domain.parsePeerId
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.UUID
@@ -872,12 +875,17 @@ class ImBridgeManager @Inject constructor(
         message: IncomingMessage,
         text: String,
         maxChars: Int,
-        isFinal: Boolean = false
+        isFinal: Boolean = false,
+        reserveMessages: Int = 0
     ): Int {
         var chunks = splitForIm(text, maxChars)
-        if (chunks.size > 4) {
-            val head = chunks.take(3)
-            val tail = chunks.drop(3).joinToString("\n\n")
+        // QQ 单条消息最多被动回复 4 条；给本轮自动回传的附件预留条数，避免文件只能靠主动消息发送。
+        val maxChunks = if (account.kind == ChannelKind.QQ && !message.messageId.isNullOrBlank()) {
+            (4 - reserveMessages.coerceIn(0, 3)).coerceAtLeast(1)
+        } else 4
+        if (chunks.size > maxChunks) {
+            val head = chunks.take(maxChunks - 1)
+            val tail = chunks.drop(maxChunks - 1).joinToString("\n\n")
             chunks = head + tail
         }
         chunks.forEachIndexed { index, chunk ->
@@ -906,7 +914,7 @@ class ImBridgeManager @Inject constructor(
     private suspend fun replyComplete(account: ChannelAccount, message: IncomingMessage, sessionId: String, startCursor: Long): ReplyResult {
         val outcome = waitForRunPolling(sessionId)
         val messages = listMessagesAfter(sessionId, startCursor)
-        val lastTimestamp = messages.maxOfOrNull { it.timestamp } ?: 0L
+        var lastTimestamp = messages.maxOfOrNull { it.timestamp } ?: 0L
         if (outcome.status == "error") {
             val detail = outcome.error?.let { "：${it.take(300)}" } ?: ""
             sendPlain(account, message, "本轮执行失败$detail")
@@ -923,19 +931,26 @@ class ImBridgeManager @Inject constructor(
             return ReplyResult(lastTimestamp)
         }
         val collected = collectWithRetry(sessionId, startCursor)
+        val messagesForReply = collected.first.ifEmpty { messages }
+        lastTimestamp = messagesForReply.maxOfOrNull { it.timestamp } ?: lastTimestamp
         val text = collected.second.ifEmpty { collectAssistantText(messages) }
-        if (text.isEmpty()) {
-            sendPlain(account, message, "本轮没有文本输出")
+        val trace = collectTrace(messagesForReply)
+        val attachments = collectRunAttachments(messagesForReply)
+        val combined = listOf(trace, text).filter { it.isNotBlank() }.joinToString("\n\n")
+        if (combined.isEmpty()) {
+            if (attachments.isNotEmpty()) sendPlain(account, message, "已发送 ${attachments.size} 个文件", isFinal = true)
+            else sendPlain(account, message, "本轮没有文本输出")
         } else {
-            emitText(account, message, text, config.maxChunkChars, isFinal = true)
+            emitText(account, message, combined, config.maxChunkChars, isFinal = true, reserveMessages = attachments.size)
         }
+        if (attachments.isNotEmpty()) sendRunAttachments(account, message, attachments)
         return ReplyResult(lastTimestamp)
     }
 
     private suspend fun replySummary(account: ChannelAccount, message: IncomingMessage, sessionId: String, startCursor: Long): ReplyResult {
         val outcome = waitForRunPolling(sessionId)
         val messages = listMessagesAfter(sessionId, startCursor)
-        val lastTimestamp = messages.maxOfOrNull { it.timestamp } ?: 0L
+        var lastTimestamp = messages.maxOfOrNull { it.timestamp } ?: 0L
         if (outcome.status == "error") {
             val detail = outcome.error?.let { "：${it.take(300)}" } ?: ""
             sendPlain(account, message, "本轮执行失败$detail")
@@ -946,9 +961,19 @@ class ImBridgeManager @Inject constructor(
             return ReplyResult(lastTimestamp)
         }
         val collected = collectWithRetry(sessionId, startCursor)
-        val text = lastAssistantText(collected.first.ifEmpty { messages })
-        if (text.isEmpty()) sendPlain(account, message, "本轮没有文本输出")
-        else emitText(account, message, text, config.maxChunkChars, isFinal = true)
+        val messagesForReply = collected.first.ifEmpty { messages }
+        lastTimestamp = messagesForReply.maxOfOrNull { it.timestamp } ?: lastTimestamp
+        val text = lastAssistantText(messagesForReply)
+        val trace = collectTrace(messagesForReply)
+        val attachments = collectRunAttachments(messagesForReply)
+        val combined = listOf(trace, text).filter { it.isNotBlank() }.joinToString("\n\n")
+        if (combined.isEmpty()) {
+            if (attachments.isNotEmpty()) sendPlain(account, message, "已发送 ${attachments.size} 个文件", isFinal = true)
+            else sendPlain(account, message, "本轮没有文本输出")
+        } else {
+            emitText(account, message, combined, config.maxChunkChars, isFinal = true, reserveMessages = attachments.size)
+        }
+        if (attachments.isNotEmpty()) sendRunAttachments(account, message, attachments)
         return ReplyResult(lastTimestamp)
     }
 
@@ -973,13 +998,26 @@ class ImBridgeManager @Inject constructor(
         sentChars = finalFlush.first
         sentChunks = finalFlush.second
         val finalMessages = listMessagesAfter(sessionId, startCursor)
-        val finalTimestamp = finalMessages.maxOfOrNull { it.timestamp } ?: 0L
+        var finalTimestamp = finalMessages.maxOfOrNull { it.timestamp } ?: 0L
+        val attachments = collectRunAttachments(finalMessages)
         if (sentChunks == 0) {
             val collected = collectWithRetry(sessionId, startCursor)
-            val text = collectAssistantText(collected.first.ifEmpty { finalMessages })
-            if (text.isNotEmpty()) emitText(account, message, text, config.maxChunkChars, isFinal = true)
+            val messagesForReply = collected.first.ifEmpty { finalMessages }
+            finalTimestamp = messagesForReply.maxOfOrNull { it.timestamp } ?: finalTimestamp
+            val text = collectAssistantText(messagesForReply)
+            val trace = collectTrace(messagesForReply)
+            val combined = listOf(trace, text).filter { it.isNotBlank() }.joinToString("\n\n")
+            if (combined.isNotEmpty()) {
+                emitText(account, message, combined, config.maxChunkChars, isFinal = true, reserveMessages = attachments.size)
+            } else if (attachments.isNotEmpty()) sendPlain(account, message, "已发送 ${attachments.size} 个文件", isFinal = true)
             else sendPlain(account, message, "本轮没有文本输出", isFinal = true)
+        } else {
+            val trace = collectTrace(finalMessages)
+            if (trace.isNotBlank()) {
+                emitText(account, message, trace, config.maxChunkChars, isFinal = attachments.isEmpty(), reserveMessages = attachments.size)
+            }
         }
+        if (attachments.isNotEmpty()) sendRunAttachments(account, message, attachments)
         return ReplyResult(finalTimestamp)
     }
 
@@ -1381,31 +1419,159 @@ class ImBridgeManager @Inject constructor(
     }
 
     private suspend fun sendFileToPeer(account: ChannelAccount, message: IncomingMessage, rawPath: String): Pair<Boolean, String> {
-        return try {
-            val rel = rawPath.removePrefix("./").trimStart('/')
-            val target = "~/workspace/$rel"
-            if (!fileAccessProvider.exists(target) || fileAccessProvider.isDirectory(target)) {
-                return false to "读不到这个文件，检查路径是否正确（相对工作区）"
+        val raw = rawPath.trim()
+        if (raw.isBlank()) return false to "路径为空"
+        val target = when {
+            raw.startsWith("~/") || raw.startsWith("/") -> raw
+            else -> "~/workspace/${raw.removePrefix("./").trimStart('/')}"
+        }
+        val name = target.substringAfterLast('/').ifBlank { raw.substringAfterLast('/') }
+        return sendAttachmentToPeer(account, message, target, name, null, null)
+    }
+
+    /** 桥接消息触发的本轮产出文件（sendFile / generateImage 等附件）自动回传到原聊天对端。 */
+    private suspend fun sendRunAttachments(
+        account: ChannelAccount,
+        message: IncomingMessage,
+        attachments: List<AgentAttachment>
+    ): Int {
+        var sent = 0
+        for (attachment in attachments) {
+            val name = attachment.fileName.trim().ifBlank { attachment.containerPath.substringAfterLast('/') }
+            val result = sendAttachmentToPeer(
+                account = account,
+                message = message,
+                rawPath = attachment.containerPath.trim(),
+                displayName = name,
+                mimeType = attachment.mimeType,
+                fallbackLocalPath = attachment.localPath.trim().ifBlank { null }
+            )
+            if (result.first) {
+                sent++
+            } else {
+                runCatching {
+                    sendPlain(account, message, "文件「$name」发送失败：${result.second.take(200)}")
+                }
             }
-            val size = fileAccessProvider.fileSize(target)
-            if (size > 200L * 1024 * 1024) return false to "文件超过 200 MB"
-            val bytes = fileAccessProvider.readBytes(target)
-            val name = rel.substringAfterLast('/')
-            val kind = if (name.matches(Regex(".*\\.(png|jpe?g|gif|webp|bmp)$", RegexOption.IGNORE_CASE))) {
-                AttachmentKind.IMAGE
-            } else AttachmentKind.FILE
+        }
+        return sent
+    }
+
+    private suspend fun sendAttachmentToPeer(
+        account: ChannelAccount,
+        message: IncomingMessage,
+        rawPath: String,
+        displayName: String,
+        mimeType: String?,
+        fallbackLocalPath: String?
+    ): Pair<Boolean, String> {
+        return try {
+            val path = rawPath.trim()
+            if (path.isBlank() && fallbackLocalPath.isNullOrBlank()) return false to "路径为空"
+            val maxBytes = if (account.kind == ChannelKind.WEIXIN) 100L * 1024 * 1024 else 200L * 1024 * 1024
+            val containerPath = when {
+                path.startsWith("~/") || path.startsWith("/") -> path
+                path.isBlank() -> ""
+                else -> "~/workspace/${path.removePrefix("./").trimStart('/')}"
+            }
+            val containerReadable = containerPath.isNotBlank() && runCatching {
+                fileAccessProvider.exists(containerPath) && fileAccessProvider.isFile(containerPath)
+            }.getOrDefault(false)
+            val bytes: ByteArray
+            if (containerReadable) {
+                val size = fileAccessProvider.fileSize(containerPath)
+                if (size > maxBytes) return false to "文件超过 ${maxBytes / 1024 / 1024} MB"
+                bytes = fileAccessProvider.readBytes(containerPath)
+            } else {
+                val local = fallbackLocalPath?.let(::File) ?: File(path)
+                if (!local.isFile) return false to "读不到这个文件，检查路径是否正确（相对工作区）"
+                if (local.length() > maxBytes) return false to "文件超过 ${maxBytes / 1024 / 1024} MB"
+                bytes = local.readBytes()
+            }
+            val name = displayName.trim().ifBlank {
+                (containerPath.ifBlank { path }).substringAfterLast('/').ifBlank { "file" }
+            }
+            val kind = attachmentKindFor(name, mimeType)
             if (account.kind == ChannelKind.WEIXIN) {
                 val channel = weixinChannels[account.id] ?: return false to "通道未连接"
                 channel.sendMedia(message.userId, name, bytes, kind)
             } else {
                 val channel = qqChannels[account.id] ?: return false to "通道未连接"
-                channel.sendMedia(message.userId, name, bytes, kind, message.messageId)
+                val msgId = message.messageId?.takeIf { it.isNotBlank() }
+                if (msgId != null) {
+                    if (replyCountByMsg.size > 200) replyCountByMsg.clear()
+                    val key = "${account.id}\u0000$msgId"
+                    val used = replyCountByMsg[key] ?: 0
+                    if (used < 4) {
+                        replyCountByMsg[key] = used + 1
+                        channel.sendMedia(message.userId, name, bytes, kind, msgId)
+                        return true to ""
+                    }
+                }
+                // 被动回复条数已用尽时尝试主动发送（无 msg_id），避免文件被直接丢弃。
+                channel.sendMedia(message.userId, name, bytes, kind, null)
             }
             true to ""
         } catch (e: Exception) {
             false to (e.message ?: "发送失败")
         }
     }
+
+    private fun collectRunAttachments(messages: List<AgentMessageRecord>): List<AgentAttachment> {
+        val seen = HashSet<String>()
+        val out = mutableListOf<AgentAttachment>()
+        for (record in messages) {
+            if (record.role != MessageRole.TOOL && record.role != MessageRole.ASSISTANT) continue
+            if (record.isCompactionMarker || record.isContextSummary) continue
+            for (attachment in record.attachments) {
+                if (attachment.externalSourceKey != null) continue
+                val key = attachment.containerPath.ifBlank {
+                    attachment.localPath.ifBlank { attachment.fileName }
+                }
+                if (key.isBlank() || !seen.add(key)) continue
+                out.add(attachment)
+                if (out.size >= MAX_BRIDGE_ATTACHMENTS) return out
+            }
+        }
+        return out
+    }
+
+    /** 本轮深度思考与工具调用摘要；桥接回复会一并回传给用户。 */
+    private fun collectTrace(messages: List<AgentMessageRecord>): String {
+        val reasoning = messages.asSequence()
+            .filter { it.role == MessageRole.ASSISTANT && !it.isCompactionMarker && !it.isContextSummary }
+            .mapNotNull { it.reasoning?.trim()?.takeIf(String::isNotEmpty) }
+            .distinct()
+            .joinToString("\n\n")
+        val tools = messages.asSequence()
+            .filter { it.role == MessageRole.TOOL && !it.toolName.isNullOrBlank() && !it.isCompactionMarker && !it.isContextSummary }
+            .map { record ->
+                val name = record.toolName.orEmpty()
+                val status = if (record.isError) "失败" else "完成"
+                val args = record.toolArgs?.let(::previewToolArgs)
+                "· $name（$status）${if (args != null) " $args" else ""}"
+            }
+            .toList()
+        val parts = buildList {
+            if (reasoning.isNotBlank()) add("【深度思考】\n${truncateTrace(reasoning, 2000)}")
+            if (tools.isNotEmpty()) {
+                val lines = tools.take(20).joinToString("\n")
+                val more = if (tools.size > 20) "\n… 其余 ${tools.size - 20} 次调用省略" else ""
+                add("【工具调用】\n$lines$more")
+            }
+        }
+        if (parts.isEmpty()) return ""
+        return truncateTrace(parts.joinToString("\n\n"), TRACE_MAX_CHARS)
+    }
+
+    private fun previewToolArgs(raw: String): String? {
+        val cleaned = raw.replace(Regex("\\s+"), " ").trim()
+        if (cleaned.isEmpty()) return null
+        return if (cleaned.length > 120) cleaned.take(120) + "…" else cleaned
+    }
+
+    private fun truncateTrace(text: String, maxChars: Int): String =
+        if (text.length > maxChars) text.take(maxChars) + "\n…（内容已截断）" else text
 
     // ── 审批 / 提问 / 计划推送 ────────────────────────────────────────────
 
@@ -1578,6 +1744,8 @@ class ImBridgeManager @Inject constructor(
     }
 
     private companion object {
+        const val MAX_BRIDGE_ATTACHMENTS = 10
+        const val TRACE_MAX_CHARS = 3500
         val COMMAND_ALIASES = mapOf(
             "/新对话" to "/new",
             "/新建" to "/new",

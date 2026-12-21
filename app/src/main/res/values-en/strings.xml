@@ -43,7 +43,11 @@
     <string name="tool_subagent_tier_unavailable">The requested "%1$s" tier is not configured or its provider is unavailable; this subagent will inherit the current session model.</string>
     <string name="tool_subagent_provider_unresolved">The provider "%1$s" in this subagent definition was not found (missing or name mismatch); the parent session provider will be combined with the definition model "%2$s", which may not be callable.</string>
     <!-- Subagent model tiers -->
+    <string name="settings_subagent_settings">Subagent Settings</string>
     <string name="settings_subagent_tiers_header">Subagent model tiers</string>
+    <string name="settings_subagent_tiers_desc">Choose the Light / Standard / Strong models AI can use when dispatching subagents; unconfigured tiers fall back or inherit the parent model.</string>
+    <string name="settings_subagent_runtime_header">Concurrency</string>
+    <string name="settings_subagent_settings_footer">For large projects, cross-module changes or long-running tasks, AI will parallelize work with subagents and verify the combined result.</string>
     <string name="settings_subagent_tier_light">Light</string>
     <string name="settings_subagent_tier_standard">Balanced</string>
     <string name="settings_subagent_tier_strong">Strong</string>
@@ -1919,9 +1923,9 @@
     <string name="perm_tool_add_sheet_desc_project">Pick a tool to deny in the current project</string>
     <string name="perm_tool_add_sheet_empty">Nothing left to add</string>
     <string name="tool_desc_bash">Run short commands and wait for the output</string>
-    <string name="tool_desc_shizuku">Operate the host Android system via adb shell</string>
-    <string name="tool_desc_root">Operate the host Android system with root access</string>
-    <string name="tool_desc_phone_control">Read the screen and control the phone via accessibility (tap, swipe, input)</string>
+    <string name="tool_desc_shizuku">Run am/pm/cmd/input commands on the host Android system (launch apps, simulate input, install APKs, system debugging)</string>
+    <string name="tool_desc_root">Operate the host Android system with root access (including pm install for APKs)</string>
+    <string name="tool_desc_phone_control">Control phone UI directly via accessibility (open apps, tap, input, send messages; no QQ/WeChat bridge needed)</string>
     <string name="tool_desc_terminal">Persistent terminal sessions for builds, servers and interactive tasks</string>
     <string name="tool_desc_list">List directory contents</string>
     <string name="tool_desc_search">Search text content</string>
@@ -1933,8 +1937,8 @@
     <string name="tool_desc_websearch">Search the web</string>
     <string name="tool_desc_webfetch">Fetch a web page</string>
     <string name="tool_desc_browser">Automate pages in the built-in browser</string>
-    <string name="tool_desc_im_bridge_status">Show QQ / WeChat bridge status</string>
-    <string name="tool_desc_im_bridge_send">Send a message to a bound QQ / WeChat peer</string>
+    <string name="tool_desc_im_bridge_status">Show native HuliCode QQ / WeChat bridge status (bridge only; use PhoneControl/Shizuku for normal phone QQ/WeChat tasks)</string>
+    <string name="tool_desc_im_bridge_send">Send a message to a bound bridge peer (bridge only; use PhoneControl/Shizuku for normal contacts)</string>
     <string name="tool_desc_load_skill">Load a skill body</string>
     <string name="tool_desc_manage_mcp">Install, remove or list MCP servers</string>
     <string name="tool_desc_ask_user_question">Ask the user a structured question</string>
@@ -2066,6 +2070,12 @@
     <string name="remote_login_key">Login key</string>
     <string name="remote_select_key">Select key</string>
     <string name="remote_no_keys_hint">No keys yet, add one in the SSH Host Keys page</string>
+    <string name="remote_key_manual_input">Enter private key</string>
+    <string name="remote_key_content_label">Private key content (paste directly)</string>
+    <string name="remote_key_content_placeholder">-----BEGIN OPENSSH PRIVATE KEY-----</string>
+    <string name="remote_key_import_failed">Failed to import private key. Check the key content and try again.</string>
+    <string name="remote_connection_saved_sync_failed">Connection saved, but host fingerprint sync failed: %1$s</string>
+    <string name="remote_host_key_rejected">Host key rejected. Connection saved without syncing its fingerprint.</string>
     <string name="remote_key_passphrase">Passphrase (optional)</string>
     <string name="remote_toggle_password">Toggle password visibility</string>
     <string name="remote_test_connection">Test Connection</string>

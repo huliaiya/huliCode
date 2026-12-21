@@ -4,8 +4,6 @@ import androidx.compose.runtime.Composable
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.settings.presentation.SettingsViewModel
-import com.hulicode.feature.agent.domain.subagent.SubagentModelTier
-import com.hulicode.feature.agent.domain.subagent.SubagentTierSelection
 
 /** 供应商列表 / 默认模型分区渲染所需的只读数据。 */
 internal data class SettingsProvidersState(
@@ -19,8 +17,7 @@ internal data class SettingsProvidersState(
     val titleProviderId: String,
     val titleModel: String,
     val imageGenProviderId: String,
-    val imageGenModel: String,
-    val subagentTierSelections: Map<SubagentModelTier, SubagentTierSelection>
+    val imageGenModel: String
 )
 
 @Composable
@@ -56,7 +53,6 @@ internal fun SettingsProvidersGroupBody(
                     titleModel = titleModel,
                     imageGenProviderId = imageGenProviderId,
                     imageGenModel = imageGenModel,
-                    subagentTierSelections = subagentTierSelections,
                     modelMetadata = modelMetadata,
                     onLoadMetadata = { viewModel.loadAllModelMetadata() },
                     onSelectVisionModel = { pid, m -> viewModel.setVisionModel(pid, m) },
@@ -66,9 +62,7 @@ internal fun SettingsProvidersGroupBody(
                     onSelectTitleModel = { pid, m -> viewModel.setTitleModel(pid, m) },
                     onClearTitleModel = { viewModel.clearTitleModel() },
                     onSelectImageGenModel = { pid, m -> viewModel.setImageGenModel(pid, m) },
-                    onClearImageGenModel = { viewModel.clearImageGenModel() },
-                    onSelectSubagentTierModel = { tier, pid, m -> viewModel.setSubagentTierModel(tier, pid, m) },
-                    onClearSubagentTierModel = { tier -> viewModel.clearSubagentTier(tier) }
+                    onClearImageGenModel = { viewModel.clearImageGenModel() }
                 )
                 else -> {}
             }

@@ -307,6 +307,7 @@ internal fun SettingsSectionContent(
                                     SettingsSection.PromptEditor,
                                     SettingsSection.SkillDetail,
                                     SettingsSection.SubAgents,
+                                    SettingsSection.SubAgentSettings,
                                     SettingsSection.SubAgentDetail ->
                                         SettingsAgentsGroupBody(current, groups.agents, ui)
                                     SettingsSection.Plugins,

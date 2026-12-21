@@ -57,6 +57,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -176,6 +177,7 @@ private fun CompactSegments(
 private fun SheetSaveButton(
     text: String,
     enabled: Boolean,
+    loading: Boolean = false,
     onClick: () -> Unit
 ) {
     Column(
@@ -194,7 +196,15 @@ private fun SheetSaveButton(
                 .height(44.dp),
             shape = RoundedCornerShape(12.dp)
         ) {
-            Icon(FeatherIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary
+                )
+            } else {
+                Icon(FeatherIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
             Spacer(modifier = Modifier.width(8.dp))
             Text(text, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
         }
@@ -210,7 +220,7 @@ fun AddRemoteConnectionDialog(
     onConfirmHostKey: () -> Unit = {},
     onRejectHostKey: () -> Unit = {},
     onDismiss: () -> Unit,
-    onAdd: (String, String, String, String, RemoteAuth, RemoteProtocol) -> Unit,
+    onAdd: (String, String, String, String, RemoteAuth, RemoteProtocol, (Boolean, String?) -> Unit) -> Unit,
     onTestConnection: (String, String, String, RemoteAuth, RemoteProtocol, (Boolean, String) -> Unit) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -222,17 +232,35 @@ fun AddRemoteConnectionDialog(
     var passwordVisible by remember { mutableStateOf(false) }
     var protocol by remember(initialConnection) { mutableStateOf(initialConnection?.protocol ?: RemoteProtocol.SSH) }
     var isTesting by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
     var authMethod by remember(initialConnection) { mutableStateOf(if (initialConnection?.authType == "key") 1 else 0) }
     var selectedKeyId by remember(initialConnection) {
         mutableStateOf(initialConnection?.authData?.let { path -> loginKeys.firstOrNull { it.path == path }?.id } ?: "")
     }
     var keyExpanded by remember { mutableStateOf(false) }
-
+    var keyContent by remember(initialConnection) { mutableStateOf("") }
+    var keyPassphrase by remember(initialConnection) { mutableStateOf("") }
+    var keyPassphraseVisible by remember { mutableStateOf(false) }
+    val selectedSavedKey = loginKeys.firstOrNull { it.id == selectedKeyId }
+    val trimmedKeyContent = keyContent.trim()
+    val keyContentInvalid = selectedSavedKey == null && trimmedKeyContent.isNotEmpty() && !trimmedKeyContent.contains("PRIVATE KEY")
+    val keyReady = selectedSavedKey != null ||
+        (trimmedKeyContent.isNotEmpty() && !keyContentInvalid)
+    LaunchedEffect(loginKeys, initialConnection) {
+        if (selectedKeyId.isBlank() && keyContent.isBlank()) {
+            initialConnection?.takeIf { it.authType == "key" }?.authData?.let { path ->
+                loginKeys.firstOrNull { it.path == path }?.let { selectedKeyId = it.id }
+            }
+        }
+    }
     val currentAuth: RemoteAuth = when {
         protocol == RemoteProtocol.FTP -> RemoteAuth.Password(password)
-        authMethod == 1 -> loginKeys.firstOrNull { it.id == selectedKeyId }
-            ?.let { RemoteAuth.PrivateKey(it.path, it.passphrase) }
-            ?: RemoteAuth.Password("")
+        authMethod == 1 -> selectedSavedKey?.let { RemoteAuth.PrivateKey(it.path, it.passphrase) }
+            ?: RemoteAuth.PrivateKey(
+                privateKeyPath = "",
+                passphrase = keyPassphrase.ifBlank { null },
+                pemContent = trimmedKeyContent.takeIf { it.isNotEmpty() }
+            )
         else -> RemoteAuth.Password(password)
     }
 
@@ -330,41 +358,75 @@ fun AddRemoteConnectionDialog(
                     }
 
                     if (protocol != RemoteProtocol.FTP && authMethod == 1) {
-                        ExposedDropdownMenuBox(
-                            expanded = keyExpanded,
-                            onExpandedChange = { keyExpanded = !keyExpanded }
-                        ) {
-                            val selectedKeyName = loginKeys.firstOrNull { it.id == selectedKeyId }?.name
-                                ?: stringResource(R.string.remote_select_key)
-                            SheetOutlinedTextField(
-                                value = selectedKeyName,
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text(stringResource(R.string.remote_login_key)) },
-                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = keyExpanded) },
-                                modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                            )
-                            ExposedDropdownMenu(
+                        if (loginKeys.isNotEmpty()) {
+                            ExposedDropdownMenuBox(
                                 expanded = keyExpanded,
-                                onDismissRequest = { keyExpanded = false },
-                                modifier = Modifier.background(MaterialTheme.colorScheme.surface)
+                                onExpandedChange = { keyExpanded = !keyExpanded }
                             ) {
-                                if (loginKeys.isEmpty()) {
+                                val selectedKeyName = selectedSavedKey?.name
+                                    ?: stringResource(R.string.remote_key_manual_input)
+                                SheetOutlinedTextField(
+                                    value = selectedKeyName,
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    label = { Text(stringResource(R.string.remote_login_key)) },
+                                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = keyExpanded) },
+                                    modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                                )
+                                ExposedDropdownMenu(
+                                    expanded = keyExpanded,
+                                    onDismissRequest = { keyExpanded = false },
+                                    modifier = Modifier.background(MaterialTheme.colorScheme.surface)
+                                ) {
                                     DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.remote_no_keys_hint)) },
-                                        onClick = { keyExpanded = false }
-                                    )
-                                }
-                                loginKeys.forEach { key ->
-                                    DropdownMenuItem(
-                                        text = { Text(key.name) },
+                                        text = { Text(stringResource(R.string.remote_key_manual_input)) },
                                         onClick = {
-                                            selectedKeyId = key.id
+                                            selectedKeyId = ""
                                             keyExpanded = false
                                         }
                                     )
+                                    loginKeys.forEach { key ->
+                                        DropdownMenuItem(
+                                            text = { Text(key.name) },
+                                            onClick = {
+                                                selectedKeyId = key.id
+                                                keyExpanded = false
+                                            }
+                                        )
+                                    }
                                 }
                             }
+                        }
+                        if (selectedSavedKey == null) {
+                            AppTextField(
+                                value = keyContent,
+                                onValueChange = { keyContent = it },
+                                label = stringResource(R.string.remote_key_content_label),
+                                placeholder = stringResource(R.string.remote_key_content_placeholder),
+                                singleLine = false,
+                                minLines = 5,
+                                maxLines = 10,
+                                isError = keyContentInvalid,
+                                supportingText = if (keyContentInvalid) {
+                                    { Text(stringResource(R.string.ssh_login_key_paste_invalid)) }
+                                } else null,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            AppTextField(
+                                value = keyPassphrase,
+                                onValueChange = { keyPassphrase = it },
+                                label = stringResource(R.string.remote_key_passphrase),
+                                singleLine = true,
+                                visualTransformation = if (keyPassphraseVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    val image = if (keyPassphraseVisible) FeatherIcons.Eye else FeatherIcons.EyeOff
+                                    IconButton(onClick = { keyPassphraseVisible = !keyPassphraseVisible }) {
+                                        Icon(image, stringResource(R.string.remote_toggle_password), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     } else {
                         SheetOutlinedTextField(
@@ -391,8 +453,8 @@ fun AddRemoteConnectionDialog(
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        enabled = !isTesting && host.isNotBlank() && username.isNotBlank() &&
-                            (protocol == RemoteProtocol.FTP || authMethod == 0 || selectedKeyId.isNotEmpty())
+                        enabled = !isTesting && !isSaving && host.isNotBlank() && username.isNotBlank() &&
+                            (protocol == RemoteProtocol.FTP || authMethod == 0 || keyReady)
                     ) {
                         if (isTesting) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -406,10 +468,18 @@ fun AddRemoteConnectionDialog(
 
             SheetSaveButton(
                 text = stringResource(if (initialConnection != null) R.string.common_save else R.string.common_add),
-                enabled = name.isNotBlank() && host.isNotBlank() && username.isNotBlank() &&
-                    (protocol == RemoteProtocol.FTP || authMethod == 0 || selectedKeyId.isNotEmpty()),
+                enabled = !isSaving && name.isNotBlank() && host.isNotBlank() && username.isNotBlank() &&
+                    (protocol == RemoteProtocol.FTP || authMethod == 0 || keyReady),
+                loading = isSaving,
                 onClick = {
-                    onAdd(name, host, port, username, currentAuth, protocol)
+                    isSaving = true
+                    onAdd(name, host, port, username, currentAuth, protocol) { closeDialog, message ->
+                        isSaving = false
+                        if (!message.isNullOrBlank()) {
+                            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                        if (closeDialog) onDismiss()
+                    }
                 }
             )
 
@@ -422,13 +492,8 @@ fun AddRemoteConnectionDialog(
                     fingerprint = pending.fingerprint,
                     changed = pending.changed,
                     onConfirm = {
+                        // ViewModel 保存指纹后会自动重试刚才的测试/保存请求，结果通过原回调返回。
                         onConfirmHostKey()
-                        // 确认后立即重测：指纹已保存，此次应直接连通
-                        isTesting = true
-                        onTestConnection(host, port, username, currentAuth, protocol) { success, msg ->
-                            isTesting = false
-                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
-                        }
                     },
                     onReject = {
                         onRejectHostKey()

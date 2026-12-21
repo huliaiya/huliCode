@@ -375,15 +375,17 @@ fun RemoteServerScreen(
             pendingHostKey = uiState.pendingHostKey,
             onConfirmHostKey = { viewModel.confirmHostKey() },
             onRejectHostKey = { viewModel.rejectHostKey() },
-            onDismiss = { showAddConnectionDialog = false },
-            onAdd = { name, host, port, username, auth, protocol ->
+            onDismiss = {
+                viewModel.cancelPendingConnectionTest()
+                showAddConnectionDialog = false
+            },
+            onAdd = { name, host, port, username, auth, protocol, onResult ->
                 val editing = connectionToEdit
                 if (editing != null) {
-                    viewModel.updateConnection(editing.id, name, host, port, username, auth, protocol)
+                    viewModel.updateConnection(editing.id, name, host, port, username, auth, protocol, onResult)
                 } else {
-                    viewModel.addConnection(name, host, port, username, auth, protocol)
+                    viewModel.addConnection(name, host, port, username, auth, protocol, onResult)
                 }
-                showAddConnectionDialog = false
             },
             onTestConnection = { host, port, username, auth, protocol, onResult ->
                 viewModel.testConnection(host, port, username, auth, protocol, onResult)

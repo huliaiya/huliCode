@@ -43,7 +43,11 @@
     <string name="tool_subagent_tier_unavailable">请求的「%1$s」档未配置或对应提供商不可用，该子代理将继承当前会话模型。</string>
     <string name="tool_subagent_provider_unresolved">该子代理定义里的 provider「%1$s」未找到（未配置或名称不符），本次将用父会话提供商搭配定义模型「%2$s」，该组合可能无法调用。</string>
     <!-- 子代理模型档位 -->
+    <string name="settings_subagent_settings">子代理设置</string>
     <string name="settings_subagent_tiers_header">子代理模型档位</string>
+    <string name="settings_subagent_tiers_desc">定义 AI 派发子代理时可选用的轻量 / 均衡 / 强力档位；未配置的档位会降级或继承父会话模型。</string>
+    <string name="settings_subagent_runtime_header">并发与调度</string>
+    <string name="settings_subagent_settings_footer">大型项目、跨模块改动或耗时较长的任务，AI 会自动并行召唤多个子代理协同处理，并在最后汇总核验结果。</string>
     <string name="settings_subagent_tier_light">轻量</string>
     <string name="settings_subagent_tier_standard">均衡</string>
     <string name="settings_subagent_tier_strong">强力</string>
@@ -1918,9 +1922,9 @@
     <string name="perm_tool_add_sheet_desc_project">选择要在当前项目禁止的工具</string>
     <string name="perm_tool_add_sheet_empty">没有可添加的工具</string>
     <string name="tool_desc_bash">执行短时命令，等待结束后返回输出</string>
-    <string name="tool_desc_shizuku">以 adb shell 身份操作宿主 Android 系统</string>
-    <string name="tool_desc_root">以 root 权限操作宿主 Android 系统</string>
-    <string name="tool_desc_phone_control">通过无障碍服务读取界面并控制手机（点击、滑动、输入）</string>
+    <string name="tool_desc_shizuku">在宿主 Android 系统执行 am/pm/cmd/input 等命令（可启动 App、模拟按键、安装 APK、系统调试）</string>
+    <string name="tool_desc_root">以 root 权限操作宿主 Android 系统（含 pm install 安装 APK）</string>
+    <string name="tool_desc_phone_control">通过无障碍直接操作手机界面（打开 App、点击、输入、发消息等；普通手机操作不需要 QQ/微信桥接）</string>
     <string name="tool_desc_terminal">持久终端会话：构建、常驻服务与交互式任务</string>
     <string name="tool_desc_list">列出目录内容</string>
     <string name="tool_desc_search">搜索文本内容</string>
@@ -1932,8 +1936,8 @@
     <string name="tool_desc_websearch">联网搜索</string>
     <string name="tool_desc_webfetch">抓取网页内容</string>
     <string name="tool_desc_browser">内置浏览器页面自动化</string>
-    <string name="tool_desc_im_bridge_status">查看 QQ / 微信桥接状态</string>
-    <string name="tool_desc_im_bridge_send">向已绑定的 QQ / 微信对端发送消息</string>
+    <string name="tool_desc_im_bridge_status">查看 HuliCode 原生 QQ / 微信桥接状态（仅桥接功能；普通手机 QQ/微信操作请用 PhoneControl/Shizuku）</string>
+    <string name="tool_desc_im_bridge_send">向桥接会话绑定的 QQ / 微信对端推送消息（仅桥接功能；给普通联系人发消息请用 PhoneControl/Shizuku）</string>
     <string name="tool_desc_load_skill">加载技能正文</string>
     <string name="tool_desc_manage_mcp">安装、移除或列出 MCP server</string>
     <string name="tool_desc_ask_user_question">向用户提出结构化问题</string>
@@ -2065,6 +2069,12 @@
     <string name="remote_login_key">登录密钥</string>
     <string name="remote_select_key">选择密钥</string>
     <string name="remote_no_keys_hint">暂无密钥，请先到「SSH 主机密钥」页添加</string>
+    <string name="remote_key_manual_input">直接输入私钥</string>
+    <string name="remote_key_content_label">私钥内容（可直接粘贴）</string>
+    <string name="remote_key_content_placeholder">-----BEGIN OPENSSH PRIVATE KEY-----</string>
+    <string name="remote_key_import_failed">私钥导入失败，请检查私钥内容</string>
+    <string name="remote_connection_saved_sync_failed">连接已保存，但同步主机指纹失败：%1$s</string>
+    <string name="remote_host_key_rejected">已拒绝主机指纹，连接已保存但未同步指纹</string>
     <string name="remote_key_passphrase">口令（可选）</string>
     <string name="remote_toggle_password">切换密码可见性</string>
     <string name="remote_test_connection">测试连通性</string>

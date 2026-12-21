@@ -62,7 +62,9 @@ data class SubAgentEvent(
 @Singleton
 class SubAgentEventBus @Inject constructor() {
 
-    private val _events = MutableSharedFlow<SubAgentEvent>(extraBufferCapacity = 64)
+    // 批量派发多个子代理时事件会在短时间内集中涌入，缓冲容量需覆盖最大并发上限，
+    // 否则 tryEmit 失败会丢掉 SPAWNED，导致子代理会话已创建却永不启动。
+    private val _events = MutableSharedFlow<SubAgentEvent>(extraBufferCapacity = 256)
     val events: SharedFlow<SubAgentEvent> = _events.asSharedFlow()
 
     private val slotLock = Any()

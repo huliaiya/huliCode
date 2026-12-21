@@ -209,6 +209,13 @@ internal fun SettingsMenu(
             )
             SettingsDivider()
             SettingsRow(
+                icon = FeatherIcons.Sliders,
+                iconKey = "settings.subAgentSettings",
+                title = stringResource(SettingsSection.SubAgentSettings.titleRes),
+                onClick = { onOpen(SettingsSection.SubAgentSettings) }
+            )
+            SettingsDivider()
+            SettingsRow(
                 icon = FeatherIcons.Package,
                 iconKey = "settings.plugins",
                 title = stringResource(SettingsSection.Plugins.titleRes),

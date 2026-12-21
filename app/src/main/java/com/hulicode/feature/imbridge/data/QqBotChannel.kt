@@ -201,11 +201,17 @@ class QqBotChannel(
             val item = raw.optJSONObject(i) ?: continue
             val url = item.optString("url").takeIf { it.isNotBlank() } ?: continue
             val contentType = item.optString("content_type").ifBlank { item.optString("contentType") }.lowercase()
-            val isImage = contentType.contains("image")
-            val name = item.optString("filename").takeIf { it.isNotBlank() }
-                ?: if (isImage) "image-${System.currentTimeMillis()}.png" else "file-${System.currentTimeMillis()}"
+            val name = item.optString("filename").takeIf { it.isNotBlank() } ?: run {
+                val guessed = attachmentKindFor("", contentType)
+                when (guessed) {
+                    AttachmentKind.IMAGE -> "image-${System.currentTimeMillis()}.png"
+                    AttachmentKind.VIDEO -> "video-${System.currentTimeMillis()}.mp4"
+                    AttachmentKind.FILE -> "file-${System.currentTimeMillis()}"
+                }
+            }
+            val kind = attachmentKindFor(name, contentType)
             list += InboundAttachment(
-                kind = if (isImage) AttachmentKind.IMAGE else AttachmentKind.FILE,
+                kind = kind,
                 name = name,
                 url = url,
                 size = item.optLong("size", 0L)
@@ -308,8 +314,13 @@ class QqBotChannel(
         msgId: String? = null
     ) {
         val tokenValue = ensureToken()
+        val fileType = when (kind) {
+            AttachmentKind.IMAGE -> 1
+            AttachmentKind.VIDEO -> 2
+            AttachmentKind.FILE -> 4
+        }
         val uploadBody = JSONObject()
-            .put("file_type", if (kind == AttachmentKind.IMAGE) 1 else 4)
+            .put("file_type", fileType)
             .put("file_name", name)
             .put("file_data", Base64.getEncoder().encodeToString(bytes))
             .put("srv_send_msg", false)

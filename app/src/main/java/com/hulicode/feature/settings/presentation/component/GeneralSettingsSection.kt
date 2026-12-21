@@ -39,9 +39,7 @@ import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.feature.settings.data.repository.MAX_RETRY_DELAY_SEC
 import com.hulicode.feature.settings.data.repository.MAX_SFTP_CHANNEL_LIMIT
-import com.hulicode.feature.settings.data.repository.MAX_SUBAGENT_MAX_RUNNING
 import com.hulicode.feature.settings.data.repository.MIN_SFTP_CHANNEL_LIMIT
-import com.hulicode.feature.settings.data.repository.MIN_SUBAGENT_MAX_RUNNING
 import com.hulicode.feature.settings.domain.model.DefaultSessionMode
 import com.hulicode.feature.settings.domain.model.StartupSessionMode
 import compose.icons.FeatherIcons
@@ -74,8 +72,6 @@ internal fun GeneralSettingsSection(
     onSetRetryMaxDelaySec: (Int) -> Unit,
     sftpChannelLimit: Int,
     onSetSftpChannelLimit: (Int) -> Unit,
-    subagentMaxRunning: Int,
-    onSetSubagentMaxRunning: (Int) -> Unit,
     enterToSend: Boolean,
     onToggleEnterToSend: (Boolean) -> Unit,
     autoExpandReasoning: Boolean,
@@ -102,7 +98,6 @@ internal fun GeneralSettingsSection(
     var editingRetryMaxDelay by remember { mutableStateOf(false) }
     var editingGitHubMirror by remember { mutableStateOf(false) }
     var editingSftpChannelLimit by remember { mutableStateOf(false) }
-    var editingSubagentMaxRunning by remember { mutableStateOf(false) }
     var editingCompactionThreshold by remember { mutableStateOf(false) }
     var editingSendFileMaxSize by remember { mutableStateOf(false) }
     var editingGoalMaxTurns by remember { mutableStateOf(false) }
@@ -342,20 +337,6 @@ internal fun GeneralSettingsSection(
                     )
                 }
             )
-            SettingsDivider()
-            SettingsRow(
-                icon = null,
-                title = stringResource(R.string.settings_subagent_max_running),
-                subtitle = stringResource(R.string.settings_subagent_max_running_desc),
-                onClick = { editingSubagentMaxRunning = true },
-                trailing = {
-                    Text(
-                        text = stringResource(R.string.settings_subagent_max_running_value, subagentMaxRunning),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.semanticColors.subtleText
-                    )
-                }
-            )
         }
 
         SettingsGroupHeader(text = stringResource(R.string.settings_general_goal))
@@ -513,21 +494,6 @@ internal fun GeneralSettingsSection(
         )
     }
 
-    if (editingSubagentMaxRunning) {
-        NumberInputDialog(
-            title = stringResource(R.string.settings_subagent_max_running),
-            initialValue = subagentMaxRunning,
-            hint = stringResource(R.string.settings_subagent_max_running_input_hint),
-            minValue = MIN_SUBAGENT_MAX_RUNNING,
-            maxValue = MAX_SUBAGENT_MAX_RUNNING,
-            onConfirm = {
-                onSetSubagentMaxRunning(it)
-                editingSubagentMaxRunning = false
-            },
-            onDismiss = { editingSubagentMaxRunning = false }
-        )
-    }
-
     if (editingCompactionThreshold) {
         NumberInputDialog(
             title = stringResource(R.string.settings_compaction_threshold),
@@ -602,7 +568,7 @@ private fun delayLabel(sec: Int): String =
  * 数值输入弹窗：只接受非负整数，留空或填 0 按 0 处理（由调用方决定 0 的语义）。
  */
 @Composable
-private fun NumberInputDialog(
+internal fun NumberInputDialog(
     title: String,
     initialValue: Int,
     hint: String,

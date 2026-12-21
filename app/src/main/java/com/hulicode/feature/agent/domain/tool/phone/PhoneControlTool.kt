@@ -37,9 +37,10 @@ class PhoneControlTool @Inject constructor(
     override val name = "PhoneControl"
 
     override val description =
-        "通过无障碍服务控制手机：dump 读取当前界面节点树；tap/click/longClick/swipe 执行点击、长按、滑动；" +
+        "通过无障碍服务直接控制手机界面：dump 读取当前界面节点树；tap/click/longClick/swipe 执行点击、长按、滑动；" +
             "inputText 向输入框输入文本；globalAction 执行返回/主页/最近任务等系统动作。" +
-            "需在「设置 → 软件权限 → 无障碍服务」中开启；默认每次调用需用户确认，不可记忆。建议先 dump 查看界面再操作。"
+            "打开 QQ/微信等 App、给联系人发消息、点击/输入等手机界面操作应直接使用本工具，不要先检查 QQ/微信桥接（ImBridge*）。" +
+            "需在「设置 → 软件权限 → 无障碍服务」中开启；BUILD 模式每次调用需用户确认、不可记忆，AUTO 模式自动放行。建议先 dump 查看界面再操作。"
 
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.CONTROL_DEVICE)

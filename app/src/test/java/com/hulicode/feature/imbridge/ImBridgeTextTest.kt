@@ -1,8 +1,11 @@
 package com.hulicode.feature.imbridge
 
+import com.hulicode.feature.imbridge.data.attachmentKindFor
+import com.hulicode.feature.imbridge.data.buildAttachmentPrompt
 import com.hulicode.feature.imbridge.data.cutAtBoundary
 import com.hulicode.feature.imbridge.data.splitForIm
 import com.hulicode.feature.imbridge.data.toPlainText
+import com.hulicode.feature.imbridge.domain.AttachmentKind
 import com.hulicode.feature.imbridge.domain.BridgeConfig
 import com.hulicode.feature.imbridge.domain.ChannelAccount
 import com.hulicode.feature.imbridge.domain.ChannelKind
@@ -49,6 +52,16 @@ class ImBridgeTextTest {
         assertTrue(chunks.all { it.length <= 200 })
         assertEquals(text, chunks.joinToString("\n"))
         assertEquals("第一句。", cutAtBoundary("第一句。第二句。", 1))
+    }
+
+    @Test
+    fun attachmentKindsAndPromptLabels() {
+        assertEquals(AttachmentKind.IMAGE, attachmentKindFor("photo.png"))
+        assertEquals(AttachmentKind.VIDEO, attachmentKindFor("clip.mp4"))
+        assertEquals(AttachmentKind.VIDEO, attachmentKindFor("blob", "video/mp4"))
+        assertEquals(AttachmentKind.FILE, attachmentKindFor("doc.pdf", "application/pdf"))
+        val prompt = buildAttachmentPrompt("看看", listOf(Triple("inbox/a.mp4", AttachmentKind.VIDEO, "a.mp4")))
+        assertTrue(prompt.contains("视频 a.mp4"))
     }
 
     @Test

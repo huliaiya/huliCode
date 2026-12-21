@@ -321,7 +321,7 @@ class RemoteSshConnection @Inject constructor(
             when (val auth = config.auth) {
                 is RemoteAuth.Password -> authPassword(config.username, auth.password)
                 is RemoteAuth.PrivateKey -> {
-                    val pem = privateKeyStore.readPem(auth.privateKeyPath)
+                    val pem = auth.pemContent?.takeIf { it.isNotBlank() } ?: privateKeyStore.readPem(auth.privateKeyPath)
                     val passwordFinder = auth.passphrase?.let { PasswordUtils.createOneOff(it.toCharArray()) }
                     authPublickey(config.username, loadKeys(pem, null, passwordFinder))
                 }

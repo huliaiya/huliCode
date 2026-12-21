@@ -83,10 +83,29 @@ fun uniqueAttachmentName(name: String): String {
     return if (dot <= 0) "$name-$stamp" else "${name.substring(0, dot)}-$stamp${name.substring(dot)}"
 }
 
+private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif")
+private val VIDEO_EXTENSIONS = setOf("mp4", "mov", "m4v", "3gp", "webm", "mkv", "avi", "flv", "ts")
+
+/** 根据文件名与 MIME 判断附件类型；未知类型按文件发送。 */
+fun attachmentKindFor(name: String, mimeType: String? = null): AttachmentKind {
+    val mime = mimeType.orEmpty().lowercase()
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when {
+        mime.startsWith("image/") || ext in IMAGE_EXTENSIONS -> AttachmentKind.IMAGE
+        mime.startsWith("video/") || ext in VIDEO_EXTENSIONS -> AttachmentKind.VIDEO
+        else -> AttachmentKind.FILE
+    }
+}
+
 fun buildAttachmentPrompt(text: String, saved: List<Triple<String, AttachmentKind, String>>): String {
     if (saved.isEmpty()) return text
     val lines = saved.map { (relPath, kind, name) ->
-        if (kind == AttachmentKind.IMAGE) "@$relPath（图片 $name）" else "@$relPath（文件 $name）"
+        val label = when (kind) {
+            AttachmentKind.IMAGE -> "图片"
+            AttachmentKind.VIDEO -> "视频"
+            AttachmentKind.FILE -> "文件"
+        }
+        "@$relPath（$label $name）"
     }
     val intro = text.trim().ifEmpty { "看一下我发的内容" }
     return "$intro\n\n${lines.joinToString("\n")}"
