@@ -118,6 +118,10 @@ class PluginIndexClientDownloadCancellationTest {
             assertTrue("The streamed download should still be active", download.isActive)
             download.cancelAndJoin()
             assertTrue(requestChecked.await(10, TimeUnit.SECONDS))
+            val disconnectedDeadline = System.currentTimeMillis() + 5_000
+            while (!disconnected.get() && System.currentTimeMillis() < disconnectedDeadline) {
+                Thread.sleep(20)
+            }
             assertTrue("Cancellation should close the download socket", disconnected.get())
             assertTrue("The local server should handle the request", !serverFailure.get())
         } finally {
