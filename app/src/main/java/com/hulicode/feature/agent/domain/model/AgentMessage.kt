@@ -91,7 +91,9 @@ data class AgentContext(
      */
     val agentDefinition: AgentDefinition? = null,
     val turn: WorkflowTurnContext? = null,
-    val browserWorkspaceToken: BrowserWorkspaceToken? = null
+    val browserWorkspaceToken: BrowserWorkspaceToken? = null,
+    /** 非空时直接作为系统提示词，用于群聊等不经过子代理定义模板的独立角色。 */
+    val systemPromptOverride: String? = null
 ) {
     /**
      * 工具授权判定用的有效模式：goal 自主循环激活期间按 AUTO 放行（保留灾难性安全防护），

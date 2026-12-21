@@ -1,0 +1,742 @@
+package com.hulicode.feature.groupchat.presentation
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hulicode.R
+import com.hulicode.core.theme.Spacing
+import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.AppTextField
+import com.hulicode.core.ui.MarkdownContent
+import com.hulicode.core.ui.MarkdownRenderCache
+import com.hulicode.feature.groupchat.domain.GroupAgentProfile
+import com.hulicode.feature.groupchat.domain.GroupChat
+import com.hulicode.feature.groupchat.domain.GroupChatMessage
+import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
+import com.hulicode.feature.groupchat.domain.GroupMessageRole
+import compose.icons.FeatherIcons
+import compose.icons.feathericons.ArrowLeft
+import compose.icons.feathericons.ArrowUp
+import compose.icons.feathericons.Plus
+import compose.icons.feathericons.Settings
+import compose.icons.feathericons.Square
+import compose.icons.feathericons.Users
+import java.util.UUID
+
+@Composable
+internal fun GroupChatRoute(
+    onNavigateBack: () -> Unit,
+    viewModel: GroupChatViewModel = hiltViewModel()
+) {
+    GroupChatScreen(viewModel = viewModel, onNavigateBack = onNavigateBack)
+}
+
+@Composable
+internal fun GroupChatScreen(
+    viewModel: GroupChatViewModel,
+    onNavigateBack: () -> Unit
+) {
+    val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
+    val selectedGroupId by viewModel.selectedGroupId.collectAsStateWithLifecycle()
+    val busy by viewModel.busy.collectAsStateWithLifecycle()
+    val streaming by viewModel.streaming.collectAsStateWithLifecycle()
+    val inputText by viewModel.inputText.collectAsStateWithLifecycle()
+    val skills by viewModel.skills.collectAsStateWithLifecycle()
+    val providers by viewModel.providers.collectAsStateWithLifecycle()
+    val message by viewModel.message.collectAsStateWithLifecycle()
+    val selectedGroup = snapshot.groups.firstOrNull { it.id == selectedGroupId }
+    val context = LocalContext.current
+
+    var editingGroup by remember { mutableStateOf<GroupChat?>(null) }
+    var showAddMemberSheet by remember { mutableStateOf(false) }
+    var showAgentEditor by remember { mutableStateOf(false) }
+    var agentToEdit by remember { mutableStateOf<GroupAgentProfile?>(null) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshSkills()
+        viewModel.refreshProviders()
+    }
+    LaunchedEffect(message) {
+        message?.let {
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            viewModel.clearMessage()
+        }
+    }
+    LaunchedEffect(snapshot.groups, selectedGroupId) {
+        if (selectedGroupId != null && selectedGroup == null && snapshot.groups.isNotEmpty()) {
+            viewModel.selectGroup(null)
+        }
+    }
+    BackHandler(enabled = selectedGroup != null) {
+        viewModel.selectGroup(null)
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            if (selectedGroup != null) {
+                GroupChatTopBar(
+                    title = selectedGroup.name,
+                    subtitle = stringResource(R.string.group_chat_member_count, selectedGroup.memberIds.size),
+                    onBack = { viewModel.selectGroup(null) },
+                    actions = {
+                        IconButton(onClick = { showAddMemberSheet = true }) {
+                            Icon(
+                                imageVector = FeatherIcons.Users,
+                                contentDescription = stringResource(R.string.group_chat_add_member),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { editingGroup = selectedGroup }) {
+                            Icon(
+                                imageVector = FeatherIcons.Settings,
+                                contentDescription = stringResource(R.string.group_chat_group_settings),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                )
+            } else {
+                GroupChatTopBar(
+                    title = stringResource(R.string.group_chat_title),
+                    subtitle = stringResource(R.string.group_chat_list_subtitle),
+                    onBack = onNavigateBack,
+                    actions = {
+                        IconButton(onClick = { editingGroup = newGroupDraft(snapshot) }) {
+                            Icon(
+                                imageVector = FeatherIcons.Plus,
+                                contentDescription = stringResource(R.string.group_chat_new_group),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                )
+            }
+        }
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            if (selectedGroup == null) {
+                GroupChatList(
+                    snapshot = snapshot,
+                    onOpenGroup = { viewModel.selectGroup(it.id) },
+                    onCreateGroup = { editingGroup = newGroupDraft(snapshot) }
+                )
+            } else {
+                GroupChatConversation(
+                    group = selectedGroup,
+                    snapshot = snapshot,
+                    streaming = streaming.values.toList(),
+                    busy = busy,
+                    inputText = inputText,
+                    onInputChange = viewModel::updateInput,
+                    onMention = viewModel::appendMention,
+                    onSend = viewModel::sendMessage,
+                    onStop = viewModel::stop
+                )
+            }
+        }
+    }
+
+    editingGroup?.let { group ->
+        GroupEditorSheet(
+            group = group,
+            isNew = snapshot.groups.none { it.id == group.id },
+            agents = snapshot.agents,
+            onGroupChange = { editingGroup = it },
+            onDismiss = { editingGroup = null },
+            onSave = {
+                viewModel.saveGroup(group) { editingGroup = null }
+            },
+            onDelete = {
+                viewModel.deleteGroup(group.id)
+                editingGroup = null
+            },
+            onEditAgent = {
+                agentToEdit = it
+                showAgentEditor = true
+            },
+            onCreateAgent = {
+                agentToEdit = null
+                showAgentEditor = true
+            }
+        )
+    }
+
+    if (showAddMemberSheet) {
+        selectedGroup?.let { group ->
+            GroupAddMemberSheet(
+                group = group,
+                agents = snapshot.agents,
+                onAdd = { agent -> viewModel.addMemberToGroup(group.id, agent.id) },
+                onDismiss = { showAddMemberSheet = false }
+            )
+        }
+    }
+
+    if (showAgentEditor) {
+        AgentEditorSheet(
+            initial = agentToEdit,
+            skills = skills,
+            providers = providers,
+            onDismiss = {
+                showAgentEditor = false
+                agentToEdit = null
+            },
+            onSave = { profile ->
+                viewModel.saveAgent(profile) { saved ->
+                    editingGroup?.let { draft ->
+                        if (saved.id !in draft.memberIds) {
+                            editingGroup = draft.copy(
+                                memberIds = draft.memberIds + saved.id,
+                                commanderId = draft.commanderId.ifBlank { saved.id }
+                            )
+                        }
+                    }
+                    showAgentEditor = false
+                    agentToEdit = null
+                }
+            },
+            onDelete = if (agentToEdit != null && agentToEdit?.builtin == false) {
+                { profile ->
+                    viewModel.deleteAgent(profile.id)
+                    showAgentEditor = false
+                    agentToEdit = null
+                }
+            } else null
+        )
+    }
+}
+
+private fun newGroupDraft(snapshot: GroupChatSnapshot): GroupChat {
+    val builtins = snapshot.agents.filter { it.builtin }
+    val memberIds = builtins.take(4).map { it.id }
+    val now = System.currentTimeMillis()
+    return GroupChat(
+        id = UUID.randomUUID().toString(),
+        name = "",
+        avatar = "👥",
+        commanderId = builtins.firstOrNull()?.id.orEmpty(),
+        memberIds = memberIds,
+        createdAt = now,
+        updatedAt = now
+    )
+}
+
+@Composable
+private fun GroupChatTopBar(
+    title: String,
+    subtitle: String?,
+    onBack: () -> Unit,
+    actions: @Composable () -> Unit
+) {
+    Surface(color = MaterialTheme.colorScheme.background) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = Spacing.sm, vertical = Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = FeatherIcons.ArrowLeft,
+                    contentDescription = stringResource(R.string.common_back),
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            actions()
+        }
+    }
+}
+
+@Composable
+private fun GroupChatList(
+    snapshot: GroupChatSnapshot,
+    onOpenGroup: (GroupChat) -> Unit,
+    onCreateGroup: () -> Unit
+) {
+    val groups = remember(snapshot.groups) { snapshot.groups.sortedByDescending { it.updatedAt } }
+    if (groups.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = stringResource(R.string.group_chat_no_groups),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.padding(top = Spacing.xs))
+                Surface(
+                    onClick = onCreateGroup,
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        text = stringResource(R.string.group_chat_new_group),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm)
+                    )
+                }
+            }
+        }
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = Spacing.lg,
+            end = Spacing.lg,
+            top = Spacing.sm,
+            bottom = Spacing.xl
+        ),
+        verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+    ) {
+        items(groups, key = { it.id }) { group ->
+            val lastMessage = snapshot.messages[group.id]?.lastOrNull()
+            val members = group.memberIds.mapNotNull { id -> snapshot.agents.firstOrNull { it.id == id } }
+            GroupChatCard(
+                group = group,
+                members = members,
+                lastMessage = lastMessage,
+                onClick = { onOpenGroup(group) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun GroupChatCard(
+    group: GroupChat,
+    members: List<GroupAgentProfile>,
+    lastMessage: GroupChatMessage?,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.semanticColors.cardSurface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(Spacing.md),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            GroupAvatar(group.avatar, group.colorArgb, size = 48.dp)
+            Spacer(Modifier.width(Spacing.md))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = group.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.padding(top = 2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    members.take(4).forEach { member ->
+                        Box(modifier = Modifier.padding(end = 2.dp)) {
+                            GroupAvatar(member.avatar, member.colorArgb, size = 18.dp)
+                        }
+                    }
+                    Spacer(Modifier.width(Spacing.xs))
+                    Text(
+                        text = stringResource(R.string.group_chat_member_count, group.memberIds.size),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (lastMessage != null) {
+                    Text(
+                        text = "${lastMessage.senderName.ifBlank { stringResource(R.string.group_chat_system) }}: ${lastMessage.content}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupChatConversation(
+    group: GroupChat,
+    snapshot: GroupChatSnapshot,
+    streaming: List<GroupAgentStreamingState>,
+    busy: Boolean,
+    inputText: String,
+    onInputChange: (String) -> Unit,
+    onMention: (String) -> Unit,
+    onSend: () -> Unit,
+    onStop: () -> Unit
+) {
+    val messages = snapshot.messages[group.id].orEmpty()
+    val members = group.memberIds.mapNotNull { id -> snapshot.agents.firstOrNull { it.id == id } }
+    val listState = rememberLazyListState()
+    val markdownCache = remember(group.id) { MarkdownRenderCache() }
+    val totalCount = messages.size + streaming.size
+    val streamingChars = streaming.sumOf { it.content.length }
+    LaunchedEffect(group.id, totalCount, streamingChars) {
+        if (totalCount > 0) listState.scrollToItem(totalCount - 1)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+    ) {
+        if (messages.isEmpty() && streaming.isEmpty()) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = stringResource(R.string.group_chat_no_messages),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(Spacing.md)
+            ) {
+                items(messages, key = { it.id }) { message ->
+                    GroupChatMessageRow(
+                        message = message,
+                        group = group,
+                        markdownCache = markdownCache
+                    )
+                }
+                items(streaming, key = { "streaming:${it.agentId}" }) { state ->
+                    GroupChatStreamingRow(state, group, markdownCache)
+                }
+            }
+        }
+
+        GroupChatInputBar(
+            members = members,
+            inputText = inputText,
+            busy = busy,
+            onInputChange = onInputChange,
+            onMention = onMention,
+            onSend = onSend,
+            onStop = onStop
+        )
+    }
+}
+
+@Composable
+private fun GroupChatMessageRow(
+    message: GroupChatMessage,
+    group: GroupChat,
+    markdownCache: MarkdownRenderCache
+) {
+    when (message.role) {
+        GroupMessageRole.SYSTEM -> {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = message.content,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        GroupMessageRole.USER -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier.widthIn(max = 300.dp)
+                ) {
+                    Text(
+                        text = message.senderName.ifBlank { stringResource(R.string.group_chat_you) },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.padding(top = 2.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = message.content,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm)
+                        )
+                    }
+                }
+            }
+        }
+        GroupMessageRole.AGENT -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) {
+                GroupAvatar(
+                    avatar = message.senderAvatar,
+                    colorArgb = message.senderColorArgb,
+                    size = 32.dp
+                )
+                Spacer(Modifier.width(Spacing.sm))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = message.senderName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (message.senderId != null && message.senderId == group.commanderId) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.group_chat_commander_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    Spacer(Modifier.padding(top = 2.dp))
+                    MarkdownContent(
+                        text = message.content,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        cache = markdownCache,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupChatStreamingRow(
+    state: GroupAgentStreamingState,
+    group: GroupChat,
+    markdownCache: MarkdownRenderCache
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
+    ) {
+        GroupAvatar(state.avatar, state.colorArgb, size = 32.dp)
+        Spacer(Modifier.width(Spacing.sm))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = state.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (state.agentId == group.commanderId) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.group_chat_commander_badge),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            val activityText = state.activity?.let {
+                stringResource(R.string.group_chat_using_tool, it)
+            }
+            if (state.content.isBlank()) {
+                Text(
+                    text = activityText ?: stringResource(R.string.group_chat_thinking),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            } else {
+                Spacer(Modifier.padding(top = 2.dp))
+                MarkdownContent(
+                    text = state.content,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    cache = markdownCache,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (activityText != null) {
+                    Text(
+                        text = activityText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupChatInputBar(
+    members: List<GroupAgentProfile>,
+    inputText: String,
+    busy: Boolean,
+    onInputChange: (String) -> Unit,
+    onMention: (String) -> Unit,
+    onSend: () -> Unit,
+    onStop: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MentionChip(
+                text = "@${stringResource(R.string.group_chat_mention_all)}",
+                onClick = { onMention(stringResource(R.string.group_chat_mention_all)) }
+            )
+            members.forEach { member ->
+                MentionChip(
+                    text = "@${member.name}",
+                    onClick = { onMention(member.name) }
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
+            AppTextField(
+                value = inputText,
+                onValueChange = onInputChange,
+                placeholder = stringResource(R.string.group_chat_input_placeholder),
+                modifier = Modifier.weight(1f),
+                singleLine = false,
+                maxLines = 4,
+                minLines = 1,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = {
+                        if (!busy && inputText.isNotBlank()) onSend()
+                    }
+                )
+            )
+            Surface(
+                onClick = { if (busy) onStop() else if (inputText.isNotBlank()) onSend() },
+                enabled = busy || inputText.isNotBlank(),
+                shape = CircleShape,
+                color = if (busy) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(44.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (busy) FeatherIcons.Square else FeatherIcons.ArrowUp,
+                        contentDescription = stringResource(
+                            if (busy) R.string.group_chat_stop else R.string.group_chat_send
+                        ),
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MentionChip(
+    text: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = Spacing.sm, vertical = 6.dp)
+        )
+    }
+}

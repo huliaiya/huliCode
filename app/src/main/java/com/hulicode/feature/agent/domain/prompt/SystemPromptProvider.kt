@@ -288,6 +288,7 @@ class SystemPromptProvider @Inject constructor(
     }
 
     fun build(agentContext: AgentContext): String {
+        agentContext.systemPromptOverride?.let { return it }
         agentContext.agentDefinition?.let { return buildForSubAgent(it, agentContext) }
 
         if (PromptFragmentResolver.isBuiltinDisabled(customDir)) {

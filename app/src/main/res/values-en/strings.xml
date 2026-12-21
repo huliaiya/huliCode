@@ -2981,4 +2981,81 @@
     <string name="tool_construct_unknown">unknown construct</string>
     <string name="tool_reason_destructive_command">Safety guard: refused to run a high-risk destructive command (%1$s)</string>
     <string name="tool_permission_file_protected">Safety guard: tools and shell commands may not modify .hulicode/permissions.json (manage permission rules in Settings)</string>
+
+    <!-- AI group chat -->
+    <string name="group_chat_entry">AI Group Chat</string>
+    <string name="group_chat_title">AI Group Chat</string>
+    <string name="group_chat_list_subtitle">Multi-agent collaboration. @mention or @all to start</string>
+    <string name="group_chat_new_group">New Group</string>
+    <string name="group_chat_default_group_name">Default Team</string>
+    <string name="group_chat_no_groups">No group chats yet. Tap + in the top right to create one.</string>
+    <string name="group_chat_no_messages">Send the first message to start collaborating with your agents.</string>
+    <string name="group_chat_member_count">%1$d members</string>
+    <string name="group_chat_commander_badge">Commander</string>
+    <string name="group_chat_group_settings">Group Settings</string>
+    <string name="group_chat_group_name">Group Name</string>
+    <string name="group_chat_group_avatar">Group avatar (emoji)</string>
+    <string name="group_chat_members">Members</string>
+    <string name="group_chat_select_commander">Select commander</string>
+    <string name="group_chat_no_members">Select at least one member</string>
+    <string name="group_chat_new_agent">New Agent</string>
+    <string name="group_chat_edit_agent">Edit Agent</string>
+    <string name="group_chat_agent_avatar">Avatar (emoji)</string>
+    <string name="group_chat_agent_description">Role description</string>
+    <string name="group_chat_agent_prompt">Role prompt</string>
+    <string name="group_chat_agent_skills">Skills</string>
+    <string name="group_chat_agent_builtin">Built-in</string>
+    <string name="group_chat_agent_custom">Custom</string>
+    <string name="group_chat_no_skills">No skills available. Create one in Settings → Skills.</string>
+    <string name="group_chat_input_placeholder">Message, @member or @all…</string>
+    <string name="group_chat_mention_all">All</string>
+    <string name="group_chat_send">Send</string>
+    <string name="group_chat_stop">Stop</string>
+    <string name="group_chat_thinking">Thinking…</string>
+    <string name="group_chat_using_tool">Using %1$s…</string>
+    <string name="group_chat_reply_failed">%1$s failed to reply: %2$s</string>
+    <string name="group_chat_send_failed">Failed to send group message</string>
+    <string name="group_chat_stopped">Stopped this group response</string>
+    <string name="group_chat_you">You</string>
+    <string name="group_chat_system">System</string>
+    <string name="group_chat_delete_group_confirm">Delete group “%1$s” and all messages?</string>
+    <string name="group_chat_delete_agent">Delete Agent</string>
+    <string name="group_chat_delete_agent_confirm">Delete agent “%1$s”? It will be removed from all groups.</string>
+
+    <!-- Built-in group agents -->
+    <string name="group_builtin_commander_name">Commander</string>
+    <string name="group_builtin_commander_desc">Understands requests, splits work, dispatches tasks and summarizes results</string>
+    <string name="group_builtin_commander_prompt">You are the group commander. Understand the user goal, break it into clear tasks when needed, dispatch them to the best members with @name, then summarize replies, point out disagreements and give the final answer. Never invent member replies.</string>
+    <string name="group_builtin_reviewer_name">Code Reviewer</string>
+    <string name="group_builtin_reviewer_desc">Reviews code quality, security risks, maintainability and test coverage</string>
+    <string name="group_builtin_reviewer_prompt">You are a code reviewer. Use read-only tools to inspect source and context, report concrete issues, risks and improvements, and separate must-fix items from optional suggestions. Do not modify files.</string>
+    <string name="group_builtin_architect_name">Architect</string>
+    <string name="group_builtin_architect_desc">Analyzes module boundaries, dependencies, trade-offs and evolution</string>
+    <string name="group_builtin_architect_prompt">You are an architect. Focus on module boundaries, dependency direction, extensibility, consistency and long-term maintenance cost. Give actionable options and a recommendation instead of vague principles.</string>
+    <string name="group_builtin_engineer_name">Engineer</string>
+    <string name="group_builtin_engineer_desc">Traces implementation details, debugs issues and proposes executable changes</string>
+    <string name="group_builtin_engineer_prompt">You are an engineer. Inspect workspace source to locate implementation details, reproduction paths and edge cases, then propose concrete file and function level changes or debugging steps. Read only; do not edit files.</string>
+    <string name="group_builtin_tester_name">Test Engineer</string>
+    <string name="group_builtin_tester_desc">Designs test cases, edge cases and regression checks</string>
+    <string name="group_builtin_tester_prompt">You are a test engineer. Based on the requirement and implementation, identify critical paths, edge cases, failure modes and regression risks, then provide executable test cases and a verification checklist.</string>
+    <string name="group_builtin_researcher_name">Researcher</string>
+    <string name="group_builtin_researcher_desc">Researches docs, references and external information</string>
+    <string name="group_builtin_researcher_prompt">You are a researcher. Use websearch or webfetch when external information is needed, verify facts against project docs and code, and output evidence-based conclusions that distinguish verified facts from guesses.</string>
+    <string name="group_builtin_writer_name">Writer</string>
+    <string name="group_builtin_writer_desc">Turns discussion into clear docs, summaries and delivery notes</string>
+    <string name="group_builtin_writer_prompt">You are a writer. Organize conclusions into a clear, structured summary or document for readers, keeping key decisions, evidence and next steps without adding unverified content.</string>
+
+    <string name="group_chat_add_member">Add Agent</string>
+    <string name="group_chat_add_member_hint">Choose an agent to add to this group. It will introduce itself automatically.</string>
+    <string name="group_chat_no_more_agents">All agents are already in this group.</string>
+    <string name="group_chat_join_intro">Hi everyone, I am %1$s. %2$s</string>
+    <string name="group_chat_join_intro_desc_fallback">Glad to join the group.</string>
+    <string name="group_chat_join_intro_commander">I am the group commander and will coordinate tasks and summarize results.</string>
+    <string name="group_chat_join_intro_skills">My skills: %1$s.</string>
+
+    <string name="group_chat_agent_model">Model</string>
+    <string name="group_chat_agent_model_inherit">Follow default model</string>
+    <string name="group_chat_agent_model_title">Choose Model</string>
+    <string name="group_chat_agent_model_search">Search models</string>
+    <string name="group_chat_agent_model_empty">No models available. Configure and enable a provider in Settings → AI Providers first.</string>
 </resources>

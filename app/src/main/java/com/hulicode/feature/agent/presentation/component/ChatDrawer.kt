@@ -78,6 +78,7 @@ import compose.icons.FeatherIcons
 import compose.icons.feathericons.Globe
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Settings
+import compose.icons.feathericons.Users
 import androidx.compose.ui.res.stringResource
 import com.hulicode.R
 import java.text.SimpleDateFormat
@@ -164,6 +165,7 @@ fun ChatDrawerContent(
     onUploadFiles: (String, List<Uri>) -> Unit = { _, _ -> },
     onUploadFolder: (String, Uri) -> Unit = { _, _ -> },
     onNavigateToBrowser: (() -> Unit)? = null,
+    onNavigateToGroupChat: (() -> Unit)? = null,
     onNavigateToSettings: () -> Unit,
     pluginEntries: List<PluginUiEntry> = emptyList(),
     pluginLanguageTag: String = "zh-CN",
@@ -390,6 +392,15 @@ fun ChatDrawerContent(
         }
 
         SettingsGroup {
+            if (onNavigateToGroupChat != null) {
+                SettingsRow(
+                    icon = FeatherIcons.Users,
+                    iconKey = "navigation.groupChat",
+                    title = stringResource(R.string.group_chat_entry),
+                    onClick = onNavigateToGroupChat
+                )
+                SettingsDivider()
+            }
             if (onNavigateToBrowser != null) {
                 SettingsRow(
                     icon = FeatherIcons.Globe,

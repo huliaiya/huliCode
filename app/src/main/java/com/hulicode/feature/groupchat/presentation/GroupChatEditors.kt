@@ -1,0 +1,774 @@
+package com.hulicode.feature.groupchat.presentation
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.hulicode.R
+import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AdaptiveModalBottomSheet
+import com.hulicode.core.ui.AppTextField
+import com.hulicode.core.ui.SettingsGroup
+import com.hulicode.core.ui.SettingsGroupHeader
+import com.hulicode.core.ui.SettingsRow
+import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.groupchat.domain.GroupAgentPalette
+import com.hulicode.feature.groupchat.domain.GroupAgentProfile
+import com.hulicode.feature.groupchat.domain.GroupChat
+import compose.icons.FeatherIcons
+import compose.icons.feathericons.Check
+import compose.icons.feathericons.ChevronRight
+import compose.icons.feathericons.Edit2
+import compose.icons.feathericons.Plus
+import compose.icons.feathericons.Trash2
+import java.util.UUID
+
+@Composable
+internal fun GroupAvatar(
+    avatar: String,
+    colorArgb: Int,
+    size: Dp = 40.dp,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Color(colorArgb).copy(alpha = 0.18f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = avatar.ifBlank { "🤖" },
+            fontSize = (size.value * 0.48f).sp,
+            maxLines = 1
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GroupEditorSheet(
+    group: GroupChat,
+    isNew: Boolean,
+    agents: List<GroupAgentProfile>,
+    onGroupChange: (GroupChat) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+    onDelete: () -> Unit,
+    onEditAgent: (GroupAgentProfile) -> Unit,
+    onCreateAgent: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var confirmDelete by remember { mutableStateOf(false) }
+    val selectedMembers = group.memberIds.mapNotNull { id -> agents.firstOrNull { it.id == id } }
+    val canSave = group.name.isNotBlank() && group.memberIds.isNotEmpty()
+
+    AdaptiveModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 640.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.lg)
+                .padding(bottom = Spacing.xl),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.group_chat_group_settings),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    enabled = canSave,
+                    onClick = onSave
+                ) {
+                    Text(stringResource(R.string.common_save))
+                }
+            }
+
+            AppTextField(
+                value = group.avatar,
+                onValueChange = { onGroupChange(group.copy(avatar = it.take(8))) },
+                label = stringResource(R.string.group_chat_group_avatar)
+            )
+            AppTextField(
+                value = group.name,
+                onValueChange = { onGroupChange(group.copy(name = it)) },
+                label = stringResource(R.string.group_chat_group_name)
+            )
+
+            SettingsGroupHeader(text = stringResource(R.string.group_chat_members))
+            agents.forEach { agent ->
+                val selected = agent.id in group.memberIds
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)
+                        .clickable {
+                            val nextMembers = if (selected) {
+                                group.memberIds.filterNot { it == agent.id }
+                            } else {
+                                group.memberIds + agent.id
+                            }
+                            val nextCommander = when {
+                                group.commanderId == agent.id && selected -> nextMembers.firstOrNull().orEmpty()
+                                group.commanderId.isBlank() && !selected -> agent.id
+                                else -> group.commanderId
+                            }
+                            onGroupChange(
+                                group.copy(
+                                    memberIds = nextMembers,
+                                    commanderId = nextCommander
+                                )
+                            )
+                        }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = selected,
+                        onCheckedChange = { checked ->
+                            val nextMembers = if (checked) {
+                                group.memberIds + agent.id
+                            } else {
+                                group.memberIds.filterNot { it == agent.id }
+                            }
+                            val nextCommander = when {
+                                group.commanderId == agent.id && !checked -> nextMembers.firstOrNull().orEmpty()
+                                group.commanderId.isBlank() && checked -> agent.id
+                                else -> group.commanderId
+                            }
+                            onGroupChange(group.copy(memberIds = nextMembers, commanderId = nextCommander))
+                        }
+                    )
+                    GroupAvatar(agent.avatar, agent.colorArgb, size = 34.dp)
+                    Spacer(Modifier.width(Spacing.sm))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = agent.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(
+                                    if (agent.builtin) R.string.group_chat_agent_builtin
+                                    else R.string.group_chat_agent_custom
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = agent.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { onEditAgent(agent) }) {
+                        Icon(
+                            imageVector = FeatherIcons.Edit2,
+                            contentDescription = stringResource(R.string.group_chat_edit_agent),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+            TextButton(onClick = onCreateAgent) {
+                Text(stringResource(R.string.group_chat_new_agent))
+            }
+
+            if (selectedMembers.isNotEmpty()) {
+                SettingsGroupHeader(text = stringResource(R.string.group_chat_select_commander))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                ) {
+                    selectedMembers.forEach { member ->
+                        FilterChip(
+                            selected = group.commanderId == member.id,
+                            onClick = { onGroupChange(group.copy(commanderId = member.id)) },
+                            label = {
+                                Text("${member.avatar} ${member.name}")
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (!isNew) {
+                TextButton(
+                    onClick = { confirmDelete = true },
+                    modifier = Modifier.padding(top = Spacing.sm)
+                ) {
+                    Icon(
+                        imageVector = FeatherIcons.Trash2,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(Spacing.xs))
+                    Text(
+                        text = stringResource(R.string.common_delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(stringResource(R.string.common_delete)) },
+            text = {
+                Text(stringResource(R.string.group_chat_delete_group_confirm, group.name))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        onDelete()
+                    }
+                ) {
+                    Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AgentEditorSheet(
+    initial: GroupAgentProfile?,
+    skills: List<GroupSkillOption>,
+    providers: List<AIProviderConfig>,
+    onDismiss: () -> Unit,
+    onSave: (GroupAgentProfile) -> Unit,
+    onDelete: ((GroupAgentProfile) -> Unit)? = null
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val key = initial?.id ?: "new"
+    var avatar by remember(key) { mutableStateOf(initial?.avatar ?: "🤖") }
+    var name by remember(key) { mutableStateOf(initial?.name ?: "") }
+    var description by remember(key) { mutableStateOf(initial?.description ?: "") }
+    var prompt by remember(key) { mutableStateOf(initial?.systemPrompt ?: "") }
+    var colorArgb by remember(key) { mutableStateOf(initial?.colorArgb ?: GroupAgentPalette.first()) }
+    var selectedSkills by remember(key) { mutableStateOf(initial?.skills.orEmpty()) }
+    var providerId by remember(key) { mutableStateOf(initial?.providerId.orEmpty()) }
+    var model by remember(key) { mutableStateOf(initial?.model.orEmpty()) }
+    var showModelSheet by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val builtin = initial?.builtin == true
+    val canSave = name.isNotBlank()
+    val modelLabel = if (providerId.isBlank() || model.isBlank()) {
+        stringResource(R.string.group_chat_agent_model_inherit)
+    } else {
+        val providerName = providers.firstOrNull { it.id == providerId }?.name ?: providerId
+        "$providerName / $model"
+    }
+
+    AdaptiveModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 640.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.lg)
+                .padding(bottom = Spacing.xl),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(
+                        if (initial == null) R.string.group_chat_new_agent
+                        else R.string.group_chat_edit_agent
+                    ),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    enabled = canSave,
+                    onClick = {
+                        val now = System.currentTimeMillis()
+                        val profile = (initial ?: GroupAgentProfile(
+                            id = UUID.randomUUID().toString(),
+                            name = ""
+                        )).copy(
+                            name = name.trim(),
+                            avatar = avatar.trim().ifBlank { "🤖" },
+                            colorArgb = colorArgb,
+                            description = description.trim(),
+                            systemPrompt = prompt.trim(),
+                            providerId = providerId.takeIf { it.isNotBlank() },
+                            model = model.takeIf { it.isNotBlank() },
+                            skills = selectedSkills.toList(),
+                            createdAt = initial?.createdAt?.takeIf { it > 0L } ?: now,
+                            updatedAt = now
+                        )
+                        onSave(profile)
+                    }
+                ) {
+                    Text(stringResource(R.string.common_save))
+                }
+            }
+
+            if (builtin) {
+                Text(
+                    text = stringResource(R.string.group_chat_agent_builtin),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GroupAvatar(avatar, colorArgb, size = 48.dp)
+                Spacer(Modifier.width(Spacing.sm))
+                AppTextField(
+                    value = avatar,
+                    onValueChange = { avatar = it.take(8) },
+                    label = stringResource(R.string.group_chat_agent_avatar),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+            ) {
+                GroupAgentPalette.forEach { color ->
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(color))
+                            .border(
+                                width = if (color == colorArgb) 2.dp else 1.dp,
+                                color = if (color == colorArgb) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.outlineVariant,
+                                shape = CircleShape
+                            )
+                            .clickable { colorArgb = color }
+                    )
+                }
+            }
+            AppTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = stringResource(R.string.common_name)
+            )
+            AppTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = stringResource(R.string.group_chat_agent_description)
+            )
+            AppTextField(
+                value = prompt,
+                onValueChange = { prompt = it },
+                label = stringResource(R.string.group_chat_agent_prompt),
+                singleLine = false,
+                maxLines = 6,
+                minLines = 3
+            )
+
+            SettingsGroupHeader(text = stringResource(R.string.group_chat_agent_model))
+            SettingsGroup {
+                SettingsRow(
+                    title = stringResource(R.string.group_chat_agent_model),
+                    subtitle = modelLabel,
+                    onClick = { showModelSheet = true },
+                    trailing = {
+                        Icon(
+                            imageVector = FeatherIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                )
+            }
+
+            SettingsGroupHeader(text = stringResource(R.string.group_chat_agent_skills))
+            if (skills.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.group_chat_no_skills),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                skills.forEach { skill ->
+                    val selected = skill.name in selectedSkills
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .clickable {
+                                selectedSkills = if (selected) selectedSkills - skill.name
+                                else selectedSkills + skill.name
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = selected,
+                            onCheckedChange = { checked ->
+                                selectedSkills = if (checked) selectedSkills + skill.name
+                                else selectedSkills - skill.name
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = skill.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (skill.description.isNotBlank()) {
+                                Text(
+                                    text = skill.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (initial != null && !builtin && onDelete != null) {
+                TextButton(
+                    onClick = { confirmDelete = true },
+                    modifier = Modifier.padding(top = Spacing.sm)
+                ) {
+                    Icon(
+                        imageVector = FeatherIcons.Trash2,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(Spacing.xs))
+                    Text(
+                        text = stringResource(R.string.group_chat_delete_agent),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+
+    if (confirmDelete && initial != null && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(stringResource(R.string.group_chat_delete_agent)) },
+            text = {
+                Text(stringResource(R.string.group_chat_delete_agent_confirm, initial.name))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        onDelete(initial)
+                    }
+                ) {
+                    Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
+    }
+
+    if (showModelSheet) {
+        GroupAgentModelSheet(
+            providers = providers,
+            currentProviderId = providerId,
+            currentModel = model,
+            onSelect = { selectedProviderId, selectedModel ->
+                providerId = selectedProviderId
+                model = selectedModel
+                showModelSheet = false
+            },
+            onClear = {
+                providerId = ""
+                model = ""
+                showModelSheet = false
+            },
+            onDismiss = { showModelSheet = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GroupAgentModelSheet(
+    providers: List<AIProviderConfig>,
+    currentProviderId: String,
+    currentModel: String,
+    onSelect: (String, String) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by remember { mutableStateOf("") }
+    val q = query.trim().lowercase()
+    val sections = providers.filter { it.isEnabled }.mapNotNull { provider ->
+        val models = (provider.models.ifEmpty { listOf(provider.defaultModel) } + listOf(provider.selectedModel, provider.effectiveModel))
+            .filter { it.isNotBlank() }
+            .distinct()
+            .filter { model ->
+                q.isEmpty() || model.lowercase().contains(q) || provider.name.lowercase().contains(q)
+            }
+        if (models.isEmpty()) null else provider to models
+    }
+    AdaptiveModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.lg)
+                .padding(bottom = Spacing.xl),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.group_chat_agent_model_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (currentProviderId.isNotBlank() || currentModel.isNotBlank()) {
+                    TextButton(onClick = onClear) {
+                        Text(stringResource(R.string.group_chat_agent_model_inherit))
+                    }
+                }
+            }
+            AppTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = stringResource(R.string.group_chat_agent_model_search)
+            )
+            if (sections.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.group_chat_agent_model_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = Spacing.md)
+                )
+            } else {
+                sections.forEach { (provider, models) ->
+                    Text(
+                        text = provider.name,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = Spacing.sm)
+                    )
+                    models.forEach { model ->
+                        val selected = provider.id == currentProviderId && model == currentModel
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.medium)
+                                .clickable { onSelect(provider.id, model) }
+                                .padding(horizontal = Spacing.sm, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = model,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (selected) {
+                                Icon(
+                                    imageVector = FeatherIcons.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GroupAddMemberSheet(
+    group: GroupChat,
+    agents: List<GroupAgentProfile>,
+    onAdd: (GroupAgentProfile) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val available = agents.filterNot { it.id in group.memberIds }
+    AdaptiveModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.lg)
+                .padding(bottom = Spacing.xl),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
+            Text(
+                text = stringResource(R.string.group_chat_add_member),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = stringResource(R.string.group_chat_add_member_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (available.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.group_chat_no_more_agents),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = Spacing.md)
+                )
+            } else {
+                available.forEach { agent ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .clickable { onAdd(agent) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GroupAvatar(agent.avatar, agent.colorArgb, size = 36.dp)
+                        Spacer(Modifier.width(Spacing.sm))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = agent.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(
+                                        if (agent.builtin) R.string.group_chat_agent_builtin
+                                        else R.string.group_chat_agent_custom
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (agent.description.isNotBlank()) {
+                                Text(
+                                    text = agent.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = FeatherIcons.Plus,
+                            contentDescription = stringResource(R.string.group_chat_add_member),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

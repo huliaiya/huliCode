@@ -59,6 +59,7 @@ internal fun ChatDrawerBody(
     workspaceNavigation: WorkspaceNavigationStateHolder,
     revealChatOnPhone: () -> Unit,
     openWorkbench: (WorkbenchPaneKind) -> Unit,
+    openGroupChat: () -> Unit,
     openFile: (String, Int) -> Unit,
     imageViewerState: ImageViewerState,
     drawerFilesRequest: Int?,
@@ -251,6 +252,10 @@ internal fun ChatDrawerBody(
             },
             onNavigateToBrowser = {
                 openWorkbench(WorkbenchPaneKind.BROWSER)
+                if (modalDrawerOpen) scope.launch { drawerState.close() }
+            },
+            onNavigateToGroupChat = {
+                openGroupChat()
                 if (modalDrawerOpen) scope.launch { drawerState.close() }
             },
             onNavigateToSettings = {

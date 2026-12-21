@@ -1,0 +1,206 @@
+package com.hulicode.feature.groupchat.data
+
+import android.content.Context
+import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.groupchat.domain.GroupAgentProfile
+import com.hulicode.feature.groupchat.domain.GroupChat
+import com.hulicode.feature.groupchat.domain.GroupChatMessage
+import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+
+/**
+ * 群聊数据仓库：智能体、群聊与消息统一落在 App 私有目录的 JSON 文件中。
+ * 流式增量只存在 ViewModel 内存里，最终消息才写入仓库，避免流式逐字落盘。
+ */
+@Singleton
+class GroupChatRepository @Inject constructor(
+    @param:ApplicationContext private val context: Context
+) {
+    private companion object {
+        const val TAG = "GroupChatRepository"
+        const val DIR_NAME = "group_chat"
+        const val FILE_NAME = "state.json"
+    }
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+    private val mutex = Mutex()
+    private val file = File(File(context.filesDir, DIR_NAME), FILE_NAME)
+
+    private val _snapshot = MutableStateFlow(GroupChatSnapshot())
+    val snapshot: StateFlow<GroupChatSnapshot> = _snapshot.asStateFlow()
+
+    @Volatile
+    private var loaded = false
+
+    suspend fun ensureLoaded() {
+        if (loaded) return
+        mutex.withLock {
+            if (loaded) return
+            val initial = withContext(Dispatchers.IO) { readFromDisk() }
+            _snapshot.value = initial
+            loaded = true
+            if (!file.isFile) persistLocked(initial)
+        }
+    }
+
+    suspend fun saveAgent(input: GroupAgentProfile): GroupAgentProfile = ensureLoadedAndLock {
+        val now = System.currentTimeMillis()
+        val profile = input.copy(
+            id = input.id.ifBlank { UUID.randomUUID().toString() },
+            name = input.name.trim(),
+            avatar = input.avatar.trim().ifBlank { "🤖" },
+            description = input.description.trim(),
+            systemPrompt = input.systemPrompt.trim(),
+            skills = input.skills.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            createdAt = input.createdAt.takeIf { it > 0L } ?: now,
+            updatedAt = now
+        )
+        val current = _snapshot.value
+        val exists = current.agents.any { it.id == profile.id }
+        val agents = if (exists) {
+            current.agents.map { if (it.id == profile.id) profile else it }
+        } else {
+            current.agents + profile
+        }
+        val next = current.copy(agents = agents)
+        _snapshot.value = next
+        persistLocked(next)
+        profile
+    }
+
+    suspend fun deleteAgent(id: String) = ensureLoadedAndLock {
+        val current = _snapshot.value
+        val target = current.agents.firstOrNull { it.id == id } ?: return@ensureLoadedAndLock
+        if (target.builtin) return@ensureLoadedAndLock
+        val agents = current.agents.filterNot { it.id == id }
+        val groups = current.groups.map { group ->
+            if (id !in group.memberIds) group
+            else {
+                val memberIds = group.memberIds.filterNot { it == id }
+                val commanderId = if (group.commanderId == id) {
+                    memberIds.firstOrNull().orEmpty()
+                } else {
+                    group.commanderId.takeIf { it in memberIds } ?: memberIds.firstOrNull().orEmpty()
+                }
+                group.copy(memberIds = memberIds, commanderId = commanderId)
+            }
+        }
+        val next = current.copy(agents = agents, groups = groups)
+        _snapshot.value = next
+        persistLocked(next)
+    }
+
+    suspend fun saveGroup(input: GroupChat): GroupChat = ensureLoadedAndLock {
+        val now = System.currentTimeMillis()
+        val current = _snapshot.value
+        val existingIds = current.agents.mapTo(HashSet()) { it.id }
+        val memberIds = input.memberIds.filter { it in existingIds }.distinct()
+        val commanderId = input.commanderId.takeIf { it in memberIds }
+            ?: memberIds.firstOrNull().orEmpty()
+        val group = input.copy(
+            id = input.id.ifBlank { UUID.randomUUID().toString() },
+            name = input.name.trim(),
+            avatar = input.avatar.trim().ifBlank { "👥" },
+            memberIds = memberIds,
+            commanderId = commanderId,
+            createdAt = input.createdAt.takeIf { it > 0L } ?: now,
+            updatedAt = now
+        )
+        val exists = current.groups.any { it.id == group.id }
+        val groups = if (exists) {
+            current.groups.map { if (it.id == group.id) group else it }
+        } else {
+            current.groups + group
+        }
+        val next = current.copy(groups = groups)
+        _snapshot.value = next
+        persistLocked(next)
+        group
+    }
+
+    suspend fun deleteGroup(id: String) = ensureLoadedAndLock {
+        val current = _snapshot.value
+        if (current.groups.none { it.id == id }) return@ensureLoadedAndLock
+        val next = current.copy(
+            groups = current.groups.filterNot { it.id == id },
+            messages = current.messages - id
+        )
+        _snapshot.value = next
+        persistLocked(next)
+    }
+
+    suspend fun appendMessage(message: GroupChatMessage) = ensureLoadedAndLock {
+        val current = _snapshot.value
+        val existing = current.messages[message.groupId].orEmpty()
+        val messages = current.messages + (message.groupId to (existing + message))
+        val groups = current.groups.map {
+            if (it.id == message.groupId) it.copy(updatedAt = message.timestamp) else it
+        }
+        val next = current.copy(groups = groups, messages = messages)
+        _snapshot.value = next
+        persistLocked(next)
+    }
+
+    private suspend fun <T> ensureLoadedAndLock(block: suspend () -> T): T {
+        ensureLoaded()
+        return mutex.withLock { block() }
+    }
+
+    private suspend fun readFromDisk(): GroupChatSnapshot = withContext(Dispatchers.IO) {
+        val builtins = GroupChatBuiltins.seedAgents(context)
+        if (!file.isFile) {
+            return@withContext GroupChatSnapshot(
+                agents = builtins,
+                groups = listOf(GroupChatBuiltins.defaultGroup(context)),
+                messages = emptyMap()
+            )
+        }
+        val parsed = runCatching {
+            json.decodeFromString(GroupChatSnapshot.serializer(), file.readText())
+        }.getOrElse {
+            FileLogger.w(TAG, "读取群聊数据失败，回退内置初始数据", it)
+            GroupChatSnapshot(
+                agents = builtins,
+                groups = listOf(GroupChatBuiltins.defaultGroup(context)),
+                messages = emptyMap()
+            )
+        }
+        // 新版本新增的内置智能体补进已有数据；用户对已有内置智能体的改名/改设定保持不变。
+        val existingIds = parsed.agents.mapTo(HashSet()) { it.id }
+        val missingBuiltins = builtins.filterNot { it.id in existingIds }
+        val agents = parsed.agents + missingBuiltins
+        parsed.copy(agents = if (agents.isEmpty()) builtins else agents)
+    }
+
+    private suspend fun persistLocked(snapshot: GroupChatSnapshot) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                file.parentFile?.mkdirs()
+                val text = json.encodeToString(GroupChatSnapshot.serializer(), snapshot)
+                val tmp = File(file.parentFile, "$FILE_NAME.tmp")
+                tmp.writeText(text)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(text)
+                    tmp.delete()
+                }
+            }.onFailure {
+                FileLogger.e(TAG, "写入群聊数据失败", it)
+            }
+        }
+    }
+}

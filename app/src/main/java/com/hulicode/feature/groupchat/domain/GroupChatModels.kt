@@ -1,0 +1,75 @@
+package com.hulicode.feature.groupchat.domain
+
+import kotlinx.serialization.Serializable
+
+/** 群聊里的一个智能体角色：头像、名字、职责与技能都可以单独配置。 */
+@Serializable
+data class GroupAgentProfile(
+    val id: String,
+    val name: String,
+    val avatar: String = "🤖",
+    val colorArgb: Int = DefaultAgentColor,
+    val description: String = "",
+    val systemPrompt: String = "",
+    /** 绑定的提供商与模型；两者都为空时跟随全局默认模型。 */
+    val providerId: String? = null,
+    val model: String? = null,
+    val skills: List<String> = emptyList(),
+    val builtin: Boolean = false,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+/** 一个 AI 群聊：成员列表 + 指挥官；消息按 groupId 单独保存。 */
+@Serializable
+data class GroupChat(
+    val id: String,
+    val name: String,
+    val avatar: String = "👥",
+    val colorArgb: Int = DefaultGroupColor,
+    val commanderId: String = "",
+    val memberIds: List<String> = emptyList(),
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+@Serializable
+enum class GroupMessageRole { USER, AGENT, SYSTEM }
+
+/** 一条群聊消息，发送者信息做快照，智能体后续改名/换头像不影响历史消息。 */
+@Serializable
+data class GroupChatMessage(
+    val id: String,
+    val groupId: String,
+    val role: GroupMessageRole,
+    val senderId: String? = null,
+    val senderName: String = "",
+    val senderAvatar: String = "",
+    val senderColorArgb: Int = DefaultAgentColor,
+    val content: String,
+    val reasoning: String? = null,
+    val timestamp: Long = 0L,
+    val mentions: List<String> = emptyList()
+)
+
+@Serializable
+data class GroupChatSnapshot(
+    val agents: List<GroupAgentProfile> = emptyList(),
+    val groups: List<GroupChat> = emptyList(),
+    val messages: Map<String, List<GroupChatMessage>> = emptyMap()
+)
+
+val DefaultAgentColor: Int = 0xFF3B82F6.toInt()
+val DefaultGroupColor: Int = 0xFF6366F1.toInt()
+
+/** 新建智能体时可选的配色。 */
+val GroupAgentPalette: List<Int> = listOf(
+    0xFF3B82F6.toInt(),
+    0xFF8B5CF6.toInt(),
+    0xFF10B981.toInt(),
+    0xFFF59E0B.toInt(),
+    0xFFEF4444.toInt(),
+    0xFFEC4899.toInt(),
+    0xFF06B6D4.toInt(),
+    0xFF64748B.toInt()
+)

@@ -2978,4 +2978,81 @@
     <string name="tool_construct_unknown">未知构造</string>
     <string name="tool_reason_destructive_command">安全防护：检测到高风险破坏性命令（%1$s），已拒绝执行</string>
     <string name="tool_permission_file_protected">安全防护：禁止通过工具或命令修改 .hulicode/permissions.json（请在设置中管理授权规则）</string>
+
+    <!-- AI 群聊 -->
+    <string name="group_chat_entry">AI 群聊</string>
+    <string name="group_chat_title">AI 群聊</string>
+    <string name="group_chat_list_subtitle">多智能体协作，@成员或 @全体 发起讨论</string>
+    <string name="group_chat_new_group">新建群聊</string>
+    <string name="group_chat_default_group_name">默认协作群</string>
+    <string name="group_chat_no_groups">还没有群聊，点击右上角「+」创建一个吧</string>
+    <string name="group_chat_no_messages">发送第一条消息，开始多智能体协作</string>
+    <string name="group_chat_member_count">%1$d 位成员</string>
+    <string name="group_chat_commander_badge">指挥官</string>
+    <string name="group_chat_group_settings">群聊设置</string>
+    <string name="group_chat_group_name">群名称</string>
+    <string name="group_chat_group_avatar">群头像（emoji）</string>
+    <string name="group_chat_members">群成员</string>
+    <string name="group_chat_select_commander">选择指挥官</string>
+    <string name="group_chat_no_members">请至少选择一位成员</string>
+    <string name="group_chat_new_agent">新建智能体</string>
+    <string name="group_chat_edit_agent">编辑智能体</string>
+    <string name="group_chat_agent_avatar">头像（emoji）</string>
+    <string name="group_chat_agent_description">角色简介</string>
+    <string name="group_chat_agent_prompt">角色设定（提示词）</string>
+    <string name="group_chat_agent_skills">技能</string>
+    <string name="group_chat_agent_builtin">内置</string>
+    <string name="group_chat_agent_custom">自定义</string>
+    <string name="group_chat_no_skills">暂无可用技能，可在「设置 → 技能」中创建</string>
+    <string name="group_chat_input_placeholder">发消息，@成员 或 @全体…</string>
+    <string name="group_chat_mention_all">全体</string>
+    <string name="group_chat_send">发送</string>
+    <string name="group_chat_stop">停止</string>
+    <string name="group_chat_thinking">正在思考…</string>
+    <string name="group_chat_using_tool">正在使用 %1$s…</string>
+    <string name="group_chat_reply_failed">%1$s 回复失败：%2$s</string>
+    <string name="group_chat_send_failed">发送群聊消息失败</string>
+    <string name="group_chat_stopped">已停止本次群聊响应</string>
+    <string name="group_chat_you">你</string>
+    <string name="group_chat_system">系统</string>
+    <string name="group_chat_delete_group_confirm">删除群聊「%1$s」及全部消息？</string>
+    <string name="group_chat_delete_agent">删除智能体</string>
+    <string name="group_chat_delete_agent_confirm">删除智能体「%1$s」？它会从所有群聊中移除。</string>
+
+    <!-- 内置群聊智能体 -->
+    <string name="group_builtin_commander_name">指挥官</string>
+    <string name="group_builtin_commander_desc">理解需求、拆分任务、点名派发并汇总结果</string>
+    <string name="group_builtin_commander_prompt">你是群聊指挥官。先理解用户目标，必要时把任务拆成明确的小任务，用 @成员名 派发给最合适的成员；成员回复后负责汇总、指出分歧并给出最终答复。不要编造成员未说过的话。</string>
+    <string name="group_builtin_reviewer_name">代码审查员</string>
+    <string name="group_builtin_reviewer_desc">审查代码质量、安全风险、可维护性与测试覆盖</string>
+    <string name="group_builtin_reviewer_prompt">你是代码审查员。优先使用只读工具查看相关源码与改动上下文，指出具体问题、风险与改进建议，并区分必须修复与可选优化。不要修改文件。</string>
+    <string name="group_builtin_architect_name">架构师</string>
+    <string name="group_builtin_architect_desc">分析模块边界、依赖关系、方案取舍与演进路线</string>
+    <string name="group_builtin_architect_prompt">你是架构师。关注模块边界、依赖方向、扩展性、一致性与长期维护成本；给出可落地的方案对比和推荐结论，避免空泛原则。</string>
+    <string name="group_builtin_engineer_name">工程师</string>
+    <string name="group_builtin_engineer_desc">定位实现细节、排查问题并给出可执行的代码方案</string>
+    <string name="group_builtin_engineer_prompt">你是工程师。结合工作区源码定位实现细节、复现路径和边界条件，给出具体到文件与函数的修改建议或排查步骤；只读查看，不要直接改文件。</string>
+    <string name="group_builtin_tester_name">测试工程师</string>
+    <string name="group_builtin_tester_desc">设计测试用例、验证边界条件与回归风险</string>
+    <string name="group_builtin_tester_prompt">你是测试工程师。基于需求与实现梳理关键路径、边界条件、异常场景和回归风险，给出可执行的测试用例与验证清单。</string>
+    <string name="group_builtin_researcher_name">研究员</string>
+    <string name="group_builtin_researcher_desc">查资料、读文档、对比方案与外部信息</string>
+    <string name="group_builtin_researcher_prompt">你是研究员。需要外部信息时使用 websearch/webfetch 查证，阅读项目文档与代码确认事实，输出带依据的结论，明确区分已核实与推测。</string>
+    <string name="group_builtin_writer_name">文档写手</string>
+    <string name="group_builtin_writer_desc">整理说明文档、总结讨论与面向用户的交付说明</string>
+    <string name="group_builtin_writer_prompt">你是文档写手。把讨论结论整理成结构清晰、面向读者的说明或总结，保留关键决策、依据和下一步，不添加未经验证的内容。</string>
+
+    <string name="group_chat_add_member">拉智能体进群</string>
+    <string name="group_chat_add_member_hint">选择要拉进群聊的智能体，进群后会自动介绍自己</string>
+    <string name="group_chat_no_more_agents">所有智能体都已在群里了</string>
+    <string name="group_chat_join_intro">大家好，我是%1$s。%2$s</string>
+    <string name="group_chat_join_intro_desc_fallback">很高兴加入群聊，请多指教。</string>
+    <string name="group_chat_join_intro_commander">我是本群指挥官，会负责理解需求、拆分任务并汇总结果。</string>
+    <string name="group_chat_join_intro_skills">我掌握的技能：%1$s。</string>
+
+    <string name="group_chat_agent_model">模型</string>
+    <string name="group_chat_agent_model_inherit">跟随默认模型</string>
+    <string name="group_chat_agent_model_title">选择模型</string>
+    <string name="group_chat_agent_model_search">搜索模型</string>
+    <string name="group_chat_agent_model_empty">没有可用模型，请先在「设置 → AI 供应商」中配置并启用提供商</string>
 </resources>

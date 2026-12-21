@@ -82,6 +82,7 @@ import com.hulicode.feature.workspace.presentation.WorkspaceViewModel
 import com.hulicode.feature.workspace.presentation.component.WorkspaceSidebarDialogHost
 import com.hulicode.navigation.ChatNavGraphState
 import com.hulicode.navigation.chatNavGraph
+import com.hulicode.navigation.groupChatNavGraph
 import com.hulicode.navigation.pluginNavGraph
 import com.hulicode.navigation.settingsNavGraph
 import com.hulicode.navigation.toolsNavGraph
@@ -442,6 +443,12 @@ fun AppNavigation(
         }
     }
 
+    val openGroupChat: () -> Unit = {
+        if (navController.currentDestination?.route != "group_chat") {
+            navController.navigate("group_chat") { launchSingleTop = true }
+        }
+    }
+
     // 侧栏内容：modal 抽屉与大屏常驻栏共用同一份，不在两处重复几十行参数。
     val drawerBody: @Composable (Boolean) -> Unit = { animationsEnabled ->
         ChatDrawerBody(
@@ -457,6 +464,7 @@ fun AppNavigation(
             workspaceNavigation = workspaceNavigation,
             revealChatOnPhone = { editorSurface.revealChatOnPhone() },
             openWorkbench = openWorkbench,
+            openGroupChat = openGroupChat,
             openFile = openFile,
             imageViewerState = drawerImageViewerState,
             drawerFilesRequest = drawerFilesRequest,
@@ -545,6 +553,7 @@ fun AppNavigation(
                 pluginsViewModel = pluginsViewModel,
                 returnFromToolDetail = returnFromToolDetail
             )
+            groupChatNavGraph(navController)
         }
     }
 

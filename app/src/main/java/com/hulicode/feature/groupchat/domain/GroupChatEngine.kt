@@ -1,0 +1,191 @@
+package com.hulicode.feature.groupchat.domain
+
+import com.hulicode.feature.agent.domain.model.AgentContext
+import com.hulicode.feature.agent.domain.model.AgentMode
+import com.hulicode.feature.agent.domain.skill.SkillRepository
+import com.hulicode.feature.agent.domain.tool.ToolRegistry
+import com.hulicode.feature.agent.domain.workflow.AgentEvent
+import com.hulicode.feature.agent.domain.workflow.AgentWorkflowRegistry
+import com.hulicode.feature.agent.domain.workflow.SessionRef
+import com.hulicode.feature.agent.domain.workflow.TurnPersistence
+import com.hulicode.feature.agent.domain.workflow.WorkflowTurnContext
+import com.hulicode.feature.execution.domain.BackendExecutionContext
+import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
+import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.withContext
+
+sealed interface GroupAgentRunEvent {
+    data class Delta(val content: String, val reasoning: String = "") : GroupAgentRunEvent
+    data class Activity(val toolName: String) : GroupAgentRunEvent
+    data class Finished(val content: String, val reasoning: String) : GroupAgentRunEvent
+    data class Failed(val error: String) : GroupAgentRunEvent
+}
+
+/**
+ * 群聊里的单个智能体运行器：直接复用内置 Agent 工作流与只读工具，但不写入普通会话表。
+ * 群聊记录与当前任务拼进本轮用户请求，因此每个成员都能看到同一份群聊上下文。
+ */
+@Singleton
+class GroupChatEngine @Inject constructor(
+    private val workflowRegistry: AgentWorkflowRegistry,
+    private val toolRegistry: ToolRegistry,
+    private val skillRepository: SkillRepository,
+    private val workspaceRepository: WorkspaceRepository,
+    private val executionBackendRegistry: ExecutionBackendRegistry
+) {
+    private companion object {
+        val SAFE_TOOLS = setOf(
+            "readFile", "list", "search", "viewImage", "websearch", "webfetch", "loadSkill"
+        )
+        const val MAX_TRANSCRIPT_MESSAGES = 80
+        const val MAX_TRANSCRIPT_CHARS = 24_000
+        const val MAX_SKILL_CHARS = 8_000
+    }
+
+    fun runAgent(
+        group: GroupChat,
+        profile: GroupAgentProfile,
+        members: List<GroupAgentProfile>,
+        transcript: List<GroupChatMessage>,
+        task: String
+    ): Flow<GroupAgentRunEvent> = channelFlow {
+        val workflow = workflowRegistry.resolve(AgentWorkflowRegistry.BUILTIN_WORKFLOW_ID)
+        val workspace = workspaceRepository.current.value ?: workspaceRepository.activeWorkspace()
+        val backend = executionBackendRegistry.currentBackend()
+        val tools = toolRegistry.getAvailableTools().filter { it.name in SAFE_TOOLS }
+        val output = this
+        var lastContent = ""
+        var lastReasoning = ""
+        var failure: String? = null
+        try {
+            val systemPrompt = buildSystemPrompt(group, profile, members)
+            val context = AgentContext(
+                currentFile = null,
+                selectedCode = null,
+                projectRoot = workspace?.path.orEmpty(),
+                language = null,
+                history = emptyList(),
+                inputImages = emptyList(),
+                sessionId = null,
+                inputMessageId = UUID.randomUUID().toString(),
+                mode = AgentMode.BUILD,
+                reasoningEffort = null,
+                fastMode = false,
+                turn = WorkflowTurnContext(
+                    runId = UUID.randomUUID().toString(),
+                    sessionRef = SessionRef.External(owner = "group-chat", opaqueId = group.id),
+                    providerId = profile.providerId?.takeIf { it.isNotBlank() },
+                    model = profile.model?.takeIf { it.isNotBlank() },
+                    workflowState = null,
+                    permissionMode = AgentMode.BUILD,
+                    persistence = TurnPersistence.Noop,
+                    rawUserRequest = task
+                ),
+                systemPromptOverride = systemPrompt
+            )
+            val userRequest = buildUserRequest(transcript, task)
+            withContext(BackendExecutionContext.bind(backend, workspace)) {
+                workflow.executeEvents(userRequest, context, tools).collect { event ->
+                    when (event) {
+                        is AgentEvent.AssistantDelta -> {
+                            lastContent = event.accumulated
+                            output.send(GroupAgentRunEvent.Delta(lastContent, lastReasoning))
+                        }
+                        is AgentEvent.ReasoningDelta -> {
+                            lastReasoning = event.accumulated
+                            output.send(GroupAgentRunEvent.Delta(lastContent, lastReasoning))
+                        }
+                        is AgentEvent.AssistantText -> {
+                            if (event.content.isNotBlank()) lastContent = event.content
+                            if (event.reasoning.isNotBlank()) lastReasoning = event.reasoning
+                            output.send(GroupAgentRunEvent.Delta(lastContent, lastReasoning))
+                        }
+                        is AgentEvent.ToolCallStarted -> output.send(GroupAgentRunEvent.Activity(event.toolName))
+                        is AgentEvent.ToolCallPreparing -> output.send(GroupAgentRunEvent.Activity(event.toolName))
+                        is AgentEvent.Failed -> failure = event.error
+                        else -> Unit
+                    }
+                }
+            }
+            if (failure != null) {
+                output.send(GroupAgentRunEvent.Failed(failure!!))
+            } else {
+                output.send(GroupAgentRunEvent.Finished(lastContent.trim(), lastReasoning.trim()))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            output.send(GroupAgentRunEvent.Failed(e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    private suspend fun buildSystemPrompt(
+        group: GroupChat,
+        profile: GroupAgentProfile,
+        members: List<GroupAgentProfile>
+    ): String {
+        val skillTexts = withContext(Dispatchers.IO) {
+            profile.skills.mapNotNull { name ->
+                val instructions = runCatching { skillRepository.loadInstructions(name) }.getOrNull()
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                instructions?.let { name to it }
+            }
+        }
+        return buildString {
+            appendLine("你是 HuliCode AI 群聊中的成员「${profile.name}」。")
+            appendLine("群聊名称：${group.name}")
+            appendLine("群成员：")
+            members.forEach { member ->
+                val commander = if (member.id == group.commanderId) "（指挥官）" else ""
+                appendLine("- ${member.name}$commander：${member.description.ifBlank { "群成员" }}")
+            }
+            appendLine()
+            appendLine("群聊协作规则：")
+            appendLine("- 所有成员共享同一份群聊记录，你能看到用户和其他成员的发言。")
+            appendLine("- 只围绕当前任务输出你的专业结论，不要替其他成员发言，不要编造工具结果或成员观点。")
+            appendLine("- 如果你是指挥官：负责理解用户需求、拆分任务并通过 @成员名 派发，最后汇总成员结果给用户。")
+            appendLine("- 如果你不是指挥官：完成用户或指挥官分配给你的部分，直接输出给群里的结论。")
+            appendLine("- 可使用只读工具查看当前工作区文件、搜索代码、查看图片或查阅网页；不要尝试修改文件或执行命令。")
+            appendLine("- 文件路径使用当前工作区路径，例如 ~/workspace/...。")
+            appendLine()
+            appendLine("你的角色：${profile.name}")
+            appendLine("角色说明：${profile.description.ifBlank { "群成员" }}")
+            appendLine("你的设定：")
+            appendLine(profile.systemPrompt.ifBlank { "根据你的角色专长协助群聊。" })
+            if (skillTexts.isNotEmpty()) {
+                appendLine()
+                appendLine("你掌握的技能：")
+                skillTexts.forEach { (name, instructions) ->
+                    appendLine("### $name")
+                    appendLine(instructions.take(MAX_SKILL_CHARS))
+                }
+            }
+        }
+    }
+
+    private fun buildUserRequest(messages: List<GroupChatMessage>, task: String): String {
+        val transcript = messages.takeLast(MAX_TRANSCRIPT_MESSAGES).joinToString("\n") { message ->
+            val who = when (message.role) {
+                GroupMessageRole.USER -> "用户"
+                GroupMessageRole.AGENT -> message.senderName.ifBlank { "智能体" }
+                GroupMessageRole.SYSTEM -> "系统"
+            }
+            "[$who] ${message.content}"
+        }.let { raw ->
+            if (raw.length > MAX_TRANSCRIPT_CHARS) raw.takeLast(MAX_TRANSCRIPT_CHARS) else raw
+        }
+        return if (transcript.isBlank()) {
+            task
+        } else {
+            "【群聊记录】\n$transcript\n\n【当前任务】\n$task"
+        }
+    }
+}
