@@ -337,6 +337,8 @@ private fun toolDescription(name: String): String = when (name) {
     "Shizuku" -> stringResource(R.string.tool_desc_shizuku)
     "Root" -> stringResource(R.string.tool_desc_root)
     "PhoneControl" -> stringResource(R.string.tool_desc_phone_control)
+    "ImBridgeStatus" -> stringResource(R.string.tool_desc_im_bridge_status)
+    "ImBridgeSend" -> stringResource(R.string.tool_desc_im_bridge_send)
     "terminal" -> stringResource(R.string.tool_desc_terminal)
     "list" -> stringResource(R.string.tool_desc_list)
     "search" -> stringResource(R.string.tool_desc_search)

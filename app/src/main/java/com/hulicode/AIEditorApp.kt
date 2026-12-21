@@ -41,6 +41,7 @@ import com.hulicode.init.CrashStateResetStep
 import com.hulicode.init.CredentialBridgeInitStep
 import com.hulicode.init.DataMigrationInitStep
 import com.hulicode.init.ExecutionBackendInitStep
+import com.hulicode.init.ImBridgeInitStep
 import com.hulicode.init.KeepaliveInitStep
 import com.hulicode.init.LogSettingsInitStep
 import com.hulicode.init.NotificationInitStep
@@ -329,6 +330,10 @@ class AIEditorApp : Application(), Configuration.Provider {
     @Inject
     lateinit var agentRunManager: com.hulicode.feature.agent.presentation.run.AgentRunManager
 
+    /** 原生 QQ / 微信桥接：启动时恢复已启用的机器人账号。 */
+    @Inject
+    lateinit var imBridgeManager: com.hulicode.feature.imbridge.runtime.ImBridgeManager
+
     /** 长驻作用域：持续把持久化的日志等级同步到 FileLogger。 */
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sshKeepaliveLock = Any()
@@ -364,6 +369,7 @@ class AIEditorApp : Application(), Configuration.Provider {
             RemoteSshInitStep(appScope),
             KeepaliveInitStep(appScope),
             PluginWarmupInitStep(appScope),
+            ImBridgeInitStep(),
             PermissionRulesInitStep(appScope),
             WorkspaceModeInitStep(appScope),
             CrashStateResetStep(appScope),

@@ -41,6 +41,7 @@ import com.hulicode.feature.agent.domain.model.ReasoningCapability
 import com.hulicode.feature.agent.domain.model.ReasoningPlan
 import com.hulicode.feature.agent.domain.model.ReasoningWire
 import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.ToolSchemaCache
 import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.google.gson.JsonParser
 import javax.inject.Inject
@@ -164,7 +165,7 @@ class OpenAIAdapter @Inject constructor(
                 function = OpenAIFunctionDefinition(
                     name = tool.name,
                     description = tool.description,
-                    parameters = tool.toJsonSchema()
+                    parameters = ToolSchemaCache.schema(tool)
                 )
             )
         }
@@ -292,7 +293,7 @@ class OpenAIAdapter @Inject constructor(
                 function = OpenAIFunctionDefinition(
                     name = tool.name,
                     description = tool.description,
-                    parameters = tool.toJsonSchema()
+                    parameters = ToolSchemaCache.schema(tool)
                 )
             )
         }

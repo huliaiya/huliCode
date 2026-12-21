@@ -295,4 +295,13 @@ class ContextCompactorTest {
         assertFalse(result.compacted)
         assertSame(original, result.messages)
     }
+
+    @Test
+    fun contextLimitHintClampsOversizedMetadataWindow() = runTest {
+        prepare(context = 64_000)
+        val original = history()
+        assertFalse(compactor.compactIfNeeded(original, provider).compacted)
+        val result = compactor.compactIfNeeded(original, provider, contextLimitHint = 16_000)
+        assertTrue(result.compacted)
+    }
 }

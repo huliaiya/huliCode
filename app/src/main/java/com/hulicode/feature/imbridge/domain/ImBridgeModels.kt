@@ -1,0 +1,195 @@
+package com.hulicode.feature.imbridge.domain
+
+import kotlinx.serialization.Serializable
+
+/** 桥接支持的即时通讯通道。 */
+@Serializable
+enum class ChannelKind { QQ, WEIXIN }
+
+@Serializable
+enum class ReplyMode { COMPLETE, STREAM, SUMMARY }
+
+enum class AttachmentKind { IMAGE, FILE }
+
+/** 用户发来的图片或文件附件。QQ 提供可下载 URL，微信在通道内已下载解密并携带 bytes。 */
+data class InboundAttachment(
+    val kind: AttachmentKind,
+    val name: String,
+    val url: String? = null,
+    val bytes: ByteArray? = null,
+    val size: Long = 0L
+)
+
+/** 通道层统一上报的入站消息。 */
+data class IncomingMessage(
+    val kind: ChannelKind,
+    val userId: String,
+    val text: String,
+    val attachments: List<InboundAttachment> = emptyList(),
+    val messageId: String? = null,
+    val contextToken: String? = null
+)
+
+@Serializable
+data class AllowList(
+    val allowAll: Boolean = false,
+    val qqUsers: List<String> = emptyList()
+)
+
+@Serializable
+data class ChannelAccount(
+    val id: String,
+    val kind: ChannelKind,
+    val label: String,
+    val enabled: Boolean = false,
+    val sessionId: String = "",
+    val sessionTitle: String = "",
+    /** QQ 是 AppID，微信是 ilink_bot_id。 */
+    val externalId: String = "",
+    /** 微信扫码人自己的 id。 */
+    val ownerId: String = "",
+    val botName: String = ""
+)
+
+@Serializable
+data class ReplyModeConfig(
+    val qq: ReplyMode = ReplyMode.COMPLETE,
+    val weixin: ReplyMode = ReplyMode.STREAM
+)
+
+@Serializable
+data class BridgeConfig(
+    val replyMode: ReplyModeConfig = ReplyModeConfig(),
+    val streamMinChars: Int = 200,
+    val autoAllowTools: List<String> = listOf("readFile", "list", "search", "glob", "todo", "memory"),
+    val maxChunkChars: Int = 1800,
+    val streamIntervalMs: Int = 2500,
+    val typingHint: Boolean = false,
+    val accounts: List<ChannelAccount> = emptyList(),
+    val allowList: AllowList = AllowList()
+)
+
+@Serializable
+data class PeerBinding(
+    val peerId: String,
+    val sessionId: String,
+    val cursor: Long = 0L,
+    val title: String? = null,
+    val fixed: Boolean = false
+)
+
+@Serializable
+data class WeixinCredential(
+    val botToken: String,
+    val botId: String,
+    val userId: String = "",
+    val baseUrl: String? = null
+)
+
+/** 账号运行态（仅内存）。 */
+enum class AccountStatus { IDLE, CONNECTING, CONNECTED, DISCONNECTED, ERROR, STOPPED }
+
+data class AccountRuntime(
+    val status: AccountStatus = AccountStatus.IDLE,
+    val error: String = "",
+    val connectedAt: Long = 0L,
+    val lastMessageAt: Long = 0L,
+    val lastSenderId: String = "",
+    val running: Boolean = false,
+    val connected: Boolean = false,
+    val botId: String = "",
+    val botName: String = "",
+    val hasSecret: Boolean = false,
+    val hasCredential: Boolean = false
+)
+
+data class QrFlowState(
+    val active: Boolean = false,
+    val qrcode: String = "",
+    val phase: String = "",
+    val message: String = ""
+)
+
+data class AccountView(
+    val account: ChannelAccount,
+    val runtime: AccountRuntime,
+    val weixinLogin: QrFlowState = QrFlowState(),
+    val qqBind: QrFlowState = QrFlowState()
+)
+
+data class ImBridgeSnapshot(
+    val status: String = "idle",
+    val error: String = "",
+    val accounts: List<AccountView> = emptyList(),
+    val allowList: AllowList = AllowList(),
+    val replyMode: ReplyModeConfig = ReplyModeConfig(),
+    val typingHint: Boolean = false,
+    val pendingApprovals: Int = 0
+)
+
+data class SessionChoice(val id: String, val title: String, val occupiedBy: String = "")
+
+data class ParsedPeerId(val kind: ChannelKind, val accountId: String, val userId: String)
+
+const val MAX_ACCOUNTS_PER_KIND = 5
+
+fun makePeerId(kind: ChannelKind, accountId: String, userId: String): String = when (kind) {
+    ChannelKind.QQ -> "qq:$accountId:c2c:$userId"
+    ChannelKind.WEIXIN -> "wx:$accountId:$userId"
+}
+
+fun parsePeerId(peerId: String): ParsedPeerId? {
+    if (peerId.startsWith("wx:")) {
+        val rest = peerId.removePrefix("wx:")
+        val cut = rest.indexOf(':')
+        return if (cut < 0) ParsedPeerId(ChannelKind.WEIXIN, "", rest)
+        else ParsedPeerId(ChannelKind.WEIXIN, rest.substring(0, cut), rest.substring(cut + 1))
+    }
+    if (peerId.startsWith("qq:")) {
+        val rest = peerId.removePrefix("qq:")
+        val cut = rest.indexOf(':')
+        if (cut < 0) return null
+        val accountId = rest.substring(0, cut)
+        val tail = rest.substring(cut + 1)
+        if (!tail.startsWith("c2c:")) return null
+        return ParsedPeerId(ChannelKind.QQ, accountId, tail.removePrefix("c2c:"))
+    }
+    if (peerId.startsWith("c2c:")) {
+        return ParsedPeerId(ChannelKind.QQ, "", peerId.removePrefix("c2c:"))
+    }
+    return null
+}
+
+fun normalizeIdList(raw: String): List<String> =
+    raw.split(Regex("[,，\\s\\n]+")).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+/** 清洗从磁盘读出的配置，限制账号数量并补默认值。 */
+fun BridgeConfig.sanitized(): BridgeConfig {
+    val seen = mutableSetOf<String>()
+    val counts = mutableMapOf(ChannelKind.QQ to 0, ChannelKind.WEIXIN to 0)
+    val normalizedAccounts = mutableListOf<ChannelAccount>()
+    for (account in accounts) {
+        if (!seen.add(account.id)) continue
+        val count = counts[account.kind] ?: 0
+        if (count >= MAX_ACCOUNTS_PER_KIND) continue
+        counts[account.kind] = count + 1
+        normalizedAccounts += account.copy(
+            label = account.label.trim().take(40).ifEmpty {
+                "${if (account.kind == ChannelKind.QQ) "QQ 机器人" else "微信"} ${count + 1}"
+            },
+            sessionId = account.sessionId.trim().take(100),
+            sessionTitle = account.sessionTitle.trim().take(100),
+            externalId = account.externalId.trim().take(100),
+            ownerId = account.ownerId.trim().take(100),
+            botName = account.botName.trim().take(40)
+        )
+    }
+    return copy(
+        streamMinChars = streamMinChars.coerceIn(50, 2000),
+        maxChunkChars = maxChunkChars.coerceIn(500, 8000),
+        streamIntervalMs = streamIntervalMs.coerceIn(1000, 10000),
+        autoAllowTools = autoAllowTools.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+        accounts = normalizedAccounts,
+        allowList = allowList.copy(qqUsers = allowList.qqUsers.map { it.trim() }.filter { it.isNotEmpty() }.distinct())
+    )
+}

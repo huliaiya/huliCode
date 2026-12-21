@@ -83,7 +83,8 @@ class RunCompactor @Inject constructor(
         tools: List<AgentTool>,
         predictedInput: Int,
         roomSessionId: String?,
-        onEvent: suspend (AgentEvent) -> Unit
+        onEvent: suspend (AgentEvent) -> Unit,
+        contextLimitHint: Int? = null
     ): CompactionResult = contextCompactor.compactIfNeeded(
         messages,
         compactionProvider,
@@ -94,6 +95,7 @@ class RunCompactor @Inject constructor(
         tools = tools,
         currentInputTokens = predictedInput,
         onEvent = onEvent,
-        persistence = context.turn?.persistence
+        persistence = context.turn?.persistence,
+        contextLimitHint = contextLimitHint
     )
 }

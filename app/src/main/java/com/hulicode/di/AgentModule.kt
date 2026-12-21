@@ -41,6 +41,8 @@ import com.hulicode.feature.agent.domain.tool.explorer.SearchCodeTool
 import com.hulicode.feature.agent.domain.tool.shizuku.ShizukuTool
 import com.hulicode.feature.agent.domain.tool.phone.PhoneControlTool
 import com.hulicode.feature.agent.domain.tool.phone.RootTool
+import com.hulicode.feature.imbridge.runtime.ImBridgeSendTool
+import com.hulicode.feature.imbridge.runtime.ImBridgeStatusTool
 import com.hulicode.feature.agent.domain.tool.skill.LoadSkillTool
 import com.hulicode.feature.agent.domain.tool.question.AskUserQuestionTool
 import com.hulicode.feature.agent.domain.tool.todo.TodoTool
@@ -179,6 +181,13 @@ object AgentModule {
         // 流式 SSE 下读超时是「相邻数据块之间」的等待上限，设为 0（无限制），
         // 慢生成不会因块间隔超时被掐断；首字节前的卡死由上层 watchdog（RetryPolicy）兜底。
         return OkHttpClient.Builder()
+            // 多子代理/桥接会话可能并发请求同一 Provider，提高默认 5/主机的并发上限避免请求排队。
+            .dispatcher(
+                okhttp3.Dispatcher().apply {
+                    maxRequests = 64
+                    maxRequestsPerHost = 16
+                }
+            )
             .connectTimeout(120, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
             .writeTimeout(120, TimeUnit.SECONDS)
@@ -380,6 +389,8 @@ object AgentModule {
         shizukuTool: ShizukuTool,
         rootTool: RootTool,
         phoneControlTool: PhoneControlTool,
+        imBridgeStatusTool: ImBridgeStatusTool,
+        imBridgeSendTool: ImBridgeSendTool,
         terminalSessionTool: TerminalSessionTool,
         listFilesTool: ListFilesTool,
         searchCodeTool: SearchCodeTool,
@@ -407,6 +418,8 @@ object AgentModule {
             register("Shizuku", shizukuTool)
             register("Root", rootTool)
             register("PhoneControl", phoneControlTool)
+            register("ImBridgeStatus", imBridgeStatusTool)
+            register("ImBridgeSend", imBridgeSendTool)
             register("terminal", terminalSessionTool)
             register("list", listFilesTool)
             register("search", searchCodeTool)

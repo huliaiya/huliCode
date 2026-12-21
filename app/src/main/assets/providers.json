@@ -3,7 +3,7 @@
     "id": "hulicode",
     "name": "Huli公益站",
     "type": "OPENAI",
-    "baseUrl": "https://ai.murk.top/v1",
+    "baseUrl": "https://aiapi.huliaiya.icu",
     "isRecommended": true,
     "badge": null,
     "websiteUrl": "https://qun.qq.com/universal-share/share?ac=1&authKey=Cpit7GJpN3qTc%2BtlfCdo2JkKJ5BJLeAjfzJCNLvL4s7DyuDNnohnh%2B853S6m9dlb&busi_data=eyJncm91cENvZGUiOiI5OTI5MTMzODIiLCJ0b2tlbiI6IlNKckV5a2JGZGdoTnpBZS81OTF1ZFR6eW11eDlVMEc2K1JSajZZOEV3bWEwR25RZ1l3MUJsY0E0VExaNCtUTlMiLCJ1aW4iOiIzODEyODA4NTI1In0%3D&data=3WVXpCJXb897kXAQbGDWxXOgx_RE68FxPpnq6W1PKDpv7PiJNUZoYXPTPVlx5j_wk3HaiqfZFO3j8wjFBcdrzg&svctype=4&tempid=h5_group_info",

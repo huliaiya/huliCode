@@ -26,8 +26,8 @@ import javax.inject.Singleton
  *      记 `git pull` 而非 `git`，使不同子命令各自独立授权）。
  * 非 shell 的 ASK 工具按整工具（pattern=`*`）匹配。
  *
- * [SHIZUKU_TOOL]（Shizuku）按高危处理：无论内置白名单或已记忆规则，一律 ASK 且不可记忆；
- * AUTO 模式也不自动放行（除非已开启「禁用安全拦截」）。
+ * [SHIZUKU_TOOL]、[ROOT_TOOL] 与 [PHONE_CONTROL_TOOL] 按高危处理：BUILD 模式一律 ASK 且不可记忆；
+ * AUTO 模式自动放行（仅保留灾难性操作安全拦截）。
  */
 @Singleton
 class ToolPermissionPolicyEngine @Inject constructor(
@@ -183,15 +183,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
                     }
                 }
             }
-            // Shizuku / Root / PhoneControl 直接操作宿主系统，AUTO 下也不自动放行，仍需逐次确认（除非已开启「禁用安全拦截」）。
-            if ((toolName == SHIZUKU_TOOL || toolName == ROOT_TOOL || toolName == PHONE_CONTROL_TOOL) && !safetyDisabled) {
-                val reasonRes = when (toolName) {
-                    ROOT_TOOL -> R.string.tool_root_confirmation_reason
-                    PHONE_CONTROL_TOOL -> R.string.tool_phone_control_confirmation_reason
-                    else -> R.string.tool_shizuku_confirmation_reason
-                }
-                return EvalResult(Verdict.ASK, emptyList(), rememberDisabledReason = appContext.getString(reasonRes))
-            }
+            // AUTO 模式放行所有工具（含 Shizuku / Root / PhoneControl 无障碍控制）；仅保留灾难性操作安全拦截。
             return EvalResult(Verdict.ALLOW, emptyList())
         }
 

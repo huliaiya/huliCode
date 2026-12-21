@@ -3,18 +3,26 @@ package com.hulicode.feature.settings.data.remote
 import android.content.Context
 import android.os.Build
 import com.hulicode.R
+import com.hulicode.core.net.AppProxy
 import com.hulicode.core.net.GitHubApi
+import com.hulicode.core.net.GitHubMirrorLookup
 import com.hulicode.core.net.GitHubRateLimitException
+import com.hulicode.core.net.applyGitHubMirror
 import com.hulicode.core.util.compareVersions
 import com.hulicode.core.util.parseVersionTag
 import com.hulicode.feature.settings.data.repository.UpdateChannel
 import com.google.gson.JsonParser
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.ceil
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /** Release 里的一个更新包资产。 */
 data class UpdateAsset(
@@ -53,7 +61,8 @@ sealed interface UpdateCheckResult {
 }
 
 /**
- * 从 GitHub Releases 拉取版本信息并生成更新日志；请求经 [GitHubApi] 直连并附带可选 token。
+ * 从 GitHub Releases 拉取版本信息并生成更新日志；主通道经 [GitHubApi] 直连并附带可选 token，
+ * API 不可用或限流时回退到仓库 Releases Atom 源（可走 GitHub 加速镜像）。
  *
  * 稳定版通道过滤预发布（RC），最新版通道包含预发布；只统计严格高于当前版本的 release，
  * 更新日志按版本从高到低拼接（版本号 + 正文，轻量清理 markdown 标题/粗体）。
@@ -62,57 +71,170 @@ sealed interface UpdateCheckResult {
 @Singleton
 class UpdateCheckService @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    private val api: GitHubApi
+    private val api: GitHubApi,
+    private val mirrorLookup: GitHubMirrorLookup
 ) {
+    private val httpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .proxyAuthenticator(AppProxy.okHttpAuthenticator)
+            .build()
+    }
+
     suspend fun checkForUpdate(currentVersion: String, channel: UpdateChannel): UpdateCheckResult =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val body = api.getJson("$GITHUB_RELEASES_API?per_page=50")
-                val array = runCatching { JsonParser.parseString(body).asJsonArray }
-                    .getOrNull()
-                    ?: return@runCatching UpdateCheckResult.Error(context.getString(R.string.about_parse_version_failed))
-
-                val releases = array.mapNotNull { el ->
-                    val obj = el.asJsonObject
-                    val tag = obj.get("tag_name")?.asString ?: return@mapNotNull null
-                    val version = parseVersionTag(tag) ?: return@mapNotNull null
-                    ReleaseInfo(
-                        version = version,
-                        rawTag = tag,
-                        notes = obj.get("body")?.asString.orEmpty(),
-                        prerelease = obj.get("prerelease")?.asBoolean ?: false,
-                        assets = parseAssets(obj)
-                    )
-                }
-
-                val updates = releases
-                    .filter { if (channel == UpdateChannel.STABLE) !it.prerelease else true }
-                    .filter { compareVersions(it.version, currentVersion) > 0 }
-                    .sortedWith { a, b -> compareVersions(b.version, a.version) }
-
-                if (updates.isEmpty()) {
-                    UpdateCheckResult.UpToDate
-                } else {
-                    val versionUpdates = updates.map { toVersionUpdate(it) }
-                    UpdateCheckResult.NewVersion(
-                        UpdateInfo(
-                            latestTag = versionUpdates.first().tag,
-                            changelog = versionUpdates.joinToString("\n\n") { "${it.tag}\n${it.changelog}" },
-                            updates = versionUpdates
-                        )
-                    )
-                }
-            }.getOrElse { e ->
-                if (e is GitHubRateLimitException) {
-                    val minutes = ceil((e.resetAtEpochSeconds * 1000 - System.currentTimeMillis()) / 60_000.0)
-                        .toInt()
-                        .coerceAtLeast(1)
-                    UpdateCheckResult.Error(context.getString(R.string.about_github_rate_limited, minutes))
-                } else {
-                    UpdateCheckResult.Error(e.message ?: context.getString(R.string.about_network_error))
-                }
+            val apiResult = runCatching { fetchReleasesViaApi() }.fold(
+                onSuccess = { releases -> resolveUpdates(releases, currentVersion, channel) },
+                onFailure = { e -> errorResult(e) }
+            )
+            if (apiResult !is UpdateCheckResult.Error) return@withContext apiResult
+            val atomReleases = runCatching { fetchReleasesViaAtom() }.getOrNull()
+            if (!atomReleases.isNullOrEmpty()) {
+                resolveUpdates(atomReleases, currentVersion, channel)
+            } else {
+                apiResult
             }
         }
+
+    private fun errorResult(e: Throwable): UpdateCheckResult.Error =
+        if (e is GitHubRateLimitException) {
+            val minutes = ceil((e.resetAtEpochSeconds * 1000 - System.currentTimeMillis()) / 60_000.0)
+                .toInt()
+                .coerceAtLeast(1)
+            UpdateCheckResult.Error(context.getString(R.string.about_github_rate_limited, minutes))
+        } else {
+            UpdateCheckResult.Error(e.message ?: context.getString(R.string.about_network_error))
+        }
+
+    private fun resolveUpdates(
+        releases: List<ReleaseInfo>,
+        currentVersion: String,
+        channel: UpdateChannel
+    ): UpdateCheckResult {
+        val updates = releases
+            .filter { if (channel == UpdateChannel.STABLE) !it.prerelease else true }
+            .filter { compareVersions(it.version, currentVersion) > 0 }
+            .sortedWith { a, b -> compareVersions(b.version, a.version) }
+        return if (updates.isEmpty()) {
+            UpdateCheckResult.UpToDate
+        } else {
+            val versionUpdates = updates.map { toVersionUpdate(it) }
+            UpdateCheckResult.NewVersion(
+                UpdateInfo(
+                    latestTag = versionUpdates.first().tag,
+                    changelog = versionUpdates.joinToString("\n\n") { "${it.tag}\n${it.changelog}" },
+                    updates = versionUpdates
+                )
+            )
+        }
+    }
+
+    private fun fetchReleasesViaApi(): List<ReleaseInfo> {
+        val body = api.getJson("$GITHUB_RELEASES_API?per_page=50")
+        val array = runCatching { JsonParser.parseString(body).asJsonArray }.getOrNull()
+            ?: throw IOException(context.getString(R.string.about_parse_version_failed))
+        return array.mapNotNull { el ->
+            val obj = el.asJsonObject
+            val tag = obj.get("tag_name")?.asString ?: return@mapNotNull null
+            val version = parseVersionTag(tag) ?: return@mapNotNull null
+            ReleaseInfo(
+                version = version,
+                rawTag = tag,
+                notes = obj.get("body")?.asString.orEmpty(),
+                prerelease = obj.get("prerelease")?.asBoolean ?: false,
+                assets = parseAssets(obj)
+            )
+        }
+    }
+
+    /**
+     * GitHub API 不可用/限流时的回退：读取仓库 Releases Atom 源（可走 GitHub 加速镜像）。
+     * Atom 不含资产大小与摘要，按 CI 产物命名生成 arm64 更新包地址；下载后仍由 [ApkVerifier]
+     * 校验包名、签名与版本，摘要缺失时跳过 digest 校验。
+     */
+    private suspend fun fetchReleasesViaAtom(): List<ReleaseInfo>? {
+        val mirror = runCatching { mirrorLookup.mirror.first() }.getOrDefault("")
+        val mirrored = applyGitHubMirror(RELEASES_ATOM_URL, mirror)
+        val candidates = buildList {
+            if (mirrored != RELEASES_ATOM_URL) add(mirrored)
+            add(RELEASES_ATOM_URL)
+        }
+        for (url in candidates) {
+            val xml = runCatching { fetchText(url) }.getOrNull() ?: continue
+            parseAtomReleases(xml)?.let { return it }
+        }
+        return null
+    }
+
+    private fun fetchText(url: String): String {
+        val request = Request.Builder().url(url).header("User-Agent", "hulicode-android").get().build()
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+            val body = response.body?.string().orEmpty()
+            if (!body.contains("<feed")) throw IOException("Not an Atom feed")
+            return body
+        }
+    }
+
+    private fun parseAtomReleases(xml: String): List<ReleaseInfo>? {
+        val entries = ENTRY_REGEX.findAll(xml).map { it.groupValues[1] }.toList()
+        if (entries.isEmpty()) return null
+        return entries.mapNotNull { entry ->
+            val tag = TAG_HREF_REGEX.find(entry)?.groupValues?.get(1)?.trim()
+                ?: TAG_ID_REGEX.find(entry)?.groupValues?.get(1)?.trim()
+                ?: return@mapNotNull null
+            val version = parseVersionTag(tag) ?: return@mapNotNull null
+            val content = CONTENT_REGEX.find(entry)?.groupValues?.get(1).orEmpty()
+            ReleaseInfo(
+                version = version,
+                rawTag = tag,
+                notes = atomHtmlToText(content),
+                prerelease = PRERELEASE_TAG_REGEX.containsMatchIn(tag),
+                assets = synthesizeAtomAssets(tag)
+            )
+        }.ifEmpty { null }
+    }
+
+    private fun synthesizeAtomAssets(tag: String): List<UpdateAsset> {
+        val abiToken = preferredAbiToken(
+            runCatching { Build.SUPPORTED_ABIS.toList() }.getOrDefault(emptyList())
+        )
+        // 当前 Release 工作流只构建 arm64（armsolo）包；非 arm64 设备引导去浏览器下载。
+        if (abiToken != "arm64") return emptyList()
+        val name = "hulicode-arm64-$tag.apk"
+        return listOf(
+            UpdateAsset(
+                name = name,
+                url = "$RELEASES_DOWNLOAD_BASE/$tag/$name",
+                size = 0L,
+                sha256 = null
+            )
+        )
+    }
+
+    private fun decodeXmlEntities(text: String): String = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace(Regex("&#(\\d+);")) { it.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: it.value }
+        .replace(Regex("&#x([0-9a-fA-F]+);")) { it.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: it.value }
+        .replace("&amp;", "&")
+
+    private fun atomHtmlToText(raw: String): String {
+        val html = decodeXmlEntities(raw)
+            .replace(Regex("(?i)<br\\s*/?>"), "\n")
+            .replace(Regex("(?i)</p>"), "\n")
+            .replace(Regex("(?i)<li[^>]*>"), "- ")
+            .replace(Regex("(?i)</li>"), "\n")
+            .replace(Regex("<[^>]+>"), "")
+        return decodeXmlEntities(html)
+            .replace(Regex("[ \\t]+"), " ")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+    }
 
     private fun toVersionUpdate(release: ReleaseInfo): VersionUpdate {
         val notes = release.notes.trim()
@@ -167,7 +289,14 @@ class UpdateCheckService @Inject constructor(
 
     private companion object {
         const val GITHUB_RELEASES_API = "https://api.github.com/repos/huliaiya/huliCode/releases"
+        const val RELEASES_ATOM_URL = "https://github.com/huliaiya/huliCode/releases.atom"
+        const val RELEASES_DOWNLOAD_BASE = "https://github.com/huliaiya/huliCode/releases/download"
         const val SHA256_PREFIX = "sha256:"
+        val ENTRY_REGEX = Regex("<entry>(.*?)</entry>", RegexOption.DOT_MATCHES_ALL)
+        val TAG_HREF_REGEX = Regex("releases/tag/([^\"<\\s]+)")
+        val TAG_ID_REGEX = Regex("Repository/\\d+/([^<\\s]+)")
+        val CONTENT_REGEX = Regex("<content[^>]*>(.*?)</content>", RegexOption.DOT_MATCHES_ALL)
+        val PRERELEASE_TAG_REGEX = Regex("-(rc|beta|alpha|dev)([.0-9-]*)?$", RegexOption.IGNORE_CASE)
     }
 }
 

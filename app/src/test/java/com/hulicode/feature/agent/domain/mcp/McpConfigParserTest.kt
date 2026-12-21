@@ -54,4 +54,23 @@ class McpConfigParserTest {
         assertEquals(McpTransportType.STREAMABLE_HTTP, server.type)
         assertEquals(false, server.isSse)
     }
+
+    @Test
+    fun disabledField_trueMapsToDisabled() {
+        val server = parseSingle(
+            """{"mcpServers":{"baota-mcp":{"url":"https://1.2.3.4:8765/bt-mcp-x/mcp","headers":{"Authorization":"Bearer token"},"disabled":true}}}"""
+        )
+
+        assertEquals(false, server.enabled)
+        assertEquals("Bearer token", server.headers["Authorization"])
+    }
+
+    @Test
+    fun transportField_streamableHttpMapsToStreamableHttp() {
+        val server = parseSingle(
+            """{"mcpServers":{"baota-mcp":{"url":"https://1.2.3.4:8765/bt-mcp-x/mcp","transport":"streamable-http"}}}"""
+        )
+
+        assertEquals(McpTransportType.STREAMABLE_HTTP, server.type)
+    }
 }

@@ -73,24 +73,25 @@ There is nothing to set up beforehand: install the app, configure a model under 
 - **Three run modes** — BUILD for normal development, PLAN for read-only planning (writes blocked at the tool layer), AUTO to approve everything without prompts — pick the permission scope you trust
 - **Checkpoints & Undo** — Snapshots are recorded before the agent edits code; one-tap rollback of code, chat history, or both
 - **Skills & Auto Memory** — Global/project-level skills and long-term memory let the AI reuse experience and project conventions across sessions
-- **MCP Protocol** — Connect to local (stdio) or remote (HTTP) MCP servers to dynamically extend AI tool capabilities
+- **MCP Protocol** — Connect to local (stdio) or remote HTTP (Streamable HTTP / SSE) MCP servers, with streaming-response support for Baota Panel MCP, to dynamically extend AI tool capabilities
 - **Plugin system (preview)** — Install plugins from a local `.zip` or the built-in plugin store to add skills, subagents, AI tools, MCP servers, OpenAI-compatible providers, settings/sidebar pages, run hooks and more in one package, with unified enable/disable and uninstall; plugin logic runs in a container subprocess rather than in the app process. A TypeScript SDK and template are provided for building your own (see the [plugin docs](https://huliaiya.github.io/huliCode/guide/plugins))
+- **QQ / WeChat bridge** — Native support for QQ official bots and WeChat iLink bots: drive workspace sessions, exchange images and files, and receive approval prompts directly from chat
 - **Tool permissions & custom prompts** — Per-tool authorization rules; system prompts can be overridden by the user and survive app upgrades
 
 ### Models & Providers
 
 - **Model-agnostic** — No bundled models and no vendor lock-in: models, keys and endpoints are yours to configure
-- **Protocol support** — Compatible with the OpenAI / Anthropic / Gemini protocols, with presets for several official providers and support for custom ones; model lists and pricing are customizable
+- **Protocol support** — Compatible with the OpenAI / Anthropic / Gemini protocols, with the built-in Huli public preset and support for custom providers; model lists and pricing are customizable
 - **Multiple keys** — Configure several keys per provider with sequential or round-robin rotation; reasoning effort is adjustable
 
 ### Development Environment
 
 - **Built-in Terminal & Container** — A local Linux container built on Termux and PRoot with a built-in Alpine image; supports custom rootfs images and host directory mounts; multi-tab terminals that can stay alive in the background
-- **Remote SSH Mode** — Use a remote SSH server as the execution backend: commands, files and terminal all act on the remote project
+- **Remote SSH Mode** — Use a remote SSH server as the execution backend: commands, files and terminal all act on the remote project; Connections & Sync also supports adding a direct SSH channel without creating an SFTP mount first
 - **Shizuku backend** — With Shizuku, the AI can run shell and adb commands on the host Android system to debug or operate other devices (requires per-call approval)
 - **File tree & code editor** — An indented file tree that opens files in a full-screen editor with syntax highlighting for mainstream languages and Markdown preview; `file:line` links in AI replies jump straight to that line, in both local and remote SSH workspaces
 - **Git Integration** — Visual management of status, branches, commit history, diffs and tags, plus staging/discarding changes, sign-off and credentials
-- **Workspace Sync** — SFTP / FTP synchronization with a built-in FTP server for desktop file management
+- **Workspace Sync** — SSH / SFTP / FTP connections and synchronization with a built-in FTP server for desktop file management
 
 ### Experience
 
@@ -104,8 +105,8 @@ There is nothing to set up beforehand: install the app, configure a model under 
 
 | Item | Description |
 |------|-------------|
-| System requirements | Android 8.0+ (API 26), arm64-v8a / x86_64 |
-| Download | [GitHub Releases](https://github.com/huliaiya/huliCode/releases/latest): pick `armsolo` for real devices, `x86solo` for emulators, `universal` for both |
+| System requirements | Android 8.0+ (API 26), arm64-v8a |
+| Download | [GitHub Releases](https://github.com/huliaiya/huliCode/releases/latest): download the `armsolo` (arm64) APK |
 | Quick start | Settings → AI Vendors to add a model → Container & Images to pick local or SSH → new session and chat |
 | Changelog | [Releases](https://github.com/huliaiya/huliCode/releases) (all versions & notes) |
 | User guide | [Online docs](https://huliaiya.github.io/huliCode): quick start, user manual and advanced guides (same content as the in-app docs) |
@@ -126,7 +127,7 @@ If HuliCode is helpful to you, give it a [Star](https://github.com/huliaiya/huli
 
 ## Feedback & Contribution
 
-- **QQ group**: join the [HuliCode QQ group](https://qm.qq.com/q/ByvqODJdIs) (group number: 1107110698) to share tips and feedback
+- **QQ group**: join the [HuliCode QQ group](https://qun.qq.com/universal-share/share?ac=1&authKey=Cpit7GJpN3qTc%2BtlfCdo2JkKJ5BJLeAjfzJCNLvL4s7DyuDNnohnh%2B853S6m9dlb&busi_data=eyJncm91cENvZGUiOiI5OTI5MTMzODIiLCJ0b2tlbiI6IlNKckV5a2JGZGdoTnpBZS81OTF1ZFR6eW11eDlVMEc2K1JSajZZOEV3bWEwR25RZ1l3MUJsY0E0VExaNCtUTlMiLCJ1aW4iOiIzODEyODA4NTI1In0%3D&data=3WVXpCJXb897kXAQbGDWxXOgx_RE68FxPpnq6W1PKDpv7PiJNUZoYXPTPVlx5j_wk3HaiqfZFO3j8wjFBcdrzg&svctype=4&tempid=h5_group_info) (group number: 992913382) to share tips and feedback
 - **Bug reports**: open an [Issue](https://github.com/huliaiya/huliCode/issues) with reproduction steps, device model and OS version
 - **Feature requests**: discuss your ideas in [Issues](https://github.com/huliaiya/huliCode/issues)
 - **Contributing**: submit a [Pull Request](https://github.com/huliaiya/huliCode/pulls)

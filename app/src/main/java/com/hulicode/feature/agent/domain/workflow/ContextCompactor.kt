@@ -12,6 +12,7 @@ import com.hulicode.feature.agent.domain.prompt.SystemPromptProvider
 import com.hulicode.feature.agent.domain.provider.AIProvider
 import com.hulicode.feature.agent.domain.provider.AIResponse
 import com.hulicode.feature.agent.domain.provider.ModelMetadataSource
+import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.repository.LlmCallRecordRepository
 import com.hulicode.feature.agent.domain.repository.MessageRepository
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
@@ -64,14 +65,22 @@ class ContextCompactor @Inject constructor(
         tools: List<AgentTool> = emptyList(),
         currentInputTokens: Int = 0,
         onEvent: suspend (AgentEvent) -> Unit = {},
-        persistence: TurnPersistence? = null
+        persistence: TurnPersistence? = null,
+        contextLimitHint: Int? = null
     ): CompactionResult {
         val eventContext = currentCoroutineContext().minusKey(Job)
         return withContext(Dispatchers.Default) {
-            compactOnBackground(messages, aiProvider, sessionId, force, windowProvider, systemPrompt, tools, currentInputTokens, persistence) { event ->
+            compactOnBackground(messages, aiProvider, sessionId, force, windowProvider, systemPrompt, tools, currentInputTokens, persistence, contextLimitHint) { event ->
                 withContext(eventContext) { onEvent(event) }
             }
         }
+    }
+
+    /** 上游报错里给出的真实窗口上限优先于可能偏大的模型元数据，避免压缩后仍超出限制。 */
+    private fun ModelMetadata.limitContextTo(hint: Int?): ModelMetadata {
+        if (hint == null || hint <= 0) return this
+        val current = contextTokens.takeIf { it > 0 } ?: ModelContextPolicy.DEFAULT_CONTEXT_TOKENS
+        return if (hint < current) copy(contextTokens = hint) else this
     }
 
     private suspend fun compactOnBackground(
@@ -84,14 +93,16 @@ class ContextCompactor @Inject constructor(
         tools: List<AgentTool>,
         currentInputTokens: Int,
         persistence: TurnPersistence?,
+        contextLimitHint: Int?,
         onEvent: suspend (AgentEvent) -> Unit
     ): CompactionResult {
         val unchanged = CompactionResult(messages, compacted = false)
         val windowModel = windowProvider ?: aiProvider
         val metadata = modelMetadataService.resolve(windowModel.providerId, windowModel.providerType, windowModel.model)
+            .limitContextTo(contextLimitHint)
         val inputBudget = ModelContextPolicy.effectiveInputBudget(metadata)
-        val estimatedTokens = ContextTokenEstimator.estimate(systemPrompt, messages, tools)
-        val currentTokens = currentInputTokens.takeIf { it > 0 } ?: estimatedTokens
+        val currentTokens = currentInputTokens.takeIf { it > 0 }
+            ?: ContextTokenEstimator.estimate(systemPrompt, messages, tools)
         val threshold = (inputBudget * generalSettingsRepository.compactionThresholdPercent() / 100.0).toInt()
         if (messages.isEmpty() || (!force && currentTokens < threshold && currentTokens < inputBudget)) return unchanged
 
@@ -111,6 +122,9 @@ class ContextCompactor @Inject constructor(
             }
         }
 
+        val estimatedTokens = if (currentInputTokens > 0) {
+            ContextTokenEstimator.estimate(systemPrompt, messages, tools)
+        } else currentTokens
         onEvent(AgentEvent.CompactionStarted(currentTokens))
         val originalOutputLimit = aiProvider.maxOutputTokens
         val markerTimestamp = if (sessionId != null) messagePersistenceUseCase.nextTimestamp() else null
@@ -146,6 +160,12 @@ class ContextCompactor @Inject constructor(
 
             val headIds = head.map { it.id }.filter { expectedHistory == null || it in persistedIds }.distinct()
             val summaryMetadata = modelMetadataService.resolve(aiProvider.providerId, aiProvider.providerType, aiProvider.model)
+                .let { raw ->
+                    val sameModel = aiProvider.providerId == windowModel.providerId &&
+                        aiProvider.providerType == windowModel.providerType &&
+                        aiProvider.model == windowModel.model
+                    if (sameModel) raw.limitContextTo(contextLimitHint) else raw
+                }
             val summaryContext = summaryMetadata.contextTokens.takeIf { it > 0 } ?: ModelContextPolicy.DEFAULT_CONTEXT_TOKENS
             val outputLimit = minOf(
                 4_096,

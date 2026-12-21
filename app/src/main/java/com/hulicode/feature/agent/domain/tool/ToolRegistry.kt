@@ -9,8 +9,18 @@ class ToolRegistry {
     // 前缀顺序漂移打断隐式前缀缓存；synchronizedMap 保证并发注册/读取安全。
     private val tools = Collections.synchronizedMap(LinkedHashMap<String, AgentTool>())
 
+    @Volatile
+    private var cachedAvailable: List<AgentTool>? = null
+
+    @Volatile
+    private var cachedNames: Set<String>? = null
+
     fun register(name: String, tool: AgentTool) {
-        tools[name] = tool
+        synchronized(tools) {
+            tools[name] = tool
+            cachedAvailable = null
+            cachedNames = null
+        }
     }
 
     fun getTool(name: String): AgentTool? {
@@ -18,11 +28,18 @@ class ToolRegistry {
     }
 
     fun unregister(name: String) {
-        tools.remove(name)
+        synchronized(tools) {
+            tools.remove(name)
+            cachedAvailable = null
+            cachedNames = null
+        }
     }
 
     fun getToolNames(): Set<String> {
-        return tools.keys.toSet()
+        cachedNames?.let { return it }
+        return synchronized(tools) {
+            cachedNames ?: tools.keys.toSet().also { cachedNames = it }
+        }
     }
 
     /**
@@ -30,8 +47,9 @@ class ToolRegistry {
      * 写操作工具由 [com.hulicode.feature.agent.domain.permission.ToolPermissionPolicyEngine] 在运行时拦截并返回 PLAN_MODE_REJECTED。
      */
     fun getAvailableTools(): List<AgentTool> {
-        synchronized(tools) {
-            return tools.values.toList()
+        cachedAvailable?.let { return it }
+        return synchronized(tools) {
+            cachedAvailable ?: tools.values.toList().also { cachedAvailable = it }
         }
     }
 

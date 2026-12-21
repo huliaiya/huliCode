@@ -97,8 +97,10 @@ internal fun ProfileEditSheet(
     val flingFix = rememberSheetFlingFix(sheetState)
     val localScrollState = rememberScrollState()
     val remoteScrollState = rememberScrollState()
-    // SFTP 通道才适合 SSH exec（FTP/LOCAL 不走 sshj）
-    val sshConnections = remoteConnections.filter { it.protocol == RemoteProtocol.SFTP }
+    // SSH / SFTP 通道才适合 SSH exec（FTP/LOCAL 不走 sshj）
+    val sshConnections = remoteConnections.filter {
+        it.protocol == RemoteProtocol.SSH || it.protocol == RemoteProtocol.SFTP
+    }
     // 编辑内置 Alpine 时保持 Asset 来源（可选导入覆盖）
     val initialAsset = initial?.rootfsSource as? RootfsSource.Asset
 

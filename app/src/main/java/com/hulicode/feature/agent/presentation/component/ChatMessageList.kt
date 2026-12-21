@@ -57,6 +57,12 @@ internal fun reconcileStreamingAssistants(
     sessionId: String?,
 ): List<StreamingAssistantMessage> {
     if (current == null || current.sessionId != sessionId) return emptyList()
+    // 流式高频更新常见路径：没有历史待交接消息（或仅当前消息自身），直接返回当前快照，
+    // 避免每 60ms 为整个 renderedMessages 建 HashSet / LinkedHashMap。
+    val renderedCurrent = renderedMessages.any { it.id == current.messageId }
+    if (!renderedCurrent && (previous.isEmpty() || (previous.size == 1 && previous[0].sessionId == sessionId && previous[0].messageId == current.messageId))) {
+        return listOf(current)
+    }
     val renderedIds = renderedMessages.mapTo(HashSet()) { it.id }
     val pending = previous.filter {
         it.sessionId == sessionId && it.messageId !in renderedIds

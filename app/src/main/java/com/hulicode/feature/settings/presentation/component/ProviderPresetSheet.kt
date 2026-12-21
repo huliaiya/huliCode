@@ -42,6 +42,7 @@ import compose.icons.FeatherIcons
 import compose.icons.feathericons.ExternalLink
 
 private const val HULI_PUBLIC_PRESET_ID = "hulicode"
+private const val HULI_PUBLIC_BASE_URL = "https://aiapi.huliaiya.icu"
 private const val HULI_PUBLIC_GET_KEY_URL = "https://qun.qq.com/universal-share/share?ac=1&authKey=Cpit7GJpN3qTc%2BtlfCdo2JkKJ5BJLeAjfzJCNLvL4s7DyuDNnohnh%2B853S6m9dlb&busi_data=eyJncm91cENvZGUiOiI5OTI5MTMzODIiLCJ0b2tlbiI6IlNKckV5a2JGZGdoTnpBZS81OTF1ZFR6eW11eDlVMEc2K1JSajZZOEV3bWEwR25RZ1l3MUJsY0E0VExaNCtUTlMiLCJ1aW4iOiIzODEyODA4NTI1In0%3D&data=3WVXpCJXb897kXAQbGDWxXOgx_RE68FxPpnq6W1PKDpv7PiJNUZoYXPTPVlx5j_wk3HaiqfZFO3j8wjFBcdrzg&svctype=4&tempid=h5_group_info"
 
 /**
@@ -58,13 +59,14 @@ internal fun ProviderPresetSheet(
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val huliPublicName = stringResource(R.string.provider_huli_public_name)
-    // 仅保留 Huli 公益站；名称与获取 Key 地址以本版本为准，兼容旧缓存中的旧预设
+    // 仅保留 Huli 公益站；名称、Base URL 与获取 Key 地址以本版本为准，兼容旧缓存中的旧预设
     val officialPresets = remember(huliPublicName) {
         ProviderPresetLibrary.loadOfficial(context)
             .filter { it.id == HULI_PUBLIC_PRESET_ID }
             .map {
                 it.copy(
                     name = huliPublicName,
+                    baseUrl = HULI_PUBLIC_BASE_URL,
                     websiteUrl = HULI_PUBLIC_GET_KEY_URL
                 )
             }

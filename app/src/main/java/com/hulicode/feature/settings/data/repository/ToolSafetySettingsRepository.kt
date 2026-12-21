@@ -37,10 +37,17 @@ class ToolSafetySettingsRepository @Inject constructor(
     val disableSafetyInterceptionFlow: Flow<Boolean> =
         context.toolSafetyDataStore.data.map { it[DISABLED_KEY] ?: false }
 
+    @Volatile
+    private var cachedDisabled: Boolean? = null
+
     suspend fun setDisableSafetyInterception(disabled: Boolean) {
         context.toolSafetyDataStore.edit { it[DISABLED_KEY] = disabled }
+        cachedDisabled = disabled
     }
 
-    /** 读取一次当前值（权限评估时用）。 */
-    override suspend fun isSafetyInterceptionDisabled(): Boolean = disableSafetyInterceptionFlow.first()
+    /** 读取当前值（权限评估时用）；写路径只有本仓库，首次读取后内存缓存。 */
+    override suspend fun isSafetyInterceptionDisabled(): Boolean {
+        cachedDisabled?.let { return it }
+        return disableSafetyInterceptionFlow.first().also { cachedDisabled = it }
+    }
 }

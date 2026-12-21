@@ -1,0 +1,548 @@
+package com.hulicode.feature.imbridge.data
+
+import com.hulicode.feature.imbridge.domain.AttachmentKind
+import com.hulicode.feature.imbridge.domain.ChannelKind
+import com.hulicode.feature.imbridge.domain.InboundAttachment
+import com.hulicode.feature.imbridge.domain.IncomingMessage
+import com.hulicode.feature.imbridge.domain.WeixinCredential
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** 微信 iLink 机器人扫码登录；成功返回长期凭证。 */
+private const val WEIXIN_DEFAULT_BASE_URL = "https://ilinkai.weixin.qq.com"
+private const val WEIXIN_APP_CLIENT_VERSION = (2 shl 16) or (4 shl 8) or 10
+private val WEIXIN_JSON = "application/json; charset=utf-8".toMediaType()
+
+private suspend fun fetchWeixinQrcode(client: OkHttpClient): JSONObject {
+    val body = JSONObject().put("local_token_list", JSONArray())
+    val req = Request.Builder()
+        .url("$WEIXIN_DEFAULT_BASE_URL/ilink/bot/get_bot_qrcode?bot_type=3")
+        .headers(okhttp3.Headers.Builder().apply {
+            add("iLink-App-Id", "bot")
+            add("iLink-App-ClientVersion", WEIXIN_APP_CLIENT_VERSION.toString())
+            add("Content-Type", "application/json")
+        }.build())
+        .post(body.toString().toRequestBody(WEIXIN_JSON))
+        .build()
+    client.newCall(req).await().use { response ->
+        val text = response.body?.string().orEmpty()
+        if (!response.isSuccessful) throw IOException("获取二维码失败 HTTP ${response.code}: ${text.take(200)}")
+        return runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("二维码响应不是合法 JSON")
+    }
+}
+
+/** 微信 iLink 机器人扫码登录；成功返回长期凭证。 */
+suspend fun loginWeixinWithQrcode(
+    client: OkHttpClient,
+    isActive: () -> Boolean,
+    onQrcode: (String) -> Unit,
+    onStatus: (String, String) -> Unit
+): WeixinCredential? {
+    val commonHeaders = mapOf(
+        "iLink-App-Id" to "bot",
+        "iLink-App-ClientVersion" to WEIXIN_APP_CLIENT_VERSION.toString()
+    )
+    var current = fetchWeixinQrcode(client)
+    var qrcode = current.optString("qrcode")
+    var qrContent = current.optString("qrcode_img_content")
+    if (qrcode.isBlank() || qrContent.isBlank()) throw IOException("二维码响应缺少 qrcode 字段")
+    onQrcode(qrContent)
+    onStatus("waiting", "用手机微信扫描二维码")
+
+    val deadline = System.currentTimeMillis() + 5 * 60_000L
+    var baseUrl = WEIXIN_DEFAULT_BASE_URL
+    var scanned = false
+    var refreshed = 0
+    while (isActive() && System.currentTimeMillis() < deadline) {
+        val resp: JSONObject? = try {
+            val req = Request.Builder()
+                .url("$baseUrl/ilink/bot/get_qrcode_status?qrcode=${URLEncoder.encode(qrcode, "UTF-8")}")
+                .headers(okhttp3.Headers.Builder().apply { commonHeaders.forEach { (k, v) -> add(k, v) } }.build())
+                .get()
+                .build()
+            client.newCall(req).await().use {
+                if (!it.isSuccessful) return@use null
+                runCatching { JSONObject(it.body?.string().orEmpty()) }.getOrNull()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (resp == null) {
+            delay(1_000)
+            continue
+        }
+        when (resp.optString("status")) {
+            "wait" -> Unit
+            "scaned" -> if (!scanned) {
+                onStatus("scanned", "已扫码，正在确认授权")
+                scanned = true
+            }
+            "scaned_but_redirect" -> {
+                val host = resp.optString("redirect_host")
+                if (host.isNotBlank()) baseUrl = "https://$host"
+            }
+            "binded_redirect" -> {
+                onStatus("error", "这个微信号已经绑定过别的通道，请先在手机上解绑")
+                return null
+            }
+            "confirmed" -> {
+                val botToken = resp.optString("bot_token")
+                val botId = resp.optString("ilink_bot_id")
+                if (botToken.isBlank() || botId.isBlank()) {
+                    onStatus("error", "服务端确认了登录但没有下发凭证")
+                    return null
+                }
+                onStatus("confirmed", "登录成功")
+                return WeixinCredential(
+                    botToken = botToken,
+                    botId = botId,
+                    userId = resp.optString("ilink_user_id"),
+                    baseUrl = resp.optString("baseurl").takeIf { it.isNotBlank() }
+                )
+            }
+            "expired" -> {
+                refreshed += 1
+                if (refreshed > 3) {
+                    onStatus("expired", "二维码多次过期，请重新发起登录")
+                    return null
+                }
+                current = fetchWeixinQrcode(client)
+                qrcode = current.optString("qrcode")
+                qrContent = current.optString("qrcode_img_content")
+                if (qrContent.isNotBlank()) {
+                    onQrcode(qrContent)
+                    onStatus("waiting", "二维码已刷新，请重新扫描")
+                }
+                scanned = false
+            }
+        }
+        delay(1_000)
+    }
+    if (isActive()) onStatus("expired", "二维码已过期，请重新发起登录")
+    return null
+}
+
+/** 微信 iLink 通道：长轮询收消息、HTTP 发消息、CDN 媒体 AES-128-ECB 加解密。 */
+class WeixinChannel(
+    private val credential: WeixinCredential,
+    private val client: OkHttpClient,
+    private val onStatus: (String, String?) -> Unit,
+    private val onMessage: (IncomingMessage) -> Unit,
+    private val onCredentialExpired: () -> Unit
+) {
+    private val random = SecureRandom()
+    @Volatile private var running = false
+    private var scope: CoroutineScope? = null
+    @Volatile private var syncBuf = ""
+    @Volatile private var nextPollTimeoutMs = 35_000L
+    @Volatile private var tokenStale = false
+    private val seen = LinkedHashSet<String>()
+    private val contextTokens = ConcurrentHashMap<String, String>()
+
+    val botId: String get() = credential.botId
+
+    fun isConnected(): Boolean = running
+
+    fun start() {
+        if (running) return
+        running = true
+        onStatus("connecting", null)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope?.launch { runLoop() }
+    }
+
+    fun stop() {
+        val wasRunning = running
+        running = false
+        scope?.cancel()
+        scope = null
+        if (wasRunning && !tokenStale) {
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching {
+                    postJson("ilink/bot/msg/notifystop", JSONObject().put("base_info", baseInfo()))
+                }
+            }
+        }
+        onStatus("stopped", null)
+    }
+
+    private suspend fun runLoop() {
+        var failures = 0
+        while (running) {
+            val resp = try {
+                getUpdates()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!running) break
+                failures += 1
+                onStatus("error", (e.message ?: "连接失败").take(200))
+                delay(if (failures >= 3) 30_000L else 2_000L)
+                if (failures >= 3) failures = 0
+                continue
+            }
+            if (!running) break
+            val timeout = resp.optLong("longpolling_timeout_ms", 0L)
+            if (timeout > 0) nextPollTimeoutMs = timeout
+            val code = errorCode(resp)
+            if (code == STALE_TOKEN_ERRCODE) {
+                tokenStale = true
+                onStatus("idle", "登录凭证已失效，请重新扫码")
+                running = false
+                onCredentialExpired()
+                break
+            }
+            if (code != 0) {
+                failures += 1
+                onStatus("error", resp.optString("errmsg").ifBlank { "接口返回 $code" }.take(200))
+                delay(if (failures >= 3) 30_000L else 2_000L)
+                if (failures >= 3) failures = 0
+                continue
+            }
+            failures = 0
+            onStatus("connected", null)
+            val nextBuf = resp.optString("get_updates_buf")
+            if (nextBuf.isNotBlank()) syncBuf = nextBuf
+            val msgs = resp.optJSONArray("msgs") ?: JSONArray()
+            for (i in 0 until msgs.length()) {
+                val raw = msgs.optJSONObject(i) ?: continue
+                val key = raw.optString("message_id").ifBlank { raw.opt("seq")?.toString().orEmpty() }
+                if (!firstTime(key)) continue
+                val inbound = runCatching { toInbound(raw) }.getOrNull() ?: continue
+                onMessage(inbound)
+            }
+        }
+    }
+
+    private suspend fun getUpdates(): JSONObject {
+        val body = JSONObject()
+            .put("get_updates_buf", syncBuf)
+            .put("base_info", baseInfo())
+        return try {
+            postJson("ilink/bot/getupdates", body)
+        } catch (e: SocketTimeoutException) {
+            JSONObject().put("ret", 0).put("msgs", JSONArray())
+        }
+    }
+
+    private suspend fun toInbound(raw: JSONObject): IncomingMessage? {
+        val userId = raw.optString("from_user_id")
+        if (userId.isBlank()) return null
+        val texts = mutableListOf<String>()
+        val attachments = mutableListOf<InboundAttachment>()
+        val items = raw.optJSONArray("item_list") ?: JSONArray()
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            when (item.optInt("type", 0)) {
+                1 -> item.optJSONObject("text_item")?.optString("text")?.let { texts += it }
+                2 -> {
+                    val image = item.optJSONObject("image_item") ?: continue
+                    val media = image.optJSONObject("media") ?: continue
+                    val mediaCopy = JSONObject(media.toString())
+                    if (!mediaCopy.has("aes_key") || mediaCopy.optString("aes_key").isBlank()) {
+                        val hex = image.optString("aeskey")
+                        if (hex.isNotBlank()) {
+                            mediaCopy.put(
+                                "aes_key",
+                                Base64.getEncoder().encodeToString(hexToBytes(hex))
+                            )
+                        }
+                    }
+                    val bytes = runCatching { downloadMedia(mediaCopy) }.getOrNull() ?: continue
+                    attachments += InboundAttachment(
+                        kind = AttachmentKind.IMAGE,
+                        name = "weixin-${System.currentTimeMillis()}.png",
+                        bytes = bytes,
+                        size = bytes.size.toLong()
+                    )
+                }
+                4 -> {
+                    val file = item.optJSONObject("file_item") ?: continue
+                    val media = file.optJSONObject("media") ?: continue
+                    val bytes = runCatching { downloadMedia(media) }.getOrNull() ?: continue
+                    attachments += InboundAttachment(
+                        kind = AttachmentKind.FILE,
+                        name = file.optString("file_name").ifBlank { "weixin-${System.currentTimeMillis()}.bin" },
+                        bytes = bytes,
+                        size = bytes.size.toLong()
+                    )
+                }
+                5 -> {
+                    val media = item.optJSONObject("video_item")?.optJSONObject("media") ?: continue
+                    val bytes = runCatching { downloadMedia(media) }.getOrNull() ?: continue
+                    attachments += InboundAttachment(
+                        kind = AttachmentKind.FILE,
+                        name = "weixin-${System.currentTimeMillis()}.mp4",
+                        bytes = bytes,
+                        size = bytes.size.toLong()
+                    )
+                }
+                3 -> texts += "（发来一条语音，暂时还听不了，麻烦转成文字）"
+            }
+        }
+        val text = texts.joinToString("\n").trim()
+        if (text.isBlank() && attachments.isEmpty()) return null
+        val contextToken = raw.optString("context_token").takeIf { it.isNotBlank() }
+        if (contextToken != null) contextTokens[userId] = contextToken
+        return IncomingMessage(
+            kind = ChannelKind.WEIXIN,
+            userId = userId,
+            text = text,
+            attachments = attachments,
+            messageId = raw.optString("message_id").ifBlank { raw.opt("seq")?.toString() },
+            contextToken = contextToken
+        )
+    }
+
+    private suspend fun downloadMedia(media: JSONObject): ByteArray {
+        val url = media.optString("full_url").takeIf { it.isNotBlank() }
+            ?: media.optString("encrypt_query_param").takeIf { it.isNotBlank() }?.let {
+                "$CDN_BASE_URL/download?encrypted_query_param=${URLEncoder.encode(it, "UTF-8")}"
+            }
+            ?: throw IOException("消息里没有可下载的地址")
+        val response = client.newCall(Request.Builder().url(url).get().build()).await()
+        val raw = response.use {
+            if (!it.isSuccessful) throw IOException("CDN 下载失败 HTTP ${it.code}")
+            it.body?.bytes() ?: throw IOException("CDN 返回空内容")
+        }
+        if (raw.isEmpty() || raw.size > MEDIA_MAX_BYTES) throw IOException("媒体文件为空或超过 100 MB")
+        val aesKey = media.optString("aes_key")
+        if (aesKey.isBlank()) return raw
+        return decryptAesEcb(raw, parseAesKey(aesKey))
+    }
+
+    private fun firstTime(key: String): Boolean {
+        if (key.isBlank()) return true
+        if (!seen.add(key)) return false
+        if (seen.size > 500) {
+            val oldest = seen.firstOrNull()
+            if (oldest != null) seen.remove(oldest)
+        }
+        return true
+    }
+
+    suspend fun sendText(userId: String, text: String) {
+        if (text.isBlank()) return
+        val items = JSONArray().put(
+            JSONObject().put("type", 1).put("text_item", JSONObject().put("text", text))
+        )
+        sendMessage(userId, items)
+    }
+
+    suspend fun sendMedia(userId: String, name: String, bytes: ByteArray, kind: AttachmentKind) {
+        if (bytes.size > MEDIA_MAX_BYTES) throw IOException("文件超过 100 MB，微信侧收不下")
+        val uploaded = uploadMedia(userId, kind, bytes)
+        val media = JSONObject()
+            .put("encrypt_query_param", uploaded.downloadParam)
+            .put("aes_key", Base64.getEncoder().encodeToString(uploaded.aesKeyHex.toByteArray(Charsets.UTF_8)))
+            .put("encrypt_type", 1)
+        val item = if (kind == AttachmentKind.IMAGE) {
+            JSONObject().put("type", 2).put(
+                "image_item",
+                JSONObject().put("media", media).put("mid_size", uploaded.cipherSize)
+            )
+        } else {
+            JSONObject().put("type", 4).put(
+                "file_item",
+                JSONObject().put("media", media).put("file_name", name).put("len", uploaded.plainSize.toString())
+            )
+        }
+        sendMessage(userId, JSONArray().put(item))
+    }
+
+    private suspend fun sendMessage(userId: String, items: JSONArray) {
+        val msg = JSONObject()
+            .put("from_user_id", "")
+            .put("to_user_id", userId)
+            .put("client_id", generateClientId())
+            .put("message_type", 2)
+            .put("message_state", 2)
+            .put("item_list", items)
+        contextTokens[userId]?.let { msg.put("context_token", it) }
+        val resp = postJson(
+            "ilink/bot/sendmessage",
+            JSONObject().put("msg", msg).put("base_info", baseInfo())
+        )
+        val code = errorCode(resp)
+        if (code != 0) throw IOException(resp.optString("errmsg").ifBlank { "发送失败（$code）" })
+    }
+
+    private suspend fun uploadMedia(userId: String, kind: AttachmentKind, bytes: ByteArray): UploadedMedia {
+        val plainSize = bytes.size.toLong()
+        val cipherSize = aesEcbPaddedSize(plainSize)
+        val rawMd5 = md5Hex(bytes)
+        val filekey = randomHex(16)
+        val aesKey = ByteArray(16).also(random::nextBytes)
+        val resp = postJson(
+            "ilink/bot/getuploadurl",
+            JSONObject()
+                .put("filekey", filekey)
+                .put("media_type", if (kind == AttachmentKind.IMAGE) 1 else 3)
+                .put("to_user_id", userId)
+                .put("rawsize", plainSize)
+                .put("rawfilemd5", rawMd5)
+                .put("filesize", cipherSize)
+                .put("no_need_thumb", true)
+                .put("aeskey", bytesToHex(aesKey))
+                .put("base_info", baseInfo())
+        )
+        val code = errorCode(resp)
+        if (code != 0) throw IOException(resp.optString("errmsg").ifBlank { "获取上传地址失败（$code）" })
+        val uploadFullUrl = resp.optString("upload_full_url").trim()
+        val uploadParam = resp.optString("upload_param")
+        if (uploadFullUrl.isBlank() && uploadParam.isBlank()) throw IOException("getUploadUrl 没有返回上传地址")
+        val cdnUrl = uploadFullUrl.ifBlank {
+            "$CDN_BASE_URL/upload?encrypted_query_param=${URLEncoder.encode(uploadParam, "UTF-8")}&filekey=${URLEncoder.encode(filekey, "UTF-8")}"
+        }
+        val ciphertext = encryptAesEcb(bytes, aesKey)
+        var lastError: Exception? = null
+        for (attempt in 1..3) {
+            try {
+                val req = Request.Builder()
+                    .url(cdnUrl)
+                    .post(ciphertext.toRequestBody(OCTET))
+                    .build()
+                val response = client.newCall(req).await()
+                response.use {
+                    val status = it.code
+                    if (status in 400..499) {
+                        val detail = it.header("x-error-message") ?: it.body?.string().orEmpty()
+                        throw IOException("CDN 拒绝上传: ${detail.take(200)}")
+                    }
+                    if (status != 200) {
+                        val detail = it.header("x-error-message") ?: "status $status"
+                        throw IOException("CDN 上传失败: $detail")
+                    }
+                    val downloadParam = it.header("x-encrypted-param")
+                        ?: throw IOException("CDN 响应缺少 x-encrypted-param")
+                    return UploadedMedia(downloadParam, bytesToHex(aesKey), plainSize, cipherSize)
+                }
+            } catch (e: Exception) {
+                lastError = e
+                if (e.message?.contains("CDN 拒绝上传") == true) throw e
+                if (attempt < 3) delay(1_000L * attempt)
+            }
+        }
+        throw lastError ?: IOException("CDN 上传失败")
+    }
+
+    private suspend fun postJson(endpoint: String, body: JSONObject): JSONObject {
+        val base = credential.baseUrl?.trim()?.takeIf { it.isNotBlank() } ?: DEFAULT_BASE_URL
+        val url = "${base.trimEnd('/')}/${endpoint.trimStart('/')}"
+        val headers = okhttp3.Headers.Builder()
+            .add("iLink-App-Id", "bot")
+            .add("iLink-App-ClientVersion", ILINK_APP_CLIENT_VERSION.toString())
+            .add("Content-Type", "application/json")
+            .add("AuthorizationType", "ilink_bot_token")
+            .add("X-WECHAT-UIN", randomWechatUin())
+            .add("Authorization", "Bearer ${credential.botToken}")
+            .build()
+        val response = client.newCall(
+            Request.Builder().url(url).headers(headers).post(body.toString().toRequestBody(JSON)).build()
+        ).await()
+        response.use {
+            val text = it.body?.string().orEmpty()
+            if (!it.isSuccessful) throw IOException("$endpoint HTTP ${it.code}: ${text.take(200)}")
+            return runCatching { JSONObject(text) }.getOrNull()
+                ?: throw IOException("$endpoint: 响应不是合法 JSON: ${text.take(200)}")
+        }
+    }
+
+    private fun baseInfo(): JSONObject =
+        JSONObject().put("channel_version", ILINK_CHANNEL_VERSION).put("bot_agent", BOT_AGENT)
+
+    private fun errorCode(resp: JSONObject): Int {
+        val errcode = resp.optInt("errcode", 0)
+        if (resp.has("errcode") && errcode != 0) return errcode
+        val ret = resp.optInt("ret", 0)
+        return if (ret != 0) ret else 0
+    }
+
+    private fun randomWechatUin(): String {
+        val value = Integer.toUnsignedString(random.nextInt())
+        return Base64.getEncoder().encodeToString(value.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun generateClientId(): String =
+        "hulicode-${System.currentTimeMillis().toString(36)}-${randomHex(4)}"
+
+    private fun randomHex(bytes: Int): String =
+        bytesToHex(ByteArray(bytes).also(random::nextBytes))
+
+    private data class UploadedMedia(
+        val downloadParam: String,
+        val aesKeyHex: String,
+        val plainSize: Long,
+        val cipherSize: Long
+    )
+
+    private companion object {
+        const val DEFAULT_BASE_URL = "https://ilinkai.weixin.qq.com"
+        const val CDN_BASE_URL = "https://novac2c.cdn.weixin.qq.com/c2c"
+        const val ILINK_APP_CLIENT_VERSION = (2 shl 16) or (4 shl 8) or 10
+        const val ILINK_CHANNEL_VERSION = "2.4.10"
+        const val BOT_AGENT = "HuliCode/1.0"
+        const val STALE_TOKEN_ERRCODE = -14
+        const val MEDIA_MAX_BYTES = 100 * 1024 * 1024
+        val JSON = "application/json; charset=utf-8".toMediaType()
+        val OCTET = "application/octet-stream".toMediaType()
+    }
+}
+
+private fun aesEcbPaddedSize(plainSize: Long): Long = ((plainSize + 1 + 15) / 16) * 16
+
+private fun parseAesKey(base64Key: String): ByteArray {
+    val decoded = Base64.getDecoder().decode(base64Key)
+    if (decoded.size == 16) return decoded
+    val ascii = String(decoded, Charsets.US_ASCII)
+    if (decoded.size == 32 && ascii.matches(Regex("^[0-9a-fA-F]{32}$"))) return hexToBytes(ascii)
+    throw IOException("无法解析 aes_key（解出 ${decoded.size} 字节）")
+}
+
+private fun encryptAesEcb(plain: ByteArray, key: ByteArray): ByteArray {
+    val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
+    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"))
+    return cipher.doFinal(plain)
+}
+
+private fun decryptAesEcb(ciphertext: ByteArray, key: ByteArray): ByteArray {
+    val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
+    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"))
+    return cipher.doFinal(ciphertext)
+}
+
+private fun hexToBytes(hex: String): ByteArray {
+    val clean = hex.trim()
+    require(clean.length % 2 == 0) { "非法 hex 长度" }
+    return ByteArray(clean.length / 2) { i ->
+        clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+    }
+}
+
+private fun bytesToHex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+
+private fun md5Hex(bytes: ByteArray): String =
+    MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }

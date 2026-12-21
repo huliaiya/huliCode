@@ -1,0 +1,101 @@
+package com.hulicode.feature.settings.presentation
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.hulicode.feature.imbridge.domain.ChannelKind
+import com.hulicode.feature.imbridge.domain.ImBridgeSnapshot
+import com.hulicode.feature.imbridge.domain.ReplyMode
+import com.hulicode.feature.imbridge.domain.SessionChoice
+import com.hulicode.feature.imbridge.runtime.ImBridgeManager
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+@HiltViewModel
+class ImBridgeViewModel @Inject constructor(
+    private val manager: ImBridgeManager
+) : ViewModel() {
+    val snapshot: StateFlow<ImBridgeSnapshot> = manager.snapshot
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    private val _sessions = MutableStateFlow<List<SessionChoice>>(emptyList())
+    val sessions: StateFlow<List<SessionChoice>> = _sessions.asStateFlow()
+
+    init {
+        viewModelScope.launch { manager.initialize() }
+    }
+
+    private fun action(block: suspend () -> Pair<Boolean, String>) {
+        viewModelScope.launch {
+            val result = runCatching { block() }.getOrElse { false to (it.message ?: "操作失败") }
+            _message.value = result.second
+        }
+    }
+
+    fun clearMessage() {
+        _message.value = null
+    }
+
+    fun addAccount(kind: ChannelKind) = action { manager.addAccount(kind) }
+
+    fun renameAccount(accountId: String, label: String) = action { manager.renameAccount(accountId, label) }
+
+    fun removeAccount(accountId: String) = action { manager.removeAccount(accountId) }
+
+    fun setEnabled(accountId: String, enabled: Boolean) = action { manager.setAccountEnabled(accountId, enabled) }
+
+    fun connectAccount(accountId: String) = action { manager.connectAccount(accountId) }
+
+    fun disconnectAccount(accountId: String) {
+        viewModelScope.launch { manager.disconnectAccount(accountId) }
+    }
+
+    fun startLogin(accountId: String) = action { manager.startLogin(accountId) }
+
+    fun cancelLogin(accountId: String) = manager.cancelLogin(accountId)
+
+    fun logoutAccount(accountId: String) = action { manager.logoutAccount(accountId) }
+
+    fun saveQqCredential(accountId: String, appId: String, appSecret: String) =
+        action { manager.saveQqCredential(accountId, appId, appSecret) }
+
+    fun loadSessions() {
+        viewModelScope.launch { _sessions.value = runCatching { manager.listSessionsForBinding() }.getOrDefault(emptyList()) }
+    }
+
+    fun bindSession(accountId: String, sessionId: String, sessionTitle: String) {
+        action {
+            val result = manager.bindAccountSession(accountId, sessionId, sessionTitle)
+            if (result.first) loadSessions()
+            result
+        }
+    }
+
+    fun saveAllowList(allowAll: Boolean, qqUsersText: String) {
+        viewModelScope.launch {
+            manager.saveAllowList(allowAll, qqUsersText)
+            _message.value = "已保存"
+        }
+    }
+
+    fun setTypingHint(enabled: Boolean) {
+        viewModelScope.launch { manager.setTypingHint(enabled) }
+    }
+
+    fun cycleReplyMode(kind: ChannelKind) {
+        viewModelScope.launch {
+            val current = if (kind == ChannelKind.QQ) snapshot.value.replyMode.qq else snapshot.value.replyMode.weixin
+            val next = when (current) {
+                ReplyMode.COMPLETE -> ReplyMode.STREAM
+                ReplyMode.STREAM -> ReplyMode.SUMMARY
+                ReplyMode.SUMMARY -> ReplyMode.COMPLETE
+            }
+            manager.setReplyMode(kind, next)
+        }
+    }
+}

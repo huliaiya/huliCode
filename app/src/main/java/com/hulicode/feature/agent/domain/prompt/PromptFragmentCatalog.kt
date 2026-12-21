@@ -6,6 +6,7 @@ import com.hulicode.feature.execution.domain.ContainerInstaller
 import com.hulicode.feature.execution.domain.ProjectHuliCodeRoot
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -264,19 +265,24 @@ class PromptFragmentCatalog @Inject constructor(
         return byNumber
     }
 
-    /** `assets/prompts` 顶层带编号的 md：编号 → 文件名。 */
-    private fun builtinFiles(): Map<Int, String> {
-        val names = runCatching { context.assets.list(ASSET_DIR)?.toList() }.getOrNull() ?: return emptyMap()
+    private val builtinFilesCache: Map<Int, String> by lazy {
+        val names = runCatching { context.assets.list(ASSET_DIR)?.toList() }.getOrNull() ?: return@lazy emptyMap()
         val byNumber = LinkedHashMap<Int, String>()
         names.filter { it.endsWith(".md") }.sorted().forEach { name ->
             PromptFragmentResolver.parseNumber(name)?.let { byNumber.putIfAbsent(it, name) }
         }
-        return byNumber
+        byNumber
     }
 
-    private fun readAsset(name: String): String? = runCatching {
-        context.assets.open("$ASSET_DIR/$name").bufferedReader().use { it.readText() }
-    }.getOrNull()
+    private val assetCache = ConcurrentHashMap<String, String>()
+
+    /** `assets/prompts` 顶层带编号的 md：编号 → 文件名。内置资产不可变，进程内缓存。 */
+    private fun builtinFiles(): Map<Int, String> = builtinFilesCache
+
+    private fun readAsset(name: String): String? =
+        assetCache[name] ?: runCatching {
+            context.assets.open("$ASSET_DIR/$name").bufferedReader().use { it.readText() }
+        }.getOrNull()?.also { assetCache[name] = it }
 
     private fun readText(file: File): String? = runCatching { file.readText() }.getOrNull()
 

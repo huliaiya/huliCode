@@ -220,7 +220,14 @@ private val NON_RETRYABLE_STREAM_CODES = setOf(
     "cyber_policy",
     "invalid_request_error",
     "invalid_request",
+    "invalidparameter",
+    "invalid_parameter",
+    "invalid_argument",
+    "bad_request",
+    "badrequest",
     "context_window_exceeded",
+    "context_length_exceeded",
+    "input_length_error",
     "quota_exceeded",
     "usage_not_included",
     "usage_limit_reached",
@@ -244,7 +251,10 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
     if (t is CancellationException) return false
 
     if (t is StreamApiException) {
-        return !NON_RETRYABLE_STREAM_CODES.contains(t.code)
+        // 上下文超限需要上层先压缩历史再重试；原样重发只会浪费 6 次退避和额度。
+        if (isContextOverflowError(t)) return false
+        val code = t.code?.lowercase()
+        return code == null || code !in NON_RETRYABLE_STREAM_CODES
     }
 
     // 兼容原生网络异常
@@ -343,7 +353,7 @@ fun Throwable.toRetryErrorInfo(): RetryErrorInfo = when {
         code() >= 500 -> RetryErrorInfo(RetryErrorKind.SERVER_ERROR, code())
         else -> RetryErrorInfo(RetryErrorKind.UNKNOWN, code())
     }
-    this is StreamApiException -> when (code) {
+    this is StreamApiException -> when (code?.lowercase()) {
         "rate_limit_exceeded", "rate_limit_error", "insufficient_quota" -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT)
         "server_is_overloaded", "overloaded" -> RetryErrorInfo(RetryErrorKind.SERVER_OVERLOADED)
         "server_error", "internal_error" -> RetryErrorInfo(RetryErrorKind.SERVER_ERROR)

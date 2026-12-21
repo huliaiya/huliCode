@@ -203,6 +203,7 @@ class PluginHookDispatcher @Inject constructor(
         scope: String,
         agentName: String?
     ) {
+        if (!engine.hasHooks(PluginHookEvents.AGENT_RUN_STARTED, PluginHookModes.OBSERVE)) return
         engine.dispatchObserve(
             event = PluginHookEvents.AGENT_RUN_STARTED,
             payload = engine.payload(runId, sessionId, mode, scope, agentName) {
@@ -224,6 +225,7 @@ class PluginHookDispatcher @Inject constructor(
         toolCalls: Int,
         errorCode: String?
     ) {
+        if (!engine.hasHooks(PluginHookEvents.AGENT_RUN_FINISHED, PluginHookModes.OBSERVE)) return
         engine.dispatchObserve(
             event = PluginHookEvents.AGENT_RUN_FINISHED,
             payload = engine.payload(runId, sessionId, mode, scope, agentName) {
@@ -247,6 +249,7 @@ class PluginHookDispatcher @Inject constructor(
         estimatedInputTokens: Int
     ) {
         if (sessionId == null) return
+        if (!engine.hasHooks(PluginHookEvents.AGENT_REQUEST_STARTED, PluginHookModes.OBSERVE)) return
         engine.dispatchObserve(
             event = PluginHookEvents.AGENT_REQUEST_STARTED,
             payload = engine.payload(runId, sessionId, mode, scope, agentName) {
@@ -275,6 +278,7 @@ class PluginHookDispatcher @Inject constructor(
         errorCode: String?
     ) {
         if (sessionId == null) return
+        if (!engine.hasHooks(PluginHookEvents.AGENT_REQUEST_FINISHED, PluginHookModes.OBSERVE)) return
         engine.dispatchObserve(
             event = PluginHookEvents.AGENT_REQUEST_FINISHED,
             payload = engine.payload(runId, sessionId, mode, scope, agentName) {
@@ -301,6 +305,7 @@ class PluginHookDispatcher @Inject constructor(
         agentName: String?
     ) {
         if (sessionId == null) return
+        if (!engine.hasHooks(PluginHookEvents.AGENT_TOOL_STARTED, PluginHookModes.OBSERVE)) return
         engine.dispatchObserve(
             event = PluginHookEvents.AGENT_TOOL_STARTED,
             payload = engine.payload(runId, sessionId, mode, scope, agentName) {
@@ -323,6 +328,7 @@ class PluginHookDispatcher @Inject constructor(
         durationMs: Int
     ) {
         if (sessionId == null) return
+        if (!engine.hasHooks(PluginHookEvents.AGENT_TOOL_FINISHED, PluginHookModes.OBSERVE)) return
         engine.dispatchObserve(
             event = PluginHookEvents.AGENT_TOOL_FINISHED,
             payload = engine.payload(runId, sessionId, mode, scope, agentName) {
@@ -344,6 +350,7 @@ class PluginHookDispatcher @Inject constructor(
         estimatedInputTokens: Int
     ) {
         if (sessionId == null) return
+        if (!engine.hasHooks(PluginHookEvents.AGENT_COMPACTION, PluginHookModes.OBSERVE)) return
         engine.dispatchObserve(
             event = PluginHookEvents.AGENT_COMPACTION,
             payload = engine.payload(runId, sessionId, mode, scope, agentName) {

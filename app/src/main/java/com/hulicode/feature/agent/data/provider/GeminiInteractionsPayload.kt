@@ -5,6 +5,7 @@ import com.hulicode.feature.agent.data.remote.gemini.InteractionStep
 import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.ToolSchemaCache
 import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.tool.modelToolResultText
 import com.google.gson.JsonArray
@@ -24,7 +25,7 @@ internal fun buildInteractionsTools(tools: List<AgentTool>): List<Map<String, An
             "type" to "function",
             "name" to tool.name,
             "description" to tool.description,
-            "parameters" to tool.toJsonSchema()
+            "parameters" to ToolSchemaCache.schema(tool)
         )
     }
 

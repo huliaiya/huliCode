@@ -13,6 +13,7 @@ import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.ReasoningCapability
 import com.hulicode.feature.agent.domain.model.ReasoningWire
 import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.ToolSchemaCache
 import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.tool.modelToolResultText
 import com.hulicode.feature.agent.domain.provider.AIProvider
@@ -142,7 +143,7 @@ class AnthropicAdapter @Inject constructor(
             AnthropicToolDefinition(
                 name = tool.name,
                 description = tool.description,
-                input_schema = tool.toJsonSchema(),
+                input_schema = ToolSchemaCache.schema(tool),
                 // 断点预算有限（每请求最多 4 个），tools 只打最后一个。
                 cache_control = if (cacheBreakpointsEnabled && index == tools.lastIndex) CACHE_BREAKPOINT else null
             )
@@ -247,7 +248,7 @@ class AnthropicAdapter @Inject constructor(
             AnthropicToolDefinition(
                 name = tool.name,
                 description = tool.description,
-                input_schema = tool.toJsonSchema(),
+                input_schema = ToolSchemaCache.schema(tool),
                 cache_control = if (cacheBreakpointsEnabled && index == tools.lastIndex) CACHE_BREAKPOINT else null
             )
         }

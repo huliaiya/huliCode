@@ -5,6 +5,9 @@ import com.hulicode.feature.agent.domain.provider.AIResponse
 import com.hulicode.feature.agent.domain.token.TokenModelFamily
 import com.hulicode.feature.agent.domain.token.TokenTextEstimator
 import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.ToolSchemaCache
+import java.util.Collections
+import java.util.WeakHashMap
 import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.tool.modelToolResultText
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
@@ -14,6 +17,20 @@ import java.io.Writer
 object ContextTokenEstimator {
     private val gson = Gson()
     private const val TOOL_CALL_SEPARATOR = ", "
+    private val toolTokenCache = Collections.synchronizedMap(WeakHashMap<AgentTool, MutableMap<Int, Int>>())
+
+    private fun toolTokenCount(tool: AgentTool, charsPerToken: Int): Int {
+        val perChars = synchronized(toolTokenCache) { toolTokenCache.getOrPut(tool) { mutableMapOf() } }
+        return synchronized(perChars) {
+            perChars.getOrPut(charsPerToken) {
+                val counter = CharCountingWriter()
+                counter.appendText(tool.name)
+                counter.appendText(tool.description)
+                counter.appendText(ToolSchemaCache.schemaJson(tool))
+                counter.tokenCount(charsPerToken) + 16
+            }
+        }
+    }
 
     fun estimate(
         systemPrompt: String,
@@ -22,13 +39,8 @@ object ContextTokenEstimator {
         charsPerToken: Int = ModelContextPolicy.CHARS_PER_TOKEN
     ): Int {
         val total = ModelContextPolicy.estimateTextTokens(systemPrompt, charsPerToken).toLong() +
-            tools.sumOf { tool ->
-                val counter = CharCountingWriter()
-                counter.appendText(tool.name)
-                counter.appendText(tool.description)
-                gson.toJson(tool.toJsonSchema(), counter)
-                counter.tokenCount(charsPerToken).toLong() + 16
-            } + messages.sumOf { estimate(it, charsPerToken).toLong() }
+            tools.sumOf { tool -> toolTokenCount(tool, charsPerToken).toLong() } +
+            messages.sumOf { estimate(it, charsPerToken).toLong() }
         return total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
@@ -78,7 +90,7 @@ object ContextTokenEstimator {
             tools.forEach { tool ->
                 add(tool.name)
                 if (tool.description.isNotEmpty()) add(tool.description)
-                add(gson.toJson(tool.toJsonSchema()))
+                add(ToolSchemaCache.schemaJson(tool))
             }
         }.joinToString("\n")
         val messageCount = messages.size + if (systemPrompt.isNotEmpty()) 1 else 0

@@ -77,24 +77,25 @@ HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 
 - **三种运行模式** — BUILD 正常开发、PLAN 只读规划（工具层拦截写操作）、AUTO 免授权全放行，按信任程度切换 AI 权限
 - **检查点与撤销** — Agent 改代码前自动记录文件快照，对话中可一键回滚代码、对话或两者
 - **技能与自动记忆** — 支持全局/项目级技能（Skills）与长期记忆，AI 可跨会话复用经验与项目约定
-- **MCP 协议** — 支持连接本地（stdio）与远程（HTTP）MCP 服务器，动态扩展 AI 工具能力
+- **MCP 协议** — 支持连接本地（stdio）与远程 HTTP（Streamable HTTP / SSE）MCP 服务器，兼容宝塔面板 MCP 流式响应，动态扩展 AI 工具能力
 - **插件系统（预览）** — 从本地 `.zip` 或内置插件商店安装插件，一次带来技能、子代理、AI 工具、MCP 服务器、OpenAI 兼容供应商、设置页与侧栏页面、运行 hooks 等能力，统一启停与卸载；插件逻辑在容器子进程中运行，不进入 App 主进程。提供 TypeScript SDK 与模板，可自行开发（详见[插件文档](https://huliaiya.github.io/huliCode/guide/plugins)）
+- **QQ / 微信桥接** — 原生支持 QQ 官方机器人与微信 iLink 机器人，在聊天里直接驱动工作区会话、收发图片文件并推送审批
 - **工具授权与自定义提示词** — 逐工具配置授权规则，系统提示词支持用户覆盖且 App 升级不丢失
 
 ### 模型与供应商
 
 - **模型无关** — 不内置模型、不绑定供应商，模型、密钥与端点自行配置
-- **协议兼容** — 兼容 OpenAI / Anthropic / Gemini 三类协议，内置多家官方预设，也支持自定义供应商，模型列表与单价可自定义
+- **协议兼容** — 兼容 OpenAI / Anthropic / Gemini 三类协议，内置 Huli公益站预设，也支持自定义供应商，模型列表与单价可自定义
 - **多 Key 轮换** — 同一供应商可配多个 Key，按顺序或轮询自动轮换，思考强度可调
 
 ### 开发环境
 
 - **内置终端与容器** — 基于 Termux 与 PRoot 的本地 Linux 容器，内置 Alpine 镜像，支持导入自定义 rootfs、挂载宿主目录；终端多标签、可后台常驻
-- **远程 SSH 模式** — 把远程服务器作为执行后端，命令、文件与终端都作用于远端项目
+- **远程 SSH 模式** — 把远程服务器作为执行后端，命令、文件与终端都作用于远端项目；连接与同步支持直接添加 SSH 通道，无需先建 SFTP 挂载
 - **Shizuku 执行后端** — 借助 Shizuku，AI 可在宿主 Android 系统上执行 shell 与 adb 命令，用于调试或操作其他设备（需逐次授权确认）
 - **文件树与代码编辑器** — 缩进式文件树点开即进全屏编辑器，支持主流语言语法高亮与 Markdown 预览；AI 回复里的 `文件:行号` 链接可直接跳转到对应行，本地与远程 SSH 工作区都支持
 - **Git 集成** — 可视化管理状态、分支、提交历史、差异与标签，支持暂存与回退改动、署名与凭据配置
-- **工作区同步** — 支持 SFTP / FTP 同步，内置 FTP 服务端方便电脑端管理文件
+- **工作区同步** — 支持 SSH / SFTP / FTP 连接与同步，内置 FTP 服务端方便电脑端管理文件
 
 ### 使用体验
 
@@ -108,8 +109,8 @@ HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 
 
 | 项目 | 说明 |
 |------|------|
-| 系统要求 | Android 8.0+（API 26），arm64-v8a / x86_64 |
-| 下载地址 | [GitHub Releases](https://github.com/huliaiya/huliCode/releases/latest)：真机选 `armsolo`、模拟器选 `x86solo`、通用选 `universal` 包 |
+| 系统要求 | Android 8.0+（API 26），arm64-v8a |
+| 下载地址 | [GitHub Releases](https://github.com/huliaiya/huliCode/releases/latest)：下载 `armsolo`（arm64）APK |
 | 快速上手 | 「设置 → AI 供应商」配模型 →「容器与镜像」选本地或 SSH → 新建会话开始对话 |
 | 更新记录 | [Releases](https://github.com/huliaiya/huliCode/releases)（历史版本与更新说明） |
 | 使用指南 | [在线文档](https://huliaiya.github.io/huliCode)：快速上手、使用手册与进阶教程（与 App 内置文档同源） |
@@ -130,7 +131,7 @@ HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 
 
 ## 反馈与贡献
 
-- **交流群**：加入 [HuliCode QQ 交流群](https://qm.qq.com/q/ByvqODJdIs)（群号：1107110698），交流使用心得、反馈问题
+- **交流群**：加入 [HuliCode QQ 交流群](https://qun.qq.com/universal-share/share?ac=1&authKey=Cpit7GJpN3qTc%2BtlfCdo2JkKJ5BJLeAjfzJCNLvL4s7DyuDNnohnh%2B853S6m9dlb&busi_data=eyJncm91cENvZGUiOiI5OTI5MTMzODIiLCJ0b2tlbiI6IlNKckV5a2JGZGdoTnpBZS81OTF1ZFR6eW11eDlVMEc2K1JSajZZOEV3bWEwR25RZ1l3MUJsY0E0VExaNCtUTlMiLCJ1aW4iOiIzODEyODA4NTI1In0%3D&data=3WVXpCJXb897kXAQbGDWxXOgx_RE68FxPpnq6W1PKDpv7PiJNUZoYXPTPVlx5j_wk3HaiqfZFO3j8wjFBcdrzg&svctype=4&tempid=h5_group_info)（群号：992913382），交流使用心得、反馈问题
 - **Bug 反馈**：到 [Issues](https://github.com/huliaiya/huliCode/issues) 提交，附上复现步骤、设备型号与系统版本，便于定位
 - **功能建议**：想加新功能或改进，欢迎先在 [Issues](https://github.com/huliaiya/huliCode/issues) 讨论
 - **贡献代码**：欢迎提交 [Pull Request](https://github.com/huliaiya/huliCode/pulls)

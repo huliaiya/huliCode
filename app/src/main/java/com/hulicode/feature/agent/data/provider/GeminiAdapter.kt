@@ -7,6 +7,7 @@ import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.ReasoningCapability
 import com.hulicode.feature.agent.domain.model.ReasoningWire
 import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.ToolSchemaCache
 import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.tool.modelToolResultText
 import com.hulicode.feature.agent.domain.provider.AIProvider
@@ -664,7 +665,7 @@ class GeminiAdapter @Inject constructor(
             mapOf(
                 "name" to tool.name,
                 "description" to tool.description,
-                "parameters" to tool.toJsonSchema()
+                "parameters" to ToolSchemaCache.schema(tool)
             )
         }?.let { request["tools"] = listOf(mapOf("functionDeclarations" to it)) }
 

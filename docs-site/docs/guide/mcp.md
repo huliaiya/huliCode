@@ -60,6 +60,34 @@ MCP（Model Context Protocol）让 AI 接入外部工具，例如查数据库、
 `url` 默认按 Streamable HTTP 解析；需要旧版 SSE 时加 `"type": "sse"`。`command`、`args`、`env`、`headers`、`auth` 和 `disabledTools` 都可在 JSON 里直接写。
 :::
 
+### 宝塔面板 MCP
+
+宝塔面板 13.0+ 安装【宝塔 MCP 服务】后使用 Streamable HTTP，地址形如 `https://<面板公网IP>:8765/bt-mcp-<实例标识>/mcp`，认证方式是请求头 `Authorization: Bearer <授权令牌>`。宝塔 MCP 可能以 `text/event-stream` 流式返回进度通知和最终结果，HuliCode 已兼容这种流式响应。
+
+1. 在宝塔面板【软件商店】安装【宝塔 MCP 服务】，按官方指引放行 TCP `8765`、配置面板 HTTPS 证书，并在【接入与体验】把手机访问宝塔时使用的公网出口 IP 加入白名单。
+2. 在【安全授权】获取 MCP 地址和授权令牌。
+3. 在 HuliCode「设置 → MCP 服务器」点 +，选「手动填写」：传输类型选「远程 HTTP」，传输方式保持「Streamable HTTP」，填入上面的 `/mcp` 地址；在「自定义请求头」添加 `Authorization`，值为 `Bearer <授权令牌>`。
+4. 保存后等待状态变为「已连接」，进入「工具」标签确认宝塔工具已加载。
+
+也可以直接导入：
+
+```json
+{
+  "mcpServers": {
+    "baota-mcp": {
+      "url": "https://<面板公网IP>:8765/bt-mcp-<实例标识>/mcp",
+      "headers": {
+        "Authorization": "Bearer <授权令牌>"
+      }
+    }
+  }
+}
+```
+
+::: tip 排查
+返回 `401` 时检查 Bearer Token；返回 `403 ip denied` 时检查宝塔 MCP 的 IP 白名单是否填了手机当前的公网出口 IP；证书错误时需在宝塔面板申请可信证书，HuliCode 不会跳过 HTTPS 校验。连接失败的具体 HTTP 状态和响应体会写入 MCP 日志。
+:::
+
 ### OAuth 登录
 
 有些远程服务要求 OAuth 授权，连接时返回 401，列表里显示「需要登录」。

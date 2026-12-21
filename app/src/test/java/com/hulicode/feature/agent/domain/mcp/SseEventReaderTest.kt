@@ -3,6 +3,7 @@ package com.hulicode.feature.agent.domain.mcp
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedReader
 import java.io.StringReader
@@ -80,5 +81,49 @@ class SseEventReaderTest {
     @Test
     fun readJsonRpcSseResponse_noResponse_returnsNull() {
         assertNull(readJsonRpcSseResponse(reader("id: 1\ndata:\n\n"), json))
+    }
+
+    @Test
+    fun readJsonRpcSseResponse_streamingDataLinesWithoutBlankSeparator_returnsResponse() {
+        val raw = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n" +
+            "data: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"ok\":true}}\n"
+
+        val payload = readJsonRpcSseResponse(reader(raw), json)
+
+        assertEquals("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"ok\":true}}", payload)
+    }
+
+    @Test
+    fun readJsonRpcSseResponse_multilinePrettyJsonData_isJoinedAndParsed() {
+        val raw = "event: message\n" +
+            "data: {\n" +
+            "data:   \"jsonrpc\": \"2.0\",\n" +
+            "data:   \"id\": 4,\n" +
+            "data:   \"result\": {\"ok\": true}\n" +
+            "data: }\n\n"
+
+        val payload = readJsonRpcSseResponse(reader(raw), json)
+
+        assertTrue(payload!!.replace(" ", "").contains("\"id\":4"))
+    }
+
+    @Test
+    fun extractJsonRpcResponse_ndjsonFallback_skipsNotification() {
+        val raw = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n" +
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"ok\":true}}"
+
+        val payload = extractJsonRpcResponse(raw, json)
+
+        assertEquals("{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"ok\":true}}", payload)
+    }
+
+    @Test
+    fun extractJsonRpcResponse_jsonArray_picksResponseElement() {
+        val raw = "[{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}," +
+            "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{}}]"
+
+        val payload = extractJsonRpcResponse(raw, json)
+
+        assertTrue(payload!!.replace(" ", "").contains("\"id\":6"))
     }
 }

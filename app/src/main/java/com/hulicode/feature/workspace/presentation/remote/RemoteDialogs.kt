@@ -220,7 +220,7 @@ fun AddRemoteConnectionDialog(
     var username by remember(initialConnection) { mutableStateOf(initialConnection?.username ?: "") }
     var password by remember(initialConnection) { mutableStateOf(initialConnection?.password ?: "") }
     var passwordVisible by remember { mutableStateOf(false) }
-    var protocol by remember(initialConnection) { mutableStateOf(initialConnection?.protocol ?: RemoteProtocol.SFTP) }
+    var protocol by remember(initialConnection) { mutableStateOf(initialConnection?.protocol ?: RemoteProtocol.SSH) }
     var isTesting by remember { mutableStateOf(false) }
     var authMethod by remember(initialConnection) { mutableStateOf(if (initialConnection?.authType == "key") 1 else 0) }
     var selectedKeyId by remember(initialConnection) {
@@ -259,25 +259,30 @@ fun AddRemoteConnectionDialog(
 
             CompactSegments(
                 selected = when (protocol) {
-                    RemoteProtocol.SFTP -> 0
-                    RemoteProtocol.FTP -> 1
+                    RemoteProtocol.SSH -> 0
+                    RemoteProtocol.SFTP -> 1
+                    RemoteProtocol.FTP -> 2
                 },
                 onSelect = { index ->
-                    val newProtocol = if (index == 0) RemoteProtocol.SFTP else RemoteProtocol.FTP
+                    val newProtocol = when (index) {
+                        0 -> RemoteProtocol.SSH
+                        1 -> RemoteProtocol.SFTP
+                        else -> RemoteProtocol.FTP
+                    }
                     // 端口仅在「空白或等于上一协议默认值」时跟随新协议默认值，用户自定义端口切换后保留
                     val oldDefaultPort = when (protocol) {
-                        RemoteProtocol.SFTP -> "22"
+                        RemoteProtocol.SSH, RemoteProtocol.SFTP -> "22"
                         RemoteProtocol.FTP -> "21"
                     }
                     if (port.isBlank() || port == oldDefaultPort) {
                         port = when (newProtocol) {
-                            RemoteProtocol.SFTP -> "22"
+                            RemoteProtocol.SSH, RemoteProtocol.SFTP -> "22"
                             RemoteProtocol.FTP -> "21"
                         }
                     }
                     protocol = newProtocol
                 },
-                tabs = listOf("SFTP", "FTP"),
+                tabs = listOf("SSH", "SFTP", "FTP"),
                 modifier = Modifier.padding(horizontal = 20.dp)
             )
 
@@ -312,8 +317,8 @@ fun AddRemoteConnectionDialog(
                     SheetOutlinedTextField(value = port, onValueChange = { port = it.filter { char -> char.isDigit() }.take(5) }, label = { Text(stringResource(R.string.remote_port)) }, modifier = Modifier.fillMaxWidth())
                     SheetOutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(stringResource(R.string.common_username)) }, modifier = Modifier.fillMaxWidth())
 
-                    // 仅 SFTP 支持密钥认证；FTP 只有密码
-                    if (protocol == RemoteProtocol.SFTP) {
+                    // 仅 SSH / SFTP 支持密钥认证；FTP 只有密码
+                    if (protocol != RemoteProtocol.FTP) {
                         CompactSegments(
                             selected = authMethod,
                             onSelect = { authMethod = it },
@@ -324,7 +329,7 @@ fun AddRemoteConnectionDialog(
                         )
                     }
 
-                    if (protocol == RemoteProtocol.SFTP && authMethod == 1) {
+                    if (protocol != RemoteProtocol.FTP && authMethod == 1) {
                         ExposedDropdownMenuBox(
                             expanded = keyExpanded,
                             onExpandedChange = { keyExpanded = !keyExpanded }

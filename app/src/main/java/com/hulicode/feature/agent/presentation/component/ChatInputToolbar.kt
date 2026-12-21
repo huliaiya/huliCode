@@ -72,9 +72,9 @@ internal fun ChatInputToolbar(
             val colors = MaterialTheme.colorScheme
             val semantic = MaterialTheme.semanticColors
             val (modeColor, modeTextColor) = when (state.currentMode) {
-                AgentMode.PLAN -> colors.primaryContainer to colors.onPrimaryContainer
-                AgentMode.AUTO -> semantic.warningContainer to semantic.onWarningContainer
-                AgentMode.BUILD -> semantic.successContainer to semantic.onSuccessContainer
+                AgentMode.PLAN -> colors.primary to colors.onPrimary
+                AgentMode.AUTO -> colors.error to colors.onError
+                AgentMode.BUILD -> semantic.success to semantic.onSuccess
             }
             Surface(
                 shape = RoundedCornerShape(16.dp),

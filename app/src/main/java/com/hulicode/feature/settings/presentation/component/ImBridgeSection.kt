@@ -1,0 +1,654 @@
+package com.hulicode.feature.settings.presentation.component
+
+import android.graphics.Bitmap
+import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.hulicode.R
+import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AppSwitch
+import com.hulicode.core.ui.AppTextField
+import com.hulicode.core.ui.SettingsDivider
+import com.hulicode.core.ui.SettingsGroup
+import com.hulicode.core.ui.SettingsGroupHeader
+import com.hulicode.core.ui.SettingsRow
+import com.hulicode.core.ui.dialogTextFieldColors
+import com.hulicode.feature.imbridge.domain.AccountStatus
+import com.hulicode.feature.imbridge.domain.AccountView
+import com.hulicode.feature.imbridge.domain.AllowList
+import com.hulicode.feature.imbridge.domain.ChannelAccount
+import com.hulicode.feature.imbridge.domain.ChannelKind
+import com.hulicode.feature.imbridge.domain.ImBridgeSnapshot
+import com.hulicode.feature.imbridge.domain.ReplyMode
+import com.hulicode.feature.imbridge.domain.SessionChoice
+import com.hulicode.feature.settings.presentation.ImBridgeViewModel
+import compose.icons.FeatherIcons
+import compose.icons.feathericons.Key
+import compose.icons.feathericons.Lock
+import compose.icons.feathericons.MessageSquare
+import compose.icons.feathericons.Shield
+import compose.icons.feathericons.Smartphone
+import compose.icons.feathericons.Zap
+
+@Composable
+internal fun ImBridgeSection() {
+    val viewModel: ImBridgeViewModel = hiltViewModel()
+    val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
+    val message by viewModel.message.collectAsStateWithLifecycle()
+    val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    var credentialAccount by remember { mutableStateOf<AccountView?>(null) }
+    var renameAccount by remember { mutableStateOf<AccountView?>(null) }
+    var deleteAccount by remember { mutableStateOf<AccountView?>(null) }
+    var sessionAccount by remember { mutableStateOf<AccountView?>(null) }
+    var showAllowList by remember { mutableStateOf(false) }
+    var qrAccountId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(message) {
+        message?.let {
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            viewModel.clearMessage()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = Spacing.lg)
+            .padding(bottom = Spacing.xl),
+        verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+    ) {
+        if (snapshot.error.isNotBlank()) {
+            SettingsGroup {
+                SettingsRow(
+                    icon = FeatherIcons.Shield,
+                    title = stringResource(R.string.im_bridge_error_title),
+                    subtitle = snapshot.error
+                )
+            }
+        }
+        SettingsGroupHeader(text = stringResource(R.string.im_bridge_accounts_title))
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            TextButton(onClick = { viewModel.addAccount(ChannelKind.QQ) }) {
+                Text(stringResource(R.string.im_bridge_add_qq))
+            }
+            TextButton(onClick = { viewModel.addAccount(ChannelKind.WEIXIN) }) {
+                Text(stringResource(R.string.im_bridge_add_weixin))
+            }
+        }
+        if (snapshot.accounts.isEmpty()) {
+            SettingsGroup {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(Spacing.lg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.im_bridge_no_accounts),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            snapshot.accounts.forEach { item ->
+                AccountCard(
+                    item = item,
+                    viewModel = viewModel,
+                    onEditCredential = { credentialAccount = item },
+                    onRename = { renameAccount = item },
+                    onDelete = { deleteAccount = item },
+                    onPickSession = {
+                        sessionAccount = item
+                        viewModel.loadSessions()
+                    },
+                    onLogin = {
+                        viewModel.startLogin(item.account.id)
+                        qrAccountId = item.account.id
+                    }
+                )
+                Spacer(Modifier.height(Spacing.xs))
+            }
+        }
+
+        SettingsGroupHeader(text = stringResource(R.string.im_bridge_general_title))
+        SettingsGroup {
+            SettingsRow(
+                icon = FeatherIcons.Shield,
+                title = stringResource(R.string.im_bridge_allowlist_title),
+                subtitle = allowListSummary(snapshot.allowList),
+                onClick = { showAllowList = true }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.MessageSquare,
+                title = stringResource(R.string.im_bridge_reply_mode_qq),
+                subtitle = replyModeLabel(snapshot.replyMode.qq),
+                onClick = { viewModel.cycleReplyMode(ChannelKind.QQ) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.MessageSquare,
+                title = stringResource(R.string.im_bridge_reply_mode_weixin),
+                subtitle = replyModeLabel(snapshot.replyMode.weixin),
+                onClick = { viewModel.cycleReplyMode(ChannelKind.WEIXIN) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Zap,
+                title = stringResource(R.string.im_bridge_typing_hint),
+                trailing = {
+                    AppSwitch(
+                        checked = snapshot.typingHint,
+                        onCheckedChange = { viewModel.setTypingHint(it) }
+                    )
+                }
+            )
+        }
+        Text(
+            text = stringResource(R.string.im_bridge_footer_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = Spacing.xs)
+        )
+    }
+
+    credentialAccount?.let { item ->
+        QqCredentialDialog(
+            account = item.account,
+            hasSecret = item.runtime.hasSecret,
+            onDismiss = { credentialAccount = null },
+            onSave = { appId, secret ->
+                viewModel.saveQqCredential(item.account.id, appId, secret)
+                credentialAccount = null
+            }
+        )
+    }
+    renameAccount?.let { item ->
+        RenameAccountDialog(
+            account = item.account,
+            onDismiss = { renameAccount = null },
+            onSave = { label ->
+                viewModel.renameAccount(item.account.id, label)
+                renameAccount = null
+            }
+        )
+    }
+    deleteAccount?.let { item ->
+        AlertDialog(
+            onDismissRequest = { deleteAccount = null },
+            title = { Text(stringResource(R.string.im_bridge_confirm_delete_title)) },
+            text = { Text(stringResource(R.string.im_bridge_confirm_delete_message, item.account.label)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.removeAccount(item.account.id)
+                    deleteAccount = null
+                }) {
+                    Text(stringResource(R.string.im_bridge_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteAccount = null }) {
+                    Text(stringResource(R.string.im_bridge_cancel))
+                }
+            }
+        )
+    }
+    if (showAllowList) {
+        AllowListDialog(
+            allowList = snapshot.allowList,
+            onDismiss = { showAllowList = false },
+            onSave = { allowAll, users ->
+                viewModel.saveAllowList(allowAll, users)
+                showAllowList = false
+            }
+        )
+    }
+    sessionAccount?.let { item ->
+        SessionPickerDialog(
+            account = item.account,
+            sessions = sessions,
+            onDismiss = { sessionAccount = null },
+            onPick = { session ->
+                viewModel.bindSession(item.account.id, session.id, session.title)
+                sessionAccount = null
+            },
+            onClear = {
+                viewModel.bindSession(item.account.id, "", "")
+                sessionAccount = null
+            }
+        )
+    }
+    val qrAccount = qrAccountId?.let { id -> snapshot.accounts.firstOrNull { it.account.id == id } }
+    if (qrAccount != null) {
+        QrLoginDialog(
+            item = qrAccount,
+            onCancel = { viewModel.cancelLogin(qrAccount.account.id) },
+            onDismiss = { qrAccountId = null }
+        )
+    }
+}
+
+@Composable
+private fun AccountCard(
+    item: AccountView,
+    viewModel: ImBridgeViewModel,
+    onEditCredential: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+    onPickSession: () -> Unit,
+    onLogin: () -> Unit
+) {
+    val account = item.account
+    val runtime = item.runtime
+    SettingsGroup {
+        SettingsRow(
+            icon = if (account.kind == ChannelKind.QQ) FeatherIcons.MessageSquare else FeatherIcons.Smartphone,
+            title = account.label,
+            subtitle = listOfNotNull(
+                kindLabel(account.kind),
+                statusLabel(runtime.status),
+                runtime.error.takeIf { it.isNotBlank() }
+            ).joinToString(" · "),
+            trailing = {
+                AppSwitch(
+                    checked = account.enabled,
+                    onCheckedChange = { viewModel.setEnabled(account.id, it) }
+                )
+            }
+        )
+        SettingsDivider()
+        SettingsRow(
+            icon = FeatherIcons.Lock,
+            title = stringResource(R.string.im_bridge_fixed_session),
+            subtitle = if (account.sessionId.isBlank()) {
+                stringResource(R.string.im_bridge_fixed_session_none)
+            } else {
+                account.sessionTitle.ifBlank { account.sessionId }
+            },
+            onClick = onPickSession
+        )
+        if (account.kind == ChannelKind.QQ) {
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Key,
+                title = stringResource(R.string.im_bridge_app_id),
+                subtitle = account.externalId.ifBlank { stringResource(R.string.im_bridge_secret_missing) },
+                onClick = onEditCredential
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Key,
+                title = stringResource(R.string.im_bridge_app_secret),
+                subtitle = stringResource(
+                    if (runtime.hasSecret) R.string.im_bridge_secret_set else R.string.im_bridge_secret_missing
+                ),
+                onClick = onEditCredential
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Smartphone,
+                title = stringResource(R.string.im_bridge_qq_bind_qr),
+                subtitle = item.qqBind.message.takeIf { it.isNotBlank() },
+                onClick = onLogin
+            )
+        } else {
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Smartphone,
+                title = stringResource(R.string.im_bridge_weixin_login_qr),
+                subtitle = item.weixinLogin.message.takeIf { it.isNotBlank() },
+                onClick = onLogin
+            )
+        }
+        SettingsDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (runtime.running || runtime.connected) {
+                TextButton(onClick = { viewModel.disconnectAccount(account.id) }) {
+                    Text(stringResource(R.string.im_bridge_disconnect))
+                }
+            } else {
+                TextButton(onClick = { viewModel.connectAccount(account.id) }) {
+                    Text(stringResource(R.string.im_bridge_connect))
+                }
+            }
+            TextButton(onClick = onRename) {
+                Text(stringResource(R.string.im_bridge_rename))
+            }
+            TextButton(onClick = {
+                viewModel.logoutAccount(account.id)
+                viewModel.cancelLogin(account.id)
+            }) {
+                Text(stringResource(R.string.im_bridge_logout))
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onDelete) {
+                Text(stringResource(R.string.im_bridge_delete), color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+
+@Composable
+private fun kindLabel(kind: ChannelKind): String =
+    stringResource(if (kind == ChannelKind.QQ) R.string.im_bridge_kind_qq else R.string.im_bridge_kind_weixin)
+
+@Composable
+private fun statusLabel(status: AccountStatus): String = stringResource(
+    when (status) {
+        AccountStatus.CONNECTED -> R.string.im_bridge_status_connected
+        AccountStatus.CONNECTING -> R.string.im_bridge_status_connecting
+        AccountStatus.ERROR -> R.string.im_bridge_status_error
+        AccountStatus.DISCONNECTED -> R.string.im_bridge_status_disconnected
+        AccountStatus.STOPPED -> R.string.im_bridge_status_stopped
+        AccountStatus.IDLE -> R.string.im_bridge_status_idle
+    }
+)
+
+@Composable
+private fun replyModeLabel(mode: ReplyMode): String = stringResource(
+    when (mode) {
+        ReplyMode.COMPLETE -> R.string.im_bridge_reply_mode_complete
+        ReplyMode.STREAM -> R.string.im_bridge_reply_mode_stream
+        ReplyMode.SUMMARY -> R.string.im_bridge_reply_mode_summary
+    }
+)
+
+@Composable
+private fun allowListSummary(allowList: AllowList): String = when {
+    allowList.allowAll -> stringResource(R.string.im_bridge_allowlist_desc_allow_all)
+    allowList.qqUsers.isEmpty() -> stringResource(R.string.im_bridge_allowlist_desc_empty)
+    else -> stringResource(R.string.im_bridge_allowlist_desc_custom, allowList.qqUsers.size)
+}
+
+@Composable
+private fun QqCredentialDialog(
+    account: ChannelAccount,
+    hasSecret: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit
+) {
+    var appId by rememberSaveable(account.id) { mutableStateOf(account.externalId) }
+    var secret by rememberSaveable(account.id) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.im_bridge_qq_credentials)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                AppTextField(
+                    value = appId,
+                    onValueChange = { appId = it },
+                    label = stringResource(R.string.im_bridge_app_id),
+                    colors = dialogTextFieldColors()
+                )
+                AppTextField(
+                    value = secret,
+                    onValueChange = { secret = it },
+                    label = stringResource(R.string.im_bridge_app_secret),
+                    placeholder = stringResource(
+                        if (hasSecret) R.string.im_bridge_secret_set else R.string.im_bridge_secret_missing
+                    ),
+                    colors = dialogTextFieldColors()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(appId, secret) }) {
+                Text(stringResource(R.string.im_bridge_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.im_bridge_cancel))
+            }
+        }
+    )
+}
+
+@Composable
+private fun RenameAccountDialog(
+    account: ChannelAccount,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var label by rememberSaveable(account.id) { mutableStateOf(account.label) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.im_bridge_rename_title)) },
+        text = {
+            AppTextField(
+                value = label,
+                onValueChange = { label = it },
+                label = stringResource(R.string.im_bridge_account_name),
+                colors = dialogTextFieldColors()
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(label) }) {
+                Text(stringResource(R.string.im_bridge_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.im_bridge_cancel))
+            }
+        }
+    )
+}
+
+@Composable
+private fun AllowListDialog(
+    allowList: AllowList,
+    onDismiss: () -> Unit,
+    onSave: (Boolean, String) -> Unit
+) {
+    var allowAll by rememberSaveable { mutableStateOf(allowList.allowAll) }
+    var users by rememberSaveable { mutableStateOf(allowList.qqUsers.joinToString("\n")) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.im_bridge_allowlist_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(R.string.im_bridge_allow_all),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    AppSwitch(checked = allowAll, onCheckedChange = { allowAll = it })
+                }
+                AppTextField(
+                    value = users,
+                    onValueChange = { users = it },
+                    label = stringResource(R.string.im_bridge_qq_users_label),
+                    singleLine = false,
+                    maxLines = 5,
+                    enabled = !allowAll,
+                    colors = dialogTextFieldColors()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(allowAll, users) }) {
+                Text(stringResource(R.string.im_bridge_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.im_bridge_cancel))
+            }
+        }
+    )
+}
+
+@Composable
+private fun SessionPickerDialog(
+    account: ChannelAccount,
+    sessions: List<SessionChoice>,
+    onDismiss: () -> Unit,
+    onPick: (SessionChoice) -> Unit,
+    onClear: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.im_bridge_choose_session)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+            ) {
+                if (sessions.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.im_bridge_no_sessions),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    SettingsGroup {
+                        sessions.forEachIndexed { index, session ->
+                            if (index > 0) SettingsDivider()
+                            SettingsRow(
+                                title = session.title,
+                                subtitle = session.occupiedBy.takeIf { it.isNotBlank() }?.let {
+                                    stringResource(R.string.im_bridge_fixed_session_occupied, it)
+                                },
+                                onClick = {
+                                    if (session.occupiedBy.isBlank()) onPick(session)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (account.sessionId.isNotBlank()) {
+                TextButton(onClick = onClear) {
+                    Text(stringResource(R.string.im_bridge_clear_fixed_session))
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.im_bridge_cancel))
+            }
+        }
+    )
+}
+
+@Composable
+private fun QrLoginDialog(
+    item: AccountView,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val flow = if (item.account.kind == ChannelKind.QQ) item.qqBind else item.weixinLogin
+    val title = stringResource(
+        if (item.account.kind == ChannelKind.QQ) R.string.im_bridge_qq_bind_qr else R.string.im_bridge_weixin_login_qr
+    )
+    val bitmap = remember(flow.qrcode) {
+        if (flow.qrcode.isNotBlank()) generateQrBitmap(flow.qrcode) else null
+    }
+    AlertDialog(
+        onDismissRequest = { if (flow.active) onCancel() else onDismiss() },
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+            ) {
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = null,
+                        modifier = Modifier.size(240.dp)
+                    )
+                }
+                Text(
+                    text = flow.message.ifBlank { stringResource(R.string.im_bridge_login_waiting) },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = item.account.label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (flow.active) onCancel()
+                onDismiss()
+            }) {
+                Text(stringResource(if (flow.active) R.string.im_bridge_cancel else R.string.im_bridge_close))
+            }
+        }
+    )
+}
+
+private fun generateQrBitmap(content: String, size: Int = 720): androidx.compose.ui.graphics.ImageBitmap? =
+    runCatching {
+        val hints = mapOf(
+            EncodeHintType.MARGIN to 1,
+            EncodeHintType.CHARACTER_SET to "UTF-8"
+        )
+        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, size, size, hints)
+        val pixels = IntArray(size * size)
+        for (y in 0 until size) {
+            val offset = y * size
+            for (x in 0 until size) {
+                pixels[offset + x] = if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+            }
+        }
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        bitmap.setPixels(pixels, 0, size, 0, 0, size, size)
+        bitmap.asImageBitmap()
+    }.getOrNull()

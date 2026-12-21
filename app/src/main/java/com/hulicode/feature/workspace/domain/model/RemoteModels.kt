@@ -2,7 +2,9 @@ package com.hulicode.feature.workspace.domain.model
 
 enum class RemoteProtocol {
     SFTP,
-    FTP
+    FTP,
+    /** 仅用于 SSH 远程执行/终端；连接测试与文件访问复用 SFTP 子系统。 */
+    SSH
 }
 
 /** 远程挂载的实时连接健康度（由 SyncEngine 的探活/重连回写）。 */

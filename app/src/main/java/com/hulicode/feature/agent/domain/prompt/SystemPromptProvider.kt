@@ -267,6 +267,8 @@ class SystemPromptProvider @Inject constructor(
         BackendExecutionContext.binding()?.environmentCacheKey
             ?: executionModeHolder.currentBackend().environmentCacheKey()
 
+    private val assetPromptCache = ConcurrentHashMap<String, String>()
+
     private val staticRuleSource = StaticRuleSource()
     private val subAgentBaseSource = SubAgentBaseSource()
     private val subAgentListSource = SubAgentListSource()
@@ -482,7 +484,8 @@ class SystemPromptProvider @Inject constructor(
             ?.let { number -> readFileOrNull(customFragmentsByNumber[number])?.let { return it } }
         readFileOrNull(File(customDir, name))?.let { return it }
         readFileOrNull(File(File(containerInstaller.hulicodeDir, "prompts"), name))?.let { return it }
-        return context.assets.open("prompts/$name").bufferedReader().use { it.readText() }
+        return assetPromptCache[name] ?: context.assets.open("prompts/$name").bufferedReader().use { it.readText() }
+            .also { assetPromptCache[name] = it }
     }
 
     private fun readFileOrNull(file: File?): String? {

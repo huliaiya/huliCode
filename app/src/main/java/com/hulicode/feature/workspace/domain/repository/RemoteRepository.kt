@@ -261,7 +261,7 @@ class RemoteRepository @Inject constructor(
             val mount = mountEntity.toDomainModel(conn)
 
             val connectingClient = when (conn.protocol) {
-                RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
+                RemoteProtocol.SSH, RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
                 RemoteProtocol.FTP -> FtpSyncClient()
             }
 
@@ -424,7 +424,7 @@ class RemoteRepository @Inject constructor(
         var client: com.hulicode.feature.workspace.domain.remote.RemoteSyncClient? = null
         try {
             val created = when (protocol) {
-                RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
+                RemoteProtocol.SSH, RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
                 RemoteProtocol.FTP -> FtpSyncClient()
             }
             client = created
@@ -450,7 +450,7 @@ class RemoteRepository @Inject constructor(
             val conn = connEntity.toDomainModel()
             
             val created = when (conn.protocol) {
-                RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
+                RemoteProtocol.SSH, RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
                 RemoteProtocol.FTP -> FtpSyncClient()
             }
             client = created

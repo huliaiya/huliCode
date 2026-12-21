@@ -1,0 +1,1618 @@
+package com.hulicode.feature.imbridge.runtime
+
+import android.content.Context
+import com.hulicode.core.workspace.FileAccessProvider
+import com.hulicode.feature.agent.data.repository.DefaultModelSettingsRepository
+import com.hulicode.feature.agent.data.repository.ModelReasoningEffortRepository
+import com.hulicode.feature.agent.domain.model.AgentMode
+import com.hulicode.feature.agent.domain.model.AgentMessageRecord
+import com.hulicode.feature.agent.domain.model.ChatSession
+import com.hulicode.feature.agent.domain.model.MessageRole
+import com.hulicode.feature.agent.domain.model.ReasoningEffort
+import com.hulicode.feature.agent.domain.permission.PermissionChoice
+import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
+import com.hulicode.feature.agent.domain.repository.MessageRepository
+import com.hulicode.feature.agent.domain.session.AgentChatRequest
+import com.hulicode.feature.agent.domain.session.AgentChatRequestBus
+import com.hulicode.feature.agent.domain.session.AgentRunStateStore
+import com.hulicode.feature.agent.domain.session.SessionUseCase
+import com.hulicode.feature.agent.domain.tool.PendingToolPermission
+import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
+import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalChoice
+import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalManager
+import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalRequest
+import com.hulicode.feature.agent.domain.tool.question.AskUserQuestionManager
+import com.hulicode.feature.agent.domain.tool.question.PendingUserQuestion
+import com.hulicode.feature.agent.domain.tool.question.QuestionItem
+import com.hulicode.feature.agent.domain.tool.question.SingleAnswer
+import com.hulicode.feature.agent.domain.tool.question.UserQuestionAnswer
+import com.hulicode.feature.imbridge.data.QqBindClient
+import com.hulicode.feature.imbridge.data.QqBotChannel
+import com.hulicode.feature.imbridge.data.WeixinChannel
+import com.hulicode.feature.imbridge.data.ImBridgeStore
+import com.hulicode.feature.imbridge.data.buildAttachmentPrompt
+import com.hulicode.feature.imbridge.data.buildImBridgeClient
+import com.hulicode.feature.imbridge.data.cutAtBoundary
+import com.hulicode.feature.imbridge.data.await
+import com.hulicode.feature.imbridge.data.loginWeixinWithQrcode
+import com.hulicode.feature.imbridge.data.safeAttachmentName
+import com.hulicode.feature.imbridge.data.splitForIm
+import com.hulicode.feature.imbridge.data.toPlainText
+import com.hulicode.feature.imbridge.data.uniqueAttachmentName
+import com.hulicode.feature.imbridge.domain.AccountRuntime
+import com.hulicode.feature.imbridge.domain.AccountStatus
+import com.hulicode.feature.imbridge.domain.AccountView
+import com.hulicode.feature.imbridge.domain.AllowList
+import com.hulicode.feature.imbridge.domain.AttachmentKind
+import com.hulicode.feature.imbridge.domain.BridgeConfig
+import com.hulicode.feature.imbridge.domain.ChannelAccount
+import com.hulicode.feature.imbridge.domain.ChannelKind
+import com.hulicode.feature.imbridge.domain.ImBridgeSnapshot
+import com.hulicode.feature.imbridge.domain.IncomingMessage
+import com.hulicode.feature.imbridge.domain.MAX_ACCOUNTS_PER_KIND
+import com.hulicode.feature.imbridge.domain.PeerBinding
+import com.hulicode.feature.imbridge.domain.QrFlowState
+import com.hulicode.feature.imbridge.domain.ReplyMode
+import com.hulicode.feature.imbridge.domain.ReplyModeConfig
+import com.hulicode.feature.imbridge.domain.SessionChoice
+import com.hulicode.feature.imbridge.domain.makePeerId
+import com.hulicode.feature.imbridge.domain.normalizeIdList
+import com.hulicode.feature.imbridge.domain.parsePeerId
+import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+/** 原生 QQ / 微信桥接管理器：账号连接、扫码登录、消息路由、命令处理、回复与审批推送。 */
+@Singleton
+class ImBridgeManager @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+    private val store: ImBridgeStore,
+    private val workspaceRepository: WorkspaceRepository,
+    private val sessionUseCase: SessionUseCase,
+    private val chatSessionRepository: ChatSessionRepository,
+    private val messageRepository: MessageRepository,
+    private val defaultModelSettingsRepository: DefaultModelSettingsRepository,
+    private val modelReasoningEffortRepository: ModelReasoningEffortRepository,
+    private val requestBus: AgentChatRequestBus,
+    private val runStateStore: AgentRunStateStore,
+    private val toolPermissionManager: ToolPermissionManager,
+    private val askUserQuestionManager: AskUserQuestionManager,
+    private val planApprovalManager: PlanApprovalManager,
+    private val fileAccessProvider: FileAccessProvider
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val httpClient: OkHttpClient = buildImBridgeClient()
+    private val qqBindClient = QqBindClient(httpClient)
+
+    @Volatile private var config: BridgeConfig = BridgeConfig()
+    private val runtimes = ConcurrentHashMap<String, AccountRuntime>()
+    private val qqChannels = ConcurrentHashMap<String, QqBotChannel>()
+    private val weixinChannels = ConcurrentHashMap<String, WeixinChannel>()
+    private val weixinLogins = ConcurrentHashMap<String, QrFlowState>()
+    private val qqBinds = ConcurrentHashMap<String, QrFlowState>()
+    private val loginJobs = ConcurrentHashMap<String, Job>()
+    private val replyLocks = ConcurrentHashMap<String, Mutex>()
+    private val replyCountByMsg = ConcurrentHashMap<String, Int>()
+    private val notified = ConcurrentHashMap.newKeySet<String>()
+    private val initMutex = Mutex()
+    @Volatile private var initialized = false
+    @Volatile private var pendingTool: PendingToolPermission? = null
+    @Volatile private var pendingQuestion: PendingUserQuestion? = null
+    @Volatile private var pendingPlan: PlanApprovalRequest? = null
+
+    private val _snapshot = MutableStateFlow(ImBridgeSnapshot())
+    val snapshot: StateFlow<ImBridgeSnapshot> = _snapshot.asStateFlow()
+
+    fun startOnAppStart() {
+        scope.launch { initialize() }
+    }
+
+    suspend fun initialize() {
+        val first = initMutex.withLock {
+            if (initialized) false else {
+                initialized = true
+                true
+            }
+        }
+        if (!first) {
+            reload()
+            return
+        }
+        config = store.loadConfig()
+        config.accounts.forEach { refreshRuntimeFlags(it.id) }
+        publish()
+        startObservers()
+        startEnabledAccounts()
+    }
+
+    suspend fun reload() {
+        config = store.loadConfig()
+        config.accounts.forEach { refreshRuntimeFlags(it.id) }
+        publish()
+    }
+
+    private fun startObservers() {
+        scope.launch {
+            toolPermissionManager.pendingRequest.collect { handleToolPending(it) }
+        }
+        scope.launch {
+            askUserQuestionManager.pendingQuestion.collect { handleQuestionPending(it) }
+        }
+        scope.launch {
+            planApprovalManager.pendingApproval.collect { handlePlanPending(it) }
+        }
+    }
+
+    private suspend fun startEnabledAccounts() {
+        config.accounts.filter { it.enabled }.forEach { account ->
+            startAccount(account)
+        }
+    }
+
+    private suspend fun refreshRuntimeFlags(accountId: String) {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return
+        val hasSecret = account.kind == ChannelKind.QQ && store.loadQqSecret(accountId).isNotBlank()
+        val hasCredential = account.kind == ChannelKind.WEIXIN && store.loadWeixinCredential(accountId) != null
+        updateRuntime(accountId) { it.copy(hasSecret = hasSecret, hasCredential = hasCredential) }
+    }
+
+    private fun runtimeOf(accountId: String): AccountRuntime =
+        runtimes[accountId] ?: AccountRuntime()
+
+    private fun updateRuntime(accountId: String, transform: (AccountRuntime) -> AccountRuntime) {
+        runtimes.compute(accountId) { _, old -> transform(old ?: AccountRuntime()) }
+        publish()
+    }
+
+    private fun updateFlow(store: ConcurrentHashMap<String, QrFlowState>, accountId: String, state: QrFlowState) {
+        if (state.active || state.phase.isNotEmpty() || state.message.isNotEmpty() || state.qrcode.isNotEmpty()) {
+            store[accountId] = state
+        } else {
+            store.remove(accountId)
+        }
+        publish()
+    }
+
+    private fun overallStatus(): String {
+        val active = config.accounts.mapNotNull { account ->
+            runtimes[account.id]?.takeIf { it.running }
+        }
+        if (active.isEmpty()) return "idle"
+        if (active.all { it.status == AccountStatus.CONNECTED }) return "connected"
+        if (active.any { it.status == AccountStatus.CONNECTED }) return "partial"
+        return active.firstOrNull { it.status == AccountStatus.ERROR }?.let { "error" }
+            ?: active.firstOrNull()?.status?.name?.lowercase() ?: "idle"
+    }
+
+    private fun publish() {
+        val views = config.accounts.map { account ->
+            AccountView(
+                account = account,
+                runtime = runtimeOf(account.id),
+                weixinLogin = weixinLogins[account.id] ?: QrFlowState(),
+                qqBind = qqBinds[account.id] ?: QrFlowState()
+            )
+        }
+        val errors = views.mapNotNull { view -> view.runtime.error.takeIf { it.isNotBlank() } }.distinct()
+        val pending = listOf(pendingTool, pendingQuestion, pendingPlan).count { it != null }
+        _snapshot.value = ImBridgeSnapshot(
+            status = overallStatus(),
+            error = errors.joinToString("；"),
+            accounts = views,
+            allowList = config.allowList,
+            replyMode = config.replyMode,
+            typingHint = config.typingHint,
+            pendingApprovals = pending
+        )
+    }
+
+    // ── 账号管理 ──────────────────────────────────────────────────────────
+
+    suspend fun addAccount(kind: ChannelKind): Pair<Boolean, String> {
+        val current = store.loadConfig()
+        val count = current.accounts.count { it.kind == kind }
+        if (count >= MAX_ACCOUNTS_PER_KIND) {
+            return false to "最多 $MAX_ACCOUNTS_PER_KIND 个${if (kind == ChannelKind.QQ) " QQ 机器人" else "微信账号"}"
+        }
+        val id = "${if (kind == ChannelKind.QQ) "qq" else "wx"}-${UUID.randomUUID().toString().take(8)}"
+        val label = "${if (kind == ChannelKind.QQ) "QQ 机器人" else "微信"} ${count + 1}"
+        val account = ChannelAccount(id = id, kind = kind, label = label)
+        config = store.saveConfig(current.copy(accounts = current.accounts + account))
+        refreshRuntimeFlags(id)
+        publish()
+        return true to "已添加「$label」"
+    }
+
+    suspend fun renameAccount(accountId: String, label: String): Pair<Boolean, String> {
+        val clean = label.trim().take(40)
+        if (clean.isEmpty()) return false to "名称不能为空"
+        config = store.updateConfig { current ->
+            current.copy(accounts = current.accounts.map {
+                if (it.id == accountId) it.copy(label = clean) else it
+            })
+        }
+        publish()
+        return true to "已改名"
+    }
+
+    suspend fun removeAccount(accountId: String): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
+        stopAccount(accountId)
+        cancelLogin(accountId)
+        store.clearWeixinCredential(accountId)
+        store.saveQqSecret(accountId, "")
+        store.removeBindingsByAccount(accountId)
+        config = store.updateConfig { current ->
+            current.copy(accounts = current.accounts.filter { it.id != accountId })
+        }
+        runtimes.remove(accountId)
+        publish()
+        return true to "已删除「${account.label}」"
+    }
+
+    suspend fun setAccountEnabled(accountId: String, enabled: Boolean): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
+        if (enabled) {
+            val started = startAccount(account)
+            if (!started.ok) {
+                stopAccount(accountId)
+                updateRuntime(accountId) { it.copy(status = AccountStatus.IDLE, error = started.message) }
+                return false to started.message
+            }
+            config = store.updateConfig { current ->
+                current.copy(accounts = current.accounts.map {
+                    if (it.id == accountId) it.copy(enabled = true) else it
+                })
+            }
+            publish()
+            return true to started.message
+        }
+        config = store.updateConfig { current ->
+            current.copy(accounts = current.accounts.map {
+                if (it.id == accountId) it.copy(enabled = false) else it
+            })
+        }
+        stopAccount(accountId)
+        updateRuntime(accountId) { it.copy(status = AccountStatus.IDLE, error = "", running = false, connected = false) }
+        return true to "已断开"
+    }
+
+    suspend fun connectAccount(accountId: String): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
+        return startAccount(account)
+    }
+
+    suspend fun disconnectAccount(accountId: String) {
+        stopAccount(accountId)
+        updateRuntime(accountId) { it.copy(status = AccountStatus.STOPPED, connected = false, running = false) }
+    }
+
+    suspend fun saveQqCredential(accountId: String, appId: String, appSecret: String): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
+        if (account.kind != ChannelKind.QQ) return false to "微信只能扫码登录"
+        val id = appId.trim()
+        val secret = appSecret.trim()
+        if (id.isNotEmpty()) {
+            config = store.updateConfig { current ->
+                current.copy(accounts = current.accounts.map {
+                    if (it.id == accountId) it.copy(externalId = id) else it
+                })
+            }
+        }
+        if (secret.isNotEmpty()) store.saveQqSecret(accountId, secret)
+        refreshRuntimeFlags(accountId)
+        publish()
+        return true to "凭证已保存"
+    }
+
+    suspend fun logoutAccount(accountId: String): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
+        stopAccount(accountId)
+        cancelLogin(accountId)
+        if (account.kind == ChannelKind.WEIXIN) store.clearWeixinCredential(accountId)
+        else store.saveQqSecret(accountId, "")
+        config = store.updateConfig { current ->
+            current.copy(accounts = current.accounts.map {
+                if (it.id == accountId) it.copy(enabled = false, externalId = "", ownerId = "", botName = "") else it
+            })
+        }
+        refreshRuntimeFlags(accountId)
+        updateRuntime(accountId) { it.copy(status = AccountStatus.IDLE, error = "", connected = false, running = false) }
+        return true to "已退出「${account.label}」"
+    }
+
+    // ── 连接 ──────────────────────────────────────────────────────────────
+
+    private data class StartResult(val ok: Boolean, val message: String)
+
+    private suspend fun startAccount(account: ChannelAccount): StartResult {
+        return when (account.kind) {
+            ChannelKind.QQ -> startQqAccount(account)
+            ChannelKind.WEIXIN -> startWeixinAccount(account)
+        }
+    }
+
+    private suspend fun startQqAccount(account: ChannelAccount): StartResult {
+        val secret = store.loadQqSecret(account.id)
+        if (account.externalId.isBlank()) {
+            updateRuntime(account.id) { it.copy(status = AccountStatus.IDLE, error = "尚未填写 AppID") }
+            return StartResult(false, "「${account.label}」还没有填 AppID")
+        }
+        if (secret.isBlank()) {
+            updateRuntime(account.id) { it.copy(status = AccountStatus.IDLE, error = "尚未填写 AppSecret") }
+            return StartResult(false, "「${account.label}」还没有填 AppSecret")
+        }
+        stopAccount(account.id)
+        val channel = QqBotChannel(
+            appId = account.externalId,
+            appSecret = secret,
+            client = httpClient,
+            onStatus = { state, detail -> onChannelStatus(account.id, state, detail) },
+            onMessage = { message -> scope.launch { handleInboundMessage(account.id, message) } }
+        )
+        qqChannels[account.id] = channel
+        updateRuntime(account.id) {
+            it.copy(status = AccountStatus.CONNECTING, error = "", running = true, connected = false, hasSecret = true)
+        }
+        channel.start()
+        return StartResult(true, "正在连接「${account.label}」")
+    }
+
+    private suspend fun startWeixinAccount(account: ChannelAccount): StartResult {
+        val credential = store.loadWeixinCredential(account.id)
+        if (credential == null) {
+            updateRuntime(account.id) { it.copy(status = AccountStatus.IDLE, error = "尚未扫码登录微信") }
+            return StartResult(false, "「${account.label}」还没有扫码登录")
+        }
+        stopAccount(account.id)
+        val channel = WeixinChannel(
+            credential = credential,
+            client = httpClient,
+            onStatus = { state, detail -> onChannelStatus(account.id, state, detail) },
+            onMessage = { message -> scope.launch { handleInboundMessage(account.id, message) } },
+            onCredentialExpired = {
+                scope.launch { onWeixinCredentialExpired(account.id) }
+            }
+        )
+        weixinChannels[account.id] = channel
+        updateRuntime(account.id) {
+            it.copy(status = AccountStatus.CONNECTING, error = "", running = true, connected = false, hasCredential = true)
+        }
+        channel.start()
+        return StartResult(true, "正在连接「${account.label}」")
+    }
+
+    private fun onChannelStatus(accountId: String, state: String, detail: String?) {
+        val channel = qqChannels[accountId] ?: weixinChannels[accountId]
+        val qq = qqChannels[accountId]
+        val status = when (state) {
+            "connected" -> AccountStatus.CONNECTED
+            "connecting" -> AccountStatus.CONNECTING
+            "error" -> AccountStatus.ERROR
+            "disconnected" -> AccountStatus.DISCONNECTED
+            "stopped" -> AccountStatus.STOPPED
+            else -> AccountStatus.IDLE
+        }
+        updateRuntime(accountId) { old ->
+            old.copy(
+                status = status,
+                error = if (status == AccountStatus.ERROR || state == "disconnected" || state == "idle") detail.orEmpty() else "",
+                connected = state == "connected",
+                running = channel != null && state != "stopped" && state != "idle",
+                connectedAt = if (state == "connected" && old.connectedAt == 0L) System.currentTimeMillis() else old.connectedAt,
+                botId = if (qq != null) qq.selfId else old.botId,
+                botName = if (qq != null) qq.botName else old.botName
+            )
+        }
+        if (state == "connected" && qq != null && qq.botName.isNotBlank()) {
+            val name = qq.botName
+            scope.launch {
+                config = store.updateConfig { current ->
+                    current.copy(accounts = current.accounts.map {
+                        if (it.id == accountId) it.copy(botName = name) else it
+                    })
+                }
+                publish()
+            }
+        }
+    }
+
+    private suspend fun onWeixinCredentialExpired(accountId: String) {
+        store.clearWeixinCredential(accountId)
+        config = store.updateConfig { current ->
+            current.copy(accounts = current.accounts.map {
+                if (it.id == accountId) it.copy(enabled = false, externalId = "", ownerId = "") else it
+            })
+        }
+        stopAccount(accountId)
+        refreshRuntimeFlags(accountId)
+        updateRuntime(accountId) { it.copy(status = AccountStatus.IDLE, error = "登录已失效，请重新扫码", connected = false, running = false) }
+    }
+
+    private fun stopAccount(accountId: String) {
+        qqChannels.remove(accountId)?.stop()
+        weixinChannels.remove(accountId)?.stop()
+    }
+
+    // ── 扫码登录 ──────────────────────────────────────────────────────────
+
+    suspend fun startLogin(accountId: String): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
+        val flowStore = if (account.kind == ChannelKind.QQ) qqBinds else weixinLogins
+        val existing = flowStore[accountId]
+        if (existing?.active == true) return true to "二维码已就绪，请扫码"
+        loginJobs.remove(accountId)?.cancel()
+        stopAccount(accountId)
+        updateFlow(flowStore, accountId, QrFlowState(active = true, phase = "starting", message = "正在申请二维码"))
+        val job = scope.launch {
+            try {
+                if (account.kind == ChannelKind.QQ) {
+                    val task = qqBindClient.createBindTask()
+                    updateFlow(qqBinds, accountId, QrFlowState(active = true, qrcode = task.url, phase = "waiting", message = "用手机 QQ 扫描二维码"))
+                    val credential = qqBindClient.waitForBind(task, { isActive }, { phase, msg ->
+                        val qr = qqBinds[accountId]?.qrcode ?: task.url
+                        updateFlow(qqBinds, accountId, QrFlowState(active = true, qrcode = qr, phase = phase, message = msg))
+                    })
+                    if (credential != null) {
+                        store.saveQqSecret(accountId, credential.appSecret)
+                        config = store.updateConfig { current ->
+                            val users = credential.userOpenId?.let {
+                                normalizeIdList((current.allowList.qqUsers + it).joinToString(","))
+                            } ?: current.allowList.qqUsers
+                            current.copy(
+                                accounts = current.accounts.map {
+                                    if (it.id == accountId) it.copy(enabled = true, externalId = credential.appId) else it
+                                },
+                                allowList = current.allowList.copy(qqUsers = users)
+                            )
+                        }
+                        refreshRuntimeFlags(accountId)
+                        updateFlow(qqBinds, accountId, QrFlowState(active = false, phase = "confirmed", message = "绑定成功，正在连接"))
+                        val fresh = config.accounts.firstOrNull { it.id == accountId }
+                        if (fresh != null) startAccount(fresh)
+                    }
+                } else {
+                    val credential = loginWeixinWithQrcode(
+                        client = httpClient,
+                        isActive = { isActive },
+                        onQrcode = { url ->
+                            val old = weixinLogins[accountId]
+                            updateFlow(weixinLogins, accountId, QrFlowState(active = true, qrcode = url, phase = old?.phase ?: "waiting", message = old?.message ?: "用手机微信扫描二维码"))
+                        },
+                        onStatus = { phase, msg ->
+                            val qr = weixinLogins[accountId]?.qrcode.orEmpty()
+                            updateFlow(weixinLogins, accountId, QrFlowState(active = phase != "confirmed" && phase != "error" && phase != "expired", qrcode = qr, phase = phase, message = msg))
+                        }
+                    )
+                    if (credential != null) {
+                        store.saveWeixinCredential(accountId, credential)
+                        config = store.updateConfig { current ->
+                            current.copy(accounts = current.accounts.map {
+                                if (it.id == accountId) it.copy(enabled = true, externalId = credential.botId, ownerId = credential.userId) else it
+                            })
+                        }
+                        refreshRuntimeFlags(accountId)
+                        updateFlow(weixinLogins, accountId, QrFlowState(active = false, phase = "confirmed", message = "登录成功，正在连接"))
+                        val fresh = config.accounts.firstOrNull { it.id == accountId }
+                        if (fresh != null) startAccount(fresh)
+                    }
+                }
+            } catch (e: CancellationException) {
+                updateFlow(flowStore, accountId, QrFlowState())
+                throw e
+            } catch (e: Exception) {
+                updateFlow(flowStore, accountId, QrFlowState(active = false, phase = "error", message = (e.message ?: "登录失败").take(200)))
+                updateRuntime(accountId) { it.copy(error = (e.message ?: "登录失败").take(300)) }
+            } finally {
+                loginJobs.remove(accountId)
+            }
+        }
+        loginJobs[accountId] = job
+        return true to "正在获取二维码"
+    }
+
+    fun cancelLogin(accountId: String) {
+        loginJobs.remove(accountId)?.cancel()
+        weixinLogins.remove(accountId)
+        qqBinds.remove(accountId)
+        publish()
+    }
+
+    // ── 会话与绑定 ────────────────────────────────────────────────────────
+
+    suspend fun listSessionsForBinding(): List<SessionChoice> {
+        val sessions = loadRootSessions(50)
+        val occupied = loadOccupancy()
+        return sessions.map { SessionChoice(it.id, it.title, occupied[it.id].orEmpty()) }
+    }
+
+    private suspend fun loadRootSessions(limit: Int): List<ChatSession> {
+        val workspace = workspaceRepository.activeWorkspace() ?: return emptyList()
+        val bound = chatSessionRepository.getRootSessionsByWorkspaceRefOnce(workspace.instanceId, workspace.id)
+        val legacy = chatSessionRepository.getRootSessionsByWorkspaceOnce(workspace.path)
+        return (bound + legacy).distinctBy { it.id }
+            .sortedWith(compareByDescending<ChatSession> { it.isPinned }.thenByDescending { it.updatedAt })
+            .take(limit)
+    }
+
+    private suspend fun loadOccupancy(): Map<String, String> {
+        val occupied = mutableMapOf<String, String>()
+        for (account in config.accounts) {
+            if (account.sessionId.isNotBlank()) occupied[account.sessionId] = "${account.label} 的固定会话"
+        }
+        for (binding in store.loadBindings().values) {
+            if (binding.fixed || occupied.containsKey(binding.sessionId)) continue
+            val parsed = parsePeerId(binding.peerId)
+            occupied[binding.sessionId] = if (parsed != null) {
+                "${if (parsed.kind == ChannelKind.QQ) "QQ" else "微信"} ${binding.title ?: parsed.userId.takeLast(6)}"
+            } else "另一个对端"
+        }
+        return occupied
+    }
+
+    private suspend fun findSessionOwner(
+        sessionId: String,
+        exceptPeerId: String? = null,
+        exceptAccountId: String? = null
+    ): String? {
+        for (account in config.accounts) {
+            if (account.sessionId != sessionId) continue
+            if (exceptAccountId != null && account.id == exceptAccountId) continue
+            return "${account.label} 的固定会话"
+        }
+        for (binding in store.loadBindings().values) {
+            if (binding.sessionId != sessionId || binding.fixed) continue
+            if (exceptPeerId != null && binding.peerId == exceptPeerId) continue
+            val parsed = parsePeerId(binding.peerId)
+            return if (parsed != null) {
+                "${if (parsed.kind == ChannelKind.QQ) "QQ" else "微信"} 用户 ${parsed.userId.takeLast(6)}"
+            } else "另一个对端"
+        }
+        return null
+    }
+
+    suspend fun bindAccountSession(accountId: String, sessionId: String, sessionTitle: String): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
+        if (sessionId.isBlank()) {
+            config = store.updateConfig { current ->
+                current.copy(accounts = current.accounts.map {
+                    if (it.id == accountId) it.copy(sessionId = "", sessionTitle = "") else it
+                })
+            }
+            publish()
+            return true to "已取消固定会话"
+        }
+        val owner = findSessionOwner(sessionId, exceptAccountId = accountId)
+        if (owner != null) return false to "这个会话已被「$owner」占用"
+        config = store.updateConfig { current ->
+            current.copy(accounts = current.accounts.map {
+                if (it.id == accountId) it.copy(sessionId = sessionId, sessionTitle = sessionTitle.take(100)) else it
+            })
+        }
+        store.removeBindingsByAccount(account.id)
+        publish()
+        return true to "已固定到该会话"
+    }
+
+    private suspend fun createSession(title: String, mode: AgentMode = AgentMode.BUILD): String {
+        val workspace = workspaceRepository.activeWorkspace() ?: throw IllegalStateException("当前没有可用工作区")
+        val providerId = defaultModelSettingsRepository.getDefaultProviderId().takeIf { it.isNotBlank() }
+        val model = defaultModelSettingsRepository.getDefaultModel().takeIf { it.isNotBlank() }
+        val effort = if (providerId != null && model != null) {
+            modelReasoningEffortRepository.get(providerId, model) ?: ReasoningEffort.MEDIUM.name
+        } else ReasoningEffort.MEDIUM.name
+        val session = sessionUseCase.newSession(
+            workspaceRef = workspace.ref,
+            workspacePath = workspace.path,
+            providerId = providerId,
+            model = model,
+            reasoningEffort = effort,
+            mode = mode
+        ).copy(title = title.take(100))
+        sessionUseCase.upsertSession(session)
+        return session.id
+    }
+
+    private suspend fun latestTimestamp(sessionId: String): Long =
+        listMessagesAfter(sessionId, 0L).maxOfOrNull { it.timestamp } ?: 0L
+
+    private suspend fun listMessagesAfter(sessionId: String, after: Long): List<AgentMessageRecord> =
+        messageRepository.getMessagesPageDescending(sessionId, before = null, after = after, limit = 200)
+            .asReversed()
+            .filter { it.timestamp > after }
+
+    private suspend fun sendUserMessage(sessionId: String, text: String): Pair<Boolean, String> {
+        val session = chatSessionRepository.getById(sessionId)
+            ?: return false to "会话不存在，可能已被删除"
+        val delays = longArrayOf(2_000L, 5_000L, 10_000L)
+        var last = "消息未被接受"
+        for (attempt in 0..delays.size) {
+            if (!requestBus.isAttached) {
+                last = "聊天界面未就绪，请打开 App 主界面后重试"
+            } else {
+                val accepted = requestBus.submit(AgentChatRequest.Send(sessionId, text, session.workspacePath))
+                if (accepted) return true to ""
+                last = "会话队列已满，请稍后再试"
+                if (!requestBus.isAttached) {
+                    last = "聊天界面未就绪，请打开 App 主界面后重试"
+                } else {
+                    return false to last
+                }
+            }
+            if (attempt < delays.size) delay(delays[attempt])
+        }
+        return false to last
+    }
+
+    private suspend fun resolveBinding(account: ChannelAccount, peerId: String): PeerBinding? {
+        if (account.sessionId.isNotBlank()) {
+            return PeerBinding(
+                peerId = peerId,
+                sessionId = account.sessionId,
+                cursor = 0L,
+                title = account.sessionTitle.ifBlank { account.label },
+                fixed = true
+            )
+        }
+        return store.loadBindings()[peerId]
+    }
+
+    private suspend fun ensureBinding(account: ChannelAccount, peerId: String, message: IncomingMessage): PeerBinding {
+        if (account.sessionId.isNotBlank()) {
+            if (chatSessionRepository.getById(account.sessionId) != null) {
+                val fixed = PeerBinding(
+                    peerId = peerId,
+                    sessionId = account.sessionId,
+                    cursor = store.loadBindings()[peerId]?.cursor ?: System.currentTimeMillis(),
+                    title = account.sessionTitle.ifBlank { account.label },
+                    fixed = true
+                )
+                store.saveBinding(fixed)
+                return fixed
+            }
+            config = store.updateConfig { current ->
+                current.copy(accounts = current.accounts.map {
+                    if (it.id == account.id) it.copy(sessionId = "", sessionTitle = "") else it
+                })
+            }
+            sendPlain(account, message, "「${account.label}」固定绑定的会话已被删除，已改回按联系人各自建会话。")
+        }
+        val existing = store.loadBindings()[peerId]
+        if (existing != null && !existing.fixed) {
+            if (chatSessionRepository.getById(existing.sessionId) != null) return existing
+            store.removeBinding(peerId)
+        }
+        val kindName = if (account.kind == ChannelKind.QQ) "QQ" else "微信"
+        val title = "${account.label} · $kindName · ${message.userId.takeLast(6)}"
+        val sessionId = createSession(title, AgentMode.BUILD)
+        val binding = PeerBinding(peerId = peerId, sessionId = sessionId, cursor = System.currentTimeMillis(), title = title)
+        store.saveBinding(binding)
+        sendPlain(
+            account, message,
+            if (existing != null) "原来的会话已被删除，已新建「$title」。" else "已新建会话「$title」，后续消息都会交给它执行。"
+        )
+        return binding
+    }
+
+    // ── 入站消息处理 ──────────────────────────────────────────────────────
+
+    private suspend fun handleInboundMessage(accountId: String, message: IncomingMessage) {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return
+        if (account.kind == ChannelKind.QQ) {
+            val allowed = config.allowList.allowAll || config.allowList.qqUsers.contains(message.userId)
+            if (!allowed) {
+                updateRuntime(accountId) { it.copy(lastSenderId = message.userId, lastMessageAt = System.currentTimeMillis()) }
+                return
+            }
+        }
+        updateRuntime(accountId) {
+            it.copy(lastSenderId = message.userId, lastMessageAt = System.currentTimeMillis())
+        }
+        val peerId = makePeerId(account.kind, account.id, message.userId)
+        var promptText = message.text
+        if (message.attachments.isNotEmpty()) {
+            val saved = mutableListOf<Triple<String, AttachmentKind, String>>()
+            for (attachment in message.attachments) {
+                val savedItem = saveAttachment(attachment)
+                if (savedItem != null) saved += savedItem
+            }
+            if (saved.isEmpty()) {
+                sendPlain(account, message, "附件没能下载下来，可能是链接已过期，重新发一次试试。")
+                return
+            }
+            if (saved.size < message.attachments.size) {
+                sendPlain(account, message, "有 ${message.attachments.size - saved.size} 个附件没下载成功，其余已收到。")
+            }
+            promptText = buildAttachmentPrompt(message.text, saved)
+        }
+        if (config.typingHint) {
+            runCatching { sendPlain(account, message, "正在处理…") }
+        }
+        val text = promptText.trim()
+        if (text.isBlank()) return
+        if (text.startsWith("/") && handleCommand(account, message, peerId, text)) return
+        val binding = runCatching { ensureBinding(account, peerId, message) }.getOrElse { e ->
+            sendPlain(account, message, "创建会话失败：${(e.message ?: "未知原因").take(300)}")
+            return
+        }
+        runPrompt(account, message, binding, text)
+    }
+
+    private suspend fun saveAttachment(attachment: com.hulicode.feature.imbridge.domain.InboundAttachment): Triple<String, AttachmentKind, String>? {
+        return try {
+            val bytes = attachment.bytes ?: attachment.url?.let { downloadBytes(it) } ?: return null
+            val limit = if (attachment.kind == AttachmentKind.IMAGE) 200L * 1024 * 1024 else 200L * 1024 * 1024
+            if (bytes.isEmpty() || bytes.size > limit) return null
+            val name = uniqueAttachmentName(safeAttachmentName(attachment.name))
+            val relPath = ".hulicode/inbox/$name"
+            fileAccessProvider.writeBytes("~/workspace/$relPath", bytes, overwrite = false)
+            Triple(relPath, attachment.kind, attachment.name)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun downloadBytes(url: String): ByteArray {
+        val response = httpClient.newCall(Request.Builder().url(url).get().build()).await()
+        return response.use {
+            if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+            val bytes = it.body?.bytes() ?: throw IOException("空响应")
+            if (bytes.size > 200 * 1024 * 1024) throw IOException("附件超过 200 MB")
+            bytes
+        }
+    }
+
+    private suspend fun runPrompt(account: ChannelAccount, message: IncomingMessage, binding: PeerBinding, text: String) {
+        val startCursor = latestTimestamp(binding.sessionId)
+        val sent = sendUserMessage(binding.sessionId, text)
+        if (!sent.first) {
+            sendPlain(account, message, "发送失败：${sent.second.ifBlank { "未知原因" }}")
+            return
+        }
+        val lock = replyLocks.getOrPut(binding.sessionId) { Mutex() }
+        try {
+            lock.withLock {
+                val result = dispatchReply(account, message, binding.sessionId, startCursor)
+                if (result.lastTimestamp > 0) {
+                    val latest = store.loadBindings()[binding.peerId] ?: binding
+                    store.saveBinding(latest.copy(cursor = result.lastTimestamp))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            sendPlain(account, message, "回传失败：${(e.message ?: "").take(300)}")
+        }
+    }
+
+    // ── 回复 ──────────────────────────────────────────────────────────────
+
+    private data class ReplyOutcome(val status: String, val error: String?, val timedOut: Boolean)
+    private data class ReplyResult(val lastTimestamp: Long)
+
+    private suspend fun waitForRunPolling(sessionId: String, timeoutMs: Long = 600_000L): ReplyOutcome {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var state = runStateStore.snapshot(sessionId)
+        if (state?.running != true) {
+            // sendMessage 入队后 run 可能尚未启动：改等状态流推送启动（最多 4 秒），不再固定轮询。
+            val started = withTimeoutOrNull(4_000L) {
+                runStateStore.states.map { it[sessionId] }.first { it?.running == true }
+            }
+            if (started == null) {
+                state = runStateStore.snapshot(sessionId)
+                return ReplyOutcome(state?.status ?: "idle", state?.error, timedOut = false)
+            }
+            state = started
+        }
+        val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+        val idle = runStateStore.awaitIdle(sessionId, remaining)
+        return if (idle?.running == true) {
+            ReplyOutcome("timeout", null, timedOut = true)
+        } else {
+            ReplyOutcome(idle?.status ?: state?.status ?: "idle", idle?.error, timedOut = false)
+        }
+    }
+
+    private fun collectAssistantText(messages: List<AgentMessageRecord>): String =
+        messages.filter { it.role == MessageRole.ASSISTANT && !it.isCompactionMarker && !it.isContextSummary }
+            .mapNotNull { it.content.trim().takeIf(String::isNotEmpty) }
+            .joinToString("\n\n")
+            .trim()
+
+    private fun lastAssistantText(messages: List<AgentMessageRecord>): String {
+        for (i in messages.indices.reversed()) {
+            val message = messages[i]
+            if (message.role != MessageRole.ASSISTANT) continue
+            if (message.isCompactionMarker || message.isContextSummary) continue
+            val text = message.content.trim()
+            if (text.isNotEmpty()) return text
+        }
+        return ""
+    }
+
+    private suspend fun collectWithRetry(sessionId: String, startCursor: Long): Pair<List<AgentMessageRecord>, String> {
+        var messages = listMessagesAfter(sessionId, startCursor)
+        var text = collectAssistantText(messages)
+        repeat(6) {
+            if (text.isNotEmpty()) return messages to text
+            delay(700L)
+            messages = listMessagesAfter(sessionId, startCursor)
+            text = collectAssistantText(messages)
+        }
+        return messages to text
+    }
+
+    private suspend fun emitText(
+        account: ChannelAccount,
+        message: IncomingMessage,
+        text: String,
+        maxChars: Int,
+        isFinal: Boolean = false
+    ): Int {
+        var chunks = splitForIm(text, maxChars)
+        if (chunks.size > 4) {
+            val head = chunks.take(3)
+            val tail = chunks.drop(3).joinToString("\n\n")
+            chunks = head + tail
+        }
+        chunks.forEachIndexed { index, chunk ->
+            sendPlain(account, message, chunk, isFinal && index == chunks.lastIndex)
+        }
+        return chunks.size
+    }
+
+    private suspend fun dispatchReply(
+        account: ChannelAccount,
+        message: IncomingMessage,
+        sessionId: String,
+        startCursor: Long
+    ): ReplyResult {
+        val mode = when (account.kind) {
+            ChannelKind.QQ -> config.replyMode.qq
+            ChannelKind.WEIXIN -> config.replyMode.weixin
+        }
+        return when (mode) {
+            ReplyMode.SUMMARY -> replySummary(account, message, sessionId, startCursor)
+            ReplyMode.STREAM -> replyStream(account, message, sessionId, startCursor)
+            ReplyMode.COMPLETE -> replyComplete(account, message, sessionId, startCursor)
+        }
+    }
+
+    private suspend fun replyComplete(account: ChannelAccount, message: IncomingMessage, sessionId: String, startCursor: Long): ReplyResult {
+        val outcome = waitForRunPolling(sessionId)
+        val messages = listMessagesAfter(sessionId, startCursor)
+        val lastTimestamp = messages.maxOfOrNull { it.timestamp } ?: 0L
+        if (outcome.status == "error") {
+            val detail = outcome.error?.let { "：${it.take(300)}" } ?: ""
+            sendPlain(account, message, "本轮执行失败$detail")
+            return ReplyResult(lastTimestamp)
+        }
+        if (outcome.status == "cancelled") {
+            sendPlain(account, message, "本轮已停止")
+            return ReplyResult(lastTimestamp)
+        }
+        if (outcome.timedOut) {
+            val partial = collectAssistantText(messages)
+            if (partial.isNotEmpty()) emitText(account, message, "$partial\n\n（等待超时，任务可能仍在执行，可发 /status 查看）", config.maxChunkChars)
+            else sendPlain(account, message, "等待超时，任务可能仍在执行，可发 /status 查看")
+            return ReplyResult(lastTimestamp)
+        }
+        val collected = collectWithRetry(sessionId, startCursor)
+        val text = collected.second.ifEmpty { collectAssistantText(messages) }
+        if (text.isEmpty()) {
+            sendPlain(account, message, "本轮没有文本输出")
+        } else {
+            emitText(account, message, text, config.maxChunkChars, isFinal = true)
+        }
+        return ReplyResult(lastTimestamp)
+    }
+
+    private suspend fun replySummary(account: ChannelAccount, message: IncomingMessage, sessionId: String, startCursor: Long): ReplyResult {
+        val outcome = waitForRunPolling(sessionId)
+        val messages = listMessagesAfter(sessionId, startCursor)
+        val lastTimestamp = messages.maxOfOrNull { it.timestamp } ?: 0L
+        if (outcome.status == "error") {
+            val detail = outcome.error?.let { "：${it.take(300)}" } ?: ""
+            sendPlain(account, message, "本轮执行失败$detail")
+            return ReplyResult(lastTimestamp)
+        }
+        if (outcome.status == "cancelled") {
+            sendPlain(account, message, "本轮已停止")
+            return ReplyResult(lastTimestamp)
+        }
+        val collected = collectWithRetry(sessionId, startCursor)
+        val text = lastAssistantText(collected.first.ifEmpty { messages })
+        if (text.isEmpty()) sendPlain(account, message, "本轮没有文本输出")
+        else emitText(account, message, text, config.maxChunkChars, isFinal = true)
+        return ReplyResult(lastTimestamp)
+    }
+
+    private suspend fun replyStream(account: ChannelAccount, message: IncomingMessage, sessionId: String, startCursor: Long): ReplyResult {
+        var sentChars = 0
+        var sentChunks = 0
+        val interval = config.streamIntervalMs.coerceAtLeast(800).toLong()
+        val forceChars = (config.streamMinChars * 3).coerceAtLeast(200)
+        while (true) {
+            delay(interval)
+            val state = runStateStore.snapshot(sessionId)
+            if (state?.running != true) break
+            val updated = flushStreamChunk(
+                account, message, sessionId, startCursor, force = false, forceChars, sentChars, sentChunks
+            )
+            sentChars = updated.first
+            sentChunks = updated.second
+        }
+        val finalFlush = flushStreamChunk(
+            account, message, sessionId, startCursor, force = true, forceChars, sentChars, sentChunks
+        )
+        sentChars = finalFlush.first
+        sentChunks = finalFlush.second
+        val finalMessages = listMessagesAfter(sessionId, startCursor)
+        val finalTimestamp = finalMessages.maxOfOrNull { it.timestamp } ?: 0L
+        if (sentChunks == 0) {
+            val collected = collectWithRetry(sessionId, startCursor)
+            val text = collectAssistantText(collected.first.ifEmpty { finalMessages })
+            if (text.isNotEmpty()) emitText(account, message, text, config.maxChunkChars, isFinal = true)
+            else sendPlain(account, message, "本轮没有文本输出", isFinal = true)
+        }
+        return ReplyResult(finalTimestamp)
+    }
+
+    private suspend fun flushStreamChunk(
+        account: ChannelAccount,
+        message: IncomingMessage,
+        sessionId: String,
+        startCursor: Long,
+        force: Boolean,
+        forceChars: Int,
+        sentChars: Int,
+        sentChunks: Int
+    ): Pair<Int, Int> {
+        val full = collectAssistantText(listMessagesAfter(sessionId, startCursor))
+        if (full.length <= sentChars) return sentChars to sentChunks
+        val pending = full.substring(sentChars)
+        if (pending.isBlank()) return sentChars to sentChunks
+        val ready = if (force) pending else cutAtBoundary(pending, 1).ifEmpty {
+            if (pending.length >= forceChars) pending else ""
+        }
+        if (ready.isBlank()) return sentChars to sentChunks
+        val chunks = emitText(account, message, ready.trim(), config.maxChunkChars)
+        return (sentChars + ready.length) to (sentChunks + chunks)
+    }
+
+    private suspend fun sendPlain(
+        account: ChannelAccount,
+        message: IncomingMessage,
+        text: String,
+        isFinal: Boolean = false
+    ) {
+        val plain = toPlainText(text)
+        if (plain.isBlank()) return
+        if (account.kind == ChannelKind.WEIXIN) {
+            val channel = weixinChannels[account.id] ?: throw IOException("${account.label} 通道未连接")
+            channel.sendText(message.userId, plain)
+            return
+        }
+        val channel = qqChannels[account.id] ?: throw IOException("${account.label} 通道未连接")
+        val msgId = message.messageId
+        if (msgId.isNullOrBlank()) {
+            channel.sendText(message.userId, plain)
+            return
+        }
+        val key = "${account.id}\u0000$msgId"
+        if (replyCountByMsg.size > 200) replyCountByMsg.clear()
+        val used = replyCountByMsg[key] ?: 0
+        val limit = if (isFinal) 4 else 3
+        if (used >= limit) {
+            if (!isFinal) return
+            throw IOException("本次回复条数已达平台上限，请重新发一条消息继续")
+        }
+        val isLast = used == 3
+        val body = if (isLast) "$plain\n\n（已达单条消息的回复上限，如需继续请再发一条消息）" else plain
+        replyCountByMsg[key] = used + 1
+        channel.sendText(message.userId, body, msgId)
+    }
+
+    // ── 指令处理 ──────────────────────────────────────────────────────────
+
+    private suspend fun handleCommand(
+        account: ChannelAccount,
+        message: IncomingMessage,
+        peerId: String,
+        raw: String
+    ): Boolean {
+        val parts = raw.trim().split(Regex("\\s+"), limit = 2)
+        val command = parts[0]
+        val arg = parts.getOrNull(1)?.trim().orEmpty()
+        val name = COMMAND_ALIASES[command.lowercase()] ?: command.lowercase()
+        when (name) {
+            "/help" -> { sendPlain(account, message, HELP); return true }
+            "/new" -> {
+                val title = arg.ifBlank {
+                    "${account.label} 会话 ${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date())}"
+                }.take(60)
+                val sessionId = createSession(title, AgentMode.BUILD)
+                if (account.sessionId.isNotBlank()) {
+                    config = store.updateConfig { current ->
+                        current.copy(accounts = current.accounts.map {
+                            if (it.id == account.id) it.copy(sessionId = sessionId, sessionTitle = title) else it
+                        })
+                    }
+                    sendPlain(account, message, "已新建会话「$title」，并把「${account.label}」固定到它。")
+                } else {
+                    store.saveBinding(PeerBinding(peerId, sessionId, System.currentTimeMillis(), title))
+                    sendPlain(account, message, "已新建并绑定会话「$title」。")
+                }
+                publish()
+                return true
+            }
+            "/list" -> {
+                val sessions = loadRootSessions(20)
+                if (sessions.isEmpty()) {
+                    sendPlain(account, message, "当前工作区还没有会话，直接发消息会自动新建一个。")
+                    return true
+                }
+                val occupied = loadOccupancy()
+                val lines = sessions.mapIndexed { index, session ->
+                    val pin = if (session.isPinned) "（置顶）" else ""
+                    val owner = occupied[session.id]?.let { "（已被「$it」占用）" } ?: ""
+                    "${index + 1}. ${session.title}$pin$owner"
+                }
+                sendPlain(account, message, (listOf("当前工作区会话：") + lines + listOf("", "用 /use <序号> 绑定；/bind <序号> 把这个账号固定到某个会话。")).joinToString("\n"))
+                return true
+            }
+            "/use" -> {
+                val index = arg.toIntOrNull()
+                if (index == null || index < 1) {
+                    sendPlain(account, message, "用法：/use <序号>，序号来自 /list")
+                    return true
+                }
+                val sessions = loadRootSessions(50)
+                val target = sessions.getOrNull(index - 1)
+                if (target == null) {
+                    sendPlain(account, message, "序号超出范围，当前共 ${sessions.size} 个会话。")
+                    return true
+                }
+                val owner = findSessionOwner(target.id, exceptPeerId = peerId, exceptAccountId = account.id)
+                if (owner != null) {
+                    sendPlain(account, message, "会话「${target.title}」已经被「$owner」占用，换一个，或先让对方 /unbind。")
+                    return true
+                }
+                store.saveBinding(PeerBinding(peerId, target.id, System.currentTimeMillis(), target.title))
+                sendPlain(account, message, "已绑定到会话「${target.title}」。")
+                return true
+            }
+            "/bind" -> {
+                if (arg.isBlank()) {
+                    val lines = mutableListOf("账号：${account.label}（${account.externalId.ifBlank { "未绑定凭证" }}）")
+                    if (account.sessionId.isNotBlank()) {
+                        lines += "固定会话：${account.sessionTitle.ifBlank { account.sessionId }}"
+                        lines += "这个账号收到的所有消息都进这个会话。用 /bind off 取消。"
+                    } else {
+                        lines += "固定会话：未设置（按联系人各自建会话）"
+                        lines += "用 /bind <序号> 把账号固定到 /list 里的某个会话。"
+                    }
+                    sendPlain(account, message, lines.joinToString("\n"))
+                    return true
+                }
+                if (arg.equals("off", true) || arg == "取消" || arg == "解绑") {
+                    config = store.updateConfig { current ->
+                        current.copy(accounts = current.accounts.map {
+                            if (it.id == account.id) it.copy(sessionId = "", sessionTitle = "") else it
+                        })
+                    }
+                    publish()
+                    sendPlain(account, message, "已取消「${account.label}」的固定会话，改回按联系人各自建会话。")
+                    return true
+                }
+                val index = arg.toIntOrNull()
+                if (index == null || index < 1) {
+                    sendPlain(account, message, "用法：/bind <序号> 固定到某个会话，/bind off 取消，/bind 查看当前状态。")
+                    return true
+                }
+                val sessions = loadRootSessions(50)
+                val target = sessions.getOrNull(index - 1)
+                if (target == null) {
+                    sendPlain(account, message, "序号超出范围，当前共 ${sessions.size} 个会话。")
+                    return true
+                }
+                val owner = findSessionOwner(target.id, exceptAccountId = account.id)
+                if (owner != null) {
+                    sendPlain(account, message, "会话「${target.title}」已经被「$owner」占用，换一个。")
+                    return true
+                }
+                config = store.updateConfig { current ->
+                    current.copy(accounts = current.accounts.map {
+                        if (it.id == account.id) it.copy(sessionId = target.id, sessionTitle = target.title) else it
+                    })
+                }
+                store.removeBindingsByAccount(account.id)
+                publish()
+                sendPlain(account, message, "已把「${account.label}」固定到会话「${target.title}」，此后这个号收到的消息都进它。")
+                return true
+            }
+            "/unbind" -> {
+                if (account.sessionId.isNotBlank()) {
+                    config = store.updateConfig { current ->
+                        current.copy(accounts = current.accounts.map {
+                            if (it.id == account.id) it.copy(sessionId = "", sessionTitle = "") else it
+                        })
+                    }
+                    store.removeBinding(peerId)
+                    publish()
+                    sendPlain(account, message, "已解除这个账号的固定会话，下次发消息会新建会话。")
+                } else {
+                    store.removeBinding(peerId)
+                    sendPlain(account, message, "已解除绑定，下次发消息会新建会话。")
+                }
+                return true
+            }
+            "/send" -> {
+                if (arg.isBlank()) {
+                    sendPlain(account, message, "用法：/send <工作区相对路径>，例如 /send dist/app.apk")
+                    return true
+                }
+                val result = sendFileToPeer(account, message, arg.trim())
+                if (!result.first) sendPlain(account, message, "发送失败：${result.second}")
+                return true
+            }
+            "/plan", "/build" -> {
+                val binding = resolveBinding(account, peerId)
+                if (binding == null) {
+                    sendPlain(account, message, "当前没有绑定会话，直接发消息会自动新建。")
+                    return true
+                }
+                val sent = sendUserMessage(binding.sessionId, if (name == "/plan") "/plan" else "/build")
+                sendPlain(
+                    account, message,
+                    if (sent.first) {
+                        if (name == "/plan") "已切到 PLAN 模式：只出方案，不动文件。" else "已切到 BUILD 模式：可以改文件和跑命令。"
+                    } else "切换失败：${sent.second}"
+                )
+                return true
+            }
+            "/compress" -> {
+                val binding = resolveBinding(account, peerId)
+                if (binding == null) {
+                    sendPlain(account, message, "当前没有绑定会话，直接发消息会自动新建。")
+                    return true
+                }
+                val sent = sendUserMessage(binding.sessionId, "/compress")
+                sendPlain(account, message, if (sent.first) "已请求压缩当前会话上下文，稍等片刻。" else "压缩请求失败：${sent.second}")
+                return true
+            }
+            "/stop" -> {
+                val binding = resolveBinding(account, peerId)
+                if (binding == null) {
+                    sendPlain(account, message, "当前没有绑定会话。")
+                    return true
+                }
+                val accepted = requestBus.isAttached && requestBus.submit(AgentChatRequest.Stop(binding.sessionId))
+                sendPlain(account, message, if (accepted) "已请求停止本轮执行。" else "停止请求未被接受，可能本轮已结束。")
+                return true
+            }
+            "/status" -> {
+                val binding = resolveBinding(account, peerId)
+                if (binding == null) {
+                    sendPlain(account, message, "当前没有绑定会话，直接发消息会自动新建。")
+                    return true
+                }
+                val state = runStateStore.snapshot(binding.sessionId)
+                val messages = listMessagesAfter(binding.sessionId, 0L)
+                var startIndex = 0
+                for (i in messages.indices.reversed()) {
+                    if (messages[i].role == MessageRole.USER) {
+                        startIndex = i
+                        break
+                    }
+                }
+                val round = messages.drop(startIndex)
+                val tools = round.filter { it.role == MessageRole.TOOL && !it.toolName.isNullOrBlank() }
+                    .map { "${it.toolName}${if (it.isError) "（失败）" else ""}" }
+                val latest = round.lastOrNull { it.role == MessageRole.ASSISTANT && it.content.isNotBlank() }?.content?.trim().orEmpty()
+                val lines = mutableListOf(
+                    "会话：${binding.title ?: binding.sessionId}",
+                    "状态：${if (state?.running == true) "执行中（${state.status}）" else "空闲"}"
+                )
+                if (tools.isNotEmpty()) {
+                    lines += "已调用工具：${tools.takeLast(6).joinToString(" → ")}"
+                    val errors = round.count { it.role == MessageRole.TOOL && it.isError }
+                    if (errors > 0) lines += "其中失败 $errors 次"
+                }
+                if (latest.isNotEmpty()) lines += listOf("", "最近输出：", if (latest.length > 300) latest.take(300) + "…" else latest)
+                askUserQuestionManager.pendingQuestion.value?.takeIf { it.sessionId == binding.sessionId }?.let {
+                    lines += listOf("", "待处理：AI 正在等你回答问题（用 /answer 回复）")
+                }
+                planApprovalManager.pendingForSession(binding.sessionId)?.let {
+                    lines += listOf("", "待处理：有一个执行计划等待批准（/approve 或 /refine）")
+                }
+                val mode = config.replyMode
+                lines += listOf("", "回复模式：QQ=${mode.qq.name.lowercase()}，微信=${mode.weixin.name.lowercase()}")
+                toolPermissionManager.pendingForSession(binding.sessionId)?.let {
+                    lines += listOf("", "待审批工具：${it.toolName} — ${it.summary}（回复 /allow 或 /deny）")
+                }
+                sendPlain(account, message, lines.joinToString("\n"))
+                return true
+            }
+            "/answer" -> {
+                val binding = resolveBinding(account, peerId)
+                if (binding == null) {
+                    sendPlain(account, message, "当前没有绑定会话。")
+                    return true
+                }
+                val pending = askUserQuestionManager.pendingQuestion.value?.takeIf { it.sessionId == binding.sessionId }
+                if (pending == null) {
+                    sendPlain(account, message, "现在没有待回答的问题。")
+                    return true
+                }
+                val parsed = parseAnswers(arg, pending.questions)
+                if (parsed.second != null) {
+                    sendPlain(account, message, parsed.second!!)
+                    return true
+                }
+                askUserQuestionManager.resolve(pending.id, UserQuestionAnswer(parsed.first))
+                sendPlain(account, message, "已提交回答，AI 继续执行。")
+                return true
+            }
+            "/approve", "/refine" -> {
+                val binding = resolveBinding(account, peerId)
+                if (binding == null) {
+                    sendPlain(account, message, "当前没有绑定会话。")
+                    return true
+                }
+                val pending = planApprovalManager.pendingForSession(binding.sessionId)
+                if (pending == null) {
+                    sendPlain(account, message, "现在没有待批准的计划。")
+                    return true
+                }
+                val choice = if (name == "/approve") PlanApprovalChoice.APPROVE else PlanApprovalChoice.REFINE
+                planApprovalManager.resolve(pending.id, choice)
+                sendPlain(account, message, if (choice == PlanApprovalChoice.APPROVE) "已批准计划，开始执行。" else "已要求继续调整计划。")
+                return true
+            }
+            "/allow", "/deny" -> {
+                val binding = resolveBinding(account, peerId)
+                val pending = binding?.let { toolPermissionManager.pendingForSession(it.sessionId) }
+                    ?: toolPermissionManager.pendingRequest.value
+                if (pending == null) {
+                    sendPlain(account, message, "当前没有待审批的请求")
+                    return true
+                }
+                val allow = name == "/allow"
+                toolPermissionManager.resolve(pending.id, if (allow) PermissionChoice.ONCE else PermissionChoice.REJECT)
+                sendPlain(account, message, "${if (allow) "已允许" else "已拒绝"}：${pending.summary}")
+                return true
+            }
+            "/mode" -> {
+                if (arg.isBlank()) {
+                    val current = if (account.kind == ChannelKind.QQ) config.replyMode.qq else config.replyMode.weixin
+                    sendPlain(account, message, "当前回复模式：${current.name.lowercase()}\n用 /mode complete、/mode stream 或 /mode summary 切换。")
+                    return true
+                }
+                val next = when (arg.lowercase()) {
+                    "complete" -> ReplyMode.COMPLETE
+                    "stream" -> ReplyMode.STREAM
+                    "summary" -> ReplyMode.SUMMARY
+                    else -> null
+                }
+                if (next == null) {
+                    sendPlain(account, message, "只支持 complete、stream 或 summary。")
+                    return true
+                }
+                config = store.updateConfig { current ->
+                    val modes = if (account.kind == ChannelKind.QQ) current.replyMode.copy(qq = next) else current.replyMode.copy(weixin = next)
+                    current.copy(replyMode = modes)
+                }
+                publish()
+                sendPlain(account, message, "当前通道的回复模式已切换为 ${next.name.lowercase()}。")
+                return true
+            }
+            else -> {
+                val binding = resolveBinding(account, peerId)
+                if (binding == null) {
+                    sendPlain(account, message, "未知指令 $command。先发条消息建立会话，或发 /help 查看桥接用法。")
+                    return true
+                }
+                val sent = sendUserMessage(binding.sessionId, raw)
+                if (!sent.first) sendPlain(account, message, "指令发送失败：${sent.second}")
+                return true
+            }
+        }
+    }
+
+    private fun parseAnswers(input: String, questions: List<QuestionItem>): Pair<List<SingleAnswer>, String?> {
+        val raw = input.trim()
+        if (raw.isEmpty()) return emptyList<SingleAnswer>() to "用法：/answer 1 或 /answer 1:你的内容（多题用逗号分隔）"
+        val segments = raw.split(Regex("[,，]")).map { it.trim() }.filter { it.isNotEmpty() }
+        val answers = mutableListOf<SingleAnswer>()
+        for (index in questions.indices) {
+            val question = questions[index]
+            val segment = segments.getOrNull(index)
+                ?: return emptyList<SingleAnswer>() to "还有 ${questions.size - index} 个问题没回答，用逗号分隔各题答案。"
+            val colon = segment.indexOf(':')
+            if (colon >= 0) {
+                val custom = segment.substring(colon + 1).trim()
+                if (custom.isEmpty()) return emptyList<SingleAnswer>() to "第 ${index + 1} 题的自定义回答是空的。"
+                answers += SingleAnswer(question.question, emptyList(), custom)
+                continue
+            }
+            val picked = segment.split(Regex("[\\s、]+")).mapNotNull { it.toIntOrNull() }
+            if (picked.isEmpty()) {
+                answers += SingleAnswer(question.question, emptyList(), segment)
+                continue
+            }
+            val labels = mutableListOf<String>()
+            for (num in picked) {
+                val option = question.options.getOrNull(num - 1)
+                    ?: return emptyList<SingleAnswer>() to "第 ${index + 1} 题没有序号 $num 的选项（共 ${question.options.size} 个）。"
+                labels += option.label
+            }
+            if (!question.multiSelect && labels.size > 1) {
+                return emptyList<SingleAnswer>() to "第 ${index + 1} 题只能选一个。"
+            }
+            answers += SingleAnswer(question.question, labels)
+        }
+        return answers to null
+    }
+
+    private suspend fun sendFileToPeer(account: ChannelAccount, message: IncomingMessage, rawPath: String): Pair<Boolean, String> {
+        return try {
+            val rel = rawPath.removePrefix("./").trimStart('/')
+            val target = "~/workspace/$rel"
+            if (!fileAccessProvider.exists(target) || fileAccessProvider.isDirectory(target)) {
+                return false to "读不到这个文件，检查路径是否正确（相对工作区）"
+            }
+            val size = fileAccessProvider.fileSize(target)
+            if (size > 200L * 1024 * 1024) return false to "文件超过 200 MB"
+            val bytes = fileAccessProvider.readBytes(target)
+            val name = rel.substringAfterLast('/')
+            val kind = if (name.matches(Regex(".*\\.(png|jpe?g|gif|webp|bmp)$", RegexOption.IGNORE_CASE))) {
+                AttachmentKind.IMAGE
+            } else AttachmentKind.FILE
+            if (account.kind == ChannelKind.WEIXIN) {
+                val channel = weixinChannels[account.id] ?: return false to "通道未连接"
+                channel.sendMedia(message.userId, name, bytes, kind)
+            } else {
+                val channel = qqChannels[account.id] ?: return false to "通道未连接"
+                channel.sendMedia(message.userId, name, bytes, kind, message.messageId)
+            }
+            true to ""
+        } catch (e: Exception) {
+            false to (e.message ?: "发送失败")
+        }
+    }
+
+    // ── 审批 / 提问 / 计划推送 ────────────────────────────────────────────
+
+    private suspend fun handleToolPending(pending: PendingToolPermission?) {
+        pendingTool = pending
+        publish()
+        if (pending == null) return
+        if (pending.toolName in config.autoAllowTools && resolvePeerBySession(pending.sessionId) != null) {
+            toolPermissionManager.resolve(pending.id, PermissionChoice.ONCE)
+            return
+        }
+        val key = "tool:${pending.id}"
+        if (!notified.add(key)) return
+        val text = listOf(
+            "需要你确认一次工具调用：",
+            pending.summary,
+            "",
+            "工具：${pending.toolName}",
+            "回复 /allow 允许本次，/deny 拒绝。",
+            "超过 4 分钟未处理会自动交回 App 内确认。"
+        ).joinToString("\n")
+        if (!sendToSessionPeer(pending.sessionId, text)) notified.remove(key)
+    }
+
+    private suspend fun handleQuestionPending(question: PendingUserQuestion?) {
+        pendingQuestion = question
+        publish()
+        if (question == null) return
+        val key = "question:${question.id}"
+        if (!notified.add(key)) return
+        val lines = mutableListOf("AI 需要你确认一下：")
+        question.questions.forEachIndexed { index, item ->
+            val head = if (item.header.isNotBlank()) "【${item.header}】" else ""
+            lines += listOf("", "${index + 1}. $head${item.question}")
+            item.options.forEachIndexed { optIndex, opt ->
+                val desc = if (opt.description.isNotBlank()) " — ${opt.description}" else ""
+                lines += "   ${optIndex + 1}) ${opt.label}$desc"
+            }
+            if (item.multiSelect) lines += "   （可多选，用逗号分隔序号）"
+        }
+        lines += listOf("", "回复序号即可，例如 /answer 1；自定义回答用 /answer 1:你的内容")
+        if (!sendToSessionPeer(question.sessionId, lines.joinToString("\n"))) notified.remove(key)
+    }
+
+    private suspend fun handlePlanPending(plan: PlanApprovalRequest?) {
+        pendingPlan = plan
+        publish()
+        if (plan == null) return
+        val key = "plan:${plan.id}"
+        if (!notified.add(key)) return
+        val reason = plan.reason.trim().ifEmpty { "（没有提供说明）" }
+        val body = if (reason.length > 1200) reason.take(1200) + "…" else reason
+        val text = listOf("AI 提交了一个执行计划，等待你批准：", "", body, "", "回复 /approve 批准执行，或 /refine 让它继续调整。").joinToString("\n")
+        if (!sendToSessionPeer(plan.sessionId.orEmpty(), text)) notified.remove(key)
+    }
+
+    private suspend fun resolvePeerBySession(sessionId: String): Pair<ChannelAccount, String>? {
+        if (sessionId.isBlank()) return null
+        val bindings = store.loadBindings().values
+            .filter { it.sessionId == sessionId }
+            .sortedByDescending { it.cursor }
+        for (binding in bindings) {
+            val parsed = parsePeerId(binding.peerId) ?: continue
+            val account = if (parsed.accountId.isNotBlank()) {
+                config.accounts.firstOrNull { it.id == parsed.accountId }
+            } else {
+                config.accounts.firstOrNull { it.kind == parsed.kind }
+            } ?: continue
+            return account to parsed.userId
+        }
+        val fixed = config.accounts.firstOrNull { it.sessionId == sessionId } ?: return null
+        val lastSender = runtimeOf(fixed.id).lastSenderId
+        if (lastSender.isNotBlank()) return fixed to lastSender
+        return null
+    }
+
+    private suspend fun sendToSessionPeer(sessionId: String, text: String): Boolean {
+        val peer = resolvePeerBySession(sessionId) ?: return false
+        return runCatching {
+            sendChannelPlain(peer.first, peer.second, text)
+            true
+        }.getOrDefault(false)
+    }
+
+    private suspend fun sendChannelPlain(account: ChannelAccount, userId: String, text: String) {
+        val plain = toPlainText(text)
+        if (plain.isBlank()) return
+        when (account.kind) {
+            ChannelKind.QQ -> qqChannels[account.id]?.sendText(userId, plain)
+                ?: throw IOException("${account.label} 通道未连接")
+            ChannelKind.WEIXIN -> weixinChannels[account.id]?.sendText(userId, plain)
+                ?: throw IOException("${account.label} 通道未连接")
+        }
+    }
+
+    // ── 对外工具 / UI 辅助 ────────────────────────────────────────────────
+
+    suspend fun statusSummary(): String {
+        reload()
+        val lines = mutableListOf("桥接状态：${overallStatus()}")
+        if (snapshot.value.error.isNotBlank()) lines += "错误：${snapshot.value.error}"
+        if (config.accounts.isEmpty()) {
+            lines += "尚未配置任何 QQ / 微信账号。"
+        } else {
+            config.accounts.forEach { account ->
+                val runtime = runtimeOf(account.id)
+                val connected = if (account.kind == ChannelKind.QQ) qqChannels[account.id]?.isConnected() == true
+                else weixinChannels[account.id]?.isConnected() == true
+                lines += "- ${account.label}（${if (account.kind == ChannelKind.QQ) "QQ" else "微信"}）：" +
+                    "${if (connected) "已连接" else runtime.status.name.lowercase()}，" +
+                    "启用=${account.enabled}，凭证=${account.externalId.ifBlank { "未填写" }}"
+            }
+        }
+        lines += "QQ 白名单：${if (config.allowList.allowAll) "允许所有来源" else config.allowList.qqUsers.joinToString(", ").ifBlank { "空" }}"
+        val pending = listOf(pendingTool, pendingQuestion, pendingPlan).count { it != null }
+        lines += "待审批/待处理：$pending"
+        return lines.joinToString("\n")
+    }
+
+    suspend fun sendToPeer(text: String, peerId: String?): Pair<Boolean, String> {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false to "text 不能为空"
+        val target = if (!peerId.isNullOrBlank()) {
+            val parsed = parsePeerId(peerId.trim()) ?: return false to "peerId 格式不对，应形如 qq:<账号id>:c2c:<openid> 或 wx:<账号id>:<id>"
+            val account = if (parsed.accountId.isNotBlank()) config.accounts.firstOrNull { it.id == parsed.accountId }
+            else config.accounts.firstOrNull { it.kind == parsed.kind }
+            if (account == null) return false to "没有可用的账号"
+            account to parsed.userId
+        } else {
+            val bindings = store.loadBindings().values.sortedByDescending { it.cursor }
+            var found: Pair<ChannelAccount, String>? = null
+            for (binding in bindings) {
+                val parsed = parsePeerId(binding.peerId) ?: continue
+                if (parsed.accountId.isBlank()) continue
+                val account = config.accounts.firstOrNull { it.id == parsed.accountId } ?: continue
+                val connected = if (account.kind == ChannelKind.QQ) qqChannels[account.id]?.isConnected() == true
+                else weixinChannels[account.id]?.isConnected() == true
+                if (!connected) continue
+                found = account to parsed.userId
+                break
+            }
+            found ?: return false to "没有可用的对端，请先在 QQ 或微信里给机器人发一条消息"
+        }
+        return try {
+            sendChannelPlain(target.first, target.second, clean)
+            true to makePeerId(target.first.kind, target.first.id, target.second)
+        } catch (e: Exception) {
+            false to (e.message ?: "发送失败")
+        }
+    }
+
+    suspend fun saveAllowList(allowAll: Boolean, qqUsersText: String) {
+        config = store.updateConfig { current ->
+            current.copy(allowList = AllowList(allowAll, normalizeIdList(qqUsersText)))
+        }
+        publish()
+    }
+
+    suspend fun setTypingHint(enabled: Boolean) {
+        config = store.updateConfig { it.copy(typingHint = enabled) }
+        publish()
+    }
+
+    suspend fun setReplyMode(kind: ChannelKind, mode: ReplyMode) {
+        config = store.updateConfig { current ->
+            val next = if (kind == ChannelKind.QQ) current.replyMode.copy(qq = mode) else current.replyMode.copy(weixin = mode)
+            current.copy(replyMode = next)
+        }
+        publish()
+    }
+
+    private companion object {
+        val COMMAND_ALIASES = mapOf(
+            "/新对话" to "/new",
+            "/新建" to "/new",
+            "/列表" to "/list",
+            "/用" to "/use",
+            "/中断" to "/stop",
+            "/停止" to "/stop",
+            "/状态" to "/status",
+            "/允许" to "/allow",
+            "/拒绝" to "/deny",
+            "/回答" to "/answer",
+            "/批准" to "/approve",
+            "/调整" to "/refine",
+            "/模式" to "/mode",
+            "/绑定" to "/bind",
+            "/解绑" to "/unbind",
+            "/帮助" to "/help"
+        )
+        val HELP = listOf(
+            "HuliCode 桥接用法：",
+            "直接发文字 → 交给当前绑定的会话执行",
+            "/new [标题] → 新建会话并绑定（也认 /新对话）",
+            "/list → 列出会话、各自被谁占用，以及各机器人账号的固定会话（也认 /列表）",
+            "/use <序号> → 绑定到已有会话（也认 /用）",
+            "/bind [序号] → 把账号固定到这个会话，或查看绑定状态（也认 /绑定）",
+            "/unbind → 解除当前绑定（也认 /解绑）",
+            "/stop → 停止当前会话正在执行的一轮（也认 /中断）",
+            "/status → 查看运行状态与待审批（也认 /状态）",
+            "/allow [序号] / /deny [序号] → 处理工具审批（也认 /允许 /拒绝）",
+            "/answer <序号[:内容]> → 回答 AI 的提问（也认 /回答）",
+            "/approve / /refine → 批准或让 AI 调整执行计划",
+            "/mode → 查看或切换回复模式（complete / stream / summary）",
+            "/send <路径> → 把工作区里的文件发回聊天",
+            "/plan / /build → 切换执行模式",
+            "/compress → 压缩当前会话上下文",
+            "/help → 显示本说明（也认 /帮助）"
+        ).joinToString("\n")
+    }
+}

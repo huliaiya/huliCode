@@ -11,8 +11,9 @@ import com.hulicode.feature.agent.domain.model.id
 import com.hulicode.feature.agent.domain.provider.AIProvider
 import com.hulicode.feature.agent.domain.provider.AIResponse
 import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
-import com.hulicode.feature.agent.domain.provider.StreamApiException
 import com.hulicode.feature.agent.domain.provider.ThinkingSignatureInvalidException
+import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowError
+import com.hulicode.feature.agent.domain.provider.isContextOverflowError
 import com.hulicode.feature.agent.domain.provider.clampedFrom
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
@@ -75,11 +76,13 @@ class LlmRequestPipeline @Inject constructor(
         var didCompactionAttemptFail = compactionAttemptFailed
         var didAttemptOverflowRecovery = overflowRecoveryAttempted
         var compactedMessages = currentState.messages
+        var preCompactionEstimate: Int? = null
 
         if (!didCompactionAttemptFail) {
             val estimate = withContext(Dispatchers.Default) {
                 ContextTokenEstimator.estimate(systemPrompt, currentState.messages, tools)
             }
+            preCompactionEstimate = estimate
             val predictedInput = ContextTokenEstimator.calibrated(
                 estimate,
                 currentBaselineEstimate,
@@ -104,10 +107,11 @@ class LlmRequestPipeline @Inject constructor(
                 currentState = currentState.copy(messages = compaction.messages)
                 currentBaselineUsage = 0
                 currentBaselineEstimate = 0
+                preCompactionEstimate = null
             }
         }
 
-        val requestEstimate = withContext(Dispatchers.Default) {
+        val requestEstimate = preCompactionEstimate ?: withContext(Dispatchers.Default) {
             ContextTokenEstimator.estimate(systemPrompt, compactedMessages, tools)
         }
         val predictedInput = ContextTokenEstimator.calibrated(
@@ -272,6 +276,8 @@ class LlmRequestPipeline @Inject constructor(
                     else responseWithReasoning,
                     messageId = responseMessageId
                 )
+                // 本次调用已成功，允许后续轮次再次发生超限时重新走强制压缩。
+                didAttemptOverflowRecovery = false
             }
         } catch (error: CancellationException) {
             throw error
@@ -289,7 +295,7 @@ class LlmRequestPipeline @Inject constructor(
                     nextAction = AgentAction.InitRequest(stripped)
                 }
             }
-            if (!didAttemptOverflowRecovery && stream.text.isEmpty() && stream.reasoning.isEmpty() && isContextOverflow(error)) {
+            if (!didAttemptOverflowRecovery && stream.text.isEmpty() && stream.reasoning.isEmpty() && isContextOverflowError(error)) {
                 didAttemptOverflowRecovery = true
                 val recovery = runCompactor.recoverFromOverflow(
                     currentState.messages,
@@ -300,7 +306,8 @@ class LlmRequestPipeline @Inject constructor(
                     tools,
                     predictedInput,
                     roomSessionId,
-                    sendEvent
+                    sendEvent,
+                    contextLimitHint = contextLimitFromOverflowError(error)
                 )
                 if (recovery.compacted) {
                     currentState = currentState.copy(messages = recovery.messages)
@@ -474,13 +481,6 @@ class LlmRequestPipeline @Inject constructor(
                 )
             }
         }
-    }
-
-    private fun isContextOverflow(error: Throwable): Boolean {
-        if (error is StreamApiException && error.code == "context_window_exceeded") return true
-        val text = error.message.orEmpty().lowercase()
-        return listOf("context_length_exceeded", "context_window_exceeded", "maximum context length",
-            "prompt is too long", "input token limit").any { it in text }
     }
 
     /**

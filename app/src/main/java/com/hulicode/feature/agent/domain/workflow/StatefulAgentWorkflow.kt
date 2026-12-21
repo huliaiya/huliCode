@@ -264,6 +264,7 @@ class StatefulAgentWorkflow @Inject constructor(
         var currentContext = context
         var state = AgentSessionState()
         var currentTools = tools
+        val availableToolNames = currentTools.mapTo(HashSet()) { it.name }
         val actionQueue = ArrayDeque<AgentAction>()
         // 模式提醒仅在模式变化时随最新用户消息注入一次（不进 system，避免切换时 system 前缀变化打断缓存）。
         val modeReminder = modeTransitions.takeModeReminderIfChanged(currentContext.sessionId, currentContext.mode)
@@ -372,7 +373,7 @@ class StatefulAgentWorkflow @Inject constructor(
                         }
                         actionQueue.addLast(
                             toolPipeline.authorize(
-                                effect.toolCall, currentContext, hook, delegations, currentTools.map { it.name }.toSet()
+                                effect.toolCall, currentContext, hook, delegations, availableToolNames
                             ) { send(it) }
                         )
                     }

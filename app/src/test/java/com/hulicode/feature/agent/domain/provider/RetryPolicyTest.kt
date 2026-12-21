@@ -373,6 +373,36 @@ class RetryPolicyTest {
         assertEquals(false, isRetriableNetworkError(StreamApiException("insufficient_quota", "m")))
         // 流内服务端故障仍可重试
         assertEquals(true, isRetriableNetworkError(StreamApiException("server_is_overloaded", "m")))
+        // 流内请求参数/上下文超限错误不应原样重试；上下文超限交给上层压缩后重发
+        assertEquals(false, isRetriableNetworkError(StreamApiException("InvalidParameter", "m")))
+        assertEquals(false, isRetriableNetworkError(StreamApiException("BadRequest", "m")))
+        assertEquals(
+            false,
+            isRetriableNetworkError(
+                StreamApiException("InvalidParameter", "Input exceeds the context limit (1048568 tokens). Please shorten the input.")
+            )
+        )
+    }
+
+    @Test
+    fun stream_contextOverflow_isNotRetriedByStaircase() = runTest {
+        var attempts = 0
+        try {
+            streamWithStaircaseRetry(
+                maxRetries = 3,
+                backoff = RetryBackoff(baseDelayMs = 0L, maxDelayMs = 0L),
+                attemptOnce = {
+                    attempts++
+                    throw StreamApiException(
+                        "InvalidParameter",
+                        "Input exceeds the context limit (1048568 tokens). Please shorten the input."
+                    )
+                }
+            )
+            org.junit.Assert.fail("Expected context overflow exception")
+        } catch (_: StreamApiException) {
+            assertEquals(1, attempts)
+        }
     }
 
     @Test

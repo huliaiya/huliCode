@@ -6,6 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
@@ -48,6 +50,10 @@ class StreamableHttpTransport(
     @Volatile
     private var sessionId: String? = null
 
+    /** initialize 协商出的协议版本；后续请求按 spec 带上 `MCP-Protocol-Version` 头。 */
+    @Volatile
+    private var protocolVersion: String? = null
+
     override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse =
         withContext(Dispatchers.IO) {
             val id = idCounter.incrementAndGet()
@@ -64,21 +70,36 @@ class StreamableHttpTransport(
                     throw McpAuthRequiredException(WwwAuthenticateParser.parse(resp.header("WWW-Authenticate")))
                 }
                 if (!resp.isSuccessful) {
-                    throw McpException(message = "HTTP ${resp.code} 调用 $method 失败: ${resp.message}")
+                    val detail = runCatching { resp.body?.string()?.trim()?.take(300) }.getOrNull().orEmpty()
+                    val suffix = if (detail.isNotEmpty()) " - $detail" else ""
+                    throw McpException(message = "HTTP ${resp.code} 调用 $method 失败: ${resp.message}$suffix")
                 }
 
                 val contentType = resp.header("Content-Type").orEmpty()
-                val rawJson = if (contentType.contains("text/event-stream", ignoreCase = true)) {
+                val streaming = contentType.contains("text/event-stream", ignoreCase = true) ||
+                    contentType.contains("ndjson", ignoreCase = true) ||
+                    contentType.contains("json-seq", ignoreCase = true)
+                val rawJson = if (streaming) {
                     val reader = resp.body?.charStream()?.buffered()
                         ?: throw McpException(message = "$method 响应体为空")
                     readJsonRpcSseResponse(reader, json)
-                        ?: throw McpException(message = "SSE 响应中未找到 $method 的数据")
+                        ?: throw McpException(message = "$method 流式响应中未找到 JSON-RPC 结果")
                 } else {
-                    resp.body?.string()
+                    val raw = resp.body?.string()
                         ?: throw McpException(message = "$method 响应体为空")
+                    extractJsonRpcResponse(raw, json)
+                        ?: throw McpException(message = "$method 响应中未找到 JSON-RPC 结果")
                 }
 
-                parseAndValidate(rawJson, id, method)
+                val response = parseAndValidate(rawJson, id, method)
+                if (method == "initialize") {
+                    protocolVersion = response.result?.get("protocolVersion")
+                        ?.let { (it as? JsonPrimitive)?.contentOrNull }
+                        ?.takeIf { it.isNotBlank() }
+                        ?: resp.header("MCP-Protocol-Version")?.takeIf { it.isNotBlank() }
+                        ?: protocolVersion
+                }
+                response
             }
         }
 
@@ -89,13 +110,16 @@ class StreamableHttpTransport(
         client.newCall(buildRequest(bodyJson)).execute().use { resp ->
             // 通知按 spec 服务端通常返回 202 且无 body；非 2xx 仅记日志，不阻断流程。
             if (!resp.isSuccessful) {
-                FileLogger.w(TAG, "通知 $method 返回 HTTP ${resp.code}")
+                val detail = runCatching { resp.body?.string()?.trim()?.take(200) }.getOrNull().orEmpty()
+                val suffix = if (detail.isNotEmpty()) " - $detail" else ""
+                FileLogger.w(TAG, "通知 $method 返回 HTTP ${resp.code}$suffix")
             }
         }
     }
 
     override fun close() {
         sessionId = null
+        protocolVersion = null
     }
 
     private fun buildRequest(bodyJson: String): Request {
@@ -104,6 +128,7 @@ class StreamableHttpTransport(
             // 同时接受两种响应，让 server 自行决定单条 JSON 还是 SSE。
             add("Accept", "application/json, text/event-stream")
             sessionId?.let { add("Mcp-Session-Id", it) }
+            protocolVersion?.takeIf { it.isNotBlank() }?.let { add("MCP-Protocol-Version", it) }
             // 用户显式配了 Authorization 时优先，不覆盖。
             val hasExplicitAuth = extraHeaders.keys.any { it.equals("Authorization", ignoreCase = true) }
             if (!hasExplicitAuth) {

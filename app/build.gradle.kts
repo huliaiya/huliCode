@@ -337,6 +337,9 @@ dependencies {
     implementation("com.squareup.retrofit2:converter-gson:2.11.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
+    // 二维码生成（QQ / 微信桥接扫码登录）
+    implementation("com.google.zxing:core:3.5.3")
+
     // HTML 解析与清洗 (用于 WebFetchTool)
     implementation("org.jsoup:jsoup:1.18.1")
 

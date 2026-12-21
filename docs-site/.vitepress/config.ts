@@ -169,6 +169,7 @@ export default defineConfig({
             { text: '技能', link: '/guide/skills' },
             { text: '子代理', link: '/guide/subagent' },
             { text: '插件', link: '/guide/plugins' },
+            { text: 'QQ / 微信桥接', link: '/guide/im-bridge' },
             { text: 'Shizuku 工具', link: '/guide/shizuku' },
             { text: '自定义提示词', link: '/guide/custom-prompts' },
             { text: '记忆与项目规则', link: '/guide/memory' }

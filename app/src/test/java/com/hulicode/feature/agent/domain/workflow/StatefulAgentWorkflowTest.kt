@@ -133,7 +133,7 @@ class StatefulAgentWorkflowTest {
         coEvery { compactionSettings.getCompactionProviderId() } returns ""
         coEvery { metadata.resolve(any(), any(), any()) } returns ModelMetadata(id = "model", contextTokens = 128_000)
         coEvery {
-            compactor.compactIfNeeded(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            compactor.compactIfNeeded(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
         } answers { CompactionResult(firstArg(), compacted = false) }
     }
 
@@ -419,7 +419,7 @@ class StatefulAgentWorkflowTest {
         val turn = compactionContext(SessionRef.Room("room-session"), sink, "汉".repeat(13_200))
         coEvery { metadata.resolve(any(), any(), any()) } returns ModelMetadata(id = "model", contextTokens = 16_000)
         coEvery {
-            compactor.compactIfNeeded(any(), any(), any(), false, any(), any(), any(), any(), any(), any())
+            compactor.compactIfNeeded(any(), any(), any(), false, any(), any(), any(), any(), any(), any(), any())
         } answers { compactedHistory(firstArg()) }
         val requests = mutableListOf<List<AgentMessage>>()
         every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returns
@@ -431,7 +431,7 @@ class StatefulAgentWorkflowTest {
             compactor.compactIfNeeded(
                 match { it.map { message -> message.id } == listOf("old", "request") },
                 provider, "room-session", false, provider, "system", emptyList(),
-                match { it in 12_960 until 14_400 }, any(), sink
+                match { it in 12_960 until 14_400 }, any(), sink, any()
             )
         }
         assertEquals(listOf("marker", "summary", "request"), requests.single().map { it.id })
@@ -455,6 +455,19 @@ class StatefulAgentWorkflowTest {
     }
 
     @Test
+    fun bytePlusArkContextLimit400TriggersOverflowRecovery() = runTest {
+        assertOverflowCompaction(
+            flow {
+                throw IllegalStateException(
+                    "HTTP 400: Input exceeds the context limit (1048568 tokens). Please shorten the input. " +
+                        "Request id: 0217978094762376585bd5ca73f585e03433a4e796b3314a6ff56"
+                )
+            },
+            SessionRef.Room("room-session"), "room-session"
+        )
+    }
+
+    @Test
     fun externalTurnPassesNullToAutomaticAndOverflowCompaction() = runTest {
         assertOverflowCompaction(
             flowOf(AIStreamChunk.Final(AIResponse("", stopReason = "model_context_window_exceeded"))),
@@ -470,7 +483,7 @@ class StatefulAgentWorkflowTest {
         val sink = mockk<TurnPersistence>(relaxed = true)
         val runContext = compactionContext(sessionRef, sink, "earlier request")
         coEvery {
-            compactor.compactIfNeeded(any(), any(), any(), true, any(), any(), any(), any(), any(), any())
+            compactor.compactIfNeeded(any(), any(), any(), true, any(), any(), any(), any(), any(), any(), any())
         } answers { compactedHistory(firstArg()) }
         val requests = mutableListOf<List<AgentMessage>>()
         every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returnsMany listOf(
@@ -481,12 +494,12 @@ class StatefulAgentWorkflowTest {
         val events = collectEvents(runContext)
 
         coVerify(exactly = 2) {
-            compactor.compactIfNeeded(any(), provider, expectedRoomId, false, provider, "system", emptyList(), any(), any(), sink)
+            compactor.compactIfNeeded(any(), provider, expectedRoomId, false, provider, "system", emptyList(), any(), any(), sink, any())
         }
         coVerify(exactly = 1) {
             compactor.compactIfNeeded(
                 match { it.map { message -> message.id } == listOf("old", "request") },
-                provider, expectedRoomId, true, provider, "system", emptyList(), any(), any(), sink
+                provider, expectedRoomId, true, provider, "system", emptyList(), any(), any(), sink, any()
             )
         }
         assertEquals(

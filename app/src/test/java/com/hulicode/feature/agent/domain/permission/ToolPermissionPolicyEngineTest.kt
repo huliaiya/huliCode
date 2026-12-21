@@ -523,7 +523,7 @@ class ToolPermissionPolicyEngineTest {
         )
     }
 
-    // ── Shizuku 高危工具：一律弹窗、不可记忆，AUTO 不豁免 ─────────────
+    // ── Shizuku 高危工具：BUILD 一律弹窗、不可记忆；AUTO 自动放行 ───────
 
     private fun shizuku(command: String) = mapOf("command" to JsonPrimitive(command))
 
@@ -561,12 +561,10 @@ class ToolPermissionPolicyEngineTest {
     }
 
     @Test
-    fun shizuku_autoMode_asks() = runTest {
+    fun shizuku_autoMode_allows() = runTest {
         val e = engine()
         val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Shizuku", shizuku("pm list packages"), AgentMode.AUTO)
-        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
-        assertTrue(r.rememberablePatterns.isEmpty())
-        assertNotNull(r.rememberDisabledReason)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, r.verdict)
     }
 
     @Test
@@ -579,7 +577,7 @@ class ToolPermissionPolicyEngineTest {
     @Test
     fun shizuku_buildMode_safetyDisabled_stillAsksWithoutRememberable() = runTest {
         val e = engine(safetyDisabled = true)
-        // 开关仅解除 AUTO 豁免，不可记忆在 BUILD 下始终生效
+        // 开关只影响 AUTO 安全拦截，BUILD 下仍逐次确认、不可记忆
         val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Shizuku", shizuku("pm list packages"), AgentMode.BUILD)
         assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
         assertTrue(r.rememberablePatterns.isEmpty())
@@ -759,15 +757,13 @@ class ToolPermissionPolicyEngineTest {
     }
 
     @Test
-    fun autoMode_rootStillAsksUnlessSafetyDisabled() = runTest {
+    fun autoMode_rootAllowsAndStillInterceptsCatastrophic() = runTest {
         val e = engine()
-        val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Root", bash("id"), AgentMode.AUTO)
-        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
-        assertTrue(r.rememberablePatterns.isEmpty())
-
-        val disabled = engine(safetyDisabled = true)
-        val allowed = disabled.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Root", bash("id"), AgentMode.AUTO)
+        val allowed = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Root", bash("id"), AgentMode.AUTO)
         assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, allowed.verdict)
+
+        val denied = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Root", bash("rm -rf /"), AgentMode.AUTO)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.DENY, denied.verdict)
     }
 
     @Test
@@ -805,23 +801,14 @@ class ToolPermissionPolicyEngineTest {
     }
 
     @Test
-    fun autoMode_phoneControlStillAsksUnlessSafetyDisabled() = runTest {
+    fun autoMode_phoneControlAllows() = runTest {
         val e = engine()
         val r = e.evaluate(
             tool(ToolCapability.CONTROL_DEVICE),
             "PhoneControl",
-            mapOf("action" to JsonPrimitive("dump")),
+            mapOf("action" to JsonPrimitive("tap")),
             AgentMode.AUTO
         )
-        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
-
-        val disabled = engine(safetyDisabled = true)
-        val allowed = disabled.evaluate(
-            tool(ToolCapability.CONTROL_DEVICE),
-            "PhoneControl",
-            mapOf("action" to JsonPrimitive("dump")),
-            AgentMode.AUTO
-        )
-        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, allowed.verdict)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, r.verdict)
     }
 }

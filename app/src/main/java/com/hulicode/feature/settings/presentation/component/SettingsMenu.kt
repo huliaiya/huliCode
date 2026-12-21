@@ -188,6 +188,13 @@ internal fun SettingsMenu(
             )
             SettingsDivider()
             SettingsRow(
+                icon = FeatherIcons.MessageSquare,
+                iconKey = "settings.imBridge",
+                title = stringResource(SettingsSection.ImBridge.titleRes),
+                onClick = { onOpen(SettingsSection.ImBridge) }
+            )
+            SettingsDivider()
+            SettingsRow(
                 icon = FeatherIcons.Book,
                 iconKey = "settings.skills",
                 title = stringResource(SettingsSection.Skills.titleRes),

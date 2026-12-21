@@ -132,16 +132,20 @@ internal class RunStreamState(private val context: Context) {
     }
 
     fun setState(sessionId: String, state: AgentUIState) {
-        _agentStates.update { it + (sessionId to state) }
+        _agentStates.update { current ->
+            if (current[sessionId] == state) current else current + (sessionId to state)
+        }
     }
 
     fun stateOf(sessionId: String): AgentUIState? = _agentStates.value[sessionId]
 
     fun markCompleted(sessionId: String) {
+        if (sessionId in _completedSessions.value) return
         _completedSessions.update { it + sessionId }
     }
 
     fun unmarkCompleted(sessionId: String) {
+        if (sessionId !in _completedSessions.value) return
         _completedSessions.update { it - sessionId }
     }
 
@@ -162,7 +166,9 @@ internal class RunStreamState(private val context: Context) {
 
     fun setRunningTool(sessionId: String, msgId: String, tool: RunningToolOutput) {
         _runningTools.update { all ->
-            all + (sessionId to ((all[sessionId] ?: emptyMap()) + (msgId to tool)))
+            val sessionTools = all[sessionId]
+            if (sessionTools?.get(msgId) == tool) return@update all
+            all + (sessionId to ((sessionTools ?: emptyMap()) + (msgId to tool)))
         }
     }
 
@@ -185,27 +191,48 @@ internal class RunStreamState(private val context: Context) {
     }
 
     fun setCompacting(sessionId: String, compacting: Boolean) {
-        _compactingSessions.update { if (compacting) it + (sessionId to true) else it - sessionId }
+        _compactingSessions.update { current ->
+            val existing = current[sessionId] ?: false
+            when {
+                existing == compacting -> current
+                compacting -> current + (sessionId to true)
+                else -> current - sessionId
+            }
+        }
     }
 
     fun setRetryState(sessionId: String, state: RetryState?) {
-        _retryStates.update { if (state == null) it - sessionId else it + (sessionId to state) }
+        _retryStates.update { current ->
+            if (current[sessionId] == state) current
+            else if (state == null) current - sessionId
+            else current + (sessionId to state)
+        }
     }
 
     fun setRequestQueueState(sessionId: String, state: RequestQueueState?) {
-        _requestQueueStates.update { if (state == null) it - sessionId else it + (sessionId to state) }
+        _requestQueueStates.update { current ->
+            if (current[sessionId] == state) current
+            else if (state == null) current - sessionId
+            else current + (sessionId to state)
+        }
     }
 
     fun setKeySwitchState(sessionId: String, state: KeySwitchState?) {
-        _keySwitchStates.update { if (state == null) it - sessionId else it + (sessionId to state) }
+        _keySwitchStates.update { current ->
+            if (current[sessionId] == state) current
+            else if (state == null) current - sessionId
+            else current + (sessionId to state)
+        }
     }
 
     fun onContextUsage(sessionId: String, usage: AgentEvent.ContextUsage) {
-        _contextUsages.update { it + (sessionId to usage) }
+        _contextUsages.update { current ->
+            if (current[sessionId] == usage) current else current + (sessionId to usage)
+        }
     }
 
     fun clearUsage(sessionId: String) {
-        _contextUsages.update { it - sessionId }
+        _contextUsages.update { current -> if (sessionId in current) current - sessionId else current }
     }
 
     fun clearCompactionFailure(sessionId: String) {

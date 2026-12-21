@@ -206,6 +206,7 @@ private fun RowIconBox(icon: androidx.compose.ui.graphics.vector.ImageVector) {
 @Composable
 private fun ProtocolBadge(protocol: RemoteProtocol) {
     val color = when (protocol) {
+        RemoteProtocol.SSH -> MaterialTheme.colorScheme.secondary
         RemoteProtocol.SFTP -> MaterialTheme.colorScheme.primary
         RemoteProtocol.FTP -> MaterialTheme.colorScheme.tertiary
     }

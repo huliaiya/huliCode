@@ -33,6 +33,7 @@
 ## 扩展 AI 可以做的事
 
 - [安装插件](/guide/plugins)（1.14.0 起，预览）或[连接 MCP 服务器](/guide/mcp)，为 AI 增加外部工具。
+- [配置 QQ / 微信桥接](/guide/im-bridge)，在 QQ 官方机器人或微信私聊里直接驱动 HuliCode 会话并收发文件。
 - [用技能复用工作流程](/guide/skills)，或[用子代理并行处理任务](/guide/subagent)（1.11.0 起）。
 - [保存记忆与项目规则](/guide/memory)。需要调整 AI 的系统指令时，使用[自定义提示词](/guide/custom-prompts)（从 1.12.0 起也支持添加新片段）。
 - 需要在 Android 宿主上执行调试命令时，按[Shizuku 工具](/guide/shizuku)配置（1.12.0 起）。

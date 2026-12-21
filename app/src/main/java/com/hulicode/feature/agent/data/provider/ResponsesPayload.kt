@@ -6,6 +6,7 @@ import com.hulicode.feature.agent.data.remote.openai.ResponsesToolDefinition
 import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.ToolSchemaCache
 import com.hulicode.feature.agent.domain.tool.modelToolResultText
 import com.google.gson.JsonParser
 import kotlinx.serialization.json.Json
@@ -25,7 +26,7 @@ internal fun buildResponsesTools(tools: List<AgentTool>): List<ResponsesToolDefi
         ResponsesToolDefinition(
             name = tool.name,
             description = tool.description,
-            parameters = tool.toJsonSchema()
+            parameters = ToolSchemaCache.schema(tool)
         )
     }
 

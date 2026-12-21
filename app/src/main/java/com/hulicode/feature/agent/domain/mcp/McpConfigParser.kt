@@ -37,7 +37,8 @@ object McpConfigParser {
     private fun parseServers(servers: JsonObject, logTag: String): List<McpServerConfig> =
         servers.mapNotNull { (name, element) ->
             val obj = element as? JsonObject ?: return@mapNotNull null
-            val enabled = (obj["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true
+            val disabled = (obj["disabled"] as? JsonPrimitive)?.booleanOrNull
+            val enabled = (obj["enabled"] as? JsonPrimitive)?.booleanOrNull ?: disabled?.not() ?: true
 
             val command = (obj["command"] as? JsonPrimitive)?.contentOrNull
             val url = (obj["url"] as? JsonPrimitive)?.contentOrNull
@@ -64,9 +65,12 @@ object McpConfigParser {
                     )
                 }
                 !url.isNullOrBlank() -> {
-                    // 常见客户端配置用 "type": "sse" 标记旧版双端点传输；其余写法一律按 Streamable HTTP。
-                    val type = when ((obj["type"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()) {
-                        "sse" -> McpTransportType.SSE
+                    // 常见客户端配置用 "type"/"transport": "sse" 标记旧版双端点传输；
+                    // "streamable-http" / "http" 或省略一律按 Streamable HTTP。
+                    val declaredType = ((obj["type"] ?: obj["transport"]) as? JsonPrimitive)
+                        ?.contentOrNull?.trim()?.lowercase()
+                    val type = when (declaredType) {
+                        "sse", "http-sse", "http+sse" -> McpTransportType.SSE
                         else -> McpTransportType.STREAMABLE_HTTP
                     }
                     val headers = (obj["headers"] as? JsonObject)?.mapNotNull { (k, v) ->

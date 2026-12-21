@@ -115,7 +115,7 @@ class ToolCallPipeline @Inject constructor(
                 arguments = hookDecision.arguments ?: JsonObject(finalCall.arguments)
             )
         }
-        val argsPreview = JsonObject(finalCall.arguments).toString().take(500)
+        val argsPreview = boundedArgsPreview(finalCall.arguments)
         // 参数可能已被插件改写：必须按最终参数重新走完整权限判断，原批准不沿用。
         val checkResult = when {
             unavailable -> PermissionCheckResult(
@@ -169,15 +169,23 @@ class ToolCallPipeline @Inject constructor(
     ): Pair<AgentContext, List<ToolBatchResult>> {
         var currentContext = context
         val toolStartedAt = ConcurrentHashMap<String, Long>()
+        val checkpointTargets = LinkedHashSet<Pair<String, String>>()
         toolCalls.forEach { toolCall ->
             if (toolCall.id !in delegations && (toolCall.name == "editFile" || toolCall.name == "writeFile")) {
                 (toolCall.arguments["path"] as? JsonPrimitive)?.contentOrNull?.let { path ->
                     currentContext.sessionId?.let { sessionId ->
                         if (currentContext.turn == null || currentContext.turn.sessionRef is SessionRef.Room) {
-                            checkpointManager.beforeFileModified(sessionId, path)
+                            checkpointTargets.add(sessionId to path)
                         }
                     }
                 }
+            }
+        }
+        if (checkpointTargets.isNotEmpty()) {
+            coroutineScope {
+                checkpointTargets.map { (sessionId, path) ->
+                    async { checkpointManager.beforeFileModified(sessionId, path) }
+                }.awaitAll()
             }
         }
 
@@ -472,6 +480,20 @@ class ToolCallPipeline @Inject constructor(
             this["files_attached"] = JsonPrimitive(true)
         }
         return ToolResult.Success(JsonObject(strippedData))
+    }
+
+    /** 构造有界参数预览，避免大文件内容等巨型参数整段序列化造成额外内存/CPU 开销。 */
+    private fun boundedArgsPreview(arguments: Map<String, JsonElement>): String {
+        val preview = JsonObject(arguments.mapValues { (_, value) -> truncatePreviewValue(value) })
+        return preview.toString().take(500)
+    }
+
+    private fun truncatePreviewValue(value: JsonElement): JsonElement {
+        if (value is JsonPrimitive) {
+            return if (value.isString && value.content.length > 160) JsonPrimitive(value.content.take(160) + "…") else value
+        }
+        val raw = value.toString()
+        return if (raw.length > 160) JsonPrimitive(raw.take(160) + "…") else value
     }
 
     private suspend fun requestPermissionIfNeeded(

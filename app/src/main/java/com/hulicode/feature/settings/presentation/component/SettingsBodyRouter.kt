@@ -345,6 +345,7 @@ internal fun SettingsSectionContent(
                                         }
                                     SettingsSection.Sponsor ->
                                         sponsorViewModel?.let { SponsorSectionHost(viewModel = it) }
+                                    SettingsSection.ImBridge -> ImBridgeSection()
                                     SettingsSection.ProviderEditor,
                                     SettingsSection.SkillEditor,
                                     SettingsSection.SubAgentEditor,

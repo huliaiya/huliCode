@@ -53,7 +53,9 @@ internal class StreamingAssistantStore(
     ) = synchronized(lock) {
         val current = _messages.value[sessionId]?.takeIf { it.messageId == messageId }
             ?: StreamingAssistantMessage(sessionId, messageId)
-        _messages.value = trimLocked(_messages.value + (sessionId to transform(current)))
+        val updated = transform(current)
+        if (updated == current) return@synchronized
+        _messages.value = trimLocked(_messages.value + (sessionId to updated))
     }
 
     fun updateIfPresent(
@@ -63,7 +65,9 @@ internal class StreamingAssistantStore(
     ) = synchronized(lock) {
         val current = _messages.value[sessionId]?.takeIf { it.messageId == messageId }
             ?: return@synchronized
-        _messages.value = trimLocked(_messages.value + (sessionId to transform(current)))
+        val updated = transform(current)
+        if (updated == current) return@synchronized
+        _messages.value = trimLocked(_messages.value + (sessionId to updated))
     }
 
     fun markPersisted(
@@ -135,20 +139,26 @@ internal class StreamingAssistantStore(
     private fun trimLocked(
         messages: Map<String, StreamingAssistantMessage>
     ): Map<String, StreamingAssistantMessage> {
-        val protectedSessions = selectedSessions.values.toSet()
-        val candidates = messages.values.filter {
-            it.settled && it.persisted && it.sessionId !in runs &&
-                it.sessionId !in runningCommands && it.sessionId !in protectedSessions
+        if (messages.isEmpty()) return messages
+        val protectedSessions = if (selectedSessions.isEmpty()) emptySet() else selectedSessions.values.toSet()
+        fun isCandidate(message: StreamingAssistantMessage): Boolean =
+            message.settled && message.persisted && message.sessionId !in runs &&
+                message.sessionId !in runningCommands && message.sessionId !in protectedSessions
+        var sessions = 0
+        var chars = 0L
+        for (message in messages.values) {
+            if (!isCandidate(message)) continue
+            sessions++
+            chars += message.content.length.toLong() + message.reasoning.length
         }
-        var sessions = candidates.size
-        var chars = candidates.sumOf { it.content.length.toLong() + it.reasoning.length }
         if (sessions <= maxRetainedSessions && chars <= maxRetainedChars) return messages
         val retained = messages.toMutableMap()
-        for (candidate in candidates) {
+        for (message in messages.values) {
             if (sessions <= maxRetainedSessions && chars <= maxRetainedChars) break
-            retained.remove(candidate.sessionId)
+            if (!isCandidate(message)) continue
+            retained.remove(message.sessionId)
             sessions--
-            chars -= candidate.content.length.toLong() + candidate.reasoning.length
+            chars -= message.content.length.toLong() + message.reasoning.length
         }
         return retained
     }
