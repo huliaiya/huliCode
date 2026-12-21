@@ -30,6 +30,7 @@ import com.hulicode.feature.agent.domain.tool.question.SingleAnswer
 import com.hulicode.feature.agent.domain.tool.question.UserQuestionAnswer
 import com.hulicode.feature.groupchat.data.GroupChatRepository
 import com.hulicode.feature.groupchat.domain.GroupChatCoordinator
+import dagger.Lazy
 import com.hulicode.feature.groupchat.domain.GroupMessageRole
 import com.hulicode.feature.imbridge.data.QqBindClient
 import com.hulicode.feature.imbridge.data.QqBotChannel
@@ -111,7 +112,7 @@ class ImBridgeManager @Inject constructor(
     private val planApprovalManager: PlanApprovalManager,
     private val fileAccessProvider: FileAccessProvider,
     private val groupChatRepository: GroupChatRepository,
-    private val groupChatCoordinator: GroupChatCoordinator
+    private val groupChatCoordinator: Lazy<GroupChatCoordinator>
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val httpClient: OkHttpClient = buildImBridgeClient()
@@ -871,7 +872,7 @@ class ImBridgeManager @Inject constructor(
         val senderName = "${account.label} · ${message.userId.takeLast(6)}"
         try {
             lock.withLock {
-                groupChatCoordinator.processUserMessage(
+                groupChatCoordinator.get().processUserMessage(
                     groupId = groupId,
                     text = text,
                     senderName = senderName,
