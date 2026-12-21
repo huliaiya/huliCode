@@ -21,6 +21,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -38,6 +39,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -196,9 +200,20 @@ fun AppNavigation(
         onboardingChecked = true
     }
 
-    // 自动检查更新：进入主页时异步检测（开关开启且 12 小时内最多一次，失败静默）
+    // 自动检查更新：首次进入主页时异步检测（开关开启，失败静默；间隔由状态持有者控制）
     LaunchedEffect(agreementAccepted) {
         if (agreementAccepted) settingsViewModel.checkUpdate(manual = false)
+    }
+    // App 从后台回到前台时再检查一次：间隔与并发由 UpdateCheckStateHolder 控制，避免只在进程首次启动时检查。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, agreementAccepted) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && agreementAccepted) {
+                settingsViewModel.checkUpdate(manual = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // 侧边栏已打开或正在打开时，系统返回键先收起侧边栏；正在关闭的抽屉不再吞返回。

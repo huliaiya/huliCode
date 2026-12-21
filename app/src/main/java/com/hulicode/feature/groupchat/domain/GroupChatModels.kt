@@ -8,6 +8,8 @@ data class GroupAgentProfile(
     val id: String,
     val name: String,
     val avatar: String = "🤖",
+    /** 自定义头像图片的本地绝对路径；为空时显示 [avatar] emoji。 */
+    val avatarImagePath: String? = null,
     val colorArgb: Int = DefaultAgentColor,
     val description: String = "",
     val systemPrompt: String = "",
@@ -26,6 +28,8 @@ data class GroupChat(
     val id: String,
     val name: String,
     val avatar: String = "👥",
+    /** 自定义群头像图片的本地绝对路径；为空时显示 [avatar] emoji。 */
+    val avatarImagePath: String? = null,
     val colorArgb: Int = DefaultGroupColor,
     val commanderId: String = "",
     val memberIds: List<String> = emptyList(),
@@ -45,6 +49,7 @@ data class GroupChatMessage(
     val senderId: String? = null,
     val senderName: String = "",
     val senderAvatar: String = "",
+    val senderAvatarImagePath: String? = null,
     val senderColorArgb: Int = DefaultAgentColor,
     val content: String,
     val reasoning: String? = null,
@@ -52,15 +57,28 @@ data class GroupChatMessage(
     val mentions: List<String> = emptyList()
 )
 
+/** 本地用户在群聊里的展示资料；名字留空时使用本地化默认「我 / Me」。 */
+@Serializable
+data class GroupChatUserProfile(
+    val name: String = "",
+    val avatar: String = "🙂",
+    val avatarImagePath: String? = null,
+    val colorArgb: Int = DefaultUserColor
+)
+
+const val LOCAL_USER_SENDER_ID = "local-user"
+
 @Serializable
 data class GroupChatSnapshot(
     val agents: List<GroupAgentProfile> = emptyList(),
     val groups: List<GroupChat> = emptyList(),
-    val messages: Map<String, List<GroupChatMessage>> = emptyMap()
+    val messages: Map<String, List<GroupChatMessage>> = emptyMap(),
+    val userProfile: GroupChatUserProfile = GroupChatUserProfile()
 )
 
 val DefaultAgentColor: Int = 0xFF3B82F6.toInt()
 val DefaultGroupColor: Int = 0xFF6366F1.toInt()
+val DefaultUserColor: Int = 0xFF0EA5E9.toInt()
 
 /** 新建智能体时可选的配色。 */
 val GroupAgentPalette: List<Int> = listOf(

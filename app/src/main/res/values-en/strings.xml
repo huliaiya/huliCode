@@ -182,10 +182,11 @@
     <string name="im_bridge_status_disconnected">Disconnected</string>
     <string name="im_bridge_status_stopped">Stopped</string>
     <string name="im_bridge_status_idle">Idle</string>
-    <string name="im_bridge_fixed_session">Fixed session</string>
+    <string name="im_bridge_fixed_session">Fixed session / Group</string>
+    <string name="im_bridge_group_target_title">Group: %1$s</string>
     <string name="im_bridge_fixed_session_none">Not fixed (one session per contact)</string>
     <string name="im_bridge_fixed_session_occupied">Occupied by %1$s</string>
-    <string name="im_bridge_choose_session">Choose fixed session</string>
+    <string name="im_bridge_choose_session">Choose a session or group</string>
     <string name="im_bridge_no_sessions">No sessions in this workspace yet</string>
     <string name="im_bridge_clear_fixed_session">Unfix</string>
     <string name="im_bridge_qq_credentials">QQ Open Platform credentials</string>
@@ -3001,6 +3002,11 @@
     <string name="group_chat_new_agent">New Agent</string>
     <string name="group_chat_edit_agent">Edit Agent</string>
     <string name="group_chat_agent_avatar">Avatar (emoji)</string>
+    <string name="group_chat_avatar_upload">Upload image</string>
+    <string name="group_chat_avatar_clear">Clear image</string>
+    <string name="group_chat_user_profile_title">My Profile</string>
+    <string name="group_chat_user_name">My name</string>
+    <string name="group_chat_user_avatar">My avatar (emoji)</string>
     <string name="group_chat_agent_description">Role description</string>
     <string name="group_chat_agent_prompt">Role prompt</string>
     <string name="group_chat_agent_skills">Skills</string>
@@ -3016,7 +3022,7 @@
     <string name="group_chat_reply_failed">%1$s failed to reply: %2$s</string>
     <string name="group_chat_send_failed">Failed to send group message</string>
     <string name="group_chat_stopped">Stopped this group response</string>
-    <string name="group_chat_you">You</string>
+    <string name="group_chat_you">Me</string>
     <string name="group_chat_system">System</string>
     <string name="group_chat_delete_group_confirm">Delete group “%1$s” and all messages?</string>
     <string name="group_chat_delete_agent">Delete Agent</string>

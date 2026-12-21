@@ -14,9 +14,9 @@ enum class UpdateChannel {
 }
 
 /**
- * 「自动检查更新」偏好存储：开关、更新通道、上次检测时间统一存 SharedPreferences
- * （键值文件，非数据库）。上次检测时间不写数据库，但也不放 cacheDir——缓存目录可能被
- * 系统清理导致间隔限制失效，持久化到 SharedPreferences 更可靠。
+ * 「自动检查更新」偏好存储：开关与更新通道统一存 SharedPreferences（键值文件，非数据库）。
+ * 自动检查每次回到前台都会尝试，仅由内存中的短时间去重避免同一帧重复请求，不再使用
+ * 跨进程的 12 小时限制，避免新版本发布后要等很久才会被自动发现。
  */
 @Singleton
 class UpdateCheckSettingsRepository @Inject constructor(
@@ -39,19 +39,6 @@ class UpdateCheckSettingsRepository @Inject constructor(
         set(value) {
             prefs.edit().putString(KEY_CHANNEL, value.name).apply()
         }
-
-    /** 距上次自动检测是否不足 [AUTO_CHECK_INTERVAL_MILLIS]。 */
-    fun hasCheckedRecently(): Boolean {
-        val last = prefs.getLong(KEY_LAST_CHECKED_AT, 0L)
-        if (last <= 0L) return false
-        // 系统时间被调回时 now - last 为负，按「刚检测过」处理，避免立即重复请求
-        return System.currentTimeMillis() - last < AUTO_CHECK_INTERVAL_MILLIS
-    }
-
-    /** 记录本次自动检测时间。 */
-    fun markCheckedNow() {
-        prefs.edit().putLong(KEY_LAST_CHECKED_AT, System.currentTimeMillis()).apply()
-    }
 
     /**
      * 把版本与更新信息写入 `~/.hulicode/update-info.json`（宿主 filesDir/hulicode/），
@@ -93,8 +80,5 @@ class UpdateCheckSettingsRepository @Inject constructor(
     private companion object {
         const val KEY_ENABLED = "auto_check_enabled"
         const val KEY_CHANNEL = "update_channel"
-        const val KEY_LAST_CHECKED_AT = "last_checked_at"
-
-        const val AUTO_CHECK_INTERVAL_MILLIS = 12L * 60 * 60 * 1000
     }
 }

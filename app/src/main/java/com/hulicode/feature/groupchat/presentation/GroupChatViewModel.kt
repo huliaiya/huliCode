@@ -9,12 +9,12 @@ import com.hulicode.feature.agent.domain.repository.AIProviderRepository
 import com.hulicode.feature.agent.domain.skill.SkillRepository
 import com.hulicode.feature.groupchat.data.GroupChatRepository
 import com.hulicode.feature.groupchat.domain.GroupAgentProfile
-import com.hulicode.feature.groupchat.domain.GroupAgentRunEvent
 import com.hulicode.feature.groupchat.domain.GroupChat
-import com.hulicode.feature.groupchat.domain.GroupChatEngine
-import com.hulicode.feature.groupchat.domain.GroupChatMentions
+import com.hulicode.feature.groupchat.domain.GroupChatCoordinator
 import com.hulicode.feature.groupchat.domain.GroupChatMessage
 import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
+import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
+import com.hulicode.feature.groupchat.domain.LOCAL_USER_SENDER_ID
 import com.hulicode.feature.groupchat.domain.GroupMessageRole
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -23,7 +23,6 @@ import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +35,7 @@ data class GroupAgentStreamingState(
     val agentId: String,
     val name: String,
     val avatar: String,
+    val avatarImagePath: String? = null,
     val colorArgb: Int,
     val content: String = "",
     val reasoning: String = "",
@@ -50,7 +50,7 @@ data class GroupSkillOption(
 @HiltViewModel
 class GroupChatViewModel @Inject constructor(
     private val repository: GroupChatRepository,
-    private val engine: GroupChatEngine,
+    private val coordinator: GroupChatCoordinator,
     private val skillRepository: SkillRepository,
     private val aiProviderRepository: AIProviderRepository,
     @param:ApplicationContext private val context: Context
@@ -148,6 +148,13 @@ class GroupChatViewModel @Inject constructor(
         viewModelScope.launch { repository.deleteAgent(id) }
     }
 
+    fun saveUserProfile(profile: GroupChatUserProfile, onSaved: (GroupChatUserProfile) -> Unit = {}) {
+        viewModelScope.launch {
+            val saved = repository.saveUserProfile(profile)
+            onSaved(saved)
+        }
+    }
+
     fun saveGroup(group: GroupChat, onSaved: (GroupChat) -> Unit = {}) {
         viewModelScope.launch {
             if (group.name.isBlank()) {
@@ -214,6 +221,7 @@ class GroupChatViewModel @Inject constructor(
                 senderId = agent.id,
                 senderName = agent.name,
                 senderAvatar = agent.avatar,
+                senderAvatarImagePath = agent.avatarImagePath,
                 senderColorArgb = agent.colorArgb,
                 content = content,
                 timestamp = System.currentTimeMillis()
@@ -240,25 +248,31 @@ class GroupChatViewModel @Inject constructor(
             return
         }
         _inputText.value = ""
-        val userMessage = GroupChatMessage(
-            id = UUID.randomUUID().toString(),
-            groupId = group.id,
-            role = GroupMessageRole.USER,
-            senderName = context.getString(R.string.group_chat_you),
-            content = text,
-            timestamp = System.currentTimeMillis()
-        )
         _busy.value = true
         runJob = viewModelScope.launch {
             try {
-                repository.appendMessage(userMessage)
-                handleUserMessage(group, members, text)
+                coordinator.processUserMessage(
+                    groupId = group.id,
+                    text = text,
+                    senderName = snap.userProfile.name.ifBlank { context.getString(R.string.group_chat_you) },
+                    senderId = LOCAL_USER_SENDER_ID,
+                    onStreaming = { agent, content, reasoning, activity ->
+                        _streaming.update { current ->
+                            current + (agent.id to GroupAgentStreamingState(
+                                agentId = agent.id,
+                                name = agent.name,
+                                avatar = agent.avatar,
+                                avatarImagePath = agent.avatarImagePath,
+                                colorArgb = agent.colorArgb,
+                                content = content,
+                                reasoning = reasoning,
+                                activity = activity
+                            ))
+                        }
+                    },
+                    onStreamingEnd = { agentId -> _streaming.update { it - agentId } }
+                )
             } catch (e: CancellationException) {
-                withContext(NonCancellable) {
-                    repository.appendMessage(
-                        systemMessage(group.id, context.getString(R.string.group_chat_stopped))
-                    )
-                }
                 throw e
             } catch (e: Exception) {
                 _message.value = e.message ?: context.getString(R.string.group_chat_send_failed)
@@ -272,182 +286,4 @@ class GroupChatViewModel @Inject constructor(
     fun stop() {
         runJob?.cancel()
     }
-
-    private suspend fun handleUserMessage(
-        group: GroupChat,
-        members: List<GroupAgentProfile>,
-        text: String
-    ) {
-        val mention = GroupChatMentions.parse(text, members)
-        val commander = members.firstOrNull { it.id == group.commanderId } ?: members.firstOrNull()
-        val explicit = mention.memberIds.mapNotNull { id -> members.firstOrNull { it.id == id } }
-
-        when {
-            mention.all -> {
-                members.forEach { member ->
-                    val transcript = currentMessages(group.id)
-                    val task = buildString {
-                        appendLine("用户在群里 @全体 发言：")
-                        appendLine(text)
-                        appendLine()
-                        appendLine("请作为「${member.name}」直接给出你的专业回复。")
-                    }
-                    runOne(group, member, members, transcript, task)
-                }
-            }
-
-            explicit.isNotEmpty() && explicit.any { it.id != commander?.id } -> {
-                explicit.forEach { member ->
-                    val transcript = currentMessages(group.id)
-                    val task = buildString {
-                        appendLine("用户在群里 @了你：")
-                        appendLine(text)
-                        appendLine()
-                        appendLine("请作为「${member.name}」回复。")
-                    }
-                    runOne(group, member, members, transcript, task)
-                }
-            }
-
-            else -> {
-                val cmd = commander ?: members.first()
-                val dispatchTask = buildString {
-                    appendLine("你是本群指挥官。用户刚刚在群里说：")
-                    appendLine(text)
-                    appendLine()
-                    appendLine("请判断是否需要派发：")
-                    appendLine("- 如果需要成员协作，请在回复中使用 @成员名 给对应成员分配具体任务，可一次点名多个成员；")
-                    appendLine("- 如果不需要派发，直接给用户最终答复；")
-                    appendLine("- 不要替成员编造回复。可派发成员：")
-                    members.filter { it.id != cmd.id }.forEach { member ->
-                        appendLine("- ${member.name}：${member.description.ifBlank { "群成员" }}")
-                    }
-                }
-                val commanderReply = runOne(
-                    group, cmd, members, currentMessages(group.id), dispatchTask
-                ) ?: return
-                val dispatchMentions = GroupChatMentions.parse(commanderReply.content, members)
-                val targets = if (dispatchMentions.all) {
-                    members.filter { it.id != cmd.id }
-                } else {
-                    dispatchMentions.memberIds
-                        .mapNotNull { id -> members.firstOrNull { it.id == id } }
-                        .filter { it.id != cmd.id }
-                }
-                if (targets.isEmpty()) return
-                targets.forEach { member ->
-                    val transcript = currentMessages(group.id)
-                    val task = buildString {
-                        appendLine("用户原始需求：")
-                        appendLine(text)
-                        appendLine()
-                        appendLine("指挥官 ${cmd.name} 的派发：")
-                        appendLine(commanderReply.content)
-                        appendLine()
-                        appendLine("请你作为「${member.name}」完成分配给你的部分，直接输出给群里的结论。")
-                    }
-                    runOne(group, member, members, transcript, task)
-                }
-                val synthesisTask = "成员们已完成你派发的任务。请根据群聊记录汇总成给用户的最终答复，合并要点、分歧和下一步；不要编造成员未说过的内容。"
-                runOne(group, cmd, members, currentMessages(group.id), synthesisTask)
-            }
-        }
-    }
-
-    private suspend fun runOne(
-        group: GroupChat,
-        agent: GroupAgentProfile,
-        members: List<GroupAgentProfile>,
-        transcript: List<GroupChatMessage>,
-        task: String
-    ): GroupChatMessage? {
-        _streaming.update { current ->
-            current + (agent.id to GroupAgentStreamingState(
-                agentId = agent.id,
-                name = agent.name,
-                avatar = agent.avatar,
-                colorArgb = agent.colorArgb
-            ))
-        }
-        var content = ""
-        var reasoning = ""
-        var error: String? = null
-        try {
-            engine.runAgent(group, agent, members, transcript, task).collect { event ->
-                when (event) {
-                    is GroupAgentRunEvent.Delta -> {
-                        content = event.content
-                        reasoning = event.reasoning
-                        updateStreaming(agent.id) {
-                            it.copy(content = content, reasoning = reasoning, activity = null)
-                        }
-                    }
-                    is GroupAgentRunEvent.Activity -> {
-                        updateStreaming(agent.id) { it.copy(activity = event.toolName) }
-                    }
-                    is GroupAgentRunEvent.Finished -> {
-                        content = event.content
-                        reasoning = event.reasoning
-                        updateStreaming(agent.id) {
-                            it.copy(content = content, reasoning = reasoning, activity = null)
-                        }
-                    }
-                    is GroupAgentRunEvent.Failed -> error = event.error
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            error = e.message ?: e.javaClass.simpleName
-        } finally {
-            _streaming.update { it - agent.id }
-        }
-        if (error != null) {
-            repository.appendMessage(
-                systemMessage(
-                    group.id,
-                    context.getString(R.string.group_chat_reply_failed, agent.name, error)
-                )
-            )
-            return null
-        }
-        val finalContent = content.trim()
-        if (finalContent.isEmpty()) return null
-        val message = GroupChatMessage(
-            id = UUID.randomUUID().toString(),
-            groupId = group.id,
-            role = GroupMessageRole.AGENT,
-            senderId = agent.id,
-            senderName = agent.name,
-            senderAvatar = agent.avatar,
-            senderColorArgb = agent.colorArgb,
-            content = finalContent,
-            reasoning = reasoning.trim().takeIf { it.isNotEmpty() },
-            timestamp = System.currentTimeMillis()
-        )
-        repository.appendMessage(message)
-        return message
-    }
-
-    private fun updateStreaming(
-        agentId: String,
-        transform: (GroupAgentStreamingState) -> GroupAgentStreamingState
-    ) {
-        _streaming.update { current ->
-            val existing = current[agentId] ?: return@update current
-            current + (agentId to transform(existing))
-        }
-    }
-
-    private fun currentMessages(groupId: String): List<GroupChatMessage> =
-        repository.snapshot.value.messages[groupId].orEmpty()
-
-    private fun systemMessage(groupId: String, content: String): GroupChatMessage = GroupChatMessage(
-        id = UUID.randomUUID().toString(),
-        groupId = groupId,
-        role = GroupMessageRole.SYSTEM,
-        senderName = context.getString(R.string.group_chat_system),
-        content = content,
-        timestamp = System.currentTimeMillis()
-    )
 }

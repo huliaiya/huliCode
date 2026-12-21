@@ -59,10 +59,13 @@ import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupChat
 import com.hulicode.feature.groupchat.domain.GroupChatMessage
 import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
+import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
+import com.hulicode.feature.groupchat.domain.LOCAL_USER_SENDER_ID
 import com.hulicode.feature.groupchat.domain.GroupMessageRole
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.ArrowUp
+import compose.icons.feathericons.Edit2
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Settings
 import compose.icons.feathericons.Square
@@ -94,6 +97,7 @@ internal fun GroupChatScreen(
     val context = LocalContext.current
 
     var editingGroup by remember { mutableStateOf<GroupChat?>(null) }
+    var editingUserProfile by remember { mutableStateOf<GroupChatUserProfile?>(null) }
     var showAddMemberSheet by remember { mutableStateOf(false) }
     var showAgentEditor by remember { mutableStateOf(false) }
     var agentToEdit by remember { mutableStateOf<GroupAgentProfile?>(null) }
@@ -125,6 +129,9 @@ internal fun GroupChatScreen(
                 GroupChatTopBar(
                     title = selectedGroup.name,
                     subtitle = stringResource(R.string.group_chat_member_count, selectedGroup.memberIds.size),
+                    avatar = selectedGroup.avatar,
+                    avatarColor = selectedGroup.colorArgb,
+                    avatarImagePath = selectedGroup.avatarImagePath,
                     onBack = { viewModel.selectGroup(null) },
                     actions = {
                         IconButton(onClick = { showAddMemberSheet = true }) {
@@ -149,6 +156,13 @@ internal fun GroupChatScreen(
                     subtitle = stringResource(R.string.group_chat_list_subtitle),
                     onBack = onNavigateBack,
                     actions = {
+                        IconButton(onClick = { editingUserProfile = snapshot.userProfile }) {
+                            Icon(
+                                imageVector = FeatherIcons.Edit2,
+                                contentDescription = stringResource(R.string.group_chat_user_profile_title),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         IconButton(onClick = { editingGroup = newGroupDraft(snapshot) }) {
                             Icon(
                                 imageVector = FeatherIcons.Plus,
@@ -209,6 +223,17 @@ internal fun GroupChatScreen(
             onCreateAgent = {
                 agentToEdit = null
                 showAgentEditor = true
+            }
+        )
+    }
+
+    editingUserProfile?.let { profile ->
+        UserProfileEditorSheet(
+            profile = profile,
+            onProfileChange = { editingUserProfile = it },
+            onDismiss = { editingUserProfile = null },
+            onSave = {
+                viewModel.saveUserProfile(profile) { editingUserProfile = null }
             }
         )
     }
@@ -277,6 +302,9 @@ private fun newGroupDraft(snapshot: GroupChatSnapshot): GroupChat {
 private fun GroupChatTopBar(
     title: String,
     subtitle: String?,
+    avatar: String? = null,
+    avatarColor: Int = 0,
+    avatarImagePath: String? = null,
     onBack: () -> Unit,
     actions: @Composable () -> Unit
 ) {
@@ -294,6 +322,10 @@ private fun GroupChatTopBar(
                     contentDescription = stringResource(R.string.common_back),
                     tint = MaterialTheme.colorScheme.onSurface
                 )
+            }
+            if (avatar != null) {
+                GroupAvatar(avatar, avatarColor, size = 32.dp, imagePath = avatarImagePath)
+                Spacer(Modifier.width(Spacing.sm))
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -391,7 +423,7 @@ private fun GroupChatCard(
             modifier = Modifier.padding(Spacing.md),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            GroupAvatar(group.avatar, group.colorArgb, size = 48.dp)
+            GroupAvatar(group.avatar, group.colorArgb, size = 48.dp, imagePath = group.avatarImagePath)
             Spacer(Modifier.width(Spacing.md))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -406,7 +438,7 @@ private fun GroupChatCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     members.take(4).forEach { member ->
                         Box(modifier = Modifier.padding(end = 2.dp)) {
-                            GroupAvatar(member.avatar, member.colorArgb, size = 18.dp)
+                            GroupAvatar(member.avatar, member.colorArgb, size = 18.dp, imagePath = member.avatarImagePath)
                         }
                     }
                     Spacer(Modifier.width(Spacing.xs))
@@ -477,6 +509,7 @@ private fun GroupChatConversation(
                     GroupChatMessageRow(
                         message = message,
                         group = group,
+                        userProfile = snapshot.userProfile,
                         markdownCache = markdownCache
                     )
                 }
@@ -502,6 +535,7 @@ private fun GroupChatConversation(
 private fun GroupChatMessageRow(
     message: GroupChatMessage,
     group: GroupChat,
+    userProfile: GroupChatUserProfile,
     markdownCache: MarkdownRenderCache
 ) {
     when (message.role) {
@@ -515,16 +549,23 @@ private fun GroupChatMessageRow(
             }
         }
         GroupMessageRole.USER -> {
+            val isLocalUser = message.senderId == LOCAL_USER_SENDER_ID
+            val displayName = if (isLocalUser) {
+                userProfile.name.ifBlank { stringResource(R.string.group_chat_you) }
+            } else {
+                message.senderName.ifBlank { stringResource(R.string.group_chat_you) }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.Top
             ) {
                 Column(
                     horizontalAlignment = Alignment.End,
-                    modifier = Modifier.widthIn(max = 300.dp)
+                    modifier = Modifier.weight(1f, fill = false).widthIn(max = 300.dp)
                 ) {
                     Text(
-                        text = message.senderName.ifBlank { stringResource(R.string.group_chat_you) },
+                        text = displayName,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -541,6 +582,15 @@ private fun GroupChatMessageRow(
                         )
                     }
                 }
+                if (isLocalUser) {
+                    Spacer(Modifier.width(Spacing.sm))
+                    GroupAvatar(
+                        avatar = userProfile.avatar,
+                        colorArgb = userProfile.colorArgb,
+                        size = 32.dp,
+                        imagePath = userProfile.avatarImagePath
+                    )
+                }
             }
         }
         GroupMessageRole.AGENT -> {
@@ -551,7 +601,8 @@ private fun GroupChatMessageRow(
                 GroupAvatar(
                     avatar = message.senderAvatar,
                     colorArgb = message.senderColorArgb,
-                    size = 32.dp
+                    size = 32.dp,
+                    imagePath = message.senderAvatarImagePath
                 )
                 Spacer(Modifier.width(Spacing.sm))
                 Column(modifier = Modifier.weight(1f)) {
@@ -594,7 +645,7 @@ private fun GroupChatStreamingRow(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top
     ) {
-        GroupAvatar(state.avatar, state.colorArgb, size = 32.dp)
+        GroupAvatar(state.avatar, state.colorArgb, size = 32.dp, imagePath = state.avatarImagePath)
         Spacer(Modifier.width(Spacing.sm))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

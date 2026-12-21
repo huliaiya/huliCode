@@ -99,8 +99,8 @@ class FileChangeHub internal constructor(
         /** 单批明细上限，超出即截断（只保留「有变更」信号）。 */
         private const val MAX_BATCH_SIZE = 512
 
-        /** 快照轮询兜底间隔。 */
-        private const val POLL_INTERVAL_MS = 2000L
+        /** 快照轮询兜底间隔：正常路径由 inotify 即时触发，仅在监听失效设备上低频兜底。 */
+        private const val POLL_INTERVAL_MS = 10_000L
 
         /** 订阅根尚不存在时的探测间隔。 */
         private const val ROOT_WAIT_INTERVAL_MS = 2000L

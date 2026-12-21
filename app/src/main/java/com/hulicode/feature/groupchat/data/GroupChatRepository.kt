@@ -6,6 +6,9 @@ import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupChat
 import com.hulicode.feature.groupchat.domain.GroupChatMessage
 import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
+import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
+import com.hulicode.feature.groupchat.domain.LOCAL_USER_SENDER_ID
+import com.hulicode.feature.groupchat.domain.GroupMessageRole
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.util.UUID
@@ -64,6 +67,7 @@ class GroupChatRepository @Inject constructor(
             id = input.id.ifBlank { UUID.randomUUID().toString() },
             name = input.name.trim(),
             avatar = input.avatar.trim().ifBlank { "🤖" },
+            avatarImagePath = input.avatarImagePath?.trim()?.takeIf { it.isNotEmpty() },
             description = input.description.trim(),
             systemPrompt = input.systemPrompt.trim(),
             skills = input.skills.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
@@ -116,6 +120,7 @@ class GroupChatRepository @Inject constructor(
             id = input.id.ifBlank { UUID.randomUUID().toString() },
             name = input.name.trim(),
             avatar = input.avatar.trim().ifBlank { "👥" },
+            avatarImagePath = input.avatarImagePath?.trim()?.takeIf { it.isNotEmpty() },
             memberIds = memberIds,
             commanderId = commanderId,
             createdAt = input.createdAt.takeIf { it > 0L } ?: now,
@@ -142,6 +147,19 @@ class GroupChatRepository @Inject constructor(
         )
         _snapshot.value = next
         persistLocked(next)
+    }
+
+    suspend fun saveUserProfile(input: GroupChatUserProfile): GroupChatUserProfile = ensureLoadedAndLock {
+        val profile = input.copy(
+            name = input.name.trim().take(40),
+            avatar = input.avatar.trim().ifBlank { "🙂" }.take(8),
+            avatarImagePath = input.avatarImagePath?.trim()?.takeIf { it.isNotEmpty() }
+        )
+        val current = _snapshot.value
+        val next = current.copy(userProfile = profile)
+        _snapshot.value = next
+        persistLocked(next)
+        profile
     }
 
     suspend fun appendMessage(message: GroupChatMessage) = ensureLoadedAndLock {
@@ -184,7 +202,27 @@ class GroupChatRepository @Inject constructor(
         val existingIds = parsed.agents.mapTo(HashSet()) { it.id }
         val missingBuiltins = builtins.filterNot { it.id in existingIds }
         val agents = parsed.agents + missingBuiltins
-        parsed.copy(agents = if (agents.isEmpty()) builtins else agents)
+        // 旧版本本地用户消息发送者叫「你」，统一成新文案「我」。
+        val userLabel = context.getString(R.string.group_chat_you)
+        val messages = parsed.messages.mapValues { (_, list) ->
+            list.map { message ->
+                if (message.role != GroupMessageRole.USER) return@map message
+                val localName = message.senderName == "你" || message.senderName == "You" ||
+                    message.senderName == "我" || message.senderName == "Me"
+                if (localName) {
+                    message.copy(
+                        senderName = userLabel,
+                        senderId = message.senderId ?: LOCAL_USER_SENDER_ID
+                    )
+                } else {
+                    message
+                }
+            }
+        }
+        parsed.copy(
+            agents = if (agents.isEmpty()) builtins else agents,
+            messages = messages
+        )
     }
 
     private suspend fun persistLocked(snapshot: GroupChatSnapshot) {

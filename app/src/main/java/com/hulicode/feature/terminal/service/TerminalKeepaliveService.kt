@@ -171,20 +171,18 @@ class TerminalKeepaliveService : Service() {
     }
 
     /**
-     * 获取单把 Wi-Fi 锁，尽量保持 Wi-Fi 不休眠。延后到首次进入前台时惰性创建：
-     * API 29+ `WIFI_MODE_FULL_LOW_LATENCY` 已取代旧的 `WIFI_MODE_FULL_HIGH_PERF`，
-     * 不再双锁并持以降低后台功耗查杀概率。
+     * 获取单把 Wi-Fi 锁，保持 Wi-Fi 连接不休眠。使用普通 FULL 模式而非低延迟/高性能模式，
+     * 避免保活或 Agent 运行时把 Wi-Fi 固定在高功耗状态。
      */
     private fun acquireWifiLocks() {
         runCatching {
             if (!wifiLockInitialized) {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
-                wifiLock = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "HuliCode:Keepalive:low-latency")
-                } else {
-                    @Suppress("DEPRECATION")
-                    wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "HuliCode:Keepalive")
-                }.apply { setReferenceCounted(false) }
+                @Suppress("DEPRECATION")
+                wifiLock = wm.createWifiLock(
+                    WifiManager.WIFI_MODE_FULL,
+                    "HuliCode:Keepalive"
+                ).apply { setReferenceCounted(false) }
                 wifiLockInitialized = true
             }
             wifiLock?.let { lock -> if (!lock.isHeld) lock.acquire() }

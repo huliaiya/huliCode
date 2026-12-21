@@ -7,10 +7,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,58 +17,42 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerInputChange
-import androidx.compose.ui.input.pointer.PointerInputScope
-import androidx.compose.ui.input.pointer.changedToUp
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.hulicode.R
 import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
-import com.hulicode.core.theme.semanticColors
-import com.hulicode.core.ui.SettingsDivider
-import com.hulicode.feature.agent.domain.model.ChatSession
-import com.hulicode.feature.agent.presentation.ExternalSessionUiMapper
-import com.hulicode.feature.agent.presentation.AgentUIState
-import com.hulicode.feature.agent.domain.session.external.ExternalSessionGroup
-import com.hulicode.feature.agent.domain.session.external.ExternalSessionSummary
-import com.hulicode.feature.agent.presentation.ChatSearchHit
-import com.hulicode.feature.agent.presentation.ChatSearchState
-import com.hulicode.feature.agent.presentation.WorkspaceSessionGroup
-import com.hulicode.core.workspace.model.WorkspaceRef
-import com.hulicode.feature.workspace.domain.model.WorkspaceSidebarPreferences
-import com.hulicode.feature.workspace.presentation.component.WorkspaceSidebarDialog
 import com.hulicode.core.ui.ChevronRotationStyle
 import com.hulicode.core.ui.ExpandableChevronIcon
-import androidx.compose.ui.res.stringResource
-import com.hulicode.R
-import kotlinx.coroutines.CancellationException
-import sh.calvin.reorderable.DragGestureDetector
-import sh.calvin.reorderable.ReorderableItem
-import sh.calvin.reorderable.rememberReorderableLazyListState
+import com.hulicode.core.ui.SettingsDivider
+import com.hulicode.core.workspace.model.WorkspaceRef
+import com.hulicode.feature.agent.domain.model.ChatSession
+import com.hulicode.feature.agent.domain.session.external.ExternalSessionGroup
+import com.hulicode.feature.agent.domain.session.external.ExternalSessionSummary
+import com.hulicode.feature.agent.presentation.AgentUIState
+import com.hulicode.feature.agent.presentation.ChatSearchHit
+import com.hulicode.feature.agent.presentation.ChatSearchState
+import com.hulicode.feature.agent.presentation.ExternalSessionUiMapper
+import com.hulicode.feature.agent.presentation.WorkspaceSessionGroup
+import com.hulicode.feature.workspace.domain.model.WorkspaceSidebarPreferences
+import com.hulicode.feature.workspace.presentation.component.WorkspaceSidebarDialog
 
-/** Tab0 会话列表的渲染参数：工作区分组、外部会话源、选择态、滚动状态与回调。 */
+/** Tab0 会话列表的渲染参数：工作区来源、外部会话源、选择态、滚动状态与回调。 */
 internal class SessionListTabState(
     val workspaceGroups: List<WorkspaceSessionGroup>,
     val sidebarPreferences: WorkspaceSidebarPreferences,
@@ -114,7 +94,8 @@ internal fun SessionListTab(state: SessionListTabState) {
 }
 
 /**
- * Tab0 的会话列表本体：按当前执行后端的工作区分组，组头可折叠；展开/折叠不切区。
+ * Tab0 的会话列表本体：本地会话按置顶 / 今天 / 昨天 / 7天内 / 30天内 / 更早按月分组，
+ * 不再按工作区目录折叠；插件提供的外部会话源仍按来源分组展示。
  */
 @Composable
 private fun SessionListContent(state: SessionListTabState) {
@@ -128,7 +109,14 @@ private fun SessionListContent(state: SessionListTabState) {
         }
         return
     }
-    if (state.workspaceGroups.isEmpty() && state.externalSessionGroups.isEmpty()) {
+    val localSessions = remember(state.workspaceGroups) {
+        state.workspaceGroups.asSequence()
+            .flatMap { it.sessions.asSequence() }
+            .distinctBy { it.id }
+            .sortedWith(compareByDescending<ChatSession> { it.isPinned }.thenByDescending { it.updatedAt })
+            .toList()
+    }
+    if (localSessions.isEmpty() && state.externalSessionGroups.isEmpty()) {
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
@@ -142,7 +130,15 @@ private fun SessionListContent(state: SessionListTabState) {
         }
         return
     }
+    val now = remember(localSessions) { System.currentTimeMillis() }
+    val timeGroups = remember(localSessions, now) { buildSessionGroups(localSessions, now) }
     var expandedIds by rememberSaveable(
+        stateSaver = listSaver<Set<String>, String>(
+            save = { it.toList() },
+            restore = { it.toSet() }
+        )
+    ) { mutableStateOf(emptySet<String>()) }
+    var collapsedTimeGroups by rememberSaveable(
         stateSaver = listSaver<Set<String>, String>(
             save = { it.toList() },
             restore = { it.toSet() }
@@ -154,56 +150,6 @@ private fun SessionListContent(state: SessionListTabState) {
             restore = { it.toSet() }
         )
     ) { mutableStateOf(emptySet<String>()) }
-    val groupsByRef = remember(state.workspaceGroups) { state.workspaceGroups.associateBy { it.ref } }
-    val refs = remember(groupsByRef) { groupsByRef.keys.toList() }
-    val headerRefs = remember(refs) { refs.associateBy(::workspaceHeaderKey) }
-    val savedOrder = remember(refs, state.sidebarPreferences.order, state.sidebarPreferences.backendInstanceId) {
-        state.sidebarPreferences.orderedRefs(refs)
-    }
-    var dragOrder by remember(refs) { mutableStateOf<List<WorkspaceRef>?>(null) }
-    var pendingOrder by remember(refs) { mutableStateOf<List<WorkspaceRef>?>(null) }
-    var locallyCollapsed by remember { mutableStateOf(emptySet<WorkspaceRef>()) }
-    val shownOrder = pendingOrder ?: savedOrder
-    val orderedRefs = dragOrder ?: shownOrder
-    val expandedRefs = refs.filterNot { it in locallyCollapsed || state.sidebarPreferences.isCollapsed(it) }
-    LaunchedEffect(savedOrder, pendingOrder) {
-        if (pendingOrder == savedOrder) pendingOrder = null
-    }
-    LaunchedEffect(refs, state.sidebarPreferences, locallyCollapsed) {
-        locallyCollapsed = locallyCollapsed.filterTo(mutableSetOf()) {
-            it in refs && !state.sidebarPreferences.isCollapsed(it)
-        }
-    }
-    val reorderableState = rememberReorderableLazyListState(state.listState) { from, to ->
-        val order = dragOrder ?: return@rememberReorderableLazyListState
-        val source = (from.key as? String)?.let(headerRefs::get) ?: return@rememberReorderableLazyListState
-        val target = (to.key as? String)?.let(headerRefs::get) ?: return@rememberReorderableLazyListState
-        val fromIndex = order.indexOf(source)
-        val toIndex = order.indexOf(target)
-        if (fromIndex >= 0 && toIndex >= 0 && fromIndex != toIndex) {
-            dragOrder = order.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
-        }
-    }
-    val haptics = LocalHapticFeedback.current
-    val externalRowCount = state.externalSessionGroups.sumOf { group ->
-        1 + if ("external:${group.pluginId}" in collapsedExternalGroups) 0 else group.sessions.size
-    }
-    val latestCollapse by rememberUpdatedState<(WorkspaceRef) -> Boolean> { ref ->
-        val key = workspaceHeaderKey(ref)
-        val item = state.listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }
-        val index = shownOrder.indexOf(ref)
-        if (item == null || index < 0 || state.selectionMode) {
-            false
-        } else {
-            if (expandedRefs.isNotEmpty()) {
-                locallyCollapsed = locallyCollapsed + expandedRefs
-                state.listState.requestScrollToItem(externalRowCount + index, -item.offset)
-                state.onWorkspacesCollapsedChange(expandedRefs, true)
-            }
-            true
-        }
-    }
-    val latestCollapsedItemCount by rememberUpdatedState(refs.size + externalRowCount)
 
     LazyColumn(
         state = state.listState,
@@ -241,7 +187,10 @@ private fun SessionListContent(state: SessionListTabState) {
                                 extState is AgentUIState.Loading ||
                                 extState is AgentUIState.Streaming
                             ChatSessionRow(
-                                session = ExternalSessionUiMapper.toChatSession(extSession, stringResource(R.string.storage_untitled_session)),
+                                session = ExternalSessionUiMapper.toChatSession(
+                                    extSession,
+                                    stringResource(R.string.storage_untitled_session)
+                                ),
                                 selected = !state.selectionMode && state.currentExternalSessionId == extSession.id,
                                 isExecuting = isExecuting,
                                 awaitingPermission = extSession.id in state.awaitingPermissionSessionIds,
@@ -257,68 +206,23 @@ private fun SessionListContent(state: SessionListTabState) {
                 }
             }
         }
-        orderedRefs.forEach { ref ->
-            val group = groupsByRef.getValue(ref)
-            val headerKey = workspaceHeaderKey(ref)
-            val collapsed = state.sidebarPreferences.isCollapsed(ref) || ref in locallyCollapsed
-            item(key = headerKey, contentType = "workspace-header") {
-                ReorderableItem(
-                    state = reorderableState,
-                    key = headerKey,
-                    animateItemModifier = Modifier
-                ) { isDragging ->
-                    WorkspaceSessionGroupHeader(
-                        group = group,
-                        displayName = state.sidebarPreferences.alias(ref) ?: group.name,
-                        isCurrent = ref == state.currentWorkspaceRef,
-                        expanded = !collapsed,
-                        modifier = if (isDragging) {
-                            val shape = RoundedCornerShape(Radius.mdLarge)
-                            Modifier
-                                .shadow(Spacing.sm, shape)
-                                .background(MaterialTheme.semanticColors.cardSurface, shape)
-                        } else Modifier,
-                        dragModifier = Modifier.draggableHandle(
-                            enabled = !state.selectionMode,
-                            dragGestureDetector = remember(headerKey, state.listState) {
-                                WorkspaceLongPressDragGestureDetector(
-                                    beforeDrag = { latestCollapse(ref) },
-                                    layoutReady = {
-                                        state.listState.layoutInfo.hasCollapsedWorkspaceLayout(headerKey, latestCollapsedItemCount)
-                                    }
-                                )
-                            },
-                            onDragStarted = {
-                                dragOrder = shownOrder
-                                haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                            },
-                            onDragStopped = {
-                                val dropped = dragOrder
-                                if (dropped != null && dropped != shownOrder) {
-                                    pendingOrder = dropped
-                                    state.onWorkspaceOrderChange(dropped)
-                                }
-                                dragOrder = null
-                                haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
-                            }
-                        ),
-                        onToggle = { state.onWorkspacesCollapsedChange(listOf(ref), !collapsed) },
-                        onNewSession = { state.onNewSessionInWorkspace(group) },
-                        onMore = { state.onWorkspaceDialog(WorkspaceSidebarDialog.More(ref)) }
-                    )
-                }
-            }
-            if (!collapsed) {
-                if (group.sessions.isEmpty()) {
-                    item(key = "empty-$headerKey", contentType = "group-empty") {
-                        Text(
-                            text = stringResource(R.string.chat_no_sessions_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.padding(start = Spacing.xl, end = Spacing.lg, bottom = Spacing.sm)
-                        )
+        timeGroups.forEach { group ->
+            val expanded = group.groupKey !in collapsedTimeGroups
+            item(key = "time-group-${group.groupKey}", contentType = "time-group-header") {
+                CollapsibleSessionGroupHeader(
+                    text = sessionGroupLabel(group.groupKey, group.sessions.first()),
+                    count = group.sessions.size,
+                    expanded = expanded,
+                    onClick = {
+                        collapsedTimeGroups = if (expanded) {
+                            collapsedTimeGroups + group.groupKey
+                        } else {
+                            collapsedTimeGroups - group.groupKey
+                        }
                     }
-                }
+                )
+            }
+            if (expanded) {
                 itemsIndexed(
                     items = group.sessions,
                     key = { _, session -> session.id },
@@ -331,7 +235,7 @@ private fun SessionListContent(state: SessionListTabState) {
                         val sessionState = state.agentStates[session.id]
                         val isExecuting = sessionState is AgentUIState.Loading || sessionState is AgentUIState.Streaming
                         val subSessions = state.subSessionsByParent[session.id].orEmpty()
-                        val expanded = session.id in expandedIds
+                        val expandedSubAgents = session.id in expandedIds
                         Box(modifier = Modifier.padding(vertical = if (session.isPinned) Spacing.xs else 0.dp)) {
                             ChatSessionRow(
                                 session = session,
@@ -359,10 +263,10 @@ private fun SessionListContent(state: SessionListTabState) {
                                 trailing = if (subSessions.isEmpty()) null else {
                                     {
                                         SubAgentExpandToggle(
-                                            expanded = expanded,
+                                            expanded = expandedSubAgents,
                                             count = subSessions.size,
                                             onToggle = {
-                                                expandedIds = if (expanded) {
+                                                expandedIds = if (expandedSubAgents) {
                                                     expandedIds - session.id
                                                 } else {
                                                     expandedIds + session.id
@@ -374,7 +278,7 @@ private fun SessionListContent(state: SessionListTabState) {
                             )
                         }
                         AnimatedVisibility(
-                            visible = expanded,
+                            visible = expandedSubAgents,
                             enter = expandVertically(expandFrom = androidx.compose.ui.Alignment.Top) + fadeIn(),
                             exit = shrinkVertically(shrinkTowards = androidx.compose.ui.Alignment.Top) + fadeOut()
                         ) {
@@ -418,49 +322,8 @@ private fun SessionListContent(state: SessionListTabState) {
     }
 }
 
-private fun workspaceHeaderKey(ref: WorkspaceRef): String = "workspace:${ref.stableKey}"
-
 internal fun LazyListLayoutInfo.hasCollapsedWorkspaceLayout(headerKey: String, collapsedItemCount: Int): Boolean =
     totalItemsCount == collapsedItemCount && visibleItemsInfo.any { it.key == headerKey }
-
-private class WorkspaceLongPressDragGestureDetector(
-    private val beforeDrag: () -> Boolean,
-    private val layoutReady: () -> Boolean
-) : DragGestureDetector {
-    override suspend fun PointerInputScope.detect(
-        onDragStart: (Offset) -> Unit,
-        onDragEnd: () -> Unit,
-        onDragCancel: () -> Unit,
-        onDrag: (change: PointerInputChange, dragAmount: Offset) -> Unit
-    ) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            val pressed = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
-            if (!beforeDrag()) return@awaitEachGesture
-            // 拖拽库会抓取组头的起始坐标，必须等收起后的 LazyColumn 布局生效后才交出手势。
-            var started = layoutReady()
-            if (started) onDragStart(pressed.position)
-            val finished = try {
-                drag(pressed.id) { change ->
-                    if (started) {
-                        onDrag(change, change.positionChange())
-                    } else if (layoutReady()) {
-                        onDragStart(change.position)
-                        started = true
-                    }
-                    change.consume()
-                }
-            } catch (e: CancellationException) {
-                if (started) onDragCancel()
-                throw e
-            }
-            if (finished) currentEvent.changes.forEach { if (it.changedToUp()) it.consume() }
-            if (started) {
-                if (finished) onDragEnd() else onDragCancel()
-            }
-        }
-    }
-}
 
 /** 会话行尾的子代理展开开关：显示数量与箭头，自己消费点击，不触发整行选中。 */
 @Composable

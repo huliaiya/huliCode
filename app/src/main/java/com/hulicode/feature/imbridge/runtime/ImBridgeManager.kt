@@ -27,6 +27,9 @@ import com.hulicode.feature.agent.domain.tool.question.PendingUserQuestion
 import com.hulicode.feature.agent.domain.tool.question.QuestionItem
 import com.hulicode.feature.agent.domain.tool.question.SingleAnswer
 import com.hulicode.feature.agent.domain.tool.question.UserQuestionAnswer
+import com.hulicode.feature.groupchat.data.GroupChatRepository
+import com.hulicode.feature.groupchat.domain.GroupChatCoordinator
+import com.hulicode.feature.groupchat.domain.GroupMessageRole
 import com.hulicode.feature.imbridge.data.QqBindClient
 import com.hulicode.feature.imbridge.data.QqBotChannel
 import com.hulicode.feature.imbridge.data.WeixinChannel
@@ -105,7 +108,9 @@ class ImBridgeManager @Inject constructor(
     private val toolPermissionManager: ToolPermissionManager,
     private val askUserQuestionManager: AskUserQuestionManager,
     private val planApprovalManager: PlanApprovalManager,
-    private val fileAccessProvider: FileAccessProvider
+    private val fileAccessProvider: FileAccessProvider,
+    private val groupChatRepository: GroupChatRepository,
+    private val groupChatCoordinator: GroupChatCoordinator
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val httpClient: OkHttpClient = buildImBridgeClient()
@@ -548,10 +553,41 @@ class ImBridgeManager @Inject constructor(
 
     // ── 会话与绑定 ────────────────────────────────────────────────────────
 
-    suspend fun listSessionsForBinding(): List<SessionChoice> {
-        val sessions = loadRootSessions(50)
+    suspend fun listSessionsForBinding(): List<SessionChoice> = loadBindTargets(50)
+
+    private suspend fun loadBindTargets(limit: Int): List<SessionChoice> {
+        groupChatRepository.ensureLoaded()
         val occupied = loadOccupancy()
-        return sessions.map { SessionChoice(it.id, it.title, occupied[it.id].orEmpty()) }
+        val groups = groupChatRepository.snapshot.value.groups
+            .sortedByDescending { it.updatedAt }
+            .take(limit)
+            .map { group ->
+                val targetId = groupTargetId(group.id)
+                SessionChoice(
+                    id = targetId,
+                    title = context.getString(R.string.im_bridge_group_target_title, group.name),
+                    occupiedBy = occupied[targetId].orEmpty()
+                )
+            }
+        val sessions = loadRootSessions(limit).map { session ->
+            SessionChoice(session.id, session.title, occupied[session.id].orEmpty())
+        }
+        return (groups + sessions).take(limit)
+    }
+
+    private fun isGroupTarget(targetId: String): Boolean = targetId.startsWith(GROUP_TARGET_PREFIX)
+
+    private fun groupTargetId(groupId: String): String = "$GROUP_TARGET_PREFIX$groupId"
+
+    private fun groupIdFromTarget(targetId: String): String = targetId.removePrefix(GROUP_TARGET_PREFIX)
+
+    private suspend fun targetExists(targetId: String): Boolean {
+        if (isGroupTarget(targetId)) {
+            groupChatRepository.ensureLoaded()
+            val groupId = groupIdFromTarget(targetId)
+            return groupChatRepository.snapshot.value.groups.any { it.id == groupId }
+        }
+        return chatSessionRepository.getById(targetId) != null
     }
 
     private suspend fun loadRootSessions(limit: Int): List<ChatSession> {
@@ -687,7 +723,7 @@ class ImBridgeManager @Inject constructor(
 
     private suspend fun ensureBinding(account: ChannelAccount, peerId: String, message: IncomingMessage): PeerBinding {
         if (account.sessionId.isNotBlank()) {
-            if (chatSessionRepository.getById(account.sessionId) != null) {
+            if (targetExists(account.sessionId)) {
                 val fixed = PeerBinding(
                     peerId = peerId,
                     sessionId = account.sessionId,
@@ -703,11 +739,11 @@ class ImBridgeManager @Inject constructor(
                     if (it.id == account.id) it.copy(sessionId = "", sessionTitle = "") else it
                 })
             }
-            sendPlain(account, message, "「${account.label}」固定绑定的会话已被删除，已改回按联系人各自建会话。")
+            sendPlain(account, message, "「${account.label}」固定绑定的会话或群聊已被删除，已改回按联系人各自建会话。")
         }
         val existing = store.loadBindings()[peerId]
         if (existing != null && !existing.fixed) {
-            if (chatSessionRepository.getById(existing.sessionId) != null) return existing
+            if (targetExists(existing.sessionId)) return existing
             store.removeBinding(peerId)
         }
         val kindName = if (account.kind == ChannelKind.QQ) "QQ" else "微信"
@@ -763,7 +799,11 @@ class ImBridgeManager @Inject constructor(
             sendPlain(account, message, "创建会话失败：${(e.message ?: "未知原因").take(300)}")
             return
         }
-        runPrompt(account, message, binding, text)
+        if (isGroupTarget(binding.sessionId)) {
+            runGroupPrompt(account, message, binding, text)
+        } else {
+            runPrompt(account, message, binding, text)
+        }
     }
 
     private suspend fun saveAttachment(attachment: com.hulicode.feature.imbridge.domain.InboundAttachment): Triple<String, AttachmentKind, String>? {
@@ -811,6 +851,77 @@ class ImBridgeManager @Inject constructor(
         } catch (e: Exception) {
             sendPlain(account, message, "回传失败：${(e.message ?: "").take(300)}")
         }
+    }
+
+    private suspend fun runGroupPrompt(
+        account: ChannelAccount,
+        message: IncomingMessage,
+        binding: PeerBinding,
+        text: String
+    ) {
+        groupChatRepository.ensureLoaded()
+        val groupId = groupIdFromTarget(binding.sessionId)
+        val group = groupChatRepository.snapshot.value.groups.firstOrNull { it.id == groupId }
+        if (group == null) {
+            sendPlain(account, message, "绑定的群聊不存在，可能已被删除。")
+            return
+        }
+        val lock = replyLocks.getOrPut(binding.sessionId) { Mutex() }
+        val senderName = "${account.label} · ${message.userId.takeLast(6)}"
+        try {
+            lock.withLock {
+                groupChatCoordinator.processUserMessage(
+                    groupId = groupId,
+                    text = text,
+                    senderName = senderName,
+                    forceCommander = true,
+                    onMessage = { groupMessage ->
+                        val outgoing = when (groupMessage.role) {
+                            GroupMessageRole.AGENT -> "${groupMessage.senderName}：${groupMessage.content}"
+                            GroupMessageRole.SYSTEM -> groupMessage.content
+                            GroupMessageRole.USER -> ""
+                        }
+                        if (outgoing.isNotBlank()) {
+                            runCatching { sendGroupReply(account, message, outgoing) }
+                        }
+                    }
+                )
+                val latest = store.loadBindings()[binding.peerId] ?: binding
+                store.saveBinding(latest.copy(cursor = System.currentTimeMillis()))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            sendPlain(account, message, "群聊处理失败：${(e.message ?: "").take(300)}")
+        }
+    }
+
+    private suspend fun sendGroupReply(account: ChannelAccount, message: IncomingMessage, text: String) {
+        val plain = toPlainText(text)
+        if (plain.isBlank()) return
+        val chunks = splitForIm(plain, config.maxChunkChars)
+        chunks.forEach { chunk -> sendGroupChunk(account, message, chunk) }
+    }
+
+    private suspend fun sendGroupChunk(account: ChannelAccount, message: IncomingMessage, text: String) {
+        if (account.kind == ChannelKind.WEIXIN) {
+            val channel = weixinChannels[account.id] ?: throw IOException("${account.label} 通道未连接")
+            channel.sendText(message.userId, text)
+            return
+        }
+        val channel = qqChannels[account.id] ?: throw IOException("${account.label} 通道未连接")
+        val msgId = message.messageId?.takeIf { it.isNotBlank() }
+        if (msgId != null) {
+            val key = "${account.id}\u0000$msgId"
+            if (replyCountByMsg.size > 200) replyCountByMsg.clear()
+            val used = replyCountByMsg[key] ?: 0
+            if (used < 4) {
+                replyCountByMsg[key] = used + 1
+                channel.sendText(message.userId, text, msgId)
+                return
+            }
+        }
+        channel.sendText(message.userId, text)
     }
 
     // ── 回复 ──────────────────────────────────────────────────────────────
@@ -1110,18 +1221,16 @@ class ImBridgeManager @Inject constructor(
                 return true
             }
             "/list" -> {
-                val sessions = loadRootSessions(20)
-                if (sessions.isEmpty()) {
-                    sendPlain(account, message, "当前工作区还没有会话，直接发消息会自动新建一个。")
+                val targets = loadBindTargets(20)
+                if (targets.isEmpty()) {
+                    sendPlain(account, message, "当前工作区还没有会话或群聊，直接发消息会自动新建一个会话。")
                     return true
                 }
-                val occupied = loadOccupancy()
-                val lines = sessions.mapIndexed { index, session ->
-                    val pin = if (session.isPinned) "（置顶）" else ""
-                    val owner = occupied[session.id]?.let { "（已被「$it」占用）" } ?: ""
-                    "${index + 1}. ${session.title}$pin$owner"
+                val lines = targets.mapIndexed { index, target ->
+                    val owner = target.occupiedBy.takeIf { it.isNotBlank() }?.let { "（已被「$it」占用）" } ?: ""
+                    "${index + 1}. ${target.title}$owner"
                 }
-                sendPlain(account, message, (listOf("当前工作区会话：") + lines + listOf("", "用 /use <序号> 绑定；/bind <序号> 把这个账号固定到某个会话。")).joinToString("\n"))
+                sendPlain(account, message, (listOf("当前工作区的会话与群聊：") + lines + listOf("", "用 /use <序号> 绑定；/bind <序号> 把这个账号固定到某个会话或群聊。")).joinToString("\n"))
                 return true
             }
             "/use" -> {
@@ -1130,19 +1239,19 @@ class ImBridgeManager @Inject constructor(
                     sendPlain(account, message, "用法：/use <序号>，序号来自 /list")
                     return true
                 }
-                val sessions = loadRootSessions(50)
-                val target = sessions.getOrNull(index - 1)
+                val targets = loadBindTargets(50)
+                val target = targets.getOrNull(index - 1)
                 if (target == null) {
-                    sendPlain(account, message, "序号超出范围，当前共 ${sessions.size} 个会话。")
+                    sendPlain(account, message, "序号超出范围，当前共 ${targets.size} 个目标。")
                     return true
                 }
                 val owner = findSessionOwner(target.id, exceptPeerId = peerId, exceptAccountId = account.id)
                 if (owner != null) {
-                    sendPlain(account, message, "会话「${target.title}」已经被「$owner」占用，换一个，或先让对方 /unbind。")
+                    sendPlain(account, message, "「${target.title}」已经被「$owner」占用，换一个，或先让对方 /unbind。")
                     return true
                 }
                 store.saveBinding(PeerBinding(peerId, target.id, System.currentTimeMillis(), target.title))
-                sendPlain(account, message, "已绑定到会话「${target.title}」。")
+                sendPlain(account, message, "已绑定到「${target.title}」。")
                 return true
             }
             "/bind" -> {
@@ -1173,15 +1282,15 @@ class ImBridgeManager @Inject constructor(
                     sendPlain(account, message, "用法：/bind <序号> 固定到某个会话，/bind off 取消，/bind 查看当前状态。")
                     return true
                 }
-                val sessions = loadRootSessions(50)
-                val target = sessions.getOrNull(index - 1)
+                val targets = loadBindTargets(50)
+                val target = targets.getOrNull(index - 1)
                 if (target == null) {
-                    sendPlain(account, message, "序号超出范围，当前共 ${sessions.size} 个会话。")
+                    sendPlain(account, message, "序号超出范围，当前共 ${targets.size} 个目标。")
                     return true
                 }
                 val owner = findSessionOwner(target.id, exceptAccountId = account.id)
                 if (owner != null) {
-                    sendPlain(account, message, "会话「${target.title}」已经被「$owner」占用，换一个。")
+                    sendPlain(account, message, "「${target.title}」已经被「$owner」占用，换一个。")
                     return true
                 }
                 config = store.updateConfig { current ->
@@ -1191,7 +1300,7 @@ class ImBridgeManager @Inject constructor(
                 }
                 store.removeBindingsByAccount(account.id)
                 publish()
-                sendPlain(account, message, "已把「${account.label}」固定到会话「${target.title}」，此后这个号收到的消息都进它。")
+                sendPlain(account, message, "已把「${account.label}」固定到「${target.title}」，此后这个号收到的消息都进它。")
                 return true
             }
             "/unbind" -> {
@@ -1225,6 +1334,10 @@ class ImBridgeManager @Inject constructor(
                     sendPlain(account, message, "当前没有绑定会话，直接发消息会自动新建。")
                     return true
                 }
+                if (isGroupTarget(binding.sessionId)) {
+                    sendPlain(account, message, "当前绑定的是群聊，此指令仅支持普通会话。")
+                    return true
+                }
                 val sent = sendUserMessage(binding.sessionId, if (name == "/plan") "/plan" else "/build")
                 sendPlain(
                     account, message,
@@ -1240,6 +1353,10 @@ class ImBridgeManager @Inject constructor(
                     sendPlain(account, message, "当前没有绑定会话，直接发消息会自动新建。")
                     return true
                 }
+                if (isGroupTarget(binding.sessionId)) {
+                    sendPlain(account, message, "当前绑定的是群聊，此指令仅支持普通会话。")
+                    return true
+                }
                 val sent = sendUserMessage(binding.sessionId, "/compress")
                 sendPlain(account, message, if (sent.first) "已请求压缩当前会话上下文，稍等片刻。" else "压缩请求失败：${sent.second}")
                 return true
@@ -1250,6 +1367,10 @@ class ImBridgeManager @Inject constructor(
                     sendPlain(account, message, "当前没有绑定会话。")
                     return true
                 }
+                if (isGroupTarget(binding.sessionId)) {
+                    sendPlain(account, message, "当前绑定的是群聊，请在群聊界面停止正在进行的回复。")
+                    return true
+                }
                 val accepted = requestBus.isAttached && requestBus.submit(AgentChatRequest.Stop(binding.sessionId))
                 sendPlain(account, message, if (accepted) "已请求停止本轮执行。" else "停止请求未被接受，可能本轮已结束。")
                 return true
@@ -1258,6 +1379,28 @@ class ImBridgeManager @Inject constructor(
                 val binding = resolveBinding(account, peerId)
                 if (binding == null) {
                     sendPlain(account, message, "当前没有绑定会话，直接发消息会自动新建。")
+                    return true
+                }
+                if (isGroupTarget(binding.sessionId)) {
+                    groupChatRepository.ensureLoaded()
+                    val group = groupChatRepository.snapshot.value.groups
+                        .firstOrNull { it.id == groupIdFromTarget(binding.sessionId) }
+                    if (group == null) {
+                        sendPlain(account, message, "绑定的群聊不存在，可能已被删除。")
+                        return true
+                    }
+                    val snap = groupChatRepository.snapshot.value
+                    val members = group.memberIds.mapNotNull { id -> snap.agents.firstOrNull { it.id == id }?.name }
+                    val commander = snap.agents.firstOrNull { it.id == group.commanderId }?.name.orEmpty()
+                    val mode = config.replyMode
+                    val lines = listOf(
+                        "群聊：${group.name}",
+                        "成员：${members.joinToString("、").ifEmpty { "无" }}",
+                        "指挥官：${commander.ifBlank { "未指定" }}",
+                        "",
+                        "回复模式：QQ=${mode.qq.name.lowercase()}，微信=${mode.weixin.name.lowercase()}"
+                    )
+                    sendPlain(account, message, lines.joinToString("\n"))
                     return true
                 }
                 val state = runStateStore.snapshot(binding.sessionId)
@@ -1746,6 +1889,7 @@ class ImBridgeManager @Inject constructor(
     private companion object {
         const val MAX_BRIDGE_ATTACHMENTS = 10
         const val TRACE_MAX_CHARS = 3500
+        const val GROUP_TARGET_PREFIX = "group:"
         val COMMAND_ALIASES = mapOf(
             "/新对话" to "/new",
             "/新建" to "/new",
@@ -1766,11 +1910,11 @@ class ImBridgeManager @Inject constructor(
         )
         val HELP = listOf(
             "HuliCode 桥接用法：",
-            "直接发文字 → 交给当前绑定的会话执行",
+            "直接发文字 → 交给当前绑定的会话执行；绑定群聊时交给群指挥官派发，每个智能体回复都会回传",
             "/new [标题] → 新建会话并绑定（也认 /新对话）",
-            "/list → 列出会话、各自被谁占用，以及各机器人账号的固定会话（也认 /列表）",
-            "/use <序号> → 绑定到已有会话（也认 /用）",
-            "/bind [序号] → 把账号固定到这个会话，或查看绑定状态（也认 /绑定）",
+            "/list → 列出会话、群聊、各自被谁占用，以及各机器人账号的固定目标（也认 /列表）",
+            "/use <序号> → 绑定到已有会话或群聊（也认 /用）",
+            "/bind [序号] → 把账号固定到这个会话或群聊，或查看绑定状态（也认 /绑定）",
             "/unbind → 解除当前绑定（也认 /解绑）",
             "/stop → 停止当前会话正在执行的一轮（也认 /中断）",
             "/status → 查看运行状态与待审批（也认 /状态）",

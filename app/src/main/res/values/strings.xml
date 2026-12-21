@@ -182,10 +182,11 @@
     <string name="im_bridge_status_disconnected">已断开</string>
     <string name="im_bridge_status_stopped">已停止</string>
     <string name="im_bridge_status_idle">空闲</string>
-    <string name="im_bridge_fixed_session">固定会话</string>
+    <string name="im_bridge_fixed_session">固定会话 / 群聊</string>
+    <string name="im_bridge_group_target_title">群聊：%1$s</string>
     <string name="im_bridge_fixed_session_none">未固定（按联系人各自建会话）</string>
     <string name="im_bridge_fixed_session_occupied">已被 %1$s 占用</string>
-    <string name="im_bridge_choose_session">选择固定会话</string>
+    <string name="im_bridge_choose_session">选择固定会话或群聊</string>
     <string name="im_bridge_no_sessions">当前工作区还没有会话</string>
     <string name="im_bridge_clear_fixed_session">取消固定</string>
     <string name="im_bridge_qq_credentials">QQ 开放平台凭证</string>
@@ -2998,6 +2999,11 @@
     <string name="group_chat_new_agent">新建智能体</string>
     <string name="group_chat_edit_agent">编辑智能体</string>
     <string name="group_chat_agent_avatar">头像（emoji）</string>
+    <string name="group_chat_avatar_upload">上传图片</string>
+    <string name="group_chat_avatar_clear">清除图片</string>
+    <string name="group_chat_user_profile_title">我的资料</string>
+    <string name="group_chat_user_name">我的名字</string>
+    <string name="group_chat_user_avatar">我的头像（emoji）</string>
     <string name="group_chat_agent_description">角色简介</string>
     <string name="group_chat_agent_prompt">角色设定（提示词）</string>
     <string name="group_chat_agent_skills">技能</string>
@@ -3013,7 +3019,7 @@
     <string name="group_chat_reply_failed">%1$s 回复失败：%2$s</string>
     <string name="group_chat_send_failed">发送群聊消息失败</string>
     <string name="group_chat_stopped">已停止本次群聊响应</string>
-    <string name="group_chat_you">你</string>
+    <string name="group_chat_you">我</string>
     <string name="group_chat_system">系统</string>
     <string name="group_chat_delete_group_confirm">删除群聊「%1$s」及全部消息？</string>
     <string name="group_chat_delete_agent">删除智能体</string>

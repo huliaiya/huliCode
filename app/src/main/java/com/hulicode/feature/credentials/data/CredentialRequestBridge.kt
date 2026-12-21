@@ -55,8 +55,8 @@ class CredentialRequestBridge @Inject constructor(
         const val TAG = "CredentialRequestBridge"
         const val REQ_PREFIX = "cred-req-"
         const val RESP_PREFIX = "cred-resp-"
-        /** 兜底轮询间隔：中心服务的 inotify 不灵时也能在 ~1s 内捕获请求。 */
-        const val FALLBACK_POLL_MS = 1000L
+        /** 兜底轮询间隔：中心服务的 inotify 不灵时低频补扫，避免常驻每秒唤醒。 */
+        const val FALLBACK_POLL_MS = 5000L
         /** seen 去重集容量上限，超过淘汰最旧。 */
         const val SEEN_CAP = 64
     }
@@ -88,8 +88,9 @@ class CredentialRequestBridge @Inject constructor(
         if (!started) {
             started = true
             // 请求文件落在 ~/.hulicode 根下，由中心服务统一监听；本桥只做业务侧过滤、去重与弹窗。
+            // 关闭中心服务的 10 秒快照兜底，统一由下方 5 秒低频扫描兜底，避免双重轮询。
             scope.launch {
-                fileChangeHub.watchHuliCode().collect { batch ->
+                fileChangeHub.watchHuliCode(fallbackPoll = false).collect { batch ->
                     for (change in batch.changes) {
                         val name = File(change.hostPath).name
                         if (!name.startsWith(REQ_PREFIX) || name.endsWith(".tmp")) continue
@@ -97,10 +98,10 @@ class CredentialRequestBridge @Inject constructor(
                     }
                 }
             }
+            // 兜底轮询：个别机型 -b 目录 inotify 失效时仍能取到请求；并清理上次会话残留。
+            scope.launch { cleanupStale(dir); fallbackPollLoop(dir) }
             FileLogger.i(TAG, "已订阅 hulicode 目录事件，监听 ${dir.absolutePath}")
         }
-        // 兜底轮询：个别机型 -b 目录 inotify 失效时仍能取到请求；并清理上次会话残留。
-        scope.launch { cleanupStale(dir); fallbackPollLoop(dir) }
     }
 
     /** 兜底轮询：扫未在 seen 里的 cred-req-* 文件，补中心服务漏报。App 常驻，永不退出。 */

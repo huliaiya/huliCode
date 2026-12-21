@@ -120,4 +120,21 @@ class SessionGroupKeyTest {
         assertEquals(listOf("s1", "s2"), groups[0].sessions.map { it.id })
         assertEquals(listOf("s3"), groups[1].sessions.map { it.id })
     }
+
+    @Test
+    fun buildGroups_pinnedSessionsComeFirstSeparately() {
+        val sessions = listOf(
+            session("normalToday", at(0)),
+            session("pinnedOld", at(45)).copy(isPinned = true),
+            session("pinnedNew", at(1)).copy(isPinned = true),
+            session("normalYesterday", at(1))
+        )
+
+        val groups = buildSessionGroups(sessions, now)
+
+        assertEquals(listOf("pinned", "today", "yesterday"), groups.map { it.groupKey })
+        assertEquals(listOf("pinnedNew", "pinnedOld"), groups[0].sessions.map { it.id })
+        assertEquals(listOf("normalToday"), groups[1].sessions.map { it.id })
+        assertEquals(listOf("normalYesterday"), groups[2].sessions.map { it.id })
+    }
 }

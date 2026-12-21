@@ -1,6 +1,7 @@
 package com.hulicode.feature.settings.presentation.section
 
 import android.content.Context
+import android.os.PowerManager
 import com.hulicode.R
 import com.hulicode.core.util.ApkInstaller
 import com.hulicode.core.util.FileLogger
@@ -34,6 +35,8 @@ class UpdateCheckStateHolder @Inject constructor(
     private companion object {
         /** 正式包的 applicationId：只有它能应用内覆盖安装 GitHub Releases 里的包。 */
         const val RELEASE_APPLICATION_ID = "com.hulicode"
+        /** 自动检查最小间隔：既能让新版本较快被发现，也避免每次切回前台都发请求。 */
+        const val AUTO_CHECK_MIN_INTERVAL_MS = 10 * 60 * 1000L
     }
 
     private val _updateCheckState = MutableStateFlow<UpdateCheckUiState>(UpdateCheckUiState.Idle)
@@ -55,11 +58,16 @@ class UpdateCheckStateHolder @Inject constructor(
     /** 更新包下载协程；重试前先顶掉上一个，避免两路并发写同一状态。 */
     private var apkDownloadJob: Job? = null
 
+    /** 检查更新协程：自动检查可能由启动和回前台重复触发，用同一任务去重。 */
+    private var checkJob: Job? = null
+    private var lastAutoCheckAtMs: Long = 0L
+
     // ── 检查更新 ──
 
     /**
-     * 检查更新。手动模式（关于页点击）不受开关与间隔限制；自动模式（主页启动）
-     * 需开关开启且距上次自动检测已满 12 小时，失败时静默（不弹错误窗），无论结果都记录检测时间。
+     * 检查更新。手动模式（关于页点击）不受开关限制；自动模式（启动 / 回前台）需开关开启，
+     * 回到前台时最多每 10 分钟自动请求一次，省电模式下跳过；失败时静默（不弹错误窗），
+     * 下次回前台继续按间隔重试。
      */
     fun checkUpdate(manual: Boolean) {
         val current = _updateCheckState.value
@@ -73,11 +81,24 @@ class UpdateCheckStateHolder @Inject constructor(
             if (manual) _updateCheckVisible.value = true
             return
         }
+        // 自动检查正在后台静默进行时，手动点击只把当前检查的弹窗亮出来
+        if (checkJob?.isActive == true) {
+            if (manual) {
+                _updateCheckVisible.value = true
+                _updateCheckState.value = UpdateCheckUiState.Checking
+            }
+            return
+        }
         if (!manual) {
             if (!updateCheckSettingsRepository.autoCheckEnabled) return
-            if (updateCheckSettingsRepository.hasCheckedRecently()) return
+            if (current is UpdateCheckUiState.NewVersion) return
+            val powerManager = context.getSystemService(PowerManager::class.java)
+            if (powerManager?.isPowerSaveMode == true) return
+            val now = System.currentTimeMillis()
+            if (now - lastAutoCheckAtMs < AUTO_CHECK_MIN_INTERVAL_MS) return
+            lastAutoCheckAtMs = now
         }
-        viewModelScope.launch {
+        checkJob = viewModelScope.launch {
             // 手动检查显示「检测中」反馈；自动检查全程无感，仅检测到新版本才弹窗
             if (manual) {
                 _updateCheckVisible.value = true
@@ -87,9 +108,10 @@ class UpdateCheckStateHolder @Inject constructor(
                 currentVersion = currentVersionName(),
                 channel = updateCheckSettingsRepository.channel
             )
+            val showManualResult = manual || _updateCheckState.value == UpdateCheckUiState.Checking
             _updateCheckState.value = when (result) {
                 is UpdateCheckResult.UpToDate -> {
-                    if (manual) UpdateCheckUiState.UpToDate else UpdateCheckUiState.Idle
+                    if (showManualResult) UpdateCheckUiState.UpToDate else UpdateCheckUiState.Idle
                 }
                 is UpdateCheckResult.NewVersion -> {
                     _updateCheckVisible.value = true
@@ -100,7 +122,7 @@ class UpdateCheckStateHolder @Inject constructor(
                     )
                 }
                 is UpdateCheckResult.Error -> {
-                    if (manual) UpdateCheckUiState.Error(result.message) else UpdateCheckUiState.Idle
+                    if (showManualResult) UpdateCheckUiState.Error(result.message) else UpdateCheckUiState.Idle
                 }
             }
             // 无论结果如何，都刷新 ~/.hulicode/update-info.json 供 AI 读取
@@ -109,9 +131,6 @@ class UpdateCheckStateHolder @Inject constructor(
                 channel = updateCheckSettingsRepository.channel,
                 result = result
             )
-            if (!manual) {
-                updateCheckSettingsRepository.markCheckedNow()
-            }
         }
     }
 
@@ -245,10 +264,15 @@ class UpdateCheckStateHolder @Inject constructor(
         _updateCheckVisible.value = false
     }
 
-    /** 自动检查更新开关（默认开启）。 */
+    /** 自动检查更新开关（默认开启）；重新打开时立即检查一次。 */
     fun setUpdateCheckEnabled(enabled: Boolean) {
+        val wasEnabled = _updateCheckEnabled.value
         updateCheckSettingsRepository.autoCheckEnabled = enabled
         _updateCheckEnabled.value = enabled
+        if (enabled && !wasEnabled) {
+            lastAutoCheckAtMs = 0L
+            checkUpdate(manual = false)
+        }
     }
 
     /** 更新通道：稳定版 / 最新版。 */

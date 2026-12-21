@@ -75,6 +75,7 @@ import com.hulicode.core.workspace.model.WorkspaceRef
 import com.hulicode.feature.workspace.domain.model.WorkspaceSidebarPreferences
 import com.hulicode.feature.workspace.presentation.component.WorkspaceSidebarDialog
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Folder
 import compose.icons.feathericons.Globe
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Settings
@@ -111,7 +112,7 @@ private val DrawerPluginListMaxHeight = 240.dp
 
 /**
  * 侧边栏内容：顶部 Tab 切换「会话」/「文件」，底部「设置」入口卡片。
- * Tab0 按当前执行后端的工作区分组展示根会话，带子代理的会话行可就地展开；Tab1 为当前工作区的文件树。
+ * Tab0 按置顶与时间分组展示当前执行后端的根会话，带子代理的会话行可就地展开；Tab1 为当前工作区的文件树。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -166,6 +167,7 @@ fun ChatDrawerContent(
     onUploadFolder: (String, Uri) -> Unit = { _, _ -> },
     onNavigateToBrowser: (() -> Unit)? = null,
     onNavigateToGroupChat: (() -> Unit)? = null,
+    onOpenWorkspaceSelector: (() -> Unit)? = null,
     onNavigateToSettings: () -> Unit,
     pluginEntries: List<PluginUiEntry> = emptyList(),
     pluginLanguageTag: String = "zh-CN",
@@ -182,11 +184,10 @@ fun ChatDrawerContent(
     /** 编辑器左上角请求打开文件页；一次性递增/置空请求，不在重进时反复强制切 Tab。 */
     openFilesRequest: Int? = null,
     onOpenFilesRequestHandled: () -> Unit = {},
+    selectedTab: Int = 0,
+    onSelectTab: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    // tab 与展开状态进 saveable：大屏下侧栏收起后整棵子树会离开组合（见 MainActivity 的
-    // SaveableStateProvider），用 remember 存会让每次回到聊天页都重置回「会话」页。
-    var selectedTab by rememberSaveable { mutableStateOf(0) }
     val selection = rememberSaveableListSelectionState()
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<ChatSession?>(null) }
@@ -203,7 +204,7 @@ fun ChatDrawerContent(
     val fileHScroll = rememberScrollState()
     LaunchedEffect(openFilesRequest) {
         if (openFilesRequest != null) {
-            selectedTab = 1
+            onSelectTab(1)
             onOpenFilesRequestHandled()
         }
     }
@@ -247,7 +248,7 @@ fun ChatDrawerContent(
                 stringResource(R.string.subagent_tab_sessions),
                 stringResource(R.string.drawer_tab_files)
             ),
-            onSelect = { selectedTab = it },
+            onSelect = onSelectTab,
             selectedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
         )
 
@@ -262,6 +263,23 @@ fun ChatDrawerContent(
                     onClear = onClearSearch,
                     modifier = Modifier.weight(1f)
                 )
+                if (onOpenWorkspaceSelector != null) {
+                    Surface(
+                        onClick = onOpenWorkspaceSelector,
+                        shape = RoundedCornerShape(Radius.mdLarge),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                FeatherIcons.Folder,
+                                stringResource(R.string.workspace_select),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
                 Surface(
                     onClick = { onWorkspaceDialog(WorkspaceSidebarDialog.Add) },
                     shape = RoundedCornerShape(Radius.mdLarge),
@@ -632,11 +650,17 @@ internal data class SessionGroup(
 )
 
 /**
- * 按最后回复时间（updatedAt）降序的会话列表分组：今天 / 昨天 / 7天内 / 30天内 / 更早按月。
+ * 按置顶与最后回复时间（updatedAt）降序的会话列表分组：置顶 / 今天 / 昨天 / 7天内 / 30天内 / 更早按月。
  */
 internal fun buildSessionGroups(sessions: List<ChatSession>, now: Long): List<SessionGroup> {
+    val ordered = sessions.sortedWith(
+        compareByDescending<ChatSession> { it.isPinned }.thenByDescending { it.updatedAt }
+    )
     val groups = mutableListOf<SessionGroup>()
-    for (session in sessions) {
+    val pinned = ordered.filter { it.isPinned }
+    if (pinned.isNotEmpty()) groups += SessionGroup("pinned", pinned)
+    for (session in ordered) {
+        if (session.isPinned) continue
         val groupKey = sessionGroupKey(session.updatedAt, now)
         val lastIndex = groups.lastIndex
         if (lastIndex >= 0 && groups[lastIndex].groupKey == groupKey) {
@@ -664,7 +688,7 @@ internal fun sessionGroupKey(updatedAt: Long, now: Long): String {
 }
 
 @Composable
-private fun sessionGroupLabel(groupKey: String, anchorSession: ChatSession): String = when (groupKey) {
+internal fun sessionGroupLabel(groupKey: String, anchorSession: ChatSession): String = when (groupKey) {
     "pinned" -> stringResource(R.string.session_group_pinned)
     "today" -> stringResource(R.string.session_group_today)
     "yesterday" -> stringResource(R.string.session_group_yesterday)

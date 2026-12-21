@@ -9,10 +9,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
 import com.hulicode.core.ui.ImageSource
 import com.hulicode.core.ui.ImageViewerRequest
@@ -28,8 +33,10 @@ import com.hulicode.core.plugin.PluginEntryContext
 import com.hulicode.core.plugin.PluginUiEntry
 import com.hulicode.core.workspace.model.Workspace
 import com.hulicode.feature.workspace.presentation.WorkspaceViewModel
+import com.hulicode.feature.workspace.presentation.component.WorkspaceSelectionHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -99,6 +106,9 @@ internal fun ChatDrawerBody(
         }
     }
 
+    var showWorkspaceSelector by remember { mutableStateOf(false) }
+    var drawerSelectedTab by rememberSaveable { mutableStateOf(0) }
+
     // 侧栏需要的数据。
     val sidebarPreferences by workspaceViewModel.sidebarPreferences.collectAsStateWithLifecycle()
     val isLoadingSessions by agentViewModel.isLoadingSessions.collectAsStateWithLifecycle()
@@ -112,7 +122,22 @@ internal fun ChatDrawerBody(
     val expandedPaths by agentViewModel.fileBrowse.expandedPaths.collectAsStateWithLifecycle()
     val expandingPath by agentViewModel.fileBrowse.expandingPath.collectAsStateWithLifecycle()
     val fileOpPaths by agentViewModel.fileBrowse.fileOpPaths.collectAsStateWithLifecycle()
-    val browseState by agentViewModel.fileBrowse.browseState.collectAsStateWithLifecycle()
+    // 文件树只在「文件」页且侧栏真正可见时订阅；否则 FileBrowseController 会停止 inotify 和兜底轮询。
+    val fileTreeVisible = animationsEnabled && drawerSelectedTab == 1
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val browseState by produceState(
+        initialValue = agentViewModel.fileBrowse.browseState.value,
+        key1 = fileTreeVisible,
+        key2 = lifecycleOwner
+    ) {
+        if (!fileTreeVisible) {
+            value = agentViewModel.fileBrowse.browseState.value
+            return@produceState
+        }
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            agentViewModel.fileBrowse.browseState.collect { value = it }
+        }
+    }
     val browseClipboard by agentViewModel.fileBrowse.browseClipboard.collectAsStateWithLifecycle()
     val pasteConflict by agentViewModel.fileBrowse.pasteConflict.collectAsStateWithLifecycle()
     val chatSearchQuery by agentViewModel.chatSearchQuery.collectAsStateWithLifecycle()
@@ -297,7 +322,21 @@ internal fun ChatDrawerBody(
                 if (modalDrawerOpen) scope.launch { drawerState.close() }
             },
             openFilesRequest = drawerFilesRequest,
-            onOpenFilesRequestHandled = onOpenFilesRequestHandled
+            onOpenFilesRequestHandled = onOpenFilesRequestHandled,
+            selectedTab = drawerSelectedTab,
+            onSelectTab = { drawerSelectedTab = it },
+            onOpenWorkspaceSelector = {
+                showWorkspaceSelector = true
+                if (modalDrawerOpen) scope.launch { drawerState.close() }
+            }
         )
     }
+    WorkspaceSelectionHost(
+        visible = showWorkspaceSelector,
+        onDismiss = { showWorkspaceSelector = false },
+        viewModel = workspaceViewModel,
+        hasRunningSessions = { agentViewModel.requiresWorkspaceSwitchStop() },
+        isWorkspaceBusy = { ws -> agentViewModel.isWorkspaceBusy(ws.ref, ws.path) },
+        onSwitchConfirmed = { agentViewModel.stopForWorkspaceSwitchIfNeeded() }
+    )
 }

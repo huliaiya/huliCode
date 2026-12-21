@@ -1,5 +1,10 @@
 package com.hulicode.feature.groupchat.presentation
 
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +14,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -30,12 +37,17 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,25 +61,38 @@ import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
 import com.hulicode.core.ui.SettingsRow
+import com.hulicode.core.ui.decodeSampledBitmap
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.groupchat.domain.GroupAgentPalette
 import com.hulicode.feature.groupchat.domain.GroupAgentProfile
+import com.hulicode.feature.groupchat.domain.DefaultUserColor
 import com.hulicode.feature.groupchat.domain.GroupChat
+import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.Edit2
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Trash2
+import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun GroupAvatar(
     avatar: String,
     colorArgb: Int,
     size: Dp = 40.dp,
+    imagePath: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, imagePath) {
+        value = imagePath?.takeIf { it.isNotBlank() }?.let { path ->
+            withContext(Dispatchers.IO) { decodeSampledBitmap(path, 160) }
+        }
+    }
     Box(
         modifier = modifier
             .size(size)
@@ -75,12 +100,54 @@ internal fun GroupAvatar(
             .background(Color(colorArgb).copy(alpha = 0.18f)),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = avatar.ifBlank { "🤖" },
-            fontSize = (size.value * 0.48f).sp,
-            maxLines = 1
-        )
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap!!,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = avatar.ifBlank { "🤖" },
+                fontSize = (size.value * 0.48f).sp,
+                maxLines = 1
+            )
+        }
     }
+}
+
+@Composable
+private fun rememberAvatarImagePicker(onPicked: (String) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val path = withContext(Dispatchers.IO) { savePickedAvatar(context, uri) }
+                if (!path.isNullOrBlank()) onPicked(path)
+            }
+        }
+    }
+    return {
+        launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+}
+
+private fun savePickedAvatar(context: Context, uri: Uri): String? {
+    return runCatching {
+        val dir = File(File(context.filesDir, "group_chat"), "avatars").apply { mkdirs() }
+        val ext = when (context.contentResolver.getType(uri)) {
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            else -> "jpg"
+        }
+        val target = File(dir, "avatar_${UUID.randomUUID()}.$ext")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            target.outputStream().use { output -> input.copyTo(output) }
+        } ?: return@runCatching null
+        target.takeIf { it.length() > 0 }?.absolutePath
+    }.getOrNull()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,6 +165,7 @@ internal fun GroupEditorSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var confirmDelete by remember { mutableStateOf(false) }
+    val pickAvatar = rememberAvatarImagePicker { path -> onGroupChange(group.copy(avatarImagePath = path)) }
     val selectedMembers = group.memberIds.mapNotNull { id -> agents.firstOrNull { it.id == id } }
     val canSave = group.name.isNotBlank() && group.memberIds.isNotEmpty()
 
@@ -132,11 +200,30 @@ internal fun GroupEditorSheet(
                 }
             }
 
-            AppTextField(
-                value = group.avatar,
-                onValueChange = { onGroupChange(group.copy(avatar = it.take(8))) },
-                label = stringResource(R.string.group_chat_group_avatar)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GroupAvatar(group.avatar, group.colorArgb, size = 48.dp, imagePath = group.avatarImagePath)
+                Spacer(Modifier.width(Spacing.sm))
+                Column(modifier = Modifier.weight(1f)) {
+                    AppTextField(
+                        value = group.avatar,
+                        onValueChange = { onGroupChange(group.copy(avatar = it.take(8))) },
+                        label = stringResource(R.string.group_chat_group_avatar)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                        TextButton(onClick = pickAvatar) {
+                            Text(stringResource(R.string.group_chat_avatar_upload))
+                        }
+                        if (!group.avatarImagePath.isNullOrBlank()) {
+                            TextButton(onClick = { onGroupChange(group.copy(avatarImagePath = null)) }) {
+                                Text(stringResource(R.string.group_chat_avatar_clear))
+                            }
+                        }
+                    }
+                }
+            }
             AppTextField(
                 value = group.name,
                 onValueChange = { onGroupChange(group.copy(name = it)) },
@@ -187,7 +274,7 @@ internal fun GroupEditorSheet(
                             onGroupChange(group.copy(memberIds = nextMembers, commanderId = nextCommander))
                         }
                     )
-                    GroupAvatar(agent.avatar, agent.colorArgb, size = 34.dp)
+                    GroupAvatar(agent.avatar, agent.colorArgb, size = 34.dp, imagePath = agent.avatarImagePath)
                     Spacer(Modifier.width(Spacing.sm))
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -310,6 +397,7 @@ internal fun AgentEditorSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val key = initial?.id ?: "new"
     var avatar by remember(key) { mutableStateOf(initial?.avatar ?: "🤖") }
+    var avatarImagePath by remember(key) { mutableStateOf(initial?.avatarImagePath) }
     var name by remember(key) { mutableStateOf(initial?.name ?: "") }
     var description by remember(key) { mutableStateOf(initial?.description ?: "") }
     var prompt by remember(key) { mutableStateOf(initial?.systemPrompt ?: "") }
@@ -321,6 +409,7 @@ internal fun AgentEditorSheet(
     var confirmDelete by remember { mutableStateOf(false) }
     val builtin = initial?.builtin == true
     val canSave = name.isNotBlank()
+    val pickAgentAvatar = rememberAvatarImagePicker { path -> avatarImagePath = path }
     val modelLabel = if (providerId.isBlank() || model.isBlank()) {
         stringResource(R.string.group_chat_agent_model_inherit)
     } else {
@@ -364,6 +453,7 @@ internal fun AgentEditorSheet(
                         )).copy(
                             name = name.trim(),
                             avatar = avatar.trim().ifBlank { "🤖" },
+                            avatarImagePath = avatarImagePath?.takeIf { it.isNotBlank() },
                             colorArgb = colorArgb,
                             description = description.trim(),
                             systemPrompt = prompt.trim(),
@@ -392,14 +482,25 @@ internal fun AgentEditorSheet(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                GroupAvatar(avatar, colorArgb, size = 48.dp)
+                GroupAvatar(avatar, colorArgb, size = 48.dp, imagePath = avatarImagePath)
                 Spacer(Modifier.width(Spacing.sm))
-                AppTextField(
-                    value = avatar,
-                    onValueChange = { avatar = it.take(8) },
-                    label = stringResource(R.string.group_chat_agent_avatar),
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    AppTextField(
+                        value = avatar,
+                        onValueChange = { avatar = it.take(8) },
+                        label = stringResource(R.string.group_chat_agent_avatar)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                        TextButton(onClick = pickAgentAvatar) {
+                            Text(stringResource(R.string.group_chat_avatar_upload))
+                        }
+                        if (!avatarImagePath.isNullOrBlank()) {
+                            TextButton(onClick = { avatarImagePath = null }) {
+                                Text(stringResource(R.string.group_chat_avatar_clear))
+                            }
+                        }
+                    }
+                }
             }
             Row(
                 modifier = Modifier
@@ -729,7 +830,7 @@ internal fun GroupAddMemberSheet(
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        GroupAvatar(agent.avatar, agent.colorArgb, size = 36.dp)
+                        GroupAvatar(agent.avatar, agent.colorArgb, size = 36.dp, imagePath = agent.avatarImagePath)
                         Spacer(Modifier.width(Spacing.sm))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -769,6 +870,106 @@ internal fun GroupAddMemberSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun UserProfileEditorSheet(
+    profile: GroupChatUserProfile,
+    onProfileChange: (GroupChatUserProfile) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val pickAvatar = rememberAvatarImagePicker { path ->
+        onProfileChange(profile.copy(avatarImagePath = path))
+    }
+    val palette = remember { (listOf(DefaultUserColor) + GroupAgentPalette).distinct() }
+    AdaptiveModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.lg)
+                .padding(bottom = Spacing.xl),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.group_chat_user_profile_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onSave) {
+                    Text(stringResource(R.string.common_save))
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GroupAvatar(
+                    avatar = profile.avatar,
+                    colorArgb = profile.colorArgb,
+                    size = 64.dp,
+                    imagePath = profile.avatarImagePath
+                )
+                Spacer(Modifier.width(Spacing.md))
+                Column(modifier = Modifier.weight(1f)) {
+                    AppTextField(
+                        value = profile.avatar,
+                        onValueChange = { onProfileChange(profile.copy(avatar = it.take(8))) },
+                        label = stringResource(R.string.group_chat_user_avatar)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                        TextButton(onClick = pickAvatar) {
+                            Text(stringResource(R.string.group_chat_avatar_upload))
+                        }
+                        if (!profile.avatarImagePath.isNullOrBlank()) {
+                            TextButton(onClick = { onProfileChange(profile.copy(avatarImagePath = null)) }) {
+                                Text(stringResource(R.string.group_chat_avatar_clear))
+                            }
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+            ) {
+                palette.forEach { color ->
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(color))
+                            .border(
+                                width = if (color == profile.colorArgb) 2.dp else 1.dp,
+                                color = if (color == profile.colorArgb) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.outlineVariant,
+                                shape = CircleShape
+                            )
+                            .clickable { onProfileChange(profile.copy(colorArgb = color)) }
+                    )
+                }
+            }
+            AppTextField(
+                value = profile.name,
+                onValueChange = { onProfileChange(profile.copy(name = it.take(40))) },
+                label = stringResource(R.string.group_chat_user_name)
+            )
         }
     }
 }
