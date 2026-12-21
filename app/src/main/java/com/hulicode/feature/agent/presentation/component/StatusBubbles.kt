@@ -16,6 +16,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -716,6 +718,44 @@ internal fun ReasoningBubble(
         if (onExpandedChange != null) onExpandedChange(next) else localExpanded = next
     }
     val latestToggleExpanded by rememberUpdatedState(toggleExpanded)
+    // 思考流式输出时内层窗口贴底跟随；用户手动上滑查看前文后暂停，滑回底部自动恢复。
+    var followLive by remember(scrollState) { mutableStateOf(true) }
+    LaunchedEffect(scrollState, live, expanded) {
+        if (live && expanded) followLive = true
+    }
+    LaunchedEffect(scrollState, live) {
+        if (!live) return@LaunchedEffect
+        scrollState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) followLive = false
+        }
+    }
+    LaunchedEffect(scrollState, live) {
+        if (!live) return@LaunchedEffect
+        snapshotFlow { scrollState.isScrollInProgress to scrollState.canScrollForward }
+            .collect { (scrolling, canScrollForward) ->
+                if (!scrolling && !canScrollForward) followLive = true
+            }
+    }
+    LaunchedEffect(scrollState, expanded, live, followLive) {
+        if (!expanded || !live || !followLive) return@LaunchedEffect
+        var lastHandled: Triple<Int, Int, Int>? = null
+        snapshotFlow {
+            val layout = scrollState.layoutInfo
+            val last = layout.visibleItemsInfo.lastOrNull()
+            Triple(
+                layout.totalItemsCount,
+                last?.index ?: -1,
+                last?.let { it.offset + it.size } ?: -1
+            )
+        }.collect { signature ->
+            if (signature == lastHandled) return@collect
+            val lastIndex = scrollState.layoutInfo.totalItemsCount - 1
+            if (lastIndex >= 0 && scrollState.canScrollForward) {
+                lastHandled = signature
+                scrollState.scrollToItem(lastIndex, Int.MAX_VALUE)
+            }
+        }
+    }
     // 存绝对起始时间戳而非累加
     // 毫秒数，切页返回或气泡滚出视口重挂载后显示的仍是真实时长；起始戳连同已见文本的长度与
     // 指纹一起进 saveable，恢复时文本若不是同一轮的延续（期间已换轮）则重新计时。

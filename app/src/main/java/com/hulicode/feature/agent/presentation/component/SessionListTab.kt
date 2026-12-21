@@ -231,24 +231,28 @@ private fun SessionListContent(state: SessionListTabState) {
                     key = { _, extSession -> "ext-${extSession.id}" },
                     contentType = { _, _ -> "session" }
                 ) { index, extSession ->
+                    val previousPinned = index > 0 && extGroup.sessions[index - 1].isPinned
                     Column(modifier = Modifier.padding(start = Spacing.md)) {
-                        if (index > 0) SettingsDivider()
-                        val extState = state.agentStates[extSession.id]
-                        val isExecuting = extSession.running ||
-                            extState is AgentUIState.Loading ||
-                            extState is AgentUIState.Streaming
-                        ChatSessionRow(
-                            session = ExternalSessionUiMapper.toChatSession(extSession, stringResource(R.string.storage_untitled_session)),
-                            selected = !state.selectionMode && state.currentExternalSessionId == extSession.id,
-                            isExecuting = isExecuting,
-                            awaitingPermission = extSession.id in state.awaitingPermissionSessionIds,
-                            pinned = extSession.isPinned,
-                            selectionMode = false,
-                            checked = false,
-                            onCheckedChange = {},
-                            onClick = { state.onSelectExternalSession(extSession) },
-                            onLongClick = { state.onLongClickExternalSession(extSession) }
-                        )
+                        // 置顶卡片有独立圆角背景，相邻置顶之间不再画分割线，并留出呼吸间距，避免视觉上粘叠。
+                        if (index > 0 && !(extSession.isPinned && previousPinned)) SettingsDivider()
+                        Box(modifier = Modifier.padding(vertical = if (extSession.isPinned) Spacing.xs else 0.dp)) {
+                            val extState = state.agentStates[extSession.id]
+                            val isExecuting = extSession.running ||
+                                extState is AgentUIState.Loading ||
+                                extState is AgentUIState.Streaming
+                            ChatSessionRow(
+                                session = ExternalSessionUiMapper.toChatSession(extSession, stringResource(R.string.storage_untitled_session)),
+                                selected = !state.selectionMode && state.currentExternalSessionId == extSession.id,
+                                isExecuting = isExecuting,
+                                awaitingPermission = extSession.id in state.awaitingPermissionSessionIds,
+                                pinned = extSession.isPinned,
+                                selectionMode = false,
+                                checked = false,
+                                onCheckedChange = {},
+                                onClick = { state.onSelectExternalSession(extSession) },
+                                onLongClick = { state.onLongClickExternalSession(extSession) }
+                            )
+                        }
                     }
                 }
             }
@@ -320,51 +324,55 @@ private fun SessionListContent(state: SessionListTabState) {
                     key = { _, session -> session.id },
                     contentType = { _, _ -> "session" }
                 ) { index, session ->
+                    val previousPinned = index > 0 && group.sessions[index - 1].isPinned
                     Column(modifier = Modifier.padding(start = Spacing.md)) {
-                        if (index > 0) SettingsDivider()
+                        // 置顶卡片有独立圆角背景，相邻置顶之间不再画分割线，并留出呼吸间距，避免视觉上粘叠。
+                        if (index > 0 && !(session.isPinned && previousPinned)) SettingsDivider()
                         val sessionState = state.agentStates[session.id]
                         val isExecuting = sessionState is AgentUIState.Loading || sessionState is AgentUIState.Streaming
                         val subSessions = state.subSessionsByParent[session.id].orEmpty()
                         val expanded = session.id in expandedIds
-                        ChatSessionRow(
-                            session = session,
-                            selected = !state.selectionMode && state.currentExternalSessionId == null && session.id == state.currentSessionId,
-                            isExecuting = isExecuting,
-                            awaitingPermission = session.id in state.awaitingPermissionSessionIds,
-                            pinned = session.isPinned,
-                            selectionMode = state.selectionMode,
-                            checked = session.id in state.selectedSessionIds,
-                            onCheckedChange = { state.onToggleSelectSession(session) },
-                            onClick = {
-                                if (state.selectionMode) {
-                                    state.onToggleSelectSession(session)
-                                } else {
-                                    state.onSelect(session)
-                                }
-                            },
-                            onLongClick = {
-                                if (state.selectionMode) {
-                                    state.onToggleSelectSession(session)
-                                } else {
-                                    state.onLongClick(session)
-                                }
-                            },
-                            trailing = if (subSessions.isEmpty()) null else {
-                                {
-                                    SubAgentExpandToggle(
-                                        expanded = expanded,
-                                        count = subSessions.size,
-                                        onToggle = {
-                                            expandedIds = if (expanded) {
-                                                expandedIds - session.id
-                                            } else {
-                                                expandedIds + session.id
+                        Box(modifier = Modifier.padding(vertical = if (session.isPinned) Spacing.xs else 0.dp)) {
+                            ChatSessionRow(
+                                session = session,
+                                selected = !state.selectionMode && state.currentExternalSessionId == null && session.id == state.currentSessionId,
+                                isExecuting = isExecuting,
+                                awaitingPermission = session.id in state.awaitingPermissionSessionIds,
+                                pinned = session.isPinned,
+                                selectionMode = state.selectionMode,
+                                checked = session.id in state.selectedSessionIds,
+                                onCheckedChange = { state.onToggleSelectSession(session) },
+                                onClick = {
+                                    if (state.selectionMode) {
+                                        state.onToggleSelectSession(session)
+                                    } else {
+                                        state.onSelect(session)
+                                    }
+                                },
+                                onLongClick = {
+                                    if (state.selectionMode) {
+                                        state.onToggleSelectSession(session)
+                                    } else {
+                                        state.onLongClick(session)
+                                    }
+                                },
+                                trailing = if (subSessions.isEmpty()) null else {
+                                    {
+                                        SubAgentExpandToggle(
+                                            expanded = expanded,
+                                            count = subSessions.size,
+                                            onToggle = {
+                                                expandedIds = if (expanded) {
+                                                    expandedIds - session.id
+                                                } else {
+                                                    expandedIds + session.id
+                                                }
                                             }
-                                        }
-                                    )
+                                        )
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                         AnimatedVisibility(
                             visible = expanded,
                             enter = expandVertically(expandFrom = androidx.compose.ui.Alignment.Top) + fadeIn(),
