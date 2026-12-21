@@ -303,7 +303,8 @@ class ImBridgeManager @Inject constructor(
 
     suspend fun connectAccount(accountId: String): Pair<Boolean, String> {
         val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
-        return startAccount(account)
+        val started = startAccount(account)
+        return started.ok to started.message
     }
 
     suspend fun disconnectAccount(accountId: String) {

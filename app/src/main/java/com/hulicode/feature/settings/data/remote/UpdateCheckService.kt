@@ -130,7 +130,7 @@ class UpdateCheckService @Inject constructor(
         }
     }
 
-    private fun fetchReleasesViaApi(): List<ReleaseInfo> {
+    private suspend fun fetchReleasesViaApi(): List<ReleaseInfo> {
         val body = api.getJson("$GITHUB_RELEASES_API?per_page=50")
         val array = runCatching { JsonParser.parseString(body).asJsonArray }.getOrNull()
             ?: throw IOException(context.getString(R.string.about_parse_version_failed))
