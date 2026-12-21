@@ -2,6 +2,7 @@ package com.hulicode.feature.imbridge.runtime
 
 import android.content.Context
 import com.hulicode.R
+import com.hulicode.core.util.FileLogger
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.feature.agent.data.repository.DefaultModelSettingsRepository
 import com.hulicode.feature.agent.data.repository.ModelReasoningEffortRepository
@@ -16,6 +17,7 @@ import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
 import com.hulicode.feature.agent.domain.repository.MessageRepository
 import com.hulicode.feature.agent.domain.session.AgentChatRequest
 import com.hulicode.feature.agent.domain.session.AgentChatRequestBus
+import com.hulicode.feature.agent.domain.session.AgentRunSnapshot
 import com.hulicode.feature.agent.domain.session.AgentRunStateStore
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.tool.PendingToolPermission
@@ -852,6 +854,8 @@ class ImBridgeManager @Inject constructor(
             throw e
         } catch (e: Exception) {
             sendPlain(account, message, "回传失败：${(e.message ?: "").take(300)}")
+        } finally {
+            runStateStore.clearLive(binding.sessionId)
         }
     }
 
@@ -954,6 +958,33 @@ class ImBridgeManager @Inject constructor(
         }
     }
 
+    /** 等本轮真正开始（最多 4 秒）；若已在上一步快速结束则返回最后状态。 */
+    private suspend fun awaitRunStart(sessionId: String, timeoutMs: Long = 4_000L): AgentRunSnapshot? {
+        val current = runStateStore.snapshot(sessionId)
+        if (current?.running == true) return current
+        return withTimeoutOrNull(timeoutMs) {
+            runStateStore.states.map { it[sessionId] }.first { it?.running == true }
+        } ?: runStateStore.snapshot(sessionId)
+    }
+
+    private fun currentOutcome(sessionId: String): ReplyOutcome {
+        val state = runStateStore.snapshot(sessionId)
+        return ReplyOutcome(state?.status ?: "idle", state?.error, timedOut = false)
+    }
+
+    private fun streamFailureText(outcome: ReplyOutcome): String {
+        val detail = outcome.error?.trim()?.take(500).orEmpty()
+        return if (detail.isNotEmpty()) "本轮执行失败：$detail" else "本轮执行失败"
+    }
+
+    private fun errorReplyText(messages: List<AgentMessageRecord>, outcome: ReplyOutcome): String {
+        val trace = collectTrace(messages)
+        return buildString {
+            append(streamFailureText(outcome))
+            if (trace.isNotBlank()) append("\n\n").append(trace)
+        }
+    }
+
     private fun collectAssistantText(messages: List<AgentMessageRecord>): String =
         messages.filter { it.role == MessageRole.ASSISTANT && !it.isCompactionMarker && !it.isContextSummary }
             .mapNotNull { it.content.trim().takeIf(String::isNotEmpty) }
@@ -1029,8 +1060,8 @@ class ImBridgeManager @Inject constructor(
         val messages = listMessagesAfter(sessionId, startCursor)
         var lastTimestamp = messages.maxOfOrNull { it.timestamp } ?: 0L
         if (outcome.status == "error") {
-            val detail = outcome.error?.let { "：${it.take(300)}" } ?: ""
-            sendPlain(account, message, "本轮执行失败$detail")
+            val failure = errorReplyText(messages, outcome)
+            emitText(account, message, failure, config.maxChunkChars, isFinal = true)
             return ReplyResult(lastTimestamp)
         }
         if (outcome.status == "cancelled") {
@@ -1065,8 +1096,8 @@ class ImBridgeManager @Inject constructor(
         val messages = listMessagesAfter(sessionId, startCursor)
         var lastTimestamp = messages.maxOfOrNull { it.timestamp } ?: 0L
         if (outcome.status == "error") {
-            val detail = outcome.error?.let { "：${it.take(300)}" } ?: ""
-            sendPlain(account, message, "本轮执行失败$detail")
+            val failure = errorReplyText(messages, outcome)
+            emitText(account, message, failure, config.maxChunkChars, isFinal = true)
             return ReplyResult(lastTimestamp)
         }
         if (outcome.status == "cancelled") {
@@ -1091,69 +1122,126 @@ class ImBridgeManager @Inject constructor(
     }
 
     private suspend fun replyStream(account: ChannelAccount, message: IncomingMessage, sessionId: String, startCursor: Long): ReplyResult {
-        var sentChars = 0
-        var sentChunks = 0
-        val interval = config.streamIntervalMs.coerceAtLeast(800).toLong()
-        val forceChars = (config.streamMinChars * 3).coerceAtLeast(200)
-        while (true) {
-            delay(interval)
-            val state = runStateStore.snapshot(sessionId)
-            if (state?.running != true) break
-            val updated = flushStreamChunk(
-                account, message, sessionId, startCursor, force = false, forceChars, sentChars, sentChunks
-            )
-            sentChars = updated.first
-            sentChunks = updated.second
+        val tracker = BridgeStreamTracker()
+        val initial = awaitRunStart(sessionId)
+        if (initial?.running == true) {
+            val interval = config.streamIntervalMs.coerceIn(800, 1500).toLong()
+            while (true) {
+                delay(interval)
+                flushStreamProgress(account, message, sessionId, startCursor, tracker)
+                if (runStateStore.snapshot(sessionId)?.running != true) break
+            }
         }
-        val finalFlush = flushStreamChunk(
-            account, message, sessionId, startCursor, force = true, forceChars, sentChars, sentChunks
-        )
-        sentChars = finalFlush.first
-        sentChunks = finalFlush.second
+        flushStreamProgress(account, message, sessionId, startCursor, tracker)
         val finalMessages = listMessagesAfter(sessionId, startCursor)
-        var finalTimestamp = finalMessages.maxOfOrNull { it.timestamp } ?: 0L
+        val outcome = currentOutcome(sessionId)
         val attachments = collectRunAttachments(finalMessages)
-        if (sentChunks == 0) {
-            val collected = collectWithRetry(sessionId, startCursor)
-            val messagesForReply = collected.first.ifEmpty { finalMessages }
-            finalTimestamp = messagesForReply.maxOfOrNull { it.timestamp } ?: finalTimestamp
-            val text = collectAssistantText(messagesForReply)
-            val trace = collectTrace(messagesForReply)
-            val combined = listOf(trace, text).filter { it.isNotBlank() }.joinToString("\n\n")
-            if (combined.isNotEmpty()) {
-                emitText(account, message, combined, config.maxChunkChars, isFinal = true, reserveMessages = attachments.size)
-            } else if (attachments.isNotEmpty()) sendPlain(account, message, "已发送 ${attachments.size} 个文件", isFinal = true)
-            else sendPlain(account, message, "本轮没有文本输出", isFinal = true)
-        } else {
-            val trace = collectTrace(finalMessages)
-            if (trace.isNotBlank()) {
-                emitText(account, message, trace, config.maxChunkChars, isFinal = attachments.isEmpty(), reserveMessages = attachments.size)
+        when {
+            outcome.status == "error" -> {
+                val failure = if (tracker.sentAnything) {
+                    streamFailureText(outcome)
+                } else {
+                    errorReplyText(finalMessages, outcome)
+                }
+                sendStreamingText(account, message, failure, isFinal = attachments.isEmpty())
+            }
+            outcome.status == "cancelled" -> {
+                sendStreamingText(account, message, "本轮已停止", isFinal = attachments.isEmpty())
+            }
+            !tracker.sentAnything -> {
+                val collected = collectWithRetry(sessionId, startCursor)
+                val messagesForReply = collected.first.ifEmpty { finalMessages }
+                val update = tracker.collect(messagesForReply, runStateStore.liveSnapshot(sessionId))
+                if (update != null) {
+                    sendStreamingText(account, message, update, isFinal = attachments.isEmpty())
+                } else {
+                    val text = collectAssistantText(messagesForReply)
+                    val trace = collectTrace(messagesForReply)
+                    val combined = listOf(trace, text).filter { it.isNotBlank() }.joinToString("\n\n")
+                    if (combined.isNotEmpty()) {
+                        sendStreamingText(account, message, combined, isFinal = attachments.isEmpty())
+                    } else if (attachments.isNotEmpty()) {
+                        sendStreamingText(account, message, "已发送 ${attachments.size} 个文件", isFinal = true)
+                    } else {
+                        sendStreamingText(account, message, "本轮没有文本输出", isFinal = true)
+                    }
+                }
+            }
+            !tracker.sentAssistantText -> {
+                // 最后一条助手消息可能晚于 running=false 落库，补一次读取避免只有思考/工具没有最终结论。
+                val collected = collectWithRetry(sessionId, startCursor)
+                val messagesForReply = collected.first.ifEmpty { finalMessages }
+                val update = tracker.collect(messagesForReply, null)
+                if (update != null) {
+                    sendStreamingText(account, message, update, isFinal = attachments.isEmpty())
+                }
             }
         }
         if (attachments.isNotEmpty()) sendRunAttachments(account, message, attachments)
-        return ReplyResult(finalTimestamp)
+        val lastTimestamp = finalMessages.maxOfOrNull { it.timestamp } ?: 0L
+        return ReplyResult(lastTimestamp)
     }
 
-    private suspend fun flushStreamChunk(
+    private suspend fun flushStreamProgress(
         account: ChannelAccount,
         message: IncomingMessage,
         sessionId: String,
         startCursor: Long,
-        force: Boolean,
-        forceChars: Int,
-        sentChars: Int,
-        sentChunks: Int
-    ): Pair<Int, Int> {
-        val full = collectAssistantText(listMessagesAfter(sessionId, startCursor))
-        if (full.length <= sentChars) return sentChars to sentChunks
-        val pending = full.substring(sentChars)
-        if (pending.isBlank()) return sentChars to sentChunks
-        val ready = if (force) pending else cutAtBoundary(pending, 1).ifEmpty {
-            if (pending.length >= forceChars) pending else ""
+        tracker: BridgeStreamTracker
+    ) {
+        val messages = listMessagesAfter(sessionId, startCursor)
+        val live = runStateStore.liveSnapshot(sessionId)
+        val update = tracker.collect(messages, live) ?: return
+        sendStreamingText(account, message, update, isFinal = false)
+    }
+
+    private suspend fun sendStreamingText(
+        account: ChannelAccount,
+        message: IncomingMessage,
+        text: String,
+        isFinal: Boolean
+    ) {
+        val plain = toPlainText(text)
+        if (plain.isBlank()) return
+        val chunks = splitForIm(plain, config.maxChunkChars)
+        chunks.forEachIndexed { index, chunk ->
+            sendStreamPlain(account, message, chunk, isFinal && index == chunks.lastIndex)
         }
-        if (ready.isBlank()) return sentChars to sentChunks
-        val chunks = emitText(account, message, ready.trim(), config.maxChunkChars)
-        return (sentChars + ready.length) to (sentChunks + chunks)
+    }
+
+    /** STREAM 模式发送：QQ 被动回复额度保留最后一条用于最终结论，其余额度耗尽后尝试主动发送。 */
+    private suspend fun sendStreamPlain(
+        account: ChannelAccount,
+        message: IncomingMessage,
+        text: String,
+        isFinal: Boolean
+    ): Boolean {
+        if (account.kind == ChannelKind.WEIXIN) {
+            val channel = weixinChannels[account.id] ?: throw IOException("${account.label} 通道未连接")
+            channel.sendText(message.userId, text)
+            return true
+        }
+        val channel = qqChannels[account.id] ?: throw IOException("${account.label} 通道未连接")
+        val msgId = message.messageId?.takeIf { it.isNotBlank() }
+        if (msgId != null) {
+            val key = "${account.id}\u0000$msgId"
+            if (replyCountByMsg.size > 200) replyCountByMsg.clear()
+            val used = replyCountByMsg[key] ?: 0
+            val passiveLimit = if (isFinal) 4 else 3
+            if (used < passiveLimit) {
+                val body = if (isFinal && used == 3) {
+                    "$text\n\n（已达单条消息的回复上限，如需继续请再发一条消息）"
+                } else {
+                    text
+                }
+                replyCountByMsg[key] = used + 1
+                channel.sendText(message.userId, body, msgId)
+                return true
+            }
+        }
+        return runCatching { channel.sendText(message.userId, text) }
+            .onFailure { FileLogger.w(TAG, "桥接流式主动发送失败", it) }
+            .isSuccess
     }
 
     private suspend fun sendPlain(
@@ -1692,27 +1780,31 @@ class ImBridgeManager @Inject constructor(
             .filter { it.role == MessageRole.TOOL && !it.toolName.isNullOrBlank() && !it.isCompactionMarker && !it.isContextSummary }
             .map { record ->
                 val name = record.toolName.orEmpty()
-                val status = if (record.isError) "失败" else "完成"
-                val args = record.toolArgs?.let(::previewToolArgs)
-                "· $name（$status）${if (args != null) " $args" else ""}"
+                val pending = record.content.startsWith(SessionUseCase.PENDING_TOOL_MARKER) ||
+                    record.content.startsWith(SessionUseCase.LEGACY_PENDING_TOOL_MARKER)
+                val status = when {
+                    pending -> "执行中"
+                    record.isError -> "失败"
+                    else -> "完成"
+                }
+                val args = record.toolArgs?.let(::bridgePreviewToolArgs)
+                val error = if (!pending && record.isError) bridgeToolErrorPreview(record.content) else null
+                val head = "· $name（$status）${if (args != null) " $args" else ""}"
+                if (error != null) "$head\n  错误：$error" else head
             }
             .toList()
         val parts = buildList {
             if (reasoning.isNotBlank()) add("【深度思考】\n${truncateTrace(reasoning, 2000)}")
             if (tools.isNotEmpty()) {
-                val lines = tools.take(20).joinToString("\n")
-                val more = if (tools.size > 20) "\n… 其余 ${tools.size - 20} 次调用省略" else ""
+                val failed = tools.filter { it.contains("（失败）") }
+                val shown = if (tools.size <= 20) tools else (failed + tools.filterNot { it in failed }).take(20)
+                val lines = shown.joinToString("\n")
+                val more = if (tools.size > shown.size) "\n… 其余 ${tools.size - shown.size} 次调用省略" else ""
                 add("【工具调用】\n$lines$more")
             }
         }
         if (parts.isEmpty()) return ""
         return truncateTrace(parts.joinToString("\n\n"), TRACE_MAX_CHARS)
-    }
-
-    private fun previewToolArgs(raw: String): String? {
-        val cleaned = raw.replace(Regex("\\s+"), " ").trim()
-        if (cleaned.isEmpty()) return null
-        return if (cleaned.length > 120) cleaned.take(120) + "…" else cleaned
     }
 
     private fun truncateTrace(text: String, maxChars: Int): String =
@@ -1889,6 +1981,7 @@ class ImBridgeManager @Inject constructor(
     }
 
     private companion object {
+        const val TAG = "ImBridgeManager"
         const val MAX_BRIDGE_ATTACHMENTS = 10
         const val TRACE_MAX_CHARS = 3500
         const val GROUP_TARGET_PREFIX = "group:"

@@ -138,7 +138,7 @@ class AgentRunManager @Inject constructor(
     /** 各会话的待执行请求；准入与消费时机见 [processNextInQueue]。 */
     val queuedRequests: StateFlow<Map<String, List<QueuedRequest>>> = requestQueue.requests
 
-    private val stream = RunStreamState(context)
+    private val stream = RunStreamState(context, agentRunStateStore)
 
     val agentStates: StateFlow<Map<String, AgentUIState>> = stream.agentStates
 
@@ -1021,8 +1021,8 @@ class AgentRunManager @Inject constructor(
                     return@synchronized false
                 }
                 if (isSubSession) subAgentEventBus.release(sessionId)
-                stream.finishRun(sessionId, runToken, System.currentTimeMillis())
                 stream.resetTurnState(sessionId)
+                stream.finishRun(sessionId, runToken, System.currentTimeMillis())
 
                 val finishState = stream.stateOf(sessionId)
                 val finishStatus = when {
@@ -1173,10 +1173,10 @@ class AgentRunManager @Inject constructor(
                         }
                         own
                     }
+                    stream.resetTurnState(externalSessionId)
                     if (isOwnJob) {
                         stream.finishRun(externalSessionId, runToken, System.currentTimeMillis())
                     }
-                    stream.resetTurnState(externalSessionId)
 
                     val finishState = stream.stateOf(externalSessionId)
                     val finishStatus = when {

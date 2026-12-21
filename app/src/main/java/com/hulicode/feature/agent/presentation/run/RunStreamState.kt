@@ -2,6 +2,9 @@ package com.hulicode.feature.agent.presentation.run
 
 import android.content.Context
 import com.hulicode.R
+import com.hulicode.feature.agent.domain.session.AgentRunLiveSnapshot
+import com.hulicode.feature.agent.domain.session.AgentRunLiveTool
+import com.hulicode.feature.agent.domain.session.AgentRunStateStore
 import com.hulicode.feature.agent.domain.workflow.AgentEvent
 import com.hulicode.feature.agent.presentation.AgentUIState
 import com.hulicode.feature.agent.presentation.KeySwitchState
@@ -27,7 +30,10 @@ data class ReasoningDurationEvent(val messageId: String, val durationMs: Long)
  * 运行中的 UI 内存态：顶层 agent 状态、运行中/准备中的工具、压缩、重试、切 Key、排队提示、上下文用量、
  * 流式助手消息与思考耗时事件。只做状态转移，不落库；落库由各轮次的事件收集器与 [AgentRunManager] 负责。
  */
-internal class RunStreamState(private val context: Context) {
+internal class RunStreamState(
+    private val context: Context,
+    private val runStateStore: AgentRunStateStore
+) {
     private val streamingAssistantStore = StreamingAssistantStore()
 
     val streamingAssistants: StateFlow<Map<String, StreamingAssistantMessage>> = streamingAssistantStore.messages
@@ -92,14 +98,17 @@ internal class RunStreamState(private val context: Context) {
 
     fun clearStreamingAssistant(sessionId: String) {
         streamingAssistantStore.clear(sessionId)
+        publishLive(sessionId)
     }
 
     fun clearStreamingSession(sessionId: String) {
         streamingAssistantStore.clearSession(sessionId)
+        publishLive(sessionId)
     }
 
     fun clearAllStreaming() {
         streamingAssistantStore.clearAll()
+        runStateStore.clearAllLive()
     }
 
     fun settlePartialAssistant(
@@ -107,8 +116,11 @@ internal class RunStreamState(private val context: Context) {
         stoppedText: String,
         stoppedAt: Long,
         hasRunningTools: Boolean
-    ): StreamingAssistantMessage? =
-        streamingAssistantStore.settlePartial(sessionId, stoppedText, stoppedAt, hasRunningTools)
+    ): StreamingAssistantMessage? {
+        val settled = streamingAssistantStore.settlePartial(sessionId, stoppedText, stoppedAt, hasRunningTools)
+        publishLive(sessionId)
+        return settled
+    }
 
     fun markAssistantPersisted(sessionId: String, messageId: String, content: String, reasoning: String) {
         streamingAssistantStore.markPersisted(sessionId, messageId, content, reasoning)
@@ -120,6 +132,7 @@ internal class RunStreamState(private val context: Context) {
         transform: (StreamingAssistantMessage) -> StreamingAssistantMessage
     ) {
         streamingAssistantStore.update(sessionId, messageId, transform)
+        publishLive(sessionId)
     }
 
     /** 仅当该消息仍是当前流式消息时更新，不会凭空创建。 */
@@ -129,6 +142,7 @@ internal class RunStreamState(private val context: Context) {
         transform: (StreamingAssistantMessage) -> StreamingAssistantMessage
     ) {
         streamingAssistantStore.updateIfPresent(sessionId, messageId, transform)
+        publishLive(sessionId)
     }
 
     fun setState(sessionId: String, state: AgentUIState) {
@@ -170,6 +184,7 @@ internal class RunStreamState(private val context: Context) {
             if (sessionTools?.get(msgId) == tool) return@update all
             all + (sessionId to ((sessionTools ?: emptyMap()) + (msgId to tool)))
         }
+        publishLive(sessionId)
     }
 
     fun removeRunningTool(sessionId: String, msgId: String) {
@@ -178,6 +193,7 @@ internal class RunStreamState(private val context: Context) {
             val updated = sessionTools - msgId
             if (updated.isEmpty()) all - sessionId else all + (sessionId to updated)
         }
+        publishLive(sessionId)
     }
 
     fun setPreparingTool(sessionId: String, toolName: String?) {
@@ -188,6 +204,7 @@ internal class RunStreamState(private val context: Context) {
                 else -> current
             }
         }
+        publishLive(sessionId)
     }
 
     fun setCompacting(sessionId: String, compacting: Boolean) {
@@ -272,20 +289,22 @@ internal class RunStreamState(private val context: Context) {
     /** 一轮结束：清掉只在本轮内有意义的瞬时提示与工具占位。 */
     fun resetTurnState(sessionId: String) {
         _runningTools.update { it - sessionId }
-        setPreparingTool(sessionId, null)
+        _preparingTools.update { it - sessionId }
         setCompacting(sessionId, false)
         setRetryState(sessionId, null)
         setRequestQueueState(sessionId, null)
         setKeySwitchState(sessionId, null)
+        publishLive(sessionId)
     }
 
     /** 用户点停：与 [resetTurnState] 相同，但排队提示留到 job 真正退出时再清。 */
     fun resetStoppedTurn(sessionId: String) {
         _runningTools.update { it - sessionId }
-        setPreparingTool(sessionId, null)
+        _preparingTools.update { it - sessionId }
         setCompacting(sessionId, false)
         setRetryState(sessionId, null)
         setKeySwitchState(sessionId, null)
+        publishLive(sessionId)
     }
 
     /** 回滚代码前清空该会话的运行态展示。 */
@@ -297,6 +316,7 @@ internal class RunStreamState(private val context: Context) {
         clearUsage(sessionId)
         clearCompactionFailure(sessionId)
         setRetryState(sessionId, null)
+        runStateStore.clearLive(sessionId)
     }
 
     fun clearSession(sessionId: String) {
@@ -305,6 +325,7 @@ internal class RunStreamState(private val context: Context) {
         _agentStates.update { it - sessionId }
         _runningTools.update { it - sessionId }
         _retryStates.update { it - sessionId }
+        runStateStore.clearLive(sessionId)
     }
 
     /** 停止全部会话：状态归 Idle、流式内容与工具占位清空。 */
@@ -313,6 +334,28 @@ internal class RunStreamState(private val context: Context) {
         clearAllStreaming()
         _runningTools.value = emptyMap()
         _retryStates.value = emptyMap()
+    }
+
+    private fun publishLive(sessionId: String) {
+        val assistant = streamingAssistants.value[sessionId]
+        val tools = _runningTools.value[sessionId].orEmpty().values.map { tool ->
+            AgentRunLiveTool(
+                messageId = tool.messageId,
+                toolName = tool.toolName,
+                toolArgs = tool.toolArgs,
+                output = tool.text
+            )
+        }
+        runStateStore.updateLive(
+            sessionId,
+            AgentRunLiveSnapshot(
+                messageId = assistant?.messageId,
+                content = assistant?.content.orEmpty(),
+                reasoning = assistant?.reasoning.orEmpty(),
+                preparingTool = _preparingTools.value[sessionId],
+                runningTools = tools
+            )
+        )
     }
 }
 

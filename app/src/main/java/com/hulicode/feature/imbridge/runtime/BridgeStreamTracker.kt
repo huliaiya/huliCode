@@ -1,0 +1,151 @@
+package com.hulicode.feature.imbridge.runtime
+
+import com.hulicode.feature.agent.domain.model.AgentMessageRecord
+import com.hulicode.feature.agent.domain.model.MessageRole
+import com.hulicode.feature.agent.domain.session.AgentRunLiveSnapshot
+import com.hulicode.feature.agent.domain.session.SessionUseCase
+
+internal fun bridgePreviewToolArgs(raw: String): String? {
+    val cleaned = raw.replace(Regex("\\s+"), " ").trim()
+    if (cleaned.isEmpty()) return null
+    return if (cleaned.length > 120) cleaned.take(120) + "…" else cleaned
+}
+
+internal fun bridgeToolErrorPreview(raw: String): String? {
+    val cleaned = raw.replace(Regex("\\s+"), " ").trim()
+    if (cleaned.isEmpty()) return null
+    return if (cleaned.length > 300) cleaned.take(300) + "…" else cleaned
+}
+
+private fun formatToolLine(
+    name: String,
+    args: String,
+    status: String,
+    error: String? = null
+): String {
+    val argsText = bridgePreviewToolArgs(args)?.let { " $it" }.orEmpty()
+    val head = "· $name（$status）$argsText"
+    return if (error.isNullOrBlank()) head else "$head\n  错误：$error"
+}
+
+/**
+ * 桥接流式进度跟踪器：把落库消息与 AgentRunStateStore 的实时快照合并成增量文本。
+ *
+ * 同一助手消息的正文/思考按字符位置增量发送；工具按 messageId 只在状态变化时发送
+ * （准备中 / 执行中 / 完成 / 失败+错误摘要），避免每轮轮询重复推送。
+ */
+internal class BridgeStreamTracker {
+    private val sentAssistantChars = mutableMapOf<String, Int>()
+    private val sentReasoningChars = mutableMapOf<String, Int>()
+    private val sentToolLines = mutableMapOf<String, String>()
+    private var preparingTool: String? = null
+
+    var sentAnything: Boolean = false
+        private set
+    var sentAssistantText: Boolean = false
+        private set
+
+    fun collect(messages: List<AgentMessageRecord>, live: AgentRunLiveSnapshot?): String? {
+        val reasoningParts = mutableListOf<String>()
+        val toolEvents = mutableListOf<String>()
+        val assistantParts = StringBuilder()
+
+        fun consumeAssistantDelta(id: String, text: String): String {
+            if (text.isEmpty()) return ""
+            val sent = sentAssistantChars[id] ?: 0
+            if (text.length <= sent) return ""
+            sentAssistantChars[id] = text.length
+            return text.substring(sent)
+        }
+
+        fun consumeReasoningDelta(id: String, text: String): String {
+            if (text.isEmpty()) return ""
+            val sent = sentReasoningChars[id] ?: 0
+            if (text.length <= sent) return ""
+            sentReasoningChars[id] = text.length
+            val delta = text.substring(sent)
+            return if (delta.isBlank()) "" else delta
+        }
+
+        fun processAssistant(id: String, content: String, reasoning: String) {
+            val reasoningDelta = consumeReasoningDelta(id, reasoning)
+            if (reasoningDelta.isNotBlank()) reasoningParts += reasoningDelta
+            val contentDelta = consumeAssistantDelta(id, content)
+            if (contentDelta.isNotBlank()) {
+                assistantParts.append(contentDelta)
+                sentAssistantText = true
+            }
+        }
+
+        fun processTool(id: String, name: String, args: String, status: String, error: String?) {
+            val line = formatToolLine(name, args, status, error)
+            if (sentToolLines[id] == line) return
+            sentToolLines[id] = line
+            toolEvents += line
+        }
+
+        for (message in messages) {
+            if (message.isCompactionMarker || message.isContextSummary) continue
+            when (message.role) {
+                MessageRole.ASSISTANT -> processAssistant(
+                    id = message.id,
+                    content = message.content,
+                    reasoning = message.reasoning.orEmpty()
+                )
+                MessageRole.TOOL -> {
+                    val name = message.toolName?.takeIf { it.isNotBlank() } ?: continue
+                    val pending = message.content.startsWith(SessionUseCase.PENDING_TOOL_MARKER) ||
+                        message.content.startsWith(SessionUseCase.LEGACY_PENDING_TOOL_MARKER)
+                    val status = when {
+                        pending -> "执行中"
+                        message.isError -> "失败"
+                        else -> "完成"
+                    }
+                    val error = if (!pending && message.isError) {
+                        bridgeToolErrorPreview(message.content)
+                    } else null
+                    processTool(
+                        id = message.id,
+                        name = name,
+                        args = message.toolArgs.orEmpty(),
+                        status = status,
+                        error = error
+                    )
+                }
+                else -> Unit
+            }
+        }
+
+        if (live != null) {
+            val liveId = live.messageId?.takeIf { it.isNotBlank() } ?: "live"
+            processAssistant(liveId, live.content, live.reasoning)
+            val nextPreparing = live.preparingTool?.takeIf { it.isNotBlank() }
+            if (nextPreparing != preparingTool) {
+                preparingTool = nextPreparing
+                if (nextPreparing != null) {
+                    toolEvents += "· $nextPreparing（准备中）"
+                }
+            }
+            live.runningTools.forEach { tool ->
+                processTool(
+                    id = tool.messageId,
+                    name = tool.toolName,
+                    args = tool.toolArgs,
+                    status = "执行中",
+                    error = null
+                )
+            }
+        } else {
+            preparingTool = null
+        }
+
+        if (reasoningParts.isEmpty() && toolEvents.isEmpty() && assistantParts.isEmpty()) return null
+        sentAnything = true
+        val blocks = buildList {
+            if (reasoningParts.isNotEmpty()) add("【深度思考】\n" + reasoningParts.joinToString("\n"))
+            if (toolEvents.isNotEmpty()) add("【工具调用】\n" + toolEvents.joinToString("\n"))
+            if (assistantParts.isNotEmpty()) add(assistantParts.toString())
+        }
+        return blocks.joinToString("\n\n")
+    }
+}

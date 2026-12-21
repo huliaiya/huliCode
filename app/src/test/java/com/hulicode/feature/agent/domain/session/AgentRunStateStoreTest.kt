@@ -42,4 +42,20 @@ class AgentRunStateStoreTest {
     fun awaitIdleReturnsNullForUnknownSession() = runTest {
         assertNull(AgentRunStateStore().awaitIdle("missing", 1_000))
     }
+
+    @Test
+    fun liveSnapshotIsKeptAfterFinishAndClearedOnNextStart() {
+        val store = AgentRunStateStore()
+        store.started("session-1")
+        store.updateLive(
+            "session-1",
+            AgentRunLiveSnapshot(messageId = "a1", content = "partial", reasoning = "thinking")
+        )
+        store.finished("session-1", "error", "boom")
+
+        assertEquals("thinking", store.liveSnapshot("session-1")?.reasoning)
+
+        store.started("session-1")
+        assertNull(store.liveSnapshot("session-1"))
+    }
 }
