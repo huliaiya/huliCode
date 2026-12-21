@@ -661,6 +661,7 @@ private fun GroupChatInputBar(
             .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
         verticalArrangement = Arrangement.spacedBy(Spacing.xs)
     ) {
+        val mentionAllLabel = stringResource(R.string.group_chat_mention_all)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -669,8 +670,8 @@ private fun GroupChatInputBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             MentionChip(
-                text = "@${stringResource(R.string.group_chat_mention_all)}",
-                onClick = { onMention(stringResource(R.string.group_chat_mention_all)) }
+                text = "@$mentionAllLabel",
+                onClick = { onMention(mentionAllLabel) }
             )
             members.forEach { member ->
                 MentionChip(
