@@ -47,7 +47,7 @@ class ImBridgeTextTest {
         val chunks = splitForIm(text, 200)
         assertTrue(chunks.isNotEmpty())
         assertTrue(chunks.all { it.length <= 200 })
-        assertEquals(text.replace("\n", "").length, chunks.joinToString("").length)
+        assertEquals(text, chunks.joinToString("\n"))
         assertEquals("第一句。", cutAtBoundary("第一句。第二句。", 1))
     }
 
