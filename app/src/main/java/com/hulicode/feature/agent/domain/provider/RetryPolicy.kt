@@ -247,8 +247,15 @@ fun isRetriableConversationError(t: Throwable): Boolean {
     if (t is CancellationException) return false
     if (isContextOverflowError(t)) return false
     if (t is ThinkingSignatureInvalidException) return false
+    if (t is StreamApiException && t.code?.lowercase() in NON_RETRYABLE_LOCAL_SIZE_CODES) return false
     return true
 }
+
+// 本地请求/响应体积保护属于确定性失败，原样重试只会重复失败。
+private val NON_RETRYABLE_LOCAL_SIZE_CODES = setOf(
+    "request_too_large",
+    "response_too_large"
+)
 
 /**
  * 对应 opencode 的 isTransientError，并兼容 Android 的网络异常类型。

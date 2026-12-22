@@ -432,5 +432,9 @@ class RetryPolicyTest {
             "InvalidParameter",
             "Input exceeds the context limit (1048568 tokens). Please shorten the input."
         )))
+        assertEquals(false, isRetriableConversationError(StreamApiException(
+            "request_too_large",
+            "request body exceeds limit"
+        )))
     }
 }
