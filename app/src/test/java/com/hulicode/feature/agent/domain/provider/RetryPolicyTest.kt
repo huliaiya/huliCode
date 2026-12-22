@@ -411,4 +411,26 @@ class RetryPolicyTest {
         assertNull(IOException().toRetryErrorInfo().statusCode)
         assertNull(StreamApiException("server_is_overloaded", "m").toRetryErrorInfo().statusCode)
     }
+
+    @Test
+    fun retryStaircase_retries_error_codes_beyond_network_errors() = runTest {
+        var attempts = 0
+        try {
+            retryStaircase<Unit>(
+                maxRetries = 2,
+                backoff = RetryBackoff(baseDelayMs = 0L, maxDelayMs = 0L)
+            ) {
+                attempts++
+                throw IllegalStateException("HTTP 400 invalid_request_error")
+            }
+            org.junit.Assert.fail("Expected IllegalStateException")
+        } catch (_: IllegalStateException) {
+            assertEquals(3, attempts)
+        }
+        assertEquals(true, isRetriableConversationError(IllegalStateException("HTTP 400 bad request")))
+        assertEquals(false, isRetriableConversationError(StreamApiException(
+            "InvalidParameter",
+            "Input exceeds the context limit (1048568 tokens). Please shorten the input."
+        )))
+    }
 }

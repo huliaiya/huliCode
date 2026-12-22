@@ -147,6 +147,19 @@ class GroupChatEngine @Inject constructor(
                 val commander = if (member.id == group.commanderId) "（指挥官）" else ""
                 appendLine("- ${member.name}$commander：${member.description.ifBlank { "群成员" }}")
             }
+            if (group.announcement.isNotBlank()) {
+                appendLine()
+                appendLine("群公告（所有成员必须优先阅读并遵守）：")
+                appendLine(group.announcement.take(4000))
+            }
+            if (group.files.isNotEmpty()) {
+                appendLine()
+                appendLine("群文件（可只读查看）：")
+                group.files.takeLast(50).forEach { file ->
+                    val path = file.containerPath.ifBlank { file.path }
+                    appendLine("- ${file.name}：$path")
+                }
+            }
             appendLine()
             appendLine("群聊协作规则：")
             appendLine("- 所有成员共享同一份群聊记录，你能看到用户和其他成员的发言。")

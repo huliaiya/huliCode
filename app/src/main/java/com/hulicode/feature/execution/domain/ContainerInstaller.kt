@@ -110,6 +110,24 @@ class ContainerInstaller @Inject constructor(
         }
 
         /**
+         * 从 assets 提取内置技能到 ~/.hulicode/skills/；已存在的技能目录不覆盖，保留用户修改。
+         */
+        fun extractSkills(context: Context) {
+            val destRoot = File(File(context.filesDir, "hulicode"), "skills")
+            runCatching {
+                val entries = context.assets.list("skills") ?: return@runCatching
+                for (entry in entries) {
+                    val destDir = File(destRoot, entry)
+                    if (!destDir.exists()) {
+                        extractAssetsRecursive(context, "skills/$entry", destDir)
+                    }
+                }
+            }.onFailure {
+                FileLogger.w(TAG, "提取内置技能失败: ${it.message}", it)
+            }
+        }
+
+        /**
          * 从 assets 提取内置脚本（如面板 demo_balance.py）到 ~/.hulicode/scripts/。
          * 若文件已存在则不覆盖，以保留用户的修改。
          */

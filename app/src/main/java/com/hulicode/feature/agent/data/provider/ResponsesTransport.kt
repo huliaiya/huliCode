@@ -14,6 +14,7 @@ import com.hulicode.feature.agent.domain.provider.currentKeyId
 import com.hulicode.feature.agent.domain.provider.enrichWithHttpErrorBody
 import com.hulicode.feature.agent.domain.provider.launchStreamIdleWatchdog
 import com.hulicode.feature.agent.domain.provider.retryDelayMillis
+import com.hulicode.feature.agent.domain.provider.isRetriableConversationError
 import com.hulicode.feature.agent.domain.provider.retryStaircase
 import com.hulicode.feature.agent.domain.provider.streamWithStaircaseRetry
 import com.hulicode.feature.agent.domain.provider.switchKeyOnFailure
@@ -366,16 +367,15 @@ private suspend fun ProducerScope<AIStreamChunk>.openResponsesSocket(
             throw e
         } catch (e: Exception) {
             connection.cancel()
+            if (!isRetriableConversationError(e)) throw e
             if (e is WebSocketHandshakeException) {
                 val switched = adapter.switchKeyOnFailure(e, triedKeys)
                 if (switched != null) {
                     send(AIStreamChunk.KeySwitched(switched.newIndex, switched.total))
                     continue
                 }
-                if (e.statusCode !in setOf(408, 429, 500, 502, 503, 504) || attempt >= adapter.maxNetworkRetries) throw e
-            } else if (attempt >= adapter.maxNetworkRetries || e !is IOException) {
-                throw e
             }
+            if (attempt >= adapter.maxNetworkRetries) throw e
             send(AIStreamChunk.Retrying(attempt + 1, adapter.maxNetworkRetries, e.toRetryErrorInfo()))
             delay(retryDelayMillis(attempt, e, adapter.retryBackoff))
             attempt++

@@ -1,6 +1,8 @@
 package com.hulicode.feature.groupchat.presentation
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hulicode.R
@@ -10,6 +12,7 @@ import com.hulicode.feature.agent.domain.skill.SkillRepository
 import com.hulicode.feature.groupchat.data.GroupChatRepository
 import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupChat
+import com.hulicode.feature.groupchat.domain.GroupChatFile
 import com.hulicode.feature.groupchat.domain.GroupChatCoordinator
 import com.hulicode.feature.groupchat.domain.GroupChatMessage
 import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
@@ -18,6 +21,7 @@ import com.hulicode.feature.groupchat.domain.LOCAL_USER_SENDER_ID
 import com.hulicode.feature.groupchat.domain.GroupMessageRole
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -236,6 +240,92 @@ class GroupChatViewModel @Inject constructor(
         }
     }
 
+    fun updateGroupAnnouncement(groupId: String, announcement: String, onDone: () -> Unit = {}) {
+        if (_busy.value) {
+            _message.value = context.getString(R.string.group_chat_busy)
+            return
+        }
+        _busy.value = true
+        runJob = viewModelScope.launch {
+            try {
+                coordinator.updateAnnouncement(
+                    groupId = groupId,
+                    announcement = announcement,
+                    onStreaming = { agent, content, reasoning, activity ->
+                        _streaming.update { current ->
+                            current + (agent.id to GroupAgentStreamingState(
+                                agentId = agent.id,
+                                name = agent.name,
+                                avatar = agent.avatar,
+                                avatarImagePath = agent.avatarImagePath,
+                                colorArgb = agent.colorArgb,
+                                content = content,
+                                reasoning = reasoning,
+                                activity = activity
+                            ))
+                        }
+                    },
+                    onStreamingEnd = { agentId -> _streaming.update { it - agentId } }
+                )
+                onDone()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _message.value = e.message ?: context.getString(R.string.group_chat_send_failed)
+            } finally {
+                _streaming.value = emptyMap()
+                _busy.value = false
+            }
+        }
+    }
+
+    fun importGroupFiles(groupId: String, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val uploader = snapshot.value.userProfile.name.ifBlank { context.getString(R.string.group_chat_you) }
+            val saved = withContext(Dispatchers.IO) {
+                uris.mapNotNull { uri -> saveGroupFile(groupId, uri, uploader) }
+            }
+            if (saved.isNotEmpty()) repository.addFiles(groupId, saved)
+            if (saved.size < uris.size) _message.value = context.getString(R.string.group_chat_file_upload_failed)
+        }
+    }
+
+    private fun saveGroupFile(groupId: String, uri: Uri, uploader: String): GroupChatFile? {
+        val resolver = context.contentResolver
+        val displayName = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "file"
+        val safeName = displayName.replace(Regex("[\\/:*?\"<>|]"), "_").take(80).ifBlank { "file" }
+        val dir = repository.groupFilesDir(groupId).apply { mkdirs() }
+        val target = File(dir, "${UUID.randomUUID().toString().take(8)}_$safeName")
+        val copied = runCatching {
+            resolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            } ?: return@runCatching -1L
+        }.getOrDefault(-1L)
+        if (copied <= 0L || copied > MAX_GROUP_FILE_BYTES) {
+            runCatching { target.delete() }
+            return null
+        }
+        return GroupChatFile(
+            id = UUID.randomUUID().toString(),
+            name = displayName.take(120),
+            path = target.absolutePath,
+            containerPath = "~/.hulicode/group_chat_files/$groupId/${target.name}",
+            size = copied,
+            mimeType = resolver.getType(uri).orEmpty(),
+            uploadedBy = uploader,
+            uploadedAt = System.currentTimeMillis()
+        )
+    }
+
+    fun removeGroupFile(groupId: String, fileId: String) {
+        viewModelScope.launch { repository.removeFile(groupId, fileId) }
+    }
+
     fun sendMessage() {
         val text = _inputText.value.trim()
         if (text.isEmpty() || _busy.value) return
@@ -285,5 +375,9 @@ class GroupChatViewModel @Inject constructor(
 
     fun stop() {
         runJob?.cancel()
+    }
+
+    private companion object {
+        const val MAX_GROUP_FILE_BYTES = 100L * 1024 * 1024
     }
 }

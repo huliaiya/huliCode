@@ -31,7 +31,10 @@ import com.hulicode.feature.agent.domain.tool.question.QuestionItem
 import com.hulicode.feature.agent.domain.tool.question.SingleAnswer
 import com.hulicode.feature.agent.domain.tool.question.UserQuestionAnswer
 import com.hulicode.feature.groupchat.data.GroupChatRepository
+import com.hulicode.feature.groupchat.domain.GroupChat
 import com.hulicode.feature.groupchat.domain.GroupChatCoordinator
+import com.hulicode.feature.groupchat.domain.GroupChatFile
+import com.hulicode.feature.groupchat.domain.GroupChatMessage
 import dagger.Lazy
 import com.hulicode.feature.groupchat.domain.GroupMessageRole
 import com.hulicode.feature.imbridge.data.QqBindClient
@@ -79,6 +82,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -128,6 +132,7 @@ class ImBridgeManager @Inject constructor(
     private val qqBinds = ConcurrentHashMap<String, QrFlowState>()
     private val loginJobs = ConcurrentHashMap<String, Job>()
     private val replyLocks = ConcurrentHashMap<String, Mutex>()
+    private val groupRunJobs = ConcurrentHashMap<String, Job>()
     private val replyCountByMsg = ConcurrentHashMap<String, Int>()
     private val notified = ConcurrentHashMap.newKeySet<String>()
     private val initMutex = Mutex()
@@ -779,10 +784,26 @@ class ImBridgeManager @Inject constructor(
         val peerId = makePeerId(account.kind, account.id, message.userId)
         var promptText = message.text
         if (message.attachments.isNotEmpty()) {
+            val senderLabel = "${account.label} · ${message.userId.takeLast(6)}"
+            val preBinding = resolveBinding(account, peerId)
+            val uploadTargetGroup = preBinding?.sessionId
+                ?.takeIf { target -> isGroupTarget(target) }
+                ?.let { target -> loadGroup(groupIdFromTarget(target)) }
             val saved = mutableListOf<Triple<String, AttachmentKind, String>>()
+            val uploadedGroupFiles = mutableListOf<GroupChatFile>()
             for (attachment in message.attachments) {
-                val savedItem = saveAttachment(attachment)
+                val savedItem = if (uploadTargetGroup != null) {
+                    saveGroupAttachment(uploadTargetGroup.id, attachment, senderLabel)?.let { file ->
+                        uploadedGroupFiles += file
+                        Triple(file.containerPath, attachment.kind, attachment.name.ifBlank { file.name })
+                    }
+                } else {
+                    saveAttachment(attachment)
+                }
                 if (savedItem != null) saved += savedItem
+            }
+            if (uploadTargetGroup != null && uploadedGroupFiles.isNotEmpty()) {
+                groupChatRepository.addFiles(uploadTargetGroup.id, uploadedGroupFiles)
             }
             if (saved.isEmpty()) {
                 sendPlain(account, message, "附件没能下载下来，可能是链接已过期，重新发一次试试。")
@@ -823,6 +844,96 @@ class ImBridgeManager @Inject constructor(
             null
         }
     }
+
+    private suspend fun saveGroupAttachment(
+        groupId: String,
+        attachment: com.hulicode.feature.imbridge.domain.InboundAttachment,
+        uploader: String
+    ): GroupChatFile? {
+        return try {
+            val bytes = attachment.bytes ?: attachment.url?.let { downloadBytes(it) } ?: return null
+            if (bytes.isEmpty() || bytes.size > MAX_GROUP_FILE_BYTES) return null
+            val safeName = safeAttachmentName(attachment.name)
+            val dir = groupChatRepository.groupFilesDir(groupId).apply { mkdirs() }
+            val target = File(dir, "${UUID.randomUUID().toString().take(8)}_$safeName")
+            target.outputStream().use { it.write(bytes) }
+            GroupChatFile(
+                id = UUID.randomUUID().toString(),
+                name = attachment.name.ifBlank { safeName }.take(120),
+                path = target.absolutePath,
+                containerPath = "~/.hulicode/group_chat_files/$groupId/${target.name}",
+                size = bytes.size.toLong(),
+                mimeType = when (attachment.kind) {
+                    AttachmentKind.IMAGE -> "image/*"
+                    AttachmentKind.VIDEO -> "video/*"
+                    AttachmentKind.FILE -> ""
+                },
+                uploadedBy = uploader,
+                uploadedAt = System.currentTimeMillis()
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun loadGroup(groupId: String): GroupChat? {
+        groupChatRepository.ensureLoaded()
+        return groupChatRepository.snapshot.value.groups.firstOrNull { it.id == groupId }
+    }
+
+    private suspend fun boundGroup(
+        account: ChannelAccount,
+        peerId: String,
+        message: IncomingMessage
+    ): GroupChat? {
+        val binding = resolveBinding(account, peerId)
+        if (binding == null) {
+            sendPlain(account, message, "当前没有绑定会话，先发条消息或 /bind 绑定群聊。")
+            return null
+        }
+        if (!isGroupTarget(binding.sessionId)) {
+            sendPlain(account, message, "此指令仅支持群聊绑定，当前绑定的是普通会话。")
+            return null
+        }
+        val group = loadGroup(groupIdFromTarget(binding.sessionId))
+        if (group == null) {
+            sendPlain(account, message, "绑定的群聊不存在，可能已被删除。")
+        }
+        return group
+    }
+
+    private fun groupMessageOutgoing(groupMessage: GroupChatMessage): String = when (groupMessage.role) {
+        GroupMessageRole.AGENT -> "${groupMessage.senderName}：${groupMessage.content}"
+        GroupMessageRole.SYSTEM -> groupMessage.content
+        GroupMessageRole.USER -> ""
+    }
+
+    private suspend fun sendGroupMessage(
+        account: ChannelAccount,
+        message: IncomingMessage,
+        groupMessage: GroupChatMessage
+    ) {
+        val outgoing = groupMessageOutgoing(groupMessage)
+        if (outgoing.isNotBlank()) {
+            runCatching { sendGroupReply(account, message, outgoing) }
+        }
+    }
+
+    private fun formatGroupFileSize(size: Long): String = when {
+        size >= 1024L * 1024 * 1024 -> String.format(
+            java.util.Locale.US, "%.1f GB", size / (1024.0 * 1024 * 1024)
+        )
+        size >= 1024L * 1024 -> String.format(
+            java.util.Locale.US, "%.1f MB", size / (1024.0 * 1024)
+        )
+        size >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", size / 1024.0)
+        else -> "$size B"
+    }
+
+    private fun formatGroupTime(timestamp: Long): String =
+        if (timestamp <= 0L) "" else java.text.SimpleDateFormat(
+            "MM-dd HH:mm", java.util.Locale.getDefault()
+        ).format(java.util.Date(timestamp))
 
     private suspend fun downloadBytes(url: String): ByteArray {
         val response = httpClient.newCall(Request.Builder().url(url).get().build()).await()
@@ -876,24 +987,23 @@ class ImBridgeManager @Inject constructor(
         val senderName = "${account.label} · ${message.userId.takeLast(6)}"
         try {
             lock.withLock {
-                groupChatCoordinator.get().processUserMessage(
-                    groupId = groupId,
-                    text = text,
-                    senderName = senderName,
-                    forceCommander = true,
-                    onMessage = { groupMessage ->
-                        val outgoing = when (groupMessage.role) {
-                            GroupMessageRole.AGENT -> "${groupMessage.senderName}：${groupMessage.content}"
-                            GroupMessageRole.SYSTEM -> groupMessage.content
-                            GroupMessageRole.USER -> ""
+                val job = currentCoroutineContext()[Job]
+                if (job != null) groupRunJobs[groupId] = job
+                try {
+                    groupChatCoordinator.get().processUserMessage(
+                        groupId = groupId,
+                        text = text,
+                        senderName = senderName,
+                        forceCommander = true,
+                        onMessage = { groupMessage ->
+                            sendGroupMessage(account, message, groupMessage)
                         }
-                        if (outgoing.isNotBlank()) {
-                            runCatching { sendGroupReply(account, message, outgoing) }
-                        }
-                    }
-                )
-                val latest = store.loadBindings()[binding.peerId] ?: binding
-                store.saveBinding(latest.copy(cursor = System.currentTimeMillis()))
+                    )
+                    val latest = store.loadBindings()[binding.peerId] ?: binding
+                    store.saveBinding(latest.copy(cursor = System.currentTimeMillis()))
+                } finally {
+                    if (job != null && groupRunJobs[groupId] === job) groupRunJobs.remove(groupId)
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -1348,11 +1458,12 @@ class ImBridgeManager @Inject constructor(
                 if (arg.isBlank()) {
                     val lines = mutableListOf("账号：${account.label}（${account.externalId.ifBlank { "未绑定凭证" }}）")
                     if (account.sessionId.isNotBlank()) {
-                        lines += "固定会话：${account.sessionTitle.ifBlank { account.sessionId }}"
-                        lines += "这个账号收到的所有消息都进这个会话。用 /bind off 取消。"
+                        val fixedLabel = if (isGroupTarget(account.sessionId)) "固定群聊" else "固定会话"
+                        lines += "$fixedLabel：${account.sessionTitle.ifBlank { account.sessionId }}"
+                        lines += "这个账号收到的所有消息都进这个${if (isGroupTarget(account.sessionId)) "群聊" else "会话"}。用 /bind off 取消。"
                     } else {
                         lines += "固定会话：未设置（按联系人各自建会话）"
-                        lines += "用 /bind <序号> 把账号固定到 /list 里的某个会话。"
+                        lines += "用 /bind <序号> 把账号固定到 /list 里的某个会话或群聊。"
                     }
                     sendPlain(account, message, lines.joinToString("\n"))
                     return true
@@ -1418,6 +1529,82 @@ class ImBridgeManager @Inject constructor(
                 if (!result.first) sendPlain(account, message, "发送失败：${result.second}")
                 return true
             }
+            "/announce" -> {
+                val group = boundGroup(account, peerId, message) ?: return true
+                if (arg.isBlank()) {
+                    val body = group.announcement.trim().ifBlank { "当前群聊没有群公告。" }
+                    sendGroupReply(
+                        account, message,
+                        listOf("群公告：", body, "", "用法：/announce <内容> 发布或修改，/announce clear 清空。").joinToString("\n")
+                    )
+                    return true
+                }
+                val clear = arg.equals("clear", true) || arg == "清空" || arg == "删除" || arg == "取消"
+                val value = if (clear) "" else arg.take(4000)
+                groupChatCoordinator.get().updateAnnouncement(
+                    groupId = group.id,
+                    announcement = value,
+                    onMessage = { groupMessage -> sendGroupMessage(account, message, groupMessage) }
+                )
+                return true
+            }
+            "/files" -> {
+                val group = boundGroup(account, peerId, message) ?: return true
+                val lines = mutableListOf("群文件（${group.files.size}）：")
+                if (group.files.isEmpty()) {
+                    lines += "暂无群文件，直接发送文件到本聊天即可上传。"
+                } else {
+                    group.files.take(30).forEachIndexed { index, file ->
+                        val uploader = file.uploadedBy.trim().takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+                        val time = formatGroupTime(file.uploadedAt).takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+                        lines += "${index + 1}. ${file.name}（${formatGroupFileSize(file.size)}$uploader$time）"
+                    }
+                    if (group.files.size > 30) lines += "… 其余 ${group.files.size - 30} 个文件已省略"
+                }
+                lines += ""
+                lines += "用法：/file <序号> 发送文件，/rmfile <序号> 删除文件。"
+                sendGroupReply(account, message, lines.joinToString("\n"))
+                return true
+            }
+            "/file" -> {
+                val group = boundGroup(account, peerId, message) ?: return true
+                val index = arg.toIntOrNull()
+                if (index == null || index < 1) {
+                    sendPlain(account, message, "用法：/file <序号>，序号来自 /files")
+                    return true
+                }
+                val file = group.files.getOrNull(index - 1)
+                if (file == null) {
+                    sendPlain(account, message, "序号超出范围，当前共 ${group.files.size} 个群文件。")
+                    return true
+                }
+                val result = sendAttachmentToPeer(
+                    account = account,
+                    message = message,
+                    rawPath = file.containerPath,
+                    displayName = file.name,
+                    mimeType = file.mimeType.takeIf { it.isNotBlank() },
+                    fallbackLocalPath = file.path
+                )
+                if (!result.first) sendPlain(account, message, "发送失败：${result.second.take(200)}")
+                return true
+            }
+            "/rmfile" -> {
+                val group = boundGroup(account, peerId, message) ?: return true
+                val index = arg.toIntOrNull()
+                if (index == null || index < 1) {
+                    sendPlain(account, message, "用法：/rmfile <序号>，序号来自 /files")
+                    return true
+                }
+                val file = group.files.getOrNull(index - 1)
+                if (file == null) {
+                    sendPlain(account, message, "序号超出范围，当前共 ${group.files.size} 个群文件。")
+                    return true
+                }
+                groupChatRepository.removeFile(group.id, file.id)
+                sendPlain(account, message, "已删除群文件：${file.name}")
+                return true
+            }
             "/plan", "/build" -> {
                 val binding = resolveBinding(account, peerId)
                 if (binding == null) {
@@ -1458,7 +1645,15 @@ class ImBridgeManager @Inject constructor(
                     return true
                 }
                 if (isGroupTarget(binding.sessionId)) {
-                    sendPlain(account, message, "当前绑定的是群聊，请在群聊界面停止正在进行的回复。")
+                    val groupId = groupIdFromTarget(binding.sessionId)
+                    val job = groupRunJobs[groupId]
+                    if (job != null && job.isActive) {
+                        job.cancel()
+                        groupRunJobs.remove(groupId)
+                        sendPlain(account, message, "已请求停止群聊当前回复。")
+                    } else {
+                        sendPlain(account, message, "群聊当前没有正在执行的回复。")
+                    }
                     return true
                 }
                 val accepted = requestBus.isAttached && requestBus.submit(AgentChatRequest.Stop(binding.sessionId))
@@ -1483,10 +1678,21 @@ class ImBridgeManager @Inject constructor(
                     val members = group.memberIds.mapNotNull { id -> snap.agents.firstOrNull { it.id == id }?.name }
                     val commander = snap.agents.firstOrNull { it.id == group.commanderId }?.name.orEmpty()
                     val mode = config.replyMode
+                    val announcement = group.announcement.trim().let { text ->
+                        when {
+                            text.isEmpty() -> "无"
+                            text.length > 200 -> text.take(200) + "…"
+                            else -> text
+                        }
+                    }
+                    val running = groupRunJobs[group.id]?.isActive == true
                     val lines = listOf(
                         "群聊：${group.name}",
+                        "状态：${if (running) "执行中" else "空闲"}",
                         "成员：${members.joinToString("、").ifEmpty { "无" }}",
                         "指挥官：${commander.ifBlank { "未指定" }}",
+                        "群公告：$announcement",
+                        "群文件：${group.files.size} 个",
                         "",
                         "回复模式：QQ=${mode.qq.name.lowercase()}，微信=${mode.weixin.name.lowercase()}"
                     )
@@ -1985,6 +2191,7 @@ class ImBridgeManager @Inject constructor(
         const val MAX_BRIDGE_ATTACHMENTS = 10
         const val TRACE_MAX_CHARS = 3500
         const val GROUP_TARGET_PREFIX = "group:"
+        const val MAX_GROUP_FILE_BYTES = 100L * 1024 * 1024
         val COMMAND_ALIASES = mapOf(
             "/新对话" to "/new",
             "/新建" to "/new",
@@ -1999,6 +2206,15 @@ class ImBridgeManager @Inject constructor(
             "/批准" to "/approve",
             "/调整" to "/refine",
             "/模式" to "/mode",
+            "/公告" to "/announce",
+            "/群公告" to "/announce",
+            "/文件" to "/files",
+            "/群文件" to "/files",
+            "/取文件" to "/file",
+            "/获取文件" to "/file",
+            "/下载文件" to "/file",
+            "/删文件" to "/rmfile",
+            "/删除文件" to "/rmfile",
             "/绑定" to "/bind",
             "/解绑" to "/unbind",
             "/帮助" to "/help"
@@ -2011,13 +2227,18 @@ class ImBridgeManager @Inject constructor(
             "/use <序号> → 绑定到已有会话或群聊（也认 /用）",
             "/bind [序号] → 把账号固定到这个会话或群聊，或查看绑定状态（也认 /绑定）",
             "/unbind → 解除当前绑定（也认 /解绑）",
-            "/stop → 停止当前会话正在执行的一轮（也认 /中断）",
+            "/stop → 停止当前会话或群聊正在执行的一轮（也认 /中断）",
             "/status → 查看运行状态与待审批（也认 /状态）",
             "/allow [序号] / /deny [序号] → 处理工具审批（也认 /允许 /拒绝）",
             "/answer <序号[:内容]> → 回答 AI 的提问（也认 /回答）",
             "/approve / /refine → 批准或让 AI 调整执行计划",
             "/mode → 查看或切换回复模式（complete / stream / summary）",
             "/send <路径> → 把工作区里的文件发回聊天",
+            "/announce [内容|clear] → 查看、发布或清空群公告（群聊绑定，也认 /公告）",
+            "/files → 查看群文件列表（群聊绑定，也认 /文件）",
+            "/file <序号> → 把指定群文件发回聊天（也认 /取文件）",
+            "/rmfile <序号> → 删除指定群文件（也认 /删文件）",
+            "绑定群聊时直接发送文件 → 自动加入群文件",
             "/plan / /build → 切换执行模式",
             "/compress → 压缩当前会话上下文",
             "/help → 显示本说明（也认 /帮助）"

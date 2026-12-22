@@ -23,7 +23,20 @@ data class GroupAgentProfile(
     val updatedAt: Long = 0L
 )
 
-/** 一个 AI 群聊：成员列表 + 指挥官；消息按 groupId 单独保存。 */
+/** 群文件：保存到 App 配置目录，群内所有智能体可按 [containerPath] 只读访问。 */
+@Serializable
+data class GroupChatFile(
+    val id: String,
+    val name: String,
+    val path: String,
+    val containerPath: String = "",
+    val size: Long = 0L,
+    val mimeType: String = "",
+    val uploadedBy: String = "",
+    val uploadedAt: Long = 0L
+)
+
+/** 一个 AI 群聊：成员列表 + 指挥官 + 群公告 + 群文件；消息按 groupId 单独保存。 */
 @Serializable
 data class GroupChat(
     val id: String,
@@ -35,6 +48,9 @@ data class GroupChat(
     val colorArgb: Int = DefaultGroupColor,
     val commanderId: String = "",
     val memberIds: List<String> = emptyList(),
+    val announcement: String = "",
+    val announcementUpdatedAt: Long = 0L,
+    val files: List<GroupChatFile> = emptyList(),
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L
 )

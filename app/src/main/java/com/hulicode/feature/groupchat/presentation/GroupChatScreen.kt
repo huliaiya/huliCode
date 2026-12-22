@@ -1,7 +1,11 @@
 package com.hulicode.feature.groupchat.presentation
 
+import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.R
@@ -57,6 +62,7 @@ import com.hulicode.core.ui.MarkdownContent
 import com.hulicode.core.ui.MarkdownRenderCache
 import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupChat
+import com.hulicode.feature.groupchat.domain.GroupChatFile
 import com.hulicode.feature.groupchat.domain.GroupChatMessage
 import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
 import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
@@ -66,9 +72,11 @@ import compose.icons.FeatherIcons
 import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.ArrowUp
 import compose.icons.feathericons.Edit2
+import compose.icons.feathericons.Folder
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Settings
 import compose.icons.feathericons.Square
+import java.io.File
 import java.util.UUID
 
 @Composable
@@ -100,6 +108,15 @@ internal fun GroupChatScreen(
     var showAddMemberSheet by remember { mutableStateOf(false) }
     var showAgentEditor by remember { mutableStateOf(false) }
     var agentToEdit by remember { mutableStateOf<GroupAgentProfile?>(null) }
+    var showAnnouncementSheet by remember { mutableStateOf(false) }
+    var announcementDraft by remember { mutableStateOf("") }
+    var showGroupFilesSheet by remember { mutableStateOf(false) }
+    var pendingFileUploadGroupId by remember { mutableStateOf<String?>(null) }
+    val groupFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val groupId = pendingFileUploadGroupId
+        pendingFileUploadGroupId = null
+        if (groupId != null && uris.isNotEmpty()) viewModel.importGroupFiles(groupId, uris)
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refreshSkills()
@@ -137,6 +154,13 @@ internal fun GroupChatScreen(
                             Icon(
                                 imageVector = FeatherIcons.Plus,
                                 contentDescription = stringResource(R.string.group_chat_add_member),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { showGroupFilesSheet = true }) {
+                            Icon(
+                                imageVector = FeatherIcons.Folder,
+                                contentDescription = stringResource(R.string.group_chat_files_title),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -186,8 +210,9 @@ internal fun GroupChatScreen(
                     onCreateGroup = { editingGroup = newGroupDraft(snapshot) }
                 )
             } else {
+                val group = selectedGroup
                 GroupChatConversation(
-                    group = selectedGroup,
+                    group = group,
                     snapshot = snapshot,
                     streaming = streaming.values.toList(),
                     busy = busy,
@@ -195,7 +220,12 @@ internal fun GroupChatScreen(
                     onInputChange = viewModel::updateInput,
                     onMention = viewModel::appendMention,
                     onSend = viewModel::sendMessage,
-                    onStop = viewModel::stop
+                    onStop = viewModel::stop,
+                    onEditAnnouncement = {
+                        announcementDraft = group.announcement
+                        showAnnouncementSheet = true
+                    },
+                    onOpenFiles = { showGroupFilesSheet = true }
                 )
             }
         }
@@ -243,6 +273,42 @@ internal fun GroupChatScreen(
                 viewModel.saveUserProfile(profile) { editingUserProfile = null }
             }
         )
+    }
+
+    if (showAnnouncementSheet) {
+        selectedGroup?.let { group ->
+            GroupAnnouncementSheet(
+                announcement = announcementDraft,
+                onAnnouncementChange = { announcementDraft = it },
+                onDismiss = { showAnnouncementSheet = false },
+                onSave = {
+                    viewModel.updateGroupAnnouncement(group.id, announcementDraft) {
+                        showAnnouncementSheet = false
+                    }
+                },
+                onClear = {
+                    viewModel.updateGroupAnnouncement(group.id, "") {
+                        showAnnouncementSheet = false
+                    }
+                }
+            )
+        }
+    }
+
+    if (showGroupFilesSheet) {
+        selectedGroup?.let { group ->
+            GroupFilesSheet(
+                group = group,
+                files = group.files,
+                onUpload = {
+                    pendingFileUploadGroupId = group.id
+                    groupFilePicker.launch(arrayOf("*/*"))
+                },
+                onOpen = { file -> openGroupFile(context, file) },
+                onDelete = { file -> viewModel.removeGroupFile(group.id, file.id) },
+                onDismiss = { showGroupFilesSheet = false }
+            )
+        }
     }
 
     if (showAddMemberSheet) {
@@ -480,7 +546,9 @@ private fun GroupChatConversation(
     onInputChange: (String) -> Unit,
     onMention: (String) -> Unit,
     onSend: () -> Unit,
-    onStop: () -> Unit
+    onStop: () -> Unit,
+    onEditAnnouncement: () -> Unit,
+    onOpenFiles: () -> Unit
 ) {
     val messages = snapshot.messages[group.id].orEmpty()
     val members = group.memberIds.mapNotNull { id -> snapshot.agents.firstOrNull { it.id == id } }
@@ -497,6 +565,11 @@ private fun GroupChatConversation(
             .fillMaxSize()
             .imePadding()
     ) {
+        GroupChatInfoPanel(
+            group = group,
+            onEditAnnouncement = onEditAnnouncement,
+            onOpenFiles = onOpenFiles
+        )
         if (messages.isEmpty() && streaming.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
@@ -535,6 +608,120 @@ private fun GroupChatConversation(
             onSend = onSend,
             onStop = onStop
         )
+    }
+}
+
+@Composable
+private fun GroupChatInfoPanel(
+    group: GroupChat,
+    onEditAnnouncement: () -> Unit,
+    onOpenFiles: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                onClick = onEditAnnouncement,
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = FeatherIcons.Edit2,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(Spacing.xs))
+                    Text(
+                        text = stringResource(R.string.group_chat_announcement_title),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+            Surface(
+                onClick = onOpenFiles,
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = FeatherIcons.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(Spacing.xs))
+                    Text(
+                        text = stringResource(R.string.group_chat_files_count, group.files.size),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+        if (group.announcement.isNotBlank()) {
+            Surface(
+                onClick = onEditAnnouncement,
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm)
+                ) {
+                    Text(
+                        text = stringResource(R.string.group_chat_announcement_title),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.padding(top = 2.dp))
+                    Text(
+                        text = group.announcement,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun openGroupFile(context: Context, file: GroupChatFile) {
+    val local = File(file.path)
+    if (!local.isFile) {
+        Toast.makeText(context, context.getString(R.string.chat_open_file_missing), Toast.LENGTH_SHORT).show()
+        return
+    }
+    val uri = runCatching {
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", local)
+    }.getOrNull()
+    if (uri == null) {
+        Toast.makeText(context, context.getString(R.string.chat_open_file_unshareable), Toast.LENGTH_SHORT).show()
+        return
+    }
+    val intent = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(uri, file.mimeType.ifBlank { "*/*" })
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    runCatching { context.startActivity(intent) }.onFailure {
+        Toast.makeText(context, context.getString(R.string.chat_open_file_no_app), Toast.LENGTH_SHORT).show()
     }
 }
 

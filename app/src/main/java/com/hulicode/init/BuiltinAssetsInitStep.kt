@@ -25,5 +25,9 @@ class BuiltinAssetsInitStep(private val appScope: CoroutineScope) : AppInitStep 
         appScope.launch {
             ContainerInstaller.extractAgents(app)
         }
+        // 启动即释放内置技能（软件控制）到 ~/.hulicode/skills/；已存在不覆盖，保留用户修改。
+        appScope.launch {
+            ContainerInstaller.extractSkills(app)
+        }
     }
 }

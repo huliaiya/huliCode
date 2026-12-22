@@ -5,6 +5,7 @@ import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupChat
+import com.hulicode.feature.groupchat.domain.GroupChatFile
 import com.hulicode.feature.groupchat.domain.GroupChatMessage
 import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
 import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
@@ -36,6 +37,8 @@ class GroupChatRepository @Inject constructor(
         const val TAG = "GroupChatRepository"
         const val DIR_NAME = "group_chat"
         const val FILE_NAME = "state.json"
+        const val MAX_ANNOUNCEMENT_CHARS = 4000
+        const val FILES_DIR_NAME = "group_chat_files"
     }
 
     private val json = Json {
@@ -139,6 +142,58 @@ class GroupChatRepository @Inject constructor(
         group
     }
 
+    suspend fun updateAnnouncement(groupId: String, announcement: String): GroupChat? = ensureLoadedAndLock {
+        val now = System.currentTimeMillis()
+        val current = _snapshot.value
+        val existing = current.groups.firstOrNull { it.id == groupId } ?: return@ensureLoadedAndLock null
+        val updated = existing.copy(
+            announcement = announcement.trim().take(MAX_ANNOUNCEMENT_CHARS),
+            announcementUpdatedAt = now,
+            updatedAt = now
+        )
+        val next = current.copy(groups = current.groups.map { if (it.id == groupId) updated else it })
+        _snapshot.value = next
+        persistLocked(next)
+        updated
+    }
+
+    suspend fun addFiles(groupId: String, files: List<GroupChatFile>): GroupChat? = ensureLoadedAndLock {
+        if (files.isEmpty()) return@ensureLoadedAndLock _snapshot.value.groups.firstOrNull { it.id == groupId }
+        val now = System.currentTimeMillis()
+        val current = _snapshot.value
+        val existing = current.groups.firstOrNull { it.id == groupId } ?: return@ensureLoadedAndLock null
+        val knownIds = existing.files.mapTo(HashSet()) { it.id }
+        val merged = existing.files + files.filter { knownIds.add(it.id) }
+        val updated = existing.copy(files = merged, updatedAt = now)
+        val next = current.copy(groups = current.groups.map { if (it.id == groupId) updated else it })
+        _snapshot.value = next
+        persistLocked(next)
+        updated
+    }
+
+    suspend fun removeFile(groupId: String, fileId: String): GroupChat? = ensureLoadedAndLock {
+        val now = System.currentTimeMillis()
+        val current = _snapshot.value
+        val existing = current.groups.firstOrNull { it.id == groupId } ?: return@ensureLoadedAndLock null
+        val target = existing.files.firstOrNull { it.id == fileId } ?: return@ensureLoadedAndLock existing
+        val updated = existing.copy(
+            files = existing.files.filterNot { it.id == fileId },
+            updatedAt = now
+        )
+        val next = current.copy(groups = current.groups.map { if (it.id == groupId) updated else it })
+        _snapshot.value = next
+        persistLocked(next)
+        runCatching {
+            val root = groupFilesDir(groupId).canonicalFile
+            val file = File(target.path).canonicalFile
+            if (file.path.startsWith(root.path + File.separator)) file.delete()
+        }
+        updated
+    }
+
+    fun groupFilesDir(groupId: String): File =
+        File(File(File(context.filesDir, "hulicode"), FILES_DIR_NAME), groupId)
+
     suspend fun deleteGroup(id: String) = ensureLoadedAndLock {
         val current = _snapshot.value
         if (current.groups.none { it.id == id }) return@ensureLoadedAndLock
@@ -148,6 +203,7 @@ class GroupChatRepository @Inject constructor(
         )
         _snapshot.value = next
         persistLocked(next)
+        runCatching { groupFilesDir(id).deleteRecursively() }
     }
 
     suspend fun saveUserProfile(input: GroupChatUserProfile): GroupChatUserProfile = ensureLoadedAndLock {

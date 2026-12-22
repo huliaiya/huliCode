@@ -240,6 +240,17 @@ private val NON_RETRYABLE_STREAM_CODES = setOf(
 )
 
 /**
+ * 对话请求重试判定：除取消、上下文超限（交给上层压缩恢复）与 thinking 签名错误（交给上层清理后重发）外，
+ * 所有错误码都按用户配置的重试次数重试，不再只限于网络错误。
+ */
+fun isRetriableConversationError(t: Throwable): Boolean {
+    if (t is CancellationException) return false
+    if (isContextOverflowError(t)) return false
+    if (t is ThinkingSignatureInvalidException) return false
+    return true
+}
+
+/**
  * 对应 opencode 的 isTransientError，并兼容 Android 的网络异常类型。
  *
  * 除传统的 IOException 判定外，还支持 HTTP 状态码感知：
@@ -480,13 +491,12 @@ suspend fun <T> retryStaircase(
             throw e
         } catch (e: Throwable) {
             coroutineContext.ensureActive()
+            if (!isRetriableConversationError(e)) throw e
             if (!isRetriableNetworkError(e)) {
                 if (onKeyFailure?.invoke(e, true) == true) {
                     attempt = 0
                     continue
                 }
-                // 无 Key 可切（单 Key）时的限流退避重试：429 是瞬时限流，等待后重试优于直接失败
-                if (!isRateLimitError(e)) throw e
             }
             if (attempt >= maxRetries) throw e
             val wait = retryDelayMillis(attempt, e, backoff)
@@ -530,13 +540,12 @@ suspend fun streamWithStaircaseRetry(
             throw e
         } catch (e: Throwable) {
             coroutineContext.ensureActive()
+            if (!isRetriableConversationError(e)) throw e
             if (!isRetriableNetworkError(e)) {
                 if (onKeyFailure?.invoke(e, !receivedContent) == true) {
                     attempt = 0
                     continue
                 }
-                // 限流且尚未吐字、又无 Key 可切（单 Key）→ 退避重试；已吐字不重发，保持原行为
-                if (!(isRateLimitError(e) && !receivedContent)) throw e
             }
             if (attempt >= maxRetries) throw e
             val wait = retryDelayMillis(attempt, e, backoff)

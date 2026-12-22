@@ -11,6 +11,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -82,6 +84,60 @@ class GroupChatCoordinator @Inject constructor(
         }
     }
 
+    /** 更新群公告并写入群聊记录；公告非空时让所有成员依次阅读并回复确认。 */
+    suspend fun updateAnnouncement(
+        groupId: String,
+        announcement: String,
+        onStreaming: (GroupAgentProfile, String, String, String?) -> Unit = { _, _, _, _ -> },
+        onStreamingEnd: (String) -> Unit = {},
+        onMessage: suspend (GroupChatMessage) -> Unit = {}
+    ) {
+        val clean = announcement.trim().take(4000)
+        val lock = groupLocks.getOrPut(groupId) { Mutex() }
+        lock.withLock {
+            val snap = repository.snapshot.value
+            val group = snap.groups.firstOrNull { it.id == groupId } ?: return@withLock
+            val updated = repository.updateAnnouncement(groupId, clean) ?: return@withLock
+            val notice = if (clean.isBlank()) {
+                context.getString(R.string.group_chat_announcement_cleared)
+            } else {
+                context.getString(R.string.group_chat_announcement_updated, clean)
+            }
+            val sys = systemMessage(groupId, notice)
+            repository.appendMessage(sys)
+            notifyMessage(onMessage, sys)
+            if (clean.isBlank()) return@withLock
+            val members = updated.memberIds.mapNotNull { id ->
+                snap.agents.firstOrNull { it.id == id }
+            }
+            if (members.isEmpty()) return@withLock
+            members.forEach { member ->
+                val task = buildString {
+                    appendLine("群公告已更新：")
+                    appendLine(clean)
+                    appendLine()
+                    appendLine("请作为「${member.name}」阅读群公告，回复确认你已阅读，并说明执行任务时会如何遵守。")
+                }
+                runOne(
+                    group = updated,
+                    agent = member,
+                    members = members,
+                    transcript = currentMessages(groupId),
+                    task = task,
+                    onStreaming = onStreaming,
+                    onStreamingEnd = onStreamingEnd,
+                    onMessage = onMessage
+                )
+            }
+        }
+    }
+
+    private data class AgentOutcome(
+        val agent: GroupAgentProfile,
+        val message: GroupChatMessage?,
+        val error: String?
+    )
+
     private suspend fun handleUserMessage(
         group: GroupChat,
         members: List<GroupAgentProfile>,
@@ -96,78 +152,167 @@ class GroupChatCoordinator @Inject constructor(
         val commander = members.firstOrNull { it.id == group.commanderId } ?: members.firstOrNull()
         val explicit = mention.memberIds.mapNotNull { id -> members.firstOrNull { it.id == id } }
 
+        if (commander == null) {
+            val msg = systemMessage(group.id, context.getString(R.string.group_chat_no_members))
+            repository.appendMessage(msg)
+            notifyMessage(onMessage, msg)
+            return
+        }
+
+        val directTargets: List<GroupAgentProfile>
+        val directTaskPrefix: String
         when {
             mention.all -> {
-                members.forEach { member ->
-                    val transcript = currentMessages(group.id)
-                    val task = buildString {
-                        appendLine("用户在群里 @全体 发言：")
-                        appendLine(text)
-                        appendLine()
-                        appendLine("请作为「${member.name}」直接给出你的专业回复。")
-                    }
-                    runOne(group, member, members, transcript, task, onStreaming, onStreamingEnd, onMessage)
-                }
+                directTargets = members.filter { it.id != commander.id }
+                directTaskPrefix = "用户在群里 @全体 发言：\n$text\n\n请作为"
             }
-
-            explicit.isNotEmpty() && explicit.any { it.id != commander?.id } -> {
-                explicit.forEach { member ->
-                    val transcript = currentMessages(group.id)
-                    val task = buildString {
-                        appendLine("用户在群里 @了你：")
-                        appendLine(text)
-                        appendLine()
-                        appendLine("请作为「${member.name}」回复。")
-                    }
-                    runOne(group, member, members, transcript, task, onStreaming, onStreamingEnd, onMessage)
-                }
+            explicit.isNotEmpty() && explicit.any { it.id != commander.id } -> {
+                directTargets = explicit.filter { it.id != commander.id }
+                directTaskPrefix = "用户在群里 @了你：\n$text\n\n请作为"
             }
-
             else -> {
-                val cmd = commander ?: members.first()
-                val dispatchTask = buildString {
-                    appendLine("你是本群指挥官。用户刚刚在群里说：")
-                    appendLine(text)
+                directTargets = emptyList()
+                directTaskPrefix = ""
+            }
+        }
+
+        val initialOutcomes = if (directTargets.isNotEmpty()) {
+            directTargets.map { member ->
+                val transcript = currentMessages(group.id)
+                val task = buildString {
+                    appendLine(directTaskPrefix + "「${member.name}」回复。")
+                    if (directTaskPrefix.startsWith("用户在群里 @全体")) {
+                        appendLine("请直接给出你的专业回复。")
+                    }
+                }
+                runOne(group, member, members, transcript, task, onStreaming, onStreamingEnd, onMessage)
+            }
+        } else {
+            emptyList()
+        }
+        runCommanderLoop(
+            group = group,
+            commander = commander,
+            members = members,
+            userText = text,
+            initialOutcomes = initialOutcomes,
+            isForced = forceCommander,
+            onStreaming = onStreaming,
+            onStreamingEnd = onStreamingEnd,
+            onMessage = onMessage
+        )
+    }
+
+    /** 指挥官监督循环：每轮把成员执行结果（含失败/中断）交给指挥官，由指挥官决定继续派发或收尾。 */
+    private suspend fun runCommanderLoop(
+        group: GroupChat,
+        commander: GroupAgentProfile,
+        members: List<GroupAgentProfile>,
+        userText: String,
+        initialOutcomes: List<AgentOutcome>,
+        isForced: Boolean,
+        onStreaming: (GroupAgentProfile, String, String, String?) -> Unit,
+        onStreamingEnd: (String) -> Unit,
+        onMessage: suspend (GroupChatMessage) -> Unit
+    ) {
+        var currentOutcomes = initialOutcomes
+        var round = 0
+        while (round < MAX_COMMANDER_ROUNDS) {
+            round++
+            val task = buildCommanderTask(userText, currentOutcomes, round, isForced, members, commander)
+            val outcome = runOne(
+                group = group,
+                agent = commander,
+                members = members,
+                transcript = currentMessages(group.id),
+                task = task,
+                onStreaming = onStreaming,
+                onStreamingEnd = onStreamingEnd,
+                onMessage = onMessage
+            )
+            val commanderMessage = outcome.message ?: return
+            val mentions = GroupChatMentions.parse(commanderMessage.content, members)
+            val targets = if (mentions.all) {
+                members.filter { it.id != commander.id }
+            } else {
+                mentions.memberIds
+                    .mapNotNull { id -> members.firstOrNull { it.id == id } }
+                    .filter { it.id != commander.id }
+                    .distinctBy { it.id }
+            }
+            if (targets.isEmpty()) return
+            currentOutcomes = targets.map { member ->
+                val taskForMember = buildString {
+                    appendLine("用户原始需求：")
+                    appendLine(userText)
                     appendLine()
-                    appendLine("请判断是否需要派发：")
-                    appendLine("- 如果需要成员协作，请在回复中使用 @成员名 给对应成员分配具体任务，可一次点名多个成员；")
-                    appendLine("- 如果不需要派发，直接给用户最终答复；")
-                    appendLine("- 不要替成员编造回复。可派发成员：")
-                    members.filter { it.id != cmd.id }.forEach { member ->
-                        appendLine("- ${member.name}：${member.description.ifBlank { "群成员" }}")
-                    }
+                    appendLine("指挥官 ${commander.name} 的派发：")
+                    appendLine(commanderMessage.content)
+                    appendLine()
+                    appendLine("请你作为「${member.name}」完成分配给你的部分，直接输出给群里的结论。")
                 }
-                val commanderReply = runOne(
-                    group, cmd, members, currentMessages(group.id), dispatchTask,
-                    onStreaming, onStreamingEnd, onMessage
-                ) ?: return
-                val dispatchMentions = GroupChatMentions.parse(commanderReply.content, members)
-                val targets = if (dispatchMentions.all) {
-                    members.filter { it.id != cmd.id }
-                } else {
-                    dispatchMentions.memberIds
-                        .mapNotNull { id -> members.firstOrNull { it.id == id } }
-                        .filter { it.id != cmd.id }
-                }
-                if (targets.isEmpty()) return
-                targets.forEach { member ->
-                    val transcript = currentMessages(group.id)
-                    val task = buildString {
-                        appendLine("用户原始需求：")
-                        appendLine(text)
-                        appendLine()
-                        appendLine("指挥官 ${cmd.name} 的派发：")
-                        appendLine(commanderReply.content)
-                        appendLine()
-                        appendLine("请你作为「${member.name}」完成分配给你的部分，直接输出给群里的结论。")
-                    }
-                    runOne(group, member, members, transcript, task, onStreaming, onStreamingEnd, onMessage)
-                }
-                val synthesisTask = "成员们已完成你派发的任务。请根据群聊记录汇总成给用户的最终答复，合并要点、分歧和下一步；不要编造成员未说过的内容。"
                 runOne(
-                    group, cmd, members, currentMessages(group.id), synthesisTask,
-                    onStreaming, onStreamingEnd, onMessage
+                    group = group,
+                    agent = member,
+                    members = members,
+                    transcript = currentMessages(group.id),
+                    task = taskForMember,
+                    onStreaming = onStreaming,
+                    onStreamingEnd = onStreamingEnd,
+                    onMessage = onMessage
                 )
+            }
+        }
+        val notice = systemMessage(
+            group.id,
+            context.getString(R.string.group_chat_commander_max_rounds, MAX_COMMANDER_ROUNDS)
+        )
+        repository.appendMessage(notice)
+        notifyMessage(onMessage, notice)
+    }
+
+    private fun buildCommanderTask(
+        userText: String,
+        outcomes: List<AgentOutcome>,
+        round: Int,
+        isForced: Boolean,
+        members: List<GroupAgentProfile>,
+        commander: GroupAgentProfile
+    ): String {
+        val outcomeText = if (outcomes.isEmpty()) {
+            ""
+        } else {
+            buildString {
+                appendLine()
+                appendLine("其他成员最新执行结果（成功、失败或被中断都必须纳入判断）：")
+                outcomes.forEach { outcome ->
+                    val status = if (outcome.error != null) "失败/被中断" else "已完成"
+                    val detail = if (outcome.error != null) {
+                        outcome.error
+                    } else {
+                        outcome.message?.content?.trim().orEmpty().take(2000).ifBlank { context.getString(R.string.group_chat_empty_reply) }
+                    }
+                    appendLine("- ${outcome.agent.name}（$status）：$detail")
+                }
+            }
+        }
+        return buildString {
+            appendLine("你是本群指挥官。当前是第 $round 轮协作，用户需求如下：")
+            appendLine(userText)
+            appendLine(outcomeText)
+            appendLine()
+            if (isForced) {
+                appendLine("请持续监控所有成员的活动和结果，不要偷懒。")
+            } else {
+                appendLine("请持续监控所有成员的活动和结果，不要偷懒。")
+            }
+            appendLine("请决定下一步操作：")
+            appendLine("- 如果需要成员继续执行、重试失败任务或补充协作，请使用 @成员名 点名分配具体任务；")
+            appendLine("- 成员执行失败、报错或被中断时，必须明确处理：重试、改派、换方案或在最终答复中说明失败原因；")
+            appendLine("- 如果所有工作需要收尾，请直接给用户最终答复，不要再 @成员；")
+            appendLine("- 不要替成员编造回复。可派发成员：")
+            members.filter { it.id != commander.id }.forEach { member ->
+                appendLine("- ${member.name}：${member.description.ifBlank { "群成员" }}")
             }
         }
     }
@@ -181,7 +326,7 @@ class GroupChatCoordinator @Inject constructor(
         onStreaming: (GroupAgentProfile, String, String, String?) -> Unit,
         onStreamingEnd: (String) -> Unit,
         onMessage: suspend (GroupChatMessage) -> Unit
-    ): GroupChatMessage? {
+    ): AgentOutcome {
         onStreaming(agent, "", "", null)
         var content = ""
         var reasoning = ""
@@ -210,7 +355,8 @@ class GroupChatCoordinator @Inject constructor(
                 }
             }
         } catch (e: CancellationException) {
-            throw e
+            currentCoroutineContext().ensureActive()
+            error = e.message ?: context.getString(R.string.group_chat_interrupted)
         } catch (e: Exception) {
             error = e.message ?: e.javaClass.simpleName
         } finally {
@@ -223,10 +369,12 @@ class GroupChatCoordinator @Inject constructor(
             )
             repository.appendMessage(msg)
             notifyMessage(onMessage, msg)
-            return null
+            return AgentOutcome(agent, null, error)
         }
         val finalContent = content.trim()
-        if (finalContent.isEmpty()) return null
+        if (finalContent.isEmpty()) {
+            return AgentOutcome(agent, null, context.getString(R.string.group_chat_empty_reply))
+        }
         val message = GroupChatMessage(
             id = UUID.randomUUID().toString(),
             groupId = group.id,
@@ -242,7 +390,7 @@ class GroupChatCoordinator @Inject constructor(
         )
         repository.appendMessage(message)
         notifyMessage(onMessage, message)
-        return message
+        return AgentOutcome(agent, message, null)
     }
 
     private suspend fun notifyMessage(
@@ -272,5 +420,6 @@ class GroupChatCoordinator @Inject constructor(
 
     private companion object {
         const val TAG = "GroupChatCoordinator"
+        const val MAX_COMMANDER_ROUNDS = 12
     }
 }
