@@ -80,6 +80,7 @@ import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
 import compose.icons.feathericons.ChevronRight
+import compose.icons.feathericons.Folder
 import compose.icons.feathericons.Minus
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Trash2
