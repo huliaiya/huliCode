@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -15,7 +14,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
@@ -25,8 +23,6 @@ import com.hulicode.feature.onboarding.domain.OnboardingStep
 import com.hulicode.feature.onboarding.presentation.onboardingTarget
 import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
 import com.hulicode.feature.settings.presentation.SettingsViewModel
-import com.hulicode.feature.workspace.presentation.WorkspaceViewModel
-import com.hulicode.feature.workspace.presentation.component.WorkspaceIconButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -40,7 +36,7 @@ internal fun ChatFloatingLayer(
     state: ChatPanelState,
     viewModel: AIAgentViewModel,
     settingsViewModel: SettingsViewModel?,
-    workspaceViewModel: WorkspaceViewModel? = null,
+    workspaceButton: @Composable () -> Unit = {},
     attachments: AttachmentUploadState,
     overlayState: ChatOverlayState,
     listState: LazyListState,
@@ -205,18 +201,7 @@ internal fun ChatFloatingLayer(
             onUploadImage = attachments.pickImages,
             onUploadVideo = attachments.pickVideos,
             onTakePhoto = attachments.takePhoto,
-            workspaceButton = {
-                workspaceViewModel?.let { vm ->
-                    WorkspaceIconButton(
-                        viewModel = vm,
-                        hasRunningSessions = { viewModel.requiresWorkspaceSwitchStop() },
-                        isWorkspaceBusy = { ws -> viewModel.isWorkspaceBusy(ws.ref, ws.path) },
-                        onSwitchConfirmed = { viewModel.stopForWorkspaceSwitchIfNeeded() },
-                        modifier = Modifier.size(36.dp),
-                        iconSize = 20.dp
-                    )
-                }
-            },
+            workspaceButton = workspaceButton,
             slashCommands = state.input.slashCommands,
             fileMentionState = state.input.fileMentionState,
             onFileMentionOpen = viewModel.fileMention::request,

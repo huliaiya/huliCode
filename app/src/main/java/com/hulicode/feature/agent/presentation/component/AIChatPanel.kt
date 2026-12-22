@@ -61,6 +61,7 @@ fun AIChatPanel(
     pluginTipBanner: @Composable (Modifier) -> Unit = { _ -> },
     settingsViewModel: SettingsViewModel? = null,
     workspaceViewModel: WorkspaceViewModel? = null,
+    workspaceButton: @Composable () -> Unit = {},
     onOpenDrawer: () -> Unit,
     showMenuButton: Boolean = true,
     /** 大屏右栏当前开的是终端 / Git 时，顶栏对应入口高亮。 */
@@ -356,7 +357,7 @@ fun AIChatPanel(
                         state = state,
                         viewModel = viewModel,
                         settingsViewModel = settingsViewModel,
-                        workspaceViewModel = workspaceViewModel,
+                        workspaceButton = workspaceButton,
                         attachments = attachmentState,
                         overlayState = overlayState,
                         listState = listState,

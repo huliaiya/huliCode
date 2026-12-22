@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.VerticalDivider
@@ -18,6 +19,7 @@ import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import com.hulicode.EditorSurfaceState
@@ -42,6 +44,7 @@ import com.hulicode.feature.plugin.presentation.PluginTipBanner
 import com.hulicode.feature.plugin.presentation.PluginsViewModel
 import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.workspace.presentation.WorkspaceViewModel
+import com.hulicode.feature.workspace.presentation.component.WorkspaceIconButton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -99,6 +102,20 @@ internal fun NavGraphBuilder.chatNavGraph(state: ChatNavGraphState) {
                     viewModel = state.agentViewModel,
                     settingsViewModel = state.settingsViewModel,
                     workspaceViewModel = state.workspaceViewModel,
+                    workspaceButton = {
+                        WorkspaceIconButton(
+                            viewModel = state.workspaceViewModel,
+                            hasRunningSessions = { state.agentViewModel.requiresWorkspaceSwitchStop() },
+                            isWorkspaceBusy = { ws ->
+                                state.agentViewModel.isWorkspaceBusy(ws.ref, ws.path)
+                            },
+                            onSwitchConfirmed = {
+                                state.agentViewModel.stopForWorkspaceSwitchIfNeeded()
+                            },
+                            modifier = Modifier.size(36.dp),
+                            iconSize = 20.dp
+                        )
+                    },
                     // 窄窗拉开 modal 抽屉；大屏则始终是常驻侧栏的开关：展开时收起，收起时展开。
                     // 大屏收起侧栏时侧栏完全离开组合（见下方 sidebarWidth），不会与抽屉层抢同一个位置。
                     onOpenDrawer = {

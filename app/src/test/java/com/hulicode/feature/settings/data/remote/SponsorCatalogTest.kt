@@ -73,6 +73,7 @@ class SponsorCatalogTest {
         val parsed = SponsorCatalog.parseSponsorCatalog(file!!.readText())
         assertNotNull(parsed)
         assertTrue(parsed!!.methods.any { it.url == SponsorCatalog.DEFAULT_AFDIAN_URL })
-        assertTrue(parsed.users.any { it.name == "arsnyeon" })
+        // 发电月榜改为运行时从爱发电接口拉取，仓库配置只保留赞助方式，不再维护静态用户名单。
+        assertTrue(parsed.users.isEmpty())
     }
 }
