@@ -54,6 +54,7 @@ import compose.icons.feathericons.Square
 internal fun ChatInputToolbar(
     state: ChatInputState,
     actions: ChatInputActions,
+    workspaceButton: @Composable () -> Unit = {},
     onOpenAttachments: () -> Unit
 ) {
     val hasContent = state.value.isNotBlank() || state.pendingAttachments.isNotEmpty()
@@ -118,6 +119,8 @@ internal fun ChatInputToolbar(
                 modifier = Modifier.onboardingTarget(OnboardingStep.OPEN_MODEL_PICKER)
             )
 
+            workspaceButton()
+
             // 思考能力与实际请求同源：已知就只列真实档位，未知（中转站改名 / 自定义模型）
             // 才退回全部档位并由弹层标注「可能不生效」。
             val capability = reasoningCapabilityOf(state.activeProvider, state.activeProvider?.effectiveModel.orEmpty(), state.modelMetadata)
@@ -133,12 +136,12 @@ internal fun ChatInputToolbar(
                     fastMode = state.fastMode,
                     showFastMode = state.activeProvider?.type == ProviderType.OPENAI,
                     onFastModeChange = actions.onFastModeChange,
-                    enabled = !state.isBusy
+                    enabled = true
                 )
             }
         }
         UploadIconButton(
-            enabled = !state.isBusy,
+            enabled = true,
             icon = FeatherIcons.Plus,
             iconKey = "chat.add",
             contentDescription = stringResource(R.string.chat_add_attachment),

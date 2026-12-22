@@ -192,7 +192,10 @@ internal fun ToolPermissionPanel(
                                     .verticalScroll(rememberScrollState())
                             ) {
                                 Text(
-                                    text = request.summary,
+                                    text = highlightDangerousCommands(
+                                        request.summary,
+                                        MaterialTheme.colorScheme.error
+                                    ),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )

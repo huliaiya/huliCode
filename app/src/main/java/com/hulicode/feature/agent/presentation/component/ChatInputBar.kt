@@ -38,6 +38,7 @@ import com.hulicode.feature.agent.domain.command.SlashCommand
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.presentation.SessionGoalUi
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
+import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
 import com.hulicode.feature.agent.domain.model.TodoItem
 import com.hulicode.feature.agent.domain.mention.FileMentionState
 import com.hulicode.feature.agent.presentation.QueuedRequest
@@ -56,6 +57,7 @@ internal fun ChatInputBar(
     onSend: () -> Unit,
     /** 回车键是否直接发送：开启后 IME 回车键变为「发送」，关闭则回车换行（默认）。 */
     enterToSend: Boolean = false,
+    runMessageDeliveryMode: RunMessageDeliveryMode = RunMessageDeliveryMode.QUEUE,
     onStop: () -> Unit,
     isBusy: Boolean,
     activeProvider: AIProviderConfig?,
@@ -77,7 +79,9 @@ internal fun ChatInputBar(
     canUploadImages: Boolean,
     onUploadFile: () -> Unit,
     onUploadImage: () -> Unit,
+    onUploadVideo: () -> Unit = {},
     onTakePhoto: () -> Unit,
+    workspaceButton: @Composable () -> Unit = {},
     slashCommands: List<SlashCommand> = emptyList(),
     fileMentionState: FileMentionState = FileMentionState.Idle,
     onFileMentionOpen: () -> Unit = {},
@@ -127,6 +131,7 @@ internal fun ChatInputBar(
     val state = ChatInputState(
         value = value,
         enterToSend = enterToSend,
+        runMessageDeliveryMode = runMessageDeliveryMode,
         isBusy = isBusy,
         activeProvider = activeProvider,
         providers = providers,
@@ -164,6 +169,7 @@ internal fun ChatInputBar(
         onRemoveAttachment = onRemoveAttachment,
         onUploadFile = onUploadFile,
         onUploadImage = onUploadImage,
+        onUploadVideo = onUploadVideo,
         onTakePhoto = onTakePhoto,
         onFileMentionOpen = onFileMentionOpen,
         onFileMentionDismiss = onFileMentionDismiss,
@@ -262,6 +268,7 @@ internal fun ChatInputBar(
                     ChatInputToolbar(
                         state = state,
                         actions = actions,
+                        workspaceButton = workspaceButton,
                         onOpenAttachments = { showAttachmentSheet = true }
                     )
                 }
@@ -280,7 +287,13 @@ internal fun ChatInputBar(
         FullScreenInputDialog(
             value = value,
             onValueChange = onValueChange,
-            placeholder = stringResource(if (isBusy) R.string.chat_queue_hint else R.string.chat_input_placeholder),
+            placeholder = stringResource(
+                when {
+                    !isBusy -> R.string.chat_input_placeholder
+                    runMessageDeliveryMode == RunMessageDeliveryMode.INTERJECT -> R.string.chat_queue_hint_interject
+                    else -> R.string.chat_queue_hint
+                }
+            ),
             onDismiss = { showFullScreenInput = false }
         )
     }
@@ -299,6 +312,7 @@ private class ChatInputActionsImpl(
     override val onRemoveAttachment: (Int) -> Unit,
     override val onUploadFile: () -> Unit,
     override val onUploadImage: () -> Unit,
+    override val onUploadVideo: () -> Unit,
     override val onTakePhoto: () -> Unit,
     override val onFileMentionOpen: () -> Unit,
     override val onFileMentionDismiss: () -> Unit,

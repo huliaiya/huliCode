@@ -199,7 +199,7 @@ object AgentNotificationFormatter {
             NotificationOutcome.STOPPED ->
                 "子代理已停止；可用 task(action=\"read\", id=\"$sourceId\") 查看已有进展。重新派发前需用户确认。"
             NotificationOutcome.FAILED ->
-                "子代理因错误中止，已有进展保留；可用 task(action=\"read\", id=\"$sourceId\") 查看，再用 task(action=\"send\", id=\"$sourceId\") 重新唤起续跑，续跑结束的通知 run 递增。"
+                "子代理因错误中止，已有进展保留；是否重试、改用其他方式或继续主线由主代理决定。可用 task(action=\"read\", id=\"$sourceId\") 查看，再用 task(action=\"send\", id=\"$sourceId\") 重新唤起续跑，续跑结束的通知 run 递增。"
             // 摘要随通知到达时，先按摘要推进；只有需要完整报告或核对细节才再读一次。
             else -> if (resultExcerpt.isNullOrBlank()) {
                 "可用 task(action=\"read\", id=\"$sourceId\") 读取子代理的最后输出。"
@@ -236,7 +236,17 @@ object AgentNotificationFormatter {
         when (subAgents.size) {
             0 -> {}
             1 -> lines.add(subAgents.first().singleHint())
-            else -> lines.add("各子代理的结果摘要已随通知给出；需要完整报告时用 task(action=\"read\", id=\"...\") 逐个读取。")
+            else -> {
+                val failedCount = subAgents.count { it.outcome == NotificationOutcome.FAILED }
+                if (failedCount > 0) {
+                    lines.add(
+                        "其中 $failedCount 个子代理因错误中止，错误信息与 error_code 已随通知给出；是否重试或改用其他方式由主代理决定，可用 task(action=\"read\", id=\"...\") 查看进展，再用 task(action=\"send\", id=\"...\") 重新唤起续跑。"
+                    )
+                }
+                if (subAgents.any { it.outcome == NotificationOutcome.COMPLETED }) {
+                    lines.add("已完成子代理的结果摘要已随通知给出；需要完整报告时用 task(action=\"read\", id=\"...\") 逐个读取。")
+                }
+            }
         }
         when (messages.size) {
             0 -> {}

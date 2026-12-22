@@ -402,7 +402,11 @@ internal fun ProfileEditSheet(
                                             onClick = {
                                                 selectedConnId = conn.id
                                                 if (remotePath.isBlank()) {
-                                                    remotePath = DEFAULT_REMOTE_WORKSPACE_ROOT
+                                                    remotePath = if (conn.host.contains("instabox", ignoreCase = true)) {
+                                                        "/data/home/workspace"
+                                                    } else {
+                                                        DEFAULT_REMOTE_WORKSPACE_ROOT
+                                                    }
                                                 }
                                                 connExpanded = false
                                             }

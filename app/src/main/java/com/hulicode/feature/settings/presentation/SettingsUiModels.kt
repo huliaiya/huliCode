@@ -88,6 +88,9 @@ sealed interface UpdateCheckUiState {
         val needPermission: Boolean
     ) : UpdateCheckUiState
 
+    /** 正在通过 Root / Shizuku 静默安装更新包。 */
+    data class Installing(val previous: NewVersion) : UpdateCheckUiState
+
     /** 下载或自检失败。[previous] 保留版本信息，供「重试」与「浏览器下载」继续使用。 */
     data class DownloadFailed(
         val previous: NewVersion,

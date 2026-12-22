@@ -32,7 +32,7 @@ class SessionUseCaseWorkspaceDeletionTest {
             session("sub", "/ws/a", parentId = "root")
         )
 
-        val useCase = SessionUseCase(sessionRepository, messageRepository, mockk<Context>(relaxed = true))
+        val useCase = SessionUseCase(sessionRepository, messageRepository, mockk<Context>(relaxed = true), com.hulicode.feature.agent.domain.session.SessionRepoStore())
         val deleted = useCase.deleteSessionsByWorkspace("/ws/a")
 
         assertEquals(2, deleted)
@@ -47,7 +47,7 @@ class SessionUseCaseWorkspaceDeletionTest {
         val messageRepository = mockk<MessageRepository>(relaxed = true)
         coEvery { sessionRepository.getAllSessionsByWorkspaceOnce("/ws/empty") } returns emptyList()
 
-        val useCase = SessionUseCase(sessionRepository, messageRepository, mockk<Context>(relaxed = true))
+        val useCase = SessionUseCase(sessionRepository, messageRepository, mockk<Context>(relaxed = true), com.hulicode.feature.agent.domain.session.SessionRepoStore())
         val deleted = useCase.deleteSessionsByWorkspace("/ws/empty")
 
         assertEquals(0, deleted)

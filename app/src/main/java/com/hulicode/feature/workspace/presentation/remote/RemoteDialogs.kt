@@ -233,7 +233,20 @@ fun AddRemoteConnectionDialog(
     var protocol by remember(initialConnection) { mutableStateOf(initialConnection?.protocol ?: RemoteProtocol.SSH) }
     var isTesting by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
-    var authMethod by remember(initialConnection) { mutableStateOf(if (initialConnection?.authType == "key") 1 else 0) }
+    var authMethod by remember(initialConnection) {
+        mutableStateOf(
+            when (initialConnection?.authType) {
+                "key" -> 1
+                "none" -> 2
+                else -> 0
+            }
+        )
+    }
+    var instaboxCommand by remember { mutableStateOf("") }
+    var instaboxToken by remember(initialConnection) {
+        mutableStateOf(initialConnection?.takeIf { it.authType == "none" }?.password.orEmpty())
+    }
+    var instaboxTokenVisible by remember { mutableStateOf(false) }
     var selectedKeyId by remember(initialConnection) {
         mutableStateOf(initialConnection?.authData?.let { path -> loginKeys.firstOrNull { it.path == path }?.id } ?: "")
     }
@@ -261,6 +274,7 @@ fun AddRemoteConnectionDialog(
                 passphrase = keyPassphrase.ifBlank { null },
                 pemContent = trimmedKeyContent.takeIf { it.isNotEmpty() }
             )
+        authMethod == 2 -> RemoteAuth.None(instaboxToken.trim())
         else -> RemoteAuth.Password(password)
     }
 
@@ -345,14 +359,34 @@ fun AddRemoteConnectionDialog(
                     SheetOutlinedTextField(value = port, onValueChange = { port = it.filter { char -> char.isDigit() }.take(5) }, label = { Text(stringResource(R.string.remote_port)) }, modifier = Modifier.fillMaxWidth())
                     SheetOutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(stringResource(R.string.common_username)) }, modifier = Modifier.fillMaxWidth())
 
-                    // 仅 SSH / SFTP 支持密钥认证；FTP 只有密码
+                    if (protocol != RemoteProtocol.FTP) {
+                        SheetOutlinedTextField(
+                            value = instaboxCommand,
+                            onValueChange = { raw ->
+                                instaboxCommand = raw
+                                parseInstaBoxCommand(raw)?.let { (token, parsedHost, parsedPort) ->
+                                    host = parsedHost
+                                    port = parsedPort.toString()
+                                    username = "instabox"
+                                    instaboxToken = token
+                                    authMethod = 2
+                                    if (name.isBlank()) name = "InstaBox"
+                                }
+                            },
+                            label = { Text(stringResource(R.string.remote_instabox_command)) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    // 仅 SSH / SFTP 支持密钥 / InstaBox token 认证；FTP 只有密码
                     if (protocol != RemoteProtocol.FTP) {
                         CompactSegments(
                             selected = authMethod,
                             onSelect = { authMethod = it },
                             tabs = listOf(
                                 stringResource(R.string.remote_auth_password),
-                                stringResource(R.string.remote_auth_key)
+                                stringResource(R.string.remote_auth_key),
+                                stringResource(R.string.remote_auth_token)
                             )
                         )
                     }
@@ -428,6 +462,20 @@ fun AddRemoteConnectionDialog(
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
+                    } else if (authMethod == 2) {
+                        SheetOutlinedTextField(
+                            value = instaboxToken,
+                            onValueChange = { instaboxToken = it },
+                            label = { Text(stringResource(R.string.remote_instabox_token)) },
+                            modifier = Modifier.fillMaxWidth(),
+                            visualTransformation = if (instaboxTokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                val image = if (instaboxTokenVisible) FeatherIcons.Eye else FeatherIcons.EyeOff
+                                IconButton(onClick = { instaboxTokenVisible = !instaboxTokenVisible }) {
+                                    Icon(image, stringResource(R.string.remote_toggle_password), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        )
                     } else {
                         SheetOutlinedTextField(
                             value = password,
@@ -454,7 +502,8 @@ fun AddRemoteConnectionDialog(
                         },
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !isTesting && !isSaving && host.isNotBlank() && username.isNotBlank() &&
-                            (protocol == RemoteProtocol.FTP || authMethod == 0 || keyReady)
+                            (protocol == RemoteProtocol.FTP || authMethod == 0 || (authMethod == 1 && keyReady) ||
+                                (authMethod == 2 && instaboxToken.isNotBlank()))
                     ) {
                         if (isTesting) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -469,7 +518,8 @@ fun AddRemoteConnectionDialog(
             SheetSaveButton(
                 text = stringResource(if (initialConnection != null) R.string.common_save else R.string.common_add),
                 enabled = !isSaving && name.isNotBlank() && host.isNotBlank() && username.isNotBlank() &&
-                    (protocol == RemoteProtocol.FTP || authMethod == 0 || keyReady),
+                    (protocol == RemoteProtocol.FTP || authMethod == 0 || (authMethod == 1 && keyReady) ||
+                        (authMethod == 2 && instaboxToken.isNotBlank())),
                 loading = isSaving,
                 onClick = {
                     isSaving = true
@@ -838,4 +888,16 @@ fun SshHostKeyDialogHost(connection: RemoteSshConnection) {
             onReject = { connection.rejectPendingHostKey() }
         )
     }
+}
+
+/** 解析 InstaBox Dashboard 生成的 `ssh -p 2222 ibssh_xxx@ssh.instabox.sh` 连接命令。 */
+private val INSTABOX_SSH_COMMAND = Regex(
+    """ssh\s+(?:-p\s+(\d+)\s+)?(ibssh_[A-Za-z0-9]+)@([A-Za-z0-9._-]+)""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun parseInstaBoxCommand(raw: String): Triple<String, String, Int>? {
+    val match = INSTABOX_SSH_COMMAND.find(raw.trim()) ?: return null
+    val port = match.groupValues[1].toIntOrNull() ?: 2222
+    return Triple(match.groupValues[2], match.groupValues[3], port)
 }

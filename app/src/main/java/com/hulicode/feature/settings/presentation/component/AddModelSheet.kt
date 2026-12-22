@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.AppTextField
+import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import androidx.compose.ui.semantics.contentDescription
 import compose.icons.FeatherIcons
@@ -108,8 +109,9 @@ internal fun AddModelSheet(
         reasoningCanDisable = meta.reasoningCanDisable
         reasoningLevels = meta.reasoningLevels?.toSet() ?: emptySet()
         contextTokens = meta.contextTokens.takeIf { it > 0 }?.toString() ?: ""
-        inputTokens = meta.inputTokens?.toString() ?: ""
-        outputTokens = meta.outputTokens?.toString() ?: ""
+        // 目录只给出总窗口时，自动填入最大输入窗口（不留给用户空字段）。
+        inputTokens = (meta.inputTokens?.takeIf { it > 0 } ?: meta.contextTokens.takeIf { it > 0 })?.toString() ?: ""
+        outputTokens = meta.outputTokens?.takeIf { it > 0 }?.toString() ?: ""
         inputPrice = meta.inputCostUsdPerM?.toString() ?: ""
         outputPrice = meta.outputCostUsdPerM?.toString() ?: ""
         cacheReadPrice = meta.cacheReadCostUsdPerM?.toString() ?: ""
@@ -123,10 +125,46 @@ internal fun AddModelSheet(
     }
 
     val duplicate = existingModels.any { it == trimmedModel && it != initial?.id }
-    val contextError = contextTokens.isNotBlank() && (contextTokens.trim().toIntOrNull() ?: 0) <= 0
-    val inputError = inputTokens.isNotBlank() && (inputTokens.trim().toIntOrNull() ?: 0) <= 0
-    val outputError = outputTokens.isNotBlank() && (outputTokens.trim().toIntOrNull() ?: 0) <= 0
+    val contextValue = contextTokens.trim().toIntOrNull()
+    val inputValue = inputTokens.trim().toIntOrNull()
+    val outputValue = outputTokens.trim().toIntOrNull()
+    val contextTooSmall = contextTokens.isNotBlank() &&
+        (contextValue == null || contextValue < ModelContextPolicy.MIN_CONTEXT_TOKENS)
+    val inputExceedsContext = contextTokens.isNotBlank() && inputTokens.isNotBlank() &&
+        contextValue != null && inputValue != null && inputValue > contextValue
+    val outputExceedsContext = contextTokens.isNotBlank() && outputTokens.isNotBlank() &&
+        contextValue != null && outputValue != null && outputValue > contextValue
+    val contextError = contextTooSmall
+    val inputError = (inputTokens.isNotBlank() && (inputValue ?: 0) <= 0) || inputExceedsContext
+    val outputError = (outputTokens.isNotBlank() && (outputValue ?: 0) <= 0) || outputExceedsContext
     val canSave = trimmedModel.isNotEmpty() && !duplicate && !contextError && !inputError && !outputError
+    fun buildMetadata(): ModelMetadata {
+        val input = inputTokens.trim().toIntOrNull()
+        val output = outputTokens.trim().toIntOrNull()
+        return ModelMetadata(
+            id = trimmedModel,
+            displayName = trimmedModel,
+            contextTokens = contextTokens.trim().toIntOrNull() ?: 0,
+            inputTokens = input,
+            outputTokens = output,
+            inputCostUsdPerM = inputPrice.trim().toDoubleOrNull(),
+            outputCostUsdPerM = outputPrice.trim().toDoubleOrNull(),
+            cacheReadCostUsdPerM = cacheReadPrice.trim().toDoubleOrNull(),
+            cacheWriteCostUsdPerM = cacheWritePrice.trim().toDoubleOrNull(),
+            supportsVision = supportsVision,
+            supportsImageOutput = supportsImageOutput,
+            supportsTools = supportsTools,
+            supportsReasoning = supportsReasoning,
+            reasoningLevels = EDITABLE_REASONING_LEVELS
+                .map { it.apiValue }
+                .filter { it in reasoningLevels }
+                .takeIf { it.isNotEmpty() },
+            reasoningCanDisable = reasoningCanDisable,
+            reasoningBudgetMin = baseMeta?.reasoningBudgetMin,
+            reasoningBudgetMax = baseMeta?.reasoningBudgetMax,
+            reasoningDefaultLevel = baseMeta?.reasoningDefaultLevel
+        )
+    }
 
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -205,21 +243,30 @@ internal fun AddModelSheet(
                     value = contextTokens,
                     onValueChange = { contextTokens = it; touched = true },
                     keyboardType = KeyboardType.Number,
-                    isError = contextError
+                    isError = contextError,
+                    errorText = if (contextTooSmall) {
+                        stringResource(R.string.provider_model_context_too_small)
+                    } else null
                 )
                 ModelSheetTextField(
                     label = stringResource(R.string.provider_model_context_input),
                     value = inputTokens,
                     onValueChange = { inputTokens = it; touched = true },
                     keyboardType = KeyboardType.Number,
-                    isError = inputError
+                    isError = inputError,
+                    errorText = if (inputExceedsContext) {
+                        stringResource(R.string.provider_model_input_exceeds_context)
+                    } else null
                 )
                 ModelSheetTextField(
                     label = stringResource(R.string.provider_model_context_output),
                     value = outputTokens,
                     onValueChange = { outputTokens = it; touched = true },
                     keyboardType = KeyboardType.Number,
-                    isError = outputError
+                    isError = outputError,
+                    errorText = if (outputExceedsContext) {
+                        stringResource(R.string.provider_model_output_exceeds_context)
+                    } else null
                 )
 
                 SectionLabel(stringResource(R.string.provider_model_section_price))
@@ -335,33 +382,11 @@ internal fun AddModelSheet(
                 Button(
                     enabled = canSave,
                     onClick = {
-                        val input = inputTokens.trim().toIntOrNull()
-                        val output = outputTokens.trim().toIntOrNull()
-                        val meta = ModelMetadata(
-                            id = trimmedModel,
-                            displayName = trimmedModel,
-                            contextTokens = contextTokens.trim().toIntOrNull() ?: 0,
-                            inputTokens = input,
-                            outputTokens = output,
-                            inputCostUsdPerM = inputPrice.trim().toDoubleOrNull(),
-                            outputCostUsdPerM = outputPrice.trim().toDoubleOrNull(),
-                            cacheReadCostUsdPerM = cacheReadPrice.trim().toDoubleOrNull(),
-                            cacheWriteCostUsdPerM = cacheWritePrice.trim().toDoubleOrNull(),
-                            supportsVision = supportsVision,
-                            supportsImageOutput = supportsImageOutput,
-                            supportsTools = supportsTools,
-                            supportsReasoning = supportsReasoning,
-                            reasoningLevels = EDITABLE_REASONING_LEVELS
-                                .map { it.apiValue }
-                                .filter { it in reasoningLevels }
-                                .takeIf { it.isNotEmpty() },
-                            reasoningCanDisable = reasoningCanDisable,
-                            // 预算范围与默认档沿用自动识别值，避免手填档位时丢掉预算型信息。
-                            reasoningBudgetMin = baseMeta?.reasoningBudgetMin,
-                            reasoningBudgetMax = baseMeta?.reasoningBudgetMax,
-                            reasoningDefaultLevel = baseMeta?.reasoningDefaultLevel
-                        )
-                        onSave(trimmedModel, meta)
+                        scope.launch {
+                            // 用户输入后立刻点保存时，等待自动识别补全总/输入/输出窗口再落盘。
+                            if (!touched) applyMetadata(resolveDefault(trimmedModel))
+                            onSave(trimmedModel, buildMetadata())
+                        }
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -448,7 +473,8 @@ private fun ModelSheetTextField(
     value: String,
     onValueChange: (String) -> Unit,
     keyboardType: KeyboardType = KeyboardType.Text,
-    isError: Boolean = false
+    isError: Boolean = false,
+    errorText: String? = null
 ) {
     AppTextField(
         value = value,
@@ -456,7 +482,7 @@ private fun ModelSheetTextField(
         label = label,
         isError = isError,
         supportingText = if (isError) {
-            { Text(stringResource(R.string.provider_model_window_invalid)) }
+            { Text(errorText ?: stringResource(R.string.provider_model_window_invalid)) }
         } else {
             null
         },

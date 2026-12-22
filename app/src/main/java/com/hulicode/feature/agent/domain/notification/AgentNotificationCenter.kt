@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.notification
 
+import com.hulicode.feature.agent.domain.model.AgentAttachment
+import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.model.AgentMode
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -41,6 +43,9 @@ data class PendingNotification(
     val tailOutput: String? = null,
     val detail: String? = null,
     val message: String? = null,
+    /** 用户插话携带的图片与文件附件；兜底新一轮会随用户消息一起落库。 */
+    val inputImages: List<AgentImage> = emptyList(),
+    val inputAttachments: List<AgentAttachment> = emptyList(),
     val fromParent: Boolean = false,
     val newMode: AgentMode? = null,
     val resultExcerpt: String? = null,

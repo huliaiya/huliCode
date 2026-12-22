@@ -41,6 +41,8 @@ import com.hulicode.feature.settings.data.repository.MAX_RETRY_DELAY_SEC
 import com.hulicode.feature.settings.data.repository.MAX_SFTP_CHANNEL_LIMIT
 import com.hulicode.feature.settings.data.repository.MIN_SFTP_CHANNEL_LIMIT
 import com.hulicode.feature.settings.domain.model.DefaultSessionMode
+import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
+import com.hulicode.feature.settings.domain.model.SidebarSessionGroupPreference
 import com.hulicode.feature.settings.domain.model.StartupSessionMode
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
@@ -74,8 +76,12 @@ internal fun GeneralSettingsSection(
     onSetSftpChannelLimit: (Int) -> Unit,
     enterToSend: Boolean,
     onToggleEnterToSend: (Boolean) -> Unit,
+    runMessageDeliveryMode: RunMessageDeliveryMode = RunMessageDeliveryMode.QUEUE,
+    onSelectRunMessageDeliveryMode: (RunMessageDeliveryMode) -> Unit = {},
     autoExpandReasoning: Boolean,
     onToggleAutoExpandReasoning: (Boolean) -> Unit,
+    sidebarSessionGroupExpansion: Set<SidebarSessionGroupPreference> = SidebarSessionGroupPreference.DEFAULT_EXPANDED,
+    onToggleSidebarSessionGroup: (SidebarSessionGroupPreference, Boolean) -> Unit = { _, _ -> },
     compactionThresholdPercent: Int,
     onSetCompactionThresholdPercent: (Int) -> Unit,
     sendFileMaxSizeMb: Int,
@@ -89,6 +95,8 @@ internal fun GeneralSettingsSection(
 ) {
     var showStartupSessionSheet by remember { mutableStateOf(false) }
     var showDefaultSessionSheet by remember { mutableStateOf(false) }
+    var showRunMessageDeliverySheet by remember { mutableStateOf(false) }
+    var showSidebarSessionGroupSheet by remember { mutableStateOf(false) }
     var editingFirstByteTimeout by remember { mutableStateOf(false) }
     var editingStreamIdleTimeout by remember { mutableStateOf(false) }
     var editingMaxNetworkRetries by remember { mutableStateOf(false) }
@@ -167,6 +175,20 @@ internal fun GeneralSettingsSection(
             SettingsDivider()
             SettingsRow(
                 icon = null,
+                title = stringResource(R.string.settings_sidebar_session_groups),
+                subtitle = stringResource(R.string.settings_sidebar_session_groups_desc),
+                onClick = { showSidebarSessionGroupSheet = true },
+                trailing = {
+                    Text(
+                        text = sidebarSessionGroupSummary(sidebarSessionGroupExpansion),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.semanticColors.subtleText
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
                 title = stringResource(R.string.settings_delete_external_workspace_sessions),
                 subtitle = stringResource(R.string.settings_delete_external_workspace_sessions_desc),
                 trailing = {
@@ -203,6 +225,25 @@ internal fun GeneralSettingsSection(
                     AppSwitch(
                         checked = enterToSend,
                         onCheckedChange = onToggleEnterToSend
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_run_message_delivery),
+                subtitle = stringResource(R.string.settings_run_message_delivery_desc),
+                onClick = { showRunMessageDeliverySheet = true },
+                trailing = {
+                    Text(
+                        text = stringResource(
+                            when (runMessageDeliveryMode) {
+                                RunMessageDeliveryMode.QUEUE -> R.string.settings_run_message_delivery_queue
+                                RunMessageDeliveryMode.INTERJECT -> R.string.settings_run_message_delivery_interject
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.semanticColors.subtleText
                     )
                 }
             )
@@ -377,6 +418,39 @@ internal fun GeneralSettingsSection(
         )
     }
 
+    if (showSidebarSessionGroupSheet) {
+        SidebarSessionGroupSheet(
+            selected = sidebarSessionGroupExpansion,
+            onToggle = onToggleSidebarSessionGroup,
+            onDismiss = { showSidebarSessionGroupSheet = false }
+        )
+    }
+
+    if (showRunMessageDeliverySheet) {
+        ChoiceSheet(
+            title = stringResource(R.string.settings_run_message_delivery),
+            options = RunMessageDeliveryMode.entries,
+            selected = runMessageDeliveryMode,
+            onSelect = {
+                onSelectRunMessageDeliveryMode(it)
+                showRunMessageDeliverySheet = false
+            },
+            onDismiss = { showRunMessageDeliverySheet = false },
+            labelRes = {
+                when (it) {
+                    RunMessageDeliveryMode.QUEUE -> R.string.settings_run_message_delivery_queue
+                    RunMessageDeliveryMode.INTERJECT -> R.string.settings_run_message_delivery_interject
+                }
+            },
+            descRes = {
+                when (it) {
+                    RunMessageDeliveryMode.QUEUE -> R.string.settings_run_message_delivery_queue_desc
+                    RunMessageDeliveryMode.INTERJECT -> R.string.settings_run_message_delivery_interject_desc
+                }
+            }
+        )
+    }
+
     if (editingFirstByteTimeout) {
         NumberInputDialog(
             title = stringResource(R.string.settings_first_byte_timeout),
@@ -515,6 +589,85 @@ internal fun GeneralSettingsSection(
             onDismiss = { editingGoalMaxTokens = false }
         )
     }
+}
+
+@Composable
+private fun sidebarSessionGroupSummary(selected: Set<SidebarSessionGroupPreference>): String {
+    val labels = mutableListOf<String>()
+    for (group in SidebarSessionGroupPreference.entries) {
+        if (group in selected) labels.add(stringResource(group.labelRes()))
+    }
+    return if (labels.isEmpty()) {
+        stringResource(R.string.settings_sidebar_session_groups_all_collapsed)
+    } else {
+        labels.joinToString(stringResource(R.string.common_list_separator))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SidebarSessionGroupSheet(
+    selected: Set<SidebarSessionGroupPreference>,
+    onToggle: (SidebarSessionGroupPreference, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AdaptiveModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(),
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = Spacing.xl)
+        ) {
+            Text(
+                text = stringResource(R.string.settings_sidebar_session_groups),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .padding(horizontal = Spacing.lg)
+                    .padding(bottom = Spacing.sm)
+            )
+            Text(
+                text = stringResource(R.string.settings_sidebar_session_groups_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(horizontal = Spacing.lg)
+                    .padding(bottom = Spacing.sm)
+            )
+            SidebarSessionGroupPreference.entries.forEach { group ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(group.labelRes()),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    AppSwitch(
+                        checked = group in selected,
+                        onCheckedChange = { expanded -> onToggle(group, expanded) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun SidebarSessionGroupPreference.labelRes(): Int = when (this) {
+    SidebarSessionGroupPreference.PINNED -> R.string.session_group_pinned
+    SidebarSessionGroupPreference.TODAY -> R.string.session_group_today
+    SidebarSessionGroupPreference.YESTERDAY -> R.string.session_group_yesterday
+    SidebarSessionGroupPreference.LAST_7_DAYS -> R.string.session_group_last_7_days
+    SidebarSessionGroupPreference.LAST_30_DAYS -> R.string.session_group_last_30_days
+    SidebarSessionGroupPreference.OLDER -> R.string.settings_sidebar_session_group_older
 }
 
 /** 超时值的行尾展示：0（或负数）视为不限制。 */

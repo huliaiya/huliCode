@@ -75,6 +75,7 @@ import com.hulicode.core.theme.Brand
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.MarkdownContent
 import com.hulicode.core.ui.MarkdownRenderCache
+import com.hulicode.feature.agent.domain.permission.DangerousCommandDetector
 import com.hulicode.feature.agent.domain.provider.RetryErrorInfo
 import com.hulicode.feature.agent.domain.provider.RetryErrorKind
 import compose.icons.FeatherIcons
@@ -636,7 +637,8 @@ internal fun StreamingBubble(
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.fillMaxWidth(),
             cache = cache,
-            streamingCacheKey = streamingCacheKey
+            streamingCacheKey = streamingCacheKey,
+            dangerousCommandRanges = { DangerousCommandDetector.dangerousRanges(it) }
         )
         Spacer(Modifier.height(Spacing.xs))
         TypingDots(color = MaterialTheme.colorScheme.primary, dotSize = 5.dp)
@@ -847,6 +849,7 @@ internal fun ReasoningBubble(
                             lazyScroll = true,
                             lazyListState = scrollState,
                             streamingCacheKey = streamingCacheKey,
+                            dangerousCommandRanges = { DangerousCommandDetector.dangerousRanges(it) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = ReasoningWindowMaxHeight)

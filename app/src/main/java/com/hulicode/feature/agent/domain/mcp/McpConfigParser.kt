@@ -33,7 +33,7 @@ object McpConfigParser {
     fun parse(raw: String, logTag: String = "McpConfig"): List<McpServerConfig> =
         parseOrNull(raw, logTag) ?: emptyList()
 
-    /** 单个 server 字段不合法只跳过它，不影响其余 server。 */
+    /** 单个 server 字段不合法只跳过它，不影响其余 server。远程 url 优先于 command，避免把 URL 当 stdio。 */
     private fun parseServers(servers: JsonObject, logTag: String): List<McpServerConfig> =
         servers.mapNotNull { (name, element) ->
             val obj = element as? JsonObject ?: return@mapNotNull null
@@ -48,22 +48,6 @@ object McpConfigParser {
             }?.toSet() ?: emptySet()
 
             when {
-                !command.isNullOrBlank() -> {
-                    val args = (obj["args"] as? JsonArray)?.mapNotNull {
-                        (it as? JsonPrimitive)?.contentOrNull
-                    } ?: emptyList()
-                    val env = (obj["env"] as? JsonObject)?.mapNotNull { (k, v) ->
-                        (v as? JsonPrimitive)?.contentOrNull?.let { k to it }
-                    }?.toMap() ?: emptyMap()
-                    McpServerConfig(
-                        name = name,
-                        command = command,
-                        args = args,
-                        env = env,
-                        enabled = enabled,
-                        disabledTools = disabledTools
-                    )
-                }
                 !url.isNullOrBlank() -> {
                     // 常见客户端配置用 "type"/"transport": "sse" 标记旧版双端点传输；
                     // "streamable-http" / "http" 或省略一律按 Streamable HTTP。
@@ -94,6 +78,22 @@ object McpConfigParser {
                         enabled = enabled,
                         disabledTools = disabledTools,
                         auth = auth
+                    )
+                }
+                !command.isNullOrBlank() -> {
+                    val args = (obj["args"] as? JsonArray)?.mapNotNull {
+                        (it as? JsonPrimitive)?.contentOrNull
+                    } ?: emptyList()
+                    val env = (obj["env"] as? JsonObject)?.mapNotNull { (k, v) ->
+                        (v as? JsonPrimitive)?.contentOrNull?.let { k to it }
+                    }?.toMap() ?: emptyMap()
+                    McpServerConfig(
+                        name = name,
+                        command = command,
+                        args = args,
+                        env = env,
+                        enabled = enabled,
+                        disabledTools = disabledTools
                     )
                 }
                 else -> {

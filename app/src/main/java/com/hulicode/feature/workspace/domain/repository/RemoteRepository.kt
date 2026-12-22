@@ -154,8 +154,16 @@ class RemoteRepository @Inject constructor(
     }.flowOn(Dispatchers.IO)
 
     suspend fun addConnection(conn: RemoteConnection, auth: RemoteAuth) = withContext(Dispatchers.IO) {
-        val authType = if (auth is RemoteAuth.Password) "PASSWORD" else "PRIVATE_KEY"
-        val authData = if (auth is RemoteAuth.Password) auth.password else (auth as RemoteAuth.PrivateKey).privateKeyPath
+        val authType = when (auth) {
+            is RemoteAuth.Password -> "PASSWORD"
+            is RemoteAuth.PrivateKey -> "PRIVATE_KEY"
+            is RemoteAuth.None -> "NONE"
+        }
+        val authData = when (auth) {
+            is RemoteAuth.Password -> auth.password
+            is RemoteAuth.PrivateKey -> auth.privateKeyPath
+            is RemoteAuth.None -> auth.token
+        }
         val passphrase = if (auth is RemoteAuth.PrivateKey) auth.passphrase else null
         // 编辑（updateConnection 复用本方法）时保留原创建时间与排序位置，避免刷新列表顺序
         val existing = dao.getConnectionById(conn.id)
@@ -167,7 +175,7 @@ class RemoteRepository @Inject constructor(
             port = conn.port,
             username = conn.username,
             authType = authType,
-            authData = if (authType == "PASSWORD") KeystoreCipher.encryptString(authData) else authData,
+            authData = if (authType == "PASSWORD" || authType == "NONE") KeystoreCipher.encryptString(authData) else authData,
             // 口令以密钥条目为准。这里只在密钥口令有值时镜像到连接；密钥未设置口令时保留连接上的
             // 存量口令（升级前用户在连接里填的），避免编辑连接把它抹掉。
             passphrase = passphrase?.let { KeystoreCipher.encryptString(it) }
@@ -467,14 +475,15 @@ class RemoteRepository @Inject constructor(
     }
 
     /** 解析连接的认证方式：密钥口令优先取密钥条目上的设置，回退到连接自身的存量口令。 */
-    private fun resolveAuth(connEntity: RemoteConnectionEntity): RemoteAuth =
-        if (connEntity.authType == "PASSWORD") {
-            RemoteAuth.Password(KeystoreCipher.decryptString(connEntity.authData))
-        } else {
+    private fun resolveAuth(connEntity: RemoteConnectionEntity): RemoteAuth = when (connEntity.authType.uppercase()) {
+        "PASSWORD" -> RemoteAuth.Password(KeystoreCipher.decryptString(connEntity.authData))
+        "NONE" -> RemoteAuth.None(KeystoreCipher.decryptString(connEntity.authData))
+        else -> {
             val passphrase = loginKeyStore.entries().firstOrNull { it.path == connEntity.authData }?.passphrase
                 ?: connEntity.passphrase?.let { KeystoreCipher.decryptString(it) }
             RemoteAuth.PrivateKey(connEntity.authData, passphrase)
         }
+    }
 
     private fun RemoteConnectionEntity.toDomainModel() = RemoteConnection(
         id = id,
@@ -483,8 +492,12 @@ class RemoteRepository @Inject constructor(
         host = host,
         port = port,
         username = username,
-        password = if (authType == "PASSWORD") KeystoreCipher.decryptString(authData) else "",
-        authType = if (authType == "PRIVATE_KEY") "key" else "password",
+        password = if (authType == "PASSWORD" || authType == "NONE") KeystoreCipher.decryptString(authData) else "",
+        authType = when (authType.uppercase()) {
+            "PRIVATE_KEY" -> "key"
+            "NONE" -> "none"
+            else -> "password"
+        },
         authData = authData,
         sortOrder = sortOrder
     )

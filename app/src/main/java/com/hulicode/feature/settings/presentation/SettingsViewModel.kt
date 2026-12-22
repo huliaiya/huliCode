@@ -39,6 +39,7 @@ import com.hulicode.feature.settings.data.repository.MirrorSpeedTestState
 import com.hulicode.feature.settings.data.repository.UpdateChannel
 import com.hulicode.feature.settings.domain.model.AppThemeMode
 import com.hulicode.feature.settings.domain.model.DefaultSessionMode
+import com.hulicode.feature.settings.domain.model.SidebarSessionGroupPreference
 import com.hulicode.feature.settings.domain.model.StartupSessionMode
 import com.hulicode.feature.settings.presentation.section.AppearanceSettingsStateHolder
 import com.hulicode.feature.settings.presentation.section.ContainerSettingsStateHolder
@@ -235,7 +236,9 @@ class SettingsViewModel @Inject constructor(
     val sftpChannelLimit: StateFlow<Int> get() = generalHolder.sftpChannelLimit
     val subagentMaxRunning: StateFlow<Int> get() = generalHolder.subagentMaxRunning
     val enterToSend: StateFlow<Boolean> get() = generalHolder.enterToSend
+    val runMessageDeliveryMode: StateFlow<com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode> get() = generalHolder.runMessageDeliveryMode
     val autoExpandReasoning: StateFlow<Boolean> get() = generalHolder.autoExpandReasoning
+    val sidebarSessionGroupExpansion: StateFlow<Set<SidebarSessionGroupPreference>> get() = generalHolder.sidebarSessionGroupExpansion
     val compactionThresholdPercent: StateFlow<Int> get() = generalHolder.compactionThresholdPercent
     val sendFileMaxSizeMb: StateFlow<Int> get() = generalHolder.sendFileMaxSizeMb
     val goalMaxTurns: StateFlow<Int> get() = generalHolder.goalMaxTurns
@@ -260,7 +263,11 @@ class SettingsViewModel @Inject constructor(
     fun setSftpChannelLimit(limit: Int) = generalHolder.setSftpChannelLimit(limit)
     fun setSubagentMaxRunning(limit: Int) = generalHolder.setSubagentMaxRunning(limit)
     fun setEnterToSend(enabled: Boolean) = generalHolder.setEnterToSend(enabled)
+    fun setRunMessageDeliveryMode(mode: com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode) =
+        generalHolder.setRunMessageDeliveryMode(mode)
     fun setAutoExpandReasoning(enabled: Boolean) = generalHolder.setAutoExpandReasoning(enabled)
+    fun setSidebarSessionGroupExpanded(group: SidebarSessionGroupPreference, expanded: Boolean) =
+        generalHolder.setSidebarSessionGroupExpanded(group, expanded)
     fun setCompactionThresholdPercent(percent: Int) = generalHolder.setCompactionThresholdPercent(percent)
     fun setSendFileMaxSizeMb(mb: Int) = generalHolder.setSendFileMaxSizeMb(mb)
     fun setGoalMaxTurns(turns: Int) = generalHolder.setGoalMaxTurns(turns)

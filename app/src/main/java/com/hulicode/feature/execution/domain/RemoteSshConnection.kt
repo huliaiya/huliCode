@@ -27,6 +27,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.schmizz.sshj.SSHClient
+import net.schmizz.sshj.userauth.method.AuthNone
 import net.schmizz.sshj.connection.channel.direct.Session
 import net.schmizz.sshj.sftp.SFTPClient
 import java.util.concurrent.atomic.AtomicReference
@@ -325,6 +326,7 @@ class RemoteSshConnection @Inject constructor(
                     val passwordFinder = auth.passphrase?.let { PasswordUtils.createOneOff(it.toCharArray()) }
                     authPublickey(config.username, loadKeys(pem, null, passwordFinder))
                 }
+                is RemoteAuth.None -> auth(auth.token.ifBlank { config.username }, AuthNone())
             }
             // 启用 SSH 心跳保活，防止空闲超时断连
             runCatching {

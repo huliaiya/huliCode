@@ -12,8 +12,8 @@ internal fun ChatInputAttachmentSheet(
 ) {
     if (visible) {
         AttachmentSheet(
-            canUploadFiles = state.canUploadFiles && !state.isBusy,
-            canUploadImages = state.canUploadImages && !state.isBusy,
+            canUploadFiles = state.canUploadFiles,
+            canUploadImages = state.canUploadImages,
             onUploadFile = {
                 onDismiss()
                 actions.onUploadFile()
@@ -21,6 +21,10 @@ internal fun ChatInputAttachmentSheet(
             onUploadImage = {
                 onDismiss()
                 actions.onUploadImage()
+            },
+            onUploadVideo = {
+                onDismiss()
+                actions.onUploadVideo()
             },
             onTakePhoto = {
                 onDismiss()

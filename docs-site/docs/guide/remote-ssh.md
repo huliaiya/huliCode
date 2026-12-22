@@ -116,3 +116,12 @@ MCP 服务器例外：HTTP 类型由 App 直接连接；stdio 类型运行在「
 2. 检查远程工作区路径是否存在、当前用户是否有写权限。
 3. 看对话页顶部状态：一直是「连接中…」多半是网络或端口不通；切回本地容器会停止重连，改好配置后再切回来。
 4. 文件操作报通道不足时，到「设置 → 通用设置 → 偏好设置 → 远程连接」调小「SFTP 通道上限」。默认 3，最大 20；设得比服务器 `MaxSessions` 还高时（OpenSSH 默认 10），多出的通道会创建失败。
+## InstaBox
+
+远程 SSH 通道可以直接使用 InstaBox 云机器：
+
+1. 在 InstaBox Dashboard 的机器详情里创建 SSH token，复制 `ssh -p 2222 ibssh_...@ssh.instabox.sh` 整行命令。
+2. 打开「设置 → 运行环境 → 远程服务器」，新建连接，在「InstaBox SSH 命令」里粘贴整行命令，会自动填入主机、端口和 token，并选择 `InstaBox Token` 认证。
+3. 保存后在「容器与镜像」里新建远程 SSH 容器，选择该连接；InstaBox 的远程工作区路径默认填入 `/data/home/workspace`。
+
+InstaBox token 使用 SSH `none` 认证，token 本身作为 SSH 用户名；token 过期后需要在 Dashboard 重新生成并更新连接。

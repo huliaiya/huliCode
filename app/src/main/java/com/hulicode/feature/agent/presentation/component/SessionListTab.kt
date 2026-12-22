@@ -49,6 +49,7 @@ import com.hulicode.feature.agent.presentation.ChatSearchHit
 import com.hulicode.feature.agent.presentation.ChatSearchState
 import com.hulicode.feature.agent.presentation.ExternalSessionUiMapper
 import com.hulicode.feature.agent.presentation.WorkspaceSessionGroup
+import com.hulicode.feature.settings.domain.model.SidebarSessionGroupPreference
 import com.hulicode.feature.workspace.domain.model.WorkspaceSidebarPreferences
 import com.hulicode.feature.workspace.presentation.component.WorkspaceSidebarDialog
 
@@ -56,6 +57,7 @@ import com.hulicode.feature.workspace.presentation.component.WorkspaceSidebarDia
 internal class SessionListTabState(
     val workspaceGroups: List<WorkspaceSessionGroup>,
     val sidebarPreferences: WorkspaceSidebarPreferences,
+    val expandedSessionGroups: Set<SidebarSessionGroupPreference>,
     val currentWorkspaceRef: WorkspaceRef?,
     val sessionsLoading: Boolean,
     val externalSessionGroups: List<ExternalSessionGroup>,
@@ -138,7 +140,15 @@ private fun SessionListContent(state: SessionListTabState) {
             restore = { it.toSet() }
         )
     ) { mutableStateOf(emptySet<String>()) }
+    var expandedTimeGroups by rememberSaveable(
+        state.expandedSessionGroups,
+        stateSaver = listSaver<Set<String>, String>(
+            save = { it.toList() },
+            restore = { it.toSet() }
+        )
+    ) { mutableStateOf(emptySet<String>()) }
     var collapsedTimeGroups by rememberSaveable(
+        state.expandedSessionGroups,
         stateSaver = listSaver<Set<String>, String>(
             save = { it.toList() },
             restore = { it.toSet() }
@@ -207,17 +217,24 @@ private fun SessionListContent(state: SessionListTabState) {
             }
         }
         timeGroups.forEach { group ->
-            val expanded = group.groupKey !in collapsedTimeGroups
+            val expanded = when {
+                group.groupKey in expandedTimeGroups -> true
+                group.groupKey in collapsedTimeGroups -> false
+                else -> SidebarSessionGroupPreference.fromGroupKey(group.groupKey)
+                    ?.let { it in state.expandedSessionGroups } ?: false
+            }
             item(key = "time-group-${group.groupKey}", contentType = "time-group-header") {
                 CollapsibleSessionGroupHeader(
                     text = sessionGroupLabel(group.groupKey, group.sessions.first()),
                     count = group.sessions.size,
                     expanded = expanded,
                     onClick = {
-                        collapsedTimeGroups = if (expanded) {
-                            collapsedTimeGroups + group.groupKey
+                        if (expanded) {
+                            collapsedTimeGroups = collapsedTimeGroups + group.groupKey
+                            expandedTimeGroups = expandedTimeGroups - group.groupKey
                         } else {
-                            collapsedTimeGroups - group.groupKey
+                            expandedTimeGroups = expandedTimeGroups + group.groupKey
+                            collapsedTimeGroups = collapsedTimeGroups - group.groupKey
                         }
                     }
                 )

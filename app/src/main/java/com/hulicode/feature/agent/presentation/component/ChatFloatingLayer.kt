@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -14,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
@@ -21,7 +23,10 @@ import com.hulicode.feature.agent.presentation.EnqueueAgentRequestResult
 import com.hulicode.feature.agent.presentation.run.RewindContextUsage
 import com.hulicode.feature.onboarding.domain.OnboardingStep
 import com.hulicode.feature.onboarding.presentation.onboardingTarget
+import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
 import com.hulicode.feature.settings.presentation.SettingsViewModel
+import com.hulicode.feature.workspace.presentation.WorkspaceViewModel
+import com.hulicode.feature.workspace.presentation.component.WorkspaceIconButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -35,6 +40,7 @@ internal fun ChatFloatingLayer(
     state: ChatPanelState,
     viewModel: AIAgentViewModel,
     settingsViewModel: SettingsViewModel?,
+    workspaceViewModel: WorkspaceViewModel? = null,
     attachments: AttachmentUploadState,
     overlayState: ChatOverlayState,
     listState: LazyListState,
@@ -122,17 +128,31 @@ internal fun ChatFloatingLayer(
                 } else {
                     emptyList()
                 }
-                // 统一走队列：AI 忙时入队（等本轮结束后自动发送下一条），空闲时直接发送。
-                // 斜杠命令在 ViewModel 内（agent workflow 之前）分流执行，无需在此区分。
-                val result = viewModel.enqueueAgentRequest(
-                    request = text,
-                    modelRequest = modelRequest,
-                    currentFile = currentFile,
-                    selectedCode = selectedCode,
-                    projectRoot = state.connection.projectRoot,
-                    inputImages = images,
-                    inputAttachments = pendingAttachments.toAgentAttachments()
-                )
+                // 运行中默认排队；设置为「插入对话」时直接转为用户插话，斜杠命令仍走队列解析。
+                val interject = state.run.isBusy &&
+                    state.input.runMessageDeliveryMode == RunMessageDeliveryMode.INTERJECT &&
+                    !text.startsWith("/")
+                val result = if (interject) {
+                    viewModel.interjectAgentRequest(
+                        request = text,
+                        modelRequest = modelRequest,
+                        currentFile = currentFile,
+                        selectedCode = selectedCode,
+                        projectRoot = state.connection.projectRoot,
+                        inputImages = images,
+                        inputAttachments = pendingAttachments.toAgentAttachments()
+                    )
+                } else {
+                    viewModel.enqueueAgentRequest(
+                        request = text,
+                        modelRequest = modelRequest,
+                        currentFile = currentFile,
+                        selectedCode = selectedCode,
+                        projectRoot = state.connection.projectRoot,
+                        inputImages = images,
+                        inputAttachments = pendingAttachments.toAgentAttachments()
+                    )
+                }
                 when (result) {
                     EnqueueAgentRequestResult.Accepted -> {
                         viewModel.clearInputDraft()
@@ -161,6 +181,7 @@ internal fun ChatFloatingLayer(
             onValueChange = viewModel::updateInputDraft,
             onSend = sendMessage,
             enterToSend = state.input.enterToSend,
+            runMessageDeliveryMode = state.input.runMessageDeliveryMode,
             onStop = { viewModel.stopAgent() },
             isBusy = state.run.isBusy,
             activeProvider = activeProvider,
@@ -182,7 +203,20 @@ internal fun ChatFloatingLayer(
             canUploadImages = state.provider.canUploadImages,
             onUploadFile = attachments.pickFiles,
             onUploadImage = attachments.pickImages,
+            onUploadVideo = attachments.pickVideos,
             onTakePhoto = attachments.takePhoto,
+            workspaceButton = {
+                workspaceViewModel?.let { vm ->
+                    WorkspaceIconButton(
+                        viewModel = vm,
+                        hasRunningSessions = { viewModel.requiresWorkspaceSwitchStop() },
+                        isWorkspaceBusy = { ws -> viewModel.isWorkspaceBusy(ws.ref, ws.path) },
+                        onSwitchConfirmed = { viewModel.stopForWorkspaceSwitchIfNeeded() },
+                        modifier = Modifier.size(36.dp),
+                        iconSize = 20.dp
+                    )
+                }
+            },
             slashCommands = state.input.slashCommands,
             fileMentionState = state.input.fileMentionState,
             onFileMentionOpen = viewModel.fileMention::request,

@@ -616,6 +616,44 @@ class AIAgentViewModel @Inject constructor(
         currentSessionId.value?.let { agentRunManager.interjectQueuedRequest(it, id) }
     }
 
+    /** 运行中发送文字选择「插入对话」时调用：直接转为用户插话，空闲时按普通发送处理。 */
+    fun interjectAgentRequest(
+        request: String,
+        modelRequest: String = request,
+        currentFile: String? = null,
+        selectedCode: String? = null,
+        projectRoot: String = "",
+        inputImages: List<AgentImage> = emptyList(),
+        inputAttachments: List<AgentAttachment> = emptyList()
+    ): EnqueueAgentRequestResult {
+        val ext = externalSessions.activeSession.value
+        if (ext != null) {
+            return enqueueAgentRequest(
+                request = request,
+                modelRequest = modelRequest,
+                currentFile = currentFile,
+                selectedCode = selectedCode,
+                projectRoot = projectRoot,
+                inputImages = inputImages,
+                inputAttachments = inputAttachments
+            )
+        }
+        if ((inputImages.isNotEmpty() || inputAttachments.isNotEmpty()) && currentSessionRejectsAttachments()) {
+            return EnqueueAgentRequestResult.AttachmentsUnsupported
+        }
+        agentRunManager.interjectAgentRequest(
+            request = request,
+            modelRequest = modelRequest,
+            currentFile = currentFile,
+            selectedCode = selectedCode,
+            projectRoot = projectRoot,
+            inputImages = inputImages,
+            inputAttachments = inputAttachments,
+            targetSessionId = currentSessionId.value
+        )
+        return EnqueueAgentRequestResult.Accepted
+    }
+
     fun resolveToolPermission(id: String, choice: PermissionChoice) {
         approvals.resolveToolPermission(id, choice)
     }

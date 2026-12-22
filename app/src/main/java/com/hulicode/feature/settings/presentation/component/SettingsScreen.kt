@@ -118,7 +118,9 @@ fun SettingsScreen(
     val sftpChannelLimit by viewModel.sftpChannelLimit.collectAsStateWithLifecycle()
     val subagentMaxRunning by viewModel.subagentMaxRunning.collectAsStateWithLifecycle()
     val enterToSend by viewModel.enterToSend.collectAsStateWithLifecycle()
+    val runMessageDeliveryMode by viewModel.runMessageDeliveryMode.collectAsStateWithLifecycle()
     val autoExpandReasoning by viewModel.autoExpandReasoning.collectAsStateWithLifecycle()
+    val sidebarSessionGroupExpansion by viewModel.sidebarSessionGroupExpansion.collectAsStateWithLifecycle()
     val compactionThresholdPercent by viewModel.compactionThresholdPercent.collectAsStateWithLifecycle()
     val sendFileMaxSizeMb by viewModel.sendFileMaxSizeMb.collectAsStateWithLifecycle()
     val goalMaxTurns by viewModel.goalMaxTurns.collectAsStateWithLifecycle()
@@ -472,7 +474,9 @@ fun SettingsScreen(
             retryMaxDelaySec = retryMaxDelaySec,
             sftpChannelLimit = sftpChannelLimit,
             enterToSend = enterToSend,
+            runMessageDeliveryMode = runMessageDeliveryMode,
             autoExpandReasoning = autoExpandReasoning,
+            sidebarSessionGroupExpansion = sidebarSessionGroupExpansion,
             compactionThresholdPercent = compactionThresholdPercent,
             sendFileMaxSizeMb = sendFileMaxSizeMb,
             goalMaxTurns = goalMaxTurns,

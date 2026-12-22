@@ -20,7 +20,9 @@ import com.hulicode.feature.agent.domain.preferences.SessionModeMemory
 import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
 import com.hulicode.feature.agent.domain.repository.MessageRepository
 import com.hulicode.feature.agent.domain.repository.TodoRepository
+import com.hulicode.feature.agent.domain.session.ActiveSessionStore
 import com.hulicode.feature.agent.domain.session.ChatObservationEvents
+import com.hulicode.feature.agent.domain.session.SessionRepoStore
 import com.hulicode.feature.agent.domain.session.SessionSelectionStore
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.session.external.ExternalSessionSummary
@@ -82,6 +84,8 @@ class SessionCoordinator @Inject constructor(
     private val agentNotificationCenter: AgentNotificationCenter,
     private val observationEvents: ChatObservationEvents,
     private val agentRunManager: AgentRunManager,
+    private val activeSessionStore: ActiveSessionStore,
+    private val sessionRepoStore: SessionRepoStore,
     @param:ApplicationContext private val context: Context
 ) {
     /** 协调器需要聊天页承接的动作：切区后清搜索状态、跳到指定消息、离开或重置外部会话、清理已删会话的草稿。 */
@@ -133,6 +137,7 @@ class SessionCoordinator @Inject constructor(
         val previous = _currentSessionId.value
         agentRunManager.setSelectedLocalSession(streamingAssistantOwner, sessionId)
         _currentSessionId.value = sessionId
+        activeSessionStore.set(sessionId)
         if (sessionId != null) observationEvents.sessionSelected(previous, sessionId)
     }
 
@@ -619,8 +624,15 @@ class SessionCoordinator @Inject constructor(
             if (copied.isEmpty()) return
 
             val now = System.currentTimeMillis()
+            val forkId = UUID.randomUUID().toString()
+            val sourceWorkspace = source.workspaceRef?.let { workspaceRepository.resolveWorkspace(it) }
+            val forkRepoPath = if (source.repoPath != null) {
+                sessionRepoStore.copyFrom(sourceWorkspace, source.repoPath, forkId)
+            } else {
+                null
+            }
             val fork = source.copy(
-                id = UUID.randomUUID().toString(),
+                id = forkId,
                 title = context.getString(R.string.chat_fork_title, source.title),
                 createdAt = now,
                 updatedAt = now,
@@ -632,7 +644,9 @@ class SessionCoordinator @Inject constructor(
                 lastInputTokens = 0,
                 isPinned = false,
                 parentId = null,
-                subagentType = null
+                subagentType = null,
+                repoPath = forkRepoPath ?: source.repoPath,
+                repoOwnerSessionId = forkRepoPath?.let { forkId }
             )
             chatSessionRepository.upsert(fork)
             messageRepository.insertAll(
@@ -746,7 +760,14 @@ class SessionCoordinator @Inject constructor(
 
     /** 新建会话并落库，返回 id。 */
     private suspend fun createAndUpsertSession(workspaceRef: WorkspaceRef, workspacePath: String): String {
-        val s = createSession(workspaceRef, workspacePath)
+        val base = createSession(workspaceRef, workspacePath)
+        val workspace = workspaceRepository.resolveWorkspace(workspaceRef)
+        val repoPath = sessionRepoStore.create(workspace, base.id)
+        val s = if (repoPath != null) {
+            base.copy(repoPath = repoPath, repoOwnerSessionId = base.id)
+        } else {
+            base
+        }
         sessionUseCase.upsertSession(s)
         return s.id
     }

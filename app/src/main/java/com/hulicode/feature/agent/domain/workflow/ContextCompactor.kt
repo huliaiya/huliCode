@@ -105,6 +105,11 @@ class ContextCompactor @Inject constructor(
             ?: ContextTokenEstimator.estimate(systemPrompt, messages, tools)
         val threshold = (inputBudget * generalSettingsRepository.compactionThresholdPercent() / 100.0).toInt()
         if (messages.isEmpty() || (!force && currentTokens < threshold && currentTokens < inputBudget)) return unchanged
+        val fixedTokens = ContextTokenEstimator.estimate(systemPrompt, emptyList(), tools)
+        if (fixedTokens >= inputBudget) {
+            FileLogger.i(TAG, "固定开销 $fixedTokens tokens 已达输入预算 $inputBudget，跳过压缩")
+            return unchanged
+        }
 
         var splitIndex = CompactionText.selectTailStartIndex(messages, inputBudget)
         if (force && splitIndex <= 0) splitIndex = messages.lastIndex
@@ -112,14 +117,17 @@ class ContextCompactor @Inject constructor(
         // 没有可压缩的历史（splitIndex == 0，如保留段已覆盖全部消息）直接返回，
         // 不要进入压缩流程后在 check(splitIndex > 0) 抛异常（会落成错误卡片并禁用本轮后续压缩）。
         if (splitIndex <= 0) return unchanged
+        val tailTokens = ContextTokenEstimator.estimate(systemPrompt, messages.drop(splitIndex), tools)
+        // 保留段本身就超出输入预算时摘要再短也放不下，先返回，避免白白显示「正在压缩上下文」。
+        if (tailTokens >= inputBudget) {
+            FileLogger.i(TAG, "保留部分 $tailTokens tokens 已达输入预算 $inputBudget，跳过压缩")
+            return unchanged
+        }
         // 固定开销（系统提示词 + 工具定义）加上必须原样保留的最近上下文就已经压不到触发线以下时，
-        // 压缩只会白花一轮摘要调用，下一次请求又立刻重新触发；窗口小的模型最容易遇到。已经超出预算时仍要试。
-        if (!force && currentTokens < inputBudget && splitIndex > 0) {
-            val retainedTokens = ContextTokenEstimator.estimate(systemPrompt, messages.drop(splitIndex), tools)
-            if (retainedTokens >= threshold) {
-                FileLogger.i(TAG, "保留部分已达 $retainedTokens tokens（触发线 $threshold），压缩无法降到触发线以下，跳过")
-                return unchanged
-            }
+        // 压缩只会白花一轮摘要调用，下一次请求又立刻重新触发；窗口小的模型最容易遇到。
+        if (!force && currentTokens < inputBudget && tailTokens >= threshold) {
+            FileLogger.i(TAG, "保留部分已达 $tailTokens tokens（触发线 $threshold），压缩无法降到触发线以下，跳过")
+            return unchanged
         }
 
         val estimatedTokens = if (currentInputTokens > 0) {

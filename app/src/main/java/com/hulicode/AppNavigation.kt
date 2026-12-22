@@ -470,6 +470,7 @@ fun AppNavigation(
             animationsEnabled = animationsEnabled,
             agentViewModel = agentViewModel,
             workspaceViewModel = workspaceViewModel,
+            settingsViewModel = settingsViewModel,
             navController = navController,
             drawerState = drawerState,
             scope = scope,

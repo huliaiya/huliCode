@@ -112,19 +112,17 @@ class TodoTool @Inject constructor(
                 id = previous?.id ?: UUID.randomUUID().toString(),
                 sessionId = sessionId,
                 subject = draft.subject,
-                description = draft.description,
-                status = draft.status,
-                priority = draft.priority,
+                description = draft.description ?: previous?.description.orEmpty(),
+                // 快照里省略 status 时沿用旧状态，避免已完成的条目被重新重置成 pending。
+                status = draft.status ?: previous?.status ?: TodoStatus.PENDING,
+                priority = draft.priority ?: previous?.priority ?: 0,
                 order = idx,
                 createdAt = previous?.createdAt ?: now,
                 updatedAt = now
             ))
         }
 
-        todoRepository.deleteBySession(sessionId)
-        if (items.isNotEmpty()) {
-            todoRepository.upsertAll(items)
-        }
+        todoRepository.replaceAll(sessionId, items)
         FileLogger.d(TAG, "todo replace: 同步了 ${items.size} 项待办")
 
         return listTodos(sessionId)
@@ -163,14 +161,18 @@ class TodoTool @Inject constructor(
         val subject = obj["subject"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (subject.isBlank()) return null
 
-        val status = parseStatus(obj["status"]?.jsonPrimitive?.contentOrNull)
-            ?: throw IllegalArgumentException("第 ${index + 1} 项 status 无效")
+        val rawStatus = obj["status"]?.jsonPrimitive?.contentOrNull
+        val status = if (rawStatus.isNullOrBlank()) {
+            null
+        } else {
+            parseStatus(rawStatus) ?: throw IllegalArgumentException("第 ${index + 1} 项 status 无效")
+        }
 
         return TodoDraft(
             subject = subject,
-            description = obj["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+            description = obj["description"]?.jsonPrimitive?.contentOrNull?.trim(),
             status = status,
-            priority = obj["priority"]?.jsonPrimitive?.intOrNull ?: 0
+            priority = obj["priority"]?.jsonPrimitive?.intOrNull
         )
     }
 
@@ -180,7 +182,7 @@ class TodoTool @Inject constructor(
             ?.replace("-", "_")
             ?.replace(" ", "_")
             ?.uppercase()
-            ?: return TodoStatus.PENDING
+            ?: return null
         return runCatching { TodoStatus.valueOf(normalized) }.getOrNull()
     }
 
@@ -191,7 +193,7 @@ class TodoTool @Inject constructor(
 
 private data class TodoDraft(
     val subject: String,
-    val description: String = "",
-    val status: TodoStatus = TodoStatus.PENDING,
-    val priority: Int = 0
+    val description: String? = null,
+    val status: TodoStatus? = null,
+    val priority: Int? = null
 )

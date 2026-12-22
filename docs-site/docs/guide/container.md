@@ -190,3 +190,6 @@ AI 默认只能看到工作区。要让 AI 读手机上的其它目录，需要�
 ## 全部删除之后
 
 即使删光所有容器，App 仍能使用：AI 执行命令时会回退到内置 Alpine。重新打开「容器与镜像」可一键恢复内置 Alpine，或添加新镜像。
+## InstaBox
+
+「容器与镜像」的远程 SSH 容器可以绑定 InstaBox 云机器：在「远程服务器」中粘贴 InstaBox Dashboard 生成的 `ssh -p 2222 ibssh_...@ssh.instabox.sh` 命令即可创建一个使用 `none` token 认证的连接，之后在远程 SSH 容器里选择该连接即可。详见[远程 SSH 模式](/guide/remote-ssh)。

@@ -75,10 +75,14 @@
     <string name="tool_output_omitted">\n\n[Omitted %1$d characters from the middle. %2$s]\n\n</string>
     <string name="chat_context_usage_estimated">Estimated input budget usage: %1$d%%</string>
     <string name="chat_context_usage_calculating">Estimating context usage</string>
-    <string name="agent_input_budget_exceeded">Context exceeds the model input budget. Shorten the input or reduce tool definitions.</string>
+    <string name="agent_input_budget_exceeded">Context exceeds the model input budget. Check the model context window settings, or compact the context and retry.</string>
+    <string name="agent_model_context_too_small">The model context window is too small for the system prompt and tool definitions. Increase the total context window in model settings.</string>
     <string name="agent_request_too_large">The request exceeds %1$s. Reduce attachments or compact the context, then try again.</string>
 
     <!-- Settings menu titles -->
+    <string name="settings_search_placeholder">Search settings and options</string>
+    <string name="settings_search_results">Search results</string>
+    <string name="settings_search_empty">No matching settings</string>
     <string name="settings_title">Settings</string>
     <string name="settings_select_section_hint">Pick a setting from the list</string>
     <string name="settings_providers">AI Vendors</string>
@@ -105,6 +109,10 @@
     <string name="settings_default_session_mode_auto_desc">New sessions skip routine prompts; pick this only once the task scope is clear</string>
     <string name="settings_delete_external_workspace_sessions">Delete external workspace chats</string>
     <string name="settings_delete_external_workspace_sessions_desc">Also delete a workspace\'s chats when an external local workspace is removed</string>
+    <string name="settings_sidebar_session_groups">Sidebar groups expanded by default</string>
+    <string name="settings_sidebar_session_groups_desc">Choose which session groups start expanded when the sidebar opens; unselected groups start collapsed. Defaults to Pinned and Today</string>
+    <string name="settings_sidebar_session_groups_all_collapsed">All collapsed</string>
+    <string name="settings_sidebar_session_group_older">Older (by month)</string>
     <string name="settings_general_reply">Reply</string>
     <string name="settings_auto_expand_reasoning">Auto-expand thinking</string>
     <string name="settings_auto_expand_reasoning_desc">Thinking starts expanded; when off it stays collapsed until tapped</string>
@@ -151,6 +159,14 @@
     <string name="settings_sftp_channel_limit_value">%1$d</string>
     <string name="settings_sftp_channel_limit_input_hint">Range 1-20, default 3</string>
     <string name="settings_general_input">Input</string>
+    <string name="settings_run_message_delivery">Messages while AI is running</string>
+    <string name="settings_run_message_delivery_desc">How messages sent while AI is running are handled</string>
+    <string name="settings_run_message_delivery_queue">Queue</string>
+    <string name="settings_run_message_delivery_queue_desc">Wait for the current task to finish, then send automatically (default)</string>
+    <string name="settings_run_message_delivery_interject">Insert into conversation</string>
+    <string name="settings_run_message_delivery_interject_desc">Immediately give the message to the running AI so it can read it and adjust the current task</string>
+    <string name="chat_queue_hint_interject">AI is busy; sending will insert the message into the current conversation</string>
+    <string name="chat_upload_video">Upload Video</string>
     <string name="settings_enter_to_send">Enter key sends message</string>
     <string name="settings_enter_to_send_desc">When off, Enter inserts a newline and you send with the button</string>
     <string name="settings_compaction_threshold">Auto-compaction threshold</string>
@@ -802,14 +818,14 @@
 
     <!-- Sponsor -->
     <string name="sponsor_methods_header">Sponsor methods</string>
-    <string name="sponsor_users_header">Sponsors</string>
+    <string name="sponsor_users_header">Monthly ranking</string>
     <string name="sponsor_method_afdian">Afdian</string>
     <string name="sponsor_method_wechat">WeChat Sponsor</string>
-    <string name="sponsor_refresh">Refresh sponsors</string>
+    <string name="sponsor_refresh">Refresh monthly ranking</string>
     <string name="sponsor_refresh_failed">Refresh failed: %1$s</string>
     <string name="sponsor_refresh_failed_short">Refresh failed, please try again later</string>
-    <string name="sponsor_users_empty_title">No sponsors yet</string>
-    <string name="sponsor_users_empty_hint">The list syncs from the repository periodically; tap below to refresh manually</string>
+    <string name="sponsor_users_empty_title">No monthly ranking yet</string>
+    <string name="sponsor_users_empty_hint">The ranking is read live from Afdian (total support over the last 31 days); tap below to refresh</string>
     <string name="sponsor_qr_load_failed">Failed to load QR code, please try again later</string>
     <string name="sponsor_open_link">Open link</string>
 
@@ -826,6 +842,7 @@
     <string name="about_update_download_size">%1$s / %2$s</string>
     <string name="about_update_apk_ready">Update package is ready — tap Install to finish</string>
     <string name="about_update_need_permission">Allow “install unknown apps” first, then come back and tap Install</string>
+    <string name="about_update_installing">Installing update, please wait…</string>
     <string name="about_update_download_failed">Download failed</string>
     <string name="about_update_download_failed_hint">Change the mirror in Settings → Preferences → Network → GitHub mirror and retry</string>
     <string name="about_update_retry">Retry</string>
@@ -967,6 +984,11 @@
     <string name="chat_pin_session">Pin to Top</string>
     <string name="chat_unpin_session">Unpin</string>
     <string name="chat_delete_session">Delete Session</string>
+    <string name="chat_delete_final_title">Confirm deletion again</string>
+    <string name="chat_delete_final_message">Permanently delete session "%1$s"? This cannot be undone.</string>
+    <string name="chat_delete_repo_final_message">Session "%1$s" owns a dedicated repository:\n%2$s\nDeleting the session will also delete all files in this repository. This cannot be undone.</string>
+    <string name="chat_delete_batch_repo_final_message">%1$d of the selected sessions own dedicated repositories. Deleting the sessions will also delete all files in those repositories. This cannot be undone.</string>
+    <string name="chat_delete_final_action">Delete permanently</string>
     <string name="chat_delete_session_confirm">Delete "%1$s"? All messages in this session will be cleared and cannot be undone.</string>
     <string name="chat_batch_select">Select Multiple</string>
     <string name="chat_batch_delete_title">Delete Selected Sessions</string>
@@ -1975,6 +1997,9 @@
     <string name="common_select">Select</string>
     <string name="provider_model_context_total">Total Context Window (tokens)</string>
     <string name="provider_model_window_invalid">Enter a valid positive integer, or leave blank to use the automatically detected value</string>
+    <string name="provider_model_context_too_small">Total context window is too small; at least 1024 tokens are required</string>
+    <string name="provider_model_input_exceeds_context">Input window cannot exceed the total context window</string>
+    <string name="provider_model_output_exceeds_context">Output window cannot exceed the total context window</string>
     <string name="provider_model_context_input">Input Window (tokens)</string>
     <string name="provider_model_context_output">Output Window (tokens)</string>
     <string name="provider_new">New Vendor</string>
@@ -2077,6 +2102,9 @@
     <string name="remote_host_address">Host</string>
     <string name="remote_port">Port</string>
     <string name="remote_password">Password</string>
+    <string name="remote_auth_token">InstaBox Token</string>
+    <string name="remote_instabox_command">InstaBox SSH command (paste to auto-fill)</string>
+    <string name="remote_instabox_token">InstaBox SSH token</string>
     <string name="remote_auth_password">Password</string>
     <string name="remote_auth_key">Key</string>
     <string name="remote_login_key">Login key</string>
@@ -3021,6 +3049,9 @@
     <string name="group_chat_commander_max_rounds">Processed %1$d collaboration rounds. Check the current results.</string>
     <string name="group_chat_member_count">%1$d members</string>
     <string name="group_chat_commander_badge">Commander</string>
+    <string name="group_chat_manage_menu">Group actions</string>
+    <string name="group_chat_remove_member_hint">Choose a member to remove from the group</string>
+    <string name="group_chat_menu_announcement_empty">No announcement</string>
     <string name="group_chat_group_settings">Group Settings</string>
     <string name="group_chat_group_name">Group Name</string>
     <string name="group_chat_group_avatar">Group avatar (emoji; blank uses app icon)</string>

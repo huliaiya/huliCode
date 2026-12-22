@@ -197,6 +197,27 @@ class GroupChatViewModel @Inject constructor(
         }
     }
 
+    fun setGroupCommander(groupId: String, agentId: String) {
+        viewModelScope.launch {
+            val group = snapshot.value.groups.firstOrNull { it.id == groupId } ?: return@launch
+            if (agentId !in group.memberIds) return@launch
+            repository.saveGroup(group.copy(commanderId = agentId))
+        }
+    }
+
+    fun removeMemberFromGroup(groupId: String, agentId: String) {
+        viewModelScope.launch {
+            val group = snapshot.value.groups.firstOrNull { it.id == groupId } ?: return@launch
+            val nextMembers = group.memberIds.filterNot { it == agentId }
+            if (nextMembers.isEmpty()) {
+                _message.value = context.getString(R.string.group_chat_no_members)
+                return@launch
+            }
+            val nextCommander = if (group.commanderId == agentId) nextMembers.first() else group.commanderId
+            repository.saveGroup(group.copy(memberIds = nextMembers, commanderId = nextCommander))
+        }
+    }
+
     private suspend fun appendJoinIntro(group: GroupChat, agent: GroupAgentProfile) {
         val description = agent.description.ifBlank {
             context.getString(R.string.group_chat_join_intro_desc_fallback)

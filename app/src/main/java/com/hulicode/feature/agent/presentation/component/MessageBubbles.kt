@@ -65,6 +65,7 @@ import com.hulicode.core.ui.MarkdownContent
 import com.hulicode.core.ui.MarkdownRenderCache
 import com.hulicode.core.ui.formatTokenCount
 import com.hulicode.feature.agent.domain.model.AgentUIMessage
+import com.hulicode.feature.agent.domain.permission.DangerousCommandDetector
 import com.hulicode.feature.agent.presentation.hasVisibleContent
 import com.hulicode.feature.agent.domain.model.MessageRole
 import compose.icons.FeatherIcons
@@ -416,6 +417,7 @@ internal fun AgentMessageItem(
                                             color = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.fillMaxWidth(),
                                             cache = markdownCache,
+                                            dangerousCommandRanges = { DangerousCommandDetector.dangerousRanges(it) }
                                         )
                                     }
                                 }
@@ -722,7 +724,8 @@ private fun CompactionSummaryCard(message: AgentUIMessage, markdownCache: Markdo
                     text = message.content,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth(),
-                    cache = markdownCache
+                    cache = markdownCache,
+                    dangerousCommandRanges = { DangerousCommandDetector.dangerousRanges(it) }
                 )
             }
         }

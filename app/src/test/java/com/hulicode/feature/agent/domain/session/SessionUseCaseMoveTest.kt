@@ -49,7 +49,7 @@ class SessionUseCaseMoveTest {
         ).allowMainThreadQueries().build()
         sessions = db.chatSessionDao()
         messages = db.agentMessageDao()
-        useCase = SessionUseCase(RoomChatSessionRepository(sessions), RoomMessageRepository(messages, db), ApplicationProvider.getApplicationContext())
+        useCase = SessionUseCase(RoomChatSessionRepository(sessions), RoomMessageRepository(messages, db), ApplicationProvider.getApplicationContext(), com.hulicode.feature.agent.domain.session.SessionRepoStore())
     }
 
     @After

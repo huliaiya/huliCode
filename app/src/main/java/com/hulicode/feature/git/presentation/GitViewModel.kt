@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.LineDiff
+import com.hulicode.feature.agent.domain.session.ActiveSessionStore
+import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.workflow.AgentWorkflow
 import com.hulicode.feature.git.domain.GitCommandFailureException
 import com.hulicode.feature.git.domain.GitOutputTooLargeException
@@ -30,6 +32,7 @@ import com.hulicode.feature.settings.domain.model.AppThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -37,6 +40,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -57,7 +61,9 @@ class GitViewModel @Inject constructor(
     private val repository: GitRepository,
     @param:ApplicationContext private val context: Context,
     private val themeSettings: ThemeSettingsRepository,
-    private val agentWorkflow: AgentWorkflow
+    private val agentWorkflow: AgentWorkflow,
+    private val activeSessionStore: ActiveSessionStore,
+    private val sessionUseCase: SessionUseCase
 ) : ViewModel() {
 
     private companion object {
@@ -132,8 +138,22 @@ class GitViewModel @Inject constructor(
 
     private val _state = MutableStateFlow(GitUiState())
     val state: StateFlow<GitUiState> = _state.asStateFlow()
+    private var refreshJob: Job? = null
 
-    init { refresh() }
+    init {
+        refresh()
+        viewModelScope.launch {
+            activeSessionStore.current.collectLatest { sessionId ->
+                val repoPath = sessionId?.let { sessionUseCase.getSessionById(it)?.repoPath }
+                    ?.takeIf { it.isNotBlank() }
+                if (repository.sessionRepoPath != repoPath) {
+                    repository.setSessionRepoPath(repoPath)
+                    repository.setRepoPath(null)
+                    refresh()
+                }
+            }
+        }
+    }
 
     /** 仓库快照：并发拉取 status/graph/remote（+可选 identity）的结果。不含全量分支/标签——
      * 那些在 [refresh] 成功后异步拉取（[loadBranches]），避免阻塞首屏。
@@ -227,7 +247,8 @@ class GitViewModel @Inject constructor(
             return
         }
         _state.update { it.copy(loading = true, toast = null) }
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             try {
                 // 发现工作区里的 git 仓库（根 + 一层子目录），选中当前或默认仓库。
                 val repos = repository.discoverRepos()

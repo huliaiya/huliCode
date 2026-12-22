@@ -13,6 +13,7 @@ import com.hulicode.feature.settings.data.remote.UpdateCheckResult
 import com.hulicode.feature.settings.data.remote.UpdateCheckService
 import com.hulicode.feature.settings.data.repository.UpdateChannel
 import com.hulicode.feature.settings.data.repository.UpdateCheckSettingsRepository
+import com.hulicode.feature.settings.domain.service.UpdateApkInstaller
 import com.hulicode.feature.settings.presentation.UpdateCheckUiState
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.scopes.ViewModelScoped
@@ -30,7 +31,8 @@ class UpdateCheckStateHolder @Inject constructor(
     private val updateCheckSettingsRepository: UpdateCheckSettingsRepository,
     private val updateCheckService: UpdateCheckService,
     private val apkDownloader: ApkDownloader,
-    private val apkVerifier: ApkVerifier
+    private val apkVerifier: ApkVerifier,
+    private val updateApkInstaller: UpdateApkInstaller
 ) : SectionStateHolder() {
     private companion object {
         /** 正式包的 applicationId：只有它能应用内覆盖安装 GitHub Releases 里的包。 */
@@ -58,6 +60,9 @@ class UpdateCheckStateHolder @Inject constructor(
     /** 更新包下载协程；重试前先顶掉上一个，避免两路并发写同一状态。 */
     private var apkDownloadJob: Job? = null
 
+    /** 静默安装协程：防止重复点击安装按钮并发执行 pm install。 */
+    private var installJob: Job? = null
+
     /** 检查更新协程：自动检查可能由启动和回前台重复触发，用同一任务去重。 */
     private var checkJob: Job? = null
     private var lastAutoCheckAtMs: Long = 0L
@@ -72,7 +77,10 @@ class UpdateCheckStateHolder @Inject constructor(
     fun checkUpdate(manual: Boolean) {
         val current = _updateCheckState.value
         // 下载中 / 安装包已就绪：不打断当前流程；手动点「版本」行只把弹窗重新亮出来，不重下
-        if (current is UpdateCheckUiState.Downloading || current is UpdateCheckUiState.ReadyToInstall) {
+        if (current is UpdateCheckUiState.Downloading ||
+            current is UpdateCheckUiState.ReadyToInstall ||
+            current is UpdateCheckUiState.Installing
+        ) {
             if (manual) _updateCheckVisible.value = true
             return
         }
@@ -198,7 +206,8 @@ class UpdateCheckStateHolder @Inject constructor(
                         val ready = UpdateCheckUiState.ReadyToInstall(
                             previous = target,
                             apk = result.file,
-                            needPermission = !ApkInstaller.canInstall(context)
+                            needPermission = !ApkInstaller.canInstall(context) &&
+                                !updateApkInstaller.hasReadySilentInstaller()
                         )
                         _updateCheckState.value = ready
                         // 已授权就直接拉起安装器；未授权则停在「就绪」态，授权后回来再点一次即可
@@ -222,10 +231,26 @@ class UpdateCheckStateHolder @Inject constructor(
     }
 
     /**
-     * 拉起系统安装器。未授权「安装未知应用」时先引导去设置页，授权后回到 App 再点一次即装
-     * （安装包已落盘，不重下）。
+     * 安装更新：优先 Root / Shizuku 静默安装，不可用或失败时回退系统安装器。
+     * 未授权「安装未知应用」时先引导去设置页，授权后回到 App 再点一次即装（安装包已落盘，不重下）。
      */
     private fun startInstall(ready: UpdateCheckUiState.ReadyToInstall) {
+        if (installJob?.isActive == true) return
+        installJob = viewModelScope.launch { performInstall(ready) }
+    }
+
+    private suspend fun performInstall(ready: UpdateCheckUiState.ReadyToInstall) {
+        _updateCheckVisible.value = true
+        _updateCheckState.value = UpdateCheckUiState.Installing(ready.previous)
+        when (val silent = updateApkInstaller.install(ready.apk)) {
+            is UpdateApkInstaller.Result.Installed -> {
+                FileLogger.i("SettingsViewModel", "已通过 ${silent.method} 安装更新：${ready.apk.name}")
+                _updateCheckVisible.value = false
+                _updateCheckState.value = UpdateCheckUiState.Idle
+                return
+            }
+            UpdateApkInstaller.Result.Unavailable -> Unit
+        }
         when (ApkInstaller.install(context, ready.apk)) {
             ApkInstaller.Result.STARTED -> {
                 FileLogger.i("SettingsViewModel", "已拉起系统安装器：${ready.apk.name}")

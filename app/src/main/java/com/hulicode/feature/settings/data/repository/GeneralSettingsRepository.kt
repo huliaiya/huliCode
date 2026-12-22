@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.hulicode.core.datastore.preferencesCorruptionHandler
 import com.hulicode.feature.agent.domain.model.AgentMode
@@ -13,6 +14,8 @@ import com.hulicode.feature.agent.domain.preferences.SessionModeMemory
 import com.hulicode.feature.agent.domain.provider.RetryBackoff
 import com.hulicode.feature.execution.domain.DEFAULT_SFTP_CHANNEL_LIMIT
 import com.hulicode.feature.settings.domain.model.DefaultSessionMode
+import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
+import com.hulicode.feature.settings.domain.model.SidebarSessionGroupPreference
 import com.hulicode.feature.settings.domain.model.StartupSessionMode
 import com.hulicode.feature.settings.domain.model.explicitMode
 import com.hulicode.feature.settings.domain.model.resolveNewSessionMode
@@ -75,7 +78,9 @@ class GeneralSettingsRepository @Inject constructor(
         val SFTP_CHANNEL_LIMIT_KEY = intPreferencesKey("sftp_channel_limit")
         val SUBAGENT_MAX_RUNNING_KEY = intPreferencesKey("subagent_max_running")
         val ENTER_TO_SEND_KEY = booleanPreferencesKey("enter_to_send")
+        val RUN_MESSAGE_DELIVERY_MODE_KEY = stringPreferencesKey("run_message_delivery_mode")
         val AUTO_EXPAND_REASONING_KEY = booleanPreferencesKey("auto_expand_reasoning")
+        val SIDEBAR_SESSION_GROUP_EXPANSION_KEY = stringSetPreferencesKey("sidebar_session_group_expansion")
         val COMPACTION_THRESHOLD_PERCENT_KEY = intPreferencesKey("compaction_threshold_percent")
         val SENDFILE_MAX_SIZE_MB_KEY = intPreferencesKey("sendfile_max_size_mb")
         val GOAL_MAX_TURNS_KEY = intPreferencesKey("goal_max_turns")
@@ -297,12 +302,59 @@ class GeneralSettingsRepository @Inject constructor(
         context.generalDataStore.edit { it[ENTER_TO_SEND_KEY] = enabled }
     }
 
+    /** 运行中发送文字的处理方式；默认排队。 */
+    val runMessageDeliveryModeFlow: Flow<RunMessageDeliveryMode> =
+        context.generalDataStore.data.map { prefs ->
+            when (prefs[RUN_MESSAGE_DELIVERY_MODE_KEY]) {
+                RunMessageDeliveryMode.INTERJECT.name -> RunMessageDeliveryMode.INTERJECT
+                else -> RunMessageDeliveryMode.QUEUE
+            }
+        }
+
+    suspend fun setRunMessageDeliveryMode(mode: RunMessageDeliveryMode) {
+        context.generalDataStore.edit { it[RUN_MESSAGE_DELIVERY_MODE_KEY] = mode.name }
+    }
+
+    /** 发送前读取一次运行中消息处理方式。 */
+    override suspend fun runMessageDeliveryMode(): RunMessageDeliveryMode = runMessageDeliveryModeFlow.first()
+
     /** 思考卡片是否默认展开正文；默认开启。 */
     override val autoExpandReasoningFlow: Flow<Boolean> =
         context.generalDataStore.data.map { it[AUTO_EXPAND_REASONING_KEY] ?: true }
 
     suspend fun setAutoExpandReasoning(enabled: Boolean) {
         context.generalDataStore.edit { it[AUTO_EXPAND_REASONING_KEY] = enabled }
+    }
+
+    /** 侧边栏默认展开的会话分组；未设置时只展开置顶与今天。 */
+    val sidebarSessionGroupExpansionFlow: Flow<Set<SidebarSessionGroupPreference>> =
+        context.generalDataStore.data.map { prefs ->
+            val stored = prefs[SIDEBAR_SESSION_GROUP_EXPANSION_KEY]
+                ?: return@map SidebarSessionGroupPreference.DEFAULT_EXPANDED
+            stored.mapNotNull { name ->
+                SidebarSessionGroupPreference.entries.firstOrNull { it.name == name }
+            }.toSet()
+        }
+
+    suspend fun setSidebarSessionGroupExpansion(groups: Set<SidebarSessionGroupPreference>) {
+        context.generalDataStore.edit {
+            it[SIDEBAR_SESSION_GROUP_EXPANSION_KEY] = groups.map { group -> group.name }.toSet()
+        }
+    }
+
+    /** 原子更新单个分组的默认展开状态，避免连续切换时后写覆盖前写。 */
+    suspend fun setSidebarSessionGroupExpanded(
+        group: SidebarSessionGroupPreference,
+        expanded: Boolean
+    ) {
+        context.generalDataStore.edit { prefs ->
+            val current = prefs[SIDEBAR_SESSION_GROUP_EXPANSION_KEY]
+                ?.mapNotNull { name -> SidebarSessionGroupPreference.entries.firstOrNull { it.name == name } }
+                ?.toSet()
+                ?: SidebarSessionGroupPreference.DEFAULT_EXPANDED
+            val updated = if (expanded) current + group else current - group
+            prefs[SIDEBAR_SESSION_GROUP_EXPANSION_KEY] = updated.map { it.name }.toSet()
+        }
     }
 
     /** 自动压缩触发阈值（上下文窗口的百分比）；默认 90，限定 1..100。 */
@@ -320,9 +372,17 @@ class GeneralSettingsRepository @Inject constructor(
     /** 备份快照：回车发送开关与压缩阈值。 */
     suspend fun enterToSendSnapshot(): Boolean = enterToSendFlow.first()
 
+    suspend fun runMessageDeliveryModeSnapshot(): String = runMessageDeliveryModeFlow.first().name
+
     suspend fun compactionThresholdPercentSnapshot(): Int = compactionThresholdPercentFlow.first()
 
     suspend fun restoreEnterToSend(enabled: Boolean) = setEnterToSend(enabled)
+
+    suspend fun restoreRunMessageDeliveryMode(mode: String?) {
+        setRunMessageDeliveryMode(
+            RunMessageDeliveryMode.entries.firstOrNull { it.name == mode } ?: RunMessageDeliveryMode.QUEUE
+        )
+    }
 
     suspend fun restoreCompactionThresholdPercent(percent: Int) = setCompactionThresholdPercent(percent)
 

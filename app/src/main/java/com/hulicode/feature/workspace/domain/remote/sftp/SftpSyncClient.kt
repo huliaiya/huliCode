@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.schmizz.sshj.SSHClient
+import net.schmizz.sshj.userauth.method.AuthNone
 import net.schmizz.sshj.sftp.FileMode
 import net.schmizz.sshj.sftp.SFTPClient
 import net.schmizz.sshj.sftp.SFTPException
@@ -59,6 +60,7 @@ class SftpSyncClient(
                     val passwordFinder = auth.passphrase?.let { PasswordUtils.createOneOff(it.toCharArray()) }
                     client.authPublickey(username, client.loadKeys(pem, null, passwordFinder))
                 }
+                is RemoteAuth.None -> client.auth(auth.token.ifBlank { username }, AuthNone())
             }
             sftpClient = client.newSFTPClient()
             sshClient = client

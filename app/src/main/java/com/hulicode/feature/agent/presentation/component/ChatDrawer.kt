@@ -72,6 +72,7 @@ import com.hulicode.feature.agent.presentation.WorkspaceSessionGroup
 import com.hulicode.core.plugin.PluginUiEntry
 import com.hulicode.core.ui.pluginPageIcon
 import com.hulicode.core.workspace.model.WorkspaceRef
+import com.hulicode.feature.settings.domain.model.SidebarSessionGroupPreference
 import com.hulicode.feature.workspace.domain.model.WorkspaceSidebarPreferences
 import com.hulicode.feature.workspace.presentation.component.WorkspaceSidebarDialog
 import compose.icons.FeatherIcons
@@ -119,6 +120,7 @@ private val DrawerPluginListMaxHeight = 240.dp
 fun ChatDrawerContent(
     workspaceGroups: List<WorkspaceSessionGroup>,
     sidebarPreferences: WorkspaceSidebarPreferences,
+    expandedSessionGroups: Set<SidebarSessionGroupPreference> = SidebarSessionGroupPreference.DEFAULT_EXPANDED,
     currentWorkspaceRef: WorkspaceRef? = null,
     sessionsLoading: Boolean = false,
     externalSessionGroups: List<ExternalSessionGroup> = emptyList(),
@@ -191,9 +193,12 @@ fun ChatDrawerContent(
     val selection = rememberSaveableListSelectionState()
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<ChatSession?>(null) }
+    var pendingDeleteFinal by remember { mutableStateOf<ChatSession?>(null) }
+    var pendingBatchDeleteFinal by remember { mutableStateOf<Set<String>?>(null) }
     var pendingRename by remember { mutableStateOf<ChatSession?>(null) }
     var menuSession by remember { mutableStateOf<ChatSession?>(null) }
     var pendingExternalDelete by remember { mutableStateOf<ExternalSessionSummary?>(null) }
+    var pendingExternalDeleteFinal by remember { mutableStateOf<ExternalSessionSummary?>(null) }
     var pendingExternalRename by remember { mutableStateOf<ExternalSessionSummary?>(null) }
     var menuExternalSession by remember { mutableStateOf<ExternalSessionSummary?>(null) }
     // 插件分组默认折叠：数量不可控，展开只占固定高度、超出组内滚动，不挤压会话列表。
@@ -300,6 +305,7 @@ fun ChatDrawerContent(
                     state = SessionListTabState(
                         workspaceGroups = workspaceGroups,
                         sidebarPreferences = sidebarPreferences,
+                        expandedSessionGroups = expandedSessionGroups,
                         currentWorkspaceRef = currentWorkspaceRef,
                         sessionsLoading = sessionsLoading,
                         externalSessionGroups = externalSessionGroups,
@@ -466,13 +472,24 @@ fun ChatDrawerContent(
             text = { Text(stringResource(R.string.chat_delete_session_confirm, session.title)) },
             confirmButton = {
                 TextButton(onClick = {
-                    onDelete(session)
                     pendingDelete = null
+                    pendingDeleteFinal = session
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
             }
+        )
+    }
+
+    pendingDeleteFinal?.let { session ->
+        SessionDeleteFinalConfirmDialog(
+            sessions = listOf(session),
+            onConfirm = {
+                pendingDeleteFinal = null
+                onDelete(session)
+            },
+            onDismiss = { pendingDeleteFinal = null }
         )
     }
 
@@ -516,18 +533,7 @@ fun ChatDrawerContent(
             confirmButton = {
                 TextButton(onClick = {
                     showBatchDeleteConfirm = false
-                    val toDelete = selection.selectedKeys.toSet()
-                    selection.exit()
-                    if (onDeleteSessions != null) {
-                        onDeleteSessions(toDelete)
-                    } else {
-                        toDelete.forEach { sid: String ->
-                            workspaceGroups.asSequence()
-                                .flatMap { it.sessions.asSequence() }
-                                .firstOrNull { it.id == sid }
-                                ?.let { onDelete(it) }
-                        }
-                    }
+                    pendingBatchDeleteFinal = selection.selectedKeys.toSet()
                 }) {
                     Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
                 }
@@ -537,6 +543,23 @@ fun ChatDrawerContent(
                     Text(stringResource(R.string.common_cancel))
                 }
             }
+        )
+    }
+
+    pendingBatchDeleteFinal?.let { toDelete ->
+        val sessions = workspaceGroups.flatMap { it.sessions }.filter { it.id in toDelete }
+        SessionDeleteFinalConfirmDialog(
+            sessions = sessions,
+            onConfirm = {
+                pendingBatchDeleteFinal = null
+                selection.exit()
+                if (onDeleteSessions != null) {
+                    onDeleteSessions(toDelete)
+                } else {
+                    sessions.forEach { onDelete(it) }
+                }
+            },
+            onDismiss = { pendingBatchDeleteFinal = null }
         )
     }
 
@@ -572,13 +595,26 @@ fun ChatDrawerContent(
             text = { Text(stringResource(R.string.chat_delete_session_confirm, ext.title)) },
             confirmButton = {
                 TextButton(onClick = {
-                    onDeleteExternalSession(ext)
                     pendingExternalDelete = null
+                    pendingExternalDeleteFinal = ext
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingExternalDelete = null }) { Text(stringResource(R.string.common_cancel)) }
             }
+        )
+    }
+
+    pendingExternalDeleteFinal?.let { ext ->
+        SessionDeleteFinalConfirmDialog(
+            sessions = listOf(
+                ExternalSessionUiMapper.toChatSession(ext, stringResource(R.string.storage_untitled_session))
+            ),
+            onConfirm = {
+                pendingExternalDeleteFinal = null
+                onDeleteExternalSession(ext)
+            },
+            onDismiss = { pendingExternalDeleteFinal = null }
         )
     }
 

@@ -3,6 +3,8 @@ package com.hulicode.feature.settings.presentation.component
 import androidx.compose.runtime.Composable
 import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.settings.domain.model.DefaultSessionMode
+import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
+import com.hulicode.feature.settings.domain.model.SidebarSessionGroupPreference
 import com.hulicode.feature.settings.domain.model.StartupSessionMode
 import com.hulicode.feature.settings.data.repository.UpdateChannel
 import com.hulicode.feature.settings.presentation.TokenStatsUiState
@@ -20,7 +22,9 @@ internal data class SettingsGeneralState(
     val retryMaxDelaySec: Int,
     val sftpChannelLimit: Int,
     val enterToSend: Boolean,
+    val runMessageDeliveryMode: RunMessageDeliveryMode,
     val autoExpandReasoning: Boolean,
+    val sidebarSessionGroupExpansion: Set<SidebarSessionGroupPreference>,
     val compactionThresholdPercent: Int,
     val sendFileMaxSizeMb: Int,
     val goalMaxTurns: Int,
@@ -67,8 +71,14 @@ internal fun SettingsGeneralGroupBody(
                     onSetSftpChannelLimit = { viewModel.setSftpChannelLimit(it) },
                     enterToSend = enterToSend,
                     onToggleEnterToSend = { viewModel.setEnterToSend(it) },
+                    runMessageDeliveryMode = runMessageDeliveryMode,
+                    onSelectRunMessageDeliveryMode = { viewModel.setRunMessageDeliveryMode(it) },
                     autoExpandReasoning = autoExpandReasoning,
                     onToggleAutoExpandReasoning = { viewModel.setAutoExpandReasoning(it) },
+                    sidebarSessionGroupExpansion = sidebarSessionGroupExpansion,
+                    onToggleSidebarSessionGroup = { group, expanded ->
+                        viewModel.setSidebarSessionGroupExpanded(group, expanded)
+                    },
                     compactionThresholdPercent = compactionThresholdPercent,
                     onSetCompactionThresholdPercent = { viewModel.setCompactionThresholdPercent(it) },
                     sendFileMaxSizeMb = sendFileMaxSizeMb,

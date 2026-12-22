@@ -13,6 +13,8 @@ import com.hulicode.feature.settings.data.repository.LanguageSettingsRepository
 import com.hulicode.feature.settings.data.repository.LiveNotificationSettingsRepository
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.domain.model.DefaultSessionMode
+import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
+import com.hulicode.feature.settings.domain.model.SidebarSessionGroupPreference
 import com.hulicode.feature.settings.domain.model.StartupSessionMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.scopes.ViewModelScoped
@@ -84,8 +86,14 @@ class GeneralSettingsStateHolder @Inject constructor(
     private val _enterToSend = MutableStateFlow(false)
     val enterToSend: StateFlow<Boolean> = _enterToSend.asStateFlow()
 
+    private val _runMessageDeliveryMode = MutableStateFlow(RunMessageDeliveryMode.QUEUE)
+    val runMessageDeliveryMode: StateFlow<RunMessageDeliveryMode> = _runMessageDeliveryMode.asStateFlow()
+
     private val _autoExpandReasoning = MutableStateFlow(true)
     val autoExpandReasoning: StateFlow<Boolean> = _autoExpandReasoning.asStateFlow()
+
+    private val _sidebarSessionGroupExpansion = MutableStateFlow(SidebarSessionGroupPreference.DEFAULT_EXPANDED)
+    val sidebarSessionGroupExpansion: StateFlow<Set<SidebarSessionGroupPreference>> = _sidebarSessionGroupExpansion.asStateFlow()
 
     private val _compactionThresholdPercent = MutableStateFlow(85)
     val compactionThresholdPercent: StateFlow<Int> = _compactionThresholdPercent.asStateFlow()
@@ -221,8 +229,20 @@ class GeneralSettingsStateHolder @Inject constructor(
         }
 
         viewModelScope.launch {
+            generalSettingsRepository.runMessageDeliveryModeFlow.collectLatest {
+                _runMessageDeliveryMode.value = it
+            }
+        }
+
+        viewModelScope.launch {
             generalSettingsRepository.autoExpandReasoningFlow.collectLatest {
                 _autoExpandReasoning.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            generalSettingsRepository.sidebarSessionGroupExpansionFlow.collectLatest {
+                _sidebarSessionGroupExpansion.value = it
             }
         }
 
@@ -372,10 +392,24 @@ class GeneralSettingsStateHolder @Inject constructor(
         }
     }
 
+    /** 运行中发送文字：排队等待下一轮或插入当前对话。 */
+    fun setRunMessageDeliveryMode(mode: RunMessageDeliveryMode) {
+        viewModelScope.launch {
+            generalSettingsRepository.setRunMessageDeliveryMode(mode)
+        }
+    }
+
     /** 思考卡片是否默认展开正文。 */
     fun setAutoExpandReasoning(enabled: Boolean) {
         viewModelScope.launch {
             generalSettingsRepository.setAutoExpandReasoning(enabled)
+        }
+    }
+
+    /** 切换侧边栏某个会话分组的默认展开状态。 */
+    fun setSidebarSessionGroupExpanded(group: SidebarSessionGroupPreference, expanded: Boolean) {
+        viewModelScope.launch {
+            generalSettingsRepository.setSidebarSessionGroupExpanded(group, expanded)
         }
     }
 

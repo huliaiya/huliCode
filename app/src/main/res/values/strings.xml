@@ -75,10 +75,14 @@
     <string name="tool_output_omitted">\n\n[已省略中间 %1$d 个字符。%2$s]\n\n</string>
     <string name="chat_context_usage_estimated">预计占可用输入预算 %1$d%%</string>
     <string name="chat_context_usage_calculating">正在估算上下文用量</string>
-    <string name="agent_input_budget_exceeded">上下文超过当前模型的可用输入预算，请缩短输入或减少工具定义。</string>
+    <string name="agent_input_budget_exceeded">上下文超过当前模型的可用输入预算，请检查模型上下文窗口配置，或压缩上下文后重试。</string>
+    <string name="agent_model_context_too_small">模型上下文窗口配置过小，无法容纳系统提示词与工具定义，请在模型设置中调大总上下文窗口。</string>
     <string name="agent_request_too_large">请求内容超过 %1$s，请减少附件或压缩上下文后重试。</string>
 
     <!-- 设置页菜单标题 -->
+    <string name="settings_search_placeholder">搜索设置和配置项</string>
+    <string name="settings_search_results">搜索结果</string>
+    <string name="settings_search_empty">没有找到相关设置</string>
     <string name="settings_title">设置</string>
     <string name="settings_select_section_hint">从左侧选择一个设置项</string>
     <string name="settings_providers">AI 供应商</string>
@@ -105,6 +109,10 @@
     <string name="settings_default_session_mode_auto_desc">新会话直接放行普通操作，确认任务范围后再选</string>
     <string name="settings_delete_external_workspace_sessions">删除外部工作区聊天记录</string>
     <string name="settings_delete_external_workspace_sessions_desc">移除外部本地工作区时，一并删除该工作区的聊天记录</string>
+    <string name="settings_sidebar_session_groups">侧边栏默认展开分组</string>
+    <string name="settings_sidebar_session_groups_desc">打开侧边栏时默认展开哪些会话分组，未选中的分组默认收起；默认只展开置顶和今天</string>
+    <string name="settings_sidebar_session_groups_all_collapsed">全部收起</string>
+    <string name="settings_sidebar_session_group_older">更早（按月）</string>
     <string name="settings_general_reply">回复</string>
     <string name="settings_auto_expand_reasoning">思考自动展开</string>
     <string name="settings_auto_expand_reasoning_desc">思考过程默认展开显示，关闭后保持收起、点击查看</string>
@@ -151,6 +159,14 @@
     <string name="settings_sftp_channel_limit_value">%1$d 条</string>
     <string name="settings_sftp_channel_limit_input_hint">范围 1-20，默认 3</string>
     <string name="settings_general_input">输入</string>
+    <string name="settings_run_message_delivery">运行中发送文字</string>
+    <string name="settings_run_message_delivery_desc">AI 正在执行时发送消息的处理方式</string>
+    <string name="settings_run_message_delivery_queue">排队</string>
+    <string name="settings_run_message_delivery_queue_desc">等待当前任务结束后自动发送（默认）</string>
+    <string name="settings_run_message_delivery_interject">插入对话</string>
+    <string name="settings_run_message_delivery_interject_desc">立即补充给正在运行的 AI，让它读取并调整当前任务</string>
+    <string name="chat_queue_hint_interject">AI 正在处理中，发送将插入当前对话</string>
+    <string name="chat_upload_video">上传视频</string>
     <string name="settings_enter_to_send">回车键发送消息</string>
     <string name="settings_enter_to_send_desc">关闭后回车换行，需点发送按钮发送</string>
     <string name="settings_compaction_threshold">自动压缩阈值</string>
@@ -801,14 +817,14 @@
 
     <!-- Sponsor -->
     <string name="sponsor_methods_header">赞助方式</string>
-    <string name="sponsor_users_header">赞助用户</string>
+    <string name="sponsor_users_header">发电月榜</string>
     <string name="sponsor_method_afdian">爱发电</string>
     <string name="sponsor_method_wechat">微信赞助</string>
-    <string name="sponsor_refresh">刷新赞助名单</string>
+    <string name="sponsor_refresh">刷新发电月榜</string>
     <string name="sponsor_refresh_failed">刷新失败：%1$s</string>
     <string name="sponsor_refresh_failed_short">刷新失败，请稍后重试</string>
-    <string name="sponsor_users_empty_title">暂无赞助用户</string>
-    <string name="sponsor_users_empty_hint">名单会定期从仓库同步，点击下方可手动刷新</string>
+    <string name="sponsor_users_empty_title">暂无发电月榜数据</string>
+    <string name="sponsor_users_empty_hint">月榜实时读取自爱发电（最近31天发电总额），点击下方可手动刷新</string>
     <string name="sponsor_qr_load_failed">二维码加载失败，请稍后重试</string>
     <string name="sponsor_open_link">打开链接</string>
 
@@ -825,6 +841,7 @@
     <string name="about_update_download_size">%1$s / %2$s</string>
     <string name="about_update_apk_ready">安装包已就绪，点「安装」完成更新</string>
     <string name="about_update_need_permission">需先允许「安装未知应用」，授权后回来点「安装」即可</string>
+    <string name="about_update_installing">正在安装更新，请稍候…</string>
     <string name="about_update_download_failed">下载失败</string>
     <string name="about_update_download_failed_hint">可在「设置 → 偏好设置 → 网络 → GitHub 加速镜像」更换镜像后重试</string>
     <string name="about_update_retry">重试</string>
@@ -966,6 +983,11 @@
     <string name="chat_pin_session">置顶</string>
     <string name="chat_unpin_session">取消置顶</string>
     <string name="chat_delete_session">删除会话</string>
+    <string name="chat_delete_final_title">再次确认删除会话</string>
+    <string name="chat_delete_final_message">确定永久删除会话「%1$s」？删除后无法恢复。</string>
+    <string name="chat_delete_repo_final_message">会话「%1$s」绑定了专属仓库：\n%2$s\n删除会话会一并删除该仓库内所有文件，且无法恢复。</string>
+    <string name="chat_delete_batch_repo_final_message">所选会话中有 %1$d 个专属仓库，删除会话会一并删除这些仓库内所有文件，且无法恢复。</string>
+    <string name="chat_delete_final_action">确认删除</string>
     <string name="chat_delete_session_confirm">确定删除「%1$s」？该会话的所有消息都将被清除，且无法恢复。</string>
     <string name="chat_batch_select">批量选择</string>
     <string name="chat_batch_delete_title">删除所选会话</string>
@@ -1974,6 +1996,9 @@
     <string name="common_select">选择</string>
     <string name="provider_model_context_total">总上下文窗口 (Token)</string>
     <string name="provider_model_window_invalid">请输入有效的正整数，或留空使用自动识别值</string>
+    <string name="provider_model_context_too_small">总上下文窗口过小，至少需要 1024 Token</string>
+    <string name="provider_model_input_exceeds_context">输入窗口不能大于总上下文窗口</string>
+    <string name="provider_model_output_exceeds_context">输出窗口不能大于总上下文窗口</string>
     <string name="provider_model_context_input">输入窗口 (Token)</string>
     <string name="provider_model_context_output">输出窗口 (Token)</string>
     <string name="provider_new">新供应商</string>
@@ -2076,6 +2101,9 @@
     <string name="remote_host_address">主机地址</string>
     <string name="remote_port">端口</string>
     <string name="remote_password">密码</string>
+    <string name="remote_auth_token">InstaBox Token</string>
+    <string name="remote_instabox_command">InstaBox SSH 命令（粘贴自动填充）</string>
+    <string name="remote_instabox_token">InstaBox SSH token</string>
     <string name="remote_auth_password">密码</string>
     <string name="remote_auth_key">密钥</string>
     <string name="remote_login_key">登录密钥</string>
@@ -3018,6 +3046,9 @@
     <string name="group_chat_commander_max_rounds">已处理 %1$d 轮协作，请查看当前结果</string>
     <string name="group_chat_member_count">%1$d 位成员</string>
     <string name="group_chat_commander_badge">指挥官</string>
+    <string name="group_chat_manage_menu">群聊管理</string>
+    <string name="group_chat_remove_member_hint">选择要移出群聊的成员</string>
+    <string name="group_chat_menu_announcement_empty">未设置群公告</string>
     <string name="group_chat_group_settings">群聊设置</string>
     <string name="group_chat_group_name">群名称</string>
     <string name="group_chat_group_avatar">群头像（emoji，留空用软件头像）</string>

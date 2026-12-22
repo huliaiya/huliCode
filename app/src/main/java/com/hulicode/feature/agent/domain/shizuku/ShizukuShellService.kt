@@ -2,6 +2,7 @@ package com.hulicode.feature.agent.domain.shizuku
 
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import com.hulicode.core.util.shellQuote
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -22,12 +23,32 @@ class ShizukuShellService : IShizukuShellService.Stub() {
         System.exit(0)
     }
 
+    override fun installApk(apkFd: ParcelFileDescriptor?, size: Long, timeoutMs: Int): Bundle {
+        if (apkFd == null) return errorResult("缺少安装包")
+        var tempApk: File? = null
+        try {
+            val target = createTempFile("hulicode-update-", ".apk")
+            tempApk = target
+            ParcelFileDescriptor.AutoCloseInputStream(apkFd).use { input ->
+                FileOutputStream(target).use { output -> input.copyTo(output) }
+            }
+            if (target.length() <= 0L || (size > 0L && target.length() != size)) {
+                return errorResult("安装包传输不完整")
+            }
+            return exec("pm install -r ${shellQuote(target.absolutePath)}", timeoutMs)
+        } catch (e: Exception) {
+            return errorResult(e.message ?: "安装失败")
+        } finally {
+            tempApk?.delete()
+        }
+    }
+
     override fun exec(command: String, timeoutMs: Int): Bundle {
         val result = Bundle()
         var process: Process? = null
         var outputFile: File? = null
         try {
-            val target = createOutputFile()
+            val target = createTempFile("hulicode-shizuku-", ".out")
             outputFile = target
             val running = ProcessBuilder("sh", "-c", command)
                 .redirectErrorStream(true)
@@ -61,10 +82,15 @@ class ShizukuShellService : IShizukuShellService.Stub() {
         return result
     }
 
-    private fun createOutputFile(): File {
+    private fun createTempFile(prefix: String, suffix: String): File {
         val dir = TEMP_DIRS.map(::File).firstOrNull { it.isDirectory && it.canWrite() }
             ?: throw IOException("没有可写的临时目录")
-        return File.createTempFile("hulicode-shizuku-", ".out", dir)
+        return File.createTempFile(prefix, suffix, dir)
+    }
+
+    private fun errorResult(message: String): Bundle = Bundle().apply {
+        putString(KEY_OUTPUT, message)
+        putInt(KEY_EXIT_CODE, EXIT_FAILURE)
     }
 
     companion object {

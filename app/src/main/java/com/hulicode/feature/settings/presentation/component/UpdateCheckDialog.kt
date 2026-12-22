@@ -118,6 +118,13 @@ internal fun UpdateCheckDialog(
             },
             dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.about_later)) } }
         )
+        is UpdateCheckUiState.Installing -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(stringResource(R.string.about_new_version_found)) },
+            text = { Text(stringResource(R.string.about_update_installing)) },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.about_update_background)) } }
+        )
         is UpdateCheckUiState.DownloadFailed -> AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(stringResource(R.string.about_update_download_failed)) },

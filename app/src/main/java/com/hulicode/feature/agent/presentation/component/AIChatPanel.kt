@@ -356,6 +356,7 @@ fun AIChatPanel(
                         state = state,
                         viewModel = viewModel,
                         settingsViewModel = settingsViewModel,
+                        workspaceViewModel = workspaceViewModel,
                         attachments = attachmentState,
                         overlayState = overlayState,
                         listState = listState,

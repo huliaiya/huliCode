@@ -84,17 +84,20 @@ internal class RoomTurnCollector(
                 stream.setRequestQueueState(sessionId, null)
                 failed = true
                 stream.setCompacting(sessionId, false)
-                stream.setState(sessionId, AgentUIState.Error(stream.describeFailure(event)))
-                if (isSubSession) onSubAgentEvent(SubAgentEventType.FAILED, event.error, event.reasonCode)
-                onFailed(stream.describeFailure(event))
+                val failureText = stream.describeFailure(event)
+                stream.setState(sessionId, AgentUIState.Error(failureText))
+                if (isSubSession) onSubAgentEvent(SubAgentEventType.FAILED, failureText, event.reasonCode)
+                onFailed(failureText)
             }
             AgentEvent.Completed -> {
                 stream.setRequestQueueState(sessionId, null)
                 stream.setRetryState(sessionId, null)
                 stream.setKeySwitchState(sessionId, null)
                 stream.setCompacting(sessionId, false)
-                if (isSubSession) onSubAgentEvent(SubAgentEventType.COMPLETED, null, null)
-                onCompleted()
+                if (!failed) {
+                    if (isSubSession) onSubAgentEvent(SubAgentEventType.COMPLETED, null, null)
+                    onCompleted()
+                }
             }
             is AgentEvent.ModeChanged -> {
             }

@@ -79,5 +79,9 @@ data class ChatSession(
     val workflowId: String? = null,
     /** 会话绑定的工作流持久化状态；null 表示无状态。 */
     val workflowState: String? = null,
-    val workspaceRef: WorkspaceRef? = null
+    val workspaceRef: WorkspaceRef? = null,
+    /** 会话专属工作树路径；null 表示旧会话/无法创建，沿用工作区根目录。 */
+    val repoPath: String? = null,
+    /** 仅当 App 为该会话创建了专属仓库时等于会话 id；子会话/分叉/旧会话为 null，删除会话时据此清理。 */
+    val repoOwnerSessionId: String? = null
 )

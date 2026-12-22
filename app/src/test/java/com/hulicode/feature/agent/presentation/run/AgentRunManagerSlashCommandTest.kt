@@ -193,6 +193,7 @@ class AgentRunManagerSlashCommandTest {
             workflowRegistry = workflowRegistry,
             messageRepository = messageRepository,
             chatSessionRepository = chatSessionRepository,
+            todoRepository = mockk(relaxed = true),
             toolPermissionManager = toolPermissionManager,
             sessionUseCase = sessionUseCase,
             messagePersistenceUseCase = messagePersistenceUseCase,

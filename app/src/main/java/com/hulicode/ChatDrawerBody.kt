@@ -32,6 +32,7 @@ import com.hulicode.feature.agent.presentation.component.openSentAttachment
 import com.hulicode.core.plugin.PluginEntryContext
 import com.hulicode.core.plugin.PluginUiEntry
 import com.hulicode.core.workspace.model.Workspace
+import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.workspace.presentation.WorkspaceViewModel
 import com.hulicode.feature.workspace.presentation.component.WorkspaceSelectionHost
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +58,7 @@ internal fun ChatDrawerBody(
     animationsEnabled: Boolean,
     agentViewModel: AIAgentViewModel,
     workspaceViewModel: WorkspaceViewModel,
+    settingsViewModel: SettingsViewModel,
     navController: NavHostController,
     drawerState: DrawerState,
     scope: CoroutineScope,
@@ -111,6 +113,7 @@ internal fun ChatDrawerBody(
 
     // 侧栏需要的数据。
     val sidebarPreferences by workspaceViewModel.sidebarPreferences.collectAsStateWithLifecycle()
+    val sidebarSessionGroupExpansion by settingsViewModel.sidebarSessionGroupExpansion.collectAsStateWithLifecycle()
     val isLoadingSessions by agentViewModel.isLoadingSessions.collectAsStateWithLifecycle()
     val isInitializingWorkspace by workspaceViewModel.isInitializing.collectAsStateWithLifecycle()
     val externalSessionGroups by agentViewModel.externalSessionGroups.collectAsStateWithLifecycle()
@@ -173,6 +176,7 @@ internal fun ChatDrawerBody(
         ChatDrawerContent(
             workspaceGroups = workspaceGroups,
             sidebarPreferences = sidebarPreferences,
+            expandedSessionGroups = sidebarSessionGroupExpansion,
             currentWorkspaceRef = currentWorkspace?.ref,
             sessionsLoading = isInitializingWorkspace || isLoadingSessions ||
                 (currentWorkspace != null && currentSessionId == null),

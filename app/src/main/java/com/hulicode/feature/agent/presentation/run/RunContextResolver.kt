@@ -42,8 +42,11 @@ class RunContextResolver @Inject constructor(
             val backend = findBackend(ref.backendInstanceId) ?: return null
             val workspace = workspaceRepository.resolveWorkspace(ref) ?: return null
             if (!isRunWorkspaceUsable(workspace, backend)) return null
-            val bound = workspace.copy(backendId = backend.id, instanceId = backend.instanceId)
-            return RunContext(backend, bound, browserTokenFor(bound))
+            val base = workspace.copy(backendId = backend.id, instanceId = backend.instanceId)
+            val bound = if (isUsableSessionRepo(session.repoPath, workspace, backend)) {
+                base.copy(path = session.repoPath!!.trimEnd('/'))
+            } else base
+            return RunContext(backend, bound, browserTokenFor(base))
         }
         if (session.workspacePath.isBlank()) return null
         val backend = executionBackendRegistry.currentBackend()
@@ -97,6 +100,14 @@ class RunContextResolver @Inject constructor(
         val current = executionBackendRegistry.currentBackend()
         if (current.instanceId == instanceId) return current
         return executionBackendRegistry.find(instanceId)
+    }
+
+    private fun isUsableSessionRepo(repoPath: String?, workspace: Workspace, backend: ExecutionBackend): Boolean {
+        if (repoPath.isNullOrBlank() || backend.capabilities.isRemoteEnvironment) return false
+        val root = workspace.path.trimEnd('/')
+        val path = repoPath.trimEnd('/')
+        if (!path.startsWith("$root/.hulicode-session-repos/")) return false
+        return java.io.File(path).isDirectory
     }
 
     /** 插件后端不支持同一后端的并发工作区，运行必须仍停在前台选中的工作区。 */

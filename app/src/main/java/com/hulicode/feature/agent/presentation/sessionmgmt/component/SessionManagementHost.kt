@@ -62,6 +62,7 @@ internal fun SessionManagementHostContent(
     var pendingMoveIds by remember { mutableStateOf<Set<String>?>(null) }
     var pendingConfirmMove by remember { mutableStateOf<PendingConfirmMove?>(null) }
     var pendingDeleteIds by remember { mutableStateOf<Set<String>?>(null) }
+    var pendingDeleteFinal by remember { mutableStateOf<Set<String>?>(null) }
     var pendingRenameSession by remember { mutableStateOf<ChatSession?>(null) }
     var menuSession by remember { mutableStateOf<Pair<ChatSession, WorkspaceBucket>?>(null) }
     var pendingExportSessionId by remember { mutableStateOf<String?>(null) }
@@ -359,10 +360,7 @@ internal fun SessionManagementHostContent(
             confirmButton = {
                 TextButton(onClick = {
                     pendingDeleteIds = null
-                    if (selection.isActive) selection.exit()
-                    viewModel.deleteSessions(ids) {
-                        onSessionsMutated()
-                    }
+                    pendingDeleteFinal = ids
                 }) {
                     Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
                 }
@@ -372,6 +370,20 @@ internal fun SessionManagementHostContent(
                     Text(stringResource(R.string.common_cancel))
                 }
             }
+        )
+    }
+
+    pendingDeleteFinal?.let { ids ->
+        com.hulicode.feature.agent.presentation.component.SessionDeleteFinalConfirmDialog(
+            sessions = ids.mapNotNull { allRootSessions[it] },
+            onConfirm = {
+                pendingDeleteFinal = null
+                if (selection.isActive) selection.exit()
+                viewModel.deleteSessions(ids) {
+                    onSessionsMutated()
+                }
+            },
+            onDismiss = { pendingDeleteFinal = null }
         )
     }
 

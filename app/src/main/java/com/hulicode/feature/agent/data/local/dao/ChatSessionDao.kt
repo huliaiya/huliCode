@@ -24,10 +24,10 @@ interface ChatSessionDao {
     @Query("SELECT * FROM chat_sessions WHERE workspacePath IN (:workspacePaths) AND backendInstanceId IS NULL AND workspaceId IS NULL ORDER BY isPinned DESC, updatedAt DESC")
     fun getAllSessionsByWorkspaces(workspacePaths: List<String>): Flow<List<ChatSessionEntity>>
 
-    @Query("UPDATE chat_sessions SET workspacePath = :targetWorkspacePath WHERE id IN (:sessionIds) AND backendInstanceId IS NULL AND workspaceId IS NULL")
+    @Query("UPDATE chat_sessions SET workspacePath = :targetWorkspacePath, repoPath = NULL, repoOwnerSessionId = NULL WHERE id IN (:sessionIds) AND backendInstanceId IS NULL AND workspaceId IS NULL")
     suspend fun updateWorkspacePathByIds(sessionIds: List<String>, targetWorkspacePath: String): Int
 
-    @Query("UPDATE chat_sessions SET workspacePath = :targetWorkspacePath WHERE parentId IN (:parentIds) AND backendInstanceId IS NULL AND workspaceId IS NULL")
+    @Query("UPDATE chat_sessions SET workspacePath = :targetWorkspacePath, repoPath = NULL, repoOwnerSessionId = NULL WHERE parentId IN (:parentIds) AND backendInstanceId IS NULL AND workspaceId IS NULL")
     suspend fun updateWorkspacePathByParents(parentIds: List<String>, targetWorkspacePath: String): Int
 
     @Query(
@@ -55,10 +55,10 @@ interface ChatSessionDao {
         return moved
     }
 
-    @Query("UPDATE chat_sessions SET workspacePath = :targetWorkspacePath, backendInstanceId = NULL, workspaceId = NULL WHERE id IN (:sessionIds) AND parentId IS NULL")
+    @Query("UPDATE chat_sessions SET workspacePath = :targetWorkspacePath, backendInstanceId = NULL, workspaceId = NULL, repoPath = NULL, repoOwnerSessionId = NULL WHERE id IN (:sessionIds) AND parentId IS NULL")
     suspend fun clearWorkspaceRefByIds(sessionIds: List<String>, targetWorkspacePath: String): Int
 
-    @Query("UPDATE chat_sessions SET workspacePath = :targetWorkspacePath, backendInstanceId = NULL, workspaceId = NULL WHERE parentId IN (:parentIds)")
+    @Query("UPDATE chat_sessions SET workspacePath = :targetWorkspacePath, backendInstanceId = NULL, workspaceId = NULL, repoPath = NULL, repoOwnerSessionId = NULL WHERE parentId IN (:parentIds)")
     suspend fun clearWorkspaceRefByParents(parentIds: List<String>, targetWorkspacePath: String): Int
 
     /** 显式移动到离线 legacy 路径：根会话与子代理会话一并清空 ref，按纯 path 记录。 */
@@ -74,7 +74,7 @@ interface ChatSessionDao {
         return moved
     }
 
-    @Query("UPDATE chat_sessions SET workspacePath = :targetWorkspacePath, backendInstanceId = :backendInstanceId, workspaceId = :workspaceId WHERE id IN (:sessionIds) AND parentId IS NULL")
+    @Query("UPDATE chat_sessions SET workspacePath = :targetWorkspacePath, backendInstanceId = :backendInstanceId, workspaceId = :workspaceId, repoPath = NULL, repoOwnerSessionId = NULL WHERE id IN (:sessionIds) AND parentId IS NULL")
     suspend fun updateWorkspaceRefByIds(
         sessionIds: List<String>,
         targetWorkspacePath: String,
@@ -82,7 +82,7 @@ interface ChatSessionDao {
         workspaceId: String
     ): Int
 
-    @Query("UPDATE chat_sessions SET workspacePath = :targetWorkspacePath, backendInstanceId = :backendInstanceId, workspaceId = :workspaceId WHERE parentId IN (:parentIds)")
+    @Query("UPDATE chat_sessions SET workspacePath = :targetWorkspacePath, backendInstanceId = :backendInstanceId, workspaceId = :workspaceId, repoPath = NULL, repoOwnerSessionId = NULL WHERE parentId IN (:parentIds)")
     suspend fun updateWorkspaceRefByParents(
         parentIds: List<String>,
         targetWorkspacePath: String,

@@ -22,7 +22,8 @@ import javax.inject.Singleton
 class SessionUseCase @Inject constructor(
     private val chatSessionRepository: ChatSessionRepository,
     private val messageRepository: MessageRepository,
-    @param:ApplicationContext private val appContext: Context
+    @param:ApplicationContext private val appContext: Context,
+    private val sessionRepoStore: SessionRepoStore
 ) {
     companion object {
         private const val TAG = "SessionUseCase"
@@ -54,7 +55,9 @@ class SessionUseCase @Inject constructor(
         providerId: String? = null,
         model: String? = null,
         reasoningEffort: String = ReasoningEffort.MEDIUM.name,
-        mode: AgentMode = AgentMode.BUILD
+        mode: AgentMode = AgentMode.BUILD,
+        repoPath: String? = null,
+        repoOwnerSessionId: String? = null
     ): ChatSession {
         val now = System.currentTimeMillis()
         return ChatSession(
@@ -66,7 +69,9 @@ class SessionUseCase @Inject constructor(
             mode = mode,
             providerId = providerId,
             model = model,
-            reasoningEffort = runCatching { ReasoningEffort.valueOf(reasoningEffort) }.getOrDefault(ReasoningEffort.MEDIUM)
+            reasoningEffort = runCatching { ReasoningEffort.valueOf(reasoningEffort) }.getOrDefault(ReasoningEffort.MEDIUM),
+            repoPath = repoPath,
+            repoOwnerSessionId = repoOwnerSessionId
         )
     }
 
@@ -76,8 +81,12 @@ class SessionUseCase @Inject constructor(
         providerId: String? = null,
         model: String? = null,
         reasoningEffort: String = ReasoningEffort.MEDIUM.name,
-        mode: AgentMode = AgentMode.BUILD
-    ): ChatSession = newSession(workspacePath, providerId, model, reasoningEffort, mode).copy(workspaceRef = workspaceRef)
+        mode: AgentMode = AgentMode.BUILD,
+        repoPath: String? = null,
+        repoOwnerSessionId: String? = null
+    ): ChatSession = newSession(
+        workspacePath, providerId, model, reasoningEffort, mode, repoPath, repoOwnerSessionId
+    ).copy(workspaceRef = workspaceRef)
 
     fun getSessionsOfWorkspace(workspaceRef: WorkspaceRef) =
         chatSessionRepository.getAllSessionsByWorkspaceRef(workspaceRef.backendInstanceId, workspaceRef.workspaceId)
@@ -90,6 +99,7 @@ class SessionUseCase @Inject constructor(
         if (sessions.isEmpty()) return 0
         sessions.forEach { messageRepository.deleteBySession(it.id) }
         chatSessionRepository.deleteByWorkspaceRef(workspaceRef.backendInstanceId, workspaceRef.workspaceId)
+        sessions.forEach { cleanupOwnedRepo(it) }
         return sessions.size
     }
 
@@ -129,6 +139,7 @@ class SessionUseCase @Inject constructor(
 
     /** 删除会话及其全部子代理会话（消息 + 会话记录一并删除）。返回被删除的会话 id 列表。 */
     suspend fun deleteSession(id: String): List<String> {
+        val root = chatSessionRepository.getById(id)
         val deleted = mutableListOf(id)
         // 递归收集子会话（v1 仅一层，循环即可）
         chatSessionRepository.getSubSessionsByParentOnce(id).forEach { child ->
@@ -138,6 +149,9 @@ class SessionUseCase @Inject constructor(
         }
         messageRepository.deleteBySession(id)
         chatSessionRepository.delete(id)
+        if (root != null && root.parentId == null && root.repoOwnerSessionId == root.id) {
+            sessionRepoStore.delete(root.repoPath, root.repoOwnerSessionId)
+        }
         return deleted
     }
 
@@ -147,7 +161,14 @@ class SessionUseCase @Inject constructor(
         if (sessions.isEmpty()) return 0
         sessions.forEach { session -> messageRepository.deleteBySession(session.id) }
         chatSessionRepository.deleteByWorkspace(workspacePath)
+        sessions.forEach { cleanupOwnedRepo(it) }
         return sessions.size
+    }
+
+    private fun cleanupOwnedRepo(session: ChatSession) {
+        if (session.parentId == null && session.repoOwnerSessionId == session.id) {
+            sessionRepoStore.delete(session.repoPath, session.repoOwnerSessionId)
+        }
     }
 
     suspend fun getFirstSessionOfWorkspace(workspacePath: String): ChatSession? {
@@ -202,6 +223,8 @@ class SessionUseCase @Inject constructor(
             title = title,
             workspacePath = parent.workspacePath,
             workspaceRef = parent.workspaceRef,
+            repoPath = parent.repoPath,
+            repoOwnerSessionId = null,
             createdAt = now,
             updatedAt = now,
             // 默认继承父会话 mode：权限引擎按会话 mode 判定写拦截，默认 BUILD 会让 PLAN

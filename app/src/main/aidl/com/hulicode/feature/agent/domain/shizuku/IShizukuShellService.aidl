@@ -4,6 +4,7 @@
 package com.hulicode.feature.agent.domain.shizuku;
 
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 
 interface IShizukuShellService {
     // Shizuku 保留的销毁入口：事务号固定（aidl 写 16777114，服务端实际按 16777115 调用），
@@ -11,4 +12,7 @@ interface IShizukuShellService {
     void destroy() = 16777114;
 
     Bundle exec(String command, int timeoutMs) = 1;
+
+    // 通过 FD 接收应用私有目录中的 APK，由 shell 侧落临时文件后执行 pm install。
+    Bundle installApk(in ParcelFileDescriptor apkFd, long size, int timeoutMs) = 2;
 }

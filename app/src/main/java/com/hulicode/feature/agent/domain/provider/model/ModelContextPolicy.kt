@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.domain.provider.model
 object ModelContextPolicy {
     const val DEFAULT_CONTEXT_TOKENS = 128_000
+    const val MIN_CONTEXT_TOKENS = 1_024
     const val MIN_PRESERVE_RECENT_TOKENS = 2_000
     const val MAX_PRESERVE_RECENT_TOKENS = 128_000
     const val CHARS_PER_TOKEN = 4
@@ -24,14 +25,17 @@ object ModelContextPolicy {
         return estimateTokens(ascii, charsPerToken) + other
     }
 
+    fun configuredContextTokens(metadata: ModelMetadata): Int =
+        metadata.contextTokens.takeIf { it > 0 } ?: DEFAULT_CONTEXT_TOKENS
+
     fun outputReserveTokens(metadata: ModelMetadata): Int {
-        val context = metadata.contextTokens.takeIf { it > 0 } ?: DEFAULT_CONTEXT_TOKENS
+        val context = configuredContextTokens(metadata)
         val reserve = (context / 10).coerceIn(1_024, 8_192).coerceAtMost(context / 4)
         return metadata.outputTokens?.takeIf { it > 0 }?.coerceAtMost(reserve) ?: reserve
     }
 
     fun effectiveInputBudget(metadata: ModelMetadata): Int {
-        val context = metadata.contextTokens.takeIf { it > 0 } ?: DEFAULT_CONTEXT_TOKENS
+        val context = configuredContextTokens(metadata)
         val shared = (context - outputReserveTokens(metadata)).coerceAtLeast(1)
         return metadata.inputTokens?.takeIf { it > 0 }?.coerceAtMost(shared) ?: shared
     }

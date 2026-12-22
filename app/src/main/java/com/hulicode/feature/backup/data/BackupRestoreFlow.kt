@@ -383,8 +383,15 @@ internal suspend fun BackupManagerImpl.restoreSessionWorkspace(
         null
     }
     return target?.let {
-        dto.copy(workspacePath = it.path, backendInstanceId = it.ref.backendInstanceId, workspaceId = it.ref.workspaceId)
-    } ?: dto
+        dto.copy(
+            workspacePath = it.path,
+            backendInstanceId = it.ref.backendInstanceId,
+            workspaceId = it.ref.workspaceId,
+            // 备份不包含会话仓库目录，恢复时解除所有权绑定，避免误删目标设备上的目录。
+            repoPath = null,
+            repoOwnerSessionId = null
+        )
+    } ?: dto.copy(repoPath = null, repoOwnerSessionId = null)
 }
 
 /** 防路径穿越：工作区必须是本地目录，且相对路径规范化后仍位于其内。 */

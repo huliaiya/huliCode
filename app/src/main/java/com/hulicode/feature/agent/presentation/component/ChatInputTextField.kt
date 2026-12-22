@@ -59,6 +59,7 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.ThemeIcon
 import com.hulicode.core.ui.rememberImeBottomInset
 import com.hulicode.feature.agent.domain.command.SlashCommandKind
+import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
 import com.hulicode.feature.agent.domain.mention.FileMentionState
 import com.hulicode.feature.agent.domain.mention.fileMentionQuery
 import compose.icons.FeatherIcons
@@ -282,7 +283,13 @@ internal fun ChatInputFieldArea(
                 .onSizeChanged { inputFieldWidthPx = it.width },
             placeholder = {
                 Text(
-                    stringResource(if (state.isBusy) R.string.chat_queue_hint else R.string.chat_input_placeholder),
+                    stringResource(
+                        when {
+                            !state.isBusy -> R.string.chat_input_placeholder
+                            state.runMessageDeliveryMode == RunMessageDeliveryMode.INTERJECT -> R.string.chat_queue_hint_interject
+                            else -> R.string.chat_queue_hint
+                        }
+                    ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },

@@ -7,4 +7,10 @@ interface TodoRepository {
     suspend fun getBySessionOnce(sessionId: String): List<TodoItem>
     suspend fun deleteBySession(sessionId: String)
     suspend fun upsertAll(items: List<TodoItem>)
+
+    /** 原子替换会话待办快照，避免 delete 与 insert 之间向 UI 发射短暂空列表。 */
+    suspend fun replaceAll(sessionId: String, items: List<TodoItem>)
+
+    /** 将尚未完成的待办统一标记为 completed（成功结束一轮后兜底对齐）。 */
+    suspend fun completeRemaining(sessionId: String, updatedAt: Long)
 }

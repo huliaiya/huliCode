@@ -54,6 +54,7 @@ import com.hulicode.feature.execution.domain.ConnectionState
 import com.hulicode.feature.execution.domain.ExecutionBackend
 import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
 import com.hulicode.feature.execution.domain.WorkspacePathMapper
+import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
 import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.workspace.presentation.WorkspaceViewModel
 import java.io.File
@@ -125,7 +126,8 @@ internal data class ChatPanelInputState(
     val attachments: List<PendingUploadAttachment>,
     val slashCommands: List<SlashCommand>,
     val fileMentionState: FileMentionState,
-    val enterToSend: Boolean
+    val enterToSend: Boolean,
+    val runMessageDeliveryMode: RunMessageDeliveryMode = RunMessageDeliveryMode.QUEUE
 )
 
 /** 模型与提供商相关的只读快照。 */
@@ -286,6 +288,8 @@ internal fun rememberChatPanelState(
     val activeBackend = settingsViewModel?.activeBackend?.collectAsStateWithLifecycle()?.value
     val connectionState = settingsViewModel?.connectionState?.collectAsStateWithLifecycle()?.value
     val enterToSend = settingsViewModel?.enterToSend?.collectAsStateWithLifecycle()?.value ?: false
+    val runMessageDeliveryMode = settingsViewModel?.runMessageDeliveryMode?.collectAsStateWithLifecycle()?.value
+        ?: RunMessageDeliveryMode.QUEUE
 
     val currentWorkspace = workspaceViewModel?.current?.collectAsStateWithLifecycle()?.value
     val workspaceInitError = workspaceViewModel?.initError?.collectAsStateWithLifecycle()?.value
@@ -416,7 +420,8 @@ internal fun rememberChatPanelState(
             attachments = pendingAttachments,
             slashCommands = slashCommands,
             fileMentionState = fileMentionState,
-            enterToSend = enterToSend
+            enterToSend = enterToSend,
+            runMessageDeliveryMode = runMessageDeliveryMode
         ),
         provider = ChatPanelProviderState(
             providers = providers,

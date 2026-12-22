@@ -234,6 +234,7 @@ class AgentNotificationFormatterTest {
         assertTrue(text.contains("<run>1</run>"))
         assertTrue(text.contains("<changed-file-count>12</changed-file-count>"))
         assertTrue(text.contains("task(action=\"send\", id=\"sub-4\")"))
+        assertTrue(text.contains("由主代理决定"))
 
         val obj = AgentNotificationFormatter.buildJsonArray(listOf(failed))[0] as JsonObject
         assertEquals("error", (obj["status"] as JsonPrimitive).content)

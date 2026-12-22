@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import com.hulicode.feature.agent.data.local.entity.TodoItemEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -37,6 +38,15 @@ interface TodoItemDao {
 
     @Query("DELETE FROM todo_items WHERE sessionId = :sessionId")
     suspend fun deleteBySession(sessionId: String)
+
+    @Transaction
+    suspend fun replaceAll(sessionId: String, items: List<TodoItemEntity>) {
+        deleteBySession(sessionId)
+        if (items.isNotEmpty()) upsertAll(items)
+    }
+
+    @Query("UPDATE todo_items SET status = 'COMPLETED', updatedAt = :updatedAt WHERE sessionId = :sessionId AND status != 'COMPLETED'")
+    suspend fun completeRemaining(sessionId: String, updatedAt: Long)
 
     @Query("SELECT MAX(`order`) FROM todo_items WHERE sessionId = :sessionId")
     suspend fun getMaxOrder(sessionId: String): Int?

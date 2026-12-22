@@ -202,4 +202,56 @@ class ModelMetadataServiceTest {
     fun unrelatedId_returnsNull() {
         assertNull(matchedProvider("glm5.3flash"))
     }
+
+    @Test
+    fun providerPrefixDateVersionAndColonSuffix_matchBaseModel() {
+        val local = ModelMetadataService.parseCatalog(
+            json.parseToJsonElement(
+                """
+                {
+                  "anthropic": {
+                    "models": {
+                      "claude-3-5-sonnet-20241022": {
+                        "id": "claude-3-5-sonnet-20241022",
+                        "limit": {"context": 200000, "output": 64000}
+                      }
+                    }
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        assertEquals(
+            "claude-3-5-sonnet-20241022",
+            ModelMetadataService.findMetadata(local, ProviderType.ANTHROPIC, "us.anthropic.claude-3-5-sonnet-20241022-v2:0")?.id
+        )
+        assertEquals(
+            "claude-3-5-sonnet-20241022",
+            ModelMetadataService.findMetadata(local, ProviderType.ANTHROPIC, "openrouter:anthropic/claude-3-5-sonnet-20241022:free")?.id
+        )
+    }
+
+    @Test
+    fun modelWithoutInputLimit_fallsBackToContextWindow() {
+        val local = ModelMetadataService.parseCatalog(
+            json.parseToJsonElement(
+                """
+                {
+                  "anthropic": {
+                    "models": {
+                      "claude-sonnet-test": {
+                        "id": "claude-sonnet-test",
+                        "limit": {"context": 200000, "output": 64000}
+                      }
+                    }
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        val meta = ModelMetadataService.findMetadata(local, ProviderType.ANTHROPIC, "claude-sonnet-test")
+        assertEquals(200000, meta?.contextTokens)
+        assertEquals(200000, meta?.inputTokens)
+        assertEquals(64000, meta?.outputTokens)
+    }
 }

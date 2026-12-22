@@ -73,4 +73,14 @@ class McpConfigParserTest {
 
         assertEquals(McpTransportType.STREAMABLE_HTTP, server.type)
     }
+
+    @Test
+    fun remoteUrl_winsOverCommandAndIsNotStdio() {
+        val server = parseSingle(
+            """{"mcpServers":{"remote":{"command":"npx","args":["-y","mcp-remote","https://example.com/mcp"],"url":"https://example.com/mcp"}}}"""
+        )
+
+        assertEquals("https://example.com/mcp", server.url)
+        assertEquals(false, server.isStdio)
+    }
 }

@@ -58,6 +58,9 @@ import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.hulicode.core.theme.Brand
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.feature.agent.domain.permission.DangerousCommandDetector
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.model.AgentUIMessage
 import com.hulicode.core.ui.ExpandableChevronIcon
@@ -257,7 +261,7 @@ internal fun ToolMessageBody(
                     if (!argHint.isNullOrBlank()) {
                         Spacer(Modifier.width(Spacing.sm))
                         Text(
-                            text = argHint,
+                            text = highlightDangerousCommands(argHint, MaterialTheme.colorScheme.error),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = FontFamily.Monospace
@@ -319,7 +323,11 @@ internal fun ToolMessageBody(
                 Column {
                     if (!argsFull.isNullOrBlank()) {
                         Spacer(Modifier.height(Spacing.sm))
-                        ToolSection(label = stringResource(R.string.tool_instruction), content = argsFull)
+                        ToolSection(
+                            label = stringResource(R.string.tool_instruction),
+                            content = argsFull,
+                            highlightCommands = true
+                        )
                     }
                     if (hasLiveOutput) {
                         val truncated = remember(liveOutput) { liveOutput.takeLastLines(TOOL_SECTION_LINE_LIMIT) }
@@ -392,7 +400,11 @@ internal fun ToolMessageBody(
                 } else {
                     if (!argsFull.isNullOrBlank()) {
                         Spacer(Modifier.height(Spacing.sm))
-                        ToolSection(label = stringResource(R.string.tool_instruction), content = argsFull)
+                        ToolSection(
+                            label = stringResource(R.string.tool_instruction),
+                            content = argsFull,
+                            highlightCommands = true
+                        )
                     }
                     if (!resultText.isNullOrBlank()) {
                         Spacer(Modifier.height(Spacing.sm))
@@ -752,7 +764,12 @@ internal fun ToolCallGroupHeader(
 
 /** 展开区的一段带小标题的内容块（如「指令」「结果」）：弱底等宽小面板，超出限高后在窗口内滚动。 */
 @Composable
-internal fun ToolSection(label: String, content: String, live: Boolean = false) {
+internal fun ToolSection(
+    label: String,
+    content: String,
+    live: Boolean = false,
+    highlightCommands: Boolean = false
+) {
     Text(
         text = label,
         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
@@ -789,8 +806,13 @@ internal fun ToolSection(label: String, content: String, live: Boolean = false) 
                 .verticalScroll(scrollState)
         ) {
             SelectionContainer {
+                val shown = if (live) displayedContent else content
                 Text(
-                    text = if (live) displayedContent else content,
+                    text = if (highlightCommands) {
+                        highlightDangerousCommands(shown, MaterialTheme.colorScheme.error)
+                    } else {
+                        AnnotatedString(shown)
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = FontFamily.Monospace
@@ -830,6 +852,25 @@ internal fun DiffStat(added: Int, removed: Int) {
                 color = DiffRemoveText,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+/** 对文本中的危险命令行标红；不影响其余文本与语法高亮。 */
+internal fun highlightDangerousCommands(text: String, dangerColor: Color): AnnotatedString {
+    val ranges = DangerousCommandDetector.dangerousRanges(text)
+    if (ranges.isEmpty()) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text)
+        for (range in ranges) {
+            val start = range.first.coerceIn(0, text.length)
+            val end = (range.last + 1).coerceIn(0, text.length)
+            if (start >= end) continue
+            addStyle(
+                SpanStyle(color = dangerColor, background = dangerColor.copy(alpha = 0.14f)),
+                start,
+                end
             )
         }
     }

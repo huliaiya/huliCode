@@ -26,6 +26,7 @@ internal class AttachmentUploadState(
     val uploadingCount: State<Int>,
     val pickFiles: () -> Unit,
     val pickImages: () -> Unit,
+    val pickVideos: () -> Unit,
     val takePhoto: () -> Unit,
     val removePendingAttachment: (Int) -> Unit,
 )
@@ -108,6 +109,9 @@ internal fun rememberAttachmentUploadState(
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         handlePickedAttachments(uris, images = true)
     }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        handlePickedAttachments(uris, images = false)
+    }
 
     // 拍照：输出到 cache 临时文件（FileProvider 授权 uri），拍完按图片附件处理。
     val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
@@ -140,6 +144,9 @@ internal fun rememberAttachmentUploadState(
         pickFiles = { filePicker.launch(arrayOf("*/*")) },
         pickImages = {
             imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        },
+        pickVideos = {
+            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
         },
         takePhoto = ::takePhoto,
         removePendingAttachment = { index -> viewModel.removeAttachmentDraft(index) }

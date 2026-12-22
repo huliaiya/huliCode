@@ -106,7 +106,9 @@ internal fun MarkdownContent(
      *  才能触发懒加载），避免超大 md 一次性全量组合/测量造成的卡顿。 */
     lazyScroll: Boolean = false,
     lazyListState: LazyListState? = null,
-    streamingCacheKey: String? = null
+    streamingCacheKey: String? = null,
+    /** 返回需要标红的字符区间；用于深度思考/摘要中出现的危险命令代码块。 */
+    dangerousCommandRanges: ((String) -> List<IntRange>)? = null
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val semantic = MaterialTheme.semanticColors
@@ -155,10 +157,6 @@ internal fun MarkdownContent(
         tableCellPadding = 6.dp,
         tableCornerSize = 6.dp,
     )
-
-    val highlightsBuilder = remember(isDark) {
-        Highlights.Builder().theme(SyntaxThemes.atom(darkMode = isDark))
-    }
 
     val processed = remember(text, streamingCacheKey) {
         MarkdownPreprocessor.process(text, cacheResult = streamingCacheKey == null)
@@ -263,7 +261,13 @@ internal fun MarkdownContent(
                         content = it.content,
                         node = it.node,
                     ) { code, language, style ->
-                        SafeMarkdownHighlightedCode(code, language, style, highlightsBuilder, showHeader = true)
+                        SafeMarkdownHighlightedCode(
+                            code,
+                            language,
+                            style,
+                            showHeader = true,
+                            dangerousCommandRanges = dangerousCommandRanges
+                        )
                     }
                 },
                 codeBlock = {
@@ -271,7 +275,13 @@ internal fun MarkdownContent(
                         content = it.content,
                         node = it.node,
                     ) { code, language, style ->
-                        SafeMarkdownHighlightedCode(code, language, style, highlightsBuilder, showHeader = true)
+                        SafeMarkdownHighlightedCode(
+                            code,
+                            language,
+                            style,
+                            showHeader = true,
+                            dangerousCommandRanges = dangerousCommandRanges
+                        )
                     }
                 },
                 // 库默认 maxLines=1 + Ellipsis，单元格长文会被截断；这里放开为完整多行显示。
@@ -363,21 +373,31 @@ private fun SafeMarkdownHighlightedCode(
     code: String,
     language: String?,
     style: TextStyle,
-    highlightsBuilder: Highlights.Builder,
     showHeader: Boolean,
+    dangerousCommandRanges: ((String) -> List<IntRange>)? = null,
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val cached = CodeHighlightCache.get(code, language, isDark)
+    val dangerColor = MaterialTheme.colorScheme.error
+    val dangerRanges = dangerousCommandRanges?.invoke(code).orEmpty()
+    val useCache = dangerRanges.isEmpty()
+    val cached = if (useCache) CodeHighlightCache.get(code, language, isDark) else null
+    val styleKey = Triple(isDark, dangerRanges, dangerColor)
     val highlighted: AnnotatedString by produceState(
         initialValue = cached ?: AnnotatedString(code),
         code,
         language,
-        isDark,
+        styleKey,
     ) {
-        if (CodeHighlightCache.get(code, language, isDark) != null) return@produceState
+        if (useCache) {
+            val hit = CodeHighlightCache.get(code, language, isDark)
+            if (hit != null) {
+                value = hit
+                return@produceState
+            }
+        }
         value = withContext(Dispatchers.Default) {
-            buildHighlightedText(code, language, highlightsBuilder)
-        }.also { CodeHighlightCache.put(code, language, isDark, it) }
+            buildHighlightedText(code, language, isDark, dangerRanges, dangerColor)
+        }.also { if (useCache) CodeHighlightCache.put(code, language, isDark, it) }
     }
 
     MarkdownCodeBackground(
@@ -401,12 +421,16 @@ private fun SafeMarkdownHighlightedCode(
 private fun buildHighlightedText(
     code: String,
     language: String?,
-    highlightsBuilder: Highlights.Builder,
+    isDark: Boolean,
+    dangerRanges: List<IntRange> = emptyList(),
+    dangerColor: Color? = null,
 ): AnnotatedString {
     // 高亮引擎本身也可能抛错（语言解析等），失败时退回纯文本，不让它影响消息渲染。
     val highlights = runCatching {
-        val syntaxLanguage = language?.let { SyntaxLanguage.getByName(it) }
-        highlightsBuilder.code(code)
+        val syntaxLanguage = normalizeSyntaxLanguage(language)
+        Highlights.Builder()
+            .theme(SyntaxThemes.atom(darkMode = isDark))
+            .code(code)
             .let { if (syntaxLanguage != null) it.language(syntaxLanguage) else it }
             .build()
             .getHighlights()
@@ -424,7 +448,42 @@ private fun buildHighlightedText(
             }
             addStyle(spanStyle, start, end)
         }
+        if (dangerColor != null) {
+            for (range in dangerRanges) {
+                val start = range.first.coerceIn(0, code.length)
+                val end = (range.last + 1).coerceIn(0, code.length)
+                if (start >= end) continue
+                addStyle(
+                    SpanStyle(color = dangerColor, background = dangerColor.copy(alpha = 0.14f)),
+                    start,
+                    end
+                )
+            }
+        }
     }
+}
+
+/** 常见 Markdown fence 别名归一化到 highlights 引擎认识的枚举名。 */
+private fun normalizeSyntaxLanguage(language: String?): SyntaxLanguage? {
+    val raw = language?.trim()?.lowercase()?.removePrefix("language-") ?: return null
+    if (raw.isEmpty()) return null
+    SyntaxLanguage.getByName(raw)?.let { return it }
+    val canonical = when (raw) {
+        "sh", "bash", "zsh", "shell", "console", "terminal" -> "SHELL"
+        "py", "python3" -> "PYTHON"
+        "js", "mjs", "cjs", "node" -> "JAVASCRIPT"
+        "ts", "tsx" -> "TYPESCRIPT"
+        "kt", "kts" -> "KOTLIN"
+        "c++", "cc", "cxx", "hpp" -> "CPP"
+        "cs", "c#" -> "CSHARP"
+        "rs" -> "RUST"
+        "rb" -> "RUBY"
+        "go", "golang" -> "GO"
+        "pl", "pm" -> "PERL"
+        "coffee" -> "COFFEESCRIPT"
+        else -> return null
+    }
+    return SyntaxLanguage.getByName(canonical)
 }
 
 @Composable

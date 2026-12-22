@@ -1,0 +1,25 @@
+/* 移动端点按链接/按钮时不要出现残留的蓝色 tap highlight 或点击焦点框。 */
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
+a:focus:not(:focus-visible),
+button:focus:not(:focus-visible),
+[role='button']:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* 触屏设备上 hover 样式容易在点按后黏住，形成一块蓝色/灰色覆盖。 */
+@media (hover: none) {
+  .VPSidebarItem.is-link > .item:hover .link .text,
+  .VPSidebarItem.is-link > .item:hover > .link .text,
+  .VPSidebarItem.is-link > .item:hover .text {
+    color: inherit !important;
+  }
+
+  .VPMenu .link:hover,
+  .VPNavScreenMenuLink:hover,
+  .VPNavScreenMenuGroupLink:hover {
+    background-color: transparent !important;
+  }
+}

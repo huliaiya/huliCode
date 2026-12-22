@@ -23,4 +23,10 @@ class RoomTodoRepository @Inject constructor(
 
     override suspend fun upsertAll(items: List<TodoItem>) =
         dao.upsertAll(items.map { it.toEntity() })
+
+    override suspend fun replaceAll(sessionId: String, items: List<TodoItem>) =
+        dao.replaceAll(sessionId, items.map { it.toEntity() })
+
+    override suspend fun completeRemaining(sessionId: String, updatedAt: Long) =
+        dao.completeRemaining(sessionId, updatedAt)
 }

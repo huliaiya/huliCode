@@ -77,6 +77,39 @@ class LlmRequestPipeline @Inject constructor(
         var didAttemptOverflowRecovery = overflowRecoveryAttempted
         var compactedMessages = currentState.messages
         var preCompactionEstimate: Int? = null
+        val inputBudget = ModelContextPolicy.effectiveInputBudget(modelMetadata)
+        val configuredContext = ModelContextPolicy.configuredContextTokens(modelMetadata)
+
+        if (configuredContext < ModelContextPolicy.MIN_CONTEXT_TOKENS) {
+            val detail = "contextTokens=$configuredContext, inputBudget=$inputBudget"
+            sendEvent(AgentEvent.ContextUsage(inputBudget, inputBudget, true))
+            return LlmCallResult(
+                currentState,
+                currentBaselineEstimate,
+                currentBaselineUsage,
+                didCompactionAttemptFail,
+                didAttemptOverflowRecovery,
+                0,
+                AgentAction.LlmError(detail, "model_context_too_small")
+            )
+        }
+
+        val fixedOverhead = withContext(Dispatchers.Default) {
+            ContextTokenEstimator.estimate(systemPrompt, emptyList(), tools)
+        }
+        if (fixedOverhead >= inputBudget) {
+            val detail = "fixedOverhead=$fixedOverhead, inputBudget=$inputBudget, contextTokens=$configuredContext"
+            sendEvent(AgentEvent.ContextUsage(fixedOverhead, inputBudget, true))
+            return LlmCallResult(
+                currentState,
+                currentBaselineEstimate,
+                currentBaselineUsage,
+                didCompactionAttemptFail,
+                didAttemptOverflowRecovery,
+                0,
+                AgentAction.LlmError(detail, "input_budget_exceeded")
+            )
+        }
 
         if (!didCompactionAttemptFail) {
             val estimate = withContext(Dispatchers.Default) {
@@ -119,9 +152,9 @@ class LlmRequestPipeline @Inject constructor(
             currentBaselineEstimate,
             currentBaselineUsage
         )
-        val inputBudget = ModelContextPolicy.effectiveInputBudget(modelMetadata)
         sendEvent(AgentEvent.ContextUsage(predictedInput, inputBudget, true))
         if (predictedInput >= inputBudget) {
+            val detail = "estimatedInput=$predictedInput, inputBudget=$inputBudget, contextTokens=$configuredContext"
             return LlmCallResult(
                 currentState,
                 currentBaselineEstimate,
@@ -129,7 +162,7 @@ class LlmRequestPipeline @Inject constructor(
                 didCompactionAttemptFail,
                 didAttemptOverflowRecovery,
                 0,
-                AgentAction.LlmError("", "input_budget_exceeded")
+                AgentAction.LlmError(detail, "input_budget_exceeded")
             )
         }
 

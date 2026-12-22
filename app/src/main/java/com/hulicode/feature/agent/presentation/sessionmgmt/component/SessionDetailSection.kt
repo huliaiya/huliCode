@@ -103,6 +103,7 @@ internal fun SessionDetailSectionHost(
     var showMoveSheet by remember { mutableStateOf(false) }
     var pendingConfirmMove by remember { mutableStateOf<PendingConfirmMove?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDeleteFinal by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var pendingExportId by remember { mutableStateOf<String?>(null) }
 
@@ -291,10 +292,7 @@ internal fun SessionDetailSectionHost(
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteConfirm = false
-                    viewModel.deleteSessions(setOf(session.id)) {
-                        onSessionsMutated()
-                        onDeletedNavigateBack()
-                    }
+                    showDeleteFinal = true
                 }) {
                     Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
                 }
@@ -304,6 +302,20 @@ internal fun SessionDetailSectionHost(
                     Text(stringResource(R.string.common_cancel))
                 }
             }
+        )
+    }
+
+    if (showDeleteFinal) {
+        com.hulicode.feature.agent.presentation.component.SessionDeleteFinalConfirmDialog(
+            sessions = listOf(session),
+            onConfirm = {
+                showDeleteFinal = false
+                viewModel.deleteSessions(setOf(session.id)) {
+                    onSessionsMutated()
+                    onDeletedNavigateBack()
+                }
+            },
+            onDismiss = { showDeleteFinal = false }
         )
     }
 

@@ -42,15 +42,19 @@ class ActiveRemoteConnectionResolver @Inject constructor(
             ?: return null
         val ssh = profile.rootfsSource as? RootfsSource.RemoteSsh ?: return null
         val conn = connections.firstOrNull { it.id == ssh.connectionId } ?: return null
-        val auth = if (conn.authType.equals("PASSWORD", ignoreCase = true)) {
-            RemoteAuth.Password(KeystoreCipher.decryptString(conn.authData))
-        } else {
-            val passphrase = loginKeyStore.entries().firstOrNull { it.path == conn.authData }?.passphrase
-                ?: conn.passphrase?.let { KeystoreCipher.decryptString(it) }
-            RemoteAuth.PrivateKey(
-                privateKeyPath = conn.authData,
-                passphrase = passphrase
-            )
+        val auth = when {
+            conn.authType.equals("PASSWORD", ignoreCase = true) ->
+                RemoteAuth.Password(KeystoreCipher.decryptString(conn.authData))
+            conn.authType.equals("NONE", ignoreCase = true) ->
+                RemoteAuth.None(KeystoreCipher.decryptString(conn.authData))
+            else -> {
+                val passphrase = loginKeyStore.entries().firstOrNull { it.path == conn.authData }?.passphrase
+                    ?: conn.passphrase?.let { KeystoreCipher.decryptString(it) }
+                RemoteAuth.PrivateKey(
+                    privateKeyPath = conn.authData,
+                    passphrase = passphrase
+                )
+            }
         }
         return RemoteConnectionConfig(
             host = conn.host,

@@ -43,6 +43,11 @@ class GitRepository @Inject constructor(
     var currentRepoPath: String? = null
         private set
 
+    /** 会话专属仓库路径；非空时 Git 页只操作该会话仓库，不扫描共享工作区。 */
+    @Volatile
+    var sessionRepoPath: String? = null
+        private set
+
     private companion object {
         /** 提交拓扑图每页加载条数。首批与每次「加载更多」都取这么多条，超过的需滚到底再拉。 */
         const val GRAPH_PAGE_SIZE = 100
@@ -61,8 +66,9 @@ class GitRepository @Inject constructor(
         vararg args: String
     ): String = gitRaw(args)
 
-    /** 当前 git 命令的执行目录：选中了当前工作区内的子目录仓库才使用其路径，否则回到工作区根。 */
+    /** 当前 git 命令的执行目录：会话专属仓库优先，其次工作区内选中的子目录仓库。 */
     private fun repoCwd(): String {
+        sessionRepoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }?.let { return it }
         val workspace = workspaceRepository.currentPath().trimEnd('/')
         val selected = currentRepoPath?.trimEnd('/')
         return selected?.takeIf { it == workspace || it.startsWith("$workspace/") } ?: workspace
@@ -73,12 +79,21 @@ class GitRepository @Inject constructor(
         currentRepoPath = path
     }
 
+    /** 切换当前会话的专属仓库；null 表示回退到共享工作区模式。 */
+    fun setSessionRepoPath(path: String?) {
+        sessionRepoPath = path?.trim()?.takeIf { it.isNotBlank() }
+    }
+
     /**
      * 发现工作区里的 git 仓库：工作区根 + 一层直接子目录。
      * 本地模式用 File 列子目录；远程模式下 File 操作无效（路径是远程的），runCatching 捕获后
      * 自动退化为只检查工作区根。返回按「根优先、子目录按名称排序」的路径列表。
      */
     suspend fun discoverRepos(): List<String> {
+        val sessionRepo = sessionRepoPath
+        if (!sessionRepo.isNullOrBlank()) {
+            return if (isGitRepo(sessionRepo)) listOf(sessionRepo) else emptyList()
+        }
         val root = workspaceRepository.currentPath()
         val candidates = mutableListOf(root)
         if (!executionModeHolder.capabilities().isRemoteEnvironment) {
@@ -103,6 +118,7 @@ class GitRepository @Inject constructor(
      * 本地模式用 File 列；远程模式下 File 操作无效（路径是远程的），runCatching 捕获后返回空。
      */
     fun listSubdirectories(): List<String> {
+        if (sessionRepoPath != null) return emptyList()
         if (executionModeHolder.capabilities().isRemoteEnvironment) return emptyList()
         val root = workspaceRepository.currentPath()
         return runCatching {
@@ -113,8 +129,8 @@ class GitRepository @Inject constructor(
         }.getOrDefault(emptyList())
     }
 
-    /** 当前工作区根路径（git 命令的默认执行目录）。 */
-    fun workspaceRoot(): String = workspaceRepository.currentPath()
+    /** 当前工作区根路径（会话专属仓库存在时返回会话仓库路径）。 */
+    fun workspaceRoot(): String = sessionRepoPath ?: workspaceRepository.currentPath()
 
     /**
      * 执行一条 `git` **写**子命令，据退出码判成败：非零（真实失败）抛 [GitCommandFailureException]

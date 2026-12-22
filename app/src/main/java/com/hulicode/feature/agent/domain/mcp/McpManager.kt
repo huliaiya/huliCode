@@ -303,6 +303,14 @@ class McpManager @Inject constructor(
         scope.launch { reconnectUnconnected() }
     }
 
+    /** AI 管理工具修改配置后异步对齐单个 server：仍存在则重连，已删除则断开并移除状态。 */
+    fun syncServerAfterConfigChangeAsync(name: String) {
+        scope.launch {
+            val exists = runCatching { effectiveServers().any { it.name == name } }.getOrDefault(false)
+            if (exists) reloadServer(name) else removeServer(name)
+        }
+    }
+
     private suspend fun reconnectOne(cfg: McpServerConfig) {
         if (_statuses.value.none { it.name == cfg.name }) {
             _statuses.value = _statuses.value + McpServerStatus(cfg.name, McpServerStatus.State.CONNECTING)

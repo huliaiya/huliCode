@@ -11,11 +11,13 @@ import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.ModelTestResult
 import com.hulicode.feature.agent.domain.provider.model.ProviderDashboardState
+import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
 
 /** [ChatInputBar] 的只读输入快照：主 Composable 收到的状态参数，按段下发给各子 Composable。 */
 internal data class ChatInputState(
     val value: String,
     val enterToSend: Boolean,
+    val runMessageDeliveryMode: RunMessageDeliveryMode,
     val isBusy: Boolean,
     val activeProvider: AIProviderConfig?,
     val providers: List<AIProviderConfig>,
@@ -55,6 +57,7 @@ internal interface ChatInputActions {
     val onRemoveAttachment: (Int) -> Unit
     val onUploadFile: () -> Unit
     val onUploadImage: () -> Unit
+    val onUploadVideo: () -> Unit
     val onTakePhoto: () -> Unit
     val onFileMentionOpen: () -> Unit
     val onFileMentionDismiss: () -> Unit

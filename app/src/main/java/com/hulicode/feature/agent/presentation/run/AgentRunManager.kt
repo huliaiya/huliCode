@@ -19,6 +19,7 @@ import com.hulicode.feature.agent.domain.notification.NotificationOutcome
 import com.hulicode.feature.agent.domain.notification.PendingNotification
 import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
 import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
+import com.hulicode.feature.agent.domain.repository.TodoRepository
 import com.hulicode.feature.agent.domain.repository.MessageRepository
 import com.hulicode.feature.agent.domain.skill.Skill
 import com.hulicode.feature.agent.domain.session.AgentChatRequest
@@ -93,6 +94,7 @@ class AgentRunManager @Inject constructor(
     private val workflowRegistry: AgentWorkflowRegistry,
     private val messageRepository: MessageRepository,
     private val chatSessionRepository: ChatSessionRepository,
+    private val todoRepository: TodoRepository,
     private val toolPermissionManager: ToolPermissionManager,
     private val sessionUseCase: SessionUseCase,
     private val messagePersistenceUseCase: MessagePersistenceUseCase,
@@ -383,6 +385,60 @@ class AgentRunManager @Inject constructor(
     fun interjectQueuedRequest(sessionId: String, id: String) {
         val req = requestQueue.find(sessionId, id) ?: return
         requestQueue.remove(sessionId, id)
+        deliverUserInterjection(
+            sessionId = sessionId,
+            request = req.request,
+            modelRequest = req.modelRequest,
+            inputImages = req.inputImages,
+            inputAttachments = req.inputAttachments
+        )
+    }
+
+    /**
+     * 运行中发送文字且设置选择「插入对话」：直接转为用户插话通知交给当前轮次读取。
+     * 空闲时退化为普通发送；斜杠命令仍走队列/命令解析，不在这里绕过。
+     */
+    fun interjectAgentRequest(
+        request: String,
+        modelRequest: String = request,
+        currentFile: String? = null,
+        selectedCode: String? = null,
+        projectRoot: String = "",
+        inputImages: List<AgentImage> = emptyList(),
+        inputAttachments: List<AgentAttachment> = emptyList(),
+        targetSessionId: String? = null
+    ) {
+        val sid = targetSessionId ?: return
+        if (!isSessionBusy(sid)) {
+            enqueueAgentRequest(
+                request = request,
+                modelRequest = modelRequest,
+                currentFile = currentFile,
+                selectedCode = selectedCode,
+                projectRoot = projectRoot,
+                inputImages = inputImages,
+                inputAttachments = inputAttachments,
+                targetSessionId = sid
+            )
+            return
+        }
+        deliverUserInterjection(
+            sessionId = sid,
+            request = request,
+            modelRequest = modelRequest,
+            inputImages = inputImages,
+            inputAttachments = inputAttachments
+        )
+    }
+
+    private fun deliverUserInterjection(
+        sessionId: String,
+        request: String,
+        modelRequest: String,
+        inputImages: List<AgentImage>,
+        inputAttachments: List<AgentAttachment>
+    ) {
+        val message = modelRequest.ifBlank { request }
         deliverSystemEvent(
             sessionId,
             PendingNotification(
@@ -390,7 +446,9 @@ class AgentRunManager @Inject constructor(
                 sourceId = sessionId,
                 title = "",
                 outcome = NotificationOutcome.COMPLETED,
-                message = req.request
+                message = message,
+                inputImages = inputImages,
+                inputAttachments = inputAttachments
             )
         )
     }
@@ -802,12 +860,23 @@ class AgentRunManager @Inject constructor(
 
     private suspend fun startSubAgentRun(parentSessionId: String, subSessionId: String, detail: String) {
         val workspacePath = sessionUseCase.getSessionById(parentSessionId)?.workspacePath ?: return
-        executeAgentRequestStream(
-            request = detail,
-            projectRoot = workspacePath,
-            targetSessionId = subSessionId,
-            skipTitleUpdate = true
-        )
+        try {
+            executeAgentRequestStream(
+                request = detail,
+                projectRoot = workspacePath,
+                targetSessionId = subSessionId,
+                skipTitleUpdate = true
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.e(TAG, "启动子代理失败: session=$subSessionId", e)
+            notifyParentSubAgent(
+                subSessionId,
+                SubAgentEventType.FAILED,
+                e.toUserMessage(context)
+            )
+        }
     }
 
     suspend fun notifyParentSubAgentStopped(
@@ -857,6 +926,8 @@ class AgentRunManager @Inject constructor(
             executeAgentRequestStream(
                 request = AgentNotificationFormatter.buildMessage(items),
                 projectRoot = workspacePath,
+                inputImages = items.flatMap { it.inputImages },
+                inputAttachments = items.flatMap { it.inputAttachments },
                 targetSessionId = sessionId,
                 notificationSeqs = items.map { it.seq }
             )
@@ -867,11 +938,23 @@ class AgentRunManager @Inject constructor(
         when (request) {
             is AgentChatRequest.Send -> {
                 if (sessionUseCase.getSessionById(request.sessionId) == null) return
-                enqueueAgentRequest(
-                    request = request.text,
-                    projectRoot = request.workspacePath,
-                    targetSessionId = request.sessionId
-                )
+                val mode = runCatching { generalSettingsRepository.runMessageDeliveryMode() }
+                    .getOrDefault(com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode.QUEUE)
+                if (mode == com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode.INTERJECT &&
+                    !request.text.trimStart().startsWith("/")
+                ) {
+                    interjectAgentRequest(
+                        request = request.text,
+                        projectRoot = request.workspacePath,
+                        targetSessionId = request.sessionId
+                    )
+                } else {
+                    enqueueAgentRequest(
+                        request = request.text,
+                        projectRoot = request.workspacePath,
+                        targetSessionId = request.sessionId
+                    )
+                }
             }
             is AgentChatRequest.Stop -> stopAgentSession(request.sessionId)
             is AgentChatRequest.Select,
@@ -914,6 +997,11 @@ class AgentRunManager @Inject constructor(
         val runContext = runContextResolver.resolve(sessionId)
         if (runContext == null) {
             rejectRun(sessionId)
+            notifyParentSubAgent(
+                sessionId,
+                SubAgentEventType.FAILED,
+                context.getString(R.string.chat_workspace_unavailable)
+            )
             return@launch
         }
         if (notificationSeqs.isNotEmpty() && agentNotificationCenter.peek(sessionId).none { it.seq in notificationSeqs }) {
@@ -978,7 +1066,13 @@ class AgentRunManager @Inject constructor(
                 context = setup.turn.context,
                 tools = setup.turn.tools
             ).collect { event -> collector.onEvent(event) }
-            turnSucceeded = true
+            turnSucceeded = !collector.failed
+            // 正常结束一轮且没有目标续跑时，把 AI 忘记更新的剩余待办统一打勾，避免界面停留在未完成状态。
+            val goalCompleted = !goalActiveAtTurn ||
+                sessionUseCase.getSessionById(sessionId)?.goalStatus == GoalStatus.COMPLETED
+            if (!isSubSession && goalCompleted && !collector.failed) {
+                runCatching { todoRepository.completeRemaining(sessionId, System.currentTimeMillis()) }
+            }
 
             sessionUseCase.touch(sessionId, messagePersistenceUseCase.nextTimestamp())
             val finishedState = stream.stateOf(sessionId)

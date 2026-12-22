@@ -30,7 +30,8 @@ data class McpServerConfig(
     val disabledTools: Set<String> = emptySet(),
     val auth: McpAuthConfig? = null
 ) {
-    val isStdio: Boolean get() = !command.isNullOrBlank()
+    /** 远程 url 存在时一律按远程处理；即使历史/模型配置里同时带了 command，也不把它误当成 stdio。 */
+    val isStdio: Boolean get() = url.isNullOrBlank() && !command.isNullOrBlank()
 
     /** 远程 server 是否走旧版 HTTP+SSE 传输。 */
     val isSse: Boolean get() = !isStdio && type == McpTransportType.SSE

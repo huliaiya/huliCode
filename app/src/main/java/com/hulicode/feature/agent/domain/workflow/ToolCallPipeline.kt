@@ -321,7 +321,8 @@ class ToolCallPipeline @Inject constructor(
                 }
             } else notifications
             batchResults[batchResults.lastIndex] = last.copy(
-                result = eventInjector.inject(last.result, outgoingNotifications)
+                result = eventInjector.inject(last.result, outgoingNotifications),
+                images = last.images + outgoingNotifications.flatMap { it.inputImages }
             )
         }
 

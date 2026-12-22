@@ -168,6 +168,7 @@ internal class RunStreamState(
             "refusal", "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII" ->
                 context.getString(R.string.agent_stop_refusal)
             "model_context_window_exceeded" -> context.getString(R.string.agent_stop_context_exceeded)
+            "model_context_too_small" -> context.getString(R.string.agent_model_context_too_small)
             "input_budget_exceeded" -> context.getString(R.string.agent_input_budget_exceeded)
             "PLUGIN_ATTACHMENTS_UNSUPPORTED" -> context.getString(R.string.chat_attachment_workflow_unsupported)
             "ATTACHMENT_TOO_LARGE", "ATTACHMENT_TOO_MANY", "ATTACHMENT_EMPTY",
@@ -175,7 +176,11 @@ internal class RunStreamState(
                 context.getString(R.string.chat_attachment_plugin_failed)
             else -> null
         }
-        return localized ?: event.error
+        val detail = event.error.trim()
+        if (localized != null) {
+            return if (detail.isNotEmpty() && detail != localized) "$localized\n$detail" else localized
+        }
+        return detail.ifEmpty { context.getString(R.string.common_error_unknown) }
     }
 
     fun setRunningTool(sessionId: String, msgId: String, tool: RunningToolOutput) {

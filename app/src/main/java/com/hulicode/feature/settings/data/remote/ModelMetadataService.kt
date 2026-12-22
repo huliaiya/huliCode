@@ -250,13 +250,19 @@ class ModelMetadataService @Inject constructor(
                     val reasoningOptions = model["reasoning_options"]
                     val reasoningLevels = parseReasoningOptions(reasoningOptions)
                     val reasoningBudget = parseReasoningBudget(reasoningOptions)
+                    val contextTokens = limit?.get("context")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+                        ?: DEFAULT_CONTEXT_TOKENS
+                    val outputTokens = (limit?.get("output")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+                        ?: DEFAULT_OUTPUT_TOKENS).coerceAtMost(contextTokens)
+                    val inputTokens = (limit?.get("input")?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+                        ?: contextTokens).coerceAtMost(contextTokens)
                     ModelMetadata(
                         id = model["id"]?.jsonPrimitive?.content ?: "",
                         providerId = providerId,
                         displayName = model["name"]?.jsonPrimitive?.content ?: model["id"]?.jsonPrimitive?.content.orEmpty(),
-                        contextTokens = limit?.get("context")?.jsonPrimitive?.intOrNull ?: 0,
-                        inputTokens = limit?.get("input")?.jsonPrimitive?.intOrNull,
-                        outputTokens = limit?.get("output")?.jsonPrimitive?.intOrNull,
+                        contextTokens = contextTokens,
+                        inputTokens = inputTokens,
+                        outputTokens = outputTokens,
                         supportsTools = model["tool_call"]?.jsonPrimitive?.booleanOrNull == true,
                         supportsVision = "image" in inputModalities || "video" in inputModalities || "pdf" in inputModalities,
                         // 图像输出能力：models.dev 的 modalities.output 标注，或 Nano Banana 系 id 后缀兜底
@@ -300,7 +306,12 @@ class ModelMetadataService @Inject constructor(
             } else {
                 modelId
             }
-            val names = listOf(normalized) + vendorStrippedCandidates(normalized)
+            val names = (
+                listOf(normalized) +
+                    vendorStrippedCandidates(normalized) +
+                    providerPrefixStrippedCandidates(normalized) +
+                    separatorNormalizedCandidates(normalized)
+                ).distinct()
             for (name in names) {
                 lookup(catalog.byProvider, preferred, listOf(name))?.let { return it }
                 lookup(catalog.lowerByProvider, preferred, listOf(name.lowercase()))?.let { return it }
@@ -357,22 +368,81 @@ class ModelMetadataService @Inject constructor(
             return candidates
         }
 
-        /** 生成匹配候选：原始 id 在前，随后迭代剥离常见后缀（-thinking/-preview/-high/-low 及括号形式），可连续剥离多层。 */
+        /** 生成匹配候选：原始 id 在前，随后迭代剥离常见后缀（能力后缀、日期、版本、OpenRouter 冒号后缀及括号形式）。 */
         private fun strippedCandidates(modelId: String): List<String> {
             val candidates = mutableListOf(modelId)
             var current = modelId
             var changed: Boolean
             do {
                 changed = false
+                val lower = current.lowercase()
                 for (suffix in MODEL_SUFFIXES) {
-                    if (current.length > suffix.length && current.endsWith(suffix)) {
+                    if (current.length > suffix.length && lower.endsWith(suffix)) {
                         current = current.dropLast(suffix.length)
                         candidates.add(current)
                         changed = true
                         break
                     }
                 }
+                if (changed) continue
+                for (suffix in COLON_SUFFIXES) {
+                    if (current.length > suffix.length && lower.endsWith(suffix)) {
+                        current = current.dropLast(suffix.length)
+                        candidates.add(current)
+                        changed = true
+                        break
+                    }
+                }
+                if (changed) continue
+                if (current.endsWith(")")) {
+                    val open = current.lastIndexOf('(')
+                    if (open > 0) {
+                        val candidate = current.substring(0, open).trimEnd('-', '_', ' ')
+                        if (candidate.isNotEmpty() && candidate != current) {
+                            current = candidate
+                            candidates.add(current)
+                            changed = true
+                            continue
+                        }
+                    }
+                }
+                val dateMatch = MODEL_DATE_SUFFIX.find(current)
+                if (dateMatch != null && dateMatch.range.first > 0) {
+                    val candidate = current.removeRange(dateMatch.range)
+                    if (candidate.isNotEmpty()) {
+                        current = candidate
+                        candidates.add(current)
+                        changed = true
+                    }
+                }
             } while (changed)
+            return candidates
+        }
+
+        /**
+         * 剥离常见 Bedrock / 代理风格前缀：`us.anthropic.claude-...`、`anthropic:claude-...`、
+         * `openai/gpt-...` 的斜杠前缀由 [vendorStrippedCandidates] 处理，这里只处理点号与冒号前缀。
+         */
+        /** 一些中转站把模型名写成 `claude-3.5-sonnet` / `gemini_2_5_pro`，生成统一分隔符候选。 */
+        private fun separatorNormalizedCandidates(modelId: String): List<String> {
+            val hyphen = modelId.replace('.', '-').replace('_', '-')
+            val dotted = modelId.replace('_', '-')
+            return listOf(hyphen, dotted).filter { it != modelId && it.isNotBlank() }
+        }
+
+        private fun providerPrefixStrippedCandidates(modelId: String): List<String> {
+            val candidates = mutableListOf<String>()
+            var current = modelId
+            while (true) {
+                val dot = current.indexOf('.')
+                val colon = current.indexOf(':')
+                val sep = listOf(dot, colon).filter { it > 0 }.minOrNull() ?: break
+                val prefix = current.substring(0, sep).lowercase()
+                if (prefix !in PROVIDER_PREFIXES) break
+                current = current.substring(sep + 1)
+                if (current.isBlank()) break
+                candidates.add(current)
+            }
             return candidates
         }
 
@@ -390,10 +460,34 @@ class ModelMetadataService @Inject constructor(
         /** Gemini 风格的模型 id 前缀（`models/gemini-2.5-pro`），匹配前剥离，忽略大小写。 */
         private const val MODELS_PREFIX = "models/"
 
-        /** 兜底模糊匹配：依次尝试剥离的模型 id 后缀。 */
+        /** 兜底模糊匹配：依次尝试剥离的模型 id 后缀（按匹配顺序，能力变体在后）。 */
         private val MODEL_SUFFIXES = listOf(
-            "-thinking", "-preview", "-high", "-low",
-            "(thinking)", "(xhigh)", "(high)", "(low)"
+            "-non-thinking", "-thinking", "-reasoning", "-preview", "-latest",
+            "-experimental", "-exp", "-beta", "-instruct", "-chat", "-base", "-it",
+            "-high", "-low", "-medium", "-minimal", "-xhigh", "-max",
+            "-fp8", "-bf16", "-int4", "-int8", "-awq", "-gptq", "-gguf", "-q4_0", "-q8_0",
+            "(thinking)", "(non-thinking)", "(xhigh)", "(high)", "(low)", "(medium)", "(free)", "(beta)"
+        )
+
+        /** OpenRouter 等聚合渠道的冒号后缀（`model:free` / `model:nitro`）。 */
+        private val COLON_SUFFIXES = listOf(
+            ":free", ":nitro", ":online", ":extended", ":exacto", ":floor", ":thinking"
+        )
+
+        /** 日期 / 版本 / 修订版本后缀：`-20250514`、`-2025-05-14`、`-v2`、`:0`。 */
+        private val MODEL_DATE_SUFFIX = Regex(
+            "(?i)(?:[-_]\\d{8}|[-_]\\d{4}-\\d{2}-\\d{2}|[-_]v\\d+(?:\\.\\d+)?|:\\d+)$"
+        )
+
+        /** 常见云厂商 / 代理前缀（Bedrock 的 `us.anthropic.`、聚合站点的 `provider:`）。 */
+        private val PROVIDER_PREFIXES = setOf(
+            "us", "eu", "ap", "apac", "global",
+            "openai", "anthropic", "google", "google-vertex", "google-vertex-anthropic",
+            "meta", "mistral", "cohere", "amazon", "bedrock", "deepseek", "xai",
+            "moonshot", "moonshotai", "alibaba", "qwen", "zhipu", "zhipuai", "z-ai",
+            "groq", "together", "togetherai", "fireworks", "openrouter", "azure",
+            "vertex", "github", "github-copilot", "minimax", "minimax-cn",
+            "nvidia", "perplexity"
         )
     }
 }

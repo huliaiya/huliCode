@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import com.hulicode.core.util.FileLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -236,6 +237,30 @@ class ShizukuManager @Inject constructor(
                 )
             }
         }.onFailure { FileLogger.w(TAG, "打开 Shizuku 失败: ${it.message}") }
+    }
+
+    /** 通过 UserService 的 FD 通道安装应用私有目录中的 APK；未就绪时抛异常。 */
+    suspend fun installApk(apk: File, timeoutMs: Long): ShizukuCommandResult {
+        if (computeState() != ShizukuState.READY) {
+            throw IllegalStateException("Shizuku 未就绪（${_state.value}）")
+        }
+        val timeout = timeoutMs.coerceIn(1_000L, MAX_TIMEOUT_MS).toInt()
+        val service = if (userServiceUnavailable) null else bindForCommand()
+        if (service == null) {
+            return ShizukuCommandResult(
+                output = "Shizuku UserService 不可用，无法传递安装包",
+                exitCode = ShizukuShellService.EXIT_FAILURE
+            )
+        }
+        return withContext(Dispatchers.IO) {
+            ParcelFileDescriptor.open(apk, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                val bundle = service.installApk(fd, apk.length(), timeout)
+                ShizukuCommandResult(
+                    output = readOutput(bundle),
+                    exitCode = bundle.getInt(ShizukuShellService.KEY_EXIT_CODE, ShizukuShellService.EXIT_FAILURE)
+                )
+            }
+        }
     }
 
     /** 执行 shell 命令。未就绪时抛异常，由调用方转成工具错误。 */

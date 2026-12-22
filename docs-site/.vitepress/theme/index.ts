@@ -1,4 +1,5 @@
 import DefaultTheme from 'vitepress/theme'
+import './custom.css'
 import MarkdownActions from './components/MarkdownActions.vue'
 import TranslationBanner from './components/TranslationBanner.vue'
 import BilibiliEmbed from './components/BilibiliEmbed.vue'

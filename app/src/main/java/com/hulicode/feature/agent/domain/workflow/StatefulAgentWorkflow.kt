@@ -107,7 +107,7 @@ class StatefulAgentWorkflow @Inject constructor(
                         // 拒答/上下文超限：正文可能为空，静默结束会让用户看到空白气泡以为卡死。
                         newState = newState.copy(
                             isFinished = true,
-                            error = action.response.stopDetail ?: "",
+                            error = action.response.stopDetail ?: action.response.stopReason ?: "",
                             errorCode = action.response.stopReason
                         )
                     } else if (action.response.isTruncated) {
