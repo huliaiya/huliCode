@@ -170,6 +170,7 @@ export default defineConfig({
             { text: '子代理', link: '/guide/subagent' },
             { text: '插件', link: '/guide/plugins' },
             { text: 'QQ / 微信桥接', link: '/guide/im-bridge' },
+            { text: 'AI 群聊', link: '/guide/group-chat' },
             { text: 'Shizuku 工具', link: '/guide/shizuku' },
             { text: '自定义提示词', link: '/guide/custom-prompts' },
             { text: '记忆与项目规则', link: '/guide/memory' }
@@ -183,6 +184,7 @@ export default defineConfig({
             { text: '工具授权', link: '/guide/permissions' },
             { text: '软件权限', link: '/guide/app-permissions' },
             { text: '后台运行', link: '/guide/background-run' },
+            { text: '消息推送', link: '/guide/push-notifications' },
             { text: '日志与故障排查', link: '/guide/logs' },
             { text: '常见错误提示', link: '/guide/error-codes' },
             { text: '存储空间', link: '/guide/storage' },

@@ -5,7 +5,7 @@ description: Privacy Policy for HuliCode, an Android AI coding tool. Learn how l
 
 # HuliCode Privacy Policy
 
-**Last updated: December 21, 2026**
+**Last updated: December 23, 2026**
 
 HuliCode ("the App") is an open-source AI coding tool for Android, licensed under GPL-3.0. This policy explains how the App handles your information.
 
@@ -38,7 +38,8 @@ Runtime and AI logs have size limits and old-file cleanup mechanisms. When loggi
 ### Basic Network Requests
 
 - **Public configuration and catalogs**: depending on cached data, the App fetches model metadata, provider presets, and container image catalogs at startup. Requests may use GitHub and distribution nodes such as jsDelivr. These requests download public data and do not include your chats, workspace content, or API keys.
-- **Update checks and downloads**: automatic update checks are enabled by default and can be disabled in settings. Checks use the GitHub Releases API. Update downloads may use a third-party mirror selected in settings; the default is a gh-proxy mirror, which you can change or leave blank to connect directly to GitHub.
+- **GitHub mirror speed test**: in the default automatic mode, each app launch tests a public file through the built-in free GitHub mirror nodes in the background to choose the fastest available node. These requests contain only a public resource path and ordinary network metadata, not chats, workspace content, or API keys. Custom mode uses only the mirror you enter; direct mode does not use a mirror.
+- **Update checks and downloads**: automatic update checks are enabled by default and can be disabled in settings. Checks use the GitHub Releases API. Update downloads may use the mirror chosen by the speed test, your custom mirror, or direct GitHub.
 - **Environment and networking features**: downloading container images, installing packages, or using development tools connects to the relevant mirrors, package repositories, or target services. Proxy connectivity checks may also contact an external test site.
 
 These services and network intermediaries may receive network information such as your IP address, request time, request headers, and resource paths. **Not uploading chat content does not mean no network information is transmitted.**
@@ -51,6 +52,7 @@ These services and network intermediaries may receive network information such a
 - **Remote servers and development services**: SSH, SFTP, Git, and network commands in the terminal transmit authentication information, commands, files, or repository content to the respective servers. GitHub authorization exchanges authorization information with GitHub and obtains the necessary account or installation information. When credential injection is enabled, relevant credentials are also written into the corresponding local environment or remote server.
 - **Accessibility control and Root**: when AI calls the PhoneControl tool, it reads the active screen's accessibility node tree and, within the active mode and permission rules, performs taps, swipes, text input, or global actions (per-call confirmation is required in BUILD mode; AUTO mode auto-approves). When AI calls the Root tool, the AI-supplied command runs on this device with root privileges under the same mode rules. Screen text and commands may become part of the AI context and be sent to your selected model provider.
 - **QQ / WeChat bridge**: when the native bridge is enabled, messages, images, and files you send from QQ or WeChat are received and handed to the bound HuliCode session, and model replies are sent back to that chat; this communication goes through the QQ Open Platform or WeChat iLink services (Tencent) and is subject to their terms and privacy policies.
+- **External message push**: when message push is enabled, task completion, failure, or approval events send the session title, request excerpt, error information, or approval type to the WeCom, DingTalk, Feishu, generic webhook, or SMTP email service you configure; that data is received and processed by the service you choose. SMTP passwords are stored encrypted with Android Keystore.
 - **Remote backups**: you can upload selected backup content to configured WebDAV or S3-compatible storage. Backups may include sessions, settings, credentials, or workspace files, depending on your export selections. See Section 5 for backup encryption.
 - **File sharing**: when you enable the built-in FTP server, permitted clients can access the shared directory and may have write access. Anonymous access broadens who can connect. Authorizing another app to access a workspace through the system file picker, or explicitly sharing files, also makes the relevant content available to the recipient.
 
