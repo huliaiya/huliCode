@@ -2992,13 +2992,13 @@
     <string name="group_chat_commander_badge">指挥官</string>
     <string name="group_chat_group_settings">群聊设置</string>
     <string name="group_chat_group_name">群名称</string>
-    <string name="group_chat_group_avatar">群头像（emoji）</string>
+    <string name="group_chat_group_avatar">群头像（emoji，留空用软件头像）</string>
     <string name="group_chat_members">群成员</string>
     <string name="group_chat_select_commander">选择指挥官</string>
     <string name="group_chat_no_members">请至少选择一位成员</string>
     <string name="group_chat_new_agent">新建智能体</string>
     <string name="group_chat_edit_agent">编辑智能体</string>
-    <string name="group_chat_agent_avatar">头像（emoji）</string>
+    <string name="group_chat_agent_avatar">头像（emoji，留空用软件头像）</string>
     <string name="group_chat_avatar_upload">上传图片</string>
     <string name="group_chat_avatar_clear">清除图片</string>
     <string name="group_chat_user_profile_title">我的资料</string>
@@ -3049,8 +3049,11 @@
     <string name="group_builtin_writer_prompt">你是文档写手。把讨论结论整理成结构清晰、面向读者的说明或总结，保留关键决策、依据和下一步，不添加未经验证的内容。</string>
 
     <string name="group_chat_add_member">拉智能体进群</string>
-    <string name="group_chat_add_member_hint">选择要拉进群聊的智能体，进群后会自动介绍自己</string>
+    <string name="group_chat_add_member_short">拉人</string>
+    <string name="group_chat_add_member_hint">点击右侧加号拉智能体进群，进群后会自动介绍自己</string>
     <string name="group_chat_no_more_agents">所有智能体都已在群里了</string>
+    <string name="group_chat_already_in_group">已在群里</string>
+    <string name="group_chat_remove_member">移出群聊</string>
     <string name="group_chat_join_intro">大家好，我是%1$s。%2$s</string>
     <string name="group_chat_join_intro_desc_fallback">很高兴加入群聊，请多指教。</string>
     <string name="group_chat_join_intro_commander">我是本群指挥官，会负责理解需求、拆分任务并汇总结果。</string>

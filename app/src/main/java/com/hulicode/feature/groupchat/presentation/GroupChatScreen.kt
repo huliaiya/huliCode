@@ -69,7 +69,6 @@ import compose.icons.feathericons.Edit2
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Settings
 import compose.icons.feathericons.Square
-import compose.icons.feathericons.Users
 import java.util.UUID
 
 @Composable
@@ -136,7 +135,7 @@ internal fun GroupChatScreen(
                     actions = {
                         IconButton(onClick = { showAddMemberSheet = true }) {
                             Icon(
-                                imageVector = FeatherIcons.Users,
+                                imageVector = FeatherIcons.Plus,
                                 contentDescription = stringResource(R.string.group_chat_add_member),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -223,6 +222,14 @@ internal fun GroupChatScreen(
             onCreateAgent = {
                 agentToEdit = null
                 showAgentEditor = true
+            },
+            onMembersChanged = { updated ->
+                if (snapshot.groups.any { it.id == updated.id } &&
+                    updated.name.isNotBlank() &&
+                    updated.memberIds.isNotEmpty()
+                ) {
+                    viewModel.saveGroup(updated) {}
+                }
             }
         )
     }
@@ -290,7 +297,7 @@ private fun newGroupDraft(snapshot: GroupChatSnapshot): GroupChat {
     return GroupChat(
         id = UUID.randomUUID().toString(),
         name = "",
-        avatar = "👥",
+        avatar = "",
         commanderId = builtins.firstOrNull()?.id.orEmpty(),
         memberIds = memberIds,
         createdAt = now,

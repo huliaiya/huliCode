@@ -1,6 +1,9 @@
 package com.hulicode.feature.groupchat.presentation
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -12,6 +15,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.Image
@@ -43,13 +48,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -71,7 +79,7 @@ import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
 import compose.icons.feathericons.ChevronRight
-import compose.icons.feathericons.Edit2
+import compose.icons.feathericons.Minus
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Trash2
 import java.io.File
@@ -79,6 +87,28 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private object GroupChatAppIconLoader {
+    @Volatile
+    private var cached: ImageBitmap? = null
+
+    fun get(context: Context): ImageBitmap? {
+        cached?.let { return it }
+        return synchronized(this) {
+            cached ?: load(context.applicationContext)?.also { cached = it }
+        }
+    }
+
+    private fun load(context: Context): ImageBitmap? = runCatching {
+        val pm = context.packageManager
+        val drawable: Drawable = pm.getApplicationInfo(context.packageName, 0).loadIcon(pm)
+        val sizePx = 160
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        drawable.setBounds(0, 0, sizePx, sizePx)
+        Canvas(bitmap).also { drawable.draw(it) }
+        bitmap.asImageBitmap()
+    }.getOrNull()
+}
 
 @Composable
 internal fun GroupAvatar(
@@ -88,28 +118,40 @@ internal fun GroupAvatar(
     imagePath: String? = null,
     modifier: Modifier = Modifier
 ) {
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, imagePath) {
-        value = imagePath?.takeIf { it.isNotBlank() }?.let { path ->
+    val context = LocalContext.current
+    val customImage = imagePath?.takeIf { it.isNotBlank() }
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, customImage) {
+        value = customImage?.let { path ->
             withContext(Dispatchers.IO) { decodeSampledBitmap(path, 160) }
         }
     }
+    val useAppIcon = bitmap == null && avatar.isBlank()
+    val appIcon = remember(context) { GroupChatAppIconLoader.get(context) }
+    val resolvedBitmap = bitmap ?: if (useAppIcon) appIcon else null
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(Color(colorArgb).copy(alpha = 0.18f)),
+            .background(Color(colorArgb).copy(alpha = 0.18f))
+            .then(
+                if (useAppIcon && resolvedBitmap != null) {
+                    Modifier.border(1.5.dp, Color(colorArgb).copy(alpha = 0.55f), CircleShape)
+                } else {
+                    Modifier
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
-        if (bitmap != null) {
+        if (resolvedBitmap != null) {
             Image(
-                bitmap = bitmap!!,
+                bitmap = resolvedBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
             Text(
-                text = avatar.ifBlank { "🤖" },
+                text = avatar.ifBlank { "H" },
                 fontSize = (size.value * 0.48f).sp,
                 maxLines = 1
             )
@@ -150,7 +192,7 @@ private fun savePickedAvatar(context: Context, uri: Uri): String? {
     }.getOrNull()
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun GroupEditorSheet(
     group: GroupChat,
@@ -161,10 +203,12 @@ internal fun GroupEditorSheet(
     onSave: () -> Unit,
     onDelete: () -> Unit,
     onEditAgent: (GroupAgentProfile) -> Unit,
-    onCreateAgent: () -> Unit
+    onCreateAgent: () -> Unit,
+    onMembersChanged: ((GroupChat) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var confirmDelete by remember { mutableStateOf(false) }
+    var showAddMemberSheet by remember { mutableStateOf(false) }
     val pickAvatar = rememberAvatarImagePicker { path -> onGroupChange(group.copy(avatarImagePath = path)) }
     val selectedMembers = group.memberIds.mapNotNull { id -> agents.firstOrNull { it.id == id } }
     val canSave = group.name.isNotBlank() && group.memberIds.isNotEmpty()
@@ -231,86 +275,96 @@ internal fun GroupEditorSheet(
             )
 
             SettingsGroupHeader(text = stringResource(R.string.group_chat_members))
-            agents.forEach { agent ->
-                val selected = agent.id in group.memberIds
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(MaterialTheme.shapes.medium)
-                        .clickable {
-                            val nextMembers = if (selected) {
-                                group.memberIds.filterNot { it == agent.id }
-                            } else {
-                                group.memberIds + agent.id
-                            }
-                            val nextCommander = when {
-                                group.commanderId == agent.id && selected -> nextMembers.firstOrNull().orEmpty()
-                                group.commanderId.isBlank() && !selected -> agent.id
-                                else -> group.commanderId
-                            }
-                            onGroupChange(
-                                group.copy(
-                                    memberIds = nextMembers,
-                                    commanderId = nextCommander
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+            ) {
+                selectedMembers.forEach { agent ->
+                    Column(
+                        modifier = Modifier
+                            .width(64.dp)
+                            .clip(MaterialTheme.shapes.medium)
+                            .clickable { onEditAgent(agent) }
+                            .padding(vertical = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box {
+                            GroupAvatar(
+                                avatar = agent.avatar,
+                                colorArgb = agent.colorArgb,
+                                size = 48.dp,
+                                imagePath = agent.avatarImagePath
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.errorContainer)
+                                    .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                    .clickable {
+                                        val nextMembers = group.memberIds.filterNot { it == agent.id }
+                                        val nextCommander = if (group.commanderId == agent.id) {
+                                            nextMembers.firstOrNull().orEmpty()
+                                        } else {
+                                            group.commanderId
+                                        }
+                                        val updated = group.copy(memberIds = nextMembers, commanderId = nextCommander)
+                                        onGroupChange(updated)
+                                        onMembersChanged?.invoke(updated)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = FeatherIcons.Minus,
+                                    contentDescription = stringResource(R.string.group_chat_remove_member),
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(12.dp)
                                 )
-                            )
-                        }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Checkbox(
-                        checked = selected,
-                        onCheckedChange = { checked ->
-                            val nextMembers = if (checked) {
-                                group.memberIds + agent.id
-                            } else {
-                                group.memberIds.filterNot { it == agent.id }
                             }
-                            val nextCommander = when {
-                                group.commanderId == agent.id && !checked -> nextMembers.firstOrNull().orEmpty()
-                                group.commanderId.isBlank() && checked -> agent.id
-                                else -> group.commanderId
-                            }
-                            onGroupChange(group.copy(memberIds = nextMembers, commanderId = nextCommander))
                         }
-                    )
-                    GroupAvatar(agent.avatar, agent.colorArgb, size = 34.dp, imagePath = agent.avatarImagePath)
-                    Spacer(Modifier.width(Spacing.sm))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = agent.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(
-                                    if (agent.builtin) R.string.group_chat_agent_builtin
-                                    else R.string.group_chat_agent_custom
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Spacer(Modifier.size(4.dp))
                         Text(
-                            text = agent.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = agent.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
                         )
                     }
-                    IconButton(onClick = { onEditAgent(agent) }) {
+                }
+                Column(
+                    modifier = Modifier
+                        .width(64.dp)
+                        .clip(MaterialTheme.shapes.medium)
+                        .clickable { showAddMemberSheet = true }
+                        .padding(vertical = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
-                            imageVector = FeatherIcons.Edit2,
-                            contentDescription = stringResource(R.string.group_chat_edit_agent),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            imageVector = FeatherIcons.Plus,
+                            contentDescription = stringResource(R.string.group_chat_add_member),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
+                    Spacer(Modifier.size(4.dp))
+                    Text(
+                        text = stringResource(R.string.group_chat_add_member_short),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1
+                    )
                 }
             }
             TextButton(onClick = onCreateAgent) {
@@ -358,6 +412,24 @@ internal fun GroupEditorSheet(
         }
     }
 
+    if (showAddMemberSheet) {
+        GroupAddMemberSheet(
+            group = group,
+            agents = agents,
+            onAdd = { agent ->
+                if (agent.id !in group.memberIds) {
+                    val updated = group.copy(
+                        memberIds = group.memberIds + agent.id,
+                        commanderId = group.commanderId.ifBlank { agent.id }
+                    )
+                    onGroupChange(updated)
+                    onMembersChanged?.invoke(updated)
+                }
+            },
+            onDismiss = { showAddMemberSheet = false }
+        )
+    }
+
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -396,7 +468,7 @@ internal fun AgentEditorSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val key = initial?.id ?: "new"
-    var avatar by remember(key) { mutableStateOf(initial?.avatar ?: "🤖") }
+    var avatar by remember(key) { mutableStateOf(initial?.avatar.orEmpty()) }
     var avatarImagePath by remember(key) { mutableStateOf(initial?.avatarImagePath) }
     var name by remember(key) { mutableStateOf(initial?.name ?: "") }
     var description by remember(key) { mutableStateOf(initial?.description ?: "") }
@@ -452,7 +524,7 @@ internal fun AgentEditorSheet(
                             name = ""
                         )).copy(
                             name = name.trim(),
-                            avatar = avatar.trim().ifBlank { "🤖" },
+                            avatar = avatar.trim(),
                             avatarImagePath = avatarImagePath?.takeIf { it.isNotBlank() },
                             colorArgb = colorArgb,
                             description = description.trim(),
@@ -789,7 +861,14 @@ internal fun GroupAddMemberSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val available = agents.filterNot { it.id in group.memberIds }
+    val memberIds = remember(group.memberIds) { group.memberIds.toSet() }
+    val orderedAgents = remember(agents, memberIds) {
+        agents.sortedWith(
+            compareBy<GroupAgentProfile> { it.id in memberIds }
+                .thenBy { it.name.lowercase() }
+        )
+    }
+    val allInGroup = orderedAgents.isNotEmpty() && orderedAgents.all { it.id in memberIds }
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState
@@ -813,60 +892,80 @@ internal fun GroupAddMemberSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (available.isEmpty()) {
+            if (allInGroup || orderedAgents.isEmpty()) {
                 Text(
                     text = stringResource(R.string.group_chat_no_more_agents),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = Spacing.md)
+                    modifier = Modifier.padding(vertical = Spacing.sm)
                 )
-            } else {
-                available.forEach { agent ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
-                            .clickable { onAdd(agent) }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        GroupAvatar(agent.avatar, agent.colorArgb, size = 36.dp, imagePath = agent.avatarImagePath)
-                        Spacer(Modifier.width(Spacing.sm))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = agent.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(
-                                        if (agent.builtin) R.string.group_chat_agent_builtin
-                                        else R.string.group_chat_agent_custom
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (agent.description.isNotBlank()) {
-                                Text(
-                                    text = agent.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        Icon(
-                            imageVector = FeatherIcons.Plus,
-                            contentDescription = stringResource(R.string.group_chat_add_member),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
+            }
+            orderedAgents.forEach { agent ->
+                val inGroup = agent.id in memberIds
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)
+                        .then(
+                            if (inGroup) Modifier else Modifier.clickable { onAdd(agent) }
                         )
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GroupAvatar(
+                        avatar = agent.avatar,
+                        colorArgb = agent.colorArgb,
+                        size = 36.dp,
+                        imagePath = agent.avatarImagePath,
+                        modifier = Modifier.alpha(if (inGroup) 0.45f else 1f)
+                    )
+                    Spacer(Modifier.width(Spacing.sm))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = agent.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (inGroup) MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(
+                                    if (agent.builtin) R.string.group_chat_agent_builtin
+                                    else R.string.group_chat_agent_custom
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (agent.description.isNotBlank()) {
+                            Text(
+                                text = agent.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (inGroup) {
+                        Text(
+                            text = stringResource(R.string.group_chat_already_in_group),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        IconButton(onClick = { onAdd(agent) }) {
+                            Icon(
+                                imageVector = FeatherIcons.Plus,
+                                contentDescription = stringResource(R.string.group_chat_add_member),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }

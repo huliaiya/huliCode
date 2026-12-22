@@ -7,7 +7,8 @@ import kotlinx.serialization.Serializable
 data class GroupAgentProfile(
     val id: String,
     val name: String,
-    val avatar: String = "🤖",
+    /** 默认留空，显示软件图标头像；用户可改为 emoji 或上传图片。 */
+    val avatar: String = "",
     /** 自定义头像图片的本地绝对路径；为空时显示 [avatar] emoji。 */
     val avatarImagePath: String? = null,
     val colorArgb: Int = DefaultAgentColor,
@@ -27,7 +28,8 @@ data class GroupAgentProfile(
 data class GroupChat(
     val id: String,
     val name: String,
-    val avatar: String = "👥",
+    /** 默认留空，显示软件图标头像；用户可改为 emoji 或上传图片。 */
+    val avatar: String = "",
     /** 自定义群头像图片的本地绝对路径；为空时显示 [avatar] emoji。 */
     val avatarImagePath: String? = null,
     val colorArgb: Int = DefaultGroupColor,

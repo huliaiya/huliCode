@@ -2995,13 +2995,13 @@
     <string name="group_chat_commander_badge">Commander</string>
     <string name="group_chat_group_settings">Group Settings</string>
     <string name="group_chat_group_name">Group Name</string>
-    <string name="group_chat_group_avatar">Group avatar (emoji)</string>
+    <string name="group_chat_group_avatar">Group avatar (emoji; blank uses app icon)</string>
     <string name="group_chat_members">Members</string>
     <string name="group_chat_select_commander">Select commander</string>
     <string name="group_chat_no_members">Select at least one member</string>
     <string name="group_chat_new_agent">New Agent</string>
     <string name="group_chat_edit_agent">Edit Agent</string>
-    <string name="group_chat_agent_avatar">Avatar (emoji)</string>
+    <string name="group_chat_agent_avatar">Avatar (emoji; blank uses app icon)</string>
     <string name="group_chat_avatar_upload">Upload image</string>
     <string name="group_chat_avatar_clear">Clear image</string>
     <string name="group_chat_user_profile_title">My Profile</string>
@@ -3052,8 +3052,11 @@
     <string name="group_builtin_writer_prompt">You are a writer. Organize conclusions into a clear, structured summary or document for readers, keeping key decisions, evidence and next steps without adding unverified content.</string>
 
     <string name="group_chat_add_member">Add Agent</string>
-    <string name="group_chat_add_member_hint">Choose an agent to add to this group. It will introduce itself automatically.</string>
+    <string name="group_chat_add_member_short">Add</string>
+    <string name="group_chat_add_member_hint">Tap the plus icon to add an agent. It will introduce itself automatically.</string>
     <string name="group_chat_no_more_agents">All agents are already in this group.</string>
+    <string name="group_chat_already_in_group">Already in group</string>
+    <string name="group_chat_remove_member">Remove from group</string>
     <string name="group_chat_join_intro">Hi everyone, I am %1$s. %2$s</string>
     <string name="group_chat_join_intro_desc_fallback">Glad to join the group.</string>
     <string name="group_chat_join_intro_commander">I am the group commander and will coordinate tasks and summarize results.</string>

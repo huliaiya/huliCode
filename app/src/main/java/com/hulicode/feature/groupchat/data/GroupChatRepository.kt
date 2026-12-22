@@ -67,7 +67,7 @@ class GroupChatRepository @Inject constructor(
         val profile = input.copy(
             id = input.id.ifBlank { UUID.randomUUID().toString() },
             name = input.name.trim(),
-            avatar = input.avatar.trim().ifBlank { "🤖" },
+            avatar = input.avatar.trim(),
             avatarImagePath = input.avatarImagePath?.trim()?.takeIf { it.isNotEmpty() },
             description = input.description.trim(),
             systemPrompt = input.systemPrompt.trim(),
@@ -120,7 +120,7 @@ class GroupChatRepository @Inject constructor(
         val group = input.copy(
             id = input.id.ifBlank { UUID.randomUUID().toString() },
             name = input.name.trim(),
-            avatar = input.avatar.trim().ifBlank { "👥" },
+            avatar = input.avatar.trim(),
             avatarImagePath = input.avatarImagePath?.trim()?.takeIf { it.isNotEmpty() },
             memberIds = memberIds,
             commanderId = commanderId,
@@ -203,10 +203,31 @@ class GroupChatRepository @Inject constructor(
         val existingIds = parsed.agents.mapTo(HashSet()) { it.id }
         val missingBuiltins = builtins.filterNot { it.id in existingIds }
         val agents = parsed.agents + missingBuiltins
-        // 旧版本本地用户消息发送者叫「你」，统一成新文案「我」。
+        // 旧版默认 emoji 头像迁移为留空，留空由 UI 显示软件图标头像。
+        val normalizedAgents = agents.map { agent ->
+            val legacy = if (agent.id in GroupChatBuiltins.LEGACY_DEFAULT_AVATARS) {
+                agent.avatar == GroupChatBuiltins.LEGACY_DEFAULT_AVATARS[agent.id]
+            } else {
+                agent.avatar == "🤖"
+            }
+            if (legacy) agent.copy(avatar = "") else agent
+        }
+        val normalizedGroups = parsed.groups.map { group ->
+            if (group.avatar == "👥") group.copy(avatar = "") else group
+        }
+        // 旧版本本地用户消息发送者叫「你」，统一成新文案「我」；旧默认智能体消息头像同步迁移。
         val userLabel = context.getString(R.string.group_chat_you)
         val messages = parsed.messages.mapValues { (_, list) ->
             list.map { message ->
+                if (message.role == GroupMessageRole.AGENT) {
+                    val legacyBuiltin = message.senderId?.let { GroupChatBuiltins.LEGACY_DEFAULT_AVATARS[it] }
+                    val legacyAvatar = if (legacyBuiltin != null) {
+                        message.senderAvatar == legacyBuiltin
+                    } else {
+                        message.senderAvatar == "🤖"
+                    }
+                    if (legacyAvatar) return@map message.copy(senderAvatar = "")
+                }
                 if (message.role != GroupMessageRole.USER) return@map message
                 val localName = message.senderName == "你" || message.senderName == "You" ||
                     message.senderName == "我" || message.senderName == "Me"
@@ -221,7 +242,8 @@ class GroupChatRepository @Inject constructor(
             }
         }
         parsed.copy(
-            agents = if (agents.isEmpty()) builtins else agents,
+            agents = if (normalizedAgents.isEmpty()) builtins else normalizedAgents,
+            groups = normalizedGroups,
             messages = messages
         )
     }
