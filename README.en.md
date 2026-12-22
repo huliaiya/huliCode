@@ -48,7 +48,7 @@
 
 HuliCode is a universal AI coding agent that runs on Android, packing a full Linux development environment into your phone: it bundles an Alpine Linux container and terminal, and the AI agent can read and write files, run shell commands and run build tools, so writing, debugging and building all happen on-device. A remote SSH server can also serve as the execution backend, turning your phone into a mobile workstation for remote projects.
 
-There is nothing to set up beforehand: install the app, configure a model under AI Vendors, and you can start coding — no computer, no environment to build yourself. HuliCode ships no models and locks you into no vendor: it supports the OpenAI / Anthropic / Gemini protocols plus custom providers, with models, keys and endpoints all configured by you.
+There is nothing to set up beforehand: install the app, configure a model under Settings → AI Config → AI Vendors, and you can start coding — no computer, no environment to build yourself. HuliCode ships no models and locks you into no vendor: it supports the OpenAI / Anthropic / Gemini protocols plus custom providers, with models, keys and endpoints all configured by you.
 
 ## Sponsors
 
@@ -70,18 +70,19 @@ There is nothing to set up beforehand: install the app, configure a model under 
 - **AI Agent** — Built-in tools for file read/write/edit, shell execution, background terminal, code & web search, image recognition, todo lists, and more; streaming output with live Markdown rendering and automatic context compression
 - **Built-in browser** — A multi-tab WebView browser the AI can drive to navigate, click, fill forms and take screenshots to complete web tasks; supports night mode and local file previews
 - **Parallel subagents** — Spawn subagents with their own isolated context to research, review or compare approaches in the background without blocking the current chat; a read-only **Explore** subagent is built in, and you can define your own with a custom model, tool set and prompt
+- **AI group chat** — Multiple agents collaborate in one group chat while the commander supervises completed, failed or interrupted member runs and decides the next step; supports group announcements, group files and QQ / WeChat bridge binding (see [AI group chat](https://huliaiya.github.io/huliCode/guide/group-chat))
 - **Three run modes** — BUILD for normal development, PLAN for read-only planning (writes blocked at the tool layer), AUTO to approve everything without prompts — pick the permission scope you trust
 - **Checkpoints & Undo** — Snapshots are recorded before the agent edits code; one-tap rollback of code, chat history, or both
-- **Skills & Auto Memory** — Global/project-level skills and long-term memory let the AI reuse experience and project conventions across sessions
+- **Skills & Auto Memory** — Global/project-level skills and long-term memory let the AI reuse experience and project conventions across sessions; the built-in `hulicode-control` skill lets the AI manage app settings and plugins
 - **MCP Protocol** — Connect to local (stdio) or remote HTTP (Streamable HTTP / SSE) MCP servers, with streaming-response support for Baota Panel MCP, to dynamically extend AI tool capabilities
 - **Plugin system (preview)** — Install plugins from a local `.zip` or the built-in plugin store to add skills, subagents, AI tools, MCP servers, OpenAI-compatible providers, settings/sidebar pages, run hooks and more in one package, with unified enable/disable and uninstall; plugin logic runs in a container subprocess rather than in the app process. A TypeScript SDK and template are provided for building your own (see the [plugin docs](https://huliaiya.github.io/huliCode/guide/plugins))
-- **QQ / WeChat bridge** — Native support for QQ official bots and WeChat iLink bots: drive workspace sessions, exchange images and files, and receive approval prompts directly from chat
+- **QQ / WeChat bridge** — Native support for QQ official bots and WeChat iLink bots: drive workspace sessions, exchange images and files, and receive approval prompts directly from chat; supports binding AI group chats with group announcement and file management commands
 - **Tool permissions & custom prompts** — Per-tool authorization rules; system prompts can be overridden by the user and survive app upgrades
 
 ### Models & Providers
 
 - **Model-agnostic** — No bundled models and no vendor lock-in: models, keys and endpoints are yours to configure
-- **Protocol support** — Compatible with the OpenAI / Anthropic / Gemini protocols, with the built-in Huli public preset and support for custom providers; model lists and pricing are customizable
+- **Protocol support** — Compatible with the OpenAI / Anthropic / Gemini protocols, with the built-in Huli Public Station preset (join QQ group 992913382 for a key; see [Free Vendor](https://huliaiya.github.io/huliCode/en/guide/free-providers)) and support for custom providers; model lists and pricing are customizable
 - **Multiple keys** — Configure several keys per provider with sequential or round-robin rotation; reasoning effort is adjustable
 
 ### Development Environment
@@ -98,7 +99,8 @@ There is nothing to set up beforehand: install the app, configure a model under 
 - **Tablet & large screen** — Layout adapts to window width: a persistent sidebar on wide screens with code or terminal beside the chat, falling back to a single pane when narrow
 - **Token stats** — Usage and cost estimates per provider and model, with a drill-down into individual calls
 - **Appearance & language** — Light/dark themes, preset color schemes, Material You colors, custom background images, and a bilingual (Chinese/English) UI
-- **Network proxy** — Configure a global proxy and per-provider proxies separately
+- **Network proxy** — Configure a global proxy, per-provider proxies and a GitHub download mirror; the mirror speed-tests free nodes at startup by default and can be set to custom or direct
+- **Message push** — Send task completion, failure and approval events to WeCom, DingTalk, Feishu, a generic webhook or SMTP email; see [Message push](https://huliaiya.github.io/huliCode/guide/push-notifications)
 - **Backup & Restore** — Encrypted export/import of provider configs, credentials, chat history and workspace files
 
 ## Getting Started
@@ -107,7 +109,7 @@ There is nothing to set up beforehand: install the app, configure a model under 
 |------|-------------|
 | System requirements | Android 8.0+ (API 26), arm64-v8a |
 | Download | [GitHub Releases](https://github.com/huliaiya/huliCode/releases/latest): download the `armsolo` (arm64) APK |
-| Quick start | Settings → AI Vendors to add a model → Container & Images to pick local or SSH → new session and chat |
+| Quick start | Settings → AI Config → AI Vendors to add a model → Settings → Runtime → Container & Images to pick local or SSH → new session and chat |
 | Changelog | [Releases](https://github.com/huliaiya/huliCode/releases) (all versions & notes) |
 | User guide | [Online docs](https://huliaiya.github.io/huliCode): quick start, user manual and advanced guides (same content as the in-app docs) |
 

@@ -2,21 +2,17 @@
 
 HuliCode does not provide models itself — you need to connect at least one model service before you can start chatting. This page covers how to set it up.
 
-The entry point is "Settings → AI Vendors".
+The entry point is "Settings → AI Config → AI Vendors".
 
 ## Adding a Vendor
 
-Tap + at the top-right, and a bottom sheet slides up with two tabs: "Manual Setup" and "Ready to Use".
+Tap + at the top-right to open the add sheet. The first entry is **Custom Vendor**; below it are built-in presets including **Huli Public Station**. Picking a preset pre-fills the name, upstream format and Base URL. To get a Huli Public Station API key, join the HuliCode QQ group (group number: 992913382); see [Free Vendor](/en/guide/free-providers).
 
-- **Manual Setup** tab: lists mainstream model services (OpenAI, Anthropic, DeepSeek, Zhipu, Qwen, etc.) in a unified list, with **Custom Vendor** as the first entry (configure from scratch). Picking a built-in vendor pre-fills the name, upstream format and Base URL — just add your API Key in the edit page and it works. You can also modify any field.
-- **Ready to Use** tab: free model services that need no registration are a placeholder for now and will be opened in a future release.
-
-For custom setup, three fields are enough: **Upstream Format**, **API Key** and **Base URL**.
+For custom setup, these fields are required:
 
 - **Upstream Format**: pick one of `OpenAI` / `Anthropic` / `Gemini` — it decides which protocol is used for requests. For third-party relay services, `OpenAI` is almost always the right choice.
 - **API Key**: your key, like `sk-xxx`. Extra spaces or newlines around it are cleaned automatically on save.
-- **Base URL**: only the API root address, **do not include `/v1` or any path after it**. Leave it empty to use the official address for the upstream format.
-- **API path**: the request path right after the Base URL, defaults to `/chat/completions` — usually you don't need to change it.
+- **Base URL**: API root address; including or omitting the trailing `/v1` is handled correctly. Leave it empty to use the official address for the upstream format. Enable **Full URL** when the service requires the exact URL.
 - **Name**: a recognizable name for this config, e.g. "My relay". The list auto-matches a brand icon by name (enter DeepSeek and you get DeepSeek's icon).
 
 After setup, switch to the "Models" tab to fetch models, then you can head back to the home page and start chatting.

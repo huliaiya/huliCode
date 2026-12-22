@@ -5,23 +5,13 @@ From installation to your first AI conversation.
 ## System Requirements
 
 - Android 8.0 (API 26) or higher
-- arm64-v8a or x86_64 device
+- Current stable builds ship an arm64-v8a (`armsolo`) APK
 
 ## Download & Install
 
-Download from [GitHub Releases](https://github.com/huliaiya/huliCode/releases/latest). Pick the package that fits your device:
+Download from [GitHub Releases](https://github.com/huliaiya/huliCode/releases/latest): use the latest `armsolo` (arm64) APK. Other architectures need to be built from source.
 
-| Package | Best for |
-| --- | --- |
-| `armsolo` | Real devices (arm64), smallest size |
-| `x86solo` | Emulators and Chromebooks (x86_64) |
-| `universal` | Both architectures in one package, larger size |
-
-::: warning Pick the right architecture
-A mismatched architecture will break the built-in container. If you are not sure, use `universal`.
-:::
-
-Tip: you can also tap "Download APK" on the [homepage](/en/), which fetches the latest stable `universal` package through an accelerated mirror (falls back to the GitHub link automatically if the mirror is unavailable).
+Tip: tapping "Download APK" on the [homepage](/en/) also opens GitHub Releases.
 
 ## 1. First Launch & Onboarding Guide
 
@@ -34,12 +24,12 @@ On first launch, the app automatically starts an interactive spotlight onboardin
 HuliCode does not provide models itself; you need to connect a model service first.
 
 1. Tap the menu button at the top-left of the home page to open the sidebar, then tap "Settings" at the bottom.
-2. Go to "AI Config → AI Vendors" and tap the + at the top-right to create one.
+2. Go to "Settings → AI Config → AI Vendors" and tap + at the top-right to create one.
 3. Fill in four fields:
    - **Name**: an alias, e.g. "OpenAI Official".
    - **Upstream Format**: pick one of `OpenAI` / `Anthropic` / `Gemini`. Third-party relay services usually use `OpenAI`.
    - **API Key**: your key, like `sk-xxx`.
-   - **Base URL**: the API root. The official URL is pre-filled once you pick an upstream format; when using a third-party relay, clear the default and enter the relay's address. Note: **do not include `/v1` or anything after it**.
+   - **Base URL**: the API root. Including or omitting the trailing `/v1` is handled correctly; leave it empty to use the official address for the selected upstream format. Enable **Full URL** when the service requires an exact URL.
 
 The entry saves automatically — no manual save button.
 

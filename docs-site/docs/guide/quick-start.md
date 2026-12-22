@@ -4,18 +4,13 @@
 
 ## 系统要求
 
-需要 Android 8.0（API 26）或更新版本，设备架构为 `arm64-v8a` 或 `x86_64`。
+需要 Android 8.0（API 26）或更新版本；当前正式版发布 `arm64-v8a`（`armsolo`）安装包。
 
 ## 下载安装
 
-在[文档站首页](/)点「下载 APK」，安装最新正式版的 `universal` 通用包。它兼容两种架构，不确定设备类型时就选它。加速镜像不可用时会改用 GitHub 下载。
+在[文档站首页](/)点「下载 APK」会打开 GitHub Releases；下载最新正式版的 `armsolo`（arm64）APK 即可。也可以直接前往 [GitHub Releases](https://github.com/huliaiya/huliCode/releases/latest) 选择对应版本。
 
-如果从 [GitHub Releases](https://github.com/huliaiya/huliCode/releases/latest) 下载，也可以按架构选更小的包：
-
-- `armsolo`：ARM64 设备。
-- `x86solo`：x86_64 设备，如部分模拟器和 Chromebook。
-
-架构选错会导致内置容器无法运行。
+当前正式版发布 `arm64-v8a` 包；其他架构请自行从源码构建。
 
 ::: details 官网的语言与导航
 官网的中文首页在 `/`，英文首页在 `/en/`，可以分别访问或分享。电脑上可以从顶部切换语言，手机上先点右上角菜单，再选「English」或「中文」。这里切换的是网页语言，不会改变 App 的语言。
@@ -25,7 +20,7 @@
 
 ## 1. 配置 AI 供应商
 
-HuliCode 需要连接你自己的模型服务。先准备供应商的 API Key；还没有账号或 Key，可以看看[免费供应商](/guide/free-providers)。
+HuliCode 需要连接你自己的模型服务。先准备供应商的 API Key；还没有账号或 Key，可以加入 HuliCode QQ 群（992913382）使用[免费供应商 Huli公益站](/guide/free-providers)。
 
 1. 打开左上角侧边栏，点「设置 → AI 配置 → AI 供应商」，再点右上角的「＋」。
 2. 有对应预设时，选预设并填入 API Key。没有预设时，选「自定义供应商」，按服务商说明填写名称、上游格式、API Key 和 Base URL；使用官方地址时可以留空。
@@ -40,7 +35,7 @@ HuliCode 需要连接你自己的模型服务。先准备供应商的 API Key；
 
 ## 3. 准备执行环境
 
-如果你要让 AI 读写项目文件、运行命令或构建，先点聊天顶部的终端入口，按提示初始化本地容器。初始化只需做一次；能看到终端提示符后，就可以回到聊天。
+如果你要让 AI 读写项目文件、运行命令或构建，先在「设置 → 运行环境 → 容器与镜像」确认使用本地容器或远程 SSH，再点聊天顶部的终端入口按提示初始化本地容器。初始化只需做一次；能看到终端提示符后，就可以回到聊天。
 
 只想先试一次对话，可以跳过这步。要在已有服务器上开发，改用[远程 SSH 模式](/guide/remote-ssh)。
 

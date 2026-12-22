@@ -39,4 +39,10 @@ features:
     details: 可连接本地 stdio 与远程 HTTP 的 MCP 服务器动态扩展工具；支持全局与项目级技能和长期记忆，让 AI 跨会话复用经验。
   - title: Git 与工作区同步
     details: 内置状态、分支、提交、差异与标签管理；支持 SFTP / FTP 同步，并自带 FTP 服务端方便电脑侧管理文件。
+  - title: AI 群聊与桥接
+    details: 多个智能体在群聊中协作，指挥官监督成员执行、处理失败与中断；支持群公告、群文件和 QQ / 微信桥接绑定。
+  - title: 消息推送
+    details: 任务完成、失败或等待审批时，可推送到企业微信、钉钉、飞书、通用 Webhook 或 SMTP 邮箱。
+  - title: GitHub 自动测速镜像
+    details: 网络代理页内置 GitHub 下载加速镜像，启动时自动测速免费节点并选择最快者，也可自定义镜像或直连。
 ---

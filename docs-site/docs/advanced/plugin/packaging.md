@@ -106,7 +106,7 @@ python3 scripts/package-plugins.py <目录名>
 
 ## 日志与调试
 
-打开「设置 → 日志」，搜索插件 ID 或 `Plugin`，查看进程启动、调用失败、Hook 超时和浮层创建错误。
+打开「设置 → 数据与诊断 → 日志」，搜索插件 ID 或 `Plugin`，查看进程启动、调用失败、Hook 超时和浮层创建错误。
 
 - TypeScript 运行时可用 SDK 的 `log(message)` 写入日志；handler 返回 `logs` 的规则见 [handler 约定](/advanced/plugin/tools-runtime#handler-约定)。
 - 运行时启动失败时，检查本地容器是否已准备 Node.js / Python 环境，以及运行期依赖是否已安装。
