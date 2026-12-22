@@ -131,7 +131,7 @@ HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 
 
 ## 反馈与贡献
 
-- **交流群**：加入 [HuliCode QQ 交流群](https://qun.qq.com/universal-share/share?ac=1&authKey=Cpit7GJpN3qTc%2BtlfCdo2JkKJ5BJLeAjfzJCNLvL4s7DyuDNnohnh%2B853S6m9dlb&busi_data=eyJncm91cENvZGUiOiI5OTI5MTMzODIiLCJ0b2tlbiI6IlNKckV5a2JGZGdoTnpBZS81OTF1ZFR6eW11eDlVMEc2K1JSajZZOEV3bWEwR25RZ1l3MUJsY0E0VExaNCtUTlMiLCJ1aW4iOiIzODEyODA4NTI1In0%3D&data=3WVXpCJXb897kXAQbGDWxXOgx_RE68FxPpnq6W1PKDpv7PiJNUZoYXPTPVlx5j_wk3HaiqfZFO3j8wjFBcdrzg&svctype=4&tempid=h5_group_info)（群号：992913382），交流使用心得、反馈问题
+- **交流群**：加入 [HuliCode QQ 交流群](https://qun.qq.com/universal-share/share?ac=1&authKey=M5HjDjdEAbqly5Ky3sY%2Ft0kQStMjiuniYVWM723bcEOOK%2F1ySBTK7Hd2ITlNm9l5&busi_data=eyJncm91cENvZGUiOiI5OTI5MTMzODIiLCJ0b2tlbiI6IlF0WlU4Q25VVHR0MHFqckVabk9rbzZNRUFGUlE1SWl3TjQrR242ZFczQlBuNFk0YWNEcjl4S0o4U2daZXBhUDEiLCJ1aW4iOiIyMjA5MTc2NjY2In0%3D&data=6l_qgnYScnyy8G7QvfyFpn_tR3r5fhUJuJCTNL75dIMhJMZNn_N3UcLsGK66WNtMGemG4AAhfPkQb5YNub017g&svctype=4&tempid=h5_group_info)（群号：992913382），交流使用心得、反馈问题
 - **Bug 反馈**：到 [Issues](https://github.com/huliaiya/huliCode/issues) 提交，附上复现步骤、设备型号与系统版本，便于定位
 - **功能建议**：想加新功能或改进，欢迎先在 [Issues](https://github.com/huliaiya/huliCode/issues) 讨论
 - **贡献代码**：欢迎提交 [Pull Request](https://github.com/huliaiya/huliCode/pulls)

@@ -21,7 +21,7 @@
 
 ## 接入模型和查看用量
 
-- [添加供应商和模型](/guide/providers)，或给同一个供应商配置多把 Key（1.11.0 起）。还没有 API Key？从[免费供应商](/guide/free-providers)选一个试用。
+- [添加供应商和模型](/guide/providers)，或给同一个供应商配置多把 Key（1.11.0 起）。还没有 API Key？加入 HuliCode QQ 群（992913382）使用[免费供应商 Huli公益站](/guide/free-providers)。
 - [设置默认和专用模型](/guide/default-models)，分别选择聊天、识图、生图和总结使用的模型。
 - [查看 Token 用量与费用](/guide/token-stats)。如果想调节模型的思考强度，先查[模型支持哪些档位](/advanced/reasoning-modes)。
 
