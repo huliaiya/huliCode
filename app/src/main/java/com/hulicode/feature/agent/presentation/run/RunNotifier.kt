@@ -10,6 +10,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import com.hulicode.MainActivity
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.agent.domain.notification.AgentPushNotifier
 import com.hulicode.feature.agent.domain.preferences.AgentNotificationPreferences
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
@@ -52,7 +53,8 @@ class RunNotifier @Inject constructor(
     private val planApprovalManager: PlanApprovalManager,
     private val agentNotificationPreferences: AgentNotificationPreferences,
     private val agentLiveNotificationManager: AgentLiveNotificationManager,
-    private val agentApprovalNotificationManager: AgentApprovalNotificationManager
+    private val agentApprovalNotificationManager: AgentApprovalNotificationManager,
+    private val agentPushNotifier: AgentPushNotifier
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -71,6 +73,7 @@ class RunNotifier @Inject constructor(
         }
 
         scope.launch {
+            val pushedApprovalKeys = mutableSetOf<String>()
             combine(
                 toolPermissionManager.awaitingSessionIds,
                 askUserQuestionManager.pendingQuestion,
@@ -107,6 +110,17 @@ class RunNotifier @Inject constructor(
                     )
                 }
                 agentApprovalNotificationManager.update(pending)
+                val keys = pending.map { "${it.sessionId}:${it.kind}:${it.requestId.orEmpty()}:${it.label}" }
+                val fresh = pending.filter { "${it.sessionId}:${it.kind}:${it.requestId.orEmpty()}:${it.label}" !in pushedApprovalKeys }
+                pushedApprovalKeys.retainAll(keys.toSet())
+                pushedApprovalKeys.addAll(keys)
+                fresh.forEach { item ->
+                    scope.launch {
+                        runCatching {
+                            agentPushNotifier.notifyApprovalRequired(item.sessionTitle, item.label)
+                        }.onFailure { FileLogger.w(TAG, "发送审批消息推送失败", it) }
+                    }
+                }
             }
         }
     }
@@ -157,12 +171,36 @@ class RunNotifier @Inject constructor(
         }
     }
 
-    /** 一轮完成时 App 在后台且开启了提示音开关，才弹完成通知。 */
-    suspend fun notifyCompletedInBackground(userRequest: String) {
+    /** 一轮完成时弹系统完成通知，并发送外部消息推送（跳过子代理会话）。 */
+    suspend fun notifyCompletedInBackground(userRequest: String, sessionId: String? = null) {
+        val session = sessionId?.let { sid ->
+            runCatching { sessionUseCase.getSessionById(sid) }.getOrNull()
+        }
+        if (session?.parentId != null) return
         val inForeground = ProcessLifecycleOwner.get().lifecycle.currentState
             .isAtLeast(Lifecycle.State.STARTED)
         if (!inForeground && agentNotificationPreferences.isSoundEnabled()) {
             showAgentCompletedNotification(userRequest)
+        }
+        if (sessionId != null) {
+            val title = session?.title?.ifBlank { context.getString(R.string.chat_default_session_title) }
+                ?: context.getString(R.string.chat_default_session_title)
+            scope.launch {
+                runCatching { agentPushNotifier.notifyAgentCompleted(title, userRequest) }
+                    .onFailure { FileLogger.w(TAG, "发送完成消息推送失败", it) }
+            }
+        }
+    }
+
+    /** 一轮异常失败时发送外部消息推送（跳过子代理会话）。 */
+    fun notifyRunFailed(sessionId: String, userRequest: String, error: String) {
+        scope.launch {
+            val session = runCatching { sessionUseCase.getSessionById(sessionId) }.getOrNull()
+            if (session?.parentId != null) return@launch
+            val title = session?.title?.ifBlank { context.getString(R.string.chat_default_session_title) }
+                ?: context.getString(R.string.chat_default_session_title)
+            runCatching { agentPushNotifier.notifyAgentFailed(title, userRequest, error) }
+                .onFailure { FileLogger.w(TAG, "发送失败消息推送失败", it) }
         }
     }
 

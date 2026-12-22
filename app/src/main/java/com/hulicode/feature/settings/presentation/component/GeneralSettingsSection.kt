@@ -85,9 +85,7 @@ internal fun GeneralSettingsSection(
     goalMaxTokens: Int,
     onSetGoalMaxTokens: (Int) -> Unit,
     deleteExternalWorkspaceSessions: Boolean,
-    onToggleDeleteExternalWorkspaceSessions: (Boolean) -> Unit,
-    githubMirror: String,
-    onSetGitHubMirror: (String) -> Unit
+    onToggleDeleteExternalWorkspaceSessions: (Boolean) -> Unit
 ) {
     var showStartupSessionSheet by remember { mutableStateOf(false) }
     var showDefaultSessionSheet by remember { mutableStateOf(false) }
@@ -96,7 +94,6 @@ internal fun GeneralSettingsSection(
     var editingMaxNetworkRetries by remember { mutableStateOf(false) }
     var editingRetryBaseDelay by remember { mutableStateOf(false) }
     var editingRetryMaxDelay by remember { mutableStateOf(false) }
-    var editingGitHubMirror by remember { mutableStateOf(false) }
     var editingSftpChannelLimit by remember { mutableStateOf(false) }
     var editingCompactionThreshold by remember { mutableStateOf(false) }
     var editingSendFileMaxSize by remember { mutableStateOf(false) }
@@ -282,27 +279,6 @@ internal fun GeneralSettingsSection(
                     )
                 }
             )
-            SettingsDivider()
-            // GitHub 加速镜像：更新包、插件与仓库数据共用；留空表示直连
-            SettingsRow(
-                icon = null,
-                title = stringResource(R.string.settings_github_mirror),
-                subtitle = stringResource(R.string.settings_github_mirror_desc),
-                onClick = { editingGitHubMirror = true },
-                trailing = {
-                    Text(
-                        text = stringResource(
-                            if (githubMirror.isEmpty()) R.string.github_mirror_state_direct
-                            else R.string.github_mirror_state_proxy
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.semanticColors.subtleText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 170.dp)
-                    )
-                }
-            )
         }
 
         SettingsGroupHeader(text = stringResource(R.string.settings_general_remote))
@@ -465,17 +441,6 @@ internal fun GeneralSettingsSection(
                 editingRetryMaxDelay = false
             },
             onDismiss = { editingRetryMaxDelay = false }
-        )
-    }
-
-    if (editingGitHubMirror) {
-        GitHubMirrorSheet(
-            current = githubMirror,
-            onConfirm = {
-                onSetGitHubMirror(it)
-                editingGitHubMirror = false
-            },
-            onDismiss = { editingGitHubMirror = false }
         )
     }
 

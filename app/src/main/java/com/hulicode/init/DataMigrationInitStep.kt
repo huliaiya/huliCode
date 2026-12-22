@@ -19,9 +19,10 @@ class DataMigrationInitStep(private val appScope: CoroutineScope) : AppInitStep 
         appScope.launch {
             app.fileCredentialRepository.migrateToEncoded()
         }
-        // 启动即把旧的两处 GitHub 镜像设置合并为偏好设置里的唯一配置（在仓库数据刷新之前完成）。
+        // 启动即把旧的两处 GitHub 镜像设置合并为偏好设置里的唯一配置，并在自动模式下测速选最快节点。
         appScope.launch {
             app.githubMirrorSettingsRepository.migrateLegacyIfNeeded()
+            app.githubMirrorSettingsRepository.refreshAutoMirrorOnStartup()
         }
     }
 }

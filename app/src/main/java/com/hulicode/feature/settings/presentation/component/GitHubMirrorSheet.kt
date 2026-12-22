@@ -5,20 +5,25 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,35 +40,44 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.net.DEFAULT_GITHUB_MIRROR
+import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.isValidGitHubMirror
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.AppTextField
+import com.hulicode.feature.settings.data.repository.MirrorSpeedTestState
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
 
 /**
- * GitHub 加速镜像选择弹层，样式与代理类型 / 语言 / 下载源的单选弹层一致：
- * 点内置节点即保存并关闭；「自定义」在下方展开前缀输入框（留空 = 直连），
- * 键盘「完成」或「保存」落盘后关闭，下滑即取消。
+ * GitHub 加速镜像设置弹层：自动测速（默认）、自定义镜像、直连三种模式。
+ * 自动模式每次启动测速选最快免费节点；自定义模式只使用用户填写的镜像。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GitHubMirrorSheet(
     current: String,
-    onConfirm: (String) -> Unit,
+    mode: GitHubMirrorMode,
+    speedTestState: MirrorSpeedTestState,
+    onSelectAuto: () -> Unit,
+    onSelectCustom: (String) -> Unit,
+    onSelectDirect: () -> Unit,
+    onRetest: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState()
-    var text by remember(current) { mutableStateOf(current) }
-    var customMode by remember(current) { mutableStateOf(current.trim() != DEFAULT_GITHUB_MIRROR) }
+    var text by remember(current, mode) {
+        mutableStateOf(if (mode == GitHubMirrorMode.CUSTOM) current else "")
+    }
+    var customMode by remember(mode) { mutableStateOf(mode == GitHubMirrorMode.CUSTOM) }
     var focusInput by remember { mutableStateOf(false) }
     val trimmed = text.trim()
-    val valid = isValidGitHubMirror(text)
+    val customValid = trimmed.isNotEmpty() && isValidGitHubMirror(trimmed)
     val inputFocus = remember { FocusRequester() }
 
-    fun save(value: String) {
-        onConfirm(value)
+    fun saveCustom() {
+        if (!customValid) return
+        onSelectCustom(trimmed)
         onDismiss()
     }
 
@@ -75,7 +89,9 @@ internal fun GitHubMirrorSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 620.dp)
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = Spacing.xl)
         ) {
             Text(
@@ -88,54 +104,109 @@ internal fun GitHubMirrorSheet(
             )
 
             SelectionRow(
-                label = stringResource(R.string.github_mirror_preset_v6),
-                selected = !customMode,
-                onClick = { save(DEFAULT_GITHUB_MIRROR) }
+                label = stringResource(R.string.github_mirror_mode_auto),
+                selected = mode == GitHubMirrorMode.AUTO,
+                onClick = {
+                    customMode = false
+                    onSelectAuto()
+                }
             )
+            if (mode == GitHubMirrorMode.AUTO) {
+                Column(
+                    modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                ) {
+                    val currentMirror = speedTestState.selectedMirror.ifBlank { current.ifBlank { DEFAULT_GITHUB_MIRROR } }
+                    Text(
+                        text = stringResource(R.string.github_mirror_current, currentMirror),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    speedTestState.latencyMs?.let { latency ->
+                        Text(
+                            text = stringResource(R.string.github_mirror_latency, latency),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (speedTestState.testing) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(top = Spacing.xs)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.height(Spacing.xs))
+                            Text(
+                                text = stringResource(R.string.github_mirror_testing),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = Spacing.xs)
+                            )
+                        }
+                    } else {
+                        speedTestState.error?.takeIf { it.isNotBlank() }?.let { error ->
+                            Text(
+                                text = error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        TextButton(onClick = onRetest) {
+                            Text(stringResource(R.string.github_mirror_retest))
+                        }
+                    }
+                }
+            }
+
             SelectionRow(
-                label = stringResource(R.string.github_mirror_preset_custom),
-                selected = customMode,
-                // 从内置切到自定义才清空输入并拉起键盘；已是自定义时保留现有值
+                label = stringResource(R.string.github_mirror_mode_custom),
+                selected = mode == GitHubMirrorMode.CUSTOM,
                 onClick = if (customMode) {
                     null
                 } else {
                     {
                         customMode = true
-                        text = ""
+                        if (text.isBlank() && current.isNotBlank() && current != DEFAULT_GITHUB_MIRROR) text = current
                         focusInput = true
                     }
                 }
             )
-
             if (customMode) {
                 Column(
                     modifier = Modifier
                         .padding(horizontal = Spacing.lg)
-                        .padding(top = Spacing.sm)
+                        .padding(top = Spacing.xs)
                 ) {
                     AppTextField(
                         value = text,
                         onValueChange = { text = it },
                         placeholder = stringResource(R.string.github_mirror_input_hint),
-                        isError = !valid,
-                        supportingText = if (valid) {
-                            null
-                        } else {
+                        isError = text.isNotEmpty() && !isValidGitHubMirror(text),
+                        supportingText = if (text.isNotEmpty() && !isValidGitHubMirror(text)) {
                             { Text(stringResource(R.string.github_mirror_invalid)) }
+                        } else {
+                            null
                         },
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Uri,
                             imeAction = ImeAction.Done
                         ),
-                        keyboardActions = KeyboardActions(onDone = { if (valid) save(trimmed) }),
+                        keyboardActions = KeyboardActions(onDone = { saveCustom() }),
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(inputFocus)
                     )
+                    if (trimmed.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.github_mirror_custom_required),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = Spacing.xs)
+                        )
+                    }
                     Spacer(modifier = Modifier.height(Spacing.sm))
                     Button(
-                        onClick = { save(trimmed) },
-                        enabled = valid,
+                        onClick = { saveCustom() },
+                        enabled = customValid,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp),
@@ -144,15 +215,24 @@ internal fun GitHubMirrorSheet(
                         Text(stringResource(R.string.common_save))
                     }
                 }
-                LaunchedEffect(focusInput) {
+                androidx.compose.runtime.LaunchedEffect(focusInput) {
                     if (focusInput) inputFocus.requestFocus()
                 }
             }
+
+            SelectionRow(
+                label = stringResource(R.string.github_mirror_mode_direct),
+                selected = mode == GitHubMirrorMode.DIRECT,
+                onClick = {
+                    onSelectDirect()
+                    onDismiss()
+                }
+            )
         }
     }
 }
 
-/** 单选行：与 SourceSelectionSheet / ProxyTypeSelectionSheet 同款，选中项主题色加粗并打勾；[onClick] 为 null 时不可点。 */
+/** 单选行：选中项主题色加粗并打勾；[onClick] 为 null 时不可点。 */
 @Composable
 private fun SelectionRow(
     label: String,

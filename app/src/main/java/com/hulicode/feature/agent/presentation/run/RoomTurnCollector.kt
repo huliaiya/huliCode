@@ -28,7 +28,8 @@ internal class RoomTurnCollector(
     private val chatSessionRepository: ChatSessionRepository,
     private val startPendingTitle: () -> Unit,
     private val onSubAgentEvent: suspend (SubAgentEventType, String?, String?) -> Unit,
-    private val onCompleted: suspend () -> Unit
+    private val onCompleted: suspend () -> Unit,
+    private val onFailed: suspend (String) -> Unit = {}
 ) {
     /** 本轮是否收到 Failed 事件；收尾时据此决定不切到成功态。 */
     var failed = false
@@ -85,6 +86,7 @@ internal class RoomTurnCollector(
                 stream.setCompacting(sessionId, false)
                 stream.setState(sessionId, AgentUIState.Error(stream.describeFailure(event)))
                 if (isSubSession) onSubAgentEvent(SubAgentEventType.FAILED, event.error, event.reasonCode)
+                onFailed(stream.describeFailure(event))
             }
             AgentEvent.Completed -> {
                 stream.setRequestQueueState(sessionId, null)

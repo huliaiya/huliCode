@@ -40,6 +40,9 @@ import com.hulicode.feature.settings.data.repository.LanguageSettingsRepository
 import com.hulicode.feature.settings.data.repository.LiveNotificationSettingsRepository
 import com.hulicode.feature.settings.data.repository.LogSettingsRepository
 import com.hulicode.feature.settings.data.repository.ProxySettingsRepository
+import com.hulicode.feature.settings.data.repository.PushEmailSecurity
+import com.hulicode.feature.settings.data.repository.PushNotificationSettingsRepository
+import com.hulicode.feature.settings.data.repository.PushWebhookType
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.data.repository.SyncSettingsRepository
 import com.hulicode.feature.settings.data.repository.ThemeSettingsRepository
@@ -96,6 +99,7 @@ class AppControlTool @Inject constructor(
     private val updateCheckSettings: UpdateCheckSettingsRepository,
     private val proxySettings: ProxySettingsRepository,
     private val toolSafetySettings: ToolSafetySettingsRepository,
+    private val pushNotificationSettings: PushNotificationSettingsRepository,
     private val syncSettings: SyncSettingsRepository,
     private val defaultModelSettings: DefaultModelSettingsRepository,
     private val visionModelSettings: VisionModelSettingsRepository,
@@ -278,6 +282,22 @@ class AppControlTool @Inject constructor(
         put("notifications.agentSound", agentSoundSettings.snapshot())
         put("notifications.live", liveNotificationSettings.snapshot())
         put("notifications.approval", approvalNotificationSettings.snapshot())
+        val push = pushNotificationSettings.config.first()
+        put("push.enabled", push.enabled)
+        put("push.notifyOnComplete", push.notifyOnComplete)
+        put("push.notifyOnFailure", push.notifyOnFailure)
+        put("push.notifyOnApproval", push.notifyOnApproval)
+        put("push.webhookEnabled", push.webhookEnabled)
+        put("push.webhookType", push.webhookType.name)
+        put("push.webhookUrl", push.webhookUrl)
+        put("push.emailEnabled", push.emailEnabled)
+        put("push.smtpHost", push.smtpHost)
+        put("push.smtpPort", push.smtpPort)
+        put("push.smtpUsername", push.smtpUsername)
+        put("push.smtpPassword", if (push.smtpPassword.isBlank()) "" else "******")
+        put("push.smtpFrom", push.smtpFrom)
+        put("push.smtpTo", push.smtpTo)
+        put("push.smtpSecurity", push.smtpSecurity.name)
 
         put("theme.mode", themeSettings.snapshot())
         put("theme.presetId", themeSettings.presetSnapshot())
@@ -358,6 +378,22 @@ class AppControlTool @Inject constructor(
             "notifications.live" -> liveNotificationSettings.setEnabled(bool())
             "notifications.approval" -> approvalNotificationSettings.setEnabled(bool())
 
+            "push.enabled" -> pushNotificationSettings.setEnabled(bool())
+            "push.notifyoncomplete" -> pushNotificationSettings.setNotifyOnComplete(bool())
+            "push.notifyonfailure" -> pushNotificationSettings.setNotifyOnFailure(bool())
+            "push.notifyonapproval" -> pushNotificationSettings.setNotifyOnApproval(bool())
+            "push.webhookenabled" -> pushNotificationSettings.setWebhookEnabled(bool())
+            "push.webhooktype" -> pushNotificationSettings.setWebhookType(enumValue<PushWebhookType>(value))
+            "push.webhookurl" -> pushNotificationSettings.setWebhookUrl(value)
+            "push.emailenabled" -> pushNotificationSettings.setEmailEnabled(bool())
+            "push.smtphost" -> pushNotificationSettings.setSmtpHost(value)
+            "push.smtpport" -> pushNotificationSettings.setSmtpPort(int())
+            "push.smtpusername" -> pushNotificationSettings.setSmtpUsername(value)
+            "push.smtppassword" -> pushNotificationSettings.setSmtpPassword(value)
+            "push.smtpfrom" -> pushNotificationSettings.setSmtpFrom(value)
+            "push.smtpto" -> pushNotificationSettings.setSmtpTo(value)
+            "push.smtpsecurity" -> pushNotificationSettings.setSmtpSecurity(enumValue<PushEmailSecurity>(value))
+
             "theme.mode" -> themeSettings.setThemeMode(enumValue<AppThemeMode>(value))
             "theme.presetid" -> if (value.isBlank()) themeSettings.setThemePresetId("") else themeSettings.setThemePresetId(value)
             "theme.dynamiccolor" -> themeSettings.setDynamicColorEnabled(bool())
@@ -420,7 +456,7 @@ class AppControlTool @Inject constructor(
                 }
             }
         }
-        val safeMessage = if (key == "proxy.password") "已修改 $key" else "已设置 $key = $value"
+        val safeMessage = if (key == "proxy.password" || key == "push.smtppassword") "已修改 $key" else "已设置 $key = $value"
         return ToolResult.Success(JsonPrimitive(safeMessage))
     }
 

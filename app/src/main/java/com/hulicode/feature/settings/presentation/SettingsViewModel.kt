@@ -3,6 +3,7 @@ package com.hulicode.feature.settings.presentation
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.ProxyConfig
 import com.hulicode.core.net.ProxyType
 import com.hulicode.core.theme.ThemePackSlot
@@ -34,6 +35,7 @@ import com.hulicode.feature.execution.domain.ExecutionBackend
 import com.hulicode.feature.execution.domain.ExecutionMode
 import com.hulicode.feature.plugin.domain.PluginTheme
 import com.hulicode.feature.settings.data.repository.AppearanceConfiguration
+import com.hulicode.feature.settings.data.repository.MirrorSpeedTestState
 import com.hulicode.feature.settings.data.repository.UpdateChannel
 import com.hulicode.feature.settings.domain.model.AppThemeMode
 import com.hulicode.feature.settings.domain.model.DefaultSessionMode
@@ -440,5 +442,11 @@ class SettingsViewModel @Inject constructor(
     // ── GitHub 加速镜像 ──
 
     val githubMirror: StateFlow<String> get() = githubMirrorHolder.mirror
+    val githubMirrorMode: StateFlow<GitHubMirrorMode> get() = githubMirrorHolder.mode
+    val githubMirrorSpeedTest: StateFlow<MirrorSpeedTestState> get() = githubMirrorHolder.speedTestState
     fun setGitHubMirror(value: String) = githubMirrorHolder.setMirror(value)
+    fun setGitHubMirrorAuto() = githubMirrorHolder.setAutoMode()
+    fun setGitHubMirrorCustom(value: String) = githubMirrorHolder.setCustomMirror(value)
+    fun setGitHubMirrorDirect() = githubMirrorHolder.setDirect()
+    fun retestGitHubMirror() = githubMirrorHolder.retest()
 }

@@ -9,7 +9,9 @@ import com.hulicode.feature.execution.domain.ContainerImageEntry
 import com.hulicode.feature.execution.domain.ContainerProfile
 import com.hulicode.feature.execution.domain.ExecutionBackend
 import com.hulicode.feature.execution.domain.DownloadedImageRecord
+import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.ProxyConfig
+import com.hulicode.feature.settings.data.repository.MirrorSpeedTestState
 import com.hulicode.feature.settings.presentation.ContainerImageDownloadUiState
 import com.hulicode.feature.settings.presentation.ContainerResetUiState
 import com.hulicode.feature.settings.presentation.LogViewerUiState
@@ -38,6 +40,9 @@ internal data class SettingsContainerState(
     val languageTag: String?,
     val proxyConfig: ProxyConfig,
     val proxyTestState: ProxyTestUiState,
+    val githubMirror: String,
+    val githubMirrorMode: GitHubMirrorMode,
+    val githubMirrorSpeedTest: MirrorSpeedTestState,
     val logLevel: LogLevel,
     val logViewerState: LogViewerUiState,
     val onStopAllAndCloseTerminal: () -> Unit
@@ -112,7 +117,15 @@ internal fun SettingsContainerGroupBody(
                     onSetPort = viewModel::setProxyPort,
                     onSetUsername = viewModel::setProxyUsername,
                     onSetPassword = viewModel::setProxyPassword,
-                    onSetNoProxy = viewModel::setProxyNoProxy
+                    onSetNoProxy = viewModel::setProxyNoProxy,
+                    showGitHubMirror = true,
+                    githubMirror = githubMirror,
+                    githubMirrorMode = githubMirrorMode,
+                    githubMirrorSpeedTest = githubMirrorSpeedTest,
+                    onSetGitHubMirrorAuto = viewModel::setGitHubMirrorAuto,
+                    onSetGitHubMirrorCustom = viewModel::setGitHubMirrorCustom,
+                    onSetGitHubMirrorDirect = viewModel::setGitHubMirrorDirect,
+                    onRetestGitHubMirror = viewModel::retestGitHubMirror
                 )
                 SettingsSection.Log -> LogSection(
                     current = logLevel,

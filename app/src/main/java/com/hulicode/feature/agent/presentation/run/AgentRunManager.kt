@@ -947,7 +947,8 @@ class AgentRunManager @Inject constructor(
             chatSessionRepository = chatSessionRepository,
             startPendingTitle = ::startPendingTitle,
             onSubAgentEvent = { type, detail, errorCode -> notifyParentSubAgent(sessionId, type, detail, errorCode) },
-            onCompleted = { runNotifier.notifyCompletedInBackground(modelRequest) }
+            onFailed = { error -> runNotifier.notifyRunFailed(sessionId, modelRequest, error) },
+            onCompleted = { runNotifier.notifyCompletedInBackground(modelRequest, sessionId) }
         )
         var runStatus = "success"
         var runError: String? = null
@@ -1009,6 +1010,9 @@ class AgentRunManager @Inject constructor(
             stream.unmarkCompleted(sessionId)
             if (isSubSession) {
                 notifyParentSubAgent(sessionId, SubAgentEventType.FAILED, e.toUserMessage(context))
+            }
+            if (!collector.failed) {
+                runNotifier.notifyRunFailed(sessionId, modelRequest, runError ?: e.toUserMessage(context))
             }
         } finally {
             if (sessionId !in rewindingSessions.value) startPendingTitle()

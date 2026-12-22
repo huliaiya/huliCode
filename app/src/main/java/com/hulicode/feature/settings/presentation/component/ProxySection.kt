@@ -43,8 +43,10 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.AppTextField
+import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.ProxyConfig
 import com.hulicode.core.net.ProxyType
+import com.hulicode.feature.settings.data.repository.MirrorSpeedTestState
 import com.hulicode.feature.settings.presentation.SettingsViewModel.ProxyTestUiState
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
@@ -78,9 +80,18 @@ internal fun ProxySection(
     onSetUsername: (String) -> Unit,
     onSetPassword: (String) -> Unit,
     onSetNoProxy: (String) -> Unit,
-    showNoProxy: Boolean = true
+    showNoProxy: Boolean = true,
+    showGitHubMirror: Boolean = false,
+    githubMirror: String = "",
+    githubMirrorMode: GitHubMirrorMode = GitHubMirrorMode.AUTO,
+    githubMirrorSpeedTest: MirrorSpeedTestState = MirrorSpeedTestState(),
+    onSetGitHubMirrorAuto: () -> Unit = {},
+    onSetGitHubMirrorCustom: (String) -> Unit = {},
+    onSetGitHubMirrorDirect: () -> Unit = {},
+    onRetestGitHubMirror: () -> Unit = {}
 ) {
     var showTypeSheet by remember { mutableStateOf(false) }
+    var showMirrorSheet by remember { mutableStateOf(false) }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -198,6 +209,43 @@ internal fun ProxySection(
                 onSelected = onSetType,
                 onDismiss = { showTypeSheet = false }
             )
+        }
+
+        if (showGitHubMirror) {
+            SettingsGroupHeader(text = stringResource(R.string.settings_network_github_title))
+            SettingsGroup {
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_github_mirror),
+                    subtitle = stringResource(R.string.settings_github_mirror_desc),
+                    onClick = { showMirrorSheet = true },
+                    trailing = {
+                        Text(
+                            text = stringResource(
+                                when (githubMirrorMode) {
+                                    GitHubMirrorMode.AUTO -> R.string.github_mirror_state_auto
+                                    GitHubMirrorMode.CUSTOM -> R.string.github_mirror_state_custom
+                                    GitHubMirrorMode.DIRECT -> R.string.github_mirror_state_direct
+                                }
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
+            }
+            if (showMirrorSheet) {
+                GitHubMirrorSheet(
+                    current = githubMirror,
+                    mode = githubMirrorMode,
+                    speedTestState = githubMirrorSpeedTest,
+                    onSelectAuto = onSetGitHubMirrorAuto,
+                    onSelectCustom = onSetGitHubMirrorCustom,
+                    onSelectDirect = onSetGitHubMirrorDirect,
+                    onRetest = onRetestGitHubMirror,
+                    onDismiss = { showMirrorSheet = false }
+                )
+            }
         }
 
         // ── 连通性测试（独立卡片：测试 URL + 按钮） ──

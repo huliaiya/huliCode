@@ -5,6 +5,31 @@ import java.net.URI
 /** 默认 GitHub 加速镜像：gh-proxy 的 v6 节点（同时有 IPv4 与原生 IPv6，实测最稳、首字节最低）。 */
 const val DEFAULT_GITHUB_MIRROR = "https://v6.gh-proxy.org/"
 
+/** GitHub 加速镜像使用方式。 */
+enum class GitHubMirrorMode {
+    /** 每次启动自动测速，选用当前最快的免费镜像。 */
+    AUTO,
+    /** 只使用用户填写的自定义镜像。 */
+    CUSTOM,
+    /** 直连 GitHub，不套镜像。 */
+    DIRECT
+}
+
+/**
+ * 自动测速候选的免费 GitHub 下载加速节点。
+ * 镜像服务经常变更，启动测速会自动跳过不可用节点并选最快的可用节点。
+ */
+val FREE_GITHUB_MIRRORS: List<String> = listOf(
+    "https://v6.gh-proxy.org/",
+    "https://gh-proxy.com/",
+    "https://gh-proxy.org/",
+    "https://ghproxy.net/",
+    "https://ghfast.top/",
+    "https://ghproxy.io/",
+    "https://github.cnxiaobai.com/",
+    "https://gh.zwy.one/"
+)
+
 /**
  * 允许套镜像前缀的 GitHub 主机。`api.github.com` 与 `github.com/login` 下的 OAuth 端点刻意不在其中：
  * 前者由 [GitHubApi] 直连并附带 token，后者是登录流程，二者都不能经第三方镜像。

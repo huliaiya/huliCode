@@ -37,6 +37,7 @@ internal enum class SettingsSection(@param:StringRes val titleRes: Int) {
     Permissions(R.string.settings_permissions),
     AppPermissions(R.string.settings_app_permissions),
     BackgroundRun(R.string.settings_category_background),
+    Push(R.string.settings_push_title),
     RemoteServers(R.string.settings_remote_servers),
     SessionManagement(R.string.settings_session_management),
     SessionDetail(R.string.settings_session_detail),

@@ -26,6 +26,7 @@ import com.hulicode.core.plugin.PluginUiSlots
 import com.hulicode.core.ui.pluginPageIcon
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.BarChart2
+import compose.icons.feathericons.Bell
 import compose.icons.feathericons.Book
 import compose.icons.feathericons.BookOpen
 import compose.icons.feathericons.Box
@@ -286,6 +287,13 @@ internal fun SettingsMenu(
                 iconKey = "settings.backgroundRun",
                 title = stringResource(SettingsSection.BackgroundRun.titleRes),
                 onClick = { onOpen(SettingsSection.BackgroundRun) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Bell,
+                iconKey = "settings.push",
+                title = stringResource(SettingsSection.Push.titleRes),
+                onClick = { onOpen(SettingsSection.Push) }
             )
             PluginSettingsRows(pluginPages, PluginUiSlots.SETTINGS_PERMISSIONS, pluginLanguageTag, onOpenPluginPage)
         }
