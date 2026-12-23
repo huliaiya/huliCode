@@ -170,7 +170,11 @@ internal class RunStreamState(
             "model_context_window_exceeded" -> context.getString(R.string.agent_stop_context_exceeded)
             "model_context_too_small" -> context.getString(R.string.agent_model_context_too_small)
             "input_budget_exceeded" -> context.getString(R.string.agent_input_budget_exceeded)
-            "ITERATION_LIMIT" -> context.getString(R.string.agent_iteration_limit)
+            "ITERATION_LIMIT" -> {
+                // 工作流侧 error 已置空，此处即为最终文案；detail 为空时不追加。
+                val localized = context.getString(R.string.agent_iteration_limit)
+                return detail.ifEmpty { localized }
+            }
             "PLUGIN_ATTACHMENTS_UNSUPPORTED" -> context.getString(R.string.chat_attachment_workflow_unsupported)
             "ATTACHMENT_TOO_LARGE", "ATTACHMENT_TOO_MANY", "ATTACHMENT_EMPTY",
             "ATTACHMENT_UNAVAILABLE", "ATTACHMENT_INVALID", "ATTACHMENT_BUSY", "ATTACHMENT_IO_ERROR" ->
@@ -418,7 +422,8 @@ internal class TurnReasoningTracker(
     }
 
     fun onToolCallPreparing(event: AgentEvent.ToolCallPreparing) {
-        finishReasoning()
+        // 不在声明工具时结束思考：工具执行期间思考保持 live（跟随与计时延续），
+        // 让用户始终能看到「为什么调用这个工具」；真正结束由正文首字或 settleAssistant 兜底。
         stream.setPreparingTool(sessionId, event.toolName)
     }
 

@@ -79,9 +79,17 @@ class GroupChatCoordinator @Inject constructor(
                 }
             } catch (e: CancellationException) {
                 withContext(NonCancellable) {
-                    val msg = systemMessage(group.id, context.getString(R.string.group_chat_stopped))
+                    val reason = if (e is TimeoutCancellationException) {
+                        context.getString(R.string.group_chat_run_timeout)
+                    } else {
+                        context.getString(R.string.group_chat_stopped)
+                    }
+                    val msg = systemMessage(group.id, reason)
                     repository.appendMessage(msg)
                     runCatching { onMessage(msg) }
+                    members.forEach { member ->
+                        runCatching { onStreamingEnd(member.id) }
+                    }
                 }
                 throw e
             }
@@ -101,7 +109,18 @@ class GroupChatCoordinator @Inject constructor(
         lock.withLock {
             val snap = repository.snapshot.value
             val group = snap.groups.firstOrNull { it.id == groupId } ?: return@withLock
-            val updated = repository.updateAnnouncement(groupId, clean) ?: return@withLock
+            val updated = withTimeout(TURN_TIMEOUT_MS) {
+                repository.updateAnnouncement(groupId, clean)
+            } ?: run {
+                val notice = systemMessage(
+                    groupId,
+                    context.getString(R.string.group_chat_stopped)
+                )
+                repository.appendMessage(notice)
+                notifyMessage(onMessage, notice)
+                return@withLock
+            }
+            if (updated == null) return@withLock
             val notice = if (clean.isBlank()) {
                 context.getString(R.string.group_chat_announcement_cleared)
             } else {

@@ -155,6 +155,10 @@ interface AgentMessageDao {
     @Query("SELECT EXISTS(SELECT 1 FROM agent_messages WHERE sessionId = :sessionId LIMIT 1)")
     suspend fun hasMessages(sessionId: String): Boolean
 
+    /** 批量版：一次 GROUP BY 查出给定会话集合里「有消息」的 sessionId，替代逐会话 hasMessages 的 N+1。 */
+    @Query("SELECT sessionId FROM agent_messages WHERE sessionId IN (:sessionIds) GROUP BY sessionId")
+    suspend fun sessionsWithMessages(sessionIds: List<String>): List<String>
+
     @Query("UPDATE agent_messages SET content = :content WHERE id = :id")
     suspend fun updateMessageContent(id: String, content: String)
 

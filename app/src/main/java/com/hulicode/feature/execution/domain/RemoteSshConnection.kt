@@ -50,6 +50,7 @@ private const val SFTP_SWEEP_INTERVAL_MS = 5_000L
  * SSH 建连超时。断网/换网后目标不可达时，没有上限的 TCP 握手会让重连长期挂起并占住连接锁；
  * 30 秒为移动网络切换、DNS 冷解析和弱网留出余量，同时保证失败能及时反馈。
  */
+private const val KEEPALIVE_INTERVAL_MS = 3L * 60_000L
 private const val SSH_CONNECT_TIMEOUT_MS = 30_000
 
 /** 停止监督协程时等待其退出的上限，避免旧重连阻塞后续切换。 */
@@ -142,6 +143,14 @@ class RemoteSshConnection @Inject constructor(
     private var onReconnected: (suspend () -> Unit)? = null
     private var supervisorJob: Job? = null
 
+    /**
+     * 沙盒保活协程：部分托管平台（如 lnstabox）按「最近一次远端活动」判定沙盒是否活跃，
+     * 纯 SFTP 读写与 SSH 心跳不算活动，长时间只改文件就会被平台判定闲置并回收。
+     * 连接期间每 [KEEPALIVE_INTERVAL_MS] 开一次轻量 exec（`true`）制造远端活动，防止误判。
+     */
+    @Volatile
+    private var keepaliveJob: Job? = null
+
     /** 远程服务器上的真实 home 路径（连接成功后查 $HOME 缓存），供文件工具展开 ~。 */
     @Volatile
     var remoteHome: String? = null
@@ -214,6 +223,7 @@ class RemoteSshConnection @Inject constructor(
             _connectionState.value = ConnectionState.CONNECTED
             _pendingHostKey.value = null
             dismissedHostKey = null
+            startSandboxKeepalive()
             if (reconnecting) {
                 runCatching { onReconnected?.invoke() }
                     .onFailure { FileLogger.w(TAG, "连接恢复后同步工作区状态失败", it) }
@@ -264,6 +274,8 @@ class RemoteSshConnection @Inject constructor(
 
     private suspend fun disconnectInternal() {
         FileLogger.d(TAG, "开始清理旧 SSH 连接")
+        keepaliveJob?.cancel()
+        keepaliveJob = null
         connectionGeneration++
         // 网络已断时 sshj 的优雅关闭会等对端确认，而 socket 没有读超时会永久卡住；
         // 先关底层 socket，让通道关闭和阻塞读立即失败。
@@ -350,6 +362,27 @@ class RemoteSshConnection @Inject constructor(
 
     fun isConnected(): Boolean =
         sshClient?.isConnected == true && sshClient?.isAuthenticated == true
+
+    /** 启动沙盒保活：连接期间周期性轻量 exec，让托管平台看到远端持续活动。 */
+    private fun startSandboxKeepalive() {
+        keepaliveJob?.cancel()
+        keepaliveJob = sftpScope.launch {
+            while (isActive) {
+                delay(KEEPALIVE_INTERVAL_MS)
+                if (!isConnected()) break
+                runCatching {
+                    val session = sshClient?.startSession() ?: return@runCatching
+                    try {
+                        session.exec("true").close()
+                    } finally {
+                        runCatching { session.close() }
+                    }
+                }.onFailure {
+                    FileLogger.d(TAG, "沙盒保活 ping 失败（连接可能已断）: ${it.message}")
+                }
+            }
+        }
+    }
 
     /** 开一个 exec session 执行命令。调用方负责关闭返回的 Command。 */
     fun startExecSession(command: String): Session.Command {

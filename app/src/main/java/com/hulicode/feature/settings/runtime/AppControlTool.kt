@@ -216,7 +216,7 @@ class AppControlTool @Inject constructor(
         "config" to ToolParameter(
             name = "config",
             type = ParameterType.STRING,
-            description = "提供商配置 JSON 对象（update_provider 用，如 {\"baseUrl\":\"...\",\"useFullUrl\":true}），不含 API Key",
+            description = "提供商配置 JSON 对象（update_provider 用，如 {\"baseUrl\":\"...\",\"useFullUrl\":true}；apiKey 可传新 Key，不回显",
             required = false
         ),
         "session_id" to ToolParameter(
@@ -241,8 +241,17 @@ class AppControlTool @Inject constructor(
         val action = args["action"]?.jsonPrimitive?.contentOrNull ?: "unknown"
         val detail = when (action) {
             "set_setting" -> "修改设置 ${args["key"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
-            "set_session_reasoning" -> "调整会话思考强度 ${args["effort"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
-            "update_provider" -> "修改提供商配置 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "set_session_reasoning" -> {
+                val sid = args.stringArg("session_id") ?: sessionUseCase.currentSessionId
+                "调整会话思考强度 ${args["effort"]?.jsonPrimitive?.contentOrNull.orEmpty()}" + if (sid != null) "（会话 $sid）" else ""
+            }
+            "update_provider" -> {
+                val changed = runCatching {
+                    Json.parseToJsonElement(args.stringArg("config").orEmpty()).jsonObject.keys
+                }.getOrNull().orEmpty()
+                "修改提供商配置 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}" +
+                    (if (changed.isEmpty()) "" else "（字段：${changed.joinToString(", ")}）")
+            }
             "install_plugin" -> "安装插件 ${args["plugin_id"]?.jsonPrimitive?.contentOrNull ?: args["plugin_path"]?.jsonPrimitive?.contentOrNull ?: args["plugin_url"]?.jsonPrimitive?.contentOrNull ?: ""}"
             "set_plugin_enabled" -> "启停插件 ${args["plugin_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
             "uninstall_plugin" -> "卸载插件 ${args["plugin_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
@@ -697,9 +706,12 @@ class AppControlTool @Inject constructor(
         val effort = ReasoningEffort.entries.firstOrNull {
             it.name.equals(raw, ignoreCase = true) || it.apiValue.equals(raw, ignoreCase = true)
         } ?: return ToolResult.Error("无效 effort：$raw，可选：${ReasoningEffort.entries.joinToString { it.apiValue }}")
+        val before = sessionUseCase.getSessionById(sid)
+        if (before == null) return ToolResult.Error("未找到会话：$sid（可能已被删除）")
         sessionUseCase.updateReasoningEffort(sid, effort.name)
         val session = sessionUseCase.getSessionById(sid)
-        if (!session?.providerId.isNullOrBlank() && !session?.model.isNullOrBlank()) {
+        if (session == null) return ToolResult.Error("会话 $sid 写入失败（可能已被删除）")
+        if (!session.providerId.isNullOrBlank() && !session.model.isNullOrBlank()) {
             modelReasoningEffortRepository.set(session.providerId, session.model, effort.name)
         }
         return ToolResult.Success(buildJsonObject {
@@ -721,8 +733,31 @@ class AppControlTool @Inject constructor(
         fun bool(key: String): Boolean? = obj[key]?.jsonPrimitive?.contentOrNull?.let(::parseBool)
         fun int(key: String): Int? = obj[key]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
         fun string(key: String): String? = obj[key]?.jsonPrimitive?.contentOrNull
-        fun strings(key: String): List<String>? = (obj[key] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }
-        fun stringMap(key: String): Map<String, String>? = (obj[key] as? JsonObject)?.mapValues { it.value.jsonPrimitive.contentOrNull.orEmpty() }
+        fun strings(key: String): List<String>? {
+            val array = obj[key] as? JsonArray ?: return null
+            val out = array.mapNotNull { it.jsonPrimitive.contentOrNull }
+            // 数组存在但无一是字符串：按非法类型报错，避免静默清空原模型列表。
+            if (out.isEmpty() && array.isNotEmpty()) {
+                throw IllegalArgumentException("$key 数组元素必须都是字符串")
+            }
+            return out
+        }
+        fun stringMap(key: String): Map<String, String>? {
+            val map = obj[key] as? JsonObject ?: return null
+            // 值必须是字符串标量；嵌套对象/数组一律报错，不静默保留旧值。
+            return map.mapValues { (k, v) ->
+                v.jsonPrimitive.contentOrNull ?: throw IllegalArgumentException("$key.$k 的值必须是字符串")
+            }
+        }
+        val proxyPort = int("proxyPort")
+            ?: provider.proxyPort
+        if (proxyPort != provider.proxyPort && (proxyPort <= 0 || proxyPort > 65535)) {
+            return ToolResult.Error("proxyPort 必须在 1..65535：$proxyPort")
+        }
+        val cooldown = int("keyCooldownMinutes") ?: provider.keyCooldownMinutes
+        if (cooldown < 0) return ToolResult.Error("keyCooldownMinutes 不能为负：$cooldown")
+        val refresh = int("dashboardRefreshInterval") ?: provider.dashboardRefreshInterval
+        if (refresh < 0) return ToolResult.Error("dashboardRefreshInterval 不能为负：$refresh")
         val updated = provider.copy(
             name = string("name") ?: provider.name,
             type = string("type")?.let { enumValue<ProviderType>(it) } ?: provider.type,
@@ -748,7 +783,7 @@ class AppControlTool @Inject constructor(
             proxyEnabled = bool("proxyEnabled") ?: provider.proxyEnabled,
             proxyType = string("proxyType")?.let { enumValue<ProxyType>(it) } ?: provider.proxyType,
             proxyHost = string("proxyHost") ?: provider.proxyHost,
-            proxyPort = int("proxyPort") ?: provider.proxyPort,
+            proxyPort = proxyPort,
             proxyUsername = string("proxyUsername") ?: provider.proxyUsername,
             proxyPassword = string("proxyPassword") ?: provider.proxyPassword,
             apiKey = string("apiKey") ?: provider.apiKey

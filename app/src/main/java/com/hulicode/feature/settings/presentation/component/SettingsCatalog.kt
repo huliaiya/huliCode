@@ -15,11 +15,16 @@ internal data class SettingsSearchItem(
 ) {
     fun matches(query: String): Boolean {
         if (query.isEmpty()) return false
-        val normalized = query.replace(" ", "")
-        return title.contains(query, ignoreCase = true) ||
+        // 去全部空白（含全角空格/制表符），支持「运行中 发送」这类多词查询。
+        val normalized = query.replace(Regex("\\s"), "")
+        if (normalized.isEmpty()) return false
+        if (title.contains(query, ignoreCase = true) ||
             subtitle.contains(query, ignoreCase = true) ||
-            keywords.contains(query, ignoreCase = true) ||
-            "$title$subtitle$keywords".replace(" ", "").contains(normalized, ignoreCase = true)
+            keywords.contains(query, ignoreCase = true)
+        ) return true
+        // 拼接匹配仅对足够长的查询启用，避免单字/双字查询泛滥命中。
+        return normalized.length >= 2 &&
+            "$title$subtitle$keywords".replace(Regex("\\s"), "").contains(normalized, ignoreCase = true)
     }
 }
 
@@ -96,13 +101,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     section(R.string.appearance_pack_title, SettingsSection.ThemePacks, "主题包 图标 theme pack")
     section(R.string.container_download_image, SettingsSection.ContainerDownloads, "下载 镜像 image download")
 
-    // 分组标题与弹层/动作入口
-    section(R.string.settings_category_general, SettingsSection.Menu, "通用设置 AI配置 运行环境 权限与后台 数据与诊断 帮助与关于")
-    section(R.string.settings_category_ai, SettingsSection.Menu, "通用设置 AI配置 运行环境 权限与后台 数据与诊断 帮助与关于")
-    section(R.string.settings_category_environment, SettingsSection.Menu, "通用设置 AI配置 运行环境 权限与后台 数据与诊断 帮助与关于")
-    section(R.string.settings_category_permissions, SettingsSection.Menu, "通用设置 AI配置 运行环境 权限与后台 数据与诊断 帮助与关于")
-    section(R.string.settings_category_data, SettingsSection.Menu, "通用设置 AI配置 运行环境 权限与后台 数据与诊断 帮助与关于")
-    section(R.string.settings_category_help, SettingsSection.Menu, "通用设置 AI配置 运行环境 权限与后台 数据与诊断 帮助与关于")
+    // 弹层/动作入口（分组名已通过各分区条目的 subtitle 参与匹配）
     items += SettingsSearchItem(title = stringResource(R.string.terminal_settings_title), subtitle = stringResource(R.string.settings_category_general), keywords = "终端 terminal", onClick = args.onOpenTerminalSettingsSheet)
     items += SettingsSearchItem(title = stringResource(R.string.settings_background_image), subtitle = stringResource(R.string.settings_category_general), keywords = "背景 图片 background", onClick = args.onOpenBackgroundSheet)
     items += SettingsSearchItem(title = stringResource(R.string.settings_language), subtitle = stringResource(R.string.settings_category_general), keywords = "语言 language", onClick = args.onOpenLanguageSheet)
@@ -110,7 +109,6 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     items += SettingsSearchItem(title = stringResource(R.string.settings_rerun_onboarding), subtitle = stringResource(R.string.settings_category_help), keywords = "引导 onboarding", onClick = args.onRerunOnboarding)
 
     // 页内所有具体设置项（含说明文案，保证搜描述也能命中）
-    entry(R.string.container_download_image, null, SettingsSection.ContainerDownloads, "")
     entry(R.string.prompts_field_basic, null, SettingsSection.Prompts, "")
     entry(R.string.prompts_disable_builtin, R.string.prompts_disable_builtin_hint, SettingsSection.Prompts, "")
     entry(R.string.skills_summary, null, SettingsSection.Prompts, "")
@@ -214,7 +212,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     entry(R.string.subagent_editor_effort, null, SettingsSection.SubAgents, "")
     entry(R.string.subagent_model, null, SettingsSection.SubAgents, "")
     entry(R.string.subagent_inject, null, SettingsSection.SubAgents, "")
-    entry(R.string.subagent_editor_mode, R.string.subagent_editor_tools_allow_hint, SettingsSection.SubAgents, "")
+    entry(R.string.subagent_editor_mode, null, SettingsSection.SubAgents, "")
     entry(R.string.appearance_pack_title, null, SettingsSection.Appearance, "")
     entry(R.string.theme_dynamic_color, null, SettingsSection.Appearance, "")
     entry(R.string.settings_token_stats_provider, null, SettingsSection.TokenStats, "")

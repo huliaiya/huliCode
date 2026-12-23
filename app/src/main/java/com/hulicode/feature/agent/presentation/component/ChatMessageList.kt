@@ -447,8 +447,10 @@ internal fun LazyListScope.chatMessageItems(
     for (assistant in streaming.assistants) {
         if (assistant.reasoning.hasVisibleContent()) {
             item(key = "${assistant.messageId}#reasoning", contentType = REASONING_CONTENT_TYPE) {
+                // 工具准备期间思考仍算 live：声明工具后思考可能继续到达，且用户需要看到
+                // 调用工具前的思考内容；正文一开始输出才真正结束思考。
                 val reasoningLive = !assistant.settled && assistant.reasoningEndMs == null &&
-                    assistant.content.isEmpty() && preparingTool == null
+                    assistant.content.isEmpty()
                 ReasoningBubble(
                     text = if (assistant == streaming.last) streaming.typewriterReasoningText else assistant.reasoning,
                     cache = markdownCache,

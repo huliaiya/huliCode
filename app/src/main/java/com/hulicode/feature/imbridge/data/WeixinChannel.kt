@@ -306,7 +306,14 @@ class WeixinChannel(
         val text = texts.joinToString("\n").trim()
         if (text.isBlank() && attachments.isEmpty()) return null
         val contextToken = raw.optString("context_token").takeIf { it.isNotBlank() }
-        if (contextToken != null) contextTokens[userId] = contextToken
+        if (contextToken != null) {
+            contextTokens[userId] = contextToken
+            if (contextTokens.size > 256) {
+                // 长期运行防无界增长：淘汰最早插入的键（LinkedHashMap 语义由 ConcurrentHashMap 无序，退化为随机淘汰即可）。
+                val eldest = contextTokens.keys.iterator().next()
+                if (eldest != userId) contextTokens.remove(eldest)
+            }
+        }
         return IncomingMessage(
             kind = ChannelKind.WEIXIN,
             userId = userId,

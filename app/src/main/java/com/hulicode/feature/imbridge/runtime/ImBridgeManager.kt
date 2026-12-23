@@ -141,6 +141,9 @@ class ImBridgeManager @Inject constructor(
     private val replyCountByMsg = ConcurrentHashMap<String, Int>()
     private val notified = ConcurrentHashMap.newKeySet<String>()
     private val initMutex = Mutex()
+
+    /** 账号启停串行化：连接/保存凭证重建通道并发触发时避免双通道并存。 */
+    private val accountActionMutex = ConcurrentHashMap<String, Mutex>()
     @Volatile private var initialized = false
     @Volatile private var pendingTool: PendingToolPermission? = null
     @Volatile private var pendingQuestion: PendingUserQuestion? = null
@@ -350,9 +353,13 @@ class ImBridgeManager @Inject constructor(
         refreshRuntimeFlags(accountId)
         publish()
         // 通道在构造时捕获 AppID/AppSecret：保存新凭证后必须重建通道，否则旧 secret 继续生效，
-        // token 自愈也只会反复换取失败。
-        if (account.enabled && qqChannels[accountId] != null) {
-            startQqAccount(account)
+        // token 自愈也只会反复换取失败。重建必须取最新 config 里的账号（AppID 可能刚改），
+        // 并按账号串行化，避免与并发连接交错出双通道。
+        val fresh = config.accounts.firstOrNull { it.id == accountId }
+        if (fresh != null && fresh.enabled) {
+            accountActionMutex.getOrPut(accountId) { Mutex() }.withLock {
+                startQqAccount(fresh)
+            }
         }
         return true to "凭证已保存"
     }
@@ -377,7 +384,12 @@ class ImBridgeManager @Inject constructor(
 
     private data class StartResult(val ok: Boolean, val message: String)
 
-    private suspend fun startAccount(account: ChannelAccount): StartResult {
+    private suspend fun startAccount(account: ChannelAccount): StartResult =
+        accountActionMutex.getOrPut(account.id) { Mutex() }.withLock {
+            startAccountLocked(account)
+        }
+
+    private suspend fun startAccountLocked(account: ChannelAccount): StartResult {
         return when (account.kind) {
             ChannelKind.QQ -> startQqAccount(account)
             ChannelKind.WEIXIN -> startWeixinAccount(account)

@@ -28,8 +28,11 @@ import androidx.compose.ui.unit.Velocity
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.ChatMessagesState
 import com.hulicode.feature.agent.presentation.StreamingAssistantMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -138,7 +141,12 @@ internal class ChatScrollFollowState(
         if (lastIndex >= 0) {
             // 滚到列表可滚最底部：scrollToItem 的 offset 会被 clamp 到 maxScroll，
             // 最后一项底部恰好停在 contentPadding 底部（= 悬浮层上沿预留），无需手算项高度。
-            listState.scrollToItem(lastIndex, Int.MAX_VALUE)
+            try {
+                listState.scrollToItem(lastIndex, Int.MAX_VALUE)
+            } catch (e: CancellationException) {
+                // 用户手势抢占会取消本次程序滚动：滚动协程被取消但外层跟随循环不应终止。
+                currentCoroutineContext().ensureActive()
+            }
         }
     }
 
@@ -162,7 +170,14 @@ internal class ChatScrollFollowState(
                 val lost = lastVisible == null || lastVisible.index < lastIndex
                 val pushedDown = lastVisible != null &&
                     lastVisible.offset + lastVisible.size > safeBottom + AUTO_SCROLL_TOLERANCE_PX
-                if (lost || pushedDown) listState.scrollToItem(lastIndex, Int.MAX_VALUE)
+                if (lost || pushedDown) {
+                    try {
+                        listState.scrollToItem(lastIndex, Int.MAX_VALUE)
+                    } catch (e: CancellationException) {
+                        // 手势抢占取消程序滚动：校准循环继续，下一帧再校（与 ReasoningBubble 一致）。
+                        currentCoroutineContext().ensureActive()
+                    }
+                }
             }
         }
     }

@@ -920,7 +920,8 @@ internal class EditorSessionStateHolder(
                 doc.fingerprint = result.fingerprint
                 doc.fileUnavailable = false
                 doc.dirty = doc.content?.toString() != result.savedText
-                clearDraft(doc)
+                // 保存 IO 期间用户又编辑过：内容仅在内存，删草稿会丢；改为按新内容重新落盘草稿。
+                if (doc.dirty) scheduleDraftSave(doc) else clearDraft(doc)
                 if (doc === activeDocument()) publishUiStateIfActive()
             }
             is SaveResult.Unavailable -> {

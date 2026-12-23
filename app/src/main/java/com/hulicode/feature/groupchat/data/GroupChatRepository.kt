@@ -245,16 +245,20 @@ class GroupChatRepository @Inject constructor(
                 messages = emptyMap()
             )
         }
+        var corrupted = false
+        // 解析失败时保留磁盘原文件：回退的内置快照一旦被 persistLocked 覆盖写回，
+        // 用户的群、成员与历史消息会全部丢失。改为回退显示但绝不落盘，等下次成功读取自愈。
         val parsed = runCatching {
             json.decodeFromString(GroupChatSnapshot.serializer(), file.readText())
         }.getOrElse {
-            FileLogger.w(TAG, "读取群聊数据失败，回退内置初始数据", it)
+            FileLogger.e(TAG, "读取群聊数据失败，本次使用内置初始数据且不覆盖磁盘文件", it)
             GroupChatSnapshot(
                 agents = builtins,
                 groups = listOf(GroupChatBuiltins.defaultGroup(context)),
                 messages = emptyMap()
-            )
+            ).also { corrupted = true }
         }
+        if (corrupted) return parsed
         // 新版本新增的内置智能体补进已有数据；用户对已有内置智能体的改名/改设定保持不变。
         val existingIds = parsed.agents.mapTo(HashSet()) { it.id }
         val missingBuiltins = builtins.filterNot { it.id in existingIds }

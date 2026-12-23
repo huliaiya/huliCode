@@ -472,7 +472,8 @@ class SessionCoordinator @Inject constructor(
 
             // 空会话回收每个工作区首次进入时执行一次；删除前重查 busy 家族与消息，避免刮掉刚开始执行的会话。
             val staleEmptyIds = if (recycledWorkspaceKeys.add(ref.stableKey)) {
-                roots.filter { it.id != targetId && !messageRepository.hasMessages(it.id) }.map { it.id }
+                val withMessages = messageRepository.sessionsWithMessages(roots.map { it.id }.filter { it != targetId })
+                roots.filter { it.id != targetId && it.id !in withMessages }.map { it.id }
             } else {
                 emptyList()
             }
@@ -519,9 +520,9 @@ class SessionCoordinator @Inject constructor(
         val reusableId = if (curId != null && currentBelongs && sessionUseCase.isSessionEmpty(curId)) {
             curId
         } else {
-            workspaceSessionsSnapshot(focus)
-                .filter { !messageRepository.hasMessages(it.id) }
-                .maxByOrNull { it.updatedAt }?.id
+            val candidates = workspaceSessionsSnapshot(focus)
+            val withMessages = messageRepository.sessionsWithMessages(candidates.map { it.id })
+            candidates.filter { it.id !in withMessages }.maxByOrNull { it.updatedAt }?.id
         }
         if (reusableId != null) {
             select(reusableId)

@@ -50,6 +50,10 @@ class RoomMessageRepository @Inject constructor(
 
     override suspend fun hasMessages(sessionId: String): Boolean = dao.hasMessages(sessionId)
 
+    override suspend fun sessionsWithMessages(sessionIds: Collection<String>): Set<String> =
+        if (sessionIds.isEmpty()) emptySet()
+        else dao.sessionsWithMessages(sessionIds.toList()).toSet()
+
     override suspend fun getCompactionCandidates(sessionId: String): List<AgentMessageRecord> =
         dao.getCompactionCandidates(sessionId).toDomainList()
 

@@ -12,6 +12,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -47,6 +49,7 @@ class QqBotChannel(
     private var heartbeatJob: Job? = null
     private var scope: CoroutineScope? = null
     private val seqByMsgId = ConcurrentHashMap<String, Int>()
+    private val tokenMutex = Mutex()
     @Volatile var selfId: String = ""
         private set
     @Volatile var botName: String = ""
@@ -238,7 +241,11 @@ class QqBotChannel(
         }
     }
 
-    private suspend fun ensureToken(force: Boolean = false): String {
+    private suspend fun ensureToken(force: Boolean = false): String = tokenMutex.withLock {
+        ensureTokenLocked(force)
+    }
+
+    private suspend fun ensureTokenLocked(force: Boolean = false): String {
         val cached = token
         if (!force && cached != null && System.currentTimeMillis() < cached.expiresAt - 60_000L) {
             return cached.value

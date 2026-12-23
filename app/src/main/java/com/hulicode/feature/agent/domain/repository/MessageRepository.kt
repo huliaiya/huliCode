@@ -32,6 +32,9 @@ interface MessageRepository {
     /** 会话是否已有任何消息（LIMIT 1 快速判断，避免全量读取）。 */
     suspend fun hasMessages(sessionId: String): Boolean
 
+    /** 批量查询：返回给定会话中有消息的 sessionId 集合（一次查询替代 N 次）。 */
+    suspend fun sessionsWithMessages(sessionIds: Collection<String>): Set<String>
+
     /** 尚未参与压缩且未排除在上下文外的消息，供压缩前校验历史未变。 */
     suspend fun getCompactionCandidates(sessionId: String): List<AgentMessageRecord>
 
