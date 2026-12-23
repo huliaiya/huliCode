@@ -50,7 +50,11 @@ import com.hulicode.feature.onboarding.domain.OnboardingStep
 import com.hulicode.feature.settings.data.local.ProviderPreset
 import com.hulicode.core.workspace.model.Workspace
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.core.ui.LocalSettingsFocusTitle
+import androidx.compose.runtime.CompositionLocalProvider
+import kotlinx.coroutines.delay
 
 /** 使用手册在线文档站地址。 */
 private const val USER_GUIDE_DOCS_URL = "https://huliaiya.github.io/huliCode"
@@ -376,6 +380,14 @@ fun SettingsScreen(
     // 滚动位置必须提到 AnimatedContent 之外持有：菜单页作为分区分支被切走时会被 dispose，
     // 内部 rememberScrollState 一并丢弃，从二级页返回就跳回顶部。
     val menuScrollState = rememberScrollState()
+    // 搜索结果跳转后要聚焦高亮的设置行标题：传给分区页由 SettingsRow 滚动定位并闪烁。
+    var focusedSettingTitle by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(focusedSettingTitle) {
+        if (focusedSettingTitle != null) {
+            delay(2_500)
+            focusedSettingTitle = null
+        }
+    }
     // 同理：一级 / 详情页整块内容切走后会被 AnimatedContent dispose，内部 rememberScrollState、
     // rememberLazyListState 一并丢失，从下一级页面返回就跳回顶部（供应商、技能、MCP 等所有列表都中招）。
     // 用 SaveableStateHolder 按分区名接住这些 rememberSaveable 状态；编辑类页面不走这一步
@@ -412,7 +424,14 @@ fun SettingsScreen(
                     ui.logReturnSection = SettingsSection.Menu
                     logViewer.refreshLogs(filterServerName = null)
                 }
+                focusedSettingTitle = null
                 ui.section = it
+            },
+            onOpenFocused = { section, title ->
+                if (!ui.appearanceBusy) {
+                    focusedSettingTitle = title
+                    ui.section = section
+                }
             }
         )
     }
@@ -604,15 +623,17 @@ fun SettingsScreen(
             },
             label = "settings-section"
         ) { current ->
-            SettingsSectionContent(
-                current = current,
-                expanded = expanded,
-                parentSection = parentSection,
-                sectionStateHolder = sectionStateHolder,
-                ui = ui,
-                state = routerState,
-                groups = bodyState
-            )
+            CompositionLocalProvider(LocalSettingsFocusTitle provides focusedSettingTitle) {
+                SettingsSectionContent(
+                    current = current,
+                    expanded = expanded,
+                    parentSection = parentSection,
+                    sectionStateHolder = sectionStateHolder,
+                    ui = ui,
+                    state = routerState,
+                    groups = bodyState
+                )
+            }
         }
         } // 右栏结束
     } // Row 结束

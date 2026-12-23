@@ -88,7 +88,8 @@ internal fun SettingsMenu(
     onRerunOnboarding: () -> Unit,
     pluginPages: List<PluginPage>,
     onOpenPluginPage: (PluginPage) -> Unit,
-    onOpen: (SettingsSection) -> Unit
+    onOpen: (SettingsSection) -> Unit,
+    onOpenFocused: (SettingsSection, String) -> Unit = { section, _ -> onOpen(section) }
 ) {
     val pluginLanguageTag = currentLanguageTag()
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -103,7 +104,9 @@ internal fun SettingsMenu(
             pluginPages = pluginPages,
             pluginLanguageTag = pluginLanguageTag,
             onOpenPluginPage = onOpenPluginPage,
-            onOpen = onOpen
+            onOpen = { section, focusTitle ->
+                if (focusTitle != null) onOpenFocused(section, focusTitle) else onOpen(section)
+            }
         )
     )
     val searchResults = if (normalizedQuery.isEmpty()) emptyList()

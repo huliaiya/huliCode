@@ -1,4 +1,9 @@
 package com.hulicode.core.ui
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,6 +48,7 @@ import com.hulicode.core.theme.semanticColors
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.Search
+import kotlinx.coroutines.delay
 
 /**
  * 设置页分组组件：浅灰背景 + 白色分组圆角卡片 + 组内缩进分隔线 + 线条图标。
@@ -167,8 +173,23 @@ internal fun SettingsRow(
     modifier: Modifier = Modifier,
     iconKey: String? = null
 ) {
+    // 搜索跳转聚焦：标题命中时滚入可视区并做一次高亮闪烁，提示用户具体设置在哪。
+    val focusTitle = LocalSettingsFocusTitle.current
+    val focused = focusTitle != null && title == focusTitle
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val highlight = remember { Animatable(0f) }
+    LaunchedEffect(focused) {
+        if (!focused) return@LaunchedEffect
+        delay(80)
+        runCatching { bringIntoViewRequester.bringIntoView() }
+        highlight.snapTo(1f)
+        highlight.animateTo(0f, tween(durationMillis = 1800))
+    }
+    val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f * highlight.value)
     val baseModifier = modifier
         .fillMaxWidth()
+        .bringIntoViewRequester(bringIntoViewRequester)
+        .background(highlightColor)
         .let { if (onClick != null && enabled) it.clickable { onClick() } else it }
         .padding(horizontal = Spacing.lg, vertical = 11.dp)
     Row(

@@ -11,6 +11,8 @@ internal data class SettingsSearchItem(
     val title: String,
     val subtitle: String,
     val keywords: String,
+    /** 跳转后在目标页要高亮定位的设置行标题；分区/弹层入口为 null。 */
+    val focusTitle: String? = null,
     val onClick: () -> Unit
 ) {
     fun matches(query: String): Boolean {
@@ -37,7 +39,8 @@ internal data class SettingsCatalogArgs(
     val pluginPages: List<PluginPage>,
     val pluginLanguageTag: String,
     val onOpenPluginPage: (PluginPage) -> Unit,
-    val onOpen: (SettingsSection) -> Unit
+    /** 打开分区；第二个参数非空时表示要聚焦高亮的设置行标题（来自搜索命中具体设置项）。 */
+    val onOpen: (SettingsSection, String?) -> Unit
 )
 
 /**
@@ -55,8 +58,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
             title = title,
             subtitle = "",
             keywords = "$title $keywords",
-            // 分组标题本身就是菜单上的分组名：点击只回菜单，不进入某个二级页。
-            onClick = { if (section == SettingsSection.Menu) Unit else onOpen(section) }
+            onClick = { if (section == SettingsSection.Menu) Unit else onOpen(section, null) }
         )
     }
 
@@ -68,7 +70,8 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
             title = title,
             subtitle = listOf(sectionTitle, desc).filter { it.isNotBlank() }.joinToString(" · "),
             keywords = "$title $desc $sectionTitle $keywords",
-            onClick = { onOpen(section) }
+            focusTitle = title,
+            onClick = { onOpen(section, title) }
         )
     }
 
