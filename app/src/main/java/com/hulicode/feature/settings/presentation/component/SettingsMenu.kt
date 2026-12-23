@@ -94,18 +94,20 @@ internal fun SettingsMenu(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val normalizedQuery = searchQuery.trim()
     val searchItems = settingsSearchItems(
-        onOpenTerminalSettingsSheet = onOpenTerminalSettingsSheet,
-        onOpenBackgroundSheet = onOpenBackgroundSheet,
-        onOpenLanguageSheet = onOpenLanguageSheet,
-        onOpenManual = onOpenManual,
-        onRerunOnboarding = onRerunOnboarding,
-        onOpen = onOpen
+        SettingsCatalogArgs(
+            onOpenTerminalSettingsSheet = onOpenTerminalSettingsSheet,
+            onOpenBackgroundSheet = onOpenBackgroundSheet,
+            onOpenLanguageSheet = onOpenLanguageSheet,
+            onOpenManual = onOpenManual,
+            onRerunOnboarding = onRerunOnboarding,
+            pluginPages = pluginPages,
+            pluginLanguageTag = pluginLanguageTag,
+            onOpenPluginPage = onOpenPluginPage,
+            onOpen = onOpen
+        )
     )
-    val searchResults = if (normalizedQuery.isEmpty()) emptyList() else searchItems.filter { item ->
-        item.title.contains(normalizedQuery, ignoreCase = true) ||
-            item.keywords.contains(normalizedQuery, ignoreCase = true) ||
-            item.subtitle.contains(normalizedQuery, ignoreCase = true)
-    }
+    val searchResults = if (normalizedQuery.isEmpty()) emptyList()
+    else searchItems.filter { it.matches(normalizedQuery) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -442,120 +444,6 @@ internal fun SettingsMenu(
         }
         }
     }
-}
-
-private data class SettingsSearchItem(
-    val title: String,
-    val subtitle: String,
-    val keywords: String,
-    val onClick: () -> Unit
-)
-
-@Composable
-private fun searchSection(
-    section: SettingsSection,
-    onOpen: (SettingsSection) -> Unit,
-    keywords: String = "",
-    subtitle: String = ""
-): SettingsSearchItem = SettingsSearchItem(
-    title = stringResource(section.titleRes),
-    subtitle = subtitle,
-    keywords = "${stringResource(section.titleRes)} $keywords",
-    onClick = { onOpen(section) }
-)
-
-@Composable
-private fun searchSetting(
-    titleRes: Int,
-    section: SettingsSection,
-    onOpen: (SettingsSection) -> Unit,
-    keywords: String
-): SettingsSearchItem = SettingsSearchItem(
-    title = stringResource(titleRes),
-    subtitle = stringResource(section.titleRes),
-    keywords = keywords,
-    onClick = { onOpen(section) }
-)
-
-@Composable
-private fun settingsSearchItems(
-    onOpenTerminalSettingsSheet: () -> Unit,
-    onOpenBackgroundSheet: () -> Unit,
-    onOpenLanguageSheet: () -> Unit,
-    onOpenManual: () -> Unit,
-    onRerunOnboarding: () -> Unit,
-    onOpen: (SettingsSection) -> Unit
-): List<SettingsSearchItem> {
-    return listOf(
-        searchSetting(R.string.settings_run_message_delivery, SettingsSection.General, onOpen, "运行中 发送 排队 插入 对话 queue interject message while running"),
-        searchSetting(R.string.settings_enter_to_send, SettingsSection.General, onOpen, "回车 发送 enter send"),
-        searchSetting(R.string.settings_auto_expand_reasoning, SettingsSection.General, onOpen, "思考 卡片 展开 reasoning"),
-        searchSetting(R.string.settings_startup_session, SettingsSection.General, onOpen, "启动 会话 startup session"),
-        searchSetting(R.string.settings_default_session_mode, SettingsSection.General, onOpen, "默认 会话 模式 mode"),
-        searchSetting(R.string.settings_sidebar_session_groups, SettingsSection.General, onOpen, "侧边栏 会话 分组 折叠 收起 展开 sidebar session group collapse expand"),
-        searchSetting(R.string.settings_compaction_threshold, SettingsSection.General, onOpen, "压缩 上下文 compaction context"),
-        searchSetting(R.string.settings_first_byte_timeout, SettingsSection.General, onOpen, "首字 超时 timeout"),
-        searchSetting(R.string.settings_stream_idle_timeout, SettingsSection.General, onOpen, "流式 超时 timeout"),
-        searchSetting(R.string.settings_max_network_retries, SettingsSection.General, onOpen, "网络 重试 retry"),
-        searchSetting(R.string.settings_sendfile_max_size, SettingsSection.General, onOpen, "文件 大小 sendfile"),
-        searchSetting(R.string.settings_goal_max_turns, SettingsSection.General, onOpen, "目标 轮次 goal"),
-        searchSetting(R.string.settings_delete_external_workspace_sessions, SettingsSection.General, onOpen, "外部 工作区 删除 会话 workspace"),
-        searchSection(SettingsSection.Appearance, onOpen, "主题 外观 深色 动态颜色 theme appearance"),
-        SettingsSearchItem(
-            title = stringResource(R.string.settings_background_image),
-            subtitle = stringResource(SettingsSection.Appearance.titleRes),
-            keywords = "背景 图片 background",
-            onClick = onOpenBackgroundSheet
-        ),
-        SettingsSearchItem(
-            title = stringResource(R.string.settings_language),
-            subtitle = stringResource(SettingsSection.Appearance.titleRes),
-            keywords = "语言 language",
-            onClick = onOpenLanguageSheet
-        ),
-        SettingsSearchItem(
-            title = stringResource(R.string.terminal_settings_title),
-            subtitle = stringResource(R.string.settings_category_general),
-            keywords = "终端 terminal",
-            onClick = onOpenTerminalSettingsSheet
-        ),
-        searchSection(SettingsSection.Providers, onOpen, "供应商 api key provider model"),
-        searchSection(SettingsSection.DefaultModels, onOpen, "默认模型 default model"),
-        searchSection(SettingsSection.Mcp, onOpen, "mcp 工具 server"),
-        searchSection(SettingsSection.ImBridge, onOpen, "qq 微信 飞书 钉钉 桥接 bridge"),
-        searchSection(SettingsSection.Skills, onOpen, "技能 skill"),
-        searchSection(SettingsSection.SubAgents, onOpen, "子代理 subagent"),
-        searchSection(SettingsSection.SubAgentSettings, onOpen, "子代理 设置 subagent"),
-        searchSection(SettingsSection.Plugins, onOpen, "插件 plugin"),
-        searchSection(SettingsSection.Prompts, onOpen, "提示词 prompt"),
-        searchSection(SettingsSection.Container, onOpen, "容器 镜像 container image instabox"),
-        searchSection(SettingsSection.ContainerDownloads, onOpen, "下载 镜像 image download"),
-        searchSection(SettingsSection.Proxy, onOpen, "代理 网络 proxy github 镜像"),
-        searchSection(SettingsSection.RemoteServers, onOpen, "远程 服务器 ssh sftp ftp remote server"),
-        searchSection(SettingsSection.Permissions, onOpen, "权限 permission"),
-        searchSection(SettingsSection.AppPermissions, onOpen, "应用 权限 app permission"),
-        searchSection(SettingsSection.BackgroundRun, onOpen, "后台 运行 保活 通知 background"),
-        searchSection(SettingsSection.Push, onOpen, "推送 通知 push notification webhook smtp"),
-        searchSection(SettingsSection.SessionManagement, onOpen, "会话 管理 session"),
-        searchSection(SettingsSection.TokenStats, onOpen, "token 统计 用量 usage"),
-        searchSection(SettingsSection.Storage, onOpen, "存储 空间 storage"),
-        searchSection(SettingsSection.Backup, onOpen, "备份 恢复 backup"),
-        searchSection(SettingsSection.Log, onOpen, "日志 log"),
-        searchSection(SettingsSection.Sponsor, onOpen, "赞助 爱发电 sponsor"),
-        searchSection(SettingsSection.About, onOpen, "关于 更新 about update"),
-        SettingsSearchItem(
-            title = stringResource(R.string.settings_user_guide),
-            subtitle = stringResource(R.string.settings_category_help),
-            keywords = "使用 手册 文档 guide manual",
-            onClick = onOpenManual
-        ),
-        SettingsSearchItem(
-            title = stringResource(R.string.settings_rerun_onboarding),
-            subtitle = stringResource(R.string.settings_category_help),
-            keywords = "引导 onboarding",
-            onClick = onRerunOnboarding
-        )
-    )
 }
 
 /** 插件槽位入口行：按槽位追加到对应分组末尾。 */

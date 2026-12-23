@@ -110,7 +110,9 @@ class ContainerInstaller @Inject constructor(
         }
 
         /**
-         * 从 assets 提取内置技能到 ~/.hulicode/skills/；已存在的技能目录不覆盖，保留用户修改。
+         * 从 assets 提取内置技能到 ~/.hulicode/skills/。
+         * 内置技能（hulicode-control）与 App 版本绑定：每次启动覆盖其 SKILL.md，确保新版工具能力
+         * 立即对 AI 可见；其他内置技能与用户自建技能仍遵守「已存在不覆盖」，保留用户修改。
          */
         fun extractSkills(context: Context) {
             val destRoot = File(File(context.filesDir, "hulicode"), "skills")
@@ -120,6 +122,10 @@ class ContainerInstaller @Inject constructor(
                     val destDir = File(destRoot, entry)
                     if (!destDir.exists()) {
                         extractAssetsRecursive(context, "skills/$entry", destDir)
+                    } else if (entry == "hulicode-control") {
+                        context.assets.open("skills/$entry/SKILL.md").use { input ->
+                            File(destDir, "SKILL.md").outputStream().use { output -> input.copyTo(output) }
+                        }
                     }
                 }
             }.onFailure {

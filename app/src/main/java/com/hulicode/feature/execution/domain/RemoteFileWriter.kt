@@ -18,7 +18,8 @@ internal class RemoteFileWriter(private val connection: RemoteSshConnection) {
     suspend fun uploadBuiltinFiles(
         destSubdir: String,
         files: Map<String, ByteArray>,
-        executable: Boolean = false
+        executable: Boolean = false,
+        overwrite: Boolean = false
     ) {
         if (files.isEmpty()) return
         if (connection.execClient == null) return
@@ -30,8 +31,8 @@ internal class RemoteFileWriter(private val connection: RemoteSshConnection) {
                     sftp.mkdirs(destDir)
                     for ((name, bytes) in files) {
                         val dest = "$destDir/$name"
-                        if (sftp.statExistence(dest) == null) {
-                            write(sftp, dest, bytes, executable, overwrite = false)
+                        if (overwrite || sftp.statExistence(dest) == null) {
+                            write(sftp, dest, bytes, executable, overwrite = overwrite)
                         }
                     }
                 }

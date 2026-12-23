@@ -1,0 +1,247 @@
+package com.hulicode.feature.settings.presentation.component
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import com.hulicode.R
+import com.hulicode.core.plugin.PluginPage
+import com.hulicode.core.plugin.PluginUiSlots
+
+/** 设置搜索索引条目：标题、说明与关键词全部参与匹配；点击后跳转到对应分区或弹层。 */
+internal data class SettingsSearchItem(
+    val title: String,
+    val subtitle: String,
+    val keywords: String,
+    val onClick: () -> Unit
+) {
+    fun matches(query: String): Boolean {
+        if (query.isEmpty()) return false
+        val normalized = query.replace(" ", "")
+        return title.contains(query, ignoreCase = true) ||
+            subtitle.contains(query, ignoreCase = true) ||
+            keywords.contains(query, ignoreCase = true) ||
+            "$title$subtitle$keywords".replace(" ", "").contains(normalized, ignoreCase = true)
+    }
+}
+
+internal data class SettingsCatalogArgs(
+    val onOpenTerminalSettingsSheet: () -> Unit,
+    val onOpenBackgroundSheet: () -> Unit,
+    val onOpenLanguageSheet: () -> Unit,
+    val onOpenManual: () -> Unit,
+    val onRerunOnboarding: () -> Unit,
+    val pluginPages: List<PluginPage>,
+    val pluginLanguageTag: String,
+    val onOpenPluginPage: (PluginPage) -> Unit,
+    val onOpen: (SettingsSection) -> Unit
+)
+
+/**
+ * 设置目录单一数据源：菜单与搜索共用同一份条目，避免「菜单有、搜索搜不到」。
+ * 页面内具体设置项也进入索引，点击跳转到其所属分区；插件设置页动态追加。
+ */
+@Composable
+internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearchItem> {
+    val onOpen = args.onOpen
+    val items = ArrayList<SettingsSearchItem>()
+
+    fun section(titleRes: Int, section: SettingsSection, keywords: String = "") {
+        val title = stringResource(titleRes)
+        items += SettingsSearchItem(
+            title = title,
+            subtitle = "",
+            keywords = "$title $keywords",
+            // 分组标题本身就是菜单上的分组名：点击只回菜单，不进入某个二级页。
+            onClick = { if (section == SettingsSection.Menu) Unit else onOpen(section) }
+        )
+    }
+
+    fun entry(titleRes: Int, descRes: Int?, section: SettingsSection, keywords: String = "") {
+        val title = stringResource(titleRes)
+        val desc = descRes?.let { stringResource(it) }.orEmpty()
+        val sectionTitle = stringResource(section.titleRes)
+        items += SettingsSearchItem(
+            title = title,
+            subtitle = listOf(sectionTitle, desc).filter { it.isNotBlank() }.joinToString(" · "),
+            keywords = "$title $desc $sectionTitle $keywords",
+            onClick = { onOpen(section) }
+        )
+    }
+
+    // 一级分区入口（含分组标题，保证按分组名也能搜到）
+    section(R.string.settings_general, SettingsSection.General, "通用 偏好 设置 general")
+    section(R.string.settings_theme_title, SettingsSection.Appearance, "主题 外观 深色 动态颜色 theme appearance")
+    section(R.string.settings_providers, SettingsSection.Providers, "供应商 api key provider model")
+    section(R.string.settings_default_models, SettingsSection.DefaultModels, "默认模型 default model")
+    section(R.string.settings_mcp, SettingsSection.Mcp, "mcp 工具 server")
+    section(R.string.settings_im_bridge, SettingsSection.ImBridge, "qq 微信 飞书 钉钉 桥接 bridge")
+    section(R.string.settings_skills, SettingsSection.Skills, "技能 skill")
+    section(R.string.settings_subagents, SettingsSection.SubAgents, "子代理 subagent")
+    section(R.string.settings_subagent_settings, SettingsSection.SubAgentSettings, "子代理 设置 subagent")
+    section(R.string.settings_plugins, SettingsSection.Plugins, "插件 plugin")
+    section(R.string.prompts_title, SettingsSection.Prompts, "提示词 prompt")
+    section(R.string.settings_container, SettingsSection.Container, "容器 镜像 container image instabox")
+    section(R.string.proxy_title, SettingsSection.Proxy, "代理 网络 proxy github 镜像")
+    section(R.string.settings_remote_servers, SettingsSection.RemoteServers, "远程 服务器 ssh sftp ftp remote server")
+    section(R.string.settings_permissions, SettingsSection.Permissions, "权限 permission 工具 授权")
+    section(R.string.settings_app_permissions, SettingsSection.AppPermissions, "应用 权限 app permission")
+    section(R.string.settings_category_background, SettingsSection.BackgroundRun, "后台 运行 保活 通知 background")
+    section(R.string.settings_push_title, SettingsSection.Push, "推送 通知 push notification webhook smtp")
+    section(R.string.settings_session_management, SettingsSection.SessionManagement, "会话 管理 session")
+    section(R.string.settings_token_stats_title, SettingsSection.TokenStats, "token 统计 用量 usage")
+    section(R.string.settings_storage, SettingsSection.Storage, "存储 空间 storage")
+    section(R.string.settings_backup, SettingsSection.Backup, "备份 恢复 backup")
+    section(R.string.settings_log, SettingsSection.Log, "")
+    section(R.string.settings_sponsor, SettingsSection.Sponsor, "赞助 爱发电 sponsor")
+    section(R.string.settings_about, SettingsSection.About, "关于 更新 about update")
+    section(R.string.appearance_pack_title, SettingsSection.ThemePacks, "主题包 图标 theme pack")
+    section(R.string.container_download_image, SettingsSection.ContainerDownloads, "下载 镜像 image download")
+
+    // 分组标题与弹层/动作入口
+    section(R.string.settings_category_general, SettingsSection.Menu, "通用设置 AI配置 运行环境 权限与后台 数据与诊断 帮助与关于")
+    section(R.string.settings_category_ai, SettingsSection.Menu, "通用设置 AI配置 运行环境 权限与后台 数据与诊断 帮助与关于")
+    section(R.string.settings_category_environment, SettingsSection.Menu, "通用设置 AI配置 运行环境 权限与后台 数据与诊断 帮助与关于")
+    section(R.string.settings_category_permissions, SettingsSection.Menu, "通用设置 AI配置 运行环境 权限与后台 数据与诊断 帮助与关于")
+    section(R.string.settings_category_data, SettingsSection.Menu, "通用设置 AI配置 运行环境 权限与后台 数据与诊断 帮助与关于")
+    section(R.string.settings_category_help, SettingsSection.Menu, "通用设置 AI配置 运行环境 权限与后台 数据与诊断 帮助与关于")
+    items += SettingsSearchItem(title = stringResource(R.string.terminal_settings_title), subtitle = stringResource(R.string.settings_category_general), keywords = "终端 terminal", onClick = args.onOpenTerminalSettingsSheet)
+    items += SettingsSearchItem(title = stringResource(R.string.settings_background_image), subtitle = stringResource(R.string.settings_category_general), keywords = "背景 图片 background", onClick = args.onOpenBackgroundSheet)
+    items += SettingsSearchItem(title = stringResource(R.string.settings_language), subtitle = stringResource(R.string.settings_category_general), keywords = "语言 language", onClick = args.onOpenLanguageSheet)
+    items += SettingsSearchItem(title = stringResource(R.string.settings_user_guide), subtitle = stringResource(R.string.settings_category_help), keywords = "使用 手册 文档 guide manual", onClick = args.onOpenManual)
+    items += SettingsSearchItem(title = stringResource(R.string.settings_rerun_onboarding), subtitle = stringResource(R.string.settings_category_help), keywords = "引导 onboarding", onClick = args.onRerunOnboarding)
+
+    // 页内所有具体设置项（含说明文案，保证搜描述也能命中）
+    entry(R.string.container_download_image, null, SettingsSection.ContainerDownloads, "")
+    entry(R.string.prompts_field_basic, null, SettingsSection.Prompts, "")
+    entry(R.string.prompts_disable_builtin, R.string.prompts_disable_builtin_hint, SettingsSection.Prompts, "")
+    entry(R.string.skills_summary, null, SettingsSection.Prompts, "")
+    entry(R.string.prompts_field_summary, null, SettingsSection.Prompts, "")
+    entry(R.string.settings_network_github_title, null, SettingsSection.Proxy, "")
+    entry(R.string.settings_github_mirror, R.string.settings_github_mirror_desc, SettingsSection.Proxy, "github 镜像 加速 mirror")
+    entry(R.string.proxy_type, null, SettingsSection.Proxy, "")
+    entry(R.string.proxy_enable, R.string.proxy_enable_subtitle, SettingsSection.Proxy, "")
+    entry(R.string.proxy_test_title, null, SettingsSection.Proxy, "")
+    entry(R.string.about_github_repo, R.string.about_star_prompt_desc, SettingsSection.About, "")
+    entry(R.string.about_license, null, SettingsSection.About, "")
+    entry(R.string.about_star_prompt, R.string.about_star_prompt_desc, SettingsSection.About, "")
+    entry(R.string.about_update_channel, null, SettingsSection.About, "")
+    entry(R.string.agreement_terms, null, SettingsSection.About, "")
+    entry(R.string.about_auto_check_update, R.string.about_auto_check_update_desc, SettingsSection.About, "")
+    entry(R.string.agreement_privacy, null, SettingsSection.About, "")
+    entry(R.string.settings_agent_sound_title, R.string.settings_agent_sound_subtitle, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_permission_root, null, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_shizuku, null, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_network_guide_title, R.string.settings_network_guide_subtitle, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_keepalive_title, R.string.settings_keepalive_subtitle, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_permission_apk_install, R.string.settings_permission_apk_install_desc, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_live_notification_title, R.string.settings_live_notification_subtitle, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_screen_on_title, R.string.settings_screen_on_subtitle, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_permission_battery, R.string.settings_permission_battery_desc, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_approval_notification_title, R.string.settings_approval_notification_subtitle, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_permission_accessibility, R.string.settings_permission_accessibility_desc, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_permission_overlay, R.string.settings_permission_overlay_desc, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_autostart_title, R.string.settings_autostart_subtitle, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_permission_storage, R.string.settings_permission_storage_desc, SettingsSection.AppPermissions, "")
+    entry(R.string.settings_compaction_model, null, SettingsSection.DefaultModels, "")
+    entry(R.string.settings_title_model, null, SettingsSection.DefaultModels, "")
+    entry(R.string.settings_image_gen_model, null, SettingsSection.DefaultModels, "")
+    entry(R.string.settings_vision_model, null, SettingsSection.DefaultModels, "")
+    entry(R.string.settings_sendfile_max_size, R.string.settings_sendfile_max_size_desc, SettingsSection.General, "")
+    entry(R.string.settings_sftp_channel_limit, R.string.settings_sftp_channel_limit_desc, SettingsSection.General, "")
+    entry(R.string.settings_goal_max_tokens, R.string.settings_goal_max_tokens_desc, SettingsSection.General, "")
+    entry(R.string.settings_general_session, null, SettingsSection.General, "")
+    entry(R.string.settings_sidebar_session_groups, R.string.settings_sidebar_session_groups_desc, SettingsSection.General, "")
+    entry(R.string.settings_delete_external_workspace_sessions, R.string.settings_delete_external_workspace_sessions_desc, SettingsSection.General, "")
+    entry(R.string.settings_startup_session, null, SettingsSection.General, "")
+    entry(R.string.settings_general_reply, null, SettingsSection.General, "")
+    entry(R.string.settings_enter_to_send, R.string.settings_enter_to_send_desc, SettingsSection.General, "")
+    entry(R.string.settings_general_tools, null, SettingsSection.General, "")
+    entry(R.string.settings_auto_expand_reasoning, R.string.settings_auto_expand_reasoning_desc, SettingsSection.General, "思考 卡片 展开 reasoning")
+    entry(R.string.settings_auto_remove_stale_models, R.string.settings_auto_remove_stale_models_desc, SettingsSection.General, "")
+    entry(R.string.settings_stream_idle_timeout, R.string.settings_stream_idle_timeout_desc, SettingsSection.General, "")
+    entry(R.string.settings_default_session_mode, null, SettingsSection.General, "")
+    entry(R.string.settings_goal_max_turns, R.string.settings_goal_max_turns_desc, SettingsSection.General, "")
+    entry(R.string.settings_general_models, null, SettingsSection.General, "")
+    entry(R.string.settings_general_goal, null, SettingsSection.General, "")
+    entry(R.string.settings_general_network, null, SettingsSection.General, "")
+    entry(R.string.settings_compaction_threshold, R.string.settings_compaction_threshold_desc, SettingsSection.General, "")
+    entry(R.string.settings_general_input, null, SettingsSection.General, "")
+    entry(R.string.settings_run_message_delivery, R.string.settings_run_message_delivery_desc, SettingsSection.General, "运行中 发送 排队 插入 对话 queue interject message while running")
+    entry(R.string.settings_general_remote, null, SettingsSection.General, "")
+    entry(R.string.settings_retry_base_delay, R.string.settings_retry_base_delay_desc, SettingsSection.General, "")
+    entry(R.string.settings_retry_max_delay, R.string.settings_retry_max_delay_desc, SettingsSection.General, "")
+    entry(R.string.settings_max_network_retries, R.string.settings_max_network_retries_desc, SettingsSection.General, "")
+    entry(R.string.settings_first_byte_timeout, R.string.settings_first_byte_timeout_desc, SettingsSection.General, "")
+    entry(R.string.im_bridge_reply_mode_qq, null, SettingsSection.ImBridge, "")
+    entry(R.string.im_bridge_allowlist_title, null, SettingsSection.ImBridge, "")
+    entry(R.string.im_bridge_typing_hint, null, SettingsSection.ImBridge, "")
+    entry(R.string.im_bridge_reply_mode_weixin, null, SettingsSection.ImBridge, "")
+    entry(R.string.im_bridge_accounts_title, null, SettingsSection.ImBridge, "")
+    entry(R.string.im_bridge_general_title, null, SettingsSection.ImBridge, "")
+    entry(R.string.mcp_add_from_json, R.string.mcp_add_from_json_desc, SettingsSection.Mcp, "")
+    entry(R.string.mcp_add_manual, R.string.mcp_add_manual_desc, SettingsSection.Mcp, "")
+    entry(R.string.perm_safety_group, null, SettingsSection.Permissions, "")
+    entry(R.string.perm_rules_group, null, SettingsSection.Permissions, "")
+    entry(R.string.perm_disable_safety_interception, R.string.perm_disable_safety_interception_desc, SettingsSection.Permissions, "安全 拦截 safety")
+    entry(R.string.provider_multi_key_list, null, SettingsSection.Providers, "")
+    entry(R.string.provider_multi_key_strategy, null, SettingsSection.Providers, "")
+    entry(R.string.provider_section_basic, null, SettingsSection.Providers, "")
+    entry(R.string.provider_multi_key_failover, null, SettingsSection.Providers, "")
+    entry(R.string.settings_push_webhook_type, null, SettingsSection.Push, "")
+    entry(R.string.settings_push_on_failure, R.string.settings_push_on_failure_desc, SettingsSection.Push, "")
+    entry(R.string.settings_push_on_complete, R.string.settings_push_on_complete_desc, SettingsSection.Push, "")
+    entry(R.string.settings_push_webhook_title, null, SettingsSection.Push, "")
+    entry(R.string.settings_push_smtp_security, null, SettingsSection.Push, "")
+    entry(R.string.settings_push_webhook_enable, R.string.settings_push_webhook_enable_desc, SettingsSection.Push, "")
+    entry(R.string.settings_push_enable, R.string.settings_push_enable_desc, SettingsSection.Push, "")
+    entry(R.string.settings_push_email_enable, R.string.settings_push_email_enable_desc, SettingsSection.Push, "")
+    entry(R.string.settings_push_events_title, null, SettingsSection.Push, "")
+    entry(R.string.settings_push_on_approval, R.string.settings_push_on_approval_desc, SettingsSection.Push, "")
+    entry(R.string.settings_push_email_title, null, SettingsSection.Push, "")
+    entry(R.string.skills_add_from_zip, R.string.skills_add_from_zip_desc, SettingsSection.Skills, "")
+    entry(R.string.skills_add_from_file, R.string.skills_add_from_file_desc, SettingsSection.Skills, "")
+    entry(R.string.skills_editor_basic, null, SettingsSection.Skills, "")
+    entry(R.string.skills_add_manual, R.string.skills_add_manual_desc, SettingsSection.Skills, "")
+    entry(R.string.sponsor_users_header, null, SettingsSection.Sponsor, "")
+    entry(R.string.sponsor_methods_header, null, SettingsSection.Sponsor, "")
+    entry(R.string.storage_section_breakdown, null, SettingsSection.Storage, "")
+    entry(R.string.settings_subagent_max_running, R.string.settings_subagent_max_running_desc, SettingsSection.SubAgentSettings, "")
+    entry(R.string.settings_subagent_tiers_header, null, SettingsSection.SubAgentSettings, "")
+    entry(R.string.settings_subagent_runtime_header, null, SettingsSection.SubAgentSettings, "")
+    entry(R.string.subagent_editor_basic, null, SettingsSection.SubAgents, "")
+    entry(R.string.subagent_editor_tools_allow, R.string.subagent_editor_tools_allow_hint, SettingsSection.SubAgents, "")
+    entry(R.string.subagent_tools, null, SettingsSection.SubAgents, "")
+    entry(R.string.subagent_editor_tools_deny, R.string.subagent_editor_tools_deny_hint, SettingsSection.SubAgents, "")
+    entry(R.string.subagent_editor_effort, null, SettingsSection.SubAgents, "")
+    entry(R.string.subagent_model, null, SettingsSection.SubAgents, "")
+    entry(R.string.subagent_inject, null, SettingsSection.SubAgents, "")
+    entry(R.string.subagent_editor_mode, R.string.subagent_editor_tools_allow_hint, SettingsSection.SubAgents, "")
+    entry(R.string.appearance_pack_title, null, SettingsSection.Appearance, "")
+    entry(R.string.theme_dynamic_color, null, SettingsSection.Appearance, "")
+    entry(R.string.settings_token_stats_provider, null, SettingsSection.TokenStats, "")
+    entry(R.string.settings_token_stats_model, null, SettingsSection.TokenStats, "")
+    entry(R.string.settings_token_stats_trend, null, SettingsSection.TokenStats, "")
+    entry(R.string.settings_token_stats_health_timeline, null, SettingsSection.TokenStats, "")
+    entry(R.string.settings_token_stats_recent_calls, null, SettingsSection.TokenStats, "")
+    entry(R.string.settings_token_stats_recent_activity, null, SettingsSection.TokenStats, "")
+
+    // 插件设置页入口（按槽位归属分组）
+    args.pluginPages.forEach { page ->
+        val slotSection = when (page.slot) {
+            PluginUiSlots.SETTINGS_GENERAL -> SettingsSection.General
+            PluginUiSlots.SETTINGS_AI -> SettingsSection.Providers
+            PluginUiSlots.SETTINGS_ENVIRONMENT -> SettingsSection.Container
+            PluginUiSlots.SETTINGS_PERMISSIONS -> SettingsSection.Permissions
+            PluginUiSlots.SETTINGS_DATA -> SettingsSection.Backup
+            PluginUiSlots.SETTINGS_HELP -> SettingsSection.About
+            else -> SettingsSection.Plugins
+        }
+        val title = page.title.resolve(args.pluginLanguageTag)
+        items += SettingsSearchItem(
+            title = title,
+            subtitle = stringResource(slotSection.titleRes),
+            keywords = "$title 插件 plugin ${stringResource(slotSection.titleRes)}",
+            onClick = { args.onOpenPluginPage(page) }
+        )
+    }
+    return items
+}

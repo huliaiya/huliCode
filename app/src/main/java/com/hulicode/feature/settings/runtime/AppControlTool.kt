@@ -2,7 +2,6 @@ package com.hulicode.feature.settings.runtime
 
 import android.content.Context
 import android.net.Uri
-import com.hulicode.core.net.ProxyType
 import com.hulicode.core.util.LogLevel
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.feature.agent.data.repository.CompactionModelSettingsRepository
@@ -11,7 +10,13 @@ import com.hulicode.feature.agent.data.repository.ImageGenModelSettingsRepositor
 import com.hulicode.feature.agent.data.repository.SubagentTierSettingsRepository
 import com.hulicode.feature.agent.data.repository.TitleModelSettingsRepository
 import com.hulicode.feature.agent.data.repository.VisionModelSettingsRepository
+import com.hulicode.feature.agent.domain.model.ChatSession
+import com.hulicode.feature.agent.domain.model.ReasoningEffort
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.agent.domain.prompt.PromptFragmentCatalog
+import com.hulicode.feature.agent.presentation.session.SessionCoordinator
+import com.hulicode.core.net.ProxyType
+import com.hulicode.feature.execution.data.ContainerSettingsRepository
 import com.hulicode.feature.agent.domain.repository.AIProviderRepository
 import com.hulicode.feature.agent.domain.subagent.SubagentModelTier
 import com.hulicode.feature.agent.domain.tool.AgentTool
@@ -46,6 +51,8 @@ import com.hulicode.feature.settings.data.repository.PushWebhookType
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.data.repository.SyncSettingsRepository
 import com.hulicode.feature.settings.data.repository.ThemeSettingsRepository
+import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
+import com.hulicode.feature.settings.domain.model.SidebarSessionGroupPreference
 import com.hulicode.feature.settings.data.repository.ToolSafetySettingsRepository
 import com.hulicode.feature.settings.data.repository.UpdateChannel
 import com.hulicode.feature.settings.data.repository.UpdateCheckSettingsRepository
@@ -112,18 +119,21 @@ class AppControlTool @Inject constructor(
     private val pluginIndexSourceRepository: PluginIndexSourceRepository,
     private val pluginIndexClient: PluginIndexClient,
     private val fileAccess: FileAccessProvider,
-    private val httpClient: OkHttpClient
+    private val httpClient: OkHttpClient,
+    private val sessionCoordinator: SessionCoordinator,
+    private val promptFragmentCatalog: PromptFragmentCatalog,
+    private val containerSettings: ContainerSettingsRepository
 ) : AgentTool() {
 
     override val name = "appControl"
     override val description =
-        "控制 HuliCode 软件内的设置与插件。可列出/读取/修改应用偏好设置（主题外观、终端、语言、日志、网络代理、更新、通知、后台保活、模型默认选择、安全与同步等），也可搜索/安装/启停/卸载插件。安装插件支持本地 zip 路径、HTTP(S) URL 或插件商店 ID。"
+        "控制 HuliCode 软件内的全部设置、当前会话深度思考配置与插件。可列出/读取/修改应用偏好设置（主题外观、终端、语言、日志、网络代理、更新、通知、后台保活、模型默认选择、提供商配置、容器配置、安全与同步等），调整当前聊天会话的思考强度，也可搜索/安装/启停/卸载插件。安装插件支持本地 zip 路径、HTTP(S) URL 或插件商店 ID。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG)
 
     override fun effectiveCapabilities(args: Map<String, JsonElement>): Set<ToolCapability> {
         return when (args["action"]?.jsonPrimitive?.contentOrNull) {
-            "list_settings", "get_setting", "list_plugins", "list_providers", "search_plugins" ->
+            "list_settings", "get_setting", "get_session_reasoning", "list_plugins", "list_providers", "search_plugins" ->
                 setOf(ToolCapability.READ_AGENT_CONFIG, ToolCapability.NETWORK_READ)
             "install_plugin" -> setOf(ToolCapability.MODIFY_AGENT_CONFIG, ToolCapability.NETWORK_WRITE, ToolCapability.NETWORK_READ)
             else -> setOf(ToolCapability.MODIFY_AGENT_CONFIG)
@@ -134,9 +144,10 @@ class AppControlTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_providers=列出模型提供商；set_provider_enabled=启停提供商",
+            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取当前会话思考强度；set_session_reasoning=调整当前会话思考强度；update_provider=修改提供商配置（不含 API Key）；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_providers=列出模型提供商；set_provider_enabled=启停提供商",
             enum = listOf(
                 "list_settings", "get_setting", "set_setting",
+                "get_session_reasoning", "set_session_reasoning", "update_provider",
                 "list_plugins", "search_plugins", "install_plugin",
                 "set_plugin_enabled", "uninstall_plugin",
                 "list_providers", "set_provider_enabled"
@@ -193,7 +204,25 @@ class AppControlTool @Inject constructor(
         "provider_id" to ToolParameter(
             name = "provider_id",
             type = ParameterType.STRING,
-            description = "模型提供商 ID（set_provider_enabled 用）",
+            description = "模型提供商 ID（set_provider_enabled / update_provider 用）",
+            required = false
+        ),
+        "config" to ToolParameter(
+            name = "config",
+            type = ParameterType.STRING,
+            description = "提供商配置 JSON 对象（update_provider 用，如 {"baseUrl":"...","useFullUrl":true}），不含 API Key",
+            required = false
+        ),
+        "session_id" to ToolParameter(
+            name = "session_id",
+            type = ParameterType.STRING,
+            description = "会话 ID（get_session_reasoning / set_session_reasoning 用；省略时作用于当前聊天会话）",
+            required = false
+        ),
+        "effort" to ToolParameter(
+            name = "effort",
+            type = ParameterType.STRING,
+            description = "思考强度（set_session_reasoning 用）：none/minimal/low/medium/high/xhigh/max；none 为关闭深度思考",
             required = false
         )
     )
@@ -206,6 +235,8 @@ class AppControlTool @Inject constructor(
         val action = args["action"]?.jsonPrimitive?.contentOrNull ?: "unknown"
         val detail = when (action) {
             "set_setting" -> "修改设置 ${args["key"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "set_session_reasoning" -> "调整会话思考强度 ${args["effort"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "update_provider" -> "修改提供商配置 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
             "install_plugin" -> "安装插件 ${args["plugin_id"]?.jsonPrimitive?.contentOrNull ?: args["plugin_path"]?.jsonPrimitive?.contentOrNull ?: args["plugin_url"]?.jsonPrimitive?.contentOrNull ?: ""}"
             "set_plugin_enabled" -> "启停插件 ${args["plugin_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
             "uninstall_plugin" -> "卸载插件 ${args["plugin_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
@@ -236,6 +267,9 @@ class AppControlTool @Inject constructor(
                     ToolResult.Success(buildJsonObject { put("key", key); put("value", value) })
                 }
                 "set_setting" -> setSetting(args)
+                "get_session_reasoning" -> getSessionReasoning(args)
+                "set_session_reasoning" -> setSessionReasoning(args)
+                "update_provider" -> updateProvider(args)
                 "list_plugins" -> ToolResult.Success(buildJsonObject { put("plugins", pluginsJson()) })
                 "search_plugins" -> searchPlugins(args)
                 "install_plugin" -> installPlugin(args)
@@ -276,6 +310,11 @@ class AppControlTool @Inject constructor(
         put("general.goalMaxTurns", generalSettings.goalMaxTurnsFlow.first())
         put("general.goalMaxTokens", generalSettings.goalMaxTokensFlow.first())
         put("general.deleteExternalWorkspaceSessions", generalSettings.deleteExternalWorkspaceSessionsSnapshot())
+        put("general.runMessageDeliveryMode", generalSettings.runMessageDeliveryModeSnapshot())
+        put("general.sidebarSessionGroupExpansion", generalSettings.sidebarSessionGroupExpansionFlow.first().joinToString(",") { it.name })
+        put("prompts.disableBuiltin", promptFragmentCatalog.isBuiltinDisabled())
+        put("container.activeProfileId", containerSettings.activeProfileIdFlow.first())
+        put("container.defaultContainerId", containerSettings.defaultContainerIdFlow.first())
 
         put("keepalive.enabled", keepaliveSettings.snapshot())
         put("screenOn.enabled", screenOnSettings.snapshot())
@@ -371,6 +410,15 @@ class AppControlTool @Inject constructor(
             "general.goalmaxturns" -> generalSettings.setGoalMaxTurns(int())
             "general.goalmaxtokens" -> generalSettings.setGoalMaxTokens(int())
             "general.deleteexternalworkspacesessions" -> generalSettings.setDeleteExternalWorkspaceSessions(bool())
+            "general.runmessagedeliverymode" -> generalSettings.setRunMessageDeliveryMode(enumValue<RunMessageDeliveryMode>(value))
+            "general.sidebarsessiongroupexpansion" -> {
+                val groups = value.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    .map { name -> enumValue<SidebarSessionGroupPreference>(name) }.toSet()
+                generalSettings.setSidebarSessionGroupExpansion(groups)
+            }
+            "prompts.disablebuiltin" -> promptFragmentCatalog.setBuiltinDisabled(bool())
+            "container.activeprofileid" -> containerSettings.setActiveProfile(value)
+            "container.defaultcontainerid" -> containerSettings.setDefaultContainerId(value)
 
             "keepalive.enabled" -> keepaliveSettings.setEnabled(bool())
             "screenon.enabled" -> screenOnSettings.setEnabled(bool())
@@ -618,6 +666,85 @@ class AppControlTool @Inject constructor(
         if (pluginManager.plugins.value.none { it.id == id }) return ToolResult.Error("未找到插件：$id")
         val ok = pluginManager.uninstall(id)
         return if (ok) ToolResult.Success(JsonPrimitive("已卸载插件：$id")) else ToolResult.Error("卸载插件失败：$id")
+    }
+
+    private suspend fun resolveSessionId(args: Map<String, JsonElement>): String =
+        args.stringArg("session_id") ?: sessionCoordinator.currentSessionId.value
+            ?: throw IllegalArgumentException("没有当前会话，请先用 session_id 指定")
+
+    private suspend fun getSessionReasoning(args: Map<String, JsonElement>): ToolResult {
+        val sid = resolveSessionId(args)
+        val session = sessionCoordinator.sessionById(sid)
+            ?: return ToolResult.Error("未找到会话：$sid")
+        return ToolResult.Success(buildJsonObject {
+            put("sessionId", session.id)
+            put("effort", session.reasoningEffort.apiValue)
+            put("effortName", session.reasoningEffort.name)
+            put("fastMode", session.fastMode)
+        })
+    }
+
+    private suspend fun setSessionReasoning(args: Map<String, JsonElement>): ToolResult {
+        val sid = resolveSessionId(args)
+        val raw = args.stringArg("effort")
+            ?: return ToolResult.Error("set_session_reasoning 缺少 effort")
+        val effort = ReasoningEffort.entries.firstOrNull {
+            it.name.equals(raw, ignoreCase = true) || it.apiValue.equals(raw, ignoreCase = true)
+        } ?: return ToolResult.Error("无效 effort：$raw，可选：${ReasoningEffort.entries.joinToString { it.apiValue }}")
+        sessionCoordinator.setReasoningEffort(sid, effort)
+        return ToolResult.Success(buildJsonObject {
+            put("sessionId", sid)
+            put("effort", effort.apiValue)
+            put("message", "会话思考强度已设为 ${effort.apiValue}（并同步记忆到该模型默认档位）")
+        })
+    }
+
+    private suspend fun updateProvider(args: Map<String, JsonElement>): ToolResult {
+        val id = args.stringArg("provider_id")
+            ?: return ToolResult.Error("update_provider 缺少 provider_id")
+        val configJson = args.stringArg("config")
+            ?: return ToolResult.Error("update_provider 缺少 config")
+        val obj = runCatching { Json.parseToJsonElement(configJson).jsonObject }
+            .getOrNull() ?: return ToolResult.Error("config 不是合法 JSON 对象")
+        val provider = providerRepository.getProviderById(id)
+            ?: return ToolResult.Error("未找到提供商：$id")
+        fun bool(key: String): Boolean? = obj[key]?.jsonPrimitive?.contentOrNull?.let(::parseBool)
+        fun int(key: String): Int? = obj[key]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        fun string(key: String): String? = obj[key]?.jsonPrimitive?.contentOrNull
+        fun strings(key: String): List<String>? = (obj[key] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }
+        fun stringMap(key: String): Map<String, String>? = (obj[key] as? JsonObject)?.mapValues { it.value.jsonPrimitive.contentOrNull.orEmpty() }
+        val updated = provider.copy(
+            name = string("name") ?: provider.name,
+            type = string("type")?.let { enumValue<ProviderType>(it) } ?: provider.type,
+            baseUrl = string("baseUrl") ?: provider.baseUrl,
+            defaultModel = string("defaultModel") ?: provider.defaultModel,
+            selectedModel = string("selectedModel") ?: provider.selectedModel,
+            models = strings("models") ?: provider.models,
+            isEnabled = bool("isEnabled") ?: provider.isEnabled,
+            multiKeyEnabled = bool("multiKeyEnabled") ?: provider.multiKeyEnabled,
+            keyRotationStrategy = string("keyRotationStrategy")?.let { enumValue(it) } ?: provider.keyRotationStrategy,
+            keyCooldownMinutes = int("keyCooldownMinutes") ?: provider.keyCooldownMinutes,
+            keySwitchStatusCodes = strings("keySwitchStatusCodes")?.mapNotNull { it.toIntOrNull() } ?: provider.keySwitchStatusCodes,
+            maxConcurrentRequests = int("maxConcurrentRequests") ?: provider.maxConcurrentRequests,
+            useFullUrl = bool("useFullUrl") ?: provider.useFullUrl,
+            useResponseApi = bool("useResponseApi") ?: provider.useResponseApi,
+            useResponseWebSocket = bool("useResponseWebSocket") ?: provider.useResponseWebSocket,
+            anthropicCacheBreakpoints = bool("anthropicCacheBreakpoints") ?: provider.anthropicCacheBreakpoints,
+            openaiChatCacheKey = bool("openaiChatCacheKey") ?: provider.openaiChatCacheKey,
+            dashboardScriptPath = string("dashboardScriptPath") ?: provider.dashboardScriptPath,
+            dashboardRefreshInterval = int("dashboardRefreshInterval") ?: provider.dashboardRefreshInterval,
+            customHeaders = stringMap("customHeaders") ?: provider.customHeaders,
+            scriptParams = stringMap("scriptParams") ?: provider.scriptParams,
+            proxyEnabled = bool("proxyEnabled") ?: provider.proxyEnabled,
+            proxyType = string("proxyType")?.let { enumValue<ProxyType>(it) } ?: provider.proxyType,
+            proxyHost = string("proxyHost") ?: provider.proxyHost,
+            proxyPort = int("proxyPort") ?: provider.proxyPort,
+            proxyUsername = string("proxyUsername") ?: provider.proxyUsername,
+            proxyPassword = string("proxyPassword") ?: provider.proxyPassword,
+            apiKey = string("apiKey") ?: provider.apiKey
+        )
+        providerRepository.saveProvider(updated)
+        return ToolResult.Success(JsonPrimitive("提供商 ${updated.name} 配置已更新"))
     }
 
     private suspend fun listProviders(): ToolResult {

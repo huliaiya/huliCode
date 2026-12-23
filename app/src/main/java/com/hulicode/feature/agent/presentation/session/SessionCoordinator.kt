@@ -697,6 +697,10 @@ class SessionCoordinator @Inject constructor(
         }
     }
 
+    /** 按 ID 读取会话（供 appControl 读取/调整思考强度）；不存在返回 null。 */
+    suspend fun sessionById(sessionId: String): ChatSession? =
+        sessionUseCase.getSessionById(sessionId)
+
     suspend fun setReasoningEffort(sessionId: String, effort: ReasoningEffort) {
         sessionUseCase.updateReasoningEffort(sessionId, effort.name)
         // 同步记忆到模型级默认档位，供后续新建会话沿用
