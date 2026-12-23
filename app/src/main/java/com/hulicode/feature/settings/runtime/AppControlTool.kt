@@ -13,6 +13,7 @@ import com.hulicode.feature.agent.data.repository.VisionModelSettingsRepository
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.agent.domain.provider.model.KeyRotationStrategy
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.feature.agent.domain.prompt.PromptFragmentCatalog
 import com.hulicode.feature.agent.presentation.session.SessionCoordinator
@@ -81,6 +82,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -724,7 +726,7 @@ class AppControlTool @Inject constructor(
             models = strings("models") ?: provider.models,
             isEnabled = bool("isEnabled") ?: provider.isEnabled,
             multiKeyEnabled = bool("multiKeyEnabled") ?: provider.multiKeyEnabled,
-            keyRotationStrategy = string("keyRotationStrategy")?.let { enumValue(it) } ?: provider.keyRotationStrategy,
+            keyRotationStrategy = string("keyRotationStrategy")?.let { enumValue<KeyRotationStrategy>(it) } ?: provider.keyRotationStrategy,
             keyCooldownMinutes = int("keyCooldownMinutes") ?: provider.keyCooldownMinutes,
             keySwitchStatusCodes = strings("keySwitchStatusCodes")?.mapNotNull { it.toIntOrNull() } ?: provider.keySwitchStatusCodes,
             maxConcurrentRequests = int("maxConcurrentRequests") ?: provider.maxConcurrentRequests,
