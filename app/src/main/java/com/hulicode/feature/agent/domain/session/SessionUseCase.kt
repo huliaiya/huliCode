@@ -263,6 +263,9 @@ class SessionUseCase @Inject constructor(
         chatSessionRepository.touch(sessionId, timestamp)
     }
 
+    /** 当前选中会话 ID，由 UI 层同步；AI 工具调整默认会话配置时作为兜底目标。 */
+    @Volatile var currentSessionId: String? = null
+
     suspend fun getSessionById(id: String): ChatSession? {
         return chatSessionRepository.getById(id)
     }

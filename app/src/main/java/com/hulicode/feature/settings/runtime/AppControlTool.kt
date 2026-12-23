@@ -3,7 +3,6 @@ package com.hulicode.feature.settings.runtime
 import android.content.Context
 import android.net.Uri
 import com.hulicode.core.util.LogLevel
-import dagger.Lazy
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.feature.agent.data.repository.CompactionModelSettingsRepository
 import com.hulicode.feature.agent.data.repository.DefaultModelSettingsRepository
@@ -17,7 +16,8 @@ import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.KeyRotationStrategy
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.feature.agent.domain.prompt.PromptFragmentCatalog
-import com.hulicode.feature.agent.presentation.session.SessionCoordinator
+import com.hulicode.feature.agent.data.repository.ModelReasoningEffortRepository
+import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.core.net.ProxyType
 import com.hulicode.feature.execution.data.ContainerSettingsRepository
 import com.hulicode.feature.agent.domain.repository.AIProviderRepository
@@ -125,7 +125,8 @@ class AppControlTool @Inject constructor(
     private val pluginIndexClient: PluginIndexClient,
     private val fileAccess: FileAccessProvider,
     private val httpClient: OkHttpClient,
-    private val sessionCoordinator: Lazy<SessionCoordinator>,
+    private val sessionUseCase: SessionUseCase,
+    private val modelReasoningEffortRepository: ModelReasoningEffortRepository,
     private val promptFragmentCatalog: PromptFragmentCatalog,
     private val containerSettings: ContainerSettingsRepository
 ) : AgentTool() {
@@ -674,12 +675,12 @@ class AppControlTool @Inject constructor(
     }
 
     private suspend fun resolveSessionId(args: Map<String, JsonElement>): String =
-        args.stringArg("session_id") ?: sessionCoordinator.get().currentSessionId.value
+        args.stringArg("session_id") ?: sessionUseCase.currentSessionId
             ?: throw IllegalArgumentException("没有当前会话，请先用 session_id 指定")
 
     private suspend fun getSessionReasoning(args: Map<String, JsonElement>): ToolResult {
         val sid = resolveSessionId(args)
-        val session = sessionCoordinator.get().sessionById(sid)
+        val session = sessionUseCase.getSessionById(sid)
             ?: return ToolResult.Error("未找到会话：$sid")
         return ToolResult.Success(buildJsonObject {
             put("sessionId", session.id)
@@ -696,7 +697,11 @@ class AppControlTool @Inject constructor(
         val effort = ReasoningEffort.entries.firstOrNull {
             it.name.equals(raw, ignoreCase = true) || it.apiValue.equals(raw, ignoreCase = true)
         } ?: return ToolResult.Error("无效 effort：$raw，可选：${ReasoningEffort.entries.joinToString { it.apiValue }}")
-        sessionCoordinator.get().setReasoningEffort(sid, effort)
+        sessionUseCase.updateReasoningEffort(sid, effort.name)
+        val session = sessionUseCase.getSessionById(sid)
+        if (!session?.providerId.isNullOrBlank() && !session?.model.isNullOrBlank()) {
+            modelReasoningEffortRepository.set(session.providerId, session.model, effort.name)
+        }
         return ToolResult.Success(buildJsonObject {
             put("sessionId", sid)
             put("effort", effort.apiValue)

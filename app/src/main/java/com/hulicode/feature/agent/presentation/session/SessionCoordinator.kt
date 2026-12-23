@@ -138,6 +138,7 @@ class SessionCoordinator @Inject constructor(
         val previous = _currentSessionId.value
         agentRunManager.setSelectedLocalSession(streamingAssistantOwner, sessionId)
         _currentSessionId.value = sessionId
+        sessionUseCase.currentSessionId = sessionId
         activeSessionStore.set(sessionId)
         if (sessionId != null) observationEvents.sessionSelected(previous, sessionId)
     }
@@ -696,10 +697,6 @@ class SessionCoordinator @Inject constructor(
             )
         }
     }
-
-    /** 按 ID 读取会话（供 appControl 读取/调整思考强度）；不存在返回 null。 */
-    suspend fun sessionById(sessionId: String): ChatSession? =
-        sessionUseCase.getSessionById(sessionId)
 
     suspend fun setReasoningEffort(sessionId: String, effort: ReasoningEffort) {
         sessionUseCase.updateReasoningEffort(sessionId, effort.name)
