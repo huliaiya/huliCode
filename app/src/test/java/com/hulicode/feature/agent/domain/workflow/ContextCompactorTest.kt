@@ -126,6 +126,14 @@ class ContextCompactorTest {
     }
 
     @Test
+    fun trimToTokensKeepsTokenCountWithinBudget() {
+        val text = "汉".repeat(500) + "a".repeat(500)
+        val trimmed = CompactionText.trimToTokens(text, 100)
+        assertTrue(CompactionText.tokens(trimmed) <= 100)
+        assertTrue(trimmed.endsWith("…"))
+    }
+
+    @Test
     fun multipleBlocksFusePreviousSummaryAndRetainLatestGoal() = runTest {
         prepare()
         val requests = mutableListOf<List<AgentMessage>>()

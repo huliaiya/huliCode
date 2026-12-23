@@ -145,8 +145,16 @@ internal fun ProfileEditSheet(
     ) { uri -> if (uri != null) pickedUri = uri.toString() }
     // 远程 SSH 字段
     val initialSsh = (initial?.rootfsSource as? RootfsSource.RemoteSsh)
+    val initialSelectedConn = initialSsh?.connectionId
+        ?.let { id -> sshConnections.firstOrNull { it.id == id } }
+        ?: sshConnections.firstOrNull()
     var selectedConnId by remember { mutableStateOf(initialSsh?.connectionId ?: sshConnections.firstOrNull()?.id ?: "") }
-    var remotePath by remember { mutableStateOf(initialSsh?.remoteWorkspacePath ?: "") }
+    var remotePath by remember {
+        mutableStateOf(
+            initialSsh?.remoteWorkspacePath?.takeIf { it.isNotBlank() }
+                ?: defaultRemoteWorkspacePath(initialSelectedConn)
+        )
+    }
     var connExpanded by remember { mutableStateOf(false) }
 
     AdaptiveModalBottomSheet(
@@ -401,12 +409,12 @@ internal fun ProfileEditSheet(
                                             text = { Text("${conn.name} (${conn.host}:${conn.port})") },
                                             onClick = {
                                                 selectedConnId = conn.id
-                                                if (remotePath.isBlank()) {
-                                                    remotePath = if (conn.host.contains("instabox", ignoreCase = true)) {
-                                                        "/data/home/workspace"
-                                                    } else {
-                                                        DEFAULT_REMOTE_WORKSPACE_ROOT
-                                                    }
+                                                if (
+                                                    remotePath.isBlank() ||
+                                                    remotePath == DEFAULT_REMOTE_WORKSPACE_ROOT ||
+                                                    remotePath == "/data/home/workspace"
+                                                ) {
+                                                    remotePath = defaultRemoteWorkspacePath(conn)
                                                 }
                                                 connExpanded = false
                                             }
@@ -444,7 +452,9 @@ internal fun ProfileEditSheet(
                             .toMap(),
                         pickedUri = pickedUri,
                         selectedConnId = selectedConnId,
-                        remotePath = remotePath,
+                        remotePath = remotePath.ifBlank {
+                            defaultRemoteWorkspacePath(sshConnections.firstOrNull { it.id == selectedConnId })
+                        },
                         runtime = if (useTawcroot) ContainerRuntime.TAWCROOT else ContainerRuntime.PROOT
                     )
                     if (profile != null) {
@@ -524,6 +534,13 @@ private fun buildProfile(
         }
     }
 }
+
+private fun defaultRemoteWorkspacePath(connection: RemoteConnection?): String =
+    if (connection?.host?.contains("instabox", ignoreCase = true) == true) {
+        "/data/home/workspace"
+    } else {
+        DEFAULT_REMOTE_WORKSPACE_ROOT
+    }
 
 /** 保存按钮可用条件：本地镜像需选了文件（编辑内置时保持内置也可保存），远程 SSH 需选了通道。 */
 private fun canConfirm(

@@ -186,10 +186,17 @@ class RemoteSshConnection @Inject constructor(
                 // 查远程真实 home（root 是 /root，普通用户是 /home/xxx），供文件工具展开 ~
                 runCatching {
                     val s = client.startSession()
-                    val cmd = s.exec("echo \$HOME")
-                    remoteHome = java.io.BufferedReader(java.io.InputStreamReader(cmd.inputStream))
-                        .readText().trim().ifEmpty { null }
-                    s.close()
+                    try {
+                        val cmd = s.exec("printf '%s' \"\$HOME\"")
+                        // 部分网关可能在 exec 输出前附带 banner/MOTD；取最后一个绝对路径行，避免把多行输出当成 home。
+                        remoteHome = java.io.BufferedReader(java.io.InputStreamReader(cmd.inputStream))
+                            .readText()
+                            .lineSequence()
+                            .map { it.trim() }
+                            .lastOrNull { it.startsWith("/") }
+                    } finally {
+                        runCatching { s.close() }
+                    }
                 }
                 // 注册 transport 断开监听：连接断开时即时推状态，不等 supervisor 轮询
                 client.transport.setDisconnectListener { reason, info ->

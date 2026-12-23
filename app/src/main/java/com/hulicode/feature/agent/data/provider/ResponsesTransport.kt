@@ -12,6 +12,9 @@ import com.hulicode.feature.agent.domain.provider.ReasoningLearning
 import com.hulicode.feature.agent.domain.provider.StreamApiException
 import com.hulicode.feature.agent.domain.provider.currentKeyId
 import com.hulicode.feature.agent.domain.provider.enrichWithHttpErrorBody
+import com.hulicode.feature.agent.domain.provider.errorCodeText
+import com.hulicode.feature.agent.domain.provider.errorMessageText
+import com.hulicode.feature.agent.domain.provider.errorTypeText
 import com.hulicode.feature.agent.domain.provider.launchStreamIdleWatchdog
 import com.hulicode.feature.agent.domain.provider.retryDelayMillis
 import com.hulicode.feature.agent.domain.provider.isRetriableConversationError
@@ -214,8 +217,8 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponses(
                             if (data == "[DONE]") break
                             val obj = runCatching { JsonParser.parseString(data).asJsonObject }.getOrNull() ?: continue
                             obj.get("error")?.takeIf { it.isJsonObject }?.asJsonObject?.let { errObj ->
-                                val code = errObj.get("code")?.takeIf { !it.isJsonNull }?.asString
-                                val msg = errObj.get("message")?.takeIf { !it.isJsonNull }?.asString ?: "未知错误"
+                                val code = errObj.errorCodeText() ?: errObj.errorTypeText()
+                                val msg = errObj.errorMessageText() ?: "未知错误"
                                 throw StreamApiException(code, msg)
                             }
                             // 单个事件的字段类型异常不应废掉整条流，只跳过该事件；

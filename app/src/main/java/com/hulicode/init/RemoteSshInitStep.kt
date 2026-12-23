@@ -31,6 +31,7 @@ class RemoteSshInitStep(private val appScope: CoroutineScope) : AppInitStep {
         // 仅内置远程 SSH 后端需要监督 SSH 连接并在连接后同步内置文档与 assets；
         // 其余后端（本地 PRoot 或插件执行后端）停掉 SSH 监督并断开残留连接。
         appScope.launch {
+            BouncyCastleInitStep.awaitReady()
             combine(
                 app.activeRemoteConnectionResolver.activeConfigFlow,
                 app.executionBackendRegistry.activeBackend.map {

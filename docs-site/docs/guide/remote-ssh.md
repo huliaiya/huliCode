@@ -122,6 +122,6 @@ MCP 服务器例外：HTTP 类型由 App 直接连接；stdio 类型运行在「
 
 1. 在 InstaBox Dashboard 的机器详情里创建 SSH token，复制 `ssh -p 2222 ibssh_...@ssh.instabox.sh` 整行命令。
 2. 打开「设置 → 运行环境 → 远程服务器」，新建连接，在「InstaBox SSH 命令」里粘贴整行命令，会自动填入主机、端口和 token，并选择 `InstaBox Token` 认证。
-3. 保存后在「容器与镜像」里新建远程 SSH 容器，选择该连接；InstaBox 的远程工作区路径默认填入 `/data/home/workspace`。
+3. 保存后在「容器与镜像」里新建远程 SSH 容器，选择该连接；InstaBox 的远程工作区路径默认填入 `/data/home/workspace`，首次连接后会自动创建该目录和默认工作区。即使之前保存过旧的默认路径，也会自动纠正为 InstaBox 的持久化目录。
 
 InstaBox token 使用 SSH `none` 认证，token 本身作为 SSH 用户名；token 过期后需要在 Dashboard 重新生成并更新连接。

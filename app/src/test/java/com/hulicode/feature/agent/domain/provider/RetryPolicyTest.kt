@@ -251,6 +251,16 @@ class RetryPolicyTest {
     private fun httpError(code: Int): HttpException =
         HttpException(Response.error<Any>(code, "{}".toResponseBody(null)))
 
+    private fun rawHttpError(code: Int): HttpException {
+        val raw = okhttp3.Response.Builder()
+            .request(okhttp3.Request.Builder().url("https://example.com/").build())
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(code)
+            .message("Unexpected")
+            .build()
+        return HttpException(Response.error<Any>("{}".toResponseBody(null), raw))
+    }
+
     /** 带 `Retry-After` 头的 429，用于验证服务端指定的等待优先于指数退避。 */
     private fun httpErrorWithRetryAfter(retryAfter: String): HttpException {
         val raw = okhttp3.Response.Builder()
@@ -345,6 +355,14 @@ class RetryPolicyTest {
         assertEquals(RetryErrorKind.CONNECTION_RESET, IOException("Connection reset by peer").toRetryErrorInfo().kind)
         assertEquals(RetryErrorKind.CONNECTION_RESET, IOException("unexpected end of stream").toRetryErrorInfo().kind)
         assertEquals(RetryErrorKind.NETWORK, IOException("SSE 流被中断").toRetryErrorInfo().kind)
+    }
+
+    @Test
+    fun nonstandard_http_status_maps_to_network_retry() {
+        val info = rawHttpError(120).toRetryErrorInfo()
+        assertEquals(RetryErrorKind.NETWORK, info.kind)
+        assertEquals(120, info.statusCode)
+        assertEquals(true, isRetriableNetworkError(rawHttpError(120)))
     }
 
     @Test

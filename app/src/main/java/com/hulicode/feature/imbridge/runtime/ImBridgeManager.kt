@@ -80,6 +80,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -120,7 +121,11 @@ class ImBridgeManager @Inject constructor(
     private val groupChatRepository: GroupChatRepository,
     private val groupChatCoordinator: Lazy<GroupChatCoordinator>
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e ->
+            FileLogger.e(TAG, "桥接后台任务未捕获异常", e)
+        }
+    )
     private val httpClient: OkHttpClient = buildImBridgeClient()
     private val qqBindClient = QqBindClient(httpClient)
 
@@ -390,7 +395,7 @@ class ImBridgeManager @Inject constructor(
             appSecret = secret,
             client = httpClient,
             onStatus = { state, detail -> onChannelStatus(account.id, state, detail) },
-            onMessage = { message -> scope.launch { handleInboundMessage(account.id, message) } }
+            onMessage = { message -> launchInbound(account.id, message) }
         )
         qqChannels[account.id] = channel
         updateRuntime(account.id) {
@@ -411,7 +416,7 @@ class ImBridgeManager @Inject constructor(
             credential = credential,
             client = httpClient,
             onStatus = { state, detail -> onChannelStatus(account.id, state, detail) },
-            onMessage = { message -> scope.launch { handleInboundMessage(account.id, message) } },
+            onMessage = { message -> launchInbound(account.id, message) },
             onCredentialExpired = {
                 scope.launch { onWeixinCredentialExpired(account.id) }
             }
@@ -768,6 +773,23 @@ class ImBridgeManager @Inject constructor(
     }
 
     // ── 入站消息处理 ──────────────────────────────────────────────────────
+
+    private fun launchInbound(accountId: String, message: IncomingMessage) {
+        scope.launch {
+            try {
+                handleInboundMessage(accountId, message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FileLogger.w(TAG, "桥接入站消息处理失败", e)
+                runCatching {
+                    updateRuntime(accountId) {
+                        it.copy(error = (e.message ?: "处理消息失败").take(300))
+                    }
+                }
+            }
+        }
+    }
 
     private suspend fun handleInboundMessage(accountId: String, message: IncomingMessage) {
         val account = config.accounts.firstOrNull { it.id == accountId } ?: return

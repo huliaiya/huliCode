@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.TimeUnit
 
 /** 远程 SSH 后端的工作区访问：目录位于 `remoteWorkspacePath` 下，通过 exec 操作。 */
 internal class RemoteSshWorkspaceAccess(
@@ -160,17 +161,53 @@ internal class RemoteSshWorkspaceAccess(
             }
         }
 
-    /** 同步执行远程命令并返回退出码。 */
+    /** 同步执行远程命令并返回退出码。
+     *
+     * 不依赖 channel EOF 后立即读取 exitStatus：部分网关（如 InstaBox）的 exit-status
+     * 可能晚于 EOF 到达，关闭 session 过早会拿到 null。这里追加退出码标记并等待命令
+     * 结束，优先使用标记值，兼容没有转发 exit-status 的 SSH 服务端。
+     */
     private suspend fun execRemoteExit(command: String): Int =
         withContext(Dispatchers.IO) {
-            val session = remoteSshConnection.startExecSession(command)
-            try {
-                java.io.BufferedReader(java.io.InputStreamReader(session.inputStream)).readText()
-                runCatching { session.close() }
-                session.exitStatus ?: -1
+            val marker = "__HULICODE_EXIT__"
+            val wrapped = "$command; __hulicode_rc=\$?; printf '\\n${marker}%s\\n' \"\$__hulicode_rc\""
+            val session = try {
+                remoteSshConnection.startExecSession(wrapped)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                runCatching { session.close() }
+                return@withContext -1
+            }
+            try {
+                val stdout = StringBuffer()
+                val stderr = StringBuffer()
+                val stdoutReader = Thread {
+                    runCatching {
+                        session.inputStream.bufferedReader().use { stdout.append(it.readText()) }
+                    }
+                }.apply { isDaemon = true; start() }
+                val stderrReader = Thread {
+                    runCatching {
+                        session.errorStream.bufferedReader().use { stderr.append(it.readText()) }
+                    }
+                }.apply { isDaemon = true; start() }
+                runCatching { session.join(10_000, TimeUnit.MILLISECONDS) }
+                stdoutReader.join(2_000)
+                stderrReader.join(2_000)
+                val output = stdout.toString()
+                val markedExit = Regex("${Regex.escape(marker)}(\\d+)")
+                    .findAll(output)
+                    .lastOrNull()
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.toIntOrNull()
+                markedExit ?: session.exitStatus ?: -1
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 -1
+            } finally {
+                runCatching { session.close() }
             }
         }
 

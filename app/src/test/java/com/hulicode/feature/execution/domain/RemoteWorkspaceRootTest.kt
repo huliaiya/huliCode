@@ -32,4 +32,20 @@ class RemoteWorkspacePathNormalizationTest {
         // 用户名不匹配时不误判为用户自己的默认值
         assertEquals("/home/dev/workspace", normalizeRemoteWorkspacePath("/home/dev/workspace", "root"))
     }
+
+    @Test
+    fun instabox_default_uses_persistent_workspace_path() {
+        assertEquals(
+            "/data/home/workspace",
+            normalizeRemoteWorkspacePath(null, "instabox", "ssh.instabox.sh")
+        )
+        assertEquals(
+            "/data/home/workspace",
+            normalizeRemoteWorkspacePath(DEFAULT_REMOTE_WORKSPACE_ROOT, "instabox", "ssh.instabox.sh")
+        )
+        assertEquals(
+            "/data/projects",
+            normalizeRemoteWorkspacePath("/data/projects", "instabox", "ssh.instabox.sh")
+        )
+    }
 }

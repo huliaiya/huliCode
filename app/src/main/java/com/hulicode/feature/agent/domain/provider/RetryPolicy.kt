@@ -282,10 +282,11 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
         return true
     }
 
-    // HTTP 状态码感知：408/5xx 视为瞬时故障可重试；429 归多 Key 切换
+    // HTTP 状态码感知：408/5xx 视为瞬时故障可重试；429 归多 Key 切换；
+    // 1xx 或非 2xx-5xx 的非标准状态码（如代理网关返回 120）也按链路异常重试。
     if (t is HttpException) {
         val code = t.code()
-        return code == 408 || code >= 500
+        return code == 408 || code >= 500 || isNonStandardHttpStatus(code)
     }
 
     val message = t.message?.lowercase() ?: t.toString().lowercase()
@@ -369,6 +370,7 @@ fun Throwable.toRetryErrorInfo(): RetryErrorInfo = when {
         code() == 429 -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT, code())
         code() == 503 -> RetryErrorInfo(RetryErrorKind.SERVER_OVERLOADED, code())
         code() >= 500 -> RetryErrorInfo(RetryErrorKind.SERVER_ERROR, code())
+        isNonStandardHttpStatus(code()) -> RetryErrorInfo(RetryErrorKind.NETWORK, code())
         else -> RetryErrorInfo(RetryErrorKind.UNKNOWN, code())
     }
     this is StreamApiException -> when (code?.lowercase()) {
@@ -407,6 +409,9 @@ private fun isConnectionReset(e: IOException): Boolean {
     val message = e.message?.lowercase() ?: return false
     return RESET_MESSAGES.any { message.contains(it) }
 }
+
+private fun isNonStandardHttpStatus(code: Int): Boolean =
+    code in 100..199 || code !in 200..599
 
 /**
  * 从 [HttpException] 的响应头中解析 `Retry-After`，返回等待毫秒数。

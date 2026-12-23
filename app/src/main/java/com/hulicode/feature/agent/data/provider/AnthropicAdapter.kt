@@ -34,6 +34,9 @@ import com.hulicode.feature.agent.domain.provider.StreamBudget
 import com.hulicode.feature.agent.domain.provider.asThinkingSignatureInvalid
 import com.hulicode.feature.agent.domain.provider.currentKeyId
 import com.hulicode.feature.agent.domain.provider.enrichWithHttpErrorBody
+import com.hulicode.feature.agent.domain.provider.errorCodeText
+import com.hulicode.feature.agent.domain.provider.errorMessageText
+import com.hulicode.feature.agent.domain.provider.errorTypeText
 import com.hulicode.feature.agent.domain.provider.joinUrl
 import com.hulicode.feature.agent.domain.provider.launchStreamIdleWatchdog
 import com.hulicode.feature.agent.domain.provider.resolveCustomHeaders
@@ -332,8 +335,8 @@ class AnthropicAdapter @Inject constructor(
                             when (obj.get("type")?.asString) {
                                 "error" -> {
                                     val errObj = obj.getAsJsonObject("error")
-                                    val code = errObj?.get("type")?.takeIf { !it.isJsonNull }?.asString
-                                    val msg = errObj?.get("message")?.takeIf { !it.isJsonNull }?.asString ?: "未知错误"
+                                    val code = errObj?.errorTypeText() ?: errObj?.errorCodeText()
+                                    val msg = errObj?.errorMessageText() ?: "未知错误"
                                     throw StreamApiException(code, msg)
                                 }
                                 "message_start" -> {

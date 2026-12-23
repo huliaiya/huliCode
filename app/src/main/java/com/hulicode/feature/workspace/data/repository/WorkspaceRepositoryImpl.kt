@@ -416,7 +416,11 @@ class WorkspaceRepositoryImpl internal constructor(
     private suspend fun refreshAndRestore(operation: BackendOperation) {
         val backend = operation.backend
         checkCurrent(operation)
-        if (isBuiltinRemoteSsh(backend)) ensureRemoteWorkspaceRoot(operation)
+        val remoteRootReady = if (isBuiltinRemoteSsh(backend)) {
+            ensureRemoteWorkspaceRoot(operation)
+        } else {
+            true
+        }
         refreshWorkspaces(operation)
 
         if (_workspaces.value.none { it.available }) {
@@ -427,7 +431,7 @@ class WorkspaceRepositoryImpl internal constructor(
                 WorkspaceDiscoveryMode.SCAN, WorkspaceDiscoveryMode.HYBRID -> {
                     when {
                         isBuiltinLocal(backend) -> createLocalFallbackWorkspace(operation)
-                        isBuiltinRemoteSsh(backend) -> {
+                        isBuiltinRemoteSsh(backend) -> if (remoteRootReady) {
                             val fallbackName = uniqueName(DEFAULT_WORKSPACE, _workspaces.value.map { it.name }.toSet())
                             checkCurrent(operation)
                             val created = createWorkspace(operation, fallbackName)

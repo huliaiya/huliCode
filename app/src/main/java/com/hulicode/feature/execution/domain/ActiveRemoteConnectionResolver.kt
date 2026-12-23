@@ -61,7 +61,7 @@ class ActiveRemoteConnectionResolver @Inject constructor(
             port = conn.port,
             username = conn.username,
             auth = auth,
-            remoteWorkspacePath = normalizeRemoteWorkspacePath(ssh.remoteWorkspacePath, conn.username)
+            remoteWorkspacePath = normalizeRemoteWorkspacePath(ssh.remoteWorkspacePath, conn.username, conn.host)
         )
     }
 }

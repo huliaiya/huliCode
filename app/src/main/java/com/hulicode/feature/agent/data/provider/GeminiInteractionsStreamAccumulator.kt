@@ -10,6 +10,9 @@ import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.provider.AIResponse
 import com.hulicode.feature.agent.domain.provider.StreamApiException
 import com.hulicode.feature.agent.domain.provider.StreamBudget
+import com.hulicode.feature.agent.domain.provider.errorCodeText
+import com.hulicode.feature.agent.domain.provider.errorMessageText
+import com.hulicode.feature.agent.domain.provider.errorTypeText
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -272,8 +275,8 @@ internal class GeminiInteractionsStreamAccumulator {
                 terminated = true
                 val error = event.obj("error")
                 throw StreamApiException(
-                    code = error?.str("code"),
-                    message = error?.str("message") ?: "Interactions 流返回 error 事件"
+                    code = error?.errorCodeText() ?: error?.errorTypeText(),
+                    message = error?.errorMessageText() ?: "Interactions 流返回 error 事件"
                 )
             }
 

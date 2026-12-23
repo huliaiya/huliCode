@@ -8,6 +8,9 @@ import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.provider.AIResponse
 import com.hulicode.feature.agent.domain.provider.StreamApiException
 import com.hulicode.feature.agent.domain.provider.StreamBudget
+import com.hulicode.feature.agent.domain.provider.errorCodeText
+import com.hulicode.feature.agent.domain.provider.errorMessageText
+import com.hulicode.feature.agent.domain.provider.errorTypeText
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 
@@ -270,8 +273,8 @@ internal class ResponsesStreamAccumulator {
                 absorbFinalResponse(response)
                 val error = response?.obj("error") ?: event.obj("error")
                 throw StreamApiException(
-                    code = error?.str("code"),
-                    message = error?.str("message") ?: "Responses 流以 response.failed 结束"
+                    code = error?.errorCodeText() ?: error?.errorTypeText(),
+                    message = error?.errorMessageText() ?: "Responses 流以 response.failed 结束"
                 )
             }
 
@@ -279,8 +282,8 @@ internal class ResponsesStreamAccumulator {
             ResponsesEvent.ERROR, ResponsesEvent.RESPONSE_ERROR -> {
                 val error = event.obj("error")
                 throw StreamApiException(
-                    code = event.str("code") ?: error?.str("code"),
-                    message = event.str("message") ?: error?.str("message") ?: "Responses 流返回 error 事件"
+                    code = event.errorCodeText() ?: event.errorTypeText() ?: error?.errorCodeText() ?: error?.errorTypeText(),
+                    message = event.errorMessageText() ?: error?.errorMessageText() ?: "Responses 流返回 error 事件"
                 )
             }
         }

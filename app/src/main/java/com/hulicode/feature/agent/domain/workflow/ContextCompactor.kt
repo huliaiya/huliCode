@@ -135,6 +135,7 @@ class ContextCompactor @Inject constructor(
         } else currentTokens
         onEvent(AgentEvent.CompactionStarted(currentTokens))
         val originalOutputLimit = aiProvider.maxOutputTokens
+        val fallbackProvider = windowProvider?.takeIf { it !== aiProvider }
         val markerTimestamp = if (sessionId != null) messagePersistenceUseCase.nextTimestamp() else null
         val summaryTimestamp = if (sessionId != null) messagePersistenceUseCase.nextTimestamp() else null
         try {
@@ -143,7 +144,10 @@ class ContextCompactor @Inject constructor(
             if (expectedHistory != null) {
                 val summaryIds = expectedHistory.filter { it.isContextSummary }.mapTo(HashSet()) { it.id }
                 val lastPersisted = messages.indexOfLast { it.id in persistedIds }
-                check(lastPersisted >= 0) { "Retained history has no persisted timestamp anchor" }
+                if (lastPersisted < 0) {
+                    FileLogger.i(TAG, "保留历史没有持久化时间锚点，跳过压缩")
+                    return unchanged
+                }
                 // 回放可能为没有持久化标记的旧摘要补一个虚拟标记，它随摘要一起被覆盖。
                 val firstTransient = messages.indices.firstOrNull { index ->
                     val message = messages[index]
@@ -154,15 +158,22 @@ class ContextCompactor @Inject constructor(
                 val latestSafeSplit = minOf(firstTransient ?: lastPersisted, lastPersisted)
                 if (splitIndex > latestSafeSplit) splitIndex = CompactionText.adjustSplitIndex(messages, latestSafeSplit)
             }
-            check(splitIndex > 0) { "No compressible history before the retained tool unit" }
+            if (splitIndex <= 0) {
+                FileLogger.i(TAG, "没有可压缩的历史，跳过压缩")
+                return unchanged
+            }
             val head = messages.take(splitIndex)
             val tail = messages.drop(splitIndex)
             val material = removeCompactionPairs(head)
-            check(material.isNotEmpty()) { "No new history to summarize" }
+            if (material.isEmpty()) {
+                FileLogger.i(TAG, "没有新的历史可摘要，跳过压缩")
+                return unchanged
+            }
             // 保留部分本身就放不进预算时，摘要再短也无济于事：先于摘要调用失败，省掉整串白跑的请求。
             val retainedTokens = ContextTokenEstimator.estimate(systemPrompt, tail, tools)
-            check(retainedTokens < inputBudget) {
-                "Retained history and tool definitions already exceed the main model input budget"
+            if (retainedTokens >= inputBudget) {
+                FileLogger.i(TAG, "保留部分 $retainedTokens tokens 已达输入预算 $inputBudget，跳过压缩")
+                return unchanged
             }
             if (!force && currentTokens < inputBudget && retainedTokens >= threshold) return unchanged
 
@@ -175,47 +186,93 @@ class ContextCompactor @Inject constructor(
                     if (sameModel) raw.limitContextTo(contextLimitHint) else raw
                 }
             val summaryContext = summaryMetadata.contextTokens.takeIf { it > 0 } ?: ModelContextPolicy.DEFAULT_CONTEXT_TOKENS
+            // tailTokens 已包含 systemPrompt 与工具定义，因此这里就是摘要可占用的主模型预算。
+            val summaryRoom = (inputBudget - tailTokens - 64).coerceAtLeast(0)
             val outputLimit = minOf(
                 4_096,
                 originalOutputLimit?.takeIf { it > 0 } ?: 4_096,
                 summaryMetadata.outputTokens?.takeIf { it > 0 } ?: 4_096,
-                ModelContextPolicy.outputReserveTokens(summaryMetadata)
+                ModelContextPolicy.outputReserveTokens(summaryMetadata),
+                (summaryContext / 2).coerceAtLeast(1),
+                summaryRoom.coerceAtLeast(1)
             )
             aiProvider.maxOutputTokens = outputLimit
-            val summaryBudget = minOf(ModelContextPolicy.effectiveInputBudget(summaryMetadata), summaryContext - outputLimit)
+            // 摘要请求也要能容纳在聊天主模型的预算里，避免专用压缩模型窗口更大时
+            // 生成一份主模型放不下的摘要，最终白跑一轮。
+            val summaryBudget = minOf(
+                ModelContextPolicy.effectiveInputBudget(summaryMetadata),
+                summaryContext - outputLimit,
+                inputBudget
+            ).coerceAtLeast(1)
             val prompt = withContext(Dispatchers.IO) {
                 systemPromptProvider.resolvePrompt("agent/compact-summary.md").replace(LEADING_COMMENT, "")
             }
             var summary = extractPreviousSummary(head)
+            val basePrompt = prompt.replace("{{INSTRUCTION}}", buildSummaryInstruction(null))
+            val baseOverhead = CompactionText.tokens(SUMMARY_SYSTEM) + CompactionText.tokens(basePrompt) + 64
+            val previousBudget = (summaryBudget - baseOverhead - 64).coerceAtLeast(0)
+            if (summary != null) {
+                summary = if (previousBudget > 0) {
+                    CompactionText.trimToTokens(summary, previousBudget).takeIf { it.isNotBlank() }
+                } else null
+            }
             val cursor = CompactionText.Cursor(CompactionText.units(material))
             var block = 0
             while (!cursor.finished) {
-                check(block < MAX_SUMMARY_BLOCKS) { "History exceeds the $MAX_SUMMARY_BLOCKS summary block limit" }
-                val instruction = prompt.replace("{{INSTRUCTION}}", buildSummaryInstruction(summary))
-                val overhead = CompactionText.tokens(SUMMARY_SYSTEM) + CompactionText.tokens(instruction) + 64
+                if (block >= MAX_SUMMARY_BLOCKS) {
+                    FileLogger.i(TAG, "历史超过 $MAX_SUMMARY_BLOCKS 个摘要分块上限，保留原历史")
+                    return unchanged
+                }
+                var instruction = prompt.replace("{{INSTRUCTION}}", buildSummaryInstruction(summary))
+                var overhead = CompactionText.tokens(SUMMARY_SYSTEM) + CompactionText.tokens(instruction) + 64
+                if (overhead >= summaryBudget && !summary.isNullOrBlank()) {
+                    summary = CompactionText.trimToTokens(summary, (summaryBudget - baseOverhead - 64).coerceAtLeast(0))
+                        .takeIf { it.isNotBlank() }
+                    instruction = prompt.replace("{{INSTRUCTION}}", buildSummaryInstruction(summary))
+                    overhead = CompactionText.tokens(SUMMARY_SYSTEM) + CompactionText.tokens(instruction) + 64
+                }
                 val available = ((summaryBudget - overhead) * ModelContextPolicy.COMPACTION_BUDGET_RATIO).toInt()
-                check(available > 0) { "Summary instructions and previous summary exceed the input budget" }
+                if (available <= 0) {
+                    FileLogger.i(TAG, "摘要指令与上一份摘要已超过压缩模型预算，保留原历史")
+                    return unchanged
+                }
                 val chunk = cursor.next(available)
                 val request = listOf(AgentMessage.UserMessage(content = instruction + "\n\n<history-material block=\"${++block}\">\n" + chunk + "\n</history-material>"))
-                check(CompactionText.estimateRequest(SUMMARY_SYSTEM, emptyList(), request) <= summaryBudget) { "Summary block exceeds the input budget" }
-                summary = summarize(aiProvider, sessionId, request, persistence)
+                if (CompactionText.estimateRequest(SUMMARY_SYSTEM, emptyList(), request) > summaryBudget) {
+                    FileLogger.i(TAG, "摘要分块超过压缩模型预算，保留原历史")
+                    return unchanged
+                }
+                summary = summarize(aiProvider, sessionId, request, persistence, fallbackProvider, outputLimit)
             }
             check(!summary.isNullOrBlank()) { "Summary is empty" }
             val markerId = UUID.randomUUID().toString()
             val summaryId = UUID.randomUUID().toString()
-            val compacted = listOf(
+            var storedSummary = summary
+            var compacted = listOf(
                 AgentMessage.UserMessage(id = markerId, content = CONTEXT_COMPACTION_MARKER),
-                AgentMessage.AssistantMessage(id = summaryId, content = summary)
+                AgentMessage.AssistantMessage(id = summaryId, content = storedSummary)
             ) + tail
-            val compactedTokens = ContextTokenEstimator.estimate(systemPrompt, compacted, tools)
+            var compactedTokens = ContextTokenEstimator.estimate(systemPrompt, compacted, tools)
+            if (compactedTokens > inputBudget && summaryRoom > 0) {
+                val trimmed = CompactionText.trimToTokens(storedSummary, summaryRoom)
+                if (trimmed.isNotBlank() && trimmed != storedSummary) {
+                    storedSummary = trimmed
+                    compacted = listOf(
+                        AgentMessage.UserMessage(id = markerId, content = CONTEXT_COMPACTION_MARKER),
+                        AgentMessage.AssistantMessage(id = summaryId, content = storedSummary)
+                    ) + tail
+                    compactedTokens = ContextTokenEstimator.estimate(systemPrompt, compacted, tools)
+                }
+            }
             // 摘要由模型生成，长度不受控：短历史里摘要可能比被替换的原消息更长，压缩没有收益。
             // 这不是失败，只是不该落库，静默保留原历史。
             if (compactedTokens >= estimatedTokens) {
                 FileLogger.i(TAG, "压缩未缩减 token（$estimatedTokens → $compactedTokens），保留原历史")
                 return unchanged
             }
-            check(compactedTokens <= inputBudget) {
-                "Summary and retained history do not fit the main model input budget"
+            if (compactedTokens > inputBudget) {
+                FileLogger.i(TAG, "压缩后仍超过输入预算（$compactedTokens > $inputBudget），保留原历史")
+                return unchanged
             }
             if (sessionId != null) {
                 currentCoroutineContext().ensureActive()
@@ -226,14 +283,14 @@ class ContextCompactor @Inject constructor(
                         AgentMessageRecord(id = markerId, sessionId = sessionId, role = MessageRole.USER,
                             content = CONTEXT_COMPACTION_MARKER, timestamp = requireNotNull(markerTimestamp), isCompactionMarker = true),
                         AgentMessageRecord(id = summaryId, sessionId = sessionId, role = MessageRole.ASSISTANT,
-                            content = summary, timestamp = requireNotNull(summaryTimestamp), isContextSummary = true)
+                            content = storedSummary, timestamp = requireNotNull(summaryTimestamp), isContextSummary = true)
                     ),
                     summaryId = summaryId,
                     expectedHistory = requireNotNull(expectedHistory)
                 )
                 messagePersistenceUseCase.invalidateHistory(sessionId)
             } else if (persistence != null) {
-                persistence.publishTransientInstruction(summaryId, summary)
+                persistence.publishTransientInstruction(summaryId, storedSummary)
             }
             FileLogger.i(TAG, "上下文压缩完成：$block 块，$estimatedTokens → $compactedTokens tokens")
             return CompactionResult(compacted, compacted = true)
@@ -250,6 +307,31 @@ class ContextCompactor @Inject constructor(
     }
 
     private suspend fun summarize(
+        provider: AIProvider,
+        sessionId: String?,
+        messages: List<AgentMessage>,
+        persistence: TurnPersistence?,
+        fallbackProvider: AIProvider? = null,
+        outputLimit: Int? = null
+    ): String {
+        return try {
+            summarizeOnce(provider, sessionId, messages, persistence)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (fallbackProvider == null || fallbackProvider === provider) throw e
+            FileLogger.w(TAG, "压缩模型调用失败，回退主聊天模型: ${e.message ?: e.javaClass.simpleName}")
+            val fallbackOriginal = fallbackProvider.maxOutputTokens
+            if (outputLimit != null && outputLimit > 0) fallbackProvider.maxOutputTokens = outputLimit
+            try {
+                summarizeOnce(fallbackProvider, sessionId, messages, persistence)
+            } finally {
+                fallbackProvider.maxOutputTokens = fallbackOriginal
+            }
+        }
+    }
+
+    private suspend fun summarizeOnce(
         provider: AIProvider,
         sessionId: String?,
         messages: List<AgentMessage>,
@@ -357,6 +439,21 @@ internal object CompactionText {
     private val dataUrl = Regex("data:(?:image|audio|video)/[^\\s;,]+;base64,[A-Za-z0-9+/=\\r\\n]+")
     fun tokens(text: String): Int =
         ModelContextPolicy.estimateTextTokens(text, ModelContextPolicy.COMPACTION_CHARS_PER_TOKEN)
+
+    /** 按保守估算截断文本，保证返回内容不超过 [maxTokens]；用于摘要超出主模型预算时收口。 */
+    fun trimToTokens(text: String, maxTokens: Int): String {
+        if (maxTokens <= 0) return ""
+        if (tokens(text) <= maxTokens) return text
+        val suffix = "…"
+        var low = 0
+        var high = text.length
+        while (low < high) {
+            val mid = (low + high + 1) / 2
+            if (tokens(text.substring(0, mid) + suffix) <= maxTokens) low = mid else high = mid - 1
+        }
+        if (low == 0) return ""
+        return text.substring(0, low).trimEnd() + suffix
+    }
 
     private fun stripMedia(element: JsonElement): JsonElement = when (element) {
         is JsonObject -> JsonObject(element.filterKeys { it !in setOf("images", "base64Data") }.mapValues { stripMedia(it.value) })

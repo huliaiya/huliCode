@@ -20,6 +20,9 @@ import com.hulicode.feature.agent.domain.provider.StreamApiException
 import com.hulicode.feature.agent.domain.provider.StreamBudget
 import com.hulicode.feature.agent.domain.provider.currentKeyId
 import com.hulicode.feature.agent.domain.provider.enrichWithHttpErrorBody
+import com.hulicode.feature.agent.domain.provider.errorCodeText
+import com.hulicode.feature.agent.domain.provider.errorMessageText
+import com.hulicode.feature.agent.domain.provider.errorTypeText
 import com.hulicode.feature.agent.domain.provider.joinUrl
 import com.hulicode.feature.agent.domain.provider.launchStreamIdleWatchdog
 import com.hulicode.feature.agent.domain.provider.resolveCustomHeaders
@@ -377,8 +380,8 @@ class OpenAIAdapter @Inject constructor(
                         if (data == "[DONE]") break
                         val obj = runCatching { JsonParser.parseString(data).asJsonObject }.getOrNull() ?: continue
                         obj.get("error")?.takeIf { it.isJsonObject }?.asJsonObject?.let { errObj ->
-                            val code = errObj.get("code")?.takeIf { !it.isJsonNull }?.asString
-                            val msg = errObj.get("message")?.takeIf { !it.isJsonNull }?.asString ?: "未知错误"
+                            val code = errObj.errorCodeText() ?: errObj.errorTypeText()
+                            val msg = errObj.errorMessageText() ?: "未知错误"
                             throw StreamApiException(code, msg)
                         }
                         // 单行 SSE 解析：不同上游/模型的字段类型偶有出入（如把对象写成数组、把字符串写成对象），

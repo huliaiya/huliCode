@@ -1,6 +1,8 @@
 package com.hulicode.feature.agent.domain.provider
 
 import com.hulicode.core.util.UpstreamErrorBodyCarrier
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import retrofit2.HttpException
 
@@ -30,7 +32,12 @@ fun Throwable.enrichWithHttpErrorBody(): Throwable {
     val raw = extractRawErrorBody()
     val detail = extractHttpErrorDetail(raw)
     val composed = if (detail.isBlank()) {
-        message() ?: "HTTP ${code()}"
+        val base = message() ?: "HTTP ${code()}"
+        if (isNonStandardHttpStatus(code())) {
+            "$base (non-standard status; check proxy/gateway)"
+        } else {
+            base
+        }
     } else {
         "HTTP ${code()}: $detail"
     }
@@ -66,12 +73,54 @@ internal fun Throwable.extractRawErrorBody(): String? {
  */
 internal fun extractHttpErrorDetail(raw: String?): String {
     if (raw.isNullOrBlank()) return ""
-    val body = runCatching {
-        // 常见格式：{"error":{"message":"...","type":"..."}} 或 {"message":"..."}；尽量抽出可读文本。
-        val obj = JsonParser.parseString(raw).asJsonObject
-        obj.get("error")?.takeIf { it.isJsonObject }?.asJsonObject?.get("message")?.asString
-            ?: obj.get("message")?.asString
-            ?: raw
-    }.getOrNull().orEmpty()
-    return if (body.isBlank()) raw.trim().take(500) else body
+    val parsed = runCatching { JsonParser.parseString(raw) }.getOrNull()
+    if (parsed != null && parsed.isJsonObject) {
+        val obj = parsed.asJsonObject
+        val error = obj.get("error")
+        val errorObj = error?.takeIf { it.isJsonObject }?.asJsonObject
+        val message = errorObj?.errorMessageText() ?: obj.errorMessageText() ?: firstText(
+            error?.takeIf { it.isJsonPrimitive }
+        )
+        val code = errorObj?.errorCodeText() ?: obj.errorCodeText()
+        val detail = when {
+            !message.isNullOrBlank() && !code.isNullOrBlank() && !message.contains(code) ->
+                "$message (code=$code)"
+            !message.isNullOrBlank() -> message
+            !code.isNullOrBlank() -> "code=$code"
+            else -> null
+        }
+        if (!detail.isNullOrBlank()) return detail
+    }
+    return raw.trim().take(500)
 }
+
+internal fun JsonObject.errorMessageText(): String? = firstText(
+    get("message"),
+    get("msg"),
+    get("error_msg"),
+    get("errorMsg"),
+    get("detail")
+)
+
+internal fun JsonObject.errorCodeText(): String? = firstText(
+    get("code"),
+    get("status"),
+    get("error_code"),
+    get("errcode"),
+    get("ret")
+)
+
+internal fun JsonObject.errorTypeText(): String? = firstText(get("type"))
+
+private fun firstText(vararg values: JsonElement?): String? =
+    values.firstNotNullOfOrNull { element ->
+        element
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asJsonPrimitive
+            ?.asString
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+private fun isNonStandardHttpStatus(code: Int): Boolean =
+    code in 100..199 || code !in 200..599
