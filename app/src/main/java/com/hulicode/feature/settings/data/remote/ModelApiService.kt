@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -173,10 +174,10 @@ class ModelApiService @Inject constructor(
                 obj["id"]?.jsonPrimitive?.contentOrNull
             } ?: continue
             if (id.isBlank()) continue
-            val contextTokens = obj["context_length"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
-                ?: obj["context_window"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
-            val outputTokens = obj["max_output_tokens"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
-            val inputTokens = obj["max_input_tokens"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+            val contextTokens = obj["context_length"]?.jsonPrimitive?.content?.toIntOrNull()?.takeIf { it > 0 }
+                ?: obj["context_window"]?.jsonPrimitive?.content?.toIntOrNull()?.takeIf { it > 0 }
+            val outputTokens = obj["max_output_tokens"]?.jsonPrimitive?.content?.toIntOrNull()?.takeIf { it > 0 }
+            val inputTokens = obj["max_input_tokens"]?.jsonPrimitive?.content?.toIntOrNull()?.takeIf { it > 0 }
             if (contextTokens == null && outputTokens == null && inputTokens == null) continue
             result[id] = ModelMetadata(
                 id = id,
