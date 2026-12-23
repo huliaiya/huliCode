@@ -57,7 +57,20 @@ internal fun UpdateCheckDialog(
         is UpdateCheckUiState.NewVersion -> AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(stringResource(R.string.about_new_version_found)) },
-            text = { ChangelogText(state.changelog) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                    Text(
+                        text = state.latestTag,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    ChangelogText(
+                        state.changelog.ifBlank {
+                            stringResource(R.string.about_no_changelog_hint)
+                        }
+                    )
+                }
+            },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                     TextButton(onClick = { onOpenRelease(state.latestTag) }) {
