@@ -16,6 +16,8 @@ import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -128,6 +130,9 @@ class CredentialViewModel @Inject constructor(
     /** 设备码轮询协程；取消或重开时替换。 */
     private var pollJob: Job? = null
 
+    /** 自动注入开关的注入/撤销串行化：连点时后一次操作等前一次完成，避免并发 SFTP 互相打架。 */
+    private val autoInjectMutex = Mutex()
+
     init {
         refreshIdentity()
         refreshAutoInjectState()
@@ -190,31 +195,41 @@ class CredentialViewModel @Inject constructor(
         }
     }
 
-    /** 用户切换开关：持久化 + 立即注入/撤销。 */
+    /**
+     * 用户切换开关：先乐观翻转 UI，再后台串行注入/撤销。
+     * 注入/撤销要走 SFTP 往返（连接慢时可达数秒），等网络完成才动开关会让人以为没点中而反复点；
+     * 乐观更新即时反馈，真实结果由落盘后的 refreshAutoInjectState 回读纠正（失败会回滚并 toast）。
+     */
     fun setAutoInject(enabled: Boolean) {
+        val key = currentServerKey() ?: return
+        _extra.update { it.copy(autoInjectEnabled = enabled) }
         viewModelScope.launch {
-            val key = currentServerKey() ?: return@launch
-            val applied = applyInjection(enabled)
-            injectSettings.setAutoInject(key, enabled && applied)
-            if (enabled && !applied) {
-                toast(context.getString(R.string.credential_toast_auto_inject_failed))
+            autoInjectMutex.withLock {
+                applyAutoInjectLocked(key, enabled)
             }
-            refreshAutoInjectState()
         }
     }
 
-    /** 首次询问弹窗选择后调用：标记已询问 + 应用选择。 */
+    /** 首次询问弹窗选择后调用：立即标记已询问并关闭弹窗，注入/撤销在后台串行完成。 */
     fun dismissAutoInjectPrompt(enabled: Boolean) {
+        val key = currentServerKey() ?: return
+        injectSettings.markAsked(key)
+        _extra.update { it.copy(showAutoInjectPrompt = false) }
         viewModelScope.launch {
-            val key = currentServerKey() ?: return@launch
-            injectSettings.markAsked(key)
-            val applied = applyInjection(enabled)
-            injectSettings.setAutoInject(key, enabled && applied)
-            if (enabled && !applied) {
-                toast(context.getString(R.string.credential_toast_auto_inject_failed))
+            autoInjectMutex.withLock {
+                applyAutoInjectLocked(key, enabled)
             }
-            refreshAutoInjectState()
         }
+    }
+
+    /** 注入/撤销并落盘结果 + 刷新开关状态；调用方需持有 [autoInjectMutex]。 */
+    private suspend fun applyAutoInjectLocked(key: String, enabled: Boolean) {
+        val applied = applyInjection(enabled)
+        injectSettings.setAutoInject(key, enabled && applied)
+        if (enabled && !applied) {
+            toast(context.getString(R.string.credential_toast_auto_inject_failed))
+        }
+        refreshAutoInjectState()
     }
 
     /** 开启时上传远程注入配置（凭据 + includeIf 限定的 gitconfig），关闭时撤销；凭据列表由 execution 侧的凭据来源提供。 */
@@ -231,8 +246,10 @@ class CredentialViewModel @Inject constructor(
     /** 凭据增删后若当前服务器已开启注入，重新同步到远程。 */
     private suspend fun syncInjectionIfEnabled() {
         val key = currentServerKey() ?: return
-        if (injectSettings.isAutoInjectEnabled(key) && !applyInjection(true)) {
-            FileLogger.w(TAG, "凭据已变更，但远程注入同步失败")
+        autoInjectMutex.withLock {
+            if (injectSettings.isAutoInjectEnabled(key) && !applyInjection(true)) {
+                FileLogger.w(TAG, "凭据已变更，但远程注入同步失败")
+            }
         }
     }
 

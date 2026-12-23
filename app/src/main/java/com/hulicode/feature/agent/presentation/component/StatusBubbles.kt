@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -83,7 +84,10 @@ import compose.icons.feathericons.AlertCircle
 import com.hulicode.core.ui.ExpandableChevronIcon
 import compose.icons.feathericons.Clock
 import compose.icons.feathericons.Key
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 
 /** 涟漪高光一个来回的周期（ms）。 */
 private const val RIPPLE_PERIOD_MS = 1600
@@ -675,6 +679,9 @@ private val REASONING_PREVIEW_MARKERS = charArrayOf(' ', '\t', '#', '*', '-', '>
 /** 思考展开窗口的最大高度：超出后在窗口内滚动，不再无限撑高、拖走整页滚动。 */
 private val ReasoningWindowMaxHeight = 300.dp
 
+/** 内层思考窗口「已贴底」判定的容差（px）：与聊天主列表的容差同值，避免亚像素抖动。 */
+private const val REASONING_FOLLOW_TOLERANCE_PX = 2
+
 /** 新建思考窗口的滚动状态，供会话切换时保留各自的滚动位置。 */
 internal fun newReasoningScrollState(): LazyListState = LazyListState()
 
@@ -722,39 +729,58 @@ internal fun ReasoningBubble(
     val latestToggleExpanded by rememberUpdatedState(toggleExpanded)
     // 思考流式输出时内层窗口贴底跟随；用户手动上滑查看前文后暂停，滑回底部自动恢复。
     var followLive by remember(scrollState) { mutableStateOf(true) }
+    // 「已贴底」判据与聊天主列表的 isAtBottom 一致：末项底部停在视口底（容差内）。
+    // 不能拿 canScrollForward == false 当恢复条件：流式思考时内容持续增长，该标记几乎恒为
+    // true，用户手动滑到底后永远等不到恢复条件，跟随就再也回不来。
+    val reasoningAtBottom by remember(scrollState) {
+        derivedStateOf {
+            val layout = scrollState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf false
+            lastVisible.index >= layout.totalItemsCount - 1 &&
+                lastVisible.offset + lastVisible.size <= layout.viewportEndOffset + REASONING_FOLLOW_TOLERANCE_PX
+        }
+    }
     LaunchedEffect(scrollState, live, expanded) {
         if (live && expanded) followLive = true
     }
     LaunchedEffect(scrollState, live) {
         if (!live) return@LaunchedEffect
         scrollState.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start) followLive = false
+            when (interaction) {
+                is DragInteraction.Start -> followLive = false
+                // 松手瞬间已在底部（容差内）立即恢复跟随，不再等 canScrollForward 变 false 的瞬间。
+                is DragInteraction.Stop, is DragInteraction.Cancel -> followLive = reasoningAtBottom
+                else -> Unit
+            }
         }
     }
     LaunchedEffect(scrollState, live) {
         if (!live) return@LaunchedEffect
-        snapshotFlow { scrollState.isScrollInProgress to scrollState.canScrollForward }
-            .collect { (scrolling, canScrollForward) ->
-                if (!scrolling && !canScrollForward) followLive = true
-            }
+        snapshotFlow { reasoningAtBottom && !scrollState.isScrollInProgress }.collect { atBottom ->
+            if (atBottom) followLive = true
+        }
     }
     LaunchedEffect(scrollState, expanded, live, followLive) {
         if (!expanded || !live || !followLive) return@LaunchedEffect
-        var lastHandled: Triple<Int, Int, Int>? = null
-        snapshotFlow {
+        // 帧驱动贴底校准（与聊天主列表的校准循环同一思路）：每帧检查末项是否被推出视口，
+        // 需要时直接滚到末尾。每帧都查、不依赖 snapshotFlow 的「变化」信号——长思考下内容
+        // 持续增长、以及从后台回前台后，都不会漏掉或停摆。
+        while (true) {
+            withFrameNanos { }
             val layout = scrollState.layoutInfo
-            val last = layout.visibleItemsInfo.lastOrNull()
-            Triple(
-                layout.totalItemsCount,
-                last?.index ?: -1,
-                last?.let { it.offset + it.size } ?: -1
-            )
-        }.collect { signature ->
-            if (signature == lastHandled) return@collect
-            val lastIndex = scrollState.layoutInfo.totalItemsCount - 1
-            if (lastIndex >= 0 && scrollState.canScrollForward) {
-                lastHandled = signature
-                scrollState.scrollToItem(lastIndex, Int.MAX_VALUE)
+            val lastIndex = layout.totalItemsCount - 1
+            if (lastIndex < 0 || !scrollState.canScrollForward) continue
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()
+            val lost = lastVisible == null || lastVisible.index < lastIndex
+            val pushedDown = lastVisible != null &&
+                lastVisible.offset + lastVisible.size > layout.viewportEndOffset + REASONING_FOLLOW_TOLERANCE_PX
+            if (lost || pushedDown) {
+                try {
+                    scrollState.scrollToItem(lastIndex, Int.MAX_VALUE)
+                } catch (e: CancellationException) {
+                    // 用户手势抢占会取消本次程序滚动：协程未被取消就继续跟随循环，下一帧再校。
+                    currentCoroutineContext().ensureActive()
+                }
             }
         }
     }

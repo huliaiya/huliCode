@@ -12,7 +12,6 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License GPL-3.0" /></a>
   <img src="https://img.shields.io/badge/Platform-Android-green.svg" alt="Android Platform" />
   <a href="https://github.com/huliaiya/huliCode/releases"><img src="https://img.shields.io/github/v/release/huliaiya/huliCode?display_name=tag&include_prereleases" alt="Latest Release" /></a>
-  <a href="https://afdian.com/a/hulihulihuli"><img src="https://img.shields.io/badge/Sponsor-%E7%88%B1%E5%8F%91%E7%94%B5-946ce6.svg" alt="爱发电赞助" /></a>
 </p>
 
 ---
@@ -53,12 +52,6 @@
 HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 Linux 开发环境装进手机：内置 Alpine Linux 容器与终端，AI Agent 能读写文件、执行 Shell 命令、运行构建工具，写代码、调试到构建都在手机本地完成；也可改用远程 SSH 服务器作为执行后端，把手机变成远程项目的移动工作站。
 
 上手无需任何准备：装上 App、在「设置 → AI 配置 → AI 供应商」配好模型即可直接开发，不用电脑，也不用自己搭建环境。HuliCode 不内置模型、不绑定供应商，支持 OpenAI / Anthropic / Gemini 三类协议与自定义供应商，模型、密钥与端点都由你自行配置。
-
-## 赞助商
-
-| 图标 | 描述 |
-|------|------|
-| <img src="https://net.arsn.cn/favicon.png" width="24" alt="FlowLoss" /> | **[FlowLoss](https://net.arsn.cn/)** — 网络面板，提供流量消耗、网速测试、多地 IP 查询和实时延迟检测，帮助掌握网络连接质量与访问状态 |
 
 ## 功能特性
 
@@ -110,9 +103,9 @@ HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 
 | 更新记录 | [Releases](https://github.com/huliaiya/huliCode/releases)（历史版本与更新说明） |
 | 使用指南 | [在线文档](https://huliaiya.github.io/huliCode)：快速上手、使用手册与进阶教程（与 App 内置文档同源） |
 
-## 支持与赞助
+## 支持
 
-如果 HuliCode 对你有帮助，欢迎 [Star](https://github.com/huliaiya/huliCode) 支持，让更多开发者看到这个项目；也可以通过 **[爱发电](https://afdian.com/a/hulihulihuli)** 赞助项目持续维护。
+如果 HuliCode 对你有帮助，欢迎 [Star](https://github.com/huliaiya/huliCode) 支持，让更多开发者看到这个项目。
 
 ## Star History
 

@@ -289,10 +289,14 @@ internal fun ChatScrollFollowEffect(
 
     // 内容变化信号旁路：文本/思考/消息条数变化时立即校准一次，不等下一帧——
     // 与常驻校准循环互为补充，覆盖「无动画帧」的间隙，杜绝跟丢窗口。
+    // streamingAssistant 必须经 rememberUpdatedState 读取：LaunchedEffect 不会因参数变化重启，
+    // 直接捕获的话 snapshotFlow 永远盯着组合启动那一刻的旧对象（长度不再变化，旁路失效）。
+    val latestStreamingAssistant = rememberUpdatedState(streamingAssistant)
     LaunchedEffect(listState, messagesReady) {
         if (!messagesReady) return@LaunchedEffect
         snapshotFlow {
-            Triple(streamingAssistant?.content?.length, streamingAssistant?.reasoning?.length, state.messageCount.value)
+            val assistant = latestStreamingAssistant.value
+            Triple(assistant?.content?.length, assistant?.reasoning?.length, state.messageCount.value)
         }.collect { state.calibrateToAnchor() }
     }
 
