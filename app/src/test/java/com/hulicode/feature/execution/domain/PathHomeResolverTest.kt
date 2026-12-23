@@ -8,6 +8,7 @@ import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import com.hulicode.core.workspace.FileAccessProvider
+import android.content.Context
 
 /**
  * PathHomeResolver：home 取源（远程/本地/回退）与 ~ 前缀展开。
@@ -59,8 +60,8 @@ class PathHomeResolverTest {
 
     @Test
     fun home_remotePluginBackend_ignoresLocalAndSshHomeWithoutCrashing() {
-        val localBackend = BuiltinLocalProotBackend(mockk<LinuxContainerEngine>(relaxed = true), mockk<LocalFileAccess>(relaxed = true), mockk<TerminalSessionManager>(relaxed = true))
-        val remoteBackend = BuiltinRemoteSshBackend(mockk<RemoteSshEngine>(relaxed = true), mockk<RemoteSftpFileAccess>(relaxed = true), mockk<RemoteTerminalSessionManager>(relaxed = true), remoteSshConnection)
+        val localBackend = BuiltinLocalProotBackend(mockk<Context>(relaxed = true), mockk<LinuxContainerEngine>(relaxed = true), mockk<LocalFileAccess>(relaxed = true), mockk<TerminalSessionManager>(relaxed = true))
+        val remoteBackend = BuiltinRemoteSshBackend(mockk<Context>(relaxed = true), mockk<RemoteSshEngine>(relaxed = true), mockk<RemoteSftpFileAccess>(relaxed = true), mockk<RemoteTerminalSessionManager>(relaxed = true), remoteSshConnection)
         val registry = ExecutionBackendRegistry(localBackend, remoteBackend)
         val pluginBackend = object : ExecutionBackend {
             override val id: String = "demo.cloud:sandbox"

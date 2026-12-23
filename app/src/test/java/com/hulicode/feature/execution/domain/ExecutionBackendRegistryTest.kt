@@ -18,6 +18,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import android.content.Context
 
 class ExecutionBackendRegistryTest {
 
@@ -39,8 +40,9 @@ class ExecutionBackendRegistryTest {
     private fun newRegistry(
         switchListener: BackendSwitchListener = BackendSwitchListener.NONE
     ): ExecutionBackendRegistry {
-        val localBackend = BuiltinLocalProotBackend(localEngine, localFileAccess, localTerminal)
+        val localBackend = BuiltinLocalProotBackend(mockk<Context>(relaxed = true), localEngine, localFileAccess, localTerminal)
         val remoteBackend = BuiltinRemoteSshBackend(
+            mockk<Context>(relaxed = true),
             remoteEngine,
             remoteFileAccess,
             remoteTerminal,

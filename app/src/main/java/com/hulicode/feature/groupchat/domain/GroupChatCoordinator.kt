@@ -13,6 +13,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -64,15 +66,17 @@ class GroupChatCoordinator @Inject constructor(
                     notifyMessage(onMessage, msg)
                     return@withLock
                 }
-                handleUserMessage(
-                    group = group,
-                    members = members,
-                    text = clean,
-                    forceCommander = forceCommander,
-                    onStreaming = onStreaming,
-                    onStreamingEnd = onStreamingEnd,
-                    onMessage = onMessage
-                )
+                withTimeout(TURN_TIMEOUT_MS) {
+                    handleUserMessage(
+                        group = group,
+                        members = members,
+                        text = clean,
+                        forceCommander = forceCommander,
+                        onStreaming = onStreaming,
+                        onStreamingEnd = onStreamingEnd,
+                        onMessage = onMessage
+                    )
+                }
             } catch (e: CancellationException) {
                 withContext(NonCancellable) {
                     val msg = systemMessage(group.id, context.getString(R.string.group_chat_stopped))
@@ -333,7 +337,8 @@ class GroupChatCoordinator @Inject constructor(
         var activity: String? = null
         var error: String? = null
         try {
-            engine.runAgent(group, agent, members, transcript, task).collect { event ->
+            withTimeout(RUN_TIMEOUT_MS) {
+                engine.runAgent(group, agent, members, transcript, task).collect { event ->
                 when (event) {
                     is GroupAgentRunEvent.Delta -> {
                         content = event.content
@@ -354,6 +359,9 @@ class GroupChatCoordinator @Inject constructor(
                     is GroupAgentRunEvent.Failed -> error = event.error
                 }
             }
+            }
+        } catch (e: TimeoutCancellationException) {
+            error = context.getString(R.string.group_chat_run_timeout)
         } catch (e: CancellationException) {
             currentCoroutineContext().ensureActive()
             error = e.message ?: context.getString(R.string.group_chat_interrupted)
@@ -421,5 +429,9 @@ class GroupChatCoordinator @Inject constructor(
     private companion object {
         const val TAG = "GroupChatCoordinator"
         const val MAX_COMMANDER_ROUNDS = 12
+        /** 单个成员/指挥官一轮执行的上限：模型或网络卡死时避免群锁被永久占住。 */
+        const val RUN_TIMEOUT_MS = 15L * 60_000L
+        /** 一次用户消息整轮（含多轮指挥官派发）的上限：给协作留足余量，但必须有界。 */
+        const val TURN_TIMEOUT_MS = 60L * 60_000L
     }
 }

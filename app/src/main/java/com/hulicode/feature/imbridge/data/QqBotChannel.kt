@@ -151,7 +151,14 @@ class QqBotChannel(
             7, 9 -> {
                 sessionId = null
                 seq = null
-                onStatus("disconnected", if (payload.optInt("op") == 9) "鉴权失败，请检查 AppID/AppSecret" else "服务端要求重连")
+                // 网关拒绝鉴权：缓存的 token 已在服务端失效，丢弃缓存让重连循环重新换取，
+                // 否则会拿着同一个失效 token 无限重试（AppSecret 修正后也无法自愈）。
+                if (payload.optInt("op") == 9) {
+                    token = null
+                    onStatus("disconnected", "鉴权失败，已重新获取 token")
+                } else {
+                    onStatus("disconnected", "服务端要求重连")
+                }
                 runCatching { ws.close(1000, "reconnect") }
             }
             0 -> {
@@ -256,6 +263,11 @@ class QqBotChannel(
         }
     }
 
+    /** 丢弃缓存的 access token；鉴权拒绝与 401 都调它，保证失效后能自愈换新。 */
+    private fun invalidateToken() {
+        token = null
+    }
+
     private suspend fun fetchGateway(tokenValue: String): String {
         val response = client.newCall(
             Request.Builder()
@@ -266,6 +278,12 @@ class QqBotChannel(
         ).await()
         response.use {
             val text = it.body?.string().orEmpty()
+            if (it.code == 401) {
+                // token 已在服务端失效（过期/被吊销/密钥轮换）：丢弃缓存让 connectLoop 重新换取，
+                // 否则重连循环会拿着同一个失效 token 无限失败。
+                invalidateToken()
+                throw IOException("token 已失效，正在重新获取")
+            }
             if (!it.isSuccessful) throw IOException("获取网关失败 HTTP ${it.code}: ${text.take(200)}")
             val url = runCatching { JSONObject(text).optString("url") }.getOrNull()
             if (url.isNullOrBlank()) throw IOException("网关响应缺少 url")
@@ -281,7 +299,7 @@ class QqBotChannel(
     }
 
     suspend fun sendText(openid: String, text: String, msgId: String? = null) {
-        val tokenValue = ensureToken()
+        var tokenValue = ensureToken()
         val body = JSONObject().put("content", text).put("msg_type", 0)
         if (!msgId.isNullOrBlank()) {
             body.put("msg_id", msgId)
@@ -296,13 +314,39 @@ class QqBotChannel(
         ).await()
         response.use {
             val raw = it.body?.string().orEmpty()
-            if (!it.isSuccessful) throw IOException("发送失败 HTTP ${it.code}: ${raw.take(200)}")
-            if (raw.isNotBlank()) {
-                val data = runCatching { JSONObject(raw) }.getOrNull()
-                if (data != null && data.has("code") && data.optInt("code") != 0) {
-                    throw IOException(data.optString("message").ifBlank { "发送失败（${data.optInt("code")}）" })
-                }
+            if (it.code == 401) {
+                // 缓存的 token 在服务端已失效：丢弃后换新 token 重发一次，用户无感自愈；
+                // 重发仍失败才把错误抛给调用方。
+                invalidateToken()
+                tokenValue = ensureToken()
+                sendRaw(openid, body, tokenValue)
+                return
             }
+            if (!it.isSuccessful) throw IOException("发送失败 HTTP ${it.code}: ${raw.take(200)}")
+            checkSendOk(raw)
+        }
+    }
+
+    private suspend fun sendRaw(openid: String, body: JSONObject, tokenValue: String) {
+        val response = client.newCall(
+            Request.Builder()
+                .url("$API_BASE/v2/users/${encode(openid)}/messages")
+                .header("Authorization", "QQBot $tokenValue")
+                .post(body.toString().toRequestBody(JSON))
+                .build()
+        ).await()
+        response.use {
+            val raw = it.body?.string().orEmpty()
+            if (!it.isSuccessful) throw IOException("发送失败 HTTP ${it.code}: ${raw.take(200)}")
+            checkSendOk(raw)
+        }
+    }
+
+    private fun checkSendOk(raw: String) {
+        if (raw.isEmpty()) return
+        val data = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        if (data.has("code") && data.optInt("code") != 0) {
+            throw IOException(data.optString("message").ifBlank { "发送失败（${data.optInt("code")}）" })
         }
     }
 
@@ -324,20 +368,7 @@ class QqBotChannel(
             .put("file_name", name)
             .put("file_data", Base64.getEncoder().encodeToString(bytes))
             .put("srv_send_msg", false)
-        val uploadResponse = client.newCall(
-            Request.Builder()
-                .url("$API_BASE/v2/users/${encode(openid)}/files")
-                .header("Authorization", "QQBot $tokenValue")
-                .post(uploadBody.toString().toRequestBody(JSON))
-                .build()
-        ).await()
-        val fileInfo = uploadResponse.use {
-            val text = it.body?.string().orEmpty()
-            if (!it.isSuccessful) throw IOException("上传失败 HTTP ${it.code}: ${text.take(200)}")
-            val uploaded = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("上传响应不是合法 JSON")
-            uploaded.optString("file_info").takeIf { value -> value.isNotBlank() }
-                ?: throw IOException(uploaded.optString("message").ifBlank { "上传响应缺少 file_info" })
-        }
+        val fileInfo = uploadFile(openid, name, uploadBody, tokenValue)
         val body = JSONObject()
             .put("msg_type", 7)
             .put("media", JSONObject().put("file_info", fileInfo))
@@ -345,16 +376,41 @@ class QqBotChannel(
             body.put("msg_id", msgId)
             body.put("msg_seq", nextSeq(msgId))
         }
-        val response = client.newCall(
-            Request.Builder()
-                .url("$API_BASE/v2/users/${encode(openid)}/messages")
-                .header("Authorization", "QQBot $tokenValue")
-                .post(body.toString().toRequestBody(JSON))
-                .build()
-        ).await()
-        response.use {
-            val text = it.body?.string().orEmpty()
-            if (!it.isSuccessful) throw IOException("发送失败 HTTP ${it.code}: ${text.take(200)}")
+        // 上传过程可能因 401 换过 token，发消息一律取当前缓存值，避免再用失效 token。
+        sendRaw(openid, body, ensureToken())
+    }
+
+    /** 上传素材；401 时换新 token 重试一次（自愈缓存的失效 token）。 */
+    private suspend fun uploadFile(
+        openid: String,
+        name: String,
+        uploadBody: JSONObject,
+        tokenValue: String
+    ): String {
+        suspend fun attempt(token: String): String {
+            val response = client.newCall(
+                Request.Builder()
+                    .url("$API_BASE/v2/users/${encode(openid)}/files")
+                    .header("Authorization", "QQBot $token")
+                    .post(uploadBody.toString().toRequestBody(JSON))
+                    .build()
+            ).await()
+            return response.use {
+                val text = it.body?.string().orEmpty()
+                if (it.code == 401) throw IOException("UNAUTHORIZED")
+                if (!it.isSuccessful) throw IOException("上传失败 HTTP ${it.code}: ${text.take(200)}")
+                val uploaded = runCatching { JSONObject(text) }.getOrNull()
+                    ?: throw IOException("上传响应不是合法 JSON")
+                uploaded.optString("file_info").takeIf { value -> value.isNotBlank() }
+                    ?: throw IOException(uploaded.optString("message").ifBlank { "上传响应缺少 file_info" })
+            }
+        }
+        return try {
+            attempt(tokenValue)
+        } catch (e: IOException) {
+            if (e.message != "UNAUTHORIZED") throw e
+            invalidateToken()
+            attempt(ensureToken())
         }
     }
 

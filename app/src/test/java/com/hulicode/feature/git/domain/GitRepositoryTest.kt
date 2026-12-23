@@ -36,6 +36,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import android.content.Context
 
 /**
  * [GitRepository] 的输出解析逻辑（mock 掉 CommandEngine 与 WorkspaceRepository）。
@@ -80,8 +81,8 @@ class GitRepositoryTest {
         every { workspace.currentPath() } returns workPath
         coEvery { engine.runCommandSyncUnbounded(any(), any(), any()) } returns CommandResult("true", 0)
 
-        val localBackend = BuiltinLocalProotBackend(mockk<LinuxContainerEngine>(relaxed = true), mockk<LocalFileAccess>(relaxed = true), mockk<TerminalSessionManager>(relaxed = true))
-        val remoteBackend = BuiltinRemoteSshBackend(mockk<RemoteSshEngine>(relaxed = true), mockk<RemoteSftpFileAccess>(relaxed = true), mockk<RemoteTerminalSessionManager>(relaxed = true), mockk<RemoteSshConnection>(relaxed = true))
+        val localBackend = BuiltinLocalProotBackend(mockk<Context>(relaxed = true), mockk<LinuxContainerEngine>(relaxed = true), mockk<LocalFileAccess>(relaxed = true), mockk<TerminalSessionManager>(relaxed = true))
+        val remoteBackend = BuiltinRemoteSshBackend(mockk<Context>(relaxed = true), mockk<RemoteSshEngine>(relaxed = true), mockk<RemoteSftpFileAccess>(relaxed = true), mockk<RemoteTerminalSessionManager>(relaxed = true), mockk<RemoteSshConnection>(relaxed = true))
         val registry = ExecutionBackendRegistry(localBackend, remoteBackend)
         val pluginBackend = object : ExecutionBackend {
             override val id: String = "demo.cloud:sandbox"

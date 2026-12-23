@@ -195,7 +195,13 @@ class CheckpointManager @Inject constructor(
                 val displayPath = fileAccess.toDisplayPath(snapshot.filePath)
 
                 if (snapshot.changeType == "MODIFY") {
-                    if (!snapshotFile.exists()) continue
+                    // 快照文件本身缺失（如检查点目录被清理）时无法还原：必须记入 skipped 暴露给用户，
+                    // 静默跳过会让「已回滚」的假象成立——该文件其实没被还原。
+                    if (!snapshotFile.exists()) {
+                        FileLogger.w(TAG, "还原跳过（快照文件缺失）: $displayPath")
+                        skipped += displayPath
+                        continue
+                    }
 
                     // 「隔离他人的改动」与「撤销自己的改动」必须区分开，否则回滚这个功能本身就废了：
                     // 绝大多数情况下是**本会话**在快照之后改了文件，用户正是想把它们撤销回快照状态。

@@ -12,6 +12,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import com.hulicode.core.workspace.FileAccessProvider
+import android.content.Context
 
 class ProjectHuliCodeRootTest {
 
@@ -25,8 +26,8 @@ class ProjectHuliCodeRootTest {
         val sshConnection = mockk<RemoteSshConnection> {
             every { config } returns remoteConfig
         }
-        val localBackend = BuiltinLocalProotBackend(mockk<LinuxContainerEngine>(relaxed = true), mockk<LocalFileAccess>(relaxed = true), mockk<TerminalSessionManager>(relaxed = true))
-        val remoteBackend = BuiltinRemoteSshBackend(mockk<RemoteSshEngine>(relaxed = true), mockk<RemoteSftpFileAccess>(relaxed = true), mockk<RemoteTerminalSessionManager>(relaxed = true), sshConnection)
+        val localBackend = BuiltinLocalProotBackend(mockk<Context>(relaxed = true), mockk<LinuxContainerEngine>(relaxed = true), mockk<LocalFileAccess>(relaxed = true), mockk<TerminalSessionManager>(relaxed = true))
+        val remoteBackend = BuiltinRemoteSshBackend(mockk<Context>(relaxed = true), mockk<RemoteSshEngine>(relaxed = true), mockk<RemoteSftpFileAccess>(relaxed = true), mockk<RemoteTerminalSessionManager>(relaxed = true), sshConnection)
         val registry = ExecutionBackendRegistry(localBackend, remoteBackend)
         val workspaceRepo = mockk<ActiveWorkspacePathSource> {
             every { currentPath() } returns "/ws/my-app"

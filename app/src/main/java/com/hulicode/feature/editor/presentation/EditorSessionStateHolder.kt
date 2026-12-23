@@ -28,6 +28,7 @@ import com.hulicode.feature.execution.domain.WorkspacePathMapper
 import com.hulicode.core.workspace.model.Workspace
 import com.hulicode.core.workspace.sha256Fingerprint
 import io.github.rosemoe.sora.text.Content
+import java.io.File
 import io.github.rosemoe.sora.langs.textmate.TextMateLanguage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -121,6 +122,7 @@ sealed interface EditorEvent {
     data class SaveFailed(val detail: String?) : EditorEvent
     data object FileUnavailable : EditorEvent
     data object EditsChanged : EditorEvent
+    data object DraftRestored : EditorEvent
 }
 
 /** 文档/标签/LSP 会话状态的持有者；[CodeEditorViewModel] 只保留公共 API 与委托。 */
@@ -232,6 +234,7 @@ internal class EditorSessionStateHolder(
     internal val events: SharedFlow<EditorEvent> = _events.asSharedFlow()
 
     private val documents = LinkedHashMap<String, Document>()
+    private val draftJobs = HashMap<String, Job>()
     private var nextTabOrdinal = 0L
     private var nextContentGeneration = 0L
     private var nextRevealId = 0L
@@ -418,7 +421,10 @@ internal class EditorSessionStateHolder(
     internal fun confirmCloseDiscard() {
         val pending = _dialog.value as? EditorDialogState.CloseTab ?: return
         _dialog.value = null
-        documents[pending.tabId]?.let(::closeDocumentIfPresent)
+        documents[pending.tabId]?.let { doc ->
+            clearDraft(doc)
+            closeDocumentIfPresent(doc)
+        }
     }
 
     /** 批量关闭：逐个保存脏标签，全部成功后再关闭；任一失败/冲突/重新编辑则中止并保留标签。 */
@@ -604,6 +610,7 @@ internal class EditorSessionStateHolder(
         val wasDirty = document.dirty
         document.dirty = document.content?.toString() != document.baseline
         if (document.dirty != wasDirty) publishTabs()
+        if (document.dirty) scheduleDraftSave(document) else forgetDraft(document)
         if (document === activeDocument()) activeRevision = document.revision
         val session = lspSession
         if (session != null && lspDocumentId == documentId) {
@@ -913,6 +920,7 @@ internal class EditorSessionStateHolder(
                 doc.fingerprint = result.fingerprint
                 doc.fileUnavailable = false
                 doc.dirty = doc.content?.toString() != result.savedText
+                clearDraft(doc)
                 if (doc === activeDocument()) publishUiStateIfActive()
             }
             is SaveResult.Unavailable -> {
@@ -950,6 +958,56 @@ internal class EditorSessionStateHolder(
             if (documents[doc.tabId] !== doc || doc.loadGeneration != generation) return@launch
             applyLoadOutcome(doc, outcome, keepContentOnFailure)
         }
+    }
+
+    /**
+     * 脏内容草稿：进程被系统杀掉或崩溃时，未保存的编辑内容会全部丢失。
+     * 编辑防抖 2s 落盘到 filesDir 草稿目录，按 后端+工作区+路径 定位；下次打开同一文件
+     * 且草稿与磁盘内容不一致时自动恢复并提示。保存成功或用户放弃改动后清除草稿。
+     */
+    private fun scheduleDraftSave(doc: Document) {
+        draftJobs.remove(doc.tabId)?.cancel()
+        if (!doc.dirty) return
+        draftJobs[doc.tabId] = coroutineScope.launch {
+            delay(DRAFT_DEBOUNCE_MS)
+            if (documents[doc.tabId] !== doc || !doc.dirty) return@launch
+            runCatching {
+                val file = draftFile(doc)
+                file.parentFile?.mkdirs()
+                file.writeText(doc.content?.toString().orEmpty())
+            }.onFailure { FileLogger.w(TAG, "草稿落盘失败: ${doc.path}", it) }
+        }
+    }
+
+    private fun clearDraft(doc: Document) {
+        draftJobs.remove(doc.tabId)?.cancel()
+        runCatching { draftFile(doc).delete() }
+    }
+
+    /** 全部改动被撤销（回到基线）时草稿已无意义，连同任务一起清掉。 */
+    private fun forgetDraft(doc: Document) {
+        clearDraft(doc)
+    }
+
+    private fun draftKey(doc: Document): String =
+        listOf(
+            doc.binding.instanceId,
+            doc.binding.backendId,
+            doc.workspace?.instanceId ?: "",
+            doc.workspace?.path ?: "",
+            doc.path
+        ).joinToString(" ").replace(Regex("[^A-Za-z0-9._-]"), "_")
+
+    private fun draftFile(doc: Document): File =
+        File(File(context.filesDir, DRAFTS_DIR_NAME), "${draftKey(doc)}.draft")
+
+    private fun restoreDraftIfPresent(doc: Document, diskText: String) {
+        val draft = runCatching { draftFile(doc).readText() }.getOrNull()
+        if (draft.isNullOrBlank() || draft == diskText) return
+        doc.content = Content(draft)
+        doc.dirty = true
+        _events.tryEmit(EditorEvent.DraftRestored)
+        FileLogger.i(TAG, "已恢复未保存的草稿: ${doc.path}")
     }
 
     private fun identifyFile(path: String): FileIdentity =
@@ -1025,6 +1083,7 @@ internal class EditorSessionStateHolder(
                 doc.dirty = false
                 doc.fileUnavailable = false
                 doc.loadError = null
+                restoreDraftIfPresent(doc, outcome.text)
                 publishTabs()
                 if (doc === activeDocument()) publishUiState()
             }
@@ -1281,6 +1340,10 @@ internal class EditorSessionStateHolder(
 
         /** 输入停顿约 150ms 后再把全文快照交给 LSP，避免每键全文拷贝。 */
         const val LSP_SYNC_DEBOUNCE_MS = 150L
+
+        /** 脏内容落盘草稿的防抖间隔：停止编辑约 2s 后写盘，进程被杀也不丢。 */
+        const val DRAFT_DEBOUNCE_MS = 2_000L
+        const val DRAFTS_DIR_NAME = "editor-drafts"
 
         /** 补全在 Sora 补全线程内最多等这么久，超时回落原有词表。 */
         const val LSP_COMPLETION_BUDGET_MS = 250L

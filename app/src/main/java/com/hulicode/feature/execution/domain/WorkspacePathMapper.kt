@@ -149,13 +149,31 @@ class WorkspacePathMapper @Inject constructor(
         localFolderHostPath(p)?.takeIf { isRegisteredLocalHostPath(it) }?.let { return File(it) }
         val file = when {
             p == wsRoot || p == "$wsRoot/" || p == CONTAINER_ROOT || p == "$CONTAINER_ROOT/" -> root
-            p.startsWith("$wsRoot/") -> File(root, p.removePrefix("$wsRoot/"))
+            p.startsWith("$wsRoot/") -> checkedFile(root, p.removePrefix("$wsRoot/"))
             p == HULICODE_ROOT || p == "$HULICODE_ROOT/" -> hulicodeRoot()
-            p.startsWith("$HULICODE_ROOT/") -> File(hulicodeRoot(), p.removePrefix("$HULICODE_ROOT/"))
+            p.startsWith("$HULICODE_ROOT/") -> checkedFile(hulicodeRoot(), p.removePrefix("$HULICODE_ROOT/"))
             else -> mountedHostFile(p)
-                ?: if (p.startsWith("/")) File(rootfsRoot(), p.removePrefix("/")) else File(root, p)
+                ?: if (p.startsWith("/")) checkedFile(rootfsRoot(), p.removePrefix("/")) else checkedFile(root, p)
         }
         return file
+    }
+
+    /**
+     * 在 [base] 内构造路径：`..` 一旦越过 base 即抛异常。
+     * 不做规范化放行，否则 `~/workspace/a/../../etc` 这类路径会映射到工作区之外，
+     * 调用方（如文件监视）随之越界读写。
+     */
+    private fun checkedFile(base: File, relative: String): File {
+        val stack = ArrayList<String>()
+        for (part in relative.split('/').filter { it.isNotEmpty() && it != "." }) {
+            if (part == "..") {
+                if (stack.isEmpty()) throw IllegalArgumentException("路径越出挂载根：$relative")
+                stack.removeAt(stack.size - 1)
+            } else {
+                stack.add(part)
+            }
+        }
+        return File(base, stack.joinToString("/"))
     }
 
     fun resolveFile(path: String, followFinalLink: Boolean = true): File {

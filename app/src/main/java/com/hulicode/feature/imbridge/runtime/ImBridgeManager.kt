@@ -349,6 +349,11 @@ class ImBridgeManager @Inject constructor(
         if (secret.isNotEmpty()) store.saveQqSecret(accountId, secret)
         refreshRuntimeFlags(accountId)
         publish()
+        // 通道在构造时捕获 AppID/AppSecret：保存新凭证后必须重建通道，否则旧 secret 继续生效，
+        // token 自愈也只会反复换取失败。
+        if (account.enabled && qqChannels[accountId] != null) {
+            startQqAccount(account)
+        }
         return true to "凭证已保存"
     }
 

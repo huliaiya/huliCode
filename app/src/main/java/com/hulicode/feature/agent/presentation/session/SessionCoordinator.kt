@@ -56,6 +56,7 @@ import kotlinx.coroutines.launch
 import java.io.OutputStream
 import java.util.UUID
 import javax.inject.Inject
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 会话协调器：工作区焦点与可见会话范围、会话列表、选中会话、启动与切区时的会话落点、会话增删改与分叉，
@@ -335,7 +336,8 @@ class SessionCoordinator @Inject constructor(
     }
 
     /** 每个工作区首次进入时回收多余空会话；避免重复扫描覆盖运行中的新会话。 */
-    private val recycledWorkspaceKeys = mutableSetOf<String>()
+    // 后台回收协程与主线程都会读写：ConcurrentHashMap 版集合，避免 HashSet 非原子的 add 竞态。
+    private val recycledWorkspaceKeys = ConcurrentHashMap.newKeySet<String>()
 
     /** 当前后端所有可见工作区的会话（root + 子代理）。 */
     fun allSessions(): Flow<List<ChatSession>> = queryScope()

@@ -41,6 +41,7 @@ fun EditorDocumentDialogs(viewModel: CodeEditorViewModel) {
     val saveFailedText = stringResource(R.string.editor_save_failed)
     val unavailableText = stringResource(R.string.editor_file_unavailable)
     val editsChangedText = stringResource(R.string.editor_edits_changed)
+    val draftRestoredText = stringResource(R.string.editor_draft_restored)
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
@@ -49,6 +50,7 @@ fun EditorDocumentDialogs(viewModel: CodeEditorViewModel) {
                 is EditorEvent.SaveFailed -> event.detail ?: saveFailedText
                 EditorEvent.FileUnavailable -> unavailableText
                 EditorEvent.EditsChanged -> editsChangedText
+                EditorEvent.DraftRestored -> draftRestoredText
             }
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }

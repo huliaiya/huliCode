@@ -51,6 +51,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import android.content.Context
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PluginPageEnvironmentTest {
@@ -76,8 +77,8 @@ class PluginPageEnvironmentTest {
         every { connection.config } answers { config }
         every { connection.remoteHome } returns null
         every { homeResolver.home() } returns "/root"
-        val localBackend = BuiltinLocalProotBackend(mockk<LinuxContainerEngine>(relaxed = true), mockk<LocalFileAccess>(relaxed = true), mockk<TerminalSessionManager>(relaxed = true))
-        val remoteBackend = BuiltinRemoteSshBackend(mockk<RemoteSshEngine>(relaxed = true), mockk<RemoteSftpFileAccess>(relaxed = true), mockk<RemoteTerminalSessionManager>(relaxed = true), connection)
+        val localBackend = BuiltinLocalProotBackend(mockk<Context>(relaxed = true), mockk<LinuxContainerEngine>(relaxed = true), mockk<LocalFileAccess>(relaxed = true), mockk<TerminalSessionManager>(relaxed = true))
+        val remoteBackend = BuiltinRemoteSshBackend(mockk<Context>(relaxed = true), mockk<RemoteSshEngine>(relaxed = true), mockk<RemoteSftpFileAccess>(relaxed = true), mockk<RemoteTerminalSessionManager>(relaxed = true), connection)
         backendRegistry = ExecutionBackendRegistry(localBackend, remoteBackend)
         mode = ExecutionModeHolder(backendRegistry)
     }

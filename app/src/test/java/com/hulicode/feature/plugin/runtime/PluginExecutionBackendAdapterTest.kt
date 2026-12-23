@@ -52,6 +52,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import android.content.Context
 
 class PluginExecutionBackendAdapterTest {
 
@@ -369,11 +370,13 @@ class PluginExecutionBackendAdapterTest {
         assertFalse(listed.single().canDelete)
 
         val localBackend = BuiltinLocalProotBackend(
+            context = mockk<Context>(relaxed = true),
             localEngine = mockk<LinuxContainerEngine>(relaxed = true),
             localFileAccess = mockk<LocalFileAccess>(relaxed = true),
             localTerminalManager = mockk<TerminalSessionManager>(relaxed = true)
         )
         val remoteBackend = BuiltinRemoteSshBackend(
+            context = mockk<Context>(relaxed = true),
             remoteEngine = mockk<RemoteSshEngine>(relaxed = true),
             remoteFileAccess = mockk<RemoteSftpFileAccess>(relaxed = true),
             remoteTerminalManager = mockk<RemoteTerminalSessionManager>(relaxed = true),

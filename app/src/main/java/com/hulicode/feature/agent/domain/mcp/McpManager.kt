@@ -190,6 +190,12 @@ class McpManager @Inject constructor(
             }
             val projectPath = workspaceRepository.currentPath()
             val backendInstanceId = executionModeHolder.currentBackend().instanceId
+            if (!cfg.isStdio) {
+                val url = cfg.url.orEmpty()
+                if (url.isNotBlank() && !url.startsWith("http://") && !url.startsWith("https://")) {
+                    throw IllegalArgumentException("MCP HTTP 端点仅支持 http/https：$url")
+                }
+            }
             val transport = when {
                 cfg.isStdio -> {
                     // stdio server 跑在「运行时容器」上：本地模式用当前容器，远程 SSH 模式用默认容器。

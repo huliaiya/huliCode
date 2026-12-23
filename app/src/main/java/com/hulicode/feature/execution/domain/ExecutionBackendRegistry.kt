@@ -1,7 +1,10 @@
 package com.hulicode.feature.execution.domain
+import android.content.Context
+import com.hulicode.R
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.core.workspace.model.WorkspaceRef
 import dagger.Lazy
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.math.BigInteger
 import java.security.MessageDigest
 import javax.inject.Inject
@@ -18,23 +21,26 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 @Singleton
 class BuiltinLocalProotBackend @Inject constructor(
+    @param:ApplicationContext private val context: Context,
     private val localEngine: Lazy<LinuxContainerEngine>,
     private val fileAccesses: Lazy<BackendFileAccesses>,
     private val terminalSessions: Lazy<BackendTerminalSessions>
 ) : ExecutionBackend {
 
     constructor(
+        context: Context,
         localEngine: LinuxContainerEngine,
         localFileAccess: FileAccessProvider,
         localTerminalManager: TerminalSessionProvider
     ) : this(
+        context,
         Lazy { localEngine },
         Lazy { BackendFileAccesses.localOnly(localFileAccess) },
         Lazy { BackendTerminalSessions.localOnly(localTerminalManager) }
     )
 
     override val id: String = ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID
-    override val displayName: String = "本地容器（PRoot）"
+    override val displayName: String = context.getString(R.string.backend_local_proot_name)
     override val capabilities: BackendCapabilities = CAPABILITIES
 
     override fun environmentDescription(): String = displayName
@@ -75,6 +81,7 @@ class BuiltinLocalProotBackend @Inject constructor(
  */
 @Singleton
 class BuiltinRemoteSshBackend @Inject constructor(
+    @param:ApplicationContext private val context: Context,
     private val remoteEngine: Lazy<RemoteSshEngine>,
     private val fileAccesses: Lazy<BackendFileAccesses>,
     private val terminalSessions: Lazy<BackendTerminalSessions>,
@@ -82,11 +89,13 @@ class BuiltinRemoteSshBackend @Inject constructor(
 ) : ExecutionBackend {
 
     constructor(
+        context: Context,
         remoteEngine: RemoteSshEngine,
         remoteFileAccess: FileAccessProvider,
         remoteTerminalManager: TerminalSessionProvider,
         remoteSshConnection: RemoteSshConnection
     ) : this(
+        context,
         Lazy { remoteEngine },
         Lazy { BackendFileAccesses.remoteOnly(remoteFileAccess) },
         Lazy { BackendTerminalSessions.remoteOnly(remoteTerminalManager) },
@@ -94,7 +103,7 @@ class BuiltinRemoteSshBackend @Inject constructor(
     )
 
     override val id: String = ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID
-    override val displayName: String = "远程 SSH 服务器"
+    override val displayName: String = context.getString(R.string.backend_remote_ssh_name)
     override val capabilities: BackendCapabilities = CAPABILITIES
 
     override fun environmentDescription(): String = displayName

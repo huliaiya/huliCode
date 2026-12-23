@@ -109,8 +109,9 @@ class WorkspaceRepositoryTest {
             every { isConnected() } returns false
         }
         browserState = BrowserWorkspaceState()
-        val localBackend = BuiltinLocalProotBackend(mockk<LinuxContainerEngine>(relaxed = true), mockk<LocalFileAccess>(relaxed = true), mockk<TerminalSessionManager>(relaxed = true))
+        val localBackend = BuiltinLocalProotBackend(ApplicationProvider.getApplicationContext(), mockk<LinuxContainerEngine>(relaxed = true), mockk<LocalFileAccess>(relaxed = true), mockk<TerminalSessionManager>(relaxed = true))
         val remoteBackend = BuiltinRemoteSshBackend(
+            ApplicationProvider.getApplicationContext(),
             mockk<RemoteSshEngine>(relaxed = true),
             mockk<RemoteSftpFileAccess>(relaxed = true),
             mockk<RemoteTerminalSessionManager>(relaxed = true),

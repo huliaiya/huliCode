@@ -70,6 +70,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import android.content.Context
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PluginToolServiceTest {
@@ -175,8 +176,8 @@ class PluginToolServiceTest {
         every { sshConnection.config } answers { servers.value }
         every { sshConnection.connectionState } returns connectionState
         every { sshConnection.remoteHome } returns null
-        val localBackend = BuiltinLocalProotBackend(mockk<LinuxContainerEngine>(relaxed = true), mockk<LocalFileAccess>(relaxed = true), mockk<TerminalSessionManager>(relaxed = true))
-        val remoteBackend = BuiltinRemoteSshBackend(mockk<RemoteSshEngine>(relaxed = true), mockk<RemoteSftpFileAccess>(relaxed = true), mockk<RemoteTerminalSessionManager>(relaxed = true), sshConnection)
+        val localBackend = BuiltinLocalProotBackend(mockk<Context>(relaxed = true), mockk<LinuxContainerEngine>(relaxed = true), mockk<LocalFileAccess>(relaxed = true), mockk<TerminalSessionManager>(relaxed = true))
+        val remoteBackend = BuiltinRemoteSshBackend(mockk<Context>(relaxed = true), mockk<RemoteSshEngine>(relaxed = true), mockk<RemoteSftpFileAccess>(relaxed = true), mockk<RemoteTerminalSessionManager>(relaxed = true), sshConnection)
         val backendRegistry = ExecutionBackendRegistry(localBackend, remoteBackend)
         val modeHolder = ExecutionModeHolder(backendRegistry).apply { setMode(mode) }
         val granted = MutableStateFlow(shizukuGranted)

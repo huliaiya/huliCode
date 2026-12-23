@@ -1101,6 +1101,7 @@
     <string name="editor_save_all_and_switch">Save all and switch</string>
     <string name="editor_file_unavailable">The original file is unavailable. Your changes are still in this tab.</string>
     <string name="editor_edits_changed">The file changed again. Your newer edits were kept.</string>
+    <string name="editor_draft_restored">Restored unsaved changes</string>
     <string name="editor_dont_save">Don\'t save</string>
     <string name="editor_md_preview">Preview Markdown</string>
     <string name="editor_md_show_source">Show source</string>
@@ -2150,6 +2151,7 @@
     <string name="ftp_usage_item_1">Phone and computer on the same WiFi</string>
     <string name="ftp_usage_item_2">Enter the address below in the computer\'s file explorer</string>
     <string name="ftp_usage_item_3">Manage projects in the phone\'s workspace</string>
+    <string name="ftp_lan_hint">The service is open to the entire local network: any device on the same network can access it. Keep this in mind.</string>
     <string name="ftp_running">Running: %1$s</string>
     <string name="ftp_not_running">Service not running</string>
     <string name="ftp_error">Error: %1$s</string>
@@ -3054,6 +3056,7 @@
     <string name="group_chat_busy">A group task is running. Try again later.</string>
     <string name="group_chat_empty_reply">No output</string>
     <string name="group_chat_interrupted">Execution was interrupted</string>
+    <string name="group_chat_run_timeout">This run timed out without a result</string>
     <string name="group_chat_commander_max_rounds">Processed %1$d collaboration rounds. Check the current results.</string>
     <string name="group_chat_member_count">%1$d members</string>
     <string name="group_chat_commander_badge">Commander</string>
@@ -3096,6 +3099,8 @@
     <string name="group_chat_delete_agent_confirm">Delete agent “%1$s”? It will be removed from all groups.</string>
 
     <!-- Built-in group agents -->
+    <string name="backend_local_proot_name">Local container (PRoot)</string>
+    <string name="backend_remote_ssh_name">Remote SSH server</string>
     <string name="group_builtin_commander_name">Commander</string>
     <string name="group_builtin_commander_desc">Understands requests, splits work, dispatches tasks and summarizes results</string>
     <string name="group_builtin_commander_prompt">You are the group commander. Understand the user goal, break it into clear tasks when needed, dispatch them to the best members with @name, then summarize replies, point out disagreements and give the final answer. Never invent member replies.</string>

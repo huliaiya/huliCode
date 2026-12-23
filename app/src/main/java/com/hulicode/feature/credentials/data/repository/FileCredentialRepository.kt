@@ -22,6 +22,11 @@ import javax.inject.Singleton
  * 文件采用 git-credential-store 标准格式：每行 `https://user:token@host`，每主机一条（保存同主机覆盖旧值），
  * 由容器/远程服务器的 `credential.helper=store` 直接读取，UI 与 git 共用同一份。
  * 内存以 StateFlow 缓存，写操作（save/delete）原子落盘后刷新。
+ *
+ * 加密约束：本文件必须能被容器内 / 远程服务器上的 shell credential helper（git-credential-hulicode）
+ * 直接解码读取，远程服务器上也不存在 Android Keystore，因此不能用 [com.hulicode.core.security.KeystoreCipher]
+ * 做设备绑定的 AES 加密。现有「base64 后整体反转」定位是挡住随手 cat/grep 与 AI 读取的混淆；
+ * 文件位于应用私有存储（Android 沙箱），真正防越权读取靠系统沙箱而非文件内加密。
  */
 @Singleton
 class FileCredentialRepository @Inject constructor(

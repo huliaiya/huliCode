@@ -1095,6 +1095,7 @@
     <string name="editor_save_all_and_switch">全部保存并切换</string>
     <string name="editor_file_unavailable">无法访问原文件，修改仍保留在标签中</string>
     <string name="editor_edits_changed">文件又有修改，较新的内容已保留</string>
+    <string name="editor_draft_restored">已恢复未保存的更改</string>
     <string name="editor_dont_save">不保存</string>
     <string name="editor_md_preview">预览 Markdown</string>
     <string name="editor_md_show_source">显示源码</string>
@@ -2149,6 +2150,7 @@
     <string name="ftp_usage_item_1">手机与电脑连接同一 WiFi</string>
     <string name="ftp_usage_item_2">电脑文件管理器输入下方地址访问</string>
     <string name="ftp_usage_item_3">即可管理手机工作区里的项目</string>
+    <string name="ftp_lan_hint">服务对整个局域网开放，同一网络内的其他设备均可访问，请注意安全</string>
     <string name="ftp_running">运行中：%1$s</string>
     <string name="ftp_not_running">服务未开启</string>
     <string name="ftp_error">错误：%1$s</string>
@@ -3051,6 +3053,7 @@
     <string name="group_chat_busy">正在执行群聊任务，请稍后再试</string>
     <string name="group_chat_empty_reply">没有输出</string>
     <string name="group_chat_interrupted">执行被中断</string>
+    <string name="group_chat_run_timeout">执行超时，本轮未返回结果</string>
     <string name="group_chat_commander_max_rounds">已处理 %1$d 轮协作，请查看当前结果</string>
     <string name="group_chat_member_count">%1$d 位成员</string>
     <string name="group_chat_commander_badge">指挥官</string>
@@ -3092,6 +3095,8 @@
     <string name="group_chat_delete_agent">删除智能体</string>
     <string name="group_chat_delete_agent_confirm">删除智能体「%1$s」？它会从所有群聊中移除。</string>
 
+    <string name="backend_local_proot_name">本地容器（PRoot）</string>
+    <string name="backend_remote_ssh_name">远程 SSH 服务器</string>
     <!-- 内置群聊智能体 -->
     <string name="group_builtin_commander_name">指挥官</string>
     <string name="group_builtin_commander_desc">理解需求、拆分任务、点名派发并汇总结果</string>
