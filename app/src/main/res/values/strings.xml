@@ -76,6 +76,7 @@
     <string name="chat_context_usage_estimated">预计占可用输入预算 %1$d%%</string>
     <string name="chat_context_usage_calculating">正在估算上下文用量</string>
     <string name="agent_input_budget_exceeded">上下文超过当前模型的可用输入预算，请检查模型上下文窗口配置，或压缩上下文后重试。</string>
+    <string name="agent_iteration_limit">已达到单轮迭代上限，本轮已停止。可继续发消息接着做，或压缩上下文后重试。</string>
     <string name="agent_model_context_too_small">模型上下文窗口配置过小，无法容纳系统提示词与工具定义，请在模型设置中调大总上下文窗口。</string>
     <string name="agent_request_too_large">请求内容超过 %1$s，请减少附件或压缩上下文后重试。</string>
 

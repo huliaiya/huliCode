@@ -144,6 +144,11 @@ class RemoteSshInitStep(private val appScope: CoroutineScope) : AppInitStep {
         app.remoteSshConnection.uploadBuiltinFiles("agents", collectAssetBytes(app, "agents"))
         app.remoteSshConnection.uploadBuiltinFiles("scripts", collectAssetBytes(app, "hulicode/scripts"), executable = true)
         // 内置软件控制技能与 App 版本绑定：每次连接覆盖，确保新版工具能力对 AI 可见。
+        // 其他内置资源仅补齐缺失；内置软件控制技能与 App 版本绑定，每次连接覆盖以更新能力。
+        app.remoteSshConnection.uploadBuiltinFiles(
+            "skills/hulicode-control",
+            collectAssetBytes(app, "skills/hulicode-control")
+        )
         app.remoteSshConnection.uploadBuiltinFiles(
             "skills/hulicode-control",
             collectAssetBytes(app, "skills/hulicode-control"),

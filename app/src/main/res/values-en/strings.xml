@@ -76,6 +76,7 @@
     <string name="chat_context_usage_estimated">Estimated input budget usage: %1$d%%</string>
     <string name="chat_context_usage_calculating">Estimating context usage</string>
     <string name="agent_input_budget_exceeded">Context exceeds the model input budget. Check the model context window settings, or compact the context and retry.</string>
+    <string name="agent_iteration_limit">Reached the per-turn iteration limit. This run has stopped; send another message to continue, or compact the context and retry.</string>
     <string name="agent_model_context_too_small">The model context window is too small for the system prompt and tool definitions. Increase the total context window in model settings.</string>
     <string name="agent_request_too_large">The request exceeds %1$s. Reduce attachments or compact the context, then try again.</string>
 

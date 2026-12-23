@@ -13,6 +13,7 @@ import com.hulicode.feature.agent.data.repository.VisionModelSettingsRepository
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.feature.agent.domain.prompt.PromptFragmentCatalog
 import com.hulicode.feature.agent.presentation.session.SessionCoordinator
 import com.hulicode.core.net.ProxyType
@@ -68,6 +69,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull

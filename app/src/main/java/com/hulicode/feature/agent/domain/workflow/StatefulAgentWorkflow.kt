@@ -316,9 +316,11 @@ class StatefulAgentWorkflow @Inject constructor(
 
         while (!state.isFinished && actionQueue.isNotEmpty()) {
             if (state.iterations >= MAX_ITERATIONS_PER_RUN) {
+                // 到达单轮迭代上限时先收尾本轮已产出内容，再明确提示用户如何继续，
+                // 而不是给模型下达「报告进度」的英文指令（直接终止不会再调用模型，该句永远不会被执行）。
                 state = state.copy(
                     isFinished = true,
-                    error = "Iteration limit reached ($MAX_ITERATIONS_PER_RUN). Stop and report the current progress.",
+                    error = "已达到单轮迭代上限（$MAX_ITERATIONS_PER_RUN 次）。本轮已停止；如需继续，请直接发消息继续当前任务，或压缩上下文后重试。",
                     errorCode = "ITERATION_LIMIT"
                 )
                 break

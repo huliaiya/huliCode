@@ -44,7 +44,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     val onOpen = args.onOpen
     val items = ArrayList<SettingsSearchItem>()
 
-    fun section(titleRes: Int, section: SettingsSection, keywords: String = "") {
+    @Composable fun section(titleRes: Int, section: SettingsSection, keywords: String = "") {
         val title = stringResource(titleRes)
         items += SettingsSearchItem(
             title = title,
@@ -55,7 +55,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
         )
     }
 
-    fun entry(titleRes: Int, descRes: Int?, section: SettingsSection, keywords: String = "") {
+    @Composable fun entry(titleRes: Int, descRes: Int?, section: SettingsSection, keywords: String = "") {
         val title = stringResource(titleRes)
         val desc = descRes?.let { stringResource(it) }.orEmpty()
         val sectionTitle = stringResource(section.titleRes)

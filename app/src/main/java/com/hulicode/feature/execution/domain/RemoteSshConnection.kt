@@ -775,8 +775,9 @@ class RemoteSshConnection @Inject constructor(
     suspend fun uploadBuiltinFiles(
         destSubdir: String,
         files: Map<String, ByteArray>,
-        executable: Boolean = false
-    ) = fileWriter.uploadBuiltinFiles(destSubdir, files, executable)
+        executable: Boolean = false,
+        overwrite: Boolean = false
+    ) = fileWriter.uploadBuiltinFiles(destSubdir, files, executable, overwrite)
 
     /**
      * 把 App 的 git 凭据注入远程服务器（仅当用户开启「自动注入」时调用）：
