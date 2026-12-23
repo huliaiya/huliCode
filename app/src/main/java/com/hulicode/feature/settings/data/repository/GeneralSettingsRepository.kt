@@ -302,11 +302,11 @@ class GeneralSettingsRepository @Inject constructor(
         context.generalDataStore.edit { it[ENTER_TO_SEND_KEY] = enabled }
     }
 
-    /** 运行中发送文字的处理方式；默认排队。 */
+    /** 运行中发送文字的处理方式；未设置时默认插入（ INTERJECT）。 */
     val runMessageDeliveryModeFlow: Flow<RunMessageDeliveryMode> =
         context.generalDataStore.data.map { prefs ->
             when (prefs[RUN_MESSAGE_DELIVERY_MODE_KEY]) {
-                RunMessageDeliveryMode.INTERJECT.name -> RunMessageDeliveryMode.INTERJECT
+                RunMessageDeliveryMode.QUEUE.name -> RunMessageDeliveryMode.QUEUE
                 else -> RunMessageDeliveryMode.INTERJECT
             }
         }

@@ -170,11 +170,8 @@ internal class RunStreamState(
             "model_context_window_exceeded" -> context.getString(R.string.agent_stop_context_exceeded)
             "model_context_too_small" -> context.getString(R.string.agent_model_context_too_small)
             "input_budget_exceeded" -> context.getString(R.string.agent_input_budget_exceeded)
-            "ITERATION_LIMIT" -> {
-                // 工作流侧 error 已置空，此处即为最终文案；detail 为空时不追加。
-                val localized = context.getString(R.string.agent_iteration_limit)
-                return detail.ifEmpty { localized }
-            }
+            // 工作流侧 error 已置空：这里直接返回本地化文案，无 detail 可追加。
+            "ITERATION_LIMIT" -> context.getString(R.string.agent_iteration_limit)
             "PLUGIN_ATTACHMENTS_UNSUPPORTED" -> context.getString(R.string.chat_attachment_workflow_unsupported)
             "ATTACHMENT_TOO_LARGE", "ATTACHMENT_TOO_MANY", "ATTACHMENT_EMPTY",
             "ATTACHMENT_UNAVAILABLE", "ATTACHMENT_INVALID", "ATTACHMENT_BUSY", "ATTACHMENT_IO_ERROR" ->

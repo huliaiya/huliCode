@@ -258,7 +258,7 @@ class GroupChatRepository @Inject constructor(
                 messages = emptyMap()
             ).also { corrupted = true }
         }
-        if (corrupted) return parsed
+        if (corrupted) return@withContext parsed
         // 新版本新增的内置智能体补进已有数据；用户对已有内置智能体的改名/改设定保持不变。
         val existingIds = parsed.agents.mapTo(HashSet()) { it.id }
         val missingBuiltins = builtins.filterNot { it.id in existingIds }
