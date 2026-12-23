@@ -15,7 +15,12 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.TAG
 
-internal suspend fun BackupManagerImpl.prepareImportFile(input: InputStream, password: CharArray?): File = withContext(Dispatchers.IO) {
+internal suspend fun BackupManagerImpl.prepareImportFile(
+    input: InputStream,
+    password: CharArray?,
+    onProgress: (Int) -> Unit = {}
+): File = withContext(Dispatchers.IO) {
+    onProgress(0)
     val temp = createTempFile()
     try {
         FileOutputStream(temp).buffered().use { output ->
@@ -23,6 +28,7 @@ internal suspend fun BackupManagerImpl.prepareImportFile(input: InputStream, pas
             val pw = password?.takeIf { it.isNotEmpty() }
             if (pw == null) source.copyTo(output) else BackupCrypto.decryptStream(source, output, pw)
         }
+        onProgress(100)
         temp
     } catch (e: Throwable) {
         temp.delete()

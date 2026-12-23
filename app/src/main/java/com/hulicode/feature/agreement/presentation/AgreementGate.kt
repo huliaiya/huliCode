@@ -12,13 +12,19 @@ import kotlinx.coroutines.launch
 @Composable
 fun AgreementGate(repository: AgreementRepository, content: @Composable (Boolean) -> Unit) {
     val accepted by repository.acceptedFlow.collectAsStateWithLifecycle(initialValue = null)
-    content(accepted == true)
-    if (accepted == false) {
-        val scope = rememberCoroutineScope()
-        val context = LocalContext.current
-        AgreementDialog(
+    val mustReadAcknowledged by repository.mustReadAcknowledgedFlow
+        .collectAsStateWithLifecycle(initialValue = null)
+    val ready = accepted == true && mustReadAcknowledged == true
+    content(ready)
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    when {
+        accepted == false -> AgreementDialog(
             onAccept = { scope.launch { repository.accept() } },
             onDecline = { (context as? Activity)?.finish() }
+        )
+        accepted == true && mustReadAcknowledged == false -> MustReadDialog(
+            onAcknowledge = { scope.launch { repository.acknowledgeMustRead() } }
         )
     }
 }

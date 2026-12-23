@@ -32,22 +32,35 @@ internal suspend fun BackupManagerImpl.exportToOutput(
     password: CharArray?,
     options: BackupOptions,
     output: OutputStream,
-    pluginIds: Set<String>
+    pluginIds: Set<String>,
+    onProgress: (Int) -> Unit = {}
 ) {
     withContext(Dispatchers.IO) {
+        onProgress(0)
         val pw = password?.takeIf { it.isNotEmpty() }
         val sections = pluginArchive.prepareExport(pluginIds)
         try {
             if (pw == null) {
-                writeTarGz(output, options, sections)
+                writeTarGz(output, options, sections, onProgress)
+                onProgress(100)
                 return@withContext
             }
             val temp = createTempFile()
             try {
-                FileOutputStream(temp).buffered().use { writeTarGz(it, options, sections) }
-                FileInputStream(temp).buffered().use { input ->
-                    BackupCrypto.encryptStream(input, output, pw)
+                FileOutputStream(temp).buffered().use { file ->
+                    writeTarGz(file, options, sections) { progress -> onProgress(progress * 85 / 100) }
                 }
+                val totalBytes = temp.length().coerceAtLeast(1L)
+                FileInputStream(temp).buffered().use { input ->
+                    BackupCrypto.encryptStream(
+                        input,
+                        output,
+                        pw,
+                        totalBytes = totalBytes,
+                        onProgress = { progress -> onProgress(85 + progress * 15 / 100) }
+                    )
+                }
+                onProgress(100)
             } finally {
                 temp.delete()
             }
@@ -111,7 +124,8 @@ internal suspend fun BackupManagerImpl.exportSessionToOutput(sessionId: String, 
 internal suspend fun BackupManagerImpl.writeTarGz(
     output: OutputStream,
     options: BackupOptions,
-    pluginSections: List<PluginBackupArchiveService.Section>
+    pluginSections: List<PluginBackupArchiveService.Section>,
+    onProgress: (Int) -> Unit = {}
 ) {
     val stream = object : FilterOutputStream(output) {
         override fun write(bytes: ByteArray, offset: Int, length: Int) {
@@ -126,9 +140,13 @@ internal suspend fun BackupManagerImpl.writeTarGz(
         GzipCompressorOutputStream(fos).use { gz ->
             TarArchiveOutputStream(gz).use { tar ->
                 tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_GNU)
-                writeMetadataEntry(tar, buildMetadata(options))
+                val metadata = buildMetadata(options)
+                writeMetadataEntry(tar, metadata)
+                onProgress(5)
                 if (options.workspaceFiles) {
-                    writeWorkspaceEntries(tar)
+                    writeWorkspaceEntries(tar, metadata.workspaces.sumOf { it.fileCount }, onProgress)
+                } else {
+                    onProgress(35)
                 }
                 if (options.chatHistory) {
                     writeJsonlFileEntry(tar, FILE_SESSIONS) { writer ->
@@ -142,6 +160,7 @@ internal suspend fun BackupManagerImpl.writeTarGz(
                             lastId = batch.last().id
                         }
                     }
+                    onProgress(45)
                     writeJsonlFileEntry(tar, FILE_MESSAGES) { writer ->
                         var lastTs = 0L
                         var lastId = ""
@@ -153,6 +172,7 @@ internal suspend fun BackupManagerImpl.writeTarGz(
                             lastId = batch.last().id
                         }
                     }
+                    onProgress(65)
                     writeJsonlFileEntry(tar, FILE_TODOS) { writer ->
                         var lastTs = 0L
                         var lastId = ""
@@ -164,8 +184,12 @@ internal suspend fun BackupManagerImpl.writeTarGz(
                             lastId = batch.last().id
                         }
                     }
+                    onProgress(75)
+                } else {
+                    onProgress(75)
                 }
                 writePluginArchiveSections(tar, pluginSections)
+                onProgress(95)
             }
         }
     }
@@ -255,12 +279,20 @@ internal fun BackupManagerImpl.collectWorkspaceMetas(): List<WorkspaceBackupMeta
     }
 
 /** 第二遍：把各本地工作区文件写入 tar（`workspaces/<name>/<相对路径>`）。 */
-internal fun BackupManagerImpl.writeWorkspaceEntries(tar: TarArchiveOutputStream) {
+internal fun BackupManagerImpl.writeWorkspaceEntries(
+    tar: TarArchiveOutputStream,
+    totalFiles: Int = 0,
+    onProgress: (Int) -> Unit = {}
+) {
+    var done = 0
     backupLocalWorkspaces().forEach { ws ->
         walkWorkspaceFiles(ws) { file, parts ->
             writeTarFileEntry(tar, "workspaces/${ws.name}/${parts.joinToString("/")}", file)
+            done++
+            if (totalFiles > 0) onProgress(5 + (done * 30 / totalFiles))
         }
     }
+    onProgress(35)
 }
 
 /**

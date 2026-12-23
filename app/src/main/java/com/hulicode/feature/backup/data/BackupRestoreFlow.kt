@@ -39,25 +39,35 @@ import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.WORKSPACE_PR
 internal suspend fun BackupManagerImpl.importFromStream(
     input: InputStream,
     password: CharArray?,
-    selectedWorkspaces: Set<String>?
+    selectedWorkspaces: Set<String>?,
+    onProgress: (Int) -> Unit = {}
 ): Result<RestoreStats> {
     val pw = password?.takeIf { it.isNotEmpty() }
     return withContext(Dispatchers.IO) {
+        onProgress(0)
         FileLogger.i(TAG, "导入备份开始（${if (pw != null) "加密" else "明文"}${if (selectedWorkspaces != null) "，勾选工作区=${selectedWorkspaces.size}个" else "，全量"}）")
         runCatching {
             openTar(input, pw).use { source ->
-                restoreFromTar(source.tar, selectedWorkspaces)
+                restoreFromTar(source.tar, selectedWorkspaces, onProgress)
             }
         }
-        .onSuccess { FileLogger.i(TAG, "导入备份完成：$it") }
+        .onSuccess {
+            onProgress(100)
+            FileLogger.i(TAG, "导入备份完成：$it")
+        }
         .onFailure { FileLogger.e(TAG, "导入备份失败", it) }
         .recoverCatching { e -> mapImportError(e, pw) }
     }
 }
 
-internal suspend fun BackupManagerImpl.previewImportFromStream(input: InputStream, password: CharArray?): Result<ImportPreview> {
+internal suspend fun BackupManagerImpl.previewImportFromStream(
+    input: InputStream,
+    password: CharArray?,
+    onProgress: (Int) -> Unit = {}
+): Result<ImportPreview> {
     val pw = password?.takeIf { it.isNotEmpty() }
     return withContext(Dispatchers.IO) {
+        onProgress(0)
         FileLogger.i(TAG, "导入预览开始（${if (pw != null) "加密" else "明文"}）")
         runCatching {
             openTar(input, pw).use { source ->
@@ -78,7 +88,10 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(input: InputStrea
                 ImportPreview(workspaces)
             }
         }
-        .onSuccess { FileLogger.i(TAG, "导入预览完成：${it.workspaces.size} 个工作区") }
+        .onSuccess {
+            onProgress(100)
+            FileLogger.i(TAG, "导入预览完成：${it.workspaces.size} 个工作区")
+        }
         .onFailure { FileLogger.e(TAG, "导入预览失败", it) }
         .recoverCatching { e -> mapImportError(e, pw) }
     }
@@ -102,14 +115,22 @@ internal fun BackupManagerImpl.mapImportError(e: Throwable, pw: CharArray?): Not
 
 // ── 导入辅助 ──────────────────────────────────────────────
 
-internal suspend fun BackupManagerImpl.restoreFromTar(tar: TarArchiveInputStream, selectedWorkspaces: Set<String>?): RestoreStats {
+internal suspend fun BackupManagerImpl.restoreFromTar(
+    tar: TarArchiveInputStream,
+    selectedWorkspaces: Set<String>?,
+    onProgress: (Int) -> Unit = {}
+): RestoreStats {
     val restoreMapping = mutableMapOf<String, Workspace>()
     val importedPlugins = mutableSetOf<String>()
     val pluginDirs = mutableMapOf<String, String?>()
     val pluginBytes = mutableMapOf<String, Long>()
     var metadata: BackupMetadata? = null
     var stats = RestoreStats()
+    var workspaceTotal = 0
+    var workspaceDone = 0
+    var pluginEntries = 0
     try {
+        onProgress(0)
         var entry = tar.nextEntry
         while (entry != null) {
             when (entry.name) {
@@ -117,12 +138,19 @@ internal suspend fun BackupManagerImpl.restoreFromTar(tar: TarArchiveInputStream
                     val plain = tar.readBytes()
                     val snapshot = json.decodeFromString(BackupSnapshot.serializer(), String(plain, Charsets.UTF_8))
                     checkVersion(snapshot.schemaVersion)
-                    return restoreLegacy(snapshot)
+                    val legacy = restoreLegacy(snapshot)
+                    onProgress(100)
+                    return legacy
                 }
                 FILE_METADATA -> {
                     val plain = tar.readBytes()
-                    metadata = json.decodeFromString(BackupMetadata.serializer(), String(plain, Charsets.UTF_8))
-                    checkVersion(metadata.schemaVersion)
+                    val meta = json.decodeFromString(BackupMetadata.serializer(), String(plain, Charsets.UTF_8))
+                    checkVersion(meta.schemaVersion)
+                    metadata = meta
+                    workspaceTotal = meta.workspaces
+                        .filter { selectedWorkspaces == null || it.name in selectedWorkspaces }
+                        .sumOf { it.fileCount }
+                    onProgress(10)
                 }
                 FILE_SESSIONS -> {
                     val count = restoreJsonl(tar, ChatSessionDto.serializer()) { dtos ->
@@ -132,6 +160,7 @@ internal suspend fun BackupManagerImpl.restoreFromTar(tar: TarArchiveInputStream
                     }
                     FileLogger.i(TAG, "恢复会话 $count 条")
                     stats += RestoreStats(chatSessions = count)
+                    onProgress(15)
                 }
                 FILE_MESSAGES -> {
                     val count = restoreJsonl(tar, AgentMessageDto.serializer()) { dtos ->
@@ -139,6 +168,7 @@ internal suspend fun BackupManagerImpl.restoreFromTar(tar: TarArchiveInputStream
                     }
                     FileLogger.i(TAG, "恢复消息 $count 条")
                     stats += RestoreStats(agentMessages = count)
+                    onProgress(35)
                 }
                 FILE_TODOS -> {
                     val count = restoreJsonl(tar, TodoItemDto.serializer()) { dtos ->
@@ -146,13 +176,25 @@ internal suspend fun BackupManagerImpl.restoreFromTar(tar: TarArchiveInputStream
                     }
                     FileLogger.i(TAG, "恢复待办 $count 条")
                     stats += RestoreStats(todoItems = count)
+                    onProgress(45)
                 }
                 else -> {
                     when {
-                        entry.name.startsWith(WORKSPACE_PREFIX) ->
-                            stats += restoreWorkspaceEntry(tar, entry.name, selectedWorkspaces, restoreMapping)
-                        entry.name.startsWith(PLUGIN_PREFIX) ->
+                        entry.name.startsWith(WORKSPACE_PREFIX) -> {
+                            val delta = restoreWorkspaceEntry(tar, entry.name, selectedWorkspaces, restoreMapping)
+                            stats += delta
+                            if (delta.workspaceFiles > 0) {
+                                workspaceDone++
+                                if (workspaceTotal > 0) {
+                                    onProgress(45 + (workspaceDone * 35 / workspaceTotal))
+                                }
+                            }
+                        }
+                        entry.name.startsWith(PLUGIN_PREFIX) -> {
                             restorePluginEntry(tar, entry, importedPlugins, pluginDirs, pluginBytes)
+                            pluginEntries++
+                            onProgress((80 + pluginEntries.coerceAtMost(10)).coerceAtMost(90))
+                        }
                     }
                 }
             }
@@ -162,9 +204,11 @@ internal suspend fun BackupManagerImpl.restoreFromTar(tar: TarArchiveInputStream
             FileLogger.e(TAG, "导入失败：tar 中缺少 metadata.json")
             error("不是有效的 HuliCode 备份文件：缺少 metadata.json")
         }
+        onProgress(90)
         FileLogger.i(TAG, "tar 解析完成，开始还原元数据段")
         val finalStats = stats + restoreMeta(meta)
         pluginArchive.finishImport(importedPlugins, finalStats.toJson())
+        onProgress(100)
         return finalStats
     } finally {
         pluginArchive.cleanupImport(importedPlugins)

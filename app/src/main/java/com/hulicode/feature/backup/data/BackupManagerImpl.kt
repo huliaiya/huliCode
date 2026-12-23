@@ -78,13 +78,17 @@ class BackupManagerImpl @Inject constructor(
         password: CharArray?,
         options: BackupOptions,
         output: OutputStream,
-        pluginIds: Set<String>
+        pluginIds: Set<String>,
+        onProgress: (Int) -> Unit
     ) {
-        exportToOutput(password, options, output, pluginIds)
+        exportToOutput(password, options, output, pluginIds, onProgress)
     }
 
-    override suspend fun prepareImport(input: InputStream, password: CharArray?): File =
-        prepareImportFile(input, password)
+    override suspend fun prepareImport(
+        input: InputStream,
+        password: CharArray?,
+        onProgress: (Int) -> Unit
+    ): File = prepareImportFile(input, password, onProgress)
 
     override suspend fun exportSession(sessionId: String, output: OutputStream) {
         exportSessionToOutput(sessionId, output)
@@ -93,11 +97,15 @@ class BackupManagerImpl @Inject constructor(
     override suspend fun import(
         input: InputStream,
         password: CharArray?,
-        selectedWorkspaces: Set<String>?
-    ): Result<RestoreStats> = importFromStream(input, password, selectedWorkspaces)
+        selectedWorkspaces: Set<String>?,
+        onProgress: (Int) -> Unit
+    ): Result<RestoreStats> = importFromStream(input, password, selectedWorkspaces, onProgress)
 
-    override suspend fun previewImport(input: InputStream, password: CharArray?): Result<ImportPreview> =
-        previewImportFromStream(input, password)
+    override suspend fun previewImport(
+        input: InputStream,
+        password: CharArray?,
+        onProgress: (Int) -> Unit
+    ): Result<ImportPreview> = previewImportFromStream(input, password, onProgress)
 
     private fun writePluginSections(
         tar: TarArchiveOutputStream,

@@ -62,6 +62,25 @@ class BackupCryptoTest {
     }
 
     @Test
+    fun encryptStream_reportsProgressToCompletion() {
+        val plain = ByteArray(700_000) { (it % 251).toByte() }
+        val out = ByteArrayOutputStream()
+        val reports = mutableListOf<Int>()
+
+        BackupCrypto.encryptStream(
+            ByteArrayInputStream(plain),
+            out,
+            password,
+            totalBytes = plain.size.toLong(),
+            onProgress = { reports += it }
+        )
+
+        assertTrue(reports.isNotEmpty())
+        assertEquals(100, reports.last())
+        assertTrue(reports.all { it in 0..100 })
+    }
+
+    @Test
     fun decryptStream_wrongPassword_throwsBackupDecryptionException() {
         val encryptedBytes = encrypt("encrypted payload".toByteArray(Charsets.UTF_8))
 

@@ -22,12 +22,20 @@ class AgreementRepository @Inject constructor(
 ) {
     private companion object {
         val ACCEPTED_KEY = booleanPreferencesKey("agreement_accepted")
+        val MUST_READ_ACKNOWLEDGED_KEY = booleanPreferencesKey("must_read_acknowledged")
     }
 
     val acceptedFlow: Flow<Boolean> =
         context.agreementDataStore.data.map { it[ACCEPTED_KEY] ?: false }
 
+    val mustReadAcknowledgedFlow: Flow<Boolean> =
+        context.agreementDataStore.data.map { it[MUST_READ_ACKNOWLEDGED_KEY] ?: false }
+
     suspend fun accept() {
         context.agreementDataStore.edit { it[ACCEPTED_KEY] = true }
+    }
+
+    suspend fun acknowledgeMustRead() {
+        context.agreementDataStore.edit { it[MUST_READ_ACKNOWLEDGED_KEY] = true }
     }
 }

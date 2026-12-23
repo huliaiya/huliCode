@@ -65,6 +65,7 @@ import com.hulicode.feature.execution.domain.ContainerRuntime
 import com.hulicode.feature.execution.domain.RootfsSource
 import com.hulicode.feature.execution.domain.ExecutionMode
 import com.hulicode.feature.execution.domain.DEFAULT_REMOTE_WORKSPACE_ROOT
+import com.hulicode.feature.execution.domain.normalizeRemoteWorkspacePath
 import com.hulicode.feature.workspace.domain.model.RemoteConnection
 import com.hulicode.feature.workspace.domain.model.RemoteProtocol
 import compose.icons.FeatherIcons
@@ -151,8 +152,13 @@ internal fun ProfileEditSheet(
     var selectedConnId by remember { mutableStateOf(initialSsh?.connectionId ?: sshConnections.firstOrNull()?.id ?: "") }
     var remotePath by remember {
         mutableStateOf(
-            initialSsh?.remoteWorkspacePath?.takeIf { it.isNotBlank() }
-                ?: defaultRemoteWorkspacePath(initialSelectedConn)
+            initialSsh?.remoteWorkspacePath?.takeIf { it.isNotBlank() }?.let { stored ->
+                normalizeRemoteWorkspacePath(
+                    stored,
+                    initialSelectedConn?.username.orEmpty(),
+                    initialSelectedConn?.host.orEmpty()
+                )
+            } ?: defaultRemoteWorkspacePath(initialSelectedConn)
         )
     }
     var connExpanded by remember { mutableStateOf(false) }
@@ -411,6 +417,8 @@ internal fun ProfileEditSheet(
                                                 selectedConnId = conn.id
                                                 if (
                                                     remotePath.isBlank() ||
+                                                    remotePath == "/workspace" ||
+                                                    remotePath == "/root/workspace" ||
                                                     remotePath == DEFAULT_REMOTE_WORKSPACE_ROOT ||
                                                     remotePath == "/data/home/workspace"
                                                 ) {

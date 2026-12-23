@@ -74,7 +74,13 @@ object BackupCrypto {
     private fun aad(isLast: Boolean): ByteArray = byteArrayOf((if (isLast) 1 else 0).toByte())
 
     /** 流式加密：先写 v2 文件头，再把 [input] 分块加密写入 [output]。 */
-    fun encryptStream(input: InputStream, output: OutputStream, password: CharArray) {
+    fun encryptStream(
+        input: InputStream,
+        output: OutputStream,
+        password: CharArray,
+        totalBytes: Long? = null,
+        onProgress: (Int) -> Unit = {}
+    ) {
         val salt = ByteArray(SALT_LEN).also { random.nextBytes(it) }
         val nonceBase = ByteArray(NONCE_BASE_LEN).also { random.nextBytes(it) }
         output.write(MAGIC)
@@ -87,6 +93,7 @@ object BackupCrypto {
         val buffer = ByteArray(CHUNK_SIZE)
         var pending = -1
         var index = 0L
+        var processed = 0L
         while (true) {
             var n = 0
             if (pending >= 0) {
@@ -111,11 +118,16 @@ object BackupCrypto {
             output.write(if (isLast) 1 else 0)
             writeInt(output, chunk.size)
             output.write(chunk)
+            processed += n
+            if (totalBytes != null && totalBytes > 0) {
+                onProgress(((processed * 100) / totalBytes).toInt().coerceIn(0, 99))
+            }
 
             if (isLast) break
             index++
             check(index <= 0xFFFFFFFFL) { "备份文件过大，超出加密格式支持范围" }
         }
+        onProgress(100)
         output.flush()
     }
 

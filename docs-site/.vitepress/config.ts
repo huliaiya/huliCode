@@ -56,6 +56,7 @@ export default defineConfig({
             {
               text: 'Getting Started',
               items: [
+                { text: 'Must Read', link: '/en/guide/must-read' },
                 { text: 'Quick Start', link: '/en/guide/quick-start' },
                 { text: 'Feature Overview', link: '/en/guide/overview' },
                 { text: 'Free Vendors', link: '/en/guide/free-providers' }
@@ -125,6 +126,7 @@ export default defineConfig({
         {
           text: '入门',
           items: [
+            { text: '必看', link: '/guide/must-read' },
             { text: '快速上手', link: '/guide/quick-start' },
             { text: '功能总览', link: '/guide/overview' },
             { text: '视频教程', link: '/guide/video-tutorials' },

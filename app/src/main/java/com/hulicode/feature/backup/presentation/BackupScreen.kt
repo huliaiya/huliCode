@@ -29,6 +29,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -118,6 +119,7 @@ internal fun BackupScreen(
     val exportOptions by viewModel.exportOptions.collectAsStateWithLifecycle()
     val targets by viewModel.targets.collectAsStateWithLifecycle()
     val networkState by viewModel.networkState.collectAsStateWithLifecycle()
+    val backupProgress by viewModel.backupProgress.collectAsStateWithLifecycle()
 
     val pagerState = rememberPagerState(initialPage = 0) { 2 }
     val localScrollState = rememberScrollState()
@@ -392,7 +394,7 @@ internal fun BackupScreen(
     }
 
     if (networkState is NetworkBackupState.Working) {
-        NetworkProgressDialog(networkWorkingTextRes)
+        NetworkProgressDialog(networkWorkingTextRes, backupProgress)
     }
 
     val remoteList = networkState as? NetworkBackupState.RemoteList
@@ -441,7 +443,7 @@ internal fun BackupScreen(
     }
 
     if (state is BackupState.Working) {
-        ProgressDialog()
+        ProgressDialog(backupProgress)
     }
 
     when (val current = state) {
@@ -905,17 +907,33 @@ private fun PasswordDialog(
 }
 
 @Composable
-private fun ProgressDialog() {
+private fun ProgressDialog(progress: Int?) {
+    val percent = progress?.coerceIn(0, 100)
+    val text = if (percent != null) {
+        "${stringResource(R.string.backup_processing_data)} ${stringResource(R.string.backup_progress_percent, percent)}"
+    } else {
+        stringResource(R.string.backup_processing_data)
+    }
     AlertDialog(
         onDismissRequest = {},
         title = { Text(stringResource(R.string.backup_processing)) },
         text = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.md)
-            ) {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                Text(stringResource(R.string.backup_processing_data))
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                if (percent != null) {
+                    LinearProgressIndicator(
+                        progress = { percent / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.md)
+                ) {
+                    if (percent == null) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
+                    Text(text)
+                }
             }
         },
         confirmButton = {}
@@ -923,17 +941,34 @@ private fun ProgressDialog() {
 }
 
 @Composable
-private fun NetworkProgressDialog(messageRes: Int) {
+private fun NetworkProgressDialog(messageRes: Int, progress: Int?) {
+    val percent = progress?.coerceIn(0, 100)
+    val message = stringResource(messageRes)
+    val text = if (percent != null) {
+        "$message ${stringResource(R.string.backup_progress_percent, percent)}"
+    } else {
+        message
+    }
     AlertDialog(
         onDismissRequest = {},
         title = { Text(stringResource(R.string.backup_processing)) },
         text = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.md)
-            ) {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                Text(stringResource(messageRes))
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                if (percent != null) {
+                    LinearProgressIndicator(
+                        progress = { percent / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.md)
+                ) {
+                    if (percent == null) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
+                    Text(text)
+                }
             }
         },
         confirmButton = {}

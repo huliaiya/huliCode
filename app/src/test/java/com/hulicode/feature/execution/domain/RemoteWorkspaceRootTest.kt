@@ -17,6 +17,9 @@ class RemoteWorkspacePathNormalizationTest {
     fun legacy_hardcoded_default_is_normalized() {
         assertEquals(DEFAULT_REMOTE_WORKSPACE_ROOT, normalizeRemoteWorkspacePath("/home/root/workspace", "root"))
         assertEquals(DEFAULT_REMOTE_WORKSPACE_ROOT, normalizeRemoteWorkspacePath("/home/dev/workspace", "dev"))
+        assertEquals(DEFAULT_REMOTE_WORKSPACE_ROOT, normalizeRemoteWorkspacePath("/workspace", "root"))
+        assertEquals(DEFAULT_REMOTE_WORKSPACE_ROOT, normalizeRemoteWorkspacePath("/workspace/", "root"))
+        assertEquals(DEFAULT_REMOTE_WORKSPACE_ROOT, normalizeRemoteWorkspacePath("/root/workspace", "root"))
     }
 
     @Test
@@ -42,6 +45,10 @@ class RemoteWorkspacePathNormalizationTest {
         assertEquals(
             "/data/home/workspace",
             normalizeRemoteWorkspacePath(DEFAULT_REMOTE_WORKSPACE_ROOT, "instabox", "ssh.instabox.sh")
+        )
+        assertEquals(
+            "/data/home/workspace",
+            normalizeRemoteWorkspacePath("/workspace", "instabox", "ssh.instabox.sh")
         )
         assertEquals(
             "/data/projects",

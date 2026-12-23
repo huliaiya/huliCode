@@ -78,6 +78,18 @@ class BackupViewModel @Inject constructor(
     private val _networkState = MutableStateFlow<NetworkBackupState>(NetworkBackupState.Idle)
     val networkState: StateFlow<NetworkBackupState> = _networkState.asStateFlow()
 
+    private val _backupProgress = MutableStateFlow<Int?>(null)
+    val backupProgress: StateFlow<Int?> = _backupProgress.asStateFlow()
+
+    private fun startWorking(progress: Int = 0) {
+        _state.value = BackupState.Working
+        _backupProgress.value = progress.coerceIn(0, 100)
+    }
+
+    private fun updateProgress(progress: Int) {
+        _backupProgress.value = progress.coerceIn(0, 100)
+    }
+
     /** 待导出参数存 ViewModel：SAF 文件选择器期间 Activity 重建也不会丢失口令/选项（避免静默导出明文备份）。 */
     var pendingExportPassword: String = ""
     var pendingExportOptions: BackupOptions = BackupOptions()
@@ -92,6 +104,9 @@ class BackupViewModel @Inject constructor(
     /** 当前导入来源；Local 临时文件在导入结束/取消时删除。 */
     @Volatile
     private var pendingSource: ImportSource? = null
+
+    @Volatile
+    private var pendingRestoreProgressBase: Int = 0
 
     private val prefs = context.getSharedPreferences("backup_options", Context.MODE_PRIVATE)
 
@@ -136,17 +151,20 @@ class BackupViewModel @Inject constructor(
 
     /** 流式导出到 [output]（调用方打开，本方法负责关闭）。[pluginIds] 是勾选的插件数据区段。 */
     fun export(password: String, options: BackupOptions, output: OutputStream, pluginIds: Set<String>) {
-        _state.value = BackupState.Working
+        startWorking(0)
         viewModelScope.launch {
             val pw = password.toCharArray().takeIf { it.isNotEmpty() }
             try {
                 withContext(Dispatchers.IO) {
-                    backupManager.export(pw, options, output, pluginIds)
+                    backupManager.export(pw, options, output, pluginIds) { progress ->
+                        updateProgress(progress)
+                    }
                 }
                 _state.value = BackupState.ExportDone
             } catch (e: Exception) {
                 _state.value = BackupState.Error(e.message ?: context.getString(R.string.backup_export_failed))
             } finally {
+                _backupProgress.value = null
                 pw?.fill('\u0000')
                 runCatching { output.close() }
             }
@@ -183,6 +201,7 @@ class BackupViewModel @Inject constructor(
             )
             return
         }
+        _backupProgress.value = 0
         _networkState.value = NetworkBackupState.Working
         viewModelScope.launch {
             val pw = password.toCharArray().takeIf { it.isNotEmpty() }
@@ -193,8 +212,13 @@ class BackupViewModel @Inject constructor(
                 }
                 val file = temp
                 withContext(Dispatchers.IO) {
-                    file.outputStream().buffered().use { backupManager.export(pw, _exportOptions.value, it, pluginIds) }
+                    file.outputStream().buffered().use { output ->
+                        backupManager.export(pw, _exportOptions.value, output, pluginIds) { progress ->
+                            updateProgress(progress * 60 / 100)
+                        }
+                    }
                 }
+                updateProgress(60)
                 val name = "hulicode-backup-${fileTimestamp()}.tar.gz"
                 val result = withContext(Dispatchers.IO) {
                     runCatching { targetRepository.storageFor(target).upload(name, file).getOrThrow() }
@@ -210,6 +234,7 @@ class BackupViewModel @Inject constructor(
                 FileLogger.e(TAG, "网络备份上传失败", e)
                 _networkState.value = NetworkBackupState.Error(e.message ?: context.getString(R.string.backup_net_upload_failed))
             } finally {
+                _backupProgress.value = null
                 pw?.fill('\u0000')
                 val file = temp
                 if (file != null) withContext(Dispatchers.IO + NonCancellable) { file.delete() }
@@ -219,6 +244,7 @@ class BackupViewModel @Inject constructor(
 
     /** 拉取 [target] 上的备份列表。 */
     fun loadRemoteBackups(target: BackupTarget) {
+        _backupProgress.value = null
         _networkState.value = NetworkBackupState.Working
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -238,6 +264,7 @@ class BackupViewModel @Inject constructor(
 
     /** 删除远端某个备份后刷新列表。 */
     fun deleteRemoteBackup(target: BackupTarget, name: String) {
+        _backupProgress.value = null
         _networkState.value = NetworkBackupState.Working
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -255,7 +282,7 @@ class BackupViewModel @Inject constructor(
 
     /** 从 [target] 下载 [name] 并进入导入流程。 */
     fun restoreFromRemote(target: BackupTarget, name: String, password: String) {
-        _state.value = BackupState.Working
+        startWorking(0)
         _networkState.value = NetworkBackupState.Idle
         viewModelScope.launch {
             val pw = password.toCharArray().takeIf { it.isNotEmpty() }
@@ -269,15 +296,20 @@ class BackupViewModel @Inject constructor(
                 result
                     // 成功时把口令所有权交给 startImport（它在自己的 finally 里清零）；
                     // 这里不能提前清零，否则异步导入读到的会是全 NUL 口令，导致解密失败。
-                    .onSuccess { startImport(ImportSource.Local(temp), pw) }
+                    .onSuccess {
+                        updateProgress(20)
+                        startImport(ImportSource.Local(temp), pw, progressStart = 20)
+                    }
                     .onFailure {
                         withContext(Dispatchers.IO + NonCancellable) { temp.delete() }
                         pw?.fill('\u0000')
+                        _backupProgress.value = null
                         _state.value = BackupState.Error(describeImportError(it))
                     }
             } catch (e: Exception) {
                 FileLogger.e(TAG, "网络备份恢复失败", e)
                 pw?.fill('\u0000')
+                _backupProgress.value = null
                 _state.value = BackupState.Error(describeImportError(e))
             }
         }
@@ -295,8 +327,8 @@ class BackupViewModel @Inject constructor(
         startImport(ImportSource.Saf(uri), password.toCharArray().takeIf { it.isNotEmpty() })
     }
 
-    private fun startImport(source: ImportSource, pw: CharArray?) {
-        _state.value = BackupState.Working
+    private fun startImport(source: ImportSource, pw: CharArray?, progressStart: Int = 0) {
+        startWorking(progressStart)
         viewModelScope.launch {
             try {
                 val preview = withContext(Dispatchers.IO + NonCancellable) {
@@ -304,23 +336,38 @@ class BackupViewModel @Inject constructor(
                         ?: throw IllegalArgumentException(context.getString(R.string.backup_read_failed))
                     input.use {
                         if (pw == null) {
-                            backupManager.previewImport(it, null)
+                            backupManager.previewImport(it, null) { progress ->
+                                updateProgress(progressStart + progress * 5 / 100)
+                            }
                         } else {
-                            val file = backupManager.prepareImport(it, pw)
+                            val file = backupManager.prepareImport(it, pw) { progress ->
+                                updateProgress(progressStart + progress * 15 / 100)
+                            }
                             preparedImport = file
-                            file.inputStream().use { source2 -> backupManager.previewImport(source2, null) }
+                            file.inputStream().use { source2 ->
+                                backupManager.previewImport(source2, null) { progress ->
+                                    updateProgress(progressStart + 15 + progress * 5 / 100)
+                                }
+                            }
                         }
                     }
                 }
                 preview.onSuccess { preview ->
+                    val restoreBase = progressStart + (if (pw != null) 20 else 5)
                     if (preview.hasWorkspaceData) {
                         pendingSource = source
+                        pendingRestoreProgressBase = restoreBase
+                        _backupProgress.value = null
                         _state.value = BackupState.WorkspaceSelection(preview.workspaces)
                     } else {
-                        restoreFromSource(source, null)
+                        restoreFromSource(source, null, restoreBase)
                     }
-                }.onFailure { _state.value = BackupState.Error(describeImportError(it)) }
+                }.onFailure {
+                    _backupProgress.value = null
+                    _state.value = BackupState.Error(describeImportError(it))
+                }
             } catch (e: Exception) {
+                _backupProgress.value = null
                 _state.value = BackupState.Error(describeImportError(e))
             } finally {
                 pw?.fill('\u0000')
@@ -335,12 +382,14 @@ class BackupViewModel @Inject constructor(
     /** 勾选确认后按所选工作区恢复，复用已校验的解密文件。 */
     fun confirmImportSelection(selected: Set<String>) {
         if (_state.value !is BackupState.WorkspaceSelection) return
-        _state.value = BackupState.Working
+        val restoreBase = pendingRestoreProgressBase
+        startWorking(restoreBase)
         val source = pendingSource
         viewModelScope.launch {
             if (source != null) {
-                restoreFromSource(source, selected)
+                restoreFromSource(source, selected, restoreBase)
             } else {
+                _backupProgress.value = null
                 _state.value = BackupState.Error(context.getString(R.string.backup_read_failed))
             }
         }
@@ -352,6 +401,8 @@ class BackupViewModel @Inject constructor(
             _state.value = BackupState.Idle
             val source = pendingSource
             pendingSource = null
+            pendingRestoreProgressBase = 0
+            _backupProgress.value = null
             viewModelScope.launch(Dispatchers.IO + NonCancellable) {
                 preparedImport?.delete()
                 preparedImport = null
@@ -360,13 +411,17 @@ class BackupViewModel @Inject constructor(
         }
     }
 
-    private suspend fun restoreFromSource(source: ImportSource, selected: Set<String>?) {
+    private suspend fun restoreFromSource(source: ImportSource, selected: Set<String>?, progressBase: Int = 0) {
         try {
             FileLogger.i(TAG, "开始还原：${describeSource(source)}${if (selected != null) "，勾选工作区=${selected.size}个" else "，全量"}")
             val result = withContext(Dispatchers.IO) {
                 val input = preparedImport?.inputStream() ?: openStream(source)
                     ?: throw IllegalArgumentException(context.getString(R.string.backup_read_failed))
-                input.use { backupManager.import(it, null, selected) }
+                input.use {
+                    backupManager.import(it, null, selected) { progress ->
+                        updateProgress(progressBase + progress * (100 - progressBase) / 100)
+                    }
+                }
             }
             result.onSuccess {
                     FileLogger.i(TAG, "还原成功：$it")
@@ -380,9 +435,11 @@ class BackupViewModel @Inject constructor(
             FileLogger.e(TAG, "还原异常", e)
             _state.value = BackupState.Error(describeImportError(e))
         } finally {
+            _backupProgress.value = null
             clearPreparedImport()
             discardLocalSource(source)
             pendingSource = null
+            pendingRestoreProgressBase = 0
         }
     }
 
@@ -446,6 +503,7 @@ class BackupViewModel @Inject constructor(
         if (_state.value is BackupState.WorkspaceSelection) {
             cancelImportSelection()
         } else {
+            _backupProgress.value = null
             _state.value = BackupState.Idle
         }
     }

@@ -22,7 +22,8 @@ interface BackupManager {
         password: CharArray?,
         options: BackupOptions,
         output: OutputStream,
-        pluginIds: Set<String> = emptySet()
+        pluginIds: Set<String> = emptySet(),
+        onProgress: (Int) -> Unit = {}
     )
 
     /**
@@ -42,7 +43,8 @@ interface BackupManager {
     suspend fun import(
         input: InputStream,
         password: CharArray?,
-        selectedWorkspaces: Set<String>? = null
+        selectedWorkspaces: Set<String>? = null,
+        onProgress: (Int) -> Unit = {}
     ): Result<RestoreStats>
 
     /**
@@ -50,10 +52,18 @@ interface BackupManager {
      * 有工作区数据时 UI 应弹出勾选确认（直接覆盖警告）；无数据时导入无需弹窗。
      * @param input 调用方负责打开与关闭输入流
      */
-    suspend fun previewImport(input: InputStream, password: CharArray?): Result<ImportPreview>
+    suspend fun previewImport(
+        input: InputStream,
+        password: CharArray?,
+        onProgress: (Int) -> Unit = {}
+    ): Result<ImportPreview>
 
     /** 准备经过完整解密校验的压缩包，调用方负责在预览和恢复结束后删除临时文件。 */
-    suspend fun prepareImport(input: InputStream, password: CharArray?): File
+    suspend fun prepareImport(
+        input: InputStream,
+        password: CharArray?,
+        onProgress: (Int) -> Unit = {}
+    ): File
 }
 
 /** 导入预览结果：备份中的工作区列表（供勾选）。 */

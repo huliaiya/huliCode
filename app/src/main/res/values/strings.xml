@@ -864,6 +864,11 @@
     <string name="agreement_terms_url">https://huliaiya.github.io/huliCode/terms</string>
     <string name="agreement_privacy_url">https://huliaiya.github.io/huliCode/privacy</string>
 
+    <string name="must_read_title">使用前必看</string>
+    <string name="must_read_content">• HuliCode 不内置模型：使用前需要在「AI 供应商」中配置自己的 API Key，模型调用费用由你与供应商结算。\n\n• 隐私与数据：API Key、聊天记录、工作区文件和备份保存在本机或你配置的远程服务器；对话内容会发送给你选择的模型供应商；使用推送、备份、QQ/微信桥接或远程 SSH 前，请确认数据去向，分享日志或备份前请先脱敏。\n\n• 权限与 AI 执行：本地容器、终端、存储、通知、悬浮窗、无障碍、Shizuku 等权限请按需开启；BUILD/PLAN/AUTO 模式和工具授权决定 AI 能做什么，AUTO 会跳过逐次确认，重要操作前请先备份或使用检查点。\n\n• 插件与远程连接：插件运行在容器子进程中，可能读写文件、访问网络或调用宿主能力，请只安装可信来源；远程 SSH、Root/Shizuku 和机器人 token 请妥善保管，远程命令会影响服务器。\n\n• 使用边界：请遵守法律法规和第三方服务条款，禁止未授权入侵、破解、攻击、侵权或恶意使用；AI 可能出错，构建、删除、发布前请人工核对。\n\n• 遇到问题：先看「常见错误提示」和「日志与故障排查」；崩溃报告和日志可能包含路径或错误信息，反馈前请检查。</string>
+    <string name="must_read_countdown">请仔细阅读，%1$d 秒后可继续</string>
+    <string name="must_read_continue">继续</string>
+
     <!-- Ask User Question -->
     <string name="ask_confirm_title">AI 需要你的确认</string>
     <string name="ask_supplement">补充</string>
@@ -898,6 +903,7 @@
     <string name="backup_password_label">口令（可选）</string>
     <string name="backup_processing">处理中</string>
     <string name="backup_processing_data">正在处理数据…</string>
+    <string name="backup_progress_percent">%1$d%%</string>
     <string name="backup_restored_data">已还原数据：</string>
     <string name="backup_stat_providers">· AI 供应商 %1$s 个</string>
     <string name="backup_stat_remote_connections">· 远程连接 %1$s 个</string>
