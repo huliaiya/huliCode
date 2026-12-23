@@ -152,6 +152,12 @@ internal fun ChatFloatingLayer(
                 when (result) {
                     EnqueueAgentRequestResult.Accepted -> {
                         viewModel.clearInputDraft()
+                        val msg = if (interject) {
+                            context.getString(R.string.chat_interject_success)
+                        } else {
+                            context.getString(R.string.chat_send_success)
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         scrollFollow.followBottom = true
                         scrollFollow.scope.launch {
                             delay(0)

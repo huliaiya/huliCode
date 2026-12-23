@@ -307,7 +307,7 @@ class GeneralSettingsRepository @Inject constructor(
         context.generalDataStore.data.map { prefs ->
             when (prefs[RUN_MESSAGE_DELIVERY_MODE_KEY]) {
                 RunMessageDeliveryMode.INTERJECT.name -> RunMessageDeliveryMode.INTERJECT
-                else -> RunMessageDeliveryMode.QUEUE
+                else -> RunMessageDeliveryMode.INTERJECT
             }
         }
 
@@ -380,7 +380,7 @@ class GeneralSettingsRepository @Inject constructor(
 
     suspend fun restoreRunMessageDeliveryMode(mode: String?) {
         setRunMessageDeliveryMode(
-            RunMessageDeliveryMode.entries.firstOrNull { it.name == mode } ?: RunMessageDeliveryMode.QUEUE
+            RunMessageDeliveryMode.entries.firstOrNull { it.name == mode } ?: RunMessageDeliveryMode.INTERJECT
         )
     }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import com.hulicode.R
 import com.hulicode.core.util.toUserMessage
 import com.hulicode.feature.agent.domain.provider.joinUrl
+import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.ModelTestResult
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -26,10 +27,12 @@ import javax.inject.Singleton
 /** 网络类失败重试前的退避时长：跨过 libcore 解析失败缓存的有效期，否则重试必然复现同一失败。 */
 private const val NETWORK_RETRY_BACKOFF_MS = 3_000L
 
-/** 拉取模型列表的结果，包含解析出的模型列表及完整的调试信息。 */
+/** 拉取模型列表的结果，包含解析出的模型列表、API 返回的上下文窗口元数据及调试信息。 */
 data class FetchModelsResult(
     val models: List<String>,
-    val debugInfo: ModelTestResult
+    val debugInfo: ModelTestResult,
+    /** API 响应中解析出的上下文窗口元数据（context_length / max_output_tokens 等），catalog 未命中时兜底。 */
+    val apiMetadata: Map<String, ModelMetadata> = emptyMap()
 )
 
 /** 拉取模型异常，附带调试信息。 */
@@ -120,6 +123,7 @@ class ModelApiService @Inject constructor(
                     throw FetchModelsException(context.getString(R.string.provider_fetch_missing_fields), debug)
                 }
 
+                val apiMetadata = buildApiMetadata(data, type)
                 val modelList = data.mapNotNull { 
                         it.jsonObject[if (type == ProviderType.GEMINI) "name" else "id"]?.jsonPrimitive?.contentOrNull 
                     }
@@ -138,7 +142,7 @@ class ModelApiService @Inject constructor(
                     responseHeaders = respHeadersMap,
                     responseBody = body
                 )
-                FetchModelsResult(modelList, debug)
+                FetchModelsResult(modelList, debug, apiMetadata)
             }
         }.recoverCatching { e ->
             if (e is FetchModelsException) {
@@ -156,6 +160,36 @@ class ModelApiService @Inject constructor(
             )
             throw FetchModelsException(e.message ?: fallback, debug)
         }
+    }
+
+    /** 从 API 响应的模型列表中提取上下文窗口元数据（OpenRouter 等返回 context_length / max_output_tokens）。 */
+    private fun buildApiMetadata(data: JsonArray, type: ProviderType): Map<String, ModelMetadata> {
+        val result = linkedMapOf<String, ModelMetadata>()
+        for (element in data) {
+            val obj = element.jsonObject
+            val id = if (type == ProviderType.GEMINI) {
+                obj["name"]?.jsonPrimitive?.contentOrNull?.removePrefix("models/")
+            } else {
+                obj["id"]?.jsonPrimitive?.contentOrNull
+            } ?: continue
+            if (id.isBlank()) continue
+            val contextTokens = obj["context_length"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+                ?: obj["context_window"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+            val outputTokens = obj["max_output_tokens"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+            val inputTokens = obj["max_input_tokens"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+            if (contextTokens == null && outputTokens == null && inputTokens == null) continue
+            result[id] = ModelMetadata(
+                id = id,
+                providerId = type.name.lowercase(),
+                displayName = id,
+                contextTokens = contextTokens ?: DEFAULT_API_CONTEXT_TOKENS,
+                inputTokens = inputTokens ?: contextTokens,
+                outputTokens = outputTokens ?: DEFAULT_API_OUTPUT_TOKENS,
+                supportsTools = true,
+                source = ModelMetadata.Source.INFERRED
+            )
+        }
+        return result
     }
 
     /** 发送一条极短请求验证 Key + 模型 + 端点是否可用，返回耗时。 */
@@ -313,6 +347,11 @@ class ModelApiService @Inject constructor(
         } else {
             raw
         }
+    }
+
+    companion object {
+        private const val DEFAULT_API_CONTEXT_TOKENS = 128_000
+        private const val DEFAULT_API_OUTPUT_TOKENS = 64_000
     }
 
     private fun Request.Builder.applyAuth(apiKey: String, type: ProviderType): Request.Builder =

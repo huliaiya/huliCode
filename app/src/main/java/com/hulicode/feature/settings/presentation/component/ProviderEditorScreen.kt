@@ -950,7 +950,7 @@ fun ProviderEditorScreen(
                     stringResource(R.string.common_add)
                 },
                 initial = editingModel?.let { mergeModelMetadata(it, modelMetadata[modelMetadataKey(editorState.providerId, it)], customMetadata[modelMetadataKey(editorState.providerId, it)]) },
-                resolveDefault = { id -> viewModel.resolveAutoModelMetadata(editorState.type, id) },
+                resolveDefault = { id -> viewModel.resolveAutoModelMetadata(editorState.type, id, editorState.providerId) },
                 onSave = { model, meta ->
                     val editing = editingModel
                     if (editing != null && model != editing) {

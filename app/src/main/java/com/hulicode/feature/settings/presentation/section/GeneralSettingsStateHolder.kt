@@ -86,7 +86,7 @@ class GeneralSettingsStateHolder @Inject constructor(
     private val _enterToSend = MutableStateFlow(false)
     val enterToSend: StateFlow<Boolean> = _enterToSend.asStateFlow()
 
-    private val _runMessageDeliveryMode = MutableStateFlow(RunMessageDeliveryMode.QUEUE)
+    private val _runMessageDeliveryMode = MutableStateFlow(RunMessageDeliveryMode.INTERJECT)
     val runMessageDeliveryMode: StateFlow<RunMessageDeliveryMode> = _runMessageDeliveryMode.asStateFlow()
 
     private val _autoExpandReasoning = MutableStateFlow(true)

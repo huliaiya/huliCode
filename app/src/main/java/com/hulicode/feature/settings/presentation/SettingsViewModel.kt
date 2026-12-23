@@ -174,8 +174,8 @@ class SettingsViewModel @Inject constructor(
     fun deleteProviders(ids: Collection<String>) = providerHolder.deleteProviders(ids)
     fun reorderProviders(fromIndex: Int, toIndex: Int) = providerHolder.reorderProviders(fromIndex, toIndex)
     fun fetchModels(provider: AIProviderConfig) = providerHolder.fetchModels(provider)
-    suspend fun resolveAutoModelMetadata(type: ProviderType, modelId: String): ModelMetadata =
-        providerHolder.resolveAutoModelMetadata(type, modelId)
+    suspend fun resolveAutoModelMetadata(type: ProviderType, modelId: String, providerId: String? = null): ModelMetadata =
+        providerHolder.resolveAutoModelMetadata(type, modelId, providerId)
     fun resolveModelMetadata(providerId: String, type: ProviderType, modelIds: List<String>) =
         providerHolder.resolveModelMetadata(providerId, type, modelIds)
     fun loadAllModelMetadata() = providerHolder.loadAllModelMetadata()

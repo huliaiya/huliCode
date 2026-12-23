@@ -179,6 +179,11 @@ class ProviderSettingsStateHolder @Inject constructor(
                 modelApiService.fetchModels(provider.effectiveBaseUrl(), provider.firstUsableApiKey, provider.type, provider.useFullUrl, provider.customHeaders)
             }.onSuccess { result ->
                 _fetchState.value = FetchState.Success(result.models, result.debugInfo)
+                if (result.apiMetadata.isNotEmpty()) {
+                    _modelMetadata.update { current ->
+                        current + result.apiMetadata.mapKeys { (model, _) -> modelMetadataKey(provider.id, model) }
+                    }
+                }
                 resolveModelMetadata(provider.id, provider.type, result.models)
             }.onFailure { error ->
                 val debug = (error as? com.hulicode.feature.settings.data.remote.FetchModelsException)?.debugInfo
@@ -190,8 +195,14 @@ class ProviderSettingsStateHolder @Inject constructor(
         }
     }
 
-    suspend fun resolveAutoModelMetadata(type: ProviderType, modelId: String): ModelMetadata =
-        modelMetadataService.resolveAuto(type, modelId)
+    suspend fun resolveAutoModelMetadata(type: ProviderType, modelId: String, providerId: String? = null): ModelMetadata {
+        val key = providerId?.takeIf { it.isNotBlank() }?.let { modelMetadataKey(it, modelId) }
+        if (key != null) {
+            val cached = _modelMetadata.value[key]
+            if (cached != null && cached.contextTokens > 0) return cached
+        }
+        return modelMetadataService.resolveAuto(type, modelId)
+    }
 
     fun resolveModelMetadata(providerId: String, type: ProviderType, modelIds: List<String>) {
         val normalizedIds = modelIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
