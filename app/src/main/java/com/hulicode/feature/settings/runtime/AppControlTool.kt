@@ -210,7 +210,7 @@ class AppControlTool @Inject constructor(
         "config" to ToolParameter(
             name = "config",
             type = ParameterType.STRING,
-            description = "提供商配置 JSON 对象（update_provider 用，如 {"baseUrl":"...","useFullUrl":true}），不含 API Key",
+            description = "提供商配置 JSON 对象（update_provider 用，如 {\"baseUrl\":\"...\",\"useFullUrl\":true}），不含 API Key",
             required = false
         ),
         "session_id" to ToolParameter(
