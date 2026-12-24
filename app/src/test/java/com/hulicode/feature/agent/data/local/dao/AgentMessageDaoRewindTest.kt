@@ -215,7 +215,7 @@ class AgentMessageDaoRewindTest {
     }
 
     @Test
-    fun automaticRoomCompactionKeepsHistoryWhenCandidateContentChangesDuringSummary() = runTest {
+    fun automaticRoomCompactionReturnsInMemoryResultWhenCandidateChangesDuringSummary() = runTest {
         val originalRows = seedCompactionHistory()
         val persistence = MessagePersistenceUseCase(RoomMessageRepository(dao, db), com.hulicode.feature.plugin.runtime.PluginObservationEvents { null })
         val original = persistence.buildHistory(SESSION, "pending")
@@ -231,9 +231,11 @@ class AgentMessageDaoRewindTest {
             original, provider, sessionId = SESSION, onEvent = { events.add(it) }, persistence = sink
         )
 
-        assertFalse(result.compacted)
-        assertSame(original, result.messages)
-        assertEquals("History changed while summarizing", events.filterIsInstance<AgentEvent.CompactionFailed>().single().reason)
+        // 落库因历史变更被事务拒绝时不整轮失败：返回内存态压缩结果并发布 transient 摘要，
+        // 数据库保持原样（摘要未落库、lastInputTokens 未重置），下轮重新压缩再落库。
+        assertTrue(result.compacted)
+        assertEquals(SUMMARY, (result.messages[1] as AgentMessage.AssistantMessage).content)
+        assertTrue(events.none { it is AgentEvent.CompactionFailed })
         assertEquals(originalRows.dropLast(1) + editedTail, dao.getMessagesBySessionOnce(SESSION))
         val replay = MessagePersistenceUseCase(RoomMessageRepository(dao, db), com.hulicode.feature.plugin.runtime.PluginObservationEvents { null }).buildHistory(SESSION, "pending")
         assertEquals(
@@ -241,7 +243,7 @@ class AgentMessageDaoRewindTest {
             replay
         )
         assertEquals(LAST_INPUT_TOKENS, db.chatSessionDao().getById(SESSION)!!.lastInputTokens)
-        coVerify(exactly = 0) { sink.publishTransientInstruction(any(), any()) }
+        coVerify(exactly = 1) { sink.publishTransientInstruction(any(), SUMMARY) }
     }
 
     private suspend fun seedCompactionHistory(): List<AgentMessageEntity> {

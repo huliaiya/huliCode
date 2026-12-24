@@ -158,11 +158,12 @@ class ContextCompactorTest {
         coVerify(exactly = 0) { provider.complete(any(), any(), any(), any(), any()) }
         val events = mutableListOf<AgentEvent>()
         val result = compactor.compactIfNeeded(original, provider, currentInputTokens = 99_999, onEvent = { events.add(it) })
-        // 历史很短、全部属于必须保留的尾部（splitIndex == 0）：没有可压缩内容，直接返回，
-        // 不应再发出 CompactionStarted 后以异常失败。
-        assertFalse(result.compacted)
-        assertTrue(events.none { it is AgentEvent.CompactionStarted })
-        coVerify(exactly = 0) { provider.complete(any(), any(), any(), any(), any()) }
+        // 用量锚点显示已超预算（切小窗口模型场景）：哪怕历史全部属于保留段，
+        // 也要后移 split 把旧消息压成摘要，不能因 splitIndex == 0 直接放弃。
+        assertTrue(result.compacted)
+        assertTrue(events.any { it is AgentEvent.CompactionStarted })
+        assertSame(original.last(), result.messages.last())
+        coVerify(atLeast = 1) { provider.complete(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -179,16 +180,32 @@ class ContextCompactorTest {
     }
 
     @Test
-    fun invalidResponsesDoNotCommitAndCountFailedCalls() = runTest {
+    fun invalidResponsesFallBackToLocalSummaryAndCountCalls() = runTest {
         prepare()
-        for (response in listOf(AIResponse(""), AIResponse("partial", stopReason = "length"), AIResponse("blocked", stopReason = "refusal"))) {
+        // 空响应与拒答：保守参数重试一次仍失败后转本地兜底；截断但正文非空：接受正文并标注。
+        val expectations = listOf(
+            AIResponse("") to true,
+            AIResponse("partial", stopReason = "length") to false,
+            AIResponse("blocked", stopReason = "refusal") to true
+        )
+        for ((response, expectLocal) in expectations) {
             coEvery { provider.complete(any(), any(), any(), any(), any()) } returns response
             val original = history()
             val result = compactor.compactIfNeeded(original, provider, force = true)
-            assertFalse(result.compacted)
-            assertSame(original, result.messages)
+            assertTrue(result.compacted)
+            assertNotSame(original, result.messages)
+            val summary = (result.messages[1] as AgentMessage.AssistantMessage).content
+            if (expectLocal) {
+                assertTrue(summary.contains("本地兜底摘要"))
+            } else {
+                assertTrue(summary.contains("partial"))
+                assertTrue(summary.contains("截断"))
+            }
+            assertSame(original.last(), result.messages.last())
         }
-        coVerify(exactly = 3) { records.record(any(), match { it.status == "error" }) }
+        // 空/拒答各失败 2 次（首次+保守重试），截断成功 1 次。
+        coVerify(exactly = 4) { records.record(any(), match { it.status == "error" }) }
+        coVerify(exactly = 1) { records.record(any(), match { it.status == "success" }) }
         coVerify(exactly = 0) { messages.commitCompaction(any(), any(), any(), any(), any()) }
     }
 
@@ -205,23 +222,30 @@ class ContextCompactorTest {
     }
 
     @Test
-    fun blockLimitReturnsOriginalWithoutCommitting() = runTest {
+    fun tooManyBlocksUseLocalFallbackWithoutModelCalls() = runTest {
         prepare(2_000)
         val original = history(100_000)
         val result = compactor.compactIfNeeded(original, provider, force = true)
-        assertFalse(result.compacted)
-        assertSame(original, result.messages)
-        coVerify(atMost = 8) { provider.complete(any(), any(), any(), any(), any()) }
+        // 分块过多不再整轮放弃：不白跑几十次模型调用，直接本地兜底压下去。
+        assertTrue(result.compacted)
+        val summary = (result.messages[1] as AgentMessage.AssistantMessage).content
+        assertTrue(summary.contains("本地兜底摘要"))
+        assertSame(original.last(), result.messages.last())
+        coVerify(exactly = 0) { provider.complete(any(), any(), any(), any(), any()) }
         coVerify(exactly = 0) { messages.commitCompaction(any(), any(), any(), any(), any()) }
     }
 
     @Test
-    fun missingPersistedAnchorFailsBeforeSummaryCall() = runTest {
+    fun missingPersistedAnchorCompactsInMemoryOnly() = runTest {
         prepare()
         coEvery { messages.getCompactionCandidates("session") } returns emptyList()
         val original = history()
-        assertSame(original, compactor.compactIfNeeded(original, provider, sessionId = "session", force = true).messages)
-        coVerify(exactly = 0) { provider.complete(any(), any(), any(), any(), any()) }
+        val result = compactor.compactIfNeeded(original, provider, sessionId = "session", force = true)
+        // 锚点缺失只影响落库，不影响压缩本身：内存态结果照样返回。
+        assertTrue(result.compacted)
+        assertSame(original.last(), result.messages.last())
+        coVerify(atLeast = 1) { provider.complete(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { messages.commitCompaction(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -259,16 +283,19 @@ class ContextCompactorTest {
     }
 
     @Test
-    fun mainSystemBudgetIsIncludedInFinalValidation() = runTest {
+    fun fixedOverheadOverBudgetStillCompactsHistoryToMinimum() = runTest {
         prepare()
         val original = history()
+        // 系统提示词本身已超输入预算：历史照样压到最小并返回 compacted=true，
+        // 上层据此报固定开销超限，而不是在这里静默跳过。
         val result = compactor.compactIfNeeded(original, provider, force = true, systemPrompt = "汉".repeat(20_000))
-        assertFalse(result.compacted)
-        assertSame(original, result.messages)
+        assertTrue(result.compacted)
+        assertEquals(3, result.messages.size)
+        assertSame(original.last(), result.messages.last())
     }
 
     @Test
-    fun transactionFailureReturnsOriginal() = runTest {
+    fun transactionFailureReturnsInMemoryResult() = runTest {
         prepare()
         coEvery { messages.getCompactionCandidates("session") } returns listOf(
             AgentMessageRecord(id = "old", sessionId = "session", role = MessageRole.USER, content = "history", timestamp = 50),
@@ -277,8 +304,9 @@ class ContextCompactorTest {
         coEvery { messages.commitCompaction(any(), any(), any(), any(), any()) } throws IllegalStateException("transaction failed")
         val original = history()
         val result = compactor.compactIfNeeded(original, provider, sessionId = "session", force = true)
-        assertFalse(result.compacted)
-        assertSame(original, result.messages)
+        // 落库事务失败不整轮失败：内存态压缩结果照样返回，本轮请求能发出去。
+        assertTrue(result.compacted)
+        assertSame(original.last(), result.messages.last())
         coVerify(exactly = 1) { messages.commitCompaction(any(), any(), any(), any(), any()) }
         coVerify(exactly = 0) { persistence.invalidateHistory(any()) }
     }
@@ -297,12 +325,17 @@ class ContextCompactorTest {
     }
 
     @Test
-    fun oversizedTailFailsWithoutReplacingHistory() = runTest {
+    fun oversizedLatestMessageIsSummarizedAndTailTruncated() = runTest {
         prepare()
         val original = history() + AgentMessage.UserMessage(id = "huge-tail", content = "汉".repeat(30_000))
         val result = compactor.compactIfNeeded(original, provider, force = true)
-        assertFalse(result.compacted)
-        assertSame(original, result.messages)
+        // 最新一条本身超预算：原文进摘要材料，保留段放截断副本（新 id、注明截断）。
+        assertTrue(result.compacted)
+        val tail = result.messages.last() as AgentMessage.UserMessage
+        assertNotEquals("huge-tail", tail.id)
+        assertTrue(tail.content.length < 30_000)
+        assertTrue(tail.content.contains("已截断"))
+        assertTrue(ContextTokenEstimator.estimate("", result.messages, emptyList()) < 14_400)
     }
 
     @Test
@@ -312,5 +345,73 @@ class ContextCompactorTest {
         assertFalse(compactor.compactIfNeeded(original, provider).compacted)
         val result = compactor.compactIfNeeded(original, provider, contextLimitHint = 16_000)
         assertTrue(result.compacted)
+    }
+
+    @Test
+    fun switchingToSmallWindowModelCompactsBelowBudget() = runTest {
+        prepare(context = 8_000)
+        val original = history()
+        // 切到 8k 小窗口模型：不 force 也要按超预算激进压缩，压到预算内保留最新目标。
+        val result = compactor.compactIfNeeded(original, provider)
+        assertTrue(result.compacted)
+        assertSame(original.last(), result.messages.last())
+        assertTrue(ContextTokenEstimator.estimate("", result.messages, emptyList()) < 7_200)
+    }
+
+    @Test
+    fun summaryFailureRetriesWithConservativeParameters() = runTest {
+        prepare()
+        val reasoningArgs = mutableListOf<String?>()
+        val fastModeArgs = mutableListOf<Boolean>()
+        var calls = 0
+        coEvery { provider.complete(any(), any(), any(), any(), any()) } answers {
+            calls++
+            reasoningArgs.add(invocation.args[3] as String?)
+            fastModeArgs.add(invocation.args[4] as Boolean)
+            if (calls == 1) throw IllegalStateException("HTTP 400: unknown parameter service_tier")
+            AIResponse("Concise handoff", stopReason = "stop")
+        }
+        val result = compactor.compactIfNeeded(history(), provider, force = true)
+        assertTrue(result.compacted)
+        // 首次就不带 fastMode；失败后保守重试连 reasoningEffort 都不发。
+        assertEquals(listOf(false, false), fastModeArgs)
+        assertEquals("none", reasoningArgs[0])
+        assertNull(reasoningArgs[1])
+        val summary = (result.messages[1] as AgentMessage.AssistantMessage).content
+        assertEquals("Concise handoff", summary)
+    }
+
+    @Test
+    fun allModelFailuresUseLocalFallbackWithExtractedFacts() = runTest {
+        prepare()
+        coEvery { provider.complete(any(), any(), any(), any(), any()) } throws
+            IllegalStateException("HTTP 503: upstream unavailable")
+        val original = listOf(
+            AgentMessage.UserMessage(id = "old", content = "修复 /home/user/project/Main.kt 的启动崩溃 " + "汉".repeat(20_000)),
+            AgentMessage.AssistantMessage(id = "answer", content = "已定位到空指针。后续还要补单测。"),
+            AgentMessage.UserMessage(id = "goal", content = "continue the task")
+        )
+        val result = compactor.compactIfNeeded(original, provider, force = true)
+        assertTrue(result.compacted)
+        val summary = (result.messages[1] as AgentMessage.AssistantMessage).content
+        assertTrue(summary.contains("本地兜底摘要"))
+        assertTrue(summary.contains("/home/user/project/Main.kt"))
+        assertTrue(summary.contains("已定位到空指针"))
+        assertSame(original.last(), result.messages.last())
+        // 每个分块首次+保守重试都失败才转本地，错误调用如实计数。
+        coVerify(atLeast = 2) { records.record(any(), match { it.status == "error" }) }
+    }
+
+    @Test
+    fun singleOversizedMessageCompactsToSummaryPlusTruncatedCopy() = runTest {
+        prepare()
+        val original = listOf(AgentMessage.UserMessage(id = "only", content = "汉".repeat(30_000)))
+        val result = compactor.compactIfNeeded(original, provider, force = true)
+        assertTrue(result.compacted)
+        assertEquals(3, result.messages.size)
+        val tail = result.messages.last() as AgentMessage.UserMessage
+        assertNotEquals("only", tail.id)
+        assertTrue(tail.content.length < 30_000)
+        assertTrue(ContextTokenEstimator.estimate("", result.messages, emptyList()) < 14_400)
     }
 }

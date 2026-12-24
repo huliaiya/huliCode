@@ -299,8 +299,9 @@ class StatefulAgentWorkflow @Inject constructor(
             elapsedMs = (System.nanoTime() - providerStartedNs) / 1_000_000,
             details = "operation=$providerStartedNs"
         )
-        // 压缩失败后本轮（本次用户请求内）不再重复尝试压缩，避免每次 LLM 调用都白试一次。
-        var compactionAttemptFailed = false
+        // 压缩失败计数：达到上限后本轮不再尝试请求前压缩，避免每次 LLM 调用都白试；
+        // 超限恢复走独立计数，失败过也不堵死恢复路径。
+        var compactionFailureCount = 0
         val metadata = modelResolver.metadataFor(aiProvider)
         // 思考能力随模型走：每次请求刷新，切模型后档位集合立即变化（resolver 用它判断能否关闭与降级目标）。
         aiProvider.reasoningCapability = metadata.toReasoningCapability()
@@ -312,7 +313,7 @@ class StatefulAgentWorkflow @Inject constructor(
         var baselineUsage = if (currentContext.lastInputTokens > 0 && lastAssistantIndex >= 0) {
             (currentContext.history[lastAssistantIndex] as AgentMessage.AssistantMessage).inputTokens
         } else 0
-        var overflowRecoveryAttempted = false
+        var overflowRecoveryCount = 0
 
         while (!state.isFinished && actionQueue.isNotEmpty()) {
             if (state.iterations >= MAX_ITERATIONS_PER_RUN) {
@@ -354,15 +355,15 @@ class StatefulAgentWorkflow @Inject constructor(
                             modelMetadata = metadata,
                             baselineEstimate = baselineEstimate,
                             baselineUsage = baselineUsage,
-                            compactionAttemptFailed = compactionAttemptFailed,
-                            overflowRecoveryAttempted = overflowRecoveryAttempted,
+                            compactionFailureCount = compactionFailureCount,
+                            overflowRecoveryCount = overflowRecoveryCount,
                             hook = hook
                         ) { send(it) }
                         state = result.state
                         baselineEstimate = result.baselineEstimate
                         baselineUsage = result.baselineUsage
-                        compactionAttemptFailed = result.compactionAttemptFailed
-                        overflowRecoveryAttempted = result.overflowRecoveryAttempted
+                        compactionFailureCount = result.compactionFailureCount
+                        overflowRecoveryCount = result.overflowRecoveryCount
                         hookToolCalls += result.toolCalls
                         actionQueue.addLast(result.nextAction)
                     }

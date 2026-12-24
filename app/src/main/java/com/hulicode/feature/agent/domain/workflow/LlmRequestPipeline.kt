@@ -50,6 +50,10 @@ class LlmRequestPipeline @Inject constructor(
         /** 模型直出图片落盘目录（与 GenerateImageTool 保持一致）。 */
         const val GENERATED_IMAGE_DIR = "~/.hulicode/generated-images"
         const val MAX_GENERATED_IMAGE_BYTES = 20L * 1024 * 1024
+        /** 本轮请求前压缩最多失败几次；达到后跳过请求前压缩，超限恢复仍可走。 */
+        const val MAX_COMPACTION_FAILURES = 3
+        /** 上下文超限最多恢复几轮，每轮目标预算逐轮收紧，保证 InitRequest 循环有界。 */
+        const val MAX_OVERFLOW_RECOVERIES = 3
     }
 
     suspend fun call(
@@ -61,8 +65,8 @@ class LlmRequestPipeline @Inject constructor(
         modelMetadata: ModelMetadata,
         baselineEstimate: Int,
         baselineUsage: Int,
-        compactionAttemptFailed: Boolean,
-        overflowRecoveryAttempted: Boolean,
+        compactionFailureCount: Int,
+        overflowRecoveryCount: Int,
         hook: RunHookContext,
         sendEvent: suspend (AgentEvent) -> Unit
     ): LlmCallResult {
@@ -74,8 +78,8 @@ class LlmRequestPipeline @Inject constructor(
         var currentState = state
         var currentBaselineEstimate = baselineEstimate
         var currentBaselineUsage = baselineUsage
-        var didCompactionAttemptFail = compactionAttemptFailed
-        var didAttemptOverflowRecovery = overflowRecoveryAttempted
+        var compactionFailures = compactionFailureCount
+        var overflowRecoveries = overflowRecoveryCount
         var compactedMessages = currentState.messages
         var preCompactionEstimate: Int? = null
         val inputBudget = ModelContextPolicy.effectiveInputBudget(modelMetadata)
@@ -88,8 +92,8 @@ class LlmRequestPipeline @Inject constructor(
                 currentState,
                 currentBaselineEstimate,
                 currentBaselineUsage,
-                didCompactionAttemptFail,
-                didAttemptOverflowRecovery,
+                compactionFailures,
+                overflowRecoveries,
                 0,
                 AgentAction.LlmError(detail, "model_context_too_small")
             )
@@ -99,20 +103,43 @@ class LlmRequestPipeline @Inject constructor(
             ContextTokenEstimator.estimate(systemPrompt, emptyList(), tools)
         }
         if (fixedOverhead >= inputBudget) {
-            val detail = "fixedOverhead=$fixedOverhead, inputBudget=$inputBudget, contextTokens=$configuredContext"
+            // 固定开销（系统提示词+工具定义）本身超预算时压缩救不了本轮请求，
+            // 但历史照样先压到最小：切回大窗口模型或关掉工具后不用再撞一次超限，
+            // 错误也明确区分是固定开销超限，而不是历史太长。
+            if (currentState.messages.size > 1) {
+                val compaction = runCompactor.recoverFromOverflow(
+                    currentState.messages,
+                    context,
+                    compactionProvider,
+                    provider,
+                    systemPrompt,
+                    tools,
+                    fixedOverhead,
+                    roomSessionId,
+                    sendEvent
+                )
+                if (compaction.compacted) {
+                    currentState = currentState.copy(messages = compaction.messages)
+                    compactedMessages = compaction.messages
+                    currentBaselineUsage = 0
+                    currentBaselineEstimate = 0
+                }
+            }
+            val detail = "fixed_overhead_exceeds_budget: fixedOverhead=$fixedOverhead, " +
+                "inputBudget=$inputBudget, contextTokens=$configuredContext"
             sendEvent(AgentEvent.ContextUsage(fixedOverhead, inputBudget, true))
             return LlmCallResult(
                 currentState,
                 currentBaselineEstimate,
                 currentBaselineUsage,
-                didCompactionAttemptFail,
-                didAttemptOverflowRecovery,
+                compactionFailures,
+                overflowRecoveries,
                 0,
                 AgentAction.LlmError(detail, "input_budget_exceeded")
             )
         }
 
-        if (!didCompactionAttemptFail) {
+        if (compactionFailures < MAX_COMPACTION_FAILURES) {
             val estimate = withContext(Dispatchers.Default) {
                 ContextTokenEstimator.estimate(systemPrompt, currentState.messages, tools)
             }
@@ -133,7 +160,7 @@ class LlmRequestPipeline @Inject constructor(
                 roomSessionId,
                 hook
             ) { event ->
-                if (event is AgentEvent.CompactionFailed) didCompactionAttemptFail = true
+                if (event is AgentEvent.CompactionFailed) compactionFailures++
                 sendEvent(event)
             }
             compactedMessages = compaction.messages
@@ -145,23 +172,60 @@ class LlmRequestPipeline @Inject constructor(
             }
         }
 
-        val requestEstimate = preCompactionEstimate ?: withContext(Dispatchers.Default) {
+        var requestEstimate = preCompactionEstimate ?: withContext(Dispatchers.Default) {
             ContextTokenEstimator.estimate(systemPrompt, compactedMessages, tools)
         }
-        val predictedInput = ContextTokenEstimator.calibrated(
+        var predictedInput = ContextTokenEstimator.calibrated(
             requestEstimate,
             currentBaselineEstimate,
             currentBaselineUsage
         )
+        // 预测已超预算（常见于切到小窗口模型）时不直接报错：先多轮强制压缩，
+        // 每轮目标预算逐轮收紧（真实上限未知时按 0.7 递减），压到预算内再发请求。
+        while (predictedInput >= inputBudget && overflowRecoveries < MAX_OVERFLOW_RECOVERIES) {
+            overflowRecoveries++
+            val hint = if (overflowRecoveries == 1) {
+                null
+            } else {
+                (configuredContext * Math.pow(0.7, (overflowRecoveries - 1).toDouble())).toInt()
+                    .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
+            }
+            val recovery = runCompactor.recoverFromOverflow(
+                compactedMessages,
+                context,
+                compactionProvider,
+                provider,
+                systemPrompt,
+                tools,
+                predictedInput,
+                roomSessionId,
+                sendEvent,
+                contextLimitHint = hint
+            )
+            if (!recovery.compacted) break
+            compactedMessages = recovery.messages
+            currentState = currentState.copy(messages = recovery.messages)
+            currentBaselineUsage = 0
+            currentBaselineEstimate = 0
+            requestEstimate = withContext(Dispatchers.Default) {
+                ContextTokenEstimator.estimate(systemPrompt, compactedMessages, tools)
+            }
+            predictedInput = ContextTokenEstimator.calibrated(
+                requestEstimate,
+                currentBaselineEstimate,
+                currentBaselineUsage
+            )
+        }
         sendEvent(AgentEvent.ContextUsage(predictedInput, inputBudget, true))
         if (predictedInput >= inputBudget) {
-            val detail = "estimatedInput=$predictedInput, inputBudget=$inputBudget, contextTokens=$configuredContext"
+            val detail = "estimatedInput=$predictedInput, inputBudget=$inputBudget, " +
+                "contextTokens=$configuredContext, fixedOverhead=$fixedOverhead"
             return LlmCallResult(
                 currentState,
                 currentBaselineEstimate,
                 currentBaselineUsage,
-                didCompactionAttemptFail,
-                didAttemptOverflowRecovery,
+                compactionFailures,
+                overflowRecoveries,
                 0,
                 AgentAction.LlmError(detail, "input_budget_exceeded")
             )
@@ -234,8 +298,10 @@ class LlmRequestPipeline @Inject constructor(
             }
             callCompleted = true
 
-            if (aiResponse.stopReason == "model_context_window_exceeded" && !didAttemptOverflowRecovery) {
-                didAttemptOverflowRecovery = true
+            if (aiResponse.stopReason == "model_context_window_exceeded" &&
+                overflowRecoveries < MAX_OVERFLOW_RECOVERIES
+            ) {
+                overflowRecoveries++
                 val recovery = runCompactor.recoverFromOverflow(
                     currentState.messages,
                     context,
@@ -247,6 +313,8 @@ class LlmRequestPipeline @Inject constructor(
                     roomSessionId,
                     sendEvent,
                     contextLimitHint = contextLimitFromOverflowText(aiResponse.stopDetail.orEmpty())
+                        ?: (configuredContext * Math.pow(0.7, overflowRecoveries.toDouble())).toInt()
+                            .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
                 )
                 if (recovery.compacted) {
                     currentState = currentState.copy(messages = recovery.messages)
@@ -312,7 +380,8 @@ class LlmRequestPipeline @Inject constructor(
                     messageId = responseMessageId
                 )
                 // 本次调用已成功，允许后续轮次再次发生超限时重新走强制压缩。
-                didAttemptOverflowRecovery = false
+                overflowRecoveries = 0
+                compactionFailures = 0
             }
         } catch (error: CancellationException) {
             throw error
@@ -330,8 +399,10 @@ class LlmRequestPipeline @Inject constructor(
                     nextAction = AgentAction.InitRequest(stripped)
                 }
             }
-            if (!didAttemptOverflowRecovery && stream.text.isEmpty() && stream.reasoning.isEmpty() && isContextOverflowError(error)) {
-                didAttemptOverflowRecovery = true
+            if (overflowRecoveries < MAX_OVERFLOW_RECOVERIES && stream.text.isEmpty() &&
+                stream.reasoning.isEmpty() && isContextOverflowError(error)
+            ) {
+                overflowRecoveries++
                 val recovery = runCompactor.recoverFromOverflow(
                     currentState.messages,
                     context,
@@ -343,6 +414,8 @@ class LlmRequestPipeline @Inject constructor(
                     roomSessionId,
                     sendEvent,
                     contextLimitHint = contextLimitFromOverflowError(error)
+                        ?: (configuredContext * Math.pow(0.7, overflowRecoveries.toDouble())).toInt()
+                            .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
                 )
                 if (recovery.compacted) {
                     currentState = currentState.copy(messages = recovery.messages)
@@ -405,8 +478,8 @@ class LlmRequestPipeline @Inject constructor(
             currentState,
             currentBaselineEstimate,
             currentBaselineUsage,
-            didCompactionAttemptFail,
-            didAttemptOverflowRecovery,
+            compactionFailures,
+            overflowRecoveries,
             hookToolCalls,
             checkNotNull(nextAction)
         )

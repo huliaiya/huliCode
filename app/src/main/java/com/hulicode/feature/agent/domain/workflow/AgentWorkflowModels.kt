@@ -59,8 +59,10 @@ data class LlmCallResult(
     val state: AgentSessionState,
     val baselineEstimate: Int,
     val baselineUsage: Int,
-    val compactionAttemptFailed: Boolean,
-    val overflowRecoveryAttempted: Boolean,
+    /** 本轮压缩失败次数（达到上限后本轮不再尝试请求前压缩，但超限恢复仍可走）。 */
+    val compactionFailureCount: Int,
+    /** 本轮上下文超限恢复次数（多轮渐进收紧预算，上限见 LlmRequestPipeline）。 */
+    val overflowRecoveryCount: Int,
     val toolCalls: Int,
     val nextAction: AgentAction
 )

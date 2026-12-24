@@ -28,7 +28,8 @@ class RunCompactor @Inject constructor(
     suspend fun compactSession(sessionId: String, onEvent: suspend (AgentEvent) -> Unit): Boolean {
         val provider = modelResolver.effectiveProvider(sessionId)
         val history = messagePersistenceUseCase.buildHistory(sessionId, "__manual_compress__")
-        if (history.size <= 2) return false
+        // 不按条数拦截：1-2 条超大消息同样要能压；是否无收益由 ContextCompactor 按估算判断。
+        if (history.isEmpty()) return false
         val compactionProvider = modelResolver.compactionProvider(sessionId) ?: provider
         // 摘要仍用专用压缩模型（尊重用户选择），但保留最近消息的窗口预算按主聊天模型算，
         // 与自动压缩一致——否则小窗口的压缩模型会让手动压缩保留的最近上下文偏少。
@@ -73,7 +74,7 @@ class RunCompactor @Inject constructor(
         return compaction
     }
 
-    /** 上游报上下文超限后的强制压缩；每次请求内只尝试一次，由调用方控制。 */
+    /** 强制压缩（预测超预算或上游报超限后的恢复）；轮次与预算收紧由调用方控制，上限 3 轮。 */
     suspend fun recoverFromOverflow(
         messages: List<AgentMessage>,
         context: AgentContext,

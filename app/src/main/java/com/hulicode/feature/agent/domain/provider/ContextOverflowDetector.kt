@@ -6,6 +6,7 @@ package com.hulicode.feature.agent.domain.provider
  * 覆盖主流 OpenAI/Anthropic/Gemini 文案，以及 BytePlus Ark（火山方舟）的
  * `Input exceeds the context limit (1048568 tokens). Please shorten the input.`。
  * 注意不要收录 `too many tokens`、`token limit exceeded` 这类可能出现在限流提示里的宽泛短语。
+ * 413 只收录带 HTTP/status/error 前缀的写法，避免请求 id 里的数字串误伤。
  */
 private val CONTEXT_OVERFLOW_PATTERNS = listOf(
     "context_length_exceeded",
@@ -32,7 +33,21 @@ private val CONTEXT_OVERFLOW_PATTERNS = listOf(
     "shorten the input",
     "shorten the conversation",
     "reduce the length of the messages",
-    "longer than the model's context"
+    "longer than the model's context",
+    // 请求体积超限：切到小窗口/网关限制更严的模型时常见，压缩后重发即可恢复。
+    "payload too large",
+    "request too large",
+    "request entity too large",
+    "entity too large",
+    "content length too large",
+    "too many input tokens",
+    "input token count exceeds",
+    "http 413",
+    "status 413",
+    "status code 413",
+    "error 413",
+    "413 payload",
+    "413 request"
 )
 
 /** 从错误文案中提取上下文限制 token 数，例如 `context limit (1048568 tokens)`。 */
