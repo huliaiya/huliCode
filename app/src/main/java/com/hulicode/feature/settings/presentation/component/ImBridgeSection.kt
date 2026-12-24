@@ -477,7 +477,7 @@ private fun AccountCard(
                 ChannelKind.DINGTALK -> FeatherIcons.Briefcase
                 ChannelKind.WECOMBOT -> FeatherIcons.MessageSquare
                 ChannelKind.MATRIX -> FeatherIcons.Grid
-                ChannelKind.FEISHU -> FeatherIcons.Book
+                ChannelKind.FEISHU -> FeatherIcons.MessageSquare
             },
             title = account.label,
             subtitle = listOfNotNull(

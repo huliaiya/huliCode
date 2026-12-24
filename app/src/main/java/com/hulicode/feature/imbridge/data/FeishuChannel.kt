@@ -249,18 +249,18 @@ class FeishuChannel(
     private fun encodeFrame(frame: Frame): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         writeVarint(out, frame.seq); writeVarint(out, frame.logId)
-        writeVarint(out, frame.service); writeVarint(out, frame.method)
+        writeVarint(out, frame.service.toLong()); writeVarint(out, frame.method.toLong())
         // headers (field 5, repeated message)
         for (header in frame.headers) {
             out.write(0x2A)  // field 5, wire type 2
             val headerBytes = encodeHeader(header)
-            writeVarint(out, headerBytes.size)
+            writeVarint(out, headerBytes.size.toLong())
             out.write(headerBytes)
         }
         // payload (field 8)
         if (frame.payload.isNotEmpty()) {
             out.write(0x42)  // field 8, wire type 2
-            writeVarint(out, frame.payload.size)
+            writeVarint(out, frame.payload.size.toLong())
             out.write(frame.payload)
         }
         return out.toByteArray()
@@ -271,11 +271,11 @@ class FeishuChannel(
         // key (field 1)
         out.write(0x0A)
         val keyBytes = header.key.toByteArray(Charsets.UTF_8)
-        writeVarint(out, keyBytes.size); out.write(keyBytes)
+        writeVarint(out, keyBytes.size.toLong()); out.write(keyBytes)
         // value (field 2)
         out.write(0x12)
         val valueBytes = header.value.toByteArray(Charsets.UTF_8)
-        writeVarint(out, valueBytes.size); out.write(valueBytes)
+        writeVarint(out, valueBytes.size.toLong()); out.write(valueBytes)
         return out.toByteArray()
     }
 
