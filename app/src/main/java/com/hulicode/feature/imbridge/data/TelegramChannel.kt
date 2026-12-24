@@ -114,7 +114,7 @@ class TelegramChannel(
         val out = mutableListOf<InboundAttachment>()
         // Telegram 文件须经 getFile 获取 file_path 后再下载，先记录 file_id 到 url 字段由发送方解析。
         message.optJSONObject("photo")?.let { photo ->
-            val best = (0 until photo.length()).mapNotNull { idx -> photo.optJSONObject(idx) }.maxByOrNull { it.optInt("width", 0) }
+            val best = (0 until photo.length()).mapNotNull { idx -> photo.optJSONObject("$idx") }.maxByOrNull { it.optInt("width", 0) }
             best?.optString("file_id")?.takeIf { it.isNotBlank() }?.let {
                 out += InboundAttachment(AttachmentKind.IMAGE, "photo.jpg", url = "tgfile:$it")
             }
