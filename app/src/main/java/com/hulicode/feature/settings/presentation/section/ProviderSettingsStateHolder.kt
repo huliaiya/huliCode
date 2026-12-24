@@ -4,6 +4,7 @@ import android.content.Context
 import com.hulicode.R
 import com.hulicode.feature.agent.domain.provider.ModelMetadataSource
 import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimiter
+import com.hulicode.feature.settings.data.local.CustomModelMetadataStore
 import com.hulicode.feature.settings.data.remote.ModelApiService
 import com.hulicode.feature.agent.data.repository.CompactionModelSettingsRepository
 import com.hulicode.feature.agent.data.repository.DefaultModelSettingsRepository
@@ -48,7 +49,7 @@ class ProviderSettingsStateHolder @Inject constructor(
     private val compactionModelSettingsRepository: CompactionModelSettingsRepository,
     private val titleModelSettingsRepository: TitleModelSettingsRepository,
     private val subagentTierSettingsRepository: SubagentTierSettingsRepository,
-    private val customModelMetadataStore: com.hulicode.feature.settings.data.local.CustomModelMetadataStore
+    private val customModelMetadataStore: CustomModelMetadataStore
 ) : SectionStateHolder() {
     private val _providers = MutableStateFlow<List<AIProviderConfig>>(emptyList())
     val providers: StateFlow<List<AIProviderConfig>> = _providers.asStateFlow()
