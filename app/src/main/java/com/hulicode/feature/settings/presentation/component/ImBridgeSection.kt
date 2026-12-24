@@ -87,6 +87,7 @@ internal fun ImBridgeSection() {
     var dingTalkAccount by remember { mutableStateOf<AccountView?>(null) }
     var wecomBotAccount by remember { mutableStateOf<AccountView?>(null) }
     var matrixAccount by remember { mutableStateOf<AccountView?>(null) }
+    var feishuAccount by remember { mutableStateOf<AccountView?>(null) }
     var renameAccount by remember { mutableStateOf<AccountView?>(null) }
     var deleteAccount by remember { mutableStateOf<AccountView?>(null) }
     var sessionAccount by remember { mutableStateOf<AccountView?>(null) }
@@ -146,6 +147,9 @@ internal fun ImBridgeSection() {
             TextButton(onClick = { viewModel.addAccount(ChannelKind.MATRIX) }) {
                 Text(stringResource(R.string.im_bridge_add_matrix))
             }
+            TextButton(onClick = { viewModel.addAccount(ChannelKind.FEISHU) }) {
+                Text(stringResource(R.string.im_bridge_add_feishu))
+            }
         }
         if (snapshot.accounts.isEmpty()) {
             SettingsGroup {
@@ -176,6 +180,7 @@ internal fun ImBridgeSection() {
                             ChannelKind.DINGTALK -> dingTalkAccount = item
                             ChannelKind.WECOMBOT -> wecomBotAccount = item
                             ChannelKind.MATRIX -> matrixAccount = item
+                            ChannelKind.FEISHU -> feishuAccount = item
                             else -> credentialAccount = item
                         }
                     },
@@ -267,6 +272,13 @@ internal fun ImBridgeSection() {
             )
             SettingsDivider()
             SettingsRow(
+                icon = FeatherIcons.MessageSquare,
+                title = stringResource(R.string.im_bridge_reply_mode_feishu),
+                subtitle = replyModeLabel(snapshot.replyMode.feishu),
+                onClick = { viewModel.cycleReplyMode(ChannelKind.FEISHU) }
+            )
+            SettingsDivider()
+            SettingsRow(
                 icon = FeatherIcons.Zap,
                 title = stringResource(R.string.im_bridge_typing_hint),
                 trailing = {
@@ -312,6 +324,16 @@ internal fun ImBridgeSection() {
             onSave = { id, secret ->
                 viewModel.saveWecomBot(item.account.id, id, secret)
                 wecomBotAccount = null
+            }
+        )
+    }
+    feishuAccount?.let { item ->
+        FeishuDialog(
+            account = item.account,
+            onDismiss = { feishuAccount = null },
+            onSave = { id, secret ->
+                viewModel.saveFeishu(item.account.id, id, secret)
+                feishuAccount = null
             }
         )
     }
@@ -455,6 +477,7 @@ private fun AccountCard(
                 ChannelKind.DINGTALK -> FeatherIcons.Briefcase
                 ChannelKind.WECOMBOT -> FeatherIcons.MessageSquare
                 ChannelKind.MATRIX -> FeatherIcons.Grid
+                ChannelKind.FEISHU -> FeatherIcons.BookOpen
             },
             title = account.label,
             subtitle = listOfNotNull(
@@ -480,7 +503,15 @@ private fun AccountCard(
             },
             onClick = onPickSession
         )
-        if (account.kind == ChannelKind.SLACK) {
+        if (account.kind == ChannelKind.FEISHU) {
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Key,
+                title = stringResource(R.string.im_bridge_feishu_credentials),
+                subtitle = stringResource(R.string.im_bridge_reply_mode_feishu),
+                onClick = onEditCredential
+            )
+        } else if (account.kind == ChannelKind.SLACK) {
             SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.Key,
@@ -598,6 +629,7 @@ private fun kindLabel(kind: ChannelKind): String = stringResource(when (kind) {
     ChannelKind.DINGTALK -> R.string.im_bridge_kind_dingtalk
     ChannelKind.WECOMBOT -> R.string.im_bridge_kind_wecombots
     ChannelKind.MATRIX -> R.string.im_bridge_kind_matrix
+    ChannelKind.FEISHU -> R.string.im_bridge_kind_feishu
 })
 
 @Composable
@@ -812,7 +844,7 @@ private fun QrLoginDialog(
     onCancel: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    if (item.account.kind == ChannelKind.WECOM || item.account.kind == ChannelKind.TELEGRAM || item.account.kind == ChannelKind.DISCORD || item.account.kind == ChannelKind.SLACK || item.account.kind == ChannelKind.DINGTALK || item.account.kind == ChannelKind.WECOMBOT || item.account.kind == ChannelKind.MATRIX) return
+    if (item.account.kind == ChannelKind.WECOM || item.account.kind == ChannelKind.TELEGRAM || item.account.kind == ChannelKind.DISCORD || item.account.kind == ChannelKind.SLACK || item.account.kind == ChannelKind.DINGTALK || item.account.kind == ChannelKind.WECOMBOT || item.account.kind == ChannelKind.MATRIX || item.account.kind == ChannelKind.FEISHU) return
     val flow = if (item.account.kind == ChannelKind.QQ) item.qqBind else item.weixinLogin
     val title = stringResource(
         if (item.account.kind == ChannelKind.QQ) R.string.im_bridge_qq_bind_qr else R.string.im_bridge_weixin_login_qr
@@ -1041,6 +1073,28 @@ private fun MatrixDialog(
         }
         },
         confirmButton = { TextButton(onClick = { onSave(hs, user, password, token) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+    )
+}
+
+@Composable
+private fun FeishuDialog(
+    account: ChannelAccount,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit
+) {
+    var id by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.im_bridge_feishu_credentials)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            OutlinedTextField(value = id, onValueChange = { id = it }, label = { Text("AppID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = secret, onValueChange = { secret = it }, label = { Text("AppSecret") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        }
+        },
+        confirmButton = { TextButton(onClick = { onSave(id, secret) }) { Text(stringResource(R.string.im_bridge_save)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
     )
 }

@@ -82,6 +82,9 @@ class ImBridgeViewModel @Inject constructor(
     fun saveMatrix(accountId: String, homeserver: String, user: String, password: String, token: String) =
         action { manager.saveMatrix(accountId, homeserver, user, password, token) }
 
+    fun saveFeishu(accountId: String, appId: String, appSecret: String) =
+        action { manager.saveFeishu(accountId, appId, appSecret) }
+
     fun loadSessions() {
         viewModelScope.launch { _sessions.value = runCatching { manager.listSessionsForBinding() }.getOrDefault(emptyList()) }
     }
@@ -117,6 +120,7 @@ class ImBridgeViewModel @Inject constructor(
                 ChannelKind.DINGTALK -> snapshot.value.replyMode.dingtalk
                 ChannelKind.WECOMBOT -> snapshot.value.replyMode.wecombots
                 ChannelKind.MATRIX -> snapshot.value.replyMode.matrix
+                ChannelKind.FEISHU -> snapshot.value.replyMode.feishu
             }
             val next = when (current) {
                 ReplyMode.COMPLETE -> ReplyMode.STREAM

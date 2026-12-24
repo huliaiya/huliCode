@@ -218,6 +218,20 @@ class ImBridgeStore @Inject constructor(
         KeystoreCipher.decryptString(stored)
     }
 
+    suspend fun loadFeishu(accountId: String): Pair<String, String> = locked {
+        val id = prefs.getString("fs_id:$accountId", null)?.let { KeystoreCipher.decryptString(it) }.orEmpty()
+        val secret = prefs.getString("fs_secret:$accountId", null)?.let { KeystoreCipher.decryptString(it) }.orEmpty()
+        id to secret
+    }
+
+    suspend fun saveFeishu(accountId: String, appId: String, appSecret: String) {
+        locked {
+            prefs.edit().remove("fs_id:$accountId").remove("fs_secret:$accountId").apply()
+            if (appId.isNotBlank()) prefs.edit().putString("fs_id:$accountId", KeystoreCipher.encryptString(appId)).apply()
+            if (appSecret.isNotBlank()) prefs.edit().putString("fs_secret:$accountId", KeystoreCipher.encryptString(appSecret)).apply()
+        }
+    }
+
     suspend fun saveMatrix(accountId: String, homeserver: String, user: String, password: String, token: String) {
         locked {
             val json = JSONObject().put("homeserver", homeserver).put("user", user).put("password", password).put("token", token).toString()

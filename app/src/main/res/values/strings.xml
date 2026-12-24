@@ -252,6 +252,10 @@
     <string name="im_bridge_general_title">通用设置</string>
     <string name="im_bridge_error_title">桥接错误</string>
     <string name="im_bridge_footer_hint">支持多个 QQ 官方机器人与微信 iLink 账号同时在线；聊天消息会按绑定路由到 HuliCode 会话，/help 可查看全部指令。</string>
+    <string name="im_bridge_add_feishu">添加飞书</string>
+    <string name="im_bridge_kind_feishu">飞书应用</string>
+    <string name="im_bridge_reply_mode_feishu">飞书回复方式</string>
+    <string name="im_bridge_feishu_credentials">飞书 AppID / AppSecret</string>
     <string name="im_bridge_add_slack">添加 Slack</string>
     <string name="im_bridge_kind_slack">Slack 应用</string>
     <string name="im_bridge_reply_mode_slack">Slack 回复方式</string>
