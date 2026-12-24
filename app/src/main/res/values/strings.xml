@@ -252,6 +252,11 @@
     <string name="im_bridge_general_title">通用设置</string>
     <string name="im_bridge_error_title">桥接错误</string>
     <string name="im_bridge_footer_hint">支持多个 QQ 官方机器人与微信 iLink 账号同时在线；聊天消息会按绑定路由到 HuliCode 会话，/help 可查看全部指令。</string>
+    <string name="im_bridge_add_whatsapp">添加 WhatsApp</string>
+    <string name="im_bridge_kind_whatsapp">WhatsApp（仅出站）</string>
+    <string name="im_bridge_reply_mode_whatsapp">WhatsApp 回复方式</string>
+    <string name="im_bridge_whatsapp_credentials">WhatsApp Cloud API 配置</string>
+    <string name="im_bridge_whatsapp_outbound_only">仅支持出站推送：入站消息需配置公网 Webhook，本端不支持</string>
     <string name="im_bridge_add_feishu">添加飞书</string>
     <string name="im_bridge_kind_feishu">飞书应用</string>
     <string name="im_bridge_reply_mode_feishu">飞书回复方式</string>

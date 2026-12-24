@@ -721,9 +721,9 @@ internal fun ReasoningBubble(
     scrollState: LazyListState = rememberLazyListState(),
     streamingCacheKey: String? = null,
 ) {
-    // 思考结束后自动折叠：仅进行中（live）按 defaultExpanded（「思考自动展开」）展开；
-    // 结束后默认收起成「思考完成（耗时 X 秒）」一行，用户点开可看全文（展开态记在 expandedOverride）。
-    var localExpanded by remember(live) { mutableStateOf(live && defaultExpanded) }
+    // 展开态由「思考自动展开」偏好与用户手动覆盖决定；工具执行期间思考已定稿（live=false），
+    // 不能因 live 变 false 强制收起，否则用户看不到本次调用工具的依据。
+    var localExpanded by remember { mutableStateOf(defaultExpanded) }
     val expanded = expandedOverride ?: localExpanded
     val toggleExpanded: (Boolean) -> Unit = { next ->
         if (onExpandedChange != null) onExpandedChange(next) else localExpanded = next
@@ -843,6 +843,18 @@ internal fun ReasoningBubble(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            val preview = remember(text, live) { reasoningPreviewLine(text, live) }
+            if (preview.isNotEmpty()) {
+                Spacer(Modifier.width(Spacing.xs))
+                Text(
+                    text = preview,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(Modifier.width(Spacing.xs))
             ExpandableChevronIcon(
                 expanded = expanded,

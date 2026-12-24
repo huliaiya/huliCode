@@ -187,6 +187,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     entry(R.string.im_bridge_wecombots_credentials, null, SettingsSection.ImBridge, "")
     entry(R.string.im_bridge_matrix_credentials, null, SettingsSection.ImBridge, "")
     entry(R.string.im_bridge_feishu_credentials, null, SettingsSection.ImBridge, "")
+    entry(R.string.im_bridge_whatsapp_credentials, null, SettingsSection.ImBridge, "")
     entry(R.string.im_bridge_accounts_title, null, SettingsSection.ImBridge, "")
     entry(R.string.im_bridge_general_title, null, SettingsSection.ImBridge, "")
     entry(R.string.mcp_add_from_json, R.string.mcp_add_from_json_desc, SettingsSection.Mcp, "")

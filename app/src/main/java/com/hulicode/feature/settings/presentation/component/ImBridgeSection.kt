@@ -6,6 +6,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -71,6 +73,7 @@ import compose.icons.feathericons.Shield
 import compose.icons.feathericons.Smartphone
 import compose.icons.feathericons.Zap
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ImBridgeSection() {
     val viewModel: ImBridgeViewModel = hiltViewModel()
@@ -88,6 +91,7 @@ internal fun ImBridgeSection() {
     var wecomBotAccount by remember { mutableStateOf<AccountView?>(null) }
     var matrixAccount by remember { mutableStateOf<AccountView?>(null) }
     var feishuAccount by remember { mutableStateOf<AccountView?>(null) }
+    var whatsappAccount by remember { mutableStateOf<AccountView?>(null) }
     var renameAccount by remember { mutableStateOf<AccountView?>(null) }
     var deleteAccount by remember { mutableStateOf<AccountView?>(null) }
     var sessionAccount by remember { mutableStateOf<AccountView?>(null) }
@@ -119,7 +123,10 @@ internal fun ImBridgeSection() {
             }
         }
         SettingsGroupHeader(text = stringResource(R.string.im_bridge_accounts_title))
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+        ) {
             TextButton(onClick = { viewModel.addAccount(ChannelKind.QQ) }) {
                 Text(stringResource(R.string.im_bridge_add_qq))
             }
@@ -149,6 +156,9 @@ internal fun ImBridgeSection() {
             }
             TextButton(onClick = { viewModel.addAccount(ChannelKind.FEISHU) }) {
                 Text(stringResource(R.string.im_bridge_add_feishu))
+            }
+            TextButton(onClick = { viewModel.addAccount(ChannelKind.WHATSAPP) }) {
+                Text(stringResource(R.string.im_bridge_add_whatsapp))
             }
         }
         if (snapshot.accounts.isEmpty()) {
@@ -181,6 +191,7 @@ internal fun ImBridgeSection() {
                             ChannelKind.WECOMBOT -> wecomBotAccount = item
                             ChannelKind.MATRIX -> matrixAccount = item
                             ChannelKind.FEISHU -> feishuAccount = item
+                            ChannelKind.WHATSAPP -> whatsappAccount = item
                             else -> credentialAccount = item
                         }
                     },
@@ -279,6 +290,13 @@ internal fun ImBridgeSection() {
             )
             SettingsDivider()
             SettingsRow(
+                icon = FeatherIcons.MessageSquare,
+                title = stringResource(R.string.im_bridge_reply_mode_whatsapp),
+                subtitle = replyModeLabel(snapshot.replyMode.whatsapp),
+                onClick = { viewModel.cycleReplyMode(ChannelKind.WHATSAPP) }
+            )
+            SettingsDivider()
+            SettingsRow(
                 icon = FeatherIcons.Zap,
                 title = stringResource(R.string.im_bridge_typing_hint),
                 trailing = {
@@ -324,6 +342,16 @@ internal fun ImBridgeSection() {
             onSave = { id, secret ->
                 viewModel.saveWecomBot(item.account.id, id, secret)
                 wecomBotAccount = null
+            }
+        )
+    }
+    whatsappAccount?.let { item ->
+        WhatsAppDialog(
+            account = item.account,
+            onDismiss = { whatsappAccount = null },
+            onSave = { v, phone, token, tpl, lang ->
+                viewModel.saveWhatsApp(item.account.id, v, phone, token, tpl, lang)
+                whatsappAccount = null
             }
         )
     }
@@ -478,6 +506,7 @@ private fun AccountCard(
                 ChannelKind.WECOMBOT -> FeatherIcons.MessageSquare
                 ChannelKind.MATRIX -> FeatherIcons.Grid
                 ChannelKind.FEISHU -> FeatherIcons.MessageSquare
+                ChannelKind.WHATSAPP -> FeatherIcons.MessageSquare
             },
             title = account.label,
             subtitle = listOfNotNull(
@@ -503,7 +532,15 @@ private fun AccountCard(
             },
             onClick = onPickSession
         )
-        if (account.kind == ChannelKind.FEISHU) {
+        if (account.kind == ChannelKind.WHATSAPP) {
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Key,
+                title = stringResource(R.string.im_bridge_whatsapp_credentials),
+                subtitle = stringResource(R.string.im_bridge_whatsapp_outbound_only),
+                onClick = onEditCredential
+            )
+        } else if (account.kind == ChannelKind.FEISHU) {
             SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.Key,
@@ -630,6 +667,7 @@ private fun kindLabel(kind: ChannelKind): String = stringResource(when (kind) {
     ChannelKind.WECOMBOT -> R.string.im_bridge_kind_wecombots
     ChannelKind.MATRIX -> R.string.im_bridge_kind_matrix
     ChannelKind.FEISHU -> R.string.im_bridge_kind_feishu
+    ChannelKind.WHATSAPP -> R.string.im_bridge_kind_whatsapp
 })
 
 @Composable
@@ -844,7 +882,7 @@ private fun QrLoginDialog(
     onCancel: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    if (item.account.kind == ChannelKind.WECOM || item.account.kind == ChannelKind.TELEGRAM || item.account.kind == ChannelKind.DISCORD || item.account.kind == ChannelKind.SLACK || item.account.kind == ChannelKind.DINGTALK || item.account.kind == ChannelKind.WECOMBOT || item.account.kind == ChannelKind.MATRIX || item.account.kind == ChannelKind.FEISHU) return
+    if (item.account.kind == ChannelKind.WECOM || item.account.kind == ChannelKind.TELEGRAM || item.account.kind == ChannelKind.DISCORD || item.account.kind == ChannelKind.SLACK || item.account.kind == ChannelKind.DINGTALK || item.account.kind == ChannelKind.WECOMBOT || item.account.kind == ChannelKind.MATRIX || item.account.kind == ChannelKind.FEISHU || item.account.kind == ChannelKind.WHATSAPP) return
     val flow = if (item.account.kind == ChannelKind.QQ) item.qqBind else item.weixinLogin
     val title = stringResource(
         if (item.account.kind == ChannelKind.QQ) R.string.im_bridge_qq_bind_qr else R.string.im_bridge_weixin_login_qr
@@ -1095,6 +1133,35 @@ private fun FeishuDialog(
         }
         },
         confirmButton = { TextButton(onClick = { onSave(id, secret) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+    )
+}
+
+@Composable
+private fun WhatsAppDialog(
+    account: ChannelAccount,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, String, String) -> Unit
+) {
+    var version by remember { mutableStateOf("v23.0") }
+    var phone by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    var tpl by remember { mutableStateOf("") }
+    var lang by remember { mutableStateOf("en_US") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.im_bridge_whatsapp_credentials)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                Text(stringResource(R.string.im_bridge_whatsapp_outbound_only), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(value = version, onValueChange = { version = it }, label = { Text("API Version") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone Number ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text("Access Token") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = tpl, onValueChange = { tpl = it }, label = { Text("模板名称（窗口外必填，可空）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = lang, onValueChange = { lang = it }, label = { Text("模板语言") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(version, phone, token, tpl, lang) }) { Text(stringResource(R.string.im_bridge_save)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
     )
 }

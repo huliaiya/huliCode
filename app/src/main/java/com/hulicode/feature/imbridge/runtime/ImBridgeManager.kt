@@ -48,6 +48,8 @@ import com.hulicode.feature.imbridge.data.DingTalkChannel
 import com.hulicode.feature.imbridge.data.WecomBotChannel
 import com.hulicode.feature.imbridge.data.MatrixChannel
 import com.hulicode.feature.imbridge.data.FeishuChannel
+import com.hulicode.feature.imbridge.data.WhatsAppCloudChannel
+import com.hulicode.feature.imbridge.domain.WhatsAppCloudConfig
 import org.json.JSONObject
 import com.hulicode.feature.imbridge.domain.WecomCredential
 import com.hulicode.feature.imbridge.data.ImBridgeStore
@@ -151,6 +153,7 @@ class ImBridgeManager @Inject constructor(
     private val wecomBotChannels = ConcurrentHashMap<String, WecomBotChannel>()
     private val matrixChannels = ConcurrentHashMap<String, MatrixChannel>()
     private val feishuChannels = ConcurrentHashMap<String, FeishuChannel>()
+    private val whatsappChannels = ConcurrentHashMap<String, WhatsAppCloudChannel>()
     private val weixinLogins = ConcurrentHashMap<String, QrFlowState>()
     private val qqBinds = ConcurrentHashMap<String, QrFlowState>()
     private val loginJobs = ConcurrentHashMap<String, Job>()
@@ -229,6 +232,7 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.WECOMBOT -> store.loadWecomBot(accountId).let { it.first.isNotBlank() && it.second.isNotBlank() }
             ChannelKind.MATRIX -> store.loadMatrix(accountId).isNotBlank()
             ChannelKind.FEISHU -> store.loadFeishu(accountId).let { it.first.isNotBlank() && it.second.isNotBlank() }
+            ChannelKind.WHATSAPP -> store.loadWhatsApp(accountId) != null
             else -> false
         }
         updateRuntime(accountId) { it.copy(hasSecret = hasSecret, hasCredential = hasCredential) }
@@ -301,6 +305,7 @@ class ImBridgeManager @Inject constructor(
                 ChannelKind.WECOMBOT -> "企业微信机器人账号"
                 ChannelKind.MATRIX -> "Matrix 账号"
                 ChannelKind.FEISHU -> "飞书账号"
+                ChannelKind.WHATSAPP -> "WhatsApp 账号"
             }
             return false to "最多 $MAX_ACCOUNTS_PER_KIND 个$kindName"
         }
@@ -315,6 +320,7 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.WECOMBOT -> "wecombots"
             ChannelKind.MATRIX -> "matrix"
             ChannelKind.FEISHU -> "feishu"
+            ChannelKind.WHATSAPP -> "wa"
         }
         val id = "$prefix-${UUID.randomUUID().toString().take(8)}"
         val label = "${when (kind) {
@@ -328,6 +334,7 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.WECOMBOT -> "企业微信机器人"
             ChannelKind.MATRIX -> "Matrix"
             ChannelKind.FEISHU -> "飞书"
+            ChannelKind.WHATSAPP -> "WhatsApp"
         }} ${count + 1}"
         val account = ChannelAccount(id = id, kind = kind, label = label)
         config = store.saveConfig(current.copy(accounts = current.accounts + account))
@@ -448,6 +455,7 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.WECOMBOT -> store.saveWecomBot(accountId, "", "")
             ChannelKind.MATRIX -> store.saveMatrix(accountId, "", "", "", "")
             ChannelKind.FEISHU -> store.saveFeishu(accountId, "", "")
+            ChannelKind.WHATSAPP -> store.clearWhatsApp(accountId)
             ChannelKind.QQ -> store.saveQqSecret(accountId, "")
         }
         config = store.updateConfig { current ->
@@ -481,6 +489,7 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.WECOMBOT -> startWecomBotAccount(account)
             ChannelKind.MATRIX -> startMatrixAccount(account)
             ChannelKind.FEISHU -> startFeishuAccount(account)
+            ChannelKind.WHATSAPP -> startWhatsAppAccount(account)
         }
     }
 
@@ -567,6 +576,7 @@ class ImBridgeManager @Inject constructor(
         ChannelKind.WECOMBOT -> "企业微信机器人"
         ChannelKind.MATRIX -> "Matrix"
         ChannelKind.FEISHU -> "飞书"
+        ChannelKind.WHATSAPP -> "WhatsApp"
     }
 
     suspend fun saveTelegramToken(accountId: String, token: String): Pair<Boolean, String> {
@@ -765,6 +775,39 @@ class ImBridgeManager @Inject constructor(
         return StartResult(true, "正在连接「${account.label}」")
     }
 
+    suspend fun saveWhatsApp(
+        accountId: String,
+        apiVersion: String,
+        phoneNumberId: String,
+        accessToken: String,
+        templateName: String,
+        templateLanguage: String
+    ): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
+        if (account.kind != ChannelKind.WHATSAPP) return false to "仅 WhatsApp 账号使用 Cloud API 配置"
+        if (phoneNumberId.isBlank() || accessToken.isBlank()) return false to "请填写 Phone Number ID 与 Access Token"
+        val cfg = WhatsAppCloudConfig(apiVersion.trim(), phoneNumberId.trim(), accessToken.trim(), templateName.trim(), templateLanguage.trim().ifBlank { "en_US" })
+        store.saveWhatsApp(accountId, cfg)
+        refreshRuntimeFlags(accountId)
+        publish()
+        val fresh = config.accounts.firstOrNull { it.id == accountId } ?: account
+        accountActionMutex.getOrPut(accountId) { Mutex() }.withLock { startWhatsAppAccount(fresh) }
+        return true to "WhatsApp Cloud API 凭据已保存（仅出站）"
+    }
+
+    private suspend fun startWhatsAppAccount(account: ChannelAccount): StartResult {
+        val cfg = store.loadWhatsApp(account.id)
+        if (cfg == null) {
+            updateRuntime(account.id) { it.copy(status = AccountStatus.IDLE, error = "尚未配置 WhatsApp Cloud API") }
+            return StartResult(false, "「${account.label}」还没有配置 WhatsApp Cloud API")
+        }
+        stopAccount(account.id)
+        val channel = WhatsAppCloudChannel(cfg, httpClient) { state, detail -> onChannelStatus(account.id, state, detail) }
+        whatsappChannels[account.id] = channel
+        channel.start()
+        return StartResult(true, "「${account.label}」已就绪（仅出站）")
+    }
+
     private suspend fun startWeixinAccount(account: ChannelAccount): StartResult {
         val credential = store.loadWeixinCredential(account.id)
         if (credential == null) {
@@ -790,7 +833,7 @@ class ImBridgeManager @Inject constructor(
     }
 
     private fun onChannelStatus(accountId: String, state: String, detail: String?) {
-        val channel = qqChannels[accountId] ?: weixinChannels[accountId] ?: wecomChannels[accountId] ?: telegramChannels[accountId] ?: discordChannels[accountId] ?: slackChannels[accountId] ?: dingTalkChannels[accountId] ?: wecomBotChannels[accountId] ?: matrixChannels[accountId] ?: feishuChannels[accountId]
+        val channel = qqChannels[accountId] ?: weixinChannels[accountId] ?: wecomChannels[accountId] ?: telegramChannels[accountId] ?: discordChannels[accountId] ?: slackChannels[accountId] ?: dingTalkChannels[accountId] ?: wecomBotChannels[accountId] ?: matrixChannels[accountId] ?: feishuChannels[accountId] ?: whatsappChannels[accountId]
         val qq = qqChannels[accountId]
         val status = when (state) {
             "connected" -> AccountStatus.CONNECTED
@@ -847,14 +890,15 @@ class ImBridgeManager @Inject constructor(
         wecomBotChannels.remove(accountId)?.stop()
         matrixChannels.remove(accountId)?.stop()
         feishuChannels.remove(accountId)?.stop()
+        whatsappChannels.remove(accountId)?.stop()
     }
 
     // ── 扫码登录 ──────────────────────────────────────────────────────────
 
     suspend fun startLogin(accountId: String): Pair<Boolean, String> {
         val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
-        if (account.kind == ChannelKind.WECOM) {
-            return false to "企业微信仅支持出站推送；入站消息需配置公网回调地址，本端不支持"
+        if (account.kind == ChannelKind.WECOM || account.kind == ChannelKind.WHATSAPP) {
+            return false to "该通道仅支持出站推送（入站需公网回调，本端不支持）；入站消息需配置公网回调地址，本端不支持"
         }
         val flowStore = if (account.kind == ChannelKind.QQ) qqBinds else weixinLogins
         val existing = flowStore[accountId]
@@ -1558,6 +1602,7 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.WECOMBOT -> config.replyMode.wecombots
             ChannelKind.MATRIX -> config.replyMode.matrix
             ChannelKind.FEISHU -> config.replyMode.feishu
+            ChannelKind.WHATSAPP -> config.replyMode.whatsapp
         }
         return when (mode) {
             ReplyMode.SUMMARY -> replySummary(account, message, sessionId, startCursor)
@@ -1727,8 +1772,8 @@ class ImBridgeManager @Inject constructor(
         text: String,
         isFinal: Boolean
     ): Boolean {
-        if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM || account.kind == ChannelKind.DISCORD || account.kind == ChannelKind.SLACK || account.kind == ChannelKind.DINGTALK || account.kind == ChannelKind.WECOMBOT || account.kind == ChannelKind.MATRIX || account.kind == ChannelKind.FEISHU) {
-            val channel = weixinChannels[account.id] ?: wecomChannels[account.id] ?: telegramChannels[account.id] ?: discordChannels[account.id] ?: slackChannels[account.id] ?: dingTalkChannels[account.id] ?: wecomBotChannels[account.id] ?: matrixChannels[account.id] ?: feishuChannels[account.id]
+        if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM || account.kind == ChannelKind.DISCORD || account.kind == ChannelKind.SLACK || account.kind == ChannelKind.DINGTALK || account.kind == ChannelKind.WECOMBOT || account.kind == ChannelKind.MATRIX || account.kind == ChannelKind.FEISHU || account.kind == ChannelKind.WHATSAPP) {
+            val channel = weixinChannels[account.id] ?: wecomChannels[account.id] ?: telegramChannels[account.id] ?: discordChannels[account.id] ?: slackChannels[account.id] ?: dingTalkChannels[account.id] ?: wecomBotChannels[account.id] ?: matrixChannels[account.id] ?: feishuChannels[account.id] ?: whatsappChannels[account.id]
                 ?: throw IOException("${account.label} 通道未连接")
             if (channel is WecomChannel) channel.sendText(message.userId, text)
             else if (channel is WeixinChannel) channel.sendText(message.userId, text)
@@ -1768,8 +1813,8 @@ class ImBridgeManager @Inject constructor(
     ) {
         val plain = toPlainText(text)
         if (plain.isBlank()) return
-        if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM || account.kind == ChannelKind.DISCORD || account.kind == ChannelKind.SLACK || account.kind == ChannelKind.DINGTALK || account.kind == ChannelKind.WECOMBOT || account.kind == ChannelKind.MATRIX || account.kind == ChannelKind.FEISHU) {
-            val channel = weixinChannels[account.id] ?: wecomChannels[account.id] ?: telegramChannels[account.id] ?: discordChannels[account.id] ?: slackChannels[account.id] ?: dingTalkChannels[account.id] ?: wecomBotChannels[account.id] ?: matrixChannels[account.id] ?: feishuChannels[account.id]
+        if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM || account.kind == ChannelKind.DISCORD || account.kind == ChannelKind.SLACK || account.kind == ChannelKind.DINGTALK || account.kind == ChannelKind.WECOMBOT || account.kind == ChannelKind.MATRIX || account.kind == ChannelKind.FEISHU || account.kind == ChannelKind.WHATSAPP) {
+            val channel = weixinChannels[account.id] ?: wecomChannels[account.id] ?: telegramChannels[account.id] ?: discordChannels[account.id] ?: slackChannels[account.id] ?: dingTalkChannels[account.id] ?: wecomBotChannels[account.id] ?: matrixChannels[account.id] ?: feishuChannels[account.id] ?: whatsappChannels[account.id]
                 ?: throw IOException("${account.label} 通道未连接")
             if (channel is WecomChannel) channel.sendText(message.userId, plain)
             else if (channel is WeixinChannel) channel.sendText(message.userId, plain)
@@ -2210,6 +2255,7 @@ class ImBridgeManager @Inject constructor(
                         ChannelKind.WECOMBOT -> config.replyMode.wecombots
                         ChannelKind.MATRIX -> config.replyMode.matrix
                         ChannelKind.FEISHU -> config.replyMode.feishu
+                        ChannelKind.WHATSAPP -> config.replyMode.whatsapp
                     }
                     sendPlain(account, message, "当前回复模式：${current.name.lowercase()}\n用 /mode complete、/mode stream 或 /mode summary 切换。")
                     return true
@@ -2236,6 +2282,7 @@ class ImBridgeManager @Inject constructor(
                         ChannelKind.WECOMBOT -> current.replyMode.copy(wecombots = next)
                         ChannelKind.MATRIX -> current.replyMode.copy(matrix = next)
                         ChannelKind.FEISHU -> current.replyMode.copy(feishu = next)
+                        ChannelKind.WHATSAPP -> current.replyMode.copy(whatsapp = next)
                     }
                     current.copy(replyMode = modes)
                 }
@@ -2566,6 +2613,8 @@ class ImBridgeManager @Inject constructor(
                 ?: throw IOException("${account.label} 通道未连接")
             ChannelKind.FEISHU -> feishuChannels[account.id]?.sendText(userId, plain)
                 ?: throw IOException("${account.label} 通道未连接")
+            ChannelKind.WHATSAPP -> whatsappChannels[account.id]?.sendText(userId, plain)
+                ?: throw IOException("${account.label} 通道未连接，请检查 WhatsApp Cloud API 凭据")
         }
     }
 
@@ -2591,6 +2640,7 @@ class ImBridgeManager @Inject constructor(
                     ChannelKind.WECOMBOT -> wecomBotChannels[account.id]?.isConnected() == true
                     ChannelKind.MATRIX -> matrixChannels[account.id]?.isConnected() == true
                     ChannelKind.FEISHU -> feishuChannels[account.id]?.isConnected() == true
+                    ChannelKind.WHATSAPP -> whatsappChannels[account.id]?.isConnected() == true
                 }
                 lines += "- ${account.label}（${kindDisplayName(account.kind)}）：" +
                     "${if (connected) "已连接" else runtime.status.name.lowercase()}，" +
@@ -2630,6 +2680,7 @@ class ImBridgeManager @Inject constructor(
                     ChannelKind.WECOMBOT -> wecomBotChannels[account.id]?.isConnected() == true
                     ChannelKind.MATRIX -> matrixChannels[account.id]?.isConnected() == true
                     ChannelKind.FEISHU -> feishuChannels[account.id]?.isConnected() == true
+                    ChannelKind.WHATSAPP -> whatsappChannels[account.id]?.isConnected() == true
                 }
                 if (!connected) continue
                 found = account to parsed.userId
@@ -2670,6 +2721,7 @@ class ImBridgeManager @Inject constructor(
                 ChannelKind.WECOMBOT -> current.replyMode.copy(wecombots = mode)
                 ChannelKind.MATRIX -> current.replyMode.copy(matrix = mode)
                 ChannelKind.FEISHU -> current.replyMode.copy(feishu = mode)
+                ChannelKind.WHATSAPP -> current.replyMode.copy(whatsapp = mode)
             }
             current.copy(replyMode = next)
         }

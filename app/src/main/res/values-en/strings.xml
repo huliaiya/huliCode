@@ -252,6 +252,11 @@
     <string name="im_bridge_general_title">General settings</string>
     <string name="im_bridge_error_title">Bridge errors</string>
     <string name="im_bridge_footer_hint">Multiple QQ official bots and WeChat iLink accounts can stay online together; incoming chat messages are routed to HuliCode sessions by binding. Send /help in chat to see all commands.</string>
+    <string name="im_bridge_add_whatsapp">Add WhatsApp</string>
+    <string name="im_bridge_kind_whatsapp">WhatsApp (outbound only)</string>
+    <string name="im_bridge_reply_mode_whatsapp">WhatsApp reply mode</string>
+    <string name="im_bridge_whatsapp_credentials">WhatsApp Cloud API setup</string>
+    <string name="im_bridge_whatsapp_outbound_only">Outbound only: inbound requires a public Webhook, unsupported on-device</string>
     <string name="im_bridge_add_feishu">Add Feishu</string>
     <string name="im_bridge_kind_feishu">Feishu App</string>
     <string name="im_bridge_reply_mode_feishu">Feishu reply mode</string>

@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 /** 桥接支持的即时通讯通道。 */
 @Serializable
-enum class ChannelKind { QQ, WEIXIN, WECOM, TELEGRAM, DISCORD, SLACK, DINGTALK, WECOMBOT, MATRIX, FEISHU }
+enum class ChannelKind { QQ, WEIXIN, WECOM, TELEGRAM, DISCORD, SLACK, DINGTALK, WECOMBOT, MATRIX, FEISHU, WHATSAPP }
 
 @Serializable
 enum class ReplyMode { COMPLETE, STREAM, SUMMARY }
@@ -62,7 +62,8 @@ data class ReplyModeConfig(
     val dingtalk: ReplyMode = ReplyMode.COMPLETE,
     val wecombots: ReplyMode = ReplyMode.COMPLETE,
     val matrix: ReplyMode = ReplyMode.COMPLETE,
-    val feishu: ReplyMode = ReplyMode.COMPLETE
+    val feishu: ReplyMode = ReplyMode.COMPLETE,
+    val whatsapp: ReplyMode = ReplyMode.COMPLETE
 )
 
 @Serializable
@@ -84,6 +85,15 @@ data class PeerBinding(
     val cursor: Long = 0L,
     val title: String? = null,
     val fixed: Boolean = false
+)
+
+@Serializable
+data class WhatsAppCloudConfig(
+    val apiVersion: String = "v23.0",
+    val phoneNumberId: String = "",
+    val accessToken: String = "",
+    val templateName: String = "",
+    val templateLanguage: String = "en_US"
 )
 
 @Serializable
@@ -170,6 +180,7 @@ fun makePeerId(kind: ChannelKind, accountId: String, userId: String): String = w
     ChannelKind.WECOMBOT -> "wecombot:$accountId:$userId"
     ChannelKind.MATRIX -> "matrix:$accountId:$userId"
     ChannelKind.FEISHU -> "feishu:$accountId:$userId"
+    ChannelKind.WHATSAPP -> "wa:$accountId:$userId"
 }
 
 fun parsePeerId(peerId: String): ParsedPeerId? {
@@ -212,6 +223,12 @@ fun parsePeerId(peerId: String): ParsedPeerId? {
         return if (cut < 0) ParsedPeerId(ChannelKind.WECOMBOT, "", rest)
         else ParsedPeerId(ChannelKind.WECOMBOT, rest.substring(0, cut), rest.substring(cut + 1))
     }
+    if (peerId.startsWith("wa:")) {
+        val rest = peerId.removePrefix("wa:")
+        val cut = rest.indexOf(':')
+        return if (cut < 0) ParsedPeerId(ChannelKind.WHATSAPP, "", rest)
+        else ParsedPeerId(ChannelKind.WHATSAPP, rest.substring(0, cut), rest.substring(cut + 1))
+    }
     if (peerId.startsWith("feishu:")) {
         val rest = peerId.removePrefix("feishu:")
         val cut = rest.indexOf(':')
@@ -248,7 +265,7 @@ fun normalizeIdList(raw: String): List<String> =
 /** 清洗从磁盘读出的配置，限制账号数量并补默认值。 */
 fun BridgeConfig.sanitized(): BridgeConfig {
     val seen = mutableSetOf<String>()
-    val counts = mutableMapOf(ChannelKind.QQ to 0, ChannelKind.WEIXIN to 0, ChannelKind.WECOM to 0, ChannelKind.TELEGRAM to 0, ChannelKind.DISCORD to 0, ChannelKind.SLACK to 0, ChannelKind.DINGTALK to 0, ChannelKind.WECOMBOT to 0, ChannelKind.MATRIX to 0, ChannelKind.FEISHU to 0)
+    val counts = mutableMapOf(ChannelKind.QQ to 0, ChannelKind.WEIXIN to 0, ChannelKind.WECOM to 0, ChannelKind.TELEGRAM to 0, ChannelKind.DISCORD to 0, ChannelKind.SLACK to 0, ChannelKind.DINGTALK to 0, ChannelKind.WECOMBOT to 0, ChannelKind.MATRIX to 0, ChannelKind.FEISHU to 0, ChannelKind.WHATSAPP to 0)
     val normalizedAccounts = mutableListOf<ChannelAccount>()
     for (account in accounts) {
         if (!seen.add(account.id)) continue
@@ -268,6 +285,7 @@ fun BridgeConfig.sanitized(): BridgeConfig {
                     ChannelKind.WECOMBOT -> "企业微信机器人"
                     ChannelKind.MATRIX -> "Matrix"
                     ChannelKind.FEISHU -> "飞书"
+                    ChannelKind.WHATSAPP -> "WhatsApp（仅出站）"
                 }} ${count + 1}"
             },
             sessionId = account.sessionId.trim().take(100),

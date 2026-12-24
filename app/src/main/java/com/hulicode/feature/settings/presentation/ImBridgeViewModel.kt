@@ -85,6 +85,9 @@ class ImBridgeViewModel @Inject constructor(
     fun saveFeishu(accountId: String, appId: String, appSecret: String) =
         action { manager.saveFeishu(accountId, appId, appSecret) }
 
+    fun saveWhatsApp(accountId: String, apiVersion: String, phoneNumberId: String, accessToken: String, templateName: String, templateLanguage: String) =
+        action { manager.saveWhatsApp(accountId, apiVersion, phoneNumberId, accessToken, templateName, templateLanguage) }
+
     fun loadSessions() {
         viewModelScope.launch { _sessions.value = runCatching { manager.listSessionsForBinding() }.getOrDefault(emptyList()) }
     }
@@ -121,6 +124,7 @@ class ImBridgeViewModel @Inject constructor(
                 ChannelKind.WECOMBOT -> snapshot.value.replyMode.wecombots
                 ChannelKind.MATRIX -> snapshot.value.replyMode.matrix
                 ChannelKind.FEISHU -> snapshot.value.replyMode.feishu
+                ChannelKind.WHATSAPP -> snapshot.value.replyMode.whatsapp
             }
             val next = when (current) {
                 ReplyMode.COMPLETE -> ReplyMode.STREAM

@@ -6,6 +6,7 @@ import com.hulicode.feature.imbridge.domain.BridgeConfig
 import com.hulicode.feature.imbridge.domain.PeerBinding
 import com.hulicode.feature.imbridge.domain.WeixinCredential
 import com.hulicode.feature.imbridge.domain.WecomCredential
+import com.hulicode.feature.imbridge.domain.WhatsAppCloudConfig
 import com.hulicode.feature.imbridge.domain.sanitized
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -222,6 +223,23 @@ class ImBridgeStore @Inject constructor(
         val id = prefs.getString("fs_id:$accountId", null)?.let { KeystoreCipher.decryptString(it) }.orEmpty()
         val secret = prefs.getString("fs_secret:$accountId", null)?.let { KeystoreCipher.decryptString(it) }.orEmpty()
         id to secret
+    }
+
+    suspend fun loadWhatsApp(accountId: String): WhatsAppCloudConfig? = locked {
+        val stored = prefs.getString("wa_cred:$accountId", null) ?: return@locked null
+        val raw = KeystoreCipher.decryptString(stored)
+        runCatching { json.decodeFromString<WhatsAppCloudConfig>(raw) }.getOrNull()
+            ?.takeIf { it.phoneNumberId.isNotBlank() && it.accessToken.isNotBlank() }
+    }
+
+    suspend fun saveWhatsApp(accountId: String, config: WhatsAppCloudConfig) {
+        locked {
+            prefs.edit().putString("wa_cred:$accountId", KeystoreCipher.encryptString(json.encodeToString(config))).apply()
+        }
+    }
+
+    suspend fun clearWhatsApp(accountId: String) {
+        locked { prefs.edit().remove("wa_cred:$accountId").apply() }
     }
 
     suspend fun saveFeishu(accountId: String, appId: String, appSecret: String) {
