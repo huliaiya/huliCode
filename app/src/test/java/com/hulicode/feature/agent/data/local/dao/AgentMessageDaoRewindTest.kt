@@ -222,7 +222,7 @@ class AgentMessageDaoRewindTest {
         val editedTail = originalRows.last().copy(content = "updated request")
         val sink = mockk<TurnPersistence>(relaxed = true)
         val provider = summaryProvider()
-        coEvery { provider.complete(any(), any(), any(), any(), any(), any()) } coAnswers {
+        coEvery { provider.complete(any(), any(), any(), any(), any()) } coAnswers {
             dao.insert(editedTail)
             AIResponse(SUMMARY, stopReason = "stop")
         }
@@ -276,7 +276,7 @@ class AgentMessageDaoRewindTest {
         every { provider.model } returns "summary"
         every { provider.maxOutputTokens } returns 8_000
         every { provider.maxOutputTokens = any() } returns Unit
-        coEvery { provider.complete(any(), any(), any(), any(), any(), any()) } returns AIResponse(SUMMARY, stopReason = "stop")
+        coEvery { provider.complete(any(), any(), any(), any(), any()) } returns AIResponse(SUMMARY, stopReason = "stop")
     }
 
     private companion object {
