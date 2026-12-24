@@ -143,6 +143,18 @@ class ImBridgeStore @Inject constructor(
         locked { prefs.edit().remove("wecom_cred:$accountId").apply() }
     }
 
+    suspend fun loadTelegramToken(accountId: String): String = locked {
+        val stored = prefs.getString("tg_token:$accountId", null) ?: return@locked ""
+        KeystoreCipher.decryptString(stored)
+    }
+
+    suspend fun saveTelegramToken(accountId: String, token: String) {
+        locked {
+            if (token.isBlank()) prefs.edit().remove("tg_token:$accountId").apply()
+            else prefs.edit().putString("tg_token:$accountId", KeystoreCipher.encryptString(token)).apply()
+        }
+    }
+
     private companion object {
         const val KEY_CONFIG = "config"
         const val KEY_BINDINGS = "bindings"

@@ -62,6 +62,7 @@ import compose.icons.feathericons.Bell
 import compose.icons.feathericons.Key
 import compose.icons.feathericons.Lock
 import compose.icons.feathericons.MessageSquare
+import compose.icons.feathericons.Send
 import compose.icons.feathericons.Shield
 import compose.icons.feathericons.Smartphone
 import compose.icons.feathericons.Zap
@@ -76,6 +77,7 @@ internal fun ImBridgeSection() {
 
     var credentialAccount by remember { mutableStateOf<AccountView?>(null) }
     var wecomAccount by remember { mutableStateOf<AccountView?>(null) }
+    var telegramAccount by remember { mutableStateOf<AccountView?>(null) }
     var renameAccount by remember { mutableStateOf<AccountView?>(null) }
     var deleteAccount by remember { mutableStateOf<AccountView?>(null) }
     var sessionAccount by remember { mutableStateOf<AccountView?>(null) }
@@ -117,6 +119,9 @@ internal fun ImBridgeSection() {
             TextButton(onClick = { viewModel.addAccount(ChannelKind.WECOM) }) {
                 Text(stringResource(R.string.im_bridge_add_wecom))
             }
+            TextButton(onClick = { viewModel.addAccount(ChannelKind.TELEGRAM) }) {
+                Text(stringResource(R.string.im_bridge_add_telegram))
+            }
         }
         if (snapshot.accounts.isEmpty()) {
             SettingsGroup {
@@ -139,8 +144,11 @@ internal fun ImBridgeSection() {
                     item = item,
                     viewModel = viewModel,
                     onEditCredential = {
-                        if (item.account.kind == ChannelKind.WECOM) wecomAccount = item
-                        else credentialAccount = item
+                        when (item.account.kind) {
+                            ChannelKind.WECOM -> wecomAccount = item
+                            ChannelKind.TELEGRAM -> telegramAccount = item
+                            else -> credentialAccount = item
+                        }
                     },
                     onRename = { renameAccount = item },
                     onDelete = { deleteAccount = item },
@@ -188,6 +196,13 @@ internal fun ImBridgeSection() {
             )
             SettingsDivider()
             SettingsRow(
+                icon = FeatherIcons.MessageSquare,
+                title = stringResource(R.string.im_bridge_reply_mode_telegram),
+                subtitle = replyModeLabel(snapshot.replyMode.telegram),
+                onClick = { viewModel.cycleReplyMode(ChannelKind.TELEGRAM) }
+            )
+            SettingsDivider()
+            SettingsRow(
                 icon = FeatherIcons.Zap,
                 title = stringResource(R.string.im_bridge_typing_hint),
                 trailing = {
@@ -206,6 +221,16 @@ internal fun ImBridgeSection() {
         )
     }
 
+    telegramAccount?.let { item ->
+        TelegramTokenDialog(
+            account = item.account,
+            onDismiss = { telegramAccount = null },
+            onSave = { token ->
+                viewModel.saveTelegramToken(item.account.id, token)
+                telegramAccount = null
+            }
+        )
+    }
     wecomAccount?.let { item ->
         WecomCredentialDialog(
             account = item.account,
@@ -310,6 +335,7 @@ private fun AccountCard(
                 ChannelKind.QQ -> FeatherIcons.MessageSquare
                 ChannelKind.WEIXIN -> FeatherIcons.Smartphone
                 ChannelKind.WECOM -> FeatherIcons.Bell
+                ChannelKind.TELEGRAM -> FeatherIcons.Send
             },
             title = account.label,
             subtitle = listOfNotNull(
@@ -335,7 +361,15 @@ private fun AccountCard(
             },
             onClick = onPickSession
         )
-        if (account.kind == ChannelKind.WECOM) {
+        if (account.kind == ChannelKind.TELEGRAM) {
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Key,
+                title = stringResource(R.string.im_bridge_telegram_config),
+                subtitle = stringResource(R.string.im_bridge_telegram_token_hint),
+                onClick = onEditCredential
+            )
+        } else if (account.kind == ChannelKind.WECOM) {
             SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.Key,
@@ -415,6 +449,7 @@ private fun kindLabel(kind: ChannelKind): String = stringResource(when (kind) {
     ChannelKind.QQ -> R.string.im_bridge_kind_qq
     ChannelKind.WEIXIN -> R.string.im_bridge_kind_weixin
     ChannelKind.WECOM -> R.string.im_bridge_kind_wecom
+    ChannelKind.TELEGRAM -> R.string.im_bridge_kind_telegram
 })
 
 @Composable
@@ -629,7 +664,7 @@ private fun QrLoginDialog(
     onCancel: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    if (item.account.kind == ChannelKind.WECOM) return
+    if (item.account.kind == ChannelKind.WECOM || item.account.kind == ChannelKind.TELEGRAM) return
     val flow = if (item.account.kind == ChannelKind.QQ) item.qqBind else item.weixinLogin
     val title = stringResource(
         if (item.account.kind == ChannelKind.QQ) R.string.im_bridge_qq_bind_qr else R.string.im_bridge_weixin_login_qr
@@ -724,6 +759,27 @@ private fun WecomCredentialDialog(
             }
         },
         confirmButton = { TextButton(onClick = { onSave(corpId, secret, agentId, target, webhook) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+    )
+}
+
+@Composable
+private fun TelegramTokenDialog(
+    account: ChannelAccount,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var token by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.im_bridge_telegram_credentials)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                Text(stringResource(R.string.im_bridge_telegram_token_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text(stringResource(R.string.im_bridge_telegram_credentials)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(token) }) { Text(stringResource(R.string.im_bridge_save)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
     )
 }

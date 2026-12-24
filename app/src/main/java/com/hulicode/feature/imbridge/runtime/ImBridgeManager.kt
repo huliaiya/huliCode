@@ -41,6 +41,7 @@ import com.hulicode.feature.imbridge.data.QqBindClient
 import com.hulicode.feature.imbridge.data.QqBotChannel
 import com.hulicode.feature.imbridge.data.WeixinChannel
 import com.hulicode.feature.imbridge.data.WecomChannel
+import com.hulicode.feature.imbridge.data.TelegramChannel
 import com.hulicode.feature.imbridge.domain.WecomCredential
 import com.hulicode.feature.imbridge.data.ImBridgeStore
 import com.hulicode.feature.imbridge.data.attachmentKindFor
@@ -136,6 +137,7 @@ class ImBridgeManager @Inject constructor(
     private val qqChannels = ConcurrentHashMap<String, QqBotChannel>()
     private val weixinChannels = ConcurrentHashMap<String, WeixinChannel>()
     private val wecomChannels = ConcurrentHashMap<String, WecomChannel>()
+    private val telegramChannels = ConcurrentHashMap<String, TelegramChannel>()
     private val weixinLogins = ConcurrentHashMap<String, QrFlowState>()
     private val qqBinds = ConcurrentHashMap<String, QrFlowState>()
     private val loginJobs = ConcurrentHashMap<String, Job>()
@@ -207,6 +209,7 @@ class ImBridgeManager @Inject constructor(
         val hasCredential = when (account.kind) {
             ChannelKind.WEIXIN -> store.loadWeixinCredential(accountId) != null
             ChannelKind.WECOM -> store.loadWecomCredential(accountId) != null
+            ChannelKind.TELEGRAM -> store.loadTelegramToken(accountId).isNotBlank()
             else -> false
         }
         updateRuntime(accountId) { it.copy(hasSecret = hasSecret, hasCredential = hasCredential) }
@@ -272,6 +275,7 @@ class ImBridgeManager @Inject constructor(
                 ChannelKind.QQ -> " QQ 机器人"
                 ChannelKind.WEIXIN -> "微信账号"
                 ChannelKind.WECOM -> "企业微信账号"
+                ChannelKind.TELEGRAM -> "Telegram 账号"
             }
             return false to "最多 $MAX_ACCOUNTS_PER_KIND 个$kindName"
         }
@@ -279,12 +283,14 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.QQ -> "qq"
             ChannelKind.WEIXIN -> "wx"
             ChannelKind.WECOM -> "wecom"
+            ChannelKind.TELEGRAM -> "tg"
         }
         val id = "$prefix-${UUID.randomUUID().toString().take(8)}"
         val label = "${when (kind) {
             ChannelKind.QQ -> "QQ 机器人"
             ChannelKind.WEIXIN -> "微信"
             ChannelKind.WECOM -> "企业微信"
+            ChannelKind.TELEGRAM -> "Telegram"
         }} ${count + 1}"
         val account = ChannelAccount(id = id, kind = kind, label = label)
         config = store.saveConfig(current.copy(accounts = current.accounts + account))
@@ -311,6 +317,7 @@ class ImBridgeManager @Inject constructor(
         cancelLogin(accountId)
         store.clearWeixinCredential(accountId)
         store.clearWecomCredential(accountId)
+        store.saveTelegramToken(accountId, "")
         store.saveQqSecret(accountId, "")
         store.removeBindingsByAccount(accountId)
         config = store.updateConfig { current ->
@@ -393,6 +400,7 @@ class ImBridgeManager @Inject constructor(
         when (account.kind) {
             ChannelKind.WEIXIN -> store.clearWeixinCredential(accountId)
             ChannelKind.WECOM -> store.clearWecomCredential(accountId)
+            ChannelKind.TELEGRAM -> store.saveTelegramToken(accountId, "")
             ChannelKind.QQ -> store.saveQqSecret(accountId, "")
         }
         config = store.updateConfig { current ->
@@ -419,6 +427,7 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.QQ -> startQqAccount(account)
             ChannelKind.WEIXIN -> startWeixinAccount(account)
             ChannelKind.WECOM -> startWecomAccount(account)
+            ChannelKind.TELEGRAM -> startTelegramAccount(account)
         }
     }
 
@@ -498,6 +507,36 @@ class ImBridgeManager @Inject constructor(
         ChannelKind.QQ -> "QQ"
         ChannelKind.WEIXIN -> "微信"
         ChannelKind.WECOM -> "企业微信"
+        ChannelKind.TELEGRAM -> "Telegram"
+    }
+
+    suspend fun saveTelegramToken(accountId: String, token: String): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId }
+            ?: return false to "账号不存在"
+        if (account.kind != ChannelKind.TELEGRAM) return false to "仅 Telegram 账号使用 Bot Token"
+        val clean = token.trim()
+        if (clean.isBlank()) return false to "请填写 Bot Token"
+        store.saveTelegramToken(accountId, clean)
+        refreshRuntimeFlags(accountId)
+        publish()
+        val fresh = config.accounts.firstOrNull { it.id == accountId } ?: account
+        accountActionMutex.getOrPut(accountId) { Mutex() }.withLock { startTelegramAccount(fresh) }
+        return true to "Bot Token 已保存"
+    }
+
+    private suspend fun startTelegramAccount(account: ChannelAccount): StartResult {
+        val token = store.loadTelegramToken(account.id)
+        if (token.isBlank()) {
+            updateRuntime(account.id) { it.copy(status = AccountStatus.IDLE, error = "尚未填写 Bot Token") }
+            return StartResult(false, "「${account.label}」还没有填写 Bot Token")
+        }
+        stopAccount(account.id)
+        val channel = TelegramChannel(token, httpClient, { state, detail -> onChannelStatus(account.id, state, detail) }) { message ->
+            launchInbound(account.id, message)
+        }
+        telegramChannels[account.id] = channel
+        channel.start()
+        return StartResult(true, "正在连接「${account.label}」")
     }
 
     private suspend fun startWeixinAccount(account: ChannelAccount): StartResult {
@@ -525,7 +564,7 @@ class ImBridgeManager @Inject constructor(
     }
 
     private fun onChannelStatus(accountId: String, state: String, detail: String?) {
-        val channel = qqChannels[accountId] ?: weixinChannels[accountId] ?: wecomChannels[accountId]
+        val channel = qqChannels[accountId] ?: weixinChannels[accountId] ?: wecomChannels[accountId] ?: telegramChannels[accountId]
         val qq = qqChannels[accountId]
         val status = when (state) {
             "connected" -> AccountStatus.CONNECTED
@@ -575,14 +614,15 @@ class ImBridgeManager @Inject constructor(
         qqChannels.remove(accountId)?.stop()
         weixinChannels.remove(accountId)?.stop()
         wecomChannels.remove(accountId)?.stop()
+        telegramChannels.remove(accountId)?.stop()
     }
 
     // ── 扫码登录 ──────────────────────────────────────────────────────────
 
     suspend fun startLogin(accountId: String): Pair<Boolean, String> {
         val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
-        if (account.kind == ChannelKind.WECOM) {
-            return false to "企业微信仅支持出站推送；入站消息需配置公网回调地址，本端不支持"
+        if (account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM) {
+            return false to "该通道仅支持出站推送；入站消息需配置公网回调地址，本端不支持"
         }
         val flowStore = if (account.kind == ChannelKind.QQ) qqBinds else weixinLogins
         val existing = flowStore[accountId]
@@ -1279,6 +1319,7 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.QQ -> config.replyMode.qq
             ChannelKind.WEIXIN -> config.replyMode.weixin
             ChannelKind.WECOM -> config.replyMode.wecom
+            ChannelKind.TELEGRAM -> config.replyMode.telegram
         }
         return when (mode) {
             ReplyMode.SUMMARY -> replySummary(account, message, sessionId, startCursor)
@@ -1448,11 +1489,12 @@ class ImBridgeManager @Inject constructor(
         text: String,
         isFinal: Boolean
     ): Boolean {
-        if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM) {
-            val channel = weixinChannels[account.id] ?: wecomChannels[account.id]
+        if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM) {
+            val channel = weixinChannels[account.id] ?: wecomChannels[account.id] ?: telegramChannels[account.id]
                 ?: throw IOException("${account.label} 通道未连接")
             if (channel is WecomChannel) channel.sendText(message.userId, text)
-            else (channel as WeixinChannel).sendText(message.userId, text)
+            else if (channel is WeixinChannel) channel.sendText(message.userId, text)
+            else (channel as TelegramChannel).sendText(message.userId, text)
             return true
         }
         val channel = qqChannels[account.id] ?: throw IOException("${account.label} 通道未连接")
@@ -1486,11 +1528,12 @@ class ImBridgeManager @Inject constructor(
     ) {
         val plain = toPlainText(text)
         if (plain.isBlank()) return
-        if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM) {
-            val channel = weixinChannels[account.id] ?: wecomChannels[account.id]
+        if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM) {
+            val channel = weixinChannels[account.id] ?: wecomChannels[account.id] ?: telegramChannels[account.id]
                 ?: throw IOException("${account.label} 通道未连接")
             if (channel is WecomChannel) channel.sendText(message.userId, plain)
-            else (channel as WeixinChannel).sendText(message.userId, plain)
+            else if (channel is WeixinChannel) channel.sendText(message.userId, plain)
+            else (channel as TelegramChannel).sendText(message.userId, plain)
             return
         }
         val channel = qqChannels[account.id] ?: throw IOException("${account.label} 通道未连接")
@@ -1917,6 +1960,7 @@ class ImBridgeManager @Inject constructor(
                         ChannelKind.QQ -> config.replyMode.qq
                         ChannelKind.WEIXIN -> config.replyMode.weixin
                         ChannelKind.WECOM -> config.replyMode.wecom
+                        ChannelKind.TELEGRAM -> config.replyMode.telegram
                     }
                     sendPlain(account, message, "当前回复模式：${current.name.lowercase()}\n用 /mode complete、/mode stream 或 /mode summary 切换。")
                     return true
@@ -1936,6 +1980,7 @@ class ImBridgeManager @Inject constructor(
                         ChannelKind.QQ -> current.replyMode.copy(qq = next)
                         ChannelKind.WEIXIN -> current.replyMode.copy(weixin = next)
                         ChannelKind.WECOM -> current.replyMode.copy(wecom = next)
+                        ChannelKind.TELEGRAM -> current.replyMode.copy(telegram = next)
                     }
                     current.copy(replyMode = modes)
                 }
@@ -2070,6 +2115,9 @@ class ImBridgeManager @Inject constructor(
                 channel.sendMedia(message.userId, name, bytes, kind)
             } else if (account.kind == ChannelKind.WECOM) {
                 val channel = wecomChannels[account.id] ?: return false to "企业微信通道未连接"
+                channel.sendMedia(message.userId, name, bytes, kind)
+            } else if (account.kind == ChannelKind.TELEGRAM) {
+                val channel = telegramChannels[account.id] ?: return false to "Telegram 通道未连接"
                 channel.sendMedia(message.userId, name, bytes, kind)
             } else {
                 val channel = qqChannels[account.id] ?: return false to "通道未连接"
@@ -2246,6 +2294,8 @@ class ImBridgeManager @Inject constructor(
                 ?: throw IOException("${account.label} 通道未连接")
             ChannelKind.WECOM -> wecomChannels[account.id]?.sendText(userId, plain)
                 ?: throw IOException("${account.label} 通道未连接，请检查企业微信凭据")
+            ChannelKind.TELEGRAM -> telegramChannels[account.id]?.sendText(userId, plain)
+                ?: throw IOException("${account.label} 通道未连接")
         }
     }
 
@@ -2264,6 +2314,7 @@ class ImBridgeManager @Inject constructor(
                     ChannelKind.QQ -> qqChannels[account.id]?.isConnected() == true
                     ChannelKind.WEIXIN -> weixinChannels[account.id]?.isConnected() == true
                     ChannelKind.WECOM -> wecomChannels[account.id]?.isConnected() == true
+                    ChannelKind.TELEGRAM -> telegramChannels[account.id]?.isConnected() == true
                 }
                 lines += "- ${account.label}（${kindDisplayName(account.kind)}）：" +
                     "${if (connected) "已连接" else runtime.status.name.lowercase()}，" +
@@ -2296,6 +2347,7 @@ class ImBridgeManager @Inject constructor(
                     ChannelKind.QQ -> qqChannels[account.id]?.isConnected() == true
                     ChannelKind.WEIXIN -> weixinChannels[account.id]?.isConnected() == true
                     ChannelKind.WECOM -> wecomChannels[account.id]?.isConnected() == true
+                    ChannelKind.TELEGRAM -> telegramChannels[account.id]?.isConnected() == true
                 }
                 if (!connected) continue
                 found = account to parsed.userId
@@ -2329,6 +2381,7 @@ class ImBridgeManager @Inject constructor(
                 ChannelKind.QQ -> current.replyMode.copy(qq = mode)
                 ChannelKind.WEIXIN -> current.replyMode.copy(weixin = mode)
                 ChannelKind.WECOM -> current.replyMode.copy(wecom = mode)
+                ChannelKind.TELEGRAM -> current.replyMode.copy(telegram = mode)
             }
             current.copy(replyMode = next)
         }

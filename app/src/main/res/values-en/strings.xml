@@ -252,6 +252,12 @@
     <string name="im_bridge_general_title">General settings</string>
     <string name="im_bridge_error_title">Bridge errors</string>
     <string name="im_bridge_footer_hint">Multiple QQ official bots and WeChat iLink accounts can stay online together; incoming chat messages are routed to HuliCode sessions by binding. Send /help in chat to see all commands.</string>
+    <string name="im_bridge_add_telegram">Add Telegram</string>
+    <string name="im_bridge_kind_telegram">Telegram Bot</string>
+    <string name="im_bridge_reply_mode_telegram">Telegram reply mode</string>
+    <string name="im_bridge_telegram_credentials">Telegram Bot Token</string>
+    <string name="im_bridge_telegram_token_hint">Get Bot Token from @BotFather</string>
+    <string name="im_bridge_telegram_config">Set Bot Token</string>
     <string name="im_bridge_add_wecom">Add WeCom</string>
     <string name="im_bridge_kind_wecom">WeCom (outbound only)</string>
     <string name="im_bridge_reply_mode_wecom">WeCom reply mode</string>

@@ -178,6 +178,8 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     entry(R.string.im_bridge_reply_mode_weixin, null, SettingsSection.ImBridge, "")
     entry(R.string.im_bridge_reply_mode_wecom, null, SettingsSection.ImBridge, "")
     entry(R.string.im_bridge_wecom_credentials, null, SettingsSection.ImBridge, "")
+    entry(R.string.im_bridge_reply_mode_telegram, null, SettingsSection.ImBridge, "")
+    entry(R.string.im_bridge_telegram_credentials, null, SettingsSection.ImBridge, "")
     entry(R.string.im_bridge_accounts_title, null, SettingsSection.ImBridge, "")
     entry(R.string.im_bridge_general_title, null, SettingsSection.ImBridge, "")
     entry(R.string.mcp_add_from_json, R.string.mcp_add_from_json_desc, SettingsSection.Mcp, "")

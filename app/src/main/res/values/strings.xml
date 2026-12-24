@@ -252,6 +252,12 @@
     <string name="im_bridge_general_title">通用设置</string>
     <string name="im_bridge_error_title">桥接错误</string>
     <string name="im_bridge_footer_hint">支持多个 QQ 官方机器人与微信 iLink 账号同时在线；聊天消息会按绑定路由到 HuliCode 会话，/help 可查看全部指令。</string>
+    <string name="im_bridge_add_telegram">添加 Telegram</string>
+    <string name="im_bridge_kind_telegram">Telegram Bot</string>
+    <string name="im_bridge_reply_mode_telegram">Telegram 回复方式</string>
+    <string name="im_bridge_telegram_credentials">Telegram Bot Token</string>
+    <string name="im_bridge_telegram_token_hint">从 @BotFather 获取 Bot Token</string>
+    <string name="im_bridge_telegram_config">配置 Bot Token</string>
     <string name="im_bridge_add_wecom">添加企业微信</string>
     <string name="im_bridge_kind_wecom">企业微信（仅出站）</string>
     <string name="im_bridge_reply_mode_wecom">企业微信回复方式</string>

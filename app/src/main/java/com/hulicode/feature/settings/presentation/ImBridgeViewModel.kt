@@ -67,6 +67,9 @@ class ImBridgeViewModel @Inject constructor(
     fun saveWecomCredential(accountId: String, corpId: String, corpSecret: String, agentId: String, target: String, webhookUrl: String) =
         action { manager.saveWecomCredential(accountId, corpId, corpSecret, agentId, target, webhookUrl) }
 
+    fun saveTelegramToken(accountId: String, token: String) =
+        action { manager.saveTelegramToken(accountId, token) }
+
     fun loadSessions() {
         viewModelScope.launch { _sessions.value = runCatching { manager.listSessionsForBinding() }.getOrDefault(emptyList()) }
     }
@@ -96,6 +99,7 @@ class ImBridgeViewModel @Inject constructor(
                 ChannelKind.QQ -> snapshot.value.replyMode.qq
                 ChannelKind.WEIXIN -> snapshot.value.replyMode.weixin
                 ChannelKind.WECOM -> snapshot.value.replyMode.wecom
+                ChannelKind.TELEGRAM -> snapshot.value.replyMode.telegram
             }
             val next = when (current) {
                 ReplyMode.COMPLETE -> ReplyMode.STREAM

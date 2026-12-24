@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 /** 桥接支持的即时通讯通道。 */
 @Serializable
-enum class ChannelKind { QQ, WEIXIN, WECOM }
+enum class ChannelKind { QQ, WEIXIN, WECOM, TELEGRAM }
 
 @Serializable
 enum class ReplyMode { COMPLETE, STREAM, SUMMARY }
@@ -55,7 +55,8 @@ data class ChannelAccount(
 data class ReplyModeConfig(
     val qq: ReplyMode = ReplyMode.COMPLETE,
     val weixin: ReplyMode = ReplyMode.STREAM,
-    val wecom: ReplyMode = ReplyMode.COMPLETE
+    val wecom: ReplyMode = ReplyMode.COMPLETE,
+    val telegram: ReplyMode = ReplyMode.COMPLETE
 )
 
 @Serializable
@@ -156,6 +157,7 @@ fun makePeerId(kind: ChannelKind, accountId: String, userId: String): String = w
     ChannelKind.QQ -> "qq:$accountId:c2c:$userId"
     ChannelKind.WEIXIN -> "wx:$accountId:$userId"
     ChannelKind.WECOM -> "wecom:$accountId:$userId"
+    ChannelKind.TELEGRAM -> "tg:$accountId:$userId"
 }
 
 fun parsePeerId(peerId: String): ParsedPeerId? {
@@ -180,6 +182,12 @@ fun parsePeerId(peerId: String): ParsedPeerId? {
         return if (cut < 0) ParsedPeerId(ChannelKind.WECOM, "", rest)
         else ParsedPeerId(ChannelKind.WECOM, rest.substring(0, cut), rest.substring(cut + 1))
     }
+    if (peerId.startsWith("tg:")) {
+        val rest = peerId.removePrefix("tg:")
+        val cut = rest.indexOf(':')
+        return if (cut < 0) ParsedPeerId(ChannelKind.TELEGRAM, "", rest)
+        else ParsedPeerId(ChannelKind.TELEGRAM, rest.substring(0, cut), rest.substring(cut + 1))
+    }
     if (peerId.startsWith("c2c:")) {
         return ParsedPeerId(ChannelKind.QQ, "", peerId.removePrefix("c2c:"))
     }
@@ -192,7 +200,7 @@ fun normalizeIdList(raw: String): List<String> =
 /** 清洗从磁盘读出的配置，限制账号数量并补默认值。 */
 fun BridgeConfig.sanitized(): BridgeConfig {
     val seen = mutableSetOf<String>()
-    val counts = mutableMapOf(ChannelKind.QQ to 0, ChannelKind.WEIXIN to 0, ChannelKind.WECOM to 0)
+    val counts = mutableMapOf(ChannelKind.QQ to 0, ChannelKind.WEIXIN to 0, ChannelKind.WECOM to 0, ChannelKind.TELEGRAM to 0)
     val normalizedAccounts = mutableListOf<ChannelAccount>()
     for (account in accounts) {
         if (!seen.add(account.id)) continue
@@ -205,6 +213,7 @@ fun BridgeConfig.sanitized(): BridgeConfig {
                     ChannelKind.QQ -> "QQ 机器人"
                     ChannelKind.WEIXIN -> "微信"
                     ChannelKind.WECOM -> "企业微信"
+                    ChannelKind.TELEGRAM -> "Telegram"
                 }} ${count + 1}"
             },
             sessionId = account.sessionId.trim().take(100),
