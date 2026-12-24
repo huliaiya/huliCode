@@ -14,6 +14,8 @@ import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupChat
 import com.hulicode.feature.groupchat.domain.GroupChatFile
 import com.hulicode.feature.groupchat.domain.GroupChatCoordinator
+import com.hulicode.feature.groupchat.domain.GroupChatEngine
+import com.hulicode.feature.groupchat.domain.GroupAgentRunEvent
 import com.hulicode.feature.groupchat.domain.GroupChatMessage
 import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
 import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
@@ -33,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
 data class GroupAgentStreamingState(
@@ -55,6 +58,7 @@ data class GroupSkillOption(
 class GroupChatViewModel @Inject constructor(
     private val repository: GroupChatRepository,
     private val coordinator: GroupChatCoordinator,
+    private val engine: GroupChatEngine,
     private val skillRepository: SkillRepository,
     private val aiProviderRepository: AIProviderRepository,
     @param:ApplicationContext private val context: Context
@@ -219,6 +223,60 @@ class GroupChatViewModel @Inject constructor(
     }
 
     private suspend fun appendJoinIntro(group: GroupChat, agent: GroupAgentProfile) {
+        // 一次性占位：模型生成期间 UI 先显示正在介绍，避免进群后长时间无消息。
+        val messageId = UUID.randomUUID().toString()
+        val placeholder = GroupChatMessage(
+            id = messageId,
+            groupId = group.id,
+            role = GroupMessageRole.AGENT,
+            senderId = agent.id,
+            senderName = agent.name,
+            senderAvatar = agent.avatar,
+            senderAvatarImagePath = agent.avatarImagePath,
+            senderColorArgb = agent.colorArgb,
+            content = context.getString(R.string.group_chat_join_intro_generating),
+            timestamp = System.currentTimeMillis()
+        )
+        repository.appendMessage(placeholder)
+        val content = generateJoinIntro(group, agent) ?: buildFallbackJoinIntro(group, agent)
+        repository.updateMessageContent(messageId, content)
+    }
+
+    /** 用该智能体配置的模型生成进群自我介绍；失败或超时回退固定模板，不阻塞群聊操作。 */
+    private suspend fun generateJoinIntro(group: GroupChat, agent: GroupAgentProfile): String? {
+        val plainPrompt = buildFallbackJoinIntro(group, agent).replace("
+", " ")
+        val task = """
+            你刚加入 HuliCode AI 群聊「${group.name}」。
+            请用第一人称、以「${agent.name}」的身份写一段简短的进群自我介绍（1~3 句话，中文，自然语言，不要 Markdown 标题/列表，不要重复角色设定全文）。
+            必须包含以下事实要点，但不要生硬照抄：${plainPrompt}
+            只输出介绍正文，不要加引号或前缀。
+        """.trimIndent()
+        return runCatching {
+            withTimeoutOrNull(JOIN_INTRO_TIMEOUT_MS) {
+                val events = engine.runAgent(
+                    group = group,
+                    profile = agent,
+                    members = listOf(agent),
+                    transcript = emptyList(),
+                    task = task
+                )
+                var content = ""
+                events.collect { event ->
+                    when (event) {
+                        is GroupAgentRunEvent.Delta -> content = event.content
+                        is GroupAgentRunEvent.Finished -> content = event.content
+                        is GroupAgentRunEvent.Failed -> return@withTimeoutOrNull null
+                        else -> Unit
+                    }
+                }
+                content.trim().takeIf { it.isNotEmpty() }?.take(MAX_JOIN_INTRO_CHARS)
+            }
+        }.getOrNull()
+    }
+
+    /** 模型不可用时的固定模板，信息内容与原来一致。 */
+    private fun buildFallbackJoinIntro(group: GroupChat, agent: GroupAgentProfile): String {
         val description = agent.description.ifBlank {
             context.getString(R.string.group_chat_join_intro_desc_fallback)
         }
@@ -233,25 +291,16 @@ class GroupChatViewModel @Inject constructor(
                 agent.skills.joinToString(separator)
             )
         }
-        val content = context.getString(
+        return context.getString(
             R.string.group_chat_join_intro,
             agent.name,
             parts.filter { it.isNotBlank() }.joinToString(" ")
         )
-        repository.appendMessage(
-            GroupChatMessage(
-                id = UUID.randomUUID().toString(),
-                groupId = group.id,
-                role = GroupMessageRole.AGENT,
-                senderId = agent.id,
-                senderName = agent.name,
-                senderAvatar = agent.avatar,
-                senderAvatarImagePath = agent.avatarImagePath,
-                senderColorArgb = agent.colorArgb,
-                content = content,
-                timestamp = System.currentTimeMillis()
-            )
-        )
+    }
+
+    private companion object {
+        const val JOIN_INTRO_TIMEOUT_MS = 30_000L
+        const val MAX_JOIN_INTRO_CHARS = 400
     }
 
     fun deleteGroup(id: String) {

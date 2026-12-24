@@ -231,6 +231,24 @@ class GroupChatRepository @Inject constructor(
         persistLocked(next)
     }
 
+    /** 更新一条已存在消息的内容（用于进群自我介绍的模型生成结果回填）。不存在则忽略。 */
+    suspend fun updateMessageContent(messageId: String, content: String) = ensureLoadedAndLock {
+        val current = _snapshot.value
+        var found = false
+        val messages = current.messages.mapValues { (_, list) ->
+            list.map { message ->
+                if (message.id == messageId) {
+                    found = true
+                    message.copy(content = content)
+                } else message
+            }
+        }
+        if (!found) return@ensureLoadedAndLock
+        val next = current.copy(messages = messages)
+        _snapshot.value = next
+        persistLocked(next)
+    }
+
     private suspend fun <T> ensureLoadedAndLock(block: suspend () -> T): T {
         ensureLoaded()
         return mutex.withLock { block() }

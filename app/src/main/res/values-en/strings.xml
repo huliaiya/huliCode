@@ -3132,6 +3132,7 @@
     <string name="group_chat_already_in_group">Already in group</string>
     <string name="group_chat_remove_member">Remove from group</string>
     <string name="group_chat_join_intro">Hi everyone, I am %1$s. %2$s</string>
+    <string name="group_chat_join_intro_generating">Introducing themself in the group…</string>
     <string name="group_chat_join_intro_desc_fallback">Glad to join the group.</string>
     <string name="group_chat_join_intro_commander">I am the group commander and will coordinate tasks and summarize results.</string>
     <string name="group_chat_join_intro_skills">My skills: %1$s.</string>
