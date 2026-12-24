@@ -70,7 +70,7 @@ import kotlinx.coroutines.withContext
 
 // 代码块与行内代码共用字体。系统等宽（FontFamily.Monospace）缺下标字形且不回落，
 // 内置 JetBrains Mono NL 经资源加载可走系统 fallback，能显示 ₀-₉ 等下标/上标字符。
-private val CodeFontFamily = FontFamily(Font(R.font.jetbrains_mono_nl))
+internal val CodeFontFamily = FontFamily(Font(R.font.jetbrains_mono_nl))
 
 internal class MarkdownRenderCache(
     maxEntries: Int = 80,

@@ -815,7 +815,7 @@
     <string name="update_channel_latest">Preview</string>
     <string name="update_channel_latest_desc">Also detects pre-releases (RC)</string>
     <string name="about_no_changelog">No changelog available</string>
-    <string name="about_no_changelog_hint">No changelog available; tap "Open in browser" to view the full release page</string>
+    <string name="about_update_no_notes">No release notes were provided for this update</string>
     <string name="about_update_download_install">Download &amp; install</string>
 
     <!-- Sponsor -->

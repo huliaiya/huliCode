@@ -17,10 +17,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.MarkdownContent
 import com.hulicode.feature.settings.presentation.UpdateCheckUiState
 
 /**
@@ -58,17 +60,44 @@ internal fun UpdateCheckDialog(
             onDismissRequest = onDismiss,
             title = { Text(stringResource(R.string.about_new_version_found)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                val maxContentHeight = (
+                    LocalConfiguration.current.screenHeightDp.dp * 0.7f - 170.dp
+                    ).coerceAtLeast(120.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxContentHeight)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+                ) {
+                    // 版本号只在「当前 → 新版本」这一行出现一次。
                     Text(
-                        text = state.latestTag,
+                        text = "${displayVersionName(currentVersion)} → ${state.latestTag}",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    ChangelogText(
-                        state.changelog.ifBlank {
-                            stringResource(R.string.about_no_changelog_hint)
-                        }
-                    )
+                    val metaLine = updateMetaLine(state.publishedAt, state.asset?.size)
+                    if (metaLine != null) {
+                        Text(
+                            text = metaLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (state.notes.isBlank()) {
+                        Text(
+                            text = stringResource(R.string.about_update_no_notes),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        MarkdownContent(
+                            text = state.notes,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.fillMaxWidth(),
+                            compact = true
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -172,19 +201,30 @@ internal fun UpdateCheckDialog(
     }
 }
 
-/** 更新日志正文：限高可滚动，避免超长 changelog 把弹窗撑出屏幕。 */
-@Composable
-private fun ChangelogText(changelog: String) {
-    Text(
-        text = changelog,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 320.dp)
-            .verticalScroll(rememberScrollState())
-            .padding(end = Spacing.xs),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
+/** 版本号统一带 v 前缀展示（系统 versionName 不带 v，tag 带 v）。 */
+internal fun displayVersionName(raw: String): String {
+    val text = raw.trim()
+    if (text.isEmpty() || text == "unknown") return text
+    return if (text.startsWith("v", ignoreCase = true)) text else "v$text"
+}
+
+/** 发布日期与安装包大小的小字行；两项都没有时返回 null（不编造）。 */
+internal fun updateMetaLine(publishedAt: String?, apkSize: Long?): String? {
+    val parts = ArrayList<String>()
+    val date = formatPublishedDate(publishedAt)
+    if (date != null) parts += date
+    if (apkSize != null && apkSize > 0) parts += formatBytes(apkSize)
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+/** ISO-8601 发布时间 → 本地日期（yyyy-MM-dd）；解析失败返回 null。 */
+internal fun formatPublishedDate(raw: String?): String? {
+    val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return runCatching {
+        java.time.OffsetDateTime.parse(value).atZoneSameInstant(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+    }.recoverCatching {
+        java.time.Instant.parse(value).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+    }.getOrNull()
 }
 
 /**

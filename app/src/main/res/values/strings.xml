@@ -814,7 +814,7 @@
     <string name="update_channel_latest">预览版</string>
     <string name="update_channel_latest_desc">除正式版外，还检测预览版（RC）更新</string>
     <string name="about_no_changelog">暂无更新说明</string>
-    <string name="about_no_changelog_hint">暂无更新说明；点「在浏览器打开」查看该版本的完整发布页</string>
+    <string name="about_update_no_notes">本次更新未提供更新说明</string>
     <string name="about_update_download_install">下载并安装</string>
 
     <!-- Sponsor -->

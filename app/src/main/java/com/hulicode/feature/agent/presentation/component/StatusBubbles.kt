@@ -721,7 +721,9 @@ internal fun ReasoningBubble(
     scrollState: LazyListState = rememberLazyListState(),
     streamingCacheKey: String? = null,
 ) {
-    var localExpanded by remember { mutableStateOf(defaultExpanded) }
+    // 思考结束后自动折叠：仅进行中（live）按 defaultExpanded（「思考自动展开」）展开；
+    // 结束后默认收起成「思考完成（耗时 X 秒）」一行，用户点开可看全文（展开态记在 expandedOverride）。
+    var localExpanded by remember(live) { mutableStateOf(live && defaultExpanded) }
     val expanded = expandedOverride ?: localExpanded
     val toggleExpanded: (Boolean) -> Unit = { next ->
         if (onExpandedChange != null) onExpandedChange(next) else localExpanded = next
@@ -867,15 +869,10 @@ internal fun ReasoningBubble(
                             backgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
                         )
                     ) {
-                        MarkdownContent(
+                        ReasoningContent(
                             text = renderText,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            cache = cache,
-                            compact = true,
-                            lazyScroll = true,
-                            lazyListState = scrollState,
-                            streamingCacheKey = streamingCacheKey,
-                            dangerousCommandRanges = { DangerousCommandDetector.dangerousRanges(it) },
+                            listState = scrollState,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = ReasoningWindowMaxHeight)

@@ -40,6 +40,10 @@ data class UpdateAsset(
 data class VersionUpdate(
     val tag: String,
     val changelog: String,
+    /** 该 Release 未经清理的原始正文（markdown；Atom 回退时为 HTML 转出的纯文本）。 */
+    val rawNotes: String = "",
+    /** 发布日期（ISO-8601）；接口没给时为 null。 */
+    val publishedAt: String? = null,
     val asset: UpdateAsset? = null
 )
 
@@ -47,7 +51,11 @@ data class VersionUpdate(
 data class UpdateInfo(
     val latestTag: String,
     val changelog: String,
-    val updates: List<VersionUpdate>
+    val updates: List<VersionUpdate>,
+    /** 最新 Release 的原始正文（用于更新弹窗渲染 Markdown）；为空表示该 Release 未提供更新说明。 */
+    val latestNotes: String = "",
+    /** 最新 Release 的发布日期（ISO-8601）；缺失时为 null。 */
+    val latestPublishedAt: String? = null
 ) {
     /** 最新版本的更新包（应用内下载用）；该 Release 没挂 APK 资产时为 null。 */
     val latestAsset: UpdateAsset? get() = updates.firstOrNull()?.asset
@@ -120,11 +128,14 @@ class UpdateCheckService @Inject constructor(
             UpdateCheckResult.UpToDate
         } else {
             val versionUpdates = updates.map { toVersionUpdate(it) }
+            val latest = updates.first()
             UpdateCheckResult.NewVersion(
                 UpdateInfo(
                     latestTag = versionUpdates.first().tag,
                     changelog = versionUpdates.joinToString("\n\n") { "${it.tag}\n${it.changelog}" },
-                    updates = versionUpdates
+                    updates = versionUpdates,
+                    latestNotes = latest.notes.trim(),
+                    latestPublishedAt = latest.publishedAt
                 )
             )
         }
@@ -141,9 +152,11 @@ class UpdateCheckService @Inject constructor(
             ReleaseInfo(
                 version = version,
                 rawTag = tag,
-                notes = obj.get("body")?.asString.orEmpty(),
+                notes = obj.get("body")?.let { if (it.isJsonNull) null else it.asString }.orEmpty(),
                 prerelease = obj.get("prerelease")?.asBoolean ?: false,
-                assets = parseAssets(obj)
+                assets = parseAssets(obj),
+                publishedAt = obj.get("published_at")?.let { if (it.isJsonNull) null else it.asString }
+                    ?.takeIf { it.isNotBlank() }
             )
         }
     }
@@ -186,12 +199,14 @@ class UpdateCheckService @Inject constructor(
                 ?: return@mapNotNull null
             val version = parseVersionTag(tag) ?: return@mapNotNull null
             val content = CONTENT_REGEX.find(entry)?.groupValues?.get(1).orEmpty()
+            val publishedAt = PUBLISHED_REGEX.find(entry)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
             ReleaseInfo(
                 version = version,
                 rawTag = tag,
                 notes = atomHtmlToText(content),
                 prerelease = PRERELEASE_TAG_REGEX.containsMatchIn(tag),
-                assets = synthesizeAtomAssets(tag)
+                assets = synthesizeAtomAssets(tag),
+                publishedAt = publishedAt
             )
         }.ifEmpty { null }
     }
@@ -245,6 +260,8 @@ class UpdateCheckService @Inject constructor(
             } else {
                 cleanMarkdown(notes)
             },
+            rawNotes = notes,
+            publishedAt = release.publishedAt,
             asset = selectUpdateAsset(release.assets, release.rawTag, preferredAbiToken(Build.SUPPORTED_ABIS.toList()))
         )
     }
@@ -267,7 +284,8 @@ class UpdateCheckService @Inject constructor(
         val rawTag: String,
         val notes: String,
         val prerelease: Boolean,
-        val assets: List<UpdateAsset>
+        val assets: List<UpdateAsset>,
+        val publishedAt: String? = null
     )
 
     /** 解析 Release 的资产列表；`digest` 只认 sha256，其它算法（或缺失）一律置 null。 */
@@ -296,6 +314,7 @@ class UpdateCheckService @Inject constructor(
         val TAG_HREF_REGEX = Regex("releases/tag/([^\"<\\s]+)")
         val TAG_ID_REGEX = Regex("Repository/\\d+/([^<\\s]+)")
         val CONTENT_REGEX = Regex("<content[^>]*>(.*?)</content>", RegexOption.DOT_MATCHES_ALL)
+        val PUBLISHED_REGEX = Regex("<(?:published|updated)>(.*?)</(?:published|updated)>", RegexOption.DOT_MATCHES_ALL)
         val PRERELEASE_TAG_REGEX = Regex("-(rc|beta|alpha|dev)([.0-9-]*)?$", RegexOption.IGNORE_CASE)
     }
 }

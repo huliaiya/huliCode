@@ -126,6 +126,8 @@ class UpdateCheckStateHolder @Inject constructor(
                     UpdateCheckUiState.NewVersion(
                         latestTag = result.info.latestTag,
                         changelog = result.info.changelog,
+                        notes = result.info.latestNotes,
+                        publishedAt = result.info.latestPublishedAt,
                         asset = result.info.latestAsset
                     )
                 }

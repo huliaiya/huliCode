@@ -70,6 +70,10 @@ sealed interface UpdateCheckUiState {
     data class NewVersion(
         val latestTag: String,
         val changelog: String,
+        /** 最新 Release 的原始更新说明（markdown）；为空表示未提供，弹窗显示固定占位文案。 */
+        val notes: String = "",
+        /** 最新 Release 的发布日期（ISO-8601）；没有就不显示。 */
+        val publishedAt: String? = null,
         val asset: UpdateAsset? = null
     ) : UpdateCheckUiState
 
