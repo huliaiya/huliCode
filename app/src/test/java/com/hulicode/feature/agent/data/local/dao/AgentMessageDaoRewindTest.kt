@@ -276,6 +276,8 @@ class AgentMessageDaoRewindTest {
         every { provider.model } returns "summary"
         every { provider.maxOutputTokens } returns 8_000
         every { provider.maxOutputTokens = any() } returns Unit
+        every { provider.maxNetworkRetries } returns 6
+        every { provider.maxNetworkRetries = any() } returns Unit
         coEvery { provider.complete(any(), any(), any(), any(), any()) } returns AIResponse(SUMMARY, stopReason = "stop")
     }
 

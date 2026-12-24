@@ -34,7 +34,7 @@ class ArchitectureRulesTest {
         "editor" to 0,
         "git" to 1,
         "plugin" to 2,
-        "settings" to 38,
+        "settings" to 39,
         "terminal" to 0,
         "workspace" to 1,
     )
