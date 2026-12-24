@@ -721,11 +721,10 @@ class ImBridgeManager @Inject constructor(
     }
 
     private suspend fun startMatrixAccount(account: ChannelAccount): StartResult {
-        val cred = store.loadMatrix(account.id)
-        val (homeserver, user, password, token) = runCatching {
-            val json = JSONObject(cred)
-            json.optString("homeserver") to json.optString("user") to json.optString("password") to json.optString("token")
-        }.getOrDefault("" to "" to "" to "")
+        val homeserver = runCatching { JSONObject(store.loadMatrix(account.id)).optString("homeserver") }.getOrDefault("")
+        val user = runCatching { JSONObject(store.loadMatrix(account.id)).optString("user") }.getOrDefault("")
+        val password = runCatching { JSONObject(store.loadMatrix(account.id)).optString("password") }.getOrDefault("")
+        val token = runCatching { JSONObject(store.loadMatrix(account.id)).optString("token") }.getOrDefault("")
         if (homeserver.isBlank() || user.isBlank() || password.isBlank()) {
             updateRuntime(account.id) { it.copy(status = AccountStatus.IDLE, error = "尚未填写 Matrix homeserver / 用户名 / 密码") }
             return StartResult(false, "「${account.label}」还没有填写 Matrix 凭据")

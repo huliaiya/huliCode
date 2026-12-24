@@ -115,14 +115,11 @@ class SlackChannel(
     private fun handleEvent(text: String) {
         val payload = runCatching { JSONObject(text) }.getOrNull() ?: return
         // 事件数组：payload.type == "events" 或直接在 payload.type == "message"
-        val events = payload.optJSONArray("payload")?.optJSONArray("messages")
-            ?: payload.optJSONArray("events")
-            ?: runCatching { payload.optJSONArray("payload") }.getOrNull()
-        if (events == null && payload.optString("type") == "message") {
+        if (payload.optString("type") == "message") {
             parseMessage(payload)?.let { onMessage(it) }
             return
         }
-        if (events == null) return
+        val events = payload.optJSONArray("events") ?: return
         for (i in 0 until events.length()) {
             val event = events.optJSONObject(i) ?: continue
             if (event.optString("type") == "message") parseMessage(event)?.let { onMessage(it) }

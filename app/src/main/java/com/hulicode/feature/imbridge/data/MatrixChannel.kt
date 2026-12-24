@@ -100,7 +100,8 @@ class MatrixChannel(
                 val json = runCatching { JSONObject(body) }.getOrNull()
                     ?: throw IOException("Matrix sync 响应不是合法 JSON")
                 since = json.optString("next_batch")
-                val join = json.optJSONObject("rooms")?.optJSONObject("join").orEmpty()
+                val rooms = json.optJSONObject("rooms")
+                val join = rooms?.optJSONObject("join") ?: JSONObject()
                 val roomNames = runCatching { (0 until join.length()).map { join.names().get(it) } }.getOrDefault(emptyList())
                 for (roomName in roomNames) {
                     val room = join.optJSONObject(roomName) ?: continue

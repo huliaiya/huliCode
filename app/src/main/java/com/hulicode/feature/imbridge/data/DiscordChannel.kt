@@ -262,7 +262,9 @@ class DiscordChannel(
     private companion object {
         const val DISCORD_API = "https://discord.com/api/v10"
         const val INTENTS = 168_448
+        const val DEFAULT_GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
         const val OP_DISPATCH = 0
+        const val OP_HELLO = 10
         const val OP_HEARTBEAT_ACK = 11
         const val HEARTBEAT_OP = 1
         val JSON = "application/json; charset=utf-8".toMediaType()
