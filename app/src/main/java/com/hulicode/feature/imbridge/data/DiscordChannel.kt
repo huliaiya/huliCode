@@ -199,14 +199,16 @@ class DiscordChannel(
     suspend fun sendMedia(target: String, name: String, bytes: ByteArray, kind: AttachmentKind) {
         val channelId = target.substringAfterLast(':').ifBlank { target }
         // Discord 附件走 multipart attachments 字段
-        val body = okhttp3.MultipartBody.Builder()
-            .setType(okhttp3.MultipartBody.FORM)
-            .addFormDataPart("payload_json", "",
-            JSONObject().put("content", "").put("attachments", JSONObject()
+        val payloadJson = JSONObject()
+            .put("content", "")
+            .put("attachments", JSONObject()
                 .put("id", 0)
                 .put("filename", name)
-                .put("file_data", java.util.Base64.getEncoder().encodeToString(bytes))
-                .toString().toRequestBody(JSON))
+                .put("file_data", java.util.Base64.getEncoder().encodeToString(bytes)))
+            .toString()
+        val body = okhttp3.MultipartBody.Builder()
+            .setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("payload_json", "", payloadJson.toRequestBody(JSON))
             .build()
         val request = Request.Builder()
             .url("$DISCORD_API/channels/$channelId/messages")

@@ -89,7 +89,7 @@ class FeishuChannel(
         val socket = client.newWebSocket(Request.Builder().url(url).build(), listener())
         ws = socket
         // 连接后立即发 ping
-        socket.send(controlFrame("ping", serviceId))
+        socket.send(ByteString.of(*controlFrame("ping", serviceId)))
         startPing(socket)
     }
 
@@ -122,7 +122,14 @@ class FeishuChannel(
             } else {
                 fragments.getOrPut(messageId) { mutableListOf() }.add(frame.payload)
                 if (fragments[messageId]?.size == sum) {
-                    val merged = fragments.remove(messageId)?.flatten() ?: return
+                    val parts = fragments.remove(messageId) ?: return
+                    val total = parts.sumOf { it.size }
+                    val merged = ByteArray(total)
+                    var pos = 0
+                    for (part in parts) {
+                        System.arraycopy(part, 0, merged, pos, part.size)
+                        pos += part.size
+                    }
                     handleEvent(String(merged, Charsets.UTF_8))
                 }
             }
@@ -162,7 +169,7 @@ class FeishuChannel(
             messageId = messageId
         ))
         // 3 秒内 ACK：同帧结构 + biz_rt + {"code":200}
-        ws?.send(dataFrame(messageId, "event", 1, 1, JSONObject().put("code", 200).toString().toByteArray(Charsets.UTF_8)))
+        ws?.send(ByteString.of(*dataFrame(messageId, "event", 1, 1, JSONObject().put("code", 200).toString().toByteArray(Charsets.UTF_8))))
     }
 
     private fun startPing(socket: WebSocket) {
@@ -170,7 +177,7 @@ class FeishuChannel(
         pingJob = scope?.launch {
             while (running && scope?.isActive == true) {
                 delay(pingIntervalMs)
-                socket.send(controlFrame("ping", serviceId))
+                socket.send(ByteString.of(*controlFrame("ping", serviceId)))
             }
         }
     }
@@ -248,13 +255,13 @@ class FeishuChannel(
             out.write(0x2A)  // field 5, wire type 2
             val headerBytes = encodeHeader(header)
             writeVarint(out, headerBytes.size)
-            headerBytes.copyInto(out)
+            out.write(headerBytes)
         }
         // payload (field 8)
         if (frame.payload.isNotEmpty()) {
             out.write(0x42)  // field 8, wire type 2
             writeVarint(out, frame.payload.size)
-            frame.payload.copyInto(out)
+            out.write(frame.payload)
         }
         return out.toByteArray()
     }
@@ -264,11 +271,11 @@ class FeishuChannel(
         // key (field 1)
         out.write(0x0A)
         val keyBytes = header.key.toByteArray(Charsets.UTF_8)
-        writeVarint(out, keyBytes.size); keyBytes.copyInto(out)
+        writeVarint(out, keyBytes.size); out.write(keyBytes)
         // value (field 2)
         out.write(0x12)
         val valueBytes = header.value.toByteArray(Charsets.UTF_8)
-        writeVarint(out, valueBytes.size); valueBytes.copyInto(out)
+        writeVarint(out, valueBytes.size); out.write(valueBytes)
         return out.toByteArray()
     }
 
@@ -338,10 +345,10 @@ class FeishuChannel(
         return result to p
     }
 
-    private fun writeVarint(out: java.io.ByteArrayOutputStream, value: Int) {
+    private fun writeVarint(out: java.io.ByteArrayOutputStream, value: Long) {
         var v = value
-        while (v > 0x7F) { out.write((v and 0x7F) or 0x80); v = v ushr 7 }
-        out.write(v)
+        while (v > 0x7F) { out.write(((v and 0x7F) or 0x80).toInt()); v = v ushr 7 }
+        out.write(v.toInt())
     }
 
     private fun skip(bytes: ByteArray, pos: Int, wire: Int): Int {

@@ -102,7 +102,7 @@ class MatrixChannel(
                 since = json.optString("next_batch")
                 val rooms = json.optJSONObject("rooms")
                 val join = rooms?.optJSONObject("join") ?: JSONObject()
-                val roomNames = runCatching { (0 until join.length()).map { join.names().get(it) } }.getOrDefault(emptyList())
+                val roomNames = runCatching { (0 until join.length()).map { join.names().get(it) as String } }.getOrDefault(emptyList())
                 for (roomName in roomNames) {
                     val room = join.optJSONObject(roomName) ?: continue
                     val timeline = room.optJSONArray("timeline") ?: continue
