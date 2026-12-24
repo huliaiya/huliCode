@@ -571,6 +571,19 @@ class ContextCompactor @Inject constructor(
     }
 
     /**
+     * 把正文截到 [capTokens] 内并保留截断说明：说明的 token 先从预算里扣掉再截正文，
+     * 保证拼上说明后仍不超预算（否则后续硬截断会把说明切掉，模型无从知道内容被截过）。
+     * 已带说明的正文先剥掉旧说明再截，避免重复拼接。
+     */
+    private fun trimKeepingTruncationNote(content: String, capTokens: Int): String {
+        val note = "\n[内容过长，已截断；原文已进入压缩摘要]"
+        val base = content.removeSuffix(note)
+        val bodyCap = (capTokens - CompactionText.tokens(note)).coerceAtLeast(32)
+        val trimmed = CompactionText.trimToTokens(base, bodyCap)
+        return if (trimmed == base && content == base) trimmed else trimmed + note
+    }
+
+    /**
      * 保留段瘦身：剥离图片、截断超长工具结果与消息正文、把孤儿工具结果转成文本说明、
      * 清掉没有配对结果的 toolCalls，保证结果塞进 [roomTokens] 且配对完整、切任何协议都能发。
      */
@@ -587,10 +600,12 @@ class ContextCompactor @Inject constructor(
                     } else {
                         AgentMessage.UserMessage(
                             id = UUID.randomUUID().toString(),
-                            content = trimmed + if (trimmed != message.content) {
-                                "\n[内容过长，已截断；原文已进入压缩摘要]"
+                            // 截断说明要在预算内预留空间，否则拼上说明后超房间，
+                            // 下方单条硬截断会把说明本身切掉。
+                            content = if (trimmed != message.content) {
+                                trimKeepingTruncationNote(message.content, perItemCap)
                             } else {
-                                ""
+                                trimmed
                             },
                             images = emptyList()
                         )
@@ -640,7 +655,7 @@ class ContextCompactor @Inject constructor(
                 when (only) {
                     is AgentMessage.UserMessage -> only.copy(
                         id = UUID.randomUUID().toString(),
-                        content = CompactionText.trimToTokens(only.content, cap),
+                        content = trimKeepingTruncationNote(only.content, cap),
                         images = emptyList()
                     )
                     is AgentMessage.AssistantMessage -> only.copy(

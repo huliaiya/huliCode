@@ -203,9 +203,10 @@ class ContextCompactorTest {
             }
             assertSame(original.last(), result.messages.last())
         }
-        // 空/拒答各失败 2 次（首次+保守重试），截断成功 1 次。
+        // 空/拒答各失败 2 次（首次+保守重试，首块即抛错转本地）；
+        // 截断正文被接受后继续跑完剩余分块：history() 约 2 万 token、单块约 1.1 万，共 2 块成功。
         coVerify(exactly = 4) { records.record(any(), match { it.status == "error" }) }
-        coVerify(exactly = 1) { records.record(any(), match { it.status == "success" }) }
+        coVerify(exactly = 2) { records.record(any(), match { it.status == "success" }) }
         coVerify(exactly = 0) { messages.commitCompaction(any(), any(), any(), any(), any()) }
     }
 
@@ -373,10 +374,10 @@ class ContextCompactorTest {
         }
         val result = compactor.compactIfNeeded(history(), provider, force = true)
         assertTrue(result.compacted)
-        // 首次就不带 fastMode；失败后保守重试连 reasoningEffort 都不发。
-        assertEquals(listOf(false, false), fastModeArgs)
-        assertEquals("none", reasoningArgs[0])
-        assertNull(reasoningArgs[1])
+        // history() 共 2 个摘要分块：首块首次失败→保守重试成功，第二块正常调用。
+        // 每次都不带 fastMode；只有保守重试连 reasoningEffort 都不发。
+        assertEquals(listOf(false, false, false), fastModeArgs)
+        assertEquals(listOf("none", null, "none"), reasoningArgs)
         val summary = (result.messages[1] as AgentMessage.AssistantMessage).content
         assertEquals("Concise handoff", summary)
     }
@@ -386,9 +387,12 @@ class ContextCompactorTest {
         prepare()
         coEvery { provider.complete(any(), any(), any(), any(), any()) } throws
             IllegalStateException("HTTP 503: upstream unavailable")
+        // answer 后再跟一条大消息，把 answer 顶进摘要材料（否则它属于保留段原文保留，
+        // 不会出现在本地兜底摘要里）；保留段只剩最新 goal。
         val original = listOf(
             AgentMessage.UserMessage(id = "old", content = "修复 /home/user/project/Main.kt 的启动崩溃 " + "汉".repeat(20_000)),
             AgentMessage.AssistantMessage(id = "answer", content = "已定位到空指针。后续还要补单测。"),
+            AgentMessage.UserMessage(id = "more", content = "汉".repeat(20_000)),
             AgentMessage.UserMessage(id = "goal", content = "continue the task")
         )
         val result = compactor.compactIfNeeded(original, provider, force = true)
