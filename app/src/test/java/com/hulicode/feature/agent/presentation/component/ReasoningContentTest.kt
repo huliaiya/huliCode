@@ -60,9 +60,10 @@ class ReasoningContentTest {
     fun fences_areDroppedAndInnerLinesStayPlainParagraph() {
         val raw = "before\n```kotlin\nval x = 1\n```\nafter"
         val blocks = parseReasoningBlocks(raw)
-        assertEquals(2, blocks.size)
+        assertEquals(3, blocks.size)
         assertEquals("before", (blocks[0] as ReasoningBlock.Paragraph).text)
-        assertEquals("val x = 1\nafter", (blocks[1] as ReasoningBlock.Paragraph).text)
+        assertEquals("val x = 1", (blocks[1] as ReasoningBlock.Paragraph).text)
+        assertEquals("after", (blocks[2] as ReasoningBlock.Paragraph).text)
     }
 
     @Test
