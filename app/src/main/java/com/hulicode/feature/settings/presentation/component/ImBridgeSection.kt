@@ -58,6 +58,7 @@ import com.hulicode.feature.imbridge.domain.ReplyMode
 import com.hulicode.feature.imbridge.domain.SessionChoice
 import com.hulicode.feature.settings.presentation.ImBridgeViewModel
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Bell
 import compose.icons.feathericons.Key
 import compose.icons.feathericons.Lock
 import compose.icons.feathericons.MessageSquare

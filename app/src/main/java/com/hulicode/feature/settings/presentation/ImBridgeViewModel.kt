@@ -64,6 +64,9 @@ class ImBridgeViewModel @Inject constructor(
     fun saveQqCredential(accountId: String, appId: String, appSecret: String) =
         action { manager.saveQqCredential(accountId, appId, appSecret) }
 
+    fun saveWecomCredential(accountId: String, corpId: String, corpSecret: String, agentId: String, target: String, webhookUrl: String) =
+        action { manager.saveWecomCredential(accountId, corpId, corpSecret, agentId, target, webhookUrl) }
+
     fun loadSessions() {
         viewModelScope.launch { _sessions.value = runCatching { manager.listSessionsForBinding() }.getOrDefault(emptyList()) }
     }
