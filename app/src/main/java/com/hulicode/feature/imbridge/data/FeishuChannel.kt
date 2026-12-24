@@ -122,7 +122,7 @@ class FeishuChannel(
             } else {
                 fragments.getOrPut(messageId) { mutableListOf() }.add(frame.payload)
                 if (fragments[messageId]?.size == sum) {
-                    val merged = fragments.remove(messageId)?.sortedBy { it }?.flatten() ?: return
+                    val merged = fragments.remove(messageId)?.flatten() ?: return
                     handleEvent(String(merged, Charsets.UTF_8))
                 }
             }
