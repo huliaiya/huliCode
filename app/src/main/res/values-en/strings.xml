@@ -197,7 +197,7 @@
     <string name="settings_title_model">Title Model</string>
     <string name="settings_image_gen_model">Image Generation Model</string>
     <string name="settings_mcp">MCP Servers</string>
-    <string name="settings_im_bridge">QQ / WeChat Bridge</string>
+    <string name="settings_im_bridge">Message Bridge</string>
     <string name="im_bridge_accounts_title">Bot Accounts</string>
     <string name="im_bridge_add_qq">Add QQ Bot</string>
     <string name="im_bridge_add_weixin">Add WeChat</string>
@@ -252,6 +252,17 @@
     <string name="im_bridge_general_title">General settings</string>
     <string name="im_bridge_error_title">Bridge errors</string>
     <string name="im_bridge_footer_hint">Multiple QQ official bots and WeChat iLink accounts can stay online together; incoming chat messages are routed to HuliCode sessions by binding. Send /help in chat to see all commands.</string>
+    <string name="im_bridge_add_wecom">Add WeCom</string>
+    <string name="im_bridge_kind_wecom">WeCom (outbound only)</string>
+    <string name="im_bridge_reply_mode_wecom">WeCom reply mode</string>
+    <string name="im_bridge_wecom_credentials">WeCom outbound setup</string>
+    <string name="im_bridge_wecom_corp_id">Corporation ID (CorpID)</string>
+    <string name="im_bridge_wecom_secret">App Secret</string>
+    <string name="im_bridge_wecom_agent_id">AgentID</string>
+    <string name="im_bridge_wecom_target">Target (userid / @all)</string>
+    <string name="im_bridge_wecom_webhook">Group bot Webhook URL (optional)</string>
+    <string name="im_bridge_wecom_outbound_only">Outbound only: inbound requires a public callback URL, unsupported on-device</string>
+    <string name="im_bridge_wecom_config">Configure WeCom outbound</string>
     <string name="settings_skills">Skills</string>
     <string name="settings_container">Container &amp; Images</string>
     <string name="settings_log_no_files">No log files yet</string>

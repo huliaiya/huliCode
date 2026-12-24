@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 /** 桥接支持的即时通讯通道。 */
 @Serializable
-enum class ChannelKind { QQ, WEIXIN }
+enum class ChannelKind { QQ, WEIXIN, WECOM }
 
 @Serializable
 enum class ReplyMode { COMPLETE, STREAM, SUMMARY }
@@ -44,7 +44,7 @@ data class ChannelAccount(
     val enabled: Boolean = false,
     val sessionId: String = "",
     val sessionTitle: String = "",
-    /** QQ 是 AppID，微信是 ilink_bot_id。 */
+    /** QQ 是 AppID，微信是 ilink_bot_id，企业微信是 CorpID 或 Webhook URL。 */
     val externalId: String = "",
     /** 微信扫码人自己的 id。 */
     val ownerId: String = "",
@@ -54,7 +54,8 @@ data class ChannelAccount(
 @Serializable
 data class ReplyModeConfig(
     val qq: ReplyMode = ReplyMode.COMPLETE,
-    val weixin: ReplyMode = ReplyMode.STREAM
+    val weixin: ReplyMode = ReplyMode.STREAM,
+    val wecom: ReplyMode = ReplyMode.COMPLETE
 )
 
 @Serializable
@@ -85,6 +86,24 @@ data class WeixinCredential(
     val userId: String = "",
     val baseUrl: String? = null
 )
+
+/**
+ * 企业微信出站凭据。
+ * - 自建应用模式：corpId + corpSecret + agentId，可发到指定成员/部门/群聊（由 [target] 指定，如 "@all" 或 userid）。
+ * - 群机器人 Webhook 模式：仅填 webhookUrl，直接 POST 到群机器人地址。
+ * 两种模式均不需要公网回调（入站消息需企业微信回调公网地址，本端不支持）。
+ */
+@Serializable
+data class WecomCredential(
+    val corpId: String = "",
+    val corpSecret: String = "",
+    val agentId: String = "",
+    val target: String = "@all",
+    val webhookUrl: String = ""
+) {
+    val isWebhook: Boolean get() = webhookUrl.isNotBlank()
+    val isApp: Boolean get() = corpId.isNotBlank() && corpSecret.isNotBlank() && agentId.isNotBlank()
+}
 
 /** 账号运行态（仅内存）。 */
 enum class AccountStatus { IDLE, CONNECTING, CONNECTED, DISCONNECTED, ERROR, STOPPED }
@@ -136,6 +155,7 @@ const val MAX_ACCOUNTS_PER_KIND = 5
 fun makePeerId(kind: ChannelKind, accountId: String, userId: String): String = when (kind) {
     ChannelKind.QQ -> "qq:$accountId:c2c:$userId"
     ChannelKind.WEIXIN -> "wx:$accountId:$userId"
+    ChannelKind.WECOM -> "wecom:$accountId:$userId"
 }
 
 fun parsePeerId(peerId: String): ParsedPeerId? {
@@ -154,6 +174,12 @@ fun parsePeerId(peerId: String): ParsedPeerId? {
         if (!tail.startsWith("c2c:")) return null
         return ParsedPeerId(ChannelKind.QQ, accountId, tail.removePrefix("c2c:"))
     }
+    if (peerId.startsWith("wecom:")) {
+        val rest = peerId.removePrefix("wecom:")
+        val cut = rest.indexOf(':')
+        return if (cut < 0) ParsedPeerId(ChannelKind.WECOM, "", rest)
+        else ParsedPeerId(ChannelKind.WECOM, rest.substring(0, cut), rest.substring(cut + 1))
+    }
     if (peerId.startsWith("c2c:")) {
         return ParsedPeerId(ChannelKind.QQ, "", peerId.removePrefix("c2c:"))
     }
@@ -166,7 +192,7 @@ fun normalizeIdList(raw: String): List<String> =
 /** 清洗从磁盘读出的配置，限制账号数量并补默认值。 */
 fun BridgeConfig.sanitized(): BridgeConfig {
     val seen = mutableSetOf<String>()
-    val counts = mutableMapOf(ChannelKind.QQ to 0, ChannelKind.WEIXIN to 0)
+    val counts = mutableMapOf(ChannelKind.QQ to 0, ChannelKind.WEIXIN to 0, ChannelKind.WECOM to 0)
     val normalizedAccounts = mutableListOf<ChannelAccount>()
     for (account in accounts) {
         if (!seen.add(account.id)) continue
@@ -175,7 +201,11 @@ fun BridgeConfig.sanitized(): BridgeConfig {
         counts[account.kind] = count + 1
         normalizedAccounts += account.copy(
             label = account.label.trim().take(40).ifEmpty {
-                "${if (account.kind == ChannelKind.QQ) "QQ 机器人" else "微信"} ${count + 1}"
+                "${when (account.kind) {
+                    ChannelKind.QQ -> "QQ 机器人"
+                    ChannelKind.WEIXIN -> "微信"
+                    ChannelKind.WECOM -> "企业微信"
+                }} ${count + 1}"
             },
             sessionId = account.sessionId.trim().take(100),
             sessionTitle = account.sessionTitle.trim().take(100),

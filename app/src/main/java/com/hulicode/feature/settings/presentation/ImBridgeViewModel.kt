@@ -89,7 +89,11 @@ class ImBridgeViewModel @Inject constructor(
 
     fun cycleReplyMode(kind: ChannelKind) {
         viewModelScope.launch {
-            val current = if (kind == ChannelKind.QQ) snapshot.value.replyMode.qq else snapshot.value.replyMode.weixin
+            val current = when (kind) {
+                ChannelKind.QQ -> snapshot.value.replyMode.qq
+                ChannelKind.WEIXIN -> snapshot.value.replyMode.weixin
+                ChannelKind.WECOM -> snapshot.value.replyMode.wecom
+            }
             val next = when (current) {
                 ReplyMode.COMPLETE -> ReplyMode.STREAM
                 ReplyMode.STREAM -> ReplyMode.SUMMARY

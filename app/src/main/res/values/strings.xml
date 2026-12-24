@@ -197,7 +197,7 @@
     <string name="settings_title_model">标题总结模型</string>
     <string name="settings_image_gen_model">生图模型</string>
     <string name="settings_mcp">MCP 服务器</string>
-    <string name="settings_im_bridge">QQ / 微信桥接</string>
+    <string name="settings_im_bridge">消息桥接</string>
     <string name="im_bridge_accounts_title">机器人账号</string>
     <string name="im_bridge_add_qq">添加 QQ 机器人</string>
     <string name="im_bridge_add_weixin">添加微信</string>
@@ -252,6 +252,17 @@
     <string name="im_bridge_general_title">通用设置</string>
     <string name="im_bridge_error_title">桥接错误</string>
     <string name="im_bridge_footer_hint">支持多个 QQ 官方机器人与微信 iLink 账号同时在线；聊天消息会按绑定路由到 HuliCode 会话，/help 可查看全部指令。</string>
+    <string name="im_bridge_add_wecom">添加企业微信</string>
+    <string name="im_bridge_kind_wecom">企业微信（仅出站）</string>
+    <string name="im_bridge_reply_mode_wecom">企业微信回复方式</string>
+    <string name="im_bridge_wecom_credentials">企业微信出站配置</string>
+    <string name="im_bridge_wecom_corp_id">企业 ID（CorpID）</string>
+    <string name="im_bridge_wecom_secret">应用 Secret</string>
+    <string name="im_bridge_wecom_agent_id">AgentID</string>
+    <string name="im_bridge_wecom_target">发送目标（成员 userid / @all）</string>
+    <string name="im_bridge_wecom_webhook">群机器人 Webhook 地址（可选）</string>
+    <string name="im_bridge_wecom_outbound_only">仅支持出站推送：入站需公网回调，本端不支持</string>
+    <string name="im_bridge_wecom_config">配置企业微信出站</string>
     <string name="settings_skills">技能</string>
     <string name="settings_container">容器与镜像</string>
     <string name="settings_log_no_files">还没有日志文件</string>

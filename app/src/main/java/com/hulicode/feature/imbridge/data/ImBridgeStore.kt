@@ -5,6 +5,7 @@ import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.feature.imbridge.domain.BridgeConfig
 import com.hulicode.feature.imbridge.domain.PeerBinding
 import com.hulicode.feature.imbridge.domain.WeixinCredential
+import com.hulicode.feature.imbridge.domain.WecomCredential
 import com.hulicode.feature.imbridge.domain.sanitized
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -120,6 +121,26 @@ class ImBridgeStore @Inject constructor(
 
     suspend fun clearWeixinCredential(accountId: String) {
         locked { prefs.edit().remove("wx_cred:$accountId").apply() }
+    }
+
+    suspend fun loadWecomCredential(accountId: String): WecomCredential? = locked {
+        val stored = prefs.getString("wecom_cred:$accountId", null) ?: return@locked null
+        val raw = KeystoreCipher.decryptString(stored)
+        runCatching { json.decodeFromString<WecomCredential>(raw) }.getOrNull()
+            ?.takeIf { it.isApp || it.isWebhook }
+    }
+
+    suspend fun saveWecomCredential(accountId: String, credential: WecomCredential) {
+        locked {
+            prefs.edit().putString(
+                "wecom_cred:$accountId",
+                KeystoreCipher.encryptString(json.encodeToString(credential))
+            ).apply()
+        }
+    }
+
+    suspend fun clearWecomCredential(accountId: String) {
+        locked { prefs.edit().remove("wecom_cred:$accountId").apply() }
     }
 
     private companion object {

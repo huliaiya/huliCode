@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,6 +74,7 @@ internal fun ImBridgeSection() {
     val context = LocalContext.current
 
     var credentialAccount by remember { mutableStateOf<AccountView?>(null) }
+    var wecomAccount by remember { mutableStateOf<AccountView?>(null) }
     var renameAccount by remember { mutableStateOf<AccountView?>(null) }
     var deleteAccount by remember { mutableStateOf<AccountView?>(null) }
     var sessionAccount by remember { mutableStateOf<AccountView?>(null) }
@@ -111,6 +113,9 @@ internal fun ImBridgeSection() {
             TextButton(onClick = { viewModel.addAccount(ChannelKind.WEIXIN) }) {
                 Text(stringResource(R.string.im_bridge_add_weixin))
             }
+            TextButton(onClick = { viewModel.addAccount(ChannelKind.WECOM) }) {
+                Text(stringResource(R.string.im_bridge_add_wecom))
+            }
         }
         if (snapshot.accounts.isEmpty()) {
             SettingsGroup {
@@ -132,7 +137,10 @@ internal fun ImBridgeSection() {
                 AccountCard(
                     item = item,
                     viewModel = viewModel,
-                    onEditCredential = { credentialAccount = item },
+                    onEditCredential = {
+                        if (item.account.kind == ChannelKind.WECOM) wecomAccount = item
+                        else credentialAccount = item
+                    },
                     onRename = { renameAccount = item },
                     onDelete = { deleteAccount = item },
                     onPickSession = {
@@ -172,6 +180,13 @@ internal fun ImBridgeSection() {
             )
             SettingsDivider()
             SettingsRow(
+                icon = FeatherIcons.MessageSquare,
+                title = stringResource(R.string.im_bridge_reply_mode_wecom),
+                subtitle = replyModeLabel(snapshot.replyMode.wecom),
+                onClick = { viewModel.cycleReplyMode(ChannelKind.WECOM) }
+            )
+            SettingsDivider()
+            SettingsRow(
                 icon = FeatherIcons.Zap,
                 title = stringResource(R.string.im_bridge_typing_hint),
                 trailing = {
@@ -190,6 +205,16 @@ internal fun ImBridgeSection() {
         )
     }
 
+    wecomAccount?.let { item ->
+        WecomCredentialDialog(
+            account = item.account,
+            onDismiss = { wecomAccount = null },
+            onSave = { corpId, secret, agentId, target, webhook ->
+                viewModel.saveWecomCredential(item.account.id, corpId, secret, agentId, target, webhook)
+                wecomAccount = null
+            }
+        )
+    }
     credentialAccount?.let { item ->
         QqCredentialDialog(
             account = item.account,
@@ -280,7 +305,11 @@ private fun AccountCard(
     val runtime = item.runtime
     SettingsGroup {
         SettingsRow(
-            icon = if (account.kind == ChannelKind.QQ) FeatherIcons.MessageSquare else FeatherIcons.Smartphone,
+            icon = when (account.kind) {
+                ChannelKind.QQ -> FeatherIcons.MessageSquare
+                ChannelKind.WEIXIN -> FeatherIcons.Smartphone
+                ChannelKind.WECOM -> FeatherIcons.Bell
+            },
             title = account.label,
             subtitle = listOfNotNull(
                 kindLabel(account.kind),
@@ -305,7 +334,15 @@ private fun AccountCard(
             },
             onClick = onPickSession
         )
-        if (account.kind == ChannelKind.QQ) {
+        if (account.kind == ChannelKind.WECOM) {
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Key,
+                title = stringResource(R.string.im_bridge_wecom_config),
+                subtitle = stringResource(R.string.im_bridge_wecom_outbound_only),
+                onClick = onEditCredential
+            )
+        } else if (account.kind == ChannelKind.QQ) {
             SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.Key,
@@ -373,8 +410,11 @@ private fun AccountCard(
 }
 
 @Composable
-private fun kindLabel(kind: ChannelKind): String =
-    stringResource(if (kind == ChannelKind.QQ) R.string.im_bridge_kind_qq else R.string.im_bridge_kind_weixin)
+private fun kindLabel(kind: ChannelKind): String = stringResource(when (kind) {
+    ChannelKind.QQ -> R.string.im_bridge_kind_qq
+    ChannelKind.WEIXIN -> R.string.im_bridge_kind_weixin
+    ChannelKind.WECOM -> R.string.im_bridge_kind_wecom
+})
 
 @Composable
 private fun statusLabel(status: AccountStatus): String = stringResource(
@@ -588,6 +628,7 @@ private fun QrLoginDialog(
     onCancel: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    if (item.account.kind == ChannelKind.WECOM) return
     val flow = if (item.account.kind == ChannelKind.QQ) item.qqBind else item.weixinLogin
     val title = stringResource(
         if (item.account.kind == ChannelKind.QQ) R.string.im_bridge_qq_bind_qr else R.string.im_bridge_weixin_login_qr
@@ -652,3 +693,36 @@ private fun generateQrBitmap(content: String, size: Int = 720): androidx.compose
         bitmap.setPixels(pixels, 0, size, 0, 0, size, size)
         bitmap.asImageBitmap()
     }.getOrNull()
+
+@Composable
+private fun WecomCredentialDialog(
+    account: ChannelAccount,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, String, String) -> Unit
+) {
+    var corpId by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    var agentId by remember { mutableStateOf("") }
+    var target by remember { mutableStateOf("@all") }
+    var webhook by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.im_bridge_wecom_credentials)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                Text(
+                    text = stringResource(R.string.im_bridge_wecom_outbound_only),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(value = corpId, onValueChange = { corpId = it }, label = { Text(stringResource(R.string.im_bridge_wecom_corp_id)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = secret, onValueChange = { secret = it }, label = { Text(stringResource(R.string.im_bridge_wecom_secret)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = agentId, onValueChange = { agentId = it }, label = { Text(stringResource(R.string.im_bridge_wecom_agent_id)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = target, onValueChange = { target = it }, label = { Text(stringResource(R.string.im_bridge_wecom_target)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = webhook, onValueChange = { webhook = it }, label = { Text(stringResource(R.string.im_bridge_wecom_webhook)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(corpId, secret, agentId, target, webhook) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+    )
+}
