@@ -51,6 +51,9 @@ private const val SFTP_SWEEP_INTERVAL_MS = 5_000L
  * 30 秒为移动网络切换、DNS 冷解析和弱网留出余量，同时保证失败能及时反馈。
  */
 private const val KEEPALIVE_INTERVAL_MS = 3L * 60_000L
+/** 真实 CPU 计算：md5 哈希 20MB 随机数，timeout 30s 兜底防卡死。 */
+private const val KEEPALIVE_COMMAND =
+    "timeout 30 sh -c \"yes | head -c 20000000 | md5sum\" >/dev/null 2>&1"
 private const val SSH_CONNECT_TIMEOUT_MS = 30_000
 
 /** 停止监督协程时等待其退出的上限，避免旧重连阻塞后续切换。 */
@@ -144,9 +147,9 @@ class RemoteSshConnection @Inject constructor(
     private var supervisorJob: Job? = null
 
     /**
-     * 沙盒保活协程：部分托管平台（如 lnstabox）按「最近一次远端活动」判定沙盒是否活跃，
-     * 纯 SFTP 读写与 SSH 心跳不算活动，长时间只改文件就会被平台判定闲置并回收。
-     * 连接期间每 [KEEPALIVE_INTERVAL_MS] 开一次轻量 exec（`true`）制造远端活动，防止误判。
+     * 沙盒保活协程：部分托管平台（如 lnstabox）按「CPU 活动 / 最近远端活动」判定沙盒是否活跃，
+     * 纯 SFTP 读写与 SSH 心跳不算活动。连接期间每 [KEEPALIVE_INTERVAL_MS] 执行一次真实 CPU 计算
+     * （md5 哈希 20MB），让平台看到持续负载，避免被判闲置回收。
      */
     @Volatile
     private var keepaliveJob: Job? = null
@@ -363,7 +366,11 @@ class RemoteSshConnection @Inject constructor(
     fun isConnected(): Boolean =
         sshClient?.isConnected == true && sshClient?.isAuthenticated == true
 
-    /** 启动沙盒保活：连接期间周期性轻量 exec，让托管平台看到远端持续活动。 */
+    /**
+     * 启动沙盒保活：连接期间周期性执行真实 CPU 计算（md5 哈希 20MB 数据），
+     * 让按「CPU 活动 / 最近远端活动」判定沙盒是否活跃的平台（如 lnstabox）看到持续负载，
+     * 避免纯 exec true（几乎无 CPU）被判闲置回收。timeout 兜底防卡死。
+     */
     private fun startSandboxKeepalive() {
         keepaliveJob?.cancel()
         keepaliveJob = sftpScope.launch {
@@ -373,12 +380,12 @@ class RemoteSshConnection @Inject constructor(
                 runCatching {
                     val session = sshClient?.startSession() ?: return@runCatching
                     try {
-                        session.exec("true").close()
+                        session.exec(KEEPALIVE_COMMAND).close()
                     } finally {
                         runCatching { session.close() }
                     }
                 }.onFailure {
-                    FileLogger.d(TAG, "沙盒保活 ping 失败（连接可能已断）: ${it.message}")
+                    FileLogger.d(TAG, "沙盒保活 CPU 任务失败（连接可能已断）: ${it.message}")
                 }
             }
         }
