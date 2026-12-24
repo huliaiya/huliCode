@@ -244,14 +244,13 @@ class GroupChatViewModel @Inject constructor(
 
     /** 用该智能体配置的模型生成进群自我介绍；失败或超时回退固定模板，不阻塞群聊操作。 */
     private suspend fun generateJoinIntro(group: GroupChat, agent: GroupAgentProfile): String? {
-        val plainPrompt = buildFallbackJoinIntro(group, agent).replace("
-", " ")
-        val task = """
-            你刚加入 HuliCode AI 群聊「${group.name}」。
-            请用第一人称、以「${agent.name}」的身份写一段简短的进群自我介绍（1~3 句话，中文，自然语言，不要 Markdown 标题/列表，不要重复角色设定全文）。
-            必须包含以下事实要点，但不要生硬照抄：${plainPrompt}
-            只输出介绍正文，不要加引号或前缀。
-        """.trimIndent()
+        val plainPrompt = buildFallbackJoinIntro(group, agent).replace("\n", " ")
+        val task = buildString {
+            appendLine("你刚加入 HuliCode AI 群聊「${group.name}」。")
+            appendLine("请用第一人称、以「${agent.name}」的身份写一段简短的进群自我介绍（1~3 句话，中文，自然语言，不要 Markdown 标题/列表，不要重复角色设定全文）。")
+            appendLine("必须包含以下事实要点，但不要生硬照抄：${plainPrompt}")
+            append("只输出介绍正文，不要加引号或前缀。")
+        }
         return runCatching {
             withTimeoutOrNull(JOIN_INTRO_TIMEOUT_MS) {
                 val events = engine.runAgent(
@@ -262,15 +261,16 @@ class GroupChatViewModel @Inject constructor(
                     task = task
                 )
                 var content = ""
+                var failed = false
                 events.collect { event ->
                     when (event) {
                         is GroupAgentRunEvent.Delta -> content = event.content
                         is GroupAgentRunEvent.Finished -> content = event.content
-                        is GroupAgentRunEvent.Failed -> return@withTimeoutOrNull null
+                        is GroupAgentRunEvent.Failed -> failed = true
                         else -> Unit
                     }
                 }
-                content.trim().takeIf { it.isNotEmpty() }?.take(MAX_JOIN_INTRO_CHARS)
+                if (failed) null else content.trim().takeIf { it.isNotEmpty() }?.take(MAX_JOIN_INTRO_CHARS)
             }
         }.getOrNull()
     }
@@ -298,10 +298,6 @@ class GroupChatViewModel @Inject constructor(
         )
     }
 
-    private companion object {
-        const val JOIN_INTRO_TIMEOUT_MS = 30_000L
-        const val MAX_JOIN_INTRO_CHARS = 400
-    }
 
     fun deleteGroup(id: String) {
         viewModelScope.launch {
@@ -449,5 +445,7 @@ class GroupChatViewModel @Inject constructor(
 
     private companion object {
         const val MAX_GROUP_FILE_BYTES = 100L * 1024 * 1024
+        const val JOIN_INTRO_TIMEOUT_MS = 30_000L
+        const val MAX_JOIN_INTRO_CHARS = 400
     }
 }
