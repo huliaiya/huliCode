@@ -174,6 +174,8 @@ class ModelApiService @Inject constructor(
                 obj["id"]?.jsonPrimitive?.contentOrNull
             } ?: continue
             if (id.isBlank()) continue
+            // 只取接口明确给出的字段：缺失时保持 null，由 ModelContextPolicy 兜底，
+            // 不编造 128k/64k 覆盖 models.dev 目录的准确窗口，否则压缩阈值会与真实窗口错配。
             val contextTokens = obj["context_length"]?.jsonPrimitive?.content?.toIntOrNull()?.takeIf { it > 0 }
                 ?: obj["context_window"]?.jsonPrimitive?.content?.toIntOrNull()?.takeIf { it > 0 }
             val outputTokens = obj["max_output_tokens"]?.jsonPrimitive?.content?.toIntOrNull()?.takeIf { it > 0 }
@@ -183,9 +185,9 @@ class ModelApiService @Inject constructor(
                 id = id,
                 providerId = type.name.lowercase(),
                 displayName = id,
-                contextTokens = contextTokens ?: DEFAULT_API_CONTEXT_TOKENS,
-                inputTokens = inputTokens ?: contextTokens,
-                outputTokens = outputTokens ?: DEFAULT_API_OUTPUT_TOKENS,
+                contextTokens = contextTokens ?: 0,
+                inputTokens = inputTokens,
+                outputTokens = outputTokens,
                 supportsTools = true,
                 source = ModelMetadata.Source.INFERRED
             )
@@ -351,8 +353,6 @@ class ModelApiService @Inject constructor(
     }
 
     companion object {
-        private const val DEFAULT_API_CONTEXT_TOKENS = 128_000
-        private const val DEFAULT_API_OUTPUT_TOKENS = 64_000
     }
 
     private fun Request.Builder.applyAuth(apiKey: String, type: ProviderType): Request.Builder =

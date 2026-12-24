@@ -13,6 +13,7 @@ import com.hulicode.feature.agent.domain.provider.AIResponse
 import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
 import com.hulicode.feature.agent.domain.provider.ThinkingSignatureInvalidException
 import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowError
+import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowText
 import com.hulicode.feature.agent.domain.provider.isContextOverflowError
 import com.hulicode.feature.agent.domain.provider.clampedFrom
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
@@ -244,7 +245,8 @@ class LlmRequestPipeline @Inject constructor(
                     tools,
                     predictedInput,
                     roomSessionId,
-                    sendEvent
+                    sendEvent,
+                    contextLimitHint = contextLimitFromOverflowText(aiResponse.stopDetail.orEmpty())
                 )
                 if (recovery.compacted) {
                     currentState = currentState.copy(messages = recovery.messages)

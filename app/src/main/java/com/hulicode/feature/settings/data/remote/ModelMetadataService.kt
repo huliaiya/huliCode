@@ -79,8 +79,11 @@ class ModelMetadataService @Inject constructor(
     /** 自定义元数据优先于自动解析（拉取/内置）结果；providerId 为空（未关联配置）时跳过合并。 */
     private suspend fun mergeCustom(providerId: String, modelId: String, auto: ModelMetadata): ModelMetadata {
         if (providerId.isBlank()) return auto
+        // 优先级：用户手动自定义 > /v1/models 接口解析 > models.dev 目录/内置默认。
+        val fromApi = customModelMetadataStore.getApiMetadata(providerId, modelId)
+        val merged = if (fromApi != null) mergeModelMetadata(modelId, auto, fromApi) else auto
         val custom = customModelMetadataStore.get(providerId, modelId)
-        return mergeModelMetadata(modelId, auto, custom)
+        return mergeModelMetadata(modelId, merged, custom)
     }
 
     /** 启动时统一调用：经统一拉取器从本仓库刷新模型目录（12h 缓存，失败静默）。 */

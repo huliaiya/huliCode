@@ -25,6 +25,8 @@ class CustomModelMetadataStore @Inject constructor(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val mutex = Mutex()
+    /** `/v1/models` 接口解析结果（进程内，重启后由设置页重新拉取刷新）。 */
+    private val apiMetadata = HashMap<String, ModelMetadata>()
 
     suspend fun all(): Map<String, ModelMetadata> = mutex.withLock {
         withContext(Dispatchers.IO) { read() }
@@ -47,6 +49,27 @@ class CustomModelMetadataStore @Inject constructor(
             if (map.remove(key(providerId, model)) != null) {
                 write(map)
             }
+            apiMetadata.remove(key(providerId, model))
+        }
+    }
+
+    /**
+     * 写入从供应商 `/v1/models` 接口解析出的窗口元数据（不覆盖用户手动自定义值）。
+     * 运行期 [com.hulicode.feature.settings.data.remote.ModelMetadataService] 会读取它，
+     * 避免中转站/自定义模型因 models.dev 目录未命中而统一按 128k 误算压缩阈值。
+     */
+    suspend fun putApiMetadata(providerId: String, model: String, metadata: ModelMetadata) {
+        if (providerId.isBlank() || model.isBlank()) return
+        mutex.withLock { apiMetadata[key(providerId, model)] = metadata }
+    }
+
+    suspend fun getApiMetadata(providerId: String, model: String): ModelMetadata? =
+        mutex.withLock { apiMetadata[key(providerId, model)] }
+
+    suspend fun putApiMetadataBatch(providerId: String, metadata: Map<String, ModelMetadata>) {
+        if (providerId.isBlank() || metadata.isEmpty()) return
+        mutex.withLock {
+            metadata.forEach { (model, value) -> apiMetadata[key(providerId, model)] = value }
         }
     }
 

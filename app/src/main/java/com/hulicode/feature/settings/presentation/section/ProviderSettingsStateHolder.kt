@@ -47,7 +47,8 @@ class ProviderSettingsStateHolder @Inject constructor(
     private val imageGenModelSettingsRepository: ImageGenModelSettingsRepository,
     private val compactionModelSettingsRepository: CompactionModelSettingsRepository,
     private val titleModelSettingsRepository: TitleModelSettingsRepository,
-    private val subagentTierSettingsRepository: SubagentTierSettingsRepository
+    private val subagentTierSettingsRepository: SubagentTierSettingsRepository,
+    private val customModelMetadataStore: com.hulicode.feature.settings.data.local.CustomModelMetadataStore
 ) : SectionStateHolder() {
     private val _providers = MutableStateFlow<List<AIProviderConfig>>(emptyList())
     val providers: StateFlow<List<AIProviderConfig>> = _providers.asStateFlow()
@@ -179,12 +180,15 @@ class ProviderSettingsStateHolder @Inject constructor(
                 modelApiService.fetchModels(provider.effectiveBaseUrl(), provider.firstUsableApiKey, provider.type, provider.useFullUrl, provider.customHeaders)
             }.onSuccess { result ->
                 _fetchState.value = FetchState.Success(result.models, result.debugInfo)
+                // 只在 resolveModelMetadata 的目录结果之后写回 API 元数据，避免异步覆盖竞态；
+                // 同时落进 CustomModelMetadataStore，让运行期压缩/预算计算也用真实窗口。
+                resolveModelMetadata(provider.id, provider.type, result.models)
                 if (result.apiMetadata.isNotEmpty()) {
+                    customModelMetadataStore.putApiMetadataBatch(provider.id, result.apiMetadata)
                     _modelMetadata.update { current ->
                         current + result.apiMetadata.mapKeys { (model, _) -> modelMetadataKey(provider.id, model) }
                     }
                 }
-                resolveModelMetadata(provider.id, provider.type, result.models)
             }.onFailure { error ->
                 val debug = (error as? com.hulicode.feature.settings.data.remote.FetchModelsException)?.debugInfo
                 _fetchState.value = FetchState.Error(

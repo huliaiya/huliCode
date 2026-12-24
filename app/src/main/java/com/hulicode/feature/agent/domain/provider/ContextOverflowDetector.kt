@@ -49,10 +49,14 @@ internal fun isContextOverflowError(error: Throwable): Boolean {
     return CONTEXT_OVERFLOW_PATTERNS.any { it in text }
 }
 
-internal fun contextLimitFromOverflowError(error: Throwable): Int? {
-    val text = errorTextChain(error)
+internal fun contextLimitFromOverflowError(error: Throwable): Int? =
+    contextLimitFromOverflowText(errorTextChain(error))
+
+/** 从「错误文案」或 stopDetail 中提取真实上下文上限；解析不到返回 null。 */
+internal fun contextLimitFromOverflowText(text: String): Int? {
+    val normalized = text.lowercase()
     for (pattern in CONTEXT_LIMIT_PATTERNS) {
-        val raw = pattern.find(text)?.groupValues?.getOrNull(1) ?: continue
+        val raw = pattern.find(normalized)?.groupValues?.getOrNull(1) ?: continue
         val value = raw.replace(",", "").toLongOrNull() ?: continue
         if (value in 1_024L..100_000_000L) return value.toInt()
     }
