@@ -70,6 +70,18 @@ class ImBridgeViewModel @Inject constructor(
     fun saveTelegramToken(accountId: String, token: String) =
         action { manager.saveTelegramToken(accountId, token) }
 
+    fun saveDiscordToken(accountId: String, token: String) =
+        action { manager.saveDiscordToken(accountId, token) }
+
+    fun saveSlackTokens(accountId: String, appToken: String, botToken: String) =
+        action { manager.saveSlackTokens(accountId, appToken, botToken) }
+    fun saveDingTalk(accountId: String, clientId: String, clientSecret: String) =
+        action { manager.saveDingTalk(accountId, clientId, clientSecret) }
+    fun saveWecomBot(accountId: String, botId: String, secret: String) =
+        action { manager.saveWecomBot(accountId, botId, secret) }
+    fun saveMatrix(accountId: String, homeserver: String, user: String, password: String, token: String) =
+        action { manager.saveMatrix(accountId, homeserver, user, password, token) }
+
     fun loadSessions() {
         viewModelScope.launch { _sessions.value = runCatching { manager.listSessionsForBinding() }.getOrDefault(emptyList()) }
     }
@@ -100,6 +112,11 @@ class ImBridgeViewModel @Inject constructor(
                 ChannelKind.WEIXIN -> snapshot.value.replyMode.weixin
                 ChannelKind.WECOM -> snapshot.value.replyMode.wecom
                 ChannelKind.TELEGRAM -> snapshot.value.replyMode.telegram
+                ChannelKind.DISCORD -> snapshot.value.replyMode.discord
+                ChannelKind.SLACK -> snapshot.value.replyMode.slack
+                ChannelKind.DINGTALK -> snapshot.value.replyMode.dingtalk
+                ChannelKind.WECOMBOT -> snapshot.value.replyMode.wecombots
+                ChannelKind.MATRIX -> snapshot.value.replyMode.matrix
             }
             val next = when (current) {
                 ReplyMode.COMPLETE -> ReplyMode.STREAM

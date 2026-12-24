@@ -62,6 +62,10 @@ import compose.icons.feathericons.Bell
 import compose.icons.feathericons.Key
 import compose.icons.feathericons.Lock
 import compose.icons.feathericons.MessageSquare
+import compose.icons.feathericons.Briefcase
+import compose.icons.feathericons.Grid
+import compose.icons.feathericons.Slack
+import compose.icons.feathericons.Play
 import compose.icons.feathericons.Send
 import compose.icons.feathericons.Shield
 import compose.icons.feathericons.Smartphone
@@ -78,6 +82,11 @@ internal fun ImBridgeSection() {
     var credentialAccount by remember { mutableStateOf<AccountView?>(null) }
     var wecomAccount by remember { mutableStateOf<AccountView?>(null) }
     var telegramAccount by remember { mutableStateOf<AccountView?>(null) }
+    var discordAccount by remember { mutableStateOf<AccountView?>(null) }
+    var slackAccount by remember { mutableStateOf<AccountView?>(null) }
+    var dingTalkAccount by remember { mutableStateOf<AccountView?>(null) }
+    var wecomBotAccount by remember { mutableStateOf<AccountView?>(null) }
+    var matrixAccount by remember { mutableStateOf<AccountView?>(null) }
     var renameAccount by remember { mutableStateOf<AccountView?>(null) }
     var deleteAccount by remember { mutableStateOf<AccountView?>(null) }
     var sessionAccount by remember { mutableStateOf<AccountView?>(null) }
@@ -122,6 +131,21 @@ internal fun ImBridgeSection() {
             TextButton(onClick = { viewModel.addAccount(ChannelKind.TELEGRAM) }) {
                 Text(stringResource(R.string.im_bridge_add_telegram))
             }
+            TextButton(onClick = { viewModel.addAccount(ChannelKind.DISCORD) }) {
+                Text(stringResource(R.string.im_bridge_add_discord))
+            }
+            TextButton(onClick = { viewModel.addAccount(ChannelKind.SLACK) }) {
+                Text(stringResource(R.string.im_bridge_add_slack))
+            }
+            TextButton(onClick = { viewModel.addAccount(ChannelKind.DINGTALK) }) {
+                Text(stringResource(R.string.im_bridge_add_dingtalk))
+            }
+            TextButton(onClick = { viewModel.addAccount(ChannelKind.WECOMBOT) }) {
+                Text(stringResource(R.string.im_bridge_add_wecombots))
+            }
+            TextButton(onClick = { viewModel.addAccount(ChannelKind.MATRIX) }) {
+                Text(stringResource(R.string.im_bridge_add_matrix))
+            }
         }
         if (snapshot.accounts.isEmpty()) {
             SettingsGroup {
@@ -147,6 +171,11 @@ internal fun ImBridgeSection() {
                         when (item.account.kind) {
                             ChannelKind.WECOM -> wecomAccount = item
                             ChannelKind.TELEGRAM -> telegramAccount = item
+                            ChannelKind.DISCORD -> discordAccount = item
+                            ChannelKind.SLACK -> slackAccount = item
+                            ChannelKind.DINGTALK -> dingTalkAccount = item
+                            ChannelKind.WECOMBOT -> wecomBotAccount = item
+                            ChannelKind.MATRIX -> matrixAccount = item
                             else -> credentialAccount = item
                         }
                     },
@@ -203,6 +232,41 @@ internal fun ImBridgeSection() {
             )
             SettingsDivider()
             SettingsRow(
+                icon = FeatherIcons.MessageSquare,
+                title = stringResource(R.string.im_bridge_reply_mode_discord),
+                subtitle = replyModeLabel(snapshot.replyMode.discord),
+                onClick = { viewModel.cycleReplyMode(ChannelKind.DISCORD) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.MessageSquare,
+                title = stringResource(R.string.im_bridge_reply_mode_slack),
+                subtitle = replyModeLabel(snapshot.replyMode.slack),
+                onClick = { viewModel.cycleReplyMode(ChannelKind.SLACK) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.MessageSquare,
+                title = stringResource(R.string.im_bridge_reply_mode_dingtalk),
+                subtitle = replyModeLabel(snapshot.replyMode.dingtalk),
+                onClick = { viewModel.cycleReplyMode(ChannelKind.DINGTALK) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.MessageSquare,
+                title = stringResource(R.string.im_bridge_reply_mode_wecombots),
+                subtitle = replyModeLabel(snapshot.replyMode.wecombots),
+                onClick = { viewModel.cycleReplyMode(ChannelKind.WECOMBOT) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.MessageSquare,
+                title = stringResource(R.string.im_bridge_reply_mode_matrix),
+                subtitle = replyModeLabel(snapshot.replyMode.matrix),
+                onClick = { viewModel.cycleReplyMode(ChannelKind.MATRIX) }
+            )
+            SettingsDivider()
+            SettingsRow(
                 icon = FeatherIcons.Zap,
                 title = stringResource(R.string.im_bridge_typing_hint),
                 trailing = {
@@ -221,6 +285,56 @@ internal fun ImBridgeSection() {
         )
     }
 
+    slackAccount?.let { item ->
+        SlackTokensDialog(
+            account = item.account,
+            onDismiss = { slackAccount = null },
+            onSave = { app, bot ->
+                viewModel.saveSlackTokens(item.account.id, app, bot)
+                slackAccount = null
+            }
+        )
+    }
+    dingTalkAccount?.let { item ->
+        DingTalkDialog(
+            account = item.account,
+            onDismiss = { dingTalkAccount = null },
+            onSave = { id, secret ->
+                viewModel.saveDingTalk(item.account.id, id, secret)
+                dingTalkAccount = null
+            }
+        )
+    }
+    wecomBotAccount?.let { item ->
+        WecomBotDialog(
+            account = item.account,
+            onDismiss = { wecomBotAccount = null },
+            onSave = { id, secret ->
+                viewModel.saveWecomBot(item.account.id, id, secret)
+                wecomBotAccount = null
+            }
+        )
+    }
+    matrixAccount?.let { item ->
+        MatrixDialog(
+            account = item.account,
+            onDismiss = { matrixAccount = null },
+            onSave = { hs, user, password, token ->
+                viewModel.saveMatrix(item.account.id, hs, user, password, token)
+                matrixAccount = null
+            }
+        )
+    }
+    discordAccount?.let { item ->
+        DiscordTokenDialog(
+            account = item.account,
+            onDismiss = { discordAccount = null },
+            onSave = { token ->
+                viewModel.saveDiscordToken(item.account.id, token)
+                discordAccount = null
+            }
+        )
+    }
     telegramAccount?.let { item ->
         TelegramTokenDialog(
             account = item.account,
@@ -336,6 +450,11 @@ private fun AccountCard(
                 ChannelKind.WEIXIN -> FeatherIcons.Smartphone
                 ChannelKind.WECOM -> FeatherIcons.Bell
                 ChannelKind.TELEGRAM -> FeatherIcons.Send
+                ChannelKind.DISCORD -> FeatherIcons.Play
+                ChannelKind.SLACK -> FeatherIcons.Slack
+                ChannelKind.DINGTALK -> FeatherIcons.Briefcase
+                ChannelKind.WECOMBOT -> FeatherIcons.MessageSquare
+                ChannelKind.MATRIX -> FeatherIcons.Grid
             },
             title = account.label,
             subtitle = listOfNotNull(
@@ -361,7 +480,31 @@ private fun AccountCard(
             },
             onClick = onPickSession
         )
-        if (account.kind == ChannelKind.TELEGRAM) {
+        if (account.kind == ChannelKind.SLACK) {
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Key,
+                title = stringResource(R.string.im_bridge_slack_credentials),
+                subtitle = stringResource(R.string.im_bridge_reply_mode_slack),
+                onClick = onEditCredential
+            )
+        } else if (account.kind == ChannelKind.DINGTALK) {
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Key,
+                title = stringResource(R.string.im_bridge_dingtalk_credentials),
+                subtitle = stringResource(R.string.im_bridge_reply_mode_dingtalk),
+                onClick = onEditCredential
+            )
+        } else if (account.kind == ChannelKind.DISCORD) {
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Key,
+                title = stringResource(R.string.im_bridge_discord_config),
+                subtitle = stringResource(R.string.im_bridge_discord_token_hint),
+                onClick = onEditCredential
+            )
+        } else if (account.kind == ChannelKind.TELEGRAM) {
             SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.Key,
@@ -450,6 +593,11 @@ private fun kindLabel(kind: ChannelKind): String = stringResource(when (kind) {
     ChannelKind.WEIXIN -> R.string.im_bridge_kind_weixin
     ChannelKind.WECOM -> R.string.im_bridge_kind_wecom
     ChannelKind.TELEGRAM -> R.string.im_bridge_kind_telegram
+    ChannelKind.DISCORD -> R.string.im_bridge_kind_discord
+    ChannelKind.SLACK -> R.string.im_bridge_kind_slack
+    ChannelKind.DINGTALK -> R.string.im_bridge_kind_dingtalk
+    ChannelKind.WECOMBOT -> R.string.im_bridge_kind_wecombots
+    ChannelKind.MATRIX -> R.string.im_bridge_kind_matrix
 })
 
 @Composable
@@ -664,7 +812,7 @@ private fun QrLoginDialog(
     onCancel: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    if (item.account.kind == ChannelKind.WECOM || item.account.kind == ChannelKind.TELEGRAM) return
+    if (item.account.kind == ChannelKind.WECOM || item.account.kind == ChannelKind.TELEGRAM || item.account.kind == ChannelKind.DISCORD || item.account.kind == ChannelKind.SLACK || item.account.kind == ChannelKind.DINGTALK || item.account.kind == ChannelKind.WECOMBOT || item.account.kind == ChannelKind.MATRIX) return
     val flow = if (item.account.kind == ChannelKind.QQ) item.qqBind else item.weixinLogin
     val title = stringResource(
         if (item.account.kind == ChannelKind.QQ) R.string.im_bridge_qq_bind_qr else R.string.im_bridge_weixin_login_qr
@@ -780,6 +928,119 @@ private fun TelegramTokenDialog(
             }
         },
         confirmButton = { TextButton(onClick = { onSave(token) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+    )
+}
+
+@Composable
+private fun DiscordTokenDialog(
+    account: ChannelAccount,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var token by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.im_bridge_discord_credentials)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                Text(stringResource(R.string.im_bridge_discord_token_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text(stringResource(R.string.im_bridge_discord_credentials)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(token) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+    )
+}
+
+@Composable
+private fun SlackTokensDialog(
+    account: ChannelAccount,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit
+) {
+    var app by remember { mutableStateOf("") }
+    var bot by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.im_bridge_slack_credentials)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            OutlinedTextField(value = app, onValueChange = { app = it }, label = { Text("App Token") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = bot, onValueChange = { bot = it }, label = { Text("Bot Token") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        }
+        },
+        confirmButton = { TextButton(onClick = { onSave(app, bot) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+    )
+}
+
+@Composable
+private fun DingTalkDialog(
+    account: ChannelAccount,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit
+) {
+    var id by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.im_bridge_dingtalk_credentials)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            OutlinedTextField(value = id, onValueChange = { id = it }, label = { Text("ClientID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = secret, onValueChange = { secret = it }, label = { Text("ClientSecret") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        }
+        },
+        confirmButton = { TextButton(onClick = { onSave(id, secret) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+    )
+}
+
+@Composable
+private fun WecomBotDialog(
+    account: ChannelAccount,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit
+) {
+    var id by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.im_bridge_wecombots_credentials)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            OutlinedTextField(value = id, onValueChange = { id = it }, label = { Text("BotID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = secret, onValueChange = { secret = it }, label = { Text("Secret") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        }
+        },
+        confirmButton = { TextButton(onClick = { onSave(id, secret) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+    )
+}
+
+@Composable
+private fun MatrixDialog(
+    account: ChannelAccount,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, String) -> Unit
+) {
+    var hs by remember { mutableStateOf("") }
+    var user by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.im_bridge_matrix_credentials)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            OutlinedTextField(value = hs, onValueChange = { hs = it }, label = { Text("homeserver") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("用户名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("密码") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text("access_token（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        }
+        },
+        confirmButton = { TextButton(onClick = { onSave(hs, user, password, token) }) { Text(stringResource(R.string.im_bridge_save)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
     )
 }

@@ -1,0 +1,169 @@
+package com.hulicode.feature.imbridge.data
+
+import com.hulicode.feature.imbridge.domain.AttachmentKind
+import com.hulicode.feature.imbridge.domain.InboundAttachment
+import com.hulicode.feature.imbridge.domain.IncomingMessage
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+
+/**
+ * Matrix Client-Server API 长轮询通道（GET /sync，无需公网回调）。
+ *
+ * 登录（PUT /login，user+password 或直接填 access_token）→ 长轮询 sync 收 m.room.message 事件；
+ * 回复 PUT /rooms/{roomId}/send/m.room.message/{txnId}。
+ */
+class MatrixChannel(
+    private val homeserver: String,
+    private val user: String,
+    private val password: String,
+    private val accessToken: String?,
+    private val client: OkHttpClient,
+    private val onStatus: (String, String?) -> Unit,
+    private val onMessage: (IncomingMessage) -> Unit
+) {
+    private var scope: CoroutineScope? = null
+    private var pollJob: Job? = null
+    @Volatile private var running = false
+    @Volatile private var token: String = accessToken.orEmpty()
+    @Volatile private var userId = ""
+    private var since = ""
+    private val seen = ConcurrentHashMap.newKeySet<String>()
+
+    fun isConnected(): Boolean = running && token.isNotBlank()
+
+    fun start() {
+        if (running) return
+        running = true
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        pollJob = scope?.launch {
+            if (token.isBlank() && user.isNotBlank() && password.isNotBlank()) login()
+            if (token.isBlank()) {
+                onStatus("error", "Matrix 登录失败，请检查账号或 homeserver")
+                running = false
+                return@launch
+            }
+            onStatus("connected", null)
+            pollLoop()
+        }
+    }
+
+    private suspend fun login() {
+        val body = JSONObject()
+            .put("type", "m.login.password")
+            .put("identifier", JSONObject().put("type", "m.id.user").put("user", user))
+            .put("password", password)
+            .put("initial_device_display_name", "HuliCode")
+        val request = Request.Builder()
+            .url("$homeserver/_matrix/client/v3/login")
+            .put(body.toString().toRequestBody(JSON))
+            .build()
+        val response = client.newCall(request).await().use { it }
+        val json = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
+            ?: throw IOException("Matrix 登录响应不是合法 JSON")
+        if (!response.isSuccessful || json.optInt("errcode", 0) != 0) {
+            throw IOException("Matrix 登录失败：${json.optString("message")}")
+        }
+        token = json.optString("access_token")
+        userId = json.optString("user_id")
+    }
+
+    private suspend fun pollLoop() {
+        while (running && scope?.isActive == true) {
+            try {
+                val url = buildString {
+                    append("$homeserver/_matrix/client/v3/sync?timeout=30000")
+                    if (since.isNotBlank()) append("&since=$since")
+                }
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+                val response = client.newCall(request).await().use { it }
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) throw IOException("Matrix sync 失败 HTTP ${response.code}")
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                    ?: throw IOException("Matrix sync 响应不是合法 JSON")
+                since = json.optString("next_batch")
+                val join = json.optJSONObject("rooms")?.optJSONObject("join").orEmpty()
+                val roomNames = runCatching { (0 until join.length()).map { join.names().get(it) } }.getOrDefault(emptyList())
+                for (roomName in roomNames) {
+                    val room = join.optJSONObject(roomName) ?: continue
+                    val timeline = room.optJSONArray("timeline") ?: continue
+                    for (i in 0 until timeline.length()) {
+                        val event = timeline.optJSONObject(i) ?: continue
+                        if (event.optString("type") != "m.room.message") continue
+                        parseMessage(event, roomName)?.let { onMessage(it) }
+                    }
+                }
+                onStatus("connected", null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onStatus("error", (e.message ?: "轮询失败").take(200))
+                delay(5_000L)
+            }
+        }
+    }
+
+    private fun parseMessage(event: JSONObject, roomId: String): IncomingMessage? {
+        val sender = event.optString("sender")
+        val content = event.optJSONObject("content") ?: return null
+        val msgtype = content.optString("msgtype")
+        if (msgtype != "m.text") return null
+        val body = content.optString("body")
+        val eventId = event.optString("event_id")
+        if (eventId.isNotBlank() && !seen.add("matrix:$eventId")) return null
+        if (seen.size > 2_000) seen.clear()
+        return IncomingMessage(
+            kind = com.hulicode.feature.imbridge.domain.ChannelKind.MATRIX,
+            userId = "matrix:$roomId:$sender",
+            text = body,
+            messageId = eventId
+        )
+    }
+
+    suspend fun sendText(target: String, text: String) {
+        val roomId = target.substringAfterLast(':').ifBlank { target }
+        val txnId = UUID.nameUUIDFromBytes("$text:${System.currentTimeMillis()}".toByteArray()).toString()
+        val body = JSONObject().put("msgtype", "m.text").put("body", text)
+        val request = Request.Builder()
+            .url("$homeserver/_matrix/client/v3/rooms/$roomId/send/m.room.message/$txnId")
+            .header("Authorization", "Bearer $token")
+            .put(body.toString().toRequestBody(JSON))
+            .build()
+        client.newCall(request).await().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("Matrix 发送失败 HTTP ${response.code}: ${(response.body?.string() ?: "").take(160)}")
+            }
+        }
+    }
+
+    fun stop() {
+        running = false
+        pollJob?.cancel()
+        pollJob = null
+        scope?.cancel()
+        scope = null
+        onStatus("stopped", null)
+    }
+
+    private companion object {
+        val JSON = "application/json; charset=utf-8".toMediaType()
+    }
+}

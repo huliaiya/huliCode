@@ -1,0 +1,191 @@
+package com.hulicode.feature.imbridge.data
+
+import com.hulicode.feature.imbridge.domain.AttachmentKind
+import com.hulicode.feature.imbridge.domain.InboundAttachment
+import com.hulicode.feature.imbridge.domain.IncomingMessage
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+
+/**
+ * 钉钉 Stream 长连接通道（注册 ticket → wss 连接，纯文本 JSON 帧）。
+ *
+ * 收 CALLBACK 事件（topic=/v1.0/im/bot/messages/get）后交桥接层；回复直接 POST 事件里的 sessionWebhook（无需 token）。
+ */
+class DingTalkChannel(
+    private val clientId: String,
+    private val clientSecret: String,
+    private val client: OkHttpClient,
+    private val onStatus: (String, String?) -> Unit,
+    private val onMessage: (IncomingMessage) -> Unit
+) {
+    private var scope: CoroutineScope? = null
+    private var ws: WebSocket? = null
+    @Volatile private var running = false
+    private val seen = ConcurrentHashMap.newKeySet<String>()
+
+    fun isConnected(): Boolean = running && ws != null
+
+    fun start() {
+        if (running) return
+        running = true
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope?.launch {
+            var backoff = 1_000L
+            while (running && scope?.isActive == true) {
+                try {
+                    connect()
+                    backoff = 1_000L
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onStatus("error", (e.message ?: "连接失败").take(200))
+                    delay(backoff)
+                    backoff = (backoff * 2).coerceAtMost(60_000L)
+                }
+            }
+        }
+    }
+
+    private suspend fun connect() {
+        onStatus("connecting", null)
+        // 注册获取 ticket（90 秒有效，重连需重新注册）
+        val ticket = register()
+        val socket = client.newWebSocket(
+            Request.Builder()
+                .url("${WSS_HOST}/connect?ticket=$ticket")
+                .build(),
+            object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    handleFrame(webSocket, text)
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (running) onStatus("error", (t.message ?: "连接断开").take(200))
+                    ws = null
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    ws = null
+                }
+            }
+        )
+        ws = socket
+    }
+
+    private suspend fun register(): String {
+        val body = JSONObject()
+            .put("clientId", clientId)
+            .put("clientSecret", clientSecret)
+            .put("ua", "hulicode-android/1.0")
+            .put("subscriptions", org.json.JSONArray().put(JSONObject()
+                .put("type", "CALLBACK").put("topic", "/v1.0/im/bot/messages/get")))
+        val request = Request.Builder()
+            .url("$API_HOST/v1.0/gateway/connections/open")
+            .post(body.toString().toRequestBody(JSON))
+            .build()
+        return client.newCall(request).await().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) throw IOException("钉钉注册失败 HTTP ${response.code}: ${text.take(160)}")
+            val json = runCatching { JSONObject(text) }.getOrNull()
+                ?: throw IOException("钉钉注册响应不是合法 JSON")
+            json.optString("ticket").takeIf { it.isNotBlank() }
+                ?: throw IOException("钉钉注册响应缺少 ticket")
+        }
+    }
+
+    private fun handleFrame(webSocket: WebSocket, text: String) {
+        val frame = runCatching { JSONObject(text) }.getOrNull() ?: return
+        val type = frame.optString("type")
+        val topic = frame.optJSONObject("headers")?.optString("topic").orEmpty()
+        when (type) {
+            "SYSTEM" -> {
+                if (topic == "ping") {
+                    val data = frame.optString("data")
+                    val messageId = frame.optJSONObject("headers")?.optString("messageId").orEmpty()
+                    webSocket.send(JSONObject()
+                        .put("code", 200)
+                        .put("headers", JSONObject().put("contentType", "application/json").put("messageId", messageId))
+                        .put("message", "OK")
+                        .put("data", data).toString())
+                }
+                // disconnect：服务端 10 秒后断开，onClosed 触发重连
+            }
+            "CALLBACK" -> {
+                if (topic == "/v1.0/im/bot/messages/get") {
+                    parseMessage(frame.optJSONObject("data")?.toString().orEmpty())?.let { onMessage(it) }
+                    webSocket.send(JSONObject().put("code", 200).put("data", "{\"status\":\"SUCCESS\"}").toString())
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    @Volatile private var lastWebhook: String = ""
+
+    private fun parseMessage(raw: String): IncomingMessage? {
+        if (raw.isBlank()) return null
+        val data = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val msgtype = data.optString("msgtype")
+        val text = data.optJSONObject("text")?.optString("content").orEmpty()
+        val msgId = data.optString("msgId")
+        if (msgId.isNotBlank() && text.isBlank()) return null
+        if (msgId.isNotBlank() && !seen.add("dingtalk:$msgId")) return null
+        if (seen.size > 2_000) seen.clear()
+        lastWebhook = data.optString("sessionWebhook").orEmpty()
+        val conversationId = data.optString("conversationId")
+        val sender = data.optString("senderStaffId")
+        return IncomingMessage(
+            kind = com.hulicode.feature.imbridge.domain.ChannelKind.DINGTALK,
+            userId = "dingtalk:$conversationId:$sender",
+            text = text,
+            messageId = msgId
+        )
+    }
+
+    suspend fun sendText(target: String, text: String) {
+        if (lastWebhook.isBlank() || text.isBlank()) return
+        val body = JSONObject().put("msgtype", "text").put("text", JSONObject().put("content", text))
+        val request = Request.Builder()
+            .url(lastWebhook)
+            .post(body.toString().toRequestBody(JSON))
+            .build()
+        client.newCall(request).await().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("钉钉回复失败 HTTP ${response.code}: ${(response.body?.string() ?: "").take(160)}")
+            }
+        }
+    }
+
+    fun stop() {
+        running = false
+        ws?.close(1000, "bye")
+        ws = null
+        scope?.cancel()
+        scope = null
+        onStatus("stopped", null)
+    }
+
+    private companion object {
+        const val API_HOST = "https://api.dingtalk.com"
+        const val WSS_HOST = "wss://ws.dingtalk.com"
+        val JSON = "application/json; charset=utf-8".toMediaType()
+    }
+}

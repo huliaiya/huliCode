@@ -42,6 +42,12 @@ import com.hulicode.feature.imbridge.data.QqBotChannel
 import com.hulicode.feature.imbridge.data.WeixinChannel
 import com.hulicode.feature.imbridge.data.WecomChannel
 import com.hulicode.feature.imbridge.data.TelegramChannel
+import com.hulicode.feature.imbridge.data.DiscordChannel
+import com.hulicode.feature.imbridge.data.SlackChannel
+import com.hulicode.feature.imbridge.data.DingTalkChannel
+import com.hulicode.feature.imbridge.data.WecomBotChannel
+import com.hulicode.feature.imbridge.data.MatrixChannel
+import org.json.JSONObject
 import com.hulicode.feature.imbridge.domain.WecomCredential
 import com.hulicode.feature.imbridge.data.ImBridgeStore
 import com.hulicode.feature.imbridge.data.attachmentKindFor
@@ -138,6 +144,11 @@ class ImBridgeManager @Inject constructor(
     private val weixinChannels = ConcurrentHashMap<String, WeixinChannel>()
     private val wecomChannels = ConcurrentHashMap<String, WecomChannel>()
     private val telegramChannels = ConcurrentHashMap<String, TelegramChannel>()
+    private val discordChannels = ConcurrentHashMap<String, DiscordChannel>()
+    private val slackChannels = ConcurrentHashMap<String, SlackChannel>()
+    private val dingTalkChannels = ConcurrentHashMap<String, DingTalkChannel>()
+    private val wecomBotChannels = ConcurrentHashMap<String, WecomBotChannel>()
+    private val matrixChannels = ConcurrentHashMap<String, MatrixChannel>()
     private val weixinLogins = ConcurrentHashMap<String, QrFlowState>()
     private val qqBinds = ConcurrentHashMap<String, QrFlowState>()
     private val loginJobs = ConcurrentHashMap<String, Job>()
@@ -210,6 +221,11 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.WEIXIN -> store.loadWeixinCredential(accountId) != null
             ChannelKind.WECOM -> store.loadWecomCredential(accountId) != null
             ChannelKind.TELEGRAM -> store.loadTelegramToken(accountId).isNotBlank()
+            ChannelKind.DISCORD -> store.loadDiscordToken(accountId).isNotBlank()
+            ChannelKind.SLACK -> store.loadSlackTokens(accountId).let { it.first.isNotBlank() && it.second.isNotBlank() }
+            ChannelKind.DINGTALK -> store.loadDingTalk(accountId).let { it.first.isNotBlank() && it.second.isNotBlank() }
+            ChannelKind.WECOMBOT -> store.loadWecomBot(accountId).let { it.first.isNotBlank() && it.second.isNotBlank() }
+            ChannelKind.MATRIX -> store.loadMatrix(accountId).isNotBlank()
             else -> false
         }
         updateRuntime(accountId) { it.copy(hasSecret = hasSecret, hasCredential = hasCredential) }
@@ -276,6 +292,11 @@ class ImBridgeManager @Inject constructor(
                 ChannelKind.WEIXIN -> "微信账号"
                 ChannelKind.WECOM -> "企业微信账号"
                 ChannelKind.TELEGRAM -> "Telegram 账号"
+                ChannelKind.DISCORD -> "Discord 账号"
+                ChannelKind.SLACK -> "Slack 账号"
+                ChannelKind.DINGTALK -> "钉钉账号"
+                ChannelKind.WECOMBOT -> "企业微信机器人账号"
+                ChannelKind.MATRIX -> "Matrix 账号"
             }
             return false to "最多 $MAX_ACCOUNTS_PER_KIND 个$kindName"
         }
@@ -284,6 +305,11 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.WEIXIN -> "wx"
             ChannelKind.WECOM -> "wecom"
             ChannelKind.TELEGRAM -> "tg"
+            ChannelKind.DISCORD -> "dc"
+            ChannelKind.SLACK -> "slack"
+            ChannelKind.DINGTALK -> "dingtalk"
+            ChannelKind.WECOMBOT -> "wecombots"
+            ChannelKind.MATRIX -> "matrix"
         }
         val id = "$prefix-${UUID.randomUUID().toString().take(8)}"
         val label = "${when (kind) {
@@ -291,6 +317,11 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.WEIXIN -> "微信"
             ChannelKind.WECOM -> "企业微信"
             ChannelKind.TELEGRAM -> "Telegram"
+            ChannelKind.DISCORD -> "Discord"
+            ChannelKind.SLACK -> "Slack"
+            ChannelKind.DINGTALK -> "钉钉"
+            ChannelKind.WECOMBOT -> "企业微信机器人"
+            ChannelKind.MATRIX -> "Matrix"
         }} ${count + 1}"
         val account = ChannelAccount(id = id, kind = kind, label = label)
         config = store.saveConfig(current.copy(accounts = current.accounts + account))
@@ -318,6 +349,10 @@ class ImBridgeManager @Inject constructor(
         store.clearWeixinCredential(accountId)
         store.clearWecomCredential(accountId)
         store.saveTelegramToken(accountId, "")
+        store.saveDiscordToken(accountId, "")
+        store.saveSlackTokens(accountId, "", "")
+        store.saveDingTalk(accountId, "", "")
+        store.saveWecomBot(accountId, "", "")
         store.saveQqSecret(accountId, "")
         store.removeBindingsByAccount(accountId)
         config = store.updateConfig { current ->
@@ -401,6 +436,11 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.WEIXIN -> store.clearWeixinCredential(accountId)
             ChannelKind.WECOM -> store.clearWecomCredential(accountId)
             ChannelKind.TELEGRAM -> store.saveTelegramToken(accountId, "")
+            ChannelKind.DISCORD -> store.saveDiscordToken(accountId, "")
+            ChannelKind.SLACK -> store.saveSlackTokens(accountId, "", "")
+            ChannelKind.DINGTALK -> store.saveDingTalk(accountId, "", "")
+            ChannelKind.WECOMBOT -> store.saveWecomBot(accountId, "", "")
+            ChannelKind.MATRIX -> store.saveMatrix(accountId, "", "", "", "")
             ChannelKind.QQ -> store.saveQqSecret(accountId, "")
         }
         config = store.updateConfig { current ->
@@ -428,6 +468,11 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.WEIXIN -> startWeixinAccount(account)
             ChannelKind.WECOM -> startWecomAccount(account)
             ChannelKind.TELEGRAM -> startTelegramAccount(account)
+            ChannelKind.DISCORD -> startDiscordAccount(account)
+            ChannelKind.SLACK -> startSlackAccount(account)
+            ChannelKind.DINGTALK -> startDingTalkAccount(account)
+            ChannelKind.WECOMBOT -> startWecomBotAccount(account)
+            ChannelKind.MATRIX -> startMatrixAccount(account)
         }
     }
 
@@ -508,6 +553,11 @@ class ImBridgeManager @Inject constructor(
         ChannelKind.WEIXIN -> "微信"
         ChannelKind.WECOM -> "企业微信"
         ChannelKind.TELEGRAM -> "Telegram"
+        ChannelKind.DISCORD -> "Discord"
+        ChannelKind.SLACK -> "Slack"
+        ChannelKind.DINGTALK -> "钉钉"
+        ChannelKind.WECOMBOT -> "企业微信机器人"
+        ChannelKind.MATRIX -> "Matrix"
     }
 
     suspend fun saveTelegramToken(accountId: String, token: String): Pair<Boolean, String> {
@@ -539,6 +589,147 @@ class ImBridgeManager @Inject constructor(
         return StartResult(true, "正在连接「${account.label}」")
     }
 
+    suspend fun saveDiscordToken(accountId: String, token: String): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId }
+            ?: return false to "账号不存在"
+        if (account.kind != ChannelKind.DISCORD) return false to "仅 Discord 账号使用 Bot Token"
+        val clean = token.trim()
+        if (clean.isBlank()) return false to "请填写 Bot Token"
+        store.saveDiscordToken(accountId, clean)
+        refreshRuntimeFlags(accountId)
+        publish()
+        val fresh = config.accounts.firstOrNull { it.id == accountId } ?: account
+        accountActionMutex.getOrPut(accountId) { Mutex() }.withLock { startDiscordAccount(fresh) }
+        return true to "Bot Token 已保存"
+    }
+
+    private suspend fun startDiscordAccount(account: ChannelAccount): StartResult {
+        val token = store.loadDiscordToken(account.id)
+        if (token.isBlank()) {
+            updateRuntime(account.id) { it.copy(status = AccountStatus.IDLE, error = "尚未填写 Bot Token") }
+            return StartResult(false, "「${account.label}」还没有填写 Bot Token")
+        }
+        stopAccount(account.id)
+        val channel = DiscordChannel(token, httpClient, { state, detail -> onChannelStatus(account.id, state, detail) }) { message ->
+            launchInbound(account.id, message)
+        }
+        discordChannels[account.id] = channel
+        channel.start()
+        return StartResult(true, "正在连接「${account.label}」")
+    }
+
+    suspend fun saveSlackTokens(accountId: String, appToken: String, botToken: String): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
+        if (account.kind != ChannelKind.SLACK) return false to "仅 Slack 账号使用 App Token / Bot Token"
+        if (appToken.isBlank() || botToken.isBlank()) return false to "请填写 App Token 与 Bot Token"
+        store.saveSlackTokens(accountId, appToken, botToken)
+        refreshRuntimeFlags(accountId)
+        publish()
+        val fresh = config.accounts.firstOrNull { it.id == accountId } ?: account
+        accountActionMutex.getOrPut(accountId) { Mutex() }.withLock { startSlackAccount(fresh) }
+        return true to "Slack 凭据已保存"
+    }
+
+    suspend fun saveDingTalk(accountId: String, clientId: String, clientSecret: String): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
+        if (account.kind != ChannelKind.DINGTALK) return false to "仅钉钉账号使用 ClientID / ClientSecret"
+        if (clientId.isBlank() || clientSecret.isBlank()) return false to "请填写 ClientID 与 ClientSecret"
+        store.saveDingTalk(accountId, clientId, clientSecret)
+        refreshRuntimeFlags(accountId)
+        publish()
+        val fresh = config.accounts.firstOrNull { it.id == accountId } ?: account
+        accountActionMutex.getOrPut(accountId) { Mutex() }.withLock { startDingTalkAccount(fresh) }
+        return true to "钉钉凭据已保存"
+    }
+
+    suspend fun saveWecomBot(accountId: String, botId: String, secret: String): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
+        if (account.kind != ChannelKind.WECOMBOT) return false to "仅企业微信机器人账号使用 BotID / Secret"
+        if (botId.isBlank() || secret.isBlank()) return false to "请填写 BotID 与 Secret"
+        store.saveWecomBot(accountId, botId, secret)
+        refreshRuntimeFlags(accountId)
+        publish()
+        val fresh = config.accounts.firstOrNull { it.id == accountId } ?: account
+        accountActionMutex.getOrPut(accountId) { Mutex() }.withLock { startWecomBotAccount(fresh) }
+        return true to "企业微信机器人凭据已保存"
+    }
+
+    suspend fun saveMatrix(accountId: String, homeserver: String, user: String, password: String, token: String): Pair<Boolean, String> {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
+        if (account.kind != ChannelKind.MATRIX) return false to "仅 Matrix 账号使用 homeserver / 账号 / 密码"
+        if (homeserver.isBlank() || user.isBlank() || password.isBlank()) return false to "请填写 homeserver、用户名与密码"
+        store.saveMatrix(accountId, homeserver, user, password, token)
+        refreshRuntimeFlags(accountId)
+        publish()
+        val fresh = config.accounts.firstOrNull { it.id == accountId } ?: account
+        accountActionMutex.getOrPut(accountId) { Mutex() }.withLock { startMatrixAccount(fresh) }
+        return true to "Matrix 凭据已保存"
+    }
+
+    private suspend fun startSlackAccount(account: ChannelAccount): StartResult {
+        val (appToken, botToken) = store.loadSlackTokens(account.id)
+        if (appToken.isBlank() || botToken.isBlank()) {
+            updateRuntime(account.id) { it.copy(status = AccountStatus.IDLE, error = "尚未填写 Slack App/Bot Token") }
+            return StartResult(false, "「${account.label}」还没有填写 Slack 凭据")
+        }
+        stopAccount(account.id)
+        val channel = SlackChannel(appToken, botToken, httpClient, { state, detail -> onChannelStatus(account.id, state, detail) }) { message ->
+            launchInbound(account.id, message)
+        }
+        slackChannels[account.id] = channel
+        channel.start()
+        return StartResult(true, "正在连接「${account.label}」")
+    }
+
+    private suspend fun startDingTalkAccount(account: ChannelAccount): StartResult {
+        val (clientId, clientSecret) = store.loadDingTalk(account.id)
+        if (clientId.isBlank() || clientSecret.isBlank()) {
+            updateRuntime(account.id) { it.copy(status = AccountStatus.IDLE, error = "尚未填写钉钉 ClientID / ClientSecret") }
+            return StartResult(false, "「${account.label}」还没有填写钉钉凭据")
+        }
+        stopAccount(account.id)
+        val channel = DingTalkChannel(clientId, clientSecret, httpClient, { state, detail -> onChannelStatus(account.id, state, detail) }) { message ->
+            launchInbound(account.id, message)
+        }
+        dingTalkChannels[account.id] = channel
+        channel.start()
+        return StartResult(true, "正在连接「${account.label}」")
+    }
+
+    private suspend fun startWecomBotAccount(account: ChannelAccount): StartResult {
+        val (botId, secret) = store.loadWecomBot(account.id)
+        if (botId.isBlank() || secret.isBlank()) {
+            updateRuntime(account.id) { it.copy(status = AccountStatus.IDLE, error = "尚未填写企业微信机器人 BotID / Secret") }
+            return StartResult(false, "「${account.label}」还没有填写企业微信机器人凭据")
+        }
+        stopAccount(account.id)
+        val channel = WecomBotChannel(botId, secret, httpClient, { state, detail -> onChannelStatus(account.id, state, detail) }) { message ->
+            launchInbound(account.id, message)
+        }
+        wecomBotChannels[account.id] = channel
+        channel.start()
+        return StartResult(true, "正在连接「${account.label}」")
+    }
+
+    private suspend fun startMatrixAccount(account: ChannelAccount): StartResult {
+        val cred = store.loadMatrix(account.id)
+        val (homeserver, user, password, token) = runCatching {
+            val json = JSONObject(cred)
+            json.optString("homeserver") to json.optString("user") to json.optString("password") to json.optString("token")
+        }.getOrDefault("" to "" to "" to "")
+        if (homeserver.isBlank() || user.isBlank() || password.isBlank()) {
+            updateRuntime(account.id) { it.copy(status = AccountStatus.IDLE, error = "尚未填写 Matrix homeserver / 用户名 / 密码") }
+            return StartResult(false, "「${account.label}」还没有填写 Matrix 凭据")
+        }
+        stopAccount(account.id)
+        val channel = MatrixChannel(homeserver, user, password, token, httpClient, { state, detail -> onChannelStatus(account.id, state, detail) }) { message ->
+            launchInbound(account.id, message)
+        }
+        matrixChannels[account.id] = channel
+        channel.start()
+        return StartResult(true, "正在连接「${account.label}」")
+    }
+
     private suspend fun startWeixinAccount(account: ChannelAccount): StartResult {
         val credential = store.loadWeixinCredential(account.id)
         if (credential == null) {
@@ -564,7 +755,7 @@ class ImBridgeManager @Inject constructor(
     }
 
     private fun onChannelStatus(accountId: String, state: String, detail: String?) {
-        val channel = qqChannels[accountId] ?: weixinChannels[accountId] ?: wecomChannels[accountId] ?: telegramChannels[accountId]
+        val channel = qqChannels[accountId] ?: weixinChannels[accountId] ?: wecomChannels[accountId] ?: telegramChannels[accountId] ?: discordChannels[accountId] ?: slackChannels[accountId] ?: dingTalkChannels[accountId] ?: wecomBotChannels[accountId] ?: matrixChannels[accountId]
         val qq = qqChannels[accountId]
         val status = when (state) {
             "connected" -> AccountStatus.CONNECTED
@@ -615,14 +806,19 @@ class ImBridgeManager @Inject constructor(
         weixinChannels.remove(accountId)?.stop()
         wecomChannels.remove(accountId)?.stop()
         telegramChannels.remove(accountId)?.stop()
+        discordChannels.remove(accountId)?.stop()
+        slackChannels.remove(accountId)?.stop()
+        dingTalkChannels.remove(accountId)?.stop()
+        wecomBotChannels.remove(accountId)?.stop()
+        matrixChannels.remove(accountId)?.stop()
     }
 
     // ── 扫码登录 ──────────────────────────────────────────────────────────
 
     suspend fun startLogin(accountId: String): Pair<Boolean, String> {
         val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
-        if (account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM) {
-            return false to "该通道仅支持出站推送；入站消息需配置公网回调地址，本端不支持"
+        if (account.kind == ChannelKind.WECOM) {
+            return false to "企业微信仅支持出站推送；入站消息需配置公网回调地址，本端不支持"
         }
         val flowStore = if (account.kind == ChannelKind.QQ) qqBinds else weixinLogins
         val existing = flowStore[accountId]
@@ -1320,6 +1516,11 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.WEIXIN -> config.replyMode.weixin
             ChannelKind.WECOM -> config.replyMode.wecom
             ChannelKind.TELEGRAM -> config.replyMode.telegram
+            ChannelKind.DISCORD -> config.replyMode.discord
+            ChannelKind.SLACK -> config.replyMode.slack
+            ChannelKind.DINGTALK -> config.replyMode.dingtalk
+            ChannelKind.WECOMBOT -> config.replyMode.wecombots
+            ChannelKind.MATRIX -> config.replyMode.matrix
         }
         return when (mode) {
             ReplyMode.SUMMARY -> replySummary(account, message, sessionId, startCursor)
@@ -1489,12 +1690,14 @@ class ImBridgeManager @Inject constructor(
         text: String,
         isFinal: Boolean
     ): Boolean {
-        if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM) {
-            val channel = weixinChannels[account.id] ?: wecomChannels[account.id] ?: telegramChannels[account.id]
+        if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM || account.kind == ChannelKind.DISCORD || account.kind == ChannelKind.SLACK || account.kind == ChannelKind.DINGTALK || account.kind == ChannelKind.WECOMBOT || account.kind == ChannelKind.MATRIX) {
+            val channel = weixinChannels[account.id] ?: wecomChannels[account.id] ?: telegramChannels[account.id] ?: discordChannels[account.id] ?: slackChannels[account.id] ?: dingTalkChannels[account.id] ?: wecomBotChannels[account.id] ?: matrixChannels[account.id]
                 ?: throw IOException("${account.label} 通道未连接")
             if (channel is WecomChannel) channel.sendText(message.userId, text)
             else if (channel is WeixinChannel) channel.sendText(message.userId, text)
-            else (channel as TelegramChannel).sendText(message.userId, text)
+            else if (channel is TelegramChannel) channel.sendText(message.userId, text)
+            else if (channel is DiscordChannel) channel.sendText(message.userId, text)
+            else (channel as SlackChannel).sendText(message.userId, text)
             return true
         }
         val channel = qqChannels[account.id] ?: throw IOException("${account.label} 通道未连接")
@@ -1528,12 +1731,15 @@ class ImBridgeManager @Inject constructor(
     ) {
         val plain = toPlainText(text)
         if (plain.isBlank()) return
-        if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM) {
-            val channel = weixinChannels[account.id] ?: wecomChannels[account.id] ?: telegramChannels[account.id]
+        if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM || account.kind == ChannelKind.DISCORD || account.kind == ChannelKind.SLACK || account.kind == ChannelKind.DINGTALK || account.kind == ChannelKind.WECOMBOT || account.kind == ChannelKind.MATRIX) {
+            val channel = weixinChannels[account.id] ?: wecomChannels[account.id] ?: telegramChannels[account.id] ?: discordChannels[account.id] ?: slackChannels[account.id] ?: dingTalkChannels[account.id] ?: wecomBotChannels[account.id] ?: matrixChannels[account.id]
                 ?: throw IOException("${account.label} 通道未连接")
             if (channel is WecomChannel) channel.sendText(message.userId, plain)
             else if (channel is WeixinChannel) channel.sendText(message.userId, plain)
-            else (channel as TelegramChannel).sendText(message.userId, plain)
+            else if (channel is TelegramChannel) channel.sendText(message.userId, plain)
+            else if (channel is DiscordChannel) channel.sendText(message.userId, plain)
+            else if (channel is SlackChannel) channel.sendText(message.userId, plain)
+            else (channel as DingTalkChannel).sendText(message.userId, plain)
             return
         }
         val channel = qqChannels[account.id] ?: throw IOException("${account.label} 通道未连接")
@@ -1961,6 +2167,11 @@ class ImBridgeManager @Inject constructor(
                         ChannelKind.WEIXIN -> config.replyMode.weixin
                         ChannelKind.WECOM -> config.replyMode.wecom
                         ChannelKind.TELEGRAM -> config.replyMode.telegram
+                        ChannelKind.DISCORD -> config.replyMode.discord
+                        ChannelKind.SLACK -> config.replyMode.slack
+                        ChannelKind.DINGTALK -> config.replyMode.dingtalk
+                        ChannelKind.WECOMBOT -> config.replyMode.wecombots
+                        ChannelKind.MATRIX -> config.replyMode.matrix
                     }
                     sendPlain(account, message, "当前回复模式：${current.name.lowercase()}\n用 /mode complete、/mode stream 或 /mode summary 切换。")
                     return true
@@ -1981,6 +2192,11 @@ class ImBridgeManager @Inject constructor(
                         ChannelKind.WEIXIN -> current.replyMode.copy(weixin = next)
                         ChannelKind.WECOM -> current.replyMode.copy(wecom = next)
                         ChannelKind.TELEGRAM -> current.replyMode.copy(telegram = next)
+                        ChannelKind.DISCORD -> current.replyMode.copy(discord = next)
+                        ChannelKind.SLACK -> current.replyMode.copy(slack = next)
+                        ChannelKind.DINGTALK -> current.replyMode.copy(dingtalk = next)
+                        ChannelKind.WECOMBOT -> current.replyMode.copy(wecombots = next)
+                        ChannelKind.MATRIX -> current.replyMode.copy(matrix = next)
                     }
                     current.copy(replyMode = modes)
                 }
@@ -2118,6 +2334,9 @@ class ImBridgeManager @Inject constructor(
                 channel.sendMedia(message.userId, name, bytes, kind)
             } else if (account.kind == ChannelKind.TELEGRAM) {
                 val channel = telegramChannels[account.id] ?: return false to "Telegram 通道未连接"
+                channel.sendMedia(message.userId, name, bytes, kind)
+            } else if (account.kind == ChannelKind.DISCORD) {
+                val channel = discordChannels[account.id] ?: return false to "Discord 通道未连接"
                 channel.sendMedia(message.userId, name, bytes, kind)
             } else {
                 val channel = qqChannels[account.id] ?: return false to "通道未连接"
@@ -2296,6 +2515,16 @@ class ImBridgeManager @Inject constructor(
                 ?: throw IOException("${account.label} 通道未连接，请检查企业微信凭据")
             ChannelKind.TELEGRAM -> telegramChannels[account.id]?.sendText(userId, plain)
                 ?: throw IOException("${account.label} 通道未连接")
+            ChannelKind.DISCORD -> discordChannels[account.id]?.sendText(userId, plain)
+                ?: throw IOException("${account.label} 通道未连接")
+            ChannelKind.SLACK -> slackChannels[account.id]?.sendText(userId, plain)
+                ?: throw IOException("${account.label} 通道未连接")
+            ChannelKind.DINGTALK -> dingTalkChannels[account.id]?.sendText(userId, plain)
+                ?: throw IOException("${account.label} 通道未连接，请检查钉钉 ClientID/Secret")
+            ChannelKind.WECOMBOT -> wecomBotChannels[account.id]?.sendText(userId, plain)
+                ?: throw IOException("${account.label} 通道未连接")
+            ChannelKind.MATRIX -> matrixChannels[account.id]?.sendText(userId, plain)
+                ?: throw IOException("${account.label} 通道未连接")
         }
     }
 
@@ -2315,6 +2544,11 @@ class ImBridgeManager @Inject constructor(
                     ChannelKind.WEIXIN -> weixinChannels[account.id]?.isConnected() == true
                     ChannelKind.WECOM -> wecomChannels[account.id]?.isConnected() == true
                     ChannelKind.TELEGRAM -> telegramChannels[account.id]?.isConnected() == true
+                    ChannelKind.DISCORD -> discordChannels[account.id]?.isConnected() == true
+                    ChannelKind.SLACK -> slackChannels[account.id]?.isConnected() == true
+                    ChannelKind.DINGTALK -> dingTalkChannels[account.id]?.isConnected() == true
+                    ChannelKind.WECOMBOT -> wecomBotChannels[account.id]?.isConnected() == true
+                    ChannelKind.MATRIX -> matrixChannels[account.id]?.isConnected() == true
                 }
                 lines += "- ${account.label}（${kindDisplayName(account.kind)}）：" +
                     "${if (connected) "已连接" else runtime.status.name.lowercase()}，" +
@@ -2348,6 +2582,11 @@ class ImBridgeManager @Inject constructor(
                     ChannelKind.WEIXIN -> weixinChannels[account.id]?.isConnected() == true
                     ChannelKind.WECOM -> wecomChannels[account.id]?.isConnected() == true
                     ChannelKind.TELEGRAM -> telegramChannels[account.id]?.isConnected() == true
+                    ChannelKind.DISCORD -> discordChannels[account.id]?.isConnected() == true
+                    ChannelKind.SLACK -> slackChannels[account.id]?.isConnected() == true
+                    ChannelKind.DINGTALK -> dingTalkChannels[account.id]?.isConnected() == true
+                    ChannelKind.WECOMBOT -> wecomBotChannels[account.id]?.isConnected() == true
+                    ChannelKind.MATRIX -> matrixChannels[account.id]?.isConnected() == true
                 }
                 if (!connected) continue
                 found = account to parsed.userId
@@ -2382,6 +2621,11 @@ class ImBridgeManager @Inject constructor(
                 ChannelKind.WEIXIN -> current.replyMode.copy(weixin = mode)
                 ChannelKind.WECOM -> current.replyMode.copy(wecom = mode)
                 ChannelKind.TELEGRAM -> current.replyMode.copy(telegram = mode)
+                ChannelKind.DISCORD -> current.replyMode.copy(discord = mode)
+                ChannelKind.SLACK -> current.replyMode.copy(slack = mode)
+                ChannelKind.DINGTALK -> current.replyMode.copy(dingtalk = mode)
+                ChannelKind.WECOMBOT -> current.replyMode.copy(wecombots = mode)
+                ChannelKind.MATRIX -> current.replyMode.copy(matrix = mode)
             }
             current.copy(replyMode = next)
         }

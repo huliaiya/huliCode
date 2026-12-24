@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.json.JSONObject
 
 /** 原生 QQ / 微信桥接的配置、绑定与加密凭据存储（SharedPreferences + KeystoreCipher）。 */
 @Singleton
@@ -152,6 +153,75 @@ class ImBridgeStore @Inject constructor(
         locked {
             if (token.isBlank()) prefs.edit().remove("tg_token:$accountId").apply()
             else prefs.edit().putString("tg_token:$accountId", KeystoreCipher.encryptString(token)).apply()
+        }
+    }
+
+    suspend fun loadDiscordToken(accountId: String): String = locked {
+        val stored = prefs.getString("dc_token:$accountId", null) ?: return@locked ""
+        KeystoreCipher.decryptString(stored)
+    }
+
+    suspend fun saveDiscordToken(accountId: String, token: String) {
+        locked {
+            if (token.isBlank()) prefs.edit().remove("dc_token:$accountId").apply()
+            else prefs.edit().putString("dc_token:$accountId", KeystoreCipher.encryptString(token)).apply()
+        }
+    }
+
+    suspend fun loadSlackTokens(accountId: String): Pair<String, String> = locked {
+        val app = prefs.getString("slack_app:$accountId", null)?.let { KeystoreCipher.decryptString(it) }.orEmpty()
+        val bot = prefs.getString("slack_bot:$accountId", null)?.let { KeystoreCipher.decryptString(it) }.orEmpty()
+        app to bot
+    }
+
+    suspend fun saveSlackTokens(accountId: String, appToken: String, botToken: String) {
+        locked {
+            prefs.edit()
+                .remove("slack_app:$accountId")
+                .remove("slack_bot:$accountId")
+                .apply()
+            if (appToken.isNotBlank()) prefs.edit().putString("slack_app:$accountId", KeystoreCipher.encryptString(appToken)).apply()
+            if (botToken.isNotBlank()) prefs.edit().putString("slack_bot:$accountId", KeystoreCipher.encryptString(botToken)).apply()
+        }
+    }
+
+    suspend fun loadDingTalk(accountId: String): Pair<String, String> = locked {
+        val id = prefs.getString("dt_id:$accountId", null)?.let { KeystoreCipher.decryptString(it) }.orEmpty()
+        val secret = prefs.getString("dt_secret:$accountId", null)?.let { KeystoreCipher.decryptString(it) }.orEmpty()
+        id to secret
+    }
+
+    suspend fun saveDingTalk(accountId: String, clientId: String, clientSecret: String) {
+        locked {
+            prefs.edit().remove("dt_id:$accountId").remove("dt_secret:$accountId").apply()
+            if (clientId.isNotBlank()) prefs.edit().putString("dt_id:$accountId", KeystoreCipher.encryptString(clientId)).apply()
+            if (clientSecret.isNotBlank()) prefs.edit().putString("dt_secret:$accountId", KeystoreCipher.encryptString(clientSecret)).apply()
+        }
+    }
+
+    suspend fun loadWecomBot(accountId: String): Pair<String, String> = locked {
+        val id = prefs.getString("wb_id:$accountId", null)?.let { KeystoreCipher.decryptString(it) }.orEmpty()
+        val secret = prefs.getString("wb_secret:$accountId", null)?.let { KeystoreCipher.decryptString(it) }.orEmpty()
+        id to secret
+    }
+
+    suspend fun saveWecomBot(accountId: String, botId: String, secret: String) {
+        locked {
+            prefs.edit().remove("wb_id:$accountId").remove("wb_secret:$accountId").apply()
+            if (botId.isNotBlank()) prefs.edit().putString("wb_id:$accountId", KeystoreCipher.encryptString(botId)).apply()
+            if (secret.isNotBlank()) prefs.edit().putString("wb_secret:$accountId", KeystoreCipher.encryptString(secret)).apply()
+        }
+    }
+
+    suspend fun loadMatrix(accountId: String): String = locked {
+        val stored = prefs.getString("mx_cred:$accountId", null) ?: return@locked ""
+        KeystoreCipher.decryptString(stored)
+    }
+
+    suspend fun saveMatrix(accountId: String, homeserver: String, user: String, password: String, token: String) {
+        locked {
+            val json = JSONObject().put("homeserver", homeserver).put("user", user).put("password", password).put("token", token).toString()
+            prefs.edit().putString("mx_cred:$accountId", KeystoreCipher.encryptString(json)).apply()
         }
     }
 
