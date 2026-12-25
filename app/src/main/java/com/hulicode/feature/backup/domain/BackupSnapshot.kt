@@ -13,8 +13,8 @@ const val BACKUP_FORMAT_VERSION: Int = 2
 /**
  * 单个模型的完整参数快照，键为「提供商ID:模型名」。
  *
- * 模型参数实际存放在 [com.hulicode.feature.settings.data.local.CustomModelMetadataStore]
- * （cacheDir 下的 custom-model-metadata.json，系统清理缓存即丢失）与供应商的 `models` 列表里；
+ * 模型参数实际存放在设置模块的自定义模型元数据存储（cacheDir 下的
+ * custom-model-metadata.json，系统清理缓存即丢失）与供应商的 `models` 列表里；
  * 备份必须把它连同模型名、窗口、单价、能力开关、思考档位、采样参数一起带走，否则换机后自定义单价/能力会归零。
  */
 @Serializable
