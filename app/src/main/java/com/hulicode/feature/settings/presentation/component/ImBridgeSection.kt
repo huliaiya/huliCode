@@ -1,7 +1,5 @@
 package com.hulicode.feature.settings.presentation.component
 
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-
 import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.foundation.Image
@@ -22,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -512,6 +511,7 @@ private fun AccountCard(
 }
 
 /** 统一的通道选择底部面板：11 种通道单列列表。 */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChannelPickerSheet(
     onDismiss: () -> Unit,
@@ -542,6 +542,7 @@ private fun ChannelPickerSheet(
 }
 
 /** 账号管理面板：连接/凭据/会话/登录/改名/登出/删除全部保留。 */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AccountManageSheet(
     item: AccountView,
@@ -678,6 +679,7 @@ private fun AccountManageSheet(
 }
 
 /** 回复方式统一面板：每个已接入通道一行，点击循环切换。 */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReplyModesSheet(
     snapshot: ImBridgeSnapshot,
