@@ -686,8 +686,7 @@ private const val REASONING_FOLLOW_TOLERANCE_PX = 2
 internal fun newReasoningScrollState(): LazyListState = LazyListState()
 
 /**
- * 思考过程折叠行：左对齐、浅色弱化，与正式回复区分。默认展开态由 [defaultExpanded] 决定
- * （「偏好设置 → 思考自动展开」），点这一行随时展开/收起。
+ * 思考过程折叠行：左对齐、浅色弱化，与正式回复区分。点这一行随时展开/收起。
  *
  * 展开态与其他正文一样可长按选中复制（外层 [SelectionContainer] 统一负责选区）；
  * 内容仍用懒渲染，超长思考不会因展开而一次性组合全部块。
@@ -712,36 +711,12 @@ internal fun ReasoningBubble(
     sessionKey: String? = null,
     /** 思考仍在进行中：折叠行的预览取最后一行（跟着滚动），见上方 KDoc。 */
     live: Boolean = false,
-    /** 展开态的外部覆盖（宿主持久化，见 [ChatExpansionState.reasoningExpansionOverrides]）；null = 用内部状态。 */
-    expandedOverride: Boolean? = null,
-    /** 没有外部覆盖时的初始展开态，取自「思考自动展开」偏好。 */
-    defaultExpanded: Boolean = false,
-    /** 「思考完成自动收回」：观察到 live 从 true 变 false 时收起一次；已收起后用户手动展开不再干预。 */
-    collapseWhenDone: Boolean = false,
-    /** 手动展开/收起时回传新状态，由上层持久化。 */
-    onExpandedChange: ((Boolean) -> Unit)? = null,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
     scrollState: LazyListState = rememberLazyListState(),
     streamingCacheKey: String? = null,
 ) {
-    // 展开态由「思考自动展开」偏好与用户手动覆盖决定；工具执行期间思考已定稿（live=false），
-    // 不能因 live 变 false 强制收起，否则用户看不到本次调用工具的依据。
-    var localExpanded by remember { mutableStateOf(defaultExpanded) }
-    val expanded = expandedOverride ?: localExpanded
-    val toggleExpanded: (Boolean) -> Unit = { next ->
-        if (onExpandedChange != null) onExpandedChange(next) else localExpanded = next
-    }
-    // 完成自动收回：只在真正观察到 live→false 的转换时收起一次（刚出现的已定稿思考不收，
-    // 否则会覆盖「思考自动展开」偏好）；随后用户手动展开优先。
-    var previousLive by remember { mutableStateOf<Boolean?>(null) }
-    var autoCollapsed by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(live, collapseWhenDone) {
-        if (collapseWhenDone && previousLive == true && !live && !autoCollapsed) {
-            autoCollapsed = true
-            toggleExpanded(false)
-        }
-        previousLive = live
-    }
-    val latestToggleExpanded by rememberUpdatedState(toggleExpanded)
+    val latestToggleExpanded by rememberUpdatedState(onExpandedChange)
     // 思考流式输出时内层窗口贴底跟随；用户手动上滑查看前文后暂停，滑回底部自动恢复。
     var followLive by remember(scrollState) { mutableStateOf(true) }
     // 「已贴底」判据与聊天主列表的 isAtBottom 一致：末项底部停在视口底（容差内）。
@@ -844,7 +819,7 @@ internal fun ReasoningBubble(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 28.dp)
-                .clickable { toggleExpanded(!expanded) },
+                .clickable { onExpandedChange(!expanded) },
             verticalAlignment = Alignment.CenterVertically
         ) {
             ThinkingGlyph(tint = Brand.IconGray, iconSize = 16.dp)

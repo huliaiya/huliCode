@@ -172,6 +172,7 @@ internal class RunStreamState(
             "input_budget_exceeded" -> context.getString(R.string.agent_input_budget_exceeded)
             // 工作流侧 error 已置空：这里直接返回本地化文案，无 detail 可追加。
             "ITERATION_LIMIT" -> context.getString(R.string.agent_iteration_limit)
+            "CONVERSATION_BLOCKED" -> context.getString(R.string.agent_conversation_blocked)
             "PLUGIN_ATTACHMENTS_UNSUPPORTED" -> context.getString(R.string.chat_attachment_workflow_unsupported)
             "ATTACHMENT_TOO_LARGE", "ATTACHMENT_TOO_MANY", "ATTACHMENT_EMPTY",
             "ATTACHMENT_UNAVAILABLE", "ATTACHMENT_INVALID", "ATTACHMENT_BUSY", "ATTACHMENT_IO_ERROR" ->

@@ -28,6 +28,8 @@ class EnrichedHttpException(
  * 注意：errorBody 只能读一次，调用后即被消费。
  */
 fun Throwable.enrichWithHttpErrorBody(): Throwable {
+    // 明确拒绝继续会话时，不能让下游通过 message、cause 或错误体回显上游原文。
+    if (isConversationBlocked(this)) return ConversationBlockedException()
     if (this !is HttpException) return this
     val raw = extractRawErrorBody()
     val detail = extractHttpErrorDetail(raw)

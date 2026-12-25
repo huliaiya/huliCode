@@ -13,6 +13,7 @@ import com.hulicode.feature.agent.domain.provider.AIResponse
 import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
 import com.hulicode.feature.agent.domain.provider.ThinkingSignatureInvalidException
 import com.hulicode.feature.agent.domain.provider.isBadRequestError
+import com.hulicode.feature.agent.domain.provider.isConversationBlocked
 import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowError
 import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowText
 import com.hulicode.feature.agent.domain.provider.isContextOverflowError
@@ -473,7 +474,12 @@ class LlmRequestPipeline @Inject constructor(
                         messageId = responseMessageId
                     ))
                 }
-                nextAction = AgentAction.LlmError("LLM 调用失败: ${error.message}")
+                nextAction = if (isConversationBlocked(error)) {
+                    // 上游明确拒绝继续本会话：不再走任何恢复重发，错误文案由 reasonCode 本地化，不回显原文。
+                    AgentAction.LlmError("", "CONVERSATION_BLOCKED")
+                } else {
+                    AgentAction.LlmError("LLM 调用失败: ${error.message}")
+                }
                 callError = error.message ?: error.javaClass.simpleName
             }
         } finally {

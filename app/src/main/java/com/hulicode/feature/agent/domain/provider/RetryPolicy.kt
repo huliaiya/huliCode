@@ -240,11 +240,12 @@ private val NON_RETRYABLE_STREAM_CODES = setOf(
 )
 
 /**
- * 对话请求重试判定：除取消、上下文超限（交给上层压缩恢复）与 thinking 签名错误（交给上层清理后重发）外，
- * 所有错误码都按用户配置的重试次数重试，不再只限于网络错误。
+ * 对话请求重试判定：会话被拦截、请求取消或触发本地体积保护时停止重试。
+ * 上下文超限和 thinking 签名错误交给上层恢复，其余错误按用户配置的次数重试。
  */
 fun isRetriableConversationError(t: Throwable): Boolean {
     if (t is CancellationException) return false
+    if (isConversationBlocked(t)) return false
     if (isContextOverflowError(t)) return false
     if (t is ThinkingSignatureInvalidException) return false
     if (t is StreamApiException && t.code?.lowercase() in NON_RETRYABLE_LOCAL_SIZE_CODES) return false

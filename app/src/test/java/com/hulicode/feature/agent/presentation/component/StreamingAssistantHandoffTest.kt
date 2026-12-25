@@ -19,6 +19,20 @@ class StreamingAssistantHandoffTest {
     ))
 
     @Test
+    fun visibleTextOrSettlingEndsReasoningEvenBeforeTheRunFinishes() {
+        val expansion = ReasoningExpansion(true, true, emptyMap())
+        fun expanded(message: StreamingAssistantMessage) =
+            expansion.isExpanded(message.messageId, message.isReasoningLive)
+
+        assertTrue(expanded(stream))
+        assertTrue(expanded(stream.copy(content = " \n\u200B\u3164")))
+        assertFalse(expanded(stream.copy(content = "answer")))
+        assertFalse(expanded(stream.copy(reasoningEndMs = 123L)))
+        assertFalse(expanded(stream.copy(settled = true)))
+        assertFalse(expansion.isExpanded(stream.messageId))
+    }
+
+    @Test
     fun finalSnapshotRemainsUntilItsMessageIsInTheRenderedList() {
         val settled = stream.copy(content = "checking", settled = true)
         val pending = reconcileStreamingAssistants(listOf(stream), settled, listOf(user), "s1")

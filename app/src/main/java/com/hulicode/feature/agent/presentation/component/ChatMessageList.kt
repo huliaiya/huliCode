@@ -50,6 +50,9 @@ internal fun shouldShowToolPreparation(
     awaitingUserInput: Boolean,
 ): Boolean = preparingTool != null && isBusy && !isCompacting && !awaitingUserInput
 
+internal val StreamingAssistantMessage.isReasoningLive: Boolean
+    get() = !settled && reasoningEndMs == null && !content.hasVisibleContent()
+
 internal fun reconcileStreamingAssistants(
     previous: List<StreamingAssistantMessage>,
     current: StreamingAssistantMessage?,
@@ -308,8 +311,7 @@ internal fun rememberStreamingTail(
     // 避免思考还没打完、正文已开始导致两者叠着慢慢打。
     val typewriterReasoningText = rememberTypewriterStreamingText(
         text = displayStreamingReasoning ?: "",
-        active = lastStreamingAssistant?.settled == false &&
-            lastStreamingAssistant.reasoningEndMs == null && displayStreamingText.isNullOrEmpty(),
+        active = lastStreamingAssistant?.isReasoningLive == true,
         sessionKey = lastStreamingAssistant?.messageId,
     ).text
     return StreamingTailState(
@@ -436,8 +438,6 @@ internal fun LazyListScope.chatMessageItems(
     streaming: StreamingTailState,
     markdownCache: MarkdownRenderCache,
     expansion: ChatExpansionState,
-    autoExpandReasoning: Boolean,
-    autoCollapseReasoningDone: Boolean,
     preparingTool: String?,
     scrollFollow: ChatScrollFollowState,
     tail: ChatTailState
@@ -448,10 +448,7 @@ internal fun LazyListScope.chatMessageItems(
     for (assistant in streaming.assistants) {
         if (assistant.reasoning.hasVisibleContent()) {
             item(key = "${assistant.messageId}#reasoning", contentType = REASONING_CONTENT_TYPE) {
-                // 工具准备期间思考仍算 live：声明工具后思考可能继续到达，且用户需要看到
-                // 调用工具前的思考内容；正文一开始输出才真正结束思考。
-                val reasoningLive = !assistant.settled && assistant.reasoningEndMs == null &&
-                    assistant.content.isEmpty()
+                val reasoningLive = assistant.isReasoningLive
                 ReasoningBubble(
                     text = if (assistant == streaming.last) streaming.typewriterReasoningText else assistant.reasoning,
                     cache = markdownCache,
@@ -464,9 +461,7 @@ internal fun LazyListScope.chatMessageItems(
                     streamingCacheKey = "${assistant.messageId}:reasoning",
                     sessionKey = assistant.messageId,
                     live = reasoningLive,
-                    collapseWhenDone = autoCollapseReasoningDone,
-                    expandedOverride = expansion.reasoningExpansionOverrides[assistant.messageId],
-                    defaultExpanded = autoExpandReasoning,
+                    expanded = chatItemHost.reasoningExpansion.isExpanded(assistant.messageId, reasoningLive),
                     onExpandedChange = { expanded ->
                         expansion.setReasoningExpanded(assistant.messageId, expanded)
                         scrollFollow.onToolItemToggled()

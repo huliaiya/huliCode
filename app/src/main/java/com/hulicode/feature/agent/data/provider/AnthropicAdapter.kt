@@ -456,6 +456,9 @@ class AnthropicAdapter @Inject constructor(
                                     }
                                 }
                             }
+                        } catch (e: StreamApiException) {
+                            // error 事件要中止整条流并交给重试分类器，不能当解析噪音跳过。
+                            throw e
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {

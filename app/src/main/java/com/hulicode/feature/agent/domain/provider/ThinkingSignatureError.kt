@@ -41,10 +41,11 @@ internal fun thinkingSignatureError(
 }
 
 /**
- * 任意 400/无效请求错误识别（跨模型回传旧快照是最常见根因）。
+ * 可尝试历史恢复的 400/无效请求错误识别（跨模型回传旧快照是最常见根因）。
  * 覆盖 StreamApiException 的结构化 code、HttpException 状态码与常见错误文案。
  */
 internal fun isBadRequestError(error: Throwable): Boolean {
+    if (isConversationBlocked(error)) return false
     var current: Throwable? = error
     var depth = 0
     while (current != null && depth < 6) {

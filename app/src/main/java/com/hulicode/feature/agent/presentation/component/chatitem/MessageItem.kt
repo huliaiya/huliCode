@@ -72,8 +72,7 @@ internal fun MessageItem(state: MessageItemState) {
         toolExpandedOverride = host.toolOverrides[message.id],
         onToolExpandedChange = { isExpanded -> host.expansion.setToolExpanded(message.id, isExpanded) },
         onToolToggle = host.onToolItemToggled,
-        reasoningExpandedOverride = host.reasoningOverrides[message.id],
-        reasoningDefaultExpanded = host.autoExpandReasoning && !host.autoCollapseReasoningDone,
+        reasoningExpanded = host.reasoningExpansion.isExpanded(message.id),
         onReasoningExpandedChange = {
             host.expansion.setReasoningExpanded(message.id, it)
             host.onToolItemToggled()

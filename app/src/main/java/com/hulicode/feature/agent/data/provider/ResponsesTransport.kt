@@ -17,6 +17,7 @@ import com.hulicode.feature.agent.domain.provider.errorMessageText
 import com.hulicode.feature.agent.domain.provider.errorTypeText
 import com.hulicode.feature.agent.domain.provider.launchStreamIdleWatchdog
 import com.hulicode.feature.agent.domain.provider.retryDelayMillis
+import com.hulicode.feature.agent.domain.provider.isConversationBlocked
 import com.hulicode.feature.agent.domain.provider.isRetriableConversationError
 import com.hulicode.feature.agent.domain.provider.retryStaircase
 import com.hulicode.feature.agent.domain.provider.streamWithStaircaseRetry
@@ -420,6 +421,7 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
             val delta = try {
                 accumulator.accept(event)
             } catch (e: StreamApiException) {
+                if (isConversationBlocked(e)) throw e
                 if (e.code == "websocket_connection_limit_reached" && !contentReceived) {
                     responsesSocket?.close()
                     val replacement = openResponsesSocket(adapter, triedKeys).also { responsesSocket = it }

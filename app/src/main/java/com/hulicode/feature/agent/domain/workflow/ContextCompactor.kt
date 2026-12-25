@@ -11,6 +11,7 @@ import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
 import com.hulicode.feature.agent.domain.prompt.SystemPromptProvider
 import com.hulicode.feature.agent.domain.provider.AIProvider
 import com.hulicode.feature.agent.domain.provider.AIResponse
+import com.hulicode.feature.agent.domain.provider.isConversationBlocked
 import com.hulicode.feature.agent.domain.provider.ModelMetadataSource
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.repository.LlmCallRecordRepository
@@ -751,6 +752,8 @@ class ContextCompactor @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // 会话被上游拦截时不再做保守重试/备用模型重发，直接交给外层转本地兜底摘要。
+                if (isConversationBlocked(e)) throw e
                 lastError = e
                 FileLogger.w(
                     TAG,

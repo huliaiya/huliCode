@@ -229,10 +229,8 @@ internal fun AgentMessageItem(
     toolExpandedOverride: Boolean? = null,
     /** 工具行手动展开/收起时回传新状态，由上层持久化。 */
     onToolExpandedChange: ((Boolean) -> Unit)? = null,
-    reasoningExpandedOverride: Boolean? = null,
-    /** 思考卡片没有手动展开/收起记录的初始展开态，取自「思考自动展开」偏好。 */
-    reasoningDefaultExpanded: Boolean = false,
-    onReasoningExpandedChange: ((Boolean) -> Unit)? = null,
+    reasoningExpanded: Boolean,
+    onReasoningExpandedChange: (Boolean) -> Unit,
     /** 本 item 内容的外层内边距：工具调用分组展开时由 [AIChatPanel] 传入缩进，用于区分层级。 */
     contentPadding: PaddingValues = PaddingValues(0.dp),
     /** 本轮任务总耗时（ms）：仅轮末助手消息非空，见 [computeTaskDurations]。 */
@@ -331,13 +329,11 @@ internal fun AgentMessageItem(
         verticalArrangement = Arrangement.spacedBy(Spacing.xs)
     ) {
         if (hasReasoning && isChunkHeader && reasoningVisible) {
-            // 思考默认收起：折叠行只占一行（显示思考的第一行），要看全文手动点开
             ReasoningBubble(
                 text = message.reasoning.orEmpty(),
                 cache = markdownCache,
                 durationMs = reasoningDurationMs,
-                expandedOverride = reasoningExpandedOverride,
-                defaultExpanded = reasoningDefaultExpanded,
+                expanded = reasoningExpanded,
                 onExpandedChange = onReasoningExpandedChange
             )
         }

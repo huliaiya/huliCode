@@ -19,9 +19,7 @@ internal fun ReasoningItem(state: ReasoningItemState) {
         text = message.reasoning.orEmpty(),
         cache = host.markdownCache,
         durationMs = host.reasoningDurations[message.id],
-        expandedOverride = host.reasoningOverrides[message.id],
-        // 已结束的思考：开启「完成自动收回」时默认收起
-        defaultExpanded = host.autoExpandReasoning && !host.autoCollapseReasoningDone,
+        expanded = host.reasoningExpansion.isExpanded(message.id),
         onExpandedChange = {
             host.expansion.setReasoningExpanded(message.id, it)
             host.onToolItemToggled()

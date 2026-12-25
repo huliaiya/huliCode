@@ -91,7 +91,6 @@ fun AIChatPanel(
     // 同时给下面的 remember 一个可比较的 key。
     val toolGroupOverrideSnapshot = chatExpansion.toolExpansionOverrides.toMap()
     val turnOverrideSnapshot = chatExpansion.turnExpansionOverrides.toMap()
-    val reasoningOverrideSnapshot = chatExpansion.reasoningExpansionOverrides.toMap()
     val items = rememberChatRenderItems(
         messages = state.session.messages.messages,
         messagesReady = state.session.messagesReady,
@@ -187,11 +186,12 @@ fun AIChatPanel(
         taskDurations = meta.taskDurations,
         turnUsages = meta.turnUsages,
         reasoningDurations = chatExpansion.reasoningDurations,
-        reasoningOverrides = reasoningOverrideSnapshot,
+        reasoningExpansion = ReasoningExpansion(
+            autoExpand = state.session.autoExpandReasoning,
+            collapseWhenDone = state.session.autoCollapseReasoningDone,
+            overrides = chatExpansion.reasoningExpansionOverrides.toMap(),
+        ),
         toolOverrides = toolGroupOverrideSnapshot,
-        autoExpandReasoning = state.session.autoExpandReasoning,
-        // 「完成自动收回」只在整轮结束后生效：工具执行期间思考保持可见。
-        autoCollapseReasoningDone = state.session.autoCollapseReasoningDone && !state.run.isBusy,
         runningTool = state.run.runningTool,
         runningToolIds = runningToolIds,
         actionableMessageIds = meta.actionableMessageIds,
@@ -334,8 +334,6 @@ fun AIChatPanel(
                                         streaming = streaming,
                                         markdownCache = markdownCache,
                                         expansion = chatExpansion,
-                                        autoExpandReasoning = state.session.autoExpandReasoning,
-                                        autoCollapseReasoningDone = state.session.autoCollapseReasoningDone && !state.run.isBusy,
                                         preparingTool = state.run.preparingTool,
                                         scrollFollow = scrollFollow,
                                         tail = tail
