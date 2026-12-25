@@ -4,10 +4,17 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hulicode.feature.backup.data.AutoBackupScheduler
 import com.hulicode.feature.backup.data.BackupTargetRepository
+import com.hulicode.feature.backup.data.AutoBackupSettingsRepository
+import com.hulicode.feature.backup.domain.AutoBackupFrequency
+import com.hulicode.feature.backup.domain.AutoBackupSettings
 import com.hulicode.feature.backup.domain.BackupDecryptionException
 import com.hulicode.feature.backup.domain.BackupManager
 import com.hulicode.feature.backup.domain.BackupOptions
+import com.hulicode.feature.backup.domain.ConflictPolicy
+import com.hulicode.feature.backup.domain.ImportPreview
+import com.hulicode.feature.backup.domain.RestoreCategory
 import com.hulicode.feature.backup.domain.RestoreStats
 import com.hulicode.feature.backup.domain.SessionImportPreview
 import com.hulicode.feature.backup.domain.SessionImportResult
@@ -51,6 +58,15 @@ sealed class BackupState {
     data class WorkspaceSelection(
         val workspaces: List<WorkspaceBackupMeta>
     ) : BackupState()
+    /**
+     * 还原预览完成，等待勾选类别与冲突策略。
+     * [selectedCategories] 默认勾选备份中存在的全部类别；[conflictPolicy] 由用户选择覆盖或合并。
+     */
+    data class RestorePreview(
+        val preview: ImportPreview,
+        val selectedCategories: Set<RestoreCategory>,
+        var conflictPolicy: ConflictPolicy
+    ) : BackupState()
     data class Error(val message: String) : BackupState()
 }
 
@@ -77,7 +93,8 @@ private sealed interface ImportSource {
 class BackupViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val backupManager: BackupManager,
-    private val targetRepository: BackupTargetRepository
+    private val targetRepository: BackupTargetRepository,
+    private val autoBackupSettingsRepository: AutoBackupSettingsRepository
 ) : ViewModel() {
 
     private val _state = MutableStateFlow<BackupState>(BackupState.Idle)
@@ -147,6 +164,11 @@ class BackupViewModel @Inject constructor(
             .putBoolean(KEY_PERMISSION_RULES, options.permissionRules)
             .putBoolean(KEY_APP_SETTINGS, options.appSettings)
             .putBoolean(KEY_WORKSPACE_FILES, options.workspaceFiles)
+            .putBoolean(KEY_SKILLS, options.skills)
+            .putBoolean(KEY_PROMPTS, options.prompts)
+            .putBoolean(KEY_PLUGINS, options.plugins)
+            .putBoolean(KEY_MODEL_PARAMETERS, options.modelParameters)
+            .putBoolean(KEY_INCLUDE_SECRETS, options.includeSecrets)
             .apply()
     }
 
@@ -157,11 +179,20 @@ class BackupViewModel @Inject constructor(
         mcpServers = prefs.getBoolean(KEY_MCP_SERVERS, true),
         permissionRules = prefs.getBoolean(KEY_PERMISSION_RULES, true),
         appSettings = prefs.getBoolean(KEY_APP_SETTINGS, true),
-        workspaceFiles = prefs.getBoolean(KEY_WORKSPACE_FILES, false)
+        workspaceFiles = prefs.getBoolean(KEY_WORKSPACE_FILES, false),
+        skills = prefs.getBoolean(KEY_SKILLS, true),
+        prompts = prefs.getBoolean(KEY_PROMPTS, true),
+        plugins = prefs.getBoolean(KEY_PLUGINS, true),
+        modelParameters = prefs.getBoolean(KEY_MODEL_PARAMETERS, true),
+        includeSecrets = prefs.getBoolean(KEY_INCLUDE_SECRETS, false)
     )
 
     /** 流式导出到 [output]（调用方打开，本方法负责关闭）。[pluginIds] 是勾选的插件数据区段。 */
     fun export(password: String, options: BackupOptions, output: OutputStream, pluginIds: Set<String>) {
+        if (options.includeSecrets && password.isEmpty()) {
+            _state.value = BackupState.Error(context.getString(R.string.backup_secrets_require_password))
+            return
+        }
         startWorking(0)
         viewModelScope.launch {
             val pw = password.toCharArray().takeIf { it.isNotEmpty() }
@@ -471,7 +502,14 @@ class BackupViewModel @Inject constructor(
                         _backupProgress.value = null
                         _state.value = BackupState.WorkspaceSelection(preview.workspaces)
                     } else {
-                        restoreFromSource(source, null, restoreBase)
+                        pendingSource = source
+                        pendingRestoreProgressBase = restoreBase
+                        _backupProgress.value = null
+                        _state.value = BackupState.RestorePreview(
+                            preview = preview,
+                            selectedCategories = preview.availableCategories,
+                            conflictPolicy = ConflictPolicy.OVERWRITE
+                        )
                     }
                 }.onFailure {
                     _backupProgress.value = null
@@ -507,8 +545,7 @@ class BackupViewModel @Inject constructor(
     }
 
     /** 取消工作区勾选，中止导入。 */
-    fun cancelImportSelection() {
-        if (_state.value is BackupState.WorkspaceSelection) {
+    fun cancelImportSelection() {        if (_state.value is BackupState.WorkspaceSelection) {
             _state.value = BackupState.Idle
             val source = pendingSource
             pendingSource = null
@@ -522,15 +559,79 @@ class BackupViewModel @Inject constructor(
         }
     }
 
-    private suspend fun restoreFromSource(source: ImportSource, selected: Set<String>?, progressBase: Int = 0) {
+    /** 还原预览：勾选/取消某个类别。 */
+    fun setRestoreCategorySelected(category: RestoreCategory, selected: Boolean) {
+        val current = _state.value
+        if (current !is BackupState.RestorePreview) return
+        val next = if (selected) current.selectedCategories + category else current.selectedCategories - category
+        if (next.isEmpty()) return
+        _state.value = current.copy(selectedCategories = next)
+    }
+
+    /** 还原预览：选择冲突策略（覆盖 / 合并保留）。 */
+    fun setRestoreConflictPolicy(policy: ConflictPolicy) {
+        val current = _state.value
+        if (current is BackupState.RestorePreview) _state.value = current.copy(conflictPolicy = policy)
+    }
+
+    /** 复核确认后按勾选类别与冲突策略还原（复用已校验的解密文件）。 */
+    fun confirmRestore(selectedWorkspaces: Set<String>? = null) {
+        val current = _state.value
+        if (current !is BackupState.RestorePreview) return
+        if (current.selectedCategories.isEmpty()) {
+            _state.value = BackupState.Error(context.getString(R.string.backup_restore_no_categories))
+            return
+        }
+        val restoreBase = pendingRestoreProgressBase
+        startWorking(restoreBase)
+        val source = pendingSource
+        viewModelScope.launch {
+            if (source != null) {
+                restoreFromSource(source, selectedWorkspaces, restoreBase, current.selectedCategories, current.conflictPolicy)
+            } else {
+                _backupProgress.value = null
+                _state.value = BackupState.Error(context.getString(R.string.backup_read_failed))
+            }
+        }
+    }
+
+    /** 取消还原预览，中止导入。 */
+    fun cancelRestorePreview() {
+        if (_state.value is BackupState.RestorePreview) {
+            _state.value = BackupState.Idle
+            val source = pendingSource
+            pendingSource = null
+            pendingRestoreProgressBase = 0
+            _backupProgress.value = null
+            viewModelScope.launch(Dispatchers.IO + NonCancellable) {
+                preparedImport?.delete()
+                preparedImport = null
+                (source as? ImportSource.Local)?.file?.delete()
+            }
+        }
+    }
+
+    private suspend fun restoreFromSource(
+        source: ImportSource,
+        selected: Set<String>?,
+        progressBase: Int = 0,
+        selectedCategories: Set<RestoreCategory>? = null,
+        conflictPolicy: ConflictPolicy = ConflictPolicy.OVERWRITE
+    ) {
         try {
             FileLogger.i(TAG, "开始还原：${describeSource(source)}${if (selected != null) "，勾选工作区=${selected.size}个" else "，全量"}")
             val result = withContext(Dispatchers.IO) {
                 val input = preparedImport?.inputStream() ?: openStream(source)
                     ?: throw IllegalArgumentException(context.getString(R.string.backup_read_failed))
                 input.use {
-                    backupManager.import(it, null, selected) { progress ->
-                        updateProgress(progressBase + progress * (100 - progressBase) / 100)
+                    if (selectedCategories == null) {
+                        backupManager.import(it, null, selected) { progress ->
+                            updateProgress(progressBase + progress * (100 - progressBase) / 100)
+                        }
+                    } else {
+                        backupManager.importSelected(it, null, selectedCategories, conflictPolicy, selected) { progress ->
+                            updateProgress(progressBase + progress * (100 - progressBase) / 100)
+                        }
                     }
                 }
             }
@@ -611,13 +712,60 @@ class BackupViewModel @Inject constructor(
     }
 
     fun reset() {
-        if (_state.value is BackupState.WorkspaceSelection) {
-            cancelImportSelection()
-        } else if (_state.value is BackupState.SessionImportReady) {
-            cancelSessionImport()
-        } else {
-            _backupProgress.value = null
-            _state.value = BackupState.Idle
+        when (val state = _state.value) {
+            is BackupState.WorkspaceSelection -> cancelImportSelection()
+            is BackupState.RestorePreview -> cancelRestorePreview()
+            is BackupState.SessionImportReady -> cancelSessionImport()
+            else -> {
+                _backupProgress.value = null
+                _state.value = BackupState.Idle
+            }
+        }
+    }
+
+    // ── 自动备份 ─────────────────────────────────────────
+
+    val autoBackupSettings: StateFlow<AutoBackupSettings> = autoBackupSettingsRepository.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AutoBackupSettings())
+
+    /** 保存自动备份配置并同步调度周期任务。 */
+    fun saveAutoBackupSettings(settings: AutoBackupSettings) {
+        viewModelScope.launch {
+            autoBackupSettingsRepository.save(settings)
+            if (settings.enabled && settings.directoryUri != null) {
+                AutoBackupScheduler.schedule(context, settings.frequency)
+            } else {
+                AutoBackupScheduler.cancel(context)
+            }
+        }
+    }
+
+    /** 立即执行一次自动备份（界面按钮）。 */
+    fun runAutoBackupNow() {
+        val settings = autoBackupSettings.value
+        if (!settings.enabled || settings.directoryUri == null) {
+            _state.value = BackupState.Error(context.getString(R.string.backup_auto_backup_not_configured))
+            return
+        }
+        startWorking(0)
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    backupManager.runAutoBackup(settings) { progress -> updateProgress(progress) }
+                }
+                result.onSuccess {
+                    FileLogger.i(TAG, "立即自动备份成功：${it.fileName}")
+                    _state.value = BackupState.ExportDone
+                }.onFailure {
+                    FileLogger.e(TAG, "立即自动备份失败", it)
+                    _state.value = BackupState.Error(describeImportError(it))
+                }
+            } catch (e: Exception) {
+                FileLogger.e(TAG, "立即自动备份异常", e)
+                _state.value = BackupState.Error(describeImportError(e))
+            } finally {
+                _backupProgress.value = null
+            }
         }
     }
 
@@ -633,6 +781,11 @@ class BackupViewModel @Inject constructor(
         private const val KEY_PERMISSION_RULES = "permission_rules"
         private const val KEY_APP_SETTINGS = "app_settings"
         private const val KEY_WORKSPACE_FILES = "workspace_files"
+        private const val KEY_SKILLS = "skills"
+        private const val KEY_PROMPTS = "prompts"
+        private const val KEY_PLUGINS = "plugins"
+        private const val KEY_MODEL_PARAMETERS = "model_parameters"
+        private const val KEY_INCLUDE_SECRETS = "include_secrets"
         private const val KEY_PLUGIN_DISABLED = "plugin_disabled"
     }
 }

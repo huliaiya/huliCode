@@ -6,6 +6,7 @@ import com.hulicode.feature.agent.data.local.entity.ChatSessionEntity
 import com.hulicode.feature.agent.data.local.entity.TodoItemEntity
 import com.hulicode.feature.backup.domain.AgentMessageDto
 import com.hulicode.feature.backup.domain.ChatSessionDto
+import com.hulicode.feature.backup.domain.ModelParameterDto
 import com.hulicode.feature.backup.domain.ProviderDto
 import com.hulicode.feature.backup.domain.RemoteConnectionDto
 import com.hulicode.feature.backup.domain.RemoteMountDto
@@ -13,6 +14,7 @@ import com.hulicode.feature.backup.domain.RestoreStats
 import com.hulicode.feature.backup.domain.TodoItemDto
 import com.hulicode.feature.settings.data.local.entity.AIProviderEntity
 import com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
+import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.workspace.data.local.entity.RemoteConnectionEntity
 import com.hulicode.feature.workspace.data.local.entity.RemoteMountEntity
 import com.hulicode.feature.workspace.domain.model.RemoteProtocol
@@ -22,11 +24,11 @@ import kotlinx.serialization.json.put
 
 // ── Entity ↔ DTO 转换 ──────────────────────────────────────
 
-internal fun AIProviderEntity.toDto() = ProviderDto(
+internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false) = ProviderDto(
     id = id,
     name = name,
     type = type,
-    apiKey = KeystoreCipher.decryptString(apiKey),
+    apiKey = if (includeSecrets) KeystoreCipher.decryptString(apiKey) else "",
     baseUrl = baseUrl,
     defaultModel = defaultModel,
     models = models,
@@ -41,59 +43,122 @@ internal fun AIProviderEntity.toDto() = ProviderDto(
     dashboardRefreshInterval = dashboardRefreshInterval,
     sortOrder = sortOrder,
     multiKeyEnabled = multiKeyEnabled,
-    apiKeys = KeystoreCipher.decryptString(apiKeys),
+    apiKeys = if (includeSecrets) KeystoreCipher.decryptString(apiKeys) else "",
     keyRotationStrategy = keyRotationStrategy,
     keyFailoverThreshold = keyFailoverThreshold,
     keyCooldownMinutes = keyCooldownMinutes,
     scriptParams = KeystoreCipher.decryptString(scriptParams),
     keySwitchStatusCodes = keySwitchStatusCodes,
     maxConcurrentRequests = maxConcurrentRequests,
-    vendorProfileId = vendorProfileId
+    vendorProfileId = vendorProfileId,
+    secretsStripped = !includeSecrets
 )
 
-internal fun ProviderDto.toEntity() = AIProviderEntity(
+/** 备份里的 ProviderDto → Entity；导入时若密钥段被剥离（apiKey 空且 secretsStripped=true），保留本地已有 key。 */
+internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProviderEntity {
+    val keepExistingKey = secretsStripped && apiKey.isBlank() && existing != null
+    val keepExistingKeys = secretsStripped && apiKeys.isNullOrBlank() && existing != null
+    return AIProviderEntity(
+        id = id,
+        name = name,
+        type = type,
+        apiKey = if (keepExistingKey) existing!!.apiKey else KeystoreCipher.encryptString(apiKey),
+        baseUrl = baseUrl,
+        defaultModel = defaultModel,
+        models = models,
+        selectedModel = selectedModel,
+        isEnabled = isEnabled,
+        useFullUrl = useFullUrl,
+        useResponseApi = useResponseApi,
+        useResponseWebSocket = useResponseWebSocket ?: false,
+        anthropicCacheBreakpoints = anthropicCacheBreakpoints ?: true,
+        openaiChatCacheKey = openaiChatCacheKey ?: false,
+        dashboardScriptPath = dashboardScriptPath ?: "",
+        dashboardRefreshInterval = dashboardRefreshInterval ?: 5,
+        sortOrder = sortOrder ?: 0,
+        multiKeyEnabled = multiKeyEnabled ?: false,
+        apiKeys = if (keepExistingKeys) existing!!.apiKeys else KeystoreCipher.encryptString(apiKeys ?: ""),
+        keyRotationStrategy = keyRotationStrategy ?: "SEQUENTIAL",
+        keyFailoverThreshold = keyFailoverThreshold ?: 2,
+        keyCooldownMinutes = keyCooldownMinutes ?: 5,
+        scriptParams = KeystoreCipher.encryptString(scriptParams ?: ""),
+        keySwitchStatusCodes = keySwitchStatusCodes ?: "",
+        maxConcurrentRequests = (maxConcurrentRequests ?: DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS)
+            .coerceAtLeast(0),
+        vendorProfileId = vendorProfileId
+    )
+}
+
+/** 模型元数据 → 备份 DTO；[key] 为「提供商ID:模型名」复合键。 */
+internal fun ModelMetadata.toParameterDto(key: String) = ModelParameterDto(
+    key = key,
     id = id,
-    name = name,
-    type = type,
-    apiKey = KeystoreCipher.encryptString(apiKey),
-    baseUrl = baseUrl,
-    defaultModel = defaultModel,
-    models = models,
-    selectedModel = selectedModel,
-    isEnabled = isEnabled,
-    useFullUrl = useFullUrl,
-    useResponseApi = useResponseApi,
-    useResponseWebSocket = useResponseWebSocket ?: false,
-    anthropicCacheBreakpoints = anthropicCacheBreakpoints ?: true,
-    openaiChatCacheKey = openaiChatCacheKey ?: false,
-    dashboardScriptPath = dashboardScriptPath ?: "",
-    dashboardRefreshInterval = dashboardRefreshInterval ?: 5,
-    sortOrder = sortOrder ?: 0,
-    multiKeyEnabled = multiKeyEnabled ?: false,
-    apiKeys = KeystoreCipher.encryptString(apiKeys ?: ""),
-    keyRotationStrategy = keyRotationStrategy ?: "SEQUENTIAL",
-    keyFailoverThreshold = keyFailoverThreshold ?: 2,
-    keyCooldownMinutes = keyCooldownMinutes ?: 5,
-    scriptParams = KeystoreCipher.encryptString(scriptParams ?: ""),
-    keySwitchStatusCodes = keySwitchStatusCodes ?: "",
-    maxConcurrentRequests = (maxConcurrentRequests ?: DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS)
-        .coerceAtLeast(0),
-    vendorProfileId = vendorProfileId
+    providerId = providerId,
+    displayName = displayName,
+    contextTokens = contextTokens,
+    inputTokens = inputTokens,
+    outputTokens = outputTokens,
+    supportsTools = supportsTools,
+    supportsVision = supportsVision,
+    supportsReasoning = supportsReasoning,
+    supportsCustomTemperature = supportsCustomTemperature,
+    supportsImageOutput = supportsImageOutput,
+    reasoningLevels = reasoningLevels,
+    reasoningCanDisable = reasoningCanDisable,
+    reasoningBudgetMin = reasoningBudgetMin,
+    reasoningBudgetMax = reasoningBudgetMax,
+    reasoningDefaultLevel = reasoningDefaultLevel,
+    inputCostUsdPerM = inputCostUsdPerM,
+    outputCostUsdPerM = outputCostUsdPerM,
+    cacheReadCostUsdPerM = cacheReadCostUsdPerM,
+    cacheWriteCostUsdPerM = cacheWriteCostUsdPerM,
+    modelType = modelType.name,
+    source = source.name
 )
 
-internal fun RemoteConnectionEntity.toDto() = RemoteConnectionDto(
+/** 备份 DTO → 模型元数据；“采样参数”当前应用无对应持久化字段，仅在 DTO 层保留。 */
+internal fun ModelParameterDto.toModelMetadata(): ModelMetadata = ModelMetadata(
+    id = id,
+    providerId = providerId,
+    displayName = displayName.ifBlank { id },
+    contextTokens = contextTokens,
+    inputTokens = inputTokens,
+    outputTokens = outputTokens,
+    supportsTools = supportsTools,
+    supportsVision = supportsVision,
+    supportsReasoning = supportsReasoning,
+    supportsCustomTemperature = supportsCustomTemperature,
+    supportsImageOutput = supportsImageOutput,
+    reasoningLevels = reasoningLevels,
+    reasoningCanDisable = reasoningCanDisable,
+    reasoningBudgetMin = reasoningBudgetMin,
+    reasoningBudgetMax = reasoningBudgetMax,
+    reasoningDefaultLevel = reasoningDefaultLevel,
+    inputCostUsdPerM = inputCostUsdPerM,
+    outputCostUsdPerM = outputCostUsdPerM,
+    cacheReadCostUsdPerM = cacheReadCostUsdPerM,
+    cacheWriteCostUsdPerM = cacheWriteCostUsdPerM,
+    modelType = runCatching { ModelMetadata.ModelType.valueOf(modelType) }.getOrDefault(ModelMetadata.ModelType.CHAT),
+    source = runCatching { ModelMetadata.Source.valueOf(source) }.getOrDefault(ModelMetadata.Source.INFERRED)
+)
+
+internal fun RemoteConnectionEntity.toDto(includeSecrets: Boolean = false) = RemoteConnectionDto(
     id, name, protocol.name, host, port, username, authType,
-    KeystoreCipher.decryptString(authData), passphrase?.let { KeystoreCipher.decryptString(it) },
+    if (includeSecrets) KeystoreCipher.decryptString(authData) else "",
+    if (includeSecrets) passphrase?.let { KeystoreCipher.decryptString(it) } else null,
+    secretsStripped = !includeSecrets,
     sortOrder
 )
 
 /** 旧备份可能含已移除的协议（本地通道），此类记录跳过不恢复。 */
-internal fun RemoteConnectionDto.toEntity(): RemoteConnectionEntity? {
+internal fun RemoteConnectionDto.toEntity(existing: RemoteConnectionEntity? = null): RemoteConnectionEntity? {
     val parsed = runCatching { RemoteProtocol.valueOf(protocol) }.getOrNull() ?: return null
+    val keepAuth = secretsStripped && authData.isBlank() && existing != null
+    val keepPass = secretsStripped && passphrase.isNullOrBlank() && existing != null
     return RemoteConnectionEntity(
         id, name, parsed, host, port, username, authType,
-        if (authType.equals("PASSWORD", ignoreCase = true)) KeystoreCipher.encryptString(authData) else authData,
-        passphrase?.let { KeystoreCipher.encryptString(it) },
+        if (keepAuth) existing!!.authData else if (authType.equals("PASSWORD", ignoreCase = true)) KeystoreCipher.encryptString(authData) else authData,
+        if (keepPass) existing!!.passphrase else passphrase?.let { KeystoreCipher.encryptString(it) },
         sortOrder = sortOrder ?: 0
     )
 }
@@ -191,4 +256,9 @@ internal fun RestoreStats.toJson(): JsonObject = buildJsonObject {
     put("mcpServers", mcpServers)
     put("globalPermissionRules", globalPermissionRules)
     put("workspaceFiles", workspaceFiles)
+    put("modelParameters", modelParameters)
+    put("skills", skills)
+    put("promptFiles", promptFiles)
+    put("plugins", plugins)
+    put("appSettingsRestored", appSettingsRestored)
 }

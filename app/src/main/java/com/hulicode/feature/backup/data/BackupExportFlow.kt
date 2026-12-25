@@ -4,14 +4,41 @@ import com.hulicode.core.util.GitIgnoreMatcher
 import com.hulicode.feature.backup.domain.AgentMessageDto
 import com.hulicode.feature.backup.domain.BackupCrypto
 import com.hulicode.feature.backup.domain.BackupMetadata
+import com.hulicode.feature.backup.domain.PushNotificationConfigDto
 import com.hulicode.feature.backup.domain.BackupOptions
 import com.hulicode.feature.backup.domain.ChatSessionDto
+import com.hulicode.feature.backup.domain.ModelParameterDto
+import com.hulicode.feature.backup.domain.PromptFileDto
+import com.hulicode.feature.backup.domain.PluginConfigDto
+import com.hulicode.feature.backup.domain.SkillFileDto
 import com.hulicode.feature.backup.domain.TodoItemDto
 import com.hulicode.feature.backup.domain.WorkspaceBackupMeta
+import com.hulicode.feature.backup.domain.BACKUP_FORMAT_VERSION
+import com.hulicode.feature.backup.domain.ContainerConfigDto
+import com.hulicode.feature.backup.domain.ProxyConfigDto
+import com.hulicode.feature.backup.data.toParameterDto
+import com.hulicode.feature.execution.domain.ContainerSettings
+import com.hulicode.feature.execution.domain.ExecutionModeStore
+import com.hulicode.feature.plugin.domain.PluginManager
 import com.hulicode.feature.plugin.runtime.PluginBackupArchiveService
+import com.hulicode.feature.settings.data.local.CustomModelMetadataStore
+import com.hulicode.feature.settings.data.local.entity.AIProviderEntity
+import com.hulicode.feature.settings.data.repository.LanguageSettingsRepository
+import com.hulicode.feature.settings.data.repository.PushNotificationSettingsRepository
+import com.hulicode.feature.settings.data.repository.ToolSafetySettingsRepository
+import com.hulicode.feature.settings.data.repository.UpdateCheckSettingsRepository
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.PROMPTS_CUSTOM_DIR
+import com.hulicode.feature.agent.data.repository.DefaultModelSettingsRepository
+import com.hulicode.feature.agent.data.repository.ImageGenModelSettingsRepository
+import com.hulicode.feature.agent.data.repository.ModelReasoningEffortRepository
+import com.hulicode.feature.agent.data.repository.SubagentTierSettingsRepository
+import com.hulicode.feature.agent.data.repository.TitleModelSettingsRepository
+import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
+import com.hulicode.feature.agent.domain.provider.model.modelMetadataKey
 import com.hulicode.core.workspace.model.Workspace
 import com.hulicode.core.workspace.model.WorkspaceType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
@@ -27,6 +54,8 @@ import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_METADAT
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_SESSIONS
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_TODOS
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.PAGE_SIZE
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.SKILLS_DIR
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.AGENTS_DIR
 
 internal suspend fun BackupManagerImpl.exportToOutput(
     password: CharArray?,
@@ -195,44 +224,225 @@ internal suspend fun BackupManagerImpl.writeTarGz(
     }
 }
 
-internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): BackupMetadata = BackupMetadata(
-    schemaVersion = currentSchemaVersion(),
-    appVersion = appVersionName(),
-    createdAt = System.currentTimeMillis(),
-    providers = if (options.providers) aiProviderDao.getAllProvidersOnce().map { it.toDto() } else emptyList(),
-    remoteConnections = if (options.remoteConnections) remoteConnectionDao.getAllConnectionsOnce().map { it.toDto() } else emptyList(),
-    remoteMounts = if (options.remoteConnections) remoteConnectionDao.getAllMountsOnce().map { it.toDto() } else emptyList(),
-    mcpServers = if (options.mcpServers) mcpConfigRepository.getGlobalServers() else emptyList(),
-    globalPermissionRules = if (options.permissionRules) permissionRulesRepository.getGlobalRulesOnce() else emptyList(),
-    themeMode = if (options.appSettings) themeSettingsRepository.snapshot() else null,
-    themePresetId = if (options.appSettings) themeSettingsRepository.presetSnapshot() else null,
-    dynamicColorEnabled = if (options.appSettings) themeSettingsRepository.dynamicColorSnapshot() else false,
-    keepaliveEnabled = if (options.appSettings) keepaliveSettingsRepository.snapshot() else false,
-    liveNotificationEnabled = if (options.appSettings) liveNotificationSettingsRepository.snapshot() else false,
-    approvalNotificationEnabled = if (options.appSettings) approvalNotificationSettingsRepository.snapshot() else false,
-    screenOnEnabled = if (options.appSettings) screenOnSettingsRepository.snapshot() else false,
-    agentSoundEnabled = if (options.appSettings) agentSoundSettingsRepository.snapshot() else false,
-    autoRemoveStaleModels = if (options.appSettings) generalSettingsRepository.autoRemoveStaleModelsSnapshot() else true,
-    startupSessionMode = if (options.appSettings) generalSettingsRepository.startupSessionModeSnapshot() else null,
-    defaultSessionMode = if (options.appSettings) generalSettingsRepository.defaultSessionModeSnapshot() else null,
-    firstByteTimeoutSec = if (options.appSettings) generalSettingsRepository.firstByteTimeoutSecSnapshot() else 300,
-    streamIdleTimeoutSec = if (options.appSettings) generalSettingsRepository.streamIdleTimeoutSecSnapshot() else 0,
-    maxNetworkRetries = if (options.appSettings) generalSettingsRepository.maxNetworkRetriesSnapshot() else 6,
-    retryBaseDelaySec = if (options.appSettings) generalSettingsRepository.retryBaseDelaySecSnapshot() else 1,
-    retryMaxDelaySec = if (options.appSettings) generalSettingsRepository.retryMaxDelaySecSnapshot() else 10,
-    enterToSend = if (options.appSettings) generalSettingsRepository.enterToSendSnapshot() else false,
-    compactionThresholdPercent = if (options.appSettings) generalSettingsRepository.compactionThresholdPercentSnapshot() else 90,
-    sendFileMaxSizeMb = if (options.appSettings) generalSettingsRepository.sendFileMaxSizeMbSnapshot() else 100,
-    deleteExternalWorkspaceSessions = if (options.appSettings) generalSettingsRepository.deleteExternalWorkspaceSessionsSnapshot() else false,
-    logLevel = if (options.appSettings) logSettingsRepository.snapshot() else null,
-    visionProviderId = if (options.appSettings) visionModelSettingsRepository.getVisionProviderId() else "",
-    visionModel = if (options.appSettings) visionModelSettingsRepository.getVisionModel() else "",
-    compactionProviderId = if (options.appSettings) compactionModelSettingsRepository.getCompactionProviderId() else "",
-    compactionModel = if (options.appSettings) compactionModelSettingsRepository.getCompactionModel() else "",
-    syncSettings = if (options.appSettings) syncSettingsRepository.snapshot() else null,
-    workspaces = if (options.workspaceFiles) collectWorkspaceMetas() else emptyList(),
-    includesAppSettings = options.appSettings
-)
+internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): BackupMetadata {
+    val includeSecrets = options.includeSecrets
+    val providers = if (options.providers) aiProviderDao.getAllProvidersOnce() else emptyList()
+    return BackupMetadata(
+        schemaVersion = currentSchemaVersion(),
+        appVersion = appVersionName(),
+        createdAt = System.currentTimeMillis(),
+        providers = providers.map { it.toDto(includeSecrets) },
+        remoteConnections = if (options.remoteConnections) remoteConnectionDao.getAllConnectionsOnce().map { it.toDto(includeSecrets) } else emptyList(),
+        remoteMounts = if (options.remoteConnections) remoteConnectionDao.getAllMountsOnce().map { it.toDto() } else emptyList(),
+        mcpServers = if (options.mcpServers) mcpConfigRepository.getGlobalServers() else emptyList(),
+        globalPermissionRules = if (options.permissionRules) permissionRulesRepository.getGlobalRulesOnce() else emptyList(),
+        themeMode = if (options.appSettings) themeSettingsRepository.snapshot() else null,
+        themePresetId = if (options.appSettings) themeSettingsRepository.presetSnapshot() else null,
+        dynamicColorEnabled = if (options.appSettings) themeSettingsRepository.dynamicColorSnapshot() else false,
+        keepaliveEnabled = if (options.appSettings) keepaliveSettingsRepository.snapshot() else false,
+        liveNotificationEnabled = if (options.appSettings) liveNotificationSettingsRepository.snapshot() else false,
+        approvalNotificationEnabled = if (options.appSettings) approvalNotificationSettingsRepository.snapshot() else false,
+        screenOnEnabled = if (options.appSettings) screenOnSettingsRepository.snapshot() else false,
+        agentSoundEnabled = if (options.appSettings) agentSoundSettingsRepository.snapshot() else false,
+        autoRemoveStaleModels = if (options.appSettings) generalSettingsRepository.autoRemoveStaleModelsSnapshot() else true,
+        startupSessionMode = if (options.appSettings) generalSettingsRepository.startupSessionModeSnapshot() else null,
+        defaultSessionMode = if (options.appSettings) generalSettingsRepository.defaultSessionModeSnapshot() else null,
+        firstByteTimeoutSec = if (options.appSettings) generalSettingsRepository.firstByteTimeoutSecSnapshot() else 300,
+        streamIdleTimeoutSec = if (options.appSettings) generalSettingsRepository.streamIdleTimeoutSecSnapshot() else 300,
+        maxNetworkRetries = if (options.appSettings) generalSettingsRepository.maxNetworkRetriesSnapshot() else 6,
+        retryBaseDelaySec = if (options.appSettings) generalSettingsRepository.retryBaseDelaySecSnapshot() else 1,
+        retryMaxDelaySec = if (options.appSettings) generalSettingsRepository.retryMaxDelaySecSnapshot() else 10,
+        enterToSend = if (options.appSettings) generalSettingsRepository.enterToSendSnapshot() else false,
+        compactionThresholdPercent = if (options.appSettings) generalSettingsRepository.compactionThresholdPercentSnapshot() else 90,
+        sendFileMaxSizeMb = if (options.appSettings) generalSettingsRepository.sendFileMaxSizeMbSnapshot() else 100,
+        deleteExternalWorkspaceSessions = if (options.appSettings) generalSettingsRepository.deleteExternalWorkspaceSessionsSnapshot() else false,
+        logLevel = if (options.appSettings) logSettingsRepository.snapshot() else null,
+        visionProviderId = if (options.appSettings) visionModelSettingsRepository.getVisionProviderId() else "",
+        visionModel = if (options.appSettings) visionModelSettingsRepository.getVisionModel() else "",
+        compactionProviderId = if (options.appSettings) compactionModelSettingsRepository.getCompactionProviderId() else "",
+        compactionModel = if (options.appSettings) compactionModelSettingsRepository.getCompactionModel() else "",
+        syncSettings = if (options.appSettings) syncSettingsRepository.snapshot() else null,
+        workspaces = if (options.workspaceFiles) collectWorkspaceMetas() else emptyList(),
+        includesAppSettings = options.appSettings,
+        formatVersion = BACKUP_FORMAT_VERSION,
+        includesSecrets = includeSecrets,
+        strippedSecrets = !includeSecrets,
+        modelParameters = if (options.modelParameters) collectModelParameters(providers) else emptyList(),
+        skills = if (options.skills) collectSkillFiles() else emptyList(),
+        promptFiles = if (options.prompts) collectPromptFiles() else emptyList(),
+        plugins = if (options.plugins) collectPluginConfigs() else emptyList(),
+        defaultProviderId = if (options.appSettings) defaultModelSettingsRepository.getDefaultProviderId() else "",
+        defaultModel = if (options.appSettings) defaultModelSettingsRepository.getDefaultModel() else "",
+        titleProviderId = if (options.appSettings) titleModelSettingsRepository.getTitleProviderId() else "",
+        titleModel = if (options.appSettings) titleModelSettingsRepository.getTitleModel() else "",
+        imageGenProviderId = if (options.appSettings) imageGenModelSettingsRepository.getImageGenProviderId() else "",
+        imageGenModel = if (options.appSettings) imageGenModelSettingsRepository.getImageGenModel() else "",
+        modelReasoningEfforts = if (options.modelParameters) collectModelReasoningEfforts(providers) else emptyList(),
+        subagentTiers = if (options.modelParameters) collectSubagentTiers() else emptyList(),
+        languageTag = if (options.appSettings) languageSettingsRepository.snapshot() else null,
+        disableSafetyInterception = if (options.appSettings) toolSafetySettingsRepository.disableSafetyInterceptionFlow.first() else false,
+        backgroundAlpha = if (options.appSettings) backgroundSettingsRepository.alphaFlow.first() else null,
+        pushNotification = if (options.appSettings) pushNotificationSettingsRepository.snapshot().let { cfg ->
+            PushNotificationConfigDto(
+                enabled = cfg.enabled,
+                notifyOnComplete = cfg.notifyOnComplete,
+                notifyOnFailure = cfg.notifyOnFailure,
+                notifyOnApproval = cfg.notifyOnApproval,
+                webhookEnabled = cfg.webhookEnabled,
+                webhookType = cfg.webhookType.name,
+                webhookUrl = cfg.webhookUrl,
+                emailEnabled = cfg.emailEnabled,
+                smtpHost = cfg.smtpHost,
+                smtpPort = cfg.smtpPort,
+                smtpUsername = cfg.smtpUsername,
+                smtpPassword = if (includeSecrets) cfg.smtpPassword else null,
+                smtpFrom = cfg.smtpFrom,
+                smtpTo = cfg.smtpTo,
+                smtpSecurity = cfg.smtpSecurity.name
+            )
+        } else null,
+        pushNotificationSecrets = options.appSettings && includeSecrets,
+        updateAutoCheckEnabled = if (options.appSettings) updateCheckSettingsRepository.autoCheckEnabled else true,
+        updateChannel = if (options.appSettings) updateCheckSettingsRepository.channel.name else "STABLE",
+        sftpChannelLimit = if (options.appSettings) generalSettingsRepository.sftpChannelLimitFlow.first() else 3,
+        sandboxKeepaliveEnabled = if (options.appSettings) generalSettingsRepository.sandboxKeepaliveEnabledFlow.first() else true,
+        remoteSystemStatsEnabled = if (options.appSettings) generalSettingsRepository.remoteSystemStatsEnabledFlow.first() else true,
+        executionMode = if (options.appSettings) executionModeStore.executionModeFlow.first().name else null,
+        activeBackendId = if (options.appSettings) executionModeStore.activeBackendIdFlow.first() else null,
+        containerConfig = if (options.appSettings) collectContainerConfig() else null,
+        proxyConfig = if (options.appSettings) collectProxyConfig(includeSecrets) else null,
+        disabledSkills = if (options.skills) skillConfigRepository.disabledNames().toList() else emptyList(),
+        agentDefinitions = if (options.prompts) collectAgentDefinitionFiles() else emptyList(),
+        includesWorkspaceFiles = options.workspaceFiles,
+        includesMcpServers = options.mcpServers,
+        includesPermissionRules = options.permissionRules,
+        includesRemoteConnections = options.remoteConnections,
+        includesProviders = options.providers,
+        includesPlugins = options.plugins
+    )
+}
+
+/** 收集每个模型的全量参数：以提供商的 models 列表为准，合并自定义元数据缓存。 */
+internal suspend fun BackupManagerImpl.collectModelParameters(providers: List<AIProviderEntity>): List<ModelParameterDto> {
+    val custom = customModelMetadataStore.all()
+    val result = mutableListOf<ModelParameterDto>()
+    providers.forEach { provider ->
+        provider.models.split("\n").filter { it.isNotBlank() }.forEach { model ->
+            val key = modelMetadataKey(provider.id, model)
+            val metadata = custom[key]
+            result += (metadata ?: ModelMetadata(
+                id = model,
+                providerId = provider.id,
+                displayName = model,
+                contextTokens = 0
+            )).toParameterDto(key)
+        }
+    }
+    return result
+}
+
+/** 收集模型级思考强度记忆（仅导出存在记忆的条目）。 */
+internal suspend fun BackupManagerImpl.collectModelReasoningEfforts(
+    providers: List<AIProviderEntity>
+): List<com.hulicode.feature.backup.domain.ModelReasoningEffortDto> {
+    val result = mutableListOf<com.hulicode.feature.backup.domain.ModelReasoningEffortDto>()
+    providers.forEach { provider ->
+        provider.models.split("\n").filter { it.isNotBlank() }.forEach { model ->
+            val effort = modelReasoningEffortRepository.get(provider.id, model)
+            if (effort != null) {
+                result += com.hulicode.feature.backup.domain.ModelReasoningEffortDto(
+                    key = "${provider.id}:$model",
+                    effort = effort
+                )
+            }
+        }
+    }
+    return result
+}
+
+/** 子代理模型档位（light/standard/strong）。 */
+internal suspend fun BackupManagerImpl.collectSubagentTiers(): List<com.hulicode.feature.backup.domain.SubagentTierDto> =
+    subagentTierSettingsRepository.snapshot().map { (tier, selection) ->
+        com.hulicode.feature.backup.domain.SubagentTierDto(tier.apiValue, selection.providerId, selection.model)
+    }
+
+/** 全局技能目录里的文件（含 skills.json），路径为相对技能根的容器路径。 */
+internal suspend fun BackupManagerImpl.collectSkillFiles(): List<SkillFileDto> =
+    collectDirFiles(File(containerInstaller.hulicodeDir, SKILLS_DIR).absolutePath)
+        .map { (rel, content) -> SkillFileDto(path = "$SKILLS_DIR/$rel", content = content) }
+
+/** 提示词自定义覆盖目录里的文件。 */
+internal suspend fun BackupManagerImpl.collectPromptFiles(): List<PromptFileDto> =
+    collectDirFiles(File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR).absolutePath)
+        .map { PromptFileDto(path = it.first, content = it.second) }
+
+/** 子代理（agents 目录）文件。 */
+internal suspend fun BackupManagerImpl.collectAgentDefinitionFiles(): List<SkillFileDto> =
+    collectDirFiles(File(containerInstaller.hulicodeDir, AGENTS_DIR).absolutePath)
+        .map { SkillFileDto(path = "$AGENTS_DIR/$it.first", content = it.second) }
+
+/** 插件安装记录（不含插件包本身）。 */
+internal suspend fun BackupManagerImpl.collectPluginConfigs(): List<PluginConfigDto> {
+    pluginManager.ensureLoaded()
+    return pluginManager.plugins.value.map { plugin ->
+        PluginConfigDto(
+            id = plugin.record.id,
+            version = plugin.record.version,
+            enabled = plugin.record.enabled,
+            installedAt = plugin.record.installedAt,
+            origin = plugin.record.origin,
+            archiveSha256 = plugin.record.archiveSha256,
+            manifestSha256 = plugin.record.manifestSha256,
+            sourceId = plugin.record.sourceId,
+            sourceName = plugin.record.sourceName,
+            indexUrl = plugin.record.indexUrl,
+            repository = plugin.record.repository,
+            official = plugin.record.official,
+            dependenciesReady = plugin.record.dependenciesReady,
+            dependenciesHash = plugin.record.dependenciesHash,
+            dependencyFingerprint = plugin.record.dependencyFingerprint,
+            sourceKind = plugin.record.sourceKind,
+            devDirName = plugin.record.devDirName,
+            installRevision = plugin.record.installRevision,
+            hasThemes = plugin.record.hasThemes
+        )
+    }
+}
+
+/** 容器配置（含 InstaBox 远程工作区的容器 profile）。 */
+internal suspend fun BackupManagerImpl.collectContainerConfig(): ContainerConfigDto =
+    ContainerConfigDto(
+        activeProfileId = containerSettings.activeProfileIdFlow.first(),
+        defaultContainerId = containerSettings.defaultContainerIdFlow.first(),
+        customProfiles = containerSettings.customProfilesFlow.first()
+    )
+
+/** 全局代理配置；未勾选「包含密钥」时密码留空。 */
+internal fun BackupManagerImpl.collectProxyConfig(includeSecrets: Boolean): ProxyConfigDto {
+    val cfg = proxySettingsRepository.config.value
+    return ProxyConfigDto(
+        enabled = cfg.enabled,
+        type = cfg.type.name,
+        host = cfg.host,
+        port = cfg.port,
+        username = cfg.username,
+        password = if (includeSecrets) cfg.password else null,
+        noProxy = cfg.noProxy
+    )
+}
+
+/** 读取目录下所有文本文件（相对路径 + 内容），失败返回空列表。 */
+private suspend fun BackupManagerImpl.collectDirFiles(dir: String): List<Pair<String, String>> {
+    val absolute = File(dir)
+    if (!absolute.isDirectory) return emptyList()
+    return absolute.walkTopDown()
+        .filter { it.isFile }
+        .map { file ->
+            val rel = file.relativeTo(absolute).invariantSeparatorsPath
+            rel to runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("")
+        }
+        .toList()
+}
 
 internal fun BackupManagerImpl.writeMetadataEntry(tar: TarArchiveOutputStream, metadata: BackupMetadata) {
     val content = json.encodeToString(BackupMetadata.serializer(), metadata).toByteArray(Charsets.UTF_8)

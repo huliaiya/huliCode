@@ -8,17 +8,34 @@ import com.hulicode.feature.agent.data.local.database.AgentDatabase
 import com.hulicode.feature.agent.domain.mcp.McpConfigRepository
 import com.hulicode.feature.agent.domain.mcp.McpManager
 import com.hulicode.feature.agent.domain.permission.PermissionRulesRepository
+import com.hulicode.feature.agent.domain.skill.SkillConfigRepository
+import com.hulicode.feature.agent.data.repository.CompactionModelSettingsRepository
+import com.hulicode.feature.agent.data.repository.DefaultModelSettingsRepository
+import com.hulicode.feature.agent.data.repository.ImageGenModelSettingsRepository
+import com.hulicode.feature.agent.data.repository.ModelReasoningEffortRepository
+import com.hulicode.feature.agent.data.repository.SubagentTierSettingsRepository
+import com.hulicode.feature.agent.data.repository.TitleModelSettingsRepository
+import com.hulicode.feature.agent.data.repository.VisionModelSettingsRepository
+import com.hulicode.feature.backup.domain.AutoBackupRecord
+import com.hulicode.feature.backup.domain.AutoBackupSettings
 import com.hulicode.feature.backup.domain.BackupManager
 import com.hulicode.feature.backup.domain.BackupOptions
+import com.hulicode.feature.backup.domain.ConflictPolicy
 import com.hulicode.feature.backup.domain.ImportPreview
+import com.hulicode.feature.backup.domain.RestoreCategory
 import com.hulicode.feature.backup.domain.RestoreStats
 import com.hulicode.feature.backup.domain.SessionImportPreview
 import com.hulicode.feature.backup.domain.SessionImportResult
+import com.hulicode.feature.execution.domain.ContainerSettings
 import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
+import com.hulicode.feature.execution.domain.ExecutionModeStore
+import com.hulicode.feature.execution.domain.ContainerInstaller
+import com.hulicode.feature.plugin.domain.PluginManager
 import com.hulicode.feature.plugin.runtime.PluginBackupArchiveService
+import com.hulicode.feature.settings.data.local.CustomModelMetadataStore
 import com.hulicode.feature.settings.data.local.dao.AIProviderDao
-import com.hulicode.feature.agent.data.repository.CompactionModelSettingsRepository
 import com.hulicode.feature.settings.data.repository.AgentSoundSettingsRepository
+import com.hulicode.feature.settings.data.repository.BackgroundSettingsRepository
 import com.hulicode.feature.settings.data.repository.GeneralSettingsRepository
 import com.hulicode.feature.settings.data.repository.KeepaliveSettingsRepository
 import com.hulicode.feature.settings.data.repository.LiveNotificationSettingsRepository
@@ -27,7 +44,11 @@ import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.data.repository.LogSettingsRepository
 import com.hulicode.feature.settings.data.repository.SyncSettingsRepository
 import com.hulicode.feature.settings.data.repository.ThemeSettingsRepository
-import com.hulicode.feature.agent.data.repository.VisionModelSettingsRepository
+import com.hulicode.feature.settings.data.repository.LanguageSettingsRepository
+import com.hulicode.feature.settings.data.repository.ToolSafetySettingsRepository
+import com.hulicode.feature.settings.data.repository.PushNotificationSettingsRepository
+import com.hulicode.feature.settings.data.repository.UpdateCheckSettingsRepository
+import com.hulicode.feature.settings.data.repository.ProxySettingsRepository
 import com.hulicode.feature.workspace.data.local.dao.RemoteConnectionDao
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -64,7 +85,24 @@ class BackupManagerImpl @Inject constructor(
     internal val workspaceRepository: WorkspaceRepository,
     internal val agentDatabase: AgentDatabase,
     internal val executionBackendRegistry: ExecutionBackendRegistry,
-    internal val pluginArchive: PluginBackupArchiveService
+    internal val pluginArchive: PluginBackupArchiveService,
+    internal val containerInstaller: ContainerInstaller,
+    internal val skillConfigRepository: SkillConfigRepository,
+    internal val customModelMetadataStore: CustomModelMetadataStore,
+    internal val pluginManager: PluginManager,
+    internal val languageSettingsRepository: LanguageSettingsRepository,
+    internal val toolSafetySettingsRepository: ToolSafetySettingsRepository,
+    internal val backgroundSettingsRepository: BackgroundSettingsRepository,
+    internal val pushNotificationSettingsRepository: PushNotificationSettingsRepository,
+    internal val updateCheckSettingsRepository: UpdateCheckSettingsRepository,
+    internal val proxySettingsRepository: ProxySettingsRepository,
+    internal val containerSettings: ContainerSettings,
+    internal val executionModeStore: ExecutionModeStore,
+    internal val defaultModelSettingsRepository: DefaultModelSettingsRepository,
+    internal val titleModelSettingsRepository: TitleModelSettingsRepository,
+    internal val imageGenModelSettingsRepository: ImageGenModelSettingsRepository,
+    internal val modelReasoningEffortRepository: ModelReasoningEffortRepository,
+    internal val subagentTierSettingsRepository: SubagentTierSettingsRepository
 ) : BackupManager {
 
     internal val json = Json {
@@ -124,7 +162,33 @@ class BackupManagerImpl @Inject constructor(
         password: CharArray?,
         selectedWorkspaces: Set<String>?,
         onProgress: (Int) -> Unit
-    ): Result<RestoreStats> = importFromStream(input, password, selectedWorkspaces, onProgress)
+    ): Result<RestoreStats> = importFromStream(
+        input = input,
+        password = password,
+        selectedWorkspaces = selectedWorkspaces,
+        onProgress = onProgress
+    )
+
+    override suspend fun importSelected(
+        input: InputStream,
+        password: CharArray?,
+        selected: Set<RestoreCategory>?,
+        conflictPolicy: ConflictPolicy,
+        selectedWorkspaces: Set<String>?,
+        onProgress: (Int) -> Unit
+    ): Result<RestoreStats> = importFromStream(
+        input = input,
+        password = password,
+        selected = selected,
+        conflictPolicy = conflictPolicy,
+        selectedWorkspaces = selectedWorkspaces,
+        onProgress = onProgress
+    )
+
+    override suspend fun runAutoBackup(
+        settings: AutoBackupSettings,
+        onProgress: (Int) -> Unit
+    ): Result<AutoBackupRecord> = runAutoBackupToDirectory(settings, onProgress)
 
     override suspend fun previewImport(
         input: InputStream,
@@ -153,10 +217,17 @@ class BackupManagerImpl @Inject constructor(
             mcpServers = false,
             permissionRules = false,
             appSettings = false,
-            workspaceFiles = false
+            workspaceFiles = false,
+            skills = false,
+            prompts = false,
+            plugins = false,
+            modelParameters = false
         )
 
         const val FILE_METADATA = "metadata.json"
+        const val SKILLS_DIR = "skills"
+        const val AGENTS_DIR = "agents"
+        const val PROMPTS_CUSTOM_DIR = "prompts.custom"
         const val FILE_SESSIONS = "chatSessions.jsonl"
         const val FILE_MESSAGES = "messages.jsonl"
         const val FILE_TODOS = "todoItems.jsonl"

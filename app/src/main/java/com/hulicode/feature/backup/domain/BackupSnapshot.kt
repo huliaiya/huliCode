@@ -2,9 +2,154 @@ package com.hulicode.feature.backup.domain
 
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
 import com.hulicode.feature.agent.domain.permission.PermissionRule
+import com.hulicode.feature.execution.domain.ContainerProfile
 import com.hulicode.feature.settings.data.repository.SyncSettingsSnapshot
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+
+/** 当前备份元数据格式版本；旧版本备份按缺失字段取默认值还原。 */
+const val BACKUP_FORMAT_VERSION: Int = 2
+
+/**
+ * 单个模型的完整参数快照，键为「提供商ID:模型名」。
+ *
+ * 模型参数实际存放在 [com.hulicode.feature.settings.data.local.CustomModelMetadataStore]
+ * （cacheDir 下的 custom-model-metadata.json，系统清理缓存即丢失）与供应商的 `models` 列表里；
+ * 备份必须把它连同模型名、窗口、单价、能力开关、思考档位、采样参数一起带走，否则换机后自定义单价/能力会归零。
+ */
+@Serializable
+data class ModelParameterDto(
+    /** 「提供商ID:模型名」复合键，与 CustomModelMetadataStore 的键一致。 */
+    val key: String,
+    val id: String,
+    val providerId: String? = null,
+    val displayName: String = "",
+    val contextTokens: Int = 0,
+    val inputTokens: Int? = null,
+    val outputTokens: Int? = null,
+    val supportsTools: Boolean = false,
+    val supportsVision: Boolean = false,
+    val supportsReasoning: Boolean = false,
+    val supportsCustomTemperature: Boolean = false,
+    val supportsImageOutput: Boolean = false,
+    /** 思考档位（low/medium/high 等）；null 或空表示无档位。 */
+    val reasoningLevels: List<String>? = null,
+    /** 思考是否可关闭。 */
+    val reasoningCanDisable: Boolean = false,
+    val reasoningBudgetMin: Int? = null,
+    val reasoningBudgetMax: Int? = null,
+    val reasoningDefaultLevel: String? = null,
+    val inputCostUsdPerM: Double? = null,
+    val outputCostUsdPerM: Double? = null,
+    val cacheReadCostUsdPerM: Double? = null,
+    val cacheWriteCostUsdPerM: Double? = null,
+    /** 采样参数：当前应用尚未提供模型级采样设置，保留字段以便未来字段写入后随备份带走。 */
+    val temperature: Double? = null,
+    val topP: Double? = null,
+    val maxOutputTokens: Int? = null,
+    val modelType: String = "CHAT",
+    val source: String = "INFERRED"
+)
+
+/** 技能目录中的一个文件（相对 skills 根目录的路径 + 文本内容）。 */
+@Serializable
+data class SkillFileDto(
+    val path: String,
+    val content: String
+)
+
+/** 提示词覆盖文件（`prompts.custom/` 下的文件，相对路径 + 文本内容）。 */
+@Serializable
+data class PromptFileDto(
+    val path: String,
+    val content: String
+)
+
+/** 插件安装记录快照：启停与来源，不含插件包本身。 */
+@Serializable
+data class PluginConfigDto(
+    val id: String,
+    val version: String,
+    val enabled: Boolean,
+    val installedAt: Long,
+    val origin: String,
+    val archiveSha256: String,
+    val manifestSha256: String,
+    val sourceId: String? = null,
+    val sourceName: String? = null,
+    val indexUrl: String? = null,
+    val repository: String? = null,
+    val official: Boolean = false,
+    val dependenciesReady: Boolean = false,
+    val dependenciesHash: String? = null,
+    val dependencyFingerprint: String? = null,
+    val sourceKind: String = "package",
+    val devDirName: String? = null,
+    val installRevision: String? = null,
+    val hasThemes: Boolean = false
+)
+
+/** 自定义模型推理强度记忆（key = providerId:modelName → ReasoningEffort.name）。 */
+@Serializable
+data class ModelReasoningEffortDto(
+    val key: String,
+    val effort: String
+)
+
+/** 子代理模型档位（light/standard/strong 等 → providerId + model）。 */
+@Serializable
+data class SubagentTierDto(
+    val tier: String,
+    val providerId: String = "",
+    val model: String = ""
+)
+
+/** 推送通知配置快照（枚举以字符串保存；smtpPassword 仅在包含密钥时写入）。 */
+@Serializable
+data class PushNotificationConfigDto(
+    val enabled: Boolean = false,
+    val notifyOnComplete: Boolean = true,
+    val notifyOnFailure: Boolean = true,
+    val notifyOnApproval: Boolean = true,
+    val webhookEnabled: Boolean = false,
+    val webhookType: String = "WECOM",
+    val webhookUrl: String = "",
+    val emailEnabled: Boolean = false,
+    val smtpHost: String = "",
+    val smtpPort: Int = 465,
+    val smtpUsername: String = "",
+    val smtpPassword: String? = null,
+    val smtpFrom: String = "",
+    val smtpTo: String = "",
+    val smtpSecurity: String = "SSL"
+)
+
+/** 容器（含 InstaBox 远程工作区容器）配置快照。 */
+@Serializable
+data class ContainerConfigDto(
+    val activeProfileId: String = "",
+    val defaultContainerId: String = "",
+    val customProfiles: List<ContainerProfile> = emptyList()
+)
+
+/** 全局代理配置（密码缺失或未包含密钥时不带密码）。 */
+@Serializable
+data class ProxyConfigDto(
+    val enabled: Boolean = false,
+    val type: String = "HTTP",
+    val host: String = "",
+    val port: Int = 0,
+    val username: String = "",
+    val password: String? = null,
+    val noProxy: String = ""
+)
+
+/** 单个文件条目（配置目录里的一个文件：相对路径 + 文本内容）。 */
+@Serializable
+data class NamedFileDto(
+    val path: String,
+    val content: String
+)
 
 /**
  * 备份快照：一次导出/导入的完整数据集。各 DTO 与 Room Entity 同构但解耦，避免序列化框架绑定到 Room。
@@ -50,7 +195,58 @@ data class BackupSnapshot(
     val visionModel: String = "",
     val compactionProviderId: String = "",
     val compactionModel: String = "",
-    val syncSettings: SyncSettingsSnapshot? = null
+    val syncSettings: SyncSettingsSnapshot? = null,
+    val formatVersion: Int = BACKUP_FORMAT_VERSION,
+    /** 是否包含 API Key / SSH 凭据 / 代理密码；仅加密备份允许为 true。 */
+    val includesSecrets: Boolean = false,
+    /** 是否剥离过密钥：默认导出剥离，老备份无此字段按 true 的安全语义处理。 */
+    val strippedSecrets: Boolean = true,
+    /** 每个模型的全量参数（窗口、单价、能力、思考档位、采样参数）。 */
+    val modelParameters: List<ModelParameterDto> = emptyList(),
+    /** 技能文件（全局 skills 目录，相对路径 + 文本）。 */
+    val skills: List<SkillFileDto> = emptyList(),
+    /** 提示词自定义覆盖（prompts.custom）。 */
+    val promptFiles: List<PromptFileDto> = emptyList(),
+    /** 插件配置（安装记录，启停/版本/来源）；插件包数据走 plugins/<id>/ 区段。 */
+    val plugins: List<PluginConfigDto> = emptyList(),
+    /** 默认模型、识图/压缩/标题/图像生成模型选择。 */
+    val defaultProviderId: String = "",
+    val defaultModel: String = "",
+    val titleProviderId: String = "",
+    val titleModel: String = "",
+    val imageGenProviderId: String = "",
+    val imageGenModel: String = "",
+    /** 模型级思考强度记忆。 */
+    val modelReasoningEfforts: List<ModelReasoningEffortDto> = emptyList(),
+    /** 子代理模型档位。 */
+    val subagentTiers: List<SubagentTierDto> = emptyList(),
+    /** 应用级偏好（语言、安全拦截、背景透明度、推送通知、更新通道、远程参数、InstaBox 沙箱保活）。 */
+    val languageTag: String? = null,
+    val disableSafetyInterception: Boolean = false,
+    val backgroundAlpha: Float? = null,
+    val pushNotification: PushNotificationConfigDto? = null,
+    val pushNotificationSecrets: Boolean = false,
+    val updateAutoCheckEnabled: Boolean = true,
+    val updateChannel: String = "STABLE",
+    val sftpChannelLimit: Int = 3,
+    val sandboxKeepaliveEnabled: Boolean = true,
+    val remoteSystemStatsEnabled: Boolean = true,
+    val executionMode: String? = null,
+    val activeBackendId: String? = null,
+    val containerConfig: ContainerConfigDto? = null,
+    val proxyConfig: ProxyConfigDto? = null,
+    /** 是否包含工作区文件（旧备份靠 workspaces 非空判断）。 */
+    val includesWorkspaceFiles: Boolean = false,
+    /** 是否包含 MCP / 授权规则 / 供应商等各段，用于还原预览的默认勾选。 */
+    val includesMcpServers: Boolean = false,
+    val includesPermissionRules: Boolean = false,
+    val includesRemoteConnections: Boolean = false,
+    val includesProviders: Boolean = false,
+    val includesPlugins: Boolean = false,
+    /** 全局技能禁用名单（skills.json），还原时与技能文件一起恢复。 */
+    val disabledSkills: List<String> = emptyList(),
+    /** 代理（子代理）定义文件，来自全局 agents 目录。 */
+    val agentDefinitions: List<SkillFileDto> = emptyList()
 )
 
 /**
@@ -93,6 +289,43 @@ data class BackupMetadata(
     val compactionProviderId: String = "",
     val compactionModel: String = "",
     val syncSettings: SyncSettingsSnapshot? = null,
+    val formatVersion: Int = BACKUP_FORMAT_VERSION,
+    val includesSecrets: Boolean = false,
+    val strippedSecrets: Boolean = true,
+    val modelParameters: List<ModelParameterDto> = emptyList(),
+    val skills: List<SkillFileDto> = emptyList(),
+    val promptFiles: List<PromptFileDto> = emptyList(),
+    val plugins: List<PluginConfigDto> = emptyList(),
+    val defaultProviderId: String = "",
+    val defaultModel: String = "",
+    val titleProviderId: String = "",
+    val titleModel: String = "",
+    val imageGenProviderId: String = "",
+    val imageGenModel: String = "",
+    val modelReasoningEfforts: List<ModelReasoningEffortDto> = emptyList(),
+    val subagentTiers: List<SubagentTierDto> = emptyList(),
+    val languageTag: String? = null,
+    val disableSafetyInterception: Boolean = false,
+    val backgroundAlpha: Float? = null,
+    val pushNotification: PushNotificationConfigDto? = null,
+    val pushNotificationSecrets: Boolean = false,
+    val updateAutoCheckEnabled: Boolean = true,
+    val updateChannel: String = "STABLE",
+    val sftpChannelLimit: Int = 3,
+    val sandboxKeepaliveEnabled: Boolean = true,
+    val remoteSystemStatsEnabled: Boolean = true,
+    val executionMode: String? = null,
+    val activeBackendId: String? = null,
+    val containerConfig: ContainerConfigDto? = null,
+    val proxyConfig: ProxyConfigDto? = null,
+    val includesWorkspaceFiles: Boolean = false,
+    val includesMcpServers: Boolean = false,
+    val includesPermissionRules: Boolean = false,
+    val includesRemoteConnections: Boolean = false,
+    val includesProviders: Boolean = false,
+    val includesPlugins: Boolean = false,
+    val disabledSkills: List<String> = emptyList(),
+    val agentDefinitions: List<SkillFileDto> = emptyList(),
     val workspaces: List<WorkspaceBackupMeta> = emptyList(),
     val includesAppSettings: Boolean = themeMode != null
 )
@@ -138,7 +371,44 @@ fun BackupSnapshot.toMetadata() = BackupMetadata(
     visionModel = visionModel,
     compactionProviderId = compactionProviderId,
     compactionModel = compactionModel,
-    syncSettings = syncSettings
+    syncSettings = syncSettings,
+    formatVersion = formatVersion,
+    includesSecrets = includesSecrets,
+    strippedSecrets = strippedSecrets,
+    modelParameters = modelParameters,
+    skills = skills,
+    promptFiles = promptFiles,
+    plugins = plugins,
+    defaultProviderId = defaultProviderId,
+    defaultModel = defaultModel,
+    titleProviderId = titleProviderId,
+    titleModel = titleModel,
+    imageGenProviderId = imageGenProviderId,
+    imageGenModel = imageGenModel,
+    modelReasoningEfforts = modelReasoningEfforts,
+    subagentTiers = subagentTiers,
+    languageTag = languageTag,
+    disableSafetyInterception = disableSafetyInterception,
+    backgroundAlpha = backgroundAlpha,
+    pushNotification = pushNotification,
+    pushNotificationSecrets = pushNotificationSecrets,
+    updateAutoCheckEnabled = updateAutoCheckEnabled,
+    updateChannel = updateChannel,
+    sftpChannelLimit = sftpChannelLimit,
+    sandboxKeepaliveEnabled = sandboxKeepaliveEnabled,
+    remoteSystemStatsEnabled = remoteSystemStatsEnabled,
+    executionMode = executionMode,
+    activeBackendId = activeBackendId,
+    containerConfig = containerConfig,
+    proxyConfig = proxyConfig,
+    disabledSkills = disabledSkills,
+    agentDefinitions = agentDefinitions,
+    includesWorkspaceFiles = includesWorkspaceFiles,
+    includesMcpServers = includesMcpServers,
+    includesPermissionRules = includesPermissionRules,
+    includesRemoteConnections = includesRemoteConnections,
+    includesProviders = includesProviders,
+    includesPlugins = includesPlugins
 )
 
 @Serializable
@@ -146,7 +416,8 @@ data class ProviderDto(
     val id: String,
     val name: String,
     val type: String,
-    val apiKey: String,
+    /** 默认不导出；旧备份可能含明文 key，导入时若 includesSecrets=false 则忽略。 */
+    val apiKey: String = "",
     val baseUrl: String,
     val defaultModel: String,
     val models: String = "",
@@ -169,6 +440,8 @@ data class ProviderDto(
     /** 多 Key 模式相关字段；null 表示旧备份无此字段，导入时回退默认值。 */
     val multiKeyEnabled: Boolean? = null,
     val apiKeys: String? = null,
+    /** 密钥是否被剥离（默认 true）；仅加密备份且勾选「包含密钥」时为 false。 */
+    val secretsStripped: Boolean = true,
     val keyRotationStrategy: String? = null,
     val keyFailoverThreshold: Int? = null,
     val keyCooldownMinutes: Int? = null,
@@ -191,8 +464,10 @@ data class RemoteConnectionDto(
     val port: Int,
     val username: String,
     val authType: String = "password",
-    val authData: String,
+    /** 凭据（密码或私钥路径）；默认不导出，包含密钥时写入。 */
+    val authData: String = "",
     val passphrase: String? = null,
+    val secretsStripped: Boolean = true,
     /** 连接列表排序序号；null 表示旧备份无此字段，导入时回退默认 0（由创建时间兜底排序）。 */
     val sortOrder: Int? = null
 )

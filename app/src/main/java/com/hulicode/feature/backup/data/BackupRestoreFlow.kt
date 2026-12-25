@@ -3,16 +3,25 @@ package com.hulicode.feature.backup.data
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
+import com.hulicode.feature.agent.domain.mcp.McpServerConfig
+import com.hulicode.feature.agent.domain.permission.PermissionRule
+import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
+import com.hulicode.feature.agent.domain.skill.SkillScope
 import com.hulicode.feature.backup.domain.AgentMessageDto
 import com.hulicode.feature.backup.domain.BackupDecryptionException
 import com.hulicode.feature.backup.domain.BackupMetadata
 import com.hulicode.feature.backup.domain.BackupSnapshot
 import com.hulicode.feature.backup.domain.ChatSessionDto
+import com.hulicode.feature.backup.domain.ConflictPolicy
 import com.hulicode.feature.backup.domain.ImportPreview
+import com.hulicode.feature.backup.domain.RestoreCategory
 import com.hulicode.feature.backup.domain.RestoreStats
 import com.hulicode.feature.backup.domain.TodoItemDto
 import com.hulicode.feature.backup.domain.WorkspaceBackupMeta
 import com.hulicode.feature.backup.domain.toMetadata
+import com.hulicode.feature.settings.data.local.entity.AIProviderEntity
+import com.hulicode.feature.workspace.data.local.entity.RemoteConnectionEntity
+import com.hulicode.feature.workspace.data.local.entity.RemoteMountEntity
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import com.hulicode.feature.workspace.domain.uniqueName
 import com.hulicode.core.workspace.model.Workspace
@@ -35,29 +44,109 @@ import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.PAGE_SIZE
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.PLUGIN_PREFIX
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.TAG
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.WORKSPACE_PREFIX
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.AGENTS_DIR
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.PROMPTS_CUSTOM_DIR
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.SKILLS_DIR
 
 internal suspend fun BackupManagerImpl.importFromStream(
     input: InputStream,
     password: CharArray?,
-    selectedWorkspaces: Set<String>?,
+    selected: Set<RestoreCategory>? = null,
+    conflictPolicy: ConflictPolicy = ConflictPolicy.OVERWRITE,
+    selectedWorkspaces: Set<String>? = null,
     onProgress: (Int) -> Unit = {}
 ): Result<RestoreStats> {
     val pw = password?.takeIf { it.isNotEmpty() }
     return withContext(Dispatchers.IO) {
         onProgress(0)
-        FileLogger.i(TAG, "导入备份开始（${if (pw != null) "加密" else "明文"}${if (selectedWorkspaces != null) "，勾选工作区=${selectedWorkspaces.size}个" else "，全量"}）")
+        FileLogger.i(TAG, "导入备份开始（${if (pw != null) "加密" else "明文"}${selected?.let { "，类别=${it.size}个" } ?: "，全量"}）")
+        val snapshot = captureRollbackSnapshot()
         runCatching {
             openTar(input, pw).use { source ->
-                restoreFromTar(source.tar, selectedWorkspaces, onProgress)
+                restoreFromTar(source.tar, selected, conflictPolicy, selectedWorkspaces, onProgress)
             }
         }
         .onSuccess {
             onProgress(100)
             FileLogger.i(TAG, "导入备份完成：$it")
         }
-        .onFailure { FileLogger.e(TAG, "导入备份失败", it) }
+        .onFailure { e ->
+            val rolled = rollbackRestore(snapshot)
+            FileLogger.e(TAG, "导入失败，已回滚：$rolled", e)
+            throw IllegalStateException("导入失败，已回滚：$rolled", e)
+        }
         .recoverCatching { e -> mapImportError(e, pw) }
     }
+}
+
+/** 还原前的回滚快照：数据库表与配置目录的高风险状态，失败时整体退回。 */
+internal data class RollbackSnapshot(
+    val providers: List<AIProviderEntity>,
+    val remoteConnections: List<RemoteConnectionEntity>,
+    val remoteMounts: List<RemoteMountEntity>,
+    val mcpServers: List<McpServerConfig>,
+    val permissionRules: List<PermissionRule>,
+    val modelParameters: Map<String, ModelMetadata>,
+    val skillsFiles: Map<String, String>,
+    val promptFiles: Map<String, String>,
+    val agentFiles: Map<String, String>
+)
+
+internal suspend fun BackupManagerImpl.captureRollbackSnapshot(): RollbackSnapshot = RollbackSnapshot(
+    providers = aiProviderDao.getAllProvidersOnce(),
+    remoteConnections = remoteConnectionDao.getAllConnectionsOnce(),
+    remoteMounts = remoteConnectionDao.getAllMountsOnce(),
+    mcpServers = mcpConfigRepository.getGlobalServers(),
+    permissionRules = permissionRulesRepository.getGlobalRulesOnce(),
+    modelParameters = customModelMetadataStore.all(),
+    skillsFiles = readConfigDirFiles(File(containerInstaller.hulicodeDir, SKILLS_DIR)),
+    promptFiles = readConfigDirFiles(File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR)),
+    agentFiles = readConfigDirFiles(File(containerInstaller.hulicodeDir, AGENTS_DIR))
+)
+
+internal suspend fun BackupManagerImpl.rollbackRestore(snapshot: RollbackSnapshot): String {
+    val rolled = mutableListOf<String>()
+    runCatching {
+        aiProviderDao.deleteProviders(snapshot.providers.map { it.id })
+        aiProviderDao.insertAllProviders(snapshot.providers)
+        rolled += "供应商"
+        remoteConnectionDao.insertAllConnections(snapshot.remoteConnections)
+        remoteConnectionDao.insertAllMounts(snapshot.remoteMounts)
+        rolled += "远程连接"
+        mcpConfigRepository.setGlobalServers(snapshot.mcpServers)
+        mcpManager.reload()
+        rolled += "MCP"
+        permissionRulesRepository.setGlobalRules(snapshot.permissionRules)
+        rolled += "授权规则"
+        snapshot.modelParameters.forEach { (key, metadata) ->
+            val parts = key.split(":", limit = 2)
+            customModelMetadataStore.put(parts[0], parts.getOrNull(1) ?: "", metadata)
+        }
+        rolled += "模型参数"
+        writeConfigDirFiles(File(containerInstaller.hulicodeDir, SKILLS_DIR), snapshot.skillsFiles)
+        writeConfigDirFiles(File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR), snapshot.promptFiles)
+        writeConfigDirFiles(File(containerInstaller.hulicodeDir, AGENTS_DIR), snapshot.agentFiles)
+        rolled += "技能/提示词/子代理文件"
+    }
+    return rolled.joinToString("、").ifBlank { "无（尚未写入）" }
+}
+
+internal fun readConfigDirFiles(dir: File): Map<String, String> {
+    if (!dir.isDirectory) return emptyMap()
+    return dir.walkTopDown().filter { it.isFile }.associate { file ->
+        file.relativeTo(dir).invariantSeparatorsPath to runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("")
+    }
+}
+
+internal fun writeConfigDirFiles(dir: File, files: Map<String, String>) {
+    if (files.isEmpty()) return
+    dir.mkdirs()
+    files.forEach { (rel, content) ->
+        val target = File(dir, rel)
+        target.parentFile?.mkdirs()
+        runCatching { target.writeText(content, Charsets.UTF_8) }
+    }
+    // 快照中不存在的旧文件不在回滚范围：只回写快照内容，避免误删用户新创建的文件。
 }
 
 internal suspend fun BackupManagerImpl.previewImportFromStream(
@@ -72,29 +161,103 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
         runCatching {
             openTar(input, pw).use { source ->
                 val tar = source.tar
-                var workspaces: List<WorkspaceBackupMeta> = emptyList()
+                var metadata: BackupMetadata? = null
+                var sessionCount = 0
+                var messageCount = 0
+                var todoCount = 0
                 var entry = tar.nextEntry
                 while (entry != null) {
-                    if (entry.name == FILE_METADATA) {
-                        val plain = tar.readBytes()
-                        val metadata = json.decodeFromString(BackupMetadata.serializer(), String(plain, Charsets.UTF_8))
-                        checkVersion(metadata.schemaVersion)
-                        workspaces = metadata.workspaces
-                        // 导出时 metadata.json 为首个条目，读到即可停，避免遍历大段 jsonl
-                        break
+                    when {
+                        entry.name == FILE_METADATA -> {
+                            val metadata2 = json.decodeFromString(BackupMetadata.serializer(), String(tar.readBytes(), Charsets.UTF_8))
+                            checkVersion(metadata2.schemaVersion)
+                            checkFormat(metadata2)
+                            metadata = metadata2
+                        }
+                        entry.name == FILE_SESSIONS -> sessionCount += countJsonlLines(tar)
+                        entry.name == FILE_MESSAGES -> messageCount += countJsonlLines(tar)
+                        entry.name == FILE_TODOS -> todoCount += countJsonlLines(tar)
                     }
                     entry = tar.nextEntry
                 }
-                ImportPreview(workspaces)
+                val meta = metadata ?: error("不是有效的 HuliCode 备份文件：缺少 metadata.json")
+                ImportPreview(
+                    workspaces = meta.workspaces,
+                    formatVersion = meta.formatVersion,
+                    schemaVersion = meta.schemaVersion,
+                    appVersion = meta.appVersion,
+                    createdAt = meta.createdAt,
+                    providerCount = meta.providers.size,
+                    modelCount = meta.modelParameters.size,
+                    sessionCount = sessionCount,
+                    messageCount = messageCount,
+                    mcpServerCount = meta.mcpServers.size,
+                    remoteConnectionCount = meta.remoteConnections.size,
+                    permissionRuleCount = meta.globalPermissionRules.size,
+                    skillCount = meta.skills.size,
+                    promptFileCount = meta.promptFiles.size,
+                    pluginCount = meta.plugins.size,
+                    includesAppSettings = meta.includesAppSettings,
+                    includesSecrets = meta.includesSecrets,
+                    availableCategories = availableCategories(meta),
+                    conflictingCategories = conflictingCategories(meta)
+                )
             }
         }
         .onSuccess {
             onProgress(100)
-            FileLogger.i(TAG, "导入预览完成：${it.workspaces.size} 个工作区")
+            FileLogger.i(TAG, "导入预览完成：${it.providerCount} 供应商 / ${it.modelCount} 模型 / ${it.sessionCount} 会话")
         }
         .onFailure { FileLogger.e(TAG, "导入预览失败", it) }
         .recoverCatching { e -> mapImportError(e, pw) }
     }
+}
+
+/** 备份声称包含密钥但密钥标记为已剥离：按损坏拒绝，避免把密文当配置导入。 */
+internal fun BackupManagerImpl.checkFormat(meta: BackupMetadata) {
+    if (meta.includesSecrets && meta.strippedSecrets) {
+        error("备份标记异常：声称包含密钥但密钥已被剥离")
+    }
+}
+
+/** 备份中实际存在数据的类别。 */
+internal fun BackupManagerImpl.availableCategories(meta: BackupMetadata): Set<RestoreCategory> {
+    val categories = mutableSetOf<RestoreCategory>()
+    if (meta.includesProviders) categories += RestoreCategory.PROVIDERS
+    if (meta.modelParameters.isNotEmpty()) categories += RestoreCategory.MODEL_PARAMETERS
+    if (meta.includesRemoteConnections && (meta.remoteConnections.isNotEmpty() || meta.remoteMounts.isNotEmpty())) {
+        categories += RestoreCategory.REMOTE_CONNECTIONS
+    }
+    if (meta.includesMcpServers && meta.mcpServers.isNotEmpty()) categories += RestoreCategory.MCP_SERVERS
+    if (meta.includesPermissionRules && meta.globalPermissionRules.isNotEmpty()) categories += RestoreCategory.PERMISSION_RULES
+    if (meta.skills.isNotEmpty() || meta.disabledSkills.isNotEmpty()) categories += RestoreCategory.SKILLS
+    if (meta.promptFiles.isNotEmpty() || meta.agentDefinitions.isNotEmpty()) categories += RestoreCategory.PROMPTS
+    if (meta.includesPlugins && meta.plugins.isNotEmpty()) categories += RestoreCategory.PLUGINS
+    if (meta.includesAppSettings) categories += RestoreCategory.APP_SETTINGS
+    if (meta.includesWorkspaceFiles && meta.workspaces.isNotEmpty()) categories += RestoreCategory.WORKSPACE_FILES
+    return categories
+}
+
+/** 与当前设备已有同名配置冲突（导入会覆盖本地）的类别。 */
+internal suspend fun BackupManagerImpl.conflictingCategories(meta: BackupMetadata): Set<RestoreCategory> {
+    val conflicts = mutableSetOf<RestoreCategory>()
+    if (meta.providers.isNotEmpty() && aiProviderDao.getAllProvidersOnce().isNotEmpty()) conflicts += RestoreCategory.PROVIDERS
+    if (meta.modelParameters.isNotEmpty() && customModelMetadataStore.all().isNotEmpty()) conflicts += RestoreCategory.MODEL_PARAMETERS
+    if (meta.mcpServers.isNotEmpty() && mcpConfigRepository.getGlobalServers().isNotEmpty()) conflicts += RestoreCategory.MCP_SERVERS
+    if (meta.plugins.isNotEmpty() && pluginManager.plugins.value.isNotEmpty()) conflicts += RestoreCategory.PLUGINS
+    return conflicts
+}
+
+/** 统计 jsonl 条目数（不解码内容，按换行符计数）。 */
+internal fun countJsonlLines(tar: TarArchiveInputStream): Int {
+    val buffer = ByteArray(64 * 1024)
+    var count = 0
+    while (true) {
+        val n = tar.read(buffer)
+        if (n < 0) break
+        for (i in 0 until n) if (buffer[i] == '\n'.code.toByte()) count++
+    }
+    return count
 }
 
 /** 把导入异常映射为用户可读的 IllegalArgumentException（解密异常原样抛出）。 */
@@ -117,6 +280,8 @@ internal fun BackupManagerImpl.mapImportError(e: Throwable, pw: CharArray?): Not
 
 internal suspend fun BackupManagerImpl.restoreFromTar(
     tar: TarArchiveInputStream,
+    selected: Set<RestoreCategory>?,
+    conflictPolicy: ConflictPolicy,
     selectedWorkspaces: Set<String>?,
     onProgress: (Int) -> Unit = {}
 ): RestoreStats {
@@ -129,6 +294,13 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
     var workspaceTotal = 0
     var workspaceDone = 0
     var pluginEntries = 0
+    val existingProviderIds = if (conflictPolicy == ConflictPolicy.MERGE) aiProviderDao.getAllProvidersOnce().map { it.id }.toSet() else emptySet()
+    val existingConnectionIds = if (conflictPolicy == ConflictPolicy.MERGE) remoteConnectionDao.getAllConnectionsOnce().map { it.id }.toSet() else emptySet()
+    val importChatHistory = selected == null || RestoreCategory.CHAT_HISTORY in selected
+    val importProviders = selected == null || RestoreCategory.PROVIDERS in selected
+    val importRemote = selected == null || RestoreCategory.REMOTE_CONNECTIONS in selected
+    val importMcp = selected == null || RestoreCategory.MCP_SERVERS in selected
+    val importRules = selected == null || RestoreCategory.PERMISSION_RULES in selected
     try {
         onProgress(0)
         var entry = tar.nextEntry
@@ -146,6 +318,7 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                     val plain = tar.readBytes()
                     val meta = json.decodeFromString(BackupMetadata.serializer(), String(plain, Charsets.UTF_8))
                     checkVersion(meta.schemaVersion)
+                    checkFormat(meta)
                     metadata = meta
                     workspaceTotal = meta.workspaces
                         .filter { selectedWorkspaces == null || it.name in selectedWorkspaces }
@@ -153,6 +326,11 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                     onProgress(10)
                 }
                 FILE_SESSIONS -> {
+                    if (!importChatHistory) {
+                        tar.skipEntryBytes()
+                        entry = tar.nextEntry
+                        continue
+                    }
                     val count = restoreJsonl(tar, ChatSessionDto.serializer()) { dtos ->
                         chatSessionDao.upsertAll(
                             dtos.map { dto -> restoreSessionWorkspace(dto, restoreMapping).toEntity() }
@@ -163,6 +341,11 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                     onProgress(15)
                 }
                 FILE_MESSAGES -> {
+                    if (!importChatHistory) {
+                        tar.skipEntryBytes()
+                        entry = tar.nextEntry
+                        continue
+                    }
                     val count = restoreJsonl(tar, AgentMessageDto.serializer()) { dtos ->
                         agentMessageDao.insertAll(dtos.map { it.toEntity() })
                     }
@@ -171,6 +354,11 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                     onProgress(35)
                 }
                 FILE_TODOS -> {
+                    if (!importChatHistory) {
+                        tar.skipEntryBytes()
+                        entry = tar.nextEntry
+                        continue
+                    }
                     val count = restoreJsonl(tar, TodoItemDto.serializer()) { dtos ->
                         todoItemDao.upsertAll(dtos.map { it.toEntity() })
                     }
@@ -181,6 +369,11 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                 else -> {
                     when {
                         entry.name.startsWith(WORKSPACE_PREFIX) -> {
+                            if (!importChatHistory) {
+                        tar.skipEntryBytes()
+                        entry = tar.nextEntry
+                        continue
+                    }
                             val delta = restoreWorkspaceEntry(tar, entry.name, selectedWorkspaces, restoreMapping)
                             stats += delta
                             if (delta.workspaceFiles > 0) {
@@ -206,7 +399,7 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
         }
         onProgress(90)
         FileLogger.i(TAG, "tar 解析完成，开始还原元数据段")
-        val finalStats = stats + restoreMeta(meta)
+        val finalStats = stats + restoreMeta(meta, selected, conflictPolicy, existingProviderIds, existingConnectionIds)
         pluginArchive.finishImport(importedPlugins, finalStats.toJson())
         onProgress(100)
         return finalStats
@@ -285,34 +478,60 @@ internal suspend fun BackupManagerImpl.restoreLegacy(snapshot: BackupSnapshot): 
     )
 }
 
+/** 跳过当前 tar 条目的剩余字节，使下一条 nextEntry 能正确定位。 */
+private fun TarArchiveInputStream.skipEntryBytes() {
+    val buffer = ByteArray(64 * 1024)
+    while (read(buffer) >= 0) Unit
+}
+
 /** 元数据段还原（小表 + 应用设置），新旧格式共用。 */
-internal suspend fun BackupManagerImpl.restoreMeta(meta: BackupMetadata): RestoreStats {
+internal suspend fun BackupManagerImpl.restoreMeta(
+    meta: BackupMetadata,
+    selected: Set<RestoreCategory>? = null,
+    conflictPolicy: ConflictPolicy = ConflictPolicy.OVERWRITE,
+    existingProviderIds: Set<String> = emptySet(),
+    existingConnectionIds: Set<String> = emptySet()
+): RestoreStats {
     FileLogger.i(
         TAG,
         "还原元数据：providers=${meta.providers.size} remoteConnections=${meta.remoteConnections.size} remoteMounts=${meta.remoteMounts.size} " +
             "mcpServers=${meta.mcpServers.size} permissionRules=${meta.globalPermissionRules.size} syncSettings=${meta.syncSettings != null}"
     )
-    if (meta.providers.isNotEmpty()) {
-        aiProviderDao.insertAllProviders(meta.providers.map { it.toEntity() })
+    val importProviders = selected == null || RestoreCategory.PROVIDERS in selected
+    if (importProviders && meta.providers.isNotEmpty()) {
+        val providers = if (conflictPolicy == ConflictPolicy.MERGE) {
+            meta.providers.filter { it.id !in existingProviderIds }
+        } else {
+            meta.providers
+        }
+        aiProviderDao.insertAllProviders(providers.map { it.toEntity(aiProviderDao.getProviderById(it.id)) })
     }
-    if (meta.remoteConnections.isNotEmpty()) {
-        remoteConnectionDao.insertAllConnections(meta.remoteConnections.mapNotNull { it.toEntity() })
+    val importRemote = selected == null || RestoreCategory.REMOTE_CONNECTIONS in selected
+    if (importRemote && meta.remoteConnections.isNotEmpty()) {
+        val connections = if (conflictPolicy == ConflictPolicy.MERGE) {
+            meta.remoteConnections.filter { it.id !in existingConnectionIds }
+        } else {
+            meta.remoteConnections
+        }
+        remoteConnectionDao.insertAllConnections(connections.mapNotNull { it.toEntity(remoteConnectionDao.getConnectionById(it.id)) })
     }
-    if (meta.remoteMounts.isNotEmpty()) {
+    if (importRemote && meta.remoteMounts.isNotEmpty()) {
         // 指向已移除协议（旧版本的本地通道）的挂载一并跳过，避免外键约束失败。
         val connectionIds = remoteConnectionDao.getAllConnectionsOnce().map { it.id }.toSet()
         remoteConnectionDao.insertAllMounts(
             meta.remoteMounts.map { it.toEntity() }.filter { it.connectionId in connectionIds }
         )
     }
-    if (meta.mcpServers.isNotEmpty()) {
+    val importMcp = selected == null || RestoreCategory.MCP_SERVERS in selected
+    if (importMcp && meta.mcpServers.isNotEmpty()) {
         mcpConfigRepository.setGlobalServers(meta.mcpServers)
         mcpManager.reload()
     }
-    if (meta.globalPermissionRules.isNotEmpty()) {
+    val importRules = selected == null || RestoreCategory.PERMISSION_RULES in selected
+    if (importRules && meta.globalPermissionRules.isNotEmpty()) {
         permissionRulesRepository.setGlobalRules(meta.globalPermissionRules)
     }
-    if (meta.includesAppSettings) {
+    if (selected == null || RestoreCategory.APP_SETTINGS in selected) {
         meta.themeMode?.let { themeSettingsRepository.restore(it) }
         themeSettingsRepository.restoreColors(meta.themePresetId, meta.dynamicColorEnabled)
         keepaliveSettingsRepository.restore(meta.keepaliveEnabled)
@@ -341,13 +560,62 @@ internal suspend fun BackupManagerImpl.restoreMeta(meta: BackupMetadata): Restor
         }
         meta.syncSettings?.let { syncSettingsRepository.restore(it) }
     }
+    if (selected == null || RestoreCategory.MODEL_PARAMETERS in selected) {
+        meta.modelParameters.forEach { dto ->
+            customModelMetadataStore.put(dto.providerId ?: "", dto.id, dto.toModelMetadata())
+        }
+        meta.modelReasoningEfforts.forEach { dto ->
+            val (providerId, model) = dto.key.split(":", limit = 2).let { it[0] to (it.getOrNull(1) ?: "") }
+            modelReasoningEffortRepository.set(providerId, model, dto.effort)
+        }
+        subagentTierSettingsRepository.snapshot().keys.forEach { tier ->
+            val dto = meta.subagentTiers.firstOrNull { it.tier == tier.apiValue } ?: return@forEach
+            subagentTierSettingsRepository.setSelection(tier, dto.providerId, dto.model)
+        }
+    }
+    if (selected == null || RestoreCategory.SKILLS in selected) {
+        val skillsDir = File(containerInstaller.hulicodeDir, SKILLS_DIR)
+        meta.skills.forEach { dto ->
+            val target = File(skillsDir, dto.path.removePrefix("$SKILLS_DIR/"))
+            target.parentFile?.mkdirs()
+            runCatching { target.writeText(dto.content, Charsets.UTF_8) }
+        }
+        meta.disabledSkills.forEach { name -> skillConfigRepository.setDisabled(name, true, SkillScope.GLOBAL) }    }
+    if (selected == null || RestoreCategory.PROMPTS in selected) {
+        val promptsDir = File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR)
+        meta.promptFiles.forEach { dto ->
+            val target = File(promptsDir, dto.path)
+            target.parentFile?.mkdirs()
+            runCatching { target.writeText(dto.content, Charsets.UTF_8) }
+        }
+        val agentsDir = File(containerInstaller.hulicodeDir, AGENTS_DIR)
+        meta.agentDefinitions.forEach { dto ->
+            val target = File(agentsDir, dto.path.removePrefix("$AGENTS_DIR/"))
+            target.parentFile?.mkdirs()
+            runCatching { target.writeText(dto.content, Charsets.UTF_8) }
+        }
+    }
+    if (selected == null || RestoreCategory.PLUGINS in selected) {
+        meta.plugins.forEach { dto ->
+            val installed = pluginManager.plugins.value.firstOrNull { it.id == dto.id }
+            if (installed == null) return@forEach
+            if (installed.record.enabled != dto.enabled) {
+                pluginManager.setEnabled(dto.id, dto.enabled)
+            }
+        }
+    }
 
     return RestoreStats(
         providers = meta.providers.size,
         remoteConnections = meta.remoteConnections.size,
         remoteMounts = meta.remoteMounts.size,
         mcpServers = meta.mcpServers.size,
-        globalPermissionRules = meta.globalPermissionRules.size
+        globalPermissionRules = meta.globalPermissionRules.size,
+        modelParameters = meta.modelParameters.size,
+        skills = meta.skills.size,
+        promptFiles = meta.promptFiles.size,
+        plugins = meta.plugins.size,
+        appSettingsRestored = if (meta.includesAppSettings) 1 else 0
     )
 }
 

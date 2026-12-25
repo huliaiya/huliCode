@@ -48,6 +48,22 @@ interface BackupManager {
     ): Result<RestoreStats>
 
     /**
+     * 按类别/冲突策略还原（新预览流程使用）。
+     * [selected] 指定要还原的类别（null 表示备份中存在的全部类别）；[conflictPolicy] 控制已存在条目是覆盖还是合并保留。
+     */
+    suspend fun importSelected(
+        input: InputStream,
+        password: CharArray?,
+        selected: Set<RestoreCategory>?,
+        conflictPolicy: ConflictPolicy,
+        selectedWorkspaces: Set<String>? = null,
+        onProgress: (Int) -> Unit = {}
+    ): Result<RestoreStats> = import(input, password, selectedWorkspaces, onProgress)
+
+    /** 自动备份：按配置导出到目标目录并清理旧文件（未启用或无目录时直接返回失败）。 */
+    suspend fun runAutoBackup(settings: AutoBackupSettings, onProgress: (Int) -> Unit = {}): Result<AutoBackupRecord>
+
+    /**
      * 导入前预览：校验口令/格式/版本，并读出备份中包含的工作区列表（名称 + 文件数）。
      * 有工作区数据时 UI 应弹出勾选确认（直接覆盖警告）；无数据时导入无需弹窗。
      * @param input 调用方负责打开与关闭输入流
@@ -99,11 +115,55 @@ interface BackupManager {
     ): Result<SessionImportResult>
 }
 
-/** 导入预览结果：备份中的工作区列表（供勾选）。 */
+/** 导入预览结果：备份内容摘要 + 可勾选的工作区。 */
 data class ImportPreview(
-    val workspaces: List<WorkspaceBackupMeta>
+    val workspaces: List<WorkspaceBackupMeta>,
+    /** 格式版本与创建时间。 */
+    val formatVersion: Int = BACKUP_FORMAT_VERSION,
+    val schemaVersion: Int = 0,
+    val appVersion: String = "",
+    val createdAt: Long = 0,
+    val providerCount: Int = 0,
+    val modelCount: Int = 0,
+    val sessionCount: Int = 0,
+    val messageCount: Int = 0,
+    val mcpServerCount: Int = 0,
+    val remoteConnectionCount: Int = 0,
+    val permissionRuleCount: Int = 0,
+    val skillCount: Int = 0,
+    val promptFileCount: Int = 0,
+    val pluginCount: Int = 0,
+    val includesAppSettings: Boolean = false,
+    val includesSecrets: Boolean = false,
+    /** 备份包含的类别；预览对话框按它展示并默认勾选。 */
+    val availableCategories: Set<RestoreCategory> = emptySet(),
+    /** 与当前配置冲突的类别（供预览提示）。 */
+    val conflictingCategories: Set<RestoreCategory> = emptySet()
 ) {
     val hasWorkspaceData: Boolean get() = workspaces.isNotEmpty()
+}
+
+/** 还原类别：预览时逐项勾选。 */
+enum class RestoreCategory {
+    PROVIDERS,
+    MODEL_PARAMETERS,
+    REMOTE_CONNECTIONS,
+    MCP_SERVERS,
+    PERMISSION_RULES,
+    SKILLS,
+    PROMPTS,
+    PLUGINS,
+    APP_SETTINGS,
+    CHAT_HISTORY,
+    WORKSPACE_FILES
+}
+
+/** 与现有同名/同 id 配置冲突时的处理策略。 */
+enum class ConflictPolicy {
+    /** 用备份覆盖本地。 */
+    OVERWRITE,
+    /** 合并保留：已有的不删，只补充备份中缺失的条目。 */
+    MERGE
 }
 
 /** 会话包导入预览：包内三表条数与当前导入目标（展示给用户复核）。 */
@@ -141,7 +201,38 @@ data class BackupOptions(
     val mcpServers: Boolean = true,
     val permissionRules: Boolean = true,
     val appSettings: Boolean = true,
-    val workspaceFiles: Boolean = false
+    val workspaceFiles: Boolean = false,
+    /** 技能与子代理定义文件。 */
+    val skills: Boolean = true,
+    /** 提示词自定义覆盖（prompts.custom）与子代理/代理定义。 */
+    val prompts: Boolean = true,
+    /** 插件配置（安装记录、默认模型句柄配置）。 */
+    val plugins: Boolean = true,
+    /** 模型参数（自定义窗口/单价/能力/思考档位）。 */
+    val modelParameters: Boolean = true,
+    /** 是否包含密钥（API Key、SSH 密码/私钥口令、代理密码等）；为 true 时必须加密导出。 */
+    val includeSecrets: Boolean = false
+)
+
+/** 自动备份周期。 */
+enum class AutoBackupFrequency { DAILY, WEEKLY }
+
+/** 自动备份配置（持久化在 DataStore）。 */
+data class AutoBackupSettings(
+    val enabled: Boolean = false,
+    val frequency: AutoBackupFrequency = AutoBackupFrequency.DAILY,
+    val keepCount: Int = 7,
+    /** 目标目录（SAF tree uri 字符串）；null 表示未选择。 */
+    val directoryUri: String? = null,
+    val includeSecrets: Boolean = false,
+    val lastBackupAt: Long = 0
+)
+
+/** 一次自动备份的记录（用于界面展示/清理旧文件）。 */
+data class AutoBackupRecord(
+    val fileName: String,
+    val createdAt: Long,
+    val encrypted: Boolean
 )
 
 data class RestoreStats(
@@ -153,7 +244,12 @@ data class RestoreStats(
     val todoItems: Int = 0,
     val mcpServers: Int = 0,
     val globalPermissionRules: Int = 0,
-    val workspaceFiles: Int = 0
+    val workspaceFiles: Int = 0,
+    val modelParameters: Int = 0,
+    val skills: Int = 0,
+    val promptFiles: Int = 0,
+    val plugins: Int = 0,
+    val appSettingsRestored: Int = 0
 ) {
     operator fun plus(other: RestoreStats) = RestoreStats(
         providers = providers + other.providers,
@@ -164,6 +260,11 @@ data class RestoreStats(
         todoItems = todoItems + other.todoItems,
         mcpServers = mcpServers + other.mcpServers,
         globalPermissionRules = globalPermissionRules + other.globalPermissionRules,
-        workspaceFiles = workspaceFiles + other.workspaceFiles
+        workspaceFiles = workspaceFiles + other.workspaceFiles,
+        modelParameters = modelParameters + other.modelParameters,
+        skills = skills + other.skills,
+        promptFiles = promptFiles + other.promptFiles,
+        plugins = plugins + other.plugins,
+        appSettingsRestored = appSettingsRestored + other.appSettingsRestored
     )
 }

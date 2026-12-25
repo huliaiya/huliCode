@@ -1,5 +1,6 @@
 package com.hulicode.feature.backup.presentation
 
+import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,6 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,7 +65,15 @@ import com.hulicode.core.ui.FloatingTabBar
 import com.hulicode.core.ui.FloatingTabItem
 import com.hulicode.core.ui.SwipeToDeleteRow
 import com.hulicode.core.ui.dialogTextFieldColors
+import com.hulicode.feature.backup.domain.AutoBackupFrequency
+import com.hulicode.feature.backup.domain.AutoBackupSettings
 import com.hulicode.feature.backup.domain.BackupOptions
+import com.hulicode.feature.backup.domain.ConflictPolicy
+import com.hulicode.feature.backup.domain.ImportPreview
+import com.hulicode.feature.backup.domain.RestoreCategory
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.hulicode.feature.backup.domain.RestoreStats
 import com.hulicode.feature.backup.domain.SessionImportPreview
 import com.hulicode.feature.backup.domain.SessionImportResult
@@ -84,6 +94,7 @@ import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.Download
 import compose.icons.feathericons.DownloadCloud
+import compose.icons.feathericons.Folder
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Server
 import compose.icons.feathericons.Upload
@@ -123,6 +134,16 @@ internal fun BackupScreen(
     val targets by viewModel.targets.collectAsStateWithLifecycle()
     val networkState by viewModel.networkState.collectAsStateWithLifecycle()
     val backupProgress by viewModel.backupProgress.collectAsStateWithLifecycle()
+    val autoBackupSettings by viewModel.autoBackupSettings.collectAsStateWithLifecycle()
+    val autoBackupDirLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+            viewModel.saveAutoBackupSettings(autoBackupSettings.copy(directoryUri = uri.toString(), enabled = true))
+        }
+    }
 
     val pagerState = rememberPagerState(initialPage = 0) { 2 }
     val localScrollState = rememberScrollState()
@@ -266,7 +287,11 @@ internal fun BackupScreen(
                         backupGrantedPluginIds = backupGrantedPluginIds,
                         disabledPluginDataKeys = disabledPluginDataKeys,
                         languageTag = languageTag,
-                        onTogglePluginData = viewModel::setPluginDataSelected
+                        onTogglePluginData = viewModel::setPluginDataSelected,
+                        autoBackupSettings = autoBackupSettings,
+                        onUpdateAutoBackupSettings = viewModel::saveAutoBackupSettings,
+                        onChooseAutoBackupDirectory = { autoBackupDirLauncher.launch(null) },
+                        onRunAutoBackupNow = viewModel::runAutoBackupNow
                     )
                 } else {
                     NetworkBackupTab(
@@ -563,6 +588,15 @@ internal fun BackupScreen(
             onConfirm = { selected -> viewModel.confirmImportSelection(selected) },
             onDismiss = { viewModel.cancelImportSelection() }
         )
+        is BackupState.RestorePreview -> RestorePreviewDialog(
+            preview = current.preview,
+            selected = current.selectedCategories,
+            conflictPolicy = current.conflictPolicy,
+            onToggleCategory = viewModel::setRestoreCategorySelected,
+            onConflictPolicyChange = viewModel::setRestoreConflictPolicy,
+            onConfirm = { viewModel.confirmRestore() },
+            onDismiss = viewModel::cancelRestorePreview
+        )
         else -> {}
     }
 }
@@ -584,7 +618,11 @@ private fun LocalBackupTab(
     backupGrantedPluginIds: Set<String>,
     disabledPluginDataKeys: Set<String>,
     languageTag: String,
-    onTogglePluginData: (String, Boolean) -> Unit
+    onTogglePluginData: (String, Boolean) -> Unit,
+    autoBackupSettings: AutoBackupSettings,
+    onUpdateAutoBackupSettings: (AutoBackupSettings) -> Unit,
+    onChooseAutoBackupDirectory: () -> Unit,
+    onRunAutoBackupNow: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -680,7 +718,113 @@ private fun LocalBackupTab(
                     }
                 )
             }
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_data_model_parameters),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.modelParameters,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(modelParameters = it)) }
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_data_skills),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.skills,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(skills = it)) }
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_data_prompts),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.prompts,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(prompts = it)) }
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_data_plugins),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.plugins,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(plugins = it)) }
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_data_include_secrets),
+                subtitle = stringResource(R.string.backup_data_include_secrets_hint),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.includeSecrets,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(includeSecrets = it)) }
+                    )
+                }
+            )
             WorkspaceBackupHint()
+        }
+
+        SettingsGroupHeader(text = stringResource(R.string.backup_auto_backup_section))
+        SettingsGroup {
+            SettingsRow(
+                title = stringResource(R.string.backup_auto_backup_enabled),
+                trailing = {
+                    AppSwitch(
+                        checked = autoBackupSettings.enabled,
+                        onCheckedChange = { enabled ->
+                            if (enabled && autoBackupSettings.directoryUri == null) onChooseAutoBackupDirectory()
+                            else onUpdateAutoBackupSettings(autoBackupSettings.copy(enabled = enabled))
+                        }
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_auto_backup_frequency),
+                subtitle = if (autoBackupSettings.frequency == AutoBackupFrequency.DAILY)
+                    stringResource(R.string.backup_auto_backup_daily)
+                else stringResource(R.string.backup_auto_backup_weekly),
+                enabled = autoBackupSettings.enabled,
+                onClick = {
+                    val next = if (autoBackupSettings.frequency == AutoBackupFrequency.DAILY)
+                        AutoBackupFrequency.WEEKLY else AutoBackupFrequency.DAILY
+                    onUpdateAutoBackupSettings(autoBackupSettings.copy(frequency = next))
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_auto_backup_keep),
+                subtitle = autoBackupSettings.keepCount.toString(),
+                enabled = autoBackupSettings.enabled,
+                onClick = {
+                    val next = if (autoBackupSettings.keepCount >= 30) 1 else autoBackupSettings.keepCount + 1
+                    onUpdateAutoBackupSettings(autoBackupSettings.copy(keepCount = next))
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Folder,
+                title = stringResource(R.string.backup_auto_backup_directory),
+                subtitle = autoBackupSettings.directoryUri?.let { "✓" } ?: "",
+                enabled = !working,
+                onClick = onChooseAutoBackupDirectory
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Download,
+                title = stringResource(R.string.backup_auto_backup_run_now),
+                subtitle = stringResource(R.string.backup_auto_backup_hint),
+                enabled = !working && autoBackupSettings.enabled && autoBackupSettings.directoryUri != null,
+                onClick = onRunAutoBackupNow
+            )
         }
 
         SettingsGroupHeader(text = stringResource(R.string.backup_actions))
@@ -888,6 +1032,87 @@ private fun TargetTypeBadge(type: BackupTargetType) {
     ) {
         Text(text = text, style = MaterialTheme.typography.labelSmall, color = color)
     }
+}
+
+@Composable
+private fun RestorePreviewDialog(
+    preview: ImportPreview,
+    selected: Set<RestoreCategory>,
+    conflictPolicy: ConflictPolicy,
+    onToggleCategory: (RestoreCategory, Boolean) -> Unit,
+    onConflictPolicyChange: (ConflictPolicy) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val dateText = remember(preview.createdAt) {
+        if (preview.createdAt > 0)
+            SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(preview.createdAt))
+        else "-"
+    }
+    val categoryLabels = mapOf(
+        RestoreCategory.PROVIDERS to R.string.common_ai_providers,
+        RestoreCategory.MODEL_PARAMETERS to R.string.backup_data_model_parameters,
+        RestoreCategory.REMOTE_CONNECTIONS to R.string.backup_data_remote,
+        RestoreCategory.MCP_SERVERS to R.string.backup_data_mcp,
+        RestoreCategory.PERMISSION_RULES to R.string.backup_data_permissions,
+        RestoreCategory.SKILLS to R.string.backup_data_skills,
+        RestoreCategory.PROMPTS to R.string.backup_data_prompts,
+        RestoreCategory.PLUGINS to R.string.backup_data_plugins,
+        RestoreCategory.APP_SETTINGS to R.string.backup_data_app_settings,
+        RestoreCategory.CHAT_HISTORY to R.string.backup_data_chat_history,
+        RestoreCategory.WORKSPACE_FILES to R.string.backup_data_workspace
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.backup_restore_preview_title)) },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Text(
+                    text = stringResource(
+                        R.string.backup_restore_preview_info,
+                        dateText,
+                        preview.appVersion.ifBlank { "-" },
+                        preview.providerCount,
+                        preview.modelCount,
+                        preview.sessionCount
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(Spacing.md))
+                Text(stringResource(R.string.backup_restore_categories), style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(Spacing.xs))
+                RestoreCategory.entries.forEach { category ->
+                    if (category !in preview.availableCategories) return@forEach
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = category in selected,
+                            onCheckedChange = { onToggleCategory(category, it) }
+                        )
+                        Text(
+                            text = stringResource(categoryLabels.getValue(category)),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+                Spacer(Modifier.height(Spacing.md))
+                Text(stringResource(R.string.backup_restore_conflict_policy), style = MaterialTheme.typography.labelLarge)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    listOf(ConflictPolicy.OVERWRITE to R.string.backup_restore_conflict_overwrite,
+                        ConflictPolicy.MERGE to R.string.backup_restore_conflict_merge).forEach { (policy, label) ->
+                        androidx.compose.material3.RadioButton(
+                            selected = conflictPolicy == policy,
+                            onClick = { onConflictPolicyChange(policy) }
+                        )
+                        Text(stringResource(label), style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.width(Spacing.md))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.backup_restore_workspaces_confirm)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
+    )
 }
 
 @Composable
@@ -1184,6 +1409,11 @@ private fun buildImportSummary(context: android.content.Context, stats: RestoreS
     if (stats.mcpServers > 0) appendLine(context.getString(R.string.backup_stat_mcp_servers, stats.mcpServers))
     if (stats.globalPermissionRules > 0) appendLine(context.getString(R.string.backup_stat_permission_rules, stats.globalPermissionRules))
     if (stats.workspaceFiles > 0) appendLine(context.getString(R.string.backup_stat_workspace_files, stats.workspaceFiles))
+    if (stats.modelParameters > 0) appendLine(context.getString(R.string.backup_stat_model_parameters, stats.modelParameters))
+    if (stats.skills > 0) appendLine(context.getString(R.string.backup_stat_skills, stats.skills))
+    if (stats.promptFiles > 0) appendLine(context.getString(R.string.backup_stat_prompt_files, stats.promptFiles))
+    if (stats.plugins > 0) appendLine(context.getString(R.string.backup_stat_plugins, stats.plugins))
+    if (stats.appSettingsRestored > 0) appendLine(context.getString(R.string.backup_stat_app_settings, stats.appSettingsRestored))
     append(context.getString(R.string.backup_settings_covered))
 }
 
