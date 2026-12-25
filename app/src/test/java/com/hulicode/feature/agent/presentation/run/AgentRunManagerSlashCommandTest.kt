@@ -20,6 +20,7 @@ import com.hulicode.feature.agent.domain.model.GoalStatus
 import com.hulicode.feature.agent.domain.model.CallSummary
 import com.hulicode.feature.agent.domain.permission.PermissionRulesRepository
 import com.hulicode.feature.agent.domain.notification.AgentNotificationCenter
+import com.hulicode.feature.agent.domain.notification.InterjectionQueue
 import com.hulicode.feature.agent.domain.prompt.SystemPromptProvider
 import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
 import com.hulicode.feature.agent.domain.repository.LlmCallRecordRepository
@@ -216,6 +217,7 @@ class AgentRunManagerSlashCommandTest {
                 messagePersistenceUseCase = messagePersistenceUseCase,
                 checkpointManager = checkpointManager,
                 agentNotificationCenter = agentNotificationCenter,
+                interjectionQueue = InterjectionQueue(),
                 workflowRegistry = workflowRegistry,
                 turnContextFactory = turnContextFactory
             ),

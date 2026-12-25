@@ -3,10 +3,9 @@ package com.hulicode.feature.backup.data
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.backup.domain.ModelParameterDto
 import com.hulicode.feature.backup.domain.ProviderDto
-import com.hulicode.feature.backup.domain.toParameterDto
 import com.hulicode.feature.settings.data.local.entity.AIProviderEntity
 import io.mockk.every
-import io.mockk.mockkStatic
+import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -42,8 +41,8 @@ class BackupModelParametersTest {
             outputCostUsdPerM = 10.0,
             cacheReadCostUsdPerM = 0.13,
             cacheWriteCostUsdPerM = 1.25,
-            modelType = ModelMetadata.ModelType.RESPONSES,
-            source = ModelMetadata.Source.CUSTOM
+            modelType = ModelMetadata.ModelType.CHAT,
+            source = ModelMetadata.Source.INFERRED
         )
         val dto = metadata.toParameterDto("openai:gpt-5.1")
         val restored = dto.toModelMetadata()
@@ -68,8 +67,8 @@ class BackupModelParametersTest {
 
     @Test
     fun providerDto_strippedSecrets_keepsExistingKey() {
-        mockkStatic("com.hulicode.core.security.KeystoreCipher")
-        every { com.hulicode.core.security.KeystoreCipher.encryptString(any()) } answers { it.getArgument<String>(0) }
+        mockkObject(com.hulicode.core.security.KeystoreCipher)
+        every { com.hulicode.core.security.KeystoreCipher.encryptString(any()) } answers { firstArg() }
 
         val existing = AIProviderEntity(
             id = "p", name = "P", type = "openai", apiKey = "OLD-KEY", baseUrl = "",
@@ -86,8 +85,8 @@ class BackupModelParametersTest {
 
     @Test
     fun providerDto_includesSecrets_writesNewKey() {
-        mockkStatic("com.hulicode.core.security.KeystoreCipher")
-        every { com.hulicode.core.security.KeystoreCipher.encryptString(any()) } answers { it.getArgument<String>(0) }
+        mockkObject(com.hulicode.core.security.KeystoreCipher)
+        every { com.hulicode.core.security.KeystoreCipher.encryptString(any()) } answers { firstArg() }
 
         val dto = ProviderDto(
             id = "p", name = "P", type = "openai", apiKey = "NEW-KEY", baseUrl = "",

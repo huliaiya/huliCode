@@ -37,7 +37,24 @@ class BackupManagerPluginExportTest {
         workspaceRepository = mockk(),
         agentDatabase = mockk(),
         executionBackendRegistry = mockk(),
-        pluginArchive = pluginArchive
+        pluginArchive = pluginArchive,
+        containerInstaller = mockk(),
+        skillConfigRepository = mockk(),
+        customModelMetadataStore = mockk(),
+        pluginManager = mockk(),
+        languageSettingsRepository = mockk(),
+        toolSafetySettingsRepository = mockk(),
+        backgroundSettingsRepository = mockk(),
+        pushNotificationSettingsRepository = mockk(),
+        updateCheckSettingsRepository = mockk(),
+        proxySettingsRepository = mockk(),
+        containerSettings = mockk(),
+        executionModeStore = mockk(),
+        defaultModelSettingsRepository = mockk(),
+        titleModelSettingsRepository = mockk(),
+        imageGenModelSettingsRepository = mockk(),
+        modelReasoningEffortRepository = mockk(),
+        subagentTierSettingsRepository = mockk()
     )
 
     private fun writeSections(vararg sections: PluginBackupArchiveService.Section) {

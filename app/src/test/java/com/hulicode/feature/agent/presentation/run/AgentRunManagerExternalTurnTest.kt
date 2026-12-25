@@ -14,6 +14,7 @@ import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.permission.PermissionRulesRepository
 import com.hulicode.feature.agent.domain.notification.AgentNotificationCenter
+import com.hulicode.feature.agent.domain.notification.InterjectionQueue
 import com.hulicode.feature.agent.domain.provider.RetryErrorInfo
 import com.hulicode.feature.agent.domain.provider.RetryErrorKind
 import com.hulicode.feature.agent.domain.session.AgentChatRequestBus
@@ -153,6 +154,7 @@ class AgentRunManagerExternalTurnTest {
                 messagePersistenceUseCase = messagePersistenceUseCase,
                 checkpointManager = checkpointManager,
                 agentNotificationCenter = agentNotificationCenter,
+                interjectionQueue = InterjectionQueue(),
                 workflowRegistry = workflowRegistry,
                 turnContextFactory = turnContextFactory
             ),
