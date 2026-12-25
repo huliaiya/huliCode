@@ -341,7 +341,7 @@ private fun retryErrorLabel(error: RetryErrorInfo): String {
 }
 
 /** 流式渲染节流：文本变化后延迟该时长再更新渲染文本，降低 md 解析频率。 */
-private const val STREAMING_RENDER_DEBOUNCE_MS = 120L
+private const val STREAMING_RENDER_DEBOUNCE_MS = 80L
 
 /**
  * 对持续增长的流式文本做节流渲染：首帧立即渲染当前文本，之后每次文本变化最多
@@ -853,8 +853,14 @@ internal fun ReasoningBubble(
         }
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+            enter = expandVertically(
+                expandFrom = Alignment.Top,
+                animationSpec = REASONING_EXPAND_SPEC
+            ) + fadeIn(animationSpec = REASONING_FADE_SPEC),
+            exit = shrinkVertically(
+                shrinkTowards = Alignment.Top,
+                animationSpec = REASONING_EXPAND_SPEC
+            ) + fadeOut(animationSpec = REASONING_FADE_SPEC),
         ) {
             Column {
                 Spacer(Modifier.height(Spacing.sm))
@@ -889,6 +895,10 @@ internal fun ReasoningBubble(
         }
     }
 }
+
+/** 思考区展开/收回的高度动画时长（ms）：收敛到 200~300ms，避免瞬跳把下方正文顶动。 */
+private val REASONING_EXPAND_SPEC = tween<Int>(durationMillis = 240)
+private val REASONING_FADE_SPEC = tween<Float>(durationMillis = 240)
 
 /**
  * 三个循环跳动的点：通用「正在输入/生成」指示器，取代转圈 spinner。

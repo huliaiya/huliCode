@@ -54,6 +54,14 @@ internal class ChatExpansionState {
         reasoningExpansionOverrides[messageId] = expanded
     }
 
+    /**
+     * 新一轮思考开始时清空本轮手动覆盖：思考自动展开、结束自动收回；
+     * 用户在本轮的手动选择只在当前轮有效。
+     */
+    fun clearReasoningOverridesForNewTurn() {
+        if (reasoningExpansionOverrides.isNotEmpty()) reasoningExpansionOverrides.clear()
+    }
+
     private companion object {
         const val MAX_CACHED_TURN_KEY_SESSIONS = 8
         const val MAX_REASONING_SCROLL_STATES = 24

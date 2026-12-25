@@ -20,6 +20,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hulicode.core.ui.CodeFontFamily
@@ -114,8 +115,13 @@ internal fun ReasoningContent(
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val codeBackground = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.12f)
     val codeColor = MaterialTheme.colorScheme.onSurface
-    // 思考文字：13sp、行高 1.5 倍（19.5sp）、颜色比正文淡一档（由调用方传 onSurfaceVariant）。
-    val style = TextStyle(fontSize = 13.sp, lineHeight = 19.5.sp, color = color)
+    // 思考文字：13sp、行高 1.5 倍（19.5sp）、全宽左对齐，长英文标识符按字符断词换行。
+    val style = TextStyle(
+        fontSize = 13.sp,
+        lineHeight = 19.5.sp,
+        color = color,
+        lineBreak = LineBreak.Simple
+    )
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
         state = listState,
@@ -175,9 +181,9 @@ private fun ReasoningLine(
         )
     }
     val codeStyle = SpanStyle(
+        // 行内代码与正文同字号，避免撑开行高。
         fontFamily = CodeFontFamily,
-        // 行内代码与正文同字号或小 1sp，绝不超过正文，避免撑开行高。
-        fontSize = 12.sp,
+        fontSize = 13.sp,
         color = codeColor,
         background = codeBackground
     )

@@ -348,9 +348,9 @@ class GeneralSettingsRepository @Inject constructor(
         context.generalDataStore.edit { it[AUTO_EXPAND_REASONING_KEY] = enabled }
     }
 
-    /** 思考完成后自动收回卡片；默认关闭。 */
+    /** 思考完成后自动收回卡片；默认开启（可手动展开覆盖）。 */
     override val autoCollapseReasoningDoneFlow: Flow<Boolean> =
-        context.generalDataStore.data.map { it[AUTO_COLLAPSE_REASONING_DONE_KEY] ?: false }
+        context.generalDataStore.data.map { it[AUTO_COLLAPSE_REASONING_DONE_KEY] ?: true }
 
     suspend fun setAutoCollapseReasoningDone(enabled: Boolean) {
         context.generalDataStore.edit { it[AUTO_COLLAPSE_REASONING_DONE_KEY] = enabled }
