@@ -80,6 +80,7 @@ class GeneralSettingsRepository @Inject constructor(
         val ENTER_TO_SEND_KEY = booleanPreferencesKey("enter_to_send")
         val RUN_MESSAGE_DELIVERY_MODE_KEY = stringPreferencesKey("run_message_delivery_mode")
         val AUTO_EXPAND_REASONING_KEY = booleanPreferencesKey("auto_expand_reasoning")
+        val AUTO_COLLAPSE_REASONING_DONE_KEY = booleanPreferencesKey("auto_collapse_reasoning_done")
         val SIDEBAR_SESSION_GROUP_EXPANSION_KEY = stringSetPreferencesKey("sidebar_session_group_expansion")
         val COMPACTION_THRESHOLD_PERCENT_KEY = intPreferencesKey("compaction_threshold_percent")
         val SENDFILE_MAX_SIZE_MB_KEY = intPreferencesKey("sendfile_max_size_mb")
@@ -324,6 +325,14 @@ class GeneralSettingsRepository @Inject constructor(
 
     suspend fun setAutoExpandReasoning(enabled: Boolean) {
         context.generalDataStore.edit { it[AUTO_EXPAND_REASONING_KEY] = enabled }
+    }
+
+    /** 思考完成后自动收回卡片；默认关闭。 */
+    override val autoCollapseReasoningDoneFlow: Flow<Boolean> =
+        context.generalDataStore.data.map { it[AUTO_COLLAPSE_REASONING_DONE_KEY] ?: false }
+
+    suspend fun setAutoCollapseReasoningDone(enabled: Boolean) {
+        context.generalDataStore.edit { it[AUTO_COLLAPSE_REASONING_DONE_KEY] = enabled }
     }
 
     /** 侧边栏默认展开的会话分组；未设置时只展开置顶与今天。 */

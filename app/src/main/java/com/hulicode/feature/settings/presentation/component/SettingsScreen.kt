@@ -124,6 +124,7 @@ fun SettingsScreen(
     val enterToSend by viewModel.enterToSend.collectAsStateWithLifecycle()
     val runMessageDeliveryMode by viewModel.runMessageDeliveryMode.collectAsStateWithLifecycle()
     val autoExpandReasoning by viewModel.autoExpandReasoning.collectAsStateWithLifecycle()
+    val autoCollapseReasoningDone by viewModel.autoCollapseReasoningDone.collectAsStateWithLifecycle()
     val sidebarSessionGroupExpansion by viewModel.sidebarSessionGroupExpansion.collectAsStateWithLifecycle()
     val compactionThresholdPercent by viewModel.compactionThresholdPercent.collectAsStateWithLifecycle()
     val sendFileMaxSizeMb by viewModel.sendFileMaxSizeMb.collectAsStateWithLifecycle()
@@ -495,6 +496,7 @@ fun SettingsScreen(
             enterToSend = enterToSend,
             runMessageDeliveryMode = runMessageDeliveryMode,
             autoExpandReasoning = autoExpandReasoning,
+            autoCollapseReasoningDone = autoCollapseReasoningDone,
             sidebarSessionGroupExpansion = sidebarSessionGroupExpansion,
             compactionThresholdPercent = compactionThresholdPercent,
             sendFileMaxSizeMb = sendFileMaxSizeMb,

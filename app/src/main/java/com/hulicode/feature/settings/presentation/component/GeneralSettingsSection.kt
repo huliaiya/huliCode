@@ -80,6 +80,8 @@ internal fun GeneralSettingsSection(
     onSelectRunMessageDeliveryMode: (RunMessageDeliveryMode) -> Unit = {},
     autoExpandReasoning: Boolean,
     onToggleAutoExpandReasoning: (Boolean) -> Unit,
+    autoCollapseReasoningDone: Boolean = false,
+    onToggleAutoCollapseReasoningDone: (Boolean) -> Unit = {},
     sidebarSessionGroupExpansion: Set<SidebarSessionGroupPreference> = SidebarSessionGroupPreference.DEFAULT_EXPANDED,
     onToggleSidebarSessionGroup: (SidebarSessionGroupPreference, Boolean) -> Unit = { _, _ -> },
     compactionThresholdPercent: Int,
@@ -210,6 +212,18 @@ internal fun GeneralSettingsSection(
                     AppSwitch(
                         checked = autoExpandReasoning,
                         onCheckedChange = onToggleAutoExpandReasoning
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_auto_collapse_reasoning_done),
+                subtitle = stringResource(R.string.settings_auto_collapse_reasoning_done_desc),
+                trailing = {
+                    AppSwitch(
+                        checked = autoCollapseReasoningDone,
+                        onCheckedChange = onToggleAutoCollapseReasoningDone
                     )
                 }
             )

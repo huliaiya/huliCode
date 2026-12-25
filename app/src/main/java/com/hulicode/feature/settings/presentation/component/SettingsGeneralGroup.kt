@@ -24,6 +24,7 @@ internal data class SettingsGeneralState(
     val enterToSend: Boolean,
     val runMessageDeliveryMode: RunMessageDeliveryMode,
     val autoExpandReasoning: Boolean,
+    val autoCollapseReasoningDone: Boolean = false,
     val sidebarSessionGroupExpansion: Set<SidebarSessionGroupPreference>,
     val compactionThresholdPercent: Int,
     val sendFileMaxSizeMb: Int,
@@ -75,6 +76,8 @@ internal fun SettingsGeneralGroupBody(
                     onSelectRunMessageDeliveryMode = { viewModel.setRunMessageDeliveryMode(it) },
                     autoExpandReasoning = autoExpandReasoning,
                     onToggleAutoExpandReasoning = { viewModel.setAutoExpandReasoning(it) },
+                    autoCollapseReasoningDone = autoCollapseReasoningDone,
+                    onToggleAutoCollapseReasoningDone = { viewModel.setAutoCollapseReasoningDone(it) },
                     sidebarSessionGroupExpansion = sidebarSessionGroupExpansion,
                     onToggleSidebarSessionGroup = { group, expanded ->
                         viewModel.setSidebarSessionGroupExpanded(group, expanded)

@@ -19,6 +19,9 @@ interface AgentRuntimeSettings {
     /** 偏好里显式固定的新会话模式；「记住上次选择」时为 null。 */
     suspend fun explicitSessionMode(): AgentMode?
     val autoExpandReasoningFlow: Flow<Boolean>
+
+    /** 思考完成后是否自动收回卡片；默认关闭。 */
+    val autoCollapseReasoningDoneFlow: Flow<Boolean>
     suspend fun goalMaxTurns(): Int
     suspend fun goalMaxTokens(): Int
     suspend fun subagentMaxRunning(): Int

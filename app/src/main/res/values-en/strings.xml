@@ -117,6 +117,8 @@
     <string name="settings_general_reply">Reply</string>
     <string name="settings_auto_expand_reasoning">Auto-expand thinking</string>
     <string name="settings_auto_expand_reasoning_desc">Thinking starts expanded; when off it stays collapsed until tapped</string>
+    <string name="settings_auto_collapse_reasoning_done">Auto-collapse finished reasoning</string>
+    <string name="settings_auto_collapse_reasoning_done_desc">Collapse the card when reasoning finishes; manual expands are kept</string>
     <string name="settings_general_network">Network</string>
     <string name="settings_first_byte_timeout">First byte timeout</string>
     <string name="settings_first_byte_timeout_desc">Max wait for the first response chunk</string>

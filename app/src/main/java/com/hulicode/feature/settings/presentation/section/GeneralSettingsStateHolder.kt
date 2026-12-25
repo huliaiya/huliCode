@@ -92,6 +92,9 @@ class GeneralSettingsStateHolder @Inject constructor(
     private val _autoExpandReasoning = MutableStateFlow(true)
     val autoExpandReasoning: StateFlow<Boolean> = _autoExpandReasoning.asStateFlow()
 
+    private val _autoCollapseReasoningDone = MutableStateFlow(false)
+    val autoCollapseReasoningDone: StateFlow<Boolean> = _autoCollapseReasoningDone.asStateFlow()
+
     private val _sidebarSessionGroupExpansion = MutableStateFlow(SidebarSessionGroupPreference.DEFAULT_EXPANDED)
     val sidebarSessionGroupExpansion: StateFlow<Set<SidebarSessionGroupPreference>> = _sidebarSessionGroupExpansion.asStateFlow()
 
@@ -237,6 +240,12 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             generalSettingsRepository.autoExpandReasoningFlow.collectLatest {
                 _autoExpandReasoning.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            generalSettingsRepository.autoCollapseReasoningDoneFlow.collectLatest {
+                _autoCollapseReasoningDone.value = it
             }
         }
 
@@ -400,6 +409,12 @@ class GeneralSettingsStateHolder @Inject constructor(
     }
 
     /** 思考卡片是否默认展开正文。 */
+    fun setAutoCollapseReasoningDone(enabled: Boolean) {
+        viewModelScope.launch {
+            generalSettingsRepository.setAutoCollapseReasoningDone(enabled)
+        }
+    }
+
     fun setAutoExpandReasoning(enabled: Boolean) {
         viewModelScope.launch {
             generalSettingsRepository.setAutoExpandReasoning(enabled)

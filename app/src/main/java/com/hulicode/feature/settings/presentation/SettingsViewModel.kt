@@ -238,6 +238,7 @@ class SettingsViewModel @Inject constructor(
     val enterToSend: StateFlow<Boolean> get() = generalHolder.enterToSend
     val runMessageDeliveryMode: StateFlow<com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode> get() = generalHolder.runMessageDeliveryMode
     val autoExpandReasoning: StateFlow<Boolean> get() = generalHolder.autoExpandReasoning
+    val autoCollapseReasoningDone: StateFlow<Boolean> get() = generalHolder.autoCollapseReasoningDone
     val sidebarSessionGroupExpansion: StateFlow<Set<SidebarSessionGroupPreference>> get() = generalHolder.sidebarSessionGroupExpansion
     val compactionThresholdPercent: StateFlow<Int> get() = generalHolder.compactionThresholdPercent
     val sendFileMaxSizeMb: StateFlow<Int> get() = generalHolder.sendFileMaxSizeMb
@@ -266,6 +267,7 @@ class SettingsViewModel @Inject constructor(
     fun setRunMessageDeliveryMode(mode: com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode) =
         generalHolder.setRunMessageDeliveryMode(mode)
     fun setAutoExpandReasoning(enabled: Boolean) = generalHolder.setAutoExpandReasoning(enabled)
+    fun setAutoCollapseReasoningDone(enabled: Boolean) = generalHolder.setAutoCollapseReasoningDone(enabled)
     fun setSidebarSessionGroupExpanded(group: SidebarSessionGroupPreference, expanded: Boolean) =
         generalHolder.setSidebarSessionGroupExpanded(group, expanded)
     fun setCompactionThresholdPercent(percent: Int) = generalHolder.setCompactionThresholdPercent(percent)

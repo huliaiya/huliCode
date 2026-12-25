@@ -345,6 +345,9 @@ class AIAgentViewModel @Inject constructor(
 
     /** 「思考自动展开」偏好：没有手动展开/收起记录的思考卡片默认是否展开正文。 */
     val autoExpandReasoning: StateFlow<Boolean> = sessionCoordinator.autoExpandReasoning()
+
+    /** 「思考完成自动收回」偏好。 */
+    val autoCollapseReasoningDone: StateFlow<Boolean> = sessionCoordinator.autoCollapseReasoningDone()
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     /** 当前会话绑定的 providerId/model（null 表示未绑定，回退全局 active provider）。 */

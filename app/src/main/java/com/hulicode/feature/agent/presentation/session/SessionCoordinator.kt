@@ -735,6 +735,9 @@ class SessionCoordinator @Inject constructor(
     /** 「思考自动展开」偏好：没有手动展开/收起记录的思考卡片默认是否展开正文。 */
     fun autoExpandReasoning(): Flow<Boolean> = generalSettingsRepository.autoExpandReasoningFlow
 
+    /** 「思考完成自动收回」偏好：流式思考从 live 变为已结束后，把卡片收起。 */
+    fun autoCollapseReasoningDone(): Flow<Boolean> = generalSettingsRepository.autoCollapseReasoningDoneFlow
+
     /** 当前会话的 todo 列表。 */
     fun todoItems(currentSessionId: StateFlow<String?>): Flow<List<TodoItem>> = currentSessionId
         .flatMapLatest { id ->

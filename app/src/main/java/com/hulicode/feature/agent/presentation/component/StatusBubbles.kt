@@ -716,6 +716,8 @@ internal fun ReasoningBubble(
     expandedOverride: Boolean? = null,
     /** 没有外部覆盖时的初始展开态，取自「思考自动展开」偏好。 */
     defaultExpanded: Boolean = false,
+    /** 「思考完成自动收回」：观察到 live 从 true 变 false 时收起一次；已收起后用户手动展开不再干预。 */
+    collapseWhenDone: Boolean = false,
     /** 手动展开/收起时回传新状态，由上层持久化。 */
     onExpandedChange: ((Boolean) -> Unit)? = null,
     scrollState: LazyListState = rememberLazyListState(),
@@ -727,6 +729,17 @@ internal fun ReasoningBubble(
     val expanded = expandedOverride ?: localExpanded
     val toggleExpanded: (Boolean) -> Unit = { next ->
         if (onExpandedChange != null) onExpandedChange(next) else localExpanded = next
+    }
+    // 完成自动收回：只在真正观察到 live→false 的转换时收起一次（刚出现的已定稿思考不收，
+    // 否则会覆盖「思考自动展开」偏好）；随后用户手动展开优先。
+    var previousLive by remember { mutableStateOf<Boolean?>(null) }
+    var autoCollapsed by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(live, collapseWhenDone) {
+        if (collapseWhenDone && previousLive == true && !live && !autoCollapsed) {
+            autoCollapsed = true
+            toggleExpanded(false)
+        }
+        previousLive = live
     }
     val latestToggleExpanded by rememberUpdatedState(toggleExpanded)
     // 思考流式输出时内层窗口贴底跟随；用户手动上滑查看前文后暂停，滑回底部自动恢复。

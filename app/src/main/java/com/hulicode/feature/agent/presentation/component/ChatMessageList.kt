@@ -437,6 +437,7 @@ internal fun LazyListScope.chatMessageItems(
     markdownCache: MarkdownRenderCache,
     expansion: ChatExpansionState,
     autoExpandReasoning: Boolean,
+    autoCollapseReasoningDone: Boolean,
     preparingTool: String?,
     scrollFollow: ChatScrollFollowState,
     tail: ChatTailState
@@ -463,6 +464,7 @@ internal fun LazyListScope.chatMessageItems(
                     streamingCacheKey = "${assistant.messageId}:reasoning",
                     sessionKey = assistant.messageId,
                     live = reasoningLive,
+                    collapseWhenDone = autoCollapseReasoningDone,
                     expandedOverride = expansion.reasoningExpansionOverrides[assistant.messageId],
                     defaultExpanded = autoExpandReasoning,
                     onExpandedChange = { expanded ->

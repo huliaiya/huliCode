@@ -11,6 +11,13 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
+/** OpenAI 官方家族模型：chat/completions 不接受 reasoning_content 等扩展字段。 */
+internal fun isOpenAIOfficialModel(model: String): Boolean {
+    val m = model.trim().lowercase()
+    return m.startsWith("gpt") || m.startsWith("chatgpt") || m.startsWith("codex") ||
+        Regex("""^o\d""").containsMatchIn(m)
+}
+
 internal fun convertToOpenAIMessages(model: String, messages: List<AgentMessage>): MutableList<OpenAIChatMessage> {
     val raw = messages.map { message ->
         when (message) {
@@ -24,10 +31,12 @@ internal fun convertToOpenAIMessages(model: String, messages: List<AgentMessage>
                 } else null
                 // DeepSeek 思考模式要求 assistant 消息的 reasoning_content 字段必须存在
                 // （即使是空串也要带上），否则工具调用轮回传时 API 报 400。
-                val reasoningContent = if (model.contains("deepseek", ignoreCase = true)) {
-                    message.reasoning
-                } else {
-                    message.reasoning.ifEmpty { null }
+                // OpenAI 官方模型（gpt/o/chatgpt/codex 系列）不认识该未知字段，直接 400；
+                // 旧对话里残留的其他模型 reasoning 也不发，避免切模型后同对话反复 400。
+                val reasoningContent = when {
+                    model.contains("deepseek", ignoreCase = true) -> message.reasoning
+                    isOpenAIOfficialModel(model) -> null
+                    else -> message.reasoning.ifEmpty { null }
                 }
                 OpenAIChatMessage(
                     role = "assistant",

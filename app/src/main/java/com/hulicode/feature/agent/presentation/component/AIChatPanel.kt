@@ -190,6 +190,7 @@ fun AIChatPanel(
         reasoningOverrides = reasoningOverrideSnapshot,
         toolOverrides = toolGroupOverrideSnapshot,
         autoExpandReasoning = state.session.autoExpandReasoning,
+        autoCollapseReasoningDone = state.session.autoCollapseReasoningDone,
         runningTool = state.run.runningTool,
         runningToolIds = runningToolIds,
         actionableMessageIds = meta.actionableMessageIds,
@@ -333,6 +334,7 @@ fun AIChatPanel(
                                         markdownCache = markdownCache,
                                         expansion = chatExpansion,
                                         autoExpandReasoning = state.session.autoExpandReasoning,
+                                        autoCollapseReasoningDone = state.session.autoCollapseReasoningDone,
                                         preparingTool = state.run.preparingTool,
                                         scrollFollow = scrollFollow,
                                         tail = tail

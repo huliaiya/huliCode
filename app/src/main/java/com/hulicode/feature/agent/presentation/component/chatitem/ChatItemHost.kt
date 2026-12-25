@@ -24,6 +24,7 @@ internal class ChatItemHost(
     val reasoningOverrides: Map<String, Boolean>,
     val toolOverrides: Map<String, Boolean>,
     val autoExpandReasoning: Boolean,
+    val autoCollapseReasoningDone: Boolean,
     val runningTool: List<RunningToolOutput>,
     val runningToolIds: Set<String>,
     val actionableMessageIds: Set<String>,

@@ -87,6 +87,7 @@ internal data class ChatPanelSessionState(
     val reasoningEffort: ReasoningEffort,
     val fastMode: Boolean,
     val autoExpandReasoning: Boolean,
+    val autoCollapseReasoningDone: Boolean,
     val providerModel: Pair<String?, String?>
 )
 
@@ -277,6 +278,7 @@ internal fun rememberChatPanelState(
     val pendingAttachments by viewModel.attachmentDraft.collectAsStateWithLifecycle()
     val fileMentionState by viewModel.fileMention.state.collectAsStateWithLifecycle()
     val autoExpandReasoning by viewModel.autoExpandReasoning.collectAsStateWithLifecycle()
+    val autoCollapseReasoningDone by viewModel.autoCollapseReasoningDone.collectAsStateWithLifecycle()
 
     val providers = (settingsViewModel?.providers?.collectAsStateWithLifecycle()?.value ?: emptyList())
         .filter { it.isEnabled }
@@ -385,6 +387,7 @@ internal fun rememberChatPanelState(
             reasoningEffort = currentSessionReasoningEffort,
             fastMode = currentSessionFastMode,
             autoExpandReasoning = autoExpandReasoning,
+            autoCollapseReasoningDone = autoCollapseReasoningDone,
             providerModel = sessionProviderModel
         ),
         run = ChatPanelRunState(

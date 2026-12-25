@@ -117,6 +117,8 @@
     <string name="settings_general_reply">回复</string>
     <string name="settings_auto_expand_reasoning">思考自动展开</string>
     <string name="settings_auto_expand_reasoning_desc">思考过程默认展开显示，关闭后保持收起、点击查看</string>
+    <string name="settings_auto_collapse_reasoning_done">思考完成自动收回</string>
+    <string name="settings_auto_collapse_reasoning_done_desc">思考结束后自动收起卡片；手动展开过的不受影响</string>
     <string name="settings_general_network">网络</string>
     <string name="settings_first_byte_timeout">首字节超时</string>
     <string name="settings_first_byte_timeout_desc">等待首个响应块的最长时间</string>
