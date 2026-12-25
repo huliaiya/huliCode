@@ -24,7 +24,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.VisualTransformation
+import com.hulicode.feature.agent.domain.provider.model.ProviderCatalog
+import com.hulicode.feature.agent.domain.provider.model.ProviderGroup
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -40,7 +45,6 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.McpPill
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfile
-import com.hulicode.feature.agent.domain.provider.model.ProviderProfiles
 import com.hulicode.feature.settings.data.local.ProviderPreset
 import com.hulicode.feature.settings.data.local.ProviderPresetLibrary
 import compose.icons.FeatherIcons
@@ -81,6 +85,7 @@ internal fun ProviderPresetSheet(
 ) {
     val uriHandler = LocalUriHandler.current
     val huliPublicPreset = rememberHuliPublicPreset()
+    var query by remember { mutableStateOf("") }
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -111,6 +116,15 @@ internal fun ProviderPresetSheet(
                     .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text(text = stringResource(R.string.provider_preset_search)) },
+                    singleLine = true,
+                    visualTransformation = VisualTransformation.None,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 // 自定义供应商
                 PresetEntryCard(onClick = onSelectCustom) {
                     Row(
@@ -139,53 +153,92 @@ internal fun ProviderPresetSheet(
                     }
                 }
 
-                ProviderProfiles.all.forEach { profile ->
-                    PresetEntryCard(onClick = { onSelectProfile(profile) }) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = Spacing.md, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ProviderProfileLogo(
-                                profileId = profile.id,
-                                displayName = profile.displayName,
-                                size = 28.dp
-                            )
-                            Spacer(Modifier.width(Spacing.md))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = profile.displayName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                val groups = listOf(
+                    ProviderGroup.DOMESTIC to R.string.provider_group_domestic,
+                    ProviderGroup.INTERNATIONAL to R.string.provider_group_international,
+                    ProviderGroup.LOCAL to R.string.provider_group_local,
+                    ProviderGroup.AGGREGATOR to R.string.provider_group_aggregator
+                )
+                groups.forEach { (group, titleRes) ->
+                    val profiles = ProviderCatalog.search(query).filter { it.group == group }
+                    if (profiles.isEmpty()) return@forEach
+                    Text(
+                        text = stringResource(titleRes),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = Spacing.sm, bottom = 2.dp)
+                    )
+                    profiles.forEach { profile ->
+                        PresetEntryCard(onClick = { onSelectProfile(profile) }) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = Spacing.md, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ProviderProfileLogo(
+                                    profileId = profile.iconKey,
+                                    displayName = profile.displayName,
+                                    size = 28.dp
                                 )
-                                if (profile.presets.isNotEmpty()) {
+                                Spacer(Modifier.width(Spacing.md))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = profile.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        text = profile.presets.joinToString(" · ") { it.label },
+                                        text = profile.baseUrl,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                }
-                                Spacer(Modifier.height(2.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
-                                ) {
-                                    McpPill(
-                                        text = providerTypeLabel(profile.type),
-                                        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                                    )
-                                    if (profile.presets.isNotEmpty()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                                    ) {
                                         McpPill(
-                                            text = stringResource(R.string.provider_models_count_tag, profile.presets.size),
+                                            text = providerTypeLabel(profile.type),
                                             textColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                             backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                                         )
+                                        profile.tags.forEach { tag ->
+                                            McpPill(
+                                                text = tag,
+                                                textColor = MaterialTheme.colorScheme.primary,
+                                                backgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!profile.getKeyUrl.isNullOrBlank()) {
+                                    Surface(
+                                        onClick = { runCatching { uriHandler.openUri(profile.getKeyUrl) } },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                FeatherIcons.ExternalLink,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(12.dp),
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.provider_register_now),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             }

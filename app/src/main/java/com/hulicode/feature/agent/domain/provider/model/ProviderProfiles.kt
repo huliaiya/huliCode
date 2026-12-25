@@ -5,13 +5,26 @@ enum class ProviderThinkingStyle { NONE, ZHIPU_BODY, ARK_BODY, DASHSCOPE_BODY }
 
 data class ProviderModelPreset(val model: String, val label: String)
 
+/** 供应商预设分组，用于可搜索分组列表。 */
+enum class ProviderGroup { DOMESTIC, INTERNATIONAL, AGGREGATOR, LOCAL }
+
 data class ProviderProfile(
     val id: String,
     val displayName: String,
     val type: ProviderType,
     val baseUrl: String,
     val thinkingStyle: ProviderThinkingStyle = ProviderThinkingStyle.NONE,
-    val presets: List<ProviderModelPreset>
+    val presets: List<ProviderModelPreset>,
+    /** 所属分组；默认国内，新增厂商在配置文件中声明。 */
+    val group: ProviderGroup = ProviderGroup.DOMESTIC,
+    /** 品牌图标键，与 ProviderLogo 映射一致。 */
+    val iconKey: String = id,
+    /** 获取 API Key 的官方页面；本地运行时为 null。 */
+    val getKeyUrl: String? = null,
+    /** 展示标签（如「免费额度」「国内直连」「需代理」「无需 Key」）。 */
+    val tags: List<String> = emptyList(),
+    /** 是否允许空 Key（本地运行时）。 */
+    val keylessAllowed: Boolean = false
 )
 
 /** 档案层算出的请求体思考字段；字段名与取值只在这里定义。 */
@@ -21,108 +34,13 @@ internal data class ProviderThinkingBody(
 )
 
 object ProviderProfiles {
-    val all: List<ProviderProfile> = listOf(
-        ProviderProfile(
-            id = "zhipu",
-            displayName = "智谱 GLM",
-            type = ProviderType.OPENAI,
-            baseUrl = "https://open.bigmodel.cn/api/paas/v4",
-            thinkingStyle = ProviderThinkingStyle.ZHIPU_BODY,
-            presets = listOf(
-                ProviderModelPreset("glm-5.4", "GLM-5.4（旗舰）"),
-                ProviderModelPreset("glm-5.3", "GLM-5.3"),
-                ProviderModelPreset("glm-5.3-flash", "GLM-5.3-Flash（轻量高速）"),
-                ProviderModelPreset("glm-4.6", "GLM-4.6（经典）")
-            )
-        ),
-        ProviderProfile(
-            id = "deepseek",
-            displayName = "DeepSeek（深度求索）",
-            type = ProviderType.OPENAI,
-            baseUrl = "https://api.deepseek.com/v1",
-            presets = listOf(
-                ProviderModelPreset("deepseek-flash", "DeepSeek-V4.1-Flash（快速）"),
-                ProviderModelPreset("deepseek-v4-pro", "DeepSeek-V4-Pro（旗舰）")
-            )
-        ),
-        ProviderProfile(
-            id = "volces-ark",
-            displayName = "豆包（火山方舟）",
-            type = ProviderType.OPENAI,
-            baseUrl = "https://ark.cn-beijing.volces.com/api/v3",
-            thinkingStyle = ProviderThinkingStyle.ARK_BODY,
-            presets = listOf(
-                ProviderModelPreset("doubao-seed-evolving", "豆包 Seed Evolving（Coding/Agent）"),
-                ProviderModelPreset("doubao-seed-2-1-pro-260915", "豆包 Seed 2.1 Pro"),
-                ProviderModelPreset("doubao-seed-2-1-turbo-260628", "豆包 Seed 2.1 Turbo"),
-                ProviderModelPreset("doubao-seed-2-1-lite-260915", "豆包 Seed 2.1 Lite")
-            )
-        ),
-        ProviderProfile(
-            id = "dashscope",
-            displayName = "通义千问（DashScope）",
-            type = ProviderType.OPENAI,
-            baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            thinkingStyle = ProviderThinkingStyle.DASHSCOPE_BODY,
-            presets = listOf(
-                ProviderModelPreset("qwen3.8-max", "通义千问 3.8 Max（旗舰）"),
-                ProviderModelPreset("qwen3.8-flash", "通义千问 3.8 Flash（快速）"),
-                ProviderModelPreset("qwen3.7-plus", "通义千问 3.7 Plus（均衡）"),
-                ProviderModelPreset("qwen-plus", "通义千问 Plus（通用）")
-            )
-        ),
-        ProviderProfile(
-            id = "moonshot",
-            displayName = "Kimi（月之暗面）",
-            type = ProviderType.OPENAI,
-            baseUrl = "https://api.moonshot.cn/v1",
-            presets = listOf(
-                ProviderModelPreset("kimi-k3.1-pro", "Kimi K3.1 Pro（旗舰）"),
-                ProviderModelPreset("kimi-k3.1-pro-highspeed", "Kimi K3.1 Pro 高速版"),
-                ProviderModelPreset("kimi-k3", "Kimi K3（上一代旗舰）")
-            )
-        ),
-        ProviderProfile(
-            id = "minimax",
-            displayName = "MiniMax 开放平台",
-            type = ProviderType.OPENAI,
-            baseUrl = "https://api.minimaxi.com/v1",
-            presets = listOf(
-                ProviderModelPreset("MiniMax-M4", "MiniMax M4（旗舰）"),
-                ProviderModelPreset("MiniMax-M4-Highspeed", "MiniMax M4 高速版"),
-                ProviderModelPreset("MiniMax-M3.1-Flash", "MiniMax M3.1 Flash（轻量）"),
-                ProviderModelPreset("MiniMax-M3", "MiniMax M3")
-            )
-        ),
-        ProviderProfile(
-            id = "siliconflow",
-            displayName = "硅基流动",
-            type = ProviderType.OPENAI,
-            baseUrl = "https://api.siliconflow.cn/v1",
-            presets = listOf(
-                ProviderModelPreset("deepseek-ai/DeepSeek-V4.1-Flash", "DeepSeek V4.1 Flash"),
-                ProviderModelPreset("deepseek-ai/DeepSeek-V4-Pro", "DeepSeek V4 Pro"),
-                ProviderModelPreset("zai-org/GLM-5.3", "GLM-5.3"),
-                ProviderModelPreset("Qwen/Qwen3.8-27B", "Qwen3.8 27B")
-            )
-        ),
-        ProviderProfile(
-            id = "openrouter",
-            displayName = "OpenRouter",
-            type = ProviderType.OPENAI,
-            baseUrl = "https://openrouter.ai/api/v1",
-            presets = listOf(
-                ProviderModelPreset("deepseek/deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash"),
-                ProviderModelPreset("anthropic/claude-opus-5.5", "Claude Opus 5.5"),
-                ProviderModelPreset("openai/gpt-6-luna", "GPT-6 Luna"),
-                ProviderModelPreset("google/gemini-4-neon", "Gemini 4 Neon")
-            )
-        )
-    )
 
-    private val index: Map<String, ProviderProfile> = all.associateBy { it.id }
+    /** 全量厂商预设由独立配置文件 ProviderCatalog 维护，加厂商只改配置不改代码。 */
+    val all: List<ProviderProfile> get() = ProviderCatalog.all
 
-    fun byId(id: String?): ProviderProfile? = id?.trim()?.takeIf { it.isNotEmpty() }?.let { index[it] }
+    private val index: Map<String, ProviderProfile> get() = ProviderCatalog.all.associateBy { it.id }
+
+    fun byId(id: String?): ProviderProfile? = ProviderCatalog.byId(id)
 
     /**
      * 按厂商方言计算开启思考时应注入的请求体字段。

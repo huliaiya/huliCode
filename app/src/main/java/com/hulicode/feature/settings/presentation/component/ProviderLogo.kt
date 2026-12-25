@@ -38,6 +38,21 @@ fun providerProfileBrandKey(profileId: String?): String? = when (profileId) {
     "minimax" -> "minimax"
     "siliconflow" -> "siliconflow"
     "openrouter" -> "openrouter"
+    "stepfun" -> "stepfun"
+    "baichuan" -> "baichuan"
+    "openai" -> "openai"
+    "anthropic" -> "anthropic"
+    "gemini" -> "gemini"
+    "xai" -> "xai"
+    "mistral" -> "mistral"
+    "cohere" -> "cohere"
+    "groq" -> "groq"
+    "nvidia-nim" -> "nvidia"
+    "cloudflare-workers-ai" -> "cloudflare"
+    "together" -> "together"
+    "fireworks" -> "fireworks"
+    "ollama" -> "ollama"
+    "lm-studio" -> "lmstudio"
     else -> null
 }
 

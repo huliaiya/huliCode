@@ -337,6 +337,9 @@ dependencies {
     // DataStore
     implementation("androidx.datastore:datastore-preferences:1.1.4")
 
+    // SAF 持久目录访问（自动备份目录读写）
+    implementation("androidx.documentfile:documentfile:1.0.1")
+
     // 网络请求
     implementation("com.squareup.retrofit2:retrofit:2.11.0")
     implementation("com.squareup.retrofit2:converter-gson:2.11.0")

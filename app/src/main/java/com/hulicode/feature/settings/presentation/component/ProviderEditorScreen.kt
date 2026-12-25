@@ -87,6 +87,7 @@ import com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CON
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.ProviderKey
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfile
+import com.hulicode.feature.agent.domain.provider.model.ProviderCatalog
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfiles
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.core.net.ProxyConfig
@@ -261,6 +262,12 @@ fun ProviderEditorScreen(
         }
 
     fun saveAndNavigateBack() {
+        val profile = ProviderCatalog.byId(editorState.vendorProfileId)
+        val hasKey = editorState.apiKey.isNotBlank() || editorState.apiKeys.any { it.value.isNotBlank() }
+        if (!profile.keylessAllowed && !hasKey) {
+            Toast.makeText(context, R.string.provider_api_key_required, Toast.LENGTH_SHORT).show()
+            return
+        }
         modelsOrderDirty = false
         editorState.saveCurrent(onSave)
         onNavigateBack()
@@ -908,7 +915,19 @@ fun ProviderEditorScreen(
     if (showTypeSheet) {
         ProviderTypeSelectionSheet(
             selected = editorState.type,
+            selectedProfileId = editorState.vendorProfileId,
             onSelected = { editorState.type = it },
+            onSelectedFormat = { option ->
+                editorState.baseUrl = option.baseUrl
+                if (option.profileId != null) {
+                    editorState.vendorProfileId = option.profileId
+                } else {
+                    editorState.clearVendorProfile()
+                }
+                if (option.id == "openai-responses") {
+                    editorState.useResponseApi = true
+                }
+            },
             onDismiss = { showTypeSheet = false }
         )
     }
