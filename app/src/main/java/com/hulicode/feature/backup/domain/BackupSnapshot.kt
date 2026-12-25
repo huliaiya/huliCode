@@ -177,7 +177,9 @@ data class ProviderDto(
     /** 多 Key 自动切换状态码（逗号分隔）；null 表示旧备份无此字段，导入时回退空串（即默认码表）。 */
     val keySwitchStatusCodes: String? = null,
     /** 最大并发请求数；null 表示旧备份无此字段，导入时回退为 0（不限）。 */
-    val maxConcurrentRequests: Int? = null
+    val maxConcurrentRequests: Int? = null,
+    /** 厂商档案 id；null 表示旧备份无此字段或未使用档案。 */
+    val vendorProfileId: String? = null
 )
 
 @Serializable

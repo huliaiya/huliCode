@@ -9,6 +9,7 @@ import com.hulicode.feature.agent.domain.mcp.McpScope
 import com.hulicode.feature.agent.domain.mcp.McpServerEntry
 import com.hulicode.feature.agent.domain.prompt.PromptFragment
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.agent.domain.provider.model.ProviderProfile
 import com.hulicode.feature.settings.presentation.SkillUiEntry
 import com.hulicode.feature.agent.domain.skill.SkillScope
 import com.hulicode.feature.settings.presentation.SubAgentUiEntry
@@ -41,6 +42,7 @@ internal class SettingsUiState(
     var editingProvider by mutableStateOf<AIProviderConfig?>(null)
     var showAddProviderSheet by mutableStateOf(false)
     var providerPresetPrefill by mutableStateOf<ProviderPreset?>(null)
+    var providerProfilePrefill by mutableStateOf<ProviderProfile?>(null)
     var showMcpDialog by mutableStateOf(false)
     var editingMcp by mutableStateOf<McpServerEntry?>(null)
     var showMcpAddSheet by mutableStateOf(false)

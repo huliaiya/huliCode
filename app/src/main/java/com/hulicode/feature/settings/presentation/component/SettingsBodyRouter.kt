@@ -102,6 +102,7 @@ internal fun SettingsSectionContent(
                     viewModel = viewModel,
                     initialProvider = editingProvider,
                     presetPrefill = providerPresetPrefill,
+                    profilePrefill = providerProfilePrefill,
                     initialTab = if (
                         onboardingStep == OnboardingStep.PROVIDER_FETCH_MODELS ||
                         onboardingStep == OnboardingStep.SIMULATE_FETCH_DIALOG
@@ -112,6 +113,7 @@ internal fun SettingsSectionContent(
                     onNavigateBack = {
                         section = SettingsSection.Providers
                         providerPresetPrefill = null
+                        providerProfilePrefill = null
                     },
                     onSave = { provider ->
                         viewModel.saveProvider(provider)

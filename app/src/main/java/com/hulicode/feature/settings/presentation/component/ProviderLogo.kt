@@ -1,19 +1,26 @@
 package com.hulicode.feature.settings.presentation.component
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Brand
+import com.hulicode.core.theme.Radius
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Cloud
@@ -21,12 +28,26 @@ import compose.icons.feathericons.Cpu
 import android.content.Context
 import androidx.compose.ui.res.stringResource
 
+/** 厂商档案 id → 品牌 key（复用现有品牌图标）。 */
+fun providerProfileBrandKey(profileId: String?): String? = when (profileId) {
+    "zhipu" -> "zhipu"
+    "deepseek" -> "deepseek"
+    "volces-ark" -> "doubao"
+    "dashscope" -> "alibaba"
+    "moonshot" -> "moonshot"
+    "minimax" -> "minimax"
+    "siliconflow" -> "siliconflow"
+    "openrouter" -> "openrouter"
+    else -> null
+}
+
 /**
- * 提供商最终命中的品牌 key：优先按提供商名称识别品牌名，未命中再按协议类型兜底。
+ * 提供商最终命中的品牌 key：优先按厂商档案识别品牌名，再按提供商名称识别，未命中按协议类型兜底。
  * 与 [modelBrandKey] 的匹配优先级一致；返回 null 表示无任何 logo 可显示。
  */
 fun providerBrandKey(provider: AIProviderConfig?): String? {
     if (provider == null) return null
+    providerProfileBrandKey(provider.vendorProfileId)?.let { return it }
     val nameKey = modelBrandKey(provider.name)
     if (brandLogoRes(nameKey) != null) return nameKey
     return when (provider.type) {
@@ -50,13 +71,15 @@ fun providerLogoRes(provider: AIProviderConfig?): Int? =
 fun modelBrandKey(modelName: String): String {
     val target = modelName.lowercase()
     return when {
-        target.contains("doubao") || target.contains("豆包") -> "doubao"
+        target.contains("doubao") || target.contains("豆包") || target.contains("volces") ||
+            target.contains("volcengine") || target.contains("火山方舟") || target.contains("火山引擎") -> "doubao"
         // minimax 必须排在 grok 之前：minimaxai 等名称含 "xai"，否则会被 grok 规则误匹配
         target.contains("minimax") || target.contains("abab") -> "minimax"
         target.contains("moonshot") || target.contains("kimi") -> "moonshot"
         target.contains("zhipu") || target.contains("智谱") || target.contains("bigmodel") || target.contains("glm") -> "zhipu"
         // alibaba / 通义千问：qwen 归 alibaba 品牌（阿里云通义），优先级在 gemini 之前以防误匹配。
-        target.contains("qwen") || target.contains("通义") || target.contains("alibaba") || target.contains("aliyun") || target.contains("dashscope") -> "alibaba"
+        target.contains("qwen") || target.contains("通义") || target.contains("alibaba") || target.contains("aliyun") ||
+            target.contains("dashscope") || target.contains("百炼") -> "alibaba"
         target.contains("deepseek") || target.contains("deep-seek") -> "deepseek"
         target.contains("grok") || target.contains("xai") -> "grok"
         target.contains("groq") -> "groq"
@@ -144,14 +167,21 @@ fun ProviderLogoIcon(
     modifier: Modifier = Modifier,
     size: Dp = 22.dp
 ) {
-    val res = providerLogoRes(provider)
+    val current = provider
+    val brandKey = providerBrandKey(current)
+    val res = brandKey?.let { brandLogoRes(it) }
     if (res != null) {
-        val brandKey = providerBrandKey(provider)
         Image(
             painter = painterResource(res),
-            contentDescription = provider?.name ?: "AI Vendor",
-            colorFilter = if (brandKey != null && shouldTintModelLogo(brandKey)) ColorFilter.tint(modelLogoTint()) else null,
+            contentDescription = current?.name ?: "AI Vendor",
+            colorFilter = if (shouldTintModelLogo(brandKey)) ColorFilter.tint(modelLogoTint()) else null,
             modifier = modifier.size(size)
+        )
+    } else if (current != null && current.vendorProfileId != null) {
+        BrandLetterBadge(
+            text = current.name.ifBlank { current.vendorProfileId.orEmpty() },
+            modifier = modifier,
+            size = size
         )
     } else {
         Icon(
@@ -159,6 +189,66 @@ fun ProviderLogoIcon(
             contentDescription = stringResource(R.string.common_ai_providers),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = modifier.size(size)
+        )
+    }
+}
+
+/**
+ * 渲染厂商档案 logo；没有匹配到品牌图标时用名称首字徽标兜底，风格与设置列表条目一致。
+ */
+@Composable
+fun ProviderProfileLogo(
+    profileId: String?,
+    displayName: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 22.dp
+) {
+    val key = providerProfileBrandKey(profileId) ?: modelBrandKey(displayName)
+    val res = brandLogoRes(key)
+    if (res != null) {
+        Image(
+            painter = painterResource(res),
+            contentDescription = displayName.ifBlank { profileId ?: "AI Vendor" },
+            colorFilter = if (shouldTintModelLogo(key)) ColorFilter.tint(modelLogoTint()) else null,
+            modifier = modifier.size(size)
+        )
+    } else if (displayName.isNotBlank() || !profileId.isNullOrBlank()) {
+        BrandLetterBadge(
+            text = displayName.ifBlank { profileId.orEmpty() },
+            modifier = modifier,
+            size = size
+        )
+    } else {
+        Icon(
+            imageVector = FeatherIcons.Cloud,
+            contentDescription = stringResource(R.string.common_ai_providers),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = modifier.size(size)
+        )
+    }
+}
+
+@Composable
+private fun BrandLetterBadge(
+    text: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 22.dp
+) {
+    val initial = text.trim().firstOrNull()?.uppercaseChar()?.toString().orEmpty()
+    Box(
+        modifier = modifier
+            .size(size)
+            .background(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(Radius.sm)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = initial,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1
         )
     }
 }

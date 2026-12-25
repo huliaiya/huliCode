@@ -86,6 +86,8 @@ import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.ProviderKey
+import com.hulicode.feature.agent.domain.provider.model.ProviderProfile
+import com.hulicode.feature.agent.domain.provider.model.ProviderProfiles
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.core.net.ProxyConfig
 import com.hulicode.feature.agent.domain.provider.model.mergeModelMetadata
@@ -129,6 +131,11 @@ fun ProviderEditorScreen(
      * 仅当 [initialProvider] 为 null（新建场景）时生效。
      */
     presetPrefill: ProviderPreset? = null,
+    /**
+     * 从厂商档案新建时预填的名称/类型/Base URL/模型列表/品牌；
+     * 仅当 [initialProvider] 为 null（新建场景）时生效。
+     */
+    profilePrefill: ProviderProfile? = null,
     initialTab: Int = 0,
     onboardingStep: OnboardingStep? = null,
     onOnboardingModelAdded: (() -> Unit)? = null,
@@ -136,7 +143,7 @@ fun ProviderEditorScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
-    val editorState = remember { ProviderEditorState(context, initialProvider, presetPrefill) }
+    val editorState = remember { ProviderEditorState(context, initialProvider, presetPrefill, profilePrefill) }
     var apiKeyVisible by remember { mutableStateOf(false) }
     val customMetadataStore = remember { CustomModelMetadataStore(context.applicationContext) }
     val scope = rememberCoroutineScope()
@@ -149,6 +156,7 @@ fun ProviderEditorScreen(
         }
     }
     var showTypeSheet by remember { mutableStateOf(false) }
+    var showVendorPresetSheet by remember { mutableStateOf(false) }
     var showAddModelSheet by remember { mutableStateOf(false) }
     var showFetchDialog by remember { mutableStateOf(false) }
     var showScriptPickerSheet by remember { mutableStateOf(false) }
@@ -243,6 +251,15 @@ fun ProviderEditorScreen(
         }
     }
 
+    val selectedProfile = ProviderProfiles.byId(editorState.vendorProfileId)
+    val huliPublicName = stringResource(R.string.provider_huli_public_name)
+    val vendorPresetLabel = selectedProfile?.displayName
+        ?: if (editorState.baseUrl.trim().trimEnd('/') == HULI_PUBLIC_BASE_URL) {
+            huliPublicName
+        } else {
+            stringResource(R.string.provider_vendor_preset_custom)
+        }
+
     fun saveAndNavigateBack() {
         modelsOrderDirty = false
         editorState.saveCurrent(onSave)
@@ -329,6 +346,20 @@ fun ProviderEditorScreen(
                     SettingsGroup(
                         modifier = Modifier.onboardingTarget(OnboardingStep.PROVIDER_CONFIG_INFO)
                     ) {
+                        SettingsRow(
+                            icon = null,
+                            title = stringResource(R.string.provider_vendor_preset),
+                            subtitle = vendorPresetLabel,
+                            onClick = { showVendorPresetSheet = true },
+                            trailing = {
+                                ProviderProfileLogo(
+                                    profileId = editorState.vendorProfileId,
+                                    displayName = selectedProfile?.displayName ?: editorState.name.ifBlank { vendorPresetLabel },
+                                    size = 22.dp
+                                )
+                            }
+                        )
+                        SettingsDivider()
                         ProviderTextFieldRow(
                             label = stringResource(R.string.common_name),
                             value = editorState.name,
@@ -853,6 +884,25 @@ fun ProviderEditorScreen(
                 )
             }
         }
+    }
+
+    if (showVendorPresetSheet) {
+        ProviderPresetSheet(
+            title = stringResource(R.string.provider_vendor_preset_select_title),
+            onDismiss = { showVendorPresetSheet = false },
+            onSelectCustom = {
+                showVendorPresetSheet = false
+                editorState.clearVendorProfile()
+            },
+            onSelectOfficial = { preset ->
+                showVendorPresetSheet = false
+                editorState.applyOfficialPreset(preset)
+            },
+            onSelectProfile = { profile ->
+                showVendorPresetSheet = false
+                editorState.applyVendorProfile(profile)
+            }
+        )
     }
 
     if (showTypeSheet) {

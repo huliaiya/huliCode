@@ -6,7 +6,7 @@ The entry point is "Settings → AI Config → AI Vendors".
 
 ## Adding a Vendor
 
-Tap + at the top-right to open the add sheet. The first entry is **Custom Vendor**; below it are built-in presets including **Huli Public Station**. Picking a preset pre-fills the name, upstream format and Base URL. To get a Huli Public Station API key, join the HuliCode QQ group (group number: 992913382); see [Free Vendor](/en/guide/free-providers).
+Tap + at the top-right to open the add sheet. The first entry is **Custom Vendor**; below it are eight built-in vendor presets (**Zhipu GLM, DeepSeek, Doubao (Volcano Ark), Qwen (DashScope), Kimi (Moonshot), MiniMax, SiliconFlow, OpenRouter**) and **Huli Public Station** — the list scrolls when needed. Picking a preset pre-fills the name, upstream format (OpenAI), Base URL and recommended models, and adapts the thinking parameters for that vendor; everything stays editable. To get a Huli Public Station API key, join the HuliCode QQ group (group number: 992913382); see [Free Vendor](/en/guide/free-providers).
 
 For custom setup, these fields are required:
 
@@ -15,7 +15,9 @@ For custom setup, these fields are required:
 - **Base URL**: API root address; including or omitting the trailing `/v1` is handled correctly. Leave it empty to use the official address for the upstream format. Enable **Full URL** when the service requires the exact URL.
 - **Name**: a recognizable name for this config, e.g. "My relay". The list auto-matches a brand icon by name (enter DeepSeek and you get DeepSeek's icon).
 
-After setup, switch to the "Models" tab to fetch models, then you can head back to the home page and start chatting.
+You can switch presets or go back to Custom any time from **Vendor Preset** under Basic Info on the edit page; saved vendors are never rewritten automatically.
+
+After setup, the vendor appears in the list. Preset vendors already come with recommended models; for a custom vendor, switch to the "Models" tab to fetch or add models, then head back to the home page and start chatting.
 
 ## Managing the Vendor List
 

@@ -6,20 +6,20 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -32,47 +32,56 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
+import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.McpPill
+import com.hulicode.feature.agent.domain.provider.model.ProviderProfile
+import com.hulicode.feature.agent.domain.provider.model.ProviderProfiles
 import com.hulicode.feature.settings.data.local.ProviderPreset
 import com.hulicode.feature.settings.data.local.ProviderPresetLibrary
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ExternalLink
 
-private const val HULI_PUBLIC_PRESET_ID = "hulicode"
-private const val HULI_PUBLIC_BASE_URL = "https://aiapi.huliaiya.icu"
+internal const val HULI_PUBLIC_PRESET_ID = "hulicode"
+internal const val HULI_PUBLIC_BASE_URL = "https://aiapi.huliaiya.icu"
 private const val HULI_PUBLIC_GET_KEY_URL = "https://qun.qq.com/universal-share/share?ac=1&authKey=Cpit7GJpN3qTc%2BtlfCdo2JkKJ5BJLeAjfzJCNLvL4s7DyuDNnohnh%2B853S6m9dlb&busi_data=eyJncm91cENvZGUiOiI5OTI5MTMzODIiLCJ0b2tlbiI6IlNKckV5a2JGZGdoTnpBZS81OTF1ZFR6eW11eDlVMEc2K1JSajZZOEV3bWEwR25RZ1l3MUJsY0E0VExaNCtUTlMiLCJ1aW4iOiIzODEyODA4NTI1In0%3D&data=3WVXpCJXb897kXAQbGDWxXOgx_RE68FxPpnq6W1PKDpv7PiJNUZoYXPTPVlx5j_wk3HaiqfZFO3j8wjFBcdrzg&svctype=4&tempid=h5_group_info"
 
+/** Huli 公益站预设：名称、Base URL 与获取 Key 地址以本版本为准，兼容旧缓存中的旧预设。 */
+@Composable
+internal fun rememberHuliPublicPreset(): ProviderPreset? {
+    val context = LocalContext.current
+    val huliPublicName = stringResource(R.string.provider_huli_public_name)
+    return remember(context, huliPublicName) {
+        ProviderPresetLibrary.loadOfficial(context)
+            .firstOrNull { it.id == HULI_PUBLIC_PRESET_ID }
+            ?.copy(
+                name = huliPublicName,
+                baseUrl = HULI_PUBLIC_BASE_URL,
+                websiteUrl = HULI_PUBLIC_GET_KEY_URL
+            )
+    }
+}
+
 /**
- * 新增提供商底部弹层：展示自定义提供商与 Huli 公益站预设。
- * 选择自定义时回调 [onSelectCustom]；选择公益站预设时回调 [onSelectOfficial]。
+ * 供应商预设选择弹层：自定义入口、八家厂商档案与 Huli 公益站预设。
+ * 高度随内容自适应，超出上限时列表内部滚动。
  */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun ProviderPresetSheet(
+    title: String,
     onDismiss: () -> Unit,
     onSelectCustom: () -> Unit,
-    onSelectOfficial: (ProviderPreset) -> Unit
+    onSelectOfficial: (ProviderPreset) -> Unit,
+    onSelectProfile: (ProviderProfile) -> Unit
 ) {
-    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
-    val huliPublicName = stringResource(R.string.provider_huli_public_name)
-    // 仅保留 Huli 公益站；名称、Base URL 与获取 Key 地址以本版本为准，兼容旧缓存中的旧预设
-    val officialPresets = remember(huliPublicName) {
-        ProviderPresetLibrary.loadOfficial(context)
-            .filter { it.id == HULI_PUBLIC_PRESET_ID }
-            .map {
-                it.copy(
-                    name = huliPublicName,
-                    baseUrl = HULI_PUBLIC_BASE_URL,
-                    websiteUrl = HULI_PUBLIC_GET_KEY_URL
-                )
-            }
-    }
+    val huliPublicPreset = rememberHuliPublicPreset()
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
-    val sheetContentHeight = screenHeight * 0.85f
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -81,11 +90,11 @@ internal fun ProviderPresetSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = screenHeight * 0.9f)
                 .padding(bottom = Spacing.xl)
-                .height(sheetContentHeight)
         ) {
             Text(
-                text = stringResource(R.string.provider_add_sheet_title),
+                text = title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -94,158 +103,180 @@ internal fun ProviderPresetSheet(
                     .padding(bottom = Spacing.md)
             )
 
-            // ── 供应商列表：自定义 + 内置官方（同一列表，同一样式）──
-            LazyColumn(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.xs)
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // 自定义提供商：作为列表第一项，样式与内置提供商一致。
-                item(key = "__custom__") {
-                    Surface(
-                        onClick = onSelectCustom,
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 3.dp)
+                // 自定义供应商
+                PresetEntryCard(onClick = onSelectCustom) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = Spacing.md, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        ModelLogoIcon(
+                            modelName = "openai",
+                            size = 28.dp
+                        )
+                        Spacer(Modifier.width(Spacing.md))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.provider_custom),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            McpPill(
+                                text = "openai",
+                                textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                            )
+                        }
+                    }
+                }
+
+                ProviderProfiles.all.forEach { profile ->
+                    PresetEntryCard(onClick = { onSelectProfile(profile) }) {
                         Row(
                             modifier = Modifier.padding(horizontal = Spacing.md, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ModelLogoIcon(
-                                modelName = "openai",
+                            ProviderProfileLogo(
+                                profileId = profile.id,
+                                displayName = profile.displayName,
                                 size = 28.dp
                             )
                             Spacer(Modifier.width(Spacing.md))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = stringResource(R.string.provider_custom),
+                                    text = profile.displayName,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                                if (profile.presets.isNotEmpty()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = profile.presets.joinToString(" · ") { it.label },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Spacer(Modifier.height(2.dp))
-                                McpPill(
-                                    text = "openai",
-                                    textColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                                ) {
+                                    McpPill(
+                                        text = providerTypeLabel(profile.type),
+                                        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                    )
+                                    if (profile.presets.isNotEmpty()) {
+                                        McpPill(
+                                            text = stringResource(R.string.provider_models_count_tag, profile.presets.size),
+                                            textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                if (officialPresets.isEmpty()) {
-                    item(key = "__empty__") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = Spacing.xl),
-                            contentAlignment = Alignment.Center
+                huliPublicPreset?.let { preset ->
+                    PresetEntryCard(onClick = { onSelectOfficial(preset) }) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = Spacing.md, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = stringResource(R.string.provider_preset_empty),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            ModelLogoIcon(
+                                modelName = preset.name,
+                                size = 28.dp
                             )
-                        }
-                    }
-                } else {
-                    items(officialPresets, key = { it.id }) { preset ->
-                        Surface(
-                            onClick = { onSelectOfficial(preset) },
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 3.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = Spacing.md, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                ModelLogoIcon(
-                                    modelName = preset.name,
-                                    size = 28.dp
-                                )
-                                Spacer(Modifier.width(Spacing.md))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = preset.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        if (!preset.badge.isNullOrBlank()) {
-                                            Spacer(Modifier.width(Spacing.xs))
-                                            McpPill(
-                                                text = preset.badge,
-                                                textColor = MaterialTheme.colorScheme.primary,
-                                                backgroundColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.height(2.dp))
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
-                                    ) {
+                            Spacer(Modifier.width(Spacing.md))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = preset.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (!preset.badge.isNullOrBlank()) {
+                                        Spacer(Modifier.width(Spacing.xs))
                                         McpPill(
-                                            text = preset.type.lowercase(),
-                                            textColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                            text = preset.badge,
+                                            textColor = MaterialTheme.colorScheme.primary,
+                                            backgroundColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
                                         )
-                                        preset.tags.forEach { tag ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .border(
-                                                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                                                        RoundedCornerShape(com.hulicode.core.theme.Radius.pill)
-                                                    )
-                                                    .background(
-                                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                                                        RoundedCornerShape(com.hulicode.core.theme.Radius.pill)
-                                                    )
-                                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                                            ) {
-                                                Text(
-                                                    text = tag,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
                                     }
                                 }
-                                if (!preset.websiteUrl.isNullOrBlank()) {
-                                    Surface(
-                                        onClick = {
-                                            runCatching { uriHandler.openUri(preset.websiteUrl) }
-                                        },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                Spacer(Modifier.height(2.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                                ) {
+                                    McpPill(
+                                        text = preset.type.lowercase(),
+                                        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                    )
+                                    preset.tags.forEach { tag ->
+                                        Box(
+                                            modifier = Modifier
+                                                .border(
+                                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                                    RoundedCornerShape(Radius.pill)
+                                                )
+                                                .background(
+                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                                                    RoundedCornerShape(Radius.pill)
+                                                )
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
                                         ) {
-                                            androidx.compose.material3.Icon(
-                                                FeatherIcons.ExternalLink,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(12.dp),
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
                                             Text(
-                                                text = stringResource(R.string.provider_register_now),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                text = tag,
+                                                style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.primary
                                             )
                                         }
+                                    }
+                                }
+                            }
+                            if (!preset.websiteUrl.isNullOrBlank()) {
+                                Surface(
+                                    onClick = {
+                                        runCatching { uriHandler.openUri(preset.websiteUrl) }
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            FeatherIcons.ExternalLink,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(12.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.provider_register_now),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
                                     }
                                 }
                             }
@@ -254,5 +285,21 @@ internal fun ProviderPresetSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun PresetEntryCard(
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        content()
     }
 }

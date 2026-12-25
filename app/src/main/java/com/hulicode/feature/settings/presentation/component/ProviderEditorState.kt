@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import com.hulicode.R
 import com.hulicode.feature.settings.data.local.ProviderPreset
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.agent.domain.provider.model.ProviderProfile
 import com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
 import com.hulicode.feature.agent.domain.provider.model.KeyRotationStrategy
 import com.hulicode.feature.agent.domain.provider.model.ProviderKey
@@ -20,9 +21,10 @@ import com.hulicode.feature.agent.domain.provider.model.sanitized
 internal class ProviderEditorState(
     private val context: Context,
     private val initialProvider: AIProviderConfig?,
-    presetPrefill: ProviderPreset?
+    presetPrefill: ProviderPreset?,
+    profilePrefill: ProviderProfile? = null
 ) {
-    var name by mutableStateOf(initialProvider?.name ?: presetPrefill?.name ?: "")
+    var name by mutableStateOf(initialProvider?.name ?: profilePrefill?.displayName ?: presetPrefill?.name ?: "")
     var apiKey by mutableStateOf(initialProvider?.apiKey ?: "")
     var multiKeyEnabled by mutableStateOf(initialProvider?.multiKeyEnabled ?: false)
     val apiKeys = mutableStateListOf<ProviderKey>().apply { addAll(initialProvider?.apiKeys ?: emptyList()) }
@@ -34,7 +36,10 @@ internal class ProviderEditorState(
     var maxConcurrentRequests by mutableStateOf(
         (initialProvider?.maxConcurrentRequests ?: DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS).toString()
     )
-    var baseUrl by mutableStateOf(initialProvider?.baseUrl ?: presetPrefill?.baseUrl ?: "")
+    var baseUrl by mutableStateOf(initialProvider?.baseUrl ?: profilePrefill?.baseUrl ?: presetPrefill?.baseUrl ?: "")
+    var vendorProfileId by mutableStateOf(
+        if (initialProvider != null) initialProvider.vendorProfileId else profilePrefill?.id
+    )
     var useFullUrl by mutableStateOf(initialProvider?.useFullUrl ?: false)
     var useResponseApi by mutableStateOf(initialProvider?.useResponseApi ?: false)
     var useResponseWebSocket by mutableStateOf(initialProvider?.useResponseWebSocket ?: false)
@@ -56,12 +61,18 @@ internal class ProviderEditorState(
     var isEnabled by mutableStateOf(initialProvider?.isEnabled ?: true)
     var type by mutableStateOf(
         initialProvider?.type
+            ?: profilePrefill?.type
             ?: presetPrefill?.type?.let { runCatching { ProviderType.valueOf(it) }.getOrNull() }
             ?: ProviderType.OPENAI
     )
     val providerId: String = initialProvider?.id ?: System.currentTimeMillis().toString()
     val models = mutableStateListOf<String>().apply {
-        addAll(initialProvider?.models ?: presetPrefill?.models ?: emptyList())
+        val prefilledModels = when {
+            initialProvider != null -> initialProvider.models
+            profilePrefill != null -> profilePrefill.presets.map { it.model }.distinct()
+            else -> presetPrefill?.models ?: emptyList()
+        }
+        addAll(prefilledModels)
     }
 
     private var lastSubmittedConfig by mutableStateOf(if (initialProvider != null) currentConfig() else null)
@@ -70,6 +81,7 @@ internal class ProviderEditorState(
         id = providerId,
         name = name.ifEmpty { context.getString(R.string.provider_new) },
         type = type,
+        vendorProfileId = vendorProfileId,
         apiKey = apiKey,
         multiKeyEnabled = multiKeyEnabled,
         apiKeys = apiKeys.toList(),
@@ -101,6 +113,35 @@ internal class ProviderEditorState(
         proxyPassword = proxyPassword,
         scriptParams = scriptParams.filter { it.first.isNotBlank() }.toMap()
     ).sanitized()
+
+    /**
+     * 应用厂商档案：预填名称、OpenAI 协议、Base URL、推荐模型与品牌图标；用户可继续修改。
+     */
+    fun applyVendorProfile(profile: ProviderProfile) {
+        vendorProfileId = profile.id
+        name = profile.displayName
+        type = profile.type
+        baseUrl = profile.baseUrl
+        models.clear()
+        models.addAll(profile.presets.map { it.model }.distinct())
+    }
+
+    /** 应用 Huli 公益站等官方预设；不自动清空已添加的模型（预设自带模型时覆盖）。 */
+    fun applyOfficialPreset(preset: ProviderPreset) {
+        vendorProfileId = null
+        name = preset.name
+        baseUrl = preset.baseUrl
+        runCatching { ProviderType.valueOf(preset.type.uppercase()) }.getOrNull()?.let { type = it }
+        if (preset.models.isNotEmpty()) {
+            models.clear()
+            models.addAll(preset.models.distinct())
+        }
+    }
+
+    /** 切回自定义：仅解除厂商档案绑定，保留当前字段供继续编辑。 */
+    fun clearVendorProfile() {
+        vendorProfileId = null
+    }
 
     // 新建场景下判断用户是否填写了实质内容：名称、API Key、Base URL 任一非空白，或已添加模型 / DIY 脚本参数。
     // 全空白时退出编辑页（防止新建一个名为「默认供应商」的空记录）。

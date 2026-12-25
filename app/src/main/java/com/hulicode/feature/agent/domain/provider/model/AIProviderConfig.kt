@@ -60,7 +60,9 @@ data class AIProviderConfig(
      * 执行面板脚本时注入为额外环境变量 `HULICODE_KEY_<KEY>`，
      * 值支持引用提供商配置占位符，如 `{{PROVIDER_API_KEY}}`、`{{BASE_URL}}`。
      */
-    val scriptParams: Map<String, String> = emptyMap()
+    val scriptParams: Map<String, String> = emptyMap(),
+    /** 选择的厂商档案 id（见 [ProviderProfiles]）；null 表示未使用档案。 */
+    val vendorProfileId: String? = null
 ) {
     /** 实际生效的模型：优先 selectedModel，其次 defaultModel。 */
     val effectiveModel: String
@@ -77,8 +79,12 @@ data class AIProviderConfig(
             listOf(ProviderKey(apiKey)).filter { it.value.isNotBlank() }
         }
 
-    /** 是否已配置至少一个可用 Key。插件提供商默认带占位 Key，使用者可改成服务要求的凭据。 */
-    val hasUsableApiKey: Boolean get() = effectiveApiKeys.isNotEmpty()
+    /** 是否可发起请求：已配置至少一个可用 Key，或本地免鉴权运行时（Ollama / LM Studio）允许空 Key。 */
+    val hasUsableApiKey: Boolean get() = effectiveApiKeys.isNotEmpty() || allowsEmptyApiKey
+
+    /** 本地免鉴权运行时（Ollama / LM Studio）允许不填 API Key。 */
+    val allowsEmptyApiKey: Boolean
+        get() = isKeylessLocalProvider(baseUrl = effectiveBaseUrl(), name = name, id = id)
 
     /** 实际生效的切换状态码：留空回退默认集合。 */
     val effectiveKeySwitchStatusCodes: Set<Int>
@@ -172,12 +178,40 @@ fun AIProviderConfig.sanitized(): AIProviderConfig = copy(
     scriptParams = scriptParams
         .mapKeys { (k, _) -> k.trim() }
         .mapValues { (_, v) -> v.stripLineBreaks() }
-        .filterKeys { it.isNotEmpty() }
+        .filterKeys { it.isNotEmpty() },
+    vendorProfileId = vendorProfileId?.trim()?.takeIf { it.isNotEmpty() }
 )
 
 enum class ProviderType {
     OPENAI, ANTHROPIC, GEMINI
 }
+
+private val KEYLESS_LOCAL_NAME_MARKERS = listOf("ollama", "lm studio", "lmstudio", "lm-studio")
+
+/**
+ * 本地免鉴权运行时（Ollama / LM Studio）允许空 API Key。
+ * 通过名称/ID 标识、默认端口（11434 / 1234）或本机回环地址识别；其余供应商仍要求填写 Key。
+ */
+fun isKeylessLocalProvider(baseUrl: String, name: String = "", id: String = ""): Boolean {
+    val identity = "$name $id".lowercase()
+    if (KEYLESS_LOCAL_NAME_MARKERS.any { identity.contains(it) }) return true
+    val trimmed = baseUrl.trim()
+    if (trimmed.isEmpty()) return false
+    val uri = runCatching { java.net.URI(trimmed) }.getOrNull()
+    if (uri != null) {
+        if (uri.port == 11434 || uri.port == 1234) return true
+        val host = uri.host?.lowercase().orEmpty()
+        if (host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+            host == "[::1]" || host.startsWith("127.") || host == "10.0.2.2"
+        ) return true
+    }
+    val lower = trimmed.lowercase()
+    return lower.contains(":11434") || lower.contains(":1234")
+}
+
+/** 非空 Key 才生成 Authorization 头；空 Key（本地免鉴权）返回 null，由调用方省略该头。 */
+fun bearerAuthorization(apiKey: String): String? =
+    apiKey.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
 
 /** 默认触发多 Key 自动切换的 HTTP 状态码：鉴权（401）、计费/额度（402）、权限（403）、限流（429）。 */
 val DEFAULT_KEY_SWITCH_STATUS_CODES: Set<Int> = setOf(401, 402, 403, 429)

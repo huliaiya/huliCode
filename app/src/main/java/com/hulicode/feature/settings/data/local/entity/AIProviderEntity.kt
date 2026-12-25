@@ -64,5 +64,8 @@ data class AIProviderEntity(
     val proxyUsername: String = "",
     val proxyPassword: String = "",
     /** 自定义面板 (DIY) 脚本参数（JSON 编码的 Map<String, String>，空为 ""）。 */
-    val scriptParams: String = ""
+    val scriptParams: String = "",
+    /** 厂商档案 id（见 ProviderProfiles）；null 表示旧记录或未使用档案。 */
+    @ColumnInfo(name = "vendor_profile_id")
+    val vendorProfileId: String? = null
 )

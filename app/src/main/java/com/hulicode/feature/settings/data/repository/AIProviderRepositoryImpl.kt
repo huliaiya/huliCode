@@ -158,7 +158,8 @@ class AIProviderRepositoryImpl @Inject constructor(
             proxyUsername = proxyUsername,
             proxyPassword = KeystoreCipher.decryptString(proxyPassword),
             customHeaders = decodeMap(KeystoreCipher.decryptString(customHeaders)) ?: emptyMap(),
-            scriptParams = decodeMap(KeystoreCipher.decryptString(scriptParams)) ?: emptyMap()
+            scriptParams = decodeMap(KeystoreCipher.decryptString(scriptParams)) ?: emptyMap(),
+            vendorProfileId = vendorProfileId
         ).sanitized()
     }
 
@@ -197,7 +198,8 @@ class AIProviderRepositoryImpl @Inject constructor(
             customHeaders = keepUnreadableColumn(current?.customHeaders, customHeaders)
                 ?: KeystoreCipher.encryptString(encodeMap(customHeaders)),
             scriptParams = keepUnreadableColumn(current?.scriptParams, scriptParams)
-                ?: KeystoreCipher.encryptString(encodeMap(scriptParams))
+                ?: KeystoreCipher.encryptString(encodeMap(scriptParams)),
+            vendorProfileId = vendorProfileId
         )
     }
 }

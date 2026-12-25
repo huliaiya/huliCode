@@ -15,6 +15,9 @@ import com.hulicode.feature.agent.domain.provider.fixedTemperature
 import com.hulicode.feature.agent.domain.provider.isKeySwitchFailure
 import com.hulicode.feature.agent.domain.provider.toReasoningCapability
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.agent.domain.provider.model.ProviderKey
+import com.hulicode.feature.agent.domain.provider.model.ProviderProfiles
+import com.hulicode.feature.agent.domain.provider.model.ProviderThinkingStyle
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -40,40 +43,53 @@ class ProviderInstanceFactory @Inject constructor(
 ) : ProviderFactory {
 
     override suspend fun create(config: AIProviderConfig, scopeId: String?): AIProvider {
-        val provider: AIProvider = when (config.type) {
+        val profile = ProviderProfiles.byId(config.vendorProfileId)
+        val resolved = if (profile != null && config.baseUrl.isBlank()) {
+            config.copy(baseUrl = profile.baseUrl)
+        } else {
+            config
+        }
+        val provider: AIProvider = when (resolved.type) {
             ProviderType.ANTHROPIC -> AnthropicAdapter(anthropicApi).also {
-                it.cacheBreakpointsEnabled = config.anthropicCacheBreakpoints
+                it.cacheBreakpointsEnabled = resolved.anthropicCacheBreakpoints
             }
             ProviderType.GEMINI -> GeminiAdapter(geminiApi)
             else -> OpenAIAdapter(openAIApi, okHttpClient, webSocketClient).also {
-                it.chatCacheKeyEnabled = config.openaiChatCacheKey
+                it.chatCacheKeyEnabled = resolved.openaiChatCacheKey
+                it.thinkingStyle = profile?.thinkingStyle ?: ProviderThinkingStyle.NONE
             }
         }
         // 多 Key 模式下由轮换器决定本次用哪个 Key 条目（同一作用域内粘住，Key 不可用时切下一个并重发）。
-        val activeKeys = config.effectiveApiKeys
-        val activeEntry = keyRotator.activeKey(config, scopeId)
-            ?: throw IllegalStateException("「${config.name}」的 Key 均在冷却中，请稍后重试")
+        val activeKeys = resolved.effectiveApiKeys
+        val activeEntry = if (activeKeys.isEmpty()) {
+            // 本地免鉴权运行时（Ollama / LM Studio）允许空 Key；其余提供商区分「未填写」与「全部冷却」。
+            if (!resolved.hasUsableApiKey) throw IllegalStateException("「${resolved.name}」未填写 API Key")
+            ProviderKey(value = "")
+        } else {
+            keyRotator.activeKey(resolved, scopeId)
+                ?: throw IllegalStateException("「${resolved.name}」的 Key 均在冷却中，请稍后重试")
+        }
         provider.apiKey = activeEntry.value
         provider.keyEntry = activeEntry
         // Key 条目可选带自己的 Base URL（不同 Key 走不同中转），没填就回落到提供商主地址。
-        provider.baseUrl = config.effectiveBaseUrl(activeEntry)
+        provider.baseUrl = resolved.effectiveBaseUrl(activeEntry)
         // 只有真正的多 Key 才需要自动切换：单 Key 冷却后没有可切换目标，只会把用户锁死一段时间。
         val keySwitcher: (suspend (Throwable, String, Set<String>) -> KeySwitchOutcome?)? =
             if (activeKeys.size > 1) {
                 { error, failedKeyId, triedKeyIds ->
-                    if (!error.isKeySwitchFailure(config.effectiveKeySwitchStatusCodes)) {
+                    if (!error.isKeySwitchFailure(resolved.effectiveKeySwitchStatusCodes)) {
                         null
                     } else {
-                        val switched = keyRotator.reportFailure(config.id, scopeId, failedKeyId, triedKeyIds)
+                        val switched = keyRotator.reportFailure(resolved.id, scopeId, failedKeyId, triedKeyIds)
                         if (switched == null) {
                             throw AllKeysFailedException(
-                                "「${config.name}」的 ${activeKeys.size} 个 Key 均失败：${error.message ?: error.javaClass.simpleName}",
+                                "「${resolved.name}」的 ${activeKeys.size} 个 Key 均失败：${error.message ?: error.javaClass.simpleName}",
                                 error
                             )
                         }
                         KeySwitchOutcome(
                             newEntry = switched.newEntry,
-                            newBaseUrl = config.effectiveBaseUrl(switched.newEntry),
+                            newBaseUrl = resolved.effectiveBaseUrl(switched.newEntry),
                             newIndex = switched.newIndex,
                             total = switched.total
                         )
@@ -83,23 +99,23 @@ class ProviderInstanceFactory @Inject constructor(
                 null
             }
         provider.keySwitcher = keySwitcher
-        provider.model = config.effectiveModel
-        provider.useFullUrl = config.useFullUrl
-        provider.useResponseApi = config.useResponseApi
+        provider.model = resolved.effectiveModel
+        provider.useFullUrl = resolved.useFullUrl
+        provider.useResponseApi = resolved.useResponseApi
         if (provider is OpenAIAdapter) {
-            provider.useResponseWebSocket = config.useResponseApi && config.useResponseWebSocket
+            provider.useResponseWebSocket = resolved.useResponseApi && resolved.useResponseWebSocket
         }
-        provider.providerId = config.id
+        provider.providerId = resolved.id
         provider.requestConcurrencyLimiter = requestConcurrencyLimiter
-        provider.maxConcurrentRequests = config.maxConcurrentRequests
+        provider.maxConcurrentRequests = resolved.maxConcurrentRequests
         provider.logSessionId = scopeId
-        provider.customHeaders = config.customHeaders
-        val metadata = modelMetadataService.resolve(config.id, config.type, config.effectiveModel)
+        provider.customHeaders = resolved.customHeaders
+        val metadata = modelMetadataService.resolve(resolved.id, resolved.type, resolved.effectiveModel)
         // 模型元数据的输出上限（models.dev limit.output）：不传时 Anthropic 会把输出卡在 adapter 兜底值上。
         provider.maxOutputTokens = metadata.outputTokens
         provider.reasoningCapability = metadata.toReasoningCapability()
         // 元数据说不接受自定义温度就不发该字段（kimi-k3、gpt-5 系带了直接 400）；允许的只发官方固定值。
-        provider.temperature = if (metadata.supportsCustomTemperature) fixedTemperature(config.effectiveModel) else null
+        provider.temperature = if (metadata.supportsCustomTemperature) fixedTemperature(resolved.effectiveModel) else null
         provider.firstByteTimeoutMs = generalSettingsRepository.firstByteTimeoutMs()
         provider.streamIdleTimeoutMs = generalSettingsRepository.streamIdleTimeoutMs()
         provider.maxNetworkRetries = generalSettingsRepository.maxNetworkRetries()

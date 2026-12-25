@@ -21,6 +21,7 @@ import com.hulicode.feature.agent.domain.provider.joinUrl
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.ProviderKey
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.feature.agent.domain.provider.model.bearerAuthorization
 import com.hulicode.feature.agent.domain.provider.resolveCustomHeaders
 import kotlinx.coroutines.CancellationException
 import okhttp3.OkHttpClient
@@ -45,7 +46,13 @@ class ImageGenerationClient @Inject constructor(
 
     override suspend fun generate(request: ImageGenerationRequest): ImageGenerationResult {
         val provider = request.provider
-        val key = keyRotator.activeKey(provider, request.sessionId) ?: provider.effectiveApiKeys.first()
+        val key = if (provider.effectiveApiKeys.isEmpty()) {
+            if (!provider.hasUsableApiKey) throw IllegalStateException("「${provider.name}」未填写 API Key")
+            ProviderKey(value = "")
+        } else {
+            keyRotator.activeKey(provider, request.sessionId)
+                ?: throw IllegalStateException("「${provider.name}」的 Key 均在冷却中，请稍后重试")
+        }
         // Gemini 官方图像模型走 Interactions 协议（v1beta/interactions），OpenAI 的
         // /v1/images/generations 端点打不通；设了 Gemini 生图模型时切独立通道，
         // OpenAI 特有的参数（size/quality/background 等）在 Gemini 分支里忽略。
@@ -92,7 +99,7 @@ class ImageGenerationClient @Inject constructor(
             val response = requestConcurrencyLimiter.withPermit(provider.id, provider.maxConcurrentRequests) {
                 openAIApi.createImage(
                     url = url,
-                    authorization = "Bearer ${key.value}",
+                    authorization = bearerAuthorization(key.value),
                     extraHeaders = resolveCustomHeaders(provider.customHeaders, request.sessionId, key.value),
                     request = body
                 )

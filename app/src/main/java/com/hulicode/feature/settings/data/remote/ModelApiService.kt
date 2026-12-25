@@ -7,6 +7,7 @@ import com.hulicode.feature.agent.domain.provider.joinUrl
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.ModelTestResult
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.feature.agent.domain.provider.model.isKeylessLocalProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -65,7 +66,7 @@ class ModelApiService @Inject constructor(
         var capturedUrl = ""
         var capturedHeaders: Map<String, String> = emptyMap()
         runCatching {
-            if (apiKey.isBlank()) error(context.getString(R.string.provider_api_key_required))
+            if (apiKey.isBlank() && !isKeylessLocalProvider(baseUrl)) error(context.getString(R.string.provider_api_key_required))
 
             val modelsPath = if (type == ProviderType.GEMINI) "v1beta/models" else "v1/models"
             val url = if (useFullUrl) baseUrl else joinUrl(baseUrl, modelsPath)
@@ -231,7 +232,7 @@ class ModelApiService @Inject constructor(
         var capturedHeaders: Map<String, String> = emptyMap()
         var capturedBody = ""
         try {
-            if (apiKey.isBlank()) error(context.getString(R.string.provider_api_key_required))
+            if (apiKey.isBlank() && !isKeylessLocalProvider(baseUrl)) error(context.getString(R.string.provider_api_key_required))
 
             val (url, payload) = when (type) {
                 ProviderType.ANTHROPIC -> {
@@ -367,8 +368,9 @@ class ModelApiService @Inject constructor(
     companion object {
     }
 
-    private fun Request.Builder.applyAuth(apiKey: String, type: ProviderType): Request.Builder =
-        when (type) {
+    private fun Request.Builder.applyAuth(apiKey: String, type: ProviderType): Request.Builder {
+        if (apiKey.isBlank()) return this
+        return when (type) {
             ProviderType.ANTHROPIC -> this
                 .header("x-api-key", apiKey)
                 .header("anthropic-version", "2023-06-01")
@@ -376,6 +378,7 @@ class ModelApiService @Inject constructor(
                 .header("x-goog-api-key", apiKey)
             else -> this.header("Authorization", "Bearer $apiKey")
         }
+    }
 
     private fun Request.Builder.applyCustomHeaders(customHeaders: Map<String, String>): Request.Builder =
         this.apply { customHeaders.forEach { (name, value) -> if (name.isNotBlank()) header(name, value) } }

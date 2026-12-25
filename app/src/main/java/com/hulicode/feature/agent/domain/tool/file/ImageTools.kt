@@ -300,13 +300,13 @@ class ViewImageTool @Inject constructor(
         val visionModel = visionModelSettingsRepository.getVisionModel().trim()
         if (visionProviderId.isNotEmpty() && visionModel.isNotEmpty()) {
             val config = aiProviderRepository.getProviderById(visionProviderId)
-            if (config != null && config.isEnabled && config.apiKey.isNotBlank()) {
+            if (config != null && config.isEnabled && config.hasUsableApiKey) {
                 return providerFactory.create(config.copy(selectedModel = visionModel), sessionId)
             }
         }
         val config = resolveCurrentChatConfig(sessionId)
             ?: throw IllegalStateException("尚未配置 AI 供应商，请到设置中添加并选择一个")
-        if (config.apiKey.isBlank()) throw IllegalStateException("「${config.name}」未填写 API Key")
+        if (!config.hasUsableApiKey) throw IllegalStateException("「${config.name}」未填写 API Key")
         if (config.effectiveModel.isBlank()) throw IllegalStateException("「${config.name}」未选择模型")
         return providerFactory.create(config, sessionId)
     }
@@ -318,7 +318,7 @@ class ViewImageTool @Inject constructor(
             val boundModel = session?.model
             if (!boundProviderId.isNullOrBlank()) {
                 val config = aiProviderRepository.getProviderById(boundProviderId)
-                if (config != null && config.isEnabled && config.apiKey.isNotBlank()) {
+                if (config != null && config.isEnabled && config.hasUsableApiKey) {
                     return if (!boundModel.isNullOrBlank()) config.copy(selectedModel = boundModel) else config
                 }
             }
@@ -327,7 +327,7 @@ class ViewImageTool @Inject constructor(
         val defaultModel = defaultModelSettingsRepository.getDefaultModel()
         if (defaultProviderId.isNotBlank() && defaultModel.isNotBlank()) {
             val config = aiProviderRepository.getProviderById(defaultProviderId)
-            if (config != null && config.isEnabled && config.apiKey.isNotBlank()) {
+            if (config != null && config.isEnabled && config.hasUsableApiKey) {
                 return config.copy(selectedModel = defaultModel)
             }
         }

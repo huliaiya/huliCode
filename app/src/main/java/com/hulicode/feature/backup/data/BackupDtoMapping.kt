@@ -47,7 +47,8 @@ internal fun AIProviderEntity.toDto() = ProviderDto(
     keyCooldownMinutes = keyCooldownMinutes,
     scriptParams = KeystoreCipher.decryptString(scriptParams),
     keySwitchStatusCodes = keySwitchStatusCodes,
-    maxConcurrentRequests = maxConcurrentRequests
+    maxConcurrentRequests = maxConcurrentRequests,
+    vendorProfileId = vendorProfileId
 )
 
 internal fun ProviderDto.toEntity() = AIProviderEntity(
@@ -76,7 +77,8 @@ internal fun ProviderDto.toEntity() = AIProviderEntity(
     scriptParams = KeystoreCipher.encryptString(scriptParams ?: ""),
     keySwitchStatusCodes = keySwitchStatusCodes ?: "",
     maxConcurrentRequests = (maxConcurrentRequests ?: DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS)
-        .coerceAtLeast(0)
+        .coerceAtLeast(0),
+    vendorProfileId = vendorProfileId
 )
 
 internal fun RemoteConnectionEntity.toDto() = RemoteConnectionDto(

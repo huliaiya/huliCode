@@ -160,6 +160,7 @@ internal fun SettingsTopBar(state: SettingsTopBarState, ui: SettingsUiState) {
                             IconButton(
                                 onClick = {
                                     providerPresetPrefill = null
+                                    providerProfilePrefill = null
                                     showAddProviderSheet = true
                                 },
                                 modifier = Modifier.onboardingTarget(OnboardingStep.PROVIDER_ADD)
