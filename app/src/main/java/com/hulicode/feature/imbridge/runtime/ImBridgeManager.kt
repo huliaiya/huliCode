@@ -1775,11 +1775,19 @@ class ImBridgeManager @Inject constructor(
         if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM || account.kind == ChannelKind.DISCORD || account.kind == ChannelKind.SLACK || account.kind == ChannelKind.DINGTALK || account.kind == ChannelKind.WECOMBOT || account.kind == ChannelKind.MATRIX || account.kind == ChannelKind.FEISHU || account.kind == ChannelKind.WHATSAPP) {
             val channel = weixinChannels[account.id] ?: wecomChannels[account.id] ?: telegramChannels[account.id] ?: discordChannels[account.id] ?: slackChannels[account.id] ?: dingTalkChannels[account.id] ?: wecomBotChannels[account.id] ?: matrixChannels[account.id] ?: feishuChannels[account.id] ?: whatsappChannels[account.id]
                 ?: throw IOException("${account.label} 通道未连接")
-            if (channel is WecomChannel) channel.sendText(message.userId, text)
-            else if (channel is WeixinChannel) channel.sendText(message.userId, text)
-            else if (channel is TelegramChannel) channel.sendText(message.userId, text)
-            else if (channel is DiscordChannel) channel.sendText(message.userId, text)
-            else (channel as SlackChannel).sendText(message.userId, text)
+            when (channel) {
+                is WecomChannel -> channel.sendText(message.userId, text)
+                is WeixinChannel -> channel.sendText(message.userId, text)
+                is TelegramChannel -> channel.sendText(message.userId, text)
+                is DiscordChannel -> channel.sendText(message.userId, text)
+                is SlackChannel -> channel.sendText(message.userId, text)
+                is DingTalkChannel -> channel.sendText(message.userId, text)
+                is WecomBotChannel -> channel.sendText(message.userId, text)
+                is MatrixChannel -> channel.sendText(message.userId, text)
+                is FeishuChannel -> channel.sendText(message.userId, text)
+                is WhatsAppCloudChannel -> channel.sendText(message.userId, text)
+                else -> throw IOException("${account.label} 通道类型不支持")
+            }
             return true
         }
         val channel = qqChannels[account.id] ?: throw IOException("${account.label} 通道未连接")
@@ -1816,12 +1824,19 @@ class ImBridgeManager @Inject constructor(
         if (account.kind == ChannelKind.WEIXIN || account.kind == ChannelKind.WECOM || account.kind == ChannelKind.TELEGRAM || account.kind == ChannelKind.DISCORD || account.kind == ChannelKind.SLACK || account.kind == ChannelKind.DINGTALK || account.kind == ChannelKind.WECOMBOT || account.kind == ChannelKind.MATRIX || account.kind == ChannelKind.FEISHU || account.kind == ChannelKind.WHATSAPP) {
             val channel = weixinChannels[account.id] ?: wecomChannels[account.id] ?: telegramChannels[account.id] ?: discordChannels[account.id] ?: slackChannels[account.id] ?: dingTalkChannels[account.id] ?: wecomBotChannels[account.id] ?: matrixChannels[account.id] ?: feishuChannels[account.id] ?: whatsappChannels[account.id]
                 ?: throw IOException("${account.label} 通道未连接")
-            if (channel is WecomChannel) channel.sendText(message.userId, plain)
-            else if (channel is WeixinChannel) channel.sendText(message.userId, plain)
-            else if (channel is TelegramChannel) channel.sendText(message.userId, plain)
-            else if (channel is DiscordChannel) channel.sendText(message.userId, plain)
-            else if (channel is SlackChannel) channel.sendText(message.userId, plain)
-            else (channel as DingTalkChannel).sendText(message.userId, plain)
+            when (channel) {
+                is WecomChannel -> channel.sendText(message.userId, plain)
+                is WeixinChannel -> channel.sendText(message.userId, plain)
+                is TelegramChannel -> channel.sendText(message.userId, plain)
+                is DiscordChannel -> channel.sendText(message.userId, plain)
+                is SlackChannel -> channel.sendText(message.userId, plain)
+                is DingTalkChannel -> channel.sendText(message.userId, plain)
+                is WecomBotChannel -> channel.sendText(message.userId, plain)
+                is MatrixChannel -> channel.sendText(message.userId, plain)
+                is FeishuChannel -> channel.sendText(message.userId, plain)
+                is WhatsAppCloudChannel -> channel.sendText(message.userId, plain)
+                else -> throw IOException("${account.label} 通道类型不支持")
+            }
             return
         }
         val channel = qqChannels[account.id] ?: throw IOException("${account.label} 通道未连接")

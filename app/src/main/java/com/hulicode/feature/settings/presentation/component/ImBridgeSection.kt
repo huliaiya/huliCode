@@ -5,18 +5,19 @@ import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +50,7 @@ import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
 import com.hulicode.core.ui.SettingsRow
+import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.dialogTextFieldColors
 import com.hulicode.feature.imbridge.domain.AccountStatus
 import com.hulicode.feature.imbridge.domain.AccountView
@@ -72,8 +74,13 @@ import compose.icons.feathericons.Send
 import compose.icons.feathericons.Shield
 import compose.icons.feathericons.Smartphone
 import compose.icons.feathericons.Zap
+import compose.icons.feathericons.Plus
+import compose.icons.feathericons.Trash
+import compose.icons.feathericons.LogOut
+import compose.icons.feathericons.Edit
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.Color
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ImBridgeSection() {
     val viewModel: ImBridgeViewModel = hiltViewModel()
@@ -93,6 +100,9 @@ internal fun ImBridgeSection() {
     var feishuAccount by remember { mutableStateOf<AccountView?>(null) }
     var whatsappAccount by remember { mutableStateOf<AccountView?>(null) }
     var renameAccount by remember { mutableStateOf<AccountView?>(null) }
+    var showChannelPicker by remember { mutableStateOf(false) }
+    var showReplyModes by remember { mutableStateOf(false) }
+    var manageAccount by remember { mutableStateOf<AccountView?>(null) }
     var deleteAccount by remember { mutableStateOf<AccountView?>(null) }
     var sessionAccount by remember { mutableStateOf<AccountView?>(null) }
     var showAllowList by remember { mutableStateOf(false) }
@@ -123,43 +133,13 @@ internal fun ImBridgeSection() {
             }
         }
         SettingsGroupHeader(text = stringResource(R.string.im_bridge_accounts_title))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-            verticalArrangement = Arrangement.spacedBy(Spacing.xs)
-        ) {
-            TextButton(onClick = { viewModel.addAccount(ChannelKind.QQ) }) {
-                Text(stringResource(R.string.im_bridge_add_qq))
-            }
-            TextButton(onClick = { viewModel.addAccount(ChannelKind.WEIXIN) }) {
-                Text(stringResource(R.string.im_bridge_add_weixin))
-            }
-            TextButton(onClick = { viewModel.addAccount(ChannelKind.WECOM) }) {
-                Text(stringResource(R.string.im_bridge_add_wecom))
-            }
-            TextButton(onClick = { viewModel.addAccount(ChannelKind.TELEGRAM) }) {
-                Text(stringResource(R.string.im_bridge_add_telegram))
-            }
-            TextButton(onClick = { viewModel.addAccount(ChannelKind.DISCORD) }) {
-                Text(stringResource(R.string.im_bridge_add_discord))
-            }
-            TextButton(onClick = { viewModel.addAccount(ChannelKind.SLACK) }) {
-                Text(stringResource(R.string.im_bridge_add_slack))
-            }
-            TextButton(onClick = { viewModel.addAccount(ChannelKind.DINGTALK) }) {
-                Text(stringResource(R.string.im_bridge_add_dingtalk))
-            }
-            TextButton(onClick = { viewModel.addAccount(ChannelKind.WECOMBOT) }) {
-                Text(stringResource(R.string.im_bridge_add_wecombots))
-            }
-            TextButton(onClick = { viewModel.addAccount(ChannelKind.MATRIX) }) {
-                Text(stringResource(R.string.im_bridge_add_matrix))
-            }
-            TextButton(onClick = { viewModel.addAccount(ChannelKind.FEISHU) }) {
-                Text(stringResource(R.string.im_bridge_add_feishu))
-            }
-            TextButton(onClick = { viewModel.addAccount(ChannelKind.WHATSAPP) }) {
-                Text(stringResource(R.string.im_bridge_add_whatsapp))
-            }
+        SettingsGroup {
+            SettingsRow(
+                icon = FeatherIcons.Plus,
+                title = stringResource(R.string.im_bridge_add_account),
+                subtitle = stringResource(R.string.im_bridge_add_account_hint),
+                onClick = { showChannelPicker = true }
+            )
         }
         if (snapshot.accounts.isEmpty()) {
             SettingsGroup {
@@ -181,35 +161,10 @@ internal fun ImBridgeSection() {
                 AccountCard(
                     item = item,
                     viewModel = viewModel,
-                    onEditCredential = {
-                        when (item.account.kind) {
-                            ChannelKind.WECOM -> wecomAccount = item
-                            ChannelKind.TELEGRAM -> telegramAccount = item
-                            ChannelKind.DISCORD -> discordAccount = item
-                            ChannelKind.SLACK -> slackAccount = item
-                            ChannelKind.DINGTALK -> dingTalkAccount = item
-                            ChannelKind.WECOMBOT -> wecomBotAccount = item
-                            ChannelKind.MATRIX -> matrixAccount = item
-                            ChannelKind.FEISHU -> feishuAccount = item
-                            ChannelKind.WHATSAPP -> whatsappAccount = item
-                            else -> credentialAccount = item
-                        }
-                    },
-                    onRename = { renameAccount = item },
-                    onDelete = { deleteAccount = item },
-                    onPickSession = {
-                        sessionAccount = item
-                        viewModel.loadSessions()
-                    },
-                    onLogin = {
-                        viewModel.startLogin(item.account.id)
-                        qrAccountId = item.account.id
-                    }
+                    onManage = { manageAccount = item }
                 )
-                Spacer(Modifier.height(Spacing.xs))
             }
         }
-
         SettingsGroupHeader(text = stringResource(R.string.im_bridge_general_title))
         SettingsGroup {
             SettingsRow(
@@ -221,79 +176,9 @@ internal fun ImBridgeSection() {
             SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.MessageSquare,
-                title = stringResource(R.string.im_bridge_reply_mode_qq),
-                subtitle = replyModeLabel(snapshot.replyMode.qq),
-                onClick = { viewModel.cycleReplyMode(ChannelKind.QQ) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.MessageSquare,
-                title = stringResource(R.string.im_bridge_reply_mode_weixin),
-                subtitle = replyModeLabel(snapshot.replyMode.weixin),
-                onClick = { viewModel.cycleReplyMode(ChannelKind.WEIXIN) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.MessageSquare,
-                title = stringResource(R.string.im_bridge_reply_mode_wecom),
-                subtitle = replyModeLabel(snapshot.replyMode.wecom),
-                onClick = { viewModel.cycleReplyMode(ChannelKind.WECOM) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.MessageSquare,
-                title = stringResource(R.string.im_bridge_reply_mode_telegram),
-                subtitle = replyModeLabel(snapshot.replyMode.telegram),
-                onClick = { viewModel.cycleReplyMode(ChannelKind.TELEGRAM) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.MessageSquare,
-                title = stringResource(R.string.im_bridge_reply_mode_discord),
-                subtitle = replyModeLabel(snapshot.replyMode.discord),
-                onClick = { viewModel.cycleReplyMode(ChannelKind.DISCORD) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.MessageSquare,
-                title = stringResource(R.string.im_bridge_reply_mode_slack),
-                subtitle = replyModeLabel(snapshot.replyMode.slack),
-                onClick = { viewModel.cycleReplyMode(ChannelKind.SLACK) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.MessageSquare,
-                title = stringResource(R.string.im_bridge_reply_mode_dingtalk),
-                subtitle = replyModeLabel(snapshot.replyMode.dingtalk),
-                onClick = { viewModel.cycleReplyMode(ChannelKind.DINGTALK) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.MessageSquare,
-                title = stringResource(R.string.im_bridge_reply_mode_wecombots),
-                subtitle = replyModeLabel(snapshot.replyMode.wecombots),
-                onClick = { viewModel.cycleReplyMode(ChannelKind.WECOMBOT) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.MessageSquare,
-                title = stringResource(R.string.im_bridge_reply_mode_matrix),
-                subtitle = replyModeLabel(snapshot.replyMode.matrix),
-                onClick = { viewModel.cycleReplyMode(ChannelKind.MATRIX) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.MessageSquare,
-                title = stringResource(R.string.im_bridge_reply_mode_feishu),
-                subtitle = replyModeLabel(snapshot.replyMode.feishu),
-                onClick = { viewModel.cycleReplyMode(ChannelKind.FEISHU) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.MessageSquare,
-                title = stringResource(R.string.im_bridge_reply_mode_whatsapp),
-                subtitle = replyModeLabel(snapshot.replyMode.whatsapp),
-                onClick = { viewModel.cycleReplyMode(ChannelKind.WHATSAPP) }
+                title = stringResource(R.string.im_bridge_reply_modes_title),
+                subtitle = stringResource(R.string.im_bridge_reply_modes_hint),
+                onClick = { showReplyModes = true }
             )
             SettingsDivider()
             SettingsRow(
@@ -416,6 +301,74 @@ internal fun ImBridgeSection() {
             }
         )
     }
+    if (showChannelPicker) {
+        ChannelPickerSheet(
+            onDismiss = { showChannelPicker = false },
+            onPick = { kind ->
+                showChannelPicker = false
+                viewModel.addAccount(kind)
+            }
+        )
+    }
+    if (showReplyModes) {
+        ReplyModesSheet(
+            snapshot = snapshot,
+            onDismiss = { showReplyModes = false },
+            onCycle = { viewModel.cycleReplyMode(it) }
+        )
+    }
+    manageAccount?.let { item ->
+        AccountManageSheet(
+            item = item,
+            onDismiss = { manageAccount = null },
+            onEditCredential = {
+                manageAccount = null
+                when (item.account.kind) {
+                    ChannelKind.WECOM -> wecomAccount = item
+                    ChannelKind.TELEGRAM -> telegramAccount = item
+                    ChannelKind.DISCORD -> discordAccount = item
+                    ChannelKind.SLACK -> slackAccount = item
+                    ChannelKind.DINGTALK -> dingTalkAccount = item
+                    ChannelKind.WECOMBOT -> wecomBotAccount = item
+                    ChannelKind.MATRIX -> matrixAccount = item
+                    ChannelKind.FEISHU -> feishuAccount = item
+                    ChannelKind.WHATSAPP -> whatsappAccount = item
+                    else -> credentialAccount = item
+                }
+            },
+            onPickSession = {
+                manageAccount = null
+                sessionAccount = item
+                viewModel.loadSessions()
+            },
+            onLogin = {
+                manageAccount = null
+                viewModel.startLogin(item.account.id)
+                qrAccountId = item.account.id
+            },
+            onConnect = {
+                manageAccount = null
+                viewModel.connectAccount(item.account.id)
+            },
+            onDisconnect = {
+                manageAccount = null
+                viewModel.disconnectAccount(item.account.id)
+            },
+            onLogout = {
+                manageAccount = null
+                viewModel.logoutAccount(item.account.id)
+                viewModel.cancelLogin(item.account.id)
+            },
+            onRename = {
+                manageAccount = null
+                renameAccount = item
+            },
+            onDelete = {
+                manageAccount = null
+                deleteAccount = item
+            }
+        )
+    }
     renameAccount?.let { item ->
         RenameAccountDialog(
             account = item.account,
@@ -482,177 +435,286 @@ internal fun ImBridgeSection() {
 }
 
 @Composable
+private fun channelIcon(kind: ChannelKind) = when (kind) {
+    ChannelKind.QQ -> FeatherIcons.MessageSquare
+    ChannelKind.WEIXIN -> FeatherIcons.Smartphone
+    ChannelKind.WECOM -> FeatherIcons.Bell
+    ChannelKind.TELEGRAM -> FeatherIcons.Send
+    ChannelKind.DISCORD -> FeatherIcons.Play
+    ChannelKind.SLACK -> FeatherIcons.Slack
+    ChannelKind.DINGTALK -> FeatherIcons.Briefcase
+    ChannelKind.WECOMBOT -> FeatherIcons.MessageSquare
+    ChannelKind.MATRIX -> FeatherIcons.Grid
+    ChannelKind.FEISHU -> FeatherIcons.MessageSquare
+    ChannelKind.WHATSAPP -> FeatherIcons.MessageSquare
+}
+
+@Composable
+private fun statusDotColor(status: AccountStatus): Color = when (status) {
+    AccountStatus.CONNECTED -> Color(0xFF34A853)
+    AccountStatus.CONNECTING -> Color(0xFFFBBC05)
+    AccountStatus.ERROR -> MaterialTheme.colorScheme.error
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+/** 紧凑账号行：状态点 + 名称 + 单行副标题，点行弹出管理面板；开关保留就地。 */
+@Composable
 private fun AccountCard(
     item: AccountView,
     viewModel: ImBridgeViewModel,
-    onEditCredential: () -> Unit,
-    onRename: () -> Unit,
-    onDelete: () -> Unit,
-    onPickSession: () -> Unit,
-    onLogin: () -> Unit
+    onManage: () -> Unit
 ) {
     val account = item.account
     val runtime = item.runtime
     SettingsGroup {
-        SettingsRow(
-            icon = when (account.kind) {
-                ChannelKind.QQ -> FeatherIcons.MessageSquare
-                ChannelKind.WEIXIN -> FeatherIcons.Smartphone
-                ChannelKind.WECOM -> FeatherIcons.Bell
-                ChannelKind.TELEGRAM -> FeatherIcons.Send
-                ChannelKind.DISCORD -> FeatherIcons.Play
-                ChannelKind.SLACK -> FeatherIcons.Slack
-                ChannelKind.DINGTALK -> FeatherIcons.Briefcase
-                ChannelKind.WECOMBOT -> FeatherIcons.MessageSquare
-                ChannelKind.MATRIX -> FeatherIcons.Grid
-                ChannelKind.FEISHU -> FeatherIcons.MessageSquare
-                ChannelKind.WHATSAPP -> FeatherIcons.MessageSquare
-            },
-            title = account.label,
-            subtitle = listOfNotNull(
-                kindLabel(account.kind),
-                statusLabel(runtime.status),
-                runtime.error.takeIf { it.isNotBlank() }
-            ).joinToString(" · "),
-            trailing = {
-                AppSwitch(
-                    checked = account.enabled,
-                    onCheckedChange = { viewModel.setEnabled(account.id, it) }
-                )
-            }
-        )
-        SettingsDivider()
-        SettingsRow(
-            icon = FeatherIcons.Lock,
-            title = stringResource(R.string.im_bridge_fixed_session),
-            subtitle = if (account.sessionId.isBlank()) {
-                stringResource(R.string.im_bridge_fixed_session_none)
-            } else {
-                account.sessionTitle.ifBlank { account.sessionId }
-            },
-            onClick = onPickSession
-        )
-        if (account.kind == ChannelKind.WHATSAPP) {
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Key,
-                title = stringResource(R.string.im_bridge_whatsapp_credentials),
-                subtitle = stringResource(R.string.im_bridge_whatsapp_outbound_only),
-                onClick = onEditCredential
-            )
-        } else if (account.kind == ChannelKind.FEISHU) {
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Key,
-                title = stringResource(R.string.im_bridge_feishu_credentials),
-                subtitle = stringResource(R.string.im_bridge_reply_mode_feishu),
-                onClick = onEditCredential
-            )
-        } else if (account.kind == ChannelKind.SLACK) {
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Key,
-                title = stringResource(R.string.im_bridge_slack_credentials),
-                subtitle = stringResource(R.string.im_bridge_reply_mode_slack),
-                onClick = onEditCredential
-            )
-        } else if (account.kind == ChannelKind.DINGTALK) {
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Key,
-                title = stringResource(R.string.im_bridge_dingtalk_credentials),
-                subtitle = stringResource(R.string.im_bridge_reply_mode_dingtalk),
-                onClick = onEditCredential
-            )
-        } else if (account.kind == ChannelKind.DISCORD) {
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Key,
-                title = stringResource(R.string.im_bridge_discord_config),
-                subtitle = stringResource(R.string.im_bridge_discord_token_hint),
-                onClick = onEditCredential
-            )
-        } else if (account.kind == ChannelKind.TELEGRAM) {
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Key,
-                title = stringResource(R.string.im_bridge_telegram_config),
-                subtitle = stringResource(R.string.im_bridge_telegram_token_hint),
-                onClick = onEditCredential
-            )
-        } else if (account.kind == ChannelKind.WECOM) {
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Key,
-                title = stringResource(R.string.im_bridge_wecom_config),
-                subtitle = stringResource(R.string.im_bridge_wecom_outbound_only),
-                onClick = onEditCredential
-            )
-        } else if (account.kind == ChannelKind.QQ) {
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Key,
-                title = stringResource(R.string.im_bridge_app_id),
-                subtitle = account.externalId.ifBlank { stringResource(R.string.im_bridge_secret_missing) },
-                onClick = onEditCredential
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Key,
-                title = stringResource(R.string.im_bridge_app_secret),
-                subtitle = stringResource(
-                    if (runtime.hasSecret) R.string.im_bridge_secret_set else R.string.im_bridge_secret_missing
-                ),
-                onClick = onEditCredential
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Smartphone,
-                title = stringResource(R.string.im_bridge_qq_bind_qr),
-                subtitle = item.qqBind.message.takeIf { it.isNotBlank() },
-                onClick = onLogin
-            )
-        } else {
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Smartphone,
-                title = stringResource(R.string.im_bridge_weixin_login_qr),
-                subtitle = item.weixinLogin.message.takeIf { it.isNotBlank() },
-                onClick = onLogin
-            )
-        }
-        SettingsDivider()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                .clickable(onClick = onManage)
+                .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (runtime.running || runtime.connected) {
-                TextButton(onClick = { viewModel.disconnectAccount(account.id) }) {
-                    Text(stringResource(R.string.im_bridge_disconnect))
-                }
-            } else {
-                TextButton(onClick = { viewModel.connectAccount(account.id) }) {
-                    Text(stringResource(R.string.im_bridge_connect))
-                }
+            Icon(
+                imageVector = channelIcon(account.kind),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = account.label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                val errorLine = runtime.error.takeIf { it.isNotBlank() }
+                Text(
+                    text = errorLine
+                        ?: (kindLabel(account.kind) + " · " + statusLabel(runtime.status)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
             }
-            TextButton(onClick = onRename) {
-                Text(stringResource(R.string.im_bridge_rename))
-            }
-            TextButton(onClick = {
-                viewModel.logoutAccount(account.id)
-                viewModel.cancelLogin(account.id)
-            }) {
-                Text(stringResource(R.string.im_bridge_logout))
-            }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = onDelete) {
-                Text(stringResource(R.string.im_bridge_delete), color = MaterialTheme.colorScheme.error)
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .background(statusDotColor(runtime.status), CircleShape)
+            )
+            AppSwitch(
+                checked = account.enabled,
+                onCheckedChange = { viewModel.setEnabled(account.id, it) }
+            )
+        }
+    }
+}
+
+/** 统一的通道选择底部面板：11 种通道单列列表。 */
+@Composable
+private fun ChannelPickerSheet(
+    onDismiss: () -> Unit,
+    onPick: (ChannelKind) -> Unit
+) {
+    AdaptiveModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.padding(bottom = Spacing.lg)) {
+            Text(
+                text = stringResource(R.string.im_bridge_add_account),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+            )
+            ChannelKind.entries.forEach { kind ->
+                SettingsRow(
+                    icon = channelIcon(kind),
+                    title = kindLabel(kind),
+                    subtitle = when (kind) {
+                        ChannelKind.WECOM -> stringResource(R.string.im_bridge_wecom_outbound_only)
+                        ChannelKind.WHATSAPP -> stringResource(R.string.im_bridge_whatsapp_outbound_only)
+                        else -> null
+                    },
+                    onClick = { onPick(kind) }
+                )
+                SettingsDivider()
             }
         }
     }
+}
+
+/** 账号管理面板：连接/凭据/会话/登录/改名/登出/删除全部保留。 */
+@Composable
+private fun AccountManageSheet(
+    item: AccountView,
+    onDismiss: () -> Unit,
+    onEditCredential: () -> Unit,
+    onPickSession: () -> Unit,
+    onLogin: () -> Unit,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onLogout: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val account = item.account
+    val runtime = item.runtime
+    AdaptiveModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.padding(bottom = Spacing.lg)) {
+            Text(
+                text = account.label,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+            )
+            if (runtime.running || runtime.connected) {
+                SettingsRow(
+                    icon = FeatherIcons.Shield,
+                    title = stringResource(R.string.im_bridge_disconnect),
+                    onClick = onDisconnect
+                )
+            } else {
+                SettingsRow(
+                    icon = FeatherIcons.Play,
+                    title = stringResource(R.string.im_bridge_connect),
+                    onClick = onConnect
+                )
+            }
+            SettingsDivider()
+            when (account.kind) {
+                ChannelKind.QQ -> SettingsRow(
+                    icon = FeatherIcons.Key,
+                    title = stringResource(R.string.im_bridge_qq_credentials),
+                    onClick = onEditCredential
+                )
+                ChannelKind.WECOM -> SettingsRow(
+                    icon = FeatherIcons.Key,
+                    title = stringResource(R.string.im_bridge_wecom_config),
+                    onClick = onEditCredential
+                )
+                ChannelKind.TELEGRAM -> SettingsRow(
+                    icon = FeatherIcons.Key,
+                    title = stringResource(R.string.im_bridge_telegram_config),
+                    onClick = onEditCredential
+                )
+                ChannelKind.DISCORD -> SettingsRow(
+                    icon = FeatherIcons.Key,
+                    title = stringResource(R.string.im_bridge_discord_config),
+                    onClick = onEditCredential
+                )
+                ChannelKind.SLACK -> SettingsRow(
+                    icon = FeatherIcons.Key,
+                    title = stringResource(R.string.im_bridge_slack_credentials),
+                    onClick = onEditCredential
+                )
+                ChannelKind.DINGTALK -> SettingsRow(
+                    icon = FeatherIcons.Key,
+                    title = stringResource(R.string.im_bridge_dingtalk_credentials),
+                    onClick = onEditCredential
+                )
+                ChannelKind.WECOMBOT -> SettingsRow(
+                    icon = FeatherIcons.Key,
+                    title = stringResource(R.string.im_bridge_wecombots_credentials),
+                    onClick = onEditCredential
+                )
+                ChannelKind.MATRIX -> SettingsRow(
+                    icon = FeatherIcons.Key,
+                    title = stringResource(R.string.im_bridge_matrix_credentials),
+                    onClick = onEditCredential
+                )
+                ChannelKind.FEISHU -> SettingsRow(
+                    icon = FeatherIcons.Key,
+                    title = stringResource(R.string.im_bridge_feishu_credentials),
+                    onClick = onEditCredential
+                )
+                ChannelKind.WHATSAPP -> SettingsRow(
+                    icon = FeatherIcons.Key,
+                    title = stringResource(R.string.im_bridge_whatsapp_credentials),
+                    onClick = onEditCredential
+                )
+                ChannelKind.WEIXIN -> SettingsRow(
+                    icon = FeatherIcons.Smartphone,
+                    title = stringResource(R.string.im_bridge_weixin_login_qr),
+                    onClick = onLogin
+                )
+            }
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Lock,
+                title = stringResource(R.string.im_bridge_fixed_session),
+                subtitle = if (account.sessionId.isBlank()) {
+                    stringResource(R.string.im_bridge_fixed_session_none)
+                } else {
+                    account.sessionTitle.ifBlank { account.sessionId }
+                },
+                onClick = onPickSession
+            )
+            if (account.kind == ChannelKind.QQ) {
+                SettingsDivider()
+                SettingsRow(
+                    icon = FeatherIcons.Smartphone,
+                    title = stringResource(R.string.im_bridge_qq_bind_qr),
+                    subtitle = item.qqBind.message.takeIf { it.isNotBlank() },
+                    onClick = onLogin
+                )
+            }
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Edit,
+                title = stringResource(R.string.im_bridge_rename),
+                onClick = onRename
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.LogOut,
+                title = stringResource(R.string.im_bridge_logout),
+                onClick = onLogout
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Trash,
+                title = stringResource(R.string.im_bridge_delete),
+                onClick = onDelete
+            )
+        }
+    }
+}
+
+/** 回复方式统一面板：每个已接入通道一行，点击循环切换。 */
+@Composable
+private fun ReplyModesSheet(
+    snapshot: ImBridgeSnapshot,
+    onDismiss: () -> Unit,
+    onCycle: (ChannelKind) -> Unit
+) {
+    AdaptiveModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.padding(bottom = Spacing.lg)) {
+            Text(
+                text = stringResource(R.string.im_bridge_reply_modes_title),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+            )
+            ChannelKind.entries.forEach { kind ->
+                SettingsRow(
+                    icon = channelIcon(kind),
+                    title = kindLabel(kind),
+                    subtitle = replyModeLabel(snapshot.replyMode.forKind(kind)),
+                    onClick = { onCycle(kind) }
+                )
+                SettingsDivider()
+            }
+        }
+    }
+}
+
+/** ReplyMode 逐通道取值（snapshot.replyMode 是聚合对象）。 */
+private fun com.hulicode.feature.imbridge.domain.ReplyModeConfig.forKind(kind: ChannelKind): ReplyMode = when (kind) {
+    ChannelKind.QQ -> qq
+    ChannelKind.WEIXIN -> weixin
+    ChannelKind.WECOM -> wecom
+    ChannelKind.TELEGRAM -> telegram
+    ChannelKind.DISCORD -> discord
+    ChannelKind.SLACK -> slack
+    ChannelKind.DINGTALK -> dingtalk
+    ChannelKind.WECOMBOT -> wecombots
+    ChannelKind.MATRIX -> matrix
+    ChannelKind.FEISHU -> feishu
+    ChannelKind.WHATSAPP -> whatsapp
 }
 
 @Composable

@@ -129,6 +129,7 @@ class ContextCompactor @Inject constructor(
         if (messages.isEmpty() || (!force && currentTokens < threshold && currentTokens < inputBudget)) return unchanged
 
         val fixedTokens = ContextTokenEstimator.estimate(systemPrompt, emptyList(), tools)
+        if (!force && fixedTokens >= inputBudget) return unchanged
         val estimatedTotal = ContextTokenEstimator.estimate(systemPrompt, messages, tools)
         // 已超预算（切到小窗口模型、或上游报超限后的强制恢复）与手动 force 同等激进：
         // 保留段该缩就缩、split 该后移就后移，不能因为保留段覆盖全部历史就放弃。
@@ -144,9 +145,9 @@ class ContextCompactor @Inject constructor(
                 return unchanged
             }
         }
-        // 历史本身很短且未超预算：摘要不会比原文更短，没有可压缩收益。
+        // 短历史仅在强制压缩且能安全分出前缀时处理，不能拆开工具调用与结果。
         if (estimatedTotal <= MIN_BENEFIT_TOKENS && currentTokens < inputBudget && fixedTokens < inputBudget) {
-            return unchanged
+            if (!force || CompactionText.adjustSplitIndex(messages, messages.lastIndex) == 0) return unchanged
         }
 
         val summaryReserve = (inputBudget / 8).coerceIn(MIN_SUMMARY_ROOM_TOKENS, 1_024)
@@ -396,11 +397,10 @@ class ContextCompactor @Inject constructor(
                 compacted = buildResult(storedSummary, resultTail)
                 compactedTokens = ContextTokenEstimator.estimate(systemPrompt, compacted, tools)
             }
-            // 未超预算且压缩确实无收益时才允许不压；已超预算/force 时接受最小结果，
-            // 哪怕估算口径下没变短，也比带着原历史去撞上游超限强。
-            if (compactedTokens >= estimatedTotal && compactedTokens <= inputBudget && !aggressive) {
-                FileLogger.i(TAG, "压缩未缩减 token（$estimatedTotal → $compactedTokens）且未超预算，保留原历史")
-                return unchanged
+            // 自动压缩无收益时不覆盖历史；预测超限仍可用内存结果继续恢复。
+            if (!force && (compactedTokens >= estimatedTotal || compactedTokens > inputBudget)) {
+                FileLogger.i(TAG, "自动压缩未缩减或仍超预算（$estimatedTotal → $compactedTokens），保留原历史")
+                return if (aggressive) CompactionResult(compacted, compacted = true) else unchanged
             }
 
             var committed = false

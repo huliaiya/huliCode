@@ -271,6 +271,28 @@ class ContextCompactorTest {
     }
 
     @Test
+    fun shortHistoryWithoutSavingsIsOnlyCommittedWhenForced() = runTest {
+        prepare()
+        val original = history(1)
+        val rows = listOf(
+            AgentMessageRecord(id = "old", sessionId = "session", role = MessageRole.USER, content = "汉", timestamp = 50),
+            AgentMessageRecord(id = "answer", sessionId = "session", role = MessageRole.ASSISTANT, content = "done", timestamp = 100),
+            AgentMessageRecord(id = "goal", sessionId = "session", role = MessageRole.USER, content = "continue the task", timestamp = 150)
+        )
+        coEvery { messages.getCompactionCandidates("session") } returns rows
+        val automatic = compactor.compactIfNeeded(original, provider, sessionId = "session", currentInputTokens = 99_999)
+        assertTrue(automatic.compacted)
+        assertTrue(ContextTokenEstimator.estimate("", automatic.messages, emptyList()) >=
+            ContextTokenEstimator.estimate("", original, emptyList()))
+        coVerify(exactly = 0) { messages.commitCompaction(any(), any(), any(), any(), any()) }
+
+        val forced = compactor.compactIfNeeded(original, provider, sessionId = "session", force = true)
+        assertTrue(forced.compacted)
+        assertSame(original.last(), forced.messages.last())
+        coVerify(exactly = 1) { messages.commitCompaction("session", listOf("old", "answer"), any(), any(), rows) }
+    }
+
+    @Test
     fun adjustedEmptyHeadFailsWithoutCallingModel() = runTest {
         prepare()
         val original = listOf(

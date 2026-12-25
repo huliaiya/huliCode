@@ -252,6 +252,10 @@
     <string name="im_bridge_general_title">General settings</string>
     <string name="im_bridge_error_title">Bridge errors</string>
     <string name="im_bridge_footer_hint">Multiple QQ official bots and WeChat iLink accounts can stay online together; incoming chat messages are routed to HuliCode sessions by binding. Send /help in chat to see all commands.</string>
+    <string name="im_bridge_add_account">Add bot account</string>
+    <string name="im_bridge_add_account_hint">Pick a channel type to create</string>
+    <string name="im_bridge_reply_modes_title">Reply modes</string>
+    <string name="im_bridge_reply_modes_hint">Per-channel reply style, tap to switch</string>
     <string name="im_bridge_add_whatsapp">Add WhatsApp</string>
     <string name="im_bridge_kind_whatsapp">WhatsApp (outbound only)</string>
     <string name="im_bridge_reply_mode_whatsapp">WhatsApp reply mode</string>

@@ -41,6 +41,28 @@ internal fun thinkingSignatureError(
 }
 
 /**
+ * 任意 400/无效请求错误识别（跨模型回传旧快照是最常见根因）。
+ * 覆盖 StreamApiException 的结构化 code、HttpException 状态码与常见错误文案。
+ */
+internal fun isBadRequestError(error: Throwable): Boolean {
+    var current: Throwable? = error
+    var depth = 0
+    while (current != null && depth < 6) {
+        if (current is StreamApiException && current.code in BAD_REQUEST_CODES) return true
+        if (current is HttpException && current.code() == 400) return true
+        val text = (current.message ?: "").lowercase()
+        if (BAD_REQUEST_TEXT.any { it in text }) return true
+        current = current.cause
+        depth++
+    }
+    return false
+}
+
+private val BAD_REQUEST_CODES = setOf("invalid_request_error", "invalid_request", "invalid_argument", "bad_request")
+
+private val BAD_REQUEST_TEXT = listOf("http 400", "status 400", "status code 400", "error 400", "bad request", "invalid request")
+
+/**
  * 判断一次 HTTP 失败是否为 thinking 签名错误。
  * 用 peekBody 读错误体，不消费原始 body，后续错误日志仍能取到内容。
  */

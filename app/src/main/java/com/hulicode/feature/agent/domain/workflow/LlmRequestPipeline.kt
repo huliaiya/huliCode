@@ -12,6 +12,7 @@ import com.hulicode.feature.agent.domain.provider.AIProvider
 import com.hulicode.feature.agent.domain.provider.AIResponse
 import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
 import com.hulicode.feature.agent.domain.provider.ThinkingSignatureInvalidException
+import com.hulicode.feature.agent.domain.provider.isBadRequestError
 import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowError
 import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowText
 import com.hulicode.feature.agent.domain.provider.isContextOverflowError
@@ -266,6 +267,8 @@ class LlmRequestPipeline @Inject constructor(
         var nextAction: AgentAction? = null
         var messageUsageForEvent: ContextTokenEstimator.TokenUsageResolution? = null
         var messageUsageStatus: String? = null
+        // 400 恢复只做一次：跨模型回传旧思考快照被上游拒绝时，剥快照重发；仍 400 就按普通错误处理，避免循环。
+        var snapshotRecoveryTried = false
 
         try {
             val supportsVision = modelResolver.supportsVision(context)
@@ -390,6 +393,25 @@ class LlmRequestPipeline @Inject constructor(
             // 签名校验失败：按官方恢复步骤清掉报错位置及其后的 thinking 快照、落库，再重发一次。
             if (error is ThinkingSignatureInvalidException && stream.text.isEmpty() && stream.reasoning.isEmpty()) {
                 val (stripped, changedIds) = stripThinkingSnapshots(currentState.messages, error.fromMessageId)
+                if (changedIds.isNotEmpty()) {
+                    currentState = currentState.copy(messages = stripped)
+                    context.sessionId?.let { sessionId ->
+                        runCatching { messagePersistenceUseCase.clearThinkingSnapshots(sessionId, changedIds) }
+                    }
+                    callError = error.message
+                    nextAction = AgentAction.InitRequest(stripped)
+                }
+            }
+            // 其他 400：历史里残留的旧模型思考快照/签名跨模型回传是最常见根因
+            // （换模型、压缩、备份恢复后 signature 对不上）。全量剥快照并清库，重发一次；
+            // 新对话没有快照所以正常，这正是「同对话一直 400、新对话正常」的来源。
+            if (nextAction == null && !snapshotRecoveryTried &&
+                error !is ThinkingSignatureInvalidException &&
+                stream.text.isEmpty() && stream.reasoning.isEmpty() &&
+                isBadRequestError(error)
+            ) {
+                snapshotRecoveryTried = true
+                val (stripped, changedIds) = stripThinkingSnapshots(currentState.messages, null)
                 if (changedIds.isNotEmpty()) {
                     currentState = currentState.copy(messages = stripped)
                     context.sessionId?.let { sessionId ->
@@ -611,7 +633,9 @@ class LlmRequestPipeline @Inject constructor(
                 (message.signature.isNotEmpty() || message.thinkingBlocksJson.isNotEmpty())
             ) {
                 changedIds.add(message.id)
-                message.copy(signature = "", thinkingBlocksJson = "")
+                // 快照存在时 reasoning 是同一段思考的明文副本：一并清掉，
+                // 避免旧模型的 reasoning_content 继续回传给不认识该字段的模型再吃 400。
+                message.copy(signature = "", thinkingBlocksJson = "", reasoning = "")
             } else {
                 message
             }
