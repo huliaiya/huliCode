@@ -501,8 +501,10 @@ class AgentRunManager @Inject constructor(
                 return
             }
         }
-        flushPendingNotifications(sessionId)
-        processNextInQueue(sessionId)
+        // 插话优先：通知（含用户插话）先于队列下一条启动，避免队列抢占会话让插话干等。
+        if (!flushPendingNotifications(sessionId)) {
+            processNextInQueue(sessionId)
+        }
     }
 
     suspend fun withSessionRewind(sessionId: String, rewind: suspend () -> Unit): Boolean {
@@ -913,10 +915,11 @@ class AgentRunManager @Inject constructor(
         tailOutput = tailOutput
     )
 
-    private fun flushPendingNotifications(sessionId: String) {
-        if (isSessionBusy(sessionId)) return
+    /** 补发待通知（含用户插话）；返回是否实际启动了运行。忙时不启动，交给后续 finish 再补发。 */
+    private fun flushPendingNotifications(sessionId: String): Boolean {
+        if (isSessionBusy(sessionId)) return false
         val items = agentNotificationCenter.peek(sessionId)
-        if (items.isEmpty()) return
+        if (items.isEmpty()) return false
         FileLogger.d(
             TAG,
             "flushPendingNotifications: sid=$sessionId items=${items.size} state=${stream.stateOf(sessionId)}"
@@ -932,6 +935,7 @@ class AgentRunManager @Inject constructor(
                 notificationSeqs = items.map { it.seq }
             )
         }
+        return true
     }
 
     private suspend fun handleAgentChatRequest(request: AgentChatRequest) {

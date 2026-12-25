@@ -218,7 +218,14 @@ internal fun ChatFloatingLayer(
             onRemoveQueued = { viewModel.removeQueuedRequest(it) },
             onMoveQueued = { from, to -> viewModel.moveQueuedRequest(from, to) },
             onEditQueued = { overlayState.queuedEditing = it },
-            onInterjectQueued = { viewModel.interjectQueuedRequest(it) },
+            onInterjectQueued = { id ->
+                viewModel.interjectQueuedRequest(id)
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.chat_interject_success),
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
             dashboardState = state.provider.currentDashboardState,
             todoItems = state.session.todoItems,
             sessionId = sessionId.orEmpty(),

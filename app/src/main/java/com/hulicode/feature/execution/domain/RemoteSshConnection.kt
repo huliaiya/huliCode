@@ -55,16 +55,6 @@ private const val KEEPALIVE_INTERVAL_MS = 3L * 60_000L
 private const val KEEPALIVE_COMMAND =
     "timeout 30 sh -c \"yes | head -c 20000000 | md5sum\" >/dev/null 2>&1"
 
-/**
- * 脱离会话的沙盒内保活进程：nohup 后台每 2 分钟做一次真实 CPU 计算，
- * App 断开 SSH 后仍然持续制造负载，避免托管平台（如 lnstabox）按「最近活动」
- * 判定沙盒闲置并冷却/回收。pidfile 防重复启动；沙盒重启后进程消失，下轮循环自愈。
- */
-private const val KEEPALIVE_DETACHED_COMMAND =
-    "p=\"\$HOME/.hulicode-keepalive.pid\"; " +
-        "if [ -f \"\$p\" ] && kill -0 \"\$(cat \"\$p\")\" 2>/dev/null; then exit 0; fi; " +
-        "nohup sh -c 'while true; do yes 2>/dev/null | head -c 20000000 | md5sum >/dev/null 2>&1; sleep 120; done' " +
-        ">/dev/null 2>&1 & echo \$! > \"\$p\""
 private const val SSH_CONNECT_TIMEOUT_MS = 30_000
 
 /** 停止监督协程时等待其退出的上限，避免旧重连阻塞后续切换。 */
@@ -158,9 +148,9 @@ class RemoteSshConnection @Inject constructor(
     private var supervisorJob: Job? = null
 
     /**
-     * 沙盒保活协程：部分托管平台（如 lnstabox）按「CPU 活动 / 最近远端活动」判定沙盒是否活跃，
-     * 纯 SFTP 读写与 SSH 心跳不算活动。连接期间每 [KEEPALIVE_INTERVAL_MS] 执行一次真实 CPU 计算
-     * （md5 哈希 20MB），让平台看到持续负载，避免被判闲置回收。
+     * 沙盒保活协程：仅 App 使用期间（SSH 连接存活时）保持沙盒活跃。部分托管平台（如 lnstabox）
+     * 按「CPU 活动 / 最近远端活动」判定活跃度，纯 SFTP 读写与 SSH 心跳不算活动；连接期间每
+     * [KEEPALIVE_INTERVAL_MS] 执行一次真实 CPU 计算（md5 哈希 20MB）。断开后不阻止沙盒休眠。
      */
     @Volatile
     private var keepaliveJob: Job? = null
@@ -390,9 +380,6 @@ class RemoteSshConnection @Inject constructor(
                 runCatching {
                     val session = sshClient?.startSession() ?: return@runCatching
                     try {
-                        // 先确保沙盒内有脱离会话的后台保活进程（断开后持续制造负载），
-                        // 再做一次前台 CPU 计算（覆盖后台进程尚未生效的头两分钟）。
-                        session.exec(KEEPALIVE_DETACHED_COMMAND).close()
                         session.exec(KEEPALIVE_COMMAND).close()
                     } finally {
                         runCatching { session.close() }

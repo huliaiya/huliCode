@@ -58,9 +58,20 @@ object AgentNotificationFormatter {
      * 直接输出用户原文、不加系统通知前缀，使其在对话历史里显示为普通用户消息。
      */
     private fun buildUserMessage(items: List<PendingNotification>): String {
-        if (items.size == 1) return items.first().message.orEmpty()
-        return items.mapIndexed { index, item -> "${index + 1}. ${item.message.orEmpty()}" }
-            .joinToString("\n")
+        val body = if (items.size == 1) {
+            items.first().message.orEmpty()
+        } else {
+            items.mapIndexed { index, item -> "${index + 1}. ${item.message.orEmpty()}" }
+                .joinToString("\n")
+        }
+        // 固定带「插入」提示：插话在任何时候被消费（本轮结束、空闲补发）都能看出这是
+        // 工作期间插入的输入，不再随通知批次组成不同而时有时无。
+        return buildString {
+            appendLine("[来源：HuliCode] [类型：用户消息]")
+            appendLine("用户在工作期间插入了一条消息：")
+            appendLine()
+            append(body)
+        }
     }
 
     fun buildJsonArray(items: List<PendingNotification>): JsonArray =
