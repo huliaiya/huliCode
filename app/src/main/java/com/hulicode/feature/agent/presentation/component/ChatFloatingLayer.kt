@@ -115,6 +115,7 @@ internal fun ChatFloatingLayer(
                 ),
                 modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = floatingPanelAlpha }
                     .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

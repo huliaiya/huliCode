@@ -24,7 +24,7 @@ on:
         description: >-
           可选，版本号（如 1.14.1 或 v1.14.1，作为 APK versionName；release 据此建
           vX.Y.Z tag）。留空自动：release=最新 v* tag 的 patch+1；preview=同一 next 版本加
-          -preview.运行序号 后缀
+          -rc.运行序号 后缀
         required: false
         default: ''
         type: string
@@ -53,7 +53,7 @@ jobs:
       # 版本计算（先于一切构建动作，失败立即中止）：
       #   自动：git ls-remote 取远端最新 v* tag（sort -V 最大），核心段 patch+1 作为 next；
       #     release → versionName=next 去掉 v（如 1.22.1），tag=v1.22.1
-      #     preview → versionName=next 去掉 v 再加 -preview.<run_number>（如 1.22.1-preview.42），不建 tag
+      #     preview → versionName=next 去掉 v 再加 -rc.<run_number>（如 1.22.1-rc.42），不建 tag
       #   手填 version：原样作为 versionName（自动去 v 前缀）；release 建 tag 时补回 v 前缀。
       - name: Compute version
         id: version
@@ -91,7 +91,7 @@ jobs:
             if [[ -n "$user" ]]; then
               ver="$user"   # 手填版本原样使用，不追加 preview 后缀、不建 tag
             else
-              ver="${next#v}-preview.${RUN_NUMBER}"
+              ver="${next#v}-rc.${RUN_NUMBER}"
             fi
             tag=''
           fi
