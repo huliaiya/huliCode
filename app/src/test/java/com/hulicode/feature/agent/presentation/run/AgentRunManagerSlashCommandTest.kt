@@ -207,6 +207,7 @@ class AgentRunManagerSlashCommandTest {
             generalSettingsRepository = generalSettingsRepository,
             subAgentEventBus = subAgentEventBus,
             agentNotificationCenter = agentNotificationCenter,
+            interjectionQueue = InterjectionQueue(),
             observationEvents = mockk(relaxed = true),
             runNotifier = mockk(relaxed = true),
             runKeepalive = mockk(relaxed = true),
@@ -217,7 +218,6 @@ class AgentRunManagerSlashCommandTest {
                 messagePersistenceUseCase = messagePersistenceUseCase,
                 checkpointManager = checkpointManager,
                 agentNotificationCenter = agentNotificationCenter,
-                interjectionQueue = InterjectionQueue(),
                 workflowRegistry = workflowRegistry,
                 turnContextFactory = turnContextFactory
             ),
