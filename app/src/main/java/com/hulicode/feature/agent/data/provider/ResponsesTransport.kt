@@ -56,8 +56,9 @@ private fun OpenAIAdapter.buildResponsesRequest(
             systemRole = systemRoleForModel(),
             messages = messages,
             // DeepSeek 思考模式：带 tools 的请求必须把历史每轮的思考内容回传（同 Chat
-            // Completions 那边的 reasoning_content）；官方/通用路径在存有合法快照时也会自动回传。
-            includeReasoningItems = isDeepSeek
+            // Completions 那边的 reasoning_content）；不带 tools 时无需回传思考。
+            // 官方/通用路径在存有合法密文快照时回传 encrypted reasoning item。
+            includeReasoningItems = isDeepSeek && tools.isNotEmpty()
         )
     )
     buildResponsesTools(tools)?.let {
@@ -67,7 +68,8 @@ private fun OpenAIAdapter.buildResponsesRequest(
     if (stream) request["stream"] = true
     if (fastMode) request["service_tier"] = "fast"
     // Responses 端点的思考字段：effort 走 reasoning.effort；厂商私有开关走 thinking / enable_thinking。
-    when (val wire = responsesReasoningPlan(reasoningEffort).wire) {
+    val reasoningPlan = responsesReasoningPlan(reasoningEffort)
+    when (val wire = reasoningPlan.wire) {
         is ReasoningWire.Effort -> {
             if (isDeepSeek) {
                 request["reasoning"] = mapOf("effort" to wire.value)
@@ -92,6 +94,12 @@ private fun OpenAIAdapter.buildResponsesRequest(
         ReasoningWire.BetweenTools -> request["thinking"] = mapOf("type" to "between_tools")
         // 预算型与「不发」在这条端点上没有对应字段，交给服务端默认。
         is ReasoningWire.Budget, ReasoningWire.Omit -> Unit
+    }
+    if (!reasoningPlan.isDisableRequested && reasoningPlan.wire != ReasoningWire.BetweenTools) {
+        profileThinkingBody()?.let { injection ->
+            injection.thinking?.let { request["thinking"] = it }
+            injection.enableThinking?.let { request["enable_thinking"] = it }
+        }
     }
     // OpenAI 官方 Responses 原生支持 prompt_cache_key（同会话路由到同一缓存 shard）；
     // 自动管理缓存的服务（如 DeepSeek）会静默忽略该字段，不会报错。
@@ -121,7 +129,7 @@ internal suspend fun OpenAIAdapter.completeViaResponses(
             backoff = retryBackoff,
             onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
         ) {
-            api.createResponses(url = resolveApiUrl(), authorization = "Bearer $apiKey", extraHeaders = extraHeaders(), request = request)
+            api.createResponses(url = resolveApiUrl(), authorization = requestAuthorization(), extraHeaders = extraHeaders(), request = request)
         }
     } catch (e: CancellationException) {
         throw e
@@ -191,7 +199,7 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponses(
 
                 val body = firstContent.awaitBody(api.streamResponses(
                     url = resolveApiUrl(),
-                    authorization = "Bearer $apiKey",
+                    authorization = requestAuthorization(),
                     extraHeaders = extraHeaders(),
                     request = request,
                     httpContext = httpContext
@@ -303,7 +311,7 @@ private fun OpenAIAdapter.prepareResponsesSocketRequest(
         systemPrompt = systemPrompt,
         systemRole = systemRoleForModel(),
         messages = messages,
-        includeReasoningItems = model.contains("deepseek", ignoreCase = true)
+        includeReasoningItems = model.contains("deepseek", ignoreCase = true) && tools.isNotEmpty()
     )
     val continuation = prepareResponsesContinuationInput(
         fullInput = fullInput,
@@ -338,7 +346,8 @@ private fun OpenAIAdapter.responsesWebSocketUrl(): String {
 }
 
 private fun OpenAIAdapter.webSocketRequest(): Request {
-    val headers = linkedMapOf("Authorization" to "Bearer $apiKey")
+    val headers = linkedMapOf<String, String>()
+    requestAuthorization()?.let { headers["Authorization"] = it }
     extraHeaders().forEach { (name, value) ->
         headers.keys.firstOrNull { it.equals(name, ignoreCase = true) }?.let(headers::remove)
         headers[name] = value

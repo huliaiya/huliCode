@@ -10,8 +10,10 @@ import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -247,6 +249,93 @@ class GeminiInteractionsPayloadTest {
             result.map { it.type() }
         )
         assertEquals("c2", result[2].get("id").asString)
+    }
+
+    @Test
+    fun snapshot_is_abandoned_when_snapshot_call_is_not_in_paired_results() {
+        val snapshot = """
+            [{'type':'thought','signature':'sig-1'},
+             {'type':'function_call','id':'c1','name':'ask','arguments':{}},
+             {'type':'function_call','id':'c2','name':'readFile','arguments':{'path':'a.kt'}}]
+        """.trimIndent().replace('\'', '"')
+        val result = steps(
+            listOf(
+                AgentMessage.UserMessage(content = "读文件"),
+                // 历史配对已把未获结果的 c1 从消息里裁掉，但快照仍含 c1：不能原样回放。
+                AgentMessage.AssistantMessage(
+                    content = "好",
+                    toolCalls = listOf(call("c2", "readFile", "a.kt")),
+                    thinkingBlocksJson = snapshot
+                ),
+                AgentMessage.ToolResultMessage(id = "c2", toolName = "readFile", result = "内容")
+            )
+        )
+        assertEquals(
+            listOf(
+                InteractionStep.USER_INPUT,
+                InteractionStep.MODEL_OUTPUT,
+                InteractionStep.FUNCTION_CALL,
+                InteractionStep.FUNCTION_RESULT
+            ),
+            result.map { it.type() }
+        )
+        assertEquals("c2", result[2].get("id").asString)
+        assertEquals("c2", result[3].get("call_id").asString)
+    }
+
+    @Test
+    fun cross_protocol_snapshot_is_abandoned_and_rebuilt() {
+        val anthropicSnapshot = """
+            [{'type':'thinking','thinking':'上轮思考','signature':'sig-1'}]
+        """.trimIndent().replace('\'', '"')
+        val result = steps(
+            listOf(
+                AgentMessage.UserMessage(content = "hi"),
+                AgentMessage.AssistantMessage(content = "上轮答案", thinkingBlocksJson = anthropicSnapshot)
+            )
+        )
+        assertEquals(2, result.size)
+        assertEquals(InteractionStep.MODEL_OUTPUT, result[1].type())
+        assertEquals("上轮答案", result[1].getAsJsonArray("content")[0].asJsonObject.get("text").asString)
+
+        val geminiPartsSnapshot = """
+            [{'text':'上轮答案','thoughtSignature':'sig-1'}]
+        """.trimIndent().replace('\'', '"')
+        val fromGeminiParts = steps(
+            listOf(
+                AgentMessage.UserMessage(content = "hi"),
+                AgentMessage.AssistantMessage(content = "上轮答案", thinkingBlocksJson = geminiPartsSnapshot)
+            )
+        )
+        assertEquals(InteractionStep.MODEL_OUTPUT, fromGeminiParts[1].type())
+        assertEquals("上轮答案", fromGeminiParts[1].getAsJsonArray("content")[0].asJsonObject.get("text").asString)
+    }
+
+    @Test
+    fun rebuilt_function_call_id_matches_result_and_keeps_json_types() {
+        val args = Json.parseToJsonElement(
+            """{"path":"a.kt","lines":[1,2],"options":{"deep":true}}"""
+        ).jsonObject
+        val result = steps(
+            listOf(
+                AgentMessage.UserMessage(content = "读文件"),
+                AgentMessage.AssistantMessage(
+                    content = "",
+                    toolCalls = listOf(ToolCall(id = "c1", name = "readFile", arguments = args))
+                ),
+                AgentMessage.ToolResultMessage(id = "c1", toolName = "readFile", result = "内容")
+            )
+        )
+        assertEquals(InteractionStep.FUNCTION_CALL, result[1].type())
+        assertEquals("c1", result[1].get("id").asString)
+        assertEquals(InteractionStep.FUNCTION_RESULT, result[2].type())
+        assertEquals("c1", result[2].get("call_id").asString)
+        val rebuiltArgs = result[1].getAsJsonObject("arguments")
+        assertEquals("a.kt", rebuiltArgs.get("path").asString)
+        assertEquals(2, rebuiltArgs.getAsJsonArray("lines").size())
+        assertTrue(rebuiltArgs.getAsJsonObject("options").get("deep").asBoolean)
+        // 把 kotlinx JsonObject 直接交给 Gson 会反射出 {"body":...,"isString":true}
+        assertFalse(rebuiltArgs.has("body"))
     }
 
     @Test

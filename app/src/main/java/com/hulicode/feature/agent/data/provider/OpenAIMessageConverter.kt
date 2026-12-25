@@ -13,12 +13,22 @@ import kotlinx.serialization.json.jsonObject
 
 /** OpenAI 官方家族模型：chat/completions 不接受 reasoning_content 等扩展字段。 */
 internal fun isOpenAIOfficialModel(model: String): Boolean {
-    val m = model.trim().lowercase()
-    return m.startsWith("gpt") || m.startsWith("chatgpt") || m.startsWith("codex") ||
-        Regex("""^o\d""").containsMatchIn(m)
+    // 能力表按 / 后段判定（如 openai/gpt-5、openrouter/openai/o3），这里保持一致。
+    val id = model.trim().lowercase().substringAfterLast('/')
+    return id.startsWith("gpt") || id.startsWith("chatgpt") || id.startsWith("codex") ||
+        Regex("""^o\d""").containsMatchIn(id)
 }
 
-internal fun convertToOpenAIMessages(model: String, messages: List<AgentMessage>): MutableList<OpenAIChatMessage> {
+internal fun convertToOpenAIMessages(
+    model: String,
+    messages: List<AgentMessage>,
+    hasTools: Boolean = messages.any {
+        (it is AgentMessage.AssistantMessage && it.toolCalls.isNotEmpty()) || it is AgentMessage.ToolResultMessage
+    }
+): MutableList<OpenAIChatMessage> {
+    val modelId = model.trim().lowercase().substringAfterLast('/')
+    val isDeepSeek = modelId.startsWith("deepseek")
+    val isOpenAIOfficial = isOpenAIOfficialModel(model)
     val raw = messages.map { message ->
         when (message) {
             is AgentMessage.UserMessage -> OpenAIChatMessage(
@@ -29,13 +39,14 @@ internal fun convertToOpenAIMessages(model: String, messages: List<AgentMessage>
                 val toolCalls = if (message.toolCalls.isNotEmpty()) {
                     message.toolCalls.map { convertToOpenAIToolCall(it) }
                 } else null
-                // DeepSeek 思考模式要求 assistant 消息的 reasoning_content 字段必须存在
-                // （即使是空串也要带上），否则工具调用轮回传时 API 报 400。
+                // DeepSeek 思考模式：请求带 tools 时历史每轮 assistant 的 reasoning_content 字段
+                // 必须存在（即使是空串也要带上），否则工具调用轮回传时 API 报 400；
+                // 不带 tools 时该字段会被忽略，只需回传非空思考。
                 // OpenAI 官方模型（gpt/o/chatgpt/codex 系列）不认识该未知字段，直接 400；
                 // 旧对话里残留的其他模型 reasoning 也不发，避免切模型后同对话反复 400。
                 val reasoningContent = when {
-                    model.contains("deepseek", ignoreCase = true) -> message.reasoning
-                    isOpenAIOfficialModel(model) -> null
+                    isDeepSeek && hasTools -> message.reasoning
+                    isOpenAIOfficial -> null
                     else -> message.reasoning.ifEmpty { null }
                 }
                 OpenAIChatMessage(

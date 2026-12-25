@@ -96,8 +96,13 @@ private fun AgentMessage.AssistantMessage.toModelSteps(keptCalls: List<ToolCall>
     // 有图片的轮不走快照：快照会携大 base64（4K 图约 10MB）撑爆数据库行，且快照不含图片回放
     // 就断了多轮编辑。宁可重建（此轮几乎不涉及工具，thought signature 丢失影响可控），
     // 把图片 block 并入 model_output 完整回传。
+    val keptCallIds = keptCalls.map { it.id }.toSet()
     decodeInteractionSteps(thinkingBlocksJson)
-        ?.takeIf { keptCalls.size == toolCalls.size && images.isEmpty() }
+        ?.takeIf { steps ->
+            keptCalls.size == toolCalls.size &&
+                images.isEmpty() &&
+                steps.snapshotCallIds().all { it in keptCallIds }
+        }
         ?.let { return it }
 
     val steps = mutableListOf<Any>()
@@ -177,15 +182,60 @@ internal fun snapshotInteractionSteps(steps: JsonArray?): String? {
     return snapshotInteractionSteps(steps.mapNotNull { it.takeIf { el -> el.isJsonObject }?.asJsonObject })
 }
 
-/** 快照 → step 列表；为空或损坏时返回 null，由调用方回退重建逻辑。 */
+/** 快照 → step 列表；为空、损坏、非 Interactions step 形状或含跨协议块时返回 null，由调用方回退重建逻辑。 */
 internal fun decodeInteractionSteps(json: String): List<JsonObject>? {
     if (json.isBlank()) return null
     return runCatching {
-        JsonParser.parseString(json).asJsonArray
-            .mapNotNull { it.takeIf { el -> el.isJsonObject }?.asJsonObject }
-            .filter { it.stepType() !in ECHOED_STEP_TYPES }
-            .takeIf { it.isNotEmpty() }
+        val array = JsonParser.parseString(json).asJsonArray
+        if (array.size() == 0) return@runCatching null
+        val steps = mutableListOf<JsonObject>()
+        for (element in array) {
+            val step = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@runCatching null
+            if (!step.isValidSnapshotStep()) return@runCatching null
+            steps.add(step)
+        }
+        steps.filter { it.stepType() !in ECHOED_STEP_TYPES }.takeIf { it.isNotEmpty() }
     }.getOrNull()
+}
+
+/** 快照内 function_call 的调用 ID 集合；缺 ID 时沿用解析时的工具名回退。 */
+private fun List<JsonObject>.snapshotCallIds(): Set<String> =
+    mapNotNull { step ->
+        if (step.stepType() != InteractionStep.FUNCTION_CALL) null else step.callId()
+    }.toSet()
+
+private fun JsonObject.callId(): String? {
+    val name = get("name")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString.orEmpty()
+    val id = get("id")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString
+        ?.takeIf { it.isNotBlank() }
+    return id ?: name.takeIf { it.isNotBlank() }
+}
+
+/** 合法 Interactions step 形状：拒绝 Anthropic thinking / generateContent parts 等跨协议快照。 */
+private fun JsonObject.isValidSnapshotStep(): Boolean {
+    val type = stepType() ?: return false
+    return when (type) {
+        InteractionStep.MODEL_OUTPUT -> get("content")?.isJsonArray == true
+        InteractionStep.THOUGHT -> {
+            val signature = get("signature")
+            val summary = get("summary")
+            val hasSignature = signature != null && !signature.isJsonNull &&
+                signature.isJsonPrimitive && signature.asJsonPrimitive.isString && signature.asString.isNotBlank()
+            val signatureValid = signature == null || signature.isJsonNull ||
+                (signature.isJsonPrimitive && signature.asJsonPrimitive.isString)
+            val hasValidSummary = summary != null && !summary.isJsonNull && summary.isJsonArray
+            val summaryValid = summary == null || summary.isJsonNull || summary.isJsonArray
+            (hasSignature && summaryValid) || (hasValidSummary && signatureValid)
+        }
+        InteractionStep.FUNCTION_CALL -> {
+            val name = get("name")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+            val arguments = get("arguments")
+            !name.isNullOrBlank() && (arguments == null || arguments.isJsonNull || arguments.isJsonObject)
+        }
+        InteractionStep.USER_INPUT, InteractionStep.FUNCTION_RESULT -> true
+        // 服务端工具 step（如 google_search_call）带签名时允许原样回放。
+        else -> type.endsWith("_call")
+    }
 }
 
 /**

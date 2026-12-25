@@ -376,6 +376,27 @@ class ResponsesStreamAccumulatorTest {
     }
 
     @Test
+    fun final_reasoning_is_backfilled_as_reasoning_delta_when_stream_has_none() {
+        val acc = ResponsesStreamAccumulator()
+        val reasoningItem = JsonObject().apply {
+            addProperty("type", "reasoning")
+            add("content", JsonNull.INSTANCE)
+            add("summary", JsonArray().apply {
+                add(JsonObject().apply {
+                    addProperty("type", "summary_text")
+                    addProperty("text", "最终思考")
+                })
+            })
+        }
+        val output = JsonArray().apply { add(reasoningItem) }
+
+        val delta = acc.accept(terminalEvent(ResponsesEvent.COMPLETED, "completed", output = output))
+
+        assertEquals("最终思考", (delta as ResponsesDelta.Reasoning).text)
+        assertEquals("最终思考", acc.toResponse().reasoning)
+    }
+
+    @Test
     fun terminal_event_without_output_still_terminates() {
         val acc = ResponsesStreamAccumulator()
         acc.accept(event("{'type':'response.output_text.delta','delta':'已输出'}"))

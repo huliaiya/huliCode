@@ -7,7 +7,9 @@ import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject as KxJsonObject
+import kotlinx.serialization.json.jsonObject
 import okhttp3.ResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -260,6 +262,117 @@ class GeminiAdapterTest {
         @Suppress("UNCHECKED_CAST")
         val parts = model["parts"] as List<Map<*, *>>
         assertEquals("上轮答案", parts.single()["text"])
+    }
+
+    @Test
+    fun cross_protocol_snapshot_is_ignored_and_rebuilt() = runTest {
+        val api = FakeApi(textResponse())
+        val anthropicSnapshot = """[{"type":"thinking","thinking":"上轮思考","signature":"sig-a"}]"""
+        adapter(api).complete(
+            "sys",
+            listOf(
+                user("hi"),
+                AgentMessage.AssistantMessage(content = "上轮答案", thinkingBlocksJson = anthropicSnapshot)
+            )
+        )
+
+        val model = contents(api.lastRequest).first { it["role"] == "model" }
+        @Suppress("UNCHECKED_CAST")
+        val parts = model["parts"] as List<Map<*, *>>
+        assertEquals(1, parts.size)
+        assertEquals("上轮答案", parts.single()["text"])
+    }
+
+    @Test
+    fun snapshot_is_abandoned_when_snapshot_call_is_not_in_paired_results() = runTest {
+        val api = FakeApi(textResponse())
+        val snapshot = """[{"text":"上轮答案","thoughtSignature":"sig-a"},""" +
+            """{"functionCall":{"id":"c1","name":"readFile","args":{"path":"a.txt"}}},""" +
+            """{"functionCall":{"id":"c2","name":"readFile","args":{"path":"b.txt"}}}]"""
+        val args = Json.parseToJsonElement("""{"path":"a.txt"}""").jsonObject
+        adapter(api).complete(
+            "sys",
+            listOf(
+                user("hi"),
+                // 历史配对已把未获结果的 c2 裁掉，快照内却仍含 c2：不能原样回放失效快照。
+                AgentMessage.AssistantMessage(
+                    content = "上轮答案",
+                    toolCalls = listOf(ToolCall(id = "c1", name = "readFile", arguments = args)),
+                    thinkingBlocksJson = snapshot
+                ),
+                AgentMessage.ToolResultMessage(id = "c1", toolName = "readFile", result = "body")
+            )
+        )
+
+        val model = contents(api.lastRequest).first { it["role"] == "model" }
+        @Suppress("UNCHECKED_CAST")
+        val parts = model["parts"] as List<Map<*, *>>
+        assertEquals(2, parts.size)
+        assertEquals("上轮答案", parts[0]["text"])
+        val functionCall = parts[1]["functionCall"] as Map<*, *>
+        assertEquals("c1", functionCall["id"])
+        val rebuiltArgs = functionCall["args"] as JsonObject
+        assertEquals("a.txt", rebuiltArgs.get("path").asString)
+        assertFalse(rebuiltArgs.has("body"))
+    }
+
+    @Test
+    fun rebuilt_function_call_writes_call_id_and_gson_json_args() = runTest {
+        val api = FakeApi(textResponse())
+        val args = Json.parseToJsonElement(
+            """{"path":"a.txt","lines":[1,2],"options":{"deep":true}}"""
+        ).jsonObject
+        adapter(api).complete(
+            "sys",
+            listOf(
+                user("hi"),
+                AgentMessage.AssistantMessage(
+                    content = "",
+                    toolCalls = listOf(ToolCall(id = "call-1", name = "readFile", arguments = args))
+                ),
+                AgentMessage.ToolResultMessage(id = "call-1", toolName = "readFile", result = "body")
+            )
+        )
+
+        val model = contents(api.lastRequest).first { it["role"] == "model" }
+        @Suppress("UNCHECKED_CAST")
+        val parts = model["parts"] as List<Map<*, *>>
+        val functionCall = parts.single()["functionCall"] as Map<*, *>
+        assertEquals("call-1", functionCall["id"])
+        val rebuiltArgs = functionCall["args"] as JsonObject
+        assertEquals("a.txt", rebuiltArgs.get("path").asString)
+        assertEquals(2, rebuiltArgs.getAsJsonArray("lines").size())
+        assertEquals(1, rebuiltArgs.getAsJsonArray("lines").get(0).asInt)
+        assertTrue(rebuiltArgs.getAsJsonObject("options").get("deep").asBoolean)
+        assertFalse(rebuiltArgs.has("body"))
+
+        val toolTurn = contents(api.lastRequest).last()
+        @Suppress("UNCHECKED_CAST")
+        val responseParts = toolTurn["parts"] as List<Map<*, *>>
+        val functionResponse = responseParts.single()["functionResponse"] as Map<*, *>
+        assertEquals("call-1", functionResponse["id"])
+    }
+
+    @Test
+    fun legacy_rebuild_omits_id_when_fallback_equals_name() = runTest {
+        val api = FakeApi(textResponse())
+        adapter(api).complete(
+            "sys",
+            listOf(
+                user("hi"),
+                AgentMessage.AssistantMessage(
+                    content = "",
+                    toolCalls = listOf(ToolCall(id = "readFile", name = "readFile", arguments = KxJsonObject(emptyMap())))
+                ),
+                AgentMessage.ToolResultMessage(id = "readFile", toolName = "readFile", result = "body")
+            )
+        )
+
+        val model = contents(api.lastRequest).first { it["role"] == "model" }
+        @Suppress("UNCHECKED_CAST")
+        val parts = model["parts"] as List<Map<*, *>>
+        val functionCall = parts.single()["functionCall"] as Map<*, *>
+        assertFalse(functionCall.containsKey("id"))
     }
 
     @Test

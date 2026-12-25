@@ -51,13 +51,11 @@ internal fun buildResponsesTools(tools: List<AgentTool>): List<ResponsesToolDefi
  * 400 The `reasoning_text` in the thinking mode must be passed back to the API。
  * 集中写也与 Chat Completions 的「一条 assistant 带 N 个 tool_calls + N 条 tool 消息」等价。
  *
- * 思考内容只在 [includeReasoningItems] 为真时以独立的 `reasoning` item 回传，紧贴在所属 assistant
- * 内容之前（与模型输出的 item 顺序一致，服务端会归并到相邻的 assistant 消息），思考为空时
- * 发空文本占位。开关存在是因为两家要求相反：
- * - DeepSeek 思考模式下只要请求带了 `tools`，历史每轮 assistant 都必须完整回传思考内容
- *   （即使该轮未实际调用工具），否则 400；它只收明文 `content`，不支持 summary / encrypted_content。
- * - OpenAI 官方的 reasoning item 必须带 `id`/`summary` 与 `encrypted_content`，
- *   只有当存有合法有效密文时才予以回传；若缺失则直接略过，防止只有明文触发服务端 400 拒绝。
+ * 思考内容的回传方式由 [includeReasoningItems] 二选一决定，互斥不混发：
+ * - true（DeepSeek 思考模式带 tools）：仅回传明文 `reasoning` item（`content`/`reasoning_text`），
+ *   忽略任何密文快照——DeepSeek 只收明文，不支持 summary / encrypted_content；思考为空时发空文本占位。
+ * - false（OpenAI 官方/通用 Responses）：仅在存有合法有效 `encrypted_content` 快照时才回传
+ *   encrypted reasoning item；没有合法密文就略过，绝不回传纯明文触发 400。
  */
 internal fun buildResponsesInput(
     systemPrompt: String,
@@ -91,13 +89,9 @@ internal fun buildResponsesInput(
                 // 思考模式的服务要求上一轮的思考内容原样回传，缺了报 400：
                 // The `reasoning_text` in the thinking mode must be passed back to the API。
                 val hasBody = message.content.isNotBlank() || paired.isNotEmpty()
-                val encryptedReasoning = decodeResponsesEncryptedReasoning(message.thinkingBlocksJson)
                 if (hasBody) {
-                    if (encryptedReasoning != null) {
-                        // 优先回传 OpenAI 官方/通用 Responses 加密快照（含 summary 与 encrypted_content）
-                        items.add(encryptedReasoning)
-                    } else if (includeReasoningItems) {
-                        // DeepSeek 思考模式：回传明文 reasoning_text
+                    if (includeReasoningItems) {
+                        // DeepSeek 思考模式：只回传明文 reasoning_text，旧密文快照一律不用
                         items.add(
                             mapOf(
                                 "type" to ResponsesItem.REASONING,
@@ -109,6 +103,9 @@ internal fun buildResponsesInput(
                                 )
                             )
                         )
+                    } else {
+                        // OpenAI 官方/通用 Responses 规范：只在有合法 encrypted_content 时回传密文 item
+                        decodeResponsesEncryptedReasoning(message.thinkingBlocksJson)?.let { items.add(it) }
                     }
                 }
                 if (message.content.isNotBlank()) {
@@ -196,8 +193,10 @@ internal fun decodeResponsesEncryptedReasoning(thinkingBlocksJson: String?): Map
     if (thinkingBlocksJson.isNullOrBlank()) return null
     return runCatching {
         val obj = JsonParser.parseString(thinkingBlocksJson).asJsonObject
-        if (obj.get("type")?.asString != ResponsesItem.REASONING) return null
-        val encryptedContent = obj.get("encrypted_content")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString
+        val type = obj.get("type")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+        if (type != ResponsesItem.REASONING) return null
+        val encryptedContent = obj.get("encrypted_content")
+            ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
         if (encryptedContent.isNullOrBlank()) return null
         val summaryArr = obj.get("summary")?.takeIf { it.isJsonArray }?.asJsonArray
         val summaryList = summaryArr?.mapNotNull { el ->

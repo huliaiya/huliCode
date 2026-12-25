@@ -29,6 +29,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -341,6 +342,63 @@ class OpenAIAdapterTest {
     }
 
     @Test
+    fun officialModelMatchUsesLastModelSegment() = runTest {
+        // 能力表按 / 后段判定官方模型；带命名空间的 openai/gpt-*、openrouter/openai/o* 也必须命中。
+        assertTrue(isOpenAIOfficialModel("openai/gpt-5.2"))
+        assertTrue(isOpenAIOfficialModel("openrouter/openai/o3-mini"))
+        assertFalse(isOpenAIOfficialModel("deepseek/deepseek-chat"))
+
+        val api = api()
+        val reqSlot = slot<ChatCompletionRequest>()
+        coEvery { api.createChatCompletion(any(), any(), any(), capture(reqSlot)) } returns response()
+        val history = listOf(
+            AgentMessage.UserMessage(content = "hi"),
+            AgentMessage.AssistantMessage(content = "答", reasoning = "旧思考")
+        )
+
+        adapter(api).apply { model = "openai/gpt-5.2" }.complete("", history)
+        assertNull(reqSlot.captured.messages.first { it.role == "assistant" }.reasoning_content)
+
+        adapter(api).apply { model = "openrouter/openai/o3-mini" }.complete("", history)
+        assertNull(reqSlot.captured.messages.first { it.role == "assistant" }.reasoning_content)
+    }
+
+    @Test
+    fun deepSeekReasoningContentIsStrictOnlyWhenToolsArePresent() = runTest {
+        val api = api()
+        val reqSlot = slot<ChatCompletionRequest>()
+        coEvery { api.createChatCompletion(any(), any(), any(), capture(reqSlot)) } returns response()
+
+        // 带 tools：空思考也必须保留 reasoning_content 字段（即使是空串），否则 DeepSeek 400
+        adapter(api).apply { model = "deepseek/deepseek-chat" }.complete(
+            "",
+            listOf(
+                AgentMessage.AssistantMessage(
+                    content = "准备调用",
+                    toolCalls = listOf(ToolCall("call_1", "readFile", JsonObject(emptyMap()))),
+                    reasoning = ""
+                ),
+                AgentMessage.ToolResultMessage(id = "call_1", toolName = "readFile", result = "内容")
+            )
+        )
+        val withTools = reqSlot.captured.messages.first { it.role == "assistant" }
+        assertEquals("", withTools.reasoning_content)
+
+        // 不带 tools：空思考不再强塞空字段，非空思考照常回传
+        adapter(api).apply { model = "deepseek/deepseek-chat" }.complete(
+            "",
+            listOf(AgentMessage.AssistantMessage(content = "答", reasoning = ""))
+        )
+        assertNull(reqSlot.captured.messages.first { it.role == "assistant" }.reasoning_content)
+
+        adapter(api).apply { model = "deepseek/deepseek-chat" }.complete(
+            "",
+            listOf(AgentMessage.AssistantMessage(content = "答", reasoning = "旧思考"))
+        )
+        assertEquals("旧思考", reqSlot.captured.messages.first { it.role == "assistant" }.reasoning_content)
+    }
+
+    @Test
     fun complete_orphanToolMessage_dropped() = runTest {
         val api = api()
         val reqSlot = slot<ChatCompletionRequest>()
@@ -494,6 +552,26 @@ class OpenAIAdapterTest {
             .completeStream("", emptyList(), fastMode = true).toList()
 
         assertEquals("fast", (reqSlot.captured as Map<*, *>)["service_tier"])
+    }
+
+    @Test
+    fun responsesStream_finalReasoningIsBackfilledForPersistence() = runTest {
+        val api = api()
+        // 上游只把思考放在终止事件的 output 里、没发 reasoning 增量时，
+        // 落库链路依赖 ReasoningDelta，必须由终止事件兜底补发。
+        every { api.streamResponses(any(), any(), any(), any(), any()) } returns sseCall(
+            """data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"reasoning","content":null,"summary":[{"type":"summary_text","text":"最终思考"}]},{"type":"message","content":[{"type":"output_text","text":"回答"}]}]}}"""
+        )
+
+        val chunks = adapter(api).apply { useResponseApi = true }
+            .completeStream("", emptyList()).toList()
+
+        val streamedReasoning = chunks.filterIsInstance<AIStreamChunk.ReasoningDelta>()
+            .joinToString("") { it.text }
+        assertEquals("最终思考", streamedReasoning)
+        val final = chunks.filterIsInstance<AIStreamChunk.Final>().single()
+        assertEquals("最终思考", final.response.reasoning)
+        assertEquals("回答", final.response.content)
     }
 
     @Test

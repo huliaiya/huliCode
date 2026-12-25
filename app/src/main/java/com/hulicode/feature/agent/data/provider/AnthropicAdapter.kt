@@ -62,6 +62,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -535,12 +538,46 @@ class AnthropicAdapter @Inject constructor(
     private fun encodeThinkingBlocks(blocks: List<AnthropicContentBlock>): String? =
         blocks.takeIf { it.isNotEmpty() }?.let { gson.toJson(it) }
 
-    /** 反序列化 [encodeThinkingBlocks] 的快照；损坏或为空时返回空列表，由调用方回退旧逻辑。 */
+    /**
+     * 反序列化 [encodeThinkingBlocks] 的快照；损坏、为空或含非 thinking / redacted_thinking 形状时
+     * 返回空列表，由调用方回退旧逻辑（跨协议快照也在此被挡下）。
+     */
     private fun decodeThinkingBlocks(json: String): List<AnthropicContentBlock> {
         if (json.isBlank()) return emptyList()
-        return runCatching {
-            gson.fromJson(json, Array<AnthropicContentBlock>::class.java)?.toList().orEmpty()
-        }.getOrDefault(emptyList())
+        val array = runCatching { JsonParser.parseString(json).asJsonArray }.getOrNull() ?: return emptyList()
+        if (array.size() == 0) return emptyList()
+        val blocks = ArrayList<AnthropicContentBlock>(array.size())
+        for (element in array) {
+            val obj = element.takeIf { it.isJsonObject }?.asJsonObject ?: return emptyList()
+            val type = obj.get("type")
+                ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+                ?: return emptyList()
+            when (type) {
+                "thinking" -> {
+                    val thinking = obj.get("thinking")
+                        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+                        ?: return emptyList()
+                    val signature = obj.get("signature")
+                        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+                        ?.takeIf { it.isNotBlank() } ?: return emptyList()
+                    blocks.add(
+                        AnthropicContentBlock(
+                            type = "thinking",
+                            thinking = thinking,
+                            signature = signature
+                        )
+                    )
+                }
+                "redacted_thinking" -> {
+                    val data = obj.get("data")
+                        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+                        ?.takeIf { it.isNotBlank() } ?: return emptyList()
+                    blocks.add(AnthropicContentBlock(type = "redacted_thinking", data = data))
+                }
+                else -> return emptyList()
+            }
+        }
+        return blocks
     }
 
     /**
@@ -735,30 +772,38 @@ class AnthropicAdapter @Inject constructor(
         )
     }
 
-    /** Convert a Map<String, Any> (from Gson) to a JsonObject */
-    private fun mapToJson(map: Map<String, Any>): JsonObject {
-        val mutable = mutableMapOf<String, kotlinx.serialization.json.JsonElement>()
-        for ((k, v) in map) {
-            mutable[k] = when (v) {
-                is String -> JsonPrimitive(v)
-                is Number -> JsonPrimitive(v)
-                is Boolean -> JsonPrimitive(v)
-                is Map<*, *> -> {
-                    @Suppress("UNCHECKED_CAST")
-                    mapToJson(v as Map<String, Any>)
-                }
-                else -> JsonPrimitive(v.toString())
-            }
+    /** Convert a Map<String, Any> (from Gson) to a JsonObject，保留对象 / 数组 / 数字 / 布尔 / null 类型。 */
+    private fun mapToJson(map: Map<String, Any>): JsonObject =
+        valueToJsonElement(map) as JsonObject
+
+    private fun valueToJsonElement(value: Any?): JsonElement = when (value) {
+        null -> JsonNull
+        is String -> JsonPrimitive(value)
+        is Number -> JsonPrimitive(value)
+        is Boolean -> JsonPrimitive(value)
+        is Map<*, *> -> {
+            val obj = LinkedHashMap<String, JsonElement>()
+            for ((k, v) in value) obj[k.toString()] = valueToJsonElement(v)
+            JsonObject(obj)
         }
-        return JsonObject(mutable)
+        is Iterable<*> -> JsonArray(value.map { valueToJsonElement(it) })
+        is Array<*> -> JsonArray(value.map { valueToJsonElement(it) })
+        else -> JsonPrimitive(value.toString())
     }
 
-    /** Convert a JsonObject back to Map<String, Any> for Anthropic API */
-    private fun jsonElementToMap(element: kotlinx.serialization.json.JsonElement): Any {
-        return when (element) {
-            is JsonObject -> element.mapValues { (_, v) -> jsonElementToMap(v) }
-            is kotlinx.serialization.json.JsonArray -> element.map { jsonElementToMap(it) }
-            is JsonPrimitive -> element.contentOrNull ?: ""
+    /** Convert a JsonObject back to Map<String, Any> for Anthropic API，保持原始 JSON 类型不字符串化。 */
+    private fun jsonElementToMap(element: JsonElement): Any? = when (element) {
+        is JsonObject -> element.mapValues { (_, v) -> jsonElementToMap(v) }
+        is JsonArray -> element.map { jsonElementToMap(it) }
+        is JsonPrimitive -> {
+            val raw = element.contentOrNull
+            when {
+                raw == null -> null
+                element.isString -> raw
+                raw == "true" -> true
+                raw == "false" -> false
+                else -> raw.toLongOrNull() ?: raw.toDoubleOrNull() ?: raw
+            }
         }
     }
 

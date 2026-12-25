@@ -433,6 +433,32 @@ class ResponsesPayloadTest {
     }
 
     @Test
+    fun include_reasoning_items_prefers_plaintext_and_ignores_encrypted_snapshot() {
+        // DeepSeek 思考模式只收明文 content（reasoning_text），旧密文快照不得混发
+        val snapshot = """{"type":"reasoning","encrypted_content":"gAAAAABtest","summary":[{"type":"summary_text","text":"加密摘要"}]}"""
+        val items = buildResponsesInput(
+            systemPrompt = "",
+            systemRole = "system",
+            messages = listOf(
+                AgentMessage.AssistantMessage(
+                    id = "a1",
+                    content = "最终回复",
+                    reasoning = "明文思考",
+                    thinkingBlocksJson = snapshot
+                )
+            ),
+            includeReasoningItems = true
+        )
+        assertEquals(2, items.size)
+        assertEquals(ResponsesItem.REASONING, items[0]["type"])
+        assertFalse(items[0].containsKey("encrypted_content"))
+        val content = parts(items[0]["content"])
+        assertEquals(ResponsesPart.REASONING_TEXT, content[0]["type"])
+        assertEquals("明文思考", content[0]["text"])
+        assertEquals("assistant", items[1]["role"])
+    }
+
+    @Test
     fun reasoning_snapshot_without_encrypted_content_is_safely_ignored() {
         // 若快照缺少 encrypted_content，防御性过滤掉，绝不回传残缺项（防止 400）
         val invalidSnapshot = """{"type":"reasoning","encrypted_content":"","summary":[]}"""

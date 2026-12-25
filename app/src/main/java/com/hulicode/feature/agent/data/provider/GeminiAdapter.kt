@@ -735,12 +735,69 @@ class GeminiAdapter @Inject constructor(
         }
     }
 
-    /** 把快照还原成 parts 数组；为空或损坏时返回 null，由调用方回退重建逻辑。 */
-    private fun decodeSnapshotParts(json: String): com.google.gson.JsonArray? {
+    /** 把快照还原成 parts 数组；仅接受合法 Gemini part 形状，且快照内调用 ID 必须全部属于最终配对结果。 */
+    private fun decodeSnapshotParts(json: String, pairedResultIds: Set<String>): com.google.gson.JsonArray? {
         if (json.isBlank()) return null
-        return runCatching {
-            JsonParser.parseString(json).asJsonArray.takeIf { it.size() > 0 }
-        }.getOrNull()
+        val array = runCatching { JsonParser.parseString(json).asJsonArray }.getOrNull() ?: return null
+        if (array.size() == 0) return null
+        val snapshotCallIds = mutableSetOf<String>()
+        for (element in array) {
+            val part = element.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+            if (!part.isValidSnapshotPart()) return null
+            part.snapshotFunctionCallId()?.let { snapshotCallIds.add(it) }
+        }
+        if (!pairedResultIds.containsAll(snapshotCallIds)) return null
+        return array
+    }
+
+    /** 合法 Gemini part 形状：至少包含 text / functionCall / inlineData / thoughtSignature 之一。 */
+    private fun com.google.gson.JsonObject.isValidSnapshotPart(): Boolean {
+        var recognized = false
+        if (has("text")) {
+            val text = get("text")
+            if (!text.isJsonPrimitive || !text.asJsonPrimitive.isString) return false
+            recognized = true
+        }
+        if (has("thought")) {
+            val thought = get("thought")
+            if (!thought.isJsonPrimitive || !thought.asJsonPrimitive.isBoolean) return false
+        }
+        if (has("thoughtSignature")) {
+            val signature = get("thoughtSignature")
+            if (!signature.isJsonPrimitive || !signature.asJsonPrimitive.isString || signature.asString.isBlank()) {
+                return false
+            }
+            recognized = true
+        }
+        if (has("functionCall")) {
+            val callEl = get("functionCall")
+            if (!callEl.isJsonObject) return false
+            val call = callEl.asJsonObject
+            val name = call.get("name")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+            if (name.isNullOrBlank()) return false
+            val args = call.get("args")
+            if (args != null && !args.isJsonNull && !args.isJsonObject) return false
+            val id = call.get("id")
+            if (id != null && !id.isJsonNull && (!id.isJsonPrimitive || !id.asJsonPrimitive.isString)) return false
+            recognized = true
+        }
+        val inlineData = get("inlineData") ?: get("inline_data")
+        if (inlineData != null) {
+            if (!inlineData.isJsonObject) return false
+            val data = inlineData.asJsonObject.get("data")
+            if (data == null || !data.isJsonPrimitive || !data.asJsonPrimitive.isString) return false
+            recognized = true
+        }
+        return recognized
+    }
+
+    /** 快照 functionCall 的调用 ID；缺 ID 时沿用响应解析的回退规则（工具名）。 */
+    private fun com.google.gson.JsonObject.snapshotFunctionCallId(): String? {
+        val call = get("functionCall")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+        val name = call.get("name")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        val id = call.get("id")?.takeIf { it.isJsonPrimitive && !it.isJsonNull }?.asString
+            ?.takeIf { it.isNotBlank() }
+        return id ?: name.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -776,6 +833,11 @@ class GeminiAdapter @Inject constructor(
         // 同一 model 轮次的多个工具结果必须并进同一个 user content：并行调用时 Gemini 与各家兼容
         // 网关都按「一轮回传全部 functionResponse」配对，拆成多轮会被判成 tool 结果缺失（HTTP 400）。
         var pendingToolResponseParts: MutableList<Map<String, Any>>? = null
+        val toolResultIds = messages.asSequence()
+            .filterIsInstance<AgentMessage.ToolResultMessage>()
+            .map { it.id }
+            .filter { it.isNotBlank() }
+            .toSet()
 
         for (message in messages) {
             when (message) {
@@ -801,7 +863,9 @@ class GeminiAdapter @Inject constructor(
                     pendingToolResponseParts = null
                     // 上轮 model 输出存有原样快照时直接原样回传：thoughtSignature 是 part 级元数据，
                     // 重建 parts 会丢失签名，Gemini 3 系就接不上上一轮的推理上下文。
-                    val snapshot = decodeSnapshotParts(message.thinkingBlocksJson)
+                    // 快照内若有调用已被历史配对裁掉，回放会发出无结果的 functionCall，必须降级重建。
+                    val pairedResultIds = message.toolCalls.map { it.id }.filter { it in toolResultIds }.toSet()
+                    val snapshot = decodeSnapshotParts(message.thinkingBlocksJson, pairedResultIds)
                     if (snapshot != null) {
                         result.add(mapOf("role" to "model", "parts" to snapshot))
                         continue
@@ -811,14 +875,15 @@ class GeminiAdapter @Inject constructor(
                         parts.add(mapOf("text" to message.content))
                     }
                     for (toolCall in message.toolCalls) {
-                        parts.add(
-                            mapOf(
-                                "functionCall" to mapOf(
-                                    "name" to toolCall.name,
-                                    "args" to toolCall.arguments
-                                )
-                            )
+                        val functionCall = mutableMapOf<String, Any>(
+                            "name" to toolCall.name,
+                            "args" to toolCall.argumentsAsGsonJson()
                         )
+                        // 真实调用 ID（并行调用）；旧数据缺 ID 时 ToolCall.id 回退为工具名，继续按旧格式不发 id。
+                        if (toolCall.id.isNotBlank() && toolCall.id != toolCall.name) {
+                            functionCall["id"] = toolCall.id
+                        }
+                        parts.add(mapOf("functionCall" to functionCall))
                     }
                     if (parts.isNotEmpty()) {
                         result.add(
@@ -867,4 +932,10 @@ class GeminiAdapter @Inject constructor(
             )
         )
     }
+
+    /** kotlinx JsonObject 直接交给 Gson 会反射出内部字段，先转文本再解析成 Gson JSON 树。 */
+    private fun ToolCall.argumentsAsGsonJson(): JsonObject =
+        runCatching {
+            JsonParser.parseString(kotlinx.serialization.json.JsonObject(arguments).toString()).asJsonObject
+        }.getOrElse { JsonObject() }
 }

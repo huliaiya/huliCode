@@ -170,6 +170,7 @@ internal class ResponsesStreamAccumulator {
 
     private val text = StringBuilder()
     private val reasoning = StringBuilder()
+    private var finalReasoning: String? = null
     private val budget = StreamBudget()
     private var thinkingBlocksSnapshotJson: String? = null
     private val calls = LinkedHashMap<String, CallAcc>()
@@ -264,7 +265,8 @@ internal class ResponsesStreamAccumulator {
             ResponsesEvent.COMPLETED, ResponsesEvent.INCOMPLETE -> {
                 // 先置位：终止语义不能受 response 对象解析异常影响，否则调用方会继续读到流尾、误报断流。
                 terminated = true
-                absorbFinalResponse(event.obj("response"))
+                val backfilledReasoning = absorbFinalResponse(event.obj("response"))
+                if (backfilledReasoning != null) return ResponsesDelta.Reasoning(backfilledReasoning)
             }
 
             ResponsesEvent.FAILED -> {
@@ -301,7 +303,7 @@ internal class ResponsesStreamAccumulator {
             content = text.toString(),
             toolCalls = toolCalls,
             stopReason = responsesStopReason(status, incompleteReason, toolCalls.isNotEmpty()),
-            reasoning = reasoning.toString().takeIf { it.isNotEmpty() },
+            reasoning = reasoning.toString().ifEmpty { finalReasoning.orEmpty() }.takeIf { it.isNotEmpty() },
             thinkingBlocksJson = thinkingBlocksSnapshotJson,
             inputTokens = usage.inputTokens,
             outputTokens = usage.outputTokens,
@@ -313,8 +315,8 @@ internal class ResponsesStreamAccumulator {
     }
 
     /** 终止事件携带完整 response：取 status/usage，并用顶层 output 兜底补齐流中漏掉的内容。 */
-    private fun absorbFinalResponse(response: JsonObject?) {
-        if (response == null) return
+    private fun absorbFinalResponse(response: JsonObject?): String? {
+        if (response == null) return null
         status = response.str("status")
         responseId = response.str("id")
         incompleteReason = response.obj("incomplete_details")?.str("reason")
@@ -322,12 +324,20 @@ internal class ResponsesStreamAccumulator {
 
         val parsed = parseResponsesOutput(response.arr("output"))
         if (text.isEmpty()) { budget.add(parsed.text); text.append(parsed.text) }
-        if (reasoning.isEmpty()) { budget.add(parsed.reasoning); reasoning.append(parsed.reasoning) }
+        finalReasoning = parsed.reasoning.takeIf { it.isNotEmpty() }
+        var backfilledReasoning: String? = null
+        val fallbackReasoning = finalReasoning
+        if (reasoning.isEmpty() && fallbackReasoning != null) {
+            budget.add(fallbackReasoning)
+            reasoning.append(fallbackReasoning)
+            backfilledReasoning = fallbackReasoning
+        }
         if (thinkingBlocksSnapshotJson == null) thinkingBlocksSnapshotJson = parsed.thinkingBlocksJson
         finalCalls.clear()
         finalCalls.addAll(parsed.toolCalls)
         finalImages.clear()
         finalImages.addAll(parsed.images)
+        return backfilledReasoning
     }
 
     private fun JsonObject.callKey(): String =

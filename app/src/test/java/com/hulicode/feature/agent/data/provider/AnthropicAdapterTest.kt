@@ -11,7 +11,9 @@ import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
 import com.hulicode.feature.agent.domain.tool.ToolCall
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import okhttp3.ResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -215,6 +217,97 @@ class AnthropicAdapterTest {
 
         val blocks = blocksOf(api.lastRequest, "assistant")
         assertEquals(listOf("text"), blocks.map { it.type })
+    }
+
+    @Test
+    fun cross_protocol_snapshot_is_rejected_and_falls_back_to_signature() = runTest {
+        val api = FakeApi(response())
+        // Gemini parts 快照在 Anthropic 路径下不是合法 thinking 形状，不能当 Anthropic 块回放。
+        val geminiSnapshot = """[{"text":"上轮思考","thoughtSignature":"sig-g"}]"""
+        adapter(api).complete(
+            "sys",
+            listOf(
+                AgentMessage.UserMessage(content = "hi"),
+                AgentMessage.AssistantMessage(
+                    content = "上轮回答",
+                    reasoning = "上轮思考",
+                    signature = "sig-a",
+                    thinkingBlocksJson = geminiSnapshot
+                )
+            )
+        )
+
+        val blocks = blocksOf(api.lastRequest, "assistant")
+        assertEquals(listOf("thinking", "text"), blocks.map { it.type })
+        assertEquals("sig-a", blocks[0].signature)
+        assertEquals("上轮思考", blocks[0].thinking)
+    }
+
+    @Test
+    fun snapshot_with_non_thinking_blocks_is_ignored() = runTest {
+        val api = FakeApi(response())
+        val toolUseSnapshot = """[{"type":"tool_use","id":"c1","name":"readFile","input":{}}]"""
+        adapter(api).complete(
+            "sys",
+            listOf(
+                AgentMessage.UserMessage(content = "hi"),
+                AgentMessage.AssistantMessage(
+                    content = "上轮回答",
+                    thinkingBlocksJson = toolUseSnapshot
+                )
+            )
+        )
+
+        val blocks = blocksOf(api.lastRequest, "assistant")
+        assertEquals(listOf("text"), blocks.map { it.type })
+    }
+
+    @Test
+    fun snapshot_thinking_block_without_signature_is_rejected() = runTest {
+        val api = FakeApi(response())
+        val unsignedSnapshot = """[{"type":"thinking","thinking":"上轮思考"}]"""
+        adapter(api).complete(
+            "sys",
+            listOf(
+                AgentMessage.UserMessage(content = "hi"),
+                AgentMessage.AssistantMessage(
+                    content = "上轮回答",
+                    thinkingBlocksJson = unsignedSnapshot
+                )
+            )
+        )
+
+        val blocks = blocksOf(api.lastRequest, "assistant")
+        assertEquals(listOf("text"), blocks.map { it.type })
+    }
+
+    @Test
+    fun rebuilt_tool_input_preserves_json_types() = runTest {
+        val api = FakeApi(response())
+        val arguments = Json.parseToJsonElement(
+            """{"path":"a.txt","count":3,"ratio":1.5,"flag":true,"tags":["a","b"],"nested":{"k":2},"nothing":null}"""
+        ).jsonObject
+        adapter(api).complete(
+            "sys",
+            listOf(
+                AgentMessage.UserMessage(content = "hi"),
+                AgentMessage.AssistantMessage(
+                    content = "调用工具",
+                    toolCalls = listOf(ToolCall(id = "c1", name = "readFile", arguments = arguments))
+                )
+            )
+        )
+
+        val toolUse = blocksOf(api.lastRequest, "assistant").first { it.type == "tool_use" }
+        val input = toolUse.input!!
+        assertEquals("a.txt", input["path"])
+        assertEquals(3L, input["count"])
+        assertEquals(1.5, input["ratio"] as Double, 0.0001)
+        assertEquals(true, input["flag"])
+        assertEquals(listOf("a", "b"), input["tags"])
+        assertEquals(mapOf("k" to 2L), input["nested"])
+        assertTrue(input.containsKey("nothing"))
+        assertNull(input["nothing"])
     }
 
     @Test
