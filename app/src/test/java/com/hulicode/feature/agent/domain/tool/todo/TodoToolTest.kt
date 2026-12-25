@@ -75,7 +75,8 @@ class TodoToolTest {
     private fun resultTotals(result: ToolResult): Pair<Int, Int> {
         assertTrue("期望 Success，实际 $result", result is ToolResult.Success)
         val data = (result as ToolResult.Success).data.jsonObject
-        return data["total"]!!.jsonPrimitive.intOrNull to data["completed"]!!.jsonPrimitive.intOrNull
+        return requireNotNull(data["total"]!!.jsonPrimitive.intOrNull) to
+            requireNotNull(data["completed"]!!.jsonPrimitive.intOrNull)
     }
 
     @Test

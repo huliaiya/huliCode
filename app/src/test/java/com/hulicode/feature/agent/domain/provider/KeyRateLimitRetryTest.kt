@@ -83,7 +83,7 @@ class KeyRateLimitRetryTest {
             } else {
                 val switched = rotator.reportFailure(config.id, scopeId, failedKeyId, triedKeyIds)
                 if (switched == null) {
-                    if (error.isRateLimitError()) {
+                    if (isRateLimitError(error)) {
                         val restartEntry = rotator.beginRateLimitRetry(config.id, scopeId, maxRestarts)
                         throw KeysRateLimitedException(
                             "「${config.name}」的 ${keys.size} 个 Key 均限流",
