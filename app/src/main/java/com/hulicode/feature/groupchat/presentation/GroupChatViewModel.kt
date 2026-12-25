@@ -13,7 +13,7 @@ import com.hulicode.feature.groupchat.data.GroupChatRepository
 import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupChat
 import com.hulicode.feature.groupchat.domain.GroupChatFile
-import com.hulicode.feature.groupchat.domain.GroupChatRunManager
+import com.hulicode.feature.groupchat.presentation.GroupChatRunManager
 import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
 import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
 import com.hulicode.feature.groupchat.domain.LOCAL_USER_SENDER_ID

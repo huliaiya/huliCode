@@ -84,7 +84,7 @@ class ProviderInstanceFactory @Inject constructor(
                     } else {
                         val switched = keyRotator.reportFailure(resolved.id, scopeId, failedKeyId, triedKeyIds)
                         if (switched == null) {
-                            if (error.isRateLimitError()) {
+                            if (isRateLimitError(error)) {
                                 // 全部 Key 均限流：不是终态。携带重开的轮换起点抛出，由 switchKeyOnFailure
                                 // 应用后交回 RetryPolicy 的限流退避预算——按 Retry-After（缺省指数退避）等待后
                                 // 从第一个 Key 重新轮起，重试轮数受 maxNetworkRetries 约束。
