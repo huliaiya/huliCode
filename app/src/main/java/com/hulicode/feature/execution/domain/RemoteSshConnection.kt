@@ -54,25 +54,26 @@ private const val SFTP_SWEEP_INTERVAL_MS = 5_000L
  */
 private const val SSH_CONNECT_TIMEOUT_MS = 30_000
 
-/** 沙盒保活周期：每 3 分钟在远端制造一轮负载。 */
-private const val KEEPALIVE_INTERVAL_MS = 3L * 60_000L
+/** 沙盒保活周期：每 10 分钟执行一次真实轻量活跃（配合活动租约每 20 分钟续期）。 */
+private const val KEEPALIVE_INTERVAL_MS = 10L * 60_000L
 
 /**
- * 沙盒保活命令：内存与 CPU 都活跃——对 16MB /dev/urandom 求 sha256（读入与哈希占内存和 CPU），
- * 再加一段短 CPU 空转；远端 timeout 30s 兜底防卡死。
+ * 真实轻量活跃命令：uptime 制造平台认可的活跃（exec 计入使用），不再烧 CPU 死循环。
+ * 远端 timeout 兜底防卡死，输出丢弃。
  */
-private const val KEEPALIVE_COMMAND =
-    "timeout 30 sh -c \"head -c 16000000 /dev/urandom | sha256sum; " +
-        "i=0; while [ \$i -lt 100000 ]; do i=\$((\$i+1)); done\" >/dev/null 2>&1"
+private const val KEEPALIVE_COMMAND = "timeout 15 uptime >/dev/null 2>&1"
 
 /** 近 60 秒内有真实 exec/SFTP 业务活动时跳过本轮保活，不与业务负载叠加。 */
 private const val KEEPALIVE_ACTIVITY_WINDOW_MS = 60_000L
 
-/** 保活 channel 操作的本地有界等待：远端命令自带 30 秒 timeout，本地留少量余量防网络挂起。 */
-private const val KEEPALIVE_CHANNEL_TIMEOUT_MS = 35_000L
+/** 保活 channel 操作的本地有界等待：远端命令自带 15 秒 timeout，本地留少量余量防网络挂起。 */
+private const val KEEPALIVE_CHANNEL_TIMEOUT_MS = 20_000L
 
 /** 仅 InstaBox 官方主机执行沙箱保活：主机名规范化后精确匹配，不用 contains。 */
 private const val INSTABOX_KEEPALIVE_HOST = "ssh.instabox.sh"
+
+/** InstaBox 沙箱 ID 形如 m_ + 26 位小写 base32，可从 SSH 用户名或主机中识别。 */
+private val MACHINE_ID_PATTERN = Regex("m_[a-z2-7]{26}")
 
 /** 停止监督协程时等待其退出的上限，避免旧重连阻塞后续切换。 */
 private const val SSH_SUPERVISOR_STOP_TIMEOUT_MS = 5_000L
@@ -115,7 +116,8 @@ class RemoteSshConnection @Inject constructor(
     private val privateKeyStore: SshPrivateKeyStore,
     private val containerInstaller: ContainerInstaller,
     private val sshTuning: SshTuning,
-    private val credentialSource: SshCredentialSource
+    private val credentialSource: SshCredentialSource,
+    private val instaBoxKeepalive: InstaBoxKeepaliveController
 ) {
 
     @Volatile
@@ -440,10 +442,11 @@ class RemoteSshConnection @Inject constructor(
         sshClient?.isConnected == true && sshClient?.isAuthenticated == true
 
     /**
-     * 启动沙盒保活：仅 InstaBox 官方主机生效。保活协程绑定调用时的 client 与 [connectionGeneration]，
-     * 每轮执行前后校验，换服/断连后旧协程立即退出，不覆盖新连接状态；
-     * 开关经 [SshTuning.sandboxKeepaliveEnabled] collectLatest 热更新启停，不重连、
-     * 不影响现有 exec / SFTP / 端口映射。
+     * 启动 InstaBox 双通道保活：仅 InstaBox 官方主机生效。
+     * ①控制器维护活动租约（PUT 3600s / 每 20 分钟续期）与状态诊断；
+     * ②本连接每 [KEEPALIVE_INTERVAL_MS] exec 一条真实轻量命令制造平台认可的活跃。
+     * 协程绑定调用时的 client 与 [connectionGeneration]，换服/断连后旧协程立即退出并释放租约；
+     * 开关经 [SshTuning.sandboxKeepaliveEnabled] collectLatest 热更新启停，不重连。
      */
     private fun startSandboxKeepalive() {
         keepaliveJob?.cancel()
@@ -453,26 +456,36 @@ class RemoteSshConnection @Inject constructor(
         val generation = connectionGeneration
         keepaliveJob = sftpScope.launch {
             sshTuning.sandboxKeepaliveEnabled.collectLatest { enabled ->
-                if (!enabled) return@collectLatest
-                while (isActive) {
-                    if (!isCurrentKeepaliveTarget(generation, client)) break
+                if (!enabled) {
+                    instaBoxKeepalive.stop()
+                    return@collectLatest
+                }
+                instaBoxKeepalive.start(cfg.extractMachineId()) {
+                    if (!isCurrentKeepaliveTarget(generation, client)) return@start false
                     val sinceActivityMs = System.nanoTime() / 1_000_000 - lastBusinessActivityMs
                     if (lastBusinessActivityMs > 0L && sinceActivityMs < KEEPALIVE_ACTIVITY_WINDOW_MS) {
                         delay(KEEPALIVE_ACTIVITY_WINDOW_MS - sinceActivityMs)
-                        continue
                     }
-                    try {
-                        runKeepaliveRound(client, generation)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        // 一次失败不拆共享连接、不触发重连，只跳过本轮。
-                        FileLogger.d(TAG, "沙盒保活执行失败（连接可能已断）: ${e.message}")
+                    if (!isCurrentKeepaliveTarget(generation, client)) return@start false
+                    runKeepaliveRound(client, generation)
+                }
+                try {
+                    while (isActive) {
+                        if (!isCurrentKeepaliveTarget(generation, client)) break
+                        delay(KEEPALIVE_INTERVAL_MS)
                     }
-                    delay(KEEPALIVE_INTERVAL_MS)
+                } finally {
+                    instaBoxKeepalive.stop()
                 }
             }
         }
+    }
+
+    /** 从 InstaBox SSH 用户名/主机推导沙箱 ID；无法推导时返回 null，由控制器读取已保存的配置。 */
+    private fun RemoteConnectionConfig.extractMachineId(): String? {
+        val id = MACHINE_ID_PATTERN.find(username)?.value
+            ?: MACHINE_ID_PATTERN.find(host)?.value
+        return id
     }
 
     /** 保活目标是否仍是本轮连接：generation、client 与连接状态三者一致才继续。 */
@@ -485,8 +498,8 @@ class RemoteSshConnection @Inject constructor(
      * sshj 的 channel 操作是阻塞 IO、不响应协程取消，用 runInterruptible + withTimeoutOrNull
      * 兜底：网络挂起时本地超时唤醒，不影响共享连接的其他操作。
      */
-    private suspend fun runKeepaliveRound(client: SSHClient, generation: Long) {
-        if (!isCurrentKeepaliveTarget(generation, client)) return
+    private suspend fun runKeepaliveRound(client: SSHClient, generation: Long): Boolean {
+        if (!isCurrentKeepaliveTarget(generation, client)) return false
         val launched = withTimeoutOrNull(KEEPALIVE_CHANNEL_TIMEOUT_MS) {
             withContext(Dispatchers.IO) {
                 try {
@@ -507,9 +520,12 @@ class RemoteSshConnection @Inject constructor(
         }
         if (launched == null) {
             FileLogger.d(TAG, "沙盒保活本地等待超时，本轮跳过")
+            return false
         } else if (!isCurrentKeepaliveTarget(generation, client)) {
             FileLogger.d(TAG, "沙盒保活执行期间连接已切换，忽略本轮结果")
+            return false
         }
+        return true
     }
 
     /** 仅 InstaBox 官方主机执行沙箱保活：主机名规范化（小写、去末尾点）后精确匹配。 */

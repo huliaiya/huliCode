@@ -13,6 +13,7 @@ class RemoteSshConnectionCredentialScopeTest {
             mockk(relaxed = true),
             mockk(relaxed = true),
             mockk(relaxed = true),
+            mockk(relaxed = true),
             mockk(relaxed = true)
         )
         setPrivate(connection, "gitCredentialWorkspaceRoots", roots)
