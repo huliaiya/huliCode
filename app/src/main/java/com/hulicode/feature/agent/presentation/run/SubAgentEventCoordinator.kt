@@ -21,6 +21,7 @@ import com.hulicode.feature.agent.domain.subagent.SubAgentRunState
 import com.hulicode.feature.agent.domain.subagent.SubAgentRunStateResolver
 import com.hulicode.feature.agent.presentation.SubAgentCardState
 import com.hulicode.feature.agent.presentation.SubAgentCardStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,10 +61,24 @@ internal class SubAgentEventCoordinator(
 
     init {
         scope.launch {
-            agentRunStateStore.states.collect { snapshots -> reconcileCardStates(snapshots) }
+            try {
+                agentRunStateStore.states.collect { snapshots -> reconcileCardStates(snapshots) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // 取消经 collect 尾调用补全时会以 KotlinNothingValueException 逃逸成未捕获异常，这里归位；
+                // 其余真实异常同样不外泄到进程级处理器。
+                FileLogger.w(TAG, "子代理卡片状态收集异常退出", e)
+            }
         }
         scope.launch {
-            agentRunStateStore.liveSnapshots.collect { liveSnapshots -> publishLiveExcerpts(liveSnapshots) }
+            try {
+                agentRunStateStore.liveSnapshots.collect { liveSnapshots -> publishLiveExcerpts(liveSnapshots) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                FileLogger.w(TAG, "子代理实时输出收集异常退出", e)
+            }
         }
     }
 

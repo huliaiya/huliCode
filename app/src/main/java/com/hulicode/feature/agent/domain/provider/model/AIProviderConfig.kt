@@ -190,7 +190,7 @@ private val KEYLESS_LOCAL_NAME_MARKERS = listOf("ollama", "lm studio", "lmstudio
 
 /**
  * 本地免鉴权运行时（Ollama / LM Studio）允许空 API Key。
- * 通过名称/ID 标识、默认端口（11434 / 1234）或本机回环地址识别；其余供应商仍要求填写 Key。
+ * 通过名称/ID 标识或默认端口（11434 / 1234）识别；通用回环地址不代表免鉴权（本地测试服务器同样需要 Key）。
  */
 fun isKeylessLocalProvider(baseUrl: String, name: String = "", id: String = ""): Boolean {
     val identity = "$name $id".lowercase()
@@ -200,10 +200,6 @@ fun isKeylessLocalProvider(baseUrl: String, name: String = "", id: String = ""):
     val uri = runCatching { java.net.URI(trimmed) }.getOrNull()
     if (uri != null) {
         if (uri.port == 11434 || uri.port == 1234) return true
-        val host = uri.host?.lowercase().orEmpty()
-        if (host == "localhost" || host == "127.0.0.1" || host == "::1" ||
-            host == "[::1]" || host.startsWith("127.") || host == "10.0.2.2"
-        ) return true
     }
     val lower = trimmed.lowercase()
     return lower.contains(":11434") || lower.contains(":1234")
