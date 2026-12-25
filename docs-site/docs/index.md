@@ -28,11 +28,15 @@ hero:
 
 features:
   - title: AI Agent
-    details: 支持 OpenAI / Anthropic / Gemini 兼容协议，多供应商随时切换；内置文件读写、Shell 执行、后台终端、搜索与图片识别等工具，流式输出，长对话自动压缩上下文。
+    details: 协议层支持 OpenAI Chat Completions / Responses、Anthropic Messages、Gemini generateContent，配合 GLM、DeepSeek、豆包、通义千问、Kimi、MiniMax、xAI、Mistral 等厂商适配与 24 项分组可搜索预设；多供应商随时切换；内置文件读写、Shell 执行、后台终端、搜索与图片识别等工具，流式输出，长对话自动压缩上下文。
   - title: 内置终端与 Linux 容器
     details: 基于 Termux 组件与 PRoot 的本地容器，内置 Alpine 镜像，可导入自定义 rootfs、挂载宿主目录，终端支持后台常驻。
-  - title: 远程 SSH 模式
-    details: 以远程服务器作为执行后端，命令走 exec channel、文件走 SFTP、终端走 shell channel，在手机上直接操作远程项目。
+  - title: 远程 SSH 与 InstaBox 保活
+    details: 以远程服务器作为执行后端，命令走 exec channel、文件走 SFTP、终端走 shell channel；InstaBox 沙箱采用活动租约 + 真实轻量 exec 双通道保活，区分闲置暂停、跑满时长与冷却状态，并显示保活状态与最近结果。
+  - title: 技能标签与运行中插入消息
+    details: 输入 /技能名 在界面只显示胶囊标签，技能正文以 system 段注入模型且同会话只注入一次；运行中发消息以普通用户气泡进入当前轮，不打断工具调用、不重开一轮。
+  - title: 备份与还原（含模型设置参数）
+    details: 备份覆盖供应商与模型全部参数（上下文窗口、价格、能力开关、思考档位）、应用设置、技能、MCP、SSH、提示词、插件、InstaBox 与可选会话；密钥默认不进备份，勾选包含密钥时必须用密码加密；还原前可预览、选类别与冲突策略，并自动生成回滚快照。
   - title: 检查点与撤销
     details: AI 改代码前自动记录文件快照，对话中可一键回滚，支持只恢复代码、只恢复对话，或两者同时恢复。
   - title: MCP、技能与记忆

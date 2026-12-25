@@ -140,3 +140,39 @@ for (const section of sections) {
 }
 writeFileSync(join(distDir, 'llms.txt'), lines.join('\n'))
 console.log(`export-ai-docs: ${rels.length} markdown 镜像到 ${mdOutDir}，llms.txt 已生成`)
+
+// 语言切换器会为每个中文页生成对应英文链接；英文页尚未翻译时会指向不存在页面。
+// 构建后扫描产物，把这类死链改回对应中文页（不伪造未翻译内容）。
+{
+  const BASE = '/huliCode/'
+  const htmlFiles = []
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'md') continue
+      const p = join(dir, entry.name)
+      if (entry.isDirectory()) walk(p)
+      else if (entry.name.endsWith('.html')) htmlFiles.push(p)
+    }
+  }
+  walk(distDir)
+  const toPage = (file) => {
+    let rel = file.slice(distDir.length + 1).split('\\').join('/').replace(/\.html$/, '')
+    if (rel === 'index') return ''
+    if (rel.endsWith('/index')) rel = rel.slice(0, -6)
+    return rel
+  }
+  const pages = new Set(htmlFiles.map(toPage))
+  let fixedCount = 0
+  for (const file of htmlFiles) {
+    const rel = toPage(file)
+    if (rel === '' || rel.startsWith('en')) continue
+    if (pages.has(`en/${rel}`)) continue
+    const code = readFileSync(file, 'utf8')
+    const fixed = code
+      .split(`href="${BASE}en/${rel}.html"`).join(`href="${BASE}${rel}.html"`)
+      .split(`href="${BASE}en/${rel}/"`).join(`href="${BASE}${rel}.html"`)
+      .split(`href="${BASE}en/${rel}"`).join(`href="${BASE}${rel}"`)
+    if (fixed !== code) { writeFileSync(file, fixed); fixedCount++ }
+  }
+  console.log(`export-ai-docs: 修复语言切换死链 ${fixedCount} 个页面`)
+}

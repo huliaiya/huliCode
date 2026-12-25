@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs'
 import { dirname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitepress'
@@ -65,7 +65,9 @@ export default defineConfig({
             {
               text: 'Models & Usage',
               items: [
-                { text: 'AI Vendors & Models', link: '/en/guide/providers' }
+                { text: 'AI Vendors & Models', link: '/en/guide/providers' },
+                { text: 'FAQ', link: '/en/guide/faq' },
+                { text: 'Changelog', link: '/en/guide/changelog' }
               ]
             }
           ]
@@ -193,6 +195,8 @@ export default defineConfig({
             { text: '存储空间', link: '/guide/storage' },
             { text: '会话管理', link: '/guide/session-management' },
             { text: '备份与还原', link: '/guide/backup' },
+            { text: '常见问题 FAQ', link: '/guide/faq' },
+            { text: '更新日志', link: '/guide/changelog' },
             { text: '赞助', link: '/guide/sponsor' },
             { text: '关于与更新', link: '/guide/about' },
             { text: '用户协议', link: '/terms' },

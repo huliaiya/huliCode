@@ -5,10 +5,15 @@ HuliCode 不自带模型。需要先接一个供应商，给它添加模型，�
 ## 添加第一个供应商
 
 1. 打开「设置 → AI 配置 → AI 供应商」，点右上角 +。
-2. 底部弹出添加面板。第一项是「自定义供应商」；下面提供八家内置厂商预设（智谱 GLM、DeepSeek、豆包（火山方舟）、通义千问（DashScope）、Kimi（月之暗面）、MiniMax、硅基流动、OpenRouter）与「Huli公益站」预设，列表较长时可上下滚动。点「Huli公益站」右侧的「点击获取 Key」会打开 HuliCode QQ 群入群链接，在群内获取 Key（详见[免费供应商](/guide/free-providers)）。选预设会自动填好名称、上游格式（OpenAI）、Base URL 和推荐模型，并按厂商适配思考参数格式；之后仍可手动修改任意字段。
+2. 底部弹出添加面板。第一项是「自定义供应商」；上方支持按名称、模型或标签搜索，下面按「国内厂商 / 国外厂商 / 本地运行 / 聚合中转」分组展示 24 家预设与「Huli公益站」，每项带标签和「点击获取 Key」官方入口。
+- 国内：DeepSeek、智谱 GLM、豆包（火山方舟）、通义千问（DashScope）、Kimi、MiniMax（大陆主站）、硅基流动、阶跃星辰、百川智能。
+- 国外：OpenAI、Anthropic、Gemini、xAI、Mistral、Cohere、Groq、NVIDIA NIM、Cloudflare Workers AI、Together、Fireworks。
+- 本地：Ollama（默认 `http://localhost:11434/v1/`）、LM Studio（默认 `http://localhost:1234/v1`），Key 可为空。
+- 聚合/中转：OpenRouter 与 Huli 公益站（保留「点击获取 Key」「签到领额度」标签）。
+零一万物开放平台已于 2026-09-03 停服，不再作为可用预设；已保存的供应商配置不会被自动改写。点「Huli公益站」右侧的「点击获取 Key」会打开 HuliCode QQ 群入群链接，在群内获取 Key（详见[免费供应商](/guide/free-providers)）。选预设会自动填好名称、上游格式（OpenAI）、Base URL 和推荐模型，并按厂商适配思考参数格式；之后仍可手动修改任意字段。
 3. 进入编辑页，补全四项：
    - **名称**：只用于列表识别，可以任意起；列表会按名称自动匹配品牌图标。
-   - **上游格式**：`OpenAI` / `Anthropic` / `Gemini`，决定请求协议。第三方中转站一般选 `OpenAI`。
+   - **上游格式**：按「通用协议 / 国内厂商 / 国外厂商」分组。协议层包含 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini generateContent；厂商项只处理各家思考开关、reasoning_content、缓存字段与限流错误差异，选中后自动填默认 Base URL，仍可手动改。第三方中转站一般选 OpenAI Chat Completions。
    - **API Key**：服务商给的密钥，常见形式是 `sk-xxx`，以服务商实际为准。粘贴时夹带的空格、换行会在保存时自动清理。
    - **Base URL**：API 根地址。留空按上游格式使用官方地址；用中转时填中转地址，写不写结尾的 `/v1` 都能正确拼接。服务要求直接请求完整地址时，再打开「完整 URL」。
 4. 点左上角返回箭头或按系统返回键。修改会自动保存，没有单独的保存按钮。

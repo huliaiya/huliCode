@@ -28,11 +28,15 @@ hero:
 
 features:
   - title: AI Agent
-    details: Supports OpenAI / Anthropic / Gemini compatible protocols, with multiple vendors switchable anytime. Built-in tools cover file read/write, shell execution, background terminal, web search and image recognition, with streaming output and automatic context compression for long conversations.
+    details: Protocol layer supports OpenAI Chat Completions / Responses, Anthropic Messages and Gemini generateContent, with vendor adapters for GLM, DeepSeek, Doubao, Qwen, Kimi, MiniMax, xAI and Mistral plus 24 searchable grouped presets. Built-in tools cover file read/write, shell execution, background terminal, web search and image recognition, with streaming output and automatic context compression for long conversations.
   - title: Built-in Terminal & Linux Container
     details: A local container built on Termux components and PRoot, shipping with an Alpine image. Import custom rootfs, mount host directories, and keep terminals running in the background.
-  - title: Remote SSH Mode
-    details: Use a remote server as the execution backend — commands over the exec channel, files over SFTP, terminals over the shell channel. Operate remote projects directly from your phone.
+  - title: Remote SSH & InstaBox Keepalive
+    details: Commands run over the exec channel, files over SFTP, terminals over the shell channel. InstaBox keepalive combines activity leases with lightweight real exec to prevent idle suspension and extend runtime, with clear pause-reason diagnostics.
+  - title: Skill Tags & Mid-run Interjections
+    details: Typing /skill shows only a capsule tag while the skill instructions are injected once as a system section. Messages sent while the agent is running enter the current turn as plain user messages without interrupting tools or restarting the run.
+  - title: Backup & Restore with Model Parameters
+    details: Back up all provider and model settings (context windows, pricing, capabilities, reasoning levels), app settings, skills, MCP, SSH, prompts, plugins, InstaBox config and optional sessions. Secrets require password encryption; restore offers preview, category selection, conflict policy and a rollback snapshot.
   - title: Checkpoints & Undo
     details: File snapshots are recorded automatically before the AI modifies code, so you can roll back with one tap in the conversation — restore code only, conversation only, or both.
   - title: MCP, Skills & Memory
