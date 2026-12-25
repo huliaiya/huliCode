@@ -296,7 +296,7 @@ class AgentNotificationFormatterTest {
 
         // 插话固定带「工作期间插入」提示与来源标注，正文仍是用户原文。
         assertTrue(text.contains("用户在工作期间插入了一条消息"))
-        assertTrue(text.contains(userMessage.message))
+        assertTrue(text.contains(userMessage.message.orEmpty()))
         assertFalse(text.startsWith(BACKGROUND_NOTIFICATION_PREFIX))
         assertFalse(text.contains("不是来自用户的消息"))
     }
