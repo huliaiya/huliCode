@@ -2054,6 +2054,7 @@
     <string name="provider_api_key_required">请先填写 API Key</string>
     <string name="provider_fetch_missing_fields">响应缺少列表字段</string>
     <string name="provider_fetch_missing_fields_detail">响应缺少列表字段 (models 或 data): %1$s</string>
+    <string name="provider_test_model_access_denied">当前账号无此模型权限：该模型可能来自智谱 Coding Plan 目录，不能用于开放 API。请改用开放平台模型，或将 Base URL 改为 https://open.bigmodel.cn/api/paas/v4 后重新拉取模型</string>
     <string name="provider_fetch_success">成功拉取到 %1$d 个模型 · %2$dms</string>
     <string name="provider_fetch_http_error">HTTP %1$d · %2$dms</string>
     <string name="provider_test_success">连接正常 · %1$dms</string>

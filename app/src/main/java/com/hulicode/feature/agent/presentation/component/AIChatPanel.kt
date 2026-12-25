@@ -190,7 +190,8 @@ fun AIChatPanel(
         reasoningOverrides = reasoningOverrideSnapshot,
         toolOverrides = toolGroupOverrideSnapshot,
         autoExpandReasoning = state.session.autoExpandReasoning,
-        autoCollapseReasoningDone = state.session.autoCollapseReasoningDone,
+        // 「完成自动收回」只在整轮结束后生效：工具执行期间思考保持可见。
+        autoCollapseReasoningDone = state.session.autoCollapseReasoningDone && !state.run.isBusy,
         runningTool = state.run.runningTool,
         runningToolIds = runningToolIds,
         actionableMessageIds = meta.actionableMessageIds,
@@ -334,7 +335,7 @@ fun AIChatPanel(
                                         markdownCache = markdownCache,
                                         expansion = chatExpansion,
                                         autoExpandReasoning = state.session.autoExpandReasoning,
-                                        autoCollapseReasoningDone = state.session.autoCollapseReasoningDone,
+                                        autoCollapseReasoningDone = state.session.autoCollapseReasoningDone && !state.run.isBusy,
                                         preparingTool = state.run.preparingTool,
                                         scrollFollow = scrollFollow,
                                         tail = tail

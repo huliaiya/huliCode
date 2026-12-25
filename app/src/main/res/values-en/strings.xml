@@ -2055,6 +2055,7 @@
     <string name="provider_api_key_required">Please enter an API Key first</string>
     <string name="provider_fetch_missing_fields">Response is missing the list field</string>
     <string name="provider_fetch_missing_fields_detail">Response missing list field (models or data): %1$s</string>
+    <string name="provider_test_model_access_denied">No permission for this model: it likely comes from the Zhipu Coding Plan catalog and is unavailable on the open API. Use an open-platform model or set the Base URL to https://open.bigmodel.cn/api/paas/v4 and re-fetch models</string>
     <string name="provider_fetch_success">Fetched %1$d models · %2$dms</string>
     <string name="provider_fetch_http_error">HTTP %1$d · %2$dms</string>
     <string name="provider_test_success">Connected · %1$dms</string>

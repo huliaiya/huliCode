@@ -18,6 +18,8 @@ object ContextTokenEstimator {
     private val gson = Gson()
     private const val TOOL_CALL_SEPARATOR = ", "
     private val toolTokenCache = Collections.synchronizedMap(WeakHashMap<AgentTool, MutableMap<Int, Int>>())
+    // 单条消息估算缓存（弱引用）：压缩/用量解析每轮对同一批历史反复求和，命中后省掉全文重扫。
+    private val messageTokenCache = Collections.synchronizedMap(WeakHashMap<AgentMessage, MutableMap<Int, Int>>())
 
     private fun toolTokenCount(tool: AgentTool, charsPerToken: Int): Int {
         val perChars = synchronized(toolTokenCache) { toolTokenCache.getOrPut(tool) { mutableMapOf() } }
@@ -45,6 +47,7 @@ object ContextTokenEstimator {
     }
 
     fun estimate(message: AgentMessage, charsPerToken: Int = ModelContextPolicy.CHARS_PER_TOKEN): Int {
+        messageTokenCache[message]?.get(charsPerToken)?.let { return it }
         val counter = CharCountingWriter()
         val images: Int
         when (message) {
@@ -68,8 +71,10 @@ object ContextTokenEstimator {
                 images = message.images.size
             }
         }
-        return (counter.tokenCount(charsPerToken).toLong() + images * 4_096L + 12)
+        val total = (counter.tokenCount(charsPerToken).toLong() + images * 4_096L + 12)
             .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        messageTokenCache.getOrPut(message) { mutableMapOf() }[charsPerToken] = total
+        return total
     }
 
     /**

@@ -304,10 +304,17 @@ class ModelApiService @Inject constructor(
                         responseBody = body
                     ))
                 } else {
+                    // 智谱 Coding Plan 目录模型（/v1/models 返回的 slug）对开放 API 无权限：
+                    // 给出可操作的指引而不是干巴巴的 403 文案。
+                    val denied = body.contains("model_access_denied")
                     TestAttempt(ModelTestResult(
                         success = false,
                         latencyMs = latency,
-                        message = "HTTP ${response.code}: ${body.take(160)}",
+                        message = if (denied) {
+                            context.getString(R.string.provider_test_model_access_denied, body.take(120))
+                        } else {
+                            "HTTP ${response.code}: ${body.take(160)}"
+                        },
                         requestUrl = url,
                         requestHeaders = reqHeadersMap,
                         requestBody = payload,
