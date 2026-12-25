@@ -31,6 +31,9 @@ internal class RoomTurnCollector(
     private val onCompleted: suspend () -> Unit,
     private val onFailed: suspend (String) -> Unit = {}
 ) {
+    /** 同一次运行内工具调用 id 可能重复（跨迭代或服务端缺 id 回退工具名），按出现顺序维护各自的落库行 id。 */
+    private val activeToolMessageIds = mutableMapOf<String, ArrayDeque<String>>()
+
     /** 本轮是否收到 Failed 事件；收尾时据此决定不切到成功态。 */
     var failed = false
         private set
@@ -67,7 +70,7 @@ internal class RoomTurnCollector(
             is AgentEvent.AssistantText -> onAssistantText(event)
             is AgentEvent.ToolCallStarted -> onToolCallStarted(event)
             is AgentEvent.ToolCallProgress -> {
-                val msgId = "tool_${event.id}"
+                val msgId = activeToolMessageIds[event.id]?.firstOrNull() ?: "tool_${event.id}"
                 stream.setRunningTool(
                     sessionId,
                     msgId,
@@ -145,7 +148,8 @@ internal class RoomTurnCollector(
 
     private suspend fun onToolCallStarted(event: AgentEvent.ToolCallStarted) {
         turnHadActivity = true
-        val msgId = "tool_${event.id}"
+        val msgId = messagePersistenceUseCase.allocateToolMessageId(event.id).ifBlank { "tool_${event.id}" }
+        activeToolMessageIds.getOrPut(event.id) { ArrayDeque() }.addLast(msgId)
         stream.setPreparingTool(sessionId, null)
         stream.rememberToolArgs(msgId, event.argsPreview)
         messagePersistenceUseCase.persist(
@@ -166,7 +170,12 @@ internal class RoomTurnCollector(
     }
 
     private suspend fun onToolCallFinished(event: AgentEvent.ToolCallFinished) {
-        val msgId = "tool_${event.id}"
+        val active = activeToolMessageIds[event.id]
+        val msgId = if (active != null && active.isNotEmpty()) {
+            active.removeFirst().also { if (active.isEmpty()) activeToolMessageIds.remove(event.id) }
+        } else {
+            messagePersistenceUseCase.allocateToolMessageId(event.id).ifBlank { "tool_${event.id}" }
+        }
         messagePersistenceUseCase.persist(
             sessionId,
             MessageRole.TOOL,

@@ -11,7 +11,10 @@ import com.hulicode.feature.agent.domain.model.id
 import com.hulicode.feature.agent.domain.provider.AIProvider
 import com.hulicode.feature.agent.domain.provider.AIResponse
 import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
+import com.hulicode.feature.agent.domain.provider.EnrichedHttpException
+import com.hulicode.feature.agent.domain.provider.StreamApiException
 import com.hulicode.feature.agent.domain.provider.ThinkingSignatureInvalidException
+import com.hulicode.feature.agent.domain.provider.extractRawErrorBody
 import com.hulicode.feature.agent.domain.provider.isBadRequestError
 import com.hulicode.feature.agent.domain.provider.isConversationBlocked
 import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowError
@@ -31,9 +34,81 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import retrofit2.HttpException
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+
+private val HISTORY_STRUCTURE_MARKERS = listOf(
+    "invalid `signature` in `thinking` block",
+    "invalid signature in thinking block",
+    "thinking block",
+    "thinking signature",
+    "thought signature",
+    "redacted_thinking",
+    "thought_signature",
+    "thoughtsignature",
+    "encrypted_content",
+    "encrypted content",
+    "reasoning_text",
+    "reasoning text",
+    "reasoning_content",
+    "reasoning item",
+    "tool_use",
+    "tool_result",
+    "tool_calls",
+    "tool_call_id",
+    "tool call id",
+    "tool_call",
+    "function_call",
+    "function_call_output",
+    "function_response",
+    "functionresponse",
+    "call_id",
+    "content block",
+    "messages with role 'tool'",
+    "messages with role \"tool\"",
+    "must be followed by tool messages",
+    "insufficient tool messages",
+    "function call turn",
+    "function response turn",
+    "function call is missing",
+    "tool call is missing"
+)
+
+private val HISTORY_STRUCTURE_POSITION = Regex("""(?:messages|input)(?:\.\d+|\[\d+\])""")
+
+private fun historyStructureErrorText(error: Throwable): String = buildString {
+    var current: Throwable? = error
+    var depth = 0
+    while (current != null && depth < 6) {
+        val node = current
+        node.message?.let { append(it).append('\n') }
+        when (node) {
+            is EnrichedHttpException -> node.upstreamErrorBody?.let { append(it).append('\n') }
+            is StreamApiException -> node.code?.let { append(it).append('\n') }
+            is HttpException -> runCatching { node.extractRawErrorBody() }.getOrNull()?.let { append(it).append('\n') }
+            else -> {}
+        }
+        current = node.cause
+        depth++
+    }
+}.lowercase()
+
+/**
+ * 判断 400/无效请求错误是否明确指向历史结构（thinking 签名、工具配对或快照结构字段）。
+ * 普通 400（参数错误、模型不存在等）不得据此清库剥快照；上下文超限与拦截错误另有恢复路径。
+ */
+internal fun isHistoryStructureError(error: Throwable): Boolean {
+    if (isConversationBlocked(error)) return false
+    if (isContextOverflowError(error)) return false
+    if (!isBadRequestError(error)) return false
+    val text = historyStructureErrorText(error)
+    if (HISTORY_STRUCTURE_MARKERS.any { it in text }) return true
+    return HISTORY_STRUCTURE_POSITION.containsMatchIn(text) &&
+        (text.contains("thinking") || text.contains("signature") || text.contains("tool") ||
+            text.contains("function") || text.contains("reasoning") || text.contains("block"))
+}
 
 /**
  * 单次模型请求的流水线：请求前压缩与输入预算判定、派发请求级 hook、流式调用与用量结算、
@@ -70,6 +145,7 @@ class LlmRequestPipeline @Inject constructor(
         compactionFailureCount: Int,
         overflowRecoveryCount: Int,
         hook: RunHookContext,
+        snapshotRecoveryTried: Boolean = false,
         sendEvent: suspend (AgentEvent) -> Unit
     ): LlmCallResult {
         val compactionProvider = modelResolver.compactionProvider(context.sessionId) ?: provider
@@ -82,6 +158,7 @@ class LlmRequestPipeline @Inject constructor(
         var currentBaselineUsage = baselineUsage
         var compactionFailures = compactionFailureCount
         var overflowRecoveries = overflowRecoveryCount
+        var snapshotRecoveryTriedState = snapshotRecoveryTried
         var compactedMessages = currentState.messages
         var preCompactionEstimate: Int? = null
         val inputBudget = ModelContextPolicy.effectiveInputBudget(modelMetadata)
@@ -97,7 +174,8 @@ class LlmRequestPipeline @Inject constructor(
                 compactionFailures,
                 overflowRecoveries,
                 0,
-                AgentAction.LlmError(detail, "model_context_too_small")
+                AgentAction.LlmError(detail, "model_context_too_small"),
+                snapshotRecoveryTried = snapshotRecoveryTriedState
             )
         }
 
@@ -137,7 +215,8 @@ class LlmRequestPipeline @Inject constructor(
                 compactionFailures,
                 overflowRecoveries,
                 0,
-                AgentAction.LlmError(detail, "input_budget_exceeded")
+                AgentAction.LlmError(detail, "input_budget_exceeded"),
+                snapshotRecoveryTried = snapshotRecoveryTriedState
             )
         }
 
@@ -229,7 +308,8 @@ class LlmRequestPipeline @Inject constructor(
                 compactionFailures,
                 overflowRecoveries,
                 0,
-                AgentAction.LlmError(detail, "input_budget_exceeded")
+                AgentAction.LlmError(detail, "input_budget_exceeded"),
+                snapshotRecoveryTried = snapshotRecoveryTriedState
             )
         }
 
@@ -268,8 +348,6 @@ class LlmRequestPipeline @Inject constructor(
         var nextAction: AgentAction? = null
         var messageUsageForEvent: ContextTokenEstimator.TokenUsageResolution? = null
         var messageUsageStatus: String? = null
-        // 400 恢复只做一次：跨模型回传旧思考快照被上游拒绝时，剥快照重发；仍 400 就按普通错误处理，避免循环。
-        var snapshotRecoveryTried = false
 
         try {
             val supportsVision = modelResolver.supportsVision(context)
@@ -386,15 +464,18 @@ class LlmRequestPipeline @Inject constructor(
                 // 本次调用已成功，允许后续轮次再次发生超限时重新走强制压缩。
                 overflowRecoveries = 0
                 compactionFailures = 0
+                snapshotRecoveryTriedState = false
             }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             callDurationMillis = (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
+            val noPartialOutput = stream.text.isEmpty() && stream.reasoning.isEmpty()
             // 签名校验失败：按官方恢复步骤清掉报错位置及其后的 thinking 快照、落库，再重发一次。
-            if (error is ThinkingSignatureInvalidException && stream.text.isEmpty() && stream.reasoning.isEmpty()) {
+            if (!snapshotRecoveryTriedState && error is ThinkingSignatureInvalidException && noPartialOutput) {
                 val (stripped, changedIds) = stripThinkingSnapshots(currentState.messages, error.fromMessageId)
                 if (changedIds.isNotEmpty()) {
+                    snapshotRecoveryTriedState = true
                     currentState = currentState.copy(messages = stripped)
                     context.sessionId?.let { sessionId ->
                         runCatching { messagePersistenceUseCase.clearThinkingSnapshots(sessionId, changedIds) }
@@ -403,27 +484,9 @@ class LlmRequestPipeline @Inject constructor(
                     nextAction = AgentAction.InitRequest(stripped)
                 }
             }
-            // 其他 400：历史里残留的旧模型思考快照/签名跨模型回传是最常见根因
-            // （换模型、压缩、备份恢复后 signature 对不上）。全量剥快照并清库，重发一次；
-            // 新对话没有快照所以正常，这正是「同对话一直 400、新对话正常」的来源。
-            if (nextAction == null && !snapshotRecoveryTried &&
-                error !is ThinkingSignatureInvalidException &&
-                stream.text.isEmpty() && stream.reasoning.isEmpty() &&
-                isBadRequestError(error)
-            ) {
-                snapshotRecoveryTried = true
-                val (stripped, changedIds) = stripThinkingSnapshots(currentState.messages, null)
-                if (changedIds.isNotEmpty()) {
-                    currentState = currentState.copy(messages = stripped)
-                    context.sessionId?.let { sessionId ->
-                        runCatching { messagePersistenceUseCase.clearThinkingSnapshots(sessionId, changedIds) }
-                    }
-                    callError = error.message
-                    nextAction = AgentAction.InitRequest(stripped)
-                }
-            }
-            if (overflowRecoveries < MAX_OVERFLOW_RECOVERIES && stream.text.isEmpty() &&
-                stream.reasoning.isEmpty() && isContextOverflowError(error)
+            // 上下文超限恢复优先于历史结构 400 恢复（同一个 400 可能同时命中两种文案）。
+            if (nextAction == null && noPartialOutput &&
+                overflowRecoveries < MAX_OVERFLOW_RECOVERIES && isContextOverflowError(error)
             ) {
                 overflowRecoveries++
                 val recovery = runCompactor.recoverFromOverflow(
@@ -446,6 +509,23 @@ class LlmRequestPipeline @Inject constructor(
                     currentBaselineEstimate = 0
                     callError = error.message
                     nextAction = AgentAction.InitRequest(recovery.messages)
+                }
+            }
+            // 仅当错误体明确指向历史结构（thinking 签名、工具/快照结构字段）才全量剥快照并清库重发一次；
+            // 普通 400 直接报错，避免误清历史。
+            if (nextAction == null && !snapshotRecoveryTriedState && noPartialOutput &&
+                error !is ThinkingSignatureInvalidException &&
+                isHistoryStructureError(error)
+            ) {
+                val (stripped, changedIds) = stripThinkingSnapshots(currentState.messages, null)
+                if (changedIds.isNotEmpty()) {
+                    snapshotRecoveryTriedState = true
+                    currentState = currentState.copy(messages = stripped)
+                    context.sessionId?.let { sessionId ->
+                        runCatching { messagePersistenceUseCase.clearThinkingSnapshots(sessionId, changedIds) }
+                    }
+                    callError = error.message
+                    nextAction = AgentAction.InitRequest(stripped)
                 }
             }
             if (nextAction == null) {
@@ -509,7 +589,8 @@ class LlmRequestPipeline @Inject constructor(
             compactionFailures,
             overflowRecoveries,
             hookToolCalls,
-            checkNotNull(nextAction)
+            checkNotNull(nextAction),
+            snapshotRecoveryTried = snapshotRecoveryTriedState
         )
     }
 

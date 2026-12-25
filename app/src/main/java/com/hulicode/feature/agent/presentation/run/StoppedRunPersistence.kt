@@ -30,7 +30,9 @@ class StoppedRunPersistence @Inject constructor(
             role = MessageRole.TOOL,
             content = content,
             id = running.messageId,
-            toolCallId = running.messageId.removePrefix("tool_"),
+            // 重复 callId 的消息行 id 会带序号后缀，优先从占位行反查真实 toolCallId；旧行回退原格式。
+            toolCallId = messagePersistenceUseCase.toolCallIdForMessage(running.messageId)
+                ?: running.messageId.removePrefix("tool_"),
             toolName = running.toolName.ifBlank { null },
             toolArgs = running.toolArgs.ifBlank { toolArgs },
             isError = true
@@ -52,7 +54,8 @@ class StoppedRunPersistence @Inject constructor(
         permission: PendingToolPermission,
         stoppedText: String
     ) {
-        val msgId = "tool_${permission.id}"
+        val msgId = messagePersistenceUseCase.allocateToolMessageId(permission.id)
+            .ifBlank { "tool_${permission.id}" }
         messagePersistenceUseCase.persist(
             sessionId = sessionId,
             role = MessageRole.TOOL,

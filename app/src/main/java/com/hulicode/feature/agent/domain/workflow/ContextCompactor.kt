@@ -17,7 +17,9 @@ import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.repository.LlmCallRecordRepository
 import com.hulicode.feature.agent.domain.repository.MessageRepository
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
+import com.hulicode.feature.agent.domain.session.syncThinkingBlocksSnapshot
 import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
 import kotlinx.coroutines.CancellationException
@@ -678,18 +680,72 @@ class ContextCompactor @Inject constructor(
         return result
     }
 
-    /** 孤儿工具结果（配对的 assistant 已进摘要或被丢弃）转成用户文本说明，避免协议层拒绝。 */
+    /**
+     * 按 assistant 轮次一对一配对调用与结果：孤儿结果转用户文本说明，
+     * 部分缺失只裁掉未配对的那个调用（不整轮误删），并同步修剪 thinking 快照。
+     */
     private fun fixToolPairing(messages: List<AgentMessage>): List<AgentMessage> {
-        val seenCallIds = HashSet<String>()
-        val result = mutableListOf<AgentMessage>()
-        for (message in messages) {
+        data class RoundState(
+            val calls: List<ToolCall>,
+            val matched: BooleanArray = BooleanArray(calls.size),
+            val keptIndices: MutableSet<Int> = mutableSetOf()
+        )
+        val rounds = mutableMapOf<Int, RoundState>()
+        val matchedResults = mutableSetOf<Int>()
+        var currentRound: RoundState? = null
+        messages.forEachIndexed { index, message ->
             when (message) {
                 is AgentMessage.AssistantMessage -> {
-                    message.toolCalls.forEach { seenCallIds.add(it.id) }
-                    result.add(message)
+                    val state = RoundState(message.toolCalls)
+                    rounds[index] = state
+                    currentRound = state
                 }
                 is AgentMessage.ToolResultMessage -> {
-                    if (message.id in seenCallIds) {
+                    val round = currentRound ?: return@forEachIndexed
+                    val callId = message.id.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+                    val callIndex = round.calls.indices.firstOrNull { i ->
+                        !round.matched[i] && round.calls[i].id.isNotBlank() && round.calls[i].id == callId
+                    } ?: return@forEachIndexed
+                    round.matched[callIndex] = true
+                    round.keptIndices.add(callIndex)
+                    matchedResults.add(index)
+                }
+                is AgentMessage.UserMessage -> {}
+            }
+        }
+        val result = mutableListOf<AgentMessage>()
+        messages.forEachIndexed { index, message ->
+            when (message) {
+                is AgentMessage.AssistantMessage -> {
+                    val round = rounds[index]
+                    val kept = round?.keptIndices.orEmpty()
+                    when {
+                        message.toolCalls.isEmpty() -> result.add(message)
+                        kept.size == message.toolCalls.size -> result.add(message)
+                        kept.isEmpty() -> result.add(
+                            message.copy(
+                                content = message.content +
+                                    "\n[工具调用 ${message.toolCalls.joinToString { it.name }} 的结果已进入压缩摘要]",
+                                toolCalls = emptyList(),
+                                reasoning = "",
+                                signature = "",
+                                thinkingBlocksJson = ""
+                            )
+                        )
+                        else -> result.add(
+                            message.copy(
+                                toolCalls = message.toolCalls.filterIndexed { i, _ -> i in kept },
+                                thinkingBlocksJson = syncThinkingBlocksSnapshot(
+                                    message.thinkingBlocksJson,
+                                    message.toolCalls,
+                                    kept
+                                )
+                            )
+                        )
+                    }
+                }
+                is AgentMessage.ToolResultMessage -> {
+                    if (index in matchedResults) {
                         result.add(message)
                     } else {
                         result.add(
@@ -703,23 +759,7 @@ class ContextCompactor @Inject constructor(
                 is AgentMessage.UserMessage -> result.add(message)
             }
         }
-        // 没有配对结果的 toolCalls 同样会被协议层拒绝，清掉并留说明。
-        val resultIds = result.filterIsInstance<AgentMessage.ToolResultMessage>().mapTo(HashSet()) { it.id }
-        return result.map { message ->
-            if (message is AgentMessage.AssistantMessage && message.toolCalls.isNotEmpty() &&
-                message.toolCalls.none { it.id in resultIds }
-            ) {
-                message.copy(
-                    content = message.content + "\n[工具调用 ${message.toolCalls.joinToString { it.name }} 的结果已进入压缩摘要]",
-                    toolCalls = emptyList(),
-                    reasoning = "",
-                    signature = "",
-                    thinkingBlocksJson = ""
-                )
-            } else {
-                message
-            }
-        }
+        return result
     }
 
     /**

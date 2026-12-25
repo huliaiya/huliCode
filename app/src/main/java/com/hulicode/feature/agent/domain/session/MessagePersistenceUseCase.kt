@@ -7,6 +7,7 @@ import com.hulicode.feature.agent.domain.model.CONTEXT_SUMMARY_LEGACY_PREFIX
 import com.hulicode.feature.agent.domain.repository.MessageRepository
 import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.model.AgentAttachment
+import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.model.MessageRole
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,10 +16,280 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+
+private val snapshotJson = Json { ignoreUnknownKeys = true }
+
+private enum class SnapshotShape { ANTHROPIC, GEMINI_PARTS, INTERACTIONS_STEPS, RESPONSES_REASONING }
+
+private val SNAPSHOT_ANTHROPIC_TYPES = setOf("thinking", "redacted_thinking")
+private val SNAPSHOT_INTERACTION_TYPES = setOf("user_input", "model_output", "thought", "function_call", "function_result")
+private val SNAPSHOT_GEMINI_PART_KEYS = listOf("text", "thought", "thoughtSignature", "inlineData", "inline_data", "functionCall")
+
+private fun JsonObject.stringAt(key: String): String? {
+    val primitive = get(key) as? JsonPrimitive ?: return null
+    if (!primitive.isString) return null
+    return primitive.content
+}
+
+private fun classifySnapshot(root: JsonElement): SnapshotShape? {
+    if (root is JsonObject) {
+        return if (root.stringAt("type") == "reasoning") SnapshotShape.RESPONSES_REASONING else null
+    }
+    if (root !is JsonArray || root.isEmpty()) return null
+    val objects = root.map { it as? JsonObject ?: return null }
+    if (objects.any { it.containsKey("functionCall") }) return SnapshotShape.GEMINI_PARTS
+    val types = objects.map { it.stringAt("type") }
+    if (types.all { it != null && it in SNAPSHOT_ANTHROPIC_TYPES }) return SnapshotShape.ANTHROPIC
+    if (types.any { it != null && it in SNAPSHOT_INTERACTION_TYPES }) return SnapshotShape.INTERACTIONS_STEPS
+    if (types.all { it != null }) return SnapshotShape.INTERACTIONS_STEPS
+    if (objects.all { obj -> SNAPSHOT_GEMINI_PART_KEYS.any { obj.containsKey(it) } }) return SnapshotShape.GEMINI_PARTS
+    return null
+}
+
+private fun isValidAnthropicSnapshot(root: JsonArray): Boolean =
+    root.isNotEmpty() && root.all { element ->
+        val obj = element as? JsonObject ?: return@all false
+        obj.stringAt("type") in SNAPSHOT_ANTHROPIC_TYPES
+    }
+
+private fun isValidResponsesSnapshot(root: JsonObject): Boolean =
+    root.stringAt("type") == "reasoning" && !root.stringAt("encrypted_content").isNullOrBlank()
+
+private fun trimGeminiSnapshot(
+    original: String,
+    root: JsonArray,
+    originalCalls: List<ToolCall>,
+    keptCallIndices: Set<Int>
+): String {
+    val objects = root.map { it as? JsonObject ?: return "" }
+    val callPartIndices = mutableListOf<Int>()
+    val snapshotIds = mutableListOf<String>()
+    val snapshotNames = mutableListOf<String?>()
+    for ((index, obj) in objects.withIndex()) {
+        if (!obj.containsKey("functionCall")) continue
+        val call = obj["functionCall"] as? JsonObject ?: return ""
+        val fnId = call.stringAt("id")?.takeIf { it.isNotBlank() }
+        val fnName = call.stringAt("name")?.takeIf { it.isNotBlank() }
+        val effectiveId = fnId ?: fnName ?: return ""
+        callPartIndices.add(index)
+        snapshotIds.add(effectiveId)
+        snapshotNames.add(fnName)
+    }
+    if (snapshotIds.size != originalCalls.size) return ""
+    for (i in originalCalls.indices) {
+        if (snapshotIds[i] != originalCalls[i].id) return ""
+        val snapshotName = snapshotNames[i]
+        if (snapshotName != null && snapshotName != originalCalls[i].name) return ""
+    }
+    if (keptCallIndices.any { it !in originalCalls.indices }) return ""
+    if (keptCallIndices.size == originalCalls.size) return original
+    val keptPartIndices = callPartIndices.filterIndexed { callIndex, _ -> callIndex in keptCallIndices }.toSet()
+    val remaining = objects.filterIndexed { partIndex, obj ->
+        !obj.containsKey("functionCall") || partIndex in keptPartIndices
+    }
+    return if (remaining.isEmpty()) "" else JsonArray(remaining).toString()
+}
+
+private fun trimInteractionsSnapshot(
+    original: String,
+    root: JsonArray,
+    originalCalls: List<ToolCall>,
+    keptCallIndices: Set<Int>
+): String {
+    val objects = root.map { it as? JsonObject ?: return "" }
+    val callStepIndices = mutableListOf<Int>()
+    val snapshotIds = mutableListOf<String>()
+    val snapshotNames = mutableListOf<String?>()
+    for ((index, obj) in objects.withIndex()) {
+        if (obj.stringAt("type") != "function_call") continue
+        val stepId = obj.stringAt("id")?.takeIf { it.isNotBlank() }
+        val stepName = obj.stringAt("name")?.takeIf { it.isNotBlank() }
+        val effectiveId = stepId ?: stepName ?: return ""
+        callStepIndices.add(index)
+        snapshotIds.add(effectiveId)
+        snapshotNames.add(stepName)
+    }
+    if (snapshotIds.size != originalCalls.size) return ""
+    for (i in originalCalls.indices) {
+        if (snapshotIds[i] != originalCalls[i].id) return ""
+        val snapshotName = snapshotNames[i]
+        if (snapshotName != null && snapshotName != originalCalls[i].name) return ""
+    }
+    if (keptCallIndices.any { it !in originalCalls.indices }) return ""
+    if (keptCallIndices.size == originalCalls.size) return original
+    val keptStepIndices = callStepIndices.filterIndexed { callIndex, _ -> callIndex in keptCallIndices }.toSet()
+    val remaining = objects.filterIndexed { stepIndex, obj ->
+        obj.stringAt("type") != "function_call" || stepIndex in keptStepIndices
+    }
+    return if (remaining.isEmpty()) "" else JsonArray(remaining).toString()
+}
+
+/**
+ * 工具调用裁剪后同步修剪 thinking 快照中指向未配对调用的条目。
+ * 支持 Anthropic thinking/redacted_thinking、Gemini parts、Interactions steps、Responses reasoning
+ * 四种形状；形状无法识别、校验失败或无法与调用可靠对齐时整体丢弃快照（返回空串），
+ * 由调用方保留正文与思考文本。
+ */
+internal fun syncThinkingBlocksSnapshot(
+    snapshot: String,
+    originalCalls: List<ToolCall>,
+    keptCallIndices: Set<Int>
+): String {
+    if (snapshot.isBlank()) return ""
+    val root = runCatching { snapshotJson.parseToJsonElement(snapshot) }.getOrNull() ?: return ""
+    if (keptCallIndices.any { it !in originalCalls.indices }) return ""
+    return when (classifySnapshot(root)) {
+        SnapshotShape.ANTHROPIC ->
+            if (root is JsonArray && isValidAnthropicSnapshot(root)) snapshot else ""
+        SnapshotShape.RESPONSES_REASONING ->
+            if (root is JsonObject && isValidResponsesSnapshot(root)) snapshot else ""
+        SnapshotShape.GEMINI_PARTS ->
+            if (root is JsonArray) trimGeminiSnapshot(snapshot, root, originalCalls, keptCallIndices) else ""
+        SnapshotShape.INTERACTIONS_STEPS ->
+            if (root is JsonArray) trimInteractionsSnapshot(snapshot, root, originalCalls, keptCallIndices) else ""
+        null -> ""
+    }
+}
+
+internal data class HistoryToolPairing(
+    val keptAssistantCallIndices: Map<Int, Set<Int>>,
+    val matchedToolCallIds: Map<Int, String>
+)
+
+/**
+ * 按 assistant 轮次把声明调用与后续工具结果按 callId 一一配对（保序、占用不重用）。
+ * 运行中占位行不参与配对；空 ID 无法配对；同一轮重复 callId 按出现顺序逐个匹配。
+ */
+internal fun planHistoryToolPairing(
+    records: List<AgentMessageRecord>,
+    pendingMarkers: List<String>
+): HistoryToolPairing {
+    val markers = pendingMarkers.filter { it.isNotEmpty() }
+    val kept = mutableMapOf<Int, MutableSet<Int>>()
+    val matchedTools = mutableMapOf<Int, String>()
+    var currentAssistantIndex = -1
+    var currentCalls: List<ToolCall> = emptyList()
+    var matchedFlags = mutableListOf<Boolean>()
+    records.forEachIndexed { index, record ->
+        when (record.role) {
+            MessageRole.ASSISTANT -> {
+                currentAssistantIndex = index
+                currentCalls = record.toolCalls
+                matchedFlags = MutableList(currentCalls.size) { false }
+                kept[index] = mutableSetOf()
+            }
+            MessageRole.TOOL -> {
+                if (currentAssistantIndex < 0) return@forEachIndexed
+                if (markers.any { record.content.startsWith(it) }) return@forEachIndexed
+                val callId = record.toolCallId?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+                val callIndex = currentCalls.indices.firstOrNull { i ->
+                    !matchedFlags[i] && currentCalls[i].id.isNotBlank() && currentCalls[i].id == callId
+                } ?: return@forEachIndexed
+                matchedFlags[callIndex] = true
+                kept.getValue(currentAssistantIndex).add(callIndex)
+                matchedTools[index] = callId
+            }
+            else -> {}
+        }
+    }
+    return HistoryToolPairing(kept, matchedTools)
+}
+
+internal fun assembleHistoryMessages(
+    records: List<AgentMessageRecord>,
+    pendingMarkers: List<String>,
+    imagesFor: (AgentMessageRecord) -> List<AgentImage> = { emptyList() }
+): List<AgentMessage> {
+    val pairing = planHistoryToolPairing(records, pendingMarkers)
+    val result = mutableListOf<AgentMessage>()
+    records.forEachIndexed { index, e ->
+        when (e.role) {
+            MessageRole.USER -> {
+                val rawContent = if (e.isCompactionMarker) CONTEXT_COMPACTION_MARKER else e.content
+                val attachments = if (!e.isCompactionMarker) e.attachments else emptyList()
+
+                val finalContent = if (attachments.isNotEmpty()) {
+                    val attachmentText = buildString {
+                        append("附件：")
+                        attachments.forEach { att ->
+                            append('\n')
+                            append("- ")
+                            append(att.fileName)
+                            append("：")
+                            append(att.containerPath)
+                        }
+                    }
+                    if (rawContent.isBlank()) attachmentText else "${rawContent.trimEnd()}\n\n$attachmentText"
+                } else {
+                    rawContent
+                }
+
+                result.add(
+                    AgentMessage.UserMessage(
+                        id = e.id,
+                        content = finalContent,
+                        images = imagesFor(e)
+                    )
+                )
+            }
+            MessageRole.ASSISTANT -> {
+                val originalCalls = e.toolCalls
+                val keptIndices = pairing.keptAssistantCallIndices[index].orEmpty()
+                val toolCalls = if (keptIndices.size == originalCalls.size) {
+                    originalCalls
+                } else {
+                    originalCalls.filterIndexed { callIndex, _ -> callIndex in keptIndices }
+                }
+                val imageAttachments = imagesFor(e)
+                if (e.content.isNotBlank() || toolCalls.isNotEmpty() || imageAttachments.isNotEmpty()) {
+                    val previous = result.lastOrNull()
+                    if (
+                        e.isContextSummary &&
+                        !(previous is AgentMessage.UserMessage && previous.content == CONTEXT_COMPACTION_MARKER)
+                    ) {
+                        result.add(AgentMessage.UserMessage(content = CONTEXT_COMPACTION_MARKER))
+                    }
+                    result.add(
+                        AgentMessage.AssistantMessage(
+                            id = e.id,
+                            content = e.content.removePrefix(CONTEXT_SUMMARY_LEGACY_PREFIX).trimStart(),
+                            toolCalls = toolCalls,
+                            reasoning = e.reasoning ?: "",
+                            signature = e.signature ?: "",
+                            thinkingBlocksJson = syncThinkingBlocksSnapshot(
+                                e.thinkingBlocksJson ?: "",
+                                originalCalls,
+                                keptIndices
+                            ),
+                            inputTokens = e.inputTokens,
+                            images = imageAttachments
+                        )
+                    )
+                }
+            }
+            MessageRole.TOOL -> {
+                val tcId = pairing.matchedToolCallIds[index] ?: return@forEachIndexed
+                result.add(
+                    AgentMessage.ToolResultMessage(
+                        id = tcId,
+                        messageId = e.id,
+                        toolName = e.toolName ?: "unknown",
+                        result = e.content
+                    )
+                )
+            }
+        }
+    }
+    return result
+}
 
 @Singleton
 class MessagePersistenceUseCase @Inject constructor(
@@ -44,6 +315,9 @@ class MessagePersistenceUseCase @Inject constructor(
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+    /** 已分配但可能尚未落库的工具消息 ID（防止同进程内快速重复分配撞号）。 */
+    private val reservedToolMessageIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     init {
         scope.launch {
@@ -124,9 +398,15 @@ class MessagePersistenceUseCase @Inject constructor(
                 toolArgs = toolArgs?.let { capBytes(it, MAX_TOOL_ARGS_BYTES) },
                 isError = isError,
                 reasoning = reasoning?.let { sanitizeContent(it) },
-                signature = signature?.let { capBytes(it, MAX_SNAPSHOT_BYTES) },
-                thinkingBlocksJson = thinkingBlocksJson?.let { capBytes(it, MAX_SNAPSHOT_BYTES) },
-                attachmentsJson = if (attachments.isNotEmpty()) capBytes(json.encodeToString(attachments), MAX_ATTACHMENTS_BYTES) else null,
+                // 签名与 JSON 快照不允许截断：截断出的签名必然失效，截断出的 JSON 无法回放。
+                // 超出上限或无法完整解析时整体降级为 null，保留正文与思考文本。
+                signature = signature?.let { fitBytesOrNull(it, MAX_SNAPSHOT_BYTES) },
+                thinkingBlocksJson = thinkingBlocksJson?.let { boundedJsonOrNull(it, MAX_SNAPSHOT_BYTES) },
+                attachmentsJson = if (attachments.isNotEmpty()) {
+                    boundedJsonOrNull(json.encodeToString(attachments), MAX_ATTACHMENTS_BYTES)
+                } else {
+                    null
+                },
                 inputTokens = inputTokens,
                 outputTokens = outputTokens,
                 cachedInputTokens = cachedInputTokens,
@@ -190,6 +470,26 @@ class MessagePersistenceUseCase @Inject constructor(
         invalidateHistory(sessionId)
     }
 
+    /**
+     * 为一次工具调用分配全局唯一的工具消息行 id。
+     * 同一会话（乃至其他会话）重复出现相同 callId 时依次追加 _2、_3，避免 REPLACE 覆盖历史行。
+     */
+    suspend fun allocateToolMessageId(callId: String): String {
+        val base = "tool_$callId"
+        var candidate = base
+        var seq = 1
+        while (candidate in reservedToolMessageIds || messageRepository.getMessageById(candidate) != null) {
+            seq++
+            candidate = "${base}_$seq"
+        }
+        reservedToolMessageIds.add(candidate)
+        return candidate
+    }
+
+    /** 由工具消息行 id 反查其真实的 toolCallId；供中断收尾等只持有 messageId 的调用方使用。 */
+    suspend fun toolCallIdForMessage(messageId: String): String? =
+        messageRepository.getMessageById(messageId)?.toolCallId
+
     companion object {
         /**
          * 单条消息各文本字段的持久化上限（UTF-8 字节数）。远小于 SQLite CursorWindow 单窗口约 2MB
@@ -241,11 +541,21 @@ class MessagePersistenceUseCase @Inject constructor(
             return if (capped.length < stripped.length) capped + CONTENT_TRUNCATED_MARKER else capped
         }
 
+        /** 超过 UTF-8 字节上限时整体返回 null（不保存截断后的残缺 JSON / 无效签名）。 */
+        internal fun fitBytesOrNull(raw: String, maxBytes: Int): String? {
+            if (definitelyFits(raw, maxBytes)) return raw
+            return if (raw.toByteArray(Charsets.UTF_8).size <= maxBytes) raw else null
+        }
+
+        /** JSON 快照必须完整可解析且不超字节上限，否则整体降级为 null。 */
+        internal fun boundedJsonOrNull(raw: String, maxBytes: Int): String? {
+            val fitted = fitBytesOrNull(raw, maxBytes) ?: return null
+            return if (runCatching { snapshotJson.parseToJsonElement(fitted) }.isSuccess) fitted else null
+        }
+
         /**
-         * 落库前对 JSON 快照字段（toolCallsJson / thinkingBlocksJson / attachmentsJson）与
-         * 思考签名等非展示文本按 UTF-8 字节截断。截断后 JSON 不再可解析，读取方经 runCatching
-         * 降级为「无工具调用 / 无思考快照 / 无附件」，而非崩溃；不带截断标记，避免给解析方徒增无意义内容。
-         * 截断按码点边界进行，不切出半个代理对。
+         * 非 JSON 文本字段（正文 / 工具入参）按 UTF-8 字节截断到上限，按码点边界进行，
+         * 不切出半个代理对。JSON 快照不走这里，避免截出不可解析的残缺快照。
          */
         internal fun capBytes(raw: String, maxBytes: Int): String {
             if (definitelyFits(raw, maxBytes)) return raw
@@ -299,102 +609,12 @@ class MessagePersistenceUseCase @Inject constructor(
         val records = messageRepository.getMessagesBySessionOnce(sessionId)
             .filter { !it.isCompacted && !it.isContextExcluded }
             .let { orderHistoryRecords(it) }
-
-        // 第一遍：求 assistant 声明的 toolCallId 与 tool 结果 toolCallId 的交集。
-        val declaredIds = mutableSetOf<String>()
-        val resultIds = mutableSetOf<String>()
-        for (e in records) {
-            when (e.role) {
-                MessageRole.ASSISTANT -> e.toolCalls.forEach { tc -> declaredIds.add(tc.id) }
-                MessageRole.TOOL -> {
-                    // 只有真正完成的结果才计入配对；执行中占位行（完成事件未回来的孤儿）不算。
-                    if (!e.content.startsWith(pendingToolMarker) &&
-                        !e.content.startsWith(SessionUseCase.LEGACY_PENDING_TOOL_MARKER)
-                    ) {
-                        e.toolCallId?.let { resultIds.add(it) }
-                    }
-                }
-                else -> {}
-            }
+        return assembleHistoryMessages(
+            records = records,
+            pendingMarkers = listOf(pendingToolMarker, SessionUseCase.LEGACY_PENDING_TOOL_MARKER)
+        ) { e ->
+            if (e.isCompactionMarker) emptyList() else e.attachments.mapNotNull { it.toAgentImage() }
         }
-        val validIds = declaredIds intersect resultIds
-
-        // 第二遍：构建消息，过滤掉无法配对的工具调用 / 工具结果。
-        val result = mutableListOf<AgentMessage>()
-        for (e in records) {
-            when (e.role) {
-                MessageRole.USER -> {
-                    val rawContent = if (e.isCompactionMarker) CONTEXT_COMPACTION_MARKER else e.content
-                    val attachments = if (!e.isCompactionMarker) e.attachments else emptyList()
-
-                    val finalContent = if (attachments.isNotEmpty()) {
-                        val attachmentText = buildString {
-                            append("附件：")
-                            attachments.forEach { att ->
-                                append('\n')
-                                append("- ")
-                                append(att.fileName)
-                                append("：")
-                                append(att.containerPath)
-                            }
-                        }
-                        if (rawContent.isBlank()) attachmentText else "${rawContent.trimEnd()}\n\n$attachmentText"
-                    } else {
-                        rawContent
-                    }
-
-                    val images = attachments.mapNotNull { it.toAgentImage() }
-
-                    result.add(
-                        AgentMessage.UserMessage(
-                            id = e.id,
-                            content = finalContent,
-                            images = images
-                        )
-                    )
-                }
-                MessageRole.ASSISTANT -> {
-                    val toolCalls = e.toolCalls.filter { it.id in validIds }
-                    val imageAttachments = e.attachments
-                    if (e.content.isNotBlank() || toolCalls.isNotEmpty() || imageAttachments.isNotEmpty()) {
-                        val previous = result.lastOrNull()
-                        if (
-                            e.isContextSummary &&
-                            !(previous is AgentMessage.UserMessage && previous.content == CONTEXT_COMPACTION_MARKER)
-                        ) {
-                            result.add(AgentMessage.UserMessage(content = CONTEXT_COMPACTION_MARKER))
-                        }
-                        result.add(
-                            AgentMessage.AssistantMessage(
-                                id = e.id,
-                                content = e.content.removePrefix(CONTEXT_SUMMARY_LEGACY_PREFIX).trimStart(),
-                                toolCalls = toolCalls,
-                                reasoning = e.reasoning ?: "",
-                                signature = e.signature ?: "",
-                                thinkingBlocksJson = e.thinkingBlocksJson ?: "",
-                                inputTokens = e.inputTokens,
-                                // 附件里的图片按路径重建 base64（带缓存），供下一轮上下文回放。
-                                images = imageAttachments.mapNotNull { it.toAgentImage() }
-                            )
-                        )
-                    }
-                }
-                MessageRole.TOOL -> {
-                    val tcId = e.toolCallId
-                    if (tcId != null && tcId in validIds) {
-                        result.add(
-                            AgentMessage.ToolResultMessage(
-                                id = tcId,
-                                messageId = e.id,
-                                toolName = e.toolName ?: "unknown",
-                                result = e.content
-                            )
-                        )
-                    }
-                }
-            }
-        }
-        return result
     }
 
     private fun AgentAttachment.toAgentImage(): com.hulicode.feature.agent.domain.model.AgentImage? {
