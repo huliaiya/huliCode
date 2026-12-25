@@ -1,8 +1,7 @@
-name: Beta Build
+name: Release Build
 
-# push 到 main 时自动构建一个测试包：universal flavor、正式签名、与 release 同配置（R8/资源压缩），
-# 仅 applicationId 后缀 .beta（com.hulicode.beta，可与正式版同机共存）。
-# 产物上传到 Actions Artifacts（默认保留 90 天），不进 GitHub Release。
+# push 到 main 时自动构建正式版包：armsolo（arm64）release、正式签名、正式 applicationId。
+# 产物上传到 Actions Artifacts（默认保留 90 天），不进 GitHub Release；打 tag 发版走 android-release.yml。 
 # 打 v* tag 的正式发版走 android-release.yml；合入前门禁走 ci.yml。
 on:
   push:
@@ -17,14 +16,14 @@ on:
   # 允许在 Actions 页面手动触发，便于验证链路。
   workflow_dispatch:
 
-# 同分支新提交到来时取消正在跑的旧 beta 构建，省额度。
+# 同分支新提交到来时取消正在跑的旧正式版构建，省额度。
 concurrency:
-  group: beta-${{ github.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build Beta APK
+    name: Build Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -46,8 +45,8 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      # beta 用正式签名：从 Secret 还原 keystore 到 app/hulicode.jks，并生成 keystore.properties，
-      # 与 android-release.yml 完全一致；缺任一步 beta 包会变成 unsigned。
+      # 正式包用正式签名：从 Secret 还原 keystore 到 app/hulicode.jks，并生成 keystore.properties，
+      # 与 android-release.yml 完全一致；缺任一步正式包会变成 unsigned。
       - name: Restore release keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.HULICODE_KEYSTORE_BASE64 }}
@@ -72,34 +71,32 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      # 构建 universal beta（arm64-v8a + x86_64，含两套容器镜像的通用包）。
+      # 构建 armsolo release 正式版（仅 arm64-v8a，与 android-release.yml 发版包一致）。
       # --stacktrace：失败时输出完整调用栈，便于定位 OOM/内存类根因。
-      - name: Build universal beta APK
-        run: ./gradlew :app:assembleUniversalBeta --stacktrace
+      - name: Build arm64 release APK
+        run: ./gradlew :app:assembleArmsoloRelease --stacktrace
 
-      # 产物重命名为 hulicode-universal-beta-<sha7>.apk，短 sha 便于区分每次构建。
-      # 同时带上 R8 混淆映射（mapping.txt），供 beta 崩溃报告反混淆。
+      # 产物重命名为 hulicode-arm64-release-<sha7>.apk，短 sha 便于区分每次构建。
+      # 同时带上 R8 混淆映射（mapping.txt），供崩溃报告反混淆。
       - name: Rename APK & collect mapping
         run: |
           set -e
           mkdir -p dist
           sha7="${GITHUB_SHA::7}"
-          cp "app/build/outputs/apk/universal/beta/app-universal-beta.apk" \
-             "dist/hulicode-universal-beta-${sha7}.apk"
-          # AGP 8.x 的 mapping 输出目录是 variant 驼峰名（flavor + BuildType），
-          # 即 outputs/mapping/universalBeta/，不是 outputs/mapping/universal/beta/。
-          if [[ -f "app/build/outputs/mapping/universalBeta/mapping.txt" ]]; then
-            cp "app/build/outputs/mapping/universalBeta/mapping.txt" \
-               "dist/hulicode-universal-beta-${sha7}-mapping.txt"
+          cp "app/build/outputs/apk/armsolo/release/app-armsolo-release.apk" \
+             "dist/hulicode-arm64-release-${sha7}.apk"
+          if [[ -f "app/build/outputs/mapping/armsoloRelease/mapping.txt" ]]; then
+            cp "app/build/outputs/mapping/armsoloRelease/mapping.txt" \
+               "dist/hulicode-arm64-release-${sha7}-mapping.txt"
           fi
           ls -lh dist/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: hulicode-beta-${{ github.sha }}
+          name: hulicode-release-${{ github.sha }}
           # Artifacts 默认保留 90 天，无需显式配置。
           path: |
-            dist/hulicode-universal-beta-*.apk
-            dist/hulicode-universal-beta-*-mapping.txt
+            dist/hulicode-arm64-release-*.apk
+            dist/hulicode-arm64-release-*-mapping.txt
           if-no-files-found: error
