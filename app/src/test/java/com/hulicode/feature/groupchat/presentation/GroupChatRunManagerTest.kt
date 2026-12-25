@@ -149,10 +149,12 @@ class GroupChatRunManagerTest {
     @Test
     fun `进群介绍生成成功后回填占位消息`() = runBlocking {
         val manager = newManager()
+        val group = GroupChat(id = "g1", name = "测试群")
         every { engine.runAgent(any(), any(), any(), any(), any()) } returns flow {
             emit(GroupAgentRunEvent.Delta("hi", ""))
             emit(GroupAgentRunEvent.Finished("hi there", ""))
         }
+        manager.generateJoinIntro(group, agent)
         val placeholderSlot = slot<GroupChatMessage>()
         coVerify(timeout = 5_000) { repository.appendMessage(capture(placeholderSlot)) }
         coVerify(timeout = 5_000) {
@@ -163,9 +165,11 @@ class GroupChatRunManagerTest {
     @Test
     fun `进群介绍生成失败时回退固定模板`() = runBlocking {
         val manager = newManager()
+        val group = GroupChat(id = "g1", name = "测试群")
         every { engine.runAgent(any(), any(), any(), any(), any()) } returns flow {
             emit(GroupAgentRunEvent.Failed("model down"))
         }
+        manager.generateJoinIntro(group, agent)
         val placeholderSlot = slot<GroupChatMessage>()
         coVerify(timeout = 5_000) { repository.appendMessage(capture(placeholderSlot)) }
         coVerify(timeout = 5_000) {
