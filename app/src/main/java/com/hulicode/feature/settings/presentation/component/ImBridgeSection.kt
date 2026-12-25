@@ -78,9 +78,11 @@ import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Trash
 import compose.icons.feathericons.LogOut
 import compose.icons.feathericons.Edit
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.Color
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ImBridgeSection() {
     val viewModel: ImBridgeViewModel = hiltViewModel()
