@@ -270,7 +270,7 @@ enum class SubAgentCardStatus { RUNNING, COMPLETED, FAILED, STOPPED }
  * 仅存内存：进程重启后历史消息里的卡片回退为静态展示（agent、任务、档位与模型仍能从工具结果解析），
  * 不会显示一个假的「运行中」。
  *
- * @property excerpt 完成时的结果摘要，与完成通知里的是同一份（[com.hulicode.feature.agent.domain.subagent.SubAgentDigester] 产出）。
+ * @property excerpt 运行中的实时输出片段，或完成时的结果摘要（与完成通知里的是同一份，[com.hulicode.feature.agent.domain.subagent.SubAgentDigester] 产出）。
  * @property changedFiles 子代理改过的文件，卡片上以 chips 展示。
  * @property elapsedMs 从派发到结束的耗时；运行中为 null。
  */

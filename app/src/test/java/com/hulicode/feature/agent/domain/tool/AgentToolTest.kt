@@ -79,6 +79,7 @@ class AgentToolTest {
             chatSessionRepository = mockk(relaxed = true),
             messageRepository = mockk(relaxed = true),
             eventBus = mockk(relaxed = true),
+            runStateStore = mockk(relaxed = true),
             agentDefinitionRepository = mockk(relaxed = true),
             aiProviderRepository = mockk(relaxed = true),
             subagentTierSettings = mockk(relaxed = true),

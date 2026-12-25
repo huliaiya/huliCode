@@ -184,8 +184,8 @@ internal fun parseSubAgentDispatch(argsJson: String?, content: String?): ParsedS
  * 子代理派发卡片（结构对标网络搜索结果卡片）：
  *
  * 顶部概览 Summary 展示图标、标题、数量统计与「已派发」状态药丸；
- * 下方平铺各子代理任务卡片项（01, 02...），仅展示发出时的状态（代理名称、模型/档位、指令描述与告警），
- * 点击任意子任务项直接进入对应子会话。
+ * 下方平铺各子代理任务卡片项（01, 02...），展示代理名称、模型/档位、指令描述与告警，
+ * 运行中随实时状态刷新状态药丸与最新输出片段；点击任意子任务项直接进入对应子会话。
  */
 @Composable
 internal fun SubAgentDispatchCard(dispatch: ParsedSubAgentDispatch) {

@@ -7,12 +7,17 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import com.hulicode.feature.agent.domain.model.AgentContext
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
+import com.hulicode.feature.agent.domain.session.AgentRunSnapshot
+import com.hulicode.feature.agent.domain.session.AgentRunStateStore
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.subagent.AgentDefinition
 import com.hulicode.feature.agent.domain.subagent.AgentDefinitionRepository
 import com.hulicode.feature.agent.domain.subagent.SubAgentEvent
 import com.hulicode.feature.agent.domain.subagent.SubAgentEventBus
 import com.hulicode.feature.agent.domain.subagent.SubAgentEventType
+import com.hulicode.feature.agent.domain.subagent.SubAgentOutputPreview
+import com.hulicode.feature.agent.domain.subagent.SubAgentRunState
+import com.hulicode.feature.agent.domain.subagent.SubAgentRunStateResolver
 import com.hulicode.feature.agent.domain.subagent.ResolvedSubagentModel
 import com.hulicode.feature.agent.domain.subagent.SubagentModelFallback
 import com.hulicode.feature.agent.domain.subagent.SubagentModelResolver
@@ -51,10 +56,10 @@ import javax.inject.Inject
  * - `create`（默认）：创建一个子代理会话并让 AI 替用户向其发消息，子代理自动开始回复。
  * - `send`：向指定子代理发送一条消息（可反复发送）。运行中的子代理会在下一批工具结果里搭车收到，
  *   已完成的子代理会被重新唤醒；消息按发送顺序送达。
- * - `read`：读取指定子代理的最后输出（最后一条助手回复）。
+ * - `read`：读取指定子代理的状态与当前输出（运行中即可读取实时产出的内容与正在执行的工具）。
  * - `stop`：停止指定子代理的执行（取消其 AI 任务）。
  * - `del`：删除指定子代理会话及其全部消息。
- * - `list`：列出当前会话的全部子代理及其状态。
+ * - `list`：列出当前会话的全部子代理及其状态与最近输出片段。
  *
  * 每个父会话各自允许一定数量的运行中子代理（create 时检查上限，默认 20 个，
  * 可在偏好设置调整）。子代理不能嵌套创建子代理（其工具集中不含 `task`）。
@@ -67,6 +72,7 @@ class TaskTool @Inject constructor(
     private val chatSessionRepository: ChatSessionRepository,
     private val messageRepository: MessageRepository,
     private val eventBus: SubAgentEventBus,
+    private val runStateStore: AgentRunStateStore,
     private val agentDefinitionRepository: AgentDefinitionRepository,
     private val aiProviderRepository: AIProviderRepository,
     private val subagentTierSettings: SubagentTierSettingsRepository,
@@ -80,6 +86,10 @@ class TaskTool @Inject constructor(
         const val TASK_DESCRIPTION_MAX = 30
         /** 未指定 agent 时子会话记录的类型标识。 */
         const val DEFAULT_SUBAGENT_TYPE = "subagent"
+        /** list 中每个子代理输出片段的最大字符数。 */
+        const val LIST_OUTPUT_PREVIEW_CHARS = 300
+        /** list 查找最后一条助手输出时读取的最近消息条数。 */
+        const val LIST_RECENT_MESSAGE_LIMIT = 20
     }
 
     override val name = "task"
@@ -94,7 +104,7 @@ class TaskTool @Inject constructor(
         }
     }
 
-    override val description = "管理子代理：创建、发消息、读取结果、停止、删除、列出。大型项目、跨模块/多文件改动或耗时较长的任务应主动用 tasks 数组一次派发多个子代理并行分工，不要全部由主代理串行完成。子代理拥有独立上下文，按所选代理的工具集工作，不能嵌套创建子代理；并发名额按派发它的会话隔离，每个会话默认最多同时运行 20 个（可在「设置 → 子代理设置」调整）。任务完成后会通知主会话，无需轮询；运行中也可能主动发消息。用 send 可追加指令或继续追问已完成的子代理。创建时可用 tier 按任务难度选择模型档位（light 只读探索与机械活 / standard 单文件修改与常规修复 / strong 跨模块重构与疑难排查）；档位是否可用取决于用户在「设置 → 子代理设置」里的配置，未配置时按继承处理。通知的 status 为 completed / error / stopped；error 附原生 error_code，用 send 重新唤起续跑后 run 递增。"
+    override val description = "管理子代理：创建、发消息、读取结果、停止、删除、列出。大型项目、跨模块/多文件改动或耗时较长的任务应主动用 tasks 数组一次派发多个子代理并行分工，不要全部由主代理串行完成。子代理拥有独立上下文，按所选代理的工具集工作，不能嵌套创建子代理；并发名额按派发它的会话隔离，每个会话默认最多同时运行 20 个（可在「设置 → 子代理设置」调整）。任务完成后会通知主会话，无需轮询；运行中需要查看进度时可用 task(action=\"read\", id=...) 读取当前状态与已产出内容，用 task(action=\"list\") 查看全部子代理的状态与最近输出片段。运行中也可能主动发消息。用 send 可追加指令或继续追问已完成的子代理。创建时可用 tier 按任务难度选择模型档位（light 只读探索与机械活 / standard 单文件修改与常规修复 / strong 跨模块重构与疑难排查）；档位是否可用取决于用户在「设置 → 子代理设置」里的配置，未配置时按继承处理。通知的 status 为 completed / error / stopped；error 附原生 error_code，用 send 重新唤起续跑后 run 递增。"
 
     /** tasks 数组中单个任务项的 JSON Schema */
     private val taskItemSchema: Map<String, Any> = mapOf(
@@ -125,7 +135,7 @@ class TaskTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作类型：create（默认，创建子代理并执行任务）/ send（向子代理发一条消息，可反复发送）/ read（读取子代理的最后输出）/ stop（停止子代理的执行）/ del（删除子代理会话及其消息）/ list（列出当前会话的全部子代理）",
+            description = "操作类型：create（默认，创建子代理并执行任务）/ send（向子代理发一条消息，可反复发送）/ read（读取子代理的状态与当前输出，运行中即可读取）/ stop（停止子代理的执行）/ del（删除子代理会话及其消息）/ list（列出当前会话的全部子代理及其状态与最近输出）",
             required = false
         ),
         "id" to ToolParameter(
@@ -520,7 +530,7 @@ class TaskTool @Inject constructor(
         )
     }
 
-    /** 读取指定子代理的最后输出。 */
+    /** 读取指定子代理的状态与当前输出（运行中即可读取已产出的实时内容）。 */
     private suspend fun readSubagent(args: Map<String, JsonElement>, context: AgentContext): ToolResult {
         val subSessionId = (args["id"] as? JsonPrimitive)?.contentOrNull?.trim()
         if (subSessionId.isNullOrBlank()) {
@@ -532,6 +542,12 @@ class TaskTool @Inject constructor(
             return ToolResult.Error("只能读取当前会话派生的子代理", "NOT_YOUR_SUBAGENT")
         }
 
+        val snapshot = runStateStore.snapshot(subSessionId)
+        val state = resolveRunState(subSessionId, snapshot)
+        val live = if (state == SubAgentRunState.RUNNING) runStateStore.liveSnapshot(subSessionId) else null
+        val liveText = SubAgentOutputPreview.tail(live?.content, SubAgentOutputPreview.LIVE_OUTPUT_MAX_CHARS)
+        val currentTool = if (state == SubAgentRunState.RUNNING) SubAgentOutputPreview.activeTool(live) else null
+
         val messages = messageRepository.getMessagesBySessionOnce(subSessionId)
         // 取最后一条有内容的助手回复（跳过 reasoning-only 的中间消息）
         val lastAssistant = messages.lastOrNull {
@@ -539,6 +555,7 @@ class TaskTool @Inject constructor(
         }
         val fallback = messages.lastOrNull { it.role == MessageRole.USER }
         val content = when {
+            liveText != null -> liveText
             lastAssistant != null -> lastAssistant.content
             fallback != null -> "（子代理尚未回复）请求内容：${fallback.content.take(500)}"
             else -> "（子代理会话为空）"
@@ -548,8 +565,13 @@ class TaskTool @Inject constructor(
             buildJsonObject {
                 put("id", subSessionId)
                 put("title", sub.title)
+                put("state", state.wireValue)
                 put("updatedAt", last)
                 put("lastOutput", content)
+                currentTool?.let { put("currentTool", it) }
+                if (state == SubAgentRunState.FAILED) {
+                    snapshot?.error?.takeIf { it.isNotBlank() }?.let { put("error", it) }
+                }
             }
         )
     }
@@ -615,21 +637,37 @@ class TaskTool @Inject constructor(
         )
     }
 
-    /** 列出当前会话的全部子代理。 */
+    /** 列出当前会话的全部子代理及其状态与最近输出片段。 */
     private suspend fun listSubagents(context: AgentContext): ToolResult {
         val parentSessionId = context.sessionId ?: return ToolResult.Error("缺少会话上下文", "NO_SESSION")
         val subs = chatSessionRepository.getSubSessionsByParentOnce(parentSessionId)
-        val activeIds = eventBus.activeSubSessionIds.value
         val maxRunning = generalSettingsRepository.subagentMaxRunning()
 
+        var runningCount = 0
         val jsonArray = buildJsonArray {
             subs.forEach { sub ->
+                val snapshot = runStateStore.snapshot(sub.id)
+                val state = resolveRunState(sub.id, snapshot)
+                if (state == SubAgentRunState.RUNNING) runningCount++
+                val live = if (state == SubAgentRunState.RUNNING) runStateStore.liveSnapshot(sub.id) else null
+                val preview = SubAgentOutputPreview.tail(live?.content, LIST_OUTPUT_PREVIEW_CHARS)
+                    ?: lastAssistantPreview(sub.id)
+                val currentTool = if (state == SubAgentRunState.RUNNING) {
+                    SubAgentOutputPreview.activeTool(live)
+                } else {
+                    null
+                }
                 addJsonObject {
                     put("id", sub.id)
                     put("title", sub.title)
-                    put("state", if (sub.id in activeIds) "running" else "completed")
+                    put("state", state.wireValue)
                     put("createdAt", sub.createdAt)
                     put("updatedAt", sub.updatedAt)
+                    preview?.let { put("lastOutput", it) }
+                    currentTool?.let { put("currentTool", it) }
+                    if (state == SubAgentRunState.FAILED) {
+                        snapshot?.error?.takeIf { it.isNotBlank() }?.let { put("error", it) }
+                    }
                 }
             }
         }
@@ -638,9 +676,32 @@ class TaskTool @Inject constructor(
             buildJsonObject {
                 put("subagents", jsonArray)
                 put("count", subs.size)
-                put("runningCount", subs.count { it.id in activeIds })
+                put("runningCount", runningCount)
                 put("maxRunning", maxRunning)
             }
         )
+    }
+
+    private fun resolveRunState(subSessionId: String, snapshot: AgentRunSnapshot?): SubAgentRunState =
+        SubAgentRunStateResolver.resolve(
+            active = subSessionId in eventBus.activeSubSessionIds.value,
+            snapshot = snapshot,
+            terminalEventState = eventBus.terminalStates.value[subSessionId]
+        )
+
+    /** 最近一条助手正文的尾部片段；只读最近若干条，避免为列表把长会话整段读出来。 */
+    private suspend fun lastAssistantPreview(subSessionId: String): String? {
+        val recent = runCatching {
+            messageRepository.getMessagesPageDescending(
+                subSessionId, null, null, LIST_RECENT_MESSAGE_LIMIT
+            )
+        }.getOrDefault(emptyList())
+        val text = recent.firstOrNull {
+            it.role == MessageRole.ASSISTANT &&
+                it.content.isNotBlank() &&
+                !it.isContextSummary &&
+                !it.isCompactionMarker
+        }?.content
+        return SubAgentOutputPreview.tail(text, LIST_OUTPUT_PREVIEW_CHARS)
     }
 }
