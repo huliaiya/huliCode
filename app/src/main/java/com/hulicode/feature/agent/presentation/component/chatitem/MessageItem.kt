@@ -58,6 +58,8 @@ internal fun MessageItem(state: MessageItemState) {
     }
     AgentMessageItem(
         message = message,
+        skillSessionId = host.currentSessionId.takeIf { host.displayExternalSession == null },
+        skillActive = message.id in host.activeSkillMessageIds,
         displayText = displayText,
         showActions = message.id in host.actionableMessageIds,
         liveOutput = live,

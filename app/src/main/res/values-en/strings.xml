@@ -161,6 +161,8 @@
     <string name="settings_sftp_channel_limit_desc">Concurrent file-transfer channels in remote mode; opened on demand, reclaimed after 30s idle</string>
     <string name="settings_sftp_channel_limit_value">%1$d</string>
     <string name="settings_sftp_channel_limit_input_hint">Range 1-20, default 3</string>
+    <string name="settings_sandbox_keepalive">InstaBox sandbox keepalive</string>
+    <string name="settings_sandbox_keepalive_desc">Applies only to InstaBox hosts; toggle anytime without affecting the connection</string>
     <string name="settings_general_input">Input</string>
     <string name="settings_run_message_delivery">Messages while AI is running</string>
     <string name="settings_run_message_delivery_desc">How messages sent while AI is running are handled</string>
@@ -568,6 +570,9 @@
     <string name="provider_preset_loading">Loading presets…</string>
     <string name="provider_preset_empty">No matching presets</string>
     <string name="provider_register_now">Get Key</string>
+    <string name="provider_vendor_preset">Vendor preset</string>
+    <string name="provider_vendor_preset_select_title">Choose vendor preset</string>
+    <string name="provider_vendor_preset_custom">Custom</string>
     <string name="settings_keepalive_title">Background keepalive</string>
     <string name="settings_keepalive_subtitle">Foreground notification prevents background kill</string>
     <string name="settings_screen_on_title">Keep screen on</string>
@@ -978,6 +983,37 @@
     <string name="backup_restore_workspaces_select_all">Select all</string>
     <string name="backup_restore_workspaces_files">%1$d files</string>
     <string name="backup_restore_workspaces_confirm">Restore</string>
+
+    <!-- Sessions-only export/import -->
+    <string name="backup_sessions_export_title">Export all sessions</string>
+    <string name="backup_sessions_export_subtitle">Export chat sessions, messages and todos only; optional password encryption</string>
+    <string name="backup_sessions_export_password_hint">The session package contains sessions, messages and todos only; leave empty for no encryption, or set a password (AES-GCM)</string>
+    <string name="backup_sessions_exported">Session package exported</string>
+    <string name="backup_sessions_import_title">Import session package</string>
+    <string name="backup_sessions_import_subtitle">Import chat sessions from a session package into the current workspace</string>
+    <string name="backup_sessions_import_btn">Import</string>
+    <string name="backup_session_import_confirm_title">Confirm session import</string>
+    <string name="backup_session_import_target_workspace">Target workspace: %1$s</string>
+    <string name="backup_session_import_target_path">Path: %1$s</string>
+    <string name="backup_session_import_target_instance">Instance: %1$s</string>
+    <string name="backup_session_import_pkg_sessions">Sessions in package: %1$d</string>
+    <string name="backup_session_import_pkg_messages">Messages in package: %1$d</string>
+    <string name="backup_session_import_pkg_todos">Todos in package: %1$d</string>
+    <string name="backup_session_import_scope_hint">Group chats and plugin external sessions are not migrated; settings, plugins and workspace files are not copied. Importing the same package into the same container again skips already-imported sessions (first import wins).</string>
+    <string name="backup_session_import_confirm">Import into current workspace</string>
+    <string name="backup_session_import_done_title">Session import finished</string>
+    <string name="backup_session_import_summary_header">Imported session data:</string>
+    <string name="backup_session_stat_sessions">· Chat sessions: %1$d</string>
+    <string name="backup_session_stat_sessions_skipped">· Duplicate sessions skipped: %1$d</string>
+    <string name="backup_session_stat_orphans_filtered">· Orphan sessions filtered: %1$d</string>
+    <string name="backup_session_stat_messages">· Chat messages: %1$d</string>
+    <string name="backup_session_stat_todos">· Todo items: %1$d</string>
+    <string name="backup_session_import_attachment_hint">Attachments are not migrated with the session package; local attachment paths have been cleared</string>
+    <string name="backup_session_import_target_unavailable">No available workspace, or the execution environment is not initialized yet. Cannot import sessions.</string>
+    <string name="backup_session_import_target_changed">The import target changed (workspace or execution instance switched). Please start the import again.</string>
+    <string name="backup_session_package_invalid">Not a valid HuliCode session package</string>
+    <string name="backup_session_package_legacy">Session packages do not support the legacy snapshot format. Please export again with a newer version.</string>
+    <string name="backup_session_import_empty">The session package contains no sessions</string>
 
     <!-- Backup ViewModel -->
     <string name="backup_export_failed">Export failed</string>
@@ -2977,6 +3013,13 @@
     <string name="goal_resume_or_clear_hint">\nRun `/goal resume` to continue or `/goal clear` to clear the goal.</string>
     <string name="goal_budget_exhausted_notice">The autonomous goal loop reached its budget limit (turn limit %1$d / token budget %2$d) and has stopped.</string>
     <string name="chat_skill_unavailable_in_workspace">Skill “%1$s” is not available in the workspace bound to this session and was not run.</string>
+    <string name="chat_skill_already_enabled">Skill “%1$s” is already active; this tap was only a reminder and nothing was re-injected.</string>
+    <string name="chat_skill_updated">Skill “%1$s” changed on disk; the new version applies from this turn.</string>
+    <string name="chat_skill_removed">Skill “%1$s” removed; upcoming requests no longer carry it.</string>
+    <string name="chat_skill_remove_failed">Failed to remove skill “%1$s”; please try again.</string>
+    <string name="chat_skill_no_description">This skill has no description.</string>
+    <string name="chat_skill_remove">Remove skill %1$s</string>
+    <string name="chat_context_breakdown">Context: system %1$s · skills %2$s · conversation %3$s</string>
     <string name="chat_main_session_title">Main session</string>
     <string name="chat_subagent_deleted_detail">The user deleted this subagent session, so the task is unfinished and its conversation history can no longer be read.</string>
     <string name="chat_subagent_stopped_detail">The user stopped this subagent manually from the UI, so the task is unfinished.</string>

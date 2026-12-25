@@ -22,6 +22,8 @@ import com.hulicode.core.ui.MarkdownRenderCache
 import com.hulicode.feature.agent.domain.model.AgentUIMessage
 import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.agent.domain.model.UserMessageAnchor
+import com.hulicode.feature.agent.domain.prompt.SessionSkills
+import com.hulicode.feature.agent.domain.prompt.SkillEvent
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.ChatMessagesState
 import com.hulicode.feature.agent.presentation.KeySwitchState
@@ -117,6 +119,7 @@ internal class ChatMessageMetaState(
     val taskDurations: Map<String, Long>,
     val turnUsages: Map<String, TurnUsage>,
     val actionableMessageIds: Set<String>,
+    val activeSkillMessageIds: Set<String>,
     val entryDelays: Map<String, Long>
 )
 
@@ -147,6 +150,11 @@ internal class ChatNavigationState(
     val currentIndex: Int
 )
 
+@Composable
+private fun rememberVisibleMessages(messages: List<AgentUIMessage>) = remember(messages) {
+    messages.filterNot { it.role == MessageRole.TOOL && it.toolName == SkillEvent.MARKER }
+}
+
 /** 按展开覆盖与轮次 key 构建渲染项；长会话超过阈值后改在后台线程重建。 */
 @Composable
 internal fun rememberChatRenderItems(
@@ -165,22 +173,23 @@ internal fun rememberChatRenderItems(
         currentSessionId?.let { expansion.turnMessageKeys.getOrPut(it) { mutableMapOf() } }
             ?: mutableMapOf()
     }
-    val stableTurnKeys = remember(messages, currentSessionId, messagesReady) {
+    val visible = rememberVisibleMessages(messages)
+    val stableTurnKeys = remember(visible, currentSessionId, messagesReady) {
         if (messagesReady) {
-            reconcileTurnKeys(messages, turnKeyHistory, currentSessionId)
+            reconcileTurnKeys(visible, turnKeyHistory, currentSessionId)
         } else {
             emptyMap()
         }
     }
     SideEffect { turnKeyHistory.putAll(stableTurnKeys) }
-    val activeTurnKey = if (isBusy) messages.lastOrNull()?.let { stableTurnKeys[it.id] } else null
+    val activeTurnKey = if (isBusy) visible.lastOrNull()?.let { stableTurnKeys[it.id] } else null
     // 长会话里重建整张列表要遍历全部消息（拆轮、分组、拆块），在主线程上做会卡住每次落库与补载历史。
     // 超过阈值后改在后台算，算完前继续显示上一版（LazyColumn 与它的条数一直自洽）；
     // 切换会话后的首版仍同步算，避免短暂显示上一个会话的内容。
     val chatItemsKey = remember(messages, toolOverrides, turnOverrides, activeTurnKey, currentSessionId, stableTurnKeys) { Any() }
     val buildItems = {
         flattenChatProcesses(buildChatItems(
-            messages = messages,
+            messages = visible,
             groupOverrides = toolOverrides,
             turnOverrides = turnOverrides,
             activeTurnKey = activeTurnKey,
@@ -211,20 +220,28 @@ internal fun rememberChatMessageMeta(
 ): ChatMessageMetaState {
     // 工具卡片入场调度：只排本次浏览期间新追加到尾部的 TOOL 消息，逐个错开淡入。
     // 换会话时调度器重建，新会话的存量消息不入场。
+    val visible = rememberVisibleMessages(messages)
+    val activeSkills = remember(messages) {
+        val events = messages.mapNotNull {
+            if (it.toolName != SkillEvent.MARKER || it.role == MessageRole.ASSISTANT) null
+            else SkillEvent(it.content, it.toolArgs, it.id)
+        }
+        SessionSkills.active(events).values.mapTo(mutableSetOf()) { it.id }
+    }
     val entryScheduler = remember(currentSessionId) { MessageEntryScheduler() }
-    val entryDelays = remember(messages, entryScheduler) { entryScheduler.schedule(messages) }
+    val entryDelays = remember(visible, entryScheduler) { entryScheduler.schedule(visible) }
     // 每轮任务的总耗时（用户发送 → 本轮 AI 收工）与 token 合计，都只挂在轮末助手气泡下方
     val taskDurations = remember(messages, isBusy) {
-        computeTaskDurations(messages, lastTurnFinished = !isBusy)
+        computeTaskDurations(visible, lastTurnFinished = !isBusy)
     }
     val turnUsages = remember(messages, isBusy) {
-        computeTurnUsage(messages, lastTurnFinished = !isBusy)
+        computeTurnUsage(visible, lastTurnFinished = !isBusy)
     }
     // 方案 A：每轮正常收尾的最终回复（包括历史所有轮次的回复）均挂操作行（复制/更多），
     // 彻底解决依赖内存集合导致重启 App 后历史消息丢失操作按钮的 Bug。
     // 仅在最新一轮正在生成（isBusy == true）时暂不挂出，避免生成中途按钮乱跳。
     val actionableMessageIds = remember(messages, isBusy) {
-        val (leading, turns) = splitChatTurns(messages)
+        val (leading, turns) = splitChatTurns(visible)
         val ids = mutableSetOf<String>()
         leading.filter { it.rendersActionRow() }.forEach { ids += it.id }
         for (i in turns.indices) {
@@ -245,6 +262,7 @@ internal fun rememberChatMessageMeta(
         taskDurations = taskDurations,
         turnUsages = turnUsages,
         actionableMessageIds = actionableMessageIds,
+        activeSkillMessageIds = activeSkills,
         entryDelays = entryDelays
     )
 }

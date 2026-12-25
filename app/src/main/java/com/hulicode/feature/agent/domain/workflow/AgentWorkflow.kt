@@ -154,7 +154,12 @@ sealed class AgentEvent {
     /** 上下文压缩流程已结束（成功或失败）。仅用于 UI 实时展示，不落库。 */
     object CompactionFinished : AgentEvent()
 
-    data class ContextUsage(val inputTokens: Int, val inputBudget: Int, val estimated: Boolean) : AgentEvent()
+    data class ContextUsage(
+        val inputTokens: Int,
+        val inputBudget: Int,
+        val estimated: Boolean,
+        val breakdown: ContextTokenEstimator.Breakdown? = null
+    ) : AgentEvent()
     data class WorkflowStateChanged(val state: String?) : AgentEvent()
     data class TransientInstruction(val messageId: String, val text: String) : AgentEvent()
 

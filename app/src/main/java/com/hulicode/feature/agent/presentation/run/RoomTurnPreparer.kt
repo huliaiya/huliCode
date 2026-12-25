@@ -5,6 +5,7 @@ import com.hulicode.feature.agent.domain.checkpoint.CheckpointManager
 import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.domain.notification.AgentNotificationCenter
+import com.hulicode.feature.agent.domain.prompt.SkillEvent
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.workflow.AgentWorkflowRegistry
@@ -67,7 +68,8 @@ class RoomTurnPreparer @Inject constructor(
         isAutoTrigger: Boolean,
         persistUserMessage: Boolean,
         skipTitleUpdate: Boolean,
-        notificationSeqs: List<Long>
+        notificationSeqs: List<Long>,
+        skillHash: String? = null
     ): RoomTurnSetup {
         val historyStartedNs = System.nanoTime()
         FileLogger.memoryCheckpoint(
@@ -91,7 +93,8 @@ class RoomTurnPreparer @Inject constructor(
         } else if (!isAutoTrigger) {
             if (notificationSeqs.isEmpty()) {
                 messagePersistenceUseCase.persist(
-                    sessionId, MessageRole.USER, request, id = userMsgId, attachments = inputAttachments
+                    sessionId, MessageRole.USER, request, id = userMsgId, attachments = inputAttachments,
+                    toolName = skillHash?.let { SkillEvent.MARKER }, toolArgs = skillHash
                 )
             } else {
                 withContext(NonCancellable) {

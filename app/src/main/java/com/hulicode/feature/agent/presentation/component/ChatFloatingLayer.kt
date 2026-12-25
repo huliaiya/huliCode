@@ -6,6 +6,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -14,7 +17,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import com.hulicode.R
+import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.formatTokenCount
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.EnqueueAgentRequestResult
@@ -99,6 +105,19 @@ internal fun ChatFloatingLayer(
             if (contextLimit > 0) {
                 (contextUsage?.inputTokens ?: state.session.lastInputTokens).toFloat() / contextLimit
             } else 0f
+        }
+        contextUsage?.breakdown?.takeIf { it.total > 0 }?.let { parts ->
+            fun share(count: Int) = "${formatTokenCount(count.toLong())} (${(1000L * count / parts.total) / 10.0}%)"
+            Text(
+                text = stringResource(
+                    R.string.chat_context_breakdown,
+                    share(parts.system), share(parts.skills), share(parts.conversation)
+                ),
+                modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = floatingPanelAlpha }
+                    .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
         val refreshDashboard: (String) -> Unit = { reason ->
             activeProvider?.let { provider ->

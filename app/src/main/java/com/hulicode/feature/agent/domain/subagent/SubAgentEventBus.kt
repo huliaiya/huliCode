@@ -56,6 +56,7 @@ data class SubAgentEvent(
  *
  * 同时按父会话维护活跃子代理数量与预留名额，供 TaskTool 检查并发上限：
  * 每个会话各自一份名额，互不占用；具体上限由调用方按用户偏好传入。
+ * 并记录每个子代理最近一次终态（[terminalStates]），供主对话侧只读查询随时分辨运行中/已完成/失败/已停止。
  * 活跃集合与计数都在 [slotLock] 内更新：同一批工具并行执行时多个 task(create)
  * 会并发触达这里，读-改-写不持锁会丢更新（多占或漏占名额）。
  */
@@ -75,6 +76,10 @@ class SubAgentEventBus @Inject constructor() {
 
     /** 子会话 id -> 派发它的父会话 id；仅活跃期间存在，用于释放名额时反查父会话。 */
     private val subSessionParents = mutableMapOf<String, String>()
+
+    /** 子会话 id -> 最近一次终态（COMPLETED / FAILED / STOPPED），供只读查询在不依赖运行快照时也能分辨终态。 */
+    private val _terminalStates = MutableStateFlow<Map<String, SubAgentRunState>>(emptyMap())
+    val terminalStates: StateFlow<Map<String, SubAgentRunState>> = _terminalStates.asStateFlow()
 
     /** 父会话 id -> 活跃子代理数量。 */
     private val activeByParent = mutableMapOf<String, Int>()
@@ -125,6 +130,8 @@ class SubAgentEventBus @Inject constructor() {
         val parentSessionId = subSessionParents.remove(subSessionId) ?: return@synchronized false
         _activeSubSessionIds.update { it - subSessionId }
         decrementActive(parentSessionId)
+        // 用户手动停止或删除运行中的子会话走 release 而不广播事件，记下终态供只读查询使用
+        _terminalStates.update { it + (subSessionId to SubAgentRunState.STOPPED) }
         true
     }
 
@@ -138,6 +145,7 @@ class SubAgentEventBus @Inject constructor() {
                         _activeSubSessionIds.update { it + event.subSessionId }
                         activeByParent[event.parentSessionId] = (activeByParent[event.parentSessionId] ?: 0) + 1
                     }
+                    _terminalStates.update { it - event.subSessionId }
                     // 没有预留时（直接投递）保持 0，不能把计数减成负数
                     val reserved = ((reservedByParent[event.parentSessionId] ?: 0) - 1).coerceAtLeast(0)
                     if (reserved == 0) reservedByParent.remove(event.parentSessionId)
@@ -151,6 +159,12 @@ class SubAgentEventBus @Inject constructor() {
                         _activeSubSessionIds.update { it - event.subSessionId }
                         decrementActive(parentSessionId)
                     }
+                    val terminal = when (event.type) {
+                        SubAgentEventType.COMPLETED -> SubAgentRunState.COMPLETED
+                        SubAgentEventType.FAILED -> SubAgentRunState.FAILED
+                        else -> SubAgentRunState.STOPPED
+                    }
+                    _terminalStates.update { it + (event.subSessionId to terminal) }
                 }
                 SubAgentEventType.MESSAGE_FROM_PARENT, SubAgentEventType.MESSAGE_FROM_SUB -> {
                     // 收发消息不改变运行状态，活跃集合保持不变。

@@ -1,7 +1,6 @@
 package com.hulicode.feature.agent.domain.command
 
 import androidx.annotation.StringRes
-import com.hulicode.feature.agent.domain.skill.Skill
 
 /** 提示型命令正文里的参数占位符。 */
 internal const val ARGUMENTS_PLACEHOLDER = "\$ARGUMENTS"
@@ -16,7 +15,7 @@ internal fun substituteArguments(template: String, args: String): String = when 
     else -> "$template\n\n用户附加输入：$args"
 }
 
-/** 斜杠命令来源：内置命令（本地动作）或技能（把 SKILL.md 正文注入本轮）。 */
+/** 斜杠命令来源：内置命令（本地动作）或技能（在会话系统提示中启用）。 */
 enum class SlashCommandKind { ACTION, SKILL }
 
 /**
@@ -69,9 +68,6 @@ interface SlashCommandContext {
 
     /** /init —— 触发一次 agent 回合，分析代码库并生成/改进项目规则文件；[prompt] 为指令正文。 */
     fun initProject(prompt: String)
-
-    /** 技能触发：把 [skill] 正文作为本轮指令执行，[args] 为附加参数。 */
-    fun runSkill(skill: Skill, args: String)
 
     /**
      * /goal —— 管理当前会话的持续目标。[rawArgs] 为命令名之后的原始文本：

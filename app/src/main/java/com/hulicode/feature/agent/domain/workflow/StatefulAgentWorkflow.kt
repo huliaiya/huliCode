@@ -23,7 +23,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.onCompletion
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import javax.inject.Inject
@@ -61,12 +60,19 @@ class StatefulAgentWorkflow @Inject constructor(
         const val MAX_ITERATIONS_PER_RUN = 120
     }
 
+    // 实测输入量只对同一份技能前缀有效。按回复 id 匹配，回滚/重启缺少指纹时重新估算。
+    private val measuredSkills = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, Map<String, String>>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, String>>) = size > 32
+        }
+    )
+
     override suspend fun estimateContextUsage(context: AgentContext, tools: List<AgentTool>): ContextUsageEstimate {
         val config = modelResolver.providerConfig(context)
         val metadata = modelResolver.metadataFor(config)
-        val systemPrompt = runInterruptible(Dispatchers.IO) { promptProvider.build(context) }
-        val tokens = withContext(Dispatchers.Default) { ContextTokenEstimator.estimate(systemPrompt, context.history, tools) }
-        val usage = AgentEvent.ContextUsage(tokens, ModelContextPolicy.effectiveInputBudget(metadata), estimated = true)
+        val prompt = promptProvider.buildForRequest(context)
+        val parts = withContext(Dispatchers.Default) { ContextTokenEstimator.breakdown(prompt, context.history, tools) }
+        val usage = AgentEvent.ContextUsage(parts.total, ModelContextPolicy.effectiveInputBudget(metadata), true, parts)
         return ContextUsageEstimate(config.id, config.effectiveModel, usage)
     }
 
@@ -282,12 +288,12 @@ class StatefulAgentWorkflow @Inject constructor(
         // 否则远程模式下每次会话首次发消息都会在主线程做多次文件/网络往返。
         val promptStartedNs = System.nanoTime()
         FileLogger.memoryCheckpoint(TAG, "prompt.start", details = "operation=$promptStartedNs")
-        val systemPrompt = runInterruptible(Dispatchers.IO) { promptProvider.build(currentContext) }
+        var prompt = promptProvider.buildForRequest(currentContext)
         FileLogger.memoryCheckpoint(
             TAG,
             "prompt.ready",
             elapsedMs = (System.nanoTime() - promptStartedNs) / 1_000_000,
-            details = "operation=$promptStartedNs promptChars=${systemPrompt.length}"
+            details = "operation=$promptStartedNs promptChars=${prompt.text.length}"
         )
         val providerStartedNs = System.nanoTime()
         FileLogger.memoryCheckpoint(TAG, "provider.start", details = "operation=$providerStartedNs")
@@ -307,13 +313,16 @@ class StatefulAgentWorkflow @Inject constructor(
         aiProvider.reasoningCapability = metadata.toReasoningCapability()
         val lastAssistantIndex = currentContext.history.indexOfLast { it is AgentMessage.AssistantMessage && it.inputTokens > 0 }
         var baselineEstimate = withContext(Dispatchers.Default) {
-            ContextTokenEstimator.estimate(systemPrompt,
+            ContextTokenEstimator.estimate(prompt.text,
                 currentContext.history.take(lastAssistantIndex.coerceAtLeast(0)), currentTools)
         }
         var baselineUsage = if (currentContext.lastInputTokens > 0 && lastAssistantIndex >= 0) {
-            (currentContext.history[lastAssistantIndex] as AgentMessage.AssistantMessage).inputTokens
+            val last = currentContext.history[lastAssistantIndex] as AgentMessage.AssistantMessage
+            if (!prompt.hasEvents || measuredSkills[last.id] == prompt.versions) last.inputTokens else 0
         } else 0
+        var firstCall = true
         var overflowRecoveryCount = 0
+        var snapshotRecoveryTried = false
 
         while (!state.isFinished && actionQueue.isNotEmpty()) {
             if (state.iterations >= MAX_ITERATIONS_PER_RUN) {
@@ -346,24 +355,50 @@ class StatefulAgentWorkflow @Inject constructor(
                         }
                     }
                     is AgentSideEffect.CallLlm -> {
+                        if (!firstCall && prompt.hasEvents) {
+                            val refreshed = promptProvider.buildForRequest(currentContext, prompt)
+                            if (refreshed.versions != prompt.versions) baselineUsage = 0
+                            prompt = refreshed
+                        }
+                        firstCall = false
+                        val parts = withContext(Dispatchers.Default) {
+                            ContextTokenEstimator.breakdown(prompt, state.messages, currentTools)
+                        }
+                        var lastUsage: AgentEvent.ContextUsage? = null
                         val result = llmPipeline.call(
                             state = state,
                             context = currentContext,
                             tools = currentTools,
                             provider = aiProvider,
-                            systemPrompt = systemPrompt,
+                            systemPrompt = prompt.text,
                             modelMetadata = metadata,
                             baselineEstimate = baselineEstimate,
                             baselineUsage = baselineUsage,
                             compactionFailureCount = compactionFailureCount,
                             overflowRecoveryCount = overflowRecoveryCount,
-                            hook = hook
-                        ) { send(it) }
+                            hook = hook,
+                            snapshotRecoveryTried = snapshotRecoveryTried
+                        ) { event ->
+                            if (event is AgentEvent.ContextUsage) {
+                                lastUsage = event
+                                send(event.copy(breakdown = parts))
+                            } else send(event)
+                        }
+                        val usage = lastUsage
+                        if (usage != null && result.state.messages !== state.messages) {
+                            val compacted = withContext(Dispatchers.Default) {
+                                ContextTokenEstimator.breakdown(prompt, result.state.messages, currentTools)
+                            }
+                            send(usage.copy(breakdown = compacted))
+                        }
+                        val response = result.nextAction as? AgentAction.LlmResponse
+                        if (response != null && prompt.hasEvents) measuredSkills[response.messageId] = prompt.versions
                         state = result.state
                         baselineEstimate = result.baselineEstimate
                         baselineUsage = result.baselineUsage
                         compactionFailureCount = result.compactionFailureCount
                         overflowRecoveryCount = result.overflowRecoveryCount
+                        snapshotRecoveryTried = result.snapshotRecoveryTried
                         hookToolCalls += result.toolCalls
                         actionQueue.addLast(result.nextAction)
                     }

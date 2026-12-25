@@ -12,6 +12,7 @@ import com.hulicode.feature.agent.domain.model.ScopedChatSearchMatch
 import com.hulicode.feature.agent.domain.model.SessionMessageCount
 import com.hulicode.feature.agent.domain.model.SessionStorageUsage
 import com.hulicode.feature.agent.domain.model.UserMessageAnchor
+import com.hulicode.feature.agent.domain.prompt.SkillEvent
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -48,6 +49,16 @@ interface AgentMessageDao {
     /** 一次性读取（非 Flow），用于跨请求重建上下文历史。 */
     @Query("SELECT * FROM agent_messages WHERE sessionId = :sessionId ORDER BY timestamp ASC")
     suspend fun getMessagesBySessionOnce(sessionId: String): List<AgentMessageEntity>
+
+    // 被压缩的指令仍决定会话状态；移除事件不进入模型历史，但也必须参与这里的回放。
+    @Query("""
+        SELECT id, content, toolArgs AS contentHash FROM agent_messages
+        WHERE sessionId = :sessionId AND toolName = :marker AND toolCallId IS NULL
+          AND ((role = 'USER' AND isContextExcluded = 0 AND toolArgs IS NOT NULL)
+            OR (role = 'TOOL' AND isContextExcluded = 1 AND toolArgs IS NULL))
+        ORDER BY timestamp ASC, id ASC
+    """)
+    suspend fun getSkillEvents(sessionId: String, marker: String): List<SkillEvent>
 
     /**
      * 按时间倒序读取一页消息，供插件只读会话内容。

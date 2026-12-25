@@ -18,7 +18,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * 斜杠命令注册表：菜单合并（内置命令在前 + 技能在后，去重排序）、发送时解析（含参数）与技能提示词构造。
+ * 斜杠命令注册表：菜单合并（内置命令在前 + 技能在后，去重排序）、发送时解析（含参数）与工作区绑定。
  */
 class SlashCommandRegistryTest {
 
@@ -35,6 +35,7 @@ class SlashCommandRegistryTest {
     @Before
     fun setUp() {
         every { skillRepository.listSkills() } answers { skillsForTest }
+        every { skillRepository.refreshDirectoryCache() } returns Unit
         every { context.getString(R.string.slash_command_usage_desc) } returns "用量"
         every { context.getString(R.string.slash_command_compress_desc) } returns "压缩上下文"
         every { context.getString(R.string.slash_command_init_desc) } returns "初始化项目"
@@ -191,23 +192,14 @@ class SlashCommandRegistryTest {
         assertNull(registry.resolve("/"))
     }
 
-    // ---- 技能提示词 ----
-
     @Test
-    fun buildSkillPrompt_replacesPlaceholder() {
-        val s = skill("x", "d", instructions = "run with \$ARGUMENTS now")
-        assertEquals("run with a4 now", SlashCommandRegistry.buildSkillPrompt(s, "a4"))
-    }
-
-    @Test
-    fun buildSkillPrompt_appendsArgsWhenNoPlaceholder() {
-        val s = skill("x", "d", instructions = "do it")
-        assertEquals("do it\n\n用户附加输入：a4", SlashCommandRegistry.buildSkillPrompt(s, "a4"))
-    }
-
-    @Test
-    fun buildSkillPrompt_noArgsKeepsBody() {
-        val s = skill("x", "d", instructions = "do it")
-        assertEquals("do it", SlashCommandRegistry.buildSkillPrompt(s, ""))
+    fun resolve_pluginSkillKeepsMultilineArgsSeparateFromInstructions() {
+        val registry = registry()
+        val entry = skill("plugin:report", "报告", instructions = "run with \$ARGUMENTS")
+        prepare(registry, listOf(entry))
+        val result = registry.resolve("/plugin:report\nfirst\nsecond") as SlashCommandRegistry.ResolvedCommand.SkillCommand
+        assertEquals("first\nsecond", result.args)
+        assertEquals(entry, result.skill)
+        assertEquals("", registry.resolve("/plugin:report")?.args)
     }
 }

@@ -13,11 +13,15 @@ import com.hulicode.feature.agent.domain.memory.MemoryScope
 import com.hulicode.feature.agent.domain.model.AgentContext
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.model.GoalStatus
+import com.hulicode.feature.agent.domain.repository.MessageRepository
 import com.hulicode.feature.agent.domain.skill.SkillRepository
+import com.hulicode.feature.agent.domain.workflow.SessionRef
 import com.hulicode.feature.agent.domain.subagent.AgentDefinition
 import com.hulicode.feature.agent.domain.subagent.AgentDefinitionRepository
 import com.hulicode.feature.agent.domain.subagent.InjectPart
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -39,6 +43,7 @@ import javax.inject.Singleton
 class SystemPromptProvider @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val skillRepository: SkillRepository,
+    private val messageRepository: MessageRepository,
     private val memoryRepository: MemoryRepository,
     private val promptFragmentCatalog: PromptFragmentCatalog,
     private val containerInstaller: ContainerInstaller,
@@ -285,6 +290,15 @@ class SystemPromptProvider @Inject constructor(
     /** 自定义目录顶层数字片段（数字身份 → 文件），进程内只扫一次（重启 App 才刷新）。 */
     private val customFragmentsByNumber: Map<Int, File> by lazy {
         PromptFragmentResolver.numberedFragments(customDir).toMap()
+    }
+
+    internal suspend fun buildForRequest(ctx: AgentContext, previous: SkillPrompt? = null): SkillPrompt {
+        val room = ctx.turn?.sessionRef as? SessionRef.Room
+        val events = room?.let { messageRepository.getSkillEvents(it.opaqueId) }.orEmpty()
+        return runInterruptible(Dispatchers.IO) {
+            val base = previous?.base ?: build(ctx)
+            SessionSkills.build(base, events, previous, skillRepository::loadInstructions)
+        }
     }
 
     fun build(agentContext: AgentContext): String {

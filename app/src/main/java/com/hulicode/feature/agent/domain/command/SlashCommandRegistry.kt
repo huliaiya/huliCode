@@ -2,6 +2,7 @@ package com.hulicode.feature.agent.domain.command
 
 import android.content.Context
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.agent.domain.prompt.SkillInvocation
 import com.hulicode.feature.agent.domain.skill.Skill
 import com.hulicode.feature.agent.domain.skill.SkillRepository
 import com.hulicode.feature.workspace.domain.RemoteAgentConfigIdentityChangedException
@@ -119,12 +120,7 @@ class SlashCommandRegistry @Inject constructor(
      * 内置命令不接受参数时，带参数视为未命中（回落为普通消息）。
      */
     fun resolve(input: String): ResolvedCommand? {
-        val trimmed = input.trim()
-        if (!trimmed.startsWith('/')) return null
-        val body = trimmed.substring(1)
-        val name = body.substringBefore(' ').trim()
-        if (name.isEmpty()) return null
-        val args = body.substringAfter(' ', "").trim()
+        val (name, args) = SkillInvocation.parse(input) ?: return null
 
         actionsByName[name.lowercase()]?.let { handler ->
             if (!handler.acceptsArgs && args.isNotEmpty()) return null
@@ -141,7 +137,10 @@ class SlashCommandRegistry @Inject constructor(
     suspend fun resolveInCurrentContext(resolved: ResolvedCommand): ResolvedCommand? {
         if (resolved !is ResolvedCommand.SkillCommand) return resolved
         val scopedSkills = try {
-            runInterruptible(Dispatchers.IO) { skillRepository.listSkills() }
+            runInterruptible(Dispatchers.IO) {
+                skillRepository.refreshDirectoryCache()
+                skillRepository.listSkills()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -168,14 +167,7 @@ class SlashCommandRegistry @Inject constructor(
         }
     }
 
-    companion object {
-        private const val TAG = "SlashCommandRegistry"
-
-        /**
-         * 构造技能本轮指令：把技能正文里的 `$ARGUMENTS` 替换为 [args]；
-         * 无占位且 [args] 非空时追加一行，保证用户输入不丢失。
-         */
-        fun buildSkillPrompt(skill: Skill, args: String): String =
-            substituteArguments(skill.instructions, args)
+    private companion object {
+        const val TAG = "SlashCommandRegistry"
     }
 }

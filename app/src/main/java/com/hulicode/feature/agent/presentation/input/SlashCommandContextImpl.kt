@@ -1,8 +1,6 @@
 package com.hulicode.feature.agent.presentation.input
 
 import com.hulicode.feature.agent.domain.command.SlashCommandContext
-import com.hulicode.feature.agent.domain.command.SlashCommandRegistry
-import com.hulicode.feature.agent.domain.skill.Skill
 import com.hulicode.feature.agent.presentation.run.AgentRunManager
 import com.hulicode.feature.agent.presentation.session.SessionCoordinator
 import javax.inject.Inject
@@ -34,16 +32,6 @@ class SlashCommandContextImpl @Inject constructor(
         val sessionId = currentSessionId ?: return
         agentRunManager.enqueueAgentRequest(
             request = prompt,
-            projectRoot = sessionCoordinator.currentWorkspace.value,
-            targetSessionId = sessionId,
-            isAutoTrigger = true
-        )
-    }
-
-    override fun runSkill(skill: Skill, args: String) {
-        val sessionId = currentSessionId ?: return
-        agentRunManager.enqueueAgentRequest(
-            request = SlashCommandRegistry.buildSkillPrompt(skill, args),
             projectRoot = sessionCoordinator.currentWorkspace.value,
             targetSessionId = sessionId,
             isAutoTrigger = true

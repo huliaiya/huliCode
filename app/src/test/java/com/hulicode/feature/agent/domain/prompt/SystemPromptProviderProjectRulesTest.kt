@@ -77,6 +77,7 @@ class SystemPromptProviderProjectRulesTest {
         provider = SystemPromptProvider(
             context = mockk<Context>(relaxed = true),
             skillRepository = skillRepository,
+            messageRepository = mockk(),
             memoryRepository = memoryRepository,
             promptFragmentCatalog = catalog,
             containerInstaller = installer,

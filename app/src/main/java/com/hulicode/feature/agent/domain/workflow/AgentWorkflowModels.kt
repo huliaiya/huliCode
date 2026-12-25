@@ -64,7 +64,9 @@ data class LlmCallResult(
     /** 本轮上下文超限恢复次数（多轮渐进收紧预算，上限见 LlmRequestPipeline）。 */
     val overflowRecoveryCount: Int,
     val toolCalls: Int,
-    val nextAction: AgentAction
+    val nextAction: AgentAction,
+    /** 是否已尝试过剥离思考快照的历史结构恢复；跨 InitRequest 重入保持，成功后清零。 */
+    val snapshotRecoveryTried: Boolean = false
 )
 
 /** 批量工具执行结果：携带 toolCall 元信息，供最后按原始顺序组装 ToolResultMessage。 */

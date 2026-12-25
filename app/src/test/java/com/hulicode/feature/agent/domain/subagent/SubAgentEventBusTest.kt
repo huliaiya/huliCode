@@ -99,6 +99,46 @@ class SubAgentEventBusTest {
         assertEquals(1, bus.activeCount("parent"))
     }
 
+    @Test
+    fun terminalEvents_recordTerminalState() {
+        val bus = SubAgentEventBus()
+        bus.emit(SubAgentEvent(subSessionId = "sub-1", parentSessionId = "parent", type = SubAgentEventType.FAILED))
+        assertEquals(SubAgentRunState.FAILED, bus.terminalStates.value["sub-1"])
+        bus.emit(SubAgentEvent(subSessionId = "sub-2", parentSessionId = "parent", type = SubAgentEventType.COMPLETED))
+        assertEquals(SubAgentRunState.COMPLETED, bus.terminalStates.value["sub-2"])
+        bus.emit(SubAgentEvent(subSessionId = "sub-3", parentSessionId = "parent", type = SubAgentEventType.STOPPED))
+        assertEquals(SubAgentRunState.STOPPED, bus.terminalStates.value["sub-3"])
+    }
+
+    @Test
+    fun releaseAfterCompletion_doesNotOverwriteTerminalState() {
+        val bus = SubAgentEventBus()
+        spawn(bus, "sub-1")
+        bus.emit(SubAgentEvent(subSessionId = "sub-1", parentSessionId = "parent", type = SubAgentEventType.COMPLETED))
+
+        // 完成事件已释放名额，收尾里的 release 必须返回 false 且不能把终态改回 STOPPED
+        assertFalse(bus.release("sub-1"))
+        assertEquals(SubAgentRunState.COMPLETED, bus.terminalStates.value["sub-1"])
+    }
+
+    @Test
+    fun releaseActive_marksStopped() {
+        val bus = SubAgentEventBus()
+        spawn(bus, "sub-1")
+
+        assertTrue(bus.release("sub-1"))
+        assertEquals(SubAgentRunState.STOPPED, bus.terminalStates.value["sub-1"])
+    }
+
+    @Test
+    fun spawned_clearsPreviousTerminalState() {
+        val bus = SubAgentEventBus()
+        bus.emit(SubAgentEvent(subSessionId = "sub-1", parentSessionId = "parent", type = SubAgentEventType.FAILED))
+        spawn(bus, "sub-1")
+
+        assertFalse(bus.terminalStates.value.containsKey("sub-1"))
+    }
+
     // ── 预留槽位：task(create) 的「检查+占位」必须原子，否则同一批并行工具会超额创建 ──
 
     @Test

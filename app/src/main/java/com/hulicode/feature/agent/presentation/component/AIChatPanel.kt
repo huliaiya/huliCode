@@ -195,6 +195,7 @@ fun AIChatPanel(
         runningTool = state.run.runningTool,
         runningToolIds = runningToolIds,
         actionableMessageIds = meta.actionableMessageIds,
+        activeSkillMessageIds = meta.activeSkillMessageIds,
         entryDelays = meta.entryDelays,
         chatDisplayActive = state.display.active,
         displayExternalSession = state.run.activeExternalSession,

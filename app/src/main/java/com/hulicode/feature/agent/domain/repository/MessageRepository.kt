@@ -7,6 +7,7 @@ import com.hulicode.feature.agent.domain.model.ScopedChatSearchMatch
 import com.hulicode.feature.agent.domain.model.SessionMessageCount
 import com.hulicode.feature.agent.domain.model.SessionStorageUsage
 import com.hulicode.feature.agent.domain.model.UserMessageAnchor
+import com.hulicode.feature.agent.domain.prompt.SkillEvent
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -26,6 +27,9 @@ interface MessageRepository {
 
     /** 一次性读取（非 Flow），用于跨请求重建上下文历史。 */
     suspend fun getMessagesBySessionOnce(sessionId: String): List<AgentMessageRecord>
+
+    /** 按时间回放技能启用和移除事件，包含已压缩的调用。 */
+    suspend fun getSkillEvents(sessionId: String): List<SkillEvent>
 
     suspend fun getMessageById(id: String): AgentMessageRecord?
 

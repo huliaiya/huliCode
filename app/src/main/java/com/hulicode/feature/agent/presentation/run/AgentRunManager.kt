@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.presentation.run
 
 import android.content.Context
+import android.widget.Toast
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.toUserMessage
@@ -21,7 +22,7 @@ import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
 import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
 import com.hulicode.feature.agent.domain.repository.TodoRepository
 import com.hulicode.feature.agent.domain.repository.MessageRepository
-import com.hulicode.feature.agent.domain.skill.Skill
+import com.hulicode.feature.agent.domain.prompt.SessionSkills
 import com.hulicode.feature.agent.domain.session.AgentChatRequest
 import com.hulicode.feature.agent.domain.session.AgentChatRequestBus
 import com.hulicode.feature.agent.domain.session.AgentRunStateStore
@@ -220,6 +221,7 @@ class AgentRunManager @Inject constructor(
         scope = scope,
         sessionUseCase = sessionUseCase,
         subAgentEventBus = subAgentEventBus,
+        agentRunStateStore = agentRunStateStore,
         messageRepository = messageRepository,
         context = context,
         startRun = ::startSubAgentRun,
@@ -625,7 +627,7 @@ class AgentRunManager @Inject constructor(
     }
 
     private fun launchResolvedCommand(
-        resolved: ResolvedCommand,
+        resolved: ResolvedCommand.Action,
         input: String,
         sessionId: String
     ): Job? {
@@ -644,16 +646,6 @@ class AgentRunManager @Inject constructor(
             try {
                 messagePersistenceUseCase.persist(sessionId, MessageRole.USER, input)
                 sessionUseCase.touch(sessionId, messagePersistenceUseCase.nextTimestamp())
-                val boundResolved = slashCommandRegistry.resolveInCurrentContext(resolved)
-                if (boundResolved == null) {
-                    messagePersistenceUseCase.persist(
-                        sessionId,
-                        MessageRole.ASSISTANT,
-                        context.getString(R.string.chat_skill_unavailable_in_workspace, resolved.name),
-                        isContextExcluded = true
-                    )
-                    return@withContext
-                }
                 val workspacePath = runContext.workspacePath
                 val commandContext = object : SlashCommandContext {
                     override fun compactCurrentSession() {
@@ -675,17 +667,6 @@ class AgentRunManager @Inject constructor(
                         }
                     }
 
-                    override fun runSkill(skill: Skill, args: String) {
-                        followUp = {
-                            enqueueAgentRequest(
-                                request = SlashCommandRegistry.buildSkillPrompt(skill, args),
-                                projectRoot = workspacePath,
-                                targetSessionId = sessionId,
-                                isAutoTrigger = true
-                            )
-                        }
-                    }
-
                     override fun setSessionGoal(rawArgs: String) {
                         suspendAction = {
                             goalCoordinator.handleSetSessionGoal(sessionId, rawArgs, workspacePath) { goalPrompt, root ->
@@ -694,10 +675,7 @@ class AgentRunManager @Inject constructor(
                         }
                     }
                 }
-                when (boundResolved) {
-                    is ResolvedCommand.Action -> boundResolved.handler.execute(commandContext, boundResolved.args)
-                    is ResolvedCommand.SkillCommand -> commandContext.runSkill(boundResolved.skill, boundResolved.args)
-                }
+                resolved.handler.execute(commandContext, resolved.args)
                 suspendAction?.invoke()
             } catch (e: CancellationException) {
                 cancelled = true
@@ -992,7 +970,7 @@ class AgentRunManager @Inject constructor(
         } else {
             null
         }
-        if (resolvedCommand != null) {
+        if (resolvedCommand is ResolvedCommand.Action) {
             return launchResolvedCommand(resolvedCommand, request, sessionId)
         }
         val runToken = Any()
@@ -1046,6 +1024,34 @@ class AgentRunManager @Inject constructor(
         var runError: String? = null
         try {
             agentRunStateStore.started(sessionId)
+            var skillHash: String? = null
+            if (resolvedCommand is ResolvedCommand.SkillCommand) {
+                val bound = slashCommandRegistry.resolveInCurrentContext(resolvedCommand) as? ResolvedCommand.SkillCommand
+                if (bound == null) {
+                    messagePersistenceUseCase.persist(sessionId, MessageRole.USER, request, attachments = inputAttachments)
+                    messagePersistenceUseCase.persist(
+                        sessionId, MessageRole.ASSISTANT,
+                        context.getString(R.string.chat_skill_unavailable_in_workspace, resolvedCommand.name),
+                        isContextExcluded = true
+                    )
+                    stream.setState(sessionId, AgentUIState.Idle)
+                    return@withContext
+                }
+                skillHash = SessionSkills.hash(bound.skill.instructions)
+                val events = messageRepository.getSkillEvents(sessionId)
+                val activation = SessionSkills.activation(events, bound.name, skillHash)
+                if (activation != SessionSkills.Activation.ENABLED) {
+                    val updated = activation == SessionSkills.Activation.UPDATED
+                    val label = if (updated) R.string.chat_skill_updated else R.string.chat_skill_already_enabled
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, context.getString(label, bound.name), Toast.LENGTH_SHORT).show()
+                    }
+                    if (!updated && bound.args.isEmpty() && inputAttachments.isEmpty() && inputImages.isEmpty()) {
+                        stream.setState(sessionId, AgentUIState.Idle)
+                        return@withContext
+                    }
+                }
+            }
             val setup = roomTurnPreparer.prepare(
                 scope = scope,
                 sessionId = sessionId,
@@ -1061,7 +1067,8 @@ class AgentRunManager @Inject constructor(
                 isAutoTrigger = isAutoTrigger,
                 persistUserMessage = persistUserMessage,
                 skipTitleUpdate = skipTitleUpdate,
-                notificationSeqs = notificationSeqs
+                notificationSeqs = notificationSeqs,
+                skillHash = skillHash
             )
             pendingTitleRequest = setup.pendingTitleRequest
             goalActiveAtTurn = setup.turn.goalActive

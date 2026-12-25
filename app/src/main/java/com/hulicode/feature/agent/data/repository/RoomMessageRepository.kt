@@ -12,6 +12,7 @@ import com.hulicode.feature.agent.domain.model.AgentMessageUiRow
 import com.hulicode.feature.agent.domain.model.ScopedChatSearchMatch
 import com.hulicode.feature.agent.domain.model.SessionStorageUsage
 import com.hulicode.feature.agent.domain.model.UserMessageAnchor
+import com.hulicode.feature.agent.domain.prompt.SkillEvent
 import com.hulicode.feature.agent.domain.repository.MessageRepository
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -45,6 +46,9 @@ class RoomMessageRepository @Inject constructor(
 
     override suspend fun getMessagesBySessionOnce(sessionId: String): List<AgentMessageRecord> =
         dao.getMessagesBySessionOnce(sessionId).toDomainList()
+
+    override suspend fun getSkillEvents(sessionId: String): List<SkillEvent> =
+        dao.getSkillEvents(sessionId, SkillEvent.MARKER)
 
     override suspend fun getMessageById(id: String): AgentMessageRecord? = dao.getMessageById(id)?.toDomain()
 

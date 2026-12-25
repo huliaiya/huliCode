@@ -47,6 +47,7 @@ import org.junit.Before
 import org.junit.Test
 import retrofit2.Call
 import retrofit2.Callback
+import retrofit2.HttpException
 import retrofit2.Response
 
 class StatefulAgentWorkflowTest {
@@ -119,7 +120,7 @@ class StatefulAgentWorkflowTest {
         mockkStatic(SystemClock::class)
         every { SystemClock.elapsedRealtime() } returns 1_000L
         every { tools.getTool(any()) } returns null
-        every { prompts.build(any()) } returns "system"
+        coEvery { prompts.buildForRequest(any(), any()) } returns com.hulicode.feature.agent.domain.prompt.SkillPrompt("system")
         every { provider.providerId } returns "provider"
         every { provider.model } returns "model"
         val config = AIProviderConfig(
@@ -465,6 +466,56 @@ class StatefulAgentWorkflowTest {
             },
             SessionRef.Room("room-session"), "room-session"
         )
+    }
+
+    @Test
+    fun ordinary400DoesNotClearThinkingSnapshotsOrRetry() = runTest {
+        val history = listOf(
+            AgentMessage.UserMessage(id = "u1", content = "hi"),
+            AgentMessage.AssistantMessage(
+                id = "a1",
+                content = "old",
+                reasoning = "old-thinking",
+                signature = "sig",
+                thinkingBlocksJson = """[{"type":"thinking","thinking":"old-thinking","signature":"sig"}]"""
+            )
+        )
+        val body = """{"error":{"type":"invalid_request_error","message":"Invalid parameter"}}"""
+        val error = HttpException(Response.error<Any>(400, body.toResponseBody(null)))
+        val requests = mutableListOf<List<AgentMessage>>()
+        every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returns
+            flow { throw error }
+
+        val events = collectEvents(context.copy(sessionId = "session", history = history))
+
+        assertEquals(1, requests.size)
+        assertTrue(events.any { it is AgentEvent.Failed })
+        coVerify(exactly = 0) { persistence.clearThinkingSnapshots(any(), any()) }
+    }
+
+    @Test
+    fun historyStructure400StripsAndClearsOnlyOnceAcrossInitRequestReentry() = runTest {
+        val history = listOf(
+            AgentMessage.UserMessage(id = "u1", content = "hi"),
+            AgentMessage.AssistantMessage(
+                id = "a1",
+                content = "old",
+                reasoning = "old-thinking",
+                signature = "sig",
+                thinkingBlocksJson = """[{"type":"thinking","thinking":"old-thinking","signature":"sig"}]"""
+            )
+        )
+        val body = """{"error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid `signature` in `thinking` block"}}"""
+        val error = HttpException(Response.error<Any>(400, body.toResponseBody(null)))
+        val requests = mutableListOf<List<AgentMessage>>()
+        every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returns
+            flow { throw error }
+
+        val events = collectEvents(context.copy(sessionId = "session", history = history))
+
+        assertEquals(2, requests.size)
+        assertTrue(events.any { it is AgentEvent.Failed })
+        coVerify(exactly = 1) { persistence.clearThinkingSnapshots("session", listOf("a1")) }
     }
 
     @Test

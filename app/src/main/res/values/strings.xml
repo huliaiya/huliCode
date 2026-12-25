@@ -161,6 +161,8 @@
     <string name="settings_sftp_channel_limit_desc">远程模式下并发读写文件的通道数，拥挤时按需新建、空闲 30 秒后回收</string>
     <string name="settings_sftp_channel_limit_value">%1$d 条</string>
     <string name="settings_sftp_channel_limit_input_hint">范围 1-20，默认 3</string>
+    <string name="settings_sandbox_keepalive">InstaBox 沙箱保活</string>
+    <string name="settings_sandbox_keepalive_desc">仅对 InstaBox 主机生效，可随时开关，不影响连接</string>
     <string name="settings_general_input">输入</string>
     <string name="settings_run_message_delivery">运行中发送文字</string>
     <string name="settings_run_message_delivery_desc">AI 正在执行时发送消息的处理方式</string>
@@ -567,6 +569,9 @@
     <string name="provider_preset_loading">正在加载预设库…</string>
     <string name="provider_preset_empty">未找到匹配的预设</string>
     <string name="provider_register_now">点击获取 Key</string>
+    <string name="provider_vendor_preset">厂商预设</string>
+    <string name="provider_vendor_preset_select_title">选择厂商预设</string>
+    <string name="provider_vendor_preset_custom">自定义</string>
     <string name="settings_keepalive_title">后台运行保活</string>
     <string name="settings_keepalive_subtitle">显示前台通知，防止后台被杀</string>
     <string name="settings_screen_on_title">屏幕常亮</string>
@@ -977,6 +982,37 @@
     <string name="backup_restore_workspaces_select_all">全选</string>
     <string name="backup_restore_workspaces_files">%1$d 个文件</string>
     <string name="backup_restore_workspaces_confirm">确认恢复</string>
+
+    <!-- 仅会话导出/导入 -->
+    <string name="backup_sessions_export_title">导出所有会话</string>
+    <string name="backup_sessions_export_subtitle">仅导出聊天会话、消息与待办，可设口令加密</string>
+    <string name="backup_sessions_export_password_hint">会话包仅含会话、消息与待办；留空则不加密，填写则用口令加密（AES-GCM）</string>
+    <string name="backup_sessions_exported">会话包已导出</string>
+    <string name="backup_sessions_import_title">导入会话包</string>
+    <string name="backup_sessions_import_subtitle">从会话包导入聊天会话到当前工作区</string>
+    <string name="backup_sessions_import_btn">导入</string>
+    <string name="backup_session_import_confirm_title">确认导入会话</string>
+    <string name="backup_session_import_target_workspace">目标工作区：%1$s</string>
+    <string name="backup_session_import_target_path">路径：%1$s</string>
+    <string name="backup_session_import_target_instance">实例：%1$s</string>
+    <string name="backup_session_import_pkg_sessions">包内会话：%1$d 个</string>
+    <string name="backup_session_import_pkg_messages">包内消息：%1$d 条</string>
+    <string name="backup_session_import_pkg_todos">包内待办：%1$d 条</string>
+    <string name="backup_session_import_scope_hint">不迁移群聊与插件外部会话；不复制设置、插件与工作区文件。重复导入同一容器时，已导入的会话会整组跳过（以首次导入为准）。</string>
+    <string name="backup_session_import_confirm">导入到当前工作区</string>
+    <string name="backup_session_import_done_title">会话导入完成</string>
+    <string name="backup_session_import_summary_header">已导入会话数据：</string>
+    <string name="backup_session_stat_sessions">· 聊天会话 %1$d 个</string>
+    <string name="backup_session_stat_sessions_skipped">· 跳过重复会话 %1$d 个</string>
+    <string name="backup_session_stat_orphans_filtered">· 过滤孤儿会话 %1$d 个</string>
+    <string name="backup_session_stat_messages">· 聊天消息 %1$d 条</string>
+    <string name="backup_session_stat_todos">· 待办项 %1$d 条</string>
+    <string name="backup_session_import_attachment_hint">附件未随会话包迁移，消息中的本地附件路径已清空</string>
+    <string name="backup_session_import_target_unavailable">当前没有可用的工作区，或执行环境尚未初始化，无法导入会话</string>
+    <string name="backup_session_import_target_changed">导入目标已变化（工作区或执行实例被切换），请重新发起导入</string>
+    <string name="backup_session_package_invalid">不是有效的 HuliCode 会话包文件</string>
+    <string name="backup_session_package_legacy">会话包不支持旧版快照格式，请使用新版应用导出</string>
+    <string name="backup_session_import_empty">会话包中没有任何会话</string>
 
     <!-- Backup ViewModel -->
     <string name="backup_export_failed">导出失败</string>
@@ -2974,6 +3010,13 @@
     <string name="goal_resume_or_clear_hint">可 `/goal resume` 继续或 `/goal clear` 清除。</string>
     <string name="goal_budget_exhausted_notice">目标自主循环已达预算上限（轮次上限 %1$d 轮 / token 预算 %2$d），已停止。</string>
     <string name="chat_skill_unavailable_in_workspace">技能「%1$s」在当前会话绑定的工作区中不可用，未执行。</string>
+    <string name="chat_skill_already_enabled">技能「%1$s」已启用，本次仅作为提醒，不会重复注入。</string>
+    <string name="chat_skill_updated">技能「%1$s」内容已更新，本轮起使用新版。</string>
+    <string name="chat_skill_removed">已移除技能「%1$s」，后续对话不再携带。</string>
+    <string name="chat_skill_remove_failed">移除技能「%1$s」失败，请重试。</string>
+    <string name="chat_skill_no_description">该技能没有描述。</string>
+    <string name="chat_skill_remove">移除技能 %1$s</string>
+    <string name="chat_context_breakdown">上下文构成：系统 %1$s · 技能 %2$s · 对话 %3$s</string>
     <string name="chat_main_session_title">主会话</string>
     <string name="chat_subagent_deleted_detail">用户删除了这个子代理会话，任务未完成，其对话记录已不可读取。</string>
     <string name="chat_subagent_stopped_detail">用户在界面上手动停止了这个子代理，任务未完成。</string>

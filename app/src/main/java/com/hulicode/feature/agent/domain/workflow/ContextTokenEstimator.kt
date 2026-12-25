@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.domain.workflow
 
 import com.hulicode.feature.agent.domain.model.AgentMessage
+import com.hulicode.feature.agent.domain.prompt.SkillPrompt
 import com.hulicode.feature.agent.domain.provider.AIResponse
 import com.hulicode.feature.agent.domain.token.TokenModelFamily
 import com.hulicode.feature.agent.domain.token.TokenTextEstimator
@@ -32,6 +33,17 @@ object ContextTokenEstimator {
                 counter.tokenCount(charsPerToken) + 16
             }
         }
+    }
+
+    data class Breakdown(val system: Int, val skills: Int, val conversation: Int) {
+        val total: Int get() = (system.toLong() + skills + conversation).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    /** 工具定义计入系统固定开销；用完整提示与基线的差额计技能，避免分段取整偏差。 */
+    internal fun breakdown(prompt: SkillPrompt, messages: List<AgentMessage>, tools: List<AgentTool>): Breakdown {
+        val system = estimate(prompt.base, emptyList(), tools)
+        val skills = if (prompt.versions.isEmpty()) 0 else estimate(prompt.text, emptyList(), tools) - system
+        return Breakdown(system, skills, estimate("", messages, emptyList()))
     }
 
     fun estimate(

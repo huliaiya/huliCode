@@ -28,6 +28,8 @@ import com.hulicode.feature.agent.domain.session.AgentChatRequestBus
 import com.hulicode.feature.agent.domain.session.AgentRunStateStore
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
 import com.hulicode.feature.agent.domain.session.SessionUseCase
+import com.hulicode.feature.agent.domain.prompt.SessionSkills
+import com.hulicode.feature.agent.domain.prompt.SkillEvent
 import com.hulicode.feature.agent.domain.skill.Skill
 import com.hulicode.feature.agent.domain.skill.SkillRepository
 import com.hulicode.feature.agent.domain.subagent.AgentDefinitionRepository
@@ -448,7 +450,7 @@ class AgentRunManagerSlashCommandTest {
     }
 
     @Test
-    fun enqueueSkillLeadingSlash_dispatchesSkillBodyAndDoesNotSwallowAsCommand() {
+    fun enqueueSkillLeadingSlash_persistsAndDispatchesOnlyTheOriginalRequest() {
         skillsForTest = listOf(
             Skill(
                 name = "deploy",
@@ -465,8 +467,14 @@ class AgentRunManagerSlashCommandTest {
         )
 
         coVerify(timeout = 2000) {
-            messagePersistenceUseCase.persist(sessionId, MessageRole.USER, "/deploy prod", id = any())
-            agentWorkflow.executeEvents("/usr/bin/deploy prod", any(), any())
+            messagePersistenceUseCase.persist(
+                sessionId, MessageRole.USER, "/deploy prod", id = any(),
+                toolName = SkillEvent.MARKER, toolArgs = SessionSkills.hash(skillsForTest.single().instructions)
+            )
+            agentWorkflow.executeEvents("/deploy prod", any(), any())
+        }
+        coVerify(exactly = 0) {
+            messagePersistenceUseCase.persist(sessionId, MessageRole.USER, "/usr/bin/deploy prod", id = any())
         }
     }
 

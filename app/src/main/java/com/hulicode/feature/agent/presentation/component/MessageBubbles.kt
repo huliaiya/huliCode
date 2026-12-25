@@ -24,12 +24,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +56,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.R
 import com.hulicode.core.theme.Brand
 import com.hulicode.core.theme.Spacing
@@ -64,7 +68,11 @@ import com.hulicode.core.ui.ExpandableChevronIcon
 import com.hulicode.core.ui.MarkdownContent
 import com.hulicode.core.ui.MarkdownRenderCache
 import com.hulicode.core.ui.formatTokenCount
+import com.hulicode.feature.agent.domain.command.SlashCommandKind
 import com.hulicode.feature.agent.domain.model.AgentUIMessage
+import com.hulicode.feature.agent.domain.prompt.SkillEvent
+import com.hulicode.feature.agent.domain.prompt.SkillInvocation
+import com.hulicode.feature.agent.presentation.input.SessionSkillViewModel
 import com.hulicode.feature.agent.domain.permission.DangerousCommandDetector
 import com.hulicode.feature.agent.presentation.hasVisibleContent
 import com.hulicode.feature.agent.domain.model.MessageRole
@@ -78,6 +86,7 @@ import compose.icons.feathericons.Copy
 import compose.icons.feathericons.Database
 import compose.icons.feathericons.MoreHorizontal
 import compose.icons.feathericons.RotateCcw
+import compose.icons.feathericons.X
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -214,8 +223,60 @@ internal fun formatCacheHitRate(inputTokens: Int, cachedInputTokens: Int): Strin
 }
 
 @Composable
+private fun SkillCapsule(
+    sessionId: String,
+    messageId: String,
+    name: String,
+    active: Boolean,
+    viewModel: SessionSkillViewModel = hiltViewModel()
+) {
+    var showDetails by remember(messageId) { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = CircleShape,
+        color = if (active) colors.primaryContainer else colors.surfaceVariant,
+        contentColor = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "/$name",
+                modifier = Modifier.weight(1f, fill = false).clickable { showDetails = true }
+                    .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (active) {
+                Icon(
+                    imageVector = FeatherIcons.X,
+                    contentDescription = stringResource(R.string.chat_skill_remove, name),
+                    modifier = Modifier.clickable { viewModel.remove(sessionId, messageId, name) }
+                        .padding(Spacing.sm).size(Spacing.lg)
+                )
+            }
+        }
+    }
+    if (showDetails) {
+        val commands by viewModel.commands.collectAsStateWithLifecycle()
+        val description = commands.firstOrNull {
+            it.kind == SlashCommandKind.SKILL && it.name.equals(name, ignoreCase = true)
+        }?.description
+        AlertDialog(
+            onDismissRequest = { showDetails = false },
+            title = { Text("/$name") },
+            text = { Text(description?.takeIf { it.isNotBlank() } ?: stringResource(R.string.chat_skill_no_description)) },
+            confirmButton = {
+                TextButton(onClick = { showDetails = false }) { Text(stringResource(R.string.common_close)) }
+            }
+        )
+    }
+}
+
+@Composable
 internal fun AgentMessageItem(
     message: AgentUIMessage,
+    skillSessionId: String? = null,
+    skillActive: Boolean = false,
     /** 是否为整段会话最新的一条消息（只有它挂「复制 / 更多」）。用户消息不受此限：每条都常驻
      *  这一排按钮，随时能复制或回退自己发的话；助手消息只挂最新一条，避免历史回复下面吊满
      *  重复按钮把聊天记录割碎。时间戳与用量、耗时属于信息，不受它控制。 */
@@ -283,6 +344,11 @@ internal fun AgentMessageItem(
     if (message.role == MessageRole.ASSISTANT && !hasContent && !hasReasoning && !hasAttachments) return
 
     val isUser = message.role == MessageRole.USER
+    val skill = remember(message, skillSessionId) {
+        if (isUser && skillSessionId != null && message.toolName == SkillEvent.MARKER) {
+            SkillInvocation.parse(message.content)
+        } else null
+    }
     // 分块消息：块间只留一个段落间距，视觉上仍是连续的一段正文（DSH 扁平文档流下不再有描边接缝）。
     val chunked = contentSlice != null
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
@@ -343,7 +409,11 @@ internal fun AgentMessageItem(
                 // 助手消息左对齐，用户消息右对齐
                 horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
             ) {
-                if (hasContent || message.role == MessageRole.TOOL) {
+                if (skill != null && skillSessionId != null) {
+                    SkillCapsule(skillSessionId, message.id, skill.name, skillActive)
+                    if (skill.args.isNotEmpty()) Spacer(Modifier.height(Spacing.xs))
+                }
+                if ((hasContent && skill?.args?.isEmpty() != true) || message.role == MessageRole.TOOL) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -380,7 +450,7 @@ internal fun AgentMessageItem(
                                         )
                                     ) {
                                         Text(
-                                            text = message.content,
+                                            text = skill?.args ?: message.content,
                                             color = chatUserBubbleTextColor(),
                                             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
                                             modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm)
