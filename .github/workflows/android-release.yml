@@ -4,7 +4,7 @@ name: Android Release
 #   preview : 构建 armsolo（arm64）签名 APK，仅上传 Actions Artifact（默认保留 90 天），
 #             不建 tag、不发 Release，供真机验证。
 #   release : 自动取远端最新 v* tag 的 patch+1（或用填写的 version），构建签名 APK，
-#             构建成功后推送 tag v* 并发布 GitHub Release（附 APK 与 R8 mapping）。
+#             构建成功后推送 tag v* 并发布 GitHub Release（附 arm64 与 x86_64 两个 APK）。
 # 版本号在构建时经 -Papp.versionName 注入（见 app/build.gradle.kts 的 app.versionName / app.versionCode），
 # tag 与 Release 都只在构建与单测全部通过后创建。
 on:
@@ -13,7 +13,7 @@ on:
       build_type:
         description: >-
           构建类型。preview=预览版：出签名 APK 仅上传 Artifact，不建 tag 不发 Release；
-          release=正式版：建 tag v* 并发布 GitHub Release（附 APK 与 mapping）
+          release=正式版：建 tag v* 并发布 GitHub Release（附 arm64 与 x86_64 两个 APK）
         required: true
         default: preview
         type: choice
@@ -158,14 +158,16 @@ jobs:
       - name: Check migration versions
         run: python3 scripts/check_migrations.py
 
-      # 发版质量门禁 + 构建 armsolo（arm64，真机首选）签名 release APK。
+      # 发版质量门禁 + 构建两个单架构签名 release APK：
+      #   armsolo（arm64-v8a，真机）、x86solo（x86_64，模拟器）。
       # 合成一次调用：单测失败即中止，不会产出 APK；同时复用同一个 daemon 与配置缓存。
       # 只跑 universal debug 单测：单测逻辑与 flavor 无关，跑全 flavor 6 变体是重复编译。
       # -Papp.versionName：tag 尚未创建，git 解析拿不到目标版本号，必须显式注入。
       # --stacktrace：构建失败时输出完整调用栈，便于在 CI 定位 OOM/内存类根因。
-      - name: Run unit tests and build arm64 release APK
+      - name: Run unit tests and build release APKs
         run: >-
-          ./gradlew :app:testUniversalDebugUnitTest :app:assembleArmsoloRelease
+          ./gradlew :app:testUniversalDebugUnitTest
+          :app:assembleArmsoloRelease :app:assembleX86soloRelease
           --stacktrace -Papp.versionName=${{ steps.version.outputs.version_name }}
 
       # 发布前直接读取 APK Manifest，严格匹配本次计算的 versionName。
@@ -173,29 +175,26 @@ jobs:
         run: |
           set -euo pipefail
           expected="${{ steps.version.outputs.version_name }}"
-          apk="app/build/outputs/apk/armsolo/release/app-armsolo-release.apk"
-          actual="$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest version-name "$apk")"
-          if [[ "$actual" != "$expected" ]]; then
-            echo "::error::APK versionName 不一致：预期 ${expected}，实际 ${actual}（${apk}）"
-            exit 1
-          fi
-          echo "✓ armsolo: versionName=${actual}"
+          for apk in \
+            app/build/outputs/apk/armsolo/release/app-armsolo-release.apk \
+            app/build/outputs/apk/x86solo/release/app-x86solo-release.apk; do
+            actual="$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest version-name "$apk")"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::error::APK versionName 不一致：预期 ${expected}，实际 ${actual}（${apk}）"
+              exit 1
+            fi
+            echo "✓ ${apk}: versionName=${actual}"
+          done
 
-      # 产物命名「hulicode-<abi>-<版本>」：hulicode-arm64-1.22.1.apk
-      # （预览版如 hulicode-arm64-1.22.1-preview.42.apk），同时保留对应 APK 的 R8 映射。
-      - name: Package APK and R8 mapping
+      # 产物命名「hulicode-<abi>-<版本>」：hulicode-arm64-1.22.1.apk、hulicode-x86_64-1.22.1.apk
+      # （预览版如 hulicode-arm64-1.22.1-preview.42.apk）。
+      - name: Package APKs
         run: |
           set -euo pipefail
           mkdir -p dist
           ver="${{ steps.version.outputs.version_name }}"
-          src="app/build/outputs/apk/armsolo/release/app-armsolo-release.apk"
-          mapping="app/build/outputs/mapping/armsoloRelease/mapping.txt"
-          if [[ ! -s "$mapping" ]]; then
-            echo "::error::missing R8 mapping: ${mapping}"
-            exit 1
-          fi
-          cp "$src" "dist/hulicode-arm64-${ver}.apk"
-          gzip -c "$mapping" > "dist/hulicode-arm64-${ver}-mapping.txt.gz"
+          cp app/build/outputs/apk/armsolo/release/app-armsolo-release.apk "dist/hulicode-arm64-${ver}.apk"
+          cp app/build/outputs/apk/x86solo/release/app-x86solo-release.apk "dist/hulicode-x86_64-${ver}.apk"
           ls -lh dist/
 
       # preview：只上传 Actions Artifact（默认保留 90 天），不建 tag、不发 Release。
@@ -206,7 +205,7 @@ jobs:
           name: hulicode-preview-${{ github.run_number }}
           path: |
             dist/hulicode-arm64-*.apk
-            dist/hulicode-arm64-*-mapping.txt.gz
+            dist/hulicode-x86_64-*.apk
           if-no-files-found: error
 
       # release：构建与单测全部通过后才打 tag 并推送，失败不会产生悬空 tag。
@@ -263,6 +262,6 @@ jobs:
           # 不要写成 hulicode-*-<abi>.apk——那会把 abi 误放末段，与 hulicode-<abi>-<ver> 永远匹配不上。
           files: |
             dist/hulicode-arm64-*.apk
-            dist/hulicode-arm64-*-mapping.txt.gz
+            dist/hulicode-x86_64-*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
