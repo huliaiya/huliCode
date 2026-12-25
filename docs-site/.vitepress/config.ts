@@ -92,7 +92,8 @@ export default defineConfig({
   title: 'HuliCode',
   titleTemplate: ':title | HuliCode - 手机端 AI 编程工具与终端',
   description: 'HuliCode 是一款开源的 Android 端 AI 编程与移动工作站工具。内置 Linux 容器与终端环境，AI Agent 可自主读写文件、执行 Shell 命令与运行构建，深度集成 MCP 协议、Git 版本控制与远程 SSH 开发。',
-  cleanUrls: true,
+  // GitHub Pages 不支持无扩展名路径的 rewrite，cleanUrls 关掉后站内链接带上 .html 才能直接打开
+  cleanUrls: false,
   lastUpdated: true,
   sitemap: {
     hostname: `${siteUrl}/`

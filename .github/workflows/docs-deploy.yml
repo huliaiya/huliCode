@@ -1,0 +1,58 @@
+name: Docs Deploy
+
+# 文档站（VitePress）构建并发布到 GitHub Pages 项目页 https://huliaiya.github.io/huliCode/。
+# Pages 已启用 build_type=workflow，本工作流是唯一部署入口，不使用 gh-pages 分支。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs-site/**'
+      - '.github/workflows/docs-deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write    # 发布 Pages
+  id-token: write # Pages 部署鉴权（OIDC）
+
+# 连续推送只部署最新一次，排队中的旧构建直接取消。
+concurrency:
+  group: docs-deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Build & Deploy
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: docs-site/package-lock.json
+
+      - name: Install dependencies
+        run: npm --prefix docs-site ci
+
+      # vitepress build，随后 export-ai-docs 导出 /md/ 镜像与 llms.txt
+      - name: Build docs site
+        run: npm --prefix docs-site run build
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs-site/.vitepress/dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

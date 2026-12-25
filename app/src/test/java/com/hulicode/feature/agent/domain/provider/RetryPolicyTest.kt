@@ -455,4 +455,22 @@ class RetryPolicyTest {
             "request body exceeds limit"
         )))
     }
+
+    /** 单 Key 无候选可切时，429 由调用方按限流退避重试（Retry-After 优先、指数退避兑底）。 */
+    @Test
+    fun single_key_429_retries_with_backoff_instead_of_failing() = runTest {
+        var attempts = 0
+        val result = retryStaircase(
+            maxRetries = 3,
+            backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 20L)
+        ) {
+            attempts++
+            if (attempts < 3) throw httpError(429)
+            "ok"
+        }
+        assertEquals("ok", result)
+        assertEquals(3, attempts)
+        // 两次限流退避：10ms + 20ms
+        assertEquals(30L, testScheduler.currentTime)
+    }
 }

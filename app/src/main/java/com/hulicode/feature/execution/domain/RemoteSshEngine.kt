@@ -32,6 +32,19 @@ private const val TAG = "RemoteSshEngine"
 private const val EXEC_CLOSE_TIMEOUT_MS = 1_000L
 
 /**
+ * exec 因 SSH 传输断开而失败时抛出：[started] 表示命令是否已成功下发到远端
+ * （exec channel 已打开）。供重连重试逻辑判定写类命令能否安全重跑。
+ */
+private class ExecTransportLost(val started: Boolean, cause: Throwable) : RuntimeException(cause)
+
+/**
+ * 命令已下发后传输断开、且按幂等策略不允许重试时抛出：命令可能已在远端开始执行，
+ * 调用方不得当作「未执行」处理。
+ */
+private class SshCommandInterrupted(cause: Throwable) :
+    RuntimeException("SSH 连接中断，命令可能已在远端执行，未自动重试", cause)
+
+/**
  * [CommandEngine] 的远程 SSH 实现：用 sshj exec channel 在远程服务器上执行命令。
  *
  * 共享一个 [RemoteSshConnection]（持有 sshj [SSHClient]）执行命令；文件读写由 [RemoteSftpFileAccess]
@@ -60,53 +73,78 @@ class RemoteSshEngine @Inject constructor(
         ensureInstalled()
         val effectiveTimeout = timeoutMs.coerceIn(1L, CommandEngine.MAX_TIMEOUT_MS)
         FileLogger.d(TAG, "执行命令(远程流式) cwd=$projectPath timeout=${effectiveTimeout}ms: ${sanitizeCommandForLog(command)}")
-        val session = connection.startExecSession(buildCdCommand(command, projectPath))
-        var reachedEof = false
-        try {
-            val stdoutReader = BoundedLineReader(InputStreamReader(session.inputStream))
-            val stderrReader = BoundedLineReader(InputStreamReader(session.errorStream))
-            reachedEof = withTimeoutOrNull(effectiveTimeout) {
-                coroutineScope {
-                    // stderr 必须与 stdout 并发读取：sshj 的 stderr 是独立数据流，不读会丢错误输出，
-                    // 且远端写满 channel 窗口后会阻塞在 stderr 写入，导致 stdout 永不结束直到超时。
-                    val stderrJob = launch(Dispatchers.IO) {
-                        try {
+        // 已推给消费者即视为命令产生了输出：断线重试只在未输出任何内容时进行，避免重复输出。
+        val emittedAny = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        suspend fun attemptOnce() {
+            val session = try {
+                connection.startExecSession(buildCdCommand(command, projectPath))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw ExecTransportLost(started = false, e)
+            }
+            var reachedEof = false
+            try {
+                val stdoutReader = BoundedLineReader(InputStreamReader(session.inputStream))
+                val stderrReader = BoundedLineReader(InputStreamReader(session.errorStream))
+                try {
+                    reachedEof = withTimeoutOrNull(effectiveTimeout) {
+                        coroutineScope {
+                            // stderr 必须与 stdout 并发读取：sshj 的 stderr 是独立数据流，不读会丢错误输出，
+                            // 且远端写满 channel 窗口后会阻塞在 stderr 写入，导致 stdout 永不结束直到超时。
+                            val stderrJob = launch(Dispatchers.IO) {
+                                try {
+                                    while (true) {
+                                        val line = stderrReader.readInterruptibly() ?: break
+                                        emittedAny.set(true)
+                                        send(CommandEvent.Line(if (line.truncated) "${line.text}\n$LINE_TRUNCATED_NOTE" else line.text))
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    FileLogger.w(TAG, "读取远程 stderr 异常: ${e.message}")
+                                }
+                            }
                             while (true) {
-                                val line = stderrReader.readInterruptibly() ?: break
+                                val line = stdoutReader.readInterruptibly() ?: break
+                                emittedAny.set(true)
                                 send(CommandEvent.Line(if (line.truncated) "${line.text}\n$LINE_TRUNCATED_NOTE" else line.text))
                             }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            FileLogger.w(TAG, "读取远程 stderr 异常: ${e.message}")
+                            stderrJob.join()
                         }
-                    }
-                    while (true) {
-                        val line = stdoutReader.readInterruptibly() ?: break
-                        send(CommandEvent.Line(if (line.truncated) "${line.text}\n$LINE_TRUNCATED_NOTE" else line.text))
-                    }
-                    stderrJob.join()
+                        true
+                    } ?: false
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw ExecTransportLost(started = true, e)
                 }
-                true
-            } ?: false
+            } finally {
+                closeExecSession(session, terminate = !reachedEof)
+            }
+            if (reachedEof) {
+                val exitCode = session.exitStatus
+                if (exitCode != 0) FileLogger.w(TAG, "命令退出码=$exitCode: ${sanitizeCommandForLog(command)}")
+                else FileLogger.v(TAG, "命令完成(退出码 0): ${sanitizeCommandForLog(command)}")
+                send(CommandEvent.Exit(exitCode))
+            } else {
+                FileLogger.w(TAG, "命令超时(${effectiveTimeout}ms): ${sanitizeCommandForLog(command)}")
+                send(CommandEvent.Line("[命令执行超时：超过 ${effectiveTimeout}ms]"))
+                send(CommandEvent.Exit(null))
+            }
+        }
+
+        try {
+            withTransportLostRetry(command, extraRetryGate = { !emittedAny.get() }) { attemptOnce() }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SshCommandInterrupted) {
+            send(CommandEvent.Line("[${e.message}：${e.cause?.message}]"))
+            send(CommandEvent.Exit(null))
         } catch (e: Exception) {
             FileLogger.e(TAG, "命令读输出异常(已保留此前输出): ${sanitizeCommandForLog(command)}", e)
             send(CommandEvent.Line("[命令执行异常：${e.message}]"))
-            send(CommandEvent.Exit(null))
-            return@channelFlow
-        } finally {
-            closeExecSession(session, terminate = !reachedEof)
-        }
-        if (reachedEof) {
-            val exitCode = session.exitStatus
-            if (exitCode != 0) FileLogger.w(TAG, "命令退出码=$exitCode: ${sanitizeCommandForLog(command)}")
-            else FileLogger.v(TAG, "命令完成(退出码 0): ${sanitizeCommandForLog(command)}")
-            send(CommandEvent.Exit(exitCode))
-        } else {
-            FileLogger.w(TAG, "命令超时(${effectiveTimeout}ms): ${sanitizeCommandForLog(command)}")
-            send(CommandEvent.Line("[命令执行超时：超过 ${effectiveTimeout}ms]"))
             send(CommandEvent.Exit(null))
         }
     }.flowOn(Dispatchers.IO)
@@ -152,36 +190,92 @@ class RemoteSshEngine @Inject constructor(
         execCaptured(command, projectPath, timeoutMs, unbounded = true)
     }
 
+    /**
+     * 传输断开韧性：exec 失败且连接确实已断时，自动重连并把同一命令重跑一次。
+     * 命令已下发时仅只读命令可安全重试（[RemoteCommandRetryPolicy]）；写类命令
+     * 拿不准是否已在远端生效时抛 [SshCommandInterrupted]，不重复执行。
+     * [extraRetryGate] 供流式路径传入「尚未输出任何内容」的附加条件。
+     */
+    private suspend fun <T> withTransportLostRetry(
+        command: String,
+        extraRetryGate: () -> Boolean = { true },
+        attempt: suspend () -> T
+    ): T =
+        try {
+            attempt()
+        } catch (e: ExecTransportLost) {
+            val original = e.cause ?: IllegalStateException("SSH 传输断开")
+            // 连接仍存活说明不是传输层断开（如远端进程异常），按原样抛出，不重试。
+            if (connection.isConnected()) throw original
+            if (!RemoteCommandRetryPolicy.canRetry(command, commandStarted = e.started) || !extraRetryGate()) {
+                FileLogger.w(
+                    TAG,
+                    "SSH 传输断开且命令不重试（已下发=${e.started}，可能已在远端执行）: ${sanitizeCommandForLog(command)}",
+                    original
+                )
+                throw SshCommandInterrupted(original)
+            }
+            FileLogger.w(TAG, "SSH 传输断开，重连后重试命令: ${sanitizeCommandForLog(command)}", original)
+            if (!connection.tryReconnectIfDisconnected()) throw original
+            FileLogger.i(TAG, "SSH 已恢复，重试命令: ${sanitizeCommandForLog(command)}")
+            try {
+                attempt()
+            } catch (e2: ExecTransportLost) {
+                throw e2.cause ?: original
+            }
+        }
+
     private suspend fun execCaptured(
         command: String,
         projectPath: String?,
         timeoutMs: Long,
         unbounded: Boolean = false
+    ): CommandResult = withTransportLostRetry(command) {
+        withContext(Dispatchers.IO) { execCapturedOnce(command, projectPath, timeoutMs, unbounded) }
+    }
+
+    private suspend fun execCapturedOnce(
+        command: String,
+        projectPath: String?,
+        timeoutMs: Long,
+        unbounded: Boolean
     ): CommandResult = withContext(Dispatchers.IO) {
         val effectiveTimeout = timeoutMs.coerceIn(1L, CommandEngine.MAX_TIMEOUT_MS)
         FileLogger.d(TAG, "执行命令(远程同步) cwd=$projectPath timeout=${effectiveTimeout}ms: ${sanitizeCommandForLog(command)}")
-        val session = connection.startExecSession(buildCdCommand(command, projectPath))
+        val session = try {
+            connection.startExecSession(buildCdCommand(command, projectPath))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw ExecTransportLost(started = false, e)
+        }
         val output = if (unbounded) BoundedOutput.hardCapped(MAX_UNBOUNDED_CHARS) else BoundedOutput()
         var reachedEof = false
         try {
-            reachedEof = withTimeoutOrNull(effectiveTimeout) {
-                suspend fun appendOutput(stream: InputStream) {
-                    val reader = BoundedLineReader(InputStreamReader(stream))
-                    while (true) {
-                        val line = reader.readInterruptibly() ?: break
-                        output.append(if (line.truncated) "${line.text}\n$LINE_TRUNCATED_NOTE" else line.text)
-                        output.append("\n")
+            try {
+                reachedEof = withTimeoutOrNull(effectiveTimeout) {
+                    suspend fun appendOutput(stream: InputStream) {
+                        val reader = BoundedLineReader(InputStreamReader(stream))
+                        while (true) {
+                            val line = reader.readInterruptibly() ?: break
+                            output.append(if (line.truncated) "${line.text}\n$LINE_TRUNCATED_NOTE" else line.text)
+                            output.append("\n")
+                        }
                     }
-                }
-                coroutineScope {
-                    // 与 stdout 并发读取 stderr：串行读到 stdout EOF 后才读 stderr 时，
-                    // 远端大量 stderr 输出可能因 channel 流控与 stdout 互相等待而死锁。
-                    val stderrJob = launch(Dispatchers.IO) { appendOutput(session.errorStream) }
-                    appendOutput(session.inputStream)
-                    stderrJob.join()
-                }
-                true
-            } ?: false
+                    coroutineScope {
+                        // 与 stdout 并发读取 stderr：串行读到 stdout EOF 后才读 stderr 时，
+                        // 远端大量 stderr 输出可能因 channel 流控与 stdout 互相等待而死锁。
+                        val stderrJob = launch(Dispatchers.IO) { appendOutput(session.errorStream) }
+                        appendOutput(session.inputStream)
+                        stderrJob.join()
+                    }
+                    true
+                } ?: false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw ExecTransportLost(started = true, e)
+            }
         } finally {
             closeExecSession(session, terminate = !reachedEof)
         }

@@ -7,6 +7,7 @@ import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.provider.model.ProviderKey
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.core.util.FileLogger
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -122,6 +123,18 @@ data class KeySwitchOutcome(
 class AllKeysFailedException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
+ * 所有候选 Key 都因限流（HTTP 429 / 流内 rate_limit_*）失败时抛出。[restart] 为退避后重开
+ * 一轮轮换应改用的 Key 条目（由装配方按冷却现状挑出）。它不是终态：[switchKeyOnFailure] 会
+ * 应用该条目并返回 null，把重发交回 RetryPolicy 的限流退避预算（Retry-After 优先、指数退避
+ * 兑底，重试轮数受 maxNetworkRetries 约束）；预算耗尽后向上抛最后一个原始限流错误。
+ */
+class KeysRateLimitedException(
+    message: String,
+    cause: Throwable,
+    val restart: KeySwitchOutcome? = null
+) : Exception(message, cause)
+
+/**
  * 流式补全过程中向上游推送的分块。
  * [TextDelta] 为模型新吐出的一小段文字（增量，非累积）；
  * [Final] 在本轮结束时给出完整结果（聚合后的文字 + 工具调用），供 Agent 循环驱动后续工具执行。
@@ -209,7 +222,8 @@ interface AIProvider {
      * 多 Key 自动切换钩子，由工作流在装配 provider 时注入；为 null 表示不启用（如生图等旁路）。
      * 入参为本次失败异常、当前 Key 条目的身份（[ProviderKey.id]）、本次请求已试过的条目身份集合。
      * 返回非 null 表示已切到 [KeySwitchOutcome.newEntry]，adapter 应改写 [apiKey] 并重发；返回 null
-     * 表示不是「Key 不可用」类失败或候选已用尽（用尽时实现方抛 [AllKeysFailedException]）。
+     * 表示不是「Key 不可用」类失败或候选已用尽（非限流用尽时实现方抛 [AllKeysFailedException]；
+     * 限流用尽时抛 [KeysRateLimitedException]，由 [switchKeyOnFailure] 重开一轮轮换并返回 null）。
      */
     var keySwitcher: (suspend (Throwable, String, Set<String>) -> KeySwitchOutcome?)?
 
@@ -356,14 +370,31 @@ fun fixedTemperature(modelId: String): Float? {
  * 若未来出现「base 与 path 版本段不同、且应以 path 版本为准」的源，需在此改写成
  * 相等才去重、不等则直接拼接，而不是无条件丢弃 path 版本段。
  */
+private const val SWITCH_KEY_LOG_TAG = "AIProvider"
+
 /**
  * 上报一次 Key 失败并切到下一个可用 Key。返回 null 表示 [keySwitcher] 未注入、判定为非 Key 故障、
  * 或没有可切换的候选；切换成功时改写 [AIProvider.apiKey]、[AIProvider.baseUrl] 与 [AIProvider.keyEntry]，
  * 并把新条目身份并入 [triedKeys]。
+ *
+ * 全部 Key 均限流（[KeysRateLimitedException]）时不按切换处理：应用重开的轮换起点后返回 null，
+ * 由 RetryPolicy 的限流退避预算驱动重发，避免切换成功语义把重试计数清零造成无限轮换；已试集合
+ * 保留（重开轮换由装配方按冷却现状重选，不依赖它），耗尽后的切换去重继续生效。
  */
 suspend fun AIProvider.switchKeyOnFailure(error: Throwable, triedKeys: MutableSet<String>): KeySwitchOutcome? {
     val switcher = keySwitcher ?: return null
-    val outcome = switcher(error, currentKeyId(), triedKeys) ?: return null
+    val outcome = try {
+        switcher(error, currentKeyId(), triedKeys)
+    } catch (e: KeysRateLimitedException) {
+        FileLogger.w(SWITCH_KEY_LOG_TAG, "${e.message}，退避后从轮换起点重试：${e.cause?.message ?: e.javaClass.simpleName}")
+        e.restart?.let { restart ->
+            apiKey = restart.newEntry.value
+            baseUrl = restart.newBaseUrl
+            keyEntry = restart.newEntry
+            triedKeys += restart.newEntry.id
+        }
+        null
+    } ?: return null
     apiKey = outcome.newEntry.value
     baseUrl = outcome.newBaseUrl
     keyEntry = outcome.newEntry

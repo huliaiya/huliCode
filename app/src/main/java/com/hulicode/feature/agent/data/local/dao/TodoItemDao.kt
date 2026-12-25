@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import com.hulicode.feature.agent.data.local.entity.TodoItemEntity
+import com.hulicode.feature.agent.domain.model.TodoStatus
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -39,14 +40,33 @@ interface TodoItemDao {
     @Query("DELETE FROM todo_items WHERE sessionId = :sessionId")
     suspend fun deleteBySession(sessionId: String)
 
+    /**
+     * 快照替换会话待办；快照全部已完成时在同一事务内整段清空该会话，
+     * 避免全部完成的清单永久残留（事务保证 UI 只看到最终态，不会闪现完成列表）。
+     */
     @Transaction
     suspend fun replaceAll(sessionId: String, items: List<TodoItemEntity>) {
         deleteBySession(sessionId)
-        if (items.isNotEmpty()) upsertAll(items)
+        if (items.isEmpty()) return
+        upsertAll(items)
+        if (items.all { it.status == TodoStatus.COMPLETED.name }) deleteBySession(sessionId)
     }
 
     @Query("UPDATE todo_items SET status = 'COMPLETED', updatedAt = :updatedAt WHERE sessionId = :sessionId AND status != 'COMPLETED'")
-    suspend fun completeRemaining(sessionId: String, updatedAt: Long)
+    suspend fun markRemainingCompleted(sessionId: String, updatedAt: Long)
+
+    @Query("SELECT COUNT(*) FROM todo_items WHERE sessionId = :sessionId AND status != 'COMPLETED'")
+    suspend fun countUnfinished(sessionId: String): Int
+
+    /**
+     * 兜底打勾（成功结束一轮后对齐状态）；打勾后该会话若无未完成待办，
+     * 则在同一事务内整段清空，避免全部完成的清单常驻。顺带清掉历史遗留的全完成存量。
+     */
+    @Transaction
+    suspend fun completeRemaining(sessionId: String, updatedAt: Long) {
+        markRemainingCompleted(sessionId, updatedAt)
+        if (countUnfinished(sessionId) == 0) deleteBySession(sessionId)
+    }
 
     @Query("SELECT MAX(`order`) FROM todo_items WHERE sessionId = :sessionId")
     suspend fun getMaxOrder(sessionId: String): Int?

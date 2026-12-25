@@ -422,4 +422,75 @@ class ProviderKeyRotatorTest {
 
         assertNull(rotator.activeKey(cfg, "session-1"))
     }
+
+    // ---------- beginRateLimitRetry（全部 Key 限流后的重开轮换） ----------
+
+    /** 重开轮换从起点挑第一个未冷却 Key，并重绑会话。 */
+    @Test
+    fun beginRateLimitRetry_skipsCoolingKeysAndRebindsSession() {
+        val rotator = ProviderKeyRotator()
+        val cfg = multiKeyConfig(keys = listOf("key-a", "key-b"), cooldownMinutes = 60)
+
+        rotator.activeKey(cfg, "s1") // key-a
+        rotator.reportFailure("provider-1", "s1", entryId("key-a")) // key-a 冷却，会话绑到 key-b
+
+        val restart = rotator.beginRateLimitRetry("provider-1", "s1", maxRestarts = 3)
+
+        assertEquals("key-b", restart?.value)
+        assertEquals("key-b", rotator.activeKey(cfg, "s1")?.value)
+    }
+
+    /** 重开轮换不排除本次已试过的 Key：与 reportFailure 的 exclude 语义不同，新一轮重新轮起。 */
+    @Test
+    fun beginRateLimitRetry_reconsidersTriedKeys() {
+        val rotator = ProviderKeyRotator()
+        val cfg = multiKeyConfig(keys = listOf("key-a", "key-b"), cooldownMinutes = 0)
+
+        rotator.activeKey(cfg, "s1") // key-a
+        rotator.reportFailure("provider-1", "s1", entryId("key-a"), setOf(entryId("key-a"))) // → key-b（无冷却）
+
+        // 两个 Key 都已试过，重开轮换仍从起点挑出 key-a
+        assertEquals("key-a", rotator.beginRateLimitRetry("provider-1", "s1", maxRestarts = 3)?.value)
+    }
+
+    /** 重开轮换不冷却任何 Key：被选中的 Key 之后仍对其它会话可用。 */
+    @Test
+    fun beginRateLimitRetry_doesNotCoolDownPickedKey() {
+        val rotator = ProviderKeyRotator()
+        val cfg = multiKeyConfig(keys = listOf("key-a", "key-b"), cooldownMinutes = 60)
+
+        rotator.activeKey(cfg, "s1") // key-a
+        rotator.reportFailure("provider-1", "s1", entryId("key-a")) // key-a 冷却
+
+        assertEquals("key-b", rotator.beginRateLimitRetry("provider-1", "s2", maxRestarts = 3)?.value)
+        // key-b 未被重开轮换冷却，仍是唯一可用候选
+        assertEquals("key-b", rotator.activeKey(cfg, "s3")?.value)
+    }
+
+    /** 重开次数受 maxRestarts 约束；下一次请求（activeKey）时预算重置。 */
+    @Test
+    fun beginRateLimitRetry_budgetExhausted_returnsNull_untilNextRequest() {
+        val rotator = ProviderKeyRotator()
+        val cfg = multiKeyConfig(keys = listOf("key-a", "key-b"))
+
+        rotator.activeKey(cfg, "s1")
+        assertNotNull(rotator.beginRateLimitRetry("provider-1", "s1", maxRestarts = 1))
+        assertNull(rotator.beginRateLimitRetry("provider-1", "s1", maxRestarts = 1))
+
+        // 新请求重新取用后预算清零
+        rotator.activeKey(cfg, "s1")
+        assertNotNull(rotator.beginRateLimitRetry("provider-1", "s1", maxRestarts = 1))
+    }
+
+    /** 从未建立配置快照（没调用过 activeKey）时返回 null。 */
+    @Test
+    fun beginRateLimitRetry_withoutPriorSetup_returnsNull() {
+        val rotator = ProviderKeyRotator()
+        val cfg = multiKeyConfig(keys = listOf("key-a", "key-b"))
+
+        assertNull(rotator.beginRateLimitRetry("provider-1", "s1", maxRestarts = 3))
+        // 建立快照后即可重开
+        rotator.activeKey(cfg, "s1")
+        assertNotNull(rotator.beginRateLimitRetry("provider-1", "s1", maxRestarts = 3))
+    }
 }

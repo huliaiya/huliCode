@@ -1,0 +1,449 @@
+package com.hulicode.feature.agent.domain.provider
+
+import com.hulicode.feature.agent.domain.model.AgentMessage
+import com.hulicode.feature.agent.domain.model.ReasoningCapability
+import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.agent.domain.provider.model.KeyRotationStrategy
+import com.hulicode.feature.agent.domain.provider.model.ProviderKey
+import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.feature.agent.domain.tool.AgentTool
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.runTest
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import retrofit2.HttpException
+import retrofit2.Response
+
+/**
+ * 多 Key 全部限流（HTTP 429）后的退避重试链路：
+ * 装配方闭包（复刻 ProviderInstanceFactory 的切换/耗尽逻辑）→ [switchKeyOnFailure] → RetryPolicy。
+ *
+ * 关键语义：限流耗尽不再抛「N 个 Key 均失败」终错，而是退避（Retry-After 优先、指数退避兜底）后
+ * 重开一轮轮换，重试轮数受 maxNetworkRetries 约束；401/403/额度类耗尽仍快速失败；
+ * 会话拦截（isConversationBlocked）不重试；单 Key 失败上报/冷却语义不变。
+ */
+class KeyRateLimitRetryTest {
+
+    // ---------- 构造辅助 ----------
+
+    private fun httpError(code: Int): HttpException =
+        HttpException(Response.error<Any>(code, "{}".toResponseBody(null)))
+
+    /** 带 `Retry-After` 头的 429，验证服务端指定等待优先于指数退避。 */
+    private fun http429WithRetryAfter(seconds: String): HttpException {
+        val raw = okhttp3.Response.Builder()
+            .request(okhttp3.Request.Builder().url("https://example.com/").build())
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(429)
+            .message("Too Many Requests")
+            .header("Retry-After", seconds)
+            .build()
+        return HttpException(Response.error<Any>("{}".toResponseBody(null), raw))
+    }
+
+    private fun multiKeyConfig(vararg keys: String, cooldownMinutes: Int = 5) = AIProviderConfig(
+        id = "provider-1",
+        name = "GLM",
+        type = ProviderType.OPENAI,
+        apiKey = "unused",
+        baseUrl = "https://example.com",
+        defaultModel = "glm-test",
+        multiKeyEnabled = true,
+        apiKeys = keys.map { ProviderKey(it) },
+        keyRotationStrategy = KeyRotationStrategy.SEQUENTIAL,
+        keyCooldownMinutes = cooldownMinutes
+    )
+
+    private fun newProvider(config: AIProviderConfig): FakeAIProvider = FakeAIProvider().apply {
+        apiKey = config.firstUsableApiKey
+        keyEntry = config.effectiveApiKeys.first()
+    }
+
+    /**
+     * 复刻 ProviderInstanceFactory 的 keySwitcher 装配（工厂本体依赖 DataStore 仓储，无法在
+     * 纯 JVM 测试中构造）：失败上报切换、限流耗尽抛 [KeysRateLimitedException]、其余耗尽抛
+     * [AllKeysFailedException]。
+     */
+    private fun installFactoryWiring(
+        provider: FakeAIProvider,
+        rotator: ProviderKeyRotator,
+        config: AIProviderConfig,
+        scopeId: String?,
+        maxRestarts: Int
+    ) {
+        val keys = config.effectiveApiKeys
+        provider.keySwitcher = { error, failedKeyId, triedKeyIds ->
+            if (!error.isKeySwitchFailure(config.effectiveKeySwitchStatusCodes)) {
+                null
+            } else {
+                val switched = rotator.reportFailure(config.id, scopeId, failedKeyId, triedKeyIds)
+                if (switched == null) {
+                    if (error.isRateLimitError()) {
+                        val restartEntry = rotator.beginRateLimitRetry(config.id, scopeId, maxRestarts)
+                        throw KeysRateLimitedException(
+                            "「${config.name}」的 ${keys.size} 个 Key 均限流",
+                            error,
+                            restart = restartEntry?.let { entry ->
+                                KeySwitchOutcome(
+                                    newEntry = entry,
+                                    newBaseUrl = config.effectiveBaseUrl(entry),
+                                    newIndex = keys.indexOfFirst { it.id == entry.id } + 1,
+                                    total = keys.size
+                                )
+                            }
+                        )
+                    }
+                    throw AllKeysFailedException(
+                        "「${config.name}」的 ${keys.size} 个 Key 均失败：${error.message ?: error.javaClass.simpleName}",
+                        error
+                    )
+                }
+                KeySwitchOutcome(
+                    newEntry = switched.newEntry,
+                    newBaseUrl = config.effectiveBaseUrl(switched.newEntry),
+                    newIndex = switched.newIndex,
+                    total = switched.total
+                )
+            }
+        }
+    }
+
+    // ---------- 多 Key 全部 429：退避重试而非终判失败 ----------
+
+    @Test
+    fun allKeys_rateLimited_backsOffRestartsRotation_andThrowsRaw429WhenBudgetExhausted() = runTest {
+        val rotator = ProviderKeyRotator()
+        val config = multiKeyConfig("key-a", "key-b")
+        val provider = newProvider(config)
+        installFactoryWiring(provider, rotator, config, scopeId = "session-1", maxRestarts = 3)
+        rotator.activeKey(config, "session-1")
+
+        val triedKeys = mutableSetOf(provider.currentKeyId())
+        val usedKeys = mutableListOf<String>()
+        var requests = 0
+
+        var thrown: Throwable? = null
+        try {
+            retryStaircase<Unit>(
+                maxRetries = 3,
+                backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 20L),
+                onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null }
+            ) {
+                requests++
+                usedKeys += provider.apiKey
+                throw httpError(429)
+            }
+        } catch (e: Throwable) {
+            thrown = e
+        }
+
+        // 最终抛最后一个原始 429，而不是「N 个 Key 均失败」终错
+        assertTrue("期望原始 HttpException，实际 ${thrown?.javaClass}", thrown is HttpException)
+        assertEquals(429, (thrown as HttpException).code())
+        // key-a 失败切换（重置重试计数、不等待）→ key-b 的限流退避重试受 maxRetries 约束
+        assertEquals(listOf("key-a", "key-b", "key-b", "key-b", "key-b"), usedKeys)
+        // 3 次限流退避：10ms → 20ms → 20ms（封顶），指数退避生效
+        assertEquals(50L, testScheduler.currentTime)
+        assertEquals("key-b", provider.apiKey)
+        // 单 Key 失败上报/冷却语义不变：key-a 仍处冷却，新会话只能选 key-b；重开轮换也未冷却 key-b
+        assertEquals("key-b", rotator.activeKey(config, "session-2")?.value)
+        // 限流重开轮换把会话重新绑回可用 Key
+        assertEquals("key-b", rotator.activeKey(config, "session-1")?.value)
+    }
+
+    @Test
+    fun allKeys_rateLimited_retryAfterHeader_winsOverExponentialBackoff() = runTest {
+        val rotator = ProviderKeyRotator()
+        val config = multiKeyConfig("key-a", "key-b")
+        val provider = newProvider(config)
+        installFactoryWiring(provider, rotator, config, scopeId = "session-1", maxRestarts = 2)
+        rotator.activeKey(config, "session-1")
+
+        val triedKeys = mutableSetOf(provider.currentKeyId())
+        var requests = 0
+
+        var thrown: Throwable? = null
+        try {
+            retryStaircase<Unit>(
+                maxRetries = 2,
+                backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 20L),
+                onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null }
+            ) {
+                requests++
+                throw http429WithRetryAfter("7")
+            }
+        } catch (e: Throwable) {
+            thrown = e
+        }
+
+        assertTrue(thrown is HttpException)
+        // req1 key-a 切换（无等待）；req2/req3 key-b 各按 Retry-After 等 7s；req4 预算耗尽抛原始错误
+        assertEquals(4, requests)
+        assertEquals(14_000L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun allKeys_rateLimited_restartsAreCappedPerRequest() = runTest {
+        val rotator = ProviderKeyRotator()
+        // 冷却为 0 时切换不会被冷却拦住，重开预算是防止无限轮换的关键约束
+        val config = multiKeyConfig("key-a", "key-b", cooldownMinutes = 0)
+        val provider = newProvider(config)
+        installFactoryWiring(provider, rotator, config, scopeId = "session-1", maxRestarts = 1)
+        rotator.activeKey(config, "session-1")
+
+        val triedKeys = mutableSetOf(provider.currentKeyId())
+        var requests = 0
+
+        var thrown: Throwable? = null
+        try {
+            retryStaircase<Unit>(
+                maxRetries = 2,
+                backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 10L),
+                onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null }
+            ) {
+                requests++
+                throw httpError(429)
+            }
+        } catch (e: Throwable) {
+            thrown = e
+        }
+
+        assertTrue(thrown is HttpException)
+        // 重开预算 1 次 + 每轮切换/退避受 maxRetries 约束：请求总数有界且有限
+        assertTrue("请求次数应受限，实际 $requests", requests in 4..8)
+    }
+
+    // ---------- 快速失败类：不重试 ----------
+
+    @Test
+    fun allKeys_authExhaustion_failsFast_withoutBackoffRetry() = runTest {
+        for (code in listOf(401, 403)) {
+            val rotator = ProviderKeyRotator()
+            val config = multiKeyConfig("key-a", "key-b")
+            val provider = newProvider(config)
+            installFactoryWiring(provider, rotator, config, scopeId = "session-1", maxRestarts = 3)
+            rotator.activeKey(config, "session-1")
+            val triedKeys = mutableSetOf(provider.currentKeyId())
+            var requests = 0
+
+            var thrown: Throwable? = null
+            try {
+                retryStaircase<Unit>(
+                    maxRetries = 3,
+                    backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 20L),
+                    onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null }
+                ) {
+                    requests++
+                    throw httpError(code)
+                }
+            } catch (e: Throwable) {
+                thrown = e
+            }
+
+            // 鉴权/权限类耗尽：保持「N 个 Key 均失败」快速失败，无退避等待
+            assertTrue("HTTP $code 期望 AllKeysFailedException，实际 ${thrown?.javaClass}", thrown is AllKeysFailedException)
+            assertEquals(2, requests)
+            assertEquals(0L, testScheduler.currentTime)
+        }
+    }
+
+    @Test
+    fun allKeys_quotaExhaustion_failsFast_withoutBackoffRetry() = runTest {
+        val rotator = ProviderKeyRotator()
+        val config = multiKeyConfig("key-a", "key-b")
+        val provider = newProvider(config)
+        installFactoryWiring(provider, rotator, config, scopeId = "session-1", maxRestarts = 3)
+        rotator.activeKey(config, "session-1")
+        val triedKeys = mutableSetOf(provider.currentKeyId())
+        var requests = 0
+
+        var thrown: Throwable? = null
+        try {
+            retryStaircase<Unit>(
+                maxRetries = 3,
+                onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null }
+            ) {
+                requests++
+                throw StreamApiException("insufficient_quota", "quota exceeded")
+            }
+        } catch (e: Throwable) {
+            thrown = e
+        }
+
+        // 额度类不是瞬时限流，重试无益：耗尽后快速失败
+        assertTrue(thrown is AllKeysFailedException)
+        assertEquals(2, requests)
+        assertEquals(0L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun conversationBlocked_shortCircuits_withoutKeySwitchOrRetry() = runTest {
+        val provider = FakeAIProvider()
+        var switcherCalled = false
+        provider.keySwitcher = { _, _, _ ->
+            switcherCalled = true
+            null
+        }
+        val triedKeys = mutableSetOf(provider.currentKeyId())
+        var requests = 0
+
+        var thrown: Throwable? = null
+        try {
+            retryStaircase<Unit>(
+                maxRetries = 3,
+                onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null }
+            ) {
+                requests++
+                throw ConversationBlockedException()
+            }
+        } catch (e: Throwable) {
+            thrown = e
+        }
+
+        // 明确拦截：重试判定先短路，Key 切换不会被触发
+        assertTrue(thrown is ConversationBlockedException)
+        assertEquals(1, requests)
+        assertFalse(switcherCalled)
+        assertEquals(0L, testScheduler.currentTime)
+    }
+
+    // ---------- switchKeyOnFailure 的限流耗尽处理 ----------
+
+    @Test
+    fun switchKeyOnFailure_appliesRestartKey_andReturnsNullForRateLimitExhaustion() = runTest {
+        val provider = FakeAIProvider().apply {
+            apiKey = "key-a"
+            keyEntry = ProviderKey("key-a")
+        }
+        val restartEntry = ProviderKey("key-b", baseUrl = "https://relay.example.com")
+        provider.keySwitcher = { _, _, _ ->
+            throw KeysRateLimitedException(
+                "「GLM」的 2 个 Key 均限流",
+                httpError(429),
+                restart = KeySwitchOutcome(restartEntry, restartEntry.baseUrl, 2, 2)
+            )
+        }
+        val triedKeys = mutableSetOf("key-a")
+
+        val outcome = provider.switchKeyOnFailure(httpError(429), triedKeys)
+
+        // 返回 null：不按「切换成功」处理，避免重试计数被清零
+        assertEquals(null, outcome)
+        assertEquals("key-b", provider.apiKey)
+        assertEquals("https://relay.example.com", provider.baseUrl)
+        assertEquals(restartEntry.id, provider.keyEntry?.id)
+        // 已试集合保留（不清空）：耗尽后的切换去重继续生效
+        assertEquals(setOf("key-a", restartEntry.id), triedKeys)
+    }
+
+    @Test
+    fun switchKeyOnFailure_rateLimitExhaustionWithoutRestart_fallsBackToCurrentKey() = runTest {
+        val provider = FakeAIProvider().apply {
+            apiKey = "key-a"
+            keyEntry = ProviderKey("key-a")
+            baseUrl = "https://example.com"
+        }
+        provider.keySwitcher = { _, _, _ ->
+            throw KeysRateLimitedException("「GLM」的 1 个 Key 均限流", httpError(429), restart = null)
+        }
+        val triedKeys = mutableSetOf("key-a")
+
+        val outcome = provider.switchKeyOnFailure(httpError(429), triedKeys)
+
+        assertEquals(null, outcome)
+        // 无重启条目：凭据保持不变，交回重试预算后对当前 Key 退避重发；已试集合保留
+        assertEquals("key-a", provider.apiKey)
+        assertEquals(setOf("key-a"), triedKeys)
+    }
+
+    @Test
+    fun switchKeyOnFailure_nonRateLimitExhaustion_propagatesAllKeysFailed() = runTest {
+        val provider = FakeAIProvider().apply {
+            apiKey = "key-a"
+            keyEntry = ProviderKey("key-a")
+        }
+        val original = httpError(401)
+        provider.keySwitcher = { _, _, _ ->
+            throw AllKeysFailedException("「GLM」的 2 个 Key 均失败：HTTP 401", original)
+        }
+
+        var thrown: Throwable? = null
+        try {
+            provider.switchKeyOnFailure(original, mutableSetOf("key-a"))
+            fail("期望 AllKeysFailedException 向上传播")
+        } catch (e: Throwable) {
+            thrown = e
+        }
+
+        assertTrue(thrown is AllKeysFailedException)
+        // 凭据未被改写
+        assertEquals("key-a", provider.apiKey)
+    }
+
+    @Test
+    fun switchKeyOnFailure_switchSuccess_stillAppliesCredentialsAndReturnsOutcome() = runTest {
+        val provider = FakeAIProvider().apply {
+            apiKey = "key-a"
+            keyEntry = ProviderKey("key-a")
+        }
+        val newEntry = ProviderKey("key-b")
+        provider.keySwitcher = { _, _, _ ->
+            KeySwitchOutcome(newEntry, "https://example.com", 2, 2)
+        }
+        val triedKeys = mutableSetOf("key-a")
+
+        val outcome = provider.switchKeyOnFailure(httpError(429), triedKeys)
+
+        // 常规切换路径不受限流耗尽改动影响
+        assertEquals(newEntry, outcome?.newEntry)
+        assertEquals("key-b", provider.apiKey)
+        assertEquals(newEntry.id, provider.keyEntry?.id)
+        assertEquals(setOf("key-a", newEntry.id), triedKeys)
+    }
+}
+
+/** 最小 [AIProvider] 桩：只为驱动 [switchKeyOnFailure] 与 RetryPolicy 的回调链路。 */
+private class FakeAIProvider : AIProvider {
+    override var apiKey: String = ""
+    override var baseUrl: String = ""
+    override var useFullUrl: Boolean = false
+    override var useResponseApi: Boolean = false
+    override var model: String = ""
+    override var providerId: String = ""
+    override var providerType: ProviderType = ProviderType.OPENAI
+    override var requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter? = null
+    override var maxConcurrentRequests: Int = 1
+    override var logSessionId: String? = null
+    override var customHeaders: Map<String, String> = emptyMap()
+    override var keyEntry: ProviderKey? = null
+    override var keySwitcher: (suspend (Throwable, String, Set<String>) -> KeySwitchOutcome?)? = null
+    override var maxOutputTokens: Int? = null
+    override var reasoningCapability: ReasoningCapability? = null
+    override var temperature: Float? = null
+    override var firstByteTimeoutMs: Long = 0L
+    override var streamIdleTimeoutMs: Long = 0L
+    override var maxNetworkRetries: Int = 6
+    override var retryBackoff: RetryBackoff = DEFAULT_RETRY_BACKOFF
+
+    override suspend fun complete(
+        systemPrompt: String,
+        messages: List<AgentMessage>,
+        tools: List<AgentTool>,
+        reasoningEffort: String?,
+        fastMode: Boolean
+    ): AIResponse = throw NotImplementedError("本测试不触发")
+
+    override fun completeStream(
+        systemPrompt: String,
+        messages: List<AgentMessage>,
+        tools: List<AgentTool>,
+        reasoningEffort: String?,
+        fastMode: Boolean,
+        httpContext: AgentHttpRequestContext?
+    ): Flow<AIStreamChunk> = emptyFlow()
+}

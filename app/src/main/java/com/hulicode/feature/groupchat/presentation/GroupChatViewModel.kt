@@ -13,29 +13,21 @@ import com.hulicode.feature.groupchat.data.GroupChatRepository
 import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupChat
 import com.hulicode.feature.groupchat.domain.GroupChatFile
-import com.hulicode.feature.groupchat.domain.GroupChatCoordinator
-import com.hulicode.feature.groupchat.domain.GroupChatEngine
-import com.hulicode.feature.groupchat.domain.GroupAgentRunEvent
-import com.hulicode.feature.groupchat.domain.GroupChatMessage
+import com.hulicode.feature.groupchat.domain.GroupChatRunManager
 import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
 import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
 import com.hulicode.feature.groupchat.domain.LOCAL_USER_SENDER_ID
-import com.hulicode.feature.groupchat.domain.GroupMessageRole
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
 data class GroupAgentStreamingState(
@@ -57,8 +49,7 @@ data class GroupSkillOption(
 @HiltViewModel
 class GroupChatViewModel @Inject constructor(
     private val repository: GroupChatRepository,
-    private val coordinator: GroupChatCoordinator,
-    private val engine: GroupChatEngine,
+    private val runManager: GroupChatRunManager,
     private val skillRepository: SkillRepository,
     private val aiProviderRepository: AIProviderRepository,
     @param:ApplicationContext private val context: Context
@@ -72,11 +63,10 @@ class GroupChatViewModel @Inject constructor(
     private val _inputText = MutableStateFlow("")
     val inputText: StateFlow<String> = _inputText.asStateFlow()
 
-    private val _streaming = MutableStateFlow<Map<String, GroupAgentStreamingState>>(emptyMap())
-    val streaming: StateFlow<Map<String, GroupAgentStreamingState>> = _streaming.asStateFlow()
+    // 运行态挂在进程级 GroupChatRunManager 上，界面退出后运行继续，回来自动接上。
+    val streaming: StateFlow<Map<String, GroupAgentStreamingState>> = runManager.streaming
 
-    private val _busy = MutableStateFlow(false)
-    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+    val busy: StateFlow<Boolean> = runManager.busy
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -87,13 +77,20 @@ class GroupChatViewModel @Inject constructor(
     private val _providers = MutableStateFlow<List<AIProviderConfig>>(emptyList())
     val providers: StateFlow<List<AIProviderConfig>> = _providers.asStateFlow()
 
-    private var runJob: Job? = null
-
     init {
         viewModelScope.launch {
             repository.ensureLoaded()
             loadSkills()
             loadProviders()
+        }
+        // 运行期间的错误在界面不在时暂存在 RunManager 里，回来后补发 Toast。
+        viewModelScope.launch {
+            runManager.message.collect { text ->
+                if (text != null) {
+                    _message.value = text
+                    runManager.clearMessage()
+                }
+            }
         }
     }
 
@@ -185,7 +182,7 @@ class GroupChatViewModel @Inject constructor(
             }
             val agents = snapshot.value.agents.associateBy { it.id }
             addedIds.forEach { id ->
-                agents[id]?.let { appendJoinIntro(saved, it) }
+                agents[id]?.let { runManager.generateJoinIntro(saved, it) }
             }
         }
     }
@@ -197,7 +194,7 @@ class GroupChatViewModel @Inject constructor(
             if (agentId in group.memberIds) return@launch
             val agent = snap.agents.firstOrNull { it.id == agentId } ?: return@launch
             val saved = repository.saveGroup(group.copy(memberIds = group.memberIds + agentId))
-            appendJoinIntro(saved, agent)
+            runManager.generateJoinIntro(saved, agent)
         }
     }
 
@@ -222,83 +219,6 @@ class GroupChatViewModel @Inject constructor(
         }
     }
 
-    private suspend fun appendJoinIntro(group: GroupChat, agent: GroupAgentProfile) {
-        // 一次性占位：模型生成期间 UI 先显示正在介绍，避免进群后长时间无消息。
-        val messageId = UUID.randomUUID().toString()
-        val placeholder = GroupChatMessage(
-            id = messageId,
-            groupId = group.id,
-            role = GroupMessageRole.AGENT,
-            senderId = agent.id,
-            senderName = agent.name,
-            senderAvatar = agent.avatar,
-            senderAvatarImagePath = agent.avatarImagePath,
-            senderColorArgb = agent.colorArgb,
-            content = context.getString(R.string.group_chat_join_intro_generating),
-            timestamp = System.currentTimeMillis()
-        )
-        repository.appendMessage(placeholder)
-        val content = generateJoinIntro(group, agent) ?: buildFallbackJoinIntro(group, agent)
-        repository.updateMessageContent(messageId, content)
-    }
-
-    /** 用该智能体配置的模型生成进群自我介绍；失败或超时回退固定模板，不阻塞群聊操作。 */
-    private suspend fun generateJoinIntro(group: GroupChat, agent: GroupAgentProfile): String? {
-        val plainPrompt = buildFallbackJoinIntro(group, agent).replace("\n", " ")
-        val task = buildString {
-            appendLine("你刚加入 HuliCode AI 群聊「${group.name}」。")
-            appendLine("请用第一人称、以「${agent.name}」的身份写一段简短的进群自我介绍（1~3 句话，中文，自然语言，不要 Markdown 标题/列表，不要重复角色设定全文）。")
-            appendLine("必须包含以下事实要点，但不要生硬照抄：${plainPrompt}")
-            append("只输出介绍正文，不要加引号或前缀。")
-        }
-        return runCatching {
-            withTimeoutOrNull(JOIN_INTRO_TIMEOUT_MS) {
-                val events = engine.runAgent(
-                    group = group,
-                    profile = agent,
-                    members = listOf(agent),
-                    transcript = emptyList(),
-                    task = task
-                )
-                var content = ""
-                var failed = false
-                events.collect { event ->
-                    when (event) {
-                        is GroupAgentRunEvent.Delta -> content = event.content
-                        is GroupAgentRunEvent.Finished -> content = event.content
-                        is GroupAgentRunEvent.Failed -> failed = true
-                        else -> Unit
-                    }
-                }
-                if (failed) null else content.trim().takeIf { it.isNotEmpty() }?.take(MAX_JOIN_INTRO_CHARS)
-            }
-        }.getOrNull()
-    }
-
-    /** 模型不可用时的固定模板，信息内容与原来一致。 */
-    private fun buildFallbackJoinIntro(group: GroupChat, agent: GroupAgentProfile): String {
-        val description = agent.description.ifBlank {
-            context.getString(R.string.group_chat_join_intro_desc_fallback)
-        }
-        val parts = mutableListOf(description)
-        if (agent.id == group.commanderId) {
-            parts += context.getString(R.string.group_chat_join_intro_commander)
-        }
-        if (agent.skills.isNotEmpty()) {
-            val separator = context.getString(R.string.common_list_separator)
-            parts += context.getString(
-                R.string.group_chat_join_intro_skills,
-                agent.skills.joinToString(separator)
-            )
-        }
-        return context.getString(
-            R.string.group_chat_join_intro,
-            agent.name,
-            parts.filter { it.isNotBlank() }.joinToString(" ")
-        )
-    }
-
-
     fun deleteGroup(id: String) {
         viewModelScope.launch {
             repository.deleteGroup(id)
@@ -307,42 +227,11 @@ class GroupChatViewModel @Inject constructor(
     }
 
     fun updateGroupAnnouncement(groupId: String, announcement: String, onDone: () -> Unit = {}) {
-        if (_busy.value) {
+        if (busy.value) {
             _message.value = context.getString(R.string.group_chat_busy)
             return
         }
-        _busy.value = true
-        runJob = viewModelScope.launch {
-            try {
-                coordinator.updateAnnouncement(
-                    groupId = groupId,
-                    announcement = announcement,
-                    onStreaming = { agent, content, reasoning, activity ->
-                        _streaming.update { current ->
-                            current + (agent.id to GroupAgentStreamingState(
-                                agentId = agent.id,
-                                name = agent.name,
-                                avatar = agent.avatar,
-                                avatarImagePath = agent.avatarImagePath,
-                                colorArgb = agent.colorArgb,
-                                content = content,
-                                reasoning = reasoning,
-                                activity = activity
-                            ))
-                        }
-                    },
-                    onStreamingEnd = { agentId -> _streaming.update { it - agentId } }
-                )
-                onDone()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _message.value = e.message ?: context.getString(R.string.group_chat_send_failed)
-            } finally {
-                _streaming.value = emptyMap()
-                _busy.value = false
-            }
-        }
+        runManager.updateAnnouncement(groupId, announcement, onDone)
     }
 
     fun importGroupFiles(groupId: String, uris: List<Uri>) {
@@ -394,7 +283,7 @@ class GroupChatViewModel @Inject constructor(
 
     fun sendMessage() {
         val text = _inputText.value.trim()
-        if (text.isEmpty() || _busy.value) return
+        if (text.isEmpty() || busy.value) return
         val groupId = _selectedGroupId.value ?: return
         val snap = snapshot.value
         val group = snap.groups.firstOrNull { it.id == groupId } ?: return
@@ -404,48 +293,19 @@ class GroupChatViewModel @Inject constructor(
             return
         }
         _inputText.value = ""
-        _busy.value = true
-        runJob = viewModelScope.launch {
-            try {
-                coordinator.processUserMessage(
-                    groupId = group.id,
-                    text = text,
-                    senderName = snap.userProfile.name.ifBlank { context.getString(R.string.group_chat_you) },
-                    senderId = LOCAL_USER_SENDER_ID,
-                    onStreaming = { agent, content, reasoning, activity ->
-                        _streaming.update { current ->
-                            current + (agent.id to GroupAgentStreamingState(
-                                agentId = agent.id,
-                                name = agent.name,
-                                avatar = agent.avatar,
-                                avatarImagePath = agent.avatarImagePath,
-                                colorArgb = agent.colorArgb,
-                                content = content,
-                                reasoning = reasoning,
-                                activity = activity
-                            ))
-                        }
-                    },
-                    onStreamingEnd = { agentId -> _streaming.update { it - agentId } }
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _message.value = e.message ?: context.getString(R.string.group_chat_send_failed)
-            } finally {
-                _streaming.value = emptyMap()
-                _busy.value = false
-            }
-        }
+        runManager.sendUserMessage(
+            groupId = group.id,
+            text = text,
+            senderName = snap.userProfile.name.ifBlank { context.getString(R.string.group_chat_you) },
+            senderId = LOCAL_USER_SENDER_ID
+        )
     }
 
     fun stop() {
-        runJob?.cancel()
+        runManager.stop()
     }
 
     private companion object {
         const val MAX_GROUP_FILE_BYTES = 100L * 1024 * 1024
-        const val JOIN_INTRO_TIMEOUT_MS = 30_000L
-        const val MAX_JOIN_INTRO_CHARS = 400
     }
 }

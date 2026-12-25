@@ -3017,6 +3017,7 @@
     <string name="chat_skill_no_description">该技能没有描述。</string>
     <string name="chat_skill_remove">移除技能 %1$s</string>
     <string name="chat_context_breakdown">上下文构成：系统 %1$s · 技能 %2$s · 对话 %3$s</string>
+    <string name="remote_system_stats_line">负载 %1$.1f · 内存 %2$d%% · CPU %3$d%%</string>
     <string name="chat_main_session_title">主会话</string>
     <string name="chat_subagent_deleted_detail">用户删除了这个子代理会话，任务未完成，其对话记录已不可读取。</string>
     <string name="chat_subagent_stopped_detail">用户在界面上手动停止了这个子代理，任务未完成。</string>

@@ -7,12 +7,14 @@ import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
 import com.hulicode.feature.agent.domain.provider.AIProvider
 import com.hulicode.feature.agent.domain.provider.AllKeysFailedException
 import com.hulicode.feature.agent.domain.provider.KeySwitchOutcome
+import com.hulicode.feature.agent.domain.provider.KeysRateLimitedException
 import com.hulicode.feature.agent.domain.provider.ModelMetadataSource
 import com.hulicode.feature.agent.domain.provider.ProviderFactory
 import com.hulicode.feature.agent.domain.provider.ProviderKeyRotator
 import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimiter
 import com.hulicode.feature.agent.domain.provider.fixedTemperature
 import com.hulicode.feature.agent.domain.provider.isKeySwitchFailure
+import com.hulicode.feature.agent.domain.provider.isRateLimitError
 import com.hulicode.feature.agent.domain.provider.toReasoningCapability
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.ProviderKey
@@ -82,6 +84,28 @@ class ProviderInstanceFactory @Inject constructor(
                     } else {
                         val switched = keyRotator.reportFailure(resolved.id, scopeId, failedKeyId, triedKeyIds)
                         if (switched == null) {
+                            if (error.isRateLimitError()) {
+                                // 全部 Key 均限流：不是终态。携带重开的轮换起点抛出，由 switchKeyOnFailure
+                                // 应用后交回 RetryPolicy 的限流退避预算——按 Retry-After（缺省指数退避）等待后
+                                // 从第一个 Key 重新轮起，重试轮数受 maxNetworkRetries 约束。
+                                val restartEntry = keyRotator.beginRateLimitRetry(
+                                    resolved.id,
+                                    scopeId,
+                                    generalSettingsRepository.maxNetworkRetries()
+                                )
+                                throw KeysRateLimitedException(
+                                    "「${resolved.name}」的 ${activeKeys.size} 个 Key 均限流",
+                                    error,
+                                    restart = restartEntry?.let { entry ->
+                                        KeySwitchOutcome(
+                                            newEntry = entry,
+                                            newBaseUrl = resolved.effectiveBaseUrl(entry),
+                                            newIndex = activeKeys.indexOfFirst { it.id == entry.id } + 1,
+                                            total = activeKeys.size
+                                        )
+                                    }
+                                )
+                            }
                             throw AllKeysFailedException(
                                 "「${resolved.name}」的 ${activeKeys.size} 个 Key 均失败：${error.message ?: error.javaClass.simpleName}",
                                 error

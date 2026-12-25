@@ -12,6 +12,7 @@ import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
 import com.hulicode.feature.agent.domain.preferences.SessionModeMemory
 import com.hulicode.feature.agent.domain.provider.RetryBackoff
+import com.hulicode.feature.execution.domain.DEFAULT_REMOTE_SYSTEM_STATS_ENABLED
 import com.hulicode.feature.execution.domain.DEFAULT_SANDBOX_KEEPALIVE_ENABLED
 import com.hulicode.feature.execution.domain.DEFAULT_SFTP_CHANNEL_LIMIT
 import com.hulicode.feature.settings.domain.model.DefaultSessionMode
@@ -79,6 +80,7 @@ class GeneralSettingsRepository @Inject constructor(
         val RETRY_MAX_DELAY_SEC_KEY = intPreferencesKey("retry_max_delay_sec")
         val SFTP_CHANNEL_LIMIT_KEY = intPreferencesKey("sftp_channel_limit")
         val SANDBOX_KEEPALIVE_ENABLED_KEY = booleanPreferencesKey("sandbox_keepalive_enabled")
+        val REMOTE_SYSTEM_STATS_ENABLED_KEY = booleanPreferencesKey("remote_system_stats_enabled")
         val SUBAGENT_MAX_RUNNING_KEY = intPreferencesKey("subagent_max_running")
         val ENTER_TO_SEND_KEY = booleanPreferencesKey("enter_to_send")
         val RUN_MESSAGE_DELIVERY_MODE_KEY = stringPreferencesKey("run_message_delivery_mode")
@@ -248,6 +250,14 @@ class GeneralSettingsRepository @Inject constructor(
 
     suspend fun setSandboxKeepaliveEnabled(enabled: Boolean) {
         context.generalDataStore.edit { it[SANDBOX_KEEPALIVE_ENABLED_KEY] = enabled }
+    }
+
+    /** 远端系统负载/内存/CPU 轮询展示开关；未设置时回退到开启。 */
+    val remoteSystemStatsEnabledFlow: Flow<Boolean> =
+        context.generalDataStore.data.map { it[REMOTE_SYSTEM_STATS_ENABLED_KEY] ?: DEFAULT_REMOTE_SYSTEM_STATS_ENABLED }
+
+    suspend fun setRemoteSystemStatsEnabled(enabled: Boolean) {
+        context.generalDataStore.edit { it[REMOTE_SYSTEM_STATS_ENABLED_KEY] = enabled }
     }
 
     /** 每个会话同时运行的子代理上限；未设置时回退到 [DEFAULT_SUBAGENT_MAX_RUNNING]。 */

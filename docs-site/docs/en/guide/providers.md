@@ -17,6 +17,10 @@ For custom setup, these fields are required:
 
 You can switch presets or go back to Custom any time from **Vendor Preset** under Basic Info on the edit page; saved vendors are never rewritten automatically.
 
+::: tip Local runtimes can skip the API key
+If the vendor name or ID contains `ollama` or `lm studio` (`lmstudio` / `lm-studio` also match), or the Base URL uses port `11434` (Ollama default) or `1234` (LM Studio default), the API Key can be left empty and requests are sent without an Authorization header. A bare loopback URL alone does not grant keyless mode — local test servers are treated like any other vendor.
+:::
+
 After setup, the vendor appears in the list. Preset vendors already come with recommended models; for a custom vendor, switch to the "Models" tab to fetch or add models, then head back to the home page and start chatting.
 
 ## Managing the Vendor List

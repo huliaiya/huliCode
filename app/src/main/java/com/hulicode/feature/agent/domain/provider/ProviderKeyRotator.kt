@@ -45,6 +45,9 @@ class ProviderKeyRotator @Inject constructor() {
     /** providerId + Key 条目身份 → 冷却截止时间戳（毫秒）。 */
     private val cooldownUntil = mutableMapOf<String, Long>()
 
+    /** providerId + 会话 → 本轮请求已执行的限流重开次数；每次 [activeKey] 开新请求时清零。 */
+    private val rateLimitRestarts = mutableMapOf<String, Int>()
+
     /** providerId → Key 条目身份 → 平滑加权轮询的当前权重（运行时内存态）。 */
     private val weightedState = mutableMapOf<String, MutableMap<String, Long>>()
 
@@ -77,6 +80,7 @@ class ProviderKeyRotator @Inject constructor() {
             val bindKey = sessionId?.let { sessionBinding(config.id, it) }
             val boundId = bindKey?.let { sessionKeys[it] }
             val bound = boundId?.let { id -> keys.firstOrNull { it.id == id } }
+            rateLimitRestarts.remove(stateKey(config.id, sessionId ?: ""))
             if (bound != null && !isCoolingDown(config.id, bound.id)) return bound
 
             val chosen = pick(config.id, keys, config.keyRotationStrategy, exclude = emptySet()) ?: return null
@@ -131,6 +135,36 @@ class ProviderKeyRotator @Inject constructor() {
                 "Key 切换 provider=$providerId ${failed.value.masked()} → ${next.value.masked()} (第 $index/${setup.keys.size} 个)"
             )
             return KeySwitchResult(newEntry = next, newIndex = index, total = setup.keys.size)
+        }
+    }
+
+    /**
+     * 全部 Key 都因限流失败后重开一轮轮换：从轮换起点挑一个当前可用的 Key 并重绑会话。
+     * 与 [reportFailure] 的区别：不排除本次已试过的 Key（新一轮重新轮起，冷却到期的 Key
+     * 重新参与），也不冷却任何 Key——冷却语义不变，刚失败的 Key 仍按既有规则静默到期。
+     *
+     * 重开次数受 [maxRestarts] 约束（调用方传用户配置的总重试上限）：没有它，重开与切换会
+     * 在无冷却/冷却到期的 Key 上交替刷新重试预算，造成无限轮换。超过预算返回 null，调用方
+     * 退化为对当前 Key 的限流退避重试。重开预算在每次 [activeKey] 开新请求时清零。
+     * 全部 Key 都在冷却时回退到配置顺序的第一个 Key：限流退避等待由调用方完成，再等下去
+     * 只会在限流窗口结束后仍无法恢复请求。
+     */
+    fun beginRateLimitRetry(providerId: String, sessionId: String?, maxRestarts: Int): ProviderKey? {
+        synchronized(lock) {
+            val setup = setups[providerId] ?: return null
+            val budgetKey = stateKey(providerId, sessionId ?: "")
+            val used = rateLimitRestarts[budgetKey] ?: 0
+            if (used >= maxRestarts.coerceAtLeast(0)) return null
+            rateLimitRestarts[budgetKey] = used + 1
+            val chosen = pick(providerId, setup.keys, setup.strategy, exclude = emptySet()) ?: setup.keys.first()
+            sessionId?.let { sessionKeys[sessionBinding(providerId, it)] = chosen.id }
+            lastSelected[providerId] = chosen.id
+            val index = setup.keys.indexOfFirst { it.id == chosen.id } + 1
+            FileLogger.i(
+                TAG,
+                "限流重开轮换 provider=$providerId → ${chosen.value.masked()} (第 $index/${setup.keys.size} 个，重开 ${used + 1}/$maxRestarts)"
+            )
+            return chosen
         }
     }
 

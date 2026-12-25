@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -75,6 +76,25 @@ private const val INSTABOX_KEEPALIVE_HOST = "ssh.instabox.sh"
 
 /** 停止监督协程时等待其退出的上限，避免旧重连阻塞后续切换。 */
 private const val SSH_SUPERVISOR_STOP_TIMEOUT_MS = 5_000L
+
+/** 连接正常时的兑底探活间隔；断开检测主要靠 DisconnectListener 即时推送，这里只兑底。 */
+private const val SSH_SUPERVISOR_IDLE_CHECK_MS = 15_000L
+
+/** 传输意外断开后的首轮重连等待；失败后指数退避，上限 [SSH_RECONNECT_MAX_BACKOFF_MS]。 */
+private const val SSH_RECONNECT_INITIAL_BACKOFF_MS = 4_000L
+
+/** 自动重连的指数退避上限。 */
+private const val SSH_RECONNECT_MAX_BACKOFF_MS = 30_000L
+
+/** 本地主动断开（换服 / 切后端）在断开记录中的原因标识。 */
+private const val LOCAL_DISCONNECT_REASON = "LOCAL_DISCONNECT"
+
+/** 最近一次 SSH 断开的只读记录，供界面与诊断使用。 */
+data class SshDisconnectEvent(
+    val reason: String,
+    val message: String?,
+    val explicit: Boolean
+)
 
 /** SFTP 连接读超时：网络已断时，优雅关闭通道和读写不能无限等待对端响应。 */
 private const val SFTP_READ_TIMEOUT_MS = 30_000
@@ -154,6 +174,10 @@ class RemoteSshConnection @Inject constructor(
     private val _pendingHostKey = MutableStateFlow<SshHostKeyPendingException?>(null)
     /** 待用户确认的主机指纹（首次连接或指纹变化）；确认或拒绝后清空。 */
     val pendingHostKey: StateFlow<SshHostKeyPendingException?> = _pendingHostKey.asStateFlow()
+
+    private val _lastDisconnect = MutableStateFlow<SshDisconnectEvent?>(null)
+    /** 最近一次连接断开的记录，供 UI 与统计展示；重连成功后保留（仍是「最近一次」）。 */
+    val lastDisconnect: StateFlow<SshDisconnectEvent?> = _lastDisconnect.asStateFlow()
 
     /** 用户拒绝过的指纹；同配置的自动重连不再重复弹窗，手动重连时清除。 */
     @Volatile
@@ -245,6 +269,14 @@ class RemoteSshConnection @Inject constructor(
                 client.transport.setDisconnectListener { reason, info ->
                     FileLogger.w(TAG, "SSH 连接断开: $reason, $info")
                     _connectionState.value = ConnectionState.DISCONNECTED
+                    // 仅记录当前连接的断开：建连期间已废弃的旧 client 不覆盖新状态
+                    if (sshClient === client) {
+                        _lastDisconnect.value = SshDisconnectEvent(
+                            reason = reason.toString(),
+                            message = info,
+                            explicit = false
+                        )
+                    }
                 }
                 // 网络变化可能在 HOME 查询期间取消这次建连；被取消时不要把它挂成当前连接。
                 if (!inFlightConnectClient.compareAndSet(client, null)) {
@@ -309,6 +341,7 @@ class RemoteSshConnection @Inject constructor(
 
     private suspend fun disconnectInternal() {
         FileLogger.d(TAG, "开始清理旧 SSH 连接")
+        val hadClient = sshClient != null
         keepaliveJob?.cancel()
         keepaliveJob = null
         connectionGeneration++
@@ -323,6 +356,14 @@ class RemoteSshConnection @Inject constructor(
         remoteHome = null
         gitCredentialWorkspaceRoots = emptySet()
         _connectionState.value = ConnectionState.DISCONNECTED
+        if (hadClient) {
+            // 仅存在过真实连接时才记录；首次 connect 的清理不算一次「断开」
+            _lastDisconnect.value = SshDisconnectEvent(
+                reason = LOCAL_DISCONNECT_REASON,
+                message = null,
+                explicit = true
+            )
+        }
         FileLogger.d(TAG, "旧 SSH 连接已清理")
     }
 
@@ -766,30 +807,39 @@ class RemoteSshConnection @Inject constructor(
     }
 
     /**
-     * 启动连接监督协程：远程模式下定期探活，连接断开则自动重连（指数退避），
+     * 启动连接监督协程：远程模式下定期探活，连接意外断开则自动重连，
      * 重连成功后触发 [onReconnected] 回调（供工作区重新加载）并维护 [connectionState]。
-     * 幂等：重复调用不会起多个 supervisor。仅在远程模式下生效。 */
+     * 已连接时监听 [connectionState] 等断开事件即时唤醒（兜底每 15 秒探活一次）；
+     * 意外断开后立即重连，失败按指数退避（4 秒起步、上限 30 秒）。显式断开
+     * （[disconnect]，换服、切后端）不自动重连。幂等：重复调用不会起多个 supervisor。
+     * 仅在远程模式下生效。 */
     fun startSupervisor(scope: CoroutineScope, onReconnected: suspend () -> Unit) {
         this.onReconnected = onReconnected
         if (supervisorJob?.isActive == true) return
         supervisorJob = scope.launch {
-            var backoffMs = 5000L
-            val maxBackoffMs = 30000L
+            var backoffMs = SSH_RECONNECT_INITIAL_BACKOFF_MS
             while (isActive) {
-                delay(backoffMs)
-                val cfg = config ?: continue
-                if (isConnected()) {
-                    backoffMs = 15000 // 连接正常，拉长探活间隔（仅兜底，断开有 DisconnectListener 即时通知）
+                if (config != null && isConnected()) {
+                    backoffMs = SSH_RECONNECT_INITIAL_BACKOFF_MS
+                    // 已连接：等断开事件即时唤醒，超时则回循环头做定期探活
+                    withTimeoutOrNull(SSH_SUPERVISOR_IDLE_CHECK_MS) {
+                        _connectionState.first { it != ConnectionState.CONNECTED }
+                    }
                     continue
                 }
-                // 连接已断，尝试重连
+                if (config == null || explicitlyDisconnected) {
+                    // 未配置或主动退出：不自动重连，等状态回到 CONNECTED（手动重连或换服后）再恢复监督
+                    backoffMs = SSH_RECONNECT_INITIAL_BACKOFF_MS
+                    _connectionState.first { it == ConnectionState.CONNECTED }
+                    continue
+                }
+                // 连接意外断开：立即重连，失败后指数退避
                 tryReconnectIfDisconnected()
-                // 重连失败后指数退避
                 if (!isConnected()) {
                     delay(backoffMs)
-                    backoffMs = (backoffMs * 2).coerceAtMost(maxBackoffMs)
+                    backoffMs = (backoffMs * 2).coerceAtMost(SSH_RECONNECT_MAX_BACKOFF_MS)
                 } else {
-                    backoffMs = 15000
+                    backoffMs = SSH_RECONNECT_INITIAL_BACKOFF_MS
                 }
             }
         }

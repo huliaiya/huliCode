@@ -3020,6 +3020,7 @@
     <string name="chat_skill_no_description">This skill has no description.</string>
     <string name="chat_skill_remove">Remove skill %1$s</string>
     <string name="chat_context_breakdown">Context: system %1$s · skills %2$s · conversation %3$s</string>
+    <string name="remote_system_stats_line">Load %1$.1f · Mem %2$d%% · CPU %3$d%%</string>
     <string name="chat_main_session_title">Main session</string>
     <string name="chat_subagent_deleted_detail">The user deleted this subagent session, so the task is unfinished and its conversation history can no longer be read.</string>
     <string name="chat_subagent_stopped_detail">The user stopped this subagent manually from the UI, so the task is unfinished.</string>

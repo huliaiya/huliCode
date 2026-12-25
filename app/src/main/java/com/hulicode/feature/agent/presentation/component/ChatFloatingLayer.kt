@@ -18,6 +18,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.formatTokenCount
@@ -112,6 +114,24 @@ internal fun ChatFloatingLayer(
                 text = stringResource(
                     R.string.chat_context_breakdown,
                     share(parts.system), share(parts.skills), share(parts.conversation)
+                ),
+                modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = floatingPanelAlpha }
+                    .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        // 远端系统负载：当前执行后端为内置远程 SSH 且统计可用时展示一行
+        val remoteStats by hiltViewModel<RemoteSystemStatsViewModel>().stats.collectAsStateWithLifecycle()
+        val shownRemoteStats = remoteStats.takeIf { state.connection.isBuiltinRemoteSsh }
+        shownRemoteStats?.let { stats ->
+            Text(
+                text = stringResource(
+                    R.string.remote_system_stats_line,
+                    stats.load1,
+                    stats.memoryUsedPercent,
+                    stats.cpuUsedPercent
                 ),
                 modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = floatingPanelAlpha }
                     .padding(horizontal = Spacing.md, vertical = Spacing.xs),
