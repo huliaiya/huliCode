@@ -65,6 +65,8 @@ import com.hulicode.core.ui.SwipeToDeleteRow
 import com.hulicode.core.ui.dialogTextFieldColors
 import com.hulicode.feature.backup.domain.BackupOptions
 import com.hulicode.feature.backup.domain.RestoreStats
+import com.hulicode.feature.backup.domain.SessionImportPreview
+import com.hulicode.feature.backup.domain.SessionImportResult
 import com.hulicode.feature.backup.domain.WorkspaceBackupMeta
 import com.hulicode.feature.backup.domain.remote.BackupTarget
 import com.hulicode.feature.backup.domain.remote.BackupTargetType
@@ -81,6 +83,7 @@ import compose.icons.feathericons.AlertCircle
 import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.Download
+import compose.icons.feathericons.DownloadCloud
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Server
 import compose.icons.feathericons.Upload
@@ -131,6 +134,7 @@ internal fun BackupScreen(
     var password by remember { mutableStateOf("") }
     var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingSessionImportUri by remember { mutableStateOf<Uri?>(null) }
 
     var editingTarget by remember { mutableStateOf<BackupTarget?>(null) }
     var showTargetSheet by remember { mutableStateOf(false) }
@@ -177,6 +181,39 @@ internal fun BackupScreen(
         pendingImportUri = uri
     }
 
+    val sessionsExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            val pw = viewModel.pendingSessionsExportPassword
+            viewModel.pendingSessionsExportPassword = ""
+            scope.launch {
+                val os = withContext(Dispatchers.IO) {
+                    runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
+                }
+                if (os != null) {
+                    viewModel.exportSessions(pw, os)
+                } else {
+                    Toast.makeText(context, context.getString(R.string.backup_write_failed, uri.toString()), Toast.LENGTH_LONG).show()
+                    viewModel.reset()
+                }
+            }
+        } else {
+            viewModel.reset()
+        }
+    }
+
+    val sessionsImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) {
+            pendingAction = null
+            pendingSessionImportUri = null
+            return@rememberLauncherForActivityResult
+        }
+        pendingSessionImportUri = uri
+    }
+
     Scaffold(
         containerColor = settingsPageBackground(),
         topBar = {
@@ -219,6 +256,11 @@ internal fun BackupScreen(
                         onImport = {
                             pendingAction = PendingAction.Import
                             importLauncher.launch(arrayOf("application/octet-stream", "application/gzip", "*/*"))
+                        },
+                        onExportSessions = { pendingAction = PendingAction.SessionsExportPassword },
+                        onImportSessions = {
+                            pendingAction = PendingAction.SessionsImportPassword
+                            sessionsImportLauncher.launch(arrayOf("application/octet-stream", "application/gzip", "*/*"))
                         },
                         pluginDataEntries = pluginDataEntries,
                         backupGrantedPluginIds = backupGrantedPluginIds,
@@ -304,6 +346,51 @@ internal fun BackupScreen(
                 password = ""
                 pendingAction = null
                 pendingImportUri = null
+            }
+        )
+    }
+
+    // 仅会话导出：输口令（可留空）
+    if (pendingAction == PendingAction.SessionsExportPassword) {
+        PasswordDialog(
+            title = stringResource(R.string.backup_set_password),
+            subtitle = stringResource(R.string.backup_sessions_export_password_hint),
+            confirmText = stringResource(R.string.backup_export_btn),
+            password = password,
+            onPasswordChange = { password = it },
+            onConfirm = {
+                viewModel.pendingSessionsExportPassword = password
+                password = ""
+                pendingAction = null
+                sessionsExportLauncher.launch("hulicode-sessions-${System.currentTimeMillis()}.tar.gz")
+            },
+            onDismiss = {
+                password = ""
+                pendingAction = null
+            }
+        )
+    }
+
+    // 会话包导入口令弹窗（SAF 选完文件后弹出）
+    if (pendingAction == PendingAction.SessionsImportPassword && pendingSessionImportUri != null) {
+        PasswordDialog(
+            title = stringResource(R.string.backup_password_input),
+            subtitle = stringResource(R.string.backup_password_optional_hint),
+            confirmText = stringResource(R.string.backup_sessions_import_btn),
+            password = password,
+            onPasswordChange = { password = it },
+            onConfirm = {
+                val pw = password
+                val uri = pendingSessionImportUri
+                password = ""
+                pendingAction = null
+                pendingSessionImportUri = null
+                if (uri != null) viewModel.importSessions(uri, pw)
+            },
+            onDismiss = {
+                password = ""
+                pendingAction = null
+                pendingSessionImportUri = null
             }
         )
     }
@@ -440,6 +527,10 @@ internal fun BackupScreen(
             Toast.makeText(context, context.getString(R.string.backup_exported), Toast.LENGTH_SHORT).show()
             viewModel.reset()
         }
+        if (state is BackupState.SessionsExportDone) {
+            Toast.makeText(context, context.getString(R.string.backup_sessions_exported), Toast.LENGTH_SHORT).show()
+            viewModel.reset()
+        }
     }
 
     if (state is BackupState.Working) {
@@ -457,6 +548,16 @@ internal fun BackupScreen(
             message = buildImportSummary(context, current.stats),
             onDismiss = { viewModel.reset() }
         )
+        is BackupState.SessionImportSuccess -> ResultDialog(
+            title = stringResource(R.string.backup_session_import_done_title),
+            message = buildSessionImportSummary(context, current.result),
+            onDismiss = { viewModel.reset() }
+        )
+        is BackupState.SessionImportReady -> SessionImportConfirmDialog(
+            preview = current.preview,
+            onConfirm = { viewModel.confirmSessionImport() },
+            onDismiss = { viewModel.cancelSessionImport() }
+        )
         is BackupState.WorkspaceSelection -> WorkspaceRestoreDialog(
             workspaces = current.workspaces,
             onConfirm = { selected -> viewModel.confirmImportSelection(selected) },
@@ -466,7 +567,7 @@ internal fun BackupScreen(
     }
 }
 
-private enum class PendingAction { ExportPassword, Import }
+private enum class PendingAction { ExportPassword, Import, SessionsExportPassword, SessionsImportPassword }
 
 /** 本地备份页：导出数据范围 + 导出/导入操作。 */
 @Composable
@@ -477,6 +578,8 @@ private fun LocalBackupTab(
     working: Boolean,
     onExport: () -> Unit,
     onImport: () -> Unit,
+    onExportSessions: () -> Unit,
+    onImportSessions: () -> Unit,
     pluginDataEntries: List<PluginUiEntry>,
     backupGrantedPluginIds: Set<String>,
     disabledPluginDataKeys: Set<String>,
@@ -596,6 +699,22 @@ private fun LocalBackupTab(
                 subtitle = stringResource(R.string.backup_import_subtitle),
                 enabled = !working,
                 onClick = onImport
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.DownloadCloud,
+                title = stringResource(R.string.backup_sessions_export_title),
+                subtitle = stringResource(R.string.backup_sessions_export_subtitle),
+                enabled = !working,
+                onClick = onExportSessions
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.UploadCloud,
+                title = stringResource(R.string.backup_sessions_import_title),
+                subtitle = stringResource(R.string.backup_sessions_import_subtitle),
+                enabled = !working,
+                onClick = onImportSessions
             )
         }
     }
@@ -866,6 +985,68 @@ private fun WorkspaceRestoreDialog(
     )
 }
 
+/** 会话包导入目标确认：展示当前实例与工作区、包内数据量与范围说明，提交前复核。 */
+@Composable
+private fun SessionImportConfirmDialog(
+    preview: SessionImportPreview,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.backup_session_import_confirm_title)) },
+        text = {
+            Column {
+                Text(
+                    text = stringResource(R.string.backup_session_import_target_workspace, preview.target.workspaceName),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.backup_session_import_target_path, preview.target.workspacePath),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = stringResource(R.string.backup_session_import_target_instance, preview.target.instanceId),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(Spacing.sm))
+                Text(
+                    text = stringResource(R.string.backup_session_import_pkg_sessions, preview.sessionCount),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.backup_session_import_pkg_messages, preview.messageCount),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.backup_session_import_pkg_todos, preview.todoCount),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(Spacing.sm))
+                Text(
+                    text = stringResource(R.string.backup_session_import_scope_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text(stringResource(R.string.backup_session_import_confirm)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
+    )
+}
+
 @Composable
 private fun PasswordDialog(
     title: String,
@@ -1004,4 +1185,18 @@ private fun buildImportSummary(context: android.content.Context, stats: RestoreS
     if (stats.globalPermissionRules > 0) appendLine(context.getString(R.string.backup_stat_permission_rules, stats.globalPermissionRules))
     if (stats.workspaceFiles > 0) appendLine(context.getString(R.string.backup_stat_workspace_files, stats.workspaceFiles))
     append(context.getString(R.string.backup_settings_covered))
+}
+
+private fun buildSessionImportSummary(context: android.content.Context, result: SessionImportResult): String = buildString {
+    appendLine(context.getString(R.string.backup_session_import_summary_header))
+    appendLine(context.getString(R.string.backup_session_stat_sessions, result.sessions))
+    if (result.skippedSessions > 0) {
+        appendLine(context.getString(R.string.backup_session_stat_sessions_skipped, result.skippedSessions))
+    }
+    if (result.filteredOrphanSessions > 0) {
+        appendLine(context.getString(R.string.backup_session_stat_orphans_filtered, result.filteredOrphanSessions))
+    }
+    appendLine(context.getString(R.string.backup_session_stat_messages, result.messages))
+    appendLine(context.getString(R.string.backup_session_stat_todos, result.todoItems))
+    append(context.getString(R.string.backup_session_import_attachment_hint))
 }

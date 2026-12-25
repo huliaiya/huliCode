@@ -12,6 +12,9 @@ import com.hulicode.feature.backup.domain.BackupManager
 import com.hulicode.feature.backup.domain.BackupOptions
 import com.hulicode.feature.backup.domain.ImportPreview
 import com.hulicode.feature.backup.domain.RestoreStats
+import com.hulicode.feature.backup.domain.SessionImportPreview
+import com.hulicode.feature.backup.domain.SessionImportResult
+import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
 import com.hulicode.feature.plugin.runtime.PluginBackupArchiveService
 import com.hulicode.feature.settings.data.local.dao.AIProviderDao
 import com.hulicode.feature.agent.data.repository.CompactionModelSettingsRepository
@@ -59,6 +62,8 @@ class BackupManagerImpl @Inject constructor(
     internal val compactionModelSettingsRepository: CompactionModelSettingsRepository,
     internal val syncSettingsRepository: SyncSettingsRepository,
     internal val workspaceRepository: WorkspaceRepository,
+    internal val agentDatabase: AgentDatabase,
+    internal val executionBackendRegistry: ExecutionBackendRegistry,
     internal val pluginArchive: PluginBackupArchiveService
 ) : BackupManager {
 
@@ -90,6 +95,26 @@ class BackupManagerImpl @Inject constructor(
         onProgress: (Int) -> Unit
     ): File = prepareImportFile(input, password, onProgress)
 
+    override suspend fun exportAllSessions(
+        password: CharArray?,
+        output: OutputStream,
+        onProgress: (Int) -> Unit
+    ) {
+        exportToOutput(password, SESSIONS_ONLY_OPTIONS, output, emptySet(), onProgress)
+    }
+
+    override suspend fun previewSessionImport(
+        input: InputStream,
+        password: CharArray?,
+        onProgress: (Int) -> Unit
+    ): Result<SessionImportPreview> = previewSessionImportFromStream(input, password, onProgress)
+
+    override suspend fun importSessions(
+        input: InputStream,
+        password: CharArray?,
+        onProgress: (Int) -> Unit
+    ): Result<SessionImportResult> = importSessionsFromStream(input, password, onProgress)
+
     override suspend fun exportSession(sessionId: String, output: OutputStream) {
         exportSessionToOutput(sessionId, output)
     }
@@ -119,6 +144,18 @@ class BackupManagerImpl @Inject constructor(
     internal companion object {
         const val TAG = "BackupManager"
         const val PAGE_SIZE = 500
+
+        /** 「仅会话导出」的数据范围：只开聊天记录，其余段显式关闭，不影响普通备份偏好。 */
+        val SESSIONS_ONLY_OPTIONS = BackupOptions(
+            providers = false,
+            remoteConnections = false,
+            chatHistory = true,
+            mcpServers = false,
+            permissionRules = false,
+            appSettings = false,
+            workspaceFiles = false
+        )
+
         const val FILE_METADATA = "metadata.json"
         const val FILE_SESSIONS = "chatSessions.jsonl"
         const val FILE_MESSAGES = "messages.jsonl"

@@ -9,6 +9,8 @@ import com.hulicode.feature.backup.domain.BackupDecryptionException
 import com.hulicode.feature.backup.domain.BackupManager
 import com.hulicode.feature.backup.domain.BackupOptions
 import com.hulicode.feature.backup.domain.RestoreStats
+import com.hulicode.feature.backup.domain.SessionImportPreview
+import com.hulicode.feature.backup.domain.SessionImportResult
 import com.hulicode.feature.backup.domain.WorkspaceBackupMeta
 import com.hulicode.feature.backup.domain.remote.BackupTarget
 import com.hulicode.feature.backup.domain.remote.RemoteBackup
@@ -38,7 +40,13 @@ sealed class BackupState {
     data object Idle : BackupState()
     data object Working : BackupState()
     data object ExportDone : BackupState()
+    /** 仅会话包导出完成。 */
+    data object SessionsExportDone : BackupState()
     data class ImportSuccess(val stats: RestoreStats) : BackupState()
+    /** 仅会话包导入完成。 */
+    data class SessionImportSuccess(val result: SessionImportResult) : BackupState()
+    /** 会话包预览完成，等待用户确认导入目标。 */
+    data class SessionImportReady(val preview: SessionImportPreview) : BackupState()
     /** 导入预览完成，等待选择要恢复的工作区。 */
     data class WorkspaceSelection(
         val workspaces: List<WorkspaceBackupMeta>
@@ -94,6 +102,9 @@ class BackupViewModel @Inject constructor(
     var pendingExportPassword: String = ""
     var pendingExportOptions: BackupOptions = BackupOptions()
     var pendingExportPluginIds: Set<String> = emptySet()
+
+    /** 仅会话包导出：SAF 选择期间暂存的口令。 */
+    var pendingSessionsExportPassword: String = ""
 
     val targets: StateFlow<List<BackupTarget>> = targetRepository.targets
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -169,6 +180,106 @@ class BackupViewModel @Inject constructor(
                 runCatching { output.close() }
             }
         }
+    }
+
+    // ── 仅会话导出/导入 ───────────────────────────────
+
+    /** 导出所有会话为会话包（仅会话/消息/待办三表，口令可空加密；不影响普通备份偏好）。 */
+    fun exportSessions(password: String, output: OutputStream) {
+        startWorking(0)
+        viewModelScope.launch {
+            val pw = password.toCharArray().takeIf { it.isNotEmpty() }
+            try {
+                withContext(Dispatchers.IO) {
+                    backupManager.exportAllSessions(pw, output) { progress -> updateProgress(progress) }
+                }
+                _state.value = BackupState.SessionsExportDone
+            } catch (e: Exception) {
+                _state.value = BackupState.Error(e.message ?: context.getString(R.string.backup_export_failed))
+            } finally {
+                _backupProgress.value = null
+                pw?.fill('\u0000')
+                runCatching { output.close() }
+            }
+        }
+    }
+
+    /** 导入会话包：先物化解密并预览包内数据与目标，等待 [confirmSessionImport] 复核提交。 */
+    fun importSessions(uri: Uri, password: String) {
+        FileLogger.i(TAG, "会话包导入请求：${describeUri(uri)}（${if (password.isNotEmpty()) "加密" else "明文"}）")
+        startWorking(0)
+        viewModelScope.launch {
+            val pw = password.toCharArray().takeIf { it.isNotEmpty() }
+            try {
+                val temp = withContext(Dispatchers.IO + NonCancellable) {
+                    val input = context.contentResolver.openInputStream(uri)
+                        ?: throw IllegalArgumentException(context.getString(R.string.backup_read_failed))
+                    input.use { backupManager.prepareImport(it, pw) }
+                }
+                preparedImport = temp
+                val preview = withContext(Dispatchers.IO + NonCancellable) {
+                    temp.inputStream().use { source ->
+                        backupManager.previewSessionImport(source, null) { progress ->
+                            updateProgress(progress * 20 / 100)
+                        }
+                    }
+                }
+                preview.onSuccess {
+                    _backupProgress.value = null
+                    _state.value = BackupState.SessionImportReady(it)
+                }.onFailure {
+                    _backupProgress.value = null
+                    _state.value = BackupState.Error(describeImportError(it))
+                    clearPreparedImport()
+                }
+            } catch (e: Exception) {
+                _backupProgress.value = null
+                _state.value = BackupState.Error(describeImportError(e))
+                clearPreparedImport()
+            } finally {
+                pw?.fill('\u0000')
+            }
+        }
+    }
+
+    /** 复核确认后提交会话包导入（复用预览时物化的解密临时文件）。 */
+    fun confirmSessionImport() {
+        if (_state.value !is BackupState.SessionImportReady) return
+        startWorking(35)
+        viewModelScope.launch {
+            try {
+                val temp = preparedImport
+                    ?: throw IllegalArgumentException(context.getString(R.string.backup_read_failed))
+                val result = withContext(Dispatchers.IO) {
+                    temp.inputStream().use { source ->
+                        backupManager.importSessions(source, null) { progress ->
+                            updateProgress(35 + progress * 65 / 100)
+                        }
+                    }
+                }
+                result.onSuccess {
+                    FileLogger.i(TAG, "会话包导入成功：$it")
+                    _state.value = BackupState.SessionImportSuccess(it)
+                }.onFailure {
+                    FileLogger.e(TAG, "会话包导入失败", it)
+                    _state.value = BackupState.Error(describeImportError(it))
+                }
+            } catch (e: Exception) {
+                FileLogger.e(TAG, "会话包导入异常", e)
+                _state.value = BackupState.Error(describeImportError(e))
+            } finally {
+                _backupProgress.value = null
+                clearPreparedImport()
+            }
+        }
+    }
+
+    /** 取消会话包导入（预览确认阶段），清理临时文件。 */
+    fun cancelSessionImport() {
+        if (_state.value !is BackupState.SessionImportReady) return
+        _state.value = BackupState.Idle
+        _backupProgress.value = null
+        viewModelScope.launch(Dispatchers.IO + NonCancellable) { clearPreparedImport() }
     }
 
     // ── 网络备份目标 ──────────────────────────────────────────
@@ -502,6 +613,8 @@ class BackupViewModel @Inject constructor(
     fun reset() {
         if (_state.value is BackupState.WorkspaceSelection) {
             cancelImportSelection()
+        } else if (_state.value is BackupState.SessionImportReady) {
+            cancelSessionImport()
         } else {
             _backupProgress.value = null
             _state.value = BackupState.Idle

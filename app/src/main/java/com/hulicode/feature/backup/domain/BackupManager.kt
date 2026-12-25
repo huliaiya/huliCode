@@ -64,6 +64,39 @@ interface BackupManager {
         password: CharArray?,
         onProgress: (Int) -> Unit = {}
     ): File
+
+    /**
+     * 导出「仅会话」备份包：只含聊天会话、消息与待办三表，不含设置/插件/工作区文件与插件数据区段。
+     * 包格式与普通备份一致（tar.gz，口令可空时明文）；不影响普通备份的选项偏好。
+     */
+    suspend fun exportAllSessions(
+        password: CharArray?,
+        output: OutputStream,
+        onProgress: (Int) -> Unit = {}
+    )
+
+    /**
+     * 会话包导入预览：校验口令/格式/版本，统计包内三表条数，并解析当前导入目标
+     * （当前执行后端实例 + 前台工作区；不可用时返回失败）。不写任何数据。
+     */
+    suspend fun previewSessionImport(
+        input: InputStream,
+        password: CharArray?,
+        onProgress: (Int) -> Unit = {}
+    ): Result<SessionImportPreview>
+
+    /**
+     * 导入会话包（不经过普通还原）：只写会话/消息/待办三表，单个 Room 事务提交。
+     * 副本 ID 由「chat-import:目标实例ref:源ID」派生（UUID）：同容器重复导入幂等，
+     * 派生会话 ID 已存在时整组跳过（首次导入为准）；父会话缺失的孤儿会话按组过滤；
+     * 会话的 workspacePath/backendInstanceId/workspaceId 重写为当前目标，repoPath/repoOwnerSessionId 清空；
+     * 消息附件的 localPath 一律置空（附件不随会话包迁移）。
+     */
+    suspend fun importSessions(
+        input: InputStream,
+        password: CharArray?,
+        onProgress: (Int) -> Unit = {}
+    ): Result<SessionImportResult>
 }
 
 /** 导入预览结果：备份中的工作区列表（供勾选）。 */
@@ -72,6 +105,33 @@ data class ImportPreview(
 ) {
     val hasWorkspaceData: Boolean get() = workspaces.isNotEmpty()
 }
+
+/** 会话包导入预览：包内三表条数与当前导入目标（展示给用户复核）。 */
+data class SessionImportPreview(
+    val sessionCount: Int,
+    val messageCount: Int,
+    val todoCount: Int,
+    val target: SessionImportTarget
+)
+
+/** 会话导入目标：当前激活执行后端实例（backendId:profile.id）+ 前台工作区。 */
+data class SessionImportTarget(
+    val backendId: String,
+    val instanceId: String,
+    val workspaceName: String,
+    val workspacePath: String
+)
+
+/** 会话包导入结果：实际写入条数与被跳过/过滤的会话数。 */
+data class SessionImportResult(
+    val sessions: Int = 0,
+    val messages: Int = 0,
+    val todoItems: Int = 0,
+    /** 因派生 ID 已存在而整组跳过的会话数（同容器重复导入时以首次为准）。 */
+    val skippedSessions: Int = 0,
+    /** 因父会话不在包内被按孤儿过滤的会话数。 */
+    val filteredOrphanSessions: Int = 0
+)
 
 /** 导出数据范围选项；未勾选的段在快照中保持空值，导入时跳过。 */
 data class BackupOptions(

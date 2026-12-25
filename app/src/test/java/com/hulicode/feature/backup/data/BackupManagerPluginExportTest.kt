@@ -35,6 +35,8 @@ class BackupManagerPluginExportTest {
         compactionModelSettingsRepository = mockk(),
         syncSettingsRepository = mockk(),
         workspaceRepository = mockk(),
+        agentDatabase = mockk(),
+        executionBackendRegistry = mockk(),
         pluginArchive = pluginArchive
     )
 
