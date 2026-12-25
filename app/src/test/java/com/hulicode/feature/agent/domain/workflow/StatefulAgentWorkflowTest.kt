@@ -111,6 +111,7 @@ class StatefulAgentWorkflowTest {
         modeTransitions = modeTransitions,
         messagePersistenceUseCase = persistence,
         agentNotificationCenter = notificationCenter,
+        interjectionQueue = com.hulicode.feature.agent.domain.notification.InterjectionQueue(),
         pluginHookDispatcher = hooks,
         callRecorder = callRecorder
     )

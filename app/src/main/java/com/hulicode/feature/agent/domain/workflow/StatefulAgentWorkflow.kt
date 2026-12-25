@@ -8,6 +8,7 @@ import com.hulicode.feature.agent.domain.model.AgentContext
 import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.notification.AgentNotificationCenter
 import com.hulicode.feature.agent.domain.notification.AgentNotificationKind
+import com.hulicode.feature.agent.domain.notification.InterjectionQueue
 import com.hulicode.feature.agent.domain.prompt.SystemPromptProvider
 import com.hulicode.feature.agent.domain.provider.AIProvider
 import com.hulicode.feature.agent.domain.provider.AIResponse
@@ -44,6 +45,7 @@ class StatefulAgentWorkflow @Inject constructor(
     private val modeTransitions: AgentModeTransitions,
     private val messagePersistenceUseCase: MessagePersistenceUseCase,
     private val agentNotificationCenter: AgentNotificationCenter,
+    private val interjectionQueue: InterjectionQueue,
     private val pluginHookDispatcher: AgentHookDispatcher,
     private val callRecorder: LlmCallRecorder
 ) : AgentWorkflow {
@@ -355,6 +357,31 @@ class StatefulAgentWorkflow @Inject constructor(
                         }
                     }
                     is AgentSideEffect.CallLlm -> {
+                        // 运行中插入的消息在下一步请求模型前按序进入上下文，作为普通 user 消息，不重开轮、不打断工具。
+                        val sid = currentContext.sessionId
+                        val pendingInterjections = sid?.let { interjectionQueue.peek(it) }.orEmpty()
+                        if (pendingInterjections.isNotEmpty()) {
+                            val knownIds = state.messages.mapTo(HashSet()) { message ->
+                                when (message) {
+                                    is AgentMessage.UserMessage -> message.id
+                                    is AgentMessage.AssistantMessage -> message.id
+                                    is AgentMessage.ToolResultMessage -> message.id
+                                }
+                            }
+                            val fresh = pendingInterjections.filter { it.dbId !in knownIds }
+                            if (fresh.isNotEmpty()) {
+                                state = state.copy(
+                                    messages = state.messages + fresh.map { item ->
+                                        AgentMessage.UserMessage(
+                                            id = item.dbId,
+                                            content = item.modelMessage,
+                                            images = item.inputImages
+                                        )
+                                    }
+                                )
+                            }
+                            sid?.let { interjectionQueue.ack(it, pendingInterjections.map { item -> item.seq }) }
+                        }
                         if (!firstCall && prompt.hasEvents) {
                             val refreshed = promptProvider.buildForRequest(currentContext, prompt)
                             if (refreshed.versions != prompt.versions) baselineUsage = 0

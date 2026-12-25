@@ -456,6 +456,7 @@ object AgentModule {
         modeTransitions: AgentModeTransitions,
         messagePersistenceUseCase: MessagePersistenceUseCase,
         agentNotificationCenter: AgentNotificationCenter,
+        interjectionQueue: com.hulicode.feature.agent.domain.notification.InterjectionQueue,
         callRecorder: LlmCallRecorder,
         pluginHookDispatcher: com.hulicode.feature.agent.domain.hook.AgentHookDispatcher
     ): AgentWorkflow {
@@ -468,6 +469,7 @@ object AgentModule {
             modeTransitions,
             messagePersistenceUseCase,
             agentNotificationCenter,
+            interjectionQueue,
             pluginHookDispatcher,
             callRecorder
         )

@@ -16,6 +16,8 @@ import com.hulicode.feature.agent.domain.model.GoalStatus
 import com.hulicode.feature.agent.domain.notification.AgentNotificationCenter
 import com.hulicode.feature.agent.domain.notification.AgentNotificationFormatter
 import com.hulicode.feature.agent.domain.notification.AgentNotificationKind
+import com.hulicode.feature.agent.domain.notification.AgentInterjection
+import com.hulicode.feature.agent.domain.notification.InterjectionQueue
 import com.hulicode.feature.agent.domain.notification.NotificationOutcome
 import com.hulicode.feature.agent.domain.notification.PendingNotification
 import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
@@ -106,6 +108,7 @@ class AgentRunManager @Inject constructor(
     private val generalSettingsRepository: AgentRuntimeSettings,
     private val subAgentEventBus: SubAgentEventBus,
     private val agentNotificationCenter: AgentNotificationCenter,
+    private val interjectionQueue: InterjectionQueue,
     private val observationEvents: ChatObservationEvents,
     private val runNotifier: RunNotifier,
     private val runKeepalive: RunKeepalive,
@@ -397,7 +400,7 @@ class AgentRunManager @Inject constructor(
     }
 
     /**
-     * 运行中发送文字且设置选择「插入对话」：直接转为用户插话通知交给当前轮次读取。
+     * 运行中发送文字且设置选择「插入对话」：插话作为普通用户消息进入当前轮。
      * 空闲时退化为普通发送；斜杠命令仍走队列/命令解析，不在这里绕过。
      */
     fun interjectAgentRequest(
@@ -433,6 +436,10 @@ class AgentRunManager @Inject constructor(
         )
     }
 
+    /**
+     * 把插话落库为普通用户消息（界面显示原文、无系统通知前缀），按序入队等待当前轮下一次模型请求前注入上下文。
+     * 不重开一轮、不打断正在执行的工具调用、不取消整轮。
+     */
     private fun deliverUserInterjection(
         sessionId: String,
         request: String,
@@ -441,18 +448,27 @@ class AgentRunManager @Inject constructor(
         inputAttachments: List<AgentAttachment>
     ) {
         val message = modelRequest.ifBlank { request }
-        deliverSystemEvent(
-            sessionId,
-            PendingNotification(
-                kind = AgentNotificationKind.USER_MESSAGE,
-                sourceId = sessionId,
-                title = "",
-                outcome = NotificationOutcome.COMPLETED,
-                message = message,
-                inputImages = inputImages,
-                inputAttachments = inputAttachments
+        val id = UUID.randomUUID().toString()
+        scope.launch {
+            messagePersistenceUseCase.persist(
+                sessionId = sessionId,
+                role = MessageRole.USER,
+                content = request,
+                id = id,
+                attachments = inputAttachments
             )
-        )
+            messagePersistenceUseCase.invalidateHistory(sessionId)
+            interjectionQueue.enqueue(
+                sessionId,
+                AgentInterjection(
+                    message = request,
+                    modelMessage = message,
+                    inputImages = inputImages,
+                    inputAttachments = inputAttachments,
+                    dbId = id
+                )
+            )
+        }
     }
 
     private fun processNextInQueue(sessionId: String) = synchronized(sessionJobs) {
