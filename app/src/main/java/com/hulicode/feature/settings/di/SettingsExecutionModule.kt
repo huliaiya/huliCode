@@ -17,6 +17,8 @@ class PreferenceSshTuning @Inject constructor(
 ) : SshTuning {
 
     override val sftpChannelLimit: Flow<Int> = repository.sftpChannelLimitFlow
+
+    override val sandboxKeepaliveEnabled: Flow<Boolean> = repository.sandboxKeepaliveEnabledFlow
 }
 
 @Module

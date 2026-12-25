@@ -74,6 +74,8 @@ internal fun GeneralSettingsSection(
     onSetRetryMaxDelaySec: (Int) -> Unit,
     sftpChannelLimit: Int,
     onSetSftpChannelLimit: (Int) -> Unit,
+    sandboxKeepaliveEnabled: Boolean,
+    onToggleSandboxKeepalive: (Boolean) -> Unit,
     enterToSend: Boolean,
     onToggleEnterToSend: (Boolean) -> Unit,
     runMessageDeliveryMode: RunMessageDeliveryMode = RunMessageDeliveryMode.QUEUE,
@@ -348,6 +350,18 @@ internal fun GeneralSettingsSection(
                         text = stringResource(R.string.settings_sftp_channel_limit_value, sftpChannelLimit),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.semanticColors.subtleText
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_sandbox_keepalive),
+                subtitle = stringResource(R.string.settings_sandbox_keepalive_desc),
+                trailing = {
+                    AppSwitch(
+                        checked = sandboxKeepaliveEnabled,
+                        onCheckedChange = onToggleSandboxKeepalive
                     )
                 }
             )

@@ -120,6 +120,7 @@ fun SettingsScreen(
     val retryBaseDelaySec by viewModel.retryBaseDelaySec.collectAsStateWithLifecycle()
     val retryMaxDelaySec by viewModel.retryMaxDelaySec.collectAsStateWithLifecycle()
     val sftpChannelLimit by viewModel.sftpChannelLimit.collectAsStateWithLifecycle()
+    val sandboxKeepaliveEnabled by viewModel.sandboxKeepaliveEnabled.collectAsStateWithLifecycle()
     val subagentMaxRunning by viewModel.subagentMaxRunning.collectAsStateWithLifecycle()
     val enterToSend by viewModel.enterToSend.collectAsStateWithLifecycle()
     val runMessageDeliveryMode by viewModel.runMessageDeliveryMode.collectAsStateWithLifecycle()
@@ -212,6 +213,7 @@ fun SettingsScreen(
                             baseUrl = "https://api.deepseek.com",
                             models = emptyList<String>()
                         )
+                        ui.providerProfilePrefill = null
                     }
                     ui.section = SettingsSection.ProviderEditor
                 }
@@ -230,6 +232,7 @@ fun SettingsScreen(
                             baseUrl = "https://api.deepseek.com",
                             models = emptyList<String>()
                         )
+                        ui.providerProfilePrefill = null
                     }
                     ui.section = SettingsSection.ProviderEditor
                 }
@@ -493,6 +496,7 @@ fun SettingsScreen(
             retryBaseDelaySec = retryBaseDelaySec,
             retryMaxDelaySec = retryMaxDelaySec,
             sftpChannelLimit = sftpChannelLimit,
+            sandboxKeepaliveEnabled = sandboxKeepaliveEnabled,
             enterToSend = enterToSend,
             runMessageDeliveryMode = runMessageDeliveryMode,
             autoExpandReasoning = autoExpandReasoning,

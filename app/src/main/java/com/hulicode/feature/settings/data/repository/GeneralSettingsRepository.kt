@@ -12,6 +12,7 @@ import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
 import com.hulicode.feature.agent.domain.preferences.SessionModeMemory
 import com.hulicode.feature.agent.domain.provider.RetryBackoff
+import com.hulicode.feature.execution.domain.DEFAULT_SANDBOX_KEEPALIVE_ENABLED
 import com.hulicode.feature.execution.domain.DEFAULT_SFTP_CHANNEL_LIMIT
 import com.hulicode.feature.settings.domain.model.DefaultSessionMode
 import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
@@ -57,7 +58,8 @@ internal const val MAX_SUBAGENT_MAX_RUNNING = 100
  * 网络请求的最大重试次数（默认 6）与重试退避的基础 / 最大延迟（默认 1 秒 / 10 秒）、回车发送、思考卡片是否默认展开（默认开启）、
  * 自动压缩阈值、sendFile 单个文件大小上限（默认 100MB）、
  * 移除外部本地工作区时是否一并删除其聊天记录（默认关闭）、
- * 远程模式下并发的 SFTP 通道上限（默认 3），
+ * 远程模式下并发的 SFTP 通道上限（默认 3）、
+ * InstaBox 沙箱保活开关（默认开启，仅对 InstaBox 主机生效），
  * 以及每个会话同时运行的子代理上限（默认 20）。
  * DataStore 用法与 [KeepaliveSettingsRepository] 一致。
  */
@@ -76,6 +78,7 @@ class GeneralSettingsRepository @Inject constructor(
         val RETRY_BASE_DELAY_SEC_KEY = intPreferencesKey("retry_base_delay_sec")
         val RETRY_MAX_DELAY_SEC_KEY = intPreferencesKey("retry_max_delay_sec")
         val SFTP_CHANNEL_LIMIT_KEY = intPreferencesKey("sftp_channel_limit")
+        val SANDBOX_KEEPALIVE_ENABLED_KEY = booleanPreferencesKey("sandbox_keepalive_enabled")
         val SUBAGENT_MAX_RUNNING_KEY = intPreferencesKey("subagent_max_running")
         val ENTER_TO_SEND_KEY = booleanPreferencesKey("enter_to_send")
         val RUN_MESSAGE_DELIVERY_MODE_KEY = stringPreferencesKey("run_message_delivery_mode")
@@ -237,6 +240,14 @@ class GeneralSettingsRepository @Inject constructor(
         context.generalDataStore.edit {
             it[SFTP_CHANNEL_LIMIT_KEY] = limit.coerceIn(MIN_SFTP_CHANNEL_LIMIT, MAX_SFTP_CHANNEL_LIMIT)
         }
+    }
+
+    /** InstaBox 沙箱保活开关；未设置时回退到开启。仅对 InstaBox 主机生效，可随时切换不断开连接。 */
+    val sandboxKeepaliveEnabledFlow: Flow<Boolean> =
+        context.generalDataStore.data.map { it[SANDBOX_KEEPALIVE_ENABLED_KEY] ?: DEFAULT_SANDBOX_KEEPALIVE_ENABLED }
+
+    suspend fun setSandboxKeepaliveEnabled(enabled: Boolean) {
+        context.generalDataStore.edit { it[SANDBOX_KEEPALIVE_ENABLED_KEY] = enabled }
     }
 
     /** 每个会话同时运行的子代理上限；未设置时回退到 [DEFAULT_SUBAGENT_MAX_RUNNING]。 */

@@ -2,6 +2,7 @@ package com.hulicode.init
 
 import com.hulicode.AIEditorApp
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
 import com.hulicode.feature.terminal.service.KeepaliveWorker
 import com.hulicode.feature.terminal.service.TerminalKeepaliveService
 import kotlinx.coroutines.CancellationException
@@ -41,6 +42,12 @@ class KeepaliveInitStep(private val appScope: CoroutineScope) : AppInitStep {
             // 用 collectLatest：网络再次变化时立即取消上一次重连块，先中断卡在旧网络上的建连。
             app.networkConnectivityObserver.recovered.collectLatest {
                 app.remoteSshConnection.cancelInFlightConnect()
+                // 仅当前后端仍是内置 SSH 时才自动重连：已切回本地容器时网络恢复不得拉起 SSH 连接。
+                if (app.executionBackendRegistry.currentBackend().id !=
+                    ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID
+                ) {
+                    return@collectLatest
+                }
                 runCatching { app.remoteSshConnection.tryReconnectIfDisconnected() }
                     .onFailure { error ->
                         if (error !is CancellationException) {

@@ -3,6 +3,7 @@ package com.hulicode.feature.settings.presentation.section
 import android.content.Context
 import com.hulicode.feature.settings.data.repository.AgentSoundSettingsRepository
 import com.hulicode.feature.settings.data.repository.ApprovalNotificationSettingsRepository
+import com.hulicode.feature.execution.domain.DEFAULT_SANDBOX_KEEPALIVE_ENABLED
 import com.hulicode.feature.execution.domain.DEFAULT_SFTP_CHANNEL_LIMIT
 import com.hulicode.feature.settings.data.repository.DEFAULT_RETRY_BASE_DELAY_SEC
 import com.hulicode.feature.settings.data.repository.DEFAULT_RETRY_MAX_DELAY_SEC
@@ -79,6 +80,9 @@ class GeneralSettingsStateHolder @Inject constructor(
 
     private val _sftpChannelLimit = MutableStateFlow(DEFAULT_SFTP_CHANNEL_LIMIT)
     val sftpChannelLimit: StateFlow<Int> = _sftpChannelLimit.asStateFlow()
+
+    private val _sandboxKeepaliveEnabled = MutableStateFlow(DEFAULT_SANDBOX_KEEPALIVE_ENABLED)
+    val sandboxKeepaliveEnabled: StateFlow<Boolean> = _sandboxKeepaliveEnabled.asStateFlow()
 
     private val _subagentMaxRunning = MutableStateFlow(DEFAULT_SUBAGENT_MAX_RUNNING)
     val subagentMaxRunning: StateFlow<Int> = _subagentMaxRunning.asStateFlow()
@@ -216,6 +220,12 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             generalSettingsRepository.sftpChannelLimitFlow.collectLatest {
                 _sftpChannelLimit.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            generalSettingsRepository.sandboxKeepaliveEnabledFlow.collectLatest {
+                _sandboxKeepaliveEnabled.value = it
             }
         }
 
@@ -384,6 +394,13 @@ class GeneralSettingsStateHolder @Inject constructor(
     fun setSftpChannelLimit(limit: Int) {
         viewModelScope.launch {
             generalSettingsRepository.setSftpChannelLimit(limit)
+        }
+    }
+
+    /** InstaBox 沙箱保活开关：仅对 InstaBox 主机生效，可随时开关，不影响连接。 */
+    fun setSandboxKeepaliveEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            generalSettingsRepository.setSandboxKeepaliveEnabled(enabled)
         }
     }
 

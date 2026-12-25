@@ -148,6 +148,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     entry(R.string.settings_vision_model, null, SettingsSection.DefaultModels, "")
     entry(R.string.settings_sendfile_max_size, R.string.settings_sendfile_max_size_desc, SettingsSection.General, "")
     entry(R.string.settings_sftp_channel_limit, R.string.settings_sftp_channel_limit_desc, SettingsSection.General, "")
+    entry(R.string.settings_sandbox_keepalive, R.string.settings_sandbox_keepalive_desc, SettingsSection.General, "instabox 沙箱 保活 sandbox keepalive")
     entry(R.string.settings_goal_max_tokens, R.string.settings_goal_max_tokens_desc, SettingsSection.General, "")
     entry(R.string.settings_general_session, null, SettingsSection.General, "")
     entry(R.string.settings_sidebar_session_groups, R.string.settings_sidebar_session_groups_desc, SettingsSection.General, "")

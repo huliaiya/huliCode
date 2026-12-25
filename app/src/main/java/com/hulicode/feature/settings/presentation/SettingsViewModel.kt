@@ -234,6 +234,7 @@ class SettingsViewModel @Inject constructor(
     val retryBaseDelaySec: StateFlow<Int> get() = generalHolder.retryBaseDelaySec
     val retryMaxDelaySec: StateFlow<Int> get() = generalHolder.retryMaxDelaySec
     val sftpChannelLimit: StateFlow<Int> get() = generalHolder.sftpChannelLimit
+    val sandboxKeepaliveEnabled: StateFlow<Boolean> get() = generalHolder.sandboxKeepaliveEnabled
     val subagentMaxRunning: StateFlow<Int> get() = generalHolder.subagentMaxRunning
     val enterToSend: StateFlow<Boolean> get() = generalHolder.enterToSend
     val runMessageDeliveryMode: StateFlow<com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode> get() = generalHolder.runMessageDeliveryMode
@@ -262,6 +263,7 @@ class SettingsViewModel @Inject constructor(
     fun setRetryBaseDelaySec(sec: Int) = generalHolder.setRetryBaseDelaySec(sec)
     fun setRetryMaxDelaySec(sec: Int) = generalHolder.setRetryMaxDelaySec(sec)
     fun setSftpChannelLimit(limit: Int) = generalHolder.setSftpChannelLimit(limit)
+    fun setSandboxKeepaliveEnabled(enabled: Boolean) = generalHolder.setSandboxKeepaliveEnabled(enabled)
     fun setSubagentMaxRunning(limit: Int) = generalHolder.setSubagentMaxRunning(limit)
     fun setEnterToSend(enabled: Boolean) = generalHolder.setEnterToSend(enabled)
     fun setRunMessageDeliveryMode(mode: com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode) =
