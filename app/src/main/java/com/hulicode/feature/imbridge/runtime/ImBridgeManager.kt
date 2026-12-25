@@ -1615,7 +1615,7 @@ class ImBridgeManager @Inject constructor(
         val outcome = waitForRunPolling(sessionId)
         val messages = listMessagesAfter(sessionId, startCursor)
         var lastTimestamp = messages.maxOfOrNull { it.timestamp } ?: 0L
-        if (outcome.status == "error") {
+        if (outcome.status == "error" || !outcome.error.isNullOrBlank()) {
             val failure = errorReplyText(messages, outcome)
             emitText(account, message, failure, config.maxChunkChars, isFinal = true)
             return ReplyResult(lastTimestamp)
@@ -1651,7 +1651,7 @@ class ImBridgeManager @Inject constructor(
         val outcome = waitForRunPolling(sessionId)
         val messages = listMessagesAfter(sessionId, startCursor)
         var lastTimestamp = messages.maxOfOrNull { it.timestamp } ?: 0L
-        if (outcome.status == "error") {
+        if (outcome.status == "error" || !outcome.error.isNullOrBlank()) {
             val failure = errorReplyText(messages, outcome)
             emitText(account, message, failure, config.maxChunkChars, isFinal = true)
             return ReplyResult(lastTimestamp)
@@ -1693,7 +1693,7 @@ class ImBridgeManager @Inject constructor(
         val outcome = currentOutcome(sessionId)
         val attachments = collectRunAttachments(finalMessages)
         when {
-            outcome.status == "error" -> {
+            outcome.status == "error" || !outcome.error.isNullOrBlank() -> {
                 val failure = if (tracker.sentAnything) {
                     streamFailureText(outcome)
                 } else {

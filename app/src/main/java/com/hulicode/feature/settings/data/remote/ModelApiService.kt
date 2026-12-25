@@ -104,11 +104,8 @@ class ModelApiService @Inject constructor(
                 }
 
                 val jsonObj = json.parseToJsonElement(body).jsonObject
-                val data = if (type == ProviderType.GEMINI) {
-                    jsonObj["models"]?.jsonArray
-                } else {
-                    jsonObj["data"]?.jsonArray
-                } ?: run {
+                // OpenAI 风格是顶层 `data`；智谱 BigModel 等返回顶层 `models`（条目 id 在 `slug`）。
+                val data = jsonObj["data"]?.jsonArray ?: jsonObj["models"]?.jsonArray ?: run {
                     val debug = ModelTestResult(
                         success = false,
                         latencyMs = latency,
@@ -125,8 +122,15 @@ class ModelApiService @Inject constructor(
                 }
 
                 val apiMetadata = buildApiMetadata(data, type)
-                val modelList = data.mapNotNull { 
-                        it.jsonObject[if (type == ProviderType.GEMINI) "name" else "id"]?.jsonPrimitive?.contentOrNull 
+                val modelList = data.mapNotNull { entry ->
+                        val obj = entry.jsonObject
+                        val id = if (type == ProviderType.GEMINI) {
+                            obj["name"]?.jsonPrimitive?.contentOrNull
+                        } else {
+                            obj["id"]?.jsonPrimitive?.contentOrNull
+                                ?: obj["slug"]?.jsonPrimitive?.contentOrNull
+                        }
+                        id
                     }
                     .map { if (type == ProviderType.GEMINI) it.removePrefix("models/") else it }
                     .filter { it.isNotBlank() }
@@ -172,6 +176,7 @@ class ModelApiService @Inject constructor(
                 obj["name"]?.jsonPrimitive?.contentOrNull?.removePrefix("models/")
             } else {
                 obj["id"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["slug"]?.jsonPrimitive?.contentOrNull
             } ?: continue
             if (id.isBlank()) continue
             // 只取接口明确给出的字段：缺失时保持 null，由 ModelContextPolicy 兜底，
