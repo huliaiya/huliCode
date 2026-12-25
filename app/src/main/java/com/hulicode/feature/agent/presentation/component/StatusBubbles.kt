@@ -69,6 +69,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
@@ -897,7 +898,7 @@ internal fun ReasoningBubble(
 }
 
 /** 思考区展开/收回的高度动画时长（ms）：收敛到 200~300ms，避免瞬跳把下方正文顶动。 */
-private val REASONING_EXPAND_SPEC = tween<Int>(durationMillis = 240)
+private val REASONING_EXPAND_SPEC = tween<IntSize>(durationMillis = 240)
 private val REASONING_FADE_SPEC = tween<Float>(durationMillis = 240)
 
 /**

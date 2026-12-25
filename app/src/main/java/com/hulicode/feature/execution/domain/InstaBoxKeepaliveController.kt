@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -100,7 +101,7 @@ class InstaBoxKeepaliveController @Inject constructor(
     private suspend fun maintain(machineId: String) {
         var nextLeaseAt = 0L
         var nextActivityAt = 0L
-        while (isActive) {
+        while (coroutineContext.isActive) {
             val now = System.currentTimeMillis()
             if (now >= nextLeaseAt) {
                 handleResult(machineId, api.renewLease(machineId, taskId(), LEASE_TTL_SECONDS)) {

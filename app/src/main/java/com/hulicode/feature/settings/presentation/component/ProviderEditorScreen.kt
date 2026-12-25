@@ -264,7 +264,7 @@ fun ProviderEditorScreen(
     fun saveAndNavigateBack() {
         val profile = ProviderCatalog.byId(editorState.vendorProfileId)
         val hasKey = editorState.apiKey.isNotBlank() || editorState.apiKeys.any { it.value.isNotBlank() }
-        if (!profile.keylessAllowed && !hasKey) {
+        if (profile?.keylessAllowed != true && !hasKey) {
             Toast.makeText(context, R.string.provider_api_key_required, Toast.LENGTH_SHORT).show()
             return
         }
