@@ -67,4 +67,11 @@ class LoopJudgeTest {
         assertTrue(prompt.length < LoopJudge.MAX_EXCERPT_CHARS + 200)
         assertTrue(prompt.contains("repeated_segment"))
     }
+
+    @Test
+    fun parseToleratesFenceStringBoolAndVerdictField() {
+        assertEquals(false, LoopJudge.parseVerdict("```json\n{\"loop\": \"false\", \"reason\": \"正常推进\"}\n```")!!.isLoop)
+        assertEquals(true, LoopJudge.parseVerdict("{\"verdict\": \"yes\"}")!!.isLoop)
+        assertEquals(false, LoopJudge.parseVerdict("不是循环，内容在正常推进")!!.isLoop)
+    }
 }

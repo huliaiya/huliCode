@@ -270,6 +270,7 @@ class StreamLoopDetector(
             }
             updatePhraseNgram()
             prunePhraseWindow()
+            if (pendingDetection == null) detectExactCycle()
             if (pendingDetection == null) detectPeriodicPhrase()
         }
 
@@ -326,6 +327,36 @@ class StreamLoopDetector(
             )
         }
 
+        /**
+         * 精确周期早检：尾部同一单元（>=8 字）连续完整重复 4 次即真复读，
+         * 比句子 6 次/短语 8 次更早发现；单元含标识符符号时跳过防误判。
+         */
+        private fun detectExactCycle() {
+            val len = windowText.length
+            if (len < 32) return
+            for (unitLen in 8..64) {
+                val need = unitLen * 4
+                if (len < need) break
+                val unit = windowText.subSequence(len - unitLen, len).toString()
+                if (unit.any { it.isDigit() || it in "_/\\.`" }) continue
+                var ok = true
+                for (k in 1..3) {
+                    val start = len - unitLen * (k + 1)
+                    if (windowText.subSequence(start, start + unitLen).toString() != unit) { ok = false; break }
+                }
+                if (!ok) continue
+                val trimLocal = len - unitLen * 3
+                pendingDetection = LoopDetection(
+                    channel = channel,
+                    kind = KIND_EXACT_CYCLE,
+                    excerpt = unit.take(config.maxExcerptChars),
+                    trimRawLength = windowRaw.elementAt(trimLocal),
+                    triggerRawLength = rawLength
+                )
+                return
+            }
+        }
+
         private fun isPeriodic(matches: List<Occurrence>): Boolean {
             if (matches.size < 2) return false
             val gaps = matches.zipWithNext { a, b -> b.cleanStart - a.cleanStart }
@@ -345,6 +376,12 @@ class StreamLoopDetector(
             }
             val text = clause.toString()
             clause.setLength(0)
+            // 标识符/路径/行内代码占比高的片段（函数名、文件路径、版本号）天然重复，不判定。
+            val identifierChars = text.count { it.isDigit() || it in "_/\\.`" }
+            if (identifierChars * 3 >= text.length) {
+                clauseRawStart = -1L
+                return
+            }
             clauseRawStart = -1L
             val occurrence = Occurrence(cleanTotal - length, rawStart)
             val deque = clauseOccurrences.getOrPut(text) { ArrayDeque() }
@@ -428,6 +465,7 @@ class StreamLoopDetector(
         private fun isExcludedLine(trimmed: String): Boolean {
             if (trimmed.startsWith("```")) return true
             if (trimmed.startsWith("|")) return true
+            if (trimmed.startsWith(">")) return true // markdown 引用行：引用原文不算复读
             if (LIST_LINE_REGEX.containsMatchIn(trimmed)) return true
             if (NUMBERED_LINE_REGEX.containsMatchIn(trimmed)) return true
             if (TIMESTAMP_LINE_REGEX.containsMatchIn(trimmed)) return true
@@ -456,6 +494,7 @@ class StreamLoopDetector(
 private const val KIND_REPEATED_SEGMENT = "repeated_segment"
 private const val KIND_CONSECUTIVE_SIMILAR = "consecutive_similar"
 private const val KIND_PERIODIC_PHRASE = "periodic_phrase"
+private const val KIND_EXACT_CYCLE = "exact_cycle"
 
 private const val CLAUSE_DELIMITERS = "。！？!?;；，,、：:."
 

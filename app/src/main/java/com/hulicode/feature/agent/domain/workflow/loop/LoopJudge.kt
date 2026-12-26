@@ -36,7 +36,8 @@ object LoopJudge {
     const val SYSTEM_PROMPT =
         "你是一个输出质量判定器。判断给定的模型思考/正文片段是否陷入重复循环" +
             "（同一句话、同一段内容反复复读、原地打转无新进展）。" +
-            "正常思考即使有少量重复、引用代码/路径/列表、逐步推进，都算正常。" +
+            "正常思考即使有少量重复、引用代码/路径/列表/原文、逐步推进、每段有新信息，都算正常；" +
+            "只有同一内容反复出现且无新进展才算循环。拿不准时判正常。" +
             "只回复一行 JSON，不要输出其他内容：{\"loop\": true/false, \"reason\": \"简短理由\"}"
 
     /** 构造判定请求的用户消息：触发规则 + 疑似片段尾部（限长）。 */
@@ -53,10 +54,15 @@ object LoopJudge {
     fun parseVerdict(reply: String): LoopJudgeVerdict? {
         val text = reply.trim()
         if (text.isEmpty()) return null
-        val jsonLoop = Regex(""""loop"\s*:\s*(true|false)""", RegexOption.IGNORE_CASE)
-            .find(text)?.groupValues?.get(1)?.lowercase()
-        val reason = Regex(""""reason"\s*:\s*"([^"]*)"""")
-            .find(text)?.groupValues?.get(1)?.trim().orEmpty()
+        // 容错：代码围栏、loop 为字符串、verdict/isLoop 字段名。
+        val jsonLoop = Regex(
+            """"(?:loop|isLoop|is_loop|verdict)"\s*:\s*"?(true|false|yes|no)"?""",
+            RegexOption.IGNORE_CASE
+        ).find(text)?.groupValues?.get(1)?.lowercase()
+            ?.let { if (it == "yes") "true" else if (it == "no") "false" else it }
+        val reason = Regex(""""reason"\s*:\s*"((?:\\.|[^"\\])*)"""")
+            .find(text)?.groupValues?.get(1)
+            ?.replace("\\\"", "\"")?.replace("\\\\", "\\")?.trim().orEmpty()
         if (jsonLoop != null) {
             return LoopJudgeVerdict(isLoop = jsonLoop == "true", reason = reason)
         }

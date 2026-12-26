@@ -187,4 +187,22 @@ class StreamLoopDetectorTest {
             "再看 StreamLoopDetector.kt 的调用方，最后确认 StreamLoopDetector.kt 测试通过。"
         assertNoDetection(detector.onReasoningDelta(text))
     }
+
+    @Test
+    fun exactCycleDetectedEarly() {
+        val detector = StreamLoopDetector()
+        val unit = "我来执行这个操作看看结果如何"
+        var detected = false
+        repeat(4) {
+            if (detector.onReasoningDelta(unit).detection != null) detected = true
+        }
+        assertTrue(detected)
+    }
+
+    @Test
+    fun quotedLinesAreNotFlagged() {
+        val detector = StreamLoopDetector()
+        val line = "> 这是引用原文内容需要反复核对确认无误\n"
+        repeat(8) { assertNoDetection(detector.onTextDelta(line)) }
+    }
 }
