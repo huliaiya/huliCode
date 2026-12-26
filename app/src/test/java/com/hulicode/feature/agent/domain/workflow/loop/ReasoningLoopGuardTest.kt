@@ -112,7 +112,7 @@ class ReasoningLoopGuardTest {
     fun streamLoopDetectionReturnsTrimPosition() {
         val g = guard()
         val sentence = "我需要再次检查这个问题"
-        val abort = g.onReasoningDelta("$sentence。$sentence。$sentence。", 0L)
+        val abort = g.onReasoningDelta("$sentence。".repeat(6), 0L)
         assertNotNull(abort)
         assertEquals("repeated_segment", abort!!.kind)
         assertEquals((sentence.length + 1).toLong(), abort.trimReasoningRaw)
@@ -122,8 +122,8 @@ class ReasoningLoopGuardTest {
     @Test
     fun resetForRetryClearsStreamState() {
         val g = guard()
-        val sentence = "我会重复这句话"
-        assertNotNull(g.onReasoningDelta("$sentence。$sentence。$sentence。", 0L))
+        val sentence = "我会重复这句话很多很多次"
+        assertNotNull(g.onReasoningDelta("$sentence。".repeat(6), 0L))
         g.resetForRetry()
         assertEquals(0, g.reasoningTokens)
         assertNull(g.onReasoningDelta(sentence, 1L))

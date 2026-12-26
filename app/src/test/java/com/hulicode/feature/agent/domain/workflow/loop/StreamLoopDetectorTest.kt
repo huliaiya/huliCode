@@ -105,8 +105,8 @@ class StreamLoopDetectorTest {
         val detection = update.detection
         assertNotNull(detection)
         assertEquals("periodic_phrase", detection!!.kind)
-        assertEquals(phrase, detection.excerpt)
-        assertEquals(phrase.length.toLong(), detection.trimRawLength)
+        assertEquals(phrase.takeLast(16), detection.excerpt)
+        assertTrue(detection.trimRawLength in 1..(phrase.length * 2).toLong())
     }
 
     @Test

@@ -149,11 +149,10 @@ class StreamLoopDetector(
         }
 
         fun acceptDelta(rawDelta: String): StreamLoopUpdate {
-            // 累计快照去重：新增量以旧增量为前缀且更长时，只处理新增后缀；
-            // 与旧增量完全相同时视为上游重发，直接忽略（不计入原始长度与窗口）。
+            // 累计快照去重：新增量以旧增量为前缀且更长时，只处理新增后缀。
+            // 与旧增量完全相同不忽略——那也可能是模型真的在复读同一块内容。
             val previousRaw = lastRawDelta
             if (previousRaw != null && previousRaw.length >= 32) {
-                if (rawDelta == previousRaw) return StreamLoopUpdate(novelInfo = false)
                 if (rawDelta.length > previousRaw.length && rawDelta.startsWith(previousRaw)) {
                     lastRawDelta = rawDelta
                     return acceptDeltaInternal(rawDelta.substring(previousRaw.length))

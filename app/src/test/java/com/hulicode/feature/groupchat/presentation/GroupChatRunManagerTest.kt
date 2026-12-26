@@ -104,7 +104,7 @@ class GroupChatRunManagerTest {
         } throws IllegalStateException("boom")
 
         manager.sendUserMessage("g1", "hi", "user", "u1")
-        withTimeout(5_000) { manager.busy.first { !it } }
+        withTimeout(5_000) { manager.message.first { it == "boom" } }
         assertEquals("boom", manager.message.value)
         manager.clearMessage()
         assertNull(manager.message.value)
@@ -141,7 +141,7 @@ class GroupChatRunManagerTest {
 
         var onDoneCalled = false
         manager.updateAnnouncement("g1", "公告", onDone = { onDoneCalled = true })
-        withTimeout(5_000) { manager.busy.first { !it } }
+        withTimeout(5_000) { manager.message.first { it == "boom" } }
         assertEquals("boom", manager.message.value)
         assertFalse(onDoneCalled)
     }
