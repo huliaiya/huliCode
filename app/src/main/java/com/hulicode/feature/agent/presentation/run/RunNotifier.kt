@@ -160,7 +160,8 @@ class RunNotifier @Inject constructor(
                             pluginThinkingLabel = null,
                             isCompacting = compacting[sid] == true,
                             awaitingApproval = sid in approvals,
-                            isCancelling = false
+                            isCancelling = false,
+                            runningToolCount = tools[sid]?.size ?: 0
                         )
                         when {
                             islandText == null -> context.getString(R.string.chat_status_thinking)

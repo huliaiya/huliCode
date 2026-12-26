@@ -173,10 +173,16 @@
     <string name="chat_queue_hint_interject">AI 正在处理中，发送将插入当前对话</string>
     <string name="chat_upload_video">上传视频</string>
     <string name="settings_super_island">超级岛</string>
-    <string name="settings_super_island_desc">优先调用系统超级岛（小米焦点通知/Android 16 实时更新）显示思考、调用工具、写文件等状态，不支持时在聊天页顶部显示，默认开启；需开启通知权限</string>
+    <string name="settings_super_island_desc">优先调用系统超级岛（小米焦点通知/Android 16 实时更新）显示思考、读/写/编辑文件（带文件名）、搜索、命令、子代理、MCP 与插件工具、压缩、审批、重试等状态，不支持时在聊天页顶部显示，默认开启；需开启通知权限</string>
     <string name="super_island_awaiting_approval">等待审批</string>
     <string name="super_island_compacting">正在压缩上下文</string>
     <string name="super_island_cancelling">正在停止</string>
+    <string name="chat_status_configuring_app">正在调整设置</string>
+    <string name="chat_status_operating_phone">正在操作手机</string>
+    <string name="super_island_failed">运行异常</string>
+    <string name="super_island_completed">已完成</string>
+    <string name="super_island_queued">排队中</string>
+    <string name="super_island_retrying">正在重试</string>
     <string name="settings_enter_to_send">回车键发送消息</string>
     <string name="settings_enter_to_send_desc">关闭后回车换行，需点发送按钮发送</string>
     <string name="settings_compaction_threshold">自动压缩阈值</string>

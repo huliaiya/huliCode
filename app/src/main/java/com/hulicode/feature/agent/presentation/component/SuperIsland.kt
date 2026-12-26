@@ -18,6 +18,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +33,8 @@ import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -55,9 +62,19 @@ internal fun superIslandTopOffsetDp(
  * 命令 / 压缩 / 等审批）。纯展示；开关在设置 → 通用，默认开启。
  */
 @Composable
-internal fun SuperIsland(label: String?, modifier: Modifier = Modifier) {
+internal fun SuperIsland(text: SuperIslandText?, modifier: Modifier = Modifier) {
+    val label = superIslandLabel(text)
+    val terminal = text?.labelRes == R.string.super_island_completed ||
+        text?.labelRes == R.string.super_island_failed
+    var terminalVisible by remember(text) { mutableStateOf(true) }
+    LaunchedEffect(text) {
+        if (terminal) {
+            delay(4_000)
+            terminalVisible = false
+        }
+    }
     AnimatedVisibility(
-        visible = !label.isNullOrBlank(),
+        visible = !label.isNullOrBlank() && (!terminal || terminalVisible),
         enter = fadeIn() + slideInVertically { -it / 2 },
         exit = fadeOut() + slideOutVertically { -it / 2 },
         modifier = modifier
@@ -76,7 +93,13 @@ internal fun SuperIsland(label: String?, modifier: Modifier = Modifier) {
                 modifier = Modifier
                     .size(8.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF4ADE80))
+                    .background(
+                        when (text?.labelRes) {
+                            R.string.super_island_failed -> Color(0xFFF87171)
+                            R.string.super_island_awaiting_approval -> Color(0xFFFBBF24)
+                            else -> Color(0xFF4ADE80)
+                        }
+                    )
             )
             Text(
                 text = label.orEmpty(),
@@ -104,51 +127,101 @@ internal fun superIslandText(
     pluginThinkingLabel: String?,
     isCompacting: Boolean,
     awaitingApproval: Boolean,
-    isCancelling: Boolean
+    isCancelling: Boolean,
+    runningToolCount: Int = 1,
+    isRetrying: Boolean = false,
+    isQueued: Boolean = false,
+    isCompleted: Boolean = false,
+    isFailed: Boolean = false
 ): SuperIslandText? {
     if (awaitingApproval) return SuperIslandText(R.string.super_island_awaiting_approval)
     if (isCompacting) return SuperIslandText(R.string.super_island_compacting)
     if (isCancelling) return SuperIslandText(R.string.super_island_cancelling)
     val tool = runningToolName?.takeIf { it.isNotBlank() } ?: preparingTool?.takeIf { it.isNotBlank() }
     if (tool != null) {
+        val detail = superIslandToolDetail(tool, runningToolArgs)
+        val extra = runningToolCount - 1
         return SuperIslandText(
             labelRes = toolRunningLabelRes(tool, runningToolArgs),
-            detail = superIslandToolDetail(tool, runningToolArgs)
+            detail = if (extra > 0) listOfNotNull(detail, "+$extra").joinToString(" ") else detail
         )
     }
+    if (isRetrying) return SuperIslandText(R.string.super_island_retrying)
     if (!pluginThinkingLabel.isNullOrBlank()) return SuperIslandText(0, pluginThinkingLabel)
     if (isBusy) return SuperIslandText(R.string.chat_status_thinking)
+    if (isQueued) return SuperIslandText(R.string.super_island_queued)
+    if (isFailed) return SuperIslandText(R.string.super_island_failed)
+    if (isCompleted) return SuperIslandText(R.string.super_island_completed)
     return null
 }
 
-/** 工具细节：文件类取文件名，MCP 取「服务器 · 工具」，其余取工具名本身。 */
+/** 工具细节：文件取文件名、搜索取关键词、网页取域名、MCP 与插件取「来源 · 工具」，其余取工具名。 */
 internal fun superIslandToolDetail(toolName: String, toolArgs: String?): String? {
     val name = toolName.lowercase()
-    if (name.startsWith("mcp__")) {
+    if (name.startsWith("mcp__") || name.startsWith("plugin__")) {
         val parts = toolName.split("__").filter { it.isNotBlank() }
-        // mcp__<server>__<tool>
         return if (parts.size >= 3) "${parts[1]} · ${parts.drop(2).joinToString("__")}" else toolName
     }
-    if (name in setOf("writefile", "editfile", "readfile", "sendfile", "viewimage")) {
-        val path = toolArgString(toolArgs, "path")
-            ?: toolArgString(toolArgs, "filePath")
-            ?: toolArgString(toolArgs, "file_path")
-        val fileName = path?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() }
-        if (fileName != null) return fileName
+    val detail = when (name) {
+        "writefile", "editfile", "readfile", "sendfile", "viewimage", "list" ->
+            fileNameOf(
+                toolArgString(toolArgs, "path", "filePath", "file_path", "dir", "directory")
+                    ?: toolArgFirstString(toolArgs, "paths")
+            )
+        "search", "websearch" ->
+            toolArgString(toolArgs, "query", "pattern", "keyword", "regex")
+        "webfetch", "browser" ->
+            hostOf(toolArgString(toolArgs, "url"))
+                ?: toolArgString(toolArgs, "action")
+        "bash", "terminal", "shizuku", "root" ->
+            toolArgString(toolArgs, "command")?.trim()
+                ?.split(Regex("\\s+"))?.firstOrNull()?.substringAfterLast('/')
+                ?: toolArgString(toolArgs, "action")
+        "phonecontrol" -> toolArgString(toolArgs, "action", "globalAction")
+        "task" -> toolArgString(toolArgs, "agent", "name", "title", "action")
+        "loadskill" -> toolArgString(toolArgs, "skill_name", "name", "skill")
+        "managemcp" -> toolArgString(toolArgs, "server_name", "name", "action")
+        "memory" -> toolArgString(toolArgs, "key", "action")
+        "generateimage" -> toolArgString(toolArgs, "output_path", "path")?.let { fileNameOf(it) }
+        "appcontrol" -> toolArgString(toolArgs, "action", "key")
+        else -> null
     }
-    if (name == "bash" || name == "terminal") {
-        val command = toolArgString(toolArgs, "command")?.trim()
-        val first = command?.split(Regex("\\s+"))?.firstOrNull()?.substringAfterLast('/')
-        if (!first.isNullOrBlank()) return first
-    }
-    return toolName
+    return detail?.let { compactDetail(it) } ?: toolName
 }
 
-private fun toolArgString(toolArgs: String?, key: String): String? {
+private fun compactDetail(raw: String): String? {
+    val oneLine = raw.replace(Regex("\\s+"), " ").trim()
+    if (oneLine.isEmpty()) return null
+    return if (oneLine.length <= 24) oneLine else oneLine.take(23) + "…"
+}
+
+private fun fileNameOf(path: String?): String? =
+    path?.trim()?.trimEnd('/', '\\')?.substringAfterLast('/')?.substringAfterLast('\\')
+        ?.takeIf { it.isNotBlank() }
+
+private fun hostOf(url: String?): String? {
+    val value = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val afterScheme = value.substringAfter("://", value)
+    return afterScheme.substringBefore('/').substringBefore('?')
+        .substringAfterLast('@').substringBefore(':').takeIf { it.isNotBlank() }
+}
+
+private fun toolArgString(toolArgs: String?, vararg keys: String): String? {
+    if (toolArgs.isNullOrBlank()) return null
+    val obj = runCatching { Json.parseToJsonElement(toolArgs).jsonObject }.getOrNull() ?: return null
+    for (key in keys) {
+        val value = (obj[key] as? JsonPrimitive)?.contentOrNull?.trim()
+        if (!value.isNullOrEmpty()) return value
+    }
+    return null
+}
+
+private fun toolArgFirstString(toolArgs: String?, key: String): String? {
     if (toolArgs.isNullOrBlank()) return null
     return runCatching {
-        (Json.parseToJsonElement(toolArgs).jsonObject[key] as? JsonPrimitive)
-            ?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val array = Json.parseToJsonElement(toolArgs).jsonObject[key] as? JsonArray
+        (array?.firstOrNull() as? JsonPrimitive)?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() }
     }.getOrNull()
 }
 

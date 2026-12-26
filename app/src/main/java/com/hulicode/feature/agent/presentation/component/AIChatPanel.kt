@@ -447,8 +447,7 @@ fun AIChatPanel(
                     }
                 )
                 SuperIsland(
-                    label = superIslandLabel(
-                        superIslandText(
+                    text = superIslandText(
                             isBusy = state.run.isBusy,
                             runningToolName = activeTool?.toolName,
                             runningToolArgs = activeTool?.toolArgs,
@@ -458,9 +457,14 @@ fun AIChatPanel(
                             awaitingApproval = state.run.pendingPermission != null ||
                                 state.run.pendingPlanApproval != null ||
                                 state.run.hasPendingUserQuestion,
-                            isCancelling = state.run.isCancelling
-                        )
-                    ),
+                            isCancelling = state.run.isCancelling,
+                            runningToolCount = state.run.runningTool.size,
+                            isRetrying = state.run.retryState != null,
+                            isQueued = state.run.queuedRequests.isNotEmpty() ||
+                                state.run.requestQueueState != null,
+                            isFailed = state.run.agentState is
+                                com.hulicode.feature.agent.presentation.AgentUIState.Error
+                        ),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .zIndex(10f)

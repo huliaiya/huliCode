@@ -173,10 +173,16 @@
     <string name="chat_queue_hint_interject">AI is busy; sending will insert the message into the current conversation</string>
     <string name="chat_upload_video">Upload Video</string>
     <string name="settings_super_island">Super Island</string>
-    <string name="settings_super_island_desc">Use the system island first (Xiaomi focus notifications / Android 16 Live Updates) for thinking, tool calls, file writes and more; falls back to the top of chat when unsupported. On by default; needs notification permission</string>
+    <string name="settings_super_island_desc">Use the system island first (Xiaomi focus notifications / Android 16 Live Updates) for thinking, file reads/writes/edits with file names, search, commands, sub-agents, MCP and plugin tools, compaction, approval, retries and more; falls back to the top of chat when unsupported. On by default; needs notification permission</string>
     <string name="super_island_awaiting_approval">Waiting for approval</string>
     <string name="super_island_compacting">Compacting context</string>
     <string name="super_island_cancelling">Stopping</string>
+    <string name="chat_status_configuring_app">Adjusting settings</string>
+    <string name="chat_status_operating_phone">Operating phone</string>
+    <string name="super_island_failed">Run failed</string>
+    <string name="super_island_completed">Completed</string>
+    <string name="super_island_queued">Queued</string>
+    <string name="super_island_retrying">Retrying</string>
     <string name="settings_enter_to_send">Enter key sends message</string>
     <string name="settings_enter_to_send_desc">When off, Enter inserts a newline and you send with the button</string>
     <string name="settings_compaction_threshold">Auto-compaction threshold</string>

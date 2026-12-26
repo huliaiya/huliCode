@@ -657,7 +657,9 @@ internal fun toolRunningLabelRes(toolName: String?, toolArgs: String? = null): I
         } else {
             R.string.chat_status_using_terminal
         }
-        "shizuku" -> R.string.chat_status_running_system_command
+        "shizuku", "root" -> R.string.chat_status_running_system_command
+        "phonecontrol" -> R.string.chat_status_operating_phone
+        "appcontrol" -> R.string.chat_status_configuring_app
         // 子代理
         "task" -> when (action) {
             "send" -> R.string.chat_status_messaging_subagent

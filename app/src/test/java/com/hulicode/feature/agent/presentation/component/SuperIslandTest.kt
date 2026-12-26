@@ -68,6 +68,51 @@ class SuperIslandTest {
     }
 
     @Test
+    fun readAndEditFileShowFileName() {
+        assertEquals("A.kt", text(tool = "readFile", args = """{"path":"/p/A.kt"}""")?.detail)
+        val edit = text(tool = "editFile", args = """{"path":"C:\\p\\B.kt","edits":[]}""")
+        assertEquals(R.string.chat_status_editing_file, edit?.labelRes)
+        assertEquals("B.kt", edit?.detail)
+        assertEquals("c.png", text(tool = "sendFile", args = """{"paths":["/p/c.png"]}""")?.detail)
+    }
+
+    @Test
+    fun searchWebAndCommandShowDetail() {
+        assertEquals("super island", text(tool = "search", args = """{"query":"super island"}""")?.detail)
+        assertEquals("example.com", text(tool = "webfetch", args = """{"url":"https://example.com/a?b=1"}""")?.detail)
+        assertEquals("git", text(tool = "bash", args = """{"command":"git status"}""")?.detail)
+        assertEquals("researcher", text(tool = "task", args = """{"agent":"researcher"}""")?.detail)
+        assertEquals("my-skill", text(tool = "loadSkill", args = """{"skill_name":"my-skill"}""")?.detail)
+    }
+
+    @Test
+    fun pluginAndParallelToolsShowDetail() {
+        assertEquals("plug · run", text(tool = "plugin__plug__run")?.detail)
+        val parallel = superIslandText(
+            isBusy = true, runningToolName = "readFile",
+            runningToolArgs = """{"path":"/p/A.kt"}""", preparingTool = null,
+            pluginThinkingLabel = null, isCompacting = false,
+            awaitingApproval = false, isCancelling = false, runningToolCount = 3
+        )
+        assertEquals("A.kt +2", parallel?.detail)
+    }
+
+    @Test
+    fun retryQueuedAndTerminalStates() {
+        fun state(retry: Boolean = false, queued: Boolean = false, failed: Boolean = false, done: Boolean = false) =
+            superIslandText(
+                isBusy = false, runningToolName = null, runningToolArgs = null,
+                preparingTool = null, pluginThinkingLabel = null, isCompacting = false,
+                awaitingApproval = false, isCancelling = false,
+                isRetrying = retry, isQueued = queued, isFailed = failed, isCompleted = done
+            )?.labelRes
+        assertEquals(R.string.super_island_retrying, state(retry = true))
+        assertEquals(R.string.super_island_queued, state(queued = true))
+        assertEquals(R.string.super_island_failed, state(failed = true))
+        assertEquals(R.string.super_island_completed, state(done = true))
+    }
+
+    @Test
     fun topOffsetCentersInStatusBarAndCutout() {
         // 状态栏 48dp、岛高 32dp：垂直居中偏移 8dp。
         assertEquals(8f, superIslandTopOffsetDp(48f, 0f), 0.01f)
