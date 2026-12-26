@@ -127,6 +127,40 @@ class ContextCompactorTest {
     }
 
     @Test
+    fun cursorConsumedTokensSumToMaterialTotal() {
+        val units = listOf("汉".repeat(1_000), "ascii material ".repeat(50), "混合 mixed ".repeat(50))
+        val cursor = CompactionText.Cursor(units)
+        var consumed = 0
+        while (!cursor.finished) {
+            cursor.next(120)
+            consumed += cursor.lastConsumedTokens
+        }
+        assertEquals(units.sumOf { CompactionText.tokens(it) }, consumed)
+    }
+
+    @Test
+    fun trimToTokensPrefersLineBoundary() {
+        val text = "第一行结论。\n" + "汉".repeat(500)
+        val trimmed = CompactionText.trimToTokens(text, 10)
+        assertTrue(CompactionText.tokens(trimmed) <= 10)
+        assertTrue(trimmed.startsWith("第一行结论。"))
+    }
+
+    @Test
+    fun localFallbackKeepsRecentItemsWhenPreviousSummaryIsHuge() {
+        val material = listOf(
+            AgentMessage.UserMessage(content = "旧要求"),
+            AgentMessage.AssistantMessage(content = "TODO: 修复登录超时"),
+            AgentMessage.UserMessage(content = "最新要求：保留这个目标")
+        )
+        val summary = LocalFallbackSummary.build(material, "旧摘要".repeat(2_000), maxTokens = 400)
+        assertTrue(CompactionText.tokens(summary) <= 400)
+        assertTrue(summary.contains("最新要求：保留这个目标"))
+        assertTrue(summary.contains("未完成与待办"))
+        assertTrue(summary.contains("修复登录超时"))
+    }
+
+    @Test
     fun trimToTokensKeepsTokenCountWithinBudget() {
         val text = "汉".repeat(500) + "a".repeat(500)
         val trimmed = CompactionText.trimToTokens(text, 100)

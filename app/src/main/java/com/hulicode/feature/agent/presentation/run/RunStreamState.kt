@@ -324,10 +324,12 @@ internal class RunStreamState(
                 active = false,
                 phase = CompactionPhase.DONE,
                 percent = 100,
-                processedChunks = summary.chunkCount,
-                totalChunks = summary.chunkCount,
-                elapsedMs = summary.elapsedMs,
-                etaMs = 0,
+                processedChunks = maxOf(existing.processedChunks, summary.chunkCount),
+                totalChunks = maxOf(existing.totalChunks, summary.chunkCount),
+                processedTokens = if (existing.totalTokens > 0) existing.totalTokens else existing.processedTokens,
+                elapsedMs = maxOf(existing.elapsedMs, summary.elapsedMs),
+                etaMs = null,
+                speedTokensPerSecond = null,
                 model = summary.model ?: existing.model,
                 provider = summary.provider ?: existing.provider,
                 originalTokens = summary.originalTokens,
@@ -346,7 +348,9 @@ internal class RunStreamState(
                 active = false,
                 phase = CompactionPhase.CANCELLED,
                 cancelled = true,
-                elapsedMs = elapsedMs,
+                elapsedMs = maxOf(existing.elapsedMs, elapsedMs),
+                etaMs = null,
+                speedTokensPerSecond = null,
                 detail = null
             ))
         }
@@ -364,7 +368,9 @@ internal class RunStreamState(
         _compactionFailedSessions.update { it - sessionId }
         _compactionStates.update { current ->
             val state = current[sessionId] ?: return@update current
-            if (!state.active || state.isTerminal) current else current + (sessionId to state.copy(active = false))
+            // 结束时仍是非终态说明本轮未实际压缩（无可压内容/无收益）：整条撤下，
+            // 不要留一条假装完成的进度条。终态（完成/失败/取消）保留供展开查看。
+            if (state.isTerminal) current else current - sessionId
         }
     }
 
@@ -376,6 +382,8 @@ internal class RunStreamState(
             current + (sessionId to existing.copy(
                 active = false,
                 phase = CompactionPhase.FAILED,
+                etaMs = null,
+                speedTokensPerSecond = null,
                 failedReason = reason ?: existing.detail
             ))
         }

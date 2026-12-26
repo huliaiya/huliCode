@@ -116,6 +116,8 @@ class ContextCompactorProgressTest {
         assertEquals(requests, doneChunks.size)
         assertTrue(doneChunks.all { it.tokens > 0 && it.elapsedMs > 0 })
         assertEquals(doneChunks.sumOf { it.tokens }, summarizing.last().processedTokens)
+        assertTrue(progress.all { it.processedTokens <= it.totalTokens })
+        assertEquals(summarizing.last().totalTokens, summarizing.last().processedTokens)
 
         // 第一块完成后的速度/ETA 按真实累计 token 与耗时计算
         val afterFirst = summarizing.first { it.processedChunks == 1 }
@@ -189,10 +191,12 @@ class ContextCompactorProgressTest {
         val fallback = progress.filter { it.phase == CompactionPhase.LOCAL_FALLBACK }
         assertTrue(fallback.isNotEmpty())
         assertTrue(fallback.any { it.detail?.contains("已降级本地兜底摘要") == true })
-        // 模型失败重试真实反映为分块 FAILED_RETRY，且未计入已处理 token
+        // 模型失败重试真实反映为分块 FAILED_RETRY；本地兜底完成时已处理 token 与总数对齐
         val retryStates = progress.flatMap { it.chunks }.map { it.state }
         assertTrue(retryStates.contains(CompactionChunkState.FAILED_RETRY))
-        assertEquals(0, progress.last().processedTokens)
+        assertTrue(progress.last().totalTokens > 0)
+        assertEquals(progress.last().totalTokens, progress.last().processedTokens)
+        assertTrue(progress.filter { it.phase == CompactionPhase.SUMMARIZING }.all { it.percent <= 95 })
         assertEquals(CompactionPhase.DONE, progress.last().phase)
         assertEquals(100, progress.last().percent)
 

@@ -317,7 +317,8 @@ class ContextCompactor @Inject constructor(
                 FileLogger.i(TAG, "没有新的历史可摘要，跳过压缩")
                 return unchanged
             }
-            val materialTokens = material.sumOf { CompactionText.tokens(CompactionText.project(it)) }
+            val materialUnits = CompactionText.units(material)
+            val materialTokens = materialUnits.sumOf { CompactionText.tokens(it) }
             tracker.prepare(materialTokens, "准备压缩 ${messages.size} 条消息")
             val headIds = (head + extraMaterial).map { it.id }
                 .filter { it in persistedIds }.distinct()
@@ -370,7 +371,8 @@ class ContextCompactor @Inject constructor(
                             fallbackProvider = fallbackProvider,
                             sessionId = sessionId,
                             persistence = persistence,
-                            material = material,
+                            materialUnits = materialUnits,
+                            materialTokens = materialTokens,
                             previousSummary = previousSummary,
                             summaryBudget = summaryBudget,
                             outputLimit = outputLimit,
@@ -599,7 +601,8 @@ class ContextCompactor @Inject constructor(
         fallbackProvider: AIProvider?,
         sessionId: String?,
         persistence: TurnPersistence?,
-        material: List<AgentMessage>,
+        materialUnits: List<String>,
+        materialTokens: Int,
         previousSummary: String?,
         summaryBudget: Int,
         outputLimit: Int,
@@ -632,14 +635,13 @@ class ContextCompactor @Inject constructor(
             FileLogger.i(TAG, "摘要指令与上一份摘要已超过压缩模型预算，转本地兜底摘要")
             return fallback("摘要指令与上一份摘要已超过压缩模型预算，已降级本地兜底摘要")
         }
-        val materialTokens = material.sumOf { CompactionText.tokens(CompactionText.project(it)) }
         val estimatedBlocks = (materialTokens + approxAvailable - 1) / approxAvailable
         if (estimatedBlocks > MAX_SUMMARY_BLOCKS) {
             FileLogger.i(TAG, "历史约需 $estimatedBlocks 个摘要分块（上限 $MAX_SUMMARY_BLOCKS），转本地兜底摘要")
             return fallback("历史约需 $estimatedBlocks 个摘要分块（上限 $MAX_SUMMARY_BLOCKS），已降级本地兜底摘要")
         }
         tracker.setTotalChunks(estimatedBlocks)
-        val cursor = CompactionText.Cursor(CompactionText.units(material))
+        val cursor = CompactionText.Cursor(materialUnits)
         var block = 0
         while (!cursor.finished) {
             currentCoroutineContext().ensureActive()
@@ -669,13 +671,14 @@ class ContextCompactor @Inject constructor(
                 FileLogger.i(TAG, "摘要分块超过压缩模型预算，转本地兜底摘要")
                 return fallback("摘要分块超过压缩模型预算，已降级本地兜底摘要")
             }
-            tracker.chunkStarted(chunkIndex, CompactionText.tokens(chunk))
+            tracker.chunkStarted(chunkIndex, cursor.lastConsumedTokens)
             summary = summarize(
                 aiProvider, sessionId, request, persistence, fallbackProvider, outputLimit,
                 tracker = tracker, chunkIndex = chunkIndex
             )
             tracker.chunkDone(chunkIndex)
         }
+        tracker.finishChunks(block)
         return summary?.takeIf { it.isNotBlank() }
     }
 
@@ -1151,11 +1154,26 @@ private class CompactionProgressTracker(
     }
 
     suspend fun localFallback(detail: String) {
+        // 本地兜底不再跑模型分块：清掉未开始的排队分块，避免详情里留一排永远排队的假进度。
+        chunks.removeAll { it.state == CompactionChunkState.QUEUED }
+        totalChunks = chunks.size
         emitProgress(CompactionPhase.LOCAL_FALLBACK, detail)
+    }
+
+    /** 实际分块数可能少于预估（摘要变短后每块能装更多）：收尾时按实际数修正总数。 */
+    suspend fun finishChunks(actual: Int) {
+        if (actual in 1 until totalChunks) {
+            chunks.removeAll { it.index > actual && it.state == CompactionChunkState.QUEUED }
+            totalChunks = actual
+        }
     }
 
     suspend fun done(compacted: Int) {
         compactedTokens = compacted
+        // 完成即全部材料已处理（模型分块或本地抽取），已处理 token 与总数对齐，不留 0/总数 的假象。
+        if (totalTokens > 0) processedTokens = totalTokens
+        chunks.removeAll { it.state == CompactionChunkState.QUEUED }
+        totalChunks = chunks.size
         emitProgress(CompactionPhase.DONE, "上下文压缩完成")
     }
 
@@ -1179,12 +1197,18 @@ private class CompactionProgressTracker(
         val now = clock()
         val elapsedMs = (now - startedAt).coerceAtLeast(0)
         val doneChunks = chunks.count { it.state == CompactionChunkState.DONE }
-        val ratioPercent = when {
-            totalTokens > 0 -> processedTokens.toDouble() * 100.0 / totalTokens
-            totalChunks > 0 -> doneChunks.toDouble() * 100.0 / totalChunks
+        val ratio = when {
+            totalTokens > 0 -> processedTokens.toDouble() / totalTokens
+            totalChunks > 0 -> doneChunks.toDouble() / totalChunks
             else -> 0.0
-        }.toInt()
-        val candidate = if (target == CompactionPhase.DONE) 100 else ratioPercent.coerceIn(0, 99)
+        }.coerceIn(0.0, 1.0)
+        // 分块摘要最多占 95%，合并阶段 97%，完成才 100%：避免材料处理完就长时间卡在 99%。
+        val candidate = when (target) {
+            CompactionPhase.DONE -> 100
+            CompactionPhase.MERGING -> 97
+            CompactionPhase.LOCAL_FALLBACK -> maxOf(lastPercent, (ratio * 95).toInt())
+            else -> (ratio * 95).toInt()
+        }
         val percent = maxOf(lastPercent, candidate)
         lastPercent = percent
         val speed = if (elapsedMs > 0) processedTokens * 1000.0 / elapsedMs else null
@@ -1218,7 +1242,11 @@ private class CompactionProgressTracker(
                     total = chunksTotal,
                     state = it.state,
                     tokens = it.tokens,
-                    elapsedMs = it.elapsedMs.coerceAtLeast(0)
+                    elapsedMs = if (it.state == CompactionChunkState.RUNNING && it.startedAt > 0) {
+                        (now - it.startedAt).coerceAtLeast(0)
+                    } else {
+                        it.elapsedMs.coerceAtLeast(0)
+                    }
                 )
             },
             originalTokens = originalTokens,
@@ -1255,19 +1283,33 @@ internal object CompactionText {
     fun tokens(text: String): Int =
         ModelContextPolicy.estimateTextTokens(text, ModelContextPolicy.COMPACTION_CHARS_PER_TOKEN)
 
-    /** 按保守估算截断文本，保证返回内容不超过 [maxTokens]；用于摘要超出主模型预算时收口。 */
+    /** 按保守估算截断文本，保证返回内容不超过 [maxTokens]；单次扫描定位切点，优先落在行/句边界。 */
     fun trimToTokens(text: String, maxTokens: Int): String {
         if (maxTokens <= 0) return ""
         if (tokens(text) <= maxTokens) return text
-        val suffix = "…"
-        var low = 0
-        var high = text.length
-        while (low < high) {
-            val mid = (low + high + 1) / 2
-            if (tokens(text.substring(0, mid) + suffix) <= maxTokens) low = mid else high = mid - 1
+        // 与 estimateTextTokens 同口径：ASCII 每 COMPACTION_CHARS_PER_TOKEN 个计 1，其余每字计 1；
+        // 预留省略号 1 token。逐字累计避免二分截断反复复制大字符串。
+        val budget = (maxTokens - 1).coerceAtLeast(0)
+        var ascii = 0
+        var other = 0
+        var cut = 0
+        var boundary = 0
+        while (cut < text.length) {
+            val c = text[cut]
+            val nextAscii = if (c.code < 128) ascii + 1 else ascii
+            val nextOther = if (c.code < 128) other else other + 1
+            if (ModelContextPolicy.estimateTokens(nextAscii, ModelContextPolicy.COMPACTION_CHARS_PER_TOKEN) + nextOther > budget) break
+            ascii = nextAscii
+            other = nextOther
+            cut++
+            if (c == '\n' || c in "。！？.!?；;") boundary = cut
         }
-        if (low == 0) return ""
-        return text.substring(0, low).trimEnd() + suffix
+        if (cut == 0) return ""
+        // 切点附近有自然边界且不损失太多内容时在边界收口，摘要不从半句话中间断开。
+        if (boundary >= cut * 7 / 10) cut = boundary
+        if (cut < text.length && cut > 0 && text[cut - 1].isHighSurrogate() && text[cut].isLowSurrogate()) cut--
+        if (cut == 0) return ""
+        return text.substring(0, cut).trimEnd() + "…"
     }
 
     private fun stripMedia(element: JsonElement): JsonElement = when (element) {
@@ -1277,7 +1319,10 @@ internal object CompactionText {
     }
 
     private fun clean(text: String): String {
-        val withoutData = dataUrl.replace(text, "[media omitted]")
+        val withoutData = if (text.contains("data:")) dataUrl.replace(text, "[media omitted]") else text
+        val trimmed = withoutData.trimStart()
+        // 只有形似 JSON 的文本才尝试解析剥离媒体字段，普通长文本不走异常路径。
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return withoutData
         return try { stripMedia(Json.parseToJsonElement(withoutData)).toString() } catch (_: IllegalArgumentException) { withoutData }
     }
 
@@ -1347,7 +1392,12 @@ internal object CompactionText {
         private var offset = 0
         val finished: Boolean get() = index == units.size
 
+        /** 上一次 [next] 实际消费的材料 token（不含 history-unit 标签），各块之和等于材料总 token。 */
+        var lastConsumedTokens: Int = 0
+            private set
+
         fun next(budget: Int): String {
+            lastConsumedTokens = 0
             val result = StringBuilder()
             var ascii = 0
             var other = 0
@@ -1362,6 +1412,7 @@ internal object CompactionText {
                     result.append(fragment)
                     ascii += fragmentAscii
                     other += fragmentOther
+                    lastConsumedTokens += tokens(unit) - tokens(unit.substring(0, offset))
                     index++
                     offset = 0
                 } else {
@@ -1381,6 +1432,7 @@ internal object CompactionText {
                         }
                     }
                     result.append(label).append(remaining.substring(0, low)).append("\n[unit continues]\n")
+                    lastConsumedTokens += tokens(unit.substring(0, offset + low)) - tokens(unit.substring(0, offset))
                     offset += low
                     break
                 }

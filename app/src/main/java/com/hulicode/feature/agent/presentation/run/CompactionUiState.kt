@@ -33,24 +33,30 @@ data class CompactionUiState(
         get() = phase == CompactionPhase.DONE || phase == CompactionPhase.FAILED || phase == CompactionPhase.CANCELLED
 }
 
-internal fun CompactionUiState.withProgress(event: AgentEvent.CompactionProgress): CompactionUiState = copy(
-    active = !isTerminalPhase(event.phase),
-    phase = event.phase,
-    percent = event.percent.coerceIn(0, 100),
-    processedChunks = event.processedChunks,
-    totalChunks = event.totalChunks,
-    processedTokens = event.processedTokens,
-    totalTokens = event.totalTokens,
-    elapsedMs = event.elapsedMs,
-    etaMs = event.etaMs,
-    speedTokensPerSecond = event.speedTokensPerSecond,
-    model = event.model ?: model,
-    provider = event.provider ?: provider,
-    detail = event.detail,
-    chunks = event.chunks,
-    originalTokens = if (event.originalTokens > 0) event.originalTokens else originalTokens,
-    compactedTokens = if (event.compactedTokens > 0) event.compactedTokens else compactedTokens
-)
+internal fun CompactionUiState.withProgress(event: AgentEvent.CompactionProgress): CompactionUiState {
+    // 终态后到达的迟到进度事件不许把状态拉回进行中；同一轮内百分比/已处理/耗时只增不减，避免跳变。
+    if (isTerminal && !isTerminalPhase(event.phase)) return this
+    val totalTokens = if (event.totalTokens > 0) event.totalTokens else totalTokens
+    return copy(
+        active = !isTerminalPhase(event.phase),
+        phase = event.phase,
+        percent = maxOf(percent, event.percent.coerceIn(0, 100)),
+        processedChunks = maxOf(processedChunks, event.processedChunks),
+        totalChunks = if (event.totalChunks > 0) event.totalChunks else totalChunks,
+        processedTokens = maxOf(processedTokens, event.processedTokens)
+            .let { if (totalTokens > 0) it.coerceAtMost(totalTokens) else it },
+        totalTokens = totalTokens,
+        elapsedMs = maxOf(elapsedMs, event.elapsedMs),
+        etaMs = if (isTerminalPhase(event.phase)) null else event.etaMs,
+        speedTokensPerSecond = event.speedTokensPerSecond,
+        model = event.model ?: model,
+        provider = event.provider ?: provider,
+        detail = event.detail,
+        chunks = if (event.chunks.isNotEmpty()) event.chunks else chunks,
+        originalTokens = if (event.originalTokens > 0) event.originalTokens else originalTokens,
+        compactedTokens = if (event.compactedTokens > 0) event.compactedTokens else compactedTokens
+    )
+}
 
 private fun isTerminalPhase(phase: CompactionPhase): Boolean =
     phase == CompactionPhase.DONE || phase == CompactionPhase.FAILED || phase == CompactionPhase.CANCELLED

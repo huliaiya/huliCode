@@ -1,3 +1,70 @@
+    var expanded by remember { mutableStateOf(false) }
+    val latest = rememberUpdatedState(state)
+    // 进度事件只在分块边界到达：耗时/速度/停滞必须按墙钟实时推算，
+    // 否则单块摘要期间界面会长时间冻在 0 秒、0 token/s。
+    var liveElapsedMs by remember(state.startedAtWallMs) { mutableStateOf(state.elapsedMs) }
+    var smoothedSpeed by remember(state.startedAtWallMs) { mutableStateOf<Double?>(null) }
+    var stalledSec by remember(state.startedAtWallMs) { mutableStateOf(0) }
+    LaunchedEffect(state.active, state.startedAtWallMs) {
+        if (!state.active) {
+            liveElapsedMs = latest.value.elapsedMs
+            smoothedSpeed = null
+            stalledSec = 0
+            return@LaunchedEffect
+        }
+        var lastProcessedTokens = latest.value.processedTokens
+        var lastProcessedElapsed = latest.value.elapsedMs
+        var lastProgressElapsed = latest.value.elapsedMs
+        var lastProgressChunks = latest.value.processedChunks
+        while (true) {
+            val s = latest.value
+            if (!s.active) break
+            val wallElapsed = if (s.startedAtWallMs > 0) {
+                System.currentTimeMillis() - s.startedAtWallMs
+            } else {
+                s.elapsedMs
+            }
+            liveElapsedMs = maxOf(s.elapsedMs, wallElapsed).coerceAtLeast(0)
+            if (s.processedTokens != lastProcessedTokens) {
+                // 当前速度按最近一块的实际吞吐算并保持到下一块，不在块间衰减成 0、也不在完成瞬间飙升。
+                val deltaMs = liveElapsedMs - lastProcessedElapsed
+                if (deltaMs > 0 && s.processedTokens > lastProcessedTokens) {
+                    val chunkSpeed = (s.processedTokens - lastProcessedTokens) * 1000.0 / deltaMs
+                    val prev = smoothedSpeed
+                    smoothedSpeed = if (prev == null) chunkSpeed else prev * 0.5 + chunkSpeed * 0.5
+                }
+                lastProcessedTokens = s.processedTokens
+                lastProcessedElapsed = liveElapsedMs
+            }
+            if (s.processedTokens > 0 || s.processedChunks != lastProgressChunks) {
+                if (s.processedChunks != lastProgressChunks) {
+                    lastProgressChunks = s.processedChunks
+                    lastProgressElapsed = liveElapsedMs
+                }
+            }
+            stalledSec = ((liveElapsedMs - lastProgressElapsed) / 1000).toInt().coerceAtLeast(0)
+            delay(500)
+        }
+    }
+    val displayElapsedMs = if (state.active) maxOf(state.elapsedMs, liveElapsedMs) else state.elapsedMs
+    val averageSpeed = if (displayElapsedMs > 0 && state.processedTokens > 0) {
+        state.processedTokens * 1000.0 / displayElapsedMs
+    } else {
+        0.0
+    }
+    val displaySpeed = smoothedSpeed ?: averageSpeed
+    val remainingTokens = (state.totalTokens - state.processedTokens).coerceAtLeast(0)
+    val liveEtaMs = when {
+        !state.active || remainingTokens <= 0 -> null
+        averageSpeed > 0 -> (remainingTokens * 1000.0 / averageSpeed).toLong()
+        else -> state.etaMs
+    }
+    val animatedPercent by animateFloatAsState(
+        targetValue = state.percent.coerceIn(0, 100) / 100f,
+        animationSpec = tween(durationMillis = 400),
+        label = "compactionPercent"
+    )
+
 package com.hulicode.feature.agent.presentation.component
 
 import androidx.compose.animation.AnimatedVisibility
@@ -9,6 +76,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -405,10 +473,15 @@ internal fun CompactionStatusBar(state: CompactionUiState?, onCancel: (() -> Uni
         ) {
             if (state.active) {
                 Text(
-                    text = if (state.phase == CompactionPhase.PREPARE) {
-                        stringResource(R.string.compaction_phase_prepare)
-                    } else {
-                        stringResource(R.string.compaction_in_progress, state.percent)
+                    text = when (state.phase) {
+                        CompactionPhase.PREPARE -> stringResource(R.string.compaction_phase_prepare)
+                        CompactionPhase.SUMMARIZING ->
+                            stringResource(R.string.compaction_phase_summarizing) + " " + state.percent + "%"
+                        CompactionPhase.MERGING ->
+                            stringResource(R.string.compaction_phase_merging) + " " + state.percent + "%"
+                        CompactionPhase.LOCAL_FALLBACK ->
+                            stringResource(R.string.compaction_phase_local_fallback) + " " + state.percent + "%"
+                        else -> stringResource(R.string.compaction_in_progress, state.percent)
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -449,10 +522,15 @@ internal fun CompactionStatusBar(state: CompactionUiState?, onCancel: (() -> Uni
             }
         }
         if (state.active) {
-            LinearProgressIndicator(
-                progress = { (state.percent.coerceIn(0, 100)) / 100f },
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (state.percent <= 0) {
+                // 第一块还没完成时没有真实百分比：用不确定进度条表示进行中，不假装 0% 卡住。
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            } else {
+                LinearProgressIndicator(
+                    progress = { animatedPercent },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
             if (state.totalChunks > 0) {
                 Text(
                     text = stringResource(
@@ -468,10 +546,10 @@ internal fun CompactionStatusBar(state: CompactionUiState?, onCancel: (() -> Uni
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            val eta = state.etaMs
+            val eta = liveEtaMs
             Text(
                 text = buildString {
-                    append(stringResource(R.string.compaction_elapsed, formatTaskDuration(state.elapsedMs)))
+                    append(stringResource(R.string.compaction_elapsed, formatTaskDuration(displayElapsedMs)))
                     if (eta != null && eta > 0) {
                         append(" · ")
                         append(stringResource(R.string.compaction_eta, formatTaskDuration(eta)))
@@ -505,13 +583,13 @@ internal fun CompactionStatusBar(state: CompactionUiState?, onCancel: (() -> Uni
             }
         }
         if (expanded) {
-            CompactionDetailPanel(state)
+            CompactionDetailPanel(state, (displayElapsedMs - state.elapsedMs).coerceAtLeast(0))
         }
     }
 }
 
 @Composable
-private fun CompactionDetailPanel(state: CompactionUiState) {
+private fun CompactionDetailPanel(state: CompactionUiState, runningExtraMs: Long = 0) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -557,7 +635,7 @@ private fun CompactionDetailPanel(state: CompactionUiState) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             state.chunks.sortedBy { it.index }.forEach { chunk ->
-                CompactionChunkRow(chunk)
+                CompactionChunkRow(chunk, runningExtraMs)
             }
         }
         if (!state.failedReason.isNullOrBlank()) {
@@ -571,7 +649,7 @@ private fun CompactionDetailPanel(state: CompactionUiState) {
 }
 
 @Composable
-private fun CompactionChunkRow(chunk: CompactionChunkProgress) {
+private fun CompactionChunkRow(chunk: CompactionChunkProgress, runningExtraMs: Long = 0) {
     val stateLabel = when (chunk.state) {
         CompactionChunkState.QUEUED -> stringResource(R.string.compaction_chunk_queued)
         CompactionChunkState.RUNNING -> stringResource(R.string.compaction_chunk_running)
@@ -579,7 +657,10 @@ private fun CompactionChunkRow(chunk: CompactionChunkProgress) {
         CompactionChunkState.FAILED_RETRY -> stringResource(R.string.compaction_chunk_failed_retry)
     }
     Text(
-        text = "#${chunk.index}/${chunk.total} · $stateLabel · ${formatTokenShort(chunk.tokens)} token · ${formatTaskDuration(chunk.elapsedMs)}",
+        text = "#${chunk.index}/${chunk.total} · $stateLabel · ${formatTokenShort(chunk.tokens)} token · " +
+            formatTaskDuration(
+                if (chunk.state == CompactionChunkState.RUNNING) chunk.elapsedMs + runningExtraMs else chunk.elapsedMs
+            ),
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,

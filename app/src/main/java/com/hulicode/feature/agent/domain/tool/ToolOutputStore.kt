@@ -56,7 +56,10 @@ class ToolOutputStore @Inject constructor(
         return when (result) {
             is ToolResult.Success -> ToolResult.Success(processElement(toolName, callId, result.data))
             is ToolResult.Partial -> ToolResult.Partial(processElement(toolName, callId, result.data), result.message)
-            is ToolResult.Error -> result
+            is ToolResult.Error -> {
+                val stored = boundText(toolName, callId, result.message)
+                if (stored.truncated) result.copy(message = stored.preview) else result
+            }
         }
     }
 
@@ -98,11 +101,22 @@ class ToolOutputStore @Inject constructor(
                 .maxByOrNull { it.second.length }
 
             if (largeField != null) {
-                val stored = boundText(toolName, callId, largeField.second)
+                // 逐个截断所有超限大字段，避免多个字段合计仍超上限
                 val updated = obj.toMutableMap()
-                updated[largeField.first] = JsonPrimitive(stored.preview)
-                addMetadata(updated, stored)
-                return JsonObject(updated)
+                var lastStored: StoredToolOutput? = null
+                for (key in LARGE_TEXT_FIELDS) {
+                    val field = updated[key] as? JsonPrimitive
+                    val value = if (field?.isString == true) field.content else null
+                    if (value != null && value.length > MAX_INLINE_CHARS) {
+                        val stored = boundText(toolName, callId, value)
+                        updated[key] = JsonPrimitive(stored.preview)
+                        lastStored = stored
+                    }
+                }
+                lastStored?.let { addMetadata(updated, it) }
+                val resultObj = JsonObject(updated)
+                if (json.encodeToString(resultObj).length <= MAX_INLINE_CHARS * 2) return resultObj
+                // 仍过大则落入下方整体截断
             }
         }
 

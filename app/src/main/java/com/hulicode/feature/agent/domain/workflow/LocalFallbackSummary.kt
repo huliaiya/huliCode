@@ -26,6 +26,7 @@ internal object LocalFallbackSummary {
     private val PATH_PATTERN = Regex("""(?:~|/|\.{1,2}/)[\w.\-/]+[\w.\-]|[A-Za-z]:\\[\w.\-\\]+""")
     private val BACKTICK_PATTERN = Regex("`([^`\\n]{2,200})`")
     private val ERROR_LINE = Regex("(?i)error|exception|failed|failure|报错|失败|异常")
+    private val TODO_LINE = Regex("(?i)todo|待办|未完成|下一步|pending|blocked|阻塞|等待.*(确认|审批|回复)")
 
     fun build(
         material: List<AgentMessage>,
@@ -33,44 +34,85 @@ internal object LocalFallbackSummary {
         maxTokens: Int
     ): String {
         val budget = maxTokens.coerceAtLeast(64)
+        // 按段分配预算而不是拼完再从尾部截断：此前摘要再长也只占四成，
+        // 最近的用户要求、待办与工具状态不会被挤出摘要。
+        val sections = mutableListOf<Pair<String, Int>>()
+        if (!previousSummary.isNullOrBlank()) {
+            sections += ("## 此前摘要\n" + previousSummary.trim()) to (budget * 2 / 5).coerceAtLeast(64)
+        }
+        val userItems = material.filterIsInstance<AgentMessage.UserMessage>()
+            .filter { it.content != CONTEXT_COMPACTION_MARKER }
+            .map { clean(it.content).take(USER_ITEM_CHARS) }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (userItems.isNotEmpty()) {
+            sections += ("## 用户要求\n" + itemsText(userItems, MAX_USER_ITEMS)) to (budget / 4).coerceAtLeast(64)
+        }
+        val todoItems = extractTodoLines(material)
+        if (todoItems.isNotEmpty()) {
+            sections += ("## 未完成与待办\n" + itemsText(todoItems, MAX_EXTRACTED_ITEMS)) to (budget / 6).coerceAtLeast(64)
+        }
+        val assistantItems = material.filterIsInstance<AgentMessage.AssistantMessage>()
+            .map { firstSentence(clean(it.content)) }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (assistantItems.isNotEmpty()) {
+            sections += ("## 已完成与关键结论\n" + itemsText(assistantItems, MAX_ASSISTANT_ITEMS)) to (budget / 5).coerceAtLeast(64)
+        }
+        val extracted = extractKeyLines(material)
+        if (extracted.isNotEmpty()) {
+            sections += ("## 关键路径、命令与报错\n" + itemsText(extracted, MAX_EXTRACTED_ITEMS)) to (budget / 5).coerceAtLeast(64)
+        }
+        val toolItems = toolStatusItems(material).distinct()
+        if (toolItems.isNotEmpty()) {
+            sections += ("## 工具调用状态\n" + itemsText(toolItems, MAX_TOOL_ITEMS)) to (budget / 5).coerceAtLeast(64)
+        }
+        if (sections.isEmpty()) {
+            return CompactionText.trimToTokens(HEADER + "\n\n（历史中没有可抽取的文本要点。）", budget).ifBlank { HEADER }
+        }
+        val headerTokens = CompactionText.tokens(HEADER)
+        var remaining = (budget - headerTokens).coerceAtLeast(0)
         val text = buildString {
             append(HEADER)
-            if (!previousSummary.isNullOrBlank()) {
-                append("\n\n## 此前摘要\n")
-                append(previousSummary.trim())
-            }
-            val userItems = material.filterIsInstance<AgentMessage.UserMessage>()
-                .filter { it.content != CONTEXT_COMPACTION_MARKER }
-                .map { clean(it.content).take(USER_ITEM_CHARS) }
-                .filter { it.isNotBlank() }
-            if (userItems.isNotEmpty()) {
-                append("\n\n## 用户要求\n")
-                appendItems(userItems, MAX_USER_ITEMS)
-            }
-            val assistantItems = material.filterIsInstance<AgentMessage.AssistantMessage>()
-                .map { firstSentence(clean(it.content)) }
-                .filter { it.isNotBlank() }
-            if (assistantItems.isNotEmpty()) {
-                append("\n\n## 已完成与关键结论\n")
-                appendItems(assistantItems, MAX_ASSISTANT_ITEMS)
-            }
-            val extracted = extractKeyLines(material)
-            if (extracted.isNotEmpty()) {
-                append("\n\n## 关键路径、命令与报错\n")
-                extracted.forEach { append("- ").append(it).append('\n') }
-            }
-            val toolItems = toolStatusItems(material)
-            if (toolItems.isNotEmpty()) {
-                append("\n\n## 工具调用状态\n")
-                appendItems(toolItems, MAX_TOOL_ITEMS)
-            }
-            if (userItems.isEmpty() && assistantItems.isEmpty() && extracted.isEmpty() && toolItems.isEmpty() &&
-                previousSummary.isNullOrBlank()
-            ) {
-                append("\n\n（历史中没有可抽取的文本要点。）")
+            sections.forEachIndexed { index, (section, cap) ->
+                if (remaining <= 0) return@forEachIndexed
+                // 后面的段至少各留一点空间，避免前段吃满预算。
+                val reserve = (sections.size - index - 1) * 48
+                val allowed = minOf(cap, (remaining - reserve).coerceAtLeast(48), remaining)
+                val trimmed = CompactionText.trimToTokens(section, allowed)
+                if (trimmed.isNotBlank()) {
+                    append("\n\n").append(trimmed)
+                    remaining -= CompactionText.tokens(trimmed) + 2
+                }
             }
         }.trim()
         return CompactionText.trimToTokens(text, budget).ifBlank { HEADER }
+    }
+
+    private fun itemsText(items: List<String>, maxItems: Int): String = buildString {
+        appendItems(items, maxItems)
+    }.trimEnd()
+
+    private fun extractTodoLines(material: List<AgentMessage>): List<String> {
+        val found = LinkedHashSet<String>()
+        // 从最近往前扫：待办以最新状态为准，旧的已完成事项不占名额。
+        for (message in material.asReversed()) {
+            if (found.size >= MAX_EXTRACTED_ITEMS) break
+            val raw = when (message) {
+                is AgentMessage.UserMessage -> message.content
+                is AgentMessage.AssistantMessage -> message.content
+                is AgentMessage.ToolResultMessage -> continue
+            }
+            clean(raw).take(EXTRACT_SCAN_CHARS).lineSequence().forEach { line ->
+                val trimmed = line.trim().trimStart('-', '*', '•', ' ')
+                if (trimmed.length in 4..300 && TODO_LINE.containsMatchIn(trimmed) &&
+                    found.size < MAX_EXTRACTED_ITEMS
+                ) {
+                    found.add(trimmed)
+                }
+            }
+        }
+        return found.reversed()
     }
 
     /** 条目过多时保留开头与最近的，中间省略，避免最早的目标和最新进展被挤掉。 */
@@ -93,7 +135,7 @@ internal object LocalFallbackSummary {
 
     private fun extractKeyLines(material: List<AgentMessage>): List<String> {
         val found = LinkedHashSet<String>()
-        for (message in material) {
+        for (message in material.asReversed()) {
             if (found.size >= MAX_EXTRACTED_ITEMS) break
             val raw = when (message) {
                 is AgentMessage.UserMessage -> message.content
@@ -115,7 +157,7 @@ internal object LocalFallbackSummary {
                 }
             }
         }
-        return found.toList()
+        return found.reversed()
     }
 
     private fun toolStatusItems(material: List<AgentMessage>): List<String> {
