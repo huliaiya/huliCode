@@ -1,0 +1,31 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+  <!-- 耳朵 -->
+  <path
+      android:pathData="M4,9 L5,2 L10,6 Z"
+      android:fillColor="#FFF97316" />
+  <path
+      android:pathData="M20,9 L19,2 L14,6 Z"
+      android:fillColor="#FFF97316" />
+  <!-- 脸 -->
+  <path
+      android:pathData="M12,5 C16,5 20,8 20,12 C20,16 16,21 12,22 C8,21 4,16 4,12 C4,8 8,5 12,5 Z"
+      android:fillColor="#FFF97316" />
+  <!-- 白色脸颊 -->
+  <path
+      android:pathData="M5,13 C8,15 10,15 12,21 C14,15 16,15 19,13 C18,18 15,21 12,22 C9,21 6,18 5,13 Z"
+      android:fillColor="#FFFFFFFF" />
+  <!-- 眼睛与鼻子 -->
+  <path
+      android:pathData="M8,11 m-0.9,0 a0.9,0.9 0,1 0,1.8 0 a0.9,0.9 0,1 0,-1.8 0"
+      android:fillColor="#FF1F1814" />
+  <path
+      android:pathData="M16,11 m-0.9,0 a0.9,0.9 0,1 0,1.8 0 a0.9,0.9 0,1 0,-1.8 0"
+      android:fillColor="#FF1F1814" />
+  <path
+      android:pathData="M10.8,16.5 L13.2,16.5 L12,18 Z"
+      android:fillColor="#FF1F1814" />
+</vector>

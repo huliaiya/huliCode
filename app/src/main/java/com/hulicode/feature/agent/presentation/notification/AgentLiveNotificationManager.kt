@@ -2,7 +2,6 @@ package com.hulicode.feature.agent.presentation.notification
 
 import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.os.Build
@@ -13,7 +12,6 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
-import com.hulicode.MainActivity
 import com.hulicode.R
 import com.hulicode.feature.agent.domain.preferences.AgentNotificationPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -52,11 +50,12 @@ class AgentLiveNotificationManager @Inject constructor(
     data class RunningSession(
         val sessionId: String,
         val title: String,
-        val statusLabel: String
+        val statusLabel: String,
+        val kind: FloatingStatusKind = FloatingStatusKind.THINKING
     )
 
     private companion object {
-        const val CHANNEL_ID = "agent_live"
+        const val CHANNEL_ID = "agent_live_v2"
         const val NOTIFICATION_ID = 1002
     }
 
@@ -141,10 +140,13 @@ class AgentLiveNotificationManager @Inject constructor(
             ending = false
         )
         islandShowing = true
+        sessionIdForIntent = running.first().sessionId
         lastTitle = title
         lastSessionTitle = running.first().title
         runCatching { manager.notify(NOTIFICATION_ID, notification) }
     }
+
+    private var sessionIdForIntent: String? = null
 
     private fun buildNotification(
         title: String,
@@ -152,39 +154,38 @@ class AgentLiveNotificationManager @Inject constructor(
         body: String,
         ending: Boolean
     ): android.app.Notification {
-        val openAppIntent = PendingIntent.getActivity(
-            context,
-            0,
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            },
-            PendingIntent.FLAG_IMMUTABLE
-        )
+        val openAppIntent = NotificationSessionIntent.pendingIntent(context, sessionIdForIntent, 1002)
         val brand = superIslandBrand(Build.MANUFACTURER, Build.BRAND)
         val operation = superIslandOperation(isFirstShow = !islandShowing, isEnding = ending)
         val seq = ++sequence
-        val icon = Icon.createWithResource(context, R.drawable.ic_super_island)
+        val icon = Icon.createWithResource(context, R.drawable.ic_fox)
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_super_island)
+            .setLargeIcon(icon)
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(openAppIntent)
             .setOngoing(!ending)
-            .setSilent(true)
             .setOnlyAlertOnce(true)
-            .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            // OPPO 流体云对低优先级/静默通知不转胶囊：用默认优先级，
+            // 静音靠渠道无声无振动实现，不再 setSilent 降级。
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setColor(Color.rgb(249, 115, 22))
+            .setShowWhen(true)
             // Android 16 Live Updates：OPPO 流体云（ColorOS 16+）、三星 Now Bar、
             // 荣耀/其他品牌通用通道。请求提升为状态栏芯片/锁屏突出展示，
             // 短文本是芯片文案（状态主干，不带文件名等细节），进度为不确定态。
             .setRequestPromotedOngoing(true)
-            .setShortCriticalText(title.substringBefore(" · ").take(16))
+            .setShortCriticalText(shortCriticalText(title))
             .setStyle(
                 NotificationCompat.ProgressStyle()
                     .setProgressSegments(
-                        listOf(NotificationCompat.ProgressStyle.Segment(100).setColor(Color.rgb(74, 222, 128)))
+                        listOf(NotificationCompat.ProgressStyle.Segment(100).setColor(Color.rgb(249, 115, 22)))
                     )
                     .setProgressIndeterminate(true)
+                    .setTrackerIcon(icon)
             )
         when (brand) {
             SuperIslandBrand.XIAOMI -> {

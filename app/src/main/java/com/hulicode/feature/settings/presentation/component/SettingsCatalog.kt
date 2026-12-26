@@ -158,6 +158,8 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     entry(R.string.settings_general_reply, null, SettingsSection.General, "")
     entry(R.string.settings_enter_to_send, R.string.settings_enter_to_send_desc, SettingsSection.General, "")
     entry(R.string.settings_super_island, R.string.settings_super_island_desc, SettingsSection.General, "超级岛 状态 思考 工具 super island status")
+    entry(R.string.settings_floating_window, R.string.settings_floating_window_desc, SettingsSection.General, "悬浮窗 小狐狸 流体云 floating window fox")
+    entry(R.string.settings_live_update_permission, R.string.settings_live_update_permission_desc, SettingsSection.General, "流体云 实时更新 权限 OPPO fluid cloud live updates")
     entry(R.string.settings_general_tools, null, SettingsSection.General, "")
     entry(R.string.settings_auto_expand_reasoning, R.string.settings_auto_expand_reasoning_desc, SettingsSection.General, "思考 卡片 展开 reasoning")
     entry(R.string.settings_auto_remove_stale_models, R.string.settings_auto_remove_stale_models_desc, SettingsSection.General, "")

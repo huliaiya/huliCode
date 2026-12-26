@@ -1,5 +1,10 @@
 package com.hulicode.feature.settings.presentation.component
 
+import android.app.NotificationManager
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -85,6 +91,12 @@ internal fun GeneralSettingsSection(
     onToggleEnterToSend: (Boolean) -> Unit,
     superIslandEnabled: Boolean = true,
     onToggleSuperIsland: (Boolean) -> Unit = {},
+    floatingWindowSettings: com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings =
+        com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings(),
+    onToggleFloatingWindow: (Boolean) -> Unit = {},
+    onSetFloatingWindowSizeDp: (Int) -> Unit = {},
+    onSetFloatingWindowOpacityPercent: (Int) -> Unit = {},
+    onToggleFloatingWindowOnlyBackground: (Boolean) -> Unit = {},
     runMessageDeliveryMode: RunMessageDeliveryMode = RunMessageDeliveryMode.QUEUE,
     onSelectRunMessageDeliveryMode: (RunMessageDeliveryMode) -> Unit = {},
     autoExpandReasoning: Boolean,
@@ -145,6 +157,9 @@ internal fun GeneralSettingsSection(
     var showLoopDetectionModeSheet by remember { mutableStateOf(false) }
     var showLoopJudgeModelSheet by remember { mutableStateOf(false) }
     var showLoopJudgeLogSheet by remember { mutableStateOf(false) }
+    var editingFloatingSize by remember { mutableStateOf(false) }
+    var editingFloatingOpacity by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     Column(
         modifier = Modifier
@@ -290,6 +305,129 @@ internal fun GeneralSettingsSection(
                     )
                 }
             )
+            // OPPO 流体云/Android 16 实时更新权限引导：未允许提升通知时点这里去系统设置开。
+            if (Build.VERSION.SDK_INT >= 36) {
+                val canPromote = remember {
+                    runCatching {
+                        context.getSystemService(NotificationManager::class.java)
+                            ?.canPostPromotedNotifications() ?: false
+                    }.getOrDefault(false)
+                }
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_live_update_permission),
+                    subtitle = stringResource(
+                        if (canPromote) R.string.settings_live_update_permission_granted
+                        else R.string.settings_live_update_permission_desc
+                    ),
+                    onClick = {
+                        val promotion = Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        runCatching { context.startActivity(promotion) }.onFailure {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_floating_window),
+                subtitle = stringResource(R.string.settings_floating_window_desc),
+                trailing = {
+                    AppSwitch(
+                        checked = floatingWindowSettings.enabled,
+                        onCheckedChange = { enabled ->
+                            onToggleFloatingWindow(enabled)
+                            if (enabled && !Settings.canDrawOverlays(context)) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            Uri.parse("package:" + context.packageName)
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    )
+                }
+            )
+            if (floatingWindowSettings.enabled) {
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_floating_window_permission),
+                    subtitle = stringResource(
+                        if (Settings.canDrawOverlays(context)) {
+                            R.string.settings_floating_window_permission_granted
+                        } else {
+                            R.string.settings_floating_window_permission_desc
+                        }
+                    ),
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:" + context.packageName)
+                                )
+                            )
+                        }
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_floating_window_size),
+                    subtitle = stringResource(R.string.settings_floating_window_size_desc),
+                    onClick = { editingFloatingSize = true },
+                    trailing = {
+                        Text(
+                            text = stringResource(
+                                R.string.settings_floating_window_size_value,
+                                floatingWindowSettings.sizeDp
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.semanticColors.subtleText
+                        )
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_floating_window_opacity),
+                    onClick = { editingFloatingOpacity = true },
+                    trailing = {
+                        Text(
+                            text = stringResource(
+                                R.string.settings_percent_value,
+                                floatingWindowSettings.opacityPercent
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.semanticColors.subtleText
+                        )
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_floating_window_only_background),
+                    subtitle = stringResource(R.string.settings_floating_window_only_background_desc),
+                    trailing = {
+                        AppSwitch(
+                            checked = floatingWindowSettings.onlyInBackground,
+                            onCheckedChange = onToggleFloatingWindowOnlyBackground
+                        )
+                    }
+                )
+            }
             SettingsDivider()
             SettingsRow(
                 icon = null,
@@ -701,6 +839,36 @@ internal fun GeneralSettingsSection(
                     RunMessageDeliveryMode.INTERJECT -> R.string.settings_run_message_delivery_interject_desc
                 }
             }
+        )
+    }
+
+    if (editingFloatingSize) {
+        NumberInputDialog(
+            title = stringResource(R.string.settings_floating_window_size),
+            initialValue = floatingWindowSettings.sizeDp,
+            hint = stringResource(R.string.settings_floating_window_size_hint),
+            minValue = com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MIN_SIZE_DP,
+            maxValue = com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MAX_SIZE_DP,
+            onConfirm = {
+                onSetFloatingWindowSizeDp(it)
+                editingFloatingSize = false
+            },
+            onDismiss = { editingFloatingSize = false }
+        )
+    }
+
+    if (editingFloatingOpacity) {
+        NumberInputDialog(
+            title = stringResource(R.string.settings_floating_window_opacity),
+            initialValue = floatingWindowSettings.opacityPercent,
+            hint = stringResource(R.string.settings_floating_window_opacity_hint),
+            minValue = com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MIN_OPACITY_PERCENT,
+            maxValue = com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MAX_OPACITY_PERCENT,
+            onConfirm = {
+                onSetFloatingWindowOpacityPercent(it)
+                editingFloatingOpacity = false
+            },
+            onDismiss = { editingFloatingOpacity = false }
         )
     }
 

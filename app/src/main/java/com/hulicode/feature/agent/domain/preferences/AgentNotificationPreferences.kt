@@ -10,4 +10,29 @@ interface AgentNotificationPreferences {
     val approvalNotificationEnabled: Flow<Boolean>
     val soundEnabled: Flow<Boolean>
     suspend fun isSoundEnabled(): Boolean
+
+    /** 自带小狐狸悬浮窗设置（老设备无系统超级岛时用）。 */
+    val floatingWindowSettings: Flow<FloatingWindowSettings>
+
+    /** 拖动结束后记住悬浮窗位置（像素，-1 表示默认位置）。 */
+    suspend fun saveFloatingWindowPosition(x: Int, y: Int)
+}
+
+/** 小狐狸悬浮窗设置；sizeDp/opacityPercent 由仓储层钳制到合法范围。 */
+data class FloatingWindowSettings(
+    val enabled: Boolean = false,
+    val sizeDp: Int = DEFAULT_SIZE_DP,
+    val opacityPercent: Int = DEFAULT_OPACITY_PERCENT,
+    val onlyInBackground: Boolean = true,
+    val positionX: Int = -1,
+    val positionY: Int = -1
+) {
+    companion object {
+        const val DEFAULT_SIZE_DP = 56
+        const val MIN_SIZE_DP = 44
+        const val MAX_SIZE_DP = 80
+        const val DEFAULT_OPACITY_PERCENT = 95
+        const val MIN_OPACITY_PERCENT = 40
+        const val MAX_OPACITY_PERCENT = 100
+    }
 }

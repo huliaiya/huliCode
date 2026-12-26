@@ -98,6 +98,11 @@ class GeneralSettingsStateHolder @Inject constructor(
     private val _superIslandEnabled = MutableStateFlow(true)
     val superIslandEnabled: StateFlow<Boolean> = _superIslandEnabled.asStateFlow()
 
+    private val _floatingWindowSettings =
+        MutableStateFlow(com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings())
+    val floatingWindowSettings: StateFlow<com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings> =
+        _floatingWindowSettings.asStateFlow()
+
     private val _runMessageDeliveryMode = MutableStateFlow(RunMessageDeliveryMode.QUEUE)
     val runMessageDeliveryMode: StateFlow<RunMessageDeliveryMode> = _runMessageDeliveryMode.asStateFlow()
 
@@ -278,6 +283,12 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             generalSettingsRepository.superIslandEnabledFlow.collectLatest {
                 _superIslandEnabled.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            generalSettingsRepository.floatingWindowSettingsFlow.collectLatest {
+                _floatingWindowSettings.value = it
             }
         }
 
@@ -515,6 +526,22 @@ class GeneralSettingsStateHolder @Inject constructor(
     /** 顶部超级岛开关；默认开启。 */
     fun setSuperIslandEnabled(enabled: Boolean) {
         viewModelScope.launch { generalSettingsRepository.setSuperIslandEnabled(enabled) }
+    }
+
+    fun setFloatingWindowEnabled(enabled: Boolean) {
+        viewModelScope.launch { generalSettingsRepository.setFloatingWindowEnabled(enabled) }
+    }
+
+    fun setFloatingWindowSizeDp(sizeDp: Int) {
+        viewModelScope.launch { generalSettingsRepository.setFloatingWindowSizeDp(sizeDp) }
+    }
+
+    fun setFloatingWindowOpacityPercent(percent: Int) {
+        viewModelScope.launch { generalSettingsRepository.setFloatingWindowOpacityPercent(percent) }
+    }
+
+    fun setFloatingWindowOnlyInBackground(only: Boolean) {
+        viewModelScope.launch { generalSettingsRepository.setFloatingWindowOnlyInBackground(only) }
     }
 
     /** 运行中发送文字：排队等待下一轮或插入当前对话。 */

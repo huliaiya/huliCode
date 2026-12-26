@@ -244,6 +244,8 @@ class SettingsViewModel @Inject constructor(
     val subagentMaxRunning: StateFlow<Int> get() = generalHolder.subagentMaxRunning
     val enterToSend: StateFlow<Boolean> get() = generalHolder.enterToSend
     val superIslandEnabled: StateFlow<Boolean> get() = generalHolder.superIslandEnabled
+    val floatingWindowSettings: StateFlow<com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings>
+        get() = generalHolder.floatingWindowSettings
     val runMessageDeliveryMode: StateFlow<com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode> get() = generalHolder.runMessageDeliveryMode
     val autoExpandReasoning: StateFlow<Boolean> get() = generalHolder.autoExpandReasoning
     val autoCollapseReasoningDone: StateFlow<Boolean> get() = generalHolder.autoCollapseReasoningDone
@@ -283,6 +285,10 @@ class SettingsViewModel @Inject constructor(
     fun setSubagentMaxRunning(limit: Int) = generalHolder.setSubagentMaxRunning(limit)
     fun setEnterToSend(enabled: Boolean) = generalHolder.setEnterToSend(enabled)
     fun setSuperIslandEnabled(enabled: Boolean) = generalHolder.setSuperIslandEnabled(enabled)
+    fun setFloatingWindowEnabled(enabled: Boolean) = generalHolder.setFloatingWindowEnabled(enabled)
+    fun setFloatingWindowSizeDp(sizeDp: Int) = generalHolder.setFloatingWindowSizeDp(sizeDp)
+    fun setFloatingWindowOpacityPercent(percent: Int) = generalHolder.setFloatingWindowOpacityPercent(percent)
+    fun setFloatingWindowOnlyInBackground(only: Boolean) = generalHolder.setFloatingWindowOnlyInBackground(only)
     fun setRunMessageDeliveryMode(mode: com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode) =
         generalHolder.setRunMessageDeliveryMode(mode)
     fun setAutoExpandReasoning(enabled: Boolean) = generalHolder.setAutoExpandReasoning(enabled)

@@ -15,7 +15,7 @@ class PreferenceAgentNotificationPreferences @Inject constructor(
     private val sound: AgentSoundSettingsRepository,
     live: LiveNotificationSettingsRepository,
     approval: ApprovalNotificationSettingsRepository,
-    general: GeneralSettingsRepository
+    private val general: GeneralSettingsRepository
 ) : AgentNotificationPreferences {
 
     override val superIslandEnabled: Flow<Boolean> = general.superIslandEnabledFlow
@@ -27,4 +27,10 @@ class PreferenceAgentNotificationPreferences @Inject constructor(
     override val soundEnabled: Flow<Boolean> = sound.enabledFlow
 
     override suspend fun isSoundEnabled(): Boolean = sound.isEnabled()
+
+    override val floatingWindowSettings =
+        general.floatingWindowSettingsFlow
+
+    override suspend fun saveFloatingWindowPosition(x: Int, y: Int) =
+        general.saveFloatingWindowPosition(x, y)
 }

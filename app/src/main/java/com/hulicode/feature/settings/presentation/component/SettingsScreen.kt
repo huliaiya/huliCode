@@ -125,6 +125,7 @@ fun SettingsScreen(
     val subagentMaxRunning by viewModel.subagentMaxRunning.collectAsStateWithLifecycle()
     val enterToSend by viewModel.enterToSend.collectAsStateWithLifecycle()
     val superIslandEnabled by viewModel.superIslandEnabled.collectAsStateWithLifecycle()
+    val floatingWindowSettings by viewModel.floatingWindowSettings.collectAsStateWithLifecycle()
     val runMessageDeliveryMode by viewModel.runMessageDeliveryMode.collectAsStateWithLifecycle()
     val autoExpandReasoning by viewModel.autoExpandReasoning.collectAsStateWithLifecycle()
     val autoCollapseReasoningDone by viewModel.autoCollapseReasoningDone.collectAsStateWithLifecycle()
@@ -510,6 +511,7 @@ fun SettingsScreen(
             sandboxKeepaliveEnabled = sandboxKeepaliveEnabled,
             enterToSend = enterToSend,
             superIslandEnabled = superIslandEnabled,
+            floatingWindowSettings = floatingWindowSettings,
             runMessageDeliveryMode = runMessageDeliveryMode,
             autoExpandReasoning = autoExpandReasoning,
             autoCollapseReasoningDone = autoCollapseReasoningDone,

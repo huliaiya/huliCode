@@ -84,6 +84,12 @@ class GeneralSettingsRepository @Inject constructor(
         val SUBAGENT_MAX_RUNNING_KEY = intPreferencesKey("subagent_max_running")
         val ENTER_TO_SEND_KEY = booleanPreferencesKey("enter_to_send")
         val SUPER_ISLAND_ENABLED_KEY = booleanPreferencesKey("super_island_enabled")
+        val FLOATING_WINDOW_ENABLED_KEY = booleanPreferencesKey("floating_window_enabled")
+        val FLOATING_WINDOW_SIZE_DP_KEY = intPreferencesKey("floating_window_size_dp")
+        val FLOATING_WINDOW_OPACITY_KEY = intPreferencesKey("floating_window_opacity_percent")
+        val FLOATING_WINDOW_ONLY_BACKGROUND_KEY = booleanPreferencesKey("floating_window_only_background")
+        val FLOATING_WINDOW_X_KEY = intPreferencesKey("floating_window_x")
+        val FLOATING_WINDOW_Y_KEY = intPreferencesKey("floating_window_y")
         val RUN_MESSAGE_DELIVERY_MODE_KEY = stringPreferencesKey("run_message_delivery_mode")
         val AUTO_EXPAND_REASONING_KEY = booleanPreferencesKey("auto_expand_reasoning")
         val AUTO_COLLAPSE_REASONING_DONE_KEY = booleanPreferencesKey("auto_collapse_reasoning_done")
@@ -333,6 +339,62 @@ class GeneralSettingsRepository @Inject constructor(
 
     suspend fun setSuperIslandEnabled(enabled: Boolean) {
         context.generalDataStore.edit { it[SUPER_ISLAND_ENABLED_KEY] = enabled }
+    }
+
+    /** 自带小狐狸悬浮窗：默认关闭（需用户先授予悬浮窗权限再开启）。 */
+    val floatingWindowSettingsFlow: Flow<com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings> =
+        context.generalDataStore.data.map { prefs ->
+            com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings(
+                enabled = prefs[FLOATING_WINDOW_ENABLED_KEY] ?: false,
+                sizeDp = (prefs[FLOATING_WINDOW_SIZE_DP_KEY]
+                    ?: com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.DEFAULT_SIZE_DP)
+                    .coerceIn(
+                        com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MIN_SIZE_DP,
+                        com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MAX_SIZE_DP
+                    ),
+                opacityPercent = (prefs[FLOATING_WINDOW_OPACITY_KEY]
+                    ?: com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.DEFAULT_OPACITY_PERCENT)
+                    .coerceIn(
+                        com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MIN_OPACITY_PERCENT,
+                        com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MAX_OPACITY_PERCENT
+                    ),
+                onlyInBackground = prefs[FLOATING_WINDOW_ONLY_BACKGROUND_KEY] ?: true,
+                positionX = prefs[FLOATING_WINDOW_X_KEY] ?: -1,
+                positionY = prefs[FLOATING_WINDOW_Y_KEY] ?: -1
+            )
+        }
+
+    suspend fun setFloatingWindowEnabled(enabled: Boolean) {
+        context.generalDataStore.edit { it[FLOATING_WINDOW_ENABLED_KEY] = enabled }
+    }
+
+    suspend fun setFloatingWindowSizeDp(sizeDp: Int) {
+        context.generalDataStore.edit {
+            it[FLOATING_WINDOW_SIZE_DP_KEY] = sizeDp.coerceIn(
+                com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MIN_SIZE_DP,
+                com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MAX_SIZE_DP
+            )
+        }
+    }
+
+    suspend fun setFloatingWindowOpacityPercent(percent: Int) {
+        context.generalDataStore.edit {
+            it[FLOATING_WINDOW_OPACITY_KEY] = percent.coerceIn(
+                com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MIN_OPACITY_PERCENT,
+                com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MAX_OPACITY_PERCENT
+            )
+        }
+    }
+
+    suspend fun setFloatingWindowOnlyInBackground(only: Boolean) {
+        context.generalDataStore.edit { it[FLOATING_WINDOW_ONLY_BACKGROUND_KEY] = only }
+    }
+
+    suspend fun saveFloatingWindowPosition(x: Int, y: Int) {
+        context.generalDataStore.edit {
+            it[FLOATING_WINDOW_X_KEY] = x
+            it[FLOATING_WINDOW_Y_KEY] = y
+        }
     }
 
     /** 运行中发送文字的处理方式；未设置时默认排队（QUEUE）。 */

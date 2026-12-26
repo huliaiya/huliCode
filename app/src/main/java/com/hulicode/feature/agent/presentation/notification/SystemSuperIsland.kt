@@ -55,6 +55,10 @@ internal fun shouldShowLiveNotification(
     return liveNotificationEnabled && !inForeground
 }
 
+/** 状态栏芯片/流体云胶囊短文本：只留状态主干并截断，避免超宽被系统丢弃。 */
+internal fun shortCriticalText(title: String): String =
+    title.substringBefore(" · ").trim().take(12).ifBlank { title.take(12) }
+
 internal const val XIAOMI_FOCUS_PARAM_KEY = "miui.focus.param"
 internal const val XIAOMI_FOCUS_PICS_KEY = "miui.focus.pics"
 internal const val XIAOMI_FOCUS_PIC_KEY = "miui.focus.pic_super_island"

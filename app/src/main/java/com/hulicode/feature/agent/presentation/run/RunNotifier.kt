@@ -18,7 +18,9 @@ import com.hulicode.feature.agent.presentation.RunningToolOutput
 import com.hulicode.feature.agent.presentation.component.superIslandText
 import com.hulicode.feature.agent.presentation.notification.AgentApprovalNotificationManager
 import com.hulicode.feature.agent.presentation.notification.AgentApprovalNotificationManager.ApprovalKind
+import com.hulicode.feature.agent.presentation.notification.AgentFloatingWindowManager
 import com.hulicode.feature.agent.presentation.notification.AgentLiveNotificationManager
+import com.hulicode.feature.agent.presentation.notification.FloatingStatusKind
 import com.hulicode.feature.agent.presentation.notification.NotificationSessionIntent
 import com.hulicode.feature.agent.presentation.notification.VisibleSessionTracker
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -51,6 +53,7 @@ class RunNotifier @Inject constructor(
     private val planApprovalManager: PlanApprovalManager,
     private val agentNotificationPreferences: AgentNotificationPreferences,
     private val agentLiveNotificationManager: AgentLiveNotificationManager,
+    private val agentFloatingWindowManager: AgentFloatingWindowManager,
     private val agentApprovalNotificationManager: AgentApprovalNotificationManager,
     private val agentPushNotifier: AgentPushNotifier,
     private val visibleSessionTracker: VisibleSessionTracker
@@ -163,25 +166,35 @@ class RunNotifier @Inject constructor(
                             isCancelling = false,
                             runningToolCount = tools[sid]?.size ?: 0
                         )
-                        when {
+                        val label = when {
                             islandText == null -> context.getString(R.string.chat_status_thinking)
                             islandText.labelRes == 0 -> islandText.detail.orEmpty()
                             islandText.detail.isNullOrBlank() -> context.getString(islandText.labelRes)
                             else -> "${context.getString(islandText.labelRes)} · ${islandText.detail}"
                         }
+                        val kind = when {
+                            sid in approvals -> FloatingStatusKind.APPROVAL
+                            compacting[sid] == true -> FloatingStatusKind.COMPACTING
+                            activeTool != null || preparing[sid] != null -> FloatingStatusKind.TOOL
+                            else -> FloatingStatusKind.THINKING
+                        }
+                        label to kind
                     }
             }.debounce(500)
                 .collect { statusMap ->
-                    val running = statusMap.mapNotNull { (sid, label) ->
+                    val running = statusMap.mapNotNull { (sid, labelKind) ->
+                        val (label, kind) = labelKind
                         val session = sessionUseCase.getSessionById(sid) ?: return@mapNotNull null
                         if (session.parentId != null) return@mapNotNull null
                         AgentLiveNotificationManager.RunningSession(
                             sessionId = sid,
                             title = session.title.ifBlank { context.getString(R.string.chat_default_session_title) },
-                            statusLabel = label
+                            statusLabel = label,
+                            kind = kind
                         )
                     }
                     agentLiveNotificationManager.update(running)
+                    agentFloatingWindowManager.update(running)
                 }
         }
     }
@@ -194,6 +207,11 @@ class RunNotifier @Inject constructor(
         if (session?.parentId != null) return
         val title = session?.title?.ifBlank { context.getString(R.string.chat_default_session_title) }
             ?: context.getString(R.string.chat_default_session_title)
+        agentFloatingWindowManager.showTransient(
+            sessionId, title,
+            context.getString(R.string.agent_complete_notification_title),
+            FloatingStatusKind.DONE
+        )
         if (shouldNotifyResult(sessionId) && agentNotificationPreferences.isSoundEnabled()) {
             showResultNotification(
                 sessionId = sessionId,
@@ -216,6 +234,11 @@ class RunNotifier @Inject constructor(
             if (session?.parentId != null) return@launch
             val title = session?.title?.ifBlank { context.getString(R.string.chat_default_session_title) }
                 ?: context.getString(R.string.chat_default_session_title)
+            agentFloatingWindowManager.showTransient(
+                sessionId, title,
+                context.getString(R.string.agent_failed_notification_title),
+                FloatingStatusKind.ERROR
+            )
             if (shouldNotifyResult(sessionId) && agentNotificationPreferences.isSoundEnabled()) {
                 showResultNotification(
                     sessionId = sessionId,
