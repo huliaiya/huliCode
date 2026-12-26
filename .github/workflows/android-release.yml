@@ -164,11 +164,14 @@ jobs:
       # 只跑 universal debug 单测：单测逻辑与 flavor 无关，跑全 flavor 6 变体是重复编译。
       # -Papp.versionName：tag 尚未创建，git 解析拿不到目标版本号，必须显式注入。
       # --stacktrace：构建失败时输出完整调用栈，便于在 CI 定位 OOM/内存类根因。
-      - name: Run unit tests and build release APKs
-        run: >-
-          ./gradlew :app:testUniversalDebugUnitTest
-          :app:assembleArmsoloRelease :app:assembleX86soloRelease
-          --stacktrace -Papp.versionName=${{ steps.version.outputs.version_name }}
+      - name: Run unit tests
+        run: ./gradlew :app:testUniversalDebugUnitTest --stacktrace
+
+      - name: Build arm64 APK
+        run: ./gradlew :app:assembleArmsoloRelease --stacktrace -Papp.versionName=${{ steps.version.outputs.version_name }}
+
+      - name: Build x86_64 APK
+        run: ./gradlew :app:assembleX86soloRelease --stacktrace -Papp.versionName=${{ steps.version.outputs.version_name }}
 
       # 发布前直接读取 APK Manifest，严格匹配本次计算的 versionName。
       - name: Verify APK version name
@@ -198,14 +201,20 @@ jobs:
           ls -lh dist/
 
       # preview：只上传 Actions Artifact（默认保留 90 天），不建 tag、不发 Release。
-      - name: Upload APK artifact (preview)
+      - name: Upload APK artifact (preview, arm64)
         if: inputs.build_type == 'preview'
         uses: actions/upload-artifact@v4
         with:
-          name: hulicode-preview-${{ github.run_number }}
-          path: |
-            dist/hulicode-v*-arm64.apk
-            dist/hulicode-v*-x86_64.apk
+          name: hulicode-preview-${{ github.run_number }}-arm64
+          path: dist/hulicode-v*-arm64.apk
+          if-no-files-found: error
+
+      - name: Upload APK artifact (preview, x86_64)
+        if: inputs.build_type == 'preview'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hulicode-preview-${{ github.run_number }}-x86_64
+          path: dist/hulicode-v*-x86_64.apk
           if-no-files-found: error
 
       # release：构建与单测全部通过后才打 tag 并推送，失败不会产生悬空 tag。
