@@ -382,6 +382,29 @@ fun AIChatPanel(
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
 
+                    // 顶部超级岛：实时状态（思考/工具/写文件/MCP/压缩/等审批），设置可关。
+                    if (state.run.superIslandEnabled) {
+                        SuperIsland(
+                            label = superIslandLabel(
+                                superIslandText(
+                                    isBusy = state.run.isBusy,
+                                    runningToolName = activeTool?.toolName,
+                                    runningToolArgs = activeTool?.toolArgs,
+                                    preparingTool = state.run.preparingTool,
+                                    pluginThinkingLabel = state.run.pluginThinkingLabel,
+                                    isCompacting = state.run.isCompacting,
+                                    awaitingApproval = state.run.pendingPermission != null ||
+                                        state.run.pendingPlanApproval != null ||
+                                        state.run.hasPendingUserQuestion,
+                                    isCancelling = state.run.isCancelling
+                                )
+                            ),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = Spacing.sm)
+                        )
+                    }
+
                     // 悬浮授权弹窗与滚动到底部按钮：独立于底栏排版流，悬浮于输入框上方，
                     // 避免撑大底栏高度导致消息列表被顶上去；用户上下滑动消息列表时跟随透明弱化。
                     ChatBottomOverlays(

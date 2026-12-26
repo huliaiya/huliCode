@@ -83,6 +83,7 @@ class GeneralSettingsRepository @Inject constructor(
         val REMOTE_SYSTEM_STATS_ENABLED_KEY = booleanPreferencesKey("remote_system_stats_enabled")
         val SUBAGENT_MAX_RUNNING_KEY = intPreferencesKey("subagent_max_running")
         val ENTER_TO_SEND_KEY = booleanPreferencesKey("enter_to_send")
+        val SUPER_ISLAND_ENABLED_KEY = booleanPreferencesKey("super_island_enabled")
         val RUN_MESSAGE_DELIVERY_MODE_KEY = stringPreferencesKey("run_message_delivery_mode")
         val AUTO_EXPAND_REASONING_KEY = booleanPreferencesKey("auto_expand_reasoning")
         val AUTO_COLLAPSE_REASONING_DONE_KEY = booleanPreferencesKey("auto_collapse_reasoning_done")
@@ -326,6 +327,14 @@ class GeneralSettingsRepository @Inject constructor(
         context.generalDataStore.edit { it[ENTER_TO_SEND_KEY] = enabled }
     }
 
+    /** 顶部超级岛状态显示；默认开启，关闭后聊天页不显示悬浮状态岛。 */
+    val superIslandEnabledFlow: Flow<Boolean> =
+        context.generalDataStore.data.map { it[SUPER_ISLAND_ENABLED_KEY] ?: true }
+
+    suspend fun setSuperIslandEnabled(enabled: Boolean) {
+        context.generalDataStore.edit { it[SUPER_ISLAND_ENABLED_KEY] = enabled }
+    }
+
     /** 运行中发送文字的处理方式；未设置时默认排队（QUEUE）。 */
     val runMessageDeliveryModeFlow: Flow<RunMessageDeliveryMode> =
         context.generalDataStore.data.map { prefs ->
@@ -403,6 +412,7 @@ class GeneralSettingsRepository @Inject constructor(
 
     /** 备份快照：回车发送开关与压缩阈值。 */
     suspend fun enterToSendSnapshot(): Boolean = enterToSendFlow.first()
+    suspend fun superIslandEnabledSnapshot(): Boolean = superIslandEnabledFlow.first()
 
     suspend fun runMessageDeliveryModeSnapshot(): String = runMessageDeliveryModeFlow.first().name
 

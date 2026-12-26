@@ -157,6 +157,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     entry(R.string.settings_startup_session, null, SettingsSection.General, "")
     entry(R.string.settings_general_reply, null, SettingsSection.General, "")
     entry(R.string.settings_enter_to_send, R.string.settings_enter_to_send_desc, SettingsSection.General, "")
+    entry(R.string.settings_super_island, R.string.settings_super_island_desc, SettingsSection.General, "超级岛 状态 思考 工具 super island status")
     entry(R.string.settings_general_tools, null, SettingsSection.General, "")
     entry(R.string.settings_auto_expand_reasoning, R.string.settings_auto_expand_reasoning_desc, SettingsSection.General, "思考 卡片 展开 reasoning")
     entry(R.string.settings_auto_remove_stale_models, R.string.settings_auto_remove_stale_models_desc, SettingsSection.General, "")

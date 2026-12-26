@@ -243,6 +243,7 @@ class SettingsViewModel @Inject constructor(
     val sandboxKeepaliveEnabled: StateFlow<Boolean> get() = generalHolder.sandboxKeepaliveEnabled
     val subagentMaxRunning: StateFlow<Int> get() = generalHolder.subagentMaxRunning
     val enterToSend: StateFlow<Boolean> get() = generalHolder.enterToSend
+    val superIslandEnabled: StateFlow<Boolean> get() = generalHolder.superIslandEnabled
     val runMessageDeliveryMode: StateFlow<com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode> get() = generalHolder.runMessageDeliveryMode
     val autoExpandReasoning: StateFlow<Boolean> get() = generalHolder.autoExpandReasoning
     val autoCollapseReasoningDone: StateFlow<Boolean> get() = generalHolder.autoCollapseReasoningDone
@@ -281,6 +282,7 @@ class SettingsViewModel @Inject constructor(
     fun setSandboxKeepaliveEnabled(enabled: Boolean) = generalHolder.setSandboxKeepaliveEnabled(enabled)
     fun setSubagentMaxRunning(limit: Int) = generalHolder.setSubagentMaxRunning(limit)
     fun setEnterToSend(enabled: Boolean) = generalHolder.setEnterToSend(enabled)
+    fun setSuperIslandEnabled(enabled: Boolean) = generalHolder.setSuperIslandEnabled(enabled)
     fun setRunMessageDeliveryMode(mode: com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode) =
         generalHolder.setRunMessageDeliveryMode(mode)
     fun setAutoExpandReasoning(enabled: Boolean) = generalHolder.setAutoExpandReasoning(enabled)

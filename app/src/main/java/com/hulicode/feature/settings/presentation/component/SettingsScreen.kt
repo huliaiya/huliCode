@@ -124,6 +124,7 @@ fun SettingsScreen(
     val sandboxKeepaliveEnabled by viewModel.sandboxKeepaliveEnabled.collectAsStateWithLifecycle()
     val subagentMaxRunning by viewModel.subagentMaxRunning.collectAsStateWithLifecycle()
     val enterToSend by viewModel.enterToSend.collectAsStateWithLifecycle()
+    val superIslandEnabled by viewModel.superIslandEnabled.collectAsStateWithLifecycle()
     val runMessageDeliveryMode by viewModel.runMessageDeliveryMode.collectAsStateWithLifecycle()
     val autoExpandReasoning by viewModel.autoExpandReasoning.collectAsStateWithLifecycle()
     val autoCollapseReasoningDone by viewModel.autoCollapseReasoningDone.collectAsStateWithLifecycle()
@@ -508,6 +509,7 @@ fun SettingsScreen(
             sftpChannelLimit = sftpChannelLimit,
             sandboxKeepaliveEnabled = sandboxKeepaliveEnabled,
             enterToSend = enterToSend,
+            superIslandEnabled = superIslandEnabled,
             runMessageDeliveryMode = runMessageDeliveryMode,
             autoExpandReasoning = autoExpandReasoning,
             autoCollapseReasoningDone = autoCollapseReasoningDone,

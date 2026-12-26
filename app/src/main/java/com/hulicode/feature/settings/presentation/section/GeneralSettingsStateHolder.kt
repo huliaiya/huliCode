@@ -95,6 +95,9 @@ class GeneralSettingsStateHolder @Inject constructor(
     private val _enterToSend = MutableStateFlow(false)
     val enterToSend: StateFlow<Boolean> = _enterToSend.asStateFlow()
 
+    private val _superIslandEnabled = MutableStateFlow(true)
+    val superIslandEnabled: StateFlow<Boolean> = _superIslandEnabled.asStateFlow()
+
     private val _runMessageDeliveryMode = MutableStateFlow(RunMessageDeliveryMode.QUEUE)
     val runMessageDeliveryMode: StateFlow<RunMessageDeliveryMode> = _runMessageDeliveryMode.asStateFlow()
 
@@ -269,6 +272,12 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             generalSettingsRepository.enterToSendFlow.collectLatest {
                 _enterToSend.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            generalSettingsRepository.superIslandEnabledFlow.collectLatest {
+                _superIslandEnabled.value = it
             }
         }
 
@@ -501,6 +510,11 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             generalSettingsRepository.setEnterToSend(enabled)
         }
+    }
+
+    /** 顶部超级岛开关；默认开启。 */
+    fun setSuperIslandEnabled(enabled: Boolean) {
+        viewModelScope.launch { generalSettingsRepository.setSuperIslandEnabled(enabled) }
     }
 
     /** 运行中发送文字：排队等待下一轮或插入当前对话。 */

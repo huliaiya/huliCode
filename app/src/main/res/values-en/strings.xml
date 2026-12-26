@@ -172,6 +172,11 @@
     <string name="settings_run_message_delivery_interject_desc">Immediately give the message to the running AI so it can read it and adjust the current task</string>
     <string name="chat_queue_hint_interject">AI is busy; sending will insert the message into the current conversation</string>
     <string name="chat_upload_video">Upload Video</string>
+    <string name="settings_super_island">Super Island</string>
+    <string name="settings_super_island_desc">Show live status at the top of chat: thinking, tool calls, file writes and more. On by default</string>
+    <string name="super_island_awaiting_approval">Waiting for approval</string>
+    <string name="super_island_compacting">Compacting context</string>
+    <string name="super_island_cancelling">Stopping</string>
     <string name="settings_enter_to_send">Enter key sends message</string>
     <string name="settings_enter_to_send_desc">When off, Enter inserts a newline and you send with the button</string>
     <string name="settings_compaction_threshold">Auto-compaction threshold</string>

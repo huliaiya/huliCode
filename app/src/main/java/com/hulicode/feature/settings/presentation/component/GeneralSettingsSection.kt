@@ -83,6 +83,8 @@ internal fun GeneralSettingsSection(
     onToggleSandboxKeepalive: (Boolean) -> Unit,
     enterToSend: Boolean,
     onToggleEnterToSend: (Boolean) -> Unit,
+    superIslandEnabled: Boolean = true,
+    onToggleSuperIsland: (Boolean) -> Unit = {},
     runMessageDeliveryMode: RunMessageDeliveryMode = RunMessageDeliveryMode.QUEUE,
     onSelectRunMessageDeliveryMode: (RunMessageDeliveryMode) -> Unit = {},
     autoExpandReasoning: Boolean,
@@ -273,6 +275,18 @@ internal fun GeneralSettingsSection(
                     AppSwitch(
                         checked = enterToSend,
                         onCheckedChange = onToggleEnterToSend
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_super_island),
+                subtitle = stringResource(R.string.settings_super_island_desc),
+                trailing = {
+                    AppSwitch(
+                        checked = superIslandEnabled,
+                        onCheckedChange = onToggleSuperIsland
                     )
                 }
             )
