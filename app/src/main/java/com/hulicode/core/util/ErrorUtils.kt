@@ -36,12 +36,14 @@ private fun MutableList<String>.addIfAbsent(value: String) {
 }
 
 /** 针对常见网络异常给出中文归类；非网络类异常返回 null，由原始 message 兜底。 */
-private fun Throwable.networkLabel(context: Context): String? = when (this) {
-    is java.net.UnknownHostException -> context.getString(R.string.network_error_dns)
-    is java.net.SocketTimeoutException -> context.getString(R.string.network_error_timeout)
-    is java.net.ConnectException -> context.getString(R.string.network_error_connect)
+private fun Throwable.networkLabel(context: Context): String? = when {
+    // 504 多为上游网关超时（测试的极短请求能过、真实长上下文调用超时），给出可操作说明。
+    message?.contains("504") == true -> context.getString(R.string.retry_error_gateway_timeout)
+    this is java.net.UnknownHostException -> context.getString(R.string.network_error_dns)
+    this is java.net.SocketTimeoutException -> context.getString(R.string.network_error_timeout)
+    this is java.net.ConnectException -> context.getString(R.string.network_error_connect)
     // SSLException / ConnectException / UnknownHostException 都是 IOException 子类，必须先于兜底匹配
-    is javax.net.ssl.SSLException -> context.getString(R.string.network_error_ssl)
-    is IOException -> null
+    this is javax.net.ssl.SSLException -> context.getString(R.string.network_error_ssl)
+    this is IOException -> null
     else -> null
 }

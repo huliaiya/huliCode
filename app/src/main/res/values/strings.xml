@@ -1473,6 +1473,7 @@
     <string name="slash_command_goal_desc">设定会话持续目标，AI 自主循环推进至达成或预算耗尽</string>
     <string name="retry_error_rate_limit">速率限制</string>
     <string name="retry_error_server_overloaded">服务器负载过高</string>
+    <string name="retry_error_gateway_timeout">上游网关超时（504），已自动退避重试；反复出现请降低思考档、压缩上下文或换模型</string>
     <string name="retry_error_server">服务端错误</string>
     <string name="retry_error_network">网络连接断开</string>
     <string name="retry_error_timeout">连接超时</string>

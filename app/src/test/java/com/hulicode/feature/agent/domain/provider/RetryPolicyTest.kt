@@ -339,6 +339,15 @@ class RetryPolicyTest {
         assertEquals(RetryErrorKind.SERVER_OVERLOADED, httpError(503).toRetryErrorInfo().kind)
         assertEquals(503, httpError(503).toRetryErrorInfo().statusCode)
         assertEquals(RetryErrorKind.SERVER_ERROR, httpError(502).toRetryErrorInfo().kind)
+        assertEquals(RetryErrorKind.GATEWAY_TIMEOUT, httpError(504).toRetryErrorInfo().kind)
+        assertEquals(504, httpError(504).toRetryErrorInfo().statusCode)
+    }
+
+    @Test
+    fun http_504_uses_longer_backoff() {
+        assertEquals(5_000L, retryDelayMillis(0, httpError(504)))
+        assertEquals(10_000L, retryDelayMillis(1, httpError(504)))
+        assertEquals(30_000L, retryDelayMillis(5, httpError(504)))
     }
 
     @Test

@@ -340,6 +340,8 @@ enum class RetryErrorKind {
     SERVER_OVERLOADED,
     /** HTTP 5xx（除 503）等服务端错误。 */
     SERVER_ERROR,
+    /** HTTP 504 网关超时：上游模型服务未在网关时限内响应，常见于长上下文/高思考档。 */
+    GATEWAY_TIMEOUT,
     /** 连接/读取超时（含首字节 watchdog 触发的断流）。 */
     TIMEOUT,
     /** 目标端口无服务，连接被拒绝。 */
@@ -370,6 +372,7 @@ fun Throwable.toRetryErrorInfo(): RetryErrorInfo = when {
     this is HttpException -> when {
         code() == 429 -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT, code())
         code() == 503 -> RetryErrorInfo(RetryErrorKind.SERVER_OVERLOADED, code())
+        code() == 504 || code() == 408 -> RetryErrorInfo(RetryErrorKind.GATEWAY_TIMEOUT, code())
         code() >= 500 -> RetryErrorInfo(RetryErrorKind.SERVER_ERROR, code())
         isNonStandardHttpStatus(code()) -> RetryErrorInfo(RetryErrorKind.NETWORK, code())
         else -> RetryErrorInfo(RetryErrorKind.UNKNOWN, code())
@@ -453,6 +456,11 @@ fun extractRetryAfterMillis(t: Throwable): Long? {
  * 用户调大「最大延迟」后，服务端要求的长等待会被如实遵守，不会提前重发。
  */
 fun retryDelayMillis(retryIndex: Int, error: Throwable, backoff: RetryBackoff = DEFAULT_RETRY_BACKOFF): Long {
+    // 504 是上游网关超时：立即重发大概率再次撞上同一拥堵窗口，退避至少 5 秒起、逐次翻倍（上限 30 秒）。
+    if (error is HttpException && error.code() == 504) {
+        val wait = (5_000L * 2.0.pow(retryIndex)).toLong()
+        return min(wait, max(30_000L, backoff.maxDelayMs))
+    }
     val serverDelay = extractRetryAfterMillis(error)
     if (serverDelay != null && serverDelay > 0) {
         return min(serverDelay, max(MAX_RETRY_AFTER_MILLIS, backoff.maxDelayMs))

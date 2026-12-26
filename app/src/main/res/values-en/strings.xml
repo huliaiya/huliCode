@@ -1474,6 +1474,7 @@
     <string name="slash_command_goal_desc">Set a session goal; the AI loops autonomously until done or the budget runs out</string>
     <string name="retry_error_rate_limit">Rate limit</string>
     <string name="retry_error_server_overloaded">Server overloaded</string>
+    <string name="retry_error_gateway_timeout">Upstream gateway timeout (504); retrying with backoff. If it repeats, lower thinking level, compact context, or switch model</string>
     <string name="retry_error_server">Server error</string>
     <string name="retry_error_network">Network disconnected</string>
     <string name="retry_error_timeout">Connection timed out</string>

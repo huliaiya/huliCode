@@ -212,7 +212,8 @@ class ModelApiService @Inject constructor(
         customHeaders: Map<String, String> = emptyMap()
     ): ModelTestResult {
         val first = testModelAttempt(baseUrl, apiKey, type, useFullUrl, useResponseApi, model, customHeaders)
-        if (!first.failure.isRetryableNetworkFailure()) return first.result
+        // 502/503/504 网关类错误退避后重试一次，避免把瞬时拥堵误报为模型不可用。
+        if (!first.failure.isRetryableNetworkFailure() && first.result.responseCode !in setOf(502, 503, 504)) return first.result
         // libcore 会缓存解析失败（约 2 秒），立即重试只会命中原样失败，故先退避再试一次
         delay(NETWORK_RETRY_BACKOFF_MS)
         return testModelAttempt(baseUrl, apiKey, type, useFullUrl, useResponseApi, model, customHeaders).result
@@ -237,23 +238,23 @@ class ModelApiService @Inject constructor(
             val (url, payload) = when (type) {
                 ProviderType.ANTHROPIC -> {
                     val u = if (useFullUrl) baseUrl else joinUrl(baseUrl, "v1/messages")
-                    u to """{"model":${model.jsonStr()},"max_tokens":1,"messages":[{"role":"user","content":"hi"}]}"""
+                    u to """{"model":${model.jsonStr()},"max_tokens":8,"stream":true,"messages":[{"role":"user","content":"hi"}]}"""
                 }
                 ProviderType.GEMINI -> {
                     // Interactions 的请求体是 `input`（step 序列或纯字符串），必须同时切到
                     // v1beta/interactions 端点；仍打到 generateContent 会被以缺 `contents` 拒绝。
                     // 图像模型（Nano Banana 系）只支持 Interactions，无论开关是否开启都强制切。
                     if (useResponseApi || model.endsWith("-image", ignoreCase = true)) {
-                        val u = if (useFullUrl) baseUrl else joinUrl(baseUrl, "v1beta/interactions")
+                        val u = if (useFullUrl) baseUrl else joinUrl(baseUrl, "v1beta/interactions?alt=sse")
                         u to """{"model":${model.jsonStr()},"input":"hi","store":false}"""
                     } else {
                         val u = if (useFullUrl) {
                             baseUrl
                         } else {
                             val path = if (baseUrl.trimEnd('/').endsWith(model)) {
-                                baseUrl.trimEnd('/') + ":generateContent"
+                                baseUrl.trimEnd('/') + ":streamGenerateContent?alt=sse"
                             } else {
-                                joinUrl(baseUrl, "v1beta/models/$model:generateContent")
+                                joinUrl(baseUrl, "v1beta/models/$model:streamGenerateContent?alt=sse")
                             }
                             path
                         }
@@ -266,9 +267,9 @@ class ModelApiService @Inject constructor(
                     val path = if (useResponseApi) "v1/responses" else "v1/chat/completions"
                     val u = if (useFullUrl) baseUrl else joinUrl(baseUrl, path)
                     if (useResponseApi) {
-                        u to """{"model":${model.jsonStr()},"input":[{"role":"user","content":"hi"}]}"""
+                        u to """{"model":${model.jsonStr()},"stream":true,"input":[{"role":"user","content":"hi"}]}"""
                     } else {
-                        u to """{"model":${model.jsonStr()},"max_completion_tokens":1,"messages":[{"role":"user","content":"hi"}]}"""
+                        u to """{"model":${model.jsonStr()},"max_completion_tokens":8,"stream":true,"messages":[{"role":"user","content":"hi"}]}"""
                     }
                 }
             }
@@ -311,7 +312,9 @@ class ModelApiService @Inject constructor(
                     TestAttempt(ModelTestResult(
                         success = false,
                         latencyMs = latency,
-                        message = if (denied) {
+                        message = if (response.code == 504) {
+                            context.getString(R.string.retry_error_gateway_timeout) + ": " + body.take(120)
+                        } else if (denied) {
                             context.getString(R.string.provider_test_model_access_denied, body.take(120))
                         } else {
                             "HTTP ${response.code}: ${body.take(160)}"

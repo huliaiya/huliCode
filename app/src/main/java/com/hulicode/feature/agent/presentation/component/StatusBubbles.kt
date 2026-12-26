@@ -685,6 +685,7 @@ private fun retryErrorLabel(error: RetryErrorInfo): String {
             RetryErrorKind.RATE_LIMIT -> R.string.retry_error_rate_limit
             RetryErrorKind.SERVER_OVERLOADED -> R.string.retry_error_server_overloaded
             RetryErrorKind.SERVER_ERROR -> R.string.retry_error_server
+            RetryErrorKind.GATEWAY_TIMEOUT -> R.string.retry_error_gateway_timeout
             RetryErrorKind.TIMEOUT -> R.string.retry_error_timeout
             RetryErrorKind.CONNECTION_REFUSED -> R.string.retry_error_connection_refused
             RetryErrorKind.DNS_FAILED -> R.string.retry_error_dns_failed
