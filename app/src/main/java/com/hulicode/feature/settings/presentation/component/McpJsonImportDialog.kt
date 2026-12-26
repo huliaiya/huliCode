@@ -21,8 +21,9 @@ import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.dialogTextFieldColors
+import com.hulicode.feature.agent.domain.mcp.McpImportParser
 
-/** 粘贴标准 mcpServers JSON 批量导入 MCP 服务器的对话框。 */
+/** 粘贴 JSON / 配置提示词 / 远程地址 / 本地命令导入 MCP，解析后先预览再确认。 */
 @Composable
 internal fun McpJsonImportDialog(
     inProgress: Boolean,
@@ -31,6 +32,9 @@ internal fun McpJsonImportDialog(
     onConfirm: (String) -> Unit
 ) {
     var text by remember { mutableStateOf("") }
+    val preview = remember(text) {
+        if (text.isBlank()) emptyList() else McpImportParser.parseText(text)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -51,6 +55,22 @@ internal fun McpJsonImportDialog(
                     textStyle = MaterialTheme.typography.bodySmall,
                     colors = dialogTextFieldColors()
                 )
+                preview.forEach { server ->
+                    Spacer(modifier = Modifier.height(Spacing.xs))
+                    Text(
+                        text = if (server.isStdio) {
+                            stringResource(
+                                R.string.mcp_import_preview_stdio,
+                                server.name,
+                                listOf(server.command.orEmpty()).plus(server.args).joinToString(" ")
+                            )
+                        } else {
+                            stringResource(R.string.mcp_import_preview_remote, server.name, server.url.orEmpty())
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 error?.let { message ->
                     Spacer(modifier = Modifier.height(Spacing.xs))
                     Text(
@@ -64,7 +84,7 @@ internal fun McpJsonImportDialog(
         confirmButton = {
             TextButton(
                 onClick = { onConfirm(text) },
-                enabled = text.isNotBlank() && !inProgress
+                enabled = preview.isNotEmpty() && !inProgress
             ) {
                 Text(stringResource(R.string.mcp_json_import_action))
             }

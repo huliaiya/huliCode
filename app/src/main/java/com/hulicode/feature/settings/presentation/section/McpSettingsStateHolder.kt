@@ -3,6 +3,7 @@ package com.hulicode.feature.settings.presentation.section
 import android.content.Context
 import com.hulicode.R
 import com.hulicode.feature.agent.domain.mcp.McpConfigRepository
+import com.hulicode.feature.agent.domain.mcp.McpImportParser
 import com.hulicode.feature.agent.domain.mcp.McpManager
 import com.hulicode.feature.agent.domain.mcp.McpScope
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
@@ -227,11 +228,11 @@ class McpSettingsStateHolder @Inject constructor(
         mcpManager.cancelAuthorize(name)
     }
 
-    /** 从标准 mcpServers JSON 批量导入到指定作用域；同名覆盖。 */
+    /** 从粘贴的 JSON / 配置提示词 / 远程地址 / 本地命令批量导入到指定作用域；同名覆盖。 */
     fun importMcpServersFromJson(raw: String, scope: McpScope) {
         viewModelScope.launch {
             _mcpImportState.value = McpImportUiState(inProgress = true)
-            val parsed = runCatching { mcpConfigRepository.parse(raw) }.getOrElse {
+            val parsed = runCatching { McpImportParser.parseText(raw) }.getOrElse {
                 _mcpImportState.value = McpImportUiState(error = it.message)
                 return@launch
             }

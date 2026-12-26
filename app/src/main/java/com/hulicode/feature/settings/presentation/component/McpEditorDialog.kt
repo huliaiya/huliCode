@@ -133,7 +133,9 @@ fun McpServerEditDialog(
     // 名称会拼进 `mcp__<名称>__<工具名>` 送给模型，必须符合 function-calling 命名规范。
     val nameError = name.isNotBlank() && !McpServerConfig.isValidName(name)
 
-    val canSave = name.isNotBlank() && !nameError && if (isStdio) command.isNotBlank() else url.isNotBlank()
+    val urlError = !isStdio && url.isNotBlank() &&
+        !url.trim().lowercase().let { it.startsWith("http://") || it.startsWith("https://") }
+    val canSave = name.isNotBlank() && !nameError && if (isStdio) command.isNotBlank() else url.isNotBlank() && !urlError
 
     val currentConfig: () -> McpServerConfig = {
         if (isStdio) {
@@ -339,6 +341,21 @@ fun McpServerEditDialog(
                                     ),
                                     onSelect = { isStdio = it == 1 }
                                 )
+                                Text(
+                                    text = stringResource(
+                                        if (isStdio) R.string.mcp_transport_stdio_desc
+                                        else R.string.mcp_transport_remote_desc
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (urlError) {
+                                    Text(
+                                        text = stringResource(R.string.mcp_url_invalid),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
                             }
 
                             // 具体表单字段

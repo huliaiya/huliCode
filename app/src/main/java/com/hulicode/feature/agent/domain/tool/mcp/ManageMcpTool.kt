@@ -6,6 +6,7 @@ import com.hulicode.core.util.FileLogger
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.hulicode.feature.agent.domain.mcp.McpConfigRepository
+import com.hulicode.feature.agent.domain.mcp.McpImportParser
 import com.hulicode.feature.agent.domain.mcp.McpManager
 import com.hulicode.feature.agent.domain.mcp.McpScope
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
@@ -53,13 +54,19 @@ class ManageMcpTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作类型：list=列出服务器；add=自动判断添加（远程地址走 HTTP，本地命令走 stdio，推荐）；add_stdio=添加本地 stdio 服务；add_http=添加远程 HTTP 服务；remove=移除服务器",
-            enum = listOf("list", "add", "add_stdio", "add_http", "remove")
+            description = "操作类型：list=列出服务器；add=自动判断添加（远程地址走 HTTP，本地命令走 stdio，推荐）；import=把用户给的整段配置/提示词原文放进 config 自动解析添加（推荐）；add_stdio=添加本地 stdio 服务；add_http=添加远程 HTTP 服务；remove=移除服务器",
+            enum = listOf("list", "add", "import", "add_stdio", "add_http", "remove")
         ),
         "server_name" to ToolParameter(
             name = "server_name",
             type = ParameterType.STRING,
             description = "MCP 服务器名称（操作非 list 时必填），只能含 ASCII 字母、数字、下划线与连字符",
+            required = false
+        ),
+        "config" to ToolParameter(
+            name = "config",
+            type = ParameterType.STRING,
+            description = "用户给的 MCP 配置或提示词原文（action=import/add 时优先用）：整段 JSON、代码围栏、带说明的文本、纯远程 URL 或本地命令一行都可，系统自动识别远程 HTTP 与本地 stdio，不要自己改写成 npx mcp-remote 等本地桥接",
             required = false
         ),
         "command" to ToolParameter(
@@ -122,6 +129,7 @@ class ManageMcpTool @Inject constructor(
             "add_stdio" -> "添加本地 MCP server：$server（$scopeLabel）"
             "add_http" -> "添加 HTTP MCP server：$server（$scopeLabel）"
             "remove" -> "移除 MCP server：$server（$scopeLabel）"
+            "import" -> "导入 MCP 配置（$scopeLabel）"
             "list" -> "列出 MCP server（$scopeLabel）"
             else -> "管理 MCP server"
         }
@@ -165,6 +173,20 @@ class ManageMcpTool @Inject constructor(
                     } else {
                         ToolResult.Error("未找到 $scopeLabel MCP server：$name")
                     }
+                }
+                "import" -> {
+                    val configText = args["config"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (configText.isEmpty()) return ToolResult.Error("import 缺少必需参数：config（把用户给的配置/提示词原文整段传入）")
+                    val parsed = McpImportParser.parseText(
+                        configText,
+                        defaultName = args["server_name"]?.jsonPrimitive?.contentOrNull
+                    ).filter { McpServerConfig.isValidName(it.name) }
+                    if (parsed.isEmpty()) return ToolResult.Error("未能从 config 解析出 MCP 服务器：请确认包含远程 url 或本地 command")
+                    parsed.forEach { addServer(scope, scopeLabel, it.name, it) }
+                    val summary = parsed.joinToString("、") {
+                        if (it.isStdio) "${it.name}（本地 stdio）" else "${it.name}（远程 HTTP）"
+                    }
+                    ToolResult.Success(JsonPrimitive("已导入 $scopeLabel MCP server：$summary；配置将在下一次会话生效。"))
                 }
                 "add_stdio" -> {
                     val name = args["server_name"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("add_stdio 缺少必需参数：server_name")
@@ -245,6 +267,8 @@ class ManageMcpTool @Inject constructor(
 
     private fun resolveAction(args: Map<String, JsonElement>): String {
         val requested = args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase() ?: "unknown"
+        if (requested == "import") return "import"
+        if (!args["config"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) return "import"
         if (requested != "add" && requested.isNotEmpty()) return requested
         val command = args["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val commandArgs = args["args"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()

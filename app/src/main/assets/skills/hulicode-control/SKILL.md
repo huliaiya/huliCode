@@ -62,5 +62,5 @@ required_tools: [appControl]
 ## 边界
 
 - 密码类设置（如 `proxy.password`、`push.smtpPassword`）只写不读，不要尝试读取或回显；也不要把 API Key 写入对话。
-- MCP 服务器仍使用 `manageMcp` 工具管理，不要直接编辑 `mcp.json`；远程 http(s) 地址直接用 `add_http`（可带 headers），不要套 `npx mcp-remote` / `mcp-proxy` 等本地 stdio 包装。
+- MCP 服务器仍使用 `manageMcp` 工具管理，不要直接编辑 `mcp.json`。用户整段给配置/提示词时用 `manageMcp(action="import", config="<原文>")` 自动识别；有远程 http(s) 地址就用 `add_http`（可带 headers），不要套 `npx mcp-remote` / `mcp-proxy` 等本地 stdio 桥接；只有本地命令型才用 `add_stdio`。
 - 修改安全相关设置、安装/卸载插件等操作会改变软件状态，先确认用户明确要求；无法确认操作结果时如实告知。
