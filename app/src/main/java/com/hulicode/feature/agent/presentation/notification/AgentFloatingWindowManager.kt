@@ -5,7 +5,6 @@ import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.net.Uri
@@ -39,7 +38,7 @@ import kotlin.math.abs
 
 /**
  * 自带小狐狸悬浮窗：老手机不支持系统超级岛时，对话运行中退到后台显示，
- * 点击跳回对应会话。橙色狐狸脸（矢量绘制）+ 状态点 + 状态文案，可拖动并记住位置。
+ * 点击跳回对应会话。Q 版矩阵小狐狸图标 + 状态点 + 状态文案，可拖动并记住位置。
  * 需要悬浮窗权限（SYSTEM_ALERT_WINDOW），未授权时不显示，由设置页引导开启。
  */
 @Singleton
@@ -62,6 +61,11 @@ class AgentFloatingWindowManager @Inject constructor(
     private var view: FoxFloatingView? = null
     private var params: WindowManager.LayoutParams? = null
     private var transientJob: Job? = null
+    private var collapseJob: Job? = null
+    private var collapsed = false
+    private var dockRight = true
+    private var expandedX = -1
+    private var expandedY = -1
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -108,33 +112,45 @@ class AgentFloatingWindowManager @Inject constructor(
             inForeground = inForeground
         )
         if (!show || c == null) {
+            collapseJob?.cancel()
+            collapsed = false
             removeView()
             return
         }
+        if (!s.edgeDockEnabled) {
+            collapseJob?.cancel()
+            collapsed = false
+        }
         val wm = context.getSystemService(WindowManager::class.java) ?: return
-        val density = context.resources.displayMetrics.density
+        val metrics = context.resources.displayMetrics
+        val density = metrics.density
         val sizePx = (s.sizeDp * density).toInt()
-        val widthPx = sizePx + (132 * density).toInt()
+        val expandedWidthPx = (floatingWindowExpandedWidthDp(s) * density).toInt()
+        val widthPx = if (collapsed) {
+            (FLOATING_WINDOW_DOCKED_WIDTH_DP * density).toInt()
+        } else expandedWidthPx
         val heightPx = sizePx
+        val margin = (12 * density).toInt()
+        if (expandedX < 0) {
+            expandedX = if (s.positionX >= 0) s.positionX else metrics.widthPixels - expandedWidthPx - margin
+            expandedY = if (s.positionY >= 0) s.positionY else (metrics.heightPixels * 0.35f).toInt()
+            dockRight = expandedX + expandedWidthPx / 2 >= metrics.widthPixels / 2
+        }
+        val (clampedX, clampedY) = clampFloatingPosition(
+            x = expandedX, y = expandedY,
+            viewWidth = expandedWidthPx, viewHeight = heightPx,
+            screenWidth = metrics.widthPixels, screenHeight = metrics.heightPixels,
+            margin = margin
+        )
+        expandedX = clampedX
+        expandedY = clampedY
+        val x = if (collapsed) {
+            if (dockRight) metrics.widthPixels - widthPx else 0
+        } else expandedX
+        val y = expandedY
         val existing = view
         if (existing == null) {
-            val fox = FoxFloatingView(context).apply {
-                alpha = s.opacityPercent / 100f
-                setContent(c, sizePx)
-                onTap = { openSession(c.sessionId) }
-                onDragEnd = { x, y -> scope.launch { preferences.saveFloatingWindowPosition(x, y) } }
-            }
-            val metrics = context.resources.displayMetrics
-            val margin = (12 * density).toInt()
-            val defaultX = metrics.widthPixels - widthPx - margin
-            val defaultY = (metrics.heightPixels * 0.35f).toInt()
-            val (x, y) = clampFloatingPosition(
-                x = if (s.positionX >= 0) s.positionX else defaultX,
-                y = if (s.positionY >= 0) s.positionY else defaultY,
-                viewWidth = widthPx, viewHeight = heightPx,
-                screenWidth = metrics.widthPixels, screenHeight = metrics.heightPixels,
-                margin = margin
-            )
+            val fox = FoxFloatingView(context)
             val lp = WindowManager.LayoutParams(
                 widthPx, heightPx,
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -150,21 +166,99 @@ class AgentFloatingWindowManager @Inject constructor(
                 this.x = x
                 this.y = y
             }
+            configureView(fox, s, c, sizePx, lp)
             runCatching { wm.addView(fox, lp) }
                 .onFailure { FileLogger.w(TAG, "悬浮窗添加失败", it) }
             view = fox
             params = lp
             fox.attachDrag(wm, lp)
+            scheduleCollapse(s)
         } else {
-            existing.alpha = s.opacityPercent / 100f
-            existing.setContent(c, sizePx)
-            existing.onTap = { openSession(c.sessionId) }
             params?.let { lp ->
-                if (lp.width != widthPx || lp.height != heightPx) {
+                configureView(existing, s, c, sizePx, lp)
+                if (lp.width != widthPx || lp.height != heightPx || lp.x != x || lp.y != y) {
                     lp.width = widthPx
                     lp.height = heightPx
+                    lp.x = x
+                    lp.y = y
                     runCatching { wm.updateViewLayout(existing, lp) }
                 }
+            }
+            if (s.edgeDockEnabled && !collapsed && collapseJob?.isActive != true) {
+                scheduleCollapse(s)
+            }
+        }
+    }
+
+    private fun configureView(
+        fox: FoxFloatingView,
+        s: FloatingWindowSettings,
+        c: FloatingContent,
+        sizePx: Int,
+        lp: WindowManager.LayoutParams
+    ) {
+        fox.alpha = s.opacityPercent / 100f
+        fox.setContent(c, sizePx, s.showText, s.showStatusDot, collapsed, dockRight)
+        fox.onTap = {
+            if (collapsed) {
+                collapsed = false
+                render(settings, content.value, foreground.value)
+                scheduleCollapse(settings)
+            } else {
+                openSession(c.sessionId)
+            }
+        }
+        fox.onDragStart = {
+            collapseJob?.cancel()
+            if (collapsed) {
+                collapsed = false
+                // 先按展开尺寸重排，拖动坐标以展开位置为基准。
+                val density = context.resources.displayMetrics.density
+                lp.width = (floatingWindowExpandedWidthDp(s) * density).toInt()
+                lp.x = expandedX
+                lp.y = expandedY
+                fox.setContent(c, sizePx, s.showText, s.showStatusDot, false, dockRight)
+                context.getSystemService(WindowManager::class.java)?.let { wm ->
+                    runCatching { wm.updateViewLayout(fox, lp) }
+                }
+            }
+        }
+        fox.onDragEnd = { x, y ->
+            expandedX = x
+            expandedY = y
+            scope.launch { preferences.saveFloatingWindowPosition(x, y) }
+            if (s.edgeDockEnabled) {
+                val metrics = context.resources.displayMetrics
+                val side = floatingWindowDockSide(
+                    x = x,
+                    viewWidth = lp.width,
+                    screenWidth = metrics.widthPixels,
+                    edgeThresholdPx = (36 * metrics.density).toInt()
+                )
+                if (side != null) {
+                    dockRight = side
+                    expandedX = if (side) {
+                        metrics.widthPixels - lp.width - (12 * metrics.density).toInt()
+                    } else {
+                        (12 * metrics.density).toInt()
+                    }
+                    scope.launch { preferences.saveFloatingWindowPosition(expandedX, expandedY) }
+                    render(settings, content.value, foreground.value)
+                    scheduleCollapse(settings)
+                }
+            }
+        }
+    }
+
+    /** 贴边模式下展开几秒后自动收成小条。 */
+    private fun scheduleCollapse(s: FloatingWindowSettings) {
+        collapseJob?.cancel()
+        if (!s.edgeDockEnabled || collapsed) return
+        collapseJob = scope.launch {
+            delay(3000)
+            if (settings.edgeDockEnabled && content.value != null) {
+                collapsed = true
+                render(settings, content.value, foreground.value)
             }
         }
     }
@@ -193,19 +287,37 @@ class AgentFloatingWindowManager @Inject constructor(
 }
 
 /**
- * 小狐狸悬浮窗视图：深色胶囊底 + 橙色狐狸脸（耳朵/脸颊/眼睛/鼻子矢量绘制）
+ * 小狐狸悬浮窗视图：深色胶囊底 + Q 版矩阵小狐狸图标（透明背景位图资源）
  * + 状态点（思考绿、工具蓝、审批黄、压缩紫、完成绿、异常红）+ 状态文案。
  */
 internal class FoxFloatingView(context: Context) : View(context) {
     var onTap: (() -> Unit)? = null
+    var onDragStart: (() -> Unit)? = null
     var onDragEnd: ((Int, Int) -> Unit)? = null
 
     private var content: AgentFloatingWindowManager.FloatingContent? = null
     private var iconSizePx: Int = 0
+    private var showText: Boolean = true
+    private var showStatusDot: Boolean = true
+    private var collapsed: Boolean = false
+    private var dockRight: Boolean = true
+    private val foxBitmap by lazy { FoxIconBitmap.load(context) }
+    private val foxPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-    fun setContent(c: AgentFloatingWindowManager.FloatingContent, iconSizePx: Int) {
+    fun setContent(
+        c: AgentFloatingWindowManager.FloatingContent,
+        iconSizePx: Int,
+        showText: Boolean = true,
+        showStatusDot: Boolean = true,
+        collapsed: Boolean = false,
+        dockRight: Boolean = true
+    ) {
         content = c
         this.iconSizePx = iconSizePx
+        this.showText = showText
+        this.showStatusDot = showStatusDot
+        this.collapsed = collapsed
+        this.dockRight = dockRight
         contentDescription = c.statusLabel
         invalidate()
     }
@@ -221,7 +333,16 @@ internal class FoxFloatingView(context: Context) : View(context) {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downX; val dy = event.rawY - downY
-                    if (abs(dx) > 8 || abs(dy) > 8) moved = true
+                    if (abs(dx) > 8 || abs(dy) > 8) {
+                        if (!moved) {
+                            moved = true
+                            onDragStart?.invoke()
+                            startX = lp.x
+                            startY = lp.y
+                            downX = event.rawX
+                            downY = event.rawY
+                        }
+                    }
                     if (moved) {
                         lp.x = startX + dx.toInt()
                         lp.y = startY + dy.toInt()
@@ -247,34 +368,53 @@ internal class FoxFloatingView(context: Context) : View(context) {
         // 胶囊底
         val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(235, 24, 24, 28) }
         canvas.drawRoundRect(RectF(0f, 0f, w, h), h / 2, h / 2, bg)
-        drawFox(canvas, h)
-        // 状态点
-        val dotColor = when (c.kind) {
-            FloatingStatusKind.THINKING, FloatingStatusKind.DONE -> Color.rgb(74, 222, 128)
-            FloatingStatusKind.TOOL -> Color.rgb(96, 165, 250)
-            FloatingStatusKind.APPROVAL -> Color.rgb(250, 204, 21)
-            FloatingStatusKind.COMPACTING -> Color.rgb(192, 132, 252)
-            FloatingStatusKind.ERROR -> Color.rgb(248, 113, 113)
+        foxBitmap?.let { bitmap ->
+            val inset = h * 0.03f
+            val foxRect = if (collapsed) {
+                // 贴边小条只露出小狐狸一侧，形成半隐藏效果。
+                if (dockRight) {
+                    RectF(-h * 0.58f, inset, h * 0.42f, h - inset)
+                } else {
+                    RectF(w - h * 0.42f, inset, w + h * 0.58f, h - inset)
+                }
+            } else {
+                RectF(inset, inset, h - inset, h - inset)
+            }
+            canvas.drawBitmap(bitmap, null, foxRect, foxPaint)
         }
-        val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dotColor }
-        canvas.drawCircle(h * 0.82f, h * 0.22f, h * 0.09f, dot)
-        // 状态文案（两行：状态 + 会话名）
-        val textX = h + 4 * density
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 13 * density
-            isFakeBoldText = true
+        if (showStatusDot) {
+            val dotColor = when (c.kind) {
+                FloatingStatusKind.THINKING, FloatingStatusKind.DONE -> Color.rgb(74, 222, 128)
+                FloatingStatusKind.TOOL -> Color.rgb(96, 165, 250)
+                FloatingStatusKind.APPROVAL -> Color.rgb(250, 204, 21)
+                FloatingStatusKind.COMPACTING -> Color.rgb(192, 132, 252)
+                FloatingStatusKind.ERROR -> Color.rgb(248, 113, 113)
+            }
+            val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dotColor }
+            if (collapsed) {
+                canvas.drawCircle(w / 2, h * 0.18f, h * 0.08f, dot)
+            } else {
+                canvas.drawCircle(h * 0.82f, h * 0.22f, h * 0.09f, dot)
+            }
         }
-        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(200, 255, 255, 255)
-            textSize = 11 * density
+        if (!collapsed && showText) {
+            val textX = h + 4 * density
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 13 * density
+                isFakeBoldText = true
+            }
+            val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(200, 255, 255, 255)
+                textSize = 11 * density
+            }
+            val maxTextW = w - textX - 10 * density
+            val status = if (c.runningCount > 1) {
+                context.getString(R.string.floating_window_running_count, c.runningCount)
+            } else c.statusLabel
+            canvas.drawText(ellipsize(status, titlePaint, maxTextW), textX, h * 0.44f, titlePaint)
+            canvas.drawText(ellipsize(c.sessionTitle, subPaint, maxTextW), textX, h * 0.72f, subPaint)
         }
-        val maxTextW = w - textX - 10 * density
-        val status = if (c.runningCount > 1) {
-            context.getString(R.string.floating_window_running_count, c.runningCount)
-        } else c.statusLabel
-        canvas.drawText(ellipsize(status, titlePaint, maxTextW), textX, h * 0.44f, titlePaint)
-        canvas.drawText(ellipsize(c.sessionTitle, subPaint, maxTextW), textX, h * 0.72f, subPaint)
     }
 
     private fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {
@@ -282,68 +422,5 @@ internal class FoxFloatingView(context: Context) : View(context) {
         var end = text.length
         while (end > 1 && paint.measureText(text.substring(0, end) + "…") > maxWidth) end--
         return text.substring(0, end) + "…"
-    }
-
-    /** 橙色狐狸脸：两只尖耳、脸、白色脸颊与下巴、眼睛、鼻子。 */
-    private fun drawFox(canvas: Canvas, size: Float) {
-        val cx = size / 2
-        val orange = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(249, 115, 22) }
-        val darkOrange = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(194, 65, 12) }
-        val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        val black = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(31, 24, 20) }
-        // 耳朵
-        val earL = Path().apply {
-            moveTo(cx - size * 0.34f, size * 0.38f)
-            lineTo(cx - size * 0.30f, size * 0.08f)
-            lineTo(cx - size * 0.08f, size * 0.26f)
-            close()
-        }
-        val earR = Path().apply {
-            moveTo(cx + size * 0.34f, size * 0.38f)
-            lineTo(cx + size * 0.30f, size * 0.08f)
-            lineTo(cx + size * 0.08f, size * 0.26f)
-            close()
-        }
-        canvas.drawPath(earL, orange)
-        canvas.drawPath(earR, orange)
-        val innerL = Path().apply {
-            moveTo(cx - size * 0.27f, size * 0.33f)
-            lineTo(cx - size * 0.25f, size * 0.17f)
-            lineTo(cx - size * 0.13f, size * 0.27f)
-            close()
-        }
-        val innerR = Path().apply {
-            moveTo(cx + size * 0.27f, size * 0.33f)
-            lineTo(cx + size * 0.25f, size * 0.17f)
-            lineTo(cx + size * 0.13f, size * 0.27f)
-            close()
-        }
-        canvas.drawPath(innerL, darkOrange)
-        canvas.drawPath(innerR, darkOrange)
-        // 脸
-        canvas.drawOval(
-            RectF(cx - size * 0.36f, size * 0.22f, cx + size * 0.36f, size * 0.92f), orange
-        )
-        // 白色脸颊/下巴
-        val cheek = Path().apply {
-            moveTo(cx - size * 0.34f, size * 0.52f)
-            quadTo(cx - size * 0.10f, size * 0.62f, cx, size * 0.90f)
-            quadTo(cx + size * 0.10f, size * 0.62f, cx + size * 0.34f, size * 0.52f)
-            quadTo(cx + size * 0.30f, size * 0.86f, cx, size * 0.92f)
-            quadTo(cx - size * 0.30f, size * 0.86f, cx - size * 0.34f, size * 0.52f)
-            close()
-        }
-        canvas.drawPath(cheek, white)
-        // 眼睛
-        canvas.drawCircle(cx - size * 0.16f, size * 0.50f, size * 0.045f, black)
-        canvas.drawCircle(cx + size * 0.16f, size * 0.50f, size * 0.045f, black)
-        // 鼻子
-        val nose = Path().apply {
-            moveTo(cx - size * 0.07f, size * 0.70f)
-            lineTo(cx + size * 0.07f, size * 0.70f)
-            lineTo(cx, size * 0.79f)
-            close()
-        }
-        canvas.drawPath(nose, black)
     }
 }

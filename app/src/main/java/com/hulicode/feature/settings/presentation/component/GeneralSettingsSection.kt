@@ -97,6 +97,9 @@ internal fun GeneralSettingsSection(
     onSetFloatingWindowSizeDp: (Int) -> Unit = {},
     onSetFloatingWindowOpacityPercent: (Int) -> Unit = {},
     onToggleFloatingWindowOnlyBackground: (Boolean) -> Unit = {},
+    onToggleFloatingWindowEdgeDock: (Boolean) -> Unit = {},
+    onToggleFloatingWindowShowText: (Boolean) -> Unit = {},
+    onToggleFloatingWindowShowStatusDot: (Boolean) -> Unit = {},
     runMessageDeliveryMode: RunMessageDeliveryMode = RunMessageDeliveryMode.QUEUE,
     onSelectRunMessageDeliveryMode: (RunMessageDeliveryMode) -> Unit = {},
     autoExpandReasoning: Boolean,
@@ -424,6 +427,42 @@ internal fun GeneralSettingsSection(
                         AppSwitch(
                             checked = floatingWindowSettings.onlyInBackground,
                             onCheckedChange = onToggleFloatingWindowOnlyBackground
+                        )
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_floating_window_edge_dock),
+                    subtitle = stringResource(R.string.settings_floating_window_edge_dock_desc),
+                    trailing = {
+                        AppSwitch(
+                            checked = floatingWindowSettings.edgeDockEnabled,
+                            onCheckedChange = onToggleFloatingWindowEdgeDock
+                        )
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_floating_window_show_text),
+                    subtitle = stringResource(R.string.settings_floating_window_show_text_desc),
+                    trailing = {
+                        AppSwitch(
+                            checked = floatingWindowSettings.showText,
+                            onCheckedChange = onToggleFloatingWindowShowText
+                        )
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_floating_window_show_status_dot),
+                    subtitle = stringResource(R.string.settings_floating_window_show_status_dot_desc),
+                    trailing = {
+                        AppSwitch(
+                            checked = floatingWindowSettings.showStatusDot,
+                            onCheckedChange = onToggleFloatingWindowShowStatusDot
                         )
                     }
                 )

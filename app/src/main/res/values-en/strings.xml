@@ -190,6 +190,12 @@
     <string name="settings_floating_window_opacity_hint">40 to 100, default 95</string>
     <string name="settings_floating_window_only_background">Only in background</string>
     <string name="settings_floating_window_only_background_desc">Show only after leaving the app; hides automatically when you return</string>
+    <string name="settings_floating_window_edge_dock">Edge dock</string>
+    <string name="settings_floating_window_edge_dock_desc">Drag to the left or right screen edge to collapse into a small strip; tap to expand, tap again to open the chat</string>
+    <string name="settings_floating_window_show_text">Show text</string>
+    <string name="settings_floating_window_show_text_desc">Show status and chat name; when off, only the fox icon is shown</string>
+    <string name="settings_floating_window_show_status_dot">Show status dot</string>
+    <string name="settings_floating_window_show_status_dot_desc">Colored dot for thinking, tools, approval, compaction, done and errors</string>
     <string name="floating_window_running_count">%1$d chats running</string>
     <string name="super_island_awaiting_approval">Waiting for approval</string>
     <string name="super_island_compacting">Compacting context</string>

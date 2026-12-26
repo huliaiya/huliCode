@@ -544,6 +544,18 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch { generalSettingsRepository.setFloatingWindowOnlyInBackground(only) }
     }
 
+    fun setFloatingWindowEdgeDock(enabled: Boolean) {
+        viewModelScope.launch { generalSettingsRepository.setFloatingWindowEdgeDock(enabled) }
+    }
+
+    fun setFloatingWindowShowText(show: Boolean) {
+        viewModelScope.launch { generalSettingsRepository.setFloatingWindowShowText(show) }
+    }
+
+    fun setFloatingWindowShowStatusDot(show: Boolean) {
+        viewModelScope.launch { generalSettingsRepository.setFloatingWindowShowStatusDot(show) }
+    }
+
     /** 运行中发送文字：排队等待下一轮或插入当前对话。 */
     fun setRunMessageDeliveryMode(mode: RunMessageDeliveryMode) {
         viewModelScope.launch {

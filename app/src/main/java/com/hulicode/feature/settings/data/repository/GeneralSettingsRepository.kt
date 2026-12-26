@@ -88,6 +88,9 @@ class GeneralSettingsRepository @Inject constructor(
         val FLOATING_WINDOW_SIZE_DP_KEY = intPreferencesKey("floating_window_size_dp")
         val FLOATING_WINDOW_OPACITY_KEY = intPreferencesKey("floating_window_opacity_percent")
         val FLOATING_WINDOW_ONLY_BACKGROUND_KEY = booleanPreferencesKey("floating_window_only_background")
+        val FLOATING_WINDOW_EDGE_DOCK_KEY = booleanPreferencesKey("floating_window_edge_dock")
+        val FLOATING_WINDOW_SHOW_TEXT_KEY = booleanPreferencesKey("floating_window_show_text")
+        val FLOATING_WINDOW_SHOW_STATUS_DOT_KEY = booleanPreferencesKey("floating_window_show_status_dot")
         val FLOATING_WINDOW_X_KEY = intPreferencesKey("floating_window_x")
         val FLOATING_WINDOW_Y_KEY = intPreferencesKey("floating_window_y")
         val RUN_MESSAGE_DELIVERY_MODE_KEY = stringPreferencesKey("run_message_delivery_mode")
@@ -359,6 +362,9 @@ class GeneralSettingsRepository @Inject constructor(
                         com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MAX_OPACITY_PERCENT
                     ),
                 onlyInBackground = prefs[FLOATING_WINDOW_ONLY_BACKGROUND_KEY] ?: true,
+                edgeDockEnabled = prefs[FLOATING_WINDOW_EDGE_DOCK_KEY] ?: false,
+                showText = prefs[FLOATING_WINDOW_SHOW_TEXT_KEY] ?: true,
+                showStatusDot = prefs[FLOATING_WINDOW_SHOW_STATUS_DOT_KEY] ?: true,
                 positionX = prefs[FLOATING_WINDOW_X_KEY] ?: -1,
                 positionY = prefs[FLOATING_WINDOW_Y_KEY] ?: -1
             )
@@ -388,6 +394,18 @@ class GeneralSettingsRepository @Inject constructor(
 
     suspend fun setFloatingWindowOnlyInBackground(only: Boolean) {
         context.generalDataStore.edit { it[FLOATING_WINDOW_ONLY_BACKGROUND_KEY] = only }
+    }
+
+    suspend fun setFloatingWindowEdgeDock(enabled: Boolean) {
+        context.generalDataStore.edit { it[FLOATING_WINDOW_EDGE_DOCK_KEY] = enabled }
+    }
+
+    suspend fun setFloatingWindowShowText(show: Boolean) {
+        context.generalDataStore.edit { it[FLOATING_WINDOW_SHOW_TEXT_KEY] = show }
+    }
+
+    suspend fun setFloatingWindowShowStatusDot(show: Boolean) {
+        context.generalDataStore.edit { it[FLOATING_WINDOW_SHOW_STATUS_DOT_KEY] = show }
     }
 
     suspend fun saveFloatingWindowPosition(x: Int, y: Int) {

@@ -42,6 +42,15 @@ class FloatingWindowPolicyTest {
     }
 
     @Test
+    fun personalizationWidthAndDockSide() {
+        assertEquals(188, floatingWindowExpandedWidthDp(FloatingWindowSettings(sizeDp = 56, showText = true)))
+        assertEquals(56, floatingWindowExpandedWidthDp(FloatingWindowSettings(sizeDp = 56, showText = false)))
+        assertEquals(false, floatingWindowDockSide(10, 500, 1080, 72))
+        assertEquals(true, floatingWindowDockSide(560, 500, 1080, 72))
+        assertEquals(null, floatingWindowDockSide(300, 500, 1080, 72))
+    }
+
+    @Test
     fun shortCriticalTextKeepsStatusHead() {
         assertEquals("写入文件", shortCriticalText("写入文件 · MainActivity.kt"))
         assertEquals("正在思考", shortCriticalText("正在思考"))

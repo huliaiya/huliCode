@@ -289,6 +289,9 @@ class SettingsViewModel @Inject constructor(
     fun setFloatingWindowSizeDp(sizeDp: Int) = generalHolder.setFloatingWindowSizeDp(sizeDp)
     fun setFloatingWindowOpacityPercent(percent: Int) = generalHolder.setFloatingWindowOpacityPercent(percent)
     fun setFloatingWindowOnlyInBackground(only: Boolean) = generalHolder.setFloatingWindowOnlyInBackground(only)
+    fun setFloatingWindowEdgeDock(enabled: Boolean) = generalHolder.setFloatingWindowEdgeDock(enabled)
+    fun setFloatingWindowShowText(show: Boolean) = generalHolder.setFloatingWindowShowText(show)
+    fun setFloatingWindowShowStatusDot(show: Boolean) = generalHolder.setFloatingWindowShowStatusDot(show)
     fun setRunMessageDeliveryMode(mode: com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode) =
         generalHolder.setRunMessageDeliveryMode(mode)
     fun setAutoExpandReasoning(enabled: Boolean) = generalHolder.setAutoExpandReasoning(enabled)

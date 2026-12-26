@@ -158,7 +158,8 @@ class AgentLiveNotificationManager @Inject constructor(
         val brand = superIslandBrand(Build.MANUFACTURER, Build.BRAND)
         val operation = superIslandOperation(isFirstShow = !islandShowing, isEnding = ending)
         val seq = ++sequence
-        val icon = Icon.createWithResource(context, R.drawable.ic_fox)
+        val icon = FoxIconBitmap.load(context)?.let { Icon.createWithBitmap(it) }
+            ?: Icon.createWithResource(context, R.drawable.ic_fox)
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_super_island)
             .setLargeIcon(icon)
