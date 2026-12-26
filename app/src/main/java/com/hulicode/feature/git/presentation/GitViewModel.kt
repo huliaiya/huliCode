@@ -9,8 +9,12 @@ import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.LineDiff
 import com.hulicode.feature.agent.domain.session.ActiveSessionStore
+import com.hulicode.feature.agent.domain.session.SessionRepoStore
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.workflow.AgentWorkflow
+import com.hulicode.feature.credentials.domain.model.GitCredential
+import com.hulicode.feature.credentials.domain.repository.CredentialRepository
+import com.hulicode.feature.execution.domain.RemoteSshConnection
 import com.hulicode.feature.git.domain.GitCommandFailureException
 import com.hulicode.feature.git.domain.GitOutputTooLargeException
 import com.hulicode.feature.git.domain.GitErrorMessage
@@ -23,6 +27,10 @@ import com.hulicode.feature.git.domain.model.GitStash
 import com.hulicode.feature.git.domain.model.GitStatus
 import com.hulicode.feature.git.domain.model.GitTab
 import com.hulicode.feature.git.domain.model.GitTag
+import com.hulicode.feature.git.domain.model.GitPlatform
+import com.hulicode.feature.git.domain.model.GitRemoteInfo
+import com.hulicode.feature.git.domain.model.GitRemoteUrlParser
+import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import com.hulicode.feature.git.presentation.component.DiffData
 import com.hulicode.feature.git.presentation.component.DiffRow
 import com.hulicode.feature.git.presentation.component.highlightCode
@@ -41,7 +49,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -63,7 +75,11 @@ class GitViewModel @Inject constructor(
     private val themeSettings: ThemeSettingsRepository,
     private val agentWorkflow: AgentWorkflow,
     private val activeSessionStore: ActiveSessionStore,
-    private val sessionUseCase: SessionUseCase
+    private val sessionUseCase: SessionUseCase,
+    private val sessionRepoStore: SessionRepoStore,
+    private val workspaceRepository: WorkspaceRepository,
+    private val remoteSshConnection: RemoteSshConnection,
+    private val credentialRepository: CredentialRepository
 ) : ViewModel() {
 
     private companion object {
@@ -133,7 +149,35 @@ class GitViewModel @Inject constructor(
         /** 正在查看 diff 的文件路径；加载中（diffData 为 null）时供顶栏显示文件名。 */
         val diffPath: String? = null,
         /** diff 视图数据；非 null 时 diff 页渲染内容。 */
-        val diffData: DiffData? = null
+        val diffData: DiffData? = null,
+        /** 当前会话 id；Git 页的所有仓库操作都绑定到它。 */
+        val sessionId: String? = null,
+        /** 当前会话绑定的仓库路径（null 表示未绑定，显示空状态）。 */
+        val sessionRepoPath: String? = null,
+        /** 当前会话的工作区根（克隆目标、仓库选择扫描范围）。 */
+        val sessionWorkspaceRoot: String = "",
+        /** 其他同样绑定该仓库路径的根源会话数量（> 0 提示共享仓库）。 */
+        val sharedRepoCount: Int = 0,
+        /** 当前远程的平台解析结果（平台图标、网页链接、合并请求入口）。 */
+        val platform: com.hulicode.feature.git.domain.model.GitRemoteRef? = null,
+        /** 当前仓库的全部远程。 */
+        val remotes: List<GitRemoteInfo> = emptyList(),
+        /** 当前分支名（合并请求链接需要）。 */
+        val currentBranch: String = "",
+        /** 仓库选择弹窗扫描到的候选仓库路径。 */
+        val pickerCandidates: List<String> = emptyList(),
+        val pickerScanning: Boolean = false,
+        /** 是否显示解绑确认弹窗。 */
+        val showUnbindConfirm: Boolean = false,
+        /** 是否显示远程仓库编辑弹窗。 */
+        val remoteEditorVisible: Boolean = false,
+        val editingRemote: GitRemoteInfo? = null,
+        /** 推送时多远程选择弹窗。 */
+        val pushRemotePickerVisible: Boolean = false,
+        /** 远程地址匹配到多个账号时的账号选择弹窗。 */
+        val accountPickerVisible: Boolean = false,
+        val accountPickerCandidates: List<GitCredential> = emptyList(),
+        val accountPickerHost: String = ""
     )
 
     private val _state = MutableStateFlow(GitUiState())
@@ -141,18 +185,97 @@ class GitViewModel @Inject constructor(
     private var refreshJob: Job? = null
 
     init {
-        refresh()
         viewModelScope.launch {
-            activeSessionStore.current.collectLatest { sessionId ->
-                val repoPath = sessionId?.let { sessionUseCase.getSessionById(it)?.repoPath }
-                    ?.takeIf { it.isNotBlank() }
-                if (repository.sessionRepoPath != repoPath) {
-                    repository.setSessionRepoPath(repoPath)
-                    repository.setRepoPath(null)
-                    refresh()
+            activeSessionStore.current
+                .flatMapLatest { id ->
+                    if (id.isNullOrBlank()) flowOf(null)
+                    else sessionUseCase.observeSession(id)
                 }
-            }
+                .map { session ->
+                    session?.id to session?.repoPath?.trim()?.takeIf { it.isNotBlank() }
+                }
+                .distinctUntilChanged()
+                .collectLatest { (sid, repoPath) -> applySession(sid, repoPath) }
         }
+    }
+
+    private var sessionEmissionObserved = false
+
+    /** 切换会话/仓库绑定时重置上一会话的展示状态，避免旧仓库的未提交改动与暂存状态串到新会话。 */
+    private suspend fun applySession(sessionId: String?, repoPath: String?) {
+        val previous = _state.value
+        val firstEmission = !sessionEmissionObserved
+        sessionEmissionObserved = true
+        val bindingChanged = firstEmission || previous.sessionId != sessionId || previous.sessionRepoPath != repoPath
+        if (repository.sessionRepoPath != repoPath) repository.setSessionRepoPath(repoPath)
+        repository.setRepoPath(null)
+        _state.update {
+            it.copy(
+                sessionId = sessionId,
+                sessionRepoPath = repoPath,
+                sessionWorkspaceRoot = resolveWorkspaceRoot(sessionId),
+                sharedRepoCount = 0,
+                platform = null,
+                remotes = emptyList(),
+                currentBranch = "",
+                currentRepo = null,
+                repos = emptyList()
+            )
+        }
+        if (bindingChanged) {
+            _state.update {
+                it.copy(
+                    loading = true,
+                    notARepo = false,
+                    status = null,
+                    graph = GitGraph.EMPTY,
+                    commits = emptyList(),
+                    branches = emptyList(),
+                    tags = emptyList(),
+                    stashes = emptyList(),
+                    stashesLoading = false,
+                    hasRemote = false,
+                    branchesLoaded = false,
+                    branchesLoading = false,
+                    untrackedDirFiles = emptyMap(),
+                    untrackedDirLoading = null,
+                    commitDetailHash = null,
+                    commitFiles = emptyMap(),
+                    diffVisible = false,
+                    diffPath = null,
+                    diffData = null
+                )
+            }
+            refresh()
+        }
+    }
+
+    private suspend fun resolveWorkspaceRoot(sessionId: String?): String {
+        val session = sessionId?.let { runCatching { sessionUseCase.getSessionById(it) }.getOrNull() }
+            ?: return ""
+        val ws = session.workspaceRef?.let { workspaceRepository.resolveWorkspace(it) }
+            ?: workspaceRepository.resolveLegacyWorkspace(session.workspacePath)
+        return ws?.path ?: session.workspacePath
+    }
+
+    private suspend fun resolveWorkspace(sessionId: String?): com.hulicode.core.workspace.model.Workspace? {
+        val session = sessionId?.let { runCatching { sessionUseCase.getSessionById(it) }.getOrNull() }
+            ?: return null
+        return session.workspaceRef?.let { workspaceRepository.resolveWorkspace(it) }
+            ?: workspaceRepository.resolveLegacyWorkspace(session.workspacePath)
+    }
+
+    /** 计算当前会话的专属工作目录（克隆目标与未绑定时的默认初始化目录）。 */
+    private suspend fun sessionWorkspaceDir(sessionId: String): String? {
+        val session = sessionUseCase.getSessionById(sessionId) ?: return null
+        val workspace = resolveWorkspace(sessionId)
+        sessionRepoStore.create(workspace, sessionId)?.let { return it }
+        val root = (workspace?.path ?: session.workspacePath).trimEnd('/')
+        if (root.isBlank()) return null
+        val safe = sessionId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+        val path = "$root/.hulicode-session-repos/$safe"
+        runCatching { repository.ensureDirectory(path) }
+        return path
     }
 
     /** 仓库快照：并发拉取 status/graph/remote（+可选 identity）的结果。不含全量分支/标签——
@@ -250,22 +373,50 @@ class GitViewModel @Inject constructor(
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             try {
-                // 发现工作区里的 git 仓库（根 + 一层子目录），选中当前或默认仓库。
-                val repos = repository.discoverRepos()
-                val subdirs = repository.listSubdirectories()
-                val workspaceRoot = repository.workspaceRoot()
-                val current = repository.currentRepoPath
-                // 当前选中仓库已不在发现列表（如切换了工作区）时回退默认：工作区根优先，否则第一个子目录仓库。
-                val effectiveRepo = current?.takeIf { it in repos } ?: repos.firstOrNull()
-                repository.setRepoPath(effectiveRepo)
-                if (effectiveRepo == null) {
-                    _state.update { it.copy(loading = false, notARepo = true, repos = repos, subdirs = subdirs, workspaceRoot = workspaceRoot, currentRepo = null) }
+                val sid = _state.value.sessionId
+                val boundRepo = _state.value.sessionRepoPath
+                val wsRoot = resolveWorkspaceRoot(sid)
+                val subdirs = repository.listSubdirectoriesAt(wsRoot)
+                if (boundRepo.isNullOrBlank()) {
+                    _state.update { it.copy(
+                        loading = false, notARepo = true, repos = emptyList(), subdirs = subdirs,
+                        workspaceRoot = wsRoot, currentRepo = null, status = null, graph = GitGraph.EMPTY,
+                        commits = emptyList(), branches = emptyList(), tags = emptyList(), hasRemote = false,
+                        platform = null, remotes = emptyList(), currentBranch = "", sharedRepoCount = 0,
+                        branchesLoaded = false, branchesLoading = false, untrackedDirFiles = emptyMap()
+                    ) }
+                    return@launch
+                }
+                if (!repository.isGitRepo(boundRepo)) {
+                    _state.update { it.copy(
+                        loading = false, notARepo = true, repos = emptyList(), subdirs = subdirs,
+                        workspaceRoot = wsRoot, currentRepo = null, status = null, graph = GitGraph.EMPTY,
+                        commits = emptyList(), branches = emptyList(), tags = emptyList(), hasRemote = false,
+                        platform = null, remotes = emptyList(), currentBranch = "", sharedRepoCount = 0,
+                        branchesLoaded = false, branchesLoading = false, untrackedDirFiles = emptyMap()
+                    ) }
                     return@launch
                 }
                 val snap = loadSnapshot(includeIdentity = true)
+                val remotes = repository.listRemotes().map { (name, url) ->
+                    GitRemoteInfo(name, url, GitRemoteUrlParser.parse(url))
+                }
+                val primary = remotes.firstOrNull { it.name == "origin" } ?: remotes.firstOrNull()
+                val branch = repository.currentBranch()
+                runCatching {
+                    remoteSshConnection.updateGitCredentialScope(primary?.ref?.platform?.id, primary?.ref?.host)
+                }
+                val shared = sid?.let { runCatching { sessionUseCase.countSessionsSharingRepo(boundRepo, it) }.getOrDefault(0) } ?: 0
                 val commits = snap.graph.toGitCommits()
                 _state.update {
-                    it.copy(loading = false, notARepo = false, status = snap.status, commits = commits, graph = snap.graph, hasRemote = snap.hasRemote, hasIdentity = snap.hasIdentity, untrackedDirFiles = snap.untrackedDirFiles, branchesLoaded = false, branchesLoading = false, branches = emptyList(), tags = emptyList(), repos = repos, subdirs = subdirs, workspaceRoot = workspaceRoot, currentRepo = effectiveRepo)
+                    it.copy(
+                        loading = false, notARepo = false, status = snap.status, commits = commits,
+                        graph = snap.graph, hasRemote = snap.hasRemote, hasIdentity = snap.hasIdentity,
+                        untrackedDirFiles = snap.untrackedDirFiles, branchesLoaded = false, branchesLoading = false,
+                        branches = emptyList(), tags = emptyList(), repos = listOf(boundRepo), subdirs = subdirs,
+                        workspaceRoot = wsRoot, currentRepo = boundRepo, remotes = remotes,
+                        platform = primary?.ref, currentBranch = branch, sharedRepoCount = shared
+                    )
                 }
                 // 页面已打开：后台拉取全量分支/标签，用户切到 BRANCHES tab 时无需再等。
                 loadBranches()
@@ -301,7 +452,8 @@ class GitViewModel @Inject constructor(
                 if (repository.isRepo()) {
                     val snap = loadSnapshot(includeIdentity = false)
                     val commits = snap.graph.toGitCommits()
-                    _state.update { it.copy(busy = false, status = snap.status, commits = commits, graph = snap.graph, hasRemote = snap.hasRemote, untrackedDirFiles = snap.untrackedDirFiles, notARepo = false, toast = msg) }
+                    val branch = repository.currentBranch()
+                    _state.update { it.copy(busy = false, status = snap.status, commits = commits, graph = snap.graph, hasRemote = snap.hasRemote, untrackedDirFiles = snap.untrackedDirFiles, notARepo = false, toast = msg, currentBranch = branch) }
                     refreshBranchesIfLoaded()
                     onComplete?.invoke()
                 } else {
@@ -389,29 +541,59 @@ class GitViewModel @Inject constructor(
             }
         }
     }
-    /** 在当前工作区执行 `git init` 初始化仓库；成功后 runAction 末尾自动刷新（notARepo 翻 false）。 */
-    fun initRepo() = runAction(R.string.git_action_init, { repository.initRepo() })
+    /** 在当前会话绑定的仓库（或会话专属目录）执行 `git init`。 */
+    fun initRepo() {
+        val sid = _state.value.sessionId
+        if (sid.isNullOrBlank()) {
+            _state.update { it.copy(toast = context.getString(R.string.git_toast_action_failed, context.getString(R.string.git_action_init), context.getString(R.string.git_empty_title))) }
+            return
+        }
+        runAndRefresh(R.string.git_action_init) {
+            val sessionWs = sessionWorkspaceDir(sid) ?: error(context.getString(R.string.git_session_workspace_unavailable))
+            val bound = _state.value.sessionRepoPath?.takeIf { it.isNotBlank() }
+            val target = when {
+                bound == null -> sessionWs
+                !repository.isGitRepo(bound) -> bound
+                bound.startsWith("${resolveWorkspaceRoot(sid).trimEnd('/')}/.hulicode-session-repos/") -> bound
+                else -> sessionWs
+            }
+            repository.ensureDirectory(target)
+            repository.initRepoAt(target)
+            repository.setSessionRepoPath(target)
+            bindSession(sid, target, owned = target == sessionWs || target.contains("/.hulicode-session-repos/"))
+        }
+    }
 
-    /** 显示仓库选择弹窗（列出工作区发现的 git 仓库）。 */
-    fun showRepoPicker() = _state.update { it.copy(repoPickerVisible = true) }
+    /** 显示仓库选择弹窗，并扫描工作区里的候选仓库。 */
+    fun showRepoPicker() {
+        _state.update { it.copy(repoPickerVisible = true, pickerScanning = true, pickerCandidates = emptyList()) }
+        viewModelScope.launch {
+            val root = _state.value.workspaceRoot.ifBlank { resolveWorkspaceRoot(_state.value.sessionId) }
+            val found = runCatching { repository.scanRepos(root, maxDepth = 4) }.getOrDefault(emptyList())
+            _state.update { it.copy(pickerCandidates = found, pickerScanning = false, subdirs = repository.listSubdirectoriesAt(root)) }
+        }
+    }
 
     /** 关闭仓库选择弹窗。 */
     fun hideRepoPicker() = _state.update { it.copy(repoPickerVisible = false) }
 
     /**
-     * 切换到指定路径的 git 仓库（手动指定或从发现列表选择）。
-     * 先校验目标路径是 git 仓库，通过后设置当前仓库路径并刷新。
+     * 把已有仓库绑定到当前会话（更换仓库）：先校验目标是 git 仓库，旧绑定被替换，仓库文件不删除。
      */
     fun switchRepo(path: String) {
         if (_state.value.busy) return
         _state.update { it.copy(repoPickerVisible = false) }
+        val sid = _state.value.sessionId
+        if (sid.isNullOrBlank()) return
         viewModelScope.launch {
             try {
-                if (!repository.isGitRepo(path)) {
+                val clean = path.trimEnd('/')
+                if (!repository.isGitRepo(clean)) {
                     _state.update { it.copy(toast = context.getString(R.string.git_toast_not_repo)) }
                     return@launch
                 }
-                repository.setRepoPath(path)
+                bindSession(sid, clean, owned = clean.contains("/.hulicode-session-repos/"))
+                _state.update { it.copy(toast = context.getString(R.string.git_bind_success, clean.substringAfterLast('/').ifBlank { clean })) }
                 refresh()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -421,8 +603,96 @@ class GitViewModel @Inject constructor(
         }
     }
 
-    /** 在当前工作区克隆远程仓库；成功后 runAction 末尾自动刷新进仓库态。 */
-    fun cloneRepo(url: String) = runAction(R.string.git_action_clone, { repository.cloneRepo(url) })
+    /** 请求解绑当前会话仓库（仅解除绑定，不删文件）。 */
+    fun requestUnbind() = _state.update { it.copy(showUnbindConfirm = true) }
+    fun dismissUnbind() = _state.update { it.copy(showUnbindConfirm = false) }
+    fun confirmUnbind() {
+        val sid = _state.value.sessionId ?: return
+        _state.update { it.copy(showUnbindConfirm = false) }
+        viewModelScope.launch {
+            sessionUseCase.updateRepoBinding(sid, null)
+            runCatching { remoteSshConnection.removeGitCredentialConfig() }
+                .onFailure { FileLogger.w(TAG, "解绑仓库时清理远程注入凭据失败: ${it.message}") }
+            repository.setSessionRepoPath(null)
+            _state.update {
+                it.copy(
+                    sessionRepoPath = null, currentRepo = null, notARepo = true, loading = false,
+                    status = null, graph = GitGraph.EMPTY, commits = emptyList(), branches = emptyList(),
+                    tags = emptyList(), stashes = emptyList(), hasRemote = false, platform = null,
+                    remotes = emptyList(), sharedRepoCount = 0, toast = context.getString(R.string.git_unbind_success)
+                )
+            }
+        }
+    }
+
+    /** 克隆远程仓库到当前会话工作目录并绑定到当前会话。 */
+    fun cloneRepo(url: String) {
+        val sid = _state.value.sessionId
+        if (sid.isNullOrBlank()) {
+            _state.update { it.copy(toast = context.getString(R.string.git_toast_action_failed, context.getString(R.string.git_action_clone), context.getString(R.string.git_empty_title))) }
+            return
+        }
+        maybePickCredential(url) { startClone(url, sid) }
+    }
+
+    private fun startClone(url: String, sid: String) {
+        runAndRefresh(R.string.git_action_clone) {
+            val wsRoot = resolveWorkspaceRoot(sid)
+            val sessionWs = sessionWorkspaceDir(sid) ?: error(context.getString(R.string.git_session_workspace_unavailable))
+            val parsed = GitRemoteUrlParser.parse(url)
+            val suggested = parsed?.repoName?.takeIf { it.isNotBlank() } ?: "repo"
+            val bound = _state.value.sessionRepoPath?.takeIf { it.isNotBlank() }
+            val target = when {
+                bound == null -> if (repository.isDirectoryEmpty(sessionWs, wsRoot)) sessionWs else uniquePath(sessionWs, suggested, wsRoot)
+                !repository.isGitRepo(bound) && bound == sessionWs -> if (repository.isDirectoryEmpty(sessionWs, wsRoot)) sessionWs else uniquePath(sessionWs, suggested, wsRoot)
+                !repository.isGitRepo(bound) -> bound
+                else -> uniquePath(sessionWs, suggested, wsRoot)
+            }
+            repository.cloneInto(url, target, wsRoot.ifBlank { sessionWs })
+            repository.setSessionRepoPath(target)
+            bindSession(sid, target, owned = target.startsWith(sessionWs.trimEnd('/')))
+            target
+        }
+    }
+
+    private suspend fun uniquePath(baseDir: String, name: String, commandBase: String): String {
+        val root = baseDir.trimEnd('/')
+        val cleanName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_', '.', '-').ifBlank { "repo" }
+        var candidate = "$root/$cleanName"
+        var suffix = 2
+        while (repository.pathExists(candidate, commandBase.ifBlank { root })) {
+            candidate = "$root/$cleanName-$suffix"
+            suffix++
+        }
+        return candidate
+    }
+
+    private suspend fun bindSession(sessionId: String, path: String, owned: Boolean) {
+        sessionUseCase.updateRepoBinding(sessionId, path, ownedBySession = owned)
+        _state.update { it.copy(sessionId = sessionId, sessionRepoPath = path, currentRepo = path, notARepo = false) }
+        repository.setSessionRepoPath(path)
+    }
+
+    /** 执行写操作后完整刷新（包括远程、平台、共享仓库状态）。 */
+    private fun runAndRefresh(@StringRes nameRes: Int, action: suspend () -> Any?) {
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true, toast = null) }
+        viewModelScope.launch {
+            val name = context.getString(nameRes)
+            val msg = try {
+                action()
+                context.getString(R.string.git_toast_action_success, name)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                FileLogger.e(TAG, "${name}失败", e)
+                val reason = (e as? GitCommandFailureException)?.output ?: e.message
+                context.getString(R.string.git_toast_action_failed, name, GitErrorMessage.friendly(context, reason ?: ""))
+            }
+            _state.update { it.copy(busy = false, toast = msg) }
+            refresh()
+        }
+    }
+
     fun pull() {
         if (!_state.value.hasRemote) {
             _state.update { it.copy(toast = context.getString(R.string.git_toast_no_remote_pull)) }
@@ -430,27 +700,122 @@ class GitViewModel @Inject constructor(
         }
         runAction(R.string.git_pull, { repository.pull() })
     }
+
     fun push(onPromptRenameMaster: () -> Unit = {}) {
-        if (!_state.value.hasRemote) {
+        val remotes = _state.value.remotes
+        if (!_state.value.hasRemote || remotes.isEmpty()) {
             _state.update { it.copy(toast = context.getString(R.string.git_toast_no_remote_push)) }
             return
         }
-        viewModelScope.launch {
-            if (repository.isFirstPushOfMaster()) {
-                onPromptRenameMaster()
-            } else {
-                runAction(R.string.git_push, { repository.push() })
+        if (remotes.size > 1) {
+            _state.update { it.copy(pushRemotePickerVisible = true) }
+            this.pendingPushPrompt = onPromptRenameMaster
+            return
+        }
+        pushToRemote(remotes.first().name, onPromptRenameMaster)
+    }
+
+    private var pendingPushPrompt: (() -> Unit)? = null
+    private var pendingPushRemote: String? = null
+
+    fun hidePushRemotePicker() = _state.update { it.copy(pushRemotePickerVisible = false) }
+
+    fun choosePushRemote(name: String) {
+        _state.update { it.copy(pushRemotePickerVisible = false) }
+        pushToRemote(name, pendingPushPrompt ?: {})
+    }
+
+    private fun pushToRemote(remote: String, onPromptRenameMaster: () -> Unit) {
+        pendingPushRemote = remote
+        val remoteUrl = _state.value.remotes.firstOrNull { it.name == remote }?.url.orEmpty()
+        maybePickCredential(remoteUrl) {
+            viewModelScope.launch {
+                if (repository.isFirstPushOfMaster()) {
+                    onPromptRenameMaster()
+                } else {
+                    runAction(R.string.git_push, { repository.push(remote) })
+                }
             }
+        }
+    }
+
+    private var pendingCredentialAction: (() -> Unit)? = null
+
+    /** 按远程地址匹配平台凭证；匹配到多个时弹窗让用户选，选定后设为该主机默认并继续原操作。 */
+    private fun maybePickCredential(url: String, onProceed: () -> Unit) {
+        if (url.isBlank()) {
+            onProceed()
+            return
+        }
+        viewModelScope.launch {
+            val candidates = runCatching { credentialRepository.findForRemote(url) }.getOrDefault(emptyList())
+            if (candidates.size > 1) {
+                pendingCredentialAction = onProceed
+                val host = GitRemoteUrlParser.parse(url)?.host ?: url
+                _state.update {
+                    it.copy(
+                        accountPickerVisible = true,
+                        accountPickerCandidates = candidates,
+                        accountPickerHost = host
+                    )
+                }
+            } else {
+                candidates.firstOrNull()?.let { cred ->
+                    runCatching { credentialRepository.setDefault(cred.id) }
+                }
+                onProceed()
+            }
+        }
+    }
+
+    fun hideAccountPicker() {
+        pendingCredentialAction = null
+        _state.update {
+            it.copy(accountPickerVisible = false, accountPickerCandidates = emptyList(), accountPickerHost = "")
+        }
+    }
+
+    fun chooseAccount(credentialId: String) {
+        _state.update { it.copy(accountPickerVisible = false, accountPickerCandidates = emptyList(), accountPickerHost = "") }
+        viewModelScope.launch {
+            runCatching { credentialRepository.setDefault(credentialId) }
+            val action = pendingCredentialAction
+            pendingCredentialAction = null
+            action?.invoke()
         }
     }
 
     /** 用户在首次推送 master 时选择重命名为 main 并推送。 */
     fun pushRenameMasterToMain() =
-        runAction(R.string.git_push, { repository.renameMasterToMainAndPush() })
+        runAction(R.string.git_push, { repository.renameMasterToMainAndPush(pendingPushRemote) })
 
     /** 用户在首次推送 master 时选择保留 master 直接推送。 */
     fun pushDirectly() =
-        runAction(R.string.git_push, { repository.push() })
+        runAction(R.string.git_push, { repository.push(pendingPushRemote) })
+
+    // ---------- 远程与平台 ----------
+
+    fun showRemoteEditor(remote: GitRemoteInfo? = null) =
+        _state.update { it.copy(remoteEditorVisible = true, editingRemote = remote) }
+
+    fun hideRemoteEditor() = _state.update { it.copy(remoteEditorVisible = false, editingRemote = null) }
+
+    fun saveRemote(name: String, url: String) {
+        val cleanName = name.trim().ifBlank { "origin" }
+        if (url.isBlank()) return
+        _state.update { it.copy(remoteEditorVisible = false, editingRemote = null) }
+        runAndRefresh(R.string.git_remote_edit) {
+            repository.setRemote(cleanName, url.trim())
+        }
+    }
+
+    fun deleteRemote(name: String) {
+        if (name.isBlank()) return
+        runAndRefresh(R.string.git_remote_edit) { repository.removeRemote(name) }
+    }
+
+    /** 推送时按远程地址匹配平台，选择对应凭证（匹配不到时用默认行为，不串用其他平台令牌）。 */
+    fun remoteForName(name: String): GitRemoteInfo? = _state.value.remotes.firstOrNull { it.name == name }
 
     /**
      * 打开某条提交的详情弹层。若文件清单尚未加载则懒加载（不置 [GitUiState.busy]，
@@ -522,7 +887,8 @@ class GitViewModel @Inject constructor(
                 if (repository.isRepo()) {
                     val snap = loadSnapshot(includeIdentity = false)
                     val commits = snap.graph.toGitCommits()
-                    _state.update { it.copy(checkoutLoading = null, status = snap.status, commits = commits, graph = snap.graph, hasRemote = snap.hasRemote, notARepo = false, toast = msg) }
+                    val branch = repository.currentBranch()
+                    _state.update { it.copy(checkoutLoading = null, status = snap.status, commits = commits, graph = snap.graph, hasRemote = snap.hasRemote, notARepo = false, toast = msg, currentBranch = branch) }
                     // 切换分支后分支列表可能变化，若已加载过则刷新。
                     refreshBranchesIfLoaded()
                 } else {

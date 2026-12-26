@@ -1,6 +1,7 @@
 package com.hulicode.feature.git.domain
 
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.shellQuote
 import com.hulicode.feature.execution.domain.CommandEngine
 import com.hulicode.feature.git.domain.model.GitBranch
 import com.hulicode.feature.git.domain.model.GitCommit
@@ -144,11 +145,12 @@ class GitRepository @Inject constructor(
 
     private suspend fun gitCheckedWithTimeout(
         timeoutMs: Long,
-        vararg args: String
+        vararg args: String,
+        cwdOverride: String? = null
     ): String {
         // 用不限幅执行：diff 内容/文件内容可能远超 AI 工具链路的 4 万字符限幅，
         // 截断占位符会混入 diff 数据流被 UI 渲染成伪 diff 行。
-        val result = engine.runCommandSyncUnbounded(buildGitCommand(args), repoCwd(), timeoutMs)
+        val result = engine.runCommandSyncUnbounded(buildGitCommand(args), cwdOverride ?: repoCwd(), timeoutMs)
         if (result.outputTruncated) throw GitOutputTooLargeException()
         if (result.exitCode == 0) return result.output
         throw GitCommandFailureException(result.output.ifBlank { "git 退出码 ${result.exitCode}" })
@@ -173,6 +175,118 @@ class GitRepository @Inject constructor(
             .getOrElse { false }
     }
 
+    /** 在当前执行环境创建目录（mkdir -p）；远程 SSH 会话据此创建会话仓库目录。 */
+    suspend fun ensureDirectory(path: String) {
+        val base = workspaceRepository.currentPath()
+        engine.runCommandSyncUnbounded("mkdir -p ${shellQuote(path)}", base)
+    }
+
+    /** 执行一条自定义目录下的只读 git 命令（仓库探测用）。 */
+    suspend fun runGitRead(cwd: String, vararg args: String): String {
+        val cmd = buildGitCommand(args)
+        return runCatching { engine.runCommandSyncUnbounded(cmd, cwd).output }.getOrDefault("")
+    }
+
+    /** 在指定目录克隆仓库：目标目录存在且为空时克隆到 `.`，否则作为新目录名。 */
+    suspend fun cloneInto(url: String, targetDir: String, baseDir: String): String {
+        val target = targetDir.trimEnd('/')
+        val exists = engine.runCommandSyncWithExit("test -e ${shellQuote(target)}", baseDir).exitCode == 0
+        val empty = exists && engine.runCommandSyncWithExit(
+            "test -z \"\$(ls -A ${shellQuote(target)} 2>/dev/null)\"",
+            baseDir
+        ).exitCode == 0
+        return if (empty) {
+            gitCheckedWithTimeout(600_000L, "clone", url.trim(), ".", cwdOverride = target)
+        } else {
+            val parent = target.substringBeforeLast('/', missingDelimiterValue = "")
+            if (parent.isNotBlank()) ensureDirectory(parent)
+            gitCheckedWithTimeout(600_000L, "clone", url.trim(), target.ifBlank { "." }, cwdOverride = baseDir)
+        }
+    }
+
+    /** 列出全部远程名称。 */
+    suspend fun remoteNames(): List<String> =
+        git("remote").lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+
+    /** 列出全部远程（name + url），解析失败的行跳过。 */
+    suspend fun listRemotes(): List<Pair<String, String>> {
+        val raw = git("remote", "-v")
+        val result = LinkedHashMap<String, String>()
+        raw.lineSequence().forEach { line ->
+            val trimmed = line.removeSuffix("\r").trim()
+            if (trimmed.isBlank()) return@forEach
+            val parts = trimmed.split(Regex("\\s+"))
+            if (parts.size >= 2 && parts[0] !in result) result[parts[0]] = parts[1]
+        }
+        return result.map { it.key to it.value }
+    }
+
+    /** 扫描 [root] 下深度受限的 git 仓库根目录（供空状态选择已有仓库）。 */
+    suspend fun scanRepos(root: String, maxDepth: Int = 3): List<String> {
+        val clean = root.trimEnd('/')
+        if (clean.isBlank()) return emptyList()
+        val cmd = "find ${shellQuote(clean)} -maxdepth $maxDepth -name .git -type d 2>/dev/null"
+        val out = runCatching { engine.runCommandSyncUnbounded(cmd, clean, 20_000).output }.getOrDefault("")
+        return out.lineSequence()
+            .map { it.trim().removeSuffix("\r").removeSuffix("/.git") }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+            .toList()
+    }
+
+    /** 列出指定目录的一层直接子目录（仓库选择弹窗）。 */
+    fun listSubdirectoriesAt(root: String): List<String> {
+        if (executionModeHolder.capabilities().isRemoteEnvironment) return emptyList()
+        return runCatching {
+            java.io.File(root).listFiles { f -> f.isDirectory }
+                ?.sortedBy { it.name }
+                ?.map { it.absolutePath }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+    }
+
+    /** 路径是否存在（目录或文件）。 */
+    suspend fun pathExists(path: String, base: String): Boolean =
+        engine.runCommandSyncWithExit("test -e ${shellQuote(path.trimEnd('/'))}", base).exitCode == 0
+
+    /** 目录是否存在且为空。 */
+    suspend fun isDirectoryEmpty(path: String, base: String): Boolean {
+        val clean = path.trimEnd('/')
+        val exists = engine.runCommandSyncWithExit("test -d ${shellQuote(clean)}", base).exitCode == 0
+        if (!exists) return false
+        return engine.runCommandSyncWithExit(
+            "test -z \"\$(ls -A ${shellQuote(clean)} 2>/dev/null)\"",
+            base
+        ).exitCode == 0
+    }
+
+    /** 设置远程地址：已存在则 set-url，不存在则 add。 */
+    suspend fun setRemote(name: String, url: String): String {
+        val cleanName = name.trim().ifBlank { "origin" }
+        val exists = remoteNames().contains(cleanName)
+        return if (exists) {
+            if (url.isBlank()) gitChecked("remote", "remove", cleanName)
+            else gitChecked("remote", "set-url", cleanName, url.trim())
+        } else {
+            if (url.isBlank()) throw GitCommandFailureException("远程地址不能为空")
+            gitChecked("remote", "add", cleanName, url.trim())
+        }
+    }
+
+    /** 删除远程。 */
+    suspend fun removeRemote(name: String): String = gitChecked("remote", "remove", name.trim())
+
+    /** 读取指定远程的 URL；remote 缺省 origin。 */
+    suspend fun getRemoteUrl(remote: String = "origin"): String =
+        runCatching { git("config", "--get", "remote.${remote.trim()}.url").trim() }
+            .getOrDefault("").removeSuffix("\r")
+
+    /** 当前分支名；detached HEAD 或失败返回空串。 */
+    suspend fun currentBranch(): String =
+        runCatching { git("rev-parse", "--abbrev-ref", "HEAD").trim() }
+            .getOrDefault("").removeSuffix("\r").takeIf { it != "HEAD" && !it.startsWith("fatal") }.orEmpty()
+
     /** 容器是否就绪可执行 git 命令；未就绪时返回引导文案（供 Git 页在刷新前提示用户去终端页初始化）。 */
     fun notReadyHint(): String? = engine.notReadyHint()
 
@@ -187,6 +301,18 @@ class GitRepository @Inject constructor(
             .getOrElse {
                 val out = gitChecked("init")
                 runCatching { git("symbolic-ref", "HEAD", "refs/heads/main") }
+                out
+            }
+    }
+
+    /** 在指定目录初始化 git 仓库（默认分支 main，旧版 git 降级为 init 后指向 main）。 */
+    suspend fun initRepoAt(path: String): String {
+        return runCatching { gitCheckedWithTimeout(CommandEngine.DEFAULT_TIMEOUT_MS, "init", "-b", "main", cwdOverride = path) }
+            .getOrElse {
+                val out = gitCheckedWithTimeout(CommandEngine.DEFAULT_TIMEOUT_MS, "init", cwdOverride = path)
+                runCatching {
+                    gitCheckedWithTimeout(CommandEngine.DEFAULT_TIMEOUT_MS, "symbolic-ref", "HEAD", "refs/heads/main", cwdOverride = path)
+                }
                 out
             }
     }
@@ -517,17 +643,27 @@ class GitRepository @Inject constructor(
      * remote 取 `git remote` 首个（多 remote 默认第一；无 remote 已被上层 hasRemote 门控挡掉）；
      * 分支取 `git rev-parse --abbrev-ref HEAD`。凭据仍由容器 credential.helper 链兜底注入。
      */
-    suspend fun push(): String {
+    suspend fun push(remote: String? = null): String {
+        if (!remote.isNullOrBlank()) {
+            val branch = git("rev-parse", "--abbrev-ref", "HEAD").removeSuffix("\r").trim()
+                .takeIf { it.isNotBlank() && it != "HEAD" }
+                ?: throw GitCommandFailureException("无法确定当前分支（处于 detached HEAD）")
+            val hasUpstream = runCatching {
+                git("config", "--get", "branch.${branch.trim()}.remote").trim()
+            }.getOrDefault("").isNotBlank()
+            return if (hasUpstream) gitChecked("push", remote.trim())
+            else gitChecked("push", "--set-upstream", remote.trim(), branch)
+        }
         val hasUpstream = runCatching { git("rev-parse", "--abbrev-ref", "@{upstream}").trim() }
             .getOrDefault("")
             .takeIf { it.isNotBlank() && it != "HEAD" && !it.startsWith("fatal") } != null
         if (hasUpstream) return gitChecked("push")
-        val remote = git("remote").split('\n').firstOrNull { it.removeSuffix("\r").isNotBlank() }?.removeSuffix("\r")?.trim()
+        val remoteName = git("remote").split('\n').firstOrNull { it.removeSuffix("\r").isNotBlank() }?.removeSuffix("\r")?.trim()
             ?: throw GitCommandFailureException("未配置远程仓库")
         val branch = git("rev-parse", "--abbrev-ref", "HEAD").removeSuffix("\r").trim()
             .takeIf { it.isNotBlank() && it != "HEAD" }
             ?: throw GitCommandFailureException("无法确定当前分支（处于 detached HEAD）")
-        return gitChecked("push", "--set-upstream", remote, branch)
+        return gitChecked("push", "--set-upstream", remoteName, branch)
     }
 
     /**
@@ -544,9 +680,9 @@ class GitRepository @Inject constructor(
     }
 
     /** 将当前 master 分支重命名为 main 并执行首次推送。 */
-    suspend fun renameMasterToMainAndPush(): String {
+    suspend fun renameMasterToMainAndPush(remote: String? = null): String {
         renameBranch("master", "main")
-        return push()
+        return push(remote)
     }
 
     /** 本地标签列表，按创建时间倒序（最新在前）。 */
@@ -726,10 +862,35 @@ class GitRepository @Inject constructor(
      * 空值跳过对应项不动现有配置。由 UI 在用户保存身份时显式调用。
      */
     suspend fun setUserIdentity(name: String, email: String) {
-        val scope = if (hasLocalConfig("user.name") || hasLocalConfig("user.email")) "--local" else "--global"
+        setUserIdentity(name, email, local = null)
+    }
+
+    /** @param local true 写项目级 / false 写全局 / null 自动（已有本地配置写本地，否则写全局）。 */
+    suspend fun setUserIdentity(name: String, email: String, local: Boolean?) {
+        val scope = when (local) {
+            true -> "--local"
+            false -> "--global"
+            null -> if (hasLocalConfig("user.name") || hasLocalConfig("user.email")) "--local" else "--global"
+        }
         if (name.isNotBlank()) gitChecked("config", scope, "user.name", name)
         if (email.isNotBlank()) gitChecked("config", scope, "user.email", email)
     }
+
+    /** 项目级 user.name（未配置返回空串）。 */
+    suspend fun getLocalUserName(): String =
+        runCatching { git("config", "--local", "--get", "user.name").trim() }.getOrDefault("").removeSuffix("\r")
+
+    /** 项目级 user.email（未配置返回空串）。 */
+    suspend fun getLocalUserEmail(): String =
+        runCatching { git("config", "--local", "--get", "user.email").trim() }.getOrDefault("").removeSuffix("\r")
+
+    /** 全局 user.name（未配置返回空串）。 */
+    suspend fun getGlobalUserName(): String =
+        runCatching { git("config", "--global", "--get", "user.name").trim() }.getOrDefault("").removeSuffix("\r")
+
+    /** 全局 user.email（未配置返回空串）。 */
+    suspend fun getGlobalUserEmail(): String =
+        runCatching { git("config", "--global", "--get", "user.email").trim() }.getOrDefault("").removeSuffix("\r")
 
     /** 当前工作区是否有项目级（`--local`）配置值。非 git 仓库或无值时返回 false。 */
     private suspend fun hasLocalConfig(key: String): Boolean =

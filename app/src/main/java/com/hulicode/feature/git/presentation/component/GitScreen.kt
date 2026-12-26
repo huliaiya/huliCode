@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,6 +74,11 @@ import com.hulicode.core.ui.dialogTextFieldColors
 import com.hulicode.core.ui.FloatingTabBar
 import com.hulicode.core.ui.FloatingTabItem
 import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.core.ui.GitPlatformIcon
+import com.hulicode.core.ui.openUrl
+import com.hulicode.feature.git.domain.model.GitPlatform
+import com.hulicode.feature.git.domain.model.GitRemoteInfo
+import com.hulicode.feature.git.domain.model.GitRemoteUrlParser
 import com.hulicode.feature.git.domain.model.GitStatus
 import com.hulicode.feature.git.domain.model.GitTab
 import com.hulicode.feature.git.presentation.GitViewModel
@@ -85,7 +91,9 @@ import compose.icons.feathericons.Folder
 import compose.icons.feathericons.GitBranch
 import compose.icons.feathericons.GitCommit
 import compose.icons.feathericons.Key
+import compose.icons.feathericons.Link
 import compose.icons.feathericons.RefreshCw
+import compose.icons.feathericons.Trash2
 import compose.icons.feathericons.X
 import compose.icons.feathericons.Zap
 import kotlinx.coroutines.launch
@@ -116,6 +124,8 @@ fun GitScreen(
     var showCommitDialog by remember { mutableStateOf(false) }
     var showPullConfirm by remember { mutableStateOf(false) }
     var showMasterRenameConfirm by remember { mutableStateOf(false) }
+    var showRepoMenu by remember { mutableStateOf(false) }
+    var showRemotesSheet by remember { mutableStateOf(false) }
 
     // 三个 tab 的滚动状态统一提升到页面层，聚合出「是否正在滚动」用于底部 tab 栏滚动弱化。
     val statusListState = rememberLazyListState()
@@ -153,11 +163,20 @@ fun GitScreen(
                         val currentRepo = state.currentRepo
                         if (currentRepo != null) {
                             Row(
-                                modifier = Modifier.clickable { viewModel.showRepoPicker() },
+                                modifier = Modifier.clickable { showRepoMenu = true },
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val platform = state.platform
+                                if (platform != null) {
+                                    GitPlatformIcon(
+                                        platformId = platform.platform.id,
+                                        boxSize = 16,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                }
                                 Text(
-                                    text = repoDisplayName(currentRepo),
+                                    text = if (platform != null) "${repoDisplayName(currentRepo)} · ${platform.platform.displayName}" else repoDisplayName(currentRepo),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -188,6 +207,9 @@ fun GitScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showRemotesSheet = true }, enabled = !state.notARepo) {
+                        Icon(FeatherIcons.Link, contentDescription = stringResource(R.string.git_remotes_title))
+                    }
                     IconButton(onClick = onNavigateToCredentials) {
                         Icon(FeatherIcons.Key, contentDescription = stringResource(R.string.git_credentials_and_identity))
                     }
@@ -207,14 +229,23 @@ fun GitScreen(
                 }
                 state.notARepo -> NotARepoState(
                     busy = state.busy,
+                    sessionId = state.sessionId,
+                    sessionWorkspaceRoot = state.sessionWorkspaceRoot,
                     onInit = viewModel::initRepo,
                     onClone = viewModel::cloneRepo,
                     onPickExisting = viewModel::showRepoPicker
                 )
-                else -> HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxSize()
-                ) { page ->
+                else -> Column(modifier = Modifier.fillMaxSize()) {
+                    RepoInfoBanner(
+                        platform = state.platform,
+                        currentBranch = state.currentBranch,
+                        sharedRepoCount = state.sharedRepoCount,
+                        onOpenUrl = { url -> openUrl(context, url) }
+                    )
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize()
+                    ) { page ->
                     when (GitTab.entries[page]) {
                         GitTab.STATUS -> StatusTab(
                             status = state.status,
@@ -287,9 +318,12 @@ fun GitScreen(
                             onLoadMore = viewModel::loadMoreCommits,
                             onCreateBranchAtCommit = { name, hash -> viewModel.createBranch(name, hash, false) },
                             onCreateTagAtCommit = { name, hash -> viewModel.createTag(name, hash) },
-                            onResetToCommit = { hash, mode -> viewModel.resetToCommit(hash, mode) }
+                            onResetToCommit = { hash, mode -> viewModel.resetToCommit(hash, mode) },
+                            commitWebUrl = { hash -> state.platform?.commitUrl(hash) },
+                            onOpenUrl = { url -> openUrl(context, url) }
                         )
                     }
+                }
                 }
             }
         }
@@ -316,10 +350,133 @@ fun GitScreen(
         RepoPickerSheet(
             workspaceRoot = state.workspaceRoot,
             subdirs = state.subdirs,
-            repos = state.repos,
+            repos = state.pickerCandidates,
+            scanning = state.pickerScanning,
             currentRepo = state.currentRepo,
             onSelect = viewModel::switchRepo,
             onDismiss = viewModel::hideRepoPicker
+        )
+    }
+
+    if (showRepoMenu) {
+        RepoMenuSheet(
+            state = state,
+            onDismiss = { showRepoMenu = false },
+            onChangeRepo = {
+                showRepoMenu = false
+                viewModel.showRepoPicker()
+            },
+            onManageRemotes = {
+                showRepoMenu = false
+                showRemotesSheet = true
+            },
+            onUnbind = {
+                showRepoMenu = false
+                viewModel.requestUnbind()
+            }
+        )
+    }
+
+    if (state.showUnbindConfirm) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissUnbind,
+            title = { Text(stringResource(R.string.git_unbind_confirm_title)) },
+            text = { Text(stringResource(R.string.git_unbind_confirm_desc, state.sessionRepoPath.orEmpty())) },
+            confirmButton = {
+                TextButton(onClick = { viewModel.confirmUnbind() }) {
+                    Text(stringResource(R.string.git_unbind), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissUnbind) { Text(stringResource(R.string.common_cancel)) }
+            }
+        )
+    }
+
+    if (showRemotesSheet) {
+        RemotesSheet(
+            remotes = state.remotes,
+            onAdd = {
+                showRemotesSheet = false
+                viewModel.showRemoteEditor(null)
+            },
+            onEdit = { remote ->
+                showRemotesSheet = false
+                viewModel.showRemoteEditor(remote)
+            },
+            onDelete = { remote -> viewModel.deleteRemote(remote.name) },
+            onDismiss = { showRemotesSheet = false }
+        )
+    }
+
+    if (state.remoteEditorVisible) {
+        RemoteEditorDialog(
+            initial = state.editingRemote,
+            existingNames = state.remotes.map { it.name },
+            onDismiss = viewModel::hideRemoteEditor,
+            onSave = { name, url -> viewModel.saveRemote(name, url) }
+        )
+    }
+
+    if (state.pushRemotePickerVisible) {
+        AlertDialog(
+            onDismissRequest = viewModel::hidePushRemotePicker,
+            title = { Text(stringResource(R.string.git_push_choose_remote)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                    state.remotes.forEach { remote ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable { viewModel.choosePushRemote(remote.name) }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            GitPlatformIcon(platformId = remote.platform.id, boxSize = 28, modifier = Modifier.size(28.dp))
+                            Spacer(Modifier.width(Spacing.sm))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(remote.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(remote.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = viewModel::hidePushRemotePicker) { Text(stringResource(R.string.common_cancel)) }
+            }
+        )
+    }
+
+    if (state.accountPickerVisible) {
+        AlertDialog(
+            onDismissRequest = viewModel::hideAccountPicker,
+            title = { Text(stringResource(R.string.credential_platform_match_pick, state.accountPickerHost)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                    state.accountPickerCandidates.forEach { cred ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable { viewModel.chooseAccount(cred.id) }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            GitPlatformIcon(platformId = cred.platformId, boxSize = 28, modifier = Modifier.size(28.dp))
+                            Spacer(Modifier.width(Spacing.sm))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(cred.username, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = cred.host + (if (cred.token.isNotBlank()) " · ${cred.maskedToken}" else ""),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = viewModel::hideAccountPicker) { Text(stringResource(R.string.common_cancel)) }
+            }
         )
     }
 
@@ -457,6 +614,8 @@ internal fun EmptyState(text: String) {
 @Composable
 private fun NotARepoState(
     busy: Boolean,
+    sessionId: String?,
+    sessionWorkspaceRoot: String,
     onInit: () -> Unit,
     onClone: (String) -> Unit,
     onPickExisting: () -> Unit
@@ -470,20 +629,23 @@ private fun NotARepoState(
             modifier = Modifier.padding(horizontal = Spacing.lg)
         ) {
             Text(
-                stringResource(R.string.git_not_a_repo),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                stringResource(R.string.git_empty_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                stringResource(R.string.git_init_desc_primary),
+                stringResource(R.string.git_empty_hint),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Text(
-                stringResource(R.string.git_init_desc_secondary),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (sessionWorkspaceRoot.isNotBlank()) {
+                Text(
+                    text = sessionWorkspaceRoot,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             if (busy) {
                 Spacer(Modifier.height(Spacing.sm))
                 CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
@@ -497,18 +659,18 @@ private fun NotARepoState(
                     horizontalArrangement = Arrangement.spacedBy(Spacing.md),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilledTonalButton(onClick = onInit) {
+                    FilledTonalButton(onClick = onInit, enabled = !sessionId.isNullOrBlank()) {
                         Icon(FeatherIcons.GitBranch, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(Spacing.xs))
                         Text(stringResource(R.string.git_init_repo))
                     }
-                    FilledTonalButton(onClick = { showCloneDialog = true }) {
+                    FilledTonalButton(onClick = { showCloneDialog = true }, enabled = !sessionId.isNullOrBlank()) {
                         Icon(FeatherIcons.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(Spacing.xs))
                         Text(stringResource(R.string.git_clone_repo))
                     }
                 }
-                OutlinedButton(onClick = onPickExisting) {
+                OutlinedButton(onClick = onPickExisting, enabled = !sessionId.isNullOrBlank()) {
                     Icon(FeatherIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(Spacing.xs))
                     Text(stringResource(R.string.git_pick_existing_repo))
@@ -519,6 +681,7 @@ private fun NotARepoState(
 
     if (showCloneDialog) {
         CloneRepoDialog(
+            targetHint = sessionWorkspaceRoot,
             onDismiss = { showCloneDialog = false },
             onConfirm = { url ->
                 showCloneDialog = false
@@ -549,12 +712,13 @@ private fun RepoPickerSheet(
     workspaceRoot: String,
     subdirs: List<String>,
     repos: List<String>,
+    scanning: Boolean,
     currentRepo: String?,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val entries = remember(workspaceRoot, subdirs) {
-        (if (workspaceRoot.isNotBlank()) listOf(workspaceRoot) else emptyList()) + subdirs
+    val entries = remember(workspaceRoot, repos, subdirs) {
+        (repos + subdirs).distinct().ifEmpty { listOfNotNull(workspaceRoot.takeIf { it.isNotBlank() }) }
     }
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -572,16 +736,29 @@ private fun RepoPickerSheet(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.fillMaxWidth().padding(bottom = Spacing.md)
             )
-            if (entries.isEmpty()) {
+            if (scanning) {
+                Row(
+                    modifier = Modifier.padding(vertical = Spacing.md),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = stringResource(R.string.git_pick_existing_scanning),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else if (entries.isEmpty()) {
                 Text(
-                    text = stringResource(R.string.git_pick_repo_empty),
+                    text = stringResource(R.string.git_pick_existing_empty),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = Spacing.md)
                 )
             } else {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 320.dp),
+                    modifier = Modifier.heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(Spacing.xs)
                 ) {
                     items(entries, key = { it }) { path ->
@@ -647,10 +824,12 @@ private fun RepoPickerRow(
 
 @Composable
 private fun CloneRepoDialog(
+    targetHint: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
     var url by remember { mutableStateOf("") }
+    val parsed = remember(url) { GitRemoteUrlParser.parse(url) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -664,19 +843,46 @@ private fun CloneRepoDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                 Text(
-                    text = stringResource(R.string.git_clone_desc),
+                    text = stringResource(R.string.git_clone_desc_session),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Text(
+                    text = stringResource(R.string.git_clone_platform_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (targetHint.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.git_clone_target_hint, targetHint),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 AppTextField(
                     value = url,
                     onValueChange = { url = it },
                     label = stringResource(R.string.git_clone_url_label),
-                    placeholder = stringResource(R.string.git_clone_url_hint),
+                    placeholder = "https://gitee.com/owner/repo.git",
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     colors = dialogTextFieldColors()
                 )
+                if (parsed != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                        GitPlatformIcon(platformId = parsed.platform.id, boxSize = 24, modifier = Modifier.size(24.dp))
+                        Text(
+                            text = if (parsed.platform == GitPlatform.GENERIC) {
+                                stringResource(R.string.git_remote_detected_generic, parsed.host)
+                            } else {
+                                stringResource(R.string.git_remote_detected, parsed.platform.displayName, "${parsed.owner}/${parsed.repoName}")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -860,5 +1066,376 @@ private fun CommitDialog(
             ) { Text(stringResource(R.string.git_action_commit)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
+    )
+}
+
+@Composable
+private fun RepoInfoBanner(
+    platform: com.hulicode.feature.git.domain.model.GitRemoteRef?,
+    currentBranch: String,
+    sharedRepoCount: Int,
+    onOpenUrl: (String) -> Unit
+) {
+    if (platform == null && sharedRepoCount <= 0) return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+    ) {
+        if (sharedRepoCount > 0) {
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(Radius.md),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = stringResource(R.string.git_shared_repo_warning, sharedRepoCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.padding(horizontal = Spacing.sm, vertical = 6.dp)
+                )
+            }
+        }
+        if (platform != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+            ) {
+                GitPlatformIcon(platformId = platform.platform.id, boxSize = 22, modifier = Modifier.size(22.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = platform.platform.displayName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "${platform.owner}/${platform.repoName}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                TextButton(onClick = { onOpenUrl(platform.repositoryUrl) }) {
+                    Text(stringResource(R.string.git_open_in_browser), style = MaterialTheme.typography.labelSmall)
+                }
+                val branchUrl = platform.branchUrl(currentBranch)
+                if (branchUrl != null && currentBranch.isNotBlank()) {
+                    TextButton(onClick = { onOpenUrl(branchUrl) }) {
+                        Text(stringResource(R.string.git_open_branch_in_browser), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                val mrUrl = platform.mergeRequestUrl(currentBranch, platform.platform.defaultBranch)
+                if (mrUrl != null && currentBranch.isNotBlank() && currentBranch != platform.platform.defaultBranch) {
+                    TextButton(onClick = { onOpenUrl(mrUrl) }) {
+                        Text(stringResource(R.string.git_create_merge_request), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RepoMenuSheet(
+    state: GitViewModel.GitUiState,
+    onDismiss: () -> Unit,
+    onChangeRepo: () -> Unit,
+    onManageRemotes: () -> Unit,
+    onUnbind: () -> Unit
+) {
+    AdaptiveModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.lg)
+                .padding(bottom = Spacing.xl),
+            verticalArrangement = Arrangement.spacedBy(Spacing.md)
+        ) {
+            Text(
+                text = state.currentRepo.orEmpty().substringAfterLast('/').ifBlank { stringResource(R.string.git_repo_selector_title) },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = state.currentRepo.orEmpty(),
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val remote = state.remotes.firstOrNull { it.name == "origin" } ?: state.remotes.firstOrNull()
+            if (remote != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    GitPlatformIcon(platformId = remote.platform.id, boxSize = 24, modifier = Modifier.size(24.dp))
+                    Text(
+                        text = "${remote.platformName} · ${remote.url}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (state.sharedRepoCount > 0) {
+                Text(
+                    text = stringResource(R.string.git_shared_repo_warning, state.sharedRepoCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
+            Surface(color = MaterialTheme.semanticColors.mutedSurface, shape = RoundedCornerShape(Radius.md)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = stringResource(R.string.git_change_repo),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.fillMaxWidth().clickable(onClick = onChangeRepo).padding(Spacing.md)
+                    )
+                    Text(
+                        text = stringResource(R.string.git_remotes_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.fillMaxWidth().clickable(onClick = onManageRemotes).padding(Spacing.md)
+                    )
+                    Text(
+                        text = stringResource(R.string.git_unbind),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.fillMaxWidth().clickable(onClick = onUnbind).padding(Spacing.md)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RemotesSheet(
+    remotes: List<GitRemoteInfo>,
+    onAdd: () -> Unit,
+    onEdit: (GitRemoteInfo) -> Unit,
+    onDelete: (GitRemoteInfo) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AdaptiveModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.lg)
+                .padding(bottom = Spacing.xl),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
+            Text(
+                text = stringResource(R.string.git_remotes_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (remotes.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.git_pick_repo_empty),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    items(remotes, key = { it.name }) { remote ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.sm),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            GitPlatformIcon(platformId = remote.platform.id, boxSize = 30, modifier = Modifier.size(30.dp))
+                            Spacer(Modifier.width(Spacing.sm))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(remote.name + " · " + remote.platformName, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = remote.url,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(onClick = { onEdit(remote) }) {
+                                Text(stringResource(R.string.common_edit), style = MaterialTheme.typography.labelSmall)
+                            }
+                            IconButton(onClick = { onDelete(remote) }) {
+                                Icon(FeatherIcons.Trash2, contentDescription = stringResource(R.string.common_delete))
+                            }
+                        }
+                    }
+                }
+            }
+            OutlinedButton(onClick = onAdd, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.git_remote_add))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteEditorDialog(
+    initial: GitRemoteInfo?,
+    existingNames: List<String>,
+    onDismiss: () -> Unit,
+    onSave: (name: String, url: String) -> Unit
+) {
+    val initialParsed = remember(initial) { initial?.let { GitRemoteUrlParser.parse(it.url) } }
+    var name by remember(initial) { mutableStateOf(initial?.name ?: if ("origin" !in existingNames) "origin" else "mirror") }
+    var platformId by remember(initial) { mutableStateOf(initialParsed?.platform?.id ?: "github") }
+    var host by remember(initial) { mutableStateOf(initialParsed?.host ?: "github.com") }
+    var port by remember(initial) { mutableStateOf(initialParsed?.port?.toString().orEmpty()) }
+    var owner by remember(initial) { mutableStateOf(initialParsed?.owner.orEmpty()) }
+    var repo by remember(initial) { mutableStateOf(initialParsed?.repoName.orEmpty()) }
+    var url by remember(initial) { mutableStateOf(initial?.url.orEmpty()) }
+    val parsedUrl = remember(url) { GitRemoteUrlParser.parse(url) }
+    val effectivePlatform = GitPlatform.entries.firstOrNull { it.id == platformId } ?: GitPlatform.GITHUB
+
+    fun buildUrl(): String? {
+        val p = GitPlatform.entries.firstOrNull { it.id == platformId } ?: GitPlatform.GENERIC
+        val hostValue = host.trim().ifBlank { p.defaultHost }
+        return GitRemoteUrlParser.buildHttpsUrl(p, hostValue, port.trim().toIntOrNull(), owner, repo)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(if (initial == null) R.string.git_remote_add else R.string.git_remote_edit),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+            ) {
+                AppTextField(
+                    value = url,
+                    onValueChange = { value ->
+                        url = value
+                        GitRemoteUrlParser.parse(value)?.let { ref ->
+                            platformId = ref.platform.id
+                            host = ref.host
+                            port = ref.port?.toString().orEmpty()
+                            owner = ref.owner
+                            repo = ref.repoName
+                        }
+                    },
+                    label = stringResource(R.string.git_remote_url_label),
+                    placeholder = stringResource(R.string.git_remote_url_hint),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = dialogTextFieldColors()
+                )
+                if (parsedUrl != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                        GitPlatformIcon(platformId = parsedUrl.platform.id, boxSize = 22, modifier = Modifier.size(22.dp))
+                        Text(
+                            text = if (parsedUrl.platform == GitPlatform.GENERIC) {
+                                stringResource(R.string.git_remote_detected_generic, parsedUrl.host)
+                            } else {
+                                stringResource(R.string.git_remote_detected, parsedUrl.platform.displayName, "${parsedUrl.owner}/${parsedUrl.repoName}")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(stringResource(R.string.git_remote_platform), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                ) {
+                    GitPlatform.entries.forEach { platform ->
+                        val selected = platformId == platform.id
+                        Surface(
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(Radius.pill),
+                            modifier = Modifier.clickable {
+                                platformId = platform.id
+                                if (host.isBlank() || GitPlatform.entries.any { it.defaultHost == host }) {
+                                    host = platform.defaultHost
+                                }
+                            }
+                        ) {
+                            Text(
+                                text = platform.displayName,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+                AppTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = stringResource(R.string.git_remote_name),
+                    placeholder = stringResource(R.string.git_remote_name_hint),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = dialogTextFieldColors()
+                )
+                if (effectivePlatform != GitPlatform.GENERIC) {
+                    AppTextField(
+                        value = host,
+                        onValueChange = { host = it },
+                        label = stringResource(R.string.credential_host),
+                        placeholder = effectivePlatform.defaultHost,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = dialogTextFieldColors()
+                    )
+                    AppTextField(
+                        value = port,
+                        onValueChange = { port = it.filter(Char::isDigit) },
+                        label = stringResource(R.string.git_remote_port),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = dialogTextFieldColors()
+                    )
+                }
+                AppTextField(
+                    value = owner,
+                    onValueChange = { owner = it },
+                    label = stringResource(R.string.git_remote_owner),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = dialogTextFieldColors()
+                )
+                AppTextField(
+                    value = repo,
+                    onValueChange = { repo = it },
+                    label = stringResource(R.string.git_remote_repo_name),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = dialogTextFieldColors()
+                )
+                TextButton(onClick = { buildUrl()?.let { url = it } }, enabled = owner.isNotBlank() && repo.isNotBlank()) {
+                    Text(stringResource(R.string.git_remote_build_url))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(name.trim(), url.trim()) },
+                enabled = url.isNotBlank() || (owner.isNotBlank() && repo.isNotBlank())
+            ) {
+                Text(stringResource(R.string.common_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+        }
     )
 }

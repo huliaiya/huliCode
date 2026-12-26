@@ -53,6 +53,7 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.FloatingTabBar
 import com.hulicode.core.ui.FloatingTabItem
+import com.hulicode.core.ui.GitPlatformIcon
 import com.hulicode.core.ui.SwipeToDeleteRow
 import com.hulicode.feature.credentials.domain.model.GitCredential
 import com.hulicode.feature.credentials.presentation.CredentialViewModel
@@ -69,6 +70,7 @@ import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.Github
 import compose.icons.feathericons.Key
 import compose.icons.feathericons.Plus
+import compose.icons.feathericons.RefreshCw
 import compose.icons.feathericons.User
 
 /**
@@ -108,12 +110,10 @@ fun CredentialScreen(
         }
     }
 
-    // editingCredential != null -> 编辑现有；editingCredential == null && isAddingCredential -> 新增；否则列表态。
+    // editingCredential != null -> 编辑现有；editingPlatform != null -> 新增；否则列表态。
     var editingCredential by remember { mutableStateOf<GitCredential?>(null) }
-    var isAddingCredential by remember { mutableStateOf(false) }
-    // 右上角 + 打开「添加凭据」方式选择弹层；再进入手动添加或快速登录子流程。
+    var editingPlatform by remember { mutableStateOf<com.hulicode.feature.git.domain.model.GitPlatform?>(null) }
     var showAddSheet by remember { mutableStateOf(false) }
-    var showQuickLoginSheet by remember { mutableStateOf(false) }
     val quickLoginState by viewModel.quickLogin.collectAsStateWithLifecycle()
 
     Scaffold(
@@ -155,11 +155,11 @@ fun CredentialScreen(
                             .padding(bottom = 70.dp)
                     ) {
                         GitUserIdentityCard(
-                            initialName = state.userName,
-                            initialEmail = state.userEmail,
-                            initialRepoUrl = state.repoUrl,
-                            globalHint = state.globalUserName,
-                            onSave = viewModel::saveUserIdentity
+                            state = state,
+                            onSave = { name, email, scopeLocal, repoUrl ->
+                                viewModel.saveUserIdentity(name, email, scopeLocal, repoUrl)
+                            },
+                            onFillFromCredential = {}
                         )
                         if (state.isRemote) {
                             Spacer(Modifier.height(Spacing.md))
@@ -167,7 +167,7 @@ fun CredentialScreen(
                                 SettingsRow(
                                     icon = FeatherIcons.Key,
                                     title = stringResource(R.string.credential_auto_inject_title),
-                                    subtitle = stringResource(R.string.credential_auto_inject_hint),
+                                    subtitle = stringResource(R.string.credential_auto_inject_scope_hint),
                                     trailing = {
                                         AppSwitch(
                                             checked = state.autoInjectEnabled,
@@ -205,7 +205,9 @@ fun CredentialScreen(
                                         CredentialItem(
                                             credential = cred,
                                             onEdit = { editingCredential = cred },
-                                            onDelete = { viewModel.deleteCredential(cred.id) }
+                                            onDelete = { viewModel.deleteCredential(cred.id) },
+                                            onReverify = { viewModel.reverifyCredential(cred.id) },
+                                            onSetDefault = { viewModel.setDefaultCredential(cred.id) }
                                         )
                                     }
                                 }
@@ -231,41 +233,43 @@ fun CredentialScreen(
     val editing = editingCredential
     if (editing != null) {
         CredentialEditorSheet(
+            platform = editing.platform,
             initial = editing,
-            onDismiss = { editingCredential = null },
-            onSave = { viewModel.saveCredential(it); editingCredential = null }
+            testing = state.testingCredential,
+            testResult = state.testResult,
+            onTest = viewModel::testCredential,
+            onClearTest = viewModel::clearTestResult,
+            onStartGitHubLogin = viewModel::startGitHubLogin,
+            onGenerateSshKey = viewModel::generateSshKey,
+            onDismiss = { editingCredential = null; viewModel.clearTestResult() },
+            onSave = { credential, verified -> viewModel.saveCredential(credential, verified); editingCredential = null; viewModel.clearTestResult() }
         )
     }
 
-    if (isAddingCredential) {
+    val addingPlatform = editingPlatform
+    if (addingPlatform != null) {
         CredentialEditorSheet(
+            platform = addingPlatform,
             initial = null,
-            onDismiss = { isAddingCredential = false },
-            onSave = { viewModel.saveCredential(it); isAddingCredential = false }
+            testing = state.testingCredential,
+            testResult = state.testResult,
+            onTest = viewModel::testCredential,
+            onClearTest = viewModel::clearTestResult,
+            onStartGitHubLogin = viewModel::startGitHubLogin,
+            onGenerateSshKey = viewModel::generateSshKey,
+            onDismiss = { editingPlatform = null; viewModel.clearTestResult() },
+            onSave = { credential, verified -> viewModel.saveCredential(credential, verified); editingPlatform = null; viewModel.clearTestResult() }
         )
     }
 
     if (showAddSheet) {
         CredentialAddSheet(
-            onManual = {
+            onPickPlatform = { platform ->
                 showAddSheet = false
-                isAddingCredential = true
-            },
-            onQuickLogin = {
-                showAddSheet = false
-                viewModel.startGitHubLogin()
+                viewModel.clearTestResult()
+                editingPlatform = platform
             },
             onDismiss = { showAddSheet = false }
-        )
-    }
-
-    if (showQuickLoginSheet) {
-        QuickLoginSheet(
-            onSelectGitHub = {
-                showQuickLoginSheet = false
-                viewModel.startGitHubLogin()
-            },
-            onDismiss = { showQuickLoginSheet = false }
         )
     }
 
@@ -303,7 +307,9 @@ fun CredentialScreen(
 private fun CredentialItem(
     credential: GitCredential,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onReverify: () -> Unit,
+    onSetDefault: () -> Unit
 ) {
     SwipeToDeleteRow(
         onDelete = onDelete,
@@ -313,26 +319,16 @@ private fun CredentialItem(
             modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 左侧图标方块：与容器/远程连接行一致，图标按 host 显示平台 logo（github/gitee），其余回退 Key。
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(8.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                PlatformIcon(
-                    host = credential.host,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
+            GitPlatformIcon(
+                platformId = credential.platformId,
+                boxSize = 40,
+                modifier = Modifier.size(40.dp)
+            )
             Spacer(Modifier.width(Spacing.md))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = credential.host,
+                        text = credential.host + if (credential.port != null && credential.port != 443 && credential.port != 80) ":${credential.port}" else "",
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Normal,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -341,17 +337,34 @@ private fun CredentialItem(
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     Spacer(Modifier.width(Spacing.xs))
-                    HostBadge(host = credential.host)
+                    HostBadge(platformName = credential.platform.displayName)
                 }
                 Text(
-                    text = credential.username,
+                    text = credential.username + " · " + authTypeLabel(credential) + if (credential.token.isNotBlank()) " · ${credential.maskedToken}" else "",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Text(
+                    text = verifyStatusLabel(credential),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (credential.lastVerifiedOk == false) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            // 右侧大于号：与远程连接/MCP 行一致，整行点击编辑。
+            TextButton(onClick = onSetDefault) {
+                Text(stringResource(R.string.credential_set_default), style = MaterialTheme.typography.labelSmall)
+            }
+            IconButton(onClick = onReverify) {
+                Icon(
+                    FeatherIcons.RefreshCw,
+                    contentDescription = stringResource(R.string.credential_reverify),
+                    tint = MaterialTheme.semanticColors.subtleText,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
             Icon(
                 imageVector = FeatherIcons.ChevronRight,
                 contentDescription = stringResource(R.string.common_edit),
@@ -362,27 +375,22 @@ private fun CredentialItem(
     }
 }
 
-/**
- * 平台图标：按 host 显示对应 Git 托管服务 logo（目前支持 GitHub / Gitee），
- * 其余回退通用钥匙图标。单色 tint，与容器/镜像页系统 logo 一致。
- */
 @Composable
-private fun PlatformIcon(host: String, modifier: Modifier = Modifier) {
-    val tint = MaterialTheme.colorScheme.onSurfaceVariant
-    when {
-        host.contains("github", ignoreCase = true) ->
-            Icon(FeatherIcons.Github, contentDescription = null, tint = tint, modifier = modifier)
-        host.contains("gitee", ignoreCase = true) ->
-            Icon(painterResource(R.drawable.logo_gitee), contentDescription = null, tint = tint, modifier = modifier)
-        else ->
-            Icon(FeatherIcons.Key, contentDescription = null, tint = tint, modifier = modifier)
-    }
+private fun authTypeLabel(credential: GitCredential): String = when (credential.authType) {
+    com.hulicode.feature.credentials.domain.model.GitCredentialAuthType.SSH -> stringResource(R.string.credential_auth_ssh)
+    com.hulicode.feature.credentials.domain.model.GitCredentialAuthType.OAUTH -> stringResource(R.string.credential_auth_oauth)
+    else -> stringResource(R.string.credential_auth_token)
 }
 
-/** 远程主机品牌徽章：按 host 识别常见 Git 托管服务并显示品牌名，未知取 host 首段域名。 */
 @Composable
-private fun HostBadge(host: String) {
-    val label = remember(host) { hostBadgeLabel(host) }
+private fun verifyStatusLabel(credential: GitCredential): String = when {
+    credential.lastVerifiedAt == null -> stringResource(R.string.credential_last_verified_never)
+    credential.lastVerifiedOk == true -> stringResource(R.string.credential_last_verified_ok)
+    else -> stringResource(R.string.credential_last_verified_failed, credential.lastVerifiedMessage.orEmpty())
+}
+
+@Composable
+private fun HostBadge(platformName: String) {
     val color = MaterialTheme.colorScheme.primary
     Box(
         modifier = Modifier
@@ -390,27 +398,10 @@ private fun HostBadge(host: String) {
             .padding(horizontal = 8.dp, vertical = 2.dp)
     ) {
         Text(
-            text = label,
+            text = platformName,
             style = MaterialTheme.typography.labelSmall,
             color = color,
             maxLines = 1
         )
-    }
-}
-
-private fun hostBadgeLabel(host: String): String {
-    val clean = host
-        .removePrefix("https://")
-        .removePrefix("http://")
-        .substringBefore('/')
-        .substringBefore(':')
-    return when {
-        clean.contains("github", ignoreCase = true) -> "GitHub"
-        clean.contains("gitlab", ignoreCase = true) -> "GitLab"
-        clean.contains("gitee", ignoreCase = true) -> "Gitee"
-        clean.contains("bitbucket", ignoreCase = true) -> "Bitbucket"
-        clean.contains("codeberg", ignoreCase = true) -> "Codeberg"
-        clean.contains("azure", ignoreCase = true) || clean.contains("visualstudio", ignoreCase = true) -> "Azure DevOps"
-        else -> clean.substringBefore('.').ifBlank { clean }.replaceFirstChar { it.uppercase() }
     }
 }

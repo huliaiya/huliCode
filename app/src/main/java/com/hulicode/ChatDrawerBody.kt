@@ -270,8 +270,8 @@ internal fun ChatDrawerBody(
             onWorkspaceDialog = { workspaceNavigation.workspaceSidebarDialog = it },
             onWorkspacesCollapsedChange = { refs, collapsed -> workspaceViewModel.setWorkspacesCollapsed(refs, collapsed) },
             onWorkspaceOrderChange = { refs -> workspaceViewModel.setWorkspaceOrder(refs) },
-            onDelete = { agentViewModel.deleteSession(it.id) },
-            onDeleteSessions = { agentViewModel.deleteSessions(it) },
+            onDelete = { session, deleteRepo -> agentViewModel.deleteSession(session.id, deleteRepo) },
+            onDeleteSessions = { ids, deleteRepo -> agentViewModel.deleteSessions(ids, deleteRepo) },
             onRename = { session, title -> agentViewModel.renameSession(session.id, title) },
             onTogglePin = { agentViewModel.togglePinSession(it.id) },
             onExport = { session ->

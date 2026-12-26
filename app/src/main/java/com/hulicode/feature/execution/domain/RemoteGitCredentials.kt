@@ -23,14 +23,14 @@ internal class RemoteGitCredentials(
 ) {
     private val credentialSyncMutex = Mutex()
 
-    /** 注入凭据（列表取自 [SshCredentialSource]）；语义与参数见 [RemoteSshConnection.uploadGitCredentialConfig]。 */
-    suspend fun upload(workspaceRoot: String): Boolean =
+    /** 注入凭据（列表取自 [SshCredentialSource]，可按当前仓库平台/主机过滤）；语义与参数见 [RemoteSshConnection.uploadGitCredentialConfig]。 */
+    suspend fun upload(workspaceRoot: String, platformId: String? = null, host: String? = null): Boolean =
         credentialSyncMutex.withLock {
             if (connection.execClient == null) return@withLock false
             val home = connection.remoteHome ?: return@withLock false
             val hulicodeDir = home.trimEnd('/') + "/.hulicode"
             val wsRoot = workspaceRoot.trimEnd('/').ifEmpty { return@withLock false }
-            val credentials = credentialSource.gitCredentials()
+            val credentials = credentialSource.gitCredentialsFor(platformId, host)
             withContext(Dispatchers.IO) {
                 try {
                     val creds = credentials.joinToString("\n") { c ->
@@ -59,7 +59,7 @@ internal class RemoteGitCredentials(
                         fileWriter.write(sftp, "$hulicodeDir/gitconfig.credential", credentialConfig.toByteArray(Charsets.UTF_8))
                     }
                     connection.gitCredentialWorkspaceRoots = connection.gitCredentialWorkspaceRoots + wsRoot
-                    FileLogger.i(TAG, "已注入 git 凭据到远程 $hulicodeDir（限定 $wsRoot/）")
+                    FileLogger.i(TAG, "已注入 ${credentials.size} 条 git 凭据到远程 $hulicodeDir（限定 $wsRoot/，平台=$platformId 主机=$host）")
                     true
                 } catch (e: Exception) {
                     FileLogger.w(TAG, "注入 git 凭据到远程失败", e)

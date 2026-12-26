@@ -236,6 +236,9 @@ class RemoteSshConnection @Inject constructor(
     private val fileWriter = RemoteFileWriter(this)
 
     /** Git 凭据的注入、撤销与命令环境前缀，见 [RemoteGitCredentials]。 */
+    private var gitCredentialPlatformFilter: String? = null
+    private var gitCredentialHostFilter: String? = null
+
     private val gitCredentials = RemoteGitCredentials(this, containerInstaller, fileWriter, credentialSource)
 
     suspend fun connect(config: RemoteConnectionConfig) = mutex.withLock {
@@ -996,8 +999,25 @@ class RemoteSshConnection @Inject constructor(
      *
      * @param workspaceRoot 远程工作区根路径（AI 的 ~/workspace 映射目录），限定注入范围。
      */
-    suspend fun uploadGitCredentialConfig(workspaceRoot: String): Boolean =
-        gitCredentials.upload(workspaceRoot)
+    suspend fun uploadGitCredentialConfig(
+        workspaceRoot: String,
+        platformId: String? = null,
+        host: String? = null
+    ): Boolean {
+        if (platformId != null || host != null) {
+            gitCredentialPlatformFilter = platformId
+            gitCredentialHostFilter = host
+        }
+        val effectivePlatform = platformId ?: gitCredentialPlatformFilter
+        val effectiveHost = host ?: gitCredentialHostFilter
+        return gitCredentials.upload(workspaceRoot, effectivePlatform, effectiveHost)
+    }
+
+    /** 记录当前会话仓库所属平台/主机，供工作区重连时按同一范围注入凭据。 */
+    fun updateGitCredentialScope(platformId: String?, host: String?) {
+        gitCredentialPlatformFilter = platformId
+        gitCredentialHostFilter = host
+    }
 
     /**
      * 撤销远程注入：删除 App 管理的凭据与 helper 文件，命令不再附加凭证配置。

@@ -11,4 +11,7 @@ data class SshGitCredential(
 interface SshCredentialSource {
 
     suspend fun gitCredentials(): List<SshGitCredential>
+
+    /** 只返回指定平台 / 主机的凭据（避免把其他平台令牌一并同步到服务器）。 */
+    suspend fun gitCredentialsFor(platformId: String?, host: String?): List<SshGitCredential> = gitCredentials()
 }

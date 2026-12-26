@@ -6,23 +6,38 @@ import androidx.lifecycle.viewModelScope
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.RemoteSshConnection
+import com.hulicode.feature.agent.domain.session.ActiveSessionStore
+import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.credentials.data.CredentialInjectSettingsRepository
 import com.hulicode.feature.credentials.data.remote.GitHubDeviceFlowClient
 import com.hulicode.feature.credentials.data.remote.GitHubTokenPollResult
+import com.hulicode.feature.credentials.domain.model.CredentialVerifier
+import com.hulicode.feature.credentials.domain.model.CredentialVerifyError
+import com.hulicode.feature.credentials.domain.model.CredentialVerifyResult
+import com.hulicode.feature.credentials.domain.model.SshKeyGenerator
 import com.hulicode.feature.credentials.domain.model.GitCredential
+import com.hulicode.feature.credentials.domain.model.GitCredentialAuthType
 import com.hulicode.feature.credentials.domain.repository.CredentialRepository
 import com.hulicode.feature.git.domain.GitRepository
+import com.hulicode.feature.git.domain.model.GitRemoteUrlParser
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -38,8 +53,13 @@ sealed interface QuickLoginUiState {
     data class Failed(val message: String) : QuickLoginUiState
 }
 
+sealed interface CredentialTestUiResult {
+    data class Success(val message: String?, val username: String?) : CredentialTestUiResult
+    data class Failure(val error: CredentialVerifyError?, val message: String?) : CredentialTestUiResult
+}
+
 /**
- * 凭据页 UI 编排：凭据 CRUD + 提交署名(user.name/email) 配置。
+ * 凭据页 UI 编排：凭据 CRUD、连接测试、署名(user.name/email) 与远程地址配置。
  *
  * 提交署名读写走 `git config`（[GitRepository.setUserIdentity] / [getUserName] / [getUserEmail]）：
  * **优先项目级**（当前工作区 ~/workspace/.git/config），无则退全局（持久挂载 /root/.hulicode/.gitconfig）。
@@ -53,6 +73,9 @@ class CredentialViewModel @Inject constructor(
     private val remoteSshConnection: RemoteSshConnection,
     private val workspaceRepository: WorkspaceRepository,
     private val gitHubDeviceFlow: GitHubDeviceFlowClient,
+    private val credentialVerifier: CredentialVerifier,
+    private val activeSessionStore: ActiveSessionStore,
+    private val sessionUseCase: SessionUseCase,
     @param:ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -94,6 +117,19 @@ class CredentialViewModel @Inject constructor(
         val showAutoInjectPrompt: Boolean = false,
         /** 当前是否远程模式（决定开关是否显示）。 */
         val isRemote: Boolean = false,
+        /** 当前会话绑定的仓库路径。 */
+        val sessionRepoPath: String? = null,
+        /** 当前会话是否已绑定有效仓库。 */
+        val repoBound: Boolean = false,
+        val localUserName: String = "",
+        val localUserEmail: String = "",
+        val globalUserEmail: String = "",
+        val effectiveUserName: String = "",
+        val effectiveUserEmail: String = "",
+        val repoPlatformId: String? = null,
+        val repoPlatformName: String? = null,
+        val testingCredential: Boolean = false,
+        val testResult: CredentialTestUiResult? = null,
         val toast: String? = null
     )
 
@@ -103,23 +139,45 @@ class CredentialViewModel @Inject constructor(
         val userName: String = "",
         val userEmail: String = "",
         val globalUserName: String = "",
+        val localUserName: String = "",
+        val localUserEmail: String = "",
+        val globalUserEmail: String = "",
+        val effectiveUserName: String = "",
+        val effectiveUserEmail: String = "",
         val repoUrl: String = "",
+        val repoPlatformId: String? = null,
+        val repoPlatformName: String? = null,
+        val sessionRepoPath: String? = null,
+        val repoBound: Boolean = false,
         val autoInjectEnabled: Boolean = false,
         val showAutoInjectPrompt: Boolean = false,
         val isRemote: Boolean = false,
+        val testingCredential: Boolean = false,
+        val testResult: CredentialTestUiResult? = null,
         val toast: String? = null
     )
 
     val state: StateFlow<UiState> = combine(credentialRepository.getAll(), _extra) { creds, extra ->
         UiState(
             credentials = creds,
-            userName = extra.userName,
-            userEmail = extra.userEmail,
+            userName = extra.effectiveUserName,
+            userEmail = extra.effectiveUserEmail,
             globalUserName = extra.globalUserName,
             repoUrl = extra.repoUrl,
             autoInjectEnabled = extra.autoInjectEnabled,
             showAutoInjectPrompt = extra.showAutoInjectPrompt,
             isRemote = extra.isRemote,
+            sessionRepoPath = extra.sessionRepoPath,
+            repoBound = extra.repoBound,
+            localUserName = extra.localUserName,
+            localUserEmail = extra.localUserEmail,
+            globalUserEmail = extra.globalUserEmail,
+            effectiveUserName = extra.effectiveUserName,
+            effectiveUserEmail = extra.effectiveUserEmail,
+            repoPlatformId = extra.repoPlatformId,
+            repoPlatformName = extra.repoPlatformName,
+            testingCredential = extra.testingCredential,
+            testResult = extra.testResult,
             toast = extra.toast
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, UiState())
@@ -136,28 +194,60 @@ class CredentialViewModel @Inject constructor(
     init {
         refreshIdentity()
         refreshAutoInjectState()
-    }
-
-    /** 从容器 git config 读取当前署名与仓库地址刷新 UI（编辑框初值 + 实际值回显）。可重入，进凭据页时调一次兜住终端改动。 */
-    fun refreshIdentity() {
         viewModelScope.launch {
-            runCatching {
-                _extra.update {
-                    it.copy(
-                        userName = gitRepository.getUserName(),
-                        userEmail = gitRepository.getUserEmail(),
-                        globalUserName = gitRepository.getUserName(),
-                        repoUrl = gitRepository.getRepoUrl()
-                    )
+            activeSessionStore.current
+                .flatMapLatest { id -> if (id.isNullOrBlank()) flowOf(null) else sessionUseCase.observeSession(id) }
+                .map { it?.repoPath?.trim()?.takeIf { p -> p.isNotBlank() } }
+                .distinctUntilChanged()
+                .collectLatest { repoPath ->
+                    gitRepository.setSessionRepoPath(repoPath)
+                    refreshIdentity()
+                    syncInjectionIfEnabled()
                 }
-            }.onFailure { FileLogger.w(TAG, "读取 git 全局署名失败: ${it.message}") }
         }
     }
 
-    fun saveCredential(credential: GitCredential) {
+    /** 从当前会话仓库的 git config 读取署名（仓库级 + 全局）与真实远程地址。 */
+    fun refreshIdentity() {
+        viewModelScope.launch {
+            runCatching {
+                val localName = gitRepository.getLocalUserName()
+                val localEmail = gitRepository.getLocalUserEmail()
+                val globalName = gitRepository.getGlobalUserName()
+                val globalEmail = gitRepository.getGlobalUserEmail()
+                val effectiveName = gitRepository.getUserName()
+                val effectiveEmail = gitRepository.getUserEmail()
+                val repoUrl = gitRepository.getRepoUrl()
+                val parsed = GitRemoteUrlParser.parse(repoUrl)
+                val bound = state.value.sessionRepoPath?.isNotBlank() == true || gitRepository.sessionRepoPath != null
+                _extra.update {
+                    it.copy(
+                        userName = effectiveName,
+                        userEmail = effectiveEmail,
+                        localUserName = localName,
+                        localUserEmail = localEmail,
+                        globalUserName = globalName,
+                        globalUserEmail = globalEmail,
+                        effectiveUserName = effectiveName,
+                        effectiveUserEmail = effectiveEmail,
+                        repoUrl = repoUrl,
+                        repoPlatformId = parsed?.platform?.id,
+                        repoPlatformName = parsed?.platform?.displayName,
+                        repoBound = bound,
+                        sessionRepoPath = gitRepository.sessionRepoPath
+                    )
+                }
+            }.onFailure { FileLogger.w(TAG, "读取 git 署名失败: ${it.message}") }
+        }
+    }
+
+    fun saveCredential(credential: GitCredential, verified: Boolean = false) {
         viewModelScope.launch {
             try {
-                credentialRepository.save(credential)
+                val saved = if (verified) {
+                    credential.copy(lastVerifiedAt = System.currentTimeMillis(), lastVerifiedOk = true, lastVerifiedMessage = null)
+                } else credential
+                credentialRepository.save(saved)
                 syncInjectionIfEnabled() // 凭据变更后重新同步到已开启注入的远程服务器
                 toast(context.getString(R.string.credential_toast_saved))
             } catch (e: Exception) {
@@ -172,6 +262,67 @@ class CredentialViewModel @Inject constructor(
             credentialRepository.delete(id)
             syncInjectionIfEnabled() // 删凭据后从远程注入文件移除，否则远程仍能用旧凭据
             toast(context.getString(R.string.credential_toast_deleted))
+        }
+    }
+
+    /** 测试凭据连接：令牌是否有效、权限是否足够、网络是否可达。 */
+    fun testCredential(credential: GitCredential) {
+        if (_extra.value.testingCredential) return
+        _extra.update { it.copy(testingCredential = true, testResult = null) }
+        viewModelScope.launch {
+            val result = credentialVerifier.verify(credential)
+            _extra.update {
+                it.copy(
+                    testingCredential = false,
+                    testResult = if (result.ok) {
+                        CredentialTestUiResult.Success(result.message, result.username)
+                    } else {
+                        CredentialTestUiResult.Failure(result.error, result.message)
+                    }
+                )
+            }
+        }
+    }
+
+    fun clearTestResult() = _extra.update { it.copy(testResult = null, testingCredential = false) }
+
+    /** 重新验证已保存凭据并记录最近验证状态。 */
+    fun reverifyCredential(id: String) {
+        viewModelScope.launch {
+            val credential = credentialRepository.findById(id) ?: return@launch
+            _extra.update { it.copy(testingCredential = true, testResult = null) }
+            val result = credentialVerifier.verify(credential)
+            credentialRepository.markVerified(id, result.ok, if (result.ok) null else result.message)
+            _extra.update {
+                it.copy(
+                    testingCredential = false,
+                    testResult = if (result.ok) CredentialTestUiResult.Success(result.message, result.username)
+                    else CredentialTestUiResult.Failure(result.error, result.message)
+                )
+            }
+            toast(
+                if (result.ok) context.getString(R.string.credential_last_verified_ok)
+                else context.getString(R.string.credential_last_verified_failed, result.message.orEmpty())
+            )
+        }
+    }
+
+    fun setDefaultCredential(id: String) {
+        viewModelScope.launch {
+            credentialRepository.setDefault(id)
+            syncInjectionIfEnabled()
+        }
+    }
+
+    /** 生成 SSH 密钥对（IO 线程），回调私钥 PEM 与 OpenSSH 公钥。 */
+    fun generateSshKey(onResult: (privateKey: String, publicKey: String) -> Unit) {
+        viewModelScope.launch {
+            val pair = runCatching { withContext(Dispatchers.IO) { SshKeyGenerator.generate() } }.getOrNull()
+            if (pair == null) {
+                toast(context.getString(R.string.credential_toast_save_failed, "SSH key generation failed"))
+                return@launch
+            }
+            onResult(pair.first, pair.second)
         }
     }
 
@@ -232,7 +383,7 @@ class CredentialViewModel @Inject constructor(
         refreshAutoInjectState()
     }
 
-    /** 开启时上传远程注入配置（凭据 + includeIf 限定的 gitconfig），关闭时撤销；凭据列表由 execution 侧的凭据来源提供。 */
+    /** 开启时上传远程注入配置（只含当前仓库平台的凭据 + includeIf 限定的 gitconfig），关闭时撤销。 */
     private suspend fun applyInjection(enabled: Boolean): Boolean {
         if (!enabled) {
             return remoteSshConnection.removeGitCredentialConfig()
@@ -240,7 +391,13 @@ class CredentialViewModel @Inject constructor(
         val workspaceRoot = workspaceRepository.currentPath()
             .takeIf { it.isNotBlank() && it != "/" }
             ?: remoteSshConnection.config?.remoteWorkspacePath.orEmpty()
-        return remoteSshConnection.uploadGitCredentialConfig(workspaceRoot)
+        val repoUrl = runCatching { gitRepository.getRemoteUrl("origin") }.getOrDefault("")
+        val ref = GitRemoteUrlParser.parse(repoUrl)
+        return remoteSshConnection.uploadGitCredentialConfig(
+            workspaceRoot = workspaceRoot,
+            platformId = ref?.platform?.id,
+            host = ref?.host
+        )
     }
 
     /** 凭据增删后若当前服务器已开启注入，重新同步到远程。 */
@@ -253,12 +410,15 @@ class CredentialViewModel @Inject constructor(
         }
     }
 
-    /** 保存提交署名与仓库地址：跑 `git config` 写入对应 key 真源 + 刷新回显。UI 与命令行同一文件。 */
-    fun saveUserIdentity(name: String, email: String, repoUrl: String) {
+    /** 保存提交署名与仓库地址：scopeLocal=true 写仓库级、false 写全局；repoUrl 写入当前仓库 remote.origin.url。 */
+    fun saveUserIdentity(name: String, email: String, scopeLocal: Boolean, repoUrl: String) {
         viewModelScope.launch {
             try {
-                gitRepository.setUserIdentity(name, email)
-                gitRepository.setRepoUrl(repoUrl)
+                gitRepository.setUserIdentity(name, email, local = scopeLocal)
+                if (state.value.repoBound) {
+                    runCatching { gitRepository.setRemote("origin", repoUrl.trim()) }
+                        .onFailure { FileLogger.w(TAG, "保存 remote.origin.url 失败: ${it.message}") }
+                }
                 refreshIdentity()
                 toast(context.getString(R.string.credential_toast_identity_saved))
             } catch (e: Exception) {
@@ -266,6 +426,12 @@ class CredentialViewModel @Inject constructor(
                 toast(context.getString(R.string.credential_toast_save_failed, e.message))
             }
         }
+    }
+
+    /** 兼容旧签名（自动作用域：已有仓库级配置写仓库级，否则写全局）。 */
+    fun saveUserIdentity(name: String, email: String, repoUrl: String) {
+        val local = _extra.value.localUserName.isNotBlank() || _extra.value.localUserEmail.isNotBlank()
+        saveUserIdentity(name, email, local, repoUrl)
     }
 
     fun consumeToast() = _extra.update { it.copy(toast = null) }
@@ -333,8 +499,18 @@ class CredentialViewModel @Inject constructor(
             return
         }
         try {
+            val now = System.currentTimeMillis()
             credentialRepository.save(
-                GitCredential(id = GITHUB_HOST, host = GITHUB_HOST, username = login, token = accessToken)
+                GitCredential(
+                    id = "$GITHUB_HOST#$login",
+                    host = GITHUB_HOST,
+                    username = login,
+                    token = accessToken,
+                    platformId = "github",
+                    authType = GitCredentialAuthType.OAUTH,
+                    lastVerifiedAt = now,
+                    lastVerifiedOk = true
+                )
             )
         } catch (e: Exception) {
             FileLogger.e(TAG, "GitHub 登录后写入凭据失败", e)

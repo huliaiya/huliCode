@@ -2,9 +2,16 @@ package com.hulicode.feature.credentials.data.repository
 
 import android.content.Context
 import android.util.Base64
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.credentials.domain.model.GitCredential
+import com.hulicode.feature.credentials.domain.model.GitCredentialAuthType
 import com.hulicode.feature.credentials.domain.repository.CredentialRepository
+import com.hulicode.feature.git.domain.model.GitPlatform
+import com.hulicode.feature.git.domain.model.GitRemoteUrlParser
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,16 +24,15 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * git 凭据的文件实现（真源 = `filesDir/hulicode/git-credentials`，容器内 `/root/.hulicode/git-credentials`）。
+ * git 凭据仓储（真源拆成两份文件）：
  *
- * 文件采用 git-credential-store 标准格式：每行 `https://user:token@host`，每主机一条（保存同主机覆盖旧值），
- * 由容器/远程服务器的 `credential.helper=store` 直接读取，UI 与 git 共用同一份。
- * 内存以 StateFlow 缓存，写操作（save/delete）原子落盘后刷新。
+ * - `filesDir/hulicode/git-credentials`：git-credential-store 标准格式（`https://user:token@host`），
+ *   供容器内 / 远程服务器的 credential helper 直接读取，采用「base64 后整体反转」混淆（同旧版）。
+ * - `filesDir/hulicode/git-credentials-meta.json`：平台、端口、邮箱、鉴权方式、最近验证状态，以及
+ *   **经 [KeystoreCipher] 加密的令牌（tokenEnc）与 SSH 私钥（sshPrivateKeyEnc）**；SSH 凭据只存在于这份
+ *   加密元数据里，不写进 git-credentials。
  *
- * 加密约束：本文件必须能被容器内 / 远程服务器上的 shell credential helper（git-credential-hulicode）
- * 直接解码读取，远程服务器上也不存在 Android Keystore，因此不能用 [com.hulicode.core.security.KeystoreCipher]
- * 做设备绑定的 AES 加密。现有「base64 后整体反转」定位是挡住随手 cat/grep 与 AI 读取的混淆；
- * 文件位于应用私有存储（Android 沙箱），真正防越权读取靠系统沙箱而非文件内加密。
+ * 同一主机可保存多个账号（按 username 区分），顺序即默认优先级；[setDefault] 会把指定账号调到该主机最前。
  */
 @Singleton
 class FileCredentialRepository @Inject constructor(
@@ -37,9 +43,11 @@ class FileCredentialRepository @Inject constructor(
         const val TAG = "FileCredentialRepo"
         const val HULICODE_DIR = "hulicode"
         const val CREDENTIALS_NAME = "git-credentials"
+        const val META_NAME = "git-credentials-meta.json"
     }
 
     private val credentialsFile: File get() = File(File(context.filesDir, HULICODE_DIR), CREDENTIALS_NAME)
+    private val metaFile: File get() = File(File(context.filesDir, HULICODE_DIR), META_NAME)
 
     private val mutex = Mutex()
 
@@ -50,16 +58,32 @@ class FileCredentialRepository @Inject constructor(
     init {
         val parsed = parse(credentialsFile)
         readable = parsed != null
-        _credentials.value = parsed ?: emptyList()
+        val meta = loadMeta()
+        _credentials.value = merge(parsed ?: emptyList(), meta)
     }
 
     override fun getAll(): Flow<List<GitCredential>> = _credentials
 
     override suspend fun findForHost(host: String): GitCredential? {
-        val normalized = host.trim().lowercase()
+        val normalized = host.trim().lowercase().substringBefore(':')
         if (normalized.isEmpty()) return null
-        return _credentials.value.firstOrNull { it.host == normalized }
+        return _credentials.value.firstOrNull { it.host == normalized && it.token.isNotBlank() }
+            ?: _credentials.value.firstOrNull { it.host == normalized }
     }
+
+    override suspend fun findForRemote(url: String): List<GitCredential> {
+        val ref = GitRemoteUrlParser.parse(url) ?: return emptyList()
+        return _credentials.value.filter { cred ->
+            val hostMatches = cred.host.equals(ref.host, ignoreCase = true) &&
+                (ref.port == null || cred.port == null || cred.port == ref.port)
+            val platformMatches = cred.platform == GitPlatform.GENERIC ||
+                ref.platform == GitPlatform.GENERIC ||
+                cred.platform == ref.platform
+            hostMatches && platformMatches
+        }
+    }
+
+    override suspend fun findById(id: String): GitCredential? = _credentials.value.firstOrNull { it.id == id }
 
     override suspend fun save(credential: GitCredential) = mutex.withLock {
         val host = credential.host.trim().lowercase()
@@ -68,12 +92,30 @@ class FileCredentialRepository @Inject constructor(
             FileLogger.w(TAG, "git-credentials 启动时无法读取，已拒绝保存以免覆盖磁盘内容")
             return@withLock
         }
-        val updated = _credentials.value
-            .filterNot { it.host == host } +
-            GitCredential(id = host, host = host, username = credential.username.trim(), token = credential.token)
-        writeFile(updated)
+        val detectedPlatform = GitPlatform.detect(host)?.id
+        val platform = credential.platformId.takeIf { it.isNotBlank() && it != GitPlatform.GENERIC.id }
+            ?: detectedPlatform
+            ?: GitPlatform.GENERIC.id
+        val clean = credential.copy(
+            host = host,
+            username = credential.username.trim(),
+            platformId = platform,
+            email = credential.email.trim()
+        )
+        val existing = _credentials.value
+        val replaceIndex = existing.indexOfFirst { it.id == clean.id && clean.id.isNotBlank() }
+            .takeIf { it >= 0 }
+            ?: existing.indexOfFirst {
+                it.host == host && it.username == clean.username && it.platformId == platform
+            }
+        val updated = if (replaceIndex >= 0) {
+            existing.toMutableList().also { it[replaceIndex] = clean }
+        } else {
+            existing + clean
+        }
+        writeAll(updated)
         _credentials.value = updated
-        FileLogger.i(TAG, "保存凭据 host=$host user=${credential.username}")
+        FileLogger.i(TAG, "保存凭据 platform=$platform host=$host user=${clean.username} auth=${clean.authType.name}")
     }
 
     override suspend fun delete(id: String) = mutex.withLock {
@@ -82,24 +124,62 @@ class FileCredentialRepository @Inject constructor(
             return@withLock
         }
         val updated = _credentials.value.filterNot { it.id == id }
-        writeFile(updated)
+        writeAll(updated)
         _credentials.value = updated
         FileLogger.i(TAG, "删除凭据 id=$id")
     }
 
-    /**
-     * 解析 git-credentials 文件；格式异常的行跳过，不影响其他凭据。
-     * 整文件读不出来，或非空文件一条都解不出（不是本程序的格式）时返回 null，调用方必须据此拒绝写回。
-     */
+    override suspend fun markVerified(id: String, ok: Boolean, message: String?) = mutex.withLock {
+        if (!readable) return@withLock
+        val updated = _credentials.value.map {
+            if (it.id == id) it.copy(
+                lastVerifiedAt = System.currentTimeMillis(),
+                lastVerifiedOk = ok,
+                lastVerifiedMessage = message
+            ) else it
+        }
+        if (updated == _credentials.value) return@withLock
+        _credentials.value = updated
+        writeMeta(updated)
+    }
+
+    override suspend fun setDefault(id: String) = mutex.withLock {
+        if (!readable) return@withLock
+        val target = _credentials.value.firstOrNull { it.id == id } ?: return@withLock
+        val sameHostOthers = _credentials.value.filter { it.id != id && it.host == target.host }
+        val rebuilt = ArrayList<GitCredential>()
+        var inserted = false
+        _credentials.value.forEach { item ->
+            when {
+                item.host == target.host -> {
+                    if (!inserted) {
+                        rebuilt += target
+                        rebuilt += sameHostOthers
+                        inserted = true
+                    }
+                }
+                else -> rebuilt += item
+            }
+        }
+        val updated = rebuilt
+        writeAll(updated)
+        _credentials.value = updated
+    }
+
+    // ---------- 解析与写回 ----------
+
+    /** 解析 git-credentials 文件；格式异常的行跳过，不影响其他凭据。 */
     private fun parse(file: File): List<GitCredential>? {
         if (!file.isFile) return emptyList()
         val content = runCatching { file.readText() }.getOrElse {
             FileLogger.w(TAG, "读取 git-credentials 失败: ${it.message}")
             return null
         }
-        // 文件内容为「base64 后整体反转」的编码串；解码失败（旧版明文）时按原文处理。
         val plain = tryDecode(content) ?: content
-        val credentials = plain.lines().mapNotNull { parseLine(it) }
+        val seenHosts = mutableSetOf<String>()
+        val credentials = plain.lines().mapNotNull { line ->
+            parseLine(line, seenHosts)
+        }
         if (credentials.isEmpty() && plain.isNotBlank()) {
             FileLogger.w(TAG, "git-credentials 非空但解不出任何凭据，按无法读取处理")
             return null
@@ -107,31 +187,158 @@ class FileCredentialRepository @Inject constructor(
         return credentials
     }
 
-    /** 单行 `https://user:token@host`；任一字段解析失败只丢这一行。 */
-    private fun parseLine(line: String): GitCredential? = runCatching {
+    /** 单行 `https://user:token@host[:port]`；任一字段解析失败只丢这一行。 */
+    private fun parseLine(line: String, seenHosts: MutableSet<String>): GitCredential? = runCatching {
         val trimmed = line.trim()
         if (trimmed.isEmpty()) return@runCatching null
         val at = trimmed.lastIndexOf('@')
         if (at < 0) return@runCatching null
-        val host = trimmed.substring(at + 1).trim().lowercase()
+        val hostRaw = trimmed.substring(at + 1).trim().lowercase()
+        val host = hostRaw.substringBefore(':')
+        val port = hostRaw.substringAfter(':', "").toIntOrNull()
         val rest = trimmed.substring(0, at).substringAfter("://", "")
         val sep = rest.indexOf(':')
         if (sep < 0) return@runCatching null
         val username = URLDecoder.decode(rest.substring(0, sep), "UTF-8")
         val token = URLDecoder.decode(rest.substring(sep + 1), "UTF-8")
-        if (host.isEmpty() || username.isEmpty()) null
-        else GitCredential(id = host, host = host, username = username, token = token)
+        if (host.isEmpty() || username.isEmpty()) return@runCatching null
+        val unique = seenHosts.add(host)
+        val id = if (unique) host else "$host#$username"
+        GitCredential(
+            id = id,
+            host = host,
+            username = username,
+            token = token,
+            port = port,
+            platformId = inferPlatformId(host)
+        )
     }.getOrNull()
 
-    /** 按 git-credentials 格式写文件（先写 .tmp 再 rename，避免 git 读到半截文件）。 */
-    private fun writeFile(list: List<GitCredential>) {
-        val sb = StringBuilder()
-        list.sortedBy { it.host }.forEach { c ->
-            sb.append("https://")
-                .append(enc(c.username)).append(':').append(enc(c.token))
-                .append('@').append(c.host)
-                .append('\n')
+    private fun inferPlatformId(host: String): String =
+        GitPlatform.detect(host)?.id ?: GitPlatform.GENERIC.id
+
+    // ---------- 元数据（加密字段） ----------
+
+    private data class MetaEntry(
+        val id: String,
+        val host: String,
+        val username: String,
+        val platformId: String,
+        val port: Int?,
+        val email: String,
+        val authType: String,
+        val token: String,
+        val sshPrivateKey: String,
+        val sshPublicKey: String,
+        val lastVerifiedAt: Long?,
+        val lastVerifiedOk: Boolean?,
+        val lastVerifiedMessage: String?
+    )
+
+    private fun loadMeta(): List<MetaEntry> {
+        if (!metaFile.isFile) return emptyList()
+        return runCatching {
+            val encrypted = metaFile.readText()
+            val plain = if (KeystoreCipher.isEncryptedString(encrypted)) KeystoreCipher.decryptString(encrypted) else encrypted
+            if (plain.isBlank()) return@runCatching emptyList()
+            val root = JsonParser.parseString(plain).asJsonObject
+            val array = root.getAsJsonArray("credentials") ?: JsonArray()
+            array.mapNotNull { element ->
+                val obj = element as? JsonObject ?: return@mapNotNull null
+                MetaEntry(
+                    id = obj.stringOrEmpty("id"),
+                    host = obj.stringOrEmpty("host"),
+                    username = obj.stringOrEmpty("username"),
+                    platformId = obj.stringOrEmpty("platformId").ifBlank { GitPlatform.GENERIC.id },
+                    port = obj.get("port")?.takeIf { !it.isJsonNull }?.asInt,
+                    email = obj.stringOrEmpty("email"),
+                    authType = obj.stringOrEmpty("authType").ifBlank { GitCredentialAuthType.TOKEN.name },
+                    token = decryptField(obj.stringOrEmpty("tokenEnc")),
+                    sshPrivateKey = decryptField(obj.stringOrEmpty("sshPrivateKeyEnc")),
+                    sshPublicKey = obj.stringOrEmpty("sshPublicKey"),
+                    lastVerifiedAt = obj.get("lastVerifiedAt")?.takeIf { !it.isJsonNull }?.asLong,
+                    lastVerifiedOk = obj.get("lastVerifiedOk")?.takeIf { !it.isJsonNull }?.asBoolean,
+                    lastVerifiedMessage = obj.get("lastVerifiedMessage")?.takeIf { !it.isJsonNull }?.asString
+                )
+            }
+        }.onFailure { FileLogger.w(TAG, "读取凭据元数据失败: ${it.message}") }.getOrDefault(emptyList())
+    }
+
+    private fun merge(base: List<GitCredential>, meta: List<MetaEntry>): List<GitCredential> {
+        val metaByKey = meta.associateBy { "${it.host.lowercase()}|${it.username}" }
+        val consumed = mutableSetOf<String>()
+        val merged = base.map { cred ->
+            val key = "${cred.host.lowercase()}|${cred.username}"
+            val m = metaByKey[key]?.also { consumed += key }
+            if (m == null) cred else cred.copy(
+                id = m.id.takeIf { it.isNotBlank() } ?: cred.id,
+                platformId = m.platformId,
+                port = m.port ?: cred.port,
+                email = m.email,
+                authType = runCatching { GitCredentialAuthType.valueOf(m.authType) }.getOrDefault(cred.authType),
+                token = m.token.takeIf { it.isNotBlank() } ?: cred.token,
+                sshPrivateKey = m.sshPrivateKey,
+                sshPublicKey = m.sshPublicKey,
+                lastVerifiedAt = m.lastVerifiedAt,
+                lastVerifiedOk = m.lastVerifiedOk,
+                lastVerifiedMessage = m.lastVerifiedMessage
+            )
+        }.toMutableList()
+        // 只存在于元数据里的凭据（SSH 或尚未写入 helper 文件的账号）补回列表。
+        meta.filter { "${it.host.lowercase()}|${it.username}" !in consumed }.forEach { m ->
+            merged.add(
+                GitCredential(
+                    id = m.id.ifBlank { "${m.host}#${m.username}" },
+                    host = m.host,
+                    username = m.username,
+                    token = m.token,
+                    platformId = m.platformId,
+                    port = m.port,
+                    email = m.email,
+                    authType = runCatching { GitCredentialAuthType.valueOf(m.authType) }.getOrDefault(GitCredentialAuthType.TOKEN),
+                    sshPrivateKey = m.sshPrivateKey,
+                    sshPublicKey = m.sshPublicKey,
+                    lastVerifiedAt = m.lastVerifiedAt,
+                    lastVerifiedOk = m.lastVerifiedOk,
+                    lastVerifiedMessage = m.lastVerifiedMessage
+                )
+            )
         }
+        return merged
+    }
+
+    private fun JsonObject.stringOrEmpty(key: String): String =
+        get(key)?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+
+    private fun decryptField(value: String): String =
+        if (value.isBlank()) "" else runCatching { KeystoreCipher.decryptString(value) }.getOrDefault("")
+
+    private fun encryptField(value: String, strict: Boolean): String {
+        if (value.isEmpty()) return ""
+        val encrypted = runCatching { KeystoreCipher.encryptString(value) }
+        if (encrypted.isSuccess) return encrypted.getOrThrow()
+        if (strict) throw IllegalStateException("无法加密敏感凭据", encrypted.exceptionOrNull())
+        FileLogger.w(TAG, "令牌元数据加密不可用，仅写入混淆凭据文件: ${encrypted.exceptionOrNull()?.message}")
+        return ""
+    }
+
+    private fun writeAll(list: List<GitCredential>) {
+        writeCredentialsFile(list)
+        writeMeta(list)
+    }
+
+    /** 按 git-credentials 格式写文件（先写 .tmp 再 rename，避免 helper 读到半截文件）。 */
+    private fun writeCredentialsFile(list: List<GitCredential>) {
+        val sb = StringBuilder()
+        list.filter { it.authType != GitCredentialAuthType.SSH && it.token.isNotBlank() }
+            .sortedBy { it.host }
+            .forEach { c ->
+                val hostPart = if (c.port != null && c.port != 443 && c.port != 80) "${c.host}:${c.port}" else c.host
+                sb.append("https://")
+                    .append(enc(c.username)).append(':').append(enc(c.token))
+                    .append('@').append(hostPart)
+                    .append('\n')
+            }
         credentialsFile.parentFile?.mkdirs()
         val tmp = File(credentialsFile.parentFile, "${credentialsFile.name}.tmp")
         val encoded = encode(sb.toString())
@@ -143,19 +350,44 @@ class FileCredentialRepository @Inject constructor(
         }
     }
 
+    private fun writeMeta(list: List<GitCredential>) {
+        val array = JsonArray()
+        list.forEach { cred ->
+            val obj = JsonObject()
+            obj.addProperty("id", cred.id)
+            obj.addProperty("host", cred.host)
+            obj.addProperty("username", cred.username)
+            obj.addProperty("platformId", cred.platformId)
+            cred.port?.let { obj.addProperty("port", it) }
+            obj.addProperty("email", cred.email)
+            obj.addProperty("authType", cred.authType.name)
+            obj.addProperty("tokenEnc", encryptField(cred.token, strict = false))
+            obj.addProperty("sshPrivateKeyEnc", encryptField(cred.sshPrivateKey, strict = true))
+            obj.addProperty("sshPublicKey", cred.sshPublicKey)
+            cred.lastVerifiedAt?.let { obj.addProperty("lastVerifiedAt", it) }
+            cred.lastVerifiedOk?.let { obj.addProperty("lastVerifiedOk", it) }
+            cred.lastVerifiedMessage?.let { obj.addProperty("lastVerifiedMessage", it) }
+            array.add(obj)
+        }
+        val root = JsonObject().apply { add("credentials", array) }
+        runCatching {
+            metaFile.parentFile?.mkdirs()
+            val tmp = File(metaFile.parentFile, "${metaFile.name}.tmp")
+            tmp.writeText(root.toString())
+            if (metaFile.exists()) metaFile.delete()
+            if (!tmp.renameTo(metaFile)) {
+                metaFile.writeText(root.toString())
+                tmp.delete()
+            }
+        }.onFailure { FileLogger.w(TAG, "写入凭据元数据失败: ${it.message}") }
+    }
+
     private fun enc(part: String): String = URLEncoder.encode(part, "UTF-8")
 
     /** 编码：base64 后整体反转，使文件不是可直接回显的明文（属混淆，非加密）。 */
     private fun encode(plain: String): String =
         Base64.encodeToString(plain.toByteArray(Charsets.UTF_8), Base64.NO_WRAP).reversed()
 
-    /**
-     * 解码编码串；不是本格式（如旧版明文）时返回 null。
-     *
-     * android.util.Base64 的 DEFAULT 解码是「宽容」的：`:`、`/`、`@` 等非法字符一律按 SKIP 忽略、
-     * 不抛异常，明文也能被「解码」成乱码。因此不能以「未抛异常」判定格式，改用往返校验：只有
-     * `encode(decode(raw)) == raw` 才认定为编码格式，否则按明文处理（旧版明文需回退解析，否则凭据全部读空）。
-     */
     private fun tryDecode(text: String): String? = runCatching {
         val raw = text.trim()
         if (raw.isEmpty()) return@runCatching null
@@ -173,7 +405,7 @@ class FileCredentialRepository @Inject constructor(
         }
         val raw = runCatching { credentialsFile.readText() }.getOrNull() ?: return@withLock
         if (tryDecode(raw) != null) return@withLock
-        writeFile(_credentials.value)
+        writeCredentialsFile(_credentials.value)
         FileLogger.i(TAG, "已将明文 git 凭据迁移为编码格式")
     }
 }

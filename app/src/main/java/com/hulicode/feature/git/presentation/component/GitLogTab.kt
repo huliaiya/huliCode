@@ -102,7 +102,9 @@ internal fun LogTab(
     onLoadMore: () -> Unit,
     onCreateBranchAtCommit: (String, String) -> Unit = { _, _ -> },
     onCreateTagAtCommit: (String, String) -> Unit = { _, _ -> },
-    onResetToCommit: (String, String) -> Unit = { _, _ -> }
+    onResetToCommit: (String, String) -> Unit = { _, _ -> },
+    commitWebUrl: (String) -> String? = { null },
+    onOpenUrl: (String) -> Unit = {}
 ) {
     val allCommits = graph.commits
     if (allCommits.isEmpty()) {
@@ -261,7 +263,9 @@ internal fun LogTab(
                 onFileDiff = onFileDiff,
                 onCreateBranch = { name -> onCreateBranchAtCommit(name, commit.hash) },
                 onCreateTag = { name -> onCreateTagAtCommit(name, commit.hash) },
-                onReset = { mode -> onResetToCommit(commit.hash, mode) }
+                onReset = { mode -> onResetToCommit(commit.hash, mode) },
+                webUrl = commitWebUrl(commit.hash),
+                onOpenUrl = onOpenUrl
             )
         }
     }
@@ -698,7 +702,9 @@ private fun CommitDetailSheet(
     onFileDiff: (String, String) -> Unit,
     onCreateBranch: (String) -> Unit = {},
     onCreateTag: (String) -> Unit = {},
-    onReset: (String) -> Unit = {}
+    onReset: (String) -> Unit = {},
+    webUrl: String? = null,
+    onOpenUrl: (String) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState()
     val clipboard = LocalClipboard.current
@@ -865,6 +871,11 @@ private fun CommitDetailSheet(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (webUrl != null) {
+                TextButton(onClick = { onOpenUrl(webUrl) }) {
+                    Text(stringResource(R.string.git_open_commit_in_browser), style = MaterialTheme.typography.labelMedium)
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = commit.hash,

@@ -59,3 +59,13 @@ data class GitStatus(
 }
 
 enum class GitTab { STATUS, BRANCHES, LOG }
+
+/** 一个 git 远程及其解析后的平台信息（解析不了时 ref 为 null，仍可作为通用远程使用）。 */
+data class GitRemoteInfo(
+    val name: String,
+    val url: String,
+    val ref: GitRemoteRef?
+) {
+    val platform: GitPlatform get() = ref?.platform ?: GitPlatform.GENERIC
+    val platformName: String get() = ref?.platform?.displayName ?: GitPlatform.GENERIC.displayName
+}

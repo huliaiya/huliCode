@@ -2,6 +2,8 @@ package com.hulicode.feature.credentials.di
 
 import com.hulicode.core.net.GitHubTokenLookup
 import com.hulicode.feature.credentials.data.CredentialInjectSettingsRepository
+import com.hulicode.feature.credentials.data.remote.CredentialVerifierImpl
+import com.hulicode.feature.credentials.domain.model.CredentialVerifier
 import com.hulicode.feature.credentials.domain.repository.CredentialRepository
 import com.hulicode.feature.execution.domain.SshCredentialSource
 import com.hulicode.feature.execution.domain.SshGitCredential
@@ -21,9 +23,21 @@ class RepositorySshCredentialSource @Inject constructor(
 ) : SshCredentialSource {
 
     override suspend fun gitCredentials(): List<SshGitCredential> =
-        repository.getAll().first().map {
-            SshGitCredential(host = it.host, username = it.username, token = it.token)
-        }
+        repository.getAll().first()
+            .filter { it.token.isNotBlank() }
+            .map { SshGitCredential(host = it.hostKey, username = it.username, token = it.token) }
+
+    override suspend fun gitCredentialsFor(platformId: String?, host: String?): List<SshGitCredential> {
+        val normalizedHost = host?.trim()?.lowercase()?.substringBefore(':').orEmpty()
+        return repository.getAll().first()
+            .filter { cred ->
+                if (cred.token.isBlank()) return@filter false
+                val hostMatches = normalizedHost.isNotBlank() && cred.host.equals(normalizedHost, ignoreCase = true)
+                val platformMatches = !platformId.isNullOrBlank() && cred.platformId.equals(platformId, ignoreCase = true)
+                if (normalizedHost.isNotBlank()) hostMatches else platformMatches
+            }
+            .map { SshGitCredential(host = it.hostKey, username = it.username, token = it.token) }
+    }
 }
 
 /** 把 GitHub 凭据里的 token 按 core 端口暴露给 GitHubApi；宿主凭据本身不离开 credentials。 */
@@ -62,4 +76,8 @@ object CredentialsExecutionModule {
     @Provides
     @Singleton
     fun provideCredentialInjectSettings(impl: RepositoryCredentialInjectSettings): CredentialInjectSettings = impl
+
+    @Provides
+    @Singleton
+    fun provideCredentialVerifier(impl: CredentialVerifierImpl): CredentialVerifier = impl
 }

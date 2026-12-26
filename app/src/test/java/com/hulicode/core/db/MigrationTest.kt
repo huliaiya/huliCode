@@ -143,4 +143,33 @@ class MigrationTest {
             tables.contains("backup_targets")
         )
     }
+
+    @Test
+    fun migrate_70_to_71_addsSessionRepoColumnsDefaultNull() {
+        helper.createDatabase(dbName, 70).close()
+
+        val db = Room.databaseBuilder(context, AgentDatabase::class.java, dbName)
+            .addMigrations(*MigrationLoader.loadMigrations(context))
+            .build()
+        val columns = mutableMapOf<String, String?>()
+        db.openHelper.writableDatabase
+            .query("PRAGMA table_info(`chat_sessions`)")
+            .use { cursor ->
+                while (cursor.moveToNext()) columns[cursor.getString(1)] = cursor.getString(4)
+            }
+        // 旧版会话（无 repoPath）迁移后保持 NULL（未绑定），由用户重新选择；不会让所有会话共享一个全局仓库。
+        db.openHelper.writableDatabase.execSQL(
+            "INSERT INTO chat_sessions (id, title, createdAt, updatedAt, workspacePath, mode, reasoningEffort, fastMode, totalInputTokens, totalOutputTokens, lastInputTokens, isPinned, goalTurnCount, goalStartInputTokens, goalStartOutputTokens) " +
+                "VALUES ('legacy-1', 'legacy', 1, 1, '/tmp/ws', 'BUILD', 'MEDIUM', 0, 0, 0, 0, 0, 0, 0, 0)"
+        )
+        var repoPath: String? = "sentinel"
+        db.openHelper.writableDatabase
+            .query("SELECT repoPath FROM chat_sessions WHERE id = 'legacy-1'")
+            .use { cursor -> if (cursor.moveToFirst()) repoPath = cursor.getString(0) }
+        db.close()
+
+        assertTrue("迁移 71 应新增 repoPath 列", columns.containsKey("repoPath"))
+        assertTrue("迁移 71 应新增 repoOwnerSessionId 列", columns.containsKey("repoOwnerSessionId"))
+        assertEquals(null, repoPath)
+    }
 }

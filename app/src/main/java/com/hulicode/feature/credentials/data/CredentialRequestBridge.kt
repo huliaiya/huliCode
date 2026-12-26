@@ -154,7 +154,7 @@ class CredentialRequestBridge @Inject constructor(
             runCatching {
                 val h = host.trim().lowercase()
                 credentialRepository.save(
-                    GitCredential(id = h, host = h, username = username.trim(), token = token)
+                    GitCredential(id = "$h#${username.trim()}", host = h, username = username.trim(), token = token)
                 )
             }.onFailure { FileLogger.e(TAG, "保存回填凭据失败", it) }
             containerEngine.decPromptInFlight()
