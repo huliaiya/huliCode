@@ -453,6 +453,7 @@
     <string name="storage_category_logs">Logs</string>
     <string name="storage_category_caches">Caches</string>
     <string name="storage_category_other">Other data</string>
+    <string name="storage_category_update_packages">Update packages</string>
     <string name="storage_category_apk">App package</string>
     <string name="storage_clean_caches">Cached files</string>
     <string name="storage_clean_caches_desc">Temporary files, rebuilt automatically</string>
@@ -462,6 +463,11 @@
     <string name="storage_clean_tool_output_desc">Saved copies of oversized tool output; output paths in older messages stop resolving</string>
     <string name="storage_clean_vision">Vision session cache</string>
     <string name="storage_clean_vision_desc">History for image follow-up questions; old sessions can no longer be continued</string>
+    <string name="storage_clean_update_packages">Update packages</string>
+    <string name="storage_clean_update_packages_desc">Update APKs downloaded in the app; they can be downloaded again when needed</string>
+    <string name="storage_update_package_note">Version %1$s · %2$s</string>
+    <string name="storage_update_package_unknown_version">Unknown version</string>
+    <string name="storage_delete_update_package">Delete this update package</string>
     <string name="storage_untitled_session">Untitled session</string>
     <string name="storage_chat_messages">%1$d messages</string>
     <string name="storage_workspace_attachments">incl. attachments %1$s</string>

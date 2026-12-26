@@ -62,6 +62,37 @@ class StorageUsageScannerTest {
     }
 
     @Test
+    fun updatePackagesListedAndDeletedSafely() {
+        val dir = temp.newFolder("update")
+        write(dir, "hulicode-v1.22.2-rc.103.apk", 100)
+        write(dir, "hulicode-v1.22.2-rc.102-arm64.apk", 200)
+        write(dir, "notes.txt", 50)
+        val outside = write(temp.root, "outside.apk", 999)
+
+        assertEquals(2, StorageUsageScanner.listUpdatePackages(dir).size)
+        assertEquals("v1.22.2-rc.103", StorageUsageScanner.parseUpdatePackageVersion("hulicode-v1.22.2-rc.103.apk"))
+        assertEquals("v1.22.2-rc.102", StorageUsageScanner.parseUpdatePackageVersion("hulicode-v1.22.2-rc.102-arm64.apk"))
+        // 路径穿越与非 APK 不删
+        assertEquals(0L, StorageUsageScanner.deleteUpdatePackageIn(dir, "../outside.apk"))
+        assertEquals(0L, StorageUsageScanner.deleteUpdatePackageIn(dir, "notes.txt"))
+        assertTrue(outside.exists())
+        assertEquals(100L, StorageUsageScanner.deleteUpdatePackageIn(dir, "hulicode-v1.22.2-rc.103.apk"))
+        assertEquals(200L, StorageUsageScanner.deleteUpdatePackages(dir))
+        assertTrue(File(dir, "notes.txt").exists())
+    }
+
+    @Test
+    fun cleanInstalledOnlyRemovesNotNewer() {
+        val dir = temp.newFolder("update2")
+        write(dir, "hulicode-v1.22.2-rc.99.apk", 100)
+        write(dir, "hulicode-v1.22.2-rc.103.apk", 100)
+        write(dir, "hulicode-v1.22.3.apk", 100)
+        assertTrue(StorageUsageScanner.compareVersions("v1.22.2-rc.99", "1.22.2-rc.103") < 0)
+        assertEquals(200L, StorageUsageScanner.cleanInstalledUpdatePackagesIn(dir, "1.22.2-rc.103"))
+        assertEquals(listOf("hulicode-v1.22.3.apk"), StorageUsageScanner.listUpdatePackages(dir).map { it.name })
+    }
+
+    @Test
     fun cancellationStopsTraversalEarly() {
         val root = temp.newFolder("root")
         repeat(5) { write(root, "f$it.bin", 1000) }

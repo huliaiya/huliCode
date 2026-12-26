@@ -19,6 +19,7 @@ enum class StorageCategory(@param:StringRes val labelRes: Int) {
     Logs(R.string.storage_category_logs),
     Caches(R.string.storage_category_caches),
     OtherData(R.string.storage_category_other),
+    UpdatePackages(R.string.storage_category_update_packages),
     Apk(R.string.storage_category_apk)
 }
 
@@ -46,6 +47,8 @@ data class StorageEntry(
 object StorageDetailKey {
     const val TOOL_OUTPUT = "toolOutput"
     const val VISION_SESSIONS = "visionSessions"
+    /** 更新安装包明细 key 前缀，后接文件名，供单个删除定位。 */
+    const val UPDATE_PACKAGE_PREFIX = "updatePackage:"
 }
 
 /** 可清理项：都是能自动重建或仅影响历史回看的临时数据，不含用户内容。 */
@@ -56,7 +59,8 @@ enum class CleanupKind(
     Caches(R.string.storage_clean_caches, R.string.storage_clean_caches_desc),
     Logs(R.string.storage_clean_logs, R.string.storage_clean_logs_desc),
     ToolOutput(R.string.storage_clean_tool_output, R.string.storage_clean_tool_output_desc),
-    VisionSessions(R.string.storage_clean_vision, R.string.storage_clean_vision_desc)
+    VisionSessions(R.string.storage_clean_vision, R.string.storage_clean_vision_desc),
+    UpdatePackages(R.string.storage_clean_update_packages, R.string.storage_clean_update_packages_desc)
 }
 
 /** 所在存储卷的容量信息（App 私有目录所在卷）。 */

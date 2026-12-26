@@ -26,7 +26,11 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
+import compose.icons.FeatherIcons
+import compose.icons.feathericons.Trash2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,7 +77,8 @@ internal fun StorageSectionHost(viewModel: StorageViewModel) {
         state = state,
         onToggleExpand = viewModel::toggleExpanded,
         onToggleCleanup = viewModel::toggleCleanup,
-        onClean = viewModel::clean
+        onClean = viewModel::clean,
+        onDeleteUpdatePackage = viewModel::deleteUpdatePackage
     )
 }
 
@@ -87,7 +92,8 @@ internal fun StorageSection(
     state: StorageUiState,
     onToggleExpand: (StorageCategory) -> Unit,
     onToggleCleanup: (CleanupKind) -> Unit,
-    onClean: (List<CleanupKind>) -> Unit
+    onClean: (List<CleanupKind>) -> Unit,
+    onDeleteUpdatePackage: (String) -> Unit = {}
 ) {
     var pendingCleanup by remember { mutableStateOf<List<CleanupKind>?>(null) }
 
@@ -115,6 +121,7 @@ internal fun StorageSection(
                     val cleanupKind = when (category) {
                         StorageCategory.Logs -> CleanupKind.Logs
                         StorageCategory.Caches -> CleanupKind.Caches
+                        StorageCategory.UpdatePackages -> CleanupKind.UpdatePackages
                         else -> null
                     }
                     CategoryRow(
@@ -140,7 +147,11 @@ internal fun StorageSection(
                                 cleanupKind = detailCleanup,
                                 selected = detailCleanup in state.selectedCleanup,
                                 cleaning = state.cleaning,
-                                onSelect = { detailCleanup?.let(onToggleCleanup) }
+                                onSelect = { detailCleanup?.let(onToggleCleanup) },
+                                onDelete = detail.key
+                                    ?.takeIf { it.startsWith(StorageDetailKey.UPDATE_PACKAGE_PREFIX) }
+                                    ?.removePrefix(StorageDetailKey.UPDATE_PACKAGE_PREFIX)
+                                    ?.let { name -> { onDeleteUpdatePackage(name) } }
                             )
                         }
                     }
@@ -354,7 +365,8 @@ private fun DetailRow(
     cleanupKind: CleanupKind?,
     selected: Boolean,
     cleaning: Boolean,
-    onSelect: () -> Unit
+    onSelect: () -> Unit,
+    onDelete: (() -> Unit)? = null
 ) {
     Column(
         modifier = Modifier
@@ -390,6 +402,15 @@ private fun DetailRow(
                     onCheckedChange = { onSelect() },
                     enabled = detail.bytes > 0L && !cleaning
                 )
+            } else if (onDelete != null) {
+                IconButton(onClick = onDelete, enabled = !cleaning) {
+                    Icon(
+                        FeatherIcons.Trash2,
+                        contentDescription = stringResource(R.string.storage_delete_update_package),
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                }
             } else {
                 Spacer(Modifier.width(SelectionWidth))
             }
@@ -428,5 +449,6 @@ private fun StorageCategory.color(): Color = when (this) {
     StorageCategory.Logs -> StorageUsagePalette.Logs
     StorageCategory.Caches -> StorageUsagePalette.Caches
     StorageCategory.OtherData -> StorageUsagePalette.OtherData
+    StorageCategory.UpdatePackages -> StorageUsagePalette.UpdatePackages
     StorageCategory.Apk -> StorageUsagePalette.Apk
 }

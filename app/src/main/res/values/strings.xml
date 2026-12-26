@@ -453,6 +453,7 @@
     <string name="storage_category_logs">日志</string>
     <string name="storage_category_caches">缓存</string>
     <string name="storage_category_other">其他数据</string>
+    <string name="storage_category_update_packages">更新安装包</string>
     <string name="storage_category_apk">应用安装包</string>
     <string name="storage_clean_caches">缓存文件</string>
     <string name="storage_clean_caches_desc">临时文件，删除后会自动重建</string>
@@ -462,6 +463,11 @@
     <string name="storage_clean_tool_output_desc">AI 超长工具输出保存到磁盘的副本，删除后旧消息里的输出路径不再可读</string>
     <string name="storage_clean_vision">识图会话缓存</string>
     <string name="storage_clean_vision_desc">识图追问的历史，删除后无法继续追问旧图片</string>
+    <string name="storage_clean_update_packages">更新安装包</string>
+    <string name="storage_clean_update_packages_desc">应用内下载的更新 APK，删除后需要时可重新下载</string>
+    <string name="storage_update_package_note">版本 %1$s · %2$s</string>
+    <string name="storage_update_package_unknown_version">未知版本</string>
+    <string name="storage_delete_update_package">删除该更新安装包</string>
     <string name="storage_untitled_session">未命名会话</string>
     <string name="storage_chat_messages">%1$d 条消息</string>
     <string name="storage_workspace_attachments">含附件 %1$s</string>

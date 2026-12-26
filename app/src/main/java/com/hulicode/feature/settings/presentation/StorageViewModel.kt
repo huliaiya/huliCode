@@ -36,7 +36,8 @@ data class StorageUiState(
             CleanupKind.Caches to (entries[StorageCategory.Caches]?.bytes ?: 0L),
             CleanupKind.Logs to (entries[StorageCategory.Logs]?.bytes ?: 0L),
             CleanupKind.ToolOutput to aiConfigDetail(StorageDetailKey.TOOL_OUTPUT),
-            CleanupKind.VisionSessions to aiConfigDetail(StorageDetailKey.VISION_SESSIONS)
+            CleanupKind.VisionSessions to aiConfigDetail(StorageDetailKey.VISION_SESSIONS),
+            CleanupKind.UpdatePackages to (entries[StorageCategory.UpdatePackages]?.bytes ?: 0L)
         )
 
     val selectedBytes: Long
@@ -91,6 +92,17 @@ class StorageViewModel @Inject constructor(
             if (it.cleaning) return@update it
             val selected = if (kind in it.selectedCleanup) it.selectedCleanup - kind else it.selectedCleanup + kind
             it.copy(selectedCleanup = selected)
+        }
+    }
+
+    /** 单个删除更新安装包，删完重扫。 */
+    fun deleteUpdatePackage(fileName: String) {
+        if (_state.value.cleaning) return
+        viewModelScope.launch {
+            _state.update { it.copy(cleaning = true) }
+            val freed = scanner.deleteUpdatePackage(fileName)
+            _state.update { it.copy(cleaning = false, freedBytes = freed) }
+            refresh(clearMessage = false)
         }
     }
 

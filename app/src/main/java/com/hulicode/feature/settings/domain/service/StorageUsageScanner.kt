@@ -63,6 +63,7 @@ class StorageUsageScanner @Inject constructor(
 
         emit(chatEntry())
         emit(cacheEntry(cancelled))
+        emit(updatePackagesEntry())
         emit(logsEntry())
         emit(apkEntry())
         emit(checkpointsEntry(cancelled))
@@ -84,12 +85,27 @@ class StorageUsageScanner @Inject constructor(
     /** 执行一项清理，返回释放的字节数。 */
     suspend fun clean(kind: CleanupKind): Long = withContext(Dispatchers.IO) {
         when (kind) {
-            CleanupKind.Caches -> clearDirContents(context.cacheDir) + clearDirContents(context.codeCacheDir)
+            // 更新安装包单列分类，清理缓存时不连带删它（由 UpdatePackages 项单独控制）。
+            CleanupKind.Caches -> clearDirContentsExcept(context.cacheDir, UPDATE_DIR) +
+                clearDirContents(context.codeCacheDir)
+            CleanupKind.UpdatePackages -> deleteUpdatePackages(updatePackageDir())
             CleanupKind.Logs -> FileLogger.clearLogs() + AILogger.clearLogs()
             CleanupKind.ToolOutput -> clearDirContents(toolOutputStore.outputDir)
             CleanupKind.VisionSessions -> clearDirContents(visionSessionStore.sessionDir)
         }
     }
+
+    /** 单个删除更新安装包：只接受更新目录内的 APK 文件名，防路径穿越误删其他文件。 */
+    suspend fun deleteUpdatePackage(fileName: String): Long = withContext(Dispatchers.IO) {
+        deleteUpdatePackageIn(updatePackageDir(), fileName)
+    }
+
+    /** 更新装好后自动清理旧包：版本不高于当前版本的更新 APK 删除。返回释放字节数。 */
+    suspend fun cleanInstalledUpdatePackages(currentVersion: String): Long = withContext(Dispatchers.IO) {
+        cleanInstalledUpdatePackagesIn(updatePackageDir(), currentVersion)
+    }
+
+    private fun updatePackageDir(): File = File(context.cacheDir, UPDATE_DIR)
 
     // ── 各分类 ──────────────────────────────────────────────────────────────
 
@@ -220,11 +236,37 @@ class StorageUsageScanner @Inject constructor(
         return StorageEntry(StorageCategory.Logs, appLogs + aiLogs, details)
     }
 
-    private fun cacheEntry(cancelled: () -> Boolean): StorageEntry =
-        StorageEntry(
+    private fun cacheEntry(cancelled: () -> Boolean): StorageEntry {
+        // 更新安装包在 cacheDir/update，单列分类，这里扣除避免重复计数。
+        val cacheBytes = dirSize(context.cacheDir, cancelled) - dirSize(updatePackageDir(), cancelled)
+        return StorageEntry(
             category = StorageCategory.Caches,
-            bytes = dirSize(context.cacheDir, cancelled) + dirSize(context.codeCacheDir, cancelled)
+            bytes = cacheBytes.coerceAtLeast(0L) + dirSize(context.codeCacheDir, cancelled)
         )
+    }
+
+    /** 更新安装包：应用内下载落 cacheDir/update 的 APK，逐个列版本/大小/时间。 */
+    private fun updatePackagesEntry(): StorageEntry {
+        val files = listUpdatePackages(updatePackageDir())
+        val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+        return StorageEntry(
+            category = StorageCategory.UpdatePackages,
+            bytes = files.sumOf { it.length() },
+            details = files.map { file ->
+                StorageDetail(
+                    label = file.name,
+                    bytes = file.length(),
+                    note = context.getString(
+                        R.string.storage_update_package_note,
+                        parseUpdatePackageVersion(file.name)
+                            ?: context.getString(R.string.storage_update_package_unknown_version),
+                        dateFormat.format(java.util.Date(file.lastModified()))
+                    ),
+                    key = StorageDetailKey.UPDATE_PACKAGE_PREFIX + file.name
+                )
+            }
+        )
+    }
 
     /** 其他数据：filesDir 里未被上述分类覆盖的部分（DataStore、背景图、字体、SSH 私钥等）加 shared_prefs。 */
     private fun otherDataEntry(cancelled: () -> Boolean): StorageEntry {
@@ -257,7 +299,20 @@ class StorageUsageScanner @Inject constructor(
         return freed
     }
 
+    private fun clearDirContentsExcept(dir: File, keepName: String): Long {
+        if (!dir.isDirectory) return 0L
+        var freed = 0L
+        dir.listFiles()?.filter { it.name != keepName }?.forEach { child ->
+            val size = dirSize(child)
+            if (runCatching { child.deleteRecursively() }.getOrDefault(false)) freed += size
+        }
+        return freed
+    }
+
     companion object {
+        /** 更新包下载目录名（cacheDir 下），与 ApkDownloader 一致。 */
+        const val UPDATE_DIR = "update"
+
         private const val TAG = "StorageUsageScanner"
 
         private const val ROOTFS_DIR = "rootfs"
@@ -276,6 +331,84 @@ class StorageUsageScanner @Inject constructor(
 
         private const val TOP_SESSIONS = 5
         private const val TOP_SUBDIRS = 5
+
+
+        /** 更新目录内的 APK 清单（只认 .apk 文件，不跟随符号链接），按修改时间倒序。 */
+        internal fun listUpdatePackages(dir: File): List<File> =
+            dir.listFiles { f: File ->
+                f.isFile && f.name.endsWith(".apk", ignoreCase = true) &&
+                    !runCatching { Files.isSymbolicLink(f.toPath()) }.getOrDefault(true)
+            }?.sortedByDescending { it.lastModified() } ?: emptyList()
+
+        /** 从更新包文件名解析版本：hulicode-v1.22.2-rc.103.apk / hulicode-v1.22.2-rc.103-arm64.apk。 */
+        internal fun parseUpdatePackageVersion(fileName: String): String? {
+            val base = fileName.removeSuffix(".apk").removeSuffix(".APK")
+            val match = Regex("""v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?""").find(base) ?: return null
+            return match.value.removeSuffix("-arm64").removeSuffix("-x86_64")
+        }
+
+        /** 版本比较：数字段逐段比，预发布后缀（-rc.103）小于同号正式版。 */
+        internal fun compareVersions(a: String, b: String): Int {
+            fun parts(v: String): Pair<List<Int>, String> {
+                val core = v.removePrefix("v").substringBefore("-")
+                val suffix = v.removePrefix("v").substringAfter("-", "")
+                return core.split(".").map { it.toIntOrNull() ?: 0 } to suffix
+            }
+            val (coreA, suffixA) = parts(a)
+            val (coreB, suffixB) = parts(b)
+            for (i in 0 until maxOf(coreA.size, coreB.size)) {
+                val diff = (coreA.getOrElse(i) { 0 }) - (coreB.getOrElse(i) { 0 })
+                if (diff != 0) return diff
+            }
+            if (suffixA == suffixB) return 0
+            if (suffixA.isEmpty()) return 1
+            if (suffixB.isEmpty()) return -1
+            val segA = suffixA.split(".")
+            val segB = suffixB.split(".")
+            for (i in 0 until maxOf(segA.size, segB.size)) {
+                val x = segA.getOrElse(i) { "" }
+                val y = segB.getOrElse(i) { "" }
+                val xn = x.toIntOrNull(); val yn = y.toIntOrNull()
+                val diff = if (xn != null && yn != null) xn - yn else x.compareTo(y)
+                if (diff != 0) return diff
+            }
+            return 0
+        }
+
+        /** 删除更新目录内全部 APK，返回释放字节数。只删该目录内的 .apk。 */
+        internal fun deleteUpdatePackages(dir: File): Long {
+            var freed = 0L
+            listUpdatePackages(dir).forEach { file ->
+                val size = file.length()
+                if (runCatching { file.delete() }.getOrDefault(false)) freed += size
+            }
+            return freed
+        }
+
+        /** 单个删除：文件名必须无路径分隔且解析后父目录正是更新目录。 */
+        internal fun deleteUpdatePackageIn(dir: File, fileName: String): Long {
+            if (fileName.isBlank() || fileName.contains('/') || fileName.contains('\\')) return 0L
+            val target = File(dir, fileName)
+            val canonicalDir = runCatching { dir.canonicalFile }.getOrNull() ?: return 0L
+            val canonicalTarget = runCatching { target.canonicalFile }.getOrNull() ?: return 0L
+            if (canonicalTarget.parentFile != canonicalDir) return 0L
+            if (!canonicalTarget.name.endsWith(".apk", ignoreCase = true)) return 0L
+            val size = canonicalTarget.length()
+            return if (runCatching { canonicalTarget.delete() }.getOrDefault(false)) size else 0L
+        }
+
+        /** 装好后清理：版本不高于当前版本的更新包视为已装/旧包，删除。 */
+        internal fun cleanInstalledUpdatePackagesIn(dir: File, currentVersion: String): Long {
+            var freed = 0L
+            listUpdatePackages(dir).forEach { file ->
+                val version = parseUpdatePackageVersion(file.name) ?: return@forEach
+                if (compareVersions(version, currentVersion) <= 0) {
+                    val size = file.length()
+                    if (runCatching { file.delete() }.getOrDefault(false)) freed += size
+                }
+            }
+            return freed
+        }
 
         /**
          * 目录占用求和。

@@ -136,6 +136,7 @@ object StorageUsagePalette {
     val Logs = Color(0xFFF97316)
     val Caches = Color(0xFF94A3B8)
     val OtherData = Color(0xFFCBD5E1)
+    val UpdatePackages = Color(0xFF0EA5E9)
     val Apk = Color(0xFF64748B)
 }
 

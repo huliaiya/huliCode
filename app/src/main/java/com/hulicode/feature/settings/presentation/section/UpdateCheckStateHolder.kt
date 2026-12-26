@@ -13,6 +13,7 @@ import com.hulicode.feature.settings.data.remote.UpdateCheckResult
 import com.hulicode.feature.settings.data.remote.UpdateCheckService
 import com.hulicode.feature.settings.data.repository.UpdateChannel
 import com.hulicode.feature.settings.data.repository.UpdateCheckSettingsRepository
+import com.hulicode.feature.settings.domain.service.StorageUsageScanner
 import com.hulicode.feature.settings.domain.service.UpdateApkInstaller
 import com.hulicode.feature.settings.presentation.UpdateCheckUiState
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -32,7 +33,8 @@ class UpdateCheckStateHolder @Inject constructor(
     private val updateCheckService: UpdateCheckService,
     private val apkDownloader: ApkDownloader,
     private val apkVerifier: ApkVerifier,
-    private val updateApkInstaller: UpdateApkInstaller
+    private val updateApkInstaller: UpdateApkInstaller,
+    private val storageUsageScanner: StorageUsageScanner
 ) : SectionStateHolder() {
     private companion object {
         /** 正式包的 applicationId：只有它能应用内覆盖安装 GitHub Releases 里的包。 */
@@ -107,6 +109,8 @@ class UpdateCheckStateHolder @Inject constructor(
             lastAutoCheckAtMs = now
         }
         checkJob = viewModelScope.launch {
+            // 更新装好后自动清理旧包：版本不高于当前版本的下载包已无用（系统安装器装完回 App 时在此清掉）。
+            runCatching { storageUsageScanner.cleanInstalledUpdatePackages(currentVersionName()) }
             // 手动检查显示「检测中」反馈；自动检查全程无感，仅检测到新版本才弹窗
             if (manual) {
                 _updateCheckVisible.value = true
@@ -247,6 +251,8 @@ class UpdateCheckStateHolder @Inject constructor(
         when (val silent = updateApkInstaller.install(ready.apk)) {
             is UpdateApkInstaller.Result.Installed -> {
                 FileLogger.i("SettingsViewModel", "已通过 ${silent.method} 安装更新：${ready.apk.name}")
+                // 静默安装已完成，立即删掉更新包不占空间。
+                runCatching { ready.apk.delete() }
                 _updateCheckVisible.value = false
                 _updateCheckState.value = UpdateCheckUiState.Idle
                 return
