@@ -64,6 +64,7 @@ import com.hulicode.feature.settings.presentation.component.ModelLogoIcon
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
 import compose.icons.feathericons.GitBranch
+import compose.icons.feathericons.Key
 import compose.icons.feathericons.Lock
 import compose.icons.feathericons.Menu
 import compose.icons.feathericons.MoreVertical
@@ -80,6 +81,7 @@ internal fun ChatHeader(
     onNewChat: () -> Unit,
     onNavigateToTerminal: () -> Unit,
     onNavigateToGit: () -> Unit,
+    onNavigateToCredentials: () -> Unit = {},
     onEnterTouchLock: () -> Unit = {},
     currentMode: AgentMode,
     onToggleMode: (AgentMode) -> Unit,
@@ -163,6 +165,7 @@ internal fun ChatHeader(
                     gitActive = gitActive,
                     onNavigateToTerminal = onNavigateToTerminal,
                     onNavigateToGit = onNavigateToGit,
+                    onNavigateToCredentials = onNavigateToCredentials,
                     onEnterTouchLock = onEnterTouchLock,
                     pluginEntries = pluginEntries,
                     pluginLanguageTag = pluginLanguageTag,
@@ -196,6 +199,7 @@ private fun WorkbenchMenuButton(
     gitActive: Boolean,
     onNavigateToTerminal: () -> Unit,
     onNavigateToGit: () -> Unit,
+    onNavigateToCredentials: () -> Unit,
     onEnterTouchLock: () -> Unit,
     pluginEntries: List<PluginUiEntry>,
     pluginLanguageTag: String,
@@ -239,6 +243,16 @@ private fun WorkbenchMenuButton(
                 onClick = {
                     expanded = false
                     onNavigateToGit()
+                }
+            )
+            WorkbenchMenuItem(
+                iconKey = "chat.credentials",
+                icon = FeatherIcons.Key,
+                label = stringResource(R.string.chat_credentials),
+                active = false,
+                onClick = {
+                    expanded = false
+                    onNavigateToCredentials()
                 }
             )
             WorkbenchMenuItem(

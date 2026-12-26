@@ -87,6 +87,7 @@ import com.hulicode.feature.agent.domain.notification.AgentNotificationCenter
 import com.hulicode.feature.agent.domain.notification.DefaultAgentEventInjector
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
 import com.hulicode.feature.agent.domain.tool.mcp.ManageMcpTool
+import com.hulicode.feature.agent.domain.tool.credential.ManageCredentialsTool
 import com.hulicode.feature.agent.domain.tool.memory.MemoryTool
 import com.hulicode.feature.agent.domain.tool.mode.PlanModeTool
 import com.hulicode.feature.agent.domain.tool.goal.GoalStatusTool
@@ -399,6 +400,7 @@ object AgentModule {
         loadSkillTool: LoadSkillTool,
         askUserQuestionTool: AskUserQuestionTool,
         manageMcpTool: ManageMcpTool,
+        manageCredentialsTool: ManageCredentialsTool,
         webSearchTool: WebSearchTool,
         webFetchTool: WebFetchTool,
         planModeTool: PlanModeTool,
@@ -430,6 +432,7 @@ object AgentModule {
             register("loadSkill", loadSkillTool)
             register("askUserQuestion", askUserQuestionTool)
             register("manageMcp", manageMcpTool)
+            register("manageCredentials", manageCredentialsTool)
             register("websearch", webSearchTool)
             register("webfetch", webFetchTool)
             register("planMode", planModeTool)

@@ -125,6 +125,7 @@ internal fun NavGraphBuilder.chatNavGraph(state: ChatNavGraphState) {
                     showMenuButton = true,
                     onNavigateToTerminal = { state.openWorkbench(WorkbenchPaneKind.TERMINAL) },
                     onNavigateToGit = { state.openWorkbench(WorkbenchPaneKind.GIT) },
+                    onNavigateToCredentials = { state.openWorkbench(WorkbenchPaneKind.CREDENTIALS) },
                     onEnterTouchLock = state.onEnterTouchLock,
                     pluginEntries = state.headerPluginEntries,
                     pluginLanguageTag = state.pluginLanguageTag,

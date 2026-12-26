@@ -26,7 +26,7 @@ import com.hulicode.feature.terminal.presentation.TerminalViewModel
 import com.hulicode.feature.terminal.presentation.component.TerminalScreen
 
 /** 大屏右栏（工作台）当前承载的内容。 */
-internal enum class WorkbenchPaneKind { NONE, EDITOR, TERMINAL, GIT, BROWSER, PLUGIN }
+internal enum class WorkbenchPaneKind { NONE, EDITOR, TERMINAL, GIT, CREDENTIALS, BROWSER, PLUGIN }
 
 /**
  * 大屏下与聊天并排的右栏内容。
@@ -99,6 +99,13 @@ internal fun WorkbenchPaneContent(
                         embedded = true
                     )
                 }
+            }
+            WorkbenchPaneKind.CREDENTIALS -> {
+                val credentialViewModel: CredentialViewModel = hiltViewModel()
+                CredentialScreen(
+                    viewModel = credentialViewModel,
+                    onNavigateBack = onClose
+                )
             }
             WorkbenchPaneKind.BROWSER -> {
                 val browserViewModel: BrowserViewModel = hiltViewModel()

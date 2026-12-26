@@ -1,0 +1,145 @@
+package com.hulicode.feature.agent.domain.tool.credential
+
+import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.ParameterType
+import com.hulicode.feature.agent.domain.tool.PendingToolPermission
+import com.hulicode.feature.agent.domain.tool.ToolCapability
+import com.hulicode.feature.agent.domain.tool.ToolParameter
+import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
+import com.hulicode.feature.agent.domain.tool.ToolResult
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import javax.inject.Inject
+
+/**
+ * 通用凭据管理工具：列表（仅元数据）、添加（用户已给明文时）、请求用户弹窗添加、
+ * 请求使用（审批后注入容器环境变量，明文不回传）、撤销注入。
+ */
+class ManageCredentialsTool @Inject constructor(
+    private val port: CredentialToolPort
+) : AgentTool() {
+
+    override val name = "manageCredentials"
+    override val description = "管理通用凭据（服务器登录、API 密钥、令牌等，非 Git 平台凭据）。" +
+        "action=list 只返回名称/服务器/用户名/掩码，永不返回明文；" +
+        "需要新凭据但用户没给明文时用 request_add 弹窗让用户自己填（你不要索要明文粘贴到对话）；" +
+        "用户已在对话里明确给了明文时可用 add 保存（会弹审批）；" +
+        "要用某条凭据时用 use 请求用户批准，批准后密钥注入容器环境变量，按返回的 source 命令在 Bash 里引用 $变量名，不要 cat 环境文件、不要打印变量值；" +
+        "用完可用 revoke 撤销注入。"
+    override val permissionPolicy = ToolPermissionPolicy.ASK
+    override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG, ToolCapability.USER_INTERACTION)
+
+    override fun effectiveCapabilities(args: Map<String, JsonElement>): Set<ToolCapability> =
+        when (args["action"]?.jsonPrimitive?.contentOrNull) {
+            "list" -> setOf(ToolCapability.READ_AGENT_CONFIG)
+            else -> capabilities
+        }
+
+    override val parameters: Map<String, ToolParameter> = mapOf(
+        "action" to ToolParameter(
+            name = "action", type = ParameterType.STRING,
+            description = "list=列出凭据元数据；add=保存用户已给的明文凭据；request_add=弹窗请用户填写新凭据；use=请求批准使用并注入环境变量；revoke=撤销注入",
+            enum = listOf("list", "add", "request_add", "use", "revoke")
+        ),
+        "name" to ToolParameter("name", ParameterType.STRING, "凭据名称（add/request_add 必填；use 可用名称定位）", required = false),
+        "server" to ToolParameter("server", ParameterType.STRING, "服务器地址，如 https://example.com 或 192.168.1.1:22（可选）", required = false),
+        "username" to ToolParameter("username", ParameterType.STRING, "用户名（可选）", required = false),
+        "secret" to ToolParameter("secret", ParameterType.STRING, "密码/密钥明文（仅 add 且用户已明确提供时填）", required = false),
+        "note" to ToolParameter("note", ParameterType.STRING, "备注（可选）", required = false),
+        "type" to ToolParameter(
+            "type", ParameterType.STRING, "类型：PASSWORD/TOKEN/API_KEY/SSH_KEY/OTHER（默认 PASSWORD）",
+            required = false, enum = listOf("PASSWORD", "TOKEN", "API_KEY", "SSH_KEY", "OTHER")
+        ),
+        "credential_id" to ToolParameter("credential_id", ParameterType.STRING, "凭据 id（use 时优先用，list 可查）", required = false),
+        "reason" to ToolParameter("reason", ParameterType.STRING, "请求添加/使用的原因，会展示给用户", required = false)
+    )
+
+    override fun buildPermissionRequest(
+        callId: String,
+        args: Map<String, JsonElement>,
+        argsPreview: String
+    ): PendingToolPermission {
+        val action = args["action"]?.jsonPrimitive?.contentOrNull ?: "list"
+        val credName = args["name"]?.jsonPrimitive?.contentOrNull ?: args["credential_id"]?.jsonPrimitive?.contentOrNull ?: "未指定"
+        val summary = when (action) {
+            "add" -> "保存凭据：$credName（密钥掩码显示）"
+            "request_add" -> "请求添加凭据：$credName（弹窗由你填写）"
+            "use" -> "请求使用凭据：$credName"
+            "revoke" -> "撤销凭据注入"
+            else -> "列出凭据"
+        }
+        // argsPreview 已在管线层对 secret 脱敏；此处再构造一份不含明文的预览兜底。
+        val maskedPreview = JsonObject(args.filterKeys { it != "secret" } + ("secret" to JsonPrimitive("••••"))).toString()
+        return PendingToolPermission(
+            id = callId,
+            toolName = name,
+            title = "确认凭据操作",
+            summary = summary,
+            details = "操作：$action\n凭据：$credName\n密钥不会显示给 AI，也不会写入日志。",
+            argsPreview = maskedPreview
+        )
+    }
+
+    override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
+        fun str(key: String) = args[key]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val action = str("action").ifBlank { return ToolResult.Error("缺少必需参数：action") }
+        return try {
+            when (action) {
+                "list" -> {
+                    val items = port.list()
+                    if (items.isEmpty()) {
+                        ToolResult.Success(JsonPrimitive("暂无通用凭据。用 request_add 请求用户添加，或让用户在聊天页右上角菜单「凭证」里手动添加。"))
+                    } else {
+                        val text = items.joinToString("\n") { c ->
+                            "- id=${c.id} 名称=${c.name} 服务器=${c.server.ifBlank { "-" }} 用户名=${c.username.ifBlank { "-" }} 类型=${c.type} 密钥=${c.maskedSecret}"
+                        }
+                        ToolResult.Success(JsonPrimitive(text))
+                    }
+                }
+                "add" -> {
+                    val credName = str("name")
+                    val secret = args["secret"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (credName.isBlank()) return ToolResult.Error("add 缺少必需参数：name")
+                    if (secret.isBlank()) return ToolResult.Error("add 缺少 secret；用户没给明文时改用 request_add 弹窗填写，不要索要明文")
+                    val meta = port.add(credName, str("server"), str("username"), secret, str("note"), str("type").ifBlank { "PASSWORD" })
+                    ToolResult.Success(JsonPrimitive("已保存凭据「${meta.name}」（id=${meta.id}，密钥 ${meta.maskedSecret}）。后续用 use 请求使用，不要再索要明文。"))
+                }
+                "request_add" -> {
+                    val credName = str("name")
+                    if (credName.isBlank()) return ToolResult.Error("request_add 缺少必需参数：name")
+                    val meta = port.requestAdd(
+                        credName, str("server"), str("username"), str("note"),
+                        str("type").ifBlank { "PASSWORD" }, str("reason")
+                    ) ?: return ToolResult.Error("用户取消了凭据添加，或已有待处理弹窗")
+                    ToolResult.Success(JsonPrimitive("用户已添加凭据「${meta.name}」（id=${meta.id}，密钥 ${meta.maskedSecret}）。你没有拿到明文，需要使用时用 use 请求批准注入。"))
+                }
+                "use" -> {
+                    val target = str("credential_id").ifBlank { str("name") }
+                    if (target.isBlank()) return ToolResult.Error("use 缺少 credential_id 或 name，先 list 查看")
+                    val result = port.requestUse(target, str("reason"))
+                        ?: return ToolResult.Error("用户拒绝使用该凭据，或凭据不存在（先 list 核对 id）")
+                    ToolResult.Success(JsonPrimitive(
+                        "已批准并注入凭据「${result.name}」。在 Bash 里先执行 ${result.sourceCommand}，再用 \$${result.envVarName} 引用密钥（用户名/服务器变量为 \$${result.envVarName}_USERNAME / \$${result.envVarName}_SERVER）。" +
+                            "不要 cat 环境文件、不要 echo 变量值、不要把密钥写进代码或日志。用完调用 revoke 撤销。"
+                    ))
+                }
+                "revoke" -> {
+                    val done = port.revokeUse()
+                    ToolResult.Success(JsonPrimitive(if (done) "已撤销凭据注入环境文件。" else "当前没有已注入的凭据环境文件。"))
+                }
+                else -> ToolResult.Error("未知的 action：$action")
+            }
+        } catch (e: Exception) {
+            FileLogger.e(TAG, "manageCredentials 执行失败 action=$action: ${e.message}", e)
+            ToolResult.Error("凭据操作失败：${e.message}")
+        }
+    }
+
+    private companion object {
+        const val TAG = "ManageCredentialsTool"
+    }
+}

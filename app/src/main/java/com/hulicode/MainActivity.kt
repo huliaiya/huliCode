@@ -118,6 +118,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var credentialRequestBridge: com.hulicode.feature.credentials.data.CredentialRequestBridge
 
+    @javax.inject.Inject
+    lateinit var genericCredentialRequestManager: com.hulicode.feature.credentials.data.GenericCredentialRequestManager
+
     /** 首次启动引导的进度持久化。 */
     @Inject
     lateinit var onboardingRepository: com.hulicode.feature.onboarding.data.OnboardingRepository
@@ -351,7 +354,8 @@ class MainActivity : ComponentActivity() {
                             if (agreementAccepted && !touchLockActive) {
                                 // 全局凭据弹窗：覆盖所有页面，命令行 git 缺凭据在任意页面都能弹。
                                 com.hulicode.feature.credentials.presentation.component.GlobalCredentialDialogHost(
-                                    bridge = credentialRequestBridge
+                                    bridge = credentialRequestBridge,
+                                    genericRequestManager = genericCredentialRequestManager
                                 )
                                 // 自动连接遇到未确认的主机指纹时，全局弹窗让用户确认后重连。
                                 com.hulicode.feature.workspace.presentation.remote.SshHostKeyDialogHost(

@@ -17,7 +17,9 @@ import com.hulicode.feature.credentials.domain.model.CredentialVerifyResult
 import com.hulicode.feature.credentials.domain.model.SshKeyGenerator
 import com.hulicode.feature.credentials.domain.model.GitCredential
 import com.hulicode.feature.credentials.domain.model.GitCredentialAuthType
+import com.hulicode.feature.credentials.domain.model.GenericCredential
 import com.hulicode.feature.credentials.domain.repository.CredentialRepository
+import com.hulicode.feature.credentials.domain.repository.GenericCredentialRepository
 import com.hulicode.feature.git.domain.GitRepository
 import com.hulicode.feature.git.domain.model.GitRemoteUrlParser
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
@@ -68,6 +70,7 @@ sealed interface CredentialTestUiResult {
 @HiltViewModel
 class CredentialViewModel @Inject constructor(
     private val credentialRepository: CredentialRepository,
+    private val genericCredentialRepository: GenericCredentialRepository,
     private val gitRepository: GitRepository,
     private val injectSettings: CredentialInjectSettingsRepository,
     private val remoteSshConnection: RemoteSshConnection,
@@ -103,6 +106,7 @@ class CredentialViewModel @Inject constructor(
 
     data class UiState(
         val credentials: List<GitCredential> = emptyList(),
+        val genericCredentials: List<GenericCredential> = emptyList(),
         /** 容器 git config 当前 user.name，作编辑框初值。 */
         val userName: String = "",
         /** 容器 git config 当前 user.email，作编辑框初值。 */
@@ -157,9 +161,12 @@ class CredentialViewModel @Inject constructor(
         val toast: String? = null
     )
 
-    val state: StateFlow<UiState> = combine(credentialRepository.getAll(), _extra) { creds, extra ->
+    val state: StateFlow<UiState> = combine(
+        credentialRepository.getAll(), genericCredentialRepository.getAll(), _extra
+    ) { creds, genericCreds, extra ->
         UiState(
             credentials = creds,
+            genericCredentials = genericCreds,
             userName = extra.effectiveUserName,
             userEmail = extra.effectiveUserEmail,
             globalUserName = extra.globalUserName,
@@ -252,6 +259,30 @@ class CredentialViewModel @Inject constructor(
                 toast(context.getString(R.string.credential_toast_saved))
             } catch (e: Exception) {
                 FileLogger.e(TAG, "保存凭据失败", e)
+                toast(context.getString(R.string.credential_toast_save_failed, e.message))
+            }
+        }
+    }
+
+    fun saveGenericCredential(credential: GenericCredential) {
+        viewModelScope.launch {
+            try {
+                genericCredentialRepository.save(credential)
+                toast(context.getString(R.string.credential_toast_saved))
+            } catch (e: Exception) {
+                FileLogger.e(TAG, "保存通用凭据失败", e)
+                toast(context.getString(R.string.credential_toast_save_failed, e.message))
+            }
+        }
+    }
+
+    fun deleteGenericCredential(id: String) {
+        viewModelScope.launch {
+            try {
+                genericCredentialRepository.delete(id)
+                toast(context.getString(R.string.credential_toast_deleted))
+            } catch (e: Exception) {
+                FileLogger.e(TAG, "删除通用凭据失败", e)
                 toast(context.getString(R.string.credential_toast_save_failed, e.message))
             }
         }

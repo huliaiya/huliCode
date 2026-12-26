@@ -502,8 +502,16 @@ class ToolCallPipeline @Inject constructor(
 
     /** 构造有界参数预览，避免大文件内容等巨型参数整段序列化造成额外内存/CPU 开销。 */
     private fun boundedArgsPreview(arguments: Map<String, JsonElement>): String {
-        val preview = JsonObject(arguments.mapValues { (_, value) -> truncatePreviewValue(value) })
+        val preview = JsonObject(arguments.mapValues { (key, value) ->
+            // 敏感参数（密码/密钥/令牌）只显示掩码，避免进 UI 记录与日志。
+            if (isSensitiveArgKey(key)) JsonPrimitive("••••") else truncatePreviewValue(value)
+        })
         return preview.toString().take(500)
+    }
+
+    private fun isSensitiveArgKey(key: String): Boolean {
+        val k = key.lowercase()
+        return k in setOf("secret", "password", "passwd", "token", "api_key", "apikey", "private_key", "credential")
     }
 
     private fun truncatePreviewValue(value: JsonElement): JsonElement {

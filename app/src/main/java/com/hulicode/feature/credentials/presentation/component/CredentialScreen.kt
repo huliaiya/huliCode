@@ -55,12 +55,12 @@ import com.hulicode.core.ui.FloatingTabBar
 import com.hulicode.core.ui.FloatingTabItem
 import com.hulicode.core.ui.GitPlatformIcon
 import com.hulicode.core.ui.SwipeToDeleteRow
+import com.hulicode.feature.credentials.domain.model.GenericCredential
 import com.hulicode.feature.credentials.domain.model.GitCredential
 import com.hulicode.feature.credentials.presentation.CredentialViewModel
 import com.hulicode.feature.credentials.presentation.QuickLoginUiState
 import com.hulicode.core.ui.SectionHeader
 import com.hulicode.core.ui.SettingsDivider
-import com.hulicode.core.ui.SettingsEmptyState
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsRow
 import com.hulicode.core.ui.settingsPageBackground
@@ -114,6 +114,8 @@ fun CredentialScreen(
     var editingCredential by remember { mutableStateOf<GitCredential?>(null) }
     var editingPlatform by remember { mutableStateOf<com.hulicode.feature.git.domain.model.GitPlatform?>(null) }
     var showAddSheet by remember { mutableStateOf(false) }
+    var editingGeneric by remember { mutableStateOf<GenericCredential?>(null) }
+    var addingGeneric by remember { mutableStateOf(false) }
     val quickLoginState by viewModel.quickLogin.collectAsStateWithLifecycle()
 
     Scaffold(
@@ -178,26 +180,62 @@ fun CredentialScreen(
                             }
                         }
                     }
-                    1 -> if (state.credentials.isEmpty()) {
-                        SettingsEmptyState(
-                            icon = FeatherIcons.Key,
-                            title = stringResource(R.string.credential_empty_title),
-                            hint = stringResource(R.string.credential_empty_desc),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = Spacing.xl)
-                                .padding(bottom = 70.dp)
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            state = credentialListState,
-                            contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = 70.dp),
-                            verticalArrangement = Arrangement.spacedBy(Spacing.md)
-                        ) {
-                            item(key = "header") {
-                                SectionHeader(stringResource(R.string.git_credentials_count, state.credentials.size))
+                    1 -> LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        state = credentialListState,
+                        contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = 70.dp),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.md)
+                    ) {
+                        item(key = "generic-header") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    SectionHeader(stringResource(R.string.generic_credential_section))
+                                }
+                                TextButton(onClick = { addingGeneric = true }) {
+                                    Text(stringResource(R.string.generic_credential_add))
+                                }
                             }
+                        }
+                        if (state.genericCredentials.isEmpty()) {
+                            item(key = "generic-empty") {
+                                SettingsGroup {
+                                    Text(
+                                        text = stringResource(R.string.generic_credential_empty),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 12.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            item(key = "generic-group") {
+                                SettingsGroup {
+                                    state.genericCredentials.forEachIndexed { index, cred ->
+                                        if (index > 0) SettingsDivider()
+                                        GenericCredentialItem(
+                                            credential = cred,
+                                            onEdit = { editingGeneric = cred },
+                                            onDelete = { viewModel.deleteGenericCredential(cred.id) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item(key = "git-header") {
+                            SectionHeader(stringResource(R.string.git_credentials_count, state.credentials.size))
+                        }
+                        if (state.credentials.isEmpty()) {
+                            item(key = "git-empty") {
+                                SettingsGroup {
+                                    Text(
+                                        text = stringResource(R.string.credential_empty_desc),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 12.dp)
+                                    )
+                                }
+                            }
+                        } else {
                             item(key = "credential-group") {
                                 SettingsGroup {
                                     state.credentials.forEachIndexed { index, cred ->
@@ -270,6 +308,21 @@ fun CredentialScreen(
                 editingPlatform = platform
             },
             onDismiss = { showAddSheet = false }
+        )
+    }
+
+    if (addingGeneric) {
+        GenericCredentialDialog(
+            initial = null,
+            onConfirm = { viewModel.saveGenericCredential(it); addingGeneric = false },
+            onDismiss = { addingGeneric = false }
+        )
+    }
+    editingGeneric?.let { cred ->
+        GenericCredentialDialog(
+            initial = cred,
+            onConfirm = { viewModel.saveGenericCredential(it); editingGeneric = null },
+            onDismiss = { editingGeneric = null }
         )
     }
 
@@ -403,5 +456,63 @@ private fun HostBadge(platformName: String) {
             color = color,
             maxLines = 1
         )
+    }
+}
+
+@Composable
+private fun GenericCredentialItem(
+    credential: GenericCredential,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    SwipeToDeleteRow(onDelete = onDelete, onClick = onEdit) {
+        Row(
+            modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                FeatherIcons.Key,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(Modifier.width(Spacing.md))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = credential.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = listOf(
+                        credential.server,
+                        credential.username,
+                        genericCredentialTypeLabel(credential.type),
+                        credential.maskedSecret
+                    ).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (credential.note.isNotBlank()) {
+                    Text(
+                        text = credential.note,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Icon(
+                imageVector = FeatherIcons.ChevronRight,
+                contentDescription = stringResource(R.string.common_edit),
+                tint = MaterialTheme.semanticColors.subtleText,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
