@@ -37,6 +37,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.feature.agent.domain.shizuku.ShizukuState
+import com.hulicode.feature.agent.domain.phone.AccessibilityState
+import com.hulicode.feature.agent.domain.phone.AccessibilityStatus
 import com.hulicode.feature.agent.domain.phone.RootState
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Activity
@@ -72,7 +74,7 @@ internal fun AppPermissionsSection(
     onRequestShizukuPermission: () -> Unit,
     onOpenShizuku: () -> Unit,
     onRefreshShizuku: () -> Unit,
-    accessibilityEnabled: Boolean,
+    accessibilityStatus: AccessibilityStatus,
     rootState: RootState,
     onOpenAccessibilitySettings: () -> Unit,
     onRefreshAccessibility: () -> Unit,
@@ -222,9 +224,35 @@ internal fun AppPermissionsSection(
             SettingsRow(
                 icon = FeatherIcons.Smartphone,
                 title = stringResource(R.string.settings_permission_accessibility),
-                subtitle = stringResource(R.string.settings_permission_accessibility_desc),
+                subtitle = stringResource(
+                    when {
+                        accessibilityStatus.dropped ->
+                            R.string.settings_permission_accessibility_dropped_desc
+                        accessibilityStatus.state == AccessibilityState.ENABLED_NOT_CONNECTED ->
+                            R.string.settings_permission_accessibility_rebinding_desc
+                        accessibilityStatus.state == AccessibilityState.CONNECTED ->
+                            R.string.settings_permission_accessibility_connected_desc
+                        else -> R.string.settings_permission_accessibility_desc
+                    }
+                ),
                 onClick = onOpenAccessibilitySettings,
-                trailing = { PermissionStatusText(allowed = accessibilityEnabled) }
+                trailing = {
+                    Text(
+                        text = stringResource(
+                            when {
+                                accessibilityStatus.dropped ->
+                                    R.string.settings_permission_accessibility_status_dropped
+                                accessibilityStatus.state == AccessibilityState.ENABLED_NOT_CONNECTED ->
+                                    R.string.settings_permission_accessibility_status_rebinding
+                                accessibilityStatus.state == AccessibilityState.CONNECTED ->
+                                    R.string.settings_permission_granted
+                                else -> R.string.settings_permission_denied
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             )
             SettingsDivider()
             SettingsRow(

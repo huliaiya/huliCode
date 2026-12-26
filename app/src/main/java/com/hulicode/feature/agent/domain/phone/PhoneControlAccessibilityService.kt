@@ -34,7 +34,13 @@ class PhoneControlAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         manager.detach(this)
-        return super.onUnbind(intent)
+        // 返回 true 允许系统重绑时回调 onRebind，进程被杀/重启后更快恢复连接。
+        return true
+    }
+
+    override fun onRebind(intent: Intent?) {
+        super.onRebind(intent)
+        manager.attach(this)
     }
 
     override fun onDestroy() {

@@ -50,14 +50,14 @@ internal fun SettingsSystemGroupBody(
                     val shizukuState by shizukuViewModel.state.collectAsStateWithLifecycle()
                     val phoneControlViewModel: PhoneControlViewModel =
                         androidx.hilt.navigation.compose.hiltViewModel()
-                    val accessibilityEnabled by phoneControlViewModel.accessibilityEnabled.collectAsStateWithLifecycle()
+                    val accessibilityStatus by phoneControlViewModel.accessibilityStatus.collectAsStateWithLifecycle()
                     val rootState by phoneControlViewModel.rootState.collectAsStateWithLifecycle()
                     AppPermissionsSection(
                         shizukuState = shizukuState,
                         onRequestShizukuPermission = { shizukuViewModel.requestPermission() },
                         onOpenShizuku = { shizukuViewModel.openShizukuApp() },
                         onRefreshShizuku = { shizukuViewModel.refresh() },
-                        accessibilityEnabled = accessibilityEnabled,
+                        accessibilityStatus = accessibilityStatus,
                         rootState = rootState,
                         onOpenAccessibilitySettings = phoneControlViewModel::openAccessibilitySettings,
                         onRefreshAccessibility = phoneControlViewModel::refreshAccessibility,

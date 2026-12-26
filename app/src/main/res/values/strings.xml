@@ -334,6 +334,15 @@
     <string name="settings_shizuku_hint_ready">已获授权，AI 可通过 adb shell 执行命令</string>
     <string name="settings_permission_accessibility">无障碍服务</string>
     <string name="settings_permission_accessibility_desc">允许 AI 在获得授权后读取屏幕内容并控制手机（点击、滑动、输入）</string>
+    <string name="settings_permission_accessibility_connected_desc">已连接。防掉线：保持上方「忽略电池优化」与自启动开启，系统清理后台时更不易被关</string>
+    <string name="settings_permission_accessibility_rebinding_desc">开关已开，正在等待系统重新连接服务（进程被杀/刚开机时常见），稍等自动恢复，无需重新授权</string>
+    <string name="settings_permission_accessibility_dropped_desc">之前开启过，现在被系统关闭了。点击去系统无障碍设置，重新开启「HuliCode 手机控制」</string>
+    <string name="settings_permission_accessibility_status_rebinding">重连中</string>
+    <string name="settings_permission_accessibility_status_dropped">已掉线</string>
+    <string name="accessibility_drop_channel">无障碍服务提醒</string>
+    <string name="accessibility_drop_title">无障碍服务已关闭</string>
+    <string name="accessibility_drop_text">「HuliCode 手机控制」被系统关闭了，点击去重新开启</string>
+    <string name="tool_phone_control_rebinding">无障碍开关已开但服务正在重连（进程被杀/刚开机后系统会自动恢复），请稍等几秒再试，无需重新授权</string>
     <string name="settings_permission_root">Root 权限</string>
     <string name="settings_root_status_unknown">未检测</string>
     <string name="settings_root_status_unavailable">不可用</string>

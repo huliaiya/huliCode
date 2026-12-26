@@ -334,6 +334,15 @@
     <string name="settings_shizuku_hint_ready">Authorized — AI can run commands via adb shell</string>
     <string name="settings_permission_accessibility">Accessibility service</string>
     <string name="settings_permission_accessibility_desc">Allow AI to read screen content and control the phone after authorization (tap, swipe, input)</string>
+    <string name="settings_permission_accessibility_connected_desc">Connected. To prevent dropouts, keep battery-optimization exemption and auto-start above enabled</string>
+    <string name="settings_permission_accessibility_rebinding_desc">Switch is on; waiting for the system to reconnect the service (common after the process is killed or reboot). It recovers automatically, no need to re-authorize</string>
+    <string name="settings_permission_accessibility_dropped_desc">Was enabled before but the system turned it off. Tap to open system accessibility settings and re-enable HuliCode Phone Control</string>
+    <string name="settings_permission_accessibility_status_rebinding">Reconnecting</string>
+    <string name="settings_permission_accessibility_status_dropped">Dropped</string>
+    <string name="accessibility_drop_channel">Accessibility service alerts</string>
+    <string name="accessibility_drop_title">Accessibility service turned off</string>
+    <string name="accessibility_drop_text">HuliCode Phone Control was turned off by the system. Tap to re-enable it</string>
+    <string name="tool_phone_control_rebinding">Accessibility switch is on but the service is reconnecting (the system restores it after process kill or reboot). Wait a few seconds and retry; no need to re-authorize</string>
     <string name="settings_permission_root">Root access</string>
     <string name="settings_root_status_unknown">Not checked</string>
     <string name="settings_root_status_unavailable">Unavailable</string>
