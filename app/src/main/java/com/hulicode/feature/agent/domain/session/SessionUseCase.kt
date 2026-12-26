@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.flowOf
 import java.util.UUID
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 @Singleton
@@ -28,7 +29,8 @@ class SessionUseCase @Inject constructor(
     private val sessionRepoStore: SessionRepoStore,
     private val artifactStore: SessionArtifactStore? = null,
     private val checkpointRepository: CheckpointRepository? = null,
-    private val fileAccess: FileAccessProvider? = null
+    // Provider 延迟注入断环：FileAccessProvider(Delegating) -> 后端注册表 -> WorkspaceRepositoryImpl -> SessionUseCase
+    private val fileAccessProvider: Provider<FileAccessProvider>? = null
 ) {
     companion object {
         private const val TAG = "SessionUseCase"
@@ -168,7 +170,7 @@ class SessionUseCase @Inject constructor(
                 val repo = root?.repoPath?.trimEnd('/')
                 if (repo != null && (path == repo || path.startsWith("$repo/"))) return@forEach
                 runCatching {
-                    val access = fileAccess
+                    val access = fileAccessProvider?.get()
                     if (access != null && access.exists(path)) access.deleteRecursively(path)
                 }.onFailure { residuals += path }
             }
