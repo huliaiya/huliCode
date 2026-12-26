@@ -432,7 +432,8 @@ class GitViewModel @Inject constructor(
     private fun runAction(
         @StringRes nameRes: Int,
         action: suspend () -> String,
-        onComplete: (suspend () -> Unit)? = null
+        onComplete: (suspend () -> Unit)? = null,
+        successMessage: (() -> String)? = null
     ) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, toast = null) }
