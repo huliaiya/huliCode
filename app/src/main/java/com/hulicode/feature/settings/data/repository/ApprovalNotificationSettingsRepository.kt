@@ -18,7 +18,7 @@ private val Context.approvalNotificationDataStore by preferencesDataStore(
 )
 
 /**
- * 持久化「授权审批通知」开关。默认关闭——需用户在「设置 → 后台运行」手动开启并授予通知权限。
+ * 持久化「授权审批通知」开关。默认开启——需授予通知权限，可在「设置 → 后台运行」关闭。
  *
  * 开启后由 [com.hulicode.feature.agent.presentation.AIAgentViewModel] 把阻塞等待审批的会话推给
  * [com.hulicode.feature.agent.presentation.notification.AgentApprovalNotificationManager]，
@@ -32,8 +32,8 @@ class ApprovalNotificationSettingsRepository @Inject constructor(
         val ENABLED_KEY = booleanPreferencesKey("approval_notification_enabled")
     }
 
-    /** 当前持久化的开关流；未设置时回退到 false（默认关闭，需手动开启）。 */
-    val enabledFlow: Flow<Boolean> = context.approvalNotificationDataStore.data.map { it[ENABLED_KEY] ?: false }
+    /** 当前持久化的开关流；未设置时回退到 false（默认开启，需手动开启）。 */
+    val enabledFlow: Flow<Boolean> = context.approvalNotificationDataStore.data.map { it[ENABLED_KEY] ?: true }
 
     /** 写入开关。 */
     suspend fun setEnabled(enabled: Boolean) {

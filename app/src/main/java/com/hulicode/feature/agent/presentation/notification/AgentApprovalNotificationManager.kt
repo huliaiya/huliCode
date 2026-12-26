@@ -10,7 +10,6 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
-import com.hulicode.MainActivity
 import com.hulicode.R
 import com.hulicode.feature.agent.domain.preferences.AgentNotificationPreferences
 import com.hulicode.feature.agent.domain.permission.PermissionChoice
@@ -35,7 +34,8 @@ import javax.inject.Singleton
 @Singleton
 class AgentApprovalNotificationManager @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    private val settings: AgentNotificationPreferences
+    private val settings: AgentNotificationPreferences,
+    private val visibleSessionTracker: VisibleSessionTracker
 ) {
     /** 待审批项的类型，决定通知上挂哪组按钮。 */
     enum class ApprovalKind { PERMISSION, QUESTION, PLAN }
@@ -86,17 +86,13 @@ class AgentApprovalNotificationManager @Inject constructor(
 
     private suspend fun render(pending: List<PendingApproval>) {
         val manager = NotificationManagerCompat.from(context)
-        if (pending.isEmpty() || !settings.approvalNotificationEnabled.first() || inForeground()) {
+        val visibleOnly = inForeground() && pending.all { visibleSessionTracker.isVisible(it.sessionId) }
+        if (pending.isEmpty() || !settings.approvalNotificationEnabled.first() || visibleOnly) {
             manager.cancel(NOTIFICATION_ID)
             return
         }
-        val openAppIntent = PendingIntent.getActivity(
-            context,
-            0,
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            },
-            PendingIntent.FLAG_IMMUTABLE
+        val openAppIntent = NotificationSessionIntent.pendingIntent(
+            context, pending.singleOrNull()?.sessionId, NOTIFICATION_ID
         )
         val title = if (pending.size == 1) {
             context.getString(R.string.notification_approval_title)

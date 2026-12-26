@@ -591,7 +591,7 @@
     <string name="settings_network_guide_brand_samsung">三星：电池和设备维护 → 电池 → 后台使用限制 → 加入「从不休眠」；应用 → 电池 → 不受限制</string>
     <string name="settings_network_guide_more">更多机型与详细说明见官网文档</string>
     <string name="settings_agent_sound_title">Agent 完成通知</string>
-    <string name="settings_agent_sound_subtitle">退到后台时 Agent 完成弹出通知</string>
+    <string name="settings_agent_sound_subtitle">默认开启；后台完成或异常中断时弹出通知，需通知权限</string>
     <string name="settings_live_notification_title">实时通知</string>
     <string name="settings_live_notification_subtitle">AI 在后台工作时展示实时进度通知</string>
     <string name="settings_approval_notification_title">授权审批通知</string>
@@ -3337,4 +3337,7 @@
     <string name="provider_group_local">本地运行（无需 Key）</string>
     <string name="provider_huli_public_tag">签到领额度</string>
     <string name="provider_format_general">通用协议</string>
+    <string name="agent_complete_notification_session_body">会话「%1$s」已完成，点击查看结果</string>
+    <string name="agent_failed_notification_title">任务中断</string>
+    <string name="agent_failed_notification_body">会话「%1$s」异常中断：%2$s</string>
 </resources>

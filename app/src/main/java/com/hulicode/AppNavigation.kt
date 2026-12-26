@@ -58,6 +58,7 @@ import com.hulicode.core.ui.rememberEndDrawerState
 import com.hulicode.core.ui.rememberImageViewerState
 import com.hulicode.core.ui.rememberViewerDecodeSpec
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
+import com.hulicode.feature.agent.presentation.notification.VisibleSessionTracker
 import com.hulicode.feature.agent.presentation.component.chatImageLoader
 import com.hulicode.feature.editor.presentation.CodeEditorViewModel
 import com.hulicode.feature.editor.presentation.EditorDocumentDialogs
@@ -114,6 +115,7 @@ fun AppNavigation(
     agreementAccepted: Boolean,
     restoreSavedSession: Boolean,
     editorEditSessions: EditorEditSessionRegistry,
+    visibleSessionTracker: VisibleSessionTracker,
     touchLockActive: Boolean = false,
     onEnterTouchLock: () -> Unit = {}
 ) {
@@ -138,6 +140,17 @@ fun AppNavigation(
     val codeEditorViewModel: CodeEditorViewModel = hiltViewModel()
     val editorTabs by codeEditorViewModel.tabs.collectAsStateWithLifecycle()
     SideEffect { agentViewModel.configureSavedSessionRestore(restoreSavedSession) }
+    val currentSessionId by agentViewModel.currentSessionId.collectAsStateWithLifecycle()
+    LaunchedEffect(currentSessionId, currentRoute) {
+        visibleSessionTracker.update(if (currentRoute == "chat") currentSessionId else null)
+    }
+    val pendingOpenSessionId by visibleSessionTracker.pendingOpenSessionId.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingOpenSessionId) {
+        val sid = pendingOpenSessionId ?: return@LaunchedEffect
+        agentViewModel.selectSession(sid)
+        if (currentRoute != "chat") navController.navigate("chat") { launchSingleTop = true }
+        visibleSessionTracker.consumePendingOpen()
+    }
     val settingsViewModel: SettingsViewModel = hiltViewModel()
     val workspaceViewModel: WorkspaceViewModel = hiltViewModel()
     val projectToolsViewModel: ProjectToolsViewModel = hiltViewModel()

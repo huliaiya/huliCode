@@ -1,13 +1,10 @@
 package com.hulicode.feature.agent.presentation.run
 
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
-import com.hulicode.MainActivity
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.notification.AgentPushNotifier
@@ -17,12 +14,13 @@ import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalManager
 import com.hulicode.feature.agent.domain.tool.question.AskUserQuestionManager
 import com.hulicode.feature.agent.presentation.AgentUIState
-import com.hulicode.feature.agent.domain.model.BACKGROUND_NOTIFICATION_PREFIX
 import com.hulicode.feature.agent.presentation.RunningToolOutput
 import com.hulicode.feature.agent.presentation.component.toolRunningLabelRes
 import com.hulicode.feature.agent.presentation.notification.AgentApprovalNotificationManager
 import com.hulicode.feature.agent.presentation.notification.AgentApprovalNotificationManager.ApprovalKind
 import com.hulicode.feature.agent.presentation.notification.AgentLiveNotificationManager
+import com.hulicode.feature.agent.presentation.notification.NotificationSessionIntent
+import com.hulicode.feature.agent.presentation.notification.VisibleSessionTracker
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,7 +52,8 @@ class RunNotifier @Inject constructor(
     private val agentNotificationPreferences: AgentNotificationPreferences,
     private val agentLiveNotificationManager: AgentLiveNotificationManager,
     private val agentApprovalNotificationManager: AgentApprovalNotificationManager,
-    private val agentPushNotifier: AgentPushNotifier
+    private val agentPushNotifier: AgentPushNotifier,
+    private val visibleSessionTracker: VisibleSessionTracker
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -177,14 +176,16 @@ class RunNotifier @Inject constructor(
             runCatching { sessionUseCase.getSessionById(sid) }.getOrNull()
         }
         if (session?.parentId != null) return
-        val inForeground = ProcessLifecycleOwner.get().lifecycle.currentState
-            .isAtLeast(Lifecycle.State.STARTED)
-        if (!inForeground && agentNotificationPreferences.isSoundEnabled()) {
-            showAgentCompletedNotification(userRequest)
+        val title = session?.title?.ifBlank { context.getString(R.string.chat_default_session_title) }
+            ?: context.getString(R.string.chat_default_session_title)
+        if (shouldNotifyResult(sessionId) && agentNotificationPreferences.isSoundEnabled()) {
+            showResultNotification(
+                sessionId = sessionId,
+                title = context.getString(R.string.agent_complete_notification_title),
+                body = context.getString(R.string.agent_complete_notification_session_body, title)
+            )
         }
         if (sessionId != null) {
-            val title = session?.title?.ifBlank { context.getString(R.string.chat_default_session_title) }
-                ?: context.getString(R.string.chat_default_session_title)
             scope.launch {
                 runCatching { agentPushNotifier.notifyAgentCompleted(title, userRequest) }
                     .onFailure { FileLogger.w(TAG, "发送完成消息推送失败", it) }
@@ -199,6 +200,17 @@ class RunNotifier @Inject constructor(
             if (session?.parentId != null) return@launch
             val title = session?.title?.ifBlank { context.getString(R.string.chat_default_session_title) }
                 ?: context.getString(R.string.chat_default_session_title)
+            if (shouldNotifyResult(sessionId) && agentNotificationPreferences.isSoundEnabled()) {
+                showResultNotification(
+                    sessionId = sessionId,
+                    title = context.getString(R.string.agent_failed_notification_title),
+                    body = context.getString(
+                        R.string.agent_failed_notification_body,
+                        title,
+                        error.replace(Regex("\\s+"), " ").take(120)
+                    )
+                )
+            }
             runCatching { agentPushNotifier.notifyAgentFailed(title, userRequest, error) }
                 .onFailure { FileLogger.w(TAG, "发送失败消息推送失败", it) }
         }
@@ -216,52 +228,42 @@ class RunNotifier @Inject constructor(
         }
     }
 
-    private fun showAgentCompletedNotification(userRequest: String) {
-        val openAppIntent = PendingIntent.getActivity(
-            context,
-            0,
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            },
-            PendingIntent.FLAG_IMMUTABLE
-        )
+    /** 后台必弹；前台只在没看该会话时弹，正在看不打扰。 */
+    private fun shouldNotifyResult(sessionId: String?): Boolean {
+        val inForeground = ProcessLifecycleOwner.get().lifecycle.currentState
+            .isAtLeast(Lifecycle.State.STARTED)
+        return !inForeground || !visibleSessionTracker.isVisible(sessionId)
+    }
+
+    private fun showResultNotification(sessionId: String?, title: String, body: String) {
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) {
+            FileLogger.w(TAG, "系统通知未开启，结果通知无法弹出，请在设置中开启通知权限")
+            return
+        }
         val notification = NotificationCompat.Builder(context, AGENT_COMPLETE_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_info_details)
-            .setContentTitle(context.getString(R.string.agent_complete_notification_title))
-            .setContentText(agentCompleteNotificationBody(userRequest))
-            .setContentIntent(openAppIntent)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(
+                NotificationSessionIntent.pendingIntent(
+                    context, sessionId, NotificationSessionIntent.notificationId(sessionId)
+                )
+            )
             .setAutoCancel(true)
+            .setGroup(RESULT_GROUP)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
         runCatching {
-            NotificationManagerCompat.from(context).notify(AGENT_COMPLETE_NOTIFICATION_ID, notification)
-        }.onFailure { FileLogger.e(TAG, "发送 agent 完成通知失败", it) }
-    }
-
-    private fun agentCompleteNotificationBody(userRequest: String): String {
-        if (userRequest.startsWith(BACKGROUND_NOTIFICATION_PREFIX)) {
-            val titles = TASK_NOTIFICATION_TITLE_REGEX.findAll(userRequest)
-                .map { it.groupValues[1] }
-                .filter { it.isNotBlank() }
-                .toList()
-            return when {
-                titles.isEmpty() -> context.getString(R.string.agent_complete_notification_body)
-                titles.size == 1 -> context.getString(
-                    R.string.agent_complete_notification_background_body, titles.first()
-                )
-                else -> context.getString(
-                    R.string.agent_complete_notification_background_multi_body, titles.size
-                )
-            }
-        }
-        return userRequest.ifBlank { context.getString(R.string.agent_complete_notification_body) }
+            manager.notify(NotificationSessionIntent.notificationId(sessionId), notification)
+        }.onFailure { FileLogger.e(TAG, "发送 agent 结果通知失败", it) }
     }
 
     private companion object {
         // 日志标签沿用拆分前的名字，既有日志过滤仍能命中。
         const val TAG = "AgentRunManager"
         const val AGENT_COMPLETE_CHANNEL = "agent_complete"
-        const val AGENT_COMPLETE_NOTIFICATION_ID = 100
-        val TASK_NOTIFICATION_TITLE_REGEX = Regex("<title>([^<]+)</title>")
+        const val RESULT_GROUP = "agent_results"
     }
 }

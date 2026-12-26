@@ -52,6 +52,8 @@ import com.hulicode.core.theme.ThemeIconSet
 import com.hulicode.core.theme.ThemePackSlot
 import com.hulicode.core.ui.TouchLockOverlay
 import com.hulicode.core.ui.resolveTouchLockTargetBrightness
+import com.hulicode.feature.agent.presentation.notification.NotificationSessionIntent
+import com.hulicode.feature.agent.presentation.notification.VisibleSessionTracker
 import com.hulicode.feature.agreement.presentation.AgreementGate
 import com.hulicode.feature.editor.presentation.EditorEditSessionRegistry
 import com.hulicode.feature.plugin.presentation.PluginWebViewCache
@@ -124,6 +126,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var editorEditSessions: EditorEditSessionRegistry
 
+    @Inject
+    lateinit var visibleSessionTracker: VisibleSessionTracker
+
     private var lastStoppedElapsedMs: Long = 0L
     private val touchLockActiveFlow = MutableStateFlow(false)
     private var savedScreenBrightness: Float? = null
@@ -133,6 +138,12 @@ class MainActivity : ComponentActivity() {
         const val KEY_TOUCH_LOCK_ACTIVE = "touch_lock_active"
         const val KEY_SAVED_BRIGHTNESS = "touch_lock_saved_brightness"
         const val KEY_PROCESS_INSTANCE_ID = "process_instance_id"
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        visibleSessionTracker.requestOpen(intent.getStringExtra(NotificationSessionIntent.EXTRA_SESSION_ID))
     }
 
     override fun attachBaseContext(newBase: android.content.Context) {
@@ -161,6 +172,7 @@ class MainActivity : ComponentActivity() {
         // 绘制到系统状态栏/导航栏之下，让应用背景与系统栏融为一体（消除割裂的色块）。
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        visibleSessionTracker.requestOpen(intent?.getStringExtra(NotificationSessionIntent.EXTRA_SESSION_ID))
 
         touchLockActiveFlow.value = savedInstanceState?.getBoolean(KEY_TOUCH_LOCK_ACTIVE) ?: false
         if (savedInstanceState?.containsKey(KEY_SAVED_BRIGHTNESS) == true) {
@@ -308,6 +320,7 @@ class MainActivity : ComponentActivity() {
                                 restoreSavedSession = savedInstanceState?.getLong(KEY_PROCESS_INSTANCE_ID) == AIEditorApp.processInstanceId,
                                 touchLockActive = touchLockActive,
                                 editorEditSessions = editorEditSessions,
+                                visibleSessionTracker = visibleSessionTracker,
                                 onEnterTouchLock = { touchLockActiveFlow.value = true }
                             )
                             if (agreementAccepted && !touchLockActive) {

@@ -592,7 +592,7 @@
     <string name="settings_network_guide_brand_samsung">Samsung: Battery and device care → Battery → Background usage limits → Never sleeping apps; Apps → Battery → Unrestricted</string>
     <string name="settings_network_guide_more">See the online docs for more devices and details</string>
     <string name="settings_agent_sound_title">Agent completion notification</string>
-    <string name="settings_agent_sound_subtitle">Pop a notification when agent finishes in background</string>
+    <string name="settings_agent_sound_subtitle">On by default; notify on finish or interruption in background (needs notification permission)</string>
     <string name="settings_live_notification_title">Live notifications</string>
     <string name="settings_live_notification_subtitle">Show live progress notifications while the AI works in the background</string>
     <string name="settings_approval_notification_title">Approval notifications</string>
@@ -3340,4 +3340,7 @@
     <string name="provider_group_local">Local (no API Key)</string>
     <string name="provider_huli_public_tag">Daily check-in credits</string>
     <string name="provider_format_general">Common protocols</string>
+    <string name="agent_complete_notification_session_body">Session "%1$s" finished. Tap to view.</string>
+    <string name="agent_failed_notification_title">Task interrupted</string>
+    <string name="agent_failed_notification_body">Session "%1$s" was interrupted: %2$s</string>
 </resources>

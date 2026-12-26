@@ -18,7 +18,7 @@ private val Context.agentSoundDataStore by preferencesDataStore(
 )
 
 /**
- * 持久化「agent 完成提示音」开关。默认关闭——需用户在软件权限页手动开启。
+ * 持久化「agent 完成提示音」开关。默认开启——可在软件权限页关闭。
  * 开启后，agent 每轮对话完成且 App 不在前台时播放系统通知铃声。DataStore 用法与
  * [KeepaliveSettingsRepository] 一致。
  */
@@ -30,8 +30,8 @@ class AgentSoundSettingsRepository @Inject constructor(
         val ENABLED_KEY = booleanPreferencesKey("agent_sound_enabled")
     }
 
-    /** 当前持久化的开关流；未设置时回退到 false（默认关闭）。 */
-    val enabledFlow: Flow<Boolean> = context.agentSoundDataStore.data.map { it[ENABLED_KEY] ?: false }
+    /** 当前持久化的开关流；未设置时回退到 true（默认开启）。 */
+    val enabledFlow: Flow<Boolean> = context.agentSoundDataStore.data.map { it[ENABLED_KEY] ?: true }
 
     /** 写入开关。 */
     suspend fun setEnabled(enabled: Boolean) {
