@@ -178,4 +178,58 @@ class GroupChatRunManagerTest {
             })
         }
     }
+
+    @Test
+    fun `运行中继续发送排队并按顺序处理`() = runBlocking {
+        val manager = newManager()
+        val entered = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val processed = mutableListOf<String>()
+        coEvery {
+            coordinator.processUserMessage(any(), any(), any(), any(), any(), any(), any(), any())
+        } coAnswers {
+            val text = secondArg<String>()
+            synchronized(processed) { processed += text }
+            if (text == "first") {
+                entered.complete(Unit)
+                gate.await()
+            }
+        }
+
+        manager.sendUserMessage("g1", "first", "user", "u1")
+        entered.await()
+        // 运行中再 @其他成员发送：不拒绝，排队等待当前轮结束。
+        manager.sendUserMessage("g1", "@工程师 second", "user", "u1")
+        assertEquals(1, manager.queuedCount.value)
+        assertTrue(manager.busy.value)
+
+        gate.complete(Unit)
+        withTimeout(5_000) { manager.busy.first { !it } }
+        assertEquals(listOf("first", "@工程师 second"), synchronized(processed) { processed.toList() })
+        assertEquals(0, manager.queuedCount.value)
+    }
+
+    @Test
+    fun `stop 清空排队消息不再自动处理`() = runBlocking {
+        val manager = newManager()
+        val entered = CompletableDeferred<Unit>()
+        coEvery {
+            coordinator.processUserMessage(any(), any(), any(), any(), any(), any(), any(), any())
+        } coAnswers {
+            entered.complete(Unit)
+            awaitCancellation()
+        }
+
+        manager.sendUserMessage("g1", "first", "user", "u1")
+        entered.await()
+        manager.sendUserMessage("g1", "second", "user", "u1")
+        assertEquals(1, manager.queuedCount.value)
+
+        manager.stop()
+        assertEquals(0, manager.queuedCount.value)
+        withTimeout(5_000) { manager.busy.first { !it } }
+        coVerify(exactly = 1) {
+            coordinator.processUserMessage(any(), any(), any(), any(), any(), any(), any(), any())
+        }
+    }
 }

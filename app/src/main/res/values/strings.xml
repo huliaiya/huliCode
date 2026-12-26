@@ -3220,6 +3220,7 @@
     <string name="group_chat_mention_all">全体</string>
     <string name="group_chat_send">发送</string>
     <string name="group_chat_stop">停止</string>
+    <string name="group_chat_queued">%1$d 条消息排队中</string>
     <string name="group_chat_thinking">正在思考…</string>
     <string name="group_chat_using_tool">正在使用 %1$s…</string>
     <string name="group_chat_reply_failed">%1$s 回复失败：%2$s</string>

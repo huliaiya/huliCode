@@ -94,6 +94,7 @@ internal fun GroupChatScreen(
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val selectedGroupId by viewModel.selectedGroupId.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
+    val queuedCount by viewModel.queuedCount.collectAsStateWithLifecycle()
     val streaming by viewModel.streaming.collectAsStateWithLifecycle()
     val inputText by viewModel.inputText.collectAsStateWithLifecycle()
     val skills by viewModel.skills.collectAsStateWithLifecycle()
@@ -204,6 +205,7 @@ internal fun GroupChatScreen(
                     snapshot = snapshot,
                     streaming = streaming.values.toList(),
                     busy = busy,
+                    queuedCount = queuedCount,
                     inputText = inputText,
                     onInputChange = viewModel::updateInput,
                     onMention = viewModel::appendMention,
@@ -587,6 +589,7 @@ private fun GroupChatConversation(
     snapshot: GroupChatSnapshot,
     streaming: List<GroupAgentStreamingState>,
     busy: Boolean,
+    queuedCount: Int,
     inputText: String,
     onInputChange: (String) -> Unit,
     onMention: (String) -> Unit,
@@ -694,6 +697,7 @@ private fun GroupChatConversation(
             members = members,
             inputText = inputText,
             busy = busy,
+            queuedCount = queuedCount,
             onInputChange = onInputChange,
             onMention = onMention,
             onSend = onSend,
@@ -898,6 +902,7 @@ private fun GroupChatInputBar(
     members: List<GroupAgentProfile>,
     inputText: String,
     busy: Boolean,
+    queuedCount: Int,
     onInputChange: (String) -> Unit,
     onMention: (String) -> Unit,
     onSend: () -> Unit,
@@ -965,6 +970,44 @@ private fun GroupChatInputBar(
                 )
             }
         }
+        if (busy) {
+            // 停止是独立小按钮，不占用发送键：运行中仍可 @成员/@全体 继续发送（排队处理）。
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = onStop,
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = Spacing.sm, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = FeatherIcons.Square,
+                            contentDescription = stringResource(R.string.group_chat_stop),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.group_chat_stop),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+                if (queuedCount > 0) {
+                    Text(
+                        text = stringResource(R.string.group_chat_queued, queuedCount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Bottom,
@@ -981,24 +1024,22 @@ private fun GroupChatInputBar(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(
                     onSend = {
-                        if (!busy && inputText.isNotBlank()) onSend()
+                        if (inputText.isNotBlank()) onSend()
                     }
                 )
             )
             Surface(
-                onClick = { if (busy) onStop() else if (inputText.isNotBlank()) onSend() },
-                enabled = busy || inputText.isNotBlank(),
+                onClick = { if (inputText.isNotBlank()) onSend() },
+                enabled = inputText.isNotBlank(),
                 shape = CircleShape,
-                color = if (busy) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.size(44.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = if (busy) FeatherIcons.Square else FeatherIcons.ArrowUp,
-                        contentDescription = stringResource(
-                            if (busy) R.string.group_chat_stop else R.string.group_chat_send
-                        ),
+                        imageVector = FeatherIcons.ArrowUp,
+                        contentDescription = stringResource(R.string.group_chat_send),
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(20.dp)
                     )

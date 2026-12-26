@@ -52,11 +52,25 @@ class GroupChatRunManager @Inject constructor(
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
+    /** 运行中继续发送的消息排队数（不含正在处理的一轮）。 */
+    private val _queuedCount = MutableStateFlow(0)
+    val queuedCount: StateFlow<Int> = _queuedCount.asStateFlow()
+
+    private data class PendingMessage(
+        val groupId: String,
+        val text: String,
+        val senderName: String,
+        val senderId: String?
+    )
+
+    private val queueLock = Any()
+    private val pendingQueue = ArrayDeque<PendingMessage>()
+
     /** 运行期错误提示；界面不在时暂存，界面回来后由 ViewModel 转为 Toast 并清除。 */
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
-    /** 当前 UI 发起的运行任务；busy 互斥保证同时至多一个，[stop] 据此取消。 */
+    /** 当前运行任务（顺序处理排队消息）；[stop] 据此取消并清空排队。 */
     @Volatile
     private var activeJob: Job? = null
 
@@ -64,15 +78,37 @@ class GroupChatRunManager @Inject constructor(
         _message.value = null
     }
 
-    /** 发起一轮群聊对话；处理在应用级 scope 上进行，界面退出不影响。 */
+    /**
+     * 发起一轮群聊对话；处理在应用级 scope 上进行，界面退出不影响。
+     * 运行中继续发送（含 @其他成员/@全体）不拒绝：消息排队，当前轮结束后按顺序处理，
+     * 发送键因此不必让位给停止键。
+     */
     fun sendUserMessage(groupId: String, text: String, senderName: String, senderId: String?) {
-        activeJob = scope.launch {
+        synchronized(queueLock) {
+            pendingQueue.addLast(PendingMessage(groupId, text, senderName, senderId))
+            _queuedCount.value = (pendingQueue.size - 1).coerceAtLeast(0)
+            if (activeJob?.isActive == true) return
+            activeJob = scope.launch { drainQueue() }
+        }
+    }
+
+    private suspend fun drainQueue() {
+        while (true) {
+            val next = synchronized(queueLock) {
+                val head = pendingQueue.firstOrNull()
+                if (head != null) {
+                    pendingQueue.removeFirst()
+                    _queuedCount.value = pendingQueue.size
+                }
+                if (head == null) activeJob = null
+                head
+            } ?: return
             runTurn {
                 coordinator.processUserMessage(
-                    groupId = groupId,
-                    text = text,
-                    senderName = senderName,
-                    senderId = senderId,
+                    groupId = next.groupId,
+                    text = next.text,
+                    senderName = next.senderName,
+                    senderId = next.senderId,
                     onStreaming = ::updateStreaming,
                     onStreamingEnd = ::endStreaming
                 )
@@ -92,10 +128,16 @@ class GroupChatRunManager @Inject constructor(
                 )
                 onDone()
             }
+            drainQueue()
         }
     }
 
+    /** 停止当前轮并清空排队消息，避免停下后排队消息又自动跑起来。 */
     fun stop() {
+        synchronized(queueLock) {
+            pendingQueue.clear()
+            _queuedCount.value = 0
+        }
         activeJob?.cancel()
     }
 
@@ -134,7 +176,8 @@ class GroupChatRunManager @Inject constructor(
             _message.value = e.message ?: context.getString(R.string.group_chat_send_failed)
         } finally {
             _streaming.value = emptyMap()
-            _busy.value = false
+            // 还有排队消息时保持 busy，避免轮次之间闪烁空闲。
+            _busy.value = synchronized(queueLock) { pendingQueue.isNotEmpty() }
         }
     }
 

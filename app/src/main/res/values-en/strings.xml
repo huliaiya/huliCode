@@ -3223,6 +3223,7 @@
     <string name="group_chat_mention_all">All</string>
     <string name="group_chat_send">Send</string>
     <string name="group_chat_stop">Stop</string>
+    <string name="group_chat_queued">%1$d message(s) queued</string>
     <string name="group_chat_thinking">Thinking…</string>
     <string name="group_chat_using_tool">Using %1$s…</string>
     <string name="group_chat_reply_failed">%1$s failed to reply: %2$s</string>

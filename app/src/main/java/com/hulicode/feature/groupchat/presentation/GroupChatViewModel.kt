@@ -68,6 +68,7 @@ class GroupChatViewModel @Inject constructor(
     val streaming: StateFlow<Map<String, GroupAgentStreamingState>> = runManager.streaming
 
     val busy: StateFlow<Boolean> = runManager.busy
+    val queuedCount: StateFlow<Int> = runManager.queuedCount
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -293,7 +294,7 @@ class GroupChatViewModel @Inject constructor(
 
     fun sendMessage() {
         val text = _inputText.value.trim()
-        if (text.isEmpty() || busy.value) return
+        if (text.isEmpty()) return // 运行中也可发送，RunManager 排队顺序处理
         val groupId = _selectedGroupId.value ?: return
         val snap = snapshot.value
         val group = snap.groups.firstOrNull { it.id == groupId } ?: return
