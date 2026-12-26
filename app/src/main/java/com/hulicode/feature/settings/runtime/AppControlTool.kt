@@ -23,6 +23,14 @@ import com.hulicode.feature.execution.data.ContainerSettingsRepository
 import com.hulicode.feature.agent.domain.repository.AIProviderRepository
 import com.hulicode.feature.agent.domain.subagent.SubagentModelTier
 import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.ToolRegistry
+import com.hulicode.feature.agent.domain.permission.PermissionDecision
+import com.hulicode.feature.agent.domain.permission.PermissionRule
+import com.hulicode.feature.agent.domain.permission.PermissionRulesRepository
+import com.hulicode.feature.agent.domain.permission.PermissionScope
+import com.hulicode.feature.agent.domain.permission.isUserToggleableTool
+import com.hulicode.feature.agent.domain.skill.SkillRepository
+import com.hulicode.feature.agent.domain.skill.SkillScope
 import com.hulicode.feature.agent.domain.tool.ParameterType
 import com.hulicode.feature.agent.domain.tool.PendingToolPermission
 import com.hulicode.feature.agent.domain.tool.ToolCapability
@@ -128,7 +136,10 @@ class AppControlTool @Inject constructor(
     private val sessionUseCase: SessionUseCase,
     private val modelReasoningEffortRepository: ModelReasoningEffortRepository,
     private val promptFragmentCatalog: PromptFragmentCatalog,
-    private val containerSettings: ContainerSettingsRepository
+    private val containerSettings: ContainerSettingsRepository,
+    private val skillRepository: dagger.Lazy<SkillRepository>,
+    private val permissionRulesRepository: dagger.Lazy<PermissionRulesRepository>,
+    private val toolRegistry: dagger.Lazy<ToolRegistry>
 ) : AgentTool() {
 
     override val name = "appControl"
@@ -156,7 +167,9 @@ class AppControlTool @Inject constructor(
                 "get_session_reasoning", "set_session_reasoning", "update_provider",
                 "list_plugins", "search_plugins", "install_plugin",
                 "set_plugin_enabled", "uninstall_plugin",
-                "list_providers", "set_provider_enabled"
+                "list_providers", "set_provider_enabled",
+                "list_skills", "set_skill_enabled",
+                "list_tools", "set_tool_enabled"
             )
         ),
         "key" to ToolParameter(
@@ -198,7 +211,26 @@ class AppControlTool @Inject constructor(
         "enabled" to ToolParameter(
             name = "enabled",
             type = ParameterType.BOOLEAN,
-            description = "启用/停用（set_plugin_enabled / set_provider_enabled）或安装后是否启用（install_plugin，默认 true）",
+            description = "启用/停用（set_plugin_enabled / set_provider_enabled / set_skill_enabled / set_tool_enabled）或安装后是否启用（install_plugin，默认 true）",
+            required = false
+        ),
+        "skill_name" to ToolParameter(
+            name = "skill_name",
+            type = ParameterType.STRING,
+            description = "技能名（list_skills 返回；set_skill_enabled 时必填）",
+            required = false
+        ),
+        "skill_scope" to ToolParameter(
+            name = "skill_scope",
+            type = ParameterType.STRING,
+            description = "作用域（set_skill_enabled / set_tool_enabled 用）：global=全局，project=当前工作区",
+            enum = listOf("global", "project"),
+            required = false
+        ),
+        "tool_name" to ToolParameter(
+            name = "tool_name",
+            type = ParameterType.STRING,
+            description = "工具名（list_tools 返回；set_tool_enabled 时必填）",
             required = false
         ),
         "force" to ToolParameter(
@@ -292,6 +324,10 @@ class AppControlTool @Inject constructor(
                 "uninstall_plugin" -> uninstallPlugin(args)
                 "list_providers" -> listProviders()
                 "set_provider_enabled" -> setProviderEnabled(args)
+                "list_skills" -> listSkills()
+                "set_skill_enabled" -> setSkillEnabled(args)
+                "list_tools" -> listTools()
+                "set_tool_enabled" -> setToolEnabled(args)
                 else -> ToolResult.Error("未知 action：$action")
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -299,6 +335,113 @@ class AppControlTool @Inject constructor(
         } catch (e: Exception) {
             ToolResult.Error("appControl 失败：${e.message ?: e.javaClass.simpleName}")
         }
+    }
+
+    private suspend fun listSkills(): ToolResult {
+        val disabled = skillRepository.get().disabledNames()
+        val entries = skillRepository.get().listAllSkills()
+        return ToolResult.Success(
+            buildJsonObject {
+                put(
+                    "skills",
+                    buildJsonArray {
+                        entries.forEach { entry ->
+                            add(
+                                buildJsonObject {
+                                    put("name", entry.skill.name)
+                                    put("description", entry.skill.description)
+                                    put("scope", entry.scope.name.lowercase())
+                                    put("enabled", entry.skill.name.lowercase() !in disabled)
+                                }
+                            )
+                        }
+                    }
+                )
+            }
+        )
+    }
+
+    private suspend fun setSkillEnabled(args: Map<String, JsonElement>): ToolResult {
+        val name = args.stringArg("skill_name")?.trim().orEmpty()
+        if (name.isEmpty()) return ToolResult.Error("set_skill_enabled 缺少 skill_name")
+        val enabled = args.boolArg("enabled")
+            ?: return ToolResult.Error("set_skill_enabled 需要 enabled 参数（true/false）")
+        val scope = when (args.stringArg("skill_scope")?.trim()?.lowercase()) {
+            "project" -> SkillScope.PROJECT
+            else -> SkillScope.GLOBAL
+        }
+        val entry = skillRepository.get().listAllSkills().firstOrNull {
+            it.skill.name.equals(name, ignoreCase = true)
+        } ?: return ToolResult.Error("未找到技能：$name")
+        if (entry.scope != scope) {
+            return ToolResult.Error("技能 $name 不属于 ${scope.name.lowercase()} 作用域（实际为 ${entry.scope.name.lowercase()}）")
+        }
+        skillRepository.get().setSkillDisabled(entry.skill.name, !enabled, scope)
+        skillRepository.get().refreshDirectoryCache()
+        return ToolResult.Success(
+            buildJsonObject {
+                put("skillName", entry.skill.name)
+                put("scope", scope.name.lowercase())
+                put("enabled", enabled)
+            }
+        )
+    }
+
+    private suspend fun listTools(): ToolResult {
+        val tools = toolRegistry.get().getAvailableTools().filter { isUserToggleableTool(it.name) }
+        val disabled = permissionRulesRepository.get().globalRulesFlow.first()
+            .filter { it.decision == PermissionDecision.DENY && it.pattern == PermissionRule.WHOLE_TOOL }
+            .mapTo(HashSet()) { it.toolName }
+        return ToolResult.Success(
+            buildJsonObject {
+                put(
+                    "tools",
+                    buildJsonArray {
+                        tools.forEach { tool ->
+                            add(
+                                buildJsonObject {
+                                    put("name", tool.name)
+                                    put("description", tool.description)
+                                    put("enabled", tool.name !in disabled)
+                                }
+                            )
+                        }
+                    }
+                )
+            }
+        )
+    }
+
+    private suspend fun setToolEnabled(args: Map<String, JsonElement>): ToolResult {
+        val name = args.stringArg("tool_name")?.trim().orEmpty()
+        if (name.isEmpty()) return ToolResult.Error("set_tool_enabled 缺少 tool_name")
+        val enabled = args.boolArg("enabled")
+            ?: return ToolResult.Error("set_tool_enabled 需要 enabled 参数（true/false）")
+        if (toolRegistry.get().getAvailableTools().none { it.name == name }) {
+            return ToolResult.Error("未找到工具：$name")
+        }
+        if (!isUserToggleableTool(name)) return ToolResult.Error("工具 $name 不支持开关")
+        val rule = PermissionRule(name, PermissionRule.WHOLE_TOOL, PermissionDecision.DENY)
+        when (args.stringArg("skill_scope")?.trim()?.lowercase()) {
+            "project" -> if (enabled) {
+                permissionRulesRepository.get().currentProjectNameFlow.first()?.let {
+                    permissionRulesRepository.get().removeProjectRule(it, rule)
+                }
+            } else {
+                permissionRulesRepository.get().add(PermissionScope.PROJECT, rule)
+            }
+            else -> if (enabled) {
+                permissionRulesRepository.get().removeGlobalRule(rule)
+            } else {
+                permissionRulesRepository.get().add(PermissionScope.GLOBAL, rule)
+            }
+        }
+        return ToolResult.Success(
+            buildJsonObject {
+                put("toolName", name)
+                put("enabled", enabled)
+            }
+        )
     }
 
     private suspend fun settingsSnapshot(): Map<String, JsonElement> {

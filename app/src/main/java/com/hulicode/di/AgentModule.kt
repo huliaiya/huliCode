@@ -94,6 +94,7 @@ import com.hulicode.feature.agent.domain.tool.search.WebFetchTool
 import com.hulicode.feature.agent.domain.tool.search.WebSearchTool
 import com.hulicode.feature.agent.domain.tool.browser.BrowserTool
 import com.hulicode.feature.settings.runtime.AppControlTool
+import com.hulicode.feature.agent.domain.tool.remote.RemoteConnectionTool
 import com.hulicode.feature.agent.domain.workflow.AgentModeTransitions
 import com.hulicode.feature.agent.domain.workflow.LlmCallRecorder
 import com.hulicode.feature.agent.domain.workflow.LlmRequestPipeline
@@ -407,7 +408,8 @@ object AgentModule {
         taskTool: TaskTool,
         messageParentTool: MessageParentTool,
         browserTool: BrowserTool,
-        appControlTool: AppControlTool
+        appControlTool: AppControlTool,
+        remoteConnectionTool: RemoteConnectionTool
     ): ToolRegistry {
         return ToolRegistry().apply {
             register("readFile", readFileTool)
@@ -438,6 +440,7 @@ object AgentModule {
             register("messageParent", messageParentTool)
             register("browser", browserTool)
             register("appControl", appControlTool)
+            register("remoteConnection", remoteConnectionTool)
         }
     }
 
