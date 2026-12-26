@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -31,10 +32,27 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 
+/** 应用内超级岛的固定高度（dp），定位计算与渲染共用。 */
+internal const val SUPER_ISLAND_HEIGHT_DP = 32f
+
 /**
- * 顶部超级岛：聊天页顶部居中的黑色悬浮状态岛，实时显示 AI 在做什么
- * （思考 / 调用工具 / 写文件 / MCP / 命令 / 压缩 / 等审批）。
- * 纯展示，不拦截触摸区域之外的操作；开关在设置 → 通用，默认开启。
+ * 应用内超级岛的顶部偏移（dp）：贴合状态栏/挖孔区垂直居中，
+ * 横竖屏都按当前 insets 算；无状态栏 inset（如横屏沉浸）时贴顶留 4dp。
+ */
+internal fun superIslandTopOffsetDp(
+    statusBarTopDp: Float,
+    displayCutoutTopDp: Float,
+    islandHeightDp: Float = SUPER_ISLAND_HEIGHT_DP
+): Float {
+    val inset = maxOf(statusBarTopDp, displayCutoutTopDp)
+    if (inset <= 0f) return 4f
+    return maxOf(2f, (inset - islandHeightDp) / 2f)
+}
+
+/**
+ * 顶部超级岛（应用内兜底）：系统岛不可用时在状态栏/挖孔区居中显示的
+ * 黑色悬浮状态岛，实时显示 AI 在做什么（思考 / 调用工具 / 写文件 / MCP /
+ * 命令 / 压缩 / 等审批）。纯展示；开关在设置 → 通用，默认开启。
  */
 @Composable
 internal fun SuperIsland(label: String?, modifier: Modifier = Modifier) {
@@ -46,6 +64,7 @@ internal fun SuperIsland(label: String?, modifier: Modifier = Modifier) {
     ) {
         Row(
             modifier = Modifier
+                .heightIn(min = SUPER_ISLAND_HEIGHT_DP.dp)
                 .widthIn(max = 320.dp)
                 .clip(RoundedCornerShape(50))
                 .background(Color.Black.copy(alpha = 0.92f))

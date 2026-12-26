@@ -15,7 +15,7 @@ import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalManager
 import com.hulicode.feature.agent.domain.tool.question.AskUserQuestionManager
 import com.hulicode.feature.agent.presentation.AgentUIState
 import com.hulicode.feature.agent.presentation.RunningToolOutput
-import com.hulicode.feature.agent.presentation.component.toolRunningLabelRes
+import com.hulicode.feature.agent.presentation.component.superIslandText
 import com.hulicode.feature.agent.presentation.notification.AgentApprovalNotificationManager
 import com.hulicode.feature.agent.presentation.notification.AgentApprovalNotificationManager.ApprovalKind
 import com.hulicode.feature.agent.presentation.notification.AgentLiveNotificationManager
@@ -60,9 +60,16 @@ class RunNotifier @Inject constructor(
     /** 订阅通知开关与待审批会话；由 [AgentRunManager.start] 的幂等入口调用一次。 */
     fun start() {
         scope.launch {
-            agentNotificationPreferences.liveNotificationEnabled.collectLatest { enabled ->
-                if (!enabled) agentLiveNotificationManager.dismiss()
-            }
+            // 超级岛/实时通知任一开关变化都按当前运行态重渲染：关超级岛且实时通知也关时撤销，
+            // 只关其一时 render 内部按前后台决定去留。
+            combine(
+                agentNotificationPreferences.superIslandEnabled,
+                agentNotificationPreferences.liveNotificationEnabled
+            ) { island, live -> island to live }
+                .collectLatest { (island, live) ->
+                    if (!island && !live) agentLiveNotificationManager.dismiss()
+                    else agentLiveNotificationManager.refresh()
+                }
         }
 
         scope.launch {
@@ -143,15 +150,23 @@ class RunNotifier @Inject constructor(
                     .keys
                     .associateWith { sid ->
                         val activeTool = tools[sid]?.values?.lastOrNull()?.takeIf { it.toolName.isNotBlank() }
-                        val preparingName = preparing[sid]
+                        // 与应用内超级岛同一套文案推导：状态主干 + 细节（文件名/MCP 服务器·工具/命令），
+                        // 系统岛与自绘岛显示一致。
+                        val islandText = superIslandText(
+                            isBusy = true,
+                            runningToolName = activeTool?.toolName,
+                            runningToolArgs = activeTool?.toolArgs,
+                            preparingTool = preparing[sid],
+                            pluginThinkingLabel = null,
+                            isCompacting = compacting[sid] == true,
+                            awaitingApproval = sid in approvals,
+                            isCancelling = false
+                        )
                         when {
-                            sid in approvals -> context.getString(R.string.notification_approval_needed)
-                            activeTool != null -> context.getString(
-                                toolRunningLabelRes(activeTool.toolName, activeTool.toolArgs)
-                            )
-                            preparingName != null -> context.getString(toolRunningLabelRes(preparingName))
-                            compacting[sid] == true -> context.getString(R.string.chat_compressing_context)
-                            else -> context.getString(R.string.chat_status_thinking)
+                            islandText == null -> context.getString(R.string.chat_status_thinking)
+                            islandText.labelRes == 0 -> islandText.detail.orEmpty()
+                            islandText.detail.isNullOrBlank() -> context.getString(islandText.labelRes)
+                            else -> "${context.getString(islandText.labelRes)} · ${islandText.detail}"
                         }
                     }
             }.debounce(500)

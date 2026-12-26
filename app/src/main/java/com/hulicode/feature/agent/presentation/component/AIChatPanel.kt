@@ -1,12 +1,17 @@
 package com.hulicode.feature.agent.presentation.component
 
+import android.app.NotificationManager
+import android.os.Build
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,8 +31,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.zIndex
+import androidx.core.app.NotificationManagerCompat
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.plugin.PluginUiEntry
@@ -42,6 +50,7 @@ import com.hulicode.core.ui.rememberImageViewerState
 import com.hulicode.core.ui.rememberViewerDecodeSpec
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.component.chatitem.ChatItemHost
+import com.hulicode.feature.agent.presentation.notification.systemSuperIslandLikely
 import com.hulicode.feature.execution.domain.ConnectionState
 import com.hulicode.feature.onboarding.domain.OnboardingStep
 import com.hulicode.feature.settings.presentation.SettingsViewModel
@@ -237,6 +246,7 @@ fun AIChatPanel(
             onStop = { id -> viewModel.stopAgentSession(id) }
         )
     ) {
+      Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -382,29 +392,6 @@ fun AIChatPanel(
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
 
-                    // 顶部超级岛：实时状态（思考/工具/写文件/MCP/压缩/等审批），设置可关。
-                    if (state.run.superIslandEnabled) {
-                        SuperIsland(
-                            label = superIslandLabel(
-                                superIslandText(
-                                    isBusy = state.run.isBusy,
-                                    runningToolName = activeTool?.toolName,
-                                    runningToolArgs = activeTool?.toolArgs,
-                                    preparingTool = state.run.preparingTool,
-                                    pluginThinkingLabel = state.run.pluginThinkingLabel,
-                                    isCompacting = state.run.isCompacting,
-                                    awaitingApproval = state.run.pendingPermission != null ||
-                                        state.run.pendingPlanApproval != null ||
-                                        state.run.hasPendingUserQuestion,
-                                    isCancelling = state.run.isCancelling
-                                )
-                            ),
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = Spacing.sm)
-                        )
-                    }
-
                     // 悬浮授权弹窗与滚动到底部按钮：独立于底栏排版流，悬浮于输入框上方，
                     // 避免撑大底栏高度导致消息列表被顶上去；用户上下滑动消息列表时跟随透明弱化。
                     ChatBottomOverlays(
@@ -431,5 +418,57 @@ fun AIChatPanel(
             // 平板双栏下不会只盖住聊天列，也不会被 MainActivity 画在最上层的全局背景水印压住。
             ImageViewerHost(state = imageViewerState, load = chatImageLoad)
         }
+
+        // 超级岛：优先系统岛（小米焦点通知/Android 16 Live Updates，由实时通知驱动），
+        // 系统岛大概率能显示时不在应用内重复画；不支持/无通知权限时自绘兜底，
+        // 贴合状态栏/挖孔区顶部居中，横竖屏按当前 insets 定位，不占内容区。
+        if (state.run.superIslandEnabled) {
+            val context = LocalContext.current
+            val systemIsland = remember(state.run.isBusy) {
+                systemSuperIslandLikely(
+                    sdkInt = Build.VERSION.SDK_INT,
+                    manufacturer = Build.MANUFACTURER,
+                    brand = Build.BRAND,
+                    notificationsEnabled = NotificationManagerCompat.from(context)
+                        .areNotificationsEnabled(),
+                    canPostPromoted = Build.VERSION.SDK_INT >= 36 &&
+                        context.getSystemService(NotificationManager::class.java)
+                            ?.canPostPromotedNotifications() == true
+                )
+            }
+            if (!systemIsland) {
+                val density = LocalDensity.current
+                val topOffset = superIslandTopOffsetDp(
+                    statusBarTopDp = with(density) {
+                        WindowInsets.statusBars.getTop(density).toDp().value
+                    },
+                    displayCutoutTopDp = with(density) {
+                        WindowInsets.displayCutout.getTop(density).toDp().value
+                    }
+                )
+                SuperIsland(
+                    label = superIslandLabel(
+                        superIslandText(
+                            isBusy = state.run.isBusy,
+                            runningToolName = activeTool?.toolName,
+                            runningToolArgs = activeTool?.toolArgs,
+                            preparingTool = state.run.preparingTool,
+                            pluginThinkingLabel = state.run.pluginThinkingLabel,
+                            isCompacting = state.run.isCompacting,
+                            awaitingApproval = state.run.pendingPermission != null ||
+                                state.run.pendingPlanApproval != null ||
+                                state.run.hasPendingUserQuestion,
+                            isCancelling = state.run.isCancelling
+                        )
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .zIndex(10f)
+                        .padding(horizontal = 72.dp)
+                        .offset(y = topOffset.dp)
+                )
+            }
+        }
+      }
     }
 }

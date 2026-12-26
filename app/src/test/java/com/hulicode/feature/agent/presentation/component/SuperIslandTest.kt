@@ -66,4 +66,15 @@ class SuperIslandTest {
         val result = text(preparing = "editFile")
         assertEquals(R.string.chat_status_editing_file, result?.labelRes)
     }
+
+    @Test
+    fun topOffsetCentersInStatusBarAndCutout() {
+        // 状态栏 48dp、岛高 32dp：垂直居中偏移 8dp。
+        assertEquals(8f, superIslandTopOffsetDp(48f, 0f), 0.01f)
+        // 挖孔比状态栏高时按挖孔算。
+        assertEquals(14f, superIslandTopOffsetDp(40f, 60f), 0.01f)
+        // 横屏沉浸无 inset：贴顶 4dp；inset 小于岛高时至少留 2dp。
+        assertEquals(4f, superIslandTopOffsetDp(0f, 0f), 0.01f)
+        assertEquals(2f, superIslandTopOffsetDp(24f, 0f), 0.01f)
+    }
 }

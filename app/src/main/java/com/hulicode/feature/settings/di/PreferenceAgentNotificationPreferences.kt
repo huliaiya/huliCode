@@ -3,6 +3,7 @@ package com.hulicode.feature.settings.di
 import com.hulicode.feature.agent.domain.preferences.AgentNotificationPreferences
 import com.hulicode.feature.settings.data.repository.AgentSoundSettingsRepository
 import com.hulicode.feature.settings.data.repository.ApprovalNotificationSettingsRepository
+import com.hulicode.feature.settings.data.repository.GeneralSettingsRepository
 import com.hulicode.feature.settings.data.repository.LiveNotificationSettingsRepository
 import kotlinx.coroutines.flow.Flow
 import javax.inject.Inject
@@ -13,8 +14,11 @@ import javax.inject.Singleton
 class PreferenceAgentNotificationPreferences @Inject constructor(
     private val sound: AgentSoundSettingsRepository,
     live: LiveNotificationSettingsRepository,
-    approval: ApprovalNotificationSettingsRepository
+    approval: ApprovalNotificationSettingsRepository,
+    general: GeneralSettingsRepository
 ) : AgentNotificationPreferences {
+
+    override val superIslandEnabled: Flow<Boolean> = general.superIslandEnabledFlow
 
     override val liveNotificationEnabled: Flow<Boolean> = live.enabledFlow
 

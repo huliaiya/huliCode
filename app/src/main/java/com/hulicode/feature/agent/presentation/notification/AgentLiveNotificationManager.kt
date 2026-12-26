@@ -1,9 +1,12 @@
-
 package com.hulicode.feature.agent.presentation.notification
 
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.Icon
+import android.os.Build
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -25,12 +28,16 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * AI 工作期间的实时通知（Android 16 Live Updates）。
+ * AI 工作期间的系统超级岛 / 实时通知。
  *
- * 多会话聚合为一条通知；状态切换（思考/搜索/命令…）做节流合并；仅在 App 处于后台时展示，
- * 回到前台立即撤销。低版本设备由 [NotificationCompat] 自动降级为普通通知，
- * [NotificationCompat.Builder.setRequestPromotedOngoing] 是否被系统采纳由系统决定
- * （Android 16 起才可能提升到状态栏/锁屏）。
+ * 同一条 ongoing 通知同时喂三条系统通道，系统不支持哪条就自动降级：
+ * - Android 16 Live Updates：promoted ongoing + ProgressStyle + 状态栏短文本芯片；
+ * - 小米 HyperOS：`miui.focus.param` 焦点通知/超级岛 extras；
+ * - 其余设备：普通 ongoing 通知（通知栏/锁屏可见），应用内自绘岛兜底。
+ *
+ * 超级岛开关开时前后台都发（系统岛在前台也要显示）；只开「实时通知」时
+ * 维持旧行为，仅后台展示。两者都关或任务结束立即撤销。
+ * 多会话聚合为一条通知，状态切换节流由上游完成。
  */
 @Singleton
 class AgentLiveNotificationManager @Inject constructor(
@@ -51,12 +58,13 @@ class AgentLiveNotificationManager @Inject constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val sessions = MutableStateFlow<List<RunningSession>>(emptyList())
+    private var sequence = 0L
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                // 回到前台：用户正在看，撤掉通知。
-                scope.launch { render(emptyList()) }
+                // 回前台：超级岛开着要继续显示系统岛，只开实时通知则由 render 撤销。
+                scope.launch { render(sessions.value) }
             }
 
             override fun onStop(owner: LifecycleOwner) {
@@ -74,6 +82,11 @@ class AgentLiveNotificationManager @Inject constructor(
         sessions.value = running
     }
 
+    /** 开关变化后按当前运行态重渲染（开→立即上岛，关→撤销）。 */
+    fun refresh() {
+        scope.launch { render(sessions.value) }
+    }
+
     /** 立即撤销（开关关闭、任务全部结束等）。 */
     fun dismiss() {
         sessions.value = emptyList()
@@ -82,7 +95,13 @@ class AgentLiveNotificationManager @Inject constructor(
 
     private suspend fun render(running: List<RunningSession>) {
         val manager = NotificationManagerCompat.from(context)
-        if (running.isEmpty() || !settings.liveNotificationEnabled.first() || inForeground()) {
+        val show = shouldShowLiveNotification(
+            hasRunning = running.isNotEmpty(),
+            superIslandEnabled = settings.superIslandEnabled.first(),
+            liveNotificationEnabled = settings.liveNotificationEnabled.first(),
+            inForeground = inForeground()
+        )
+        if (!show) {
             manager.cancel(NOTIFICATION_ID)
             return
         }
@@ -100,17 +119,49 @@ class AgentLiveNotificationManager @Inject constructor(
             context.getString(R.string.notification_agent_live_title_multi, running.size)
         }
         val body = running.joinToString("\n") { "${it.title} · ${it.statusLabel}" }
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_super_island)
             .setContentTitle(title)
             .setContentText(if (running.size == 1) running.first().title else body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(openAppIntent)
             .setOngoing(true)
             .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            // Android 16 Live Updates：请求提升为状态栏芯片/锁屏突出展示，
+            // 短文本是芯片文案（状态主干，不带文件名等细节），进度为不确定态。
             .setRequestPromotedOngoing(true)
-            .build()
+            .setShortCriticalText(title.substringBefore(" · ").take(16))
+            .setStyle(
+                NotificationCompat.ProgressStyle()
+                    .setProgressSegments(
+                        listOf(NotificationCompat.ProgressStyle.Segment(100).setColor(Color.rgb(74, 222, 128)))
+                    )
+                    .setProgressIndeterminate(true)
+            )
+        // 小米 HyperOS 焦点通知/超级岛：图片包走 addExtras，param 必须 build 后写入 extras。
+        val xiaomi = isXiaomiDevice(Build.MANUFACTURER, Build.BRAND)
+        if (xiaomi) {
+            val pics = Bundle().apply {
+                putParcelable(
+                    XIAOMI_FOCUS_PIC_KEY,
+                    Icon.createWithResource(context, R.drawable.ic_super_island)
+                )
+            }
+            builder.addExtras(Bundle().apply { putBundle(XIAOMI_FOCUS_PICS_KEY, pics) })
+        }
+        val notification = builder.build()
+        if (xiaomi) {
+            notification.extras.putString(
+                XIAOMI_FOCUS_PARAM_KEY,
+                xiaomiFocusParam(
+                    status = title,
+                    sessionTitle = running.first().title,
+                    sequence = ++sequence
+                )
+            )
+        }
         runCatching { manager.notify(NOTIFICATION_ID, notification) }
     }
 
