@@ -46,11 +46,17 @@ fun GitPlatformIcon(
                 tint = color,
                 modifier = Modifier.size((boxSize * 0.62f).dp)
             )
-            "gitee" -> Icon(
-                painterResource(R.drawable.logo_gitee),
+            "gitee" -> PlatformLogo(R.drawable.logo_gitee, color, boxSize)
+            "gitlab" -> PlatformLogo(R.drawable.logo_gitlab, color, boxSize)
+            "gitcode" -> PlatformLogo(R.drawable.logo_gitcode, color, boxSize)
+            "bitbucket" -> PlatformLogo(R.drawable.logo_bitbucket, color, boxSize)
+            "coding" -> PlatformLogo(R.drawable.logo_coding, color, boxSize)
+            "gitea" -> PlatformLogo(R.drawable.logo_gitea, color, boxSize)
+            "generic", "" -> Icon(
+                FeatherIcons.GitBranch,
                 contentDescription = null,
                 tint = color,
-                modifier = Modifier.size((boxSize * 0.66f).dp)
+                modifier = Modifier.size((boxSize * 0.62f).dp)
             )
             else -> Text(
                 text = platformShortLabel(id),
@@ -64,6 +70,16 @@ fun GitPlatformIcon(
 }
 
 @Composable
+private fun PlatformLogo(resId: Int, color: Color, boxSize: Int) {
+    Icon(
+        painterResource(resId),
+        contentDescription = null,
+        tint = color,
+        modifier = Modifier.size((boxSize * 0.66f).dp)
+    )
+}
+
+@Composable
 fun gitPlatformTint(platformId: String?): Color = platformColor(platformId.orEmpty().lowercase())
 
 private fun platformColor(id: String): Color = when (id) {
@@ -74,6 +90,7 @@ private fun platformColor(id: String): Color = when (id) {
     "bitbucket" -> Color(0xFF0052CC)
     "coding" -> Color(0xFF0D8CE0)
     "gitea" -> Color(0xFF609926)
+    "generic" -> Color(0xFFF05033)
     else -> Color(0xFF6B7280)
 }
 
