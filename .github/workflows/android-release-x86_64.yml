@@ -1,4 +1,4 @@
-name: Android Release
+name: Android Release (x86_64)
 
 # 唯一的 Android 构建工作流：在 Actions 页面手动触发（workflow_dispatch），preview / release 二选一。
 #   preview : 构建 armsolo（arm64）签名 APK，仅上传 Actions Artifact（默认保留 90 天），
@@ -34,7 +34,7 @@ permissions:
 
 # 手动触发的发版构建不并发：release 会打 tag、发 Release，排队串行执行。
 concurrency:
-  group: android-release
+  group: android-release-x86_64
   cancel-in-progress: false
 
 jobs:
@@ -84,8 +84,7 @@ jobs:
             tag="v${ver}"
             # 目标 tag 已存在说明该版本已发过，直接失败，绝不覆盖既有发布
             if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
-              echo "::error::tag ${tag} 已存在于远端，请换一个 version"
-              exit 1
+              echo "tag ${tag} 已存在于远端（arm64 工作流已建），继续补传 x86_64 资产"
             fi
           else
             if [[ -n "$user" ]]; then
@@ -167,9 +166,6 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testUniversalDebugUnitTest --stacktrace
 
-      - name: Build arm64 APK
-        run: ./gradlew :app:assembleArmsoloRelease --stacktrace -Papp.versionName=${{ steps.version.outputs.version_name }}
-
       - name: Build x86_64 APK
         run: ./gradlew :app:assembleX86soloRelease --stacktrace -Papp.versionName=${{ steps.version.outputs.version_name }}
 
@@ -178,9 +174,7 @@ jobs:
         run: |
           set -euo pipefail
           expected="${{ steps.version.outputs.version_name }}"
-          for apk in \
-            app/build/outputs/apk/armsolo/release/app-armsolo-release.apk \
-            app/build/outputs/apk/x86solo/release/app-x86solo-release.apk; do
+          for apk in app/build/outputs/apk/x86solo/release/app-x86solo-release.apk; do
             actual="$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest version-name "$apk")"
             if [[ "$actual" != "$expected" ]]; then
               echo "::error::APK versionName 不一致：预期 ${expected}，实际 ${actual}（${apk}）"
@@ -196,19 +190,10 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           ver="${{ steps.version.outputs.version_name }}"
-          cp app/build/outputs/apk/armsolo/release/app-armsolo-release.apk "dist/hulicode-v${ver}-arm64.apk"
           cp app/build/outputs/apk/x86solo/release/app-x86solo-release.apk "dist/hulicode-v${ver}-x86_64.apk"
           ls -lh dist/
 
       # preview：只上传 Actions Artifact（默认保留 90 天），不建 tag、不发 Release。
-      - name: Upload APK artifact (preview, arm64)
-        if: inputs.build_type == 'preview'
-        uses: actions/upload-artifact@v4
-        with:
-          name: hulicode-preview-${{ github.run_number }}-arm64
-          path: dist/hulicode-v*-arm64.apk
-          if-no-files-found: error
-
       - name: Upload APK artifact (preview, x86_64)
         if: inputs.build_type == 'preview'
         uses: actions/upload-artifact@v4
@@ -226,9 +211,13 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag "$TAG"
-          git push origin "refs/tags/${TAG}"
-          echo "✓ tag ${TAG} 已推送"
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "tag ${TAG} 已存在于远端（arm64 工作流已建），跳过打 tag，仅补传 x86_64 资产"
+          else
+            git tag "${TAG}"
+            git push origin "refs/tags/${TAG}"
+            echo "✓ tag ${TAG} 已推送"
+          fi
 
       # GitHub 的 generate_release_notes 只列 merged PR，本仓库在 main 上直接 commit，
       # 沿用旧工作流做法：手动用 git log 生成 changelog（从上一个 tag 起算，含完整发布周期）。
@@ -269,7 +258,6 @@ jobs:
           prerelease: ${{ steps.version.outputs.is_prerelease }}
           # 产物名约定 hulicode-v<版本>-<abi>.apk（手机装 arm64，模拟器/电脑装 x86_64）。
           files: |
-            dist/hulicode-v*-arm64.apk
             dist/hulicode-v*-x86_64.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
