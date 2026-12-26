@@ -8,6 +8,7 @@ interface CheckpointRepository {
     suspend fun insertFileSnapshot(snapshot: CheckpointFileSnapshot)
     suspend fun getCheckpointsForSession(sessionId: String): List<Checkpoint>
     suspend fun getFileSnapshotsForCheckpoint(checkpointId: String): List<CheckpointFileSnapshot>
+    suspend fun getCreatedFilePathsForSession(sessionId: String): List<String> = emptyList()
     suspend fun deleteFileSnapshotsForSession(sessionId: String)
     suspend fun deleteCheckpointsForSession(sessionId: String)
     suspend fun getCheckpointBySessionAndMessage(sessionId: String, messageId: String): Checkpoint?

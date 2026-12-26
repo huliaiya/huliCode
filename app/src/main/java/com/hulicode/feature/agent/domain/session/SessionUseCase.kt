@@ -9,7 +9,9 @@ import com.hulicode.feature.agent.domain.model.GoalStatus
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
 import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
+import com.hulicode.feature.agent.domain.repository.CheckpointRepository
 import com.hulicode.feature.agent.domain.repository.MessageRepository
+import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.core.workspace.model.WorkspaceRef
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -23,7 +25,10 @@ class SessionUseCase @Inject constructor(
     private val chatSessionRepository: ChatSessionRepository,
     private val messageRepository: MessageRepository,
     @param:ApplicationContext private val appContext: Context,
-    private val sessionRepoStore: SessionRepoStore
+    private val sessionRepoStore: SessionRepoStore,
+    private val artifactStore: SessionArtifactStore? = null,
+    private val checkpointRepository: CheckpointRepository? = null,
+    private val fileAccess: FileAccessProvider? = null
 ) {
     companion object {
         private const val TAG = "SessionUseCase"
@@ -138,9 +143,15 @@ class SessionUseCase @Inject constructor(
     }
 
     /** 删除会话及其全部子代理会话（消息 + 会话记录一并删除）。
-     * [deleteRepo] 为 true 时同时删除 App 创建的会话专属仓库目录；默认 false，只解除绑定不删文件。 */
+     * [deleteRepo] 为 true 时级联删除本会话绑定的产物文件/脚本与专属仓库；
+     * 只删本会话新建登记/检查点 CREATE 的文件，外部已有/共享仓库不删。 */
     suspend fun deleteSession(id: String, deleteRepo: Boolean = false): List<String> {
         val root = chatSessionRepository.getById(id)
+        val artifactPaths = if (deleteRepo) {
+            (artifactStore?.list(id).orEmpty() +
+                runCatching { checkpointRepository?.getCreatedFilePathsForSession(id) }.getOrNull().orEmpty())
+                .distinct()
+        } else emptyList()
         val deleted = mutableListOf(id)
         // 递归收集子会话（v1 仅一层，循环即可）
         chatSessionRepository.getSubSessionsByParentOnce(id).forEach { child ->
@@ -150,8 +161,24 @@ class SessionUseCase @Inject constructor(
         }
         messageRepository.deleteBySession(id)
         chatSessionRepository.delete(id)
-        if (deleteRepo && root != null && root.parentId == null && root.repoOwnerSessionId == root.id) {
-            sessionRepoStore.delete(root.repoPath, root.repoOwnerSessionId)
+        if (deleteRepo) {
+            val residuals = mutableListOf<String>()
+            artifactPaths.forEach { path ->
+                // 专属仓库内的文件随仓库目录整删，这里跳过避免重复报错。
+                val repo = root?.repoPath?.trimEnd('/')
+                if (repo != null && (path == repo || path.startsWith("$repo/"))) return@forEach
+                runCatching {
+                    val access = fileAccess
+                    if (access != null && access.exists(path)) access.deleteRecursively(path)
+                }.onFailure { residuals += path }
+            }
+            if (root != null && root.parentId == null && root.repoOwnerSessionId == root.id) {
+                sessionRepoStore.delete(root.repoPath, root.repoOwnerSessionId)
+                val repoDir = root.repoPath?.let { java.io.File(it) }
+                if (repoDir != null && repoDir.exists()) residuals += root.repoPath.orEmpty()
+            }
+            if (residuals.isEmpty()) artifactStore?.clear(id)
+            else FileLogger.w(TAG, "删除会话 $id 后残留产物: ${residuals.joinToString()}")
         }
         return deleted
     }

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="chat_delete_repo_toggle">同时删除仓库目录</string>
-    <string name="chat_delete_repo_keep_hint">默认只解除绑定并保留仓库文件，需要清理时再打开开关。</string>
+    <string name="chat_delete_repo_toggle">同时删除绑定的产物与仓库</string>
+    <string name="chat_delete_repo_keep_hint">默认一并删除本会话新建的文件、脚本与专属仓库；关闭则只删会话、保留文件。外部已有/共享仓库不会被删。</string>
 
     <string name="git_empty_title">当前会话未绑定仓库</string>
     <string name="git_empty_hint">每个会话独立绑定仓库，绑定关系保存在会话里，切换会话会切到对应仓库。</string>
@@ -118,4 +118,5 @@
     <string name="credential_set_default">设为默认</string>
     <string name="credential_email_label">邮箱（可选）</string>
     <string name="git_session_workspace_unavailable">当前会话工作目录不可用</string>
+    <string name="chat_delete_repo_stats">仓库文件 %1$d 个 · %2$s</string>
 </resources>

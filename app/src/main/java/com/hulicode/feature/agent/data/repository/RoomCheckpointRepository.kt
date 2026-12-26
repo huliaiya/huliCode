@@ -28,6 +28,9 @@ class RoomCheckpointRepository @Inject constructor(
     override suspend fun getFileSnapshotsForCheckpoint(checkpointId: String): List<CheckpointFileSnapshot> =
         dao.getFileSnapshotsForCheckpoint(checkpointId).map { it.toDomain() }
 
+    override suspend fun getCreatedFilePathsForSession(sessionId: String): List<String> =
+        dao.getCreatedFilePathsForSession(sessionId)
+
     override suspend fun deleteFileSnapshotsForSession(sessionId: String) =
         dao.deleteFileSnapshotsForSession(sessionId)
 

@@ -909,6 +909,7 @@
     <string name="about_update_installing">Installing update, please wait…</string>
     <string name="about_update_download_failed">Download failed</string>
     <string name="about_update_download_failed_hint">Change the mirror in Settings → Preferences → Network → GitHub mirror and retry</string>
+    <string name="about_update_download_all_failed">Tried %1$d download addresses (mirrors + direct) and all failed: %2$s. Use browser download or retry later.</string>
     <string name="about_update_retry">Retry</string>
     <string name="about_update_verify_not_apk">The downloaded file is not a valid package</string>
     <string name="about_update_verify_package">The package does not match this app</string>

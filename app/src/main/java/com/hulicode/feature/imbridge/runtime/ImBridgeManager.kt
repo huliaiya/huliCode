@@ -2246,8 +2246,8 @@ class ImBridgeManager @Inject constructor(
             }
             "/allow", "/deny" -> {
                 val binding = resolveBinding(account, peerId)
+                // 只处理本 peer 绑定会话的审批，禁止回退全局待审批（防陌生人批准本地会话工具）。
                 val pending = binding?.let { toolPermissionManager.pendingForSession(it.sessionId) }
-                    ?: toolPermissionManager.pendingRequest.value
                 if (pending == null) {
                     sendPlain(account, message, "当前没有待审批的请求")
                     return true

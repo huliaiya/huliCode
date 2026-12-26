@@ -622,7 +622,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     if (selected == null || RestoreCategory.SKILLS in selected) {
         val skillsDir = File(containerInstaller.hulicodeDir, SKILLS_DIR)
         meta.skills.forEach { dto ->
-            val target = File(skillsDir, dto.path.removePrefix("$SKILLS_DIR/"))
+            val target = safeRestoreTarget(skillsDir, dto.path.removePrefix("$SKILLS_DIR/")) ?: return@forEach
             target.parentFile?.mkdirs()
             runCatching { target.writeText(dto.content, Charsets.UTF_8) }
         }
@@ -630,13 +630,13 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     if (selected == null || RestoreCategory.PROMPTS in selected) {
         val promptsDir = File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR)
         meta.promptFiles.forEach { dto ->
-            val target = File(promptsDir, dto.path)
+            val target = safeRestoreTarget(promptsDir, dto.path) ?: return@forEach
             target.parentFile?.mkdirs()
             runCatching { target.writeText(dto.content, Charsets.UTF_8) }
         }
         val agentsDir = File(containerInstaller.hulicodeDir, AGENTS_DIR)
         meta.agentDefinitions.forEach { dto ->
-            val target = File(agentsDir, dto.path.removePrefix("$AGENTS_DIR/"))
+            val target = safeRestoreTarget(agentsDir, dto.path.removePrefix("$AGENTS_DIR/")) ?: return@forEach
             target.parentFile?.mkdirs()
             runCatching { target.writeText(dto.content, Charsets.UTF_8) }
         }
@@ -782,4 +782,12 @@ internal fun BackupManagerImpl.isPathInsideWorkspace(wsDir: File, relPath: Strin
     val root = wsDir.canonicalPath
     val target = File(wsDir, relPath).canonicalPath
     return target == root || target.startsWith(root + File.separator)
+}
+
+/** 备份还原路径穿越防护：目标必须落在 [dir] 内，拒绝绝对路径与 `..` 逃逸。 */
+internal fun safeRestoreTarget(dir: File, relative: String): File? {
+    if (relative.isBlank() || File(relative).isAbsolute) return null
+    val base = dir.canonicalFile
+    val target = File(base, relative).canonicalFile
+    return target.takeIf { it.path == base.path || it.path.startsWith(base.path + File.separator) }
 }

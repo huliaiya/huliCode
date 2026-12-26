@@ -13,6 +13,7 @@ import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.feature.agent.domain.tool.WorkspaceFileLock
 import com.hulicode.feature.agent.domain.tool.staleFileMessage
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.agent.domain.session.SessionArtifactStore
 import com.hulicode.core.util.LineDiff
 import com.hulicode.core.workspace.FileAccessProvider
 import kotlinx.coroutines.Dispatchers
@@ -176,7 +177,8 @@ class ReadFileTool @Inject constructor(
 class WriteFileTool @Inject constructor(
     private val fileAccess: FileAccessProvider,
     private val fileLock: WorkspaceFileLock,
-    private val versions: FileVersionRegistry
+    private val versions: FileVersionRegistry,
+    private val artifactStore: SessionArtifactStore? = null
 ) : AgentTool() {
     override val name = "writeFile"
     override val description = "写入完整文件内容，文件不存在时自动创建（含父目录）。局部修改请用 editFile。"
@@ -225,6 +227,8 @@ class WriteFileTool @Inject constructor(
             val result = performWrite(path, args)
             // 写成功后登记新版本；登记失败不能把已成功的写入报成失败（见 EditFileTool 同处注释）。
             if (result is ToolResult.Success) {
+                // 新建文件绑定本会话，删除会话时级联清理；已有文件不登记，避免误删用户文件。
+                if (!existedInLock) artifactStore?.record(context.sessionId, path)
                 runCatching { fileAccess.fingerprint(path) }
                     .onFailure { FileLogger.w(TAG, "write_file 写后登记版本失败: $key", it) }
                     .getOrNull()

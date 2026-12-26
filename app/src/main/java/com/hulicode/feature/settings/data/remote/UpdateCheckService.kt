@@ -214,10 +214,9 @@ class UpdateCheckService @Inject constructor(
     private fun synthesizeAtomAssets(tag: String): List<UpdateAsset> {
         val abiToken = preferredAbiToken(
             runCatching { Build.SUPPORTED_ABIS.toList() }.getOrDefault(emptyList())
-        )
-        // 当前 Release 工作流只构建 arm64（armsolo）包；非 arm64 设备引导去浏览器下载。
-        if (abiToken != "arm64") return emptyList()
-        val name = "hulicode-arm64-$tag.apk"
+        ) ?: return emptyList()
+        // 与双架构工作流产物命名一致：hulicode-<tag>-<架构>.apk
+        val name = "hulicode-$tag-$abiToken.apk"
         return listOf(
             UpdateAsset(
                 name = name,
@@ -335,16 +334,20 @@ internal fun preferredAbiToken(supportedAbis: List<String>): String? =
 /**
  * 从 Release 资产里挑出更新包。
  *
- * 资产命名由 CI 决定（`hulicode-<架构>-<版本>.apk`，见 `.github/workflows/android-release.yml`）。
- * 同一 Release 里还混着 `mapping.txt.gz`，所以只认 `.apk` 结尾；精确名没命中时依次退让为
- * 「含架构段」→ `universal`，都不命中返回 null（该版本没有可用安装包，只能去浏览器下载）。
- * 一律按 API 返回的资产名匹配，不自己拼下载 URL——CI 曾因段序拼错导致资产匹配不上。
+ * 资产命名有两种历史顺序：`hulicode-<tag>-<架构>.apk`（当前双架构工作流）与
+ * `hulicode-<架构>-<tag>.apk`（旧工作流），两种都认；精确名没命中时退让为
+ * 「文件名含架构段」→ `universal`，都不命中返回 null。一律按 API 返回的资产名
+ * 匹配，不自己拼下载 URL。
  */
 internal fun selectUpdateAsset(assets: List<UpdateAsset>, rawTag: String, abiToken: String?): UpdateAsset? {
     val apks = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
     if (abiToken != null) {
+        apks.firstOrNull { it.name.equals("hulicode-$rawTag-$abiToken.apk", ignoreCase = true) }?.let { return it }
         apks.firstOrNull { it.name.equals("hulicode-$abiToken-$rawTag.apk", ignoreCase = true) }?.let { return it }
-        apks.firstOrNull { it.name.startsWith("hulicode-$abiToken-", ignoreCase = true) }?.let { return it }
+        apks.firstOrNull {
+            it.name.contains("-$abiToken-", ignoreCase = true) ||
+                it.name.contains("-$abiToken.", ignoreCase = true)
+        }?.let { return it }
     }
-    return apks.firstOrNull { it.name.startsWith("hulicode-universal-", ignoreCase = true) }
+    return apks.firstOrNull { it.name.contains("universal", ignoreCase = true) }
 }

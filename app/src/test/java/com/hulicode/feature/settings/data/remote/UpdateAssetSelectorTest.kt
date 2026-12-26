@@ -101,6 +101,23 @@ class UpdateAssetSelectorTest {
     }
 
     @Test
+    fun selectUpdateAsset_currentWorkflowNaming() {
+        // 当前双架构工作流：hulicode-<tag>-<架构>.apk
+        val assets = listOf(
+            asset("hulicode-v1.22.2-rc.98-arm64.apk"),
+            asset("hulicode-v1.22.2-rc.98-x86_64.apk")
+        )
+        assertEquals(
+            "hulicode-v1.22.2-rc.98-arm64.apk",
+            selectUpdateAsset(assets, "v1.22.2-rc.98", "arm64")?.name
+        )
+        assertEquals(
+            "hulicode-v1.22.2-rc.98-x86_64.apk",
+            selectUpdateAsset(assets, "v1.22.2-rc.98", "x86_64")?.name
+        )
+    }
+
+    @Test
     fun selectUpdateAsset_nullWhenNoApk() {
         assertNull(
             selectUpdateAsset(

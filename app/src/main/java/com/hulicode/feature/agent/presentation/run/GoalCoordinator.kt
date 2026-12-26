@@ -227,7 +227,7 @@ internal class GoalCoordinator(
             // 退避期间用户暂停/清除/关 Pro/目标完成，都不再拉起。
             if (!generalSettingsRepository.goalProMode()) return@launch
             val current = sessionUseCase.getSessionById(sessionId) ?: return@launch
-            if (current.goalStatus != GoalStatus.ACTIVE || current.goal.isNullOrBlank()) return@launch
+            if (current.goalStatus != GoalStatus.ACTIVE || current.goal != goal) return@launch
             if (hasQueuedRequests(sessionId)) return@launch
             sessionUseCase.incrementGoalTurn(sessionId)
             enqueueGoalTurn(
@@ -269,6 +269,9 @@ internal class GoalCoordinator(
     ) {
         val goalText = text.trim().take(MAX_GOAL_CHARS)
         if (goalText.isEmpty()) return
+        cancelProRetry(sid)
+        goalProRetryCounts.remove(sid)
+        goalBudgetWarned.remove(sid)
         resetGoalEmptyTurns(sid)
         val workspaceRef = observationEvents.captureWorkspaceRef()
         sessionUseCase.setGoal(sid, goalText, session.totalInputTokens, session.totalOutputTokens)
@@ -294,6 +297,7 @@ internal class GoalCoordinator(
     }
 
     private suspend fun pauseGoal(sid: String) {
+        cancelProRetry(sid)
         val session = sessionUseCase.getSessionById(sid) ?: return
         if (session.goal.isNullOrBlank()) {
             persistGoalNotice(sid, context.getString(R.string.goal_not_set_notice))
@@ -307,6 +311,7 @@ internal class GoalCoordinator(
         sid: String,
         onStartTurn: (prompt: String, workspacePath: String) -> Unit
     ) {
+        cancelProRetry(sid)
         val session = sessionUseCase.getSessionById(sid) ?: return
         val goal = session.goal?.takeIf { it.isNotBlank() }
         if (goal == null) {

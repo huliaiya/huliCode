@@ -62,11 +62,12 @@ object LoopJudge {
         }
         val lower = text.lowercase()
         return when {
-            text.contains("循环") && !text.contains("不循环") && !text.contains("未循环") &&
-                !text.contains("没有循环") && !text.contains("无循环") ->
-                LoopJudgeVerdict(isLoop = true, reason = text.take(200))
-            text.contains("正常") || lower.contains("not a loop") || lower.contains("no loop") ->
+            text.contains("正常") || lower.contains("not a loop") || lower.contains("no loop") ||
+                listOf("不循环", "未循环", "没有循环", "无循环", "不是循环", "未陷入", "没有陷入", "并非循环", "不存在循环")
+                    .any { text.contains(it) } ->
                 LoopJudgeVerdict(isLoop = false, reason = text.take(200))
+            text.contains("循环") ->
+                LoopJudgeVerdict(isLoop = true, reason = text.take(200))
             else -> null
         }
     }

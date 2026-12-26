@@ -3,6 +3,7 @@ package com.hulicode.feature.settings.data.remote
 import android.content.Context
 import com.hulicode.R
 import com.hulicode.core.net.AppProxy
+import com.hulicode.core.net.FREE_GITHUB_MIRRORS
 import com.hulicode.core.net.GitHubMirrorLookup
 import com.hulicode.core.net.applyGitHubMirror
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -73,22 +74,35 @@ class ApkDownloader @Inject constructor(
         dir.listFiles()?.forEach { if (it.name != fileName) it.delete() }
         val dest = File(dir, fileName)
 
+        // 配置镜像优先，其余免费镜像轮换，最后直连兜底；404 多半是单个镜像没同步到新资产。
+        val mirrors = buildList {
+            add(mirrorLookup.mirror.first())
+            addAll(FREE_GITHUB_MIRRORS)
+        }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val candidates = buildList {
-            applyGitHubMirror(url, mirrorLookup.mirror.first()).takeIf { it != url }?.let(::add)
+            mirrors.forEach { mirror ->
+                applyGitHubMirror(url, mirror).takeIf { it != url && it !in this }?.let(::add)
+            }
             add(url)
         }
 
-        var lastError = ""
+        val errors = mutableListOf<String>()
         for (candidate in candidates) {
             val result = runCatching {
                 fetch(candidate, dest, expectedSize, expectedSha256, onProgress)
             }
             result.getOrNull()?.let { return@withContext ApkDownloadResult.Success(dest, it) }
-            lastError = result.exceptionOrNull()?.message.orEmpty()
+            errors += result.exceptionOrNull()?.message.orEmpty()
                 .ifBlank { context.getString(R.string.about_update_download_failed) }
             dest.delete()
         }
-        ApkDownloadResult.Failure(lastError)
+        ApkDownloadResult.Failure(
+            context.getString(
+                R.string.about_update_download_all_failed,
+                candidates.size,
+                errors.distinct().joinToString("；")
+            )
+        )
     }
 
     /** 单地址下载：返回实际文件的 sha256，任一步不符直接抛异常（由调用方换下一个地址）。 */

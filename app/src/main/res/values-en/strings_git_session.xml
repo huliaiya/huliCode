@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="chat_delete_repo_toggle">Also delete repository directory</string>
-    <string name="chat_delete_repo_keep_hint">By default only the binding is removed and repository files are kept.</string>
+    <string name="chat_delete_repo_toggle">Also delete bound artifacts and repository</string>
+    <string name="chat_delete_repo_keep_hint">By default files, scripts and the dedicated repository created by this session are deleted too. Turn off to keep files. External/shared repositories are never deleted.</string>
 
     <string name="git_empty_title">No repository bound to this session</string>
     <string name="git_empty_hint">Each session binds its own repository. The binding is stored in the session and follows session switching.</string>
@@ -118,4 +118,5 @@
     <string name="credential_set_default">Set as default</string>
     <string name="credential_email_label">Email (optional)</string>
     <string name="git_session_workspace_unavailable">Session workspace is unavailable</string>
+    <string name="chat_delete_repo_stats">%1$d repository files · %2$s</string>
 </resources>

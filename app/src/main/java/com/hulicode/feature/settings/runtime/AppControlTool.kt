@@ -291,6 +291,8 @@ class AppControlTool @Inject constructor(
             "set_plugin_enabled" -> "启停插件 ${args["plugin_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
             "uninstall_plugin" -> "卸载插件 ${args["plugin_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
             "set_provider_enabled" -> "启停提供商 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "set_tool_enabled" -> "${if (args["enabled"]?.jsonPrimitive?.contentOrNull == "true") "开启" else "关闭"}工具 ${args["tool_name"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "set_skill_enabled" -> "${if (args["enabled"]?.jsonPrimitive?.contentOrNull == "true") "开启" else "关闭"}技能 ${args["skill_name"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
             else -> "读取/查询应用信息"
         }
         return PendingToolPermission(
@@ -654,7 +656,11 @@ class AppControlTool @Inject constructor(
             "proxy.username" -> proxySettings.setUsername(value)
             "proxy.password" -> proxySettings.setPassword(value)
             "proxy.noproxy" -> proxySettings.setNoProxy(value)
-            "safety.disablesafetyinterception" -> toolSafetySettings.setDisableSafetyInterception(bool())
+            "safety.disablesafetyinterception" -> {
+                // AI 不得自行关闭灾难性操作拦截，只能恢复开启拦截（false）。
+                if (bool()) throw IllegalArgumentException("关闭安全拦截只能由用户在设置中手动操作")
+                toolSafetySettings.setDisableSafetyInterception(false)
+            }
             "sync.ignoredpatterns" -> syncSettings.setIgnoredPatterns(value)
             "sync.usegitignore" -> syncSettings.setUseGitIgnore(bool())
             "sync.maxsyncbatchsize" -> syncSettings.setMaxSyncBatchSize(int())

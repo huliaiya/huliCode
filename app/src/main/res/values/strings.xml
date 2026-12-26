@@ -908,6 +908,7 @@
     <string name="about_update_installing">正在安装更新，请稍候…</string>
     <string name="about_update_download_failed">下载失败</string>
     <string name="about_update_download_failed_hint">可在「设置 → 偏好设置 → 网络 → GitHub 加速镜像」更换镜像后重试</string>
+    <string name="about_update_download_all_failed">已自动尝试 %1$d 个下载地址（镜像轮换+直连）仍失败：%2$s。可点「浏览器下载」手动下载，或稍后重试。</string>
     <string name="about_update_retry">重试</string>
     <string name="about_update_verify_not_apk">下载到的文件不是有效安装包</string>
     <string name="about_update_verify_package">安装包与当前应用不匹配</string>

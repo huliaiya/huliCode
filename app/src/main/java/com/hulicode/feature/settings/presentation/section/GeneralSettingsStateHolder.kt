@@ -59,7 +59,7 @@ class GeneralSettingsStateHolder @Inject constructor(
     private val _approvalNotificationEnabled = MutableStateFlow(false)
     val approvalNotificationEnabled: StateFlow<Boolean> = _approvalNotificationEnabled.asStateFlow()
 
-    private val _autoRemoveStaleModels = MutableStateFlow(false)
+    private val _autoRemoveStaleModels = MutableStateFlow(true)
     val autoRemoveStaleModels: StateFlow<Boolean> = _autoRemoveStaleModels.asStateFlow()
 
     private val _startupSessionMode = MutableStateFlow(StartupSessionMode.NEW_SESSION)
@@ -133,7 +133,7 @@ class GeneralSettingsStateHolder @Inject constructor(
     private val _toolLoopRepeatLimit = MutableStateFlow(ReasoningLoopDefaults.DEFAULT_TOOL_LOOP_REPEAT_LIMIT)
     val toolLoopRepeatLimit: StateFlow<Int> = _toolLoopRepeatLimit.asStateFlow()
 
-    private val _loopDetectionEnabled = MutableStateFlow(true)
+    private val _loopDetectionEnabled = MutableStateFlow(false)
     val loopDetectionEnabled: StateFlow<Boolean> = _loopDetectionEnabled.asStateFlow()
 
     private val _loopDetectionMode = MutableStateFlow(LoopDetectionMode.LOCAL_WITH_JUDGE)
