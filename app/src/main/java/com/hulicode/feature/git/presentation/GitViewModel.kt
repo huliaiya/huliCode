@@ -432,8 +432,7 @@ class GitViewModel @Inject constructor(
     private fun runAction(
         @StringRes nameRes: Int,
         action: suspend () -> String,
-        onComplete: (suspend () -> Unit)? = null,
-        successMessage: (() -> String)? = null
+        onComplete: (suspend () -> Unit)? = null
     ) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, toast = null) }
@@ -441,7 +440,7 @@ class GitViewModel @Inject constructor(
             val name = context.getString(nameRes)
             val msg = try {
                 action()
-                successMessage?.invoke() ?: context.getString(R.string.git_toast_action_success, name)
+                context.getString(R.string.git_toast_action_success, name)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 FileLogger.e(TAG, "${name}失败", e)
