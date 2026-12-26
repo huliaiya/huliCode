@@ -5,11 +5,11 @@ From installation to your first AI conversation.
 ## System Requirements
 
 - Android 8.0 (API 26) or higher
-- Current stable builds ship an arm64-v8a (`armsolo`) APK
+- Each release ships two APKs; pick by device architecture: **arm64** for almost all Android phones and ARM tablets (`hulicode-<version>-arm64.apk`), **x86_64** for x86_64 emulators, some Intel/AMD tablets and Chromebooks (`hulicode-<version>-x86_64.apk`). Unsure? Phones: choose arm64. Emulators: check the CPU/ABI in emulator settings, or use an app like CPU-Z — `arm64-v8a` means arm64, `x86_64` means x86_64. Installing the wrong one fails with an incompatibility / parse error; just download the other APK.
 
 ## Download & Install
 
-Download from [GitHub Releases](https://github.com/huliaiya/huliCode/releases/latest): use the latest `armsolo` (arm64) APK. Other architectures need to be built from source.
+Download from [GitHub Releases](https://github.com/huliaiya/huliCode/releases). Each release contains only the arm64 and x86_64 APKs — no archives to extract. Stable versions have no suffix (e.g. `v1.22.2`); preview builds carry `-rc.N` and are marked Pre-release. After installing, the app checks for updates and shows current → new version with release notes; in-app download picks your architecture automatically and retries via mirrors on failure.
 
 Tip: tapping "Download APK" on the [homepage](/en/) also opens GitHub Releases.
 
