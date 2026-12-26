@@ -13,6 +13,9 @@ import com.hulicode.feature.agent.domain.notification.AgentNotificationKind
 import com.hulicode.feature.agent.domain.permission.PermissionChoice
 import com.hulicode.feature.agent.domain.permission.PermissionScope
 import com.hulicode.feature.agent.domain.permission.ToolPermissionPolicyEngine
+import com.hulicode.feature.agent.domain.preferences.ReasoningLoopDefaults
+import com.hulicode.feature.agent.domain.preferences.ReasoningLoopPreferences
+import com.hulicode.feature.agent.domain.preferences.ReasoningLoopSettings
 import com.hulicode.feature.agent.domain.session.ChatObservationEvents
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.StreamingAgentTool
@@ -26,6 +29,7 @@ import com.hulicode.feature.agent.domain.tool.ToolStreamEvent
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalChoice
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalManager
 import com.hulicode.feature.agent.domain.tool.toTransportString
+import com.hulicode.feature.agent.domain.workflow.loop.ToolLoopConfig
 import com.hulicode.feature.agent.domain.model.AgentAttachment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -67,7 +71,8 @@ class ToolCallPipeline @Inject constructor(
     private val agentNotificationCenter: AgentNotificationCenter,
     private val eventInjector: AgentEventInjector,
     private val observationEvents: ChatObservationEvents,
-    private val modeTransitions: AgentModeTransitions
+    private val modeTransitions: AgentModeTransitions,
+    private val loopPreferences: ReasoningLoopPreferences = ReasoningLoopPreferences.Default
 ) {
     private companion object {
         const val LIVE_TAIL_CHARS = 4_000
@@ -75,6 +80,18 @@ class ToolCallPipeline @Inject constructor(
         const val PLUGIN_HOOK_DENIED = "PLUGIN_HOOK_DENIED"
         const val PLUGIN_REVIEW_DENIED = "PLUGIN_REVIEW_DENIED"
         const val TOOL_NOT_AVAILABLE = "TOOL_NOT_AVAILABLE"
+    }
+
+    /** 读取当前工具循环阈值（设置项变更即时生效；每次运行创建独立的检测器）。 */
+    suspend fun toolLoopConfig(): ToolLoopConfig {
+        val settings = runCatching { loopPreferences.reasoningLoopSettings() }
+            .getOrDefault(ReasoningLoopSettings())
+        return ToolLoopConfig(
+            repeatLimit = settings.toolLoopRepeatLimit.coerceIn(
+                ReasoningLoopDefaults.MIN_TOOL_LOOP_REPEAT_LIMIT,
+                ReasoningLoopDefaults.MAX_TOOL_LOOP_REPEAT_LIMIT
+            )
+        )
     }
 
     /**

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_general_loop_guard">防循环</string>
+    <string name="settings_reasoning_limit_default">档位默认</string>
+    <string name="settings_reasoning_duration_value">%1$d 秒</string>
+    <string name="settings_reasoning_tokens_value">%1$d</string>
+    <string name="settings_times_value">%1$d 次</string>
+    <string name="settings_reasoning_max_duration">单轮思考时长上限</string>
+    <string name="settings_reasoning_max_duration_desc">按思考档位默认（最高档 10 分钟），调大不超过 30 分钟</string>
+    <string name="settings_reasoning_max_duration_input_hint">0 表示档位默认；范围 10-1800 秒</string>
+    <string name="settings_reasoning_max_tokens">思考 token 上限</string>
+    <string name="settings_reasoning_max_tokens_desc">默认取模型输出上限与上下文一半的较小值，最大 65536</string>
+    <string name="settings_reasoning_max_tokens_input_hint">0 表示按模型默认；范围 256-65536</string>
+    <string name="settings_tool_loop_repeat_limit">工具重复阈值</string>
+    <string name="settings_tool_loop_repeat_limit_desc">同一工具相同参数连续达到该次数时判定工具循环并打断</string>
+    <string name="settings_tool_loop_repeat_limit_input_hint">范围 2-10，默认 3</string>
+</resources>

@@ -137,8 +137,8 @@ fun ChatDrawerContent(
     onWorkspaceDialog: (WorkspaceSidebarDialog) -> Unit,
     onWorkspacesCollapsedChange: (List<WorkspaceRef>, Boolean) -> Unit,
     onWorkspaceOrderChange: (List<WorkspaceRef>) -> Unit,
-    onDelete: (ChatSession) -> Unit,
-    onDeleteSessions: ((Set<String>) -> Unit)? = null,
+    onDelete: (ChatSession, Boolean) -> Unit,
+    onDeleteSessions: ((Set<String>, Boolean) -> Unit)? = null,
     onRename: (ChatSession, String) -> Unit,
     onTogglePin: (ChatSession) -> Unit,
     onExport: (ChatSession) -> Unit,
@@ -485,9 +485,9 @@ fun ChatDrawerContent(
     pendingDeleteFinal?.let { session ->
         SessionDeleteFinalConfirmDialog(
             sessions = listOf(session),
-            onConfirm = {
+            onConfirm = { deleteRepo ->
                 pendingDeleteFinal = null
-                onDelete(session)
+                onDelete(session, deleteRepo)
             },
             onDismiss = { pendingDeleteFinal = null }
         )
@@ -550,13 +550,13 @@ fun ChatDrawerContent(
         val sessions = workspaceGroups.flatMap { it.sessions }.filter { it.id in toDelete }
         SessionDeleteFinalConfirmDialog(
             sessions = sessions,
-            onConfirm = {
+            onConfirm = { deleteRepo ->
                 pendingBatchDeleteFinal = null
                 selection.exit()
                 if (onDeleteSessions != null) {
-                    onDeleteSessions(toDelete)
+                    onDeleteSessions(toDelete, deleteRepo)
                 } else {
-                    sessions.forEach { onDelete(it) }
+                    sessions.forEach { onDelete(it, deleteRepo) }
                 }
             },
             onDismiss = { pendingBatchDeleteFinal = null }

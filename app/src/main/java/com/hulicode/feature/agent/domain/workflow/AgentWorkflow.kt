@@ -149,10 +149,51 @@ sealed class AgentEvent {
     data class KeySwitched(val newIndex: Int, val total: Int) : AgentEvent()
 
     /** 正在进行上下文压缩。仅用于 UI 实时展示，不落库。 */
-    data class CompactionStarted(val estimatedTokens: Int) : AgentEvent()
+    data class CompactionStarted(
+        val estimatedTokens: Int,
+        val messageCount: Int = 0,
+        val model: String? = null,
+        val provider: String? = null
+    ) : AgentEvent()
+
+    /** 上下文压缩过程中的真实进度（按已完成分块与已处理 token 计算）。仅用于 UI 实时展示，不落库。 */
+    data class CompactionProgress(
+        val phase: CompactionPhase,
+        val percent: Int,
+        val processedChunks: Int = 0,
+        val totalChunks: Int = 0,
+        val processedTokens: Int = 0,
+        val totalTokens: Int = 0,
+        val elapsedMs: Long = 0,
+        val etaMs: Long? = null,
+        val speedTokensPerSecond: Double? = null,
+        val model: String? = null,
+        val provider: String? = null,
+        val detail: String? = null,
+        val chunks: List<CompactionChunkProgress> = emptyList(),
+        val originalTokens: Int = 0,
+        val compactedTokens: Int = 0
+    ) : AgentEvent()
 
     /** 上下文压缩流程已结束（成功或失败）。仅用于 UI 实时展示，不落库。 */
     object CompactionFinished : AgentEvent()
+
+    /** 上下文压缩完成摘要，供状态条收起后展开查看。仅用于 UI 实时展示，不落库。 */
+    data class CompactionCompleted(val summary: CompactionSummary) : AgentEvent()
+
+    /** 用户取消上下文压缩。仅用于 UI 实时展示，不落库。 */
+    data class CompactionCancelled(val elapsedMs: Long) : AgentEvent()
+
+    /** 流式输出被防循环检测判定为循环并已自动打断。仅用于 UI 实时展示，不落库。 */
+    data class ReasoningLoopDetected(
+        val kind: String,
+        val excerpt: String,
+        val elapsedMs: Long,
+        val reasoningTokens: Int = 0,
+        val attempt: Int = 1,
+        val canRetry: Boolean = true,
+        val model: String? = null
+    ) : AgentEvent()
 
     data class ContextUsage(
         val inputTokens: Int,
@@ -181,6 +222,30 @@ sealed class AgentEvent {
 }
 
 data class ContextUsageEstimate(val providerId: String, val model: String, val usage: AgentEvent.ContextUsage)
+
+enum class CompactionPhase { PREPARE, SUMMARIZING, MERGING, LOCAL_FALLBACK, DONE, CANCELLED, FAILED }
+
+enum class CompactionChunkState { QUEUED, RUNNING, DONE, FAILED_RETRY }
+
+data class CompactionChunkProgress(
+    val index: Int,
+    val total: Int,
+    val state: CompactionChunkState,
+    val tokens: Int,
+    val elapsedMs: Long
+)
+
+data class CompactionSummary(
+    val originalTokens: Int,
+    val compactedTokens: Int,
+    val elapsedMs: Long,
+    val usedLocalFallback: Boolean,
+    val model: String?,
+    val provider: String?,
+    val messageCount: Int,
+    val chunkCount: Int,
+    val summaryPreview: String
+)
 
 interface AgentWorkflow {
     /**

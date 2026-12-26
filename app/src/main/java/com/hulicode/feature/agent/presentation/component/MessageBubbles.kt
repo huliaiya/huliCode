@@ -337,6 +337,11 @@ internal fun AgentMessageItem(
         return
     }
 
+    if (message.isRepoBoundHint) {
+        RepoBoundHintBar(message)
+        return
+    }
+
     val hasReasoning = message.role == MessageRole.ASSISTANT && !message.reasoning.isNullOrEmpty()
     val hasContent = message.content.hasVisibleContent()
     val hasAttachments = message.attachments.isNotEmpty()
@@ -692,6 +697,29 @@ private fun MessageActionIconButton(
  * 后台任务完成通知的轻量提示条：不作为普通用户气泡展示，仅以紧凑横条形式告知用户
  * 哪个后台命令结束了、成功与否。从通知文本里提取 <status>/<summary> 字段。
  */
+@Composable
+private fun RepoBoundHintBar(message: AgentUIMessage) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+    ) {
+        Icon(
+            FeatherIcons.Check,
+            contentDescription = null,
+            tint = MaterialTheme.semanticColors.success,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = message.content,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
 @Composable
 private fun BackgroundNotificationBar(message: AgentUIMessage) {
     val content = message.content

@@ -4,6 +4,7 @@ import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.checkpoint.CheckpointManager
 import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.model.ChatSession
+import com.hulicode.feature.agent.domain.model.LoopGuardRunOptions
 import com.hulicode.feature.agent.domain.notification.AgentNotificationCenter
 import com.hulicode.feature.agent.domain.prompt.SkillEvent
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
@@ -69,7 +70,8 @@ class RoomTurnPreparer @Inject constructor(
         persistUserMessage: Boolean,
         skipTitleUpdate: Boolean,
         notificationSeqs: List<Long>,
-        skillHash: String? = null
+        skillHash: String? = null,
+        loopGuard: LoopGuardRunOptions = LoopGuardRunOptions.DEFAULT
     ): RoomTurnSetup {
         val historyStartedNs = System.nanoTime()
         FileLogger.memoryCheckpoint(
@@ -147,7 +149,8 @@ class RoomTurnPreparer @Inject constructor(
             browserToken = runContext.browserToken,
             inputImages = inputImages,
             inputAttachments = inputAttachments,
-            persistence = turnContextFactory.roomPersistence(sessionId)
+            persistence = turnContextFactory.roomPersistence(sessionId),
+            loopGuard = loopGuard
         )
         return RoomTurnSetup(
             session = session,

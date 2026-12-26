@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="compaction_phase_prepare">Preparing to compact context…</string>
+    <string name="compaction_phase_summarizing">Summarizing chunks</string>
+    <string name="compaction_phase_merging">Merging summaries</string>
+    <string name="compaction_phase_local_fallback">Building local fallback summary</string>
+    <string name="compaction_phase_done">Context compacted</string>
+    <string name="compaction_in_progress">Compacting context %1$d%%</string>
+    <string name="compaction_chunks_progress">%1$d / %2$d chunks done</string>
+    <string name="compaction_tokens_progress">%1$s / %2$s tokens</string>
+    <string name="compaction_elapsed">Elapsed %1$s</string>
+    <string name="compaction_eta">~%1$s remaining</string>
+    <string name="compaction_speed">Now %1$s tok/s · avg %2$s tok/s</string>
+    <string name="compaction_cancel">Cancel compaction</string>
+    <string name="compaction_completed_summary">Context compacted: %1$s -> %2$s tokens in %3$s</string>
+    <string name="compaction_cancelled_summary">Compaction cancelled after %1$s; original context kept</string>
+    <string name="compaction_failed_summary">Compaction failed: %1$s</string>
+    <string name="compaction_model_line">Model: %1$s</string>
+    <string name="compaction_summary_stats">%1$d messages · %2$d chunks · %3$s</string>
+    <string name="compaction_local_fallback_used">local fallback summary used</string>
+    <string name="compaction_model_summary_used">model summary</string>
+    <string name="compaction_chunks_title">Chunk progress</string>
+    <string name="compaction_chunk_queued">queued</string>
+    <string name="compaction_chunk_running">running</string>
+    <string name="compaction_chunk_done">done</string>
+    <string name="compaction_chunk_failed_retry">failed, retrying</string>
+<string name="compaction_warning_stalled">No progress for %1$d s; retrying or waiting for the summary</string>
+<string name="compaction_warning_local_fallback">Falling back to local extractive summary</string>
+</resources>

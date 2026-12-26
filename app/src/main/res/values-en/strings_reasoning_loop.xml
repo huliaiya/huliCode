@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_general_loop_guard">Loop guard</string>
+    <string name="settings_reasoning_limit_default">Level default</string>
+    <string name="settings_reasoning_duration_value">%1$d s</string>
+    <string name="settings_reasoning_tokens_value">%1$d</string>
+    <string name="settings_times_value">%1$d times</string>
+    <string name="settings_reasoning_max_duration">Max thinking duration per turn</string>
+    <string name="settings_reasoning_max_duration_desc">Defaults per reasoning level (up to 10 minutes at the highest level); capped at 30 minutes</string>
+    <string name="settings_reasoning_max_duration_input_hint">0 uses the level default; range 10-1800 seconds</string>
+    <string name="settings_reasoning_max_tokens">Thinking token limit</string>
+    <string name="settings_reasoning_max_tokens_desc">Defaults to the smaller of the model output limit and half the context window, capped at 65536</string>
+    <string name="settings_reasoning_max_tokens_input_hint">0 uses the model default; range 256-65536</string>
+    <string name="settings_tool_loop_repeat_limit">Tool repeat threshold</string>
+    <string name="settings_tool_loop_repeat_limit_desc">Stop the run when the same tool with identical arguments repeats this many times in a row</string>
+    <string name="settings_tool_loop_repeat_limit_input_hint">Range 2-10, default 3</string>
+</resources>

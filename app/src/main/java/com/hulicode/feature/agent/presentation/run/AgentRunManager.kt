@@ -43,6 +43,9 @@ import com.hulicode.feature.agent.domain.model.AgentAttachment
 import com.hulicode.feature.agent.presentation.AgentUIState
 import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.agent.presentation.QueuedRequest
+import com.hulicode.feature.agent.domain.model.LoopGuardRunOptions
+import com.hulicode.feature.agent.domain.provider.RepetitionPenalty
+import com.hulicode.feature.agent.domain.workflow.loop.LoopRetryPolicy
 import com.hulicode.feature.agent.presentation.SubAgentCardState
 import com.hulicode.feature.agent.presentation.SubAgentCardStatus
 import com.hulicode.feature.agent.presentation.WorkflowStatus
@@ -141,6 +144,19 @@ class AgentRunManager @Inject constructor(
 
     private val requestQueue = RequestQueue()
 
+    /** 最近一次用户请求的参数，供防循环打断后的重试复用（不重复落库用户消息）。 */
+    private data class LastTurnRequest(
+        val request: String,
+        val modelRequest: String,
+        val currentFile: String?,
+        val selectedCode: String?,
+        val projectRoot: String,
+        val inputImages: List<AgentImage>,
+        val inputAttachments: List<AgentAttachment>
+    )
+
+    private val lastTurnRequests = ConcurrentHashMap<String, LastTurnRequest>()
+
     /** 各会话的待执行请求；准入与消费时机见 [processNextInQueue]。 */
     val queuedRequests: StateFlow<Map<String, List<QueuedRequest>>> = requestQueue.requests
 
@@ -155,6 +171,10 @@ class AgentRunManager @Inject constructor(
     val preparingTools = stream.preparingTools
 
     val compactingSessions = stream.compactingSessions
+
+    val compactionStates = stream.compactionStates
+
+    val loopInterruptions = stream.loopInterruptions
 
     val contextUsages = stream.contextUsages
 
@@ -342,7 +362,8 @@ class AgentRunManager @Inject constructor(
         inputAttachments: List<AgentAttachment> = emptyList(),
         isAutoTrigger: Boolean = false,
         persistUserMessage: Boolean = true,
-        targetSessionId: String? = null
+        targetSessionId: String? = null,
+        loopGuard: LoopGuardRunOptions = LoopGuardRunOptions.DEFAULT
     ) {
         val sid = targetSessionId ?: return
         val started = executeAgentRequestStream(
@@ -355,7 +376,8 @@ class AgentRunManager @Inject constructor(
             inputAttachments = inputAttachments,
             targetSessionId = sid,
             isAutoTrigger = isAutoTrigger,
-            persistUserMessage = persistUserMessage
+            persistUserMessage = persistUserMessage,
+            loopGuard = loopGuard
         )
         if (started != null) return
         val req = QueuedRequest(
@@ -368,7 +390,8 @@ class AgentRunManager @Inject constructor(
             inputImages = inputImages,
             inputAttachments = inputAttachments,
             isAutoTrigger = isAutoTrigger,
-            persistUserMessage = persistUserMessage
+            persistUserMessage = persistUserMessage,
+            loopGuard = loopGuard
         )
         requestQueue.add(sid, req)
         // 入队期间阻塞方可能刚好结束并已走完消费队列的步骤，这里复查一次避免请求滞留。
@@ -484,7 +507,8 @@ class AgentRunManager @Inject constructor(
             inputAttachments = next.inputAttachments,
             targetSessionId = sessionId,
             isAutoTrigger = next.isAutoTrigger,
-            persistUserMessage = next.persistUserMessage
+            persistUserMessage = next.persistUserMessage,
+            loopGuard = next.loopGuard
         ) ?: return@synchronized
         requestQueue.remove(sessionId, next.id)
     }
@@ -595,6 +619,51 @@ class AgentRunManager @Inject constructor(
                     }
                 }
             }
+        }
+    }
+
+    /** 防循环打断后的重试：带防循环指令、思考档位降一档、重试档重复惩罚，同一轮最多重试一次。 */
+    fun retryAfterLoop(sessionId: String) {
+        scope.launch {
+            val interruption = stream.loopInterruptions.value[sessionId] ?: return@launch
+            if (!interruption.canRetry) return@launch
+            val last = lastTurnRequests[sessionId] ?: return@launch
+            val attempt = interruption.attempt.coerceAtLeast(1)
+            val session = sessionUseCase.getSessionById(sessionId)
+            val options = LoopGuardRunOptions(
+                triggerCount = attempt,
+                retryAttempt = attempt,
+                antiLoopRetry = true,
+                antiLoopInstruction = LoopRetryPolicy.ANTI_LOOP_INSTRUCTION,
+                reasoningEffortOverride = LoopRetryPolicy.downgradeEffort(session?.reasoningEffort?.apiValue),
+                frequencyPenalty = RepetitionPenalty.RETRY_FREQUENCY_PENALTY,
+                presencePenalty = RepetitionPenalty.RETRY_PRESENCE_PENALTY
+            )
+            stream.clearLoopInterruption(sessionId)
+            enqueueAgentRequest(
+                request = last.request,
+                modelRequest = last.modelRequest,
+                currentFile = last.currentFile,
+                selectedCode = last.selectedCode,
+                projectRoot = last.projectRoot,
+                inputImages = last.inputImages,
+                inputAttachments = last.inputAttachments,
+                targetSessionId = sessionId,
+                persistUserMessage = false,
+                loopGuard = options
+            )
+        }
+    }
+
+    /** 取消当前会话正在进行的上下文压缩（手动命令直接取消任务；自动压缩则停止本轮，原历史不受影响）。 */
+    fun cancelCompaction(sessionId: String) {
+        val command = commandJobs[sessionId]
+        if (command != null && command.isActive) {
+            command.cancel()
+            return
+        }
+        if (sessionJobs[sessionId]?.isActive == true) {
+            stopAgentSession(sessionId)
         }
     }
 
@@ -973,11 +1042,24 @@ class AgentRunManager @Inject constructor(
         isAutoTrigger: Boolean = false,
         persistUserMessage: Boolean = true,
         skipTitleUpdate: Boolean = false,
-        notificationSeqs: List<Long> = emptyList()
+        notificationSeqs: List<Long> = emptyList(),
+        loopGuard: LoopGuardRunOptions = LoopGuardRunOptions.DEFAULT
     ): Job? {
         val sessionId = targetSessionId ?: return null
         // 会话忙时保持原有「入队」语义，等占用方结束后再解析固定的工作区上下文。
         if (isSessionBusy(sessionId)) return null
+        if (persistUserMessage) {
+            lastTurnRequests[sessionId] = LastTurnRequest(
+                request = request,
+                modelRequest = modelRequest,
+                currentFile = currentFile,
+                selectedCode = selectedCode,
+                projectRoot = projectRoot,
+                inputImages = inputImages,
+                inputAttachments = inputAttachments
+            )
+            stream.clearLoopInterruption(sessionId)
+        }
         val resolvedCommand = if (
             !isAutoTrigger && persistUserMessage && notificationSeqs.isEmpty() &&
             request.trimStart().startsWith("/")
@@ -1084,7 +1166,8 @@ class AgentRunManager @Inject constructor(
                 persistUserMessage = persistUserMessage,
                 skipTitleUpdate = skipTitleUpdate,
                 notificationSeqs = notificationSeqs,
-                skillHash = skillHash
+                skillHash = skillHash,
+                loopGuard = loopGuard
             )
             pendingTitleRequest = setup.pendingTitleRequest
             goalActiveAtTurn = setup.turn.goalActive

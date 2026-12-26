@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="loop_interrupted_reasoning">Repetitive thinking detected; stopped automatically</string>
+    <string name="loop_interrupted_tool">Repeated tool calls detected; stopped automatically</string>
+    <string name="loop_watchdog_stopped">Thinking made no progress; stopped automatically</string>
+    <string name="loop_hard_limit_stopped">Thinking exceeded its limit; stopped automatically</string>
+    <string name="loop_excerpt">Repeated excerpt: %1$s</string>
+    <string name="loop_retry">Retry</string>
+    <string name="loop_retry_hint">Retry adds anti-loop instructions, lowers reasoning effort by one level and enables repetition penalties</string>
+    <string name="loop_no_more_retry">Loop detected twice in this turn; stopped. Switch models or adjust your request</string>
+    <string name="loop_meta">Elapsed %1$s · %2$s reasoning tokens · attempt %3$d</string>
+<string name="loop_detail">Detail: %1$s</string>
+</resources>

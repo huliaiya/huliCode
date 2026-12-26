@@ -33,6 +33,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
+import com.hulicode.feature.agent.domain.preferences.ReasoningLoopDefaults
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.AppSwitch
@@ -94,6 +95,14 @@ internal fun GeneralSettingsSection(
     onSetGoalMaxTurns: (Int) -> Unit,
     goalMaxTokens: Int,
     onSetGoalMaxTokens: (Int) -> Unit,
+    maxIterationsPerRun: Int = com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings.DEFAULT_MAX_ITERATIONS_PER_RUN,
+    onSetMaxIterationsPerRun: (Int) -> Unit = {},
+    reasoningMaxDurationSec: Int,
+    onSetReasoningMaxDurationSec: (Int) -> Unit,
+    reasoningMaxTokens: Int,
+    onSetReasoningMaxTokens: (Int) -> Unit,
+    toolLoopRepeatLimit: Int,
+    onSetToolLoopRepeatLimit: (Int) -> Unit,
     deleteExternalWorkspaceSessions: Boolean,
     onToggleDeleteExternalWorkspaceSessions: (Boolean) -> Unit
 ) {
@@ -111,6 +120,10 @@ internal fun GeneralSettingsSection(
     var editingSendFileMaxSize by remember { mutableStateOf(false) }
     var editingGoalMaxTurns by remember { mutableStateOf(false) }
     var editingGoalMaxTokens by remember { mutableStateOf(false) }
+    var editingMaxIterationsPerRun by remember { mutableStateOf(false) }
+    var editingReasoningMaxDuration by remember { mutableStateOf(false) }
+    var editingReasoningMaxTokens by remember { mutableStateOf(false) }
+    var editingToolLoopRepeatLimit by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -413,6 +426,73 @@ internal fun GeneralSettingsSection(
                     )
                 }
             )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_max_iterations_per_run),
+                subtitle = stringResource(R.string.settings_max_iterations_per_run_desc),
+                onClick = { editingMaxIterationsPerRun = true },
+                trailing = {
+                    Text(
+                        text = stringResource(R.string.settings_iterations_value, maxIterationsPerRun),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.semanticColors.subtleText
+                    )
+                }
+            )
+        }
+
+        SettingsGroupHeader(text = stringResource(R.string.settings_general_loop_guard))
+        SettingsGroup {
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_reasoning_max_duration),
+                subtitle = stringResource(R.string.settings_reasoning_max_duration_desc),
+                onClick = { editingReasoningMaxDuration = true },
+                trailing = {
+                    Text(
+                        text = if (reasoningMaxDurationSec <= 0) {
+                            stringResource(R.string.settings_reasoning_limit_default)
+                        } else {
+                            stringResource(R.string.settings_reasoning_duration_value, reasoningMaxDurationSec)
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.semanticColors.subtleText
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_reasoning_max_tokens),
+                subtitle = stringResource(R.string.settings_reasoning_max_tokens_desc),
+                onClick = { editingReasoningMaxTokens = true },
+                trailing = {
+                    Text(
+                        text = if (reasoningMaxTokens <= 0) {
+                            stringResource(R.string.settings_reasoning_limit_default)
+                        } else {
+                            stringResource(R.string.settings_reasoning_tokens_value, reasoningMaxTokens)
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.semanticColors.subtleText
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_tool_loop_repeat_limit),
+                subtitle = stringResource(R.string.settings_tool_loop_repeat_limit_desc),
+                onClick = { editingToolLoopRepeatLimit = true },
+                trailing = {
+                    Text(
+                        text = stringResource(R.string.settings_times_value, toolLoopRepeatLimit),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.semanticColors.subtleText
+                    )
+                }
+            )
         }
     }
 
@@ -615,6 +695,66 @@ internal fun GeneralSettingsSection(
                 editingGoalMaxTokens = false
             },
             onDismiss = { editingGoalMaxTokens = false }
+        )
+    }
+
+    if (editingMaxIterationsPerRun) {
+        NumberInputDialog(
+            title = stringResource(R.string.settings_max_iterations_per_run),
+            initialValue = maxIterationsPerRun,
+            hint = stringResource(R.string.settings_max_iterations_per_run_input_hint),
+            minValue = com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings.MIN_MAX_ITERATIONS_PER_RUN,
+            maxValue = com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings.ABSOLUTE_MAX_ITERATIONS_PER_RUN,
+            onConfirm = {
+                onSetMaxIterationsPerRun(it)
+                editingMaxIterationsPerRun = false
+            },
+            onDismiss = { editingMaxIterationsPerRun = false }
+        )
+    }
+
+    if (editingReasoningMaxDuration) {
+        NumberInputDialog(
+            title = stringResource(R.string.settings_reasoning_max_duration),
+            initialValue = reasoningMaxDurationSec,
+            hint = stringResource(R.string.settings_reasoning_max_duration_input_hint),
+            minValue = 0,
+            maxValue = ReasoningLoopDefaults.ABSOLUTE_MAX_DURATION_SEC,
+            onConfirm = {
+                onSetReasoningMaxDurationSec(it)
+                editingReasoningMaxDuration = false
+            },
+            onDismiss = { editingReasoningMaxDuration = false }
+        )
+    }
+
+    if (editingReasoningMaxTokens) {
+        NumberInputDialog(
+            title = stringResource(R.string.settings_reasoning_max_tokens),
+            initialValue = reasoningMaxTokens,
+            hint = stringResource(R.string.settings_reasoning_max_tokens_input_hint),
+            minValue = 0,
+            maxValue = ReasoningLoopDefaults.ABSOLUTE_MAX_REASONING_TOKENS,
+            onConfirm = {
+                onSetReasoningMaxTokens(it)
+                editingReasoningMaxTokens = false
+            },
+            onDismiss = { editingReasoningMaxTokens = false }
+        )
+    }
+
+    if (editingToolLoopRepeatLimit) {
+        NumberInputDialog(
+            title = stringResource(R.string.settings_tool_loop_repeat_limit),
+            initialValue = toolLoopRepeatLimit,
+            hint = stringResource(R.string.settings_tool_loop_repeat_limit_input_hint),
+            minValue = ReasoningLoopDefaults.MIN_TOOL_LOOP_REPEAT_LIMIT,
+            maxValue = ReasoningLoopDefaults.MAX_TOOL_LOOP_REPEAT_LIMIT,
+            onConfirm = {
+                onSetToolLoopRepeatLimit(it)
+                editingToolLoopRepeatLimit = false
+            },
+            onDismiss = { editingToolLoopRepeatLimit = false }
         )
     }
 }

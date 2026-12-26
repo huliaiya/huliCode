@@ -2,6 +2,7 @@ package com.hulicode.feature.agent.domain.workflow
 
 import android.os.SystemClock
 import android.util.Base64
+import com.hulicode.core.util.FileLogger
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.feature.agent.domain.hook.AgentHookDispatcher
 import com.hulicode.feature.agent.domain.model.AgentContext
@@ -10,7 +11,9 @@ import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.id
 import com.hulicode.feature.agent.domain.provider.AIProvider
 import com.hulicode.feature.agent.domain.provider.AIResponse
+import com.hulicode.feature.agent.domain.provider.AIStreamChunk
 import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
+import com.hulicode.feature.agent.domain.provider.RepetitionPenalty
 import com.hulicode.feature.agent.domain.provider.EnrichedHttpException
 import com.hulicode.feature.agent.domain.provider.StreamApiException
 import com.hulicode.feature.agent.domain.provider.ThinkingSignatureInvalidException
@@ -22,6 +25,13 @@ import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowText
 import com.hulicode.feature.agent.domain.provider.isContextOverflowError
 import com.hulicode.feature.agent.domain.provider.clampedFrom
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
+import com.hulicode.feature.agent.domain.preferences.ReasoningLoopPreferences
+import com.hulicode.feature.agent.domain.preferences.ReasoningLoopSettings
+import com.hulicode.feature.agent.domain.workflow.loop.LoopAbort
+import com.hulicode.feature.agent.domain.workflow.loop.LoopGuardConfig
+import com.hulicode.feature.agent.domain.workflow.loop.LoopKinds
+import com.hulicode.feature.agent.domain.workflow.loop.LoopRetryPolicy
+import com.hulicode.feature.agent.domain.workflow.loop.ReasoningLoopGuard
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.provider.reasoningPlanFor
 import com.hulicode.feature.agent.domain.provider.wireSummary
@@ -121,9 +131,11 @@ class LlmRequestPipeline @Inject constructor(
     private val pluginHookDispatcher: AgentHookDispatcher,
     private val messagePersistenceUseCase: MessagePersistenceUseCase,
     private val fileAccess: FileAccessProvider,
-    private val callRecorder: LlmCallRecorder
+    private val callRecorder: LlmCallRecorder,
+    private val loopPreferences: ReasoningLoopPreferences = ReasoningLoopPreferences.Default
 ) {
     private companion object {
+        const val TAG = "LlmRequestPipeline"
         /** 模型直出图片落盘目录（与 GenerateImageTool 保持一致）。 */
         const val GENERATED_IMAGE_DIR = "~/.hulicode/generated-images"
         const val MAX_GENERATED_IMAGE_BYTES = 20L * 1024 * 1024
@@ -153,6 +165,14 @@ class LlmRequestPipeline @Inject constructor(
             null -> context.sessionId
             else -> (turn.sessionRef as? SessionRef.Room)?.opaqueId
         }
+        val effectiveSystemPrompt = LoopRetryPolicy.effectiveSystemPrompt(systemPrompt, context.loopGuard)
+        val effectiveReasoningEffort = LoopRetryPolicy.effectiveReasoningEffort(
+            context.reasoningEffort,
+            context.loopGuard
+        )
+        val loopSettings = runCatching { loopPreferences.reasoningLoopSettings() }
+            .getOrDefault(ReasoningLoopSettings())
+        val loopGuardConfig = LoopGuardConfig.resolve(loopSettings, effectiveReasoningEffort, modelMetadata)
         var currentState = state
         var currentBaselineEstimate = baselineEstimate
         var currentBaselineUsage = baselineUsage
@@ -180,7 +200,7 @@ class LlmRequestPipeline @Inject constructor(
         }
 
         val fixedOverhead = withContext(Dispatchers.Default) {
-            ContextTokenEstimator.estimate(systemPrompt, emptyList(), tools)
+            ContextTokenEstimator.estimate(effectiveSystemPrompt, emptyList(), tools)
         }
         if (fixedOverhead >= inputBudget) {
             // 固定开销（系统提示词+工具定义）本身超预算时压缩救不了本轮请求，
@@ -192,7 +212,7 @@ class LlmRequestPipeline @Inject constructor(
                     context,
                     compactionProvider,
                     provider,
-                    systemPrompt,
+                    effectiveSystemPrompt,
                     tools,
                     fixedOverhead,
                     roomSessionId,
@@ -222,7 +242,7 @@ class LlmRequestPipeline @Inject constructor(
 
         if (compactionFailures < MAX_COMPACTION_FAILURES) {
             val estimate = withContext(Dispatchers.Default) {
-                ContextTokenEstimator.estimate(systemPrompt, currentState.messages, tools)
+                ContextTokenEstimator.estimate(effectiveSystemPrompt, currentState.messages, tools)
             }
             preCompactionEstimate = estimate
             val predictedInput = ContextTokenEstimator.calibrated(
@@ -235,7 +255,7 @@ class LlmRequestPipeline @Inject constructor(
                 context,
                 compactionProvider,
                 provider,
-                systemPrompt,
+                effectiveSystemPrompt,
                 tools,
                 predictedInput,
                 roomSessionId,
@@ -254,7 +274,7 @@ class LlmRequestPipeline @Inject constructor(
         }
 
         var requestEstimate = preCompactionEstimate ?: withContext(Dispatchers.Default) {
-            ContextTokenEstimator.estimate(systemPrompt, compactedMessages, tools)
+            ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
         }
         var predictedInput = ContextTokenEstimator.calibrated(
             requestEstimate,
@@ -276,7 +296,7 @@ class LlmRequestPipeline @Inject constructor(
                 context,
                 compactionProvider,
                 provider,
-                systemPrompt,
+                effectiveSystemPrompt,
                 tools,
                 predictedInput,
                 roomSessionId,
@@ -289,7 +309,7 @@ class LlmRequestPipeline @Inject constructor(
             currentBaselineUsage = 0
             currentBaselineEstimate = 0
             requestEstimate = withContext(Dispatchers.Default) {
-                ContextTokenEstimator.estimate(systemPrompt, compactedMessages, tools)
+                ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
             }
             predictedInput = ContextTokenEstimator.calibrated(
                 requestEstimate,
@@ -356,17 +376,128 @@ class LlmRequestPipeline @Inject constructor(
             val contextWindow = modelMetadata.contextTokens.takeIf { it > 0 } ?: ModelContextPolicy.DEFAULT_CONTEXT_TOKENS
             val outputLimit = provider.maxOutputTokens?.takeIf { it > 0 } ?: ModelContextPolicy.outputReserveTokens(modelMetadata)
             provider.clampOutputTokensForInput(predictedInput, contextWindow, outputLimit)
+            val loopGuard = ReasoningLoopGuard(loopGuardConfig, callStartElapsed)
+            val basePenalty = provider.repetitionPenalty ?: RepetitionPenalty.DEFAULT
+            provider.repetitionPenalty = basePenalty.copy(
+                frequencyPenalty = context.loopGuard.frequencyPenalty ?: basePenalty.frequencyPenalty,
+                presencePenalty = context.loopGuard.presencePenalty ?: basePenalty.presencePenalty
+            )
             try {
-                provider.completeStream(
-                    systemPrompt = systemPrompt,
-                    messages = messagesToSend,
+                try {
+                    provider.completeStream(
+                        systemPrompt = effectiveSystemPrompt,
+                        messages = messagesToSend,
+                        tools = tools,
+                        reasoningEffort = effectiveReasoningEffort,
+                        fastMode = context.fastMode,
+                        httpContext = httpContext
+                    ).collect { chunk ->
+                        val now = SystemClock.elapsedRealtime()
+                        if (chunk is AIStreamChunk.Retrying || chunk is AIStreamChunk.KeySwitched) {
+                            loopGuard.resetForRetry()
+                        } else {
+                            val abort = when (chunk) {
+                                is AIStreamChunk.ReasoningDelta -> loopGuard.onReasoningDelta(chunk.text, now)
+                                is AIStreamChunk.TextDelta -> loopGuard.onTextDelta(chunk.text, now)
+                                is AIStreamChunk.ToolCallDeclared -> {
+                                    loopGuard.onToolCallDeclared(now)
+                                    null
+                                }
+                                AIStreamChunk.RequestStarted -> {
+                                    loopGuard.onRequestStarted(now)
+                                    null
+                                }
+                                else -> null
+                            }
+                            if (loopGuard.takeWatchdogWarning(now)) {
+                                FileLogger.w(
+                                    TAG,
+                                    "无进展看门狗预警: model=${provider.model}, elapsedMs=${now - callStartElapsed}, " +
+                                        "reasoningTokens=${loopGuard.reasoningTokens}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                                )
+                            }
+                            if (abort != null) throw ReasoningLoopInterrupted(abort)
+                        }
+                        stream.onChunk(chunk)
+                    }
+                } finally {
+                    provider.restoreOutputTokens()
+                    provider.repetitionPenalty = basePenalty
+                }
+            } catch (interrupted: ReasoningLoopInterrupted) {
+                val aborted = interrupted.abort
+                callDurationMillis = (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
+                // 用量按完整已消费内容估算（含复读部分），落库内容再截断到有效前缀。
+                val fullText = stream.text.toString()
+                val fullReasoning = stream.reasoning.toString()
+                val fullUsage = resolveUsageForMessage(
+                    reported = stream.finalResponse,
+                    status = "error",
+                    content = fullText,
+                    reasoning = fullReasoning,
+                    toolCalls = emptyList(),
+                    systemPrompt = effectiveSystemPrompt,
+                    messages = compactedMessages,
                     tools = tools,
-                    reasoningEffort = context.reasoningEffort,
-                    fastMode = context.fastMode,
-                    httpContext = httpContext
-                ).collect { stream.onChunk(it) }
-            } finally {
-                provider.restoreOutputTokens()
+                    provider = provider
+                )
+                messageUsageForEvent = fullUsage
+                messageUsageStatus = "error"
+                aborted.trimReasoningRaw?.let { limit ->
+                    stream.reasoning.setLength(limit.coerceIn(0L, stream.reasoning.length.toLong()).toInt())
+                }
+                aborted.trimTextRaw?.let { limit ->
+                    stream.text.setLength(limit.coerceIn(0L, stream.text.length.toLong()).toInt())
+                }
+                val partial = stream.text.toString()
+                val reasoning = stream.reasoning.toString()
+                val attempt = LoopRetryPolicy.attemptNumber(context.loopGuard.triggerCount, 1)
+                val canRetry = LoopRetryPolicy.canRetry(attempt)
+                sendEvent(
+                    AgentEvent.ReasoningLoopDetected(
+                        kind = aborted.kind,
+                        excerpt = aborted.excerpt,
+                        elapsedMs = aborted.elapsedMs,
+                        reasoningTokens = aborted.reasoningTokens,
+                        attempt = attempt,
+                        canRetry = canRetry,
+                        model = provider.model
+                    )
+                )
+                FileLogger.w(
+                    TAG,
+                    "检测到模型输出循环并已打断: model=${provider.model}, kind=${aborted.kind}, " +
+                        "triggeredAt=${System.currentTimeMillis()}, elapsedMs=${aborted.elapsedMs}, " +
+                        "reasoningTokens=${aborted.reasoningTokens}, excerpt=${aborted.excerpt.take(160)}, " +
+                        "sessionId=${hook.sessionId}, runId=${hook.runId}"
+                )
+                if (partial.isNotBlank() || reasoning.isNotBlank()) {
+                    sendEvent(
+                        AgentEvent.AssistantText(
+                            content = partial,
+                            toolCalls = emptyList(),
+                            reasoning = reasoning,
+                            inputTokens = fullUsage.inputTokens,
+                            outputTokens = fullUsage.outputTokens,
+                            messageId = responseMessageId,
+                            ttfbMillis = stream.ttfbElapsed?.toInt()
+                        )
+                    )
+                }
+                callError = "reasoning_loop:${aborted.kind}"
+                return LlmCallResult(
+                    currentState,
+                    currentBaselineEstimate,
+                    currentBaselineUsage,
+                    compactionFailures,
+                    overflowRecoveries,
+                    0,
+                    nextAction = AgentAction.LlmError(
+                        error = "检测到模型输出循环（${aborted.kind}），已中止本轮",
+                        reasonCode = LoopKinds.REASONING_LOOP_ERROR_CODE
+                    ),
+                    snapshotRecoveryTried = snapshotRecoveryTriedState
+                )
             }
             callDurationMillis = stream.durationElapsed?.toInt()
                 ?: (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
@@ -389,7 +520,7 @@ class LlmRequestPipeline @Inject constructor(
                     context,
                     compactionProvider,
                     provider,
-                    systemPrompt,
+                    effectiveSystemPrompt,
                     tools,
                     predictedInput,
                     roomSessionId,
@@ -413,7 +544,7 @@ class LlmRequestPipeline @Inject constructor(
                     content = aiResponse.content,
                     reasoning = stream.reasoning.toString(),
                     toolCalls = aiResponse.toolCalls,
-                    systemPrompt = systemPrompt,
+                    systemPrompt = effectiveSystemPrompt,
                     messages = compactedMessages,
                     tools = tools,
                     provider = provider
@@ -494,7 +625,7 @@ class LlmRequestPipeline @Inject constructor(
                     context,
                     compactionProvider,
                     provider,
-                    systemPrompt,
+                    effectiveSystemPrompt,
                     tools,
                     predictedInput,
                     roomSessionId,
@@ -538,7 +669,7 @@ class LlmRequestPipeline @Inject constructor(
                         content = partial,
                         reasoning = reasoning,
                         toolCalls = emptyList(),
-                        systemPrompt = systemPrompt,
+                        systemPrompt = effectiveSystemPrompt,
                         messages = compactedMessages,
                         tools = tools,
                         provider = provider
@@ -576,7 +707,7 @@ class LlmRequestPipeline @Inject constructor(
                 messageUsageStatus = messageUsageStatus,
                 requestId = requestId,
                 hook = hook,
-                systemPrompt = systemPrompt,
+                systemPrompt = effectiveSystemPrompt,
                 messages = compactedMessages,
                 tools = tools
             )
@@ -663,8 +794,8 @@ class LlmRequestPipeline @Inject constructor(
             scope = hook.scope,
             agentName = hook.agentName,
             status = status,
-            inputTokens = usage?.inputTokens ?: 0,
-            outputTokens = usage?.outputTokens ?: 0,
+            inputTokens = usage?.inputTokens?.takeIf { it > 0 } ?: resolvedUsage.inputTokens,
+            outputTokens = usage?.outputTokens?.takeIf { it > 0 } ?: resolvedUsage.outputTokens,
             toolCalls = usage?.toolCalls?.size ?: 0,
             durationMs = durationMillis,
             stopReason = usage?.stopReason,
@@ -672,7 +803,11 @@ class LlmRequestPipeline @Inject constructor(
         )
         withContext(NonCancellable) {
             runCatching {
-                val reasoningPlan = reasoningPlanFor(provider, context.reasoningEffort)
+                val effectiveEffort = LoopRetryPolicy.effectiveReasoningEffort(
+                    context.reasoningEffort,
+                    context.loopGuard
+                )
+                val reasoningPlan = reasoningPlanFor(provider, effectiveEffort)
                 callRecorder.record(
                     context,
                     LlmCallStats(
@@ -688,9 +823,9 @@ class LlmRequestPipeline @Inject constructor(
                         stopReason = usage?.stopReason,
                         createdAt = callStartWall,
                         cacheCreationTokens = usage?.cacheCreationTokens ?: 0,
-                        reasoningEffort = context.reasoningEffort,
+                        reasoningEffort = effectiveEffort,
                         reasoningWire = reasoningPlan.wireSummary(),
-                        reasoningClampedFrom = reasoningPlan.clampedFrom(context.reasoningEffort),
+                        reasoningClampedFrom = reasoningPlan.clampedFrom(effectiveEffort),
                         ttfbMillis = stream.ttfbElapsed?.toInt(),
                         retryCount = stream.retryAttempts,
                         tokensEstimated = resolvedUsage.estimated
@@ -794,3 +929,7 @@ class LlmRequestPipeline @Inject constructor(
         else -> "png"
     }
 }
+
+/** 流式检测命中循环/上限时抛出，用于立即取消 collect 与上游连接（不向外冒泡）。 */
+private class ReasoningLoopInterrupted(val abort: LoopAbort) :
+    RuntimeException("reasoning loop interrupted: ${abort.kind}")

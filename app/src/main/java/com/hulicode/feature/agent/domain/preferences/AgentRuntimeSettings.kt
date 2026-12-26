@@ -32,4 +32,13 @@ interface AgentRuntimeSettings {
     val sendFileMaxSizeMbFlow: Flow<Int>
     suspend fun sendFileMaxSizeMb(): Int
     suspend fun compactionThresholdPercent(): Int
+
+    /** 单轮对话最大 LLM 迭代次数（含 truncated 续写）；默认 300，可在设置里调高。 */
+    suspend fun maxIterationsPerRun(): Int = DEFAULT_MAX_ITERATIONS_PER_RUN
+
+    companion object {
+        const val DEFAULT_MAX_ITERATIONS_PER_RUN = 300
+        const val MIN_MAX_ITERATIONS_PER_RUN = 10
+        const val ABSOLUTE_MAX_ITERATIONS_PER_RUN = 2000
+    }
 }

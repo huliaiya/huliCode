@@ -5,10 +5,12 @@ import com.hulicode.feature.agent.domain.notification.AgentPushNotifier
 import com.hulicode.feature.agent.domain.preferences.AgentNotificationPreferences
 import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
 import com.hulicode.feature.agent.domain.preferences.AppLanguageSettings
+import com.hulicode.feature.agent.domain.preferences.ReasoningLoopPreferences
 import com.hulicode.feature.agent.domain.preferences.SessionModeMemory
 import com.hulicode.feature.agent.domain.preferences.ToolSafetyPreferences
 import com.hulicode.feature.settings.data.repository.GeneralSettingsRepository
 import com.hulicode.feature.settings.data.repository.GitHubMirrorSettingsRepository
+import com.hulicode.feature.settings.data.repository.ReasoningLoopSettingsRepository
 import com.hulicode.feature.settings.data.repository.ToolSafetySettingsRepository
 import com.hulicode.feature.settings.data.remote.PushNotificationDispatcher
 import com.hulicode.feature.settings.domain.model.PushNotificationSender
@@ -29,6 +31,9 @@ abstract class SettingsPortsModule {
 
     @Binds
     abstract fun bindAgentRuntimeSettings(impl: GeneralSettingsRepository): AgentRuntimeSettings
+
+    @Binds
+    abstract fun bindReasoningLoopPreferences(impl: ReasoningLoopSettingsRepository): ReasoningLoopPreferences
 
     @Binds
     abstract fun bindSessionModeMemory(impl: GeneralSettingsRepository): SessionModeMemory

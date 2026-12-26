@@ -12,8 +12,11 @@ import com.hulicode.feature.settings.data.repository.GeneralSettingsRepository
 import com.hulicode.feature.settings.data.repository.KeepaliveSettingsRepository
 import com.hulicode.feature.settings.data.repository.LanguageSettingsRepository
 import com.hulicode.feature.settings.data.repository.LiveNotificationSettingsRepository
+import com.hulicode.feature.settings.data.repository.ReasoningLoopSettingsRepository
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.domain.model.DefaultSessionMode
+import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
+import com.hulicode.feature.agent.domain.preferences.ReasoningLoopDefaults
 import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
 import com.hulicode.feature.settings.domain.model.SidebarSessionGroupPreference
 import com.hulicode.feature.settings.domain.model.StartupSessionMode
@@ -37,7 +40,8 @@ class GeneralSettingsStateHolder @Inject constructor(
     private val agentSoundSettingsRepository: AgentSoundSettingsRepository,
     private val liveNotificationSettingsRepository: LiveNotificationSettingsRepository,
     private val approvalNotificationSettingsRepository: ApprovalNotificationSettingsRepository,
-    private val languageSettingsRepository: LanguageSettingsRepository
+    private val languageSettingsRepository: LanguageSettingsRepository,
+    private val reasoningLoopSettingsRepository: ReasoningLoopSettingsRepository
 ) : SectionStateHolder() {
     private val _keepaliveEnabled = MutableStateFlow(false)
     val keepaliveEnabled: StateFlow<Boolean> = _keepaliveEnabled.asStateFlow()
@@ -110,9 +114,20 @@ class GeneralSettingsStateHolder @Inject constructor(
 
     private val _goalMaxTurns = MutableStateFlow(50)
     val goalMaxTurns: StateFlow<Int> = _goalMaxTurns.asStateFlow()
+    private val _maxIterationsPerRun = MutableStateFlow(AgentRuntimeSettings.DEFAULT_MAX_ITERATIONS_PER_RUN)
+    val maxIterationsPerRun: StateFlow<Int> = _maxIterationsPerRun.asStateFlow()
 
     private val _goalMaxTokens = MutableStateFlow(500_000)
     val goalMaxTokens: StateFlow<Int> = _goalMaxTokens.asStateFlow()
+
+    private val _reasoningMaxDurationSec = MutableStateFlow(0)
+    val reasoningMaxDurationSec: StateFlow<Int> = _reasoningMaxDurationSec.asStateFlow()
+
+    private val _reasoningMaxTokens = MutableStateFlow(0)
+    val reasoningMaxTokens: StateFlow<Int> = _reasoningMaxTokens.asStateFlow()
+
+    private val _toolLoopRepeatLimit = MutableStateFlow(ReasoningLoopDefaults.DEFAULT_TOOL_LOOP_REPEAT_LIMIT)
+    val toolLoopRepeatLimit: StateFlow<Int> = _toolLoopRepeatLimit.asStateFlow()
 
     private val _deleteExternalWorkspaceSessions = MutableStateFlow(false)
     val deleteExternalWorkspaceSessions: StateFlow<Boolean> = _deleteExternalWorkspaceSessions.asStateFlow()
@@ -284,6 +299,12 @@ class GeneralSettingsStateHolder @Inject constructor(
         }
 
         viewModelScope.launch {
+            generalSettingsRepository.maxIterationsPerRunFlow.collectLatest {
+                _maxIterationsPerRun.value = it
+            }
+        }
+
+        viewModelScope.launch {
             generalSettingsRepository.goalMaxTokensFlow.collectLatest {
                 _goalMaxTokens.value = it
             }
@@ -292,6 +313,24 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             generalSettingsRepository.deleteExternalWorkspaceSessionsFlow.collectLatest {
                 _deleteExternalWorkspaceSessions.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            reasoningLoopSettingsRepository.maxReasoningDurationSecFlow.collectLatest {
+                _reasoningMaxDurationSec.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            reasoningLoopSettingsRepository.maxReasoningTokensFlow.collectLatest {
+                _reasoningMaxTokens.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            reasoningLoopSettingsRepository.toolLoopRepeatLimitFlow.collectLatest {
+                _toolLoopRepeatLimit.value = it
             }
         }
 
@@ -466,6 +505,13 @@ class GeneralSettingsStateHolder @Inject constructor(
         }
     }
 
+    /** 单轮最大 LLM 迭代次数（10..2000）。 */
+    fun setMaxIterationsPerRun(iterations: Int) {
+        viewModelScope.launch {
+            generalSettingsRepository.setMaxIterationsPerRun(iterations)
+        }
+    }
+
     /** goal 自主循环 token 预算（不小于 1000）。 */
     fun setGoalMaxTokens(tokens: Int) {
         viewModelScope.launch {
@@ -477,6 +523,27 @@ class GeneralSettingsStateHolder @Inject constructor(
     fun setDeleteExternalWorkspaceSessions(enabled: Boolean) {
         viewModelScope.launch {
             generalSettingsRepository.setDeleteExternalWorkspaceSessions(enabled)
+        }
+    }
+
+    /** 单轮思考最长时长（秒）；0 表示按思考档位默认，非 0 夹在 10..1800。 */
+    fun setReasoningMaxDurationSec(sec: Int) {
+        viewModelScope.launch {
+            reasoningLoopSettingsRepository.setMaxReasoningDurationSec(sec)
+        }
+    }
+
+    /** 单轮思考 token 上限；0 表示按模型默认，非 0 夹在 256..65536。 */
+    fun setReasoningMaxTokens(tokens: Int) {
+        viewModelScope.launch {
+            reasoningLoopSettingsRepository.setMaxReasoningTokens(tokens)
+        }
+    }
+
+    /** 同一工具相同参数连续次数阈值（2..10，默认 3）。 */
+    fun setToolLoopRepeatLimit(limit: Int) {
+        viewModelScope.launch {
+            reasoningLoopSettingsRepository.setToolLoopRepeatLimit(limit)
         }
     }
 

@@ -183,10 +183,13 @@ object ReasoningResolver {
         table: Map<ReasoningEffort, Int>
     ): Int {
         val raw = table[level] ?: table.getValue(ReasoningEffort.MEDIUM)
-        val min = cap.budgetMin ?: return raw
-        val max = cap.budgetMax ?: Int.MAX_VALUE
-        return raw.coerceIn(min, max)
+        val min = cap.budgetMin ?: return raw.coerceAtMost(MAX_REASONING_BUDGET_TOKENS)
+        val max = (cap.budgetMax ?: Int.MAX_VALUE).coerceAtMost(MAX_REASONING_BUDGET_TOKENS)
+        return raw.coerceIn(min.coerceAtMost(max), max)
     }
+
+    /** 最高档的思考预算绝对封顶（与客户端防循环 token 上限呼应，避免单次思考无限放大）。 */
+    private const val MAX_REASONING_BUDGET_TOKENS = 16_384
 
     /** Anthropic 旧代际（≤4.5）的 budget_tokens 换算，须小于 max_tokens。 */
     private val ANTHROPIC_BUDGETS = mapOf(

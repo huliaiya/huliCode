@@ -19,7 +19,11 @@ import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.feature.agent.domain.tool.modelToolResultText
 import com.hulicode.feature.agent.domain.tool.toTransportString
+import com.hulicode.feature.agent.domain.workflow.loop.LoopKinds
+import com.hulicode.feature.agent.domain.workflow.loop.LoopRetryPolicy
+import com.hulicode.feature.agent.domain.workflow.loop.ToolLoopDetector
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -47,7 +51,8 @@ class StatefulAgentWorkflow @Inject constructor(
     private val agentNotificationCenter: AgentNotificationCenter,
     private val interjectionQueue: InterjectionQueue,
     private val pluginHookDispatcher: AgentHookDispatcher,
-    private val callRecorder: LlmCallRecorder
+    private val callRecorder: LlmCallRecorder,
+    private val runtimeSettings: com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings? = null
 ) : AgentWorkflow {
 
     private companion object {
@@ -58,8 +63,8 @@ class StatefulAgentWorkflow @Inject constructor(
         const val COMMIT_GENERATOR_FILE = "agent/commit-generator.md"
         val LEADING_COMMENT = Regex("(?s)^\\s*<!--.*?-->\\s*")
 
-        /** 单轮对话的最大 LLM 迭代次数（也覆盖 truncated 自动续写），防止失控循环无限请求。 */
-        const val MAX_ITERATIONS_PER_RUN = 120
+        /** 单轮对话的默认最大 LLM 迭代次数（也覆盖 truncated 自动续写）；可在设置里调高，绝对上限见 AgentRuntimeSettings。 */
+        const val MAX_ITERATIONS_PER_RUN = com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings.DEFAULT_MAX_ITERATIONS_PER_RUN
     }
 
     // 实测输入量只对同一份技能前缀有效。按回复 id 匹配，回滚/重启缺少指纹时重新估算。
@@ -259,6 +264,9 @@ class StatefulAgentWorkflow @Inject constructor(
 
         return channelFlow {
             val delegations = mutableMapOf<String, ToolDelegation>()
+            val toolLoopDetector = ToolLoopDetector(toolPipeline.toolLoopConfig())
+            val runStartElapsed = SystemClock.elapsedRealtime()
+            var localLoopTriggers = 0
             if (hook.sessionId != null) {
                 hookStarted = true
                 pluginHookDispatcher.dispatchRunStarted(
@@ -325,9 +333,11 @@ class StatefulAgentWorkflow @Inject constructor(
         var firstCall = true
         var overflowRecoveryCount = 0
         var snapshotRecoveryTried = false
+        val maxIterationsPerRun = runCatching { runtimeSettings?.maxIterationsPerRun() }
+            .getOrNull() ?: MAX_ITERATIONS_PER_RUN
 
         while (!state.isFinished && actionQueue.isNotEmpty()) {
-            if (state.iterations >= MAX_ITERATIONS_PER_RUN) {
+            if (state.iterations >= maxIterationsPerRun) {
                 // 到达单轮迭代上限时先收尾本轮已产出内容，再明确提示用户如何继续，
                 // 而不是给模型下达「报告进度」的英文指令（直接终止不会再调用模型，该句永远不会被执行）。
                 // error 留空：文案由 RunStreamState.describeFailure 按 errorCode 本地化渲染，
@@ -463,11 +473,62 @@ class StatefulAgentWorkflow @Inject constructor(
                         }
                     }
                     is AgentSideEffect.ExecuteToolBatch -> {
-                        val (updatedContext, batchResults) = toolPipeline.executeBatch(
-                            effect.toolCalls, currentContext, delegations, hook
-                        ) { send(it) }
-                        currentContext = updatedContext
-                        actionQueue.addLast(AgentAction.ToolBatchFinished(batchResults))
+                        val loopDetection = toolLoopDetector.record(effect.toolCalls)
+                        if (loopDetection != null) {
+                            localLoopTriggers++
+                            val attempt = LoopRetryPolicy.attemptNumber(
+                                currentContext.loopGuard.triggerCount,
+                                localLoopTriggers
+                            )
+                            val canRetry = LoopRetryPolicy.canRetry(attempt)
+                            val elapsedMs = (SystemClock.elapsedRealtime() - runStartElapsed).coerceAtLeast(0L)
+                            send(
+                                AgentEvent.ReasoningLoopDetected(
+                                    kind = LoopKinds.TOOL_LOOP,
+                                    excerpt = loopDetection.excerpt,
+                                    elapsedMs = elapsedMs,
+                                    reasoningTokens = 0,
+                                    attempt = attempt,
+                                    canRetry = canRetry,
+                                    model = aiProvider.model
+                                )
+                            )
+                            FileLogger.w(
+                                TAG,
+                                "检测到工具循环并已打断: model=${aiProvider.model}, kind=${LoopKinds.TOOL_LOOP}, " +
+                                    "triggeredAt=${System.currentTimeMillis()}, elapsedMs=$elapsedMs, " +
+                                    "excerpt=${loopDetection.excerpt.take(160)}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                            )
+                            val errorRaw = ToolResult.Error(
+                                "检测到工具调用循环（${loopDetection.excerpt}），已中止执行。",
+                                LoopKinds.TOOL_LOOP_ERROR_CODE
+                            ).toTransportString()
+                            effect.toolCalls.forEach { call ->
+                                val persisted = CompletableDeferred<Unit>()
+                                send(
+                                    AgentEvent.ToolCallFinished(
+                                        id = call.id,
+                                        toolName = call.name,
+                                        result = errorRaw,
+                                        isError = true,
+                                        persisted = persisted
+                                    )
+                                )
+                                persisted.await()
+                            }
+                            actionQueue.addLast(
+                                AgentAction.LlmError(
+                                    error = "检测到工具调用循环，已中止执行",
+                                    reasonCode = LoopKinds.TOOL_LOOP_ERROR_CODE
+                                )
+                            )
+                        } else {
+                            val (updatedContext, batchResults) = toolPipeline.executeBatch(
+                                effect.toolCalls, currentContext, delegations, hook
+                            ) { send(it) }
+                            currentContext = updatedContext
+                            actionQueue.addLast(AgentAction.ToolBatchFinished(batchResults))
+                        }
                     }
                 }
             }

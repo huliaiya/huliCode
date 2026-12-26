@@ -458,7 +458,11 @@ internal fun LazyListScope.chatMessageItems(
     expansion: ChatExpansionState,
     preparingTool: String?,
     scrollFollow: ChatScrollFollowState,
-    tail: ChatTailState
+    tail: ChatTailState,
+    compactionState: com.hulicode.feature.agent.presentation.run.CompactionUiState? = null,
+    onCancelCompaction: (() -> Unit)? = null,
+    loopInterruption: com.hulicode.feature.agent.presentation.run.LoopInterruptionUiState? = null,
+    onRetryAfterLoop: (() -> Unit)? = null
 ) {
     itemsIndexed(chatItems, key = { _, item -> item.key }, contentType = { _, item -> item.contentType }) { _, item ->
         RenderChatItem(item, chatItemHost)
@@ -512,7 +516,7 @@ internal fun LazyListScope.chatMessageItems(
                 TailKind.QUEUED -> ThinkingBubble(
                     label = stringResource(R.string.chat_status_request_queued, tail.requestsAhead)
                 )
-                TailKind.COMPACTING -> CompactionProgressBubble()
+                TailKind.COMPACTING -> CompactionStatusBar(state = compactionState, onCancel = onCancelCompaction)
                 TailKind.RETRYING -> {
                     val rs = tail.retry
                     if (rs != null) RetryingBubble(rs.attempt, rs.maxRetries, rs.error) else Box(Modifier)
@@ -527,6 +531,19 @@ internal fun LazyListScope.chatMessageItems(
             if (tail.showToolPreparation && tail.kind == TailKind.NONE) {
                 ThinkingBubble(label = tail.thinkingLabel)
             }
+        }
+    }
+    // 压缩结束后的状态条（完成摘要 / 失败 / 已取消）：保留在列表尾部可展开看详情，直到下一次压缩开始或切换会话。
+    if (compactionState != null && !compactionState.active &&
+        tail.kind != TailKind.COMPACTING
+    ) {
+        item(key = "__compaction_result__", contentType = "compaction_result") {
+            CompactionStatusBar(state = compactionState, onCancel = null)
+        }
+    }
+    if (loopInterruption != null) {
+        item(key = "__loop_interruption__", contentType = "loop_interruption") {
+            LoopInterruptedBar(state = loopInterruption, onRetry = onRetryAfterLoop)
         }
     }
 }

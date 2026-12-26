@@ -181,6 +181,12 @@ class RoomChatSessionRepository @Inject constructor(
     override suspend fun updateWorkflowState(id: String, workflowState: String?) =
         dao.updateWorkflowState(id, workflowState)
 
+    override suspend fun updateRepoBinding(id: String, repoPath: String?, repoOwnerSessionId: String?) =
+        dao.updateRepoBinding(id, repoPath, repoOwnerSessionId)
+
+    override suspend fun countByRepoPath(repoPath: String, excludeSessionId: String): Int =
+        dao.countByRepoPath(repoPath, excludeSessionId)
+
     private fun Flow<List<ChatSessionEntity>>.toDomainFlow(): Flow<List<ChatSession>> =
         map { sessions -> sessions.toDomainList() }
 

@@ -54,11 +54,18 @@ internal class RoomTurnCollector(
             is AgentEvent.ToolCallPreparing -> tracker.onToolCallPreparing(event)
             is AgentEvent.Retrying -> tracker.onRetrying(event)
             is AgentEvent.KeySwitched -> tracker.onKeySwitched(event)
-            is AgentEvent.CompactionStarted -> tracker.onCompactionStarted()
+            is AgentEvent.CompactionStarted -> {
+                tracker.onCompactionStarted()
+                stream.onCompactionStarted(sessionId, event)
+            }
+            is AgentEvent.CompactionProgress -> stream.onCompactionProgress(sessionId, event)
+            is AgentEvent.CompactionCompleted -> stream.onCompactionCompleted(sessionId, event.summary)
+            is AgentEvent.CompactionCancelled -> stream.onCompactionCancelled(sessionId, event.elapsedMs)
+            is AgentEvent.ReasoningLoopDetected -> stream.onReasoningLoopDetected(sessionId, event)
             AgentEvent.CompactionFinished -> stream.onCompactionFinished(sessionId)
             is AgentEvent.ContextUsage -> stream.onContextUsage(sessionId, event)
             is AgentEvent.CompactionFailed -> {
-                stream.onCompactionFailed(sessionId)
+                stream.onCompactionFailed(sessionId, event.reason)
                 messagePersistenceUseCase.persist(
                     sessionId,
                     MessageRole.TOOL,

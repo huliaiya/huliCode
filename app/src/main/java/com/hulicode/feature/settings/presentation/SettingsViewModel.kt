@@ -245,6 +245,10 @@ class SettingsViewModel @Inject constructor(
     val sendFileMaxSizeMb: StateFlow<Int> get() = generalHolder.sendFileMaxSizeMb
     val goalMaxTurns: StateFlow<Int> get() = generalHolder.goalMaxTurns
     val goalMaxTokens: StateFlow<Int> get() = generalHolder.goalMaxTokens
+    val maxIterationsPerRun: StateFlow<Int> get() = generalHolder.maxIterationsPerRun
+    val reasoningMaxDurationSec: StateFlow<Int> get() = generalHolder.reasoningMaxDurationSec
+    val reasoningMaxTokens: StateFlow<Int> get() = generalHolder.reasoningMaxTokens
+    val toolLoopRepeatLimit: StateFlow<Int> get() = generalHolder.toolLoopRepeatLimit
     val deleteExternalWorkspaceSessions: StateFlow<Boolean> get() = generalHolder.deleteExternalWorkspaceSessions
     val languageTag: StateFlow<String?> get() = generalHolder.languageTag
     val promptsAnnouncementText: StateFlow<String> get() = generalHolder.promptsAnnouncementText
@@ -276,6 +280,10 @@ class SettingsViewModel @Inject constructor(
     fun setSendFileMaxSizeMb(mb: Int) = generalHolder.setSendFileMaxSizeMb(mb)
     fun setGoalMaxTurns(turns: Int) = generalHolder.setGoalMaxTurns(turns)
     fun setGoalMaxTokens(tokens: Int) = generalHolder.setGoalMaxTokens(tokens)
+    fun setMaxIterationsPerRun(iterations: Int) = generalHolder.setMaxIterationsPerRun(iterations)
+    fun setReasoningMaxDurationSec(sec: Int) = generalHolder.setReasoningMaxDurationSec(sec)
+    fun setReasoningMaxTokens(tokens: Int) = generalHolder.setReasoningMaxTokens(tokens)
+    fun setToolLoopRepeatLimit(limit: Int) = generalHolder.setToolLoopRepeatLimit(limit)
     fun setDeleteExternalWorkspaceSessions(enabled: Boolean) =
         generalHolder.setDeleteExternalWorkspaceSessions(enabled)
     fun setLanguage(tag: String?) = generalHolder.setLanguage(tag)

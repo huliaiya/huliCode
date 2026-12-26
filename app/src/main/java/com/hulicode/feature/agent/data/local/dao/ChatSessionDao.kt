@@ -319,4 +319,10 @@ interface ChatSessionDao {
 
     @Query("UPDATE chat_sessions SET workflowState = :workflowState WHERE id = :id")
     suspend fun updateWorkflowState(id: String, workflowState: String?)
+
+    @Query("UPDATE chat_sessions SET repoPath = :repoPath, repoOwnerSessionId = :repoOwnerSessionId WHERE id = :id")
+    suspend fun updateRepoBinding(id: String, repoPath: String?, repoOwnerSessionId: String?)
+
+    @Query("SELECT COUNT(*) FROM chat_sessions WHERE repoPath = :repoPath AND id != :excludeSessionId AND parentId IS NULL")
+    suspend fun countByRepoPath(repoPath: String, excludeSessionId: String): Int
 }

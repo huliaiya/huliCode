@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_max_iterations_per_run">单轮最大迭代次数</string>
+    <string name="settings_max_iterations_per_run_desc">一次对话里最多调用模型多少轮（含自动续写）；默认 300，可调高到 2000，防止失控循环无限请求</string>
+    <string name="settings_max_iterations_per_run_input_hint">输入 10–2000 的整数</string>
+    <string name="settings_iterations_value">%1$d 次</string>
+</resources>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="loop_interrupted_reasoning">检测到循环思考，已自动停止</string>
+    <string name="loop_interrupted_tool">检测到工具调用循环，已自动停止</string>
+    <string name="loop_watchdog_stopped">思考长时间无进展，已自动停止</string>
+    <string name="loop_hard_limit_stopped">思考超过上限，已自动停止</string>
+    <string name="loop_excerpt">重复片段：%1$s</string>
+    <string name="loop_retry">重试</string>
+    <string name="loop_retry_hint">重试会附加防循环指令、自动降低一档思考强度并启用重复惩罚</string>
+    <string name="loop_no_more_retry">本轮已连续两次触发循环，已停止；请更换模型或调整需求后再试</string>
+    <string name="loop_meta">耗时 %1$s · 思考 %2$s token · 第 %3$d 次</string>
+<string name="loop_detail">详情：%1$s</string>
+</resources>

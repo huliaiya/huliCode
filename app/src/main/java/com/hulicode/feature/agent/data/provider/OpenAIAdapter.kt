@@ -111,6 +111,10 @@ class OpenAIAdapter @Inject constructor(
     /** 当前模型的思考能力，由工作流按元数据注入；null 时由 [ReasoningResolver] 按模型名兜底。 */
     override var reasoningCapability: ReasoningCapability? = null
 
+    /** Chat Completions 重复惩罚；默认 0.3/0.2，null 跳过。Responses API 不发送该参数。 */
+    override var repetitionPenalty: com.hulicode.feature.agent.domain.provider.RepetitionPenalty? =
+        com.hulicode.feature.agent.domain.provider.RepetitionPenalty.DEFAULT
+
     /** 服务端 400 学到的档位优先于元数据：它反映的是该渠道真实接受的白名单。 */
     internal fun effectiveReasoningCapability(): ReasoningCapability? =
         ReasoningLearning.recall(providerId, model) ?: reasoningCapability
@@ -273,6 +277,8 @@ class OpenAIAdapter @Inject constructor(
             messages = openAIMessages,
             temperature = temperature,
             reasoning_effort = (reasoningPlan.wire as? ReasoningWire.Effort)?.value,
+            frequency_penalty = repetitionPenalty?.frequencyPenalty,
+            presence_penalty = repetitionPenalty?.presencePenalty,
             thinking = thinkingFields.thinking,
             enable_thinking = thinkingFields.enableThinking,
             tools = toolDefs,

@@ -115,6 +115,10 @@ class AnthropicAdapter @Inject constructor(
     /** 当前模型的思考能力，由工作流按元数据注入；null 时由 [ReasoningResolver] 按模型名兜底。 */
     override var reasoningCapability: ReasoningCapability? = null
 
+    /** Anthropic Messages 不支持重复惩罚参数，该字段仅为接口完整性保留，不发送到请求体。 */
+    override var repetitionPenalty: com.hulicode.feature.agent.domain.provider.RepetitionPenalty? =
+        com.hulicode.feature.agent.domain.provider.RepetitionPenalty.DEFAULT
+
     /** 服务端 400 学到的档位优先于元数据：它反映的是该渠道真实接受的白名单。 */
     private fun effectiveReasoningCapability(): ReasoningCapability? =
         ReasoningLearning.recall(providerId, model) ?: reasoningCapability

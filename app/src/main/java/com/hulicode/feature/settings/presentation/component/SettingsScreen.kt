@@ -131,6 +131,10 @@ fun SettingsScreen(
     val sendFileMaxSizeMb by viewModel.sendFileMaxSizeMb.collectAsStateWithLifecycle()
     val goalMaxTurns by viewModel.goalMaxTurns.collectAsStateWithLifecycle()
     val goalMaxTokens by viewModel.goalMaxTokens.collectAsStateWithLifecycle()
+    val maxIterationsPerRun by viewModel.maxIterationsPerRun.collectAsStateWithLifecycle()
+    val reasoningMaxDurationSec by viewModel.reasoningMaxDurationSec.collectAsStateWithLifecycle()
+    val reasoningMaxTokens by viewModel.reasoningMaxTokens.collectAsStateWithLifecycle()
+    val toolLoopRepeatLimit by viewModel.toolLoopRepeatLimit.collectAsStateWithLifecycle()
     val deleteExternalWorkspaceSessions by viewModel.deleteExternalWorkspaceSessions.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val themePresetId by viewModel.themePresetId.collectAsStateWithLifecycle()
@@ -506,6 +510,10 @@ fun SettingsScreen(
             sendFileMaxSizeMb = sendFileMaxSizeMb,
             goalMaxTurns = goalMaxTurns,
             goalMaxTokens = goalMaxTokens,
+            maxIterationsPerRun = maxIterationsPerRun,
+            reasoningMaxDurationSec = reasoningMaxDurationSec,
+            reasoningMaxTokens = reasoningMaxTokens,
+            toolLoopRepeatLimit = toolLoopRepeatLimit,
             deleteExternalWorkspaceSessions = deleteExternalWorkspaceSessions,
             keepaliveEnabled = keepaliveEnabled,
             screenOnEnabled = screenOnEnabled,

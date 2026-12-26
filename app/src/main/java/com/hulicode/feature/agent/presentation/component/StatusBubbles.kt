@@ -35,8 +35,10 @@ import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.CompositionLocalProvider
@@ -72,6 +74,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.hulicode.feature.agent.domain.workflow.CompactionChunkProgress
+import com.hulicode.feature.agent.domain.workflow.CompactionChunkState
+import com.hulicode.feature.agent.domain.workflow.CompactionPhase
+import com.hulicode.feature.agent.presentation.run.CompactionUiState
+import kotlinx.coroutines.delay
 import com.hulicode.R
 import com.hulicode.core.theme.Brand
 import com.hulicode.core.theme.Spacing
@@ -239,6 +246,85 @@ internal fun ThinkingBubble(label: String) {
 
 /** 上下文压缩期间的临时状态行，不落库。 */
 @Composable
+internal fun LoopInterruptedBar(
+    state: com.hulicode.feature.agent.presentation.run.LoopInterruptionUiState,
+    onRetry: (() -> Unit)?
+) {
+    val title = when (state.kind) {
+        "watchdog" -> stringResource(R.string.loop_watchdog_stopped)
+        "reasoning_timeout", "reasoning_budget" -> stringResource(R.string.loop_hard_limit_stopped)
+        "tool_loop" -> stringResource(R.string.loop_interrupted_tool)
+        else -> stringResource(R.string.loop_interrupted_reasoning)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = Spacing.xs),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+        ) {
+            Icon(
+                FeatherIcons.AlertCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+        if (state.excerpt.isNotBlank()) {
+            val label = if (state.kind in setOf("repeated_segment", "consecutive_similar", "periodic_phrase")) {
+                stringResource(R.string.loop_excerpt, state.excerpt)
+            } else {
+                stringResource(R.string.loop_detail, state.excerpt)
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(
+            text = stringResource(
+                R.string.loop_meta,
+                formatTaskDuration(state.elapsedMs),
+                formatTokenShort(state.reasoningTokens),
+                state.attempt
+            ),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (state.canRetry && onRetry != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onRetry) {
+                    Text(stringResource(R.string.loop_retry), style = MaterialTheme.typography.labelMedium)
+                }
+                Text(
+                    text = stringResource(R.string.loop_retry_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else {
+            Text(
+                text = stringResource(R.string.loop_no_more_retry),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
 internal fun CompactionProgressBubble() {
     AgentBusyIndicator(
         label = stringResource(R.string.chat_compressing_context),
@@ -247,6 +333,277 @@ internal fun CompactionProgressBubble() {
             .heightIn(min = ChatStyle.toolRowMinHeight),
         showDots = true
     )
+}
+
+/**
+ * 上下文压缩状态条：展示真实阶段/进度/已处理 token、平滑后的实时速度与 ETA，可展开看分块明细，
+ * 进行中带取消按钮；完成后收成一行摘要，点击展开看模型与摘要预览。
+ */
+@Composable
+internal fun CompactionStatusBar(state: CompactionUiState?, onCancel: (() -> Unit)?) {
+    if (state == null) {
+        CompactionProgressBubble()
+        return
+    }
+    var expanded by remember { mutableStateOf(false) }
+    val latest = rememberUpdatedState(state)
+    var smoothedSpeed by remember(state.startedAtWallMs) { mutableStateOf<Double?>(null) }
+    var lastTokens by remember(state.startedAtWallMs) { mutableStateOf(0) }
+    var lastElapsed by remember(state.startedAtWallMs) { mutableStateOf(0L) }
+    var lastProgressElapsed by remember(state.startedAtWallMs) { mutableStateOf(0L) }
+    var lastProgressTokens by remember(state.startedAtWallMs) { mutableStateOf(-1) }
+    var lastProgressChunks by remember(state.startedAtWallMs) { mutableStateOf(-1) }
+    var stalledSec by remember(state.startedAtWallMs) { mutableStateOf(0) }
+    LaunchedEffect(state.active, state.startedAtWallMs) {
+        if (!state.active) {
+            smoothedSpeed = null
+            stalledSec = 0
+            return@LaunchedEffect
+        }
+        val initial = latest.value
+        lastTokens = initial.processedTokens
+        lastElapsed = initial.elapsedMs
+        lastProgressElapsed = initial.elapsedMs
+        lastProgressTokens = initial.processedTokens
+        lastProgressChunks = initial.processedChunks
+        while (true) {
+            delay(750)
+            val s = latest.value
+            if (!s.active) break
+            val deltaTokens = s.processedTokens - lastTokens
+            val deltaMs = s.elapsedMs - lastElapsed
+            if (deltaMs > 0) {
+                val instant = deltaTokens * 1000.0 / deltaMs
+                val prev = smoothedSpeed
+                smoothedSpeed = if (prev == null) instant else prev * 0.6 + instant * 0.4
+            }
+            lastTokens = s.processedTokens
+            lastElapsed = s.elapsedMs
+            if (s.processedTokens != lastProgressTokens || s.processedChunks != lastProgressChunks) {
+                lastProgressTokens = s.processedTokens
+                lastProgressChunks = s.processedChunks
+                lastProgressElapsed = s.elapsedMs
+            }
+            stalledSec = ((s.elapsedMs - lastProgressElapsed) / 1000).toInt().coerceAtLeast(0)
+        }
+    }
+    val averageSpeed = if (state.elapsedMs > 0) {
+        state.processedTokens * 1000.0 / state.elapsedMs
+    } else state.speedTokensPerSecond ?: 0.0
+    val displaySpeed = smoothedSpeed ?: state.speedTokensPerSecond ?: averageSpeed
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = Spacing.xs),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+        ) {
+            if (state.active) {
+                Text(
+                    text = if (state.phase == CompactionPhase.PREPARE) {
+                        stringResource(R.string.compaction_phase_prepare)
+                    } else {
+                        stringResource(R.string.compaction_in_progress, state.percent)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
+                )
+            } else {
+                Text(
+                    text = when (state.phase) {
+                        CompactionPhase.DONE -> stringResource(
+                            R.string.compaction_completed_summary,
+                            formatTokenShort(state.summary?.originalTokens ?: state.originalTokens),
+                            formatTokenShort(state.summary?.compactedTokens ?: state.compactedTokens),
+                            formatTaskDuration(state.summary?.elapsedMs ?: state.elapsedMs)
+                        )
+                        CompactionPhase.CANCELLED -> stringResource(
+                            R.string.compaction_cancelled_summary,
+                            formatTaskDuration(state.elapsedMs)
+                        )
+                        CompactionPhase.FAILED -> stringResource(
+                            R.string.compaction_failed_summary,
+                            state.failedReason.orEmpty().ifBlank { stringResource(R.string.common_unknown_exception) }
+                        )
+                        else -> stringResource(R.string.compaction_phase_done)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = when (state.phase) {
+                        CompactionPhase.FAILED -> MaterialTheme.colorScheme.error
+                        CompactionPhase.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (state.active && onCancel != null) {
+                TextButton(onClick = onCancel) {
+                    Text(stringResource(R.string.compaction_cancel), style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        if (state.active) {
+            LinearProgressIndicator(
+                progress = { (state.percent.coerceIn(0, 100)) / 100f },
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (state.totalChunks > 0) {
+                Text(
+                    text = stringResource(
+                        R.string.compaction_chunks_progress,
+                        state.processedChunks,
+                        state.totalChunks
+                    ) + " · " + stringResource(
+                        R.string.compaction_tokens_progress,
+                        formatTokenShort(state.processedTokens),
+                        formatTokenShort(state.totalTokens)
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            val eta = state.etaMs
+            Text(
+                text = buildString {
+                    append(stringResource(R.string.compaction_elapsed, formatTaskDuration(state.elapsedMs)))
+                    if (eta != null && eta > 0) {
+                        append(" · ")
+                        append(stringResource(R.string.compaction_eta, formatTaskDuration(eta)))
+                    }
+                    if (displaySpeed > 0) {
+                        append(" · ")
+                        append(
+                            stringResource(
+                                R.string.compaction_speed,
+                                formatSpeed(displaySpeed),
+                                formatSpeed(averageSpeed)
+                            )
+                        )
+                    }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (state.phase == CompactionPhase.LOCAL_FALLBACK) {
+                Text(
+                    text = stringResource(R.string.compaction_warning_local_fallback),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            } else if (stalledSec >= 30) {
+                Text(
+                    text = stringResource(R.string.compaction_warning_stalled, stalledSec),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
+        }
+        if (expanded) {
+            CompactionDetailPanel(state)
+        }
+    }
+}
+
+@Composable
+private fun CompactionDetailPanel(state: CompactionUiState) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = Spacing.xs, top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        val model = state.summary?.model ?: state.model
+        val provider = state.summary?.provider ?: state.provider
+        if (!model.isNullOrBlank() || !provider.isNullOrBlank()) {
+            Text(
+                text = stringResource(R.string.compaction_model_line, listOfNotNull(provider, model).filter { it.isNotBlank() }.joinToString(" / ")),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (state.summary != null) {
+            Text(
+                text = stringResource(
+                    R.string.compaction_summary_stats,
+                    state.summary.messageCount,
+                    state.summary.chunkCount,
+                    if (state.summary.usedLocalFallback) stringResource(R.string.compaction_local_fallback_used)
+                    else stringResource(R.string.compaction_model_summary_used)
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (state.summary.summaryPreview.isNotBlank()) {
+                Text(
+                    text = state.summary.summaryPreview,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+        }
+        if (state.chunks.isNotEmpty()) {
+            Text(
+                text = stringResource(R.string.compaction_chunks_title),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            state.chunks.sortedBy { it.index }.forEach { chunk ->
+                CompactionChunkRow(chunk)
+            }
+        }
+        if (!state.failedReason.isNullOrBlank()) {
+            Text(
+                text = state.failedReason,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactionChunkRow(chunk: CompactionChunkProgress) {
+    val stateLabel = when (chunk.state) {
+        CompactionChunkState.QUEUED -> stringResource(R.string.compaction_chunk_queued)
+        CompactionChunkState.RUNNING -> stringResource(R.string.compaction_chunk_running)
+        CompactionChunkState.DONE -> stringResource(R.string.compaction_chunk_done)
+        CompactionChunkState.FAILED_RETRY -> stringResource(R.string.compaction_chunk_failed_retry)
+    }
+    Text(
+        text = "#${chunk.index}/${chunk.total} · $stateLabel · ${formatTokenShort(chunk.tokens)} token · ${formatTaskDuration(chunk.elapsedMs)}",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+private fun formatTokenShort(value: Int): String = when {
+    value >= 1_000_000 -> {
+        val whole = value / 1_000_000
+        val frac = (value / 100_000) % 10
+        if (frac == 0) "${whole}M" else "$whole.${frac}M"
+    }
+    value >= 1_000 -> {
+        val whole = value / 1_000
+        val frac = (value / 100) % 10
+        if (frac == 0) "${whole}k" else "$whole.${frac}k"
+    }
+    else -> value.toString()
+}
+
+private fun formatSpeed(value: Double): String {
+    if (value <= 0.0 || !value.isFinite()) return "0"
+    return if (value >= 100) value.toInt().toString() else String.format(java.util.Locale.US, "%.1f", value)
 }
 
 /** 网络重试期间的临时状态行，不落库。首行展示触发重试的具体错误（如 429/500/网络断开），次行展示重试进度。 */

@@ -376,10 +376,10 @@ internal fun SessionManagementHostContent(
     pendingDeleteFinal?.let { ids ->
         com.hulicode.feature.agent.presentation.component.SessionDeleteFinalConfirmDialog(
             sessions = ids.mapNotNull { allRootSessions[it] },
-            onConfirm = {
+            onConfirm = { deleteRepo ->
                 pendingDeleteFinal = null
                 if (selection.isActive) selection.exit()
-                viewModel.deleteSessions(ids) {
+                viewModel.deleteSessions(ids, deleteRepo) {
                     onSessionsMutated()
                 }
             },

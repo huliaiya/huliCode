@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_max_iterations_per_run">Max iterations per turn</string>
+    <string name="settings_max_iterations_per_run_desc">Maximum model calls in one turn (including auto continuation); default 300, adjustable up to 2000 to prevent runaway loops</string>
+    <string name="settings_max_iterations_per_run_input_hint">Enter an integer from 10 to 2000</string>
+    <string name="settings_iterations_value">%1$d times</string>
+</resources>

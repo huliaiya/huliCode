@@ -6,6 +6,8 @@ import com.hulicode.feature.agent.domain.session.AgentRunLiveSnapshot
 import com.hulicode.feature.agent.domain.session.AgentRunLiveTool
 import com.hulicode.feature.agent.domain.session.AgentRunStateStore
 import com.hulicode.feature.agent.domain.workflow.AgentEvent
+import com.hulicode.feature.agent.domain.workflow.CompactionPhase
+import com.hulicode.feature.agent.domain.workflow.CompactionSummary
 import com.hulicode.feature.agent.presentation.AgentUIState
 import com.hulicode.feature.agent.presentation.KeySwitchState
 import com.hulicode.feature.agent.presentation.LlmCallEvent
@@ -54,6 +56,30 @@ internal class RunStreamState(
     val compactingSessions: StateFlow<Map<String, Boolean>> = _compactingSessions.asStateFlow()
 
     private val _compactionFailedSessions = MutableStateFlow<Set<String>>(emptySet())
+
+    private val _compactionStates = MutableStateFlow<Map<String, CompactionUiState>>(emptyMap())
+    val compactionStates: StateFlow<Map<String, CompactionUiState>> = _compactionStates.asStateFlow()
+
+    private val _loopInterruptions = MutableStateFlow<Map<String, LoopInterruptionUiState>>(emptyMap())
+    val loopInterruptions: StateFlow<Map<String, LoopInterruptionUiState>> = _loopInterruptions.asStateFlow()
+
+    fun onReasoningLoopDetected(sessionId: String, event: AgentEvent.ReasoningLoopDetected) {
+        _loopInterruptions.update { current ->
+            current + (sessionId to LoopInterruptionUiState(
+                kind = event.kind,
+                excerpt = event.excerpt,
+                elapsedMs = event.elapsedMs,
+                reasoningTokens = event.reasoningTokens,
+                attempt = event.attempt,
+                canRetry = event.canRetry,
+                model = event.model
+            ))
+        }
+    }
+
+    fun clearLoopInterruption(sessionId: String) {
+        _loopInterruptions.update { it - sessionId }
+    }
 
     private val _contextUsages = MutableStateFlow<Map<String, AgentEvent.ContextUsage>>(emptyMap())
     val contextUsages: StateFlow<Map<String, AgentEvent.ContextUsage>> = _contextUsages.asStateFlow()
@@ -164,6 +190,8 @@ internal class RunStreamState(
     }
 
     fun describeFailure(event: AgentEvent.Failed): String {
+        if (event.reasonCode == "REASONING_LOOP") return context.getString(R.string.loop_interrupted_reasoning)
+        if (event.reasonCode == "TOOL_LOOP") return context.getString(R.string.loop_interrupted_tool)
         val localized = when (event.reasonCode) {
             "refusal", "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII" ->
                 context.getString(R.string.agent_stop_refusal)
@@ -260,6 +288,71 @@ internal class RunStreamState(
         _contextUsages.update { current -> if (sessionId in current) current - sessionId else current }
     }
 
+    /** 压缩开始：记录初始状态，清空上一次的完成摘要与失败原因。 */
+    fun onCompactionStarted(sessionId: String, event: AgentEvent.CompactionStarted) {
+        _compactionStates.update { current ->
+            current + (sessionId to CompactionUiState(
+                active = true,
+                phase = CompactionPhase.PREPARE,
+                percent = 0,
+                totalTokens = event.estimatedTokens,
+                originalTokens = event.estimatedTokens,
+                model = event.model,
+                provider = event.provider,
+                startedAtWallMs = System.currentTimeMillis()
+            ))
+        }
+        clearCompactionFailure(sessionId)
+    }
+
+    fun onCompactionProgress(sessionId: String, event: AgentEvent.CompactionProgress) {
+        _compactionStates.update { current ->
+            val existing = current[sessionId] ?: CompactionUiState(startedAtWallMs = System.currentTimeMillis())
+            current + (sessionId to existing.withProgress(event))
+        }
+        if (event.phase == CompactionPhase.DONE || event.phase == CompactionPhase.FAILED ||
+            event.phase == CompactionPhase.CANCELLED
+        ) {
+            setCompacting(sessionId, false)
+        }
+    }
+
+    fun onCompactionCompleted(sessionId: String, summary: CompactionSummary) {
+        _compactionStates.update { current ->
+            val existing = current[sessionId] ?: CompactionUiState()
+            current + (sessionId to existing.copy(
+                active = false,
+                phase = CompactionPhase.DONE,
+                percent = 100,
+                processedChunks = summary.chunkCount,
+                totalChunks = summary.chunkCount,
+                elapsedMs = summary.elapsedMs,
+                etaMs = 0,
+                model = summary.model ?: existing.model,
+                provider = summary.provider ?: existing.provider,
+                originalTokens = summary.originalTokens,
+                compactedTokens = summary.compactedTokens,
+                summary = summary,
+                detail = null
+            ))
+        }
+        setCompacting(sessionId, false)
+    }
+
+    fun onCompactionCancelled(sessionId: String, elapsedMs: Long) {
+        _compactionStates.update { current ->
+            val existing = current[sessionId] ?: CompactionUiState()
+            current + (sessionId to existing.copy(
+                active = false,
+                phase = CompactionPhase.CANCELLED,
+                cancelled = true,
+                elapsedMs = elapsedMs,
+                detail = null
+            ))
+        }
+        setCompacting(sessionId, false)
+    }
+
     fun clearCompactionFailure(sessionId: String) {
         _compactionFailedSessions.update { it - sessionId }
     }
@@ -269,11 +362,23 @@ internal class RunStreamState(
         setCompacting(sessionId, false)
         if (sessionId !in _compactionFailedSessions.value) _contextUsages.update { it - sessionId }
         _compactionFailedSessions.update { it - sessionId }
+        _compactionStates.update { current ->
+            val state = current[sessionId] ?: return@update current
+            if (!state.active || state.isTerminal) current else current + (sessionId to state.copy(active = false))
+        }
     }
 
-    fun onCompactionFailed(sessionId: String) {
+    fun onCompactionFailed(sessionId: String, reason: String? = null) {
         setCompacting(sessionId, false)
         _compactionFailedSessions.update { it + sessionId }
+        _compactionStates.update { current ->
+            val existing = current[sessionId] ?: CompactionUiState()
+            current + (sessionId to existing.copy(
+                active = false,
+                phase = CompactionPhase.FAILED,
+                failedReason = reason ?: existing.detail
+            ))
+        }
     }
 
     fun rememberToolArgs(messageId: String, args: String) {
@@ -323,6 +428,8 @@ internal class RunStreamState(
         setCompacting(sessionId, false)
         clearUsage(sessionId)
         clearCompactionFailure(sessionId)
+        _compactionStates.update { it - sessionId }
+        _loopInterruptions.update { it - sessionId }
         setRetryState(sessionId, null)
         runStateStore.clearLive(sessionId)
     }
@@ -333,6 +440,8 @@ internal class RunStreamState(
         _agentStates.update { it - sessionId }
         _runningTools.update { it - sessionId }
         _retryStates.update { it - sessionId }
+        _compactionStates.update { it - sessionId }
+        _loopInterruptions.update { it - sessionId }
         runStateStore.clearLive(sessionId)
     }
 

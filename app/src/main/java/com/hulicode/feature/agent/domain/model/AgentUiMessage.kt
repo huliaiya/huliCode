@@ -31,7 +31,11 @@ data class AgentUIMessage(
     val cachedInputTokens: Int = 0,
     val ttfbMillis: Int? = null,
     val generationWindowMillis: Int? = null
-)
+) {
+    /** AI 新建仓库后自动绑定到会话的轻提示行，不进入模型上下文。 */
+    val isRepoBoundHint: Boolean
+        get() = role == MessageRole.TOOL && toolName == REPO_BOUND_TOOL_NAME
+}
 
 @Immutable
 @Serializable
@@ -76,3 +80,6 @@ const val BACKGROUND_NOTIFICATION_PREFIX = "[系统通知 - 非用户输入]"
  * 该消息无配对 toolCallId，[com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase.buildHistory] 回放时会自动丢弃，不进入模型上下文。
  */
 const val COMPACTION_FAILURE_TOOL_NAME = "上下文压缩"
+
+/** 会话仓库自动绑定后的轻提示 TOOL 消息 toolName；无配对 toolCallId，回放时被自动丢弃，不进模型上下文。 */
+const val REPO_BOUND_TOOL_NAME = "仓库绑定"

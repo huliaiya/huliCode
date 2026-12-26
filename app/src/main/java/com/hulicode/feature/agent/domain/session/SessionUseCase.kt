@@ -137,8 +137,9 @@ class SessionUseCase @Inject constructor(
         else clean.take(TITLE_MAX) + "…"
     }
 
-    /** 删除会话及其全部子代理会话（消息 + 会话记录一并删除）。返回被删除的会话 id 列表。 */
-    suspend fun deleteSession(id: String): List<String> {
+    /** 删除会话及其全部子代理会话（消息 + 会话记录一并删除）。
+     * [deleteRepo] 为 true 时同时删除 App 创建的会话专属仓库目录；默认 false，只解除绑定不删文件。 */
+    suspend fun deleteSession(id: String, deleteRepo: Boolean = false): List<String> {
         val root = chatSessionRepository.getById(id)
         val deleted = mutableListOf(id)
         // 递归收集子会话（v1 仅一层，循环即可）
@@ -149,11 +150,28 @@ class SessionUseCase @Inject constructor(
         }
         messageRepository.deleteBySession(id)
         chatSessionRepository.delete(id)
-        if (root != null && root.parentId == null && root.repoOwnerSessionId == root.id) {
+        if (deleteRepo && root != null && root.parentId == null && root.repoOwnerSessionId == root.id) {
             sessionRepoStore.delete(root.repoPath, root.repoOwnerSessionId)
         }
         return deleted
     }
+
+    /** 写入会话的仓库绑定；[repoPath] 为 null 表示解绑（不删除仓库文件），[ownedBySession] 标记是否为 App 为会话创建的专属目录。 */
+    suspend fun updateRepoBinding(sessionId: String, repoPath: String?, ownedBySession: Boolean = false) {
+        val clean = repoPath?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        chatSessionRepository.updateRepoBinding(
+            sessionId,
+            clean,
+            clean?.let { if (ownedBySession) sessionId else null }
+        )
+    }
+
+    /** 观察单个会话（仓库绑定变化会即时推送）。 */
+    fun observeSession(sessionId: String): Flow<ChatSession?> = chatSessionRepository.getByIdFlow(sessionId)
+
+    /** 其他根会话中绑定同一仓库路径的数量（>0 表示共享仓库）。 */
+    suspend fun countSessionsSharingRepo(repoPath: String, excludeSessionId: String): Int =
+        chatSessionRepository.countByRepoPath(repoPath.trimEnd('/'), excludeSessionId)
 
     /** 删除某工作区下的全部会话（含子代理会话）及其消息，返回删除的会话数。 */
     suspend fun deleteSessionsByWorkspace(workspacePath: String): Int {

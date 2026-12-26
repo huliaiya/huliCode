@@ -150,7 +150,8 @@ class TurnContextFactory @Inject constructor(
         browserToken: BrowserWorkspaceToken?,
         inputImages: List<AgentImage>,
         inputAttachments: List<AgentAttachment>,
-        persistence: TurnPersistence
+        persistence: TurnPersistence,
+        loopGuard: com.hulicode.feature.agent.domain.model.LoopGuardRunOptions = com.hulicode.feature.agent.domain.model.LoopGuardRunOptions.DEFAULT
     ): PreparedTurnContext {
         val mode = session?.mode ?: AgentMode.BUILD
         val agentDefinition = resolveAgentDefinition(session)
@@ -183,7 +184,8 @@ class TurnContextFactory @Inject constructor(
                 persistence = persistence,
                 rawUserRequest = request,
                 attachments = inputAttachments.map { it.toTurnAttachment() }
-            )
+            ),
+            loopGuard = loopGuard
         )
         return PreparedTurnContext(
             context,

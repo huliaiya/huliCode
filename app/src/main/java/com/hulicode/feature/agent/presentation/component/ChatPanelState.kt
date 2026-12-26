@@ -98,6 +98,8 @@ internal data class ChatPanelRunState(
     val runningTool: List<RunningToolOutput>,
     val preparingTool: String?,
     val isCompacting: Boolean,
+    val compactionState: com.hulicode.feature.agent.presentation.run.CompactionUiState? = null,
+    val loopInterruption: com.hulicode.feature.agent.presentation.run.LoopInterruptionUiState? = null,
     val retryState: RetryState?,
     val requestQueueState: RequestQueueState?,
     val keySwitchState: KeySwitchState?,
@@ -254,6 +256,8 @@ internal fun rememberChatPanelState(
     val rewindContextUsages by viewModel.rewindContextUsages.collectAsStateWithLifecycle()
     val runningTool by viewModel.runningTool.collectAsStateWithLifecycle()
     val isCompacting by viewModel.isCompacting.collectAsStateWithLifecycle()
+    val compactionState by viewModel.currentCompactionState.collectAsStateWithLifecycle()
+    val loopInterruption by viewModel.currentLoopInterruption.collectAsStateWithLifecycle()
     val retryState by viewModel.retryState.collectAsStateWithLifecycle()
     val requestQueueState by viewModel.requestQueueState.collectAsStateWithLifecycle()
     val keySwitchState by viewModel.keySwitchState.collectAsStateWithLifecycle()
@@ -396,6 +400,8 @@ internal fun rememberChatPanelState(
             runningTool = runningTool,
             preparingTool = preparingTool,
             isCompacting = isCompacting,
+            compactionState = compactionState,
+            loopInterruption = loopInterruption,
             retryState = retryState,
             requestQueueState = requestQueueState,
             keySwitchState = keySwitchState,

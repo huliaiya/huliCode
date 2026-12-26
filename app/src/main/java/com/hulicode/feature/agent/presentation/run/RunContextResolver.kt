@@ -103,10 +103,12 @@ class RunContextResolver @Inject constructor(
     }
 
     private fun isUsableSessionRepo(repoPath: String?, workspace: Workspace, backend: ExecutionBackend): Boolean {
-        if (repoPath.isNullOrBlank() || backend.capabilities.isRemoteEnvironment) return false
+        if (repoPath.isNullOrBlank()) return false
         val root = workspace.path.trimEnd('/')
         val path = repoPath.trimEnd('/')
-        if (!path.startsWith("$root/.hulicode-session-repos/")) return false
+        if (path != root && !path.startsWith("$root/")) return false
+        // 远程 SSH 路径由远程服务器持有，无法用本地 File 校验，只做路径归属校验。
+        if (backend.capabilities.isRemoteEnvironment) return true
         return java.io.File(path).isDirectory
     }
 

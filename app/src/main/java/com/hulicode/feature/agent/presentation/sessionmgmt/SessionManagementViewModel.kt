@@ -394,13 +394,13 @@ class SessionManagementViewModel @Inject constructor(
         sessionUseCase.updatePinned(session.id, !session.isPinned)
     }
 
-    fun deleteSessions(sessionIds: Collection<String>, onDone: () -> Unit = {}) = viewModelScope.launch {
+    fun deleteSessions(sessionIds: Collection<String>, deleteRepo: Boolean = false, onDone: () -> Unit = {}) = viewModelScope.launch {
         val activeSet = activeOrQueuedSessionIds.value
         sessionIds.distinct()
             .filterNot { it in activeSet }
             .forEach { id ->
                 checkpointManager.clearSessionCheckpoints(id)
-                sessionUseCase.deleteSession(id)
+                sessionUseCase.deleteSession(id, deleteRepo)
             }
         if (_selectedSessionId.value in sessionIds) {
             _selectedSessionId.value = null

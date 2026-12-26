@@ -391,6 +391,26 @@ class AIAgentViewModel @Inject constructor(
         compacting[id] == true
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    /** 当前会话的上下文压缩进度 / 完成摘要状态。 */
+    val currentCompactionState: StateFlow<com.hulicode.feature.agent.presentation.run.CompactionUiState?> =
+        combine(currentSessionId, agentRunManager.compactionStates) { id, states ->
+            if (id == null) null else states[id]
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    fun cancelCompaction() {
+        currentSessionId.value?.let { agentRunManager.cancelCompaction(it) }
+    }
+
+    /** 当前会话被防循环检测打断后的提示与重试入口。 */
+    val currentLoopInterruption: StateFlow<com.hulicode.feature.agent.presentation.run.LoopInterruptionUiState?> =
+        combine(currentSessionId, agentRunManager.loopInterruptions) { id, states ->
+            if (id == null) null else states[id]
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    fun retryAfterLoop() {
+        currentSessionId.value?.let { agentRunManager.retryAfterLoop(it) }
+    }
+
     val streamingAssistant: StateFlow<StreamingAssistantMessage?> = combine(
         currentSessionId, agentRunManager.streamingAssistants
     ) { id, assistants ->
@@ -808,12 +828,12 @@ class AIAgentViewModel @Inject constructor(
 
     // endregion
 
-    fun deleteSessions(ids: Set<String>) = viewModelScope.launch {
-        sessionCoordinator.deleteSessions(ids, sessionHost)
+    fun deleteSessions(ids: Set<String>, deleteRepo: Boolean = false) = viewModelScope.launch {
+        sessionCoordinator.deleteSessions(ids, sessionHost, deleteRepo)
     }
 
-    fun deleteSession(id: String) = viewModelScope.launch {
-        sessionCoordinator.deleteSession(id, sessionHost)
+    fun deleteSession(id: String, deleteRepo: Boolean = false) = viewModelScope.launch {
+        sessionCoordinator.deleteSession(id, sessionHost, deleteRepo)
     }
 
     val targetRewindMessageId: StateFlow<String?> = history.targetRewindMessageId

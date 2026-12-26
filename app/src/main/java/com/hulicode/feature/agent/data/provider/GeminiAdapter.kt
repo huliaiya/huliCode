@@ -85,6 +85,10 @@ class GeminiAdapter @Inject constructor(
     /** 当前模型的思考能力，由工作流按元数据注入；null 时由 [ReasoningResolver] 按模型名兜底。 */
     override var reasoningCapability: ReasoningCapability? = null
 
+    /** Gemini generateContent 重复惩罚；仅对支持该参数的模型发送，null 跳过。 */
+    override var repetitionPenalty: com.hulicode.feature.agent.domain.provider.RepetitionPenalty? =
+        com.hulicode.feature.agent.domain.provider.RepetitionPenalty.DEFAULT
+
     /** 服务端 400 学到的档位优先于元数据：它反映的是该渠道真实接受的白名单。 */
     private fun effectiveReasoningCapability(): ReasoningCapability? =
         ReasoningLearning.recall(providerId, model) ?: reasoningCapability
@@ -672,6 +676,10 @@ class GeminiAdapter @Inject constructor(
         val generationConfig = mutableMapOf<String, Any>()
         buildThinkingConfig(reasoningEffort)?.let { generationConfig["thinkingConfig"] = it }
         maxOutputTokens?.takeIf { it > 0 }?.let { generationConfig["maxOutputTokens"] = it }
+        if (supportsGeminiRepetitionPenalty(model)) {
+            repetitionPenalty?.frequencyPenalty?.let { generationConfig["frequencyPenalty"] = it }
+            repetitionPenalty?.presencePenalty?.let { generationConfig["presencePenalty"] = it }
+        }
         if (generationConfig.isNotEmpty()) request["generationConfig"] = generationConfig
         return request
     }
@@ -938,4 +946,22 @@ class GeminiAdapter @Inject constructor(
         runCatching {
             JsonParser.parseString(kotlinx.serialization.json.JsonObject(arguments).toString()).asJsonObject
         }.getOrElse { JsonObject() }
+}
+
+/**
+ * Gemini generateContent 的 frequencyPenalty / presencePenalty 能力门控：
+ * Gemini 3.6 Flash 及更新版本（含 3.7 / 3.8、4.x）、TTS / 图像模型对该字段会直接 400，不能发送。
+ */
+internal fun supportsGeminiRepetitionPenalty(model: String): Boolean {
+    val id = model.lowercase().substringAfterLast('/')
+    if (!id.startsWith("gemini-")) return false
+    if (id.contains("tts") || id.contains("image") || id.contains("nano-banana") || id.contains("audio")) return false
+    val match = Regex("""gemini-(\d+)(?:\.(\d+))?""").find(id) ?: return false
+    val major = match.groupValues[1].toIntOrNull() ?: return false
+    val minor = match.groupValues[2].toIntOrNull() ?: 0
+    return when {
+        major <= 2 -> true
+        major == 3 -> minor < 6
+        else -> false
+    }
 }

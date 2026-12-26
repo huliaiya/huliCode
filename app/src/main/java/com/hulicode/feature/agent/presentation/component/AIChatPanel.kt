@@ -337,7 +337,11 @@ fun AIChatPanel(
                                         expansion = chatExpansion,
                                         preparingTool = state.run.preparingTool,
                                         scrollFollow = scrollFollow,
-                                        tail = tail
+                                        tail = tail,
+                                        compactionState = state.run.compactionState,
+                                        onCancelCompaction = { viewModel.cancelCompaction() },
+                                        loopInterruption = state.run.loopInterruption,
+                                        onRetryAfterLoop = { viewModel.retryAfterLoop() }
                                     )
                                 }
                             }

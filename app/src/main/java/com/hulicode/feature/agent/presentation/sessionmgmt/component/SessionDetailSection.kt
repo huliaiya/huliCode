@@ -308,9 +308,9 @@ internal fun SessionDetailSectionHost(
     if (showDeleteFinal) {
         com.hulicode.feature.agent.presentation.component.SessionDeleteFinalConfirmDialog(
             sessions = listOf(session),
-            onConfirm = {
+            onConfirm = { deleteRepo ->
                 showDeleteFinal = false
-                viewModel.deleteSessions(setOf(session.id)) {
+                viewModel.deleteSessions(setOf(session.id), deleteRepo) {
                     onSessionsMutated()
                     onDeletedNavigateBack()
                 }

@@ -48,6 +48,17 @@ data class CompactionResult(
     val compacted: Boolean
 )
 
+/** 压缩长时间无进展的告警阈值（毫秒）：超过后进度事件的 detail 附带 warning 文案。 */
+internal const val COMPACTION_NO_PROGRESS_WARN_MS = 30_000L
+
+/** 完成摘要预览的最大字符数，避免事件携带整份摘要。 */
+internal const val COMPACTION_SUMMARY_PREVIEW_CHARS = 200
+
+internal fun compactionSummaryPreview(text: String, maxChars: Int = COMPACTION_SUMMARY_PREVIEW_CHARS): String {
+    if (maxChars <= 0) return ""
+    return text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ").take(maxChars)
+}
+
 /**
  * 上下文压缩：目标是任何情况下都能压下去、切模型不卡死。
  *
@@ -64,6 +75,9 @@ class ContextCompactor @Inject constructor(
     private val generalSettingsRepository: AgentRuntimeSettings,
     private val messagePersistenceUseCase: MessagePersistenceUseCase
 ) {
+    /** 计时源；单元测试可替换为可控时钟。 */
+    internal var clock: () -> Long = { SystemClock.elapsedRealtime() }
+
     private companion object {
         const val TAG = "ContextCompactor"
         // 摘要分块过多说明历史极长或压缩模型窗口极小：与其白跑几十次阻塞调用，不如直接本地兜底。
@@ -213,7 +227,25 @@ class ContextCompactor @Inject constructor(
         }
         var tailTokens = ContextTokenEstimator.estimate(systemPrompt, tail, tools)
 
-        onEvent(AgentEvent.CompactionStarted(currentTokens))
+        val startMs = clock()
+        val modelName = aiProvider.model.ifBlank { null }
+        val providerName = aiProvider.providerId.ifBlank { null }
+        val tracker = CompactionProgressTracker(
+            clock = clock,
+            emit = onEvent,
+            initialModel = modelName,
+            initialProvider = providerName,
+            originalTokens = estimatedTotal,
+            startedAt = startMs
+        )
+        onEvent(
+            AgentEvent.CompactionStarted(
+                estimatedTokens = currentTokens,
+                messageCount = messages.size,
+                model = modelName,
+                provider = providerName
+            )
+        )
         val originalOutputLimit = aiProvider.maxOutputTokens
         val summaryRetries = aiProvider.maxNetworkRetries
         val fallbackProvider = windowProvider?.takeIf { it !== aiProvider }
@@ -285,6 +317,8 @@ class ContextCompactor @Inject constructor(
                 FileLogger.i(TAG, "没有新的历史可摘要，跳过压缩")
                 return unchanged
             }
+            val materialTokens = material.sumOf { CompactionText.tokens(CompactionText.project(it)) }
+            tracker.prepare(materialTokens, "准备压缩 ${messages.size} 条消息")
             val headIds = (head + extraMaterial).map { it.id }
                 .filter { it in persistedIds }.distinct()
 
@@ -300,6 +334,7 @@ class ContextCompactor @Inject constructor(
                 summaryRoom < MIN_SUMMARY_ROOM_TOKENS -> {
                     usedLocalFallback = true
                     FileLogger.i(TAG, "摘要可用空间 $summaryRoom tokens 不足，转本地兜底摘要")
+                    tracker.localFallback("摘要可用空间不足（${summaryRoom.coerceAtLeast(0)} tokens），已降级本地兜底摘要")
                     LocalFallbackSummary.build(material, previousSummary, localBudget)
                 }
                 else -> {
@@ -338,17 +373,22 @@ class ContextCompactor @Inject constructor(
                             material = material,
                             previousSummary = previousSummary,
                             summaryBudget = summaryBudget,
-                            outputLimit = outputLimit
+                            outputLimit = outputLimit,
+                            tracker = tracker
                         )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         currentCoroutineContext().ensureActive()
                         FileLogger.w(TAG, "模型摘要失败，转本地兜底摘要: ${e.message ?: e.javaClass.simpleName}")
+                        tracker.localFallback("模型摘要失败，已降级本地兜底摘要：${(e.message ?: e.javaClass.simpleName).take(120)}")
                         null
                     }
                     if (modelSummary.isNullOrBlank()) {
                         usedLocalFallback = true
+                        if (tracker.phase != CompactionPhase.LOCAL_FALLBACK) {
+                            tracker.localFallback("模型摘要不可用，已降级本地兜底摘要")
+                        }
                         LocalFallbackSummary.build(material, previousSummary, localBudget)
                     } else {
                         modelSummary
@@ -356,6 +396,7 @@ class ContextCompactor @Inject constructor(
                 }
             }
             check(summary.isNotBlank()) { "Summary is empty" }
+            if (tracker.phase != CompactionPhase.LOCAL_FALLBACK) tracker.merging("正在合并压缩结果")
 
             val markerId = UUID.randomUUID().toString()
             val summaryId = UUID.randomUUID().toString()
@@ -392,6 +433,7 @@ class ContextCompactor @Inject constructor(
                 }
             }
             if (compactedTokens > inputBudget && !usedLocalFallback && material.isNotEmpty()) {
+                tracker.localFallback("摘要仍超出预算，已降级本地兜底摘要")
                 storedSummary = LocalFallbackSummary.build(
                     material, previousSummary, (localBudget / 2).coerceAtLeast(128)
                 )
@@ -400,10 +442,30 @@ class ContextCompactor @Inject constructor(
                 compacted = buildResult(storedSummary, resultTail)
                 compactedTokens = ContextTokenEstimator.estimate(systemPrompt, compacted, tools)
             }
+            suspend fun emitCompleted() {
+                tracker.done(compactedTokens)
+                onEvent(
+                    AgentEvent.CompactionCompleted(
+                        CompactionSummary(
+                            originalTokens = estimatedTotal,
+                            compactedTokens = compactedTokens,
+                            elapsedMs = (clock() - startMs).coerceAtLeast(0),
+                            usedLocalFallback = usedLocalFallback,
+                            model = modelName,
+                            provider = providerName,
+                            messageCount = messages.size,
+                            chunkCount = tracker.chunkCount,
+                            summaryPreview = compactionSummaryPreview(storedSummary)
+                        )
+                    )
+                )
+            }
             // 自动压缩无收益时不覆盖历史；预测超限仍可用内存结果继续恢复。
             if (!force && (compactedTokens >= estimatedTotal || compactedTokens > inputBudget)) {
                 FileLogger.i(TAG, "自动压缩未缩减或仍超预算（$estimatedTotal → $compactedTokens），保留原历史")
-                return if (aggressive) CompactionResult(compacted, compacted = true) else unchanged
+                if (!aggressive) return unchanged
+                emitCompleted()
+                return CompactionResult(compacted, compacted = true)
             }
 
             var committed = false
@@ -441,21 +503,52 @@ class ContextCompactor @Inject constructor(
                 "上下文压缩完成：$estimatedTotal → $compactedTokens tokens" +
                     "（本地兜底=$usedLocalFallback，落库=$committed，保留段截断=$tailTransformed）"
             )
+            emitCompleted()
             return CompactionResult(compacted, compacted = true)
         } catch (e: CancellationException) {
+            val elapsedMs = (clock() - startMs).coerceAtLeast(0)
+            try {
+                tracker.cancelled()
+                withContext(NonCancellable) { onEvent(AgentEvent.CompactionCancelled(elapsedMs)) }
+            } catch (_: Exception) {
+                // 取消路径上的事件推送失败不掩盖原始取消
+            }
             throw e
         } catch (e: Exception) {
             // 最后一道防线：任何未预料的异常都转本地兜底，绝不带着原历史返回让请求卡死。
             currentCoroutineContext().ensureActive()
             FileLogger.e(TAG, "压缩上下文异常，转本地兜底摘要", e)
+            tracker.localFallback("压缩过程异常，已降级本地兜底摘要")
             val emergency = emergencyLocalCompaction(messages, systemPrompt, tools, inputBudget, fixedTokens, persistence)
-            if (emergency != null) return emergency
-            onEvent(AgentEvent.CompactionFailed(e.message ?: e.javaClass.simpleName))
+            if (emergency != null) {
+                val summaryText = (emergency.messages.getOrNull(1) as? AgentMessage.AssistantMessage)?.content.orEmpty()
+                val compactedTokens = ContextTokenEstimator.estimate(systemPrompt, emergency.messages, tools)
+                tracker.done(compactedTokens)
+                onEvent(
+                    AgentEvent.CompactionCompleted(
+                        CompactionSummary(
+                            originalTokens = estimatedTotal,
+                            compactedTokens = compactedTokens,
+                            elapsedMs = (clock() - startMs).coerceAtLeast(0),
+                            usedLocalFallback = true,
+                            model = modelName,
+                            provider = providerName,
+                            messageCount = messages.size,
+                            chunkCount = tracker.chunkCount,
+                            summaryPreview = compactionSummaryPreview(summaryText)
+                        )
+                    )
+                )
+                return emergency
+            }
+            val reason = "上下文压缩失败（已降级到本地兜底摘要仍未完成）：${e.message ?: e.javaClass.simpleName}"
+            tracker.failed(reason)
+            onEvent(AgentEvent.CompactionFailed(reason))
             return unchanged
         } finally {
             aiProvider.maxOutputTokens = originalOutputLimit
             aiProvider.maxNetworkRetries = summaryRetries
-            onEvent(AgentEvent.CompactionFinished)
+            withContext(NonCancellable) { onEvent(AgentEvent.CompactionFinished) }
         }
     }
 
@@ -509,8 +602,13 @@ class ContextCompactor @Inject constructor(
         material: List<AgentMessage>,
         previousSummary: String?,
         summaryBudget: Int,
-        outputLimit: Int
+        outputLimit: Int,
+        tracker: CompactionProgressTracker
     ): String? {
+        suspend fun fallback(reason: String): String? {
+            tracker.localFallback(reason)
+            return null
+        }
         val prompt = withContext(Dispatchers.IO) {
             systemPromptProvider.resolvePrompt("agent/compact-summary.md").replace(LEADING_COMMENT, "")
         }
@@ -532,20 +630,22 @@ class ContextCompactor @Inject constructor(
         )
         if (approxAvailable <= 0) {
             FileLogger.i(TAG, "摘要指令与上一份摘要已超过压缩模型预算，转本地兜底摘要")
-            return null
+            return fallback("摘要指令与上一份摘要已超过压缩模型预算，已降级本地兜底摘要")
         }
         val materialTokens = material.sumOf { CompactionText.tokens(CompactionText.project(it)) }
         val estimatedBlocks = (materialTokens + approxAvailable - 1) / approxAvailable
         if (estimatedBlocks > MAX_SUMMARY_BLOCKS) {
             FileLogger.i(TAG, "历史约需 $estimatedBlocks 个摘要分块（上限 $MAX_SUMMARY_BLOCKS），转本地兜底摘要")
-            return null
+            return fallback("历史约需 $estimatedBlocks 个摘要分块（上限 $MAX_SUMMARY_BLOCKS），已降级本地兜底摘要")
         }
+        tracker.setTotalChunks(estimatedBlocks)
         val cursor = CompactionText.Cursor(CompactionText.units(material))
         var block = 0
         while (!cursor.finished) {
+            currentCoroutineContext().ensureActive()
             if (block >= MAX_SUMMARY_BLOCKS) {
                 FileLogger.i(TAG, "摘要分块超过 $MAX_SUMMARY_BLOCKS 块，转本地兜底摘要")
-                return null
+                return fallback("摘要分块超过 $MAX_SUMMARY_BLOCKS 块，已降级本地兜底摘要")
             }
             var instruction = prompt.replace("{{INSTRUCTION}}", buildSummaryInstruction(summary))
             var overhead = CompactionText.tokens(SUMMARY_SYSTEM) + CompactionText.tokens(instruction) + 64
@@ -560,15 +660,21 @@ class ContextCompactor @Inject constructor(
             )
             if (available <= 0) {
                 FileLogger.i(TAG, "摘要指令与上一份摘要已超过压缩模型预算，转本地兜底摘要")
-                return null
+                return fallback("摘要指令与上一份摘要已超过压缩模型预算，已降级本地兜底摘要")
             }
             val chunk = cursor.next(available)
-            val request = listOf(AgentMessage.UserMessage(content = instruction + "\n\n<history-material block=\"${++block}\">\n" + chunk + "\n</history-material>"))
+            val chunkIndex = ++block
+            val request = listOf(AgentMessage.UserMessage(content = instruction + "\n\n<history-material block=\"$chunkIndex\">\n" + chunk + "\n</history-material>"))
             if (CompactionText.estimateRequest(SUMMARY_SYSTEM, emptyList(), request) > summaryBudget) {
                 FileLogger.i(TAG, "摘要分块超过压缩模型预算，转本地兜底摘要")
-                return null
+                return fallback("摘要分块超过压缩模型预算，已降级本地兜底摘要")
             }
-            summary = summarize(aiProvider, sessionId, request, persistence, fallbackProvider, outputLimit)
+            tracker.chunkStarted(chunkIndex, CompactionText.tokens(chunk))
+            summary = summarize(
+                aiProvider, sessionId, request, persistence, fallbackProvider, outputLimit,
+                tracker = tracker, chunkIndex = chunkIndex
+            )
+            tracker.chunkDone(chunkIndex)
         }
         return summary?.takeIf { it.isNotBlank() }
     }
@@ -772,14 +878,19 @@ class ContextCompactor @Inject constructor(
         messages: List<AgentMessage>,
         persistence: TurnPersistence?,
         fallbackProvider: AIProvider? = null,
-        outputLimit: Int? = null
+        outputLimit: Int? = null,
+        tracker: CompactionProgressTracker? = null,
+        chunkIndex: Int = 0
     ): String {
         var lastError: Exception? = null
         val attempts = mutableListOf(provider to false, provider to true)
         if (fallbackProvider != null && fallbackProvider !== provider) {
             attempts.add(fallbackProvider to true)
         }
+        var attemptNumber = 0
         for ((attemptProvider, conservative) in attempts) {
+            attemptNumber++
+            currentCoroutineContext().ensureActive()
             val isFallback = attemptProvider !== provider
             val fallbackOriginal = if (isFallback) attemptProvider.maxOutputTokens else null
             val fallbackRetries = if (isFallback) attemptProvider.maxNetworkRetries else null
@@ -787,11 +898,17 @@ class ContextCompactor @Inject constructor(
                 if (outputLimit != null && outputLimit > 0) attemptProvider.maxOutputTokens = outputLimit
                 attemptProvider.maxNetworkRetries = minOf(fallbackRetries ?: SUMMARY_MAX_RETRIES, SUMMARY_MAX_RETRIES)
             }
+            tracker?.useModel(attemptProvider.model.ifBlank { null }, attemptProvider.providerId.ifBlank { null })
+            if (attemptNumber > 1) {
+                tracker?.chunkRunning(chunkIndex, "分块 $chunkIndex 第 $attemptNumber 次尝试")
+            }
             try {
                 return summarizeOnce(attemptProvider, sessionId, messages, persistence, conservative)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val errorText = (e.message ?: e.javaClass.simpleName).take(120)
+                tracker?.chunkRetry(chunkIndex, "分块 $chunkIndex 第 $attemptNumber 次尝试失败：$errorText")
                 // 会话被上游拦截时不再做保守重试/备用模型重发，直接交给外层转本地兜底摘要。
                 if (isConversationBlocked(e)) throw e
                 lastError = e
@@ -945,6 +1062,191 @@ class ContextCompactor @Inject constructor(
             }
         }
         return result
+    }
+}
+
+/**
+ * 上下文压缩进度跟踪器：按真实已完成分块与已处理 token 计算进度、速度、ETA 与无进展告警，
+ * 并把 [AgentEvent.CompactionProgress] 推送出去，不做假动画。
+ */
+private class CompactionProgressTracker(
+    private val clock: () -> Long,
+    private val emit: suspend (AgentEvent) -> Unit,
+    initialModel: String?,
+    initialProvider: String?,
+    private val originalTokens: Int,
+    private val startedAt: Long
+) {
+    var phase: CompactionPhase = CompactionPhase.PREPARE
+        private set
+    val chunkCount: Int get() = chunks.count { it.state != CompactionChunkState.QUEUED }
+
+    private var model: String? = initialModel
+    private var provider: String? = initialProvider
+    private var totalTokens = 0
+    private var processedTokens = 0
+    private var totalChunks = 0
+    private var compactedTokens = 0
+    private var lastPercent = 0
+    private var lastAdvanceAt = startedAt
+    private val chunks = mutableListOf<ChunkEntry>()
+
+    private class ChunkEntry(val index: Int) {
+        var state: CompactionChunkState = CompactionChunkState.QUEUED
+        var tokens: Int = 0
+        var elapsedMs: Long = 0
+        var startedAt: Long = 0
+    }
+
+    fun useModel(model: String?, provider: String?) {
+        if (model != null) this.model = model
+        if (provider != null) this.provider = provider
+    }
+
+    suspend fun prepare(materialTokens: Int, detail: String?) {
+        totalTokens = materialTokens
+        emitProgress(CompactionPhase.PREPARE, detail)
+    }
+
+    suspend fun setTotalChunks(estimated: Int) {
+        totalChunks = maxOf(totalChunks, estimated)
+        while (chunks.size < totalChunks) chunks.add(ChunkEntry(chunks.size + 1))
+    }
+
+    suspend fun chunkStarted(index: Int, tokens: Int) {
+        val entry = entry(index)
+        entry.state = CompactionChunkState.RUNNING
+        entry.tokens = tokens
+        entry.elapsedMs = 0
+        entry.startedAt = clock()
+        emitProgress(CompactionPhase.SUMMARIZING, "分块 $index/$totalChunks 开始生成摘要")
+    }
+
+    suspend fun chunkRunning(index: Int, detail: String) {
+        val entry = entry(index)
+        entry.state = CompactionChunkState.RUNNING
+        entry.elapsedMs = (clock() - entry.startedAt).coerceAtLeast(0)
+        emitProgress(CompactionPhase.SUMMARIZING, detail)
+    }
+
+    suspend fun chunkRetry(index: Int, detail: String) {
+        val entry = entry(index)
+        entry.state = CompactionChunkState.FAILED_RETRY
+        entry.elapsedMs = (clock() - entry.startedAt).coerceAtLeast(0)
+        emitProgress(CompactionPhase.SUMMARIZING, detail)
+    }
+
+    suspend fun chunkDone(index: Int) {
+        val entry = entry(index)
+        val now = clock()
+        entry.state = CompactionChunkState.DONE
+        entry.elapsedMs = (now - entry.startedAt).coerceAtLeast(0)
+        processedTokens += entry.tokens
+        lastAdvanceAt = now
+        emitProgress(CompactionPhase.SUMMARIZING, "分块 $index/$totalChunks 摘要完成")
+    }
+
+    suspend fun merging(detail: String?) {
+        emitProgress(CompactionPhase.MERGING, detail)
+    }
+
+    suspend fun localFallback(detail: String) {
+        emitProgress(CompactionPhase.LOCAL_FALLBACK, detail)
+    }
+
+    suspend fun done(compacted: Int) {
+        compactedTokens = compacted
+        emitProgress(CompactionPhase.DONE, "上下文压缩完成")
+    }
+
+    suspend fun failed(detail: String) {
+        emitProgress(CompactionPhase.FAILED, detail)
+    }
+
+    suspend fun cancelled() {
+        emitProgress(CompactionPhase.CANCELLED, "已取消上下文压缩")
+    }
+
+    private fun entry(index: Int): ChunkEntry {
+        val safeIndex = index.coerceAtLeast(1)
+        while (chunks.size < safeIndex) chunks.add(ChunkEntry(chunks.size + 1))
+        if (safeIndex > totalChunks) totalChunks = safeIndex
+        return chunks[safeIndex - 1]
+    }
+
+    private suspend fun emitProgress(target: CompactionPhase, detail: String?) {
+        phase = target
+        val now = clock()
+        val elapsedMs = (now - startedAt).coerceAtLeast(0)
+        val doneChunks = chunks.count { it.state == CompactionChunkState.DONE }
+        val ratioPercent = when {
+            totalTokens > 0 -> processedTokens.toDouble() * 100.0 / totalTokens
+            totalChunks > 0 -> doneChunks.toDouble() * 100.0 / totalChunks
+            else -> 0.0
+        }.toInt()
+        val candidate = if (target == CompactionPhase.DONE) 100 else ratioPercent.coerceIn(0, 99)
+        val percent = maxOf(lastPercent, candidate)
+        lastPercent = percent
+        val speed = if (elapsedMs > 0) processedTokens * 1000.0 / elapsedMs else null
+        val remainingTokens = (totalTokens - processedTokens).coerceAtLeast(0)
+        val etaMs = if (target == CompactionPhase.DONE || target == CompactionPhase.FAILED ||
+            target == CompactionPhase.CANCELLED || speed == null || speed <= 0.0 || remainingTokens <= 0
+        ) {
+            null
+        } else {
+            (remainingTokens * 1000.0 / speed).toLong()
+        }
+        val warning = noProgressWarning(now, target)
+        val fullDetail = listOfNotNull(warning, detail).joinToString("；").ifBlank { null }
+        val chunksTotal = maxOf(totalChunks, chunks.size)
+        val event = AgentEvent.CompactionProgress(
+            phase = target,
+            percent = percent,
+            processedChunks = doneChunks,
+            totalChunks = chunksTotal,
+            processedTokens = processedTokens,
+            totalTokens = totalTokens,
+            elapsedMs = elapsedMs,
+            etaMs = etaMs,
+            speedTokensPerSecond = speed,
+            model = model,
+            provider = provider,
+            detail = fullDetail,
+            chunks = chunks.map {
+                CompactionChunkProgress(
+                    index = it.index,
+                    total = chunksTotal,
+                    state = it.state,
+                    tokens = it.tokens,
+                    elapsedMs = it.elapsedMs.coerceAtLeast(0)
+                )
+            },
+            originalTokens = originalTokens,
+            compactedTokens = compactedTokens
+        )
+        try {
+            withContext(NonCancellable) { emit(event) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 进度事件推送失败不影响压缩本身
+        }
+    }
+
+    private fun noProgressWarning(now: Long, target: CompactionPhase): String? {
+        if (target == CompactionPhase.DONE || target == CompactionPhase.FAILED ||
+            target == CompactionPhase.CANCELLED
+        ) {
+            return null
+        }
+        val stallMs = (now - lastAdvanceAt).coerceAtLeast(0)
+        if (stallMs < COMPACTION_NO_PROGRESS_WARN_MS) return null
+        val seconds = stallMs / 1000
+        return if (target == CompactionPhase.LOCAL_FALLBACK) {
+            "已 $seconds 秒无进展，已降级本地摘要"
+        } else {
+            "已 $seconds 秒无进展，正在重试"
+        }
     }
 }
 

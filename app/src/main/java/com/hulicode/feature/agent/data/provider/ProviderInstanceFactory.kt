@@ -4,6 +4,8 @@ import com.hulicode.feature.agent.data.remote.anthropic.AnthropicApi
 import com.hulicode.feature.agent.data.remote.gemini.GeminiApi
 import com.hulicode.feature.agent.data.remote.openai.OpenAIApi
 import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
+import com.hulicode.feature.agent.domain.preferences.ReasoningLoopPreferences
+import com.hulicode.feature.agent.domain.preferences.ReasoningLoopSettings
 import com.hulicode.feature.agent.domain.provider.AIProvider
 import com.hulicode.feature.agent.domain.provider.AllKeysFailedException
 import com.hulicode.feature.agent.domain.provider.KeySwitchOutcome
@@ -12,6 +14,7 @@ import com.hulicode.feature.agent.domain.provider.ModelMetadataSource
 import com.hulicode.feature.agent.domain.provider.ProviderFactory
 import com.hulicode.feature.agent.domain.provider.ProviderKeyRotator
 import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimiter
+import com.hulicode.feature.agent.domain.provider.RepetitionPenalty
 import com.hulicode.feature.agent.domain.provider.fixedTemperature
 import com.hulicode.feature.agent.domain.provider.isKeySwitchFailure
 import com.hulicode.feature.agent.domain.provider.isRateLimitError
@@ -41,7 +44,8 @@ class ProviderInstanceFactory @Inject constructor(
     private val keyRotator: ProviderKeyRotator,
     private val modelMetadataService: ModelMetadataSource,
     private val generalSettingsRepository: AgentRuntimeSettings,
-    private val requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter
+    private val requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter,
+    private val loopPreferences: ReasoningLoopPreferences = ReasoningLoopPreferences.Default
 ) : ProviderFactory {
 
     override suspend fun create(config: AIProviderConfig, scopeId: String?): AIProvider {
@@ -144,6 +148,12 @@ class ProviderInstanceFactory @Inject constructor(
         provider.streamIdleTimeoutMs = generalSettingsRepository.streamIdleTimeoutMs()
         provider.maxNetworkRetries = generalSettingsRepository.maxNetworkRetries()
         provider.retryBackoff = generalSettingsRepository.retryBackoff()
+        val loopSettings = runCatching { loopPreferences.reasoningLoopSettings() }
+            .getOrDefault(ReasoningLoopSettings())
+        provider.repetitionPenalty = RepetitionPenalty(
+            frequencyPenalty = loopSettings.frequencyPenalty,
+            presencePenalty = loopSettings.presencePenalty
+        )
         return provider
     }
 }

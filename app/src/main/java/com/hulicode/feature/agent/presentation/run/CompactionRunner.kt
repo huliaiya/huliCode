@@ -39,14 +39,17 @@ internal class CompactionRunner(
             )
             val changed = workflowRegistry.resolve(session?.workflowId).compactSession(compactionContext) { event ->
                 when (event) {
-                    is AgentEvent.CompactionStarted -> stream.setCompacting(sessionId, true)
+                    is AgentEvent.CompactionStarted -> stream.onCompactionStarted(sessionId, event)
+                    is AgentEvent.CompactionProgress -> stream.onCompactionProgress(sessionId, event)
+                    is AgentEvent.CompactionCompleted -> stream.onCompactionCompleted(sessionId, event.summary)
+                    is AgentEvent.CompactionCancelled -> stream.onCompactionCancelled(sessionId, event.elapsedMs)
                     AgentEvent.CompactionFinished -> {
-                        stream.setCompacting(sessionId, false)
+                        stream.onCompactionFinished(sessionId)
                         if (!failed) stream.clearUsage(sessionId)
                     }
                     is AgentEvent.CompactionFailed -> {
                         failed = true
-                        stream.setCompacting(sessionId, false)
+                        stream.onCompactionFailed(sessionId, event.reason)
                         messagePersistenceUseCase.persist(
                             sessionId = sessionId,
                             role = MessageRole.TOOL,

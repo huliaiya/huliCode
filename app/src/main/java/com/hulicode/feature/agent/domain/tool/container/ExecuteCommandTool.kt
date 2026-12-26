@@ -13,6 +13,7 @@ import com.hulicode.feature.agent.domain.tool.ToolCapability
 import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.feature.agent.domain.tool.ToolStreamEvent
+import com.hulicode.feature.agent.domain.session.SessionRepoAutoBinder
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -35,7 +36,8 @@ import javax.inject.Inject
  */
 class ExecuteCommandTool @Inject constructor(
     private val commandEngine: CommandEngine,
-    private val workspaceRepository: WorkspaceRepository
+    private val workspaceRepository: WorkspaceRepository,
+    private val repoAutoBinder: SessionRepoAutoBinder
 ) : AgentTool(), StreamingAgentTool {
     private companion object {
         const val TAG = "ExecuteCommandTool"
@@ -133,6 +135,9 @@ class ExecuteCommandTool @Inject constructor(
 
         // 限幅累积：喂回模型的最终结果只保留开头+结尾，避免超大输出撑爆上下文。
         val accumulated = BoundedOutput()
+        val scanRoot = context.projectRoot
+        val gitCommand = repoAutoBinder.mightChangeRepo(command)
+        val reposBefore = if (gitCommand) repoAutoBinder.snapshotRepos(scanRoot) else emptySet()
         try {
             val workdir = workspaceRepository.currentPath()
             val timeoutMs = resolveTimeoutMs(args)
@@ -148,6 +153,9 @@ class ExecuteCommandTool @Inject constructor(
                 }
             }
             FileLogger.v(TAG, "execute_command(流式) 完成，输出 ${accumulated.totalChars} 字符")
+            if (gitCommand) runCatching {
+                repoAutoBinder.afterCommand(context.sessionId, scanRoot, reposBefore)
+            }.onFailure { FileLogger.w(TAG, "检测 AI 新建仓库失败", it) }
             emit(ToolStreamEvent.Completed(ToolResult.Success(JsonPrimitive(accumulated.build()))))
         } catch (e: CancellationException) {
             throw e

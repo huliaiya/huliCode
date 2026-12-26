@@ -542,7 +542,7 @@ class SessionCoordinator @Inject constructor(
             it.isNotEmpty() && it != AgentWorkflowRegistry.BUILTIN_WORKFLOW_ID
         }
 
-    suspend fun deleteSessions(ids: Set<String>, host: Host) {
+    suspend fun deleteSessions(ids: Set<String>, host: Host, deleteRepo: Boolean = false) {
         if (ids.isEmpty()) return
         val allDeletedIds = mutableSetOf<String>()
         ids.forEach { id ->
@@ -551,7 +551,7 @@ class SessionCoordinator @Inject constructor(
                 subAgentEventBus.release(id)
             }
             checkpointManager.clearSessionCheckpoints(id)
-            val deleted = sessionUseCase.deleteSession(id)
+            val deleted = sessionUseCase.deleteSession(id, deleteRepo)
             allDeletedIds.addAll(deleted)
         }
 
@@ -565,14 +565,14 @@ class SessionCoordinator @Inject constructor(
         }
     }
 
-    suspend fun deleteSession(id: String, host: Host) {
+    suspend fun deleteSession(id: String, host: Host, deleteRepo: Boolean = false) {
         // 删掉运行中的子代理时先取它的父会话与标题（删库后就取不到了），稍后告知父代理。
         // 删的是父会话时无需通知（父会话本身也没了），但级联删掉的子会话仍要交回并发槽位。
         val deletedSession = sessionUseCase.getSessionById(id)
         val stoppedSubAgent = deletedSession?.takeIf { it.parentId != null && subAgentEventBus.release(id) }
 
         checkpointManager.clearSessionCheckpoints(id)
-        val deletedIds = sessionUseCase.deleteSession(id)
+        val deletedIds = sessionUseCase.deleteSession(id, deleteRepo)
 
         deletedIds.forEach { sid ->
             agentRunManager.clearSessionRuntimeState(sid)

@@ -240,6 +240,14 @@ interface AIProvider {
     fun restoreOutputTokens() = Unit
 
     /**
+     * 本次请求的重复惩罚参数；null 或各字段为 null 时，适配器跳过对应字段。
+     * OpenAI 兼容 Chat Completions 与支持该参数的 Gemini 会发送；Anthropic / Responses API 不发送。
+     */
+    var repetitionPenalty: RepetitionPenalty?
+        get() = RepetitionPenalty.DEFAULT
+        set(value) {}
+
+    /**
      * 当前模型的思考控制能力，调用前由工作流按模型元数据注入（见 [com.hulicode.feature.agent.domain.provider.toReasoningCapability]）。
      * 为 null 表示未知，此时 adapter 按协议经 [ReasoningResolver] 保守兜底，不会发可能被 400 的档位。
      */
