@@ -131,6 +131,7 @@ fun SettingsScreen(
     val sendFileMaxSizeMb by viewModel.sendFileMaxSizeMb.collectAsStateWithLifecycle()
     val goalMaxTurns by viewModel.goalMaxTurns.collectAsStateWithLifecycle()
     val goalMaxTokens by viewModel.goalMaxTokens.collectAsStateWithLifecycle()
+    val goalProMode by viewModel.goalProMode.collectAsStateWithLifecycle()
     val maxIterationsPerRun by viewModel.maxIterationsPerRun.collectAsStateWithLifecycle()
     val reasoningMaxDurationSec by viewModel.reasoningMaxDurationSec.collectAsStateWithLifecycle()
     val reasoningMaxTokens by viewModel.reasoningMaxTokens.collectAsStateWithLifecycle()
@@ -514,6 +515,7 @@ fun SettingsScreen(
             sendFileMaxSizeMb = sendFileMaxSizeMb,
             goalMaxTurns = goalMaxTurns,
             goalMaxTokens = goalMaxTokens,
+            goalProMode = goalProMode,
             maxIterationsPerRun = maxIterationsPerRun,
             reasoningMaxDurationSec = reasoningMaxDurationSec,
             reasoningMaxTokens = reasoningMaxTokens,

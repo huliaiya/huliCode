@@ -1249,7 +1249,18 @@ class AgentRunManager @Inject constructor(
                 if (notificationSeqs.isEmpty() || agentNotificationCenter.peek(sessionId).none { it.seq in notificationSeqs }) {
                     flushPendingNotifications(sessionId)
                 }
-                if (turnSucceeded) runCatching { goalCoordinator.maybeQueueGoalContinuation(sessionId, isGoalTurn, collector.turnHadActivity) }
+                if (turnSucceeded) {
+                    runCatching { goalCoordinator.maybeQueueGoalContinuation(sessionId, isGoalTurn, collector.turnHadActivity) }
+                } else if (goalActiveAtTurn && runStatus != "cancelled") {
+                    // 目标 Pro 模式：轮次失败不结束目标，退避后保留上下文自动重试（Pro 关时内部直接返回）。
+                    runCatching {
+                        goalCoordinator.maybeQueueGoalProRetry(
+                            sessionId,
+                            collector.failureText ?: runError,
+                            collector.failureReasonCode
+                        )
+                    }
+                }
                 processNextInQueue(sessionId)
             }
             if (activeSessionIds().isEmpty()) {

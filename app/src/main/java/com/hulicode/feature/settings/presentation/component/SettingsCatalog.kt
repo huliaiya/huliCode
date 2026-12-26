@@ -161,6 +161,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     entry(R.string.settings_auto_remove_stale_models, R.string.settings_auto_remove_stale_models_desc, SettingsSection.General, "")
     entry(R.string.settings_stream_idle_timeout, R.string.settings_stream_idle_timeout_desc, SettingsSection.General, "")
     entry(R.string.settings_default_session_mode, null, SettingsSection.General, "")
+    entry(R.string.settings_goal_pro_mode, R.string.settings_goal_pro_mode_desc, SettingsSection.General, "目标 pro 自动重试 goal retry")
     entry(R.string.settings_goal_max_turns, R.string.settings_goal_max_turns_desc, SettingsSection.General, "")
     entry(R.string.settings_general_models, null, SettingsSection.General, "")
     entry(R.string.settings_general_goal, null, SettingsSection.General, "")

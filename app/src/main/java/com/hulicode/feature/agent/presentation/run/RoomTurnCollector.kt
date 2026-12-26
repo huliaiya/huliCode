@@ -42,6 +42,12 @@ internal class RoomTurnCollector(
     var turnHadActivity = false
         private set
 
+    /** 本轮失败的错误文本与原因码（目标 Pro 模式判定可否重试用）。 */
+    var failureText: String? = null
+        private set
+    var failureReasonCode: String? = null
+        private set
+
     suspend fun onEvent(event: AgentEvent) {
         when (event) {
             is AgentEvent.RequestQueued -> stream.setRequestQueueState(sessionId, RequestQueueState(event.requestsAhead))
@@ -95,6 +101,8 @@ internal class RoomTurnCollector(
                 failed = true
                 stream.setCompacting(sessionId, false)
                 val failureText = stream.describeFailure(event)
+                this.failureText = failureText
+                failureReasonCode = event.reasonCode
                 stream.setState(sessionId, AgentUIState.Error(failureText))
                 if (isSubSession) onSubAgentEvent(SubAgentEventType.FAILED, failureText, event.reasonCode)
                 onFailed(failureText)

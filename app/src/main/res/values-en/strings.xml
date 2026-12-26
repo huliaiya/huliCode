@@ -188,6 +188,8 @@
     <string name="settings_subagent_max_running_value">%1$d</string>
     <string name="settings_subagent_max_running_input_hint">Range 1-100, default 20</string>
     <string name="settings_general_goal">Goal</string>
+    <string name="settings_goal_pro_mode">Pro mode</string>
+    <string name="settings_goal_pro_mode_desc">When on, a running goal automatically retries after any error until it completes, you stop it, or the turn/token limits are reached; off by default</string>
     <string name="settings_goal_max_turns">Max continuation turns</string>
     <string name="settings_goal_max_turns_desc">Stop the autonomous loop after this many turns</string>
     <string name="settings_turns_value">%1$d turns</string>
@@ -3011,6 +3013,10 @@
     <string name="goal_resumed_notice">The goal has resumed; the AI will continue working autonomously.</string>
     <string name="goal_blocked_no_progress_notice">The autonomous goal loop made no progress for %1$d turns in a row and has been marked as blocked.</string>
     <string name="goal_resume_or_clear_hint">\nRun `/goal resume` to continue or `/goal clear` to clear the goal.</string>
+    <string name="goal_pro_retry_notice">Goal Pro mode: automatic retry #%1$d in %2$d s. Latest error: %3$s</string>
+    <string name="goal_pro_non_retryable_notice">Goal Pro mode: this error cannot be fixed by retrying, stopped for your attention: %1$s</string>
+    <string name="goal_pro_budget_warning_notice">Goal budget is over 90% used (turns %1$d/%2$d, tokens %3$d/%4$d); it will stop at the limit.</string>
+    <string name="goal_pro_status_suffix">(Pro mode on, %1$d automatic retries so far)</string>
     <string name="goal_budget_exhausted_notice">The autonomous goal loop reached its budget limit (turn limit %1$d / token budget %2$d) and has stopped.</string>
     <string name="chat_skill_unavailable_in_workspace">Skill “%1$s” is not available in the workspace bound to this session and was not run.</string>
     <string name="chat_skill_already_enabled">Skill “%1$s” is already active; this tap was only a reminder and nothing was re-injected.</string>

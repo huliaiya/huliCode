@@ -121,6 +121,9 @@ class GeneralSettingsStateHolder @Inject constructor(
     private val _goalMaxTokens = MutableStateFlow(500_000)
     val goalMaxTokens: StateFlow<Int> = _goalMaxTokens.asStateFlow()
 
+    private val _goalProMode = MutableStateFlow(false)
+    val goalProMode: StateFlow<Boolean> = _goalProMode.asStateFlow()
+
     private val _reasoningMaxDurationSec = MutableStateFlow(0)
     val reasoningMaxDurationSec: StateFlow<Int> = _reasoningMaxDurationSec.asStateFlow()
 
@@ -320,6 +323,12 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             generalSettingsRepository.goalMaxTokensFlow.collectLatest {
                 _goalMaxTokens.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            generalSettingsRepository.goalProModeFlow.collectLatest {
+                _goalProMode.value = it
             }
         }
 
@@ -546,6 +555,13 @@ class GeneralSettingsStateHolder @Inject constructor(
     fun setMaxIterationsPerRun(iterations: Int) {
         viewModelScope.launch {
             generalSettingsRepository.setMaxIterationsPerRun(iterations)
+        }
+    }
+
+    /** 目标 Pro 模式开关（默认关）。 */
+    fun setGoalProMode(enabled: Boolean) {
+        viewModelScope.launch {
+            generalSettingsRepository.setGoalProMode(enabled)
         }
     }
 

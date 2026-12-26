@@ -13,6 +13,7 @@ import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.execution.domain.BackendExecutionContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -36,6 +37,11 @@ internal class GoalCoordinator(
 ) {
 
     private val goalEmptyTurnCounts = ConcurrentHashMap<String, Int>()
+
+    /** Pro 模式每会话累计自动重试次数与待执行的重试任务（暂停/清除时取消，手动停止不被拉起）。 */
+    private val goalProRetryCounts = ConcurrentHashMap<String, Int>()
+    private val goalProRetryJobs = ConcurrentHashMap<String, Job>()
+    private val goalBudgetWarned = ConcurrentHashMap.newKeySet<String>()
 
     /** /goal：管理指定会话的持续目标。 */
     fun setSessionGoal(sessionId: String, rawArgs: String) {
@@ -125,8 +131,9 @@ internal class GoalCoordinator(
         val goal = session.goal?.takeIf { it.isNotBlank() } ?: return
         if (session.goalStatus != GoalStatus.ACTIVE) return
         if (hasQueuedRequests(sessionId)) return
+        val proMode = generalSettingsRepository.goalProMode()
         if (isGoalTurn) {
-            if (hadActivity) {
+            if (hadActivity || proMode) {
                 goalEmptyTurnCounts.remove(sessionId)
             } else {
                 val n = (goalEmptyTurnCounts[sessionId] ?: 0) + 1
@@ -147,6 +154,17 @@ internal class GoalCoordinator(
         val maxTokens = generalSettingsRepository.goalMaxTokens()
         val usedTokens = (session.totalInputTokens - session.goalStartInputTokens).coerceAtLeast(0) +
             (session.totalOutputTokens - session.goalStartOutputTokens).coerceAtLeast(0)
+        if (GoalProPolicy.budgetNearlyExhausted(session.goalTurnCount, maxTurns, usedTokens.toLong(), maxTokens.toLong()) &&
+            goalBudgetWarned.add(sessionId)
+        ) {
+            persistGoalNotice(
+                sessionId,
+                context.getString(
+                    R.string.goal_pro_budget_warning_notice,
+                    session.goalTurnCount, maxTurns, usedTokens, maxTokens
+                )
+            )
+        }
         if (session.goalTurnCount >= maxTurns || usedTokens >= maxTokens) {
             sessionUseCase.updateGoalStatus(sessionId, GoalStatus.EXHAUSTED)
             persistGoalNotice(
@@ -160,6 +178,73 @@ internal class GoalCoordinator(
         enqueueGoalTurn(sessionId, session.workspacePath, buildGoalPrompt(goal, session.goalTurnCount + 1))
     }
 
+    /**
+     * 目标轮次失败后的 Pro 模式自动重试：Pro 关时什么都不做（旧行为）；
+     * Pro 开时除不可重试错误外，退避后保留完整上下文重新续跑，直到完成/手动停止/预算耗尽。
+     */
+    suspend fun maybeQueueGoalProRetry(sessionId: String, error: String?, reasonCode: String?) {
+        if (!generalSettingsRepository.goalProMode()) return
+        val session = sessionUseCase.getSessionById(sessionId) ?: return
+        val goal = session.goal?.takeIf { it.isNotBlank() } ?: return
+        if (session.goalStatus != GoalStatus.ACTIVE) return
+        if (hasQueuedRequests(sessionId)) return
+        val errorText = error?.takeIf { it.isNotBlank() } ?: reasonCode.orEmpty()
+        if (GoalProPolicy.isNonRetryable(errorText, reasonCode)) {
+            sessionUseCase.updateGoalStatus(sessionId, GoalStatus.BLOCKED)
+            persistGoalNotice(
+                sessionId,
+                context.getString(R.string.goal_pro_non_retryable_notice, errorText.take(300)) +
+                    context.getString(R.string.goal_resume_or_clear_hint)
+            )
+            return
+        }
+        val maxTurns = generalSettingsRepository.goalMaxTurns()
+        val maxTokens = generalSettingsRepository.goalMaxTokens()
+        val usedTokens = (session.totalInputTokens - session.goalStartInputTokens).coerceAtLeast(0) +
+            (session.totalOutputTokens - session.goalStartOutputTokens).coerceAtLeast(0)
+        if (session.goalTurnCount >= maxTurns || usedTokens >= maxTokens) {
+            sessionUseCase.updateGoalStatus(sessionId, GoalStatus.EXHAUSTED)
+            persistGoalNotice(
+                sessionId,
+                context.getString(R.string.goal_budget_exhausted_notice, maxTurns, maxTokens) +
+                    context.getString(R.string.goal_resume_or_clear_hint)
+            )
+            return
+        }
+        val retryCount = (goalProRetryCounts[sessionId] ?: 0) + 1
+        goalProRetryCounts[sessionId] = retryCount
+        val delayMs = GoalProPolicy.delayMs(retryCount, errorText)
+        persistGoalNotice(
+            sessionId,
+            context.getString(
+                R.string.goal_pro_retry_notice,
+                retryCount, (delayMs / 1000).toInt(), errorText.take(200)
+            )
+        )
+        cancelProRetry(sessionId)
+        goalProRetryJobs[sessionId] = scope.launch {
+            delay(delayMs)
+            // 退避期间用户暂停/清除/关 Pro/目标完成，都不再拉起。
+            if (!generalSettingsRepository.goalProMode()) return@launch
+            val current = sessionUseCase.getSessionById(sessionId) ?: return@launch
+            if (current.goalStatus != GoalStatus.ACTIVE || current.goal.isNullOrBlank()) return@launch
+            if (hasQueuedRequests(sessionId)) return@launch
+            sessionUseCase.incrementGoalTurn(sessionId)
+            enqueueGoalTurn(
+                sessionId,
+                current.workspacePath,
+                buildGoalPrompt(goal, current.goalTurnCount + 1) +
+                    "\n【Pro 模式自动重试 · 第 $retryCount 次】上一轮因错误中断：${errorText.take(300)}\n" +
+                    GoalProPolicy.strategyHint(retryCount) +
+                    "保留全部上下文与已完成工作，不要从头开始。"
+            )
+        }
+    }
+
+    private fun cancelProRetry(sessionId: String) {
+        goalProRetryJobs.remove(sessionId)?.cancel()
+    }
+
     private fun goalSummary(session: ChatSession): String {
         val goal = session.goal?.takeIf { it.isNotBlank() }
             ?: return context.getString(R.string.goal_not_set_hint)
@@ -171,7 +256,9 @@ internal class GoalCoordinator(
             GoalStatus.BLOCKED -> context.getString(R.string.goal_status_blocked)
             GoalStatus.EXHAUSTED -> context.getString(R.string.goal_status_exhausted)
         }
-        return context.getString(R.string.goal_summary_current, statusLabel, session.goalTurnCount, goal)
+        val retries = goalProRetryCounts[session.id] ?: 0
+        val suffix = if (retries > 0) context.getString(R.string.goal_pro_status_suffix, retries) else ""
+        return context.getString(R.string.goal_summary_current, statusLabel, session.goalTurnCount, goal) + suffix
     }
 
     private suspend fun setGoalText(
@@ -198,6 +285,9 @@ internal class GoalCoordinator(
     }
 
     private suspend fun clearGoalInternal(sid: String) {
+        cancelProRetry(sid)
+        goalProRetryCounts.remove(sid)
+        goalBudgetWarned.remove(sid)
         resetGoalEmptyTurns(sid)
         sessionUseCase.setGoal(sid, null, 0, 0)
         persistGoalNotice(sid, context.getString(R.string.goal_cleared_notice))

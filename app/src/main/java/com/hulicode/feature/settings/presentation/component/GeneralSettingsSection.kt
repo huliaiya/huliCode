@@ -99,6 +99,8 @@ internal fun GeneralSettingsSection(
     onSetGoalMaxTurns: (Int) -> Unit,
     goalMaxTokens: Int,
     onSetGoalMaxTokens: (Int) -> Unit,
+    goalProMode: Boolean = false,
+    onToggleGoalProMode: (Boolean) -> Unit = {},
     maxIterationsPerRun: Int = com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings.DEFAULT_MAX_ITERATIONS_PER_RUN,
     onSetMaxIterationsPerRun: (Int) -> Unit = {},
     reasoningMaxDurationSec: Int,
@@ -416,6 +418,18 @@ internal fun GeneralSettingsSection(
 
         SettingsGroupHeader(text = stringResource(R.string.settings_general_goal))
         SettingsGroup {
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_goal_pro_mode),
+                subtitle = stringResource(R.string.settings_goal_pro_mode_desc),
+                trailing = {
+                    AppSwitch(
+                        checked = goalProMode,
+                        onCheckedChange = onToggleGoalProMode
+                    )
+                }
+            )
+            SettingsDivider()
             SettingsRow(
                 icon = null,
                 title = stringResource(R.string.settings_goal_max_turns),

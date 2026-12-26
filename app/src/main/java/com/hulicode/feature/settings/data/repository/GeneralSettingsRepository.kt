@@ -91,6 +91,7 @@ class GeneralSettingsRepository @Inject constructor(
         val SENDFILE_MAX_SIZE_MB_KEY = intPreferencesKey("sendfile_max_size_mb")
         val GOAL_MAX_TURNS_KEY = intPreferencesKey("goal_max_turns")
         val GOAL_MAX_TOKENS_KEY = intPreferencesKey("goal_max_tokens")
+        val GOAL_PRO_MODE_KEY = booleanPreferencesKey("goal_pro_mode")
         val MAX_ITERATIONS_PER_RUN_KEY = intPreferencesKey("max_iterations_per_run")
         val DELETE_EXTERNAL_WORKSPACE_SESSIONS_KEY = booleanPreferencesKey("delete_external_workspace_sessions")
         /** 「提示词」页使用说明公告已展示内容的哈希；无值或与当前内容哈希不一致时重新弹出。 */
@@ -437,6 +438,21 @@ class GeneralSettingsRepository @Inject constructor(
 
     /** 启动 goal 循环前读取一次轮次上限。 */
     override suspend fun goalMaxTurns(): Int = goalMaxTurnsFlow.first()
+
+    /** 目标 Pro 模式开关；默认关闭，开启后目标运行遇错自动重试直到完成或手动停止。 */
+    val goalProModeFlow: Flow<Boolean> = context.generalDataStore.data.map {
+        it[GOAL_PRO_MODE_KEY] ?: false
+    }
+
+    suspend fun setGoalProMode(enabled: Boolean) {
+        context.generalDataStore.edit { it[GOAL_PRO_MODE_KEY] = enabled }
+    }
+
+    override suspend fun goalProMode(): Boolean = goalProModeFlow.first()
+
+    suspend fun goalProModeSnapshot(): Boolean = goalProModeFlow.first()
+
+    suspend fun restoreGoalProMode(enabled: Boolean) = setGoalProMode(enabled)
 
     /** goal 自主循环 token 预算（输入+输出累计）；默认 500000，下限 1000。 */
     val goalMaxTokensFlow: Flow<Int> = context.generalDataStore.data.map {

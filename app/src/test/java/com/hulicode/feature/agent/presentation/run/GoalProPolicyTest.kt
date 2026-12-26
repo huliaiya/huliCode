@@ -1,0 +1,51 @@
+package com.hulicode.feature.agent.presentation.run
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GoalProPolicyTest {
+
+    @Test
+    fun backoffEscalatesAndCapsAtSixtySeconds() {
+        assertEquals(5_000L, GoalProPolicy.backoffMs(1))
+        assertEquals(15_000L, GoalProPolicy.backoffMs(2))
+        assertEquals(30_000L, GoalProPolicy.backoffMs(3))
+        assertEquals(60_000L, GoalProPolicy.backoffMs(4))
+        assertEquals(60_000L, GoalProPolicy.backoffMs(99))
+    }
+
+    @Test
+    fun retryAfterHeaderWinsOverBackoff() {
+        assertEquals(42_000L, GoalProPolicy.delayMs(1, "429 too many requests, Retry-After: 42"))
+        assertEquals(5_000L, GoalProPolicy.delayMs(1, "network timeout"))
+    }
+
+    @Test
+    fun transientErrorsAreRetryable() {
+        assertFalse(GoalProPolicy.isNonRetryable("network timeout", null))
+        assertFalse(GoalProPolicy.isNonRetryable("HTTP 500 internal error", null))
+        assertFalse(GoalProPolicy.isNonRetryable("429 rate limited", null))
+        assertFalse(GoalProPolicy.isNonRetryable("检测到循环思考，已自动停止", "REASONING_LOOP"))
+        assertFalse(GoalProPolicy.isNonRetryable("上下文压缩失败", null))
+        assertFalse(GoalProPolicy.isNonRetryable(null, null))
+    }
+
+    @Test
+    fun userInterventionErrorsStop() {
+        assertTrue(GoalProPolicy.isNonRetryable("Invalid API key provided", null))
+        assertTrue(GoalProPolicy.isNonRetryable("insufficient_quota", null))
+        assertTrue(GoalProPolicy.isNonRetryable("余额不足，请充值", null))
+        assertTrue(GoalProPolicy.isNonRetryable("permission denied", null))
+        assertTrue(GoalProPolicy.isNonRetryable("需要登录后继续", null))
+    }
+
+    @Test
+    fun budgetWarningAtNinetyPercent() {
+        assertTrue(GoalProPolicy.budgetNearlyExhausted(45, 50, 0, 500_000))
+        assertTrue(GoalProPolicy.budgetNearlyExhausted(0, 50, 450_000, 500_000))
+        assertFalse(GoalProPolicy.budgetNearlyExhausted(10, 50, 100_000, 500_000))
+        assertFalse(GoalProPolicy.budgetNearlyExhausted(50, 50, 500_000, 500_000))
+    }
+}

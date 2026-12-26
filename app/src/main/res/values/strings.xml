@@ -188,6 +188,8 @@
     <string name="settings_subagent_max_running_value">%1$d 个</string>
     <string name="settings_subagent_max_running_input_hint">范围 1-100，默认 20</string>
     <string name="settings_general_goal">目标（goal）</string>
+    <string name="settings_goal_pro_mode">Pro 模式</string>
+    <string name="settings_goal_pro_mode_desc">开启后目标运行无论遇到什么错误都会自动重试，直到任务完成、手动停止或达到轮次/token 上限；默认关闭</string>
     <string name="settings_goal_max_turns">最大续跑轮数</string>
     <string name="settings_goal_max_turns_desc">自主循环最多续跑多少轮，达到即停止</string>
     <string name="settings_turns_value">%1$d 轮</string>
@@ -3008,6 +3010,10 @@
     <string name="goal_resumed_notice">目标已恢复，继续自主循环。</string>
     <string name="goal_blocked_no_progress_notice">目标自主循环连续 %1$d 轮无进展，已置为「受阻」并停止。</string>
     <string name="goal_resume_or_clear_hint">可 `/goal resume` 继续或 `/goal clear` 清除。</string>
+    <string name="goal_pro_retry_notice">目标 Pro 模式：第 %1$d 次自动重试（%2$d 秒后），最近错误：%3$s</string>
+    <string name="goal_pro_non_retryable_notice">目标 Pro 模式：该错误重试也解决不了，已停止等待处理：%1$s</string>
+    <string name="goal_pro_budget_warning_notice">目标预算已用九成以上，接近上限（轮次 %1$d/%2$d，token %3$d/%4$d），达到上限将停止。</string>
+    <string name="goal_pro_status_suffix">（Pro 模式已开启，累计自动重试 %1$d 次）</string>
     <string name="goal_budget_exhausted_notice">目标自主循环已达预算上限（轮次上限 %1$d 轮 / token 预算 %2$d），已停止。</string>
     <string name="chat_skill_unavailable_in_workspace">技能「%1$s」在当前会话绑定的工作区中不可用，未执行。</string>
     <string name="chat_skill_already_enabled">技能「%1$s」已启用，本次仅作为提醒，不会重复注入。</string>

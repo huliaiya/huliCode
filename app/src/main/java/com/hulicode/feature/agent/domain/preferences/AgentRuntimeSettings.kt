@@ -23,6 +23,9 @@ interface AgentRuntimeSettings {
     /** 思考完成后是否自动收回卡片；默认关闭。 */
     val autoCollapseReasoningDoneFlow: Flow<Boolean>
     suspend fun goalMaxTurns(): Int
+
+    /** 目标 Pro 模式：开启后目标运行遇错自动重试直到完成；默认关闭。 */
+    suspend fun goalProMode(): Boolean = false
     suspend fun goalMaxTokens(): Int
     suspend fun subagentMaxRunning(): Int
     suspend fun firstByteTimeoutMs(): Long
