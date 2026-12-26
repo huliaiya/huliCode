@@ -63,7 +63,9 @@ import com.hulicode.feature.settings.data.repository.PushNotificationSettingsRep
 import com.hulicode.feature.settings.data.repository.PushWebhookType
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.data.repository.SyncSettingsRepository
+import com.hulicode.feature.settings.data.repository.FontSettingsRepository
 import com.hulicode.feature.settings.data.repository.ThemeSettingsRepository
+import com.hulicode.feature.settings.domain.model.FontMode
 import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
 import com.hulicode.feature.settings.domain.model.SidebarSessionGroupPreference
 import com.hulicode.feature.settings.data.repository.ToolSafetySettingsRepository
@@ -108,6 +110,7 @@ class AppControlTool @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val generalSettings: GeneralSettingsRepository,
     private val themeSettings: ThemeSettingsRepository,
+    private val fontSettings: FontSettingsRepository,
     private val backgroundSettings: BackgroundSettingsRepository,
     private val terminalSettings: TerminalSettingsRepository,
     private val keepaliveSettings: KeepaliveSettingsRepository,
@@ -514,6 +517,11 @@ class AppControlTool @Inject constructor(
         put("theme.mode", themeSettings.snapshot())
         put("theme.presetId", themeSettings.presetSnapshot())
         put("theme.dynamicColor", themeSettings.dynamicColorSnapshot())
+        val font = fontSettings.snapshot()
+        put("appearance.fontMode", font.mode.name)
+        put("appearance.customFontName", font.customFontName)
+        put("appearance.fontScale", font.fontScale)
+        put("appearance.lineHeightScale", font.lineHeightScale)
         put("appearance.backgroundImage", backgroundSettings.imagePathFlow.first())
         put("appearance.backgroundAlpha", backgroundSettings.alphaFlow.first())
         val terminal = terminalSettings.settingsFlow.first()
@@ -628,6 +636,9 @@ class AppControlTool @Inject constructor(
             "theme.mode" -> themeSettings.setThemeMode(enumValue<AppThemeMode>(value))
             "theme.presetid" -> if (value.isBlank()) themeSettings.setThemePresetId("") else themeSettings.setThemePresetId(value)
             "theme.dynamiccolor" -> themeSettings.setDynamicColorEnabled(bool())
+            "appearance.fontmode" -> fontSettings.setMode(enumValue<FontMode>(value))
+            "appearance.fontscale" -> fontSettings.setFontScale(value.toFloatOrNull() ?: throw IllegalArgumentException("需要数字"))
+            "appearance.lineheightscale" -> fontSettings.setLineHeightScale(value.toFloatOrNull() ?: throw IllegalArgumentException("需要数字"))
             "appearance.backgroundimage" -> {
                 if (value.isBlank()) {
                     backgroundSettings.clearBackground()

@@ -15,6 +15,7 @@ required_tools: [appControl]
 
 - 通用：`general.autoRemoveStaleModels`、`general.startupSessionMode`、`general.defaultSessionMode`、`general.firstByteTimeoutSec`、`general.streamIdleTimeoutSec`、`general.maxNetworkRetries`、`general.retryBaseDelaySec`、`general.retryMaxDelaySec`、`general.sftpChannelLimit`、`general.subagentMaxRunning`、`general.enterToSend`、`general.runMessageDeliveryMode`（QUEUE / INTERJECT）、`general.autoExpandReasoning`、`general.compactionThresholdPercent`、`general.sendFileMaxSizeMb`、`general.goalMaxTurns`、`general.goalMaxTokens`、`general.goalProMode`（目标 Pro 模式，默认关）、`general.maxIterationsPerRun`、`general.sidebarSessionGroupExpansion`（逗号分隔的分组名）、`general.deleteExternalWorkspaceSessions`
 - 外观：`theme.mode`（AUTO/LIGHT/DARK）、`theme.presetId`、`theme.dynamicColor`、`appearance.backgroundImage`（路径或空串清除）、`appearance.backgroundAlpha`（0~0.2）
+- 字体：`appearance.fontMode`（SYSTEM/SANS_SERIF/SERIF/MONOSPACE/CUSTOM）、`appearance.fontScale`（0.85–1.3）、`appearance.lineHeightScale`（0.9–1.5）；自定义字体文件需用户在设置里导入
 - 终端：`terminal.themeId`、`terminal.fontSizeSp`、`terminal.cursorStyle`、`terminal.fontPath`、`terminal.showPluginTabs`
 - 语言与日志：`language.tag`（空串跟随系统）、`log.level`
 - 网络与更新：`proxy.enabled`、`proxy.type`（HTTP/SOCKS5）、`proxy.host`、`proxy.port`、`proxy.username`、`proxy.password`、`proxy.noProxy`、`network.githubMirror`、`update.autoCheck`、`update.channel`（STABLE/LATEST）

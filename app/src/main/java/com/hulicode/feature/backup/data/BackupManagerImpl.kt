@@ -44,6 +44,7 @@ import com.hulicode.feature.settings.data.repository.ApprovalNotificationSetting
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.data.repository.LogSettingsRepository
 import com.hulicode.feature.settings.data.repository.SyncSettingsRepository
+import com.hulicode.feature.settings.data.repository.FontSettingsRepository
 import com.hulicode.feature.settings.data.repository.ThemeSettingsRepository
 import com.hulicode.feature.settings.data.repository.LanguageSettingsRepository
 import com.hulicode.feature.settings.data.repository.ToolSafetySettingsRepository
@@ -73,6 +74,7 @@ class BackupManagerImpl @Inject constructor(
     internal val mcpManager: McpManager,
     internal val permissionRulesRepository: PermissionRulesRepository,
     internal val themeSettingsRepository: ThemeSettingsRepository,
+    internal val fontSettingsRepository: FontSettingsRepository,
     internal val keepaliveSettingsRepository: KeepaliveSettingsRepository,
     internal val liveNotificationSettingsRepository: LiveNotificationSettingsRepository,
     internal val approvalNotificationSettingsRepository: ApprovalNotificationSettingsRepository,

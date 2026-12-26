@@ -116,6 +116,12 @@ class SettingsViewModel @Inject constructor(
     fun setThemeMode(mode: AppThemeMode) = appearanceHolder.setThemeMode(mode)
     fun setThemePreset(id: String) = appearanceHolder.setThemePreset(id)
     fun setDynamicColorEnabled(enabled: Boolean) = appearanceHolder.setDynamicColorEnabled(enabled)
+    val fontSettings get() = appearanceHolder.fontSettings
+    fun setFontMode(mode: com.hulicode.feature.settings.domain.model.FontMode) = appearanceHolder.setFontMode(mode)
+    fun importFont(uri: Uri) = appearanceHolder.importFont(uri)
+    fun clearCustomFont() = appearanceHolder.clearCustomFont()
+    fun setFontScale(scale: Float) = appearanceHolder.setFontScale(scale)
+    fun setLineHeightScale(scale: Float) = appearanceHolder.setLineHeightScale(scale)
     internal fun loadThemePacks() = appearanceHolder.loadThemePacks()
     internal suspend fun applyThemePack(theme: PluginTheme, slots: Set<ThemePackSlot>): Boolean =
         appearanceHolder.applyThemePack(theme, slots)

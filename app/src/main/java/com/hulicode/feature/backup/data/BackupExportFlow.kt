@@ -258,6 +258,7 @@ internal suspend fun BackupManagerImpl.writeTarGz(
 internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): BackupMetadata {
     val includeSecrets = options.includeSecrets
     val providers = if (options.providers) aiProviderDao.getAllProvidersOnce() else emptyList()
+    val fontSettings = if (options.appSettings) fontSettingsRepository.snapshot() else null
     return BackupMetadata(
         schemaVersion = currentSchemaVersion(),
         appVersion = appVersionName(),
@@ -270,6 +271,9 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
         themeMode = if (options.appSettings) themeSettingsRepository.snapshot() else null,
         themePresetId = if (options.appSettings) themeSettingsRepository.presetSnapshot() else null,
         dynamicColorEnabled = if (options.appSettings) themeSettingsRepository.dynamicColorSnapshot() else false,
+        fontMode = fontSettings?.mode?.name,
+        fontScale = fontSettings?.fontScale ?: 1f,
+        fontLineHeightScale = fontSettings?.lineHeightScale ?: 1f,
         keepaliveEnabled = if (options.appSettings) keepaliveSettingsRepository.snapshot() else false,
         liveNotificationEnabled = if (options.appSettings) liveNotificationSettingsRepository.snapshot() else false,
         approvalNotificationEnabled = if (options.appSettings) approvalNotificationSettingsRepository.snapshot() else false,

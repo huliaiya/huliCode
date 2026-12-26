@@ -61,7 +61,13 @@ import com.hulicode.feature.plugin.presentation.PluginOverlayController
 import com.hulicode.feature.settings.data.repository.KeepaliveSettingsRepository
 import com.hulicode.feature.settings.data.repository.AppearanceConfiguration
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
+import com.hulicode.feature.settings.data.repository.FontSettingsRepository
 import com.hulicode.feature.settings.data.repository.ThemePackRepository
+import com.hulicode.feature.settings.domain.model.FontMode
+import com.hulicode.feature.settings.domain.model.FontSettings
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import java.io.File
 import com.hulicode.feature.settings.domain.model.AppThemeMode
 import com.hulicode.feature.settings.presentation.component.decodeBackgroundBitmap
 import com.hulicode.feature.starprompt.domain.StarPromptCoordinator
@@ -89,6 +95,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var themePacks: ThemePackRepository
+
+    @Inject
+    lateinit var fontSettingsRepository: FontSettingsRepository
 
     /** 屏幕常亮开关：只在 App 前台约束屏幕，切后台由系统自动失效。 */
     @Inject
@@ -298,8 +307,24 @@ class MainActivity : ComponentActivity() {
                 browserManager.setAppDarkTheme(darkTheme)
             }
 
+            val fontSettings by fontSettingsRepository.fontSettingsFlow
+                .collectAsStateWithLifecycle(initialValue = FontSettings())
+            val appFontFamily = remember(fontSettings.mode, fontSettings.customFontPath) {
+                when (fontSettings.mode) {
+                    FontMode.SYSTEM -> null
+                    FontMode.SANS_SERIF -> FontFamily.SansSerif
+                    FontMode.SERIF -> FontFamily.Serif
+                    FontMode.MONOSPACE -> FontFamily.Monospace
+                    FontMode.CUSTOM -> fontSettings.customFontPath
+                        ?.let { File(it) }?.takeIf { it.isFile }
+                        ?.let { runCatching { FontFamily(Font(it)) }.getOrNull() }
+                }
+            }
             AIEditorTheme(
                 darkTheme = darkTheme,
+                fontFamily = appFontFamily,
+                fontScale = fontSettings.fontScale,
+                lineHeightScale = fontSettings.lineHeightScale,
                 preset = AppThemePreset.findById(appearance.settings.presetId),
                 dynamicColor = appearance.settings.dynamicColor,
                 packedColors = appearance.settings.selection.packs[ThemePackSlot.APP]?.spec?.app,

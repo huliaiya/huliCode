@@ -24,6 +24,11 @@ internal val PERSONAL_BACKGROUND_HIDDEN_KEY = booleanPreferencesKey("personal_ba
 internal val BACKGROUND_ALPHA_KEY = floatPreferencesKey("background_alpha")
 internal val TERMINAL_THEME_KEY = stringPreferencesKey("terminal_theme_id")
 internal val THEME_PACK_SELECTION_KEY = stringPreferencesKey("theme_pack_selection")
+internal val FONT_MODE_KEY = stringPreferencesKey("font_mode")
+internal val CUSTOM_FONT_PATH_KEY = stringPreferencesKey("custom_font_path")
+internal val CUSTOM_FONT_NAME_KEY = stringPreferencesKey("custom_font_name")
+internal val FONT_SCALE_KEY = floatPreferencesKey("font_scale")
+internal val FONT_LINE_HEIGHT_SCALE_KEY = floatPreferencesKey("font_line_height_scale")
 
 private val APPEARANCE_MIGRATED_KEY = booleanPreferencesKey("appearance_migrated")
 

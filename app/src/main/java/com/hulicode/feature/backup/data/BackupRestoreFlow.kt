@@ -580,6 +580,15 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     if (selected == null || RestoreCategory.APP_SETTINGS in selected) {
         meta.themeMode?.let { themeSettingsRepository.restore(it) }
         themeSettingsRepository.restoreColors(meta.themePresetId, meta.dynamicColorEnabled)
+        fontSettingsRepository.restore(
+            com.hulicode.feature.settings.domain.model.FontSettings(
+                mode = runCatching {
+                    com.hulicode.feature.settings.domain.model.FontMode.valueOf(meta.fontMode ?: "")
+                }.getOrDefault(com.hulicode.feature.settings.domain.model.FontMode.SYSTEM),
+                fontScale = meta.fontScale,
+                lineHeightScale = meta.fontLineHeightScale
+            )
+        )
         keepaliveSettingsRepository.restore(meta.keepaliveEnabled)
         liveNotificationSettingsRepository.restore(meta.liveNotificationEnabled)
         approvalNotificationSettingsRepository.restore(meta.approvalNotificationEnabled)

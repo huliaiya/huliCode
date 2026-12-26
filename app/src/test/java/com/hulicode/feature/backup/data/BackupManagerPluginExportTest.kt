@@ -24,6 +24,7 @@ class BackupManagerPluginExportTest {
         mcpManager = mockk(),
         permissionRulesRepository = mockk(),
         themeSettingsRepository = mockk(),
+        fontSettingsRepository = mockk(relaxed = true),
         keepaliveSettingsRepository = mockk(),
         liveNotificationSettingsRepository = mockk(),
         approvalNotificationSettingsRepository = mockk(),

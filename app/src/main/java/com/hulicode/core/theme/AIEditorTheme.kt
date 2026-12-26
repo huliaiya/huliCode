@@ -14,6 +14,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -149,6 +150,25 @@ private val AppTypography = Typography().run {
     )
 }
 
+private fun appTypography(fontFamily: FontFamily?, fontScale: Float, lineHeightScale: Float): Typography =
+    AppTypography.run {
+        fun TextStyle.scaled(): TextStyle = copy(
+            fontFamily = fontFamily ?: this.fontFamily,
+            fontSize = if (fontSize.isSp) (fontSize.value * fontScale).sp else fontSize,
+            lineHeight = if (lineHeight.isSp) (lineHeight.value * fontScale * lineHeightScale).sp else lineHeight
+        )
+        copy(
+            displayLarge = displayLarge.scaled(), displayMedium = displayMedium.scaled(),
+            displaySmall = displaySmall.scaled(), headlineLarge = headlineLarge.scaled(),
+            headlineMedium = headlineMedium.scaled(), headlineSmall = headlineSmall.scaled(),
+            titleLarge = titleLarge.scaled(), titleMedium = titleMedium.scaled(),
+            titleSmall = titleSmall.scaled(), bodyLarge = bodyLarge.scaled(),
+            bodyMedium = bodyMedium.scaled(), bodySmall = bodySmall.scaled(),
+            labelLarge = labelLarge.scaled(), labelMedium = labelMedium.scaled(),
+            labelSmall = labelSmall.scaled()
+        )
+    }
+
 /**
  * @param preset 用户选定的配色主题。
  * @param dynamicColor 是否启用系统莫奈取色；低于 Android 12 时自动回退到 [preset]。
@@ -160,6 +180,9 @@ fun AIEditorTheme(
     dynamicColor: Boolean = false,
     packedColors: ThemePackApp? = null,
     icons: ThemeIconSet = ThemeIconSet(),
+    fontFamily: FontFamily? = null,
+    fontScale: Float = 1f,
+    lineHeightScale: Float = 1f,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -183,7 +206,10 @@ fun AIEditorTheme(
     ) {
         MaterialTheme(
             colorScheme = themeColors.colorScheme,
-            typography = AppTypography,
+            typography = remember(fontFamily, fontScale, lineHeightScale) {
+                if (fontFamily == null && fontScale == 1f && lineHeightScale == 1f) AppTypography
+                else appTypography(fontFamily, fontScale, lineHeightScale)
+            },
             content = content
         )
     }

@@ -32,6 +32,9 @@ import com.hulicode.core.theme.isDynamicColorSupported
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.ContentWidth
 import com.hulicode.feature.settings.domain.model.AppThemeMode
+import android.net.Uri
+import com.hulicode.feature.settings.domain.model.FontMode
+import com.hulicode.feature.settings.domain.model.FontSettings
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
 import compose.icons.feathericons.Package
@@ -50,7 +53,13 @@ internal fun AppearanceSettingsSection(
     onModeSelected: (AppThemeMode) -> Unit,
     onPresetSelected: (String) -> Unit,
     onDynamicColorChanged: (Boolean) -> Unit,
-    onOpenThemePacks: () -> Unit
+    onOpenThemePacks: () -> Unit,
+    fontSettings: FontSettings = FontSettings(),
+    onFontModeSelected: (FontMode) -> Unit = {},
+    onImportFont: (Uri) -> Unit = {},
+    onClearCustomFont: () -> Unit = {},
+    onFontScaleChanged: (Float) -> Unit = {},
+    onLineHeightScaleChanged: (Float) -> Unit = {}
 ) {
     val useDynamicColor = isDynamicColorSupported && dynamicColorEnabled
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -132,6 +141,15 @@ internal fun AppearanceSettingsSection(
                 }
             }
 
+            FontSettingsSection(
+                fontSettings = fontSettings,
+                onModeSelected = onFontModeSelected,
+                onImportFont = onImportFont,
+                onClearCustomFont = onClearCustomFont,
+                onFontScaleChanged = onFontScaleChanged,
+                onLineHeightScaleChanged = onLineHeightScaleChanged
+            )
+
             SettingsGroupHeader(stringResource(R.string.appearance_customization_section))
             SettingsGroup {
                 SettingsRow(
@@ -148,7 +166,7 @@ internal fun AppearanceSettingsSection(
 }
 
 @Composable
-private fun SelectedAppearanceOption() {
+internal fun SelectedAppearanceOption() {
     Icon(
         imageVector = FeatherIcons.Check,
         contentDescription = null,

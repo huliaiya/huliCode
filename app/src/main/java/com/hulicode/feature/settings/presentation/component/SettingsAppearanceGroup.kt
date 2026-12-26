@@ -49,7 +49,13 @@ internal fun SettingsAppearanceGroupBody(
                     onModeSelected = viewModel::setThemeMode,
                     onPresetSelected = viewModel::setThemePreset,
                     onDynamicColorChanged = viewModel::setDynamicColorEnabled,
-                    onOpenThemePacks = { section = SettingsSection.ThemePacks }
+                    onOpenThemePacks = { section = SettingsSection.ThemePacks },
+                    fontSettings = viewModel.fontSettings.collectAsStateWithLifecycle().value,
+                    onFontModeSelected = viewModel::setFontMode,
+                    onImportFont = viewModel::importFont,
+                    onClearCustomFont = viewModel::clearCustomFont,
+                    onFontScaleChanged = viewModel::setFontScale,
+                    onLineHeightScaleChanged = viewModel::setLineHeightScale
                 )
                 SettingsSection.ThemePacks -> {
                     val themes by viewModel.availableThemePacks.collectAsStateWithLifecycle()

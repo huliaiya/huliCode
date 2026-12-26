@@ -200,6 +200,7 @@ class BackupRoundTripTest {
             mcpManager = mcpManager,
             permissionRulesRepository = permissionRulesRepository,
             themeSettingsRepository = mockk<ThemeSettingsRepository>(relaxed = true),
+            fontSettingsRepository = mockk<com.hulicode.feature.settings.data.repository.FontSettingsRepository>(relaxed = true),
             keepaliveSettingsRepository = mockk<KeepaliveSettingsRepository>(relaxed = true),
             liveNotificationSettingsRepository = mockk<LiveNotificationSettingsRepository>(relaxed = true),
             approvalNotificationSettingsRepository = mockk<ApprovalNotificationSettingsRepository>(relaxed = true),

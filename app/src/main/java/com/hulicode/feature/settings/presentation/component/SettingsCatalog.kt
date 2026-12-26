@@ -77,7 +77,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
 
     // 一级分区入口（含分组标题，保证按分组名也能搜到）
     section(R.string.settings_general, SettingsSection.General, "通用 偏好 设置 general")
-    section(R.string.settings_theme_title, SettingsSection.Appearance, "主题 外观 深色 动态颜色 theme appearance")
+    section(R.string.settings_theme_title, SettingsSection.Appearance, "主题 外观 深色 动态颜色 字体 字号 行高 theme appearance font")
     section(R.string.settings_providers, SettingsSection.Providers, "供应商 api key provider model")
     section(R.string.settings_default_models, SettingsSection.DefaultModels, "默认模型 default model")
     section(R.string.settings_mcp, SettingsSection.Mcp, "mcp 工具 server")
