@@ -28,7 +28,7 @@ class ManageCredentialsTool @Inject constructor(
         "action=list 只返回名称/服务器/用户名/掩码，永不返回明文；" +
         "需要新凭据但用户没给明文时用 request_add 弹窗让用户自己填（你不要索要明文粘贴到对话）；" +
         "用户已在对话里明确给了明文时可用 add 保存（会弹审批）；" +
-        "要用某条凭据时用 use 请求用户批准，批准后密钥注入容器环境变量，按返回的 source 命令在 Bash 里引用 $变量名，不要 cat 环境文件、不要打印变量值；" +
+        "要用某条凭据时用 use 请求用户批准，批准后密钥注入容器环境变量，按返回的 source 命令在 Bash 里引用 ${"$"}变量名，不要 cat 环境文件、不要打印变量值；" +
         "用完可用 revoke 撤销注入。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG, ToolCapability.USER_INTERACTION)
