@@ -440,7 +440,7 @@ class GitViewModel @Inject constructor(
             val name = context.getString(nameRes)
             val msg = try {
                 action()
-                context.getString(R.string.git_toast_action_success, name)
+                successMessage?.invoke() ?: context.getString(R.string.git_toast_action_success, name)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 FileLogger.e(TAG, "${name}失败", e)
@@ -548,7 +548,16 @@ class GitViewModel @Inject constructor(
             _state.update { it.copy(toast = context.getString(R.string.git_toast_action_failed, context.getString(R.string.git_action_init), context.getString(R.string.git_empty_title))) }
             return
         }
-        runAndRefresh(R.string.git_action_init) {
+        var switchedFrom: String? = null
+        var boundTarget: String? = null
+        runAndRefresh(R.string.git_action_init, successMessage = {
+            val targetName = boundTarget?.substringAfterLast('/')?.ifBlank { boundTarget } ?: ""
+            val old = switchedFrom
+            if (old != null) context.getString(
+                R.string.git_bind_switched, targetName,
+                old.substringAfterLast('/').ifBlank { old }
+            ) else context.getString(R.string.git_bind_success, targetName)
+        }) {
             val sessionWs = sessionWorkspaceDir(sid) ?: error(context.getString(R.string.git_session_workspace_unavailable))
             val bound = _state.value.sessionRepoPath?.takeIf { it.isNotBlank() }
             val target = when {
@@ -557,10 +566,15 @@ class GitViewModel @Inject constructor(
                 bound.startsWith("${resolveWorkspaceRoot(sid).trimEnd('/')}/.hulicode-session-repos/") -> bound
                 else -> sessionWs
             }
+            if (bound != null && bound != target && repository.isGitRepo(bound)) switchedFrom = bound
             repository.ensureDirectory(target)
             repository.initRepoAt(target)
+            if (!repository.isGitRepo(target)) error(context.getString(R.string.git_bind_failed_not_repo, target))
+            runCatching { repository.ensureInitialCommit(target) }
+                .onFailure { FileLogger.w(TAG, "初始提交失败（仓库已绑定）: ${it.message}") }
             repository.setSessionRepoPath(target)
             bindSession(sid, target, owned = target == sessionWs || target.contains("/.hulicode-session-repos/"))
+            boundTarget = target
         }
     }
 
@@ -636,7 +650,16 @@ class GitViewModel @Inject constructor(
     }
 
     private fun startClone(url: String, sid: String) {
-        runAndRefresh(R.string.git_action_clone) {
+        var switchedFrom: String? = null
+        var boundTarget: String? = null
+        runAndRefresh(R.string.git_action_clone, successMessage = {
+            val targetName = boundTarget?.substringAfterLast('/')?.ifBlank { boundTarget } ?: ""
+            val old = switchedFrom
+            if (old != null) context.getString(
+                R.string.git_bind_switched, targetName,
+                old.substringAfterLast('/').ifBlank { old }
+            ) else context.getString(R.string.git_bind_success, targetName)
+        }) {
             val wsRoot = resolveWorkspaceRoot(sid)
             val sessionWs = sessionWorkspaceDir(sid) ?: error(context.getString(R.string.git_session_workspace_unavailable))
             val parsed = GitRemoteUrlParser.parse(url)
@@ -648,9 +671,12 @@ class GitViewModel @Inject constructor(
                 !repository.isGitRepo(bound) -> bound
                 else -> uniquePath(sessionWs, suggested, wsRoot)
             }
+            if (bound != null && bound != target && repository.isGitRepo(bound)) switchedFrom = bound
             repository.cloneInto(url, target, wsRoot.ifBlank { sessionWs })
+            if (!repository.isGitRepo(target)) error(context.getString(R.string.git_bind_failed_not_repo, target))
             repository.setSessionRepoPath(target)
             bindSession(sid, target, owned = target.startsWith(sessionWs.trimEnd('/')))
+            boundTarget = target
             target
         }
     }
@@ -674,14 +700,18 @@ class GitViewModel @Inject constructor(
     }
 
     /** 执行写操作后完整刷新（包括远程、平台、共享仓库状态）。 */
-    private fun runAndRefresh(@StringRes nameRes: Int, action: suspend () -> Any?) {
+    private fun runAndRefresh(
+        @StringRes nameRes: Int,
+        successMessage: (() -> String)? = null,
+        action: suspend () -> Any?
+    ) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, toast = null) }
         viewModelScope.launch {
             val name = context.getString(nameRes)
             val msg = try {
                 action()
-                context.getString(R.string.git_toast_action_success, name)
+                successMessage?.invoke() ?: context.getString(R.string.git_toast_action_success, name)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 FileLogger.e(TAG, "${name}失败", e)

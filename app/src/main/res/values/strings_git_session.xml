@@ -119,4 +119,6 @@
     <string name="credential_email_label">邮箱（可选）</string>
     <string name="git_session_workspace_unavailable">当前会话工作目录不可用</string>
     <string name="chat_delete_repo_stats">仓库文件 %1$d 个 · %2$s</string>
+    <string name="git_bind_switched">已绑定仓库 %1$s（已从 %2$s 切换，旧仓库文件保留）</string>
+    <string name="git_bind_failed_not_repo">绑定失败：%1$s 不是有效的 Git 工作树，未绑定</string>
 </resources>

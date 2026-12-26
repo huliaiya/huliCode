@@ -119,4 +119,6 @@
     <string name="credential_email_label">Email (optional)</string>
     <string name="git_session_workspace_unavailable">Session workspace is unavailable</string>
     <string name="chat_delete_repo_stats">%1$d repository files · %2$s</string>
+    <string name="git_bind_switched">Bound repository %1$s (switched from %2$s; old repository files kept)</string>
+    <string name="git_bind_failed_not_repo">Binding failed: %1$s is not a valid Git work tree; not bound</string>
 </resources>

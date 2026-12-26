@@ -14,7 +14,9 @@ import javax.inject.Singleton
  * 检测方式：在包含 `git` 的命令执行前记录会话目录内已有的 `.git` 目录，执行后重新扫描，
  * 只把「新增」的 `.git` 所在目录绑定到当前会话——比解析 `git clone` 命令行更稳，能覆盖
  * `git init`、`git clone`、脚本封装等写法，也不会把工作区里原本就存在的其他仓库误绑过来。
- * 已经绑定了有效 git 仓库的会话不覆盖（避免抢用户手动选择）。
+ * 已经绑定了有效 git 仓库的会话不覆盖（避免抢用户手动选择），但会明确提示已创建新仓库、
+ * 当前仍绑定旧仓库、可在 Git 页切换。绑定前校验目标确为 git 工作树，失败不假绑定并回报原因。
+ * 空仓库（无提交且目录只有 .git）在已配置署名时自动写 README 并做初始提交。
  */
 @Singleton
 class SessionRepoAutoBinder @Inject constructor(
@@ -47,28 +49,87 @@ class SessionRepoAutoBinder @Inject constructor(
     suspend fun afterCommand(sessionId: String?, root: String, before: Set<String>) {
         if (sessionId.isNullOrBlank() || root.isBlank()) return
         val session = runCatching { sessionUseCase.getSessionById(sessionId) }.getOrNull() ?: return
-        val current = session.repoPath?.trimEnd('/')
-        if (!current.isNullOrBlank() && isGitWorkTree(current)) return
+        val current = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
         val added = snapshotRepos(root).filter { it !in before }
             .sortedBy { it.length }
             .firstOrNull { it != current } ?: return
         val withinSession = added.startsWith(root.trimEnd('/') + "/") || added == root.trimEnd('/')
         if (!withinSession) return
+        val currentValid = current != null && isGitWorkTree(current)
+        when (RepoAutoBindDecision.decide(current, currentValid, added)) {
+            RepoAutoBindDecision.Action.IGNORE -> return
+            RepoAutoBindDecision.Action.SWITCH_PROMPT -> {
+                val newName = added.substringAfterLast('/').ifBlank { added }
+                val oldName = current!!.substringAfterLast('/').ifBlank { current }
+                persistNote(sessionId, "已创建仓库 $newName，当前对话仍绑定 $oldName；如需切换请到 Git 页更换仓库")
+                FileLogger.i(TAG, "会话 $sessionId 已绑定 $current，新建仓库 $added 未自动覆盖")
+                return
+            }
+            RepoAutoBindDecision.Action.BIND -> Unit
+        }
+        if (!isGitWorkTree(added)) {
+            persistNote(sessionId, "仓库自动绑定失败：$added 不是有效的 Git 工作树，未绑定")
+            return
+        }
         val owned = added.contains("/.hulicode-session-repos/") || added.contains(".hulicode-session-repos/${sessionId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)}")
         runCatching {
+            ensureInitialCommit(added)
             sessionUseCase.updateRepoBinding(sessionId, added, ownedBySession = owned)
             val name = added.substringAfterLast('/').ifBlank { added }
+            persistNote(sessionId, "已绑定仓库 $name")
+            FileLogger.i(TAG, "AI 工具在会话 $sessionId 中新建仓库并自动绑定: $added")
+        }.onFailure {
+            FileLogger.w(TAG, "AI 新建仓库自动绑定失败: ${it.message}", it)
+            persistNote(sessionId, "仓库自动绑定失败：${it.message ?: "未知错误"}，未绑定")
+        }
+    }
+
+    private suspend fun persistNote(sessionId: String, content: String) {
+        runCatching {
             messagePersistenceUseCase.persist(
                 sessionId = sessionId,
                 role = MessageRole.TOOL,
-                content = "已绑定仓库 $name",
+                content = content,
                 toolName = REPO_BOUND_TOOL_NAME
             )
-            FileLogger.i(TAG, "AI 工具在会话 $sessionId 中新建仓库并自动绑定: $added")
-        }.onFailure { FileLogger.w(TAG, "AI 新建仓库自动绑定失败: ${it.message}", it) }
+        }.onFailure { FileLogger.w(TAG, "写入仓库绑定提示失败: ${it.message}", it) }
+    }
+
+    /** 空仓库初始化：无提交、目录只有 .git 且已配置署名时写 README 并初始提交；其余情况不动。 */
+    private suspend fun ensureInitialCommit(path: String) {
+        val hasCommit = runCatching {
+            commandEngine.runCommandSync("git rev-parse --verify HEAD", path, 10_000).trim().isNotBlank()
+        }.getOrDefault(false)
+        if (hasCommit) return
+        val entries = runCatching {
+            commandEngine.runCommandSync("ls -A ${shellQuote(path)}", path, 10_000)
+                .lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+        }.getOrDefault(emptyList())
+        if (entries.any { it != ".git" }) return
+        val identity = runCatching {
+            commandEngine.runCommandSync("git config user.name", path, 10_000).trim().isNotBlank() &&
+                commandEngine.runCommandSync("git config user.email", path, 10_000).trim().isNotBlank()
+        }.getOrDefault(false)
+        if (!identity) return
+        val name = path.substringAfterLast('/').ifBlank { "repo" }
+        commandEngine.runCommandSync(
+            "printf '# %s\n' ${shellQuote(name)} > README.md && git add README.md && git commit -m 'Initial commit'",
+            path, 30_000
+        )
     }
 
     private suspend fun isGitWorkTree(path: String): Boolean = runCatching {
         commandEngine.runCommandSync("git rev-parse --is-inside-work-tree", path, 10_000).trim() == "true"
     }.getOrElse { false }
+}
+
+/** 自动绑定决策（纯逻辑，供单测）：已绑有效仓库不覆盖、只提示切换；未绑/绑定失效则绑定新仓库。 */
+internal object RepoAutoBindDecision {
+    enum class Action { BIND, SWITCH_PROMPT, IGNORE }
+
+    fun decide(current: String?, currentValid: Boolean, added: String): Action = when {
+        added.isBlank() || added == current -> Action.IGNORE
+        !current.isNullOrBlank() && currentValid -> Action.SWITCH_PROMPT
+        else -> Action.BIND
+    }
 }

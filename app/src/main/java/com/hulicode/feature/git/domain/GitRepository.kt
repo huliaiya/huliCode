@@ -317,6 +317,29 @@ class GitRepository @Inject constructor(
             }
     }
 
+    /**
+     * 空仓库初始化：无提交、目录只有 `.git` 且已配置署名时写 README 并做初始提交。
+     * 已有文件/提交或未配置署名时不动（不擅自提交用户文件）。返回是否做了初始提交。
+     */
+    suspend fun ensureInitialCommit(path: String): Boolean {
+        val hasCommit = runGitRead(path, "rev-parse", "--verify", "HEAD").trim().isNotBlank()
+        if (hasCommit) return false
+        val entries = runCatching {
+            engine.runCommandSyncUnbounded("ls -A ${shellQuote(path)}", path).output
+                .lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+        }.getOrDefault(emptyList())
+        if (entries.any { it != ".git" }) return false
+        val identity = runGitRead(path, "config", "user.name").trim().isNotBlank() &&
+            runGitRead(path, "config", "user.email").trim().isNotBlank()
+        if (!identity) return false
+        val name = path.trimEnd('/').substringAfterLast('/').ifBlank { "repo" }
+        val result = engine.runCommandSyncUnbounded(
+            "printf '# %s\n' ${shellQuote(name)} > README.md && git add README.md && git commit -m 'Initial commit'",
+            path
+        )
+        return result.exitCode == 0
+    }
+
     /** 克隆远程仓库到当前工作区根目录（`git clone <url> .`）。据退出码判成败，失败抛 [GitCommandFailureException]。 */
     suspend fun cloneRepo(url: String): String =
         gitCheckedWithTimeout(600_000L, "clone", url.trim(), ".")
