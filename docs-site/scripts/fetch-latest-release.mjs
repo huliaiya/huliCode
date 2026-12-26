@@ -39,7 +39,12 @@ function render(release, lang) {
   const version = release.tag_name.replace(/^v/, '')
   const date = (release.published_at || '').slice(0, 10)
   const apks = (release.assets || []).filter((a) => a.name.endsWith('.apk'))
-  const body = (release.body || '').trim()
+  // 去掉 GitHub 自动生成的 Full Changelog 对比行，避免页面出现旧版本号，只留最新版。
+  const body = (release.body || '')
+    .split('\n')
+    .filter((l) => !/^\*\*Full Changelog\*\*/.test(l.trim()))
+    .join('\n')
+    .trim()
   const t = lang === 'zh'
     ? {
         title: '更新日志',

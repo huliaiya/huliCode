@@ -18,6 +18,4 @@ Pre-release · Published 2026-12-26
 
 - fix(notification): 后台对话完成/中断默认弹通知，点击直达会话 (04cdd9d1)
 
-**Full Changelog**: https://github.com/huliaiya/huliCode/compare/v1.22.2-rc.100...v1.22.2-rc.101
-
 Older versions: [GitHub Releases](https://github.com/huliaiya/huliCode/releases)
