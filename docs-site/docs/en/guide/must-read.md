@@ -10,7 +10,7 @@ HuliCode does not bundle models or lock you into a vendor. Configure your own AP
 
 - API keys, chat history, workspace files, plugins and backups stay on this device, or in the remote server/sync location you configure.
 - Messages, file contents and tool results you send to the AI are sent to your chosen model provider for processing.
-- Check where data goes before using push notifications, backups, the QQ/WeChat bridge, remote SSH or plugins.
+- Check where data goes before using push notifications, backups, the message bridge, remote SSH or plugins.
 - Logs, crash reports and backups may contain paths, conversations or credentials; inspect and redact them before sharing.
 
 ## 3. Permissions and AI execution

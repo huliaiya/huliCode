@@ -10,7 +10,7 @@
 - **1.13.0**：[会话目标](/guide/goal)、[GitHub 快速登录](/guide/git#凭据与署名)、[聊天中的任务折叠](/guide/chat#查看执行过程与改动)。
 - **1.14.0**：[插件](/guide/plugins)（预览）和[聊天右侧消息导航条](/guide/chat#右侧消息导航条)。
 - **1.22.2**：[深度思考设置与辅助判定](/guide/general#深度思考设置与防循环)（检测默认关闭）、[目标 Pro 模式](/guide/goal#pro-模式)、[工具管理](/guide/permissions)、[技能标签注入](/guide/skills#技能标签注入)、[Git 按会话绑定仓库与多平台凭证](/guide/git)、运行中发送默认排队。
-- **1.21.2 - 1.21.8**：[AI 群聊](/guide/group-chat)与 QQ/微信桥接群聊、群公告/群文件与指挥官监督、[软件控制技能](/guide/skills#内置软件控制技能)、[消息推送](/guide/push-notifications)，以及[网络代理](/guide/proxy#github-下载加速镜像)里的 GitHub 自动测速镜像。
+- **1.21.2 - 1.21.8**：[AI 群聊](/guide/group-chat)与消息桥接群聊、群公告/群文件与指挥官监督、[软件控制技能](/guide/skills#内置软件控制技能)、[消息推送](/guide/push-notifications)，以及[网络代理](/guide/proxy#github-下载加速镜像)里的 GitHub 自动测速镜像。
 :::
 
 ## 在项目里使用 AI
@@ -35,7 +35,7 @@
 ## 扩展 AI 可以做的事
 
 - [安装插件](/guide/plugins)（1.14.0 起，预览）或[连接 MCP 服务器](/guide/mcp)，为 AI 增加外部工具。
-- [配置 QQ / 微信桥接](/guide/im-bridge)，在 QQ 官方机器人或微信私聊里直接驱动 HuliCode 会话并收发文件。
+- [配置消息桥接](/guide/im-bridge)，在 QQ 官方机器人或微信私聊里直接驱动 HuliCode 会话并收发文件。
 - [使用 AI 群聊](/guide/group-chat)，让多个智能体在指挥官监督下协作、共享群公告和群文件。
 - [用技能复用工作流程](/guide/skills)，或[用子代理并行处理任务](/guide/subagent)（1.11.0 起）。
 - [保存记忆与项目规则](/guide/memory)。需要调整 AI 的系统指令时，使用[自定义提示词](/guide/custom-prompts)（从 1.12.0 起也支持添加新片段）。
