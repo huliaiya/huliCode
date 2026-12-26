@@ -9,6 +9,7 @@
 - **1.12.0**：[新手引导](/guide/quick-start)、[内置浏览器](/guide/browser)、[Git 克隆与储藏](/guide/git)、[Shizuku 工具](/guide/shizuku)、[存储管理](/guide/storage)，以及[新增提示词片段](/guide/custom-prompts)和调整 [AI 发文件大小上限](/guide/general)。
 - **1.13.0**：[会话目标](/guide/goal)、[GitHub 快速登录](/guide/git#凭据与署名)、[聊天中的任务折叠](/guide/chat#查看执行过程与改动)。
 - **1.14.0**：[插件](/guide/plugins)（预览）和[聊天右侧消息导航条](/guide/chat#右侧消息导航条)。
+- **1.22.2**：[深度思考设置与辅助判定](/guide/general#深度思考设置与防循环)（检测默认关闭）、[目标 Pro 模式](/guide/goal#pro-模式)、[工具管理](/guide/permissions)、[技能标签注入](/guide/skills#技能标签注入)、[Git 按会话绑定仓库与多平台凭证](/guide/git)、运行中发送默认排队。
 - **1.21.2 - 1.21.8**：[AI 群聊](/guide/group-chat)与 QQ/微信桥接群聊、群公告/群文件与指挥官监督、[软件控制技能](/guide/skills#内置软件控制技能)、[消息推送](/guide/push-notifications)，以及[网络代理](/guide/proxy#github-下载加速镜像)里的 GitHub 自动测速镜像。
 :::
 
