@@ -9,6 +9,8 @@ on:
       - 'docs-site/**'
       - '.github/workflows/docs-deploy.yml'
   workflow_dispatch:
+  release:
+    types: [published]
 
 permissions:
   contents: read
