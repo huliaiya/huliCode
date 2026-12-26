@@ -69,9 +69,11 @@ class StreamLoopDetectorTest {
     }
 
     @Test
-    fun repeatedSentenceThreeTimesIsDetectedAndTrimmed() {
+    fun repeatedSentenceSixTimesIsDetectedAndTrimmed() {
         val detector = StreamLoopDetector()
         val sentence = "我需要再次检查这个问题"
+        // 正常对话里同一句出现三五次不打断，六次才判定复读。
+        assertNoDetection(detector.onReasoningDelta("$sentence。$sentence。$sentence。"))
         val update = detector.onReasoningDelta("$sentence。$sentence。$sentence。")
         val detection = update.detection
         assertNotNull(detection)
@@ -85,7 +87,8 @@ class StreamLoopDetectorTest {
     @Test
     fun consecutiveSimilarChunksAreDetected() {
         val detector = StreamLoopDetector()
-        val chunk = "这是一个重复的增量内容"
+        val chunk = "这是一个重复的增量内容需要足够长才能参与连续相似判定"
+        assertNoDetection(detector.onReasoningDelta(chunk))
         assertNoDetection(detector.onReasoningDelta(chunk))
         val update = detector.onReasoningDelta(chunk)
         val detection = update.detection
@@ -95,10 +98,10 @@ class StreamLoopDetectorTest {
     }
 
     @Test
-    fun periodicPhraseFourTimesIsDetected() {
+    fun periodicPhraseEightTimesIsDetected() {
         val detector = StreamLoopDetector()
-        val phrase = "重复短语"
-        val update = detector.onTextDelta(phrase.repeat(4))
+        val phrase = "这是一个会周期性重复出现的长短语片段"
+        val update = detector.onTextDelta(phrase.repeat(8))
         val detection = update.detection
         assertNotNull(detection)
         assertEquals("periodic_phrase", detection!!.kind)
@@ -112,7 +115,7 @@ class StreamLoopDetectorTest {
         val sentence = "这一句只出现两次然后被窗口淘汰"
         assertNoDetection(detector.onReasoningDelta("$sentence。$sentence。"))
         val filler = buildString {
-            for (i in 0 until 260) {
+            for (i in 0 until 1400) {
                 append(('\u4e00' + (i % 1800)).toChar())
                 if (i % 20 == 19) append('，')
             }
@@ -138,7 +141,7 @@ class StreamLoopDetectorTest {
     fun cumulativeInputFeedsOnlyNewSuffix() {
         val detector = StreamLoopDetector()
         val sentence = "累计文本输入也应识别重复句子"
-        val full = "$sentence。$sentence。$sentence。"
+        val full = "$sentence。".repeat(6)
         var last: StreamLoopUpdate? = null
         // 以 5 字为步长追加累计文本，避免连续增量块相似规则先于句子重复规则触发。
         for (end in 5..full.length step 5) {
@@ -152,5 +155,36 @@ class StreamLoopDetectorTest {
         assertNotNull(detection)
         assertEquals("repeated_segment", detection!!.kind)
         assertTrue(detection.trimRawLength > 0)
+    }
+
+    @Test
+    fun normalDialogueWithCommonPhrasesIsNotFlagged() {
+        val detector = StreamLoopDetector()
+        val chunks = listOf(
+            "我需要检查这个文件，然后修改配置。检查完成后再运行测试，确认没有问题。",
+            "接下来我需要检查另一个模块，看看调用链是否正确，检查完再汇报结果。",
+            "我需要检查日志输出，确认构建状态。检查之后整理变更列表并说明验证范围。",
+            "最后我需要检查文档是否同步，检查完就可以提交并发布预览版本了。"
+        )
+        for (chunk in chunks) assertNoDetection(detector.onReasoningDelta(chunk))
+    }
+
+    @Test
+    fun cumulativeSnapshotResendIsNotFlagged() {
+        val detector = StreamLoopDetector()
+        val base = "先分析问题根源，再定位到流式处理代码，最后确认修复方案是否完整可靠。"
+        assertNoDetection(detector.onReasoningDelta(base))
+        // 上游把累计快照整段重发、随后在快照尾部追加新内容，都不应误判。
+        assertNoDetection(detector.onReasoningDelta(base))
+        assertNoDetection(detector.onReasoningDelta(base + "新增的分析内容继续推进。"))
+        assertNoDetection(detector.onReasoningDelta(base + "新增的分析内容继续推进。"))
+    }
+
+    @Test
+    fun repeatedIdentifiersAndPathsAreNotFlagged() {
+        val detector = StreamLoopDetector()
+        val text = "修改 StreamLoopDetector.kt 后检查 StreamLoopDetector.kt，" +
+            "再看 StreamLoopDetector.kt 的调用方，最后确认 StreamLoopDetector.kt 测试通过。"
+        assertNoDetection(detector.onReasoningDelta(text))
     }
 }

@@ -31,12 +31,14 @@ data class StreamLoopUpdate(
 /**
  * 流式早检测阈值。默认值写在 [StreamLoopConfig] 里，调用方可按场景覆盖。
  *
- * 规则与默认阈值：
- * 1. 滑动窗口最近 [windowChars]（200）字内，同一句/片段重复 [repeatSegmentCount]（3）次；
- * 2. 连续 2 个增量块归一化后相似度 >= [consecutiveSimilarity]（0.9）或完全相等
- *    （归一化后长度至少 [minSimilarChunkChars]（4）字，避免把逐字增量误判成循环）；
- * 3. 同一短语周期性出现 [phrasePeriodicCount]（4）次以上（短语长度 >= [phraseMinChars]（4），
- *    且相邻出现间隔接近，排除正常文本里的偶然重复）。
+ * 规则与默认阈值（宁可晚打断真复读，也不要误杀正常对话）：
+ * 1. 滑动窗口最近 [windowChars]（1200）字内，同一长句/片段（至少 [minSegmentChars] 字）
+ *    重复 [repeatSegmentCount]（6）次；
+ * 2. 连续 [consecutiveSimilarCount]（3）个较长增量块归一化后相似度 >= [consecutiveSimilarity]（0.96）；
+ * 3. 同一长短语周期性出现 [phrasePeriodicCount]（8）次以上（短语长度 >= [phraseMinChars]（16），
+ *    且相邻出现间隔接近；含数字/下划线/路径符号的标识符片段不参与）。
+ * 另外，部分上游会把思考以「累计快照」形式反复发送（每个增量包含此前全部内容），
+ * 检测前先把累计快照折算成真正的增量，避免把上游重发误判成模型复读。
  *
  * 误判保护：``` 代码块内、markdown 列表行（`- ` / `* ` / `+ ` / `1. ` / `1、`）、
  * 表格行（`|` 开头）、日志/时间戳行（`INFO`、`[12:34:56]`、`2026-01-01` 等）与编号行
@@ -46,14 +48,15 @@ data class StreamLoopUpdate(
  * 逐字符处理，无正则全文扫描。
  */
 data class StreamLoopConfig(
-    val windowChars: Int = 200,
-    val repeatSegmentCount: Int = 3,
-    val minSegmentChars: Int = 4,
+    val windowChars: Int = 1200,
+    val repeatSegmentCount: Int = 6,
+    val minSegmentChars: Int = 10,
     val maxClauseChars: Int = 160,
-    val consecutiveSimilarity: Double = 0.9,
-    val minSimilarChunkChars: Int = 4,
-    val phrasePeriodicCount: Int = 4,
-    val phraseMinChars: Int = 4,
+    val consecutiveSimilarity: Double = 0.96,
+    val minSimilarChunkChars: Int = 24,
+    val consecutiveSimilarCount: Int = 3,
+    val phrasePeriodicCount: Int = 8,
+    val phraseMinChars: Int = 16,
     val maxExcerptChars: Int = 160
 ) {
     init {
@@ -131,6 +134,10 @@ class StreamLoopDetector(
 
         // 连续增量块相似度
         private var lastDeltaNorm: String? = null
+        private var similarStreak = 0
+
+        // 上一原始增量：识别上游累计快照重发
+        private var lastRawDelta: String? = null
 
         private var pendingDetection: LoopDetection? = null
 
@@ -141,7 +148,22 @@ class StreamLoopDetector(
             return acceptDelta(delta)
         }
 
-        fun acceptDelta(delta: String): StreamLoopUpdate {
+        fun acceptDelta(rawDelta: String): StreamLoopUpdate {
+            // 累计快照去重：新增量以旧增量为前缀且更长时，只处理新增后缀；
+            // 与旧增量完全相同时视为上游重发，直接忽略（不计入原始长度与窗口）。
+            val previousRaw = lastRawDelta
+            if (previousRaw != null && previousRaw.length >= 32) {
+                if (rawDelta == previousRaw) return StreamLoopUpdate(novelInfo = false)
+                if (rawDelta.length > previousRaw.length && rawDelta.startsWith(previousRaw)) {
+                    lastRawDelta = rawDelta
+                    return acceptDeltaInternal(rawDelta.substring(previousRaw.length))
+                }
+            }
+            lastRawDelta = rawDelta
+            return acceptDeltaInternal(rawDelta)
+        }
+
+        private fun acceptDeltaInternal(delta: String): StreamLoopUpdate {
             pendingDetection = null
             val beforeWindow = windowText.toString()
             val rawBeforeDelta = rawLength
@@ -178,6 +200,8 @@ class StreamLoopDetector(
             phraseOccurrences.clear()
             phraseOrder.clear()
             lastDeltaNorm = null
+            similarStreak = 0
+            lastRawDelta = null
             pendingDetection = null
         }
 
@@ -277,6 +301,8 @@ class StreamLoopDetector(
             val phraseLen = config.phraseMinChars
             if (windowText.length < phraseLen) return
             val suffix = windowText.subSequence(windowText.length - phraseLen, windowText.length).toString()
+            // 文件路径、函数名、版本号等标识符天然重复，不按自然语言复读处理。
+            if (suffix.any { it.isDigit() || it == '_' || it == '/' || it == '.' || it == '`' }) return
             val hash = hashString(suffix)
             val deque = phraseOccurrences[hash] ?: return
             if (deque.size < config.phrasePeriodicCount) return
@@ -353,17 +379,27 @@ class StreamLoopDetector(
         private fun detectSimilarChunks(deltaNorm: String, rawBeforeDelta: Long): LoopDetection? {
             if (deltaNorm.isEmpty()) {
                 lastDeltaNorm = null
+                similarStreak = 0
                 return null
             }
             if (deltaNorm.length < config.minSimilarChunkChars) {
                 lastDeltaNorm = null
+                similarStreak = 0
                 return null
             }
             val previous = lastDeltaNorm
             lastDeltaNorm = deltaNorm
-            if (previous == null) return null
+            if (previous == null) {
+                similarStreak = 1
+                return null
+            }
             val similarity = if (previous == deltaNorm) 1.0 else bigramDice(previous, deltaNorm)
-            if (similarity < config.consecutiveSimilarity) return null
+            if (similarity < config.consecutiveSimilarity) {
+                similarStreak = 1
+                return null
+            }
+            similarStreak++
+            if (similarStreak < config.consecutiveSimilarCount) return null
             return LoopDetection(
                 channel = channel,
                 kind = KIND_CONSECUTIVE_SIMILAR,
