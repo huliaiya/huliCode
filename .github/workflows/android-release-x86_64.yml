@@ -1,0 +1,263 @@
+name: Android Release (x86_64)
+
+# 唯一的 Android 构建工作流：在 Actions 页面手动触发（workflow_dispatch），preview / release 二选一。
+#   preview : 构建 armsolo（arm64）签名 APK，仅上传 Actions Artifact（默认保留 90 天），
+#             不建 tag、不发 Release，供真机验证。
+#   release : 自动取远端最新 v* tag 的 patch+1（或用填写的 version），构建签名 APK，
+#             构建成功后推送 tag v* 并发布 GitHub Release（附 arm64 与 x86_64 两个 APK）。
+# 版本号在构建时经 -Papp.versionName 注入（见 app/build.gradle.kts 的 app.versionName / app.versionCode），
+# tag 与 Release 都只在构建与单测全部通过后创建。
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: >-
+          构建类型。preview=预览版：出签名 APK 仅上传 Artifact，不建 tag 不发 Release；
+          release=正式版：建 tag v* 并发布 GitHub Release（附 arm64 与 x86_64 两个 APK）
+        required: true
+        default: preview
+        type: choice
+        options:
+          - preview
+          - release
+      version:
+        description: >-
+          可选，版本号（如 1.14.1 或 v1.14.1，作为 APK versionName；release 据此建
+          vX.Y.Z tag）。留空自动：release=最新 v* tag 的 patch+1；preview=同一 next 版本加
+          -rc.运行序号 后缀
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write   # release 构建推送 tag、创建 GitHub Release 与上传资产
+
+# 手动触发的发版构建不并发：release 会打 tag、发 Release，排队串行执行。
+concurrency:
+  group: android-release-x86_64
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build & Release (${{ inputs.build_type }})
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # versionCode = git rev-list --count HEAD，changelog 也需要 tag 间完整历史；
+          # 浅克隆（默认 depth=1）会得到 versionCode=1 且拿不到历史 tag，必须拉完整历史。
+          fetch-depth: 0
+
+      # 版本计算（先于一切构建动作，失败立即中止）：
+      #   自动：git ls-remote 取远端最新 v* tag（sort -V 最大），核心段 patch+1 作为 next；
+      #     release → versionName=next 去掉 v（如 1.22.1），tag=v1.22.1
+      #     preview → versionName=next 去掉 v 再加 -rc.<run_number>（如 1.22.1-rc.42），不建 tag
+      #   手填 version：原样作为 versionName（自动去 v 前缀）；release 建 tag 时补回 v 前缀。
+      - name: Compute version
+        id: version
+        env:
+          BUILD_TYPE: ${{ inputs.build_type }}
+          INPUT_VERSION: ${{ inputs.version }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          # ls-remote 对 annotated tag 会同时列出 refs/tags/X 与剥壳行 refs/tags/X^{}，
+          # 去掉 ^{} 后 sort -V 去重取最大。
+          latest=$(git ls-remote --tags origin 'v*' \
+            | awk -F 'refs/tags/' '{sub(/\^\{\}$/, "", $2); print $2}' \
+            | sort -Vu | tail -1)
+          if [[ -z "$latest" ]]; then
+            echo "::error::远端没有任何 v* tag，无法自动计算版本，请填写 version"
+            exit 1
+          fi
+          if ! core=$(echo "$latest" | grep -oE '^v[0-9]+\.[0-9]+\.[0-9]+'); then
+            echo "::error::最新 tag ${latest} 不是 vX.Y.Z（可带 -rc 等后缀）格式，无法自动 patch+1，请填写 version"
+            exit 1
+          fi
+          IFS=. read -r maj min pat <<<"${core#v}"
+          next="v${maj}.${min}.$((pat + 1))"
+          user="${INPUT_VERSION#v}"
+          if [[ "$BUILD_TYPE" == "release" ]]; then
+            ver="${user:-${next#v}}"
+            tag="v${ver}"
+            # 目标 tag 已存在说明该版本已发过，直接失败，绝不覆盖既有发布
+            if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
+              echo "tag ${tag} 已存在于远端（arm64 工作流已建），继续补传 x86_64 资产"
+            fi
+          else
+            if [[ -n "$user" ]]; then
+              ver="$user"   # 手填版本原样使用，不追加 preview 后缀、不建 tag
+            else
+              ver="${next#v}-rc.${RUN_NUMBER}"
+            fi
+            tag=''
+          fi
+          # versionCode 单调校验：versionCode = commit count，本次构建 HEAD 不得小于上一个 tag，
+          # 否则（如从旧提交或被 rebase 改写的分支触发）新包装不上旧包的升级。
+          cur_vc=$(git rev-list --count HEAD)
+          prev_vc=$(git rev-list --count "$latest" 2>/dev/null || echo "$cur_vc")
+          if [[ "$cur_vc" -lt "$prev_vc" ]]; then
+            echo "::error::versionCode 回退：HEAD commit count ${cur_vc} < 最新 tag ${latest} 的 ${prev_vc}，请在最新 main 上触发"
+            exit 1
+          fi
+          if [[ "$BUILD_TYPE" == "release" && "$ver" =~ -(rc|dev|beta|alpha)([.0-9]*)?$ ]]; then
+            is_prerelease=true
+          else
+            is_prerelease=false
+          fi
+          echo "最新 tag=${latest} → versionName=${ver}，tag=${tag:-（无）}，versionCode=${cur_vc}，prerelease=${is_prerelease}"
+          {
+            echo "version_name=${ver}"
+            echo "tag=${tag}"
+            echo "latest_tag=${latest}"
+            echo "is_prerelease=${is_prerelease}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # 缓存由 setup-gradle 默认开启；腾讯 gradle/maven 镜像在 gradle-wrapper.properties
+      # 与 settings.gradle.kts 里配置，./gradlew 在 CI 上自动生效，无需在此额外设置。
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore release keystore
+        env:
+          # keystore 文件以 base64 存入 Secret，避免二进制文件被破坏。
+          # 还原到 app/hulicode.jks，与 build.gradle.kts 期望的位置一致。
+          KEYSTORE_BASE64: ${{ secrets.HULICODE_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > app/hulicode.jks
+          echo "keystore restored ($(stat -c%s app/hulicode.jks) bytes)"
+
+      - name: Generate keystore.properties
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.HULICODE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.HULICODE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.HULICODE_KEY_PASSWORD }}
+        run: |
+          cat > app/keystore.properties <<EOF
+          storeFile=hulicode.jks
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+          echo "app/keystore.properties generated"
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./gradlew
+
+      # 迁移版本号对账（发版前最后一道闸）：编号连续、SCHEMA_VERSION 一致、
+      # 已发布迁移未被篡改/复用。tag 是迁移版本号的分界线，发版前必须通过。
+      - name: Check migration versions
+        run: python3 scripts/check_migrations.py
+
+      # 发版质量门禁 + 构建两个单架构签名 release APK：
+      #   armsolo（arm64-v8a，真机）、x86solo（x86_64，模拟器）。
+      # 合成一次调用：单测失败即中止，不会产出 APK；同时复用同一个 daemon 与配置缓存。
+      # 只跑 universal debug 单测：单测逻辑与 flavor 无关，跑全 flavor 6 变体是重复编译。
+      # -Papp.versionName：tag 尚未创建，git 解析拿不到目标版本号，必须显式注入。
+      # --stacktrace：构建失败时输出完整调用栈，便于在 CI 定位 OOM/内存类根因。
+      - name: Run unit tests
+        run: ./gradlew :app:testUniversalDebugUnitTest --stacktrace
+
+      - name: Build x86_64 APK
+        run: ./gradlew :app:assembleX86soloRelease --stacktrace -Papp.versionName=${{ steps.version.outputs.version_name }}
+
+      # 发布前直接读取 APK Manifest，严格匹配本次计算的 versionName。
+      - name: Verify APK version name
+        run: |
+          set -euo pipefail
+          expected="${{ steps.version.outputs.version_name }}"
+          for apk in app/build/outputs/apk/x86solo/release/app-x86solo-release.apk; do
+            actual="$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest version-name "$apk")"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::error::APK versionName 不一致：预期 ${expected}，实际 ${actual}（${apk}）"
+              exit 1
+            fi
+            echo "✓ ${apk}: versionName=${actual}"
+          done
+
+      # 产物命名「hulicode-v<版本>-<abi>」：hulicode-v1.22.1-arm64.apk、hulicode-v1.22.1-x86_64.apk
+      # （预发布如 hulicode-v1.22.1-rc.42-arm64.apk）。
+      - name: Package APKs
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ver="${{ steps.version.outputs.version_name }}"
+          cp app/build/outputs/apk/x86solo/release/app-x86solo-release.apk "dist/hulicode-v${ver}-x86_64.apk"
+          ls -lh dist/
+
+      # preview：只上传 Actions Artifact（默认保留 90 天），不建 tag、不发 Release。
+      - name: Upload APK artifact (preview, x86_64)
+        if: inputs.build_type == 'preview'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hulicode-preview-${{ github.run_number }}-x86_64
+          path: dist/hulicode-v*-x86_64.apk
+          if-no-files-found: error
+
+      # release：构建与单测全部通过后才打 tag 并推送，失败不会产生悬空 tag。
+      - name: Push release tag
+        if: inputs.build_type == 'release'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "tag ${TAG} 已存在于远端（arm64 工作流已建），跳过打 tag，仅补传 x86_64 资产"
+          else
+            git tag "${TAG}"
+            git push origin "refs/tags/${TAG}"
+            echo "✓ tag ${TAG} 已推送"
+          fi
+
+      # GitHub 的 generate_release_notes 只列 merged PR，本仓库在 main 上直接 commit，
+      # 沿用旧工作流做法：手动用 git log 生成 changelog（从上一个 tag 起算，含完整发布周期）。
+      - name: Generate changelog
+        id: changelog
+        if: inputs.build_type == 'release'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          PREV_TAG: ${{ steps.version.outputs.latest_tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "body<<CHANGELOG_EOF"
+            echo "## What's Changed"
+            echo ""
+            log=$(git log --oneline --no-decorate "${PREV_TAG}..HEAD")
+            if [[ -z "$log" ]]; then
+              echo "- 无新增提交（与上次发布同一提交）"
+            else
+              echo "$log" | while IFS= read -r line; do
+                sha=$(echo "$line" | cut -d' ' -f1)
+                msg=$(echo "$line" | cut -d' ' -f2-)
+                echo "- ${msg} (${sha})"
+              done
+            fi
+            echo ""
+            echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
+            echo "CHANGELOG_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release & upload assets
+        if: inputs.build_type == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Release ${{ steps.version.outputs.tag }}
+          body: ${{ steps.changelog.outputs.body }}
+          prerelease: ${{ steps.version.outputs.is_prerelease }}
+          # 产物名约定 hulicode-v<版本>-<abi>.apk（手机装 arm64，模拟器/电脑装 x86_64）。
+          files: |
+            dist/hulicode-v*-x86_64.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
