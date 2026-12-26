@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class GroupAgentStreamingState(
+    val groupId: String = "",
     val agentId: String,
     val name: String,
     val avatar: String,
@@ -69,6 +70,8 @@ class GroupChatViewModel @Inject constructor(
 
     val busy: StateFlow<Boolean> = runManager.busy
     val queuedCount: StateFlow<Int> = runManager.queuedCount
+    val busyGroups: StateFlow<Set<String>> = runManager.busyGroups
+    val queuedByGroup: StateFlow<Map<String, Int>> = runManager.queuedByGroup
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -96,13 +99,17 @@ class GroupChatViewModel @Inject constructor(
         }
     }
 
+    private val drafts = mutableMapOf<String, String>()
+
     fun selectGroup(id: String?) {
+        _selectedGroupId.value?.let { drafts[it] = _inputText.value }
         _selectedGroupId.value = id
-        if (id == null) _inputText.value = ""
+        _inputText.value = id?.let { drafts[it].orEmpty() }.orEmpty()
     }
 
     fun updateInput(text: String) {
         _inputText.value = text
+        _selectedGroupId.value?.let { drafts[it] = text }
     }
 
     fun appendMention(name: String) {
@@ -162,6 +169,10 @@ class GroupChatViewModel @Inject constructor(
 
     fun saveSettings(settings: GroupChatSettings) {
         viewModelScope.launch { repository.saveSettings(settings) }
+    }
+
+    fun updateSettings(transform: (GroupChatSettings) -> GroupChatSettings) {
+        viewModelScope.launch { repository.updateSettings(transform) }
     }
 
     fun saveUserProfile(profile: GroupChatUserProfile, onSaved: (GroupChatUserProfile) -> Unit = {}) {
@@ -231,6 +242,7 @@ class GroupChatViewModel @Inject constructor(
     }
 
     fun deleteGroup(id: String) {
+        runManager.stop(id)
         viewModelScope.launch {
             repository.deleteGroup(id)
             if (_selectedGroupId.value == id) _selectedGroupId.value = null
@@ -238,10 +250,7 @@ class GroupChatViewModel @Inject constructor(
     }
 
     fun updateGroupAnnouncement(groupId: String, announcement: String, onDone: () -> Unit = {}) {
-        if (busy.value) {
-            _message.value = context.getString(R.string.group_chat_busy)
-            return
-        }
+        // 公告进同一队列，忙碌时排队处理，不拒绝。
         runManager.updateAnnouncement(groupId, announcement, onDone)
     }
 
@@ -304,6 +313,7 @@ class GroupChatViewModel @Inject constructor(
             return
         }
         _inputText.value = ""
+        drafts.remove(group.id)
         runManager.sendUserMessage(
             groupId = group.id,
             text = text,
@@ -313,7 +323,8 @@ class GroupChatViewModel @Inject constructor(
     }
 
     fun stop() {
-        runManager.stop()
+        val groupId = _selectedGroupId.value
+        if (groupId != null) runManager.stop(groupId) else runManager.stop()
     }
 
     private companion object {

@@ -120,12 +120,17 @@ data class GroupChatSettings(
     /** 消息气泡显示头像与昵称。 */
     val showAvatarNickname: Boolean = true
 ) {
-    fun normalized(): GroupChatSettings = copy(
-        defaultProviderId = defaultProviderId?.trim()?.takeIf { it.isNotEmpty() },
-        defaultModel = defaultModel?.trim()?.takeIf { it.isNotEmpty() },
+    fun normalized(): GroupChatSettings {
+        val provider = defaultProviderId?.trim()?.takeIf { it.isNotEmpty() }
+        val model = defaultModel?.trim()?.takeIf { it.isNotEmpty() }
+        val paired = provider != null && model != null
+        return copy(
+        defaultProviderId = if (paired) provider else null,
+        defaultModel = if (paired) model else null,
         maxRounds = maxRounds.coerceIn(1, 20),
         maxConcurrent = maxConcurrent.coerceIn(1, 8)
-    )
+        )
+    }
 }
 
 /** 智能体实际模型：单独设置优先，未单独设跟随群聊默认模型，再未设跟随全局默认（null）。 */

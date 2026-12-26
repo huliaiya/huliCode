@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -93,8 +94,8 @@ internal fun GroupChatScreen(
 ) {
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val selectedGroupId by viewModel.selectedGroupId.collectAsStateWithLifecycle()
-    val busy by viewModel.busy.collectAsStateWithLifecycle()
-    val queuedCount by viewModel.queuedCount.collectAsStateWithLifecycle()
+    val busyGroups by viewModel.busyGroups.collectAsStateWithLifecycle()
+    val queuedByGroup by viewModel.queuedByGroup.collectAsStateWithLifecycle()
     val streaming by viewModel.streaming.collectAsStateWithLifecycle()
     val inputText by viewModel.inputText.collectAsStateWithLifecycle()
     val skills by viewModel.skills.collectAsStateWithLifecycle()
@@ -203,9 +204,9 @@ internal fun GroupChatScreen(
                 GroupChatConversation(
                     group = group,
                     snapshot = snapshot,
-                    streaming = streaming.values.toList(),
-                    busy = busy,
-                    queuedCount = queuedCount,
+                    streaming = streaming.values.filter { it.groupId == group.id },
+                    busy = group.id in busyGroups,
+                    queuedCount = queuedByGroup[group.id] ?: 0,
                     inputText = inputText,
                     onInputChange = viewModel::updateInput,
                     onMention = viewModel::appendMention,
@@ -239,12 +240,8 @@ internal fun GroupChatScreen(
                 showAgentEditor = true
             },
             onMembersChanged = { updated ->
-                if (snapshot.groups.any { it.id == updated.id } &&
-                    updated.name.isNotBlank() &&
-                    updated.memberIds.isNotEmpty()
-                ) {
-                    viewModel.saveGroup(updated) {}
-                }
+                // 只改草稿，点保存才落盘；取消编辑不生效。
+                editingGroup = updated
             }
         )
     }
@@ -312,6 +309,7 @@ internal fun GroupChatScreen(
             GroupChatMenuSheet(
                 group = group,
                 agents = snapshot.agents,
+                busyAgentIds = streaming.values.filter { it.groupId == group.id }.map { it.agentId }.toSet(),
                 onOpenSettings = {
                     showGroupMenuSheet = false
                     editingGroup = group
@@ -598,12 +596,18 @@ private fun GroupChatConversation(
 ) {
     val messages = snapshot.messages[group.id].orEmpty()
     val members = group.memberIds.mapNotNull { id -> snapshot.agents.firstOrNull { it.id == id } }
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (messages.size + streaming.size - 1).coerceAtLeast(0)
+    )
     val markdownCache = remember(group.id) { MarkdownRenderCache() }
     val totalCount = messages.size + streaming.size
     val streamingChars = streaming.sumOf { it.content.length }
     LaunchedEffect(group.id, totalCount, streamingChars) {
-        if (totalCount > 0) listState.scrollToItem(totalCount - 1)
+        if (totalCount > 0) {
+            val nearBottom = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+                ?.let { it >= totalCount - 3 } ?: true
+            if (nearBottom) listState.scrollToItem(totalCount - 1)
+        }
     }
 
     Column(
@@ -623,7 +627,7 @@ private fun GroupChatConversation(
                 val busyMember = streaming.any { it.agentId == member.id }
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.width(52.dp)
+                    modifier = Modifier.width(52.dp).clickable { if (member.enabled) onMention(member.name) }
                 ) {
                     Box {
                         GroupAvatar(member.avatar, member.colorArgb, size = 40.dp, imagePath = member.avatarImagePath)
@@ -684,7 +688,8 @@ private fun GroupChatConversation(
                         message = message,
                         group = group,
                         userProfile = snapshot.userProfile,
-                        markdownCache = markdownCache
+                        markdownCache = markdownCache,
+                        showAvatarNickname = snapshot.settings.showAvatarNickname
                     )
                 }
                 items(streaming, key = { "streaming:${it.agentId}" }) { state ->
@@ -732,7 +737,8 @@ private fun GroupChatMessageRow(
     message: GroupChatMessage,
     group: GroupChat,
     userProfile: GroupChatUserProfile,
-    markdownCache: MarkdownRenderCache
+    markdownCache: MarkdownRenderCache,
+    showAvatarNickname: Boolean = true
 ) {
     when (message.role) {
         GroupMessageRole.SYSTEM -> {
@@ -760,12 +766,14 @@ private fun GroupChatMessageRow(
                     horizontalAlignment = Alignment.End,
                     modifier = Modifier.weight(1f, fill = false).widthIn(max = 300.dp)
                 ) {
-                    Text(
-                        text = displayName,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.padding(top = 2.dp))
+                    if (showAvatarNickname) {
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.padding(top = 2.dp))
+                    }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.primaryContainer
@@ -778,7 +786,7 @@ private fun GroupChatMessageRow(
                         )
                     }
                 }
-                if (isLocalUser) {
+                if (isLocalUser && showAvatarNickname) {
                     Spacer(Modifier.width(Spacing.sm))
                     GroupAvatar(
                         avatar = userProfile.avatar,
@@ -794,15 +802,17 @@ private fun GroupChatMessageRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top
             ) {
-                GroupAvatar(
-                    avatar = message.senderAvatar,
-                    colorArgb = message.senderColorArgb,
-                    size = 32.dp,
-                    imagePath = message.senderAvatarImagePath
-                )
-                Spacer(Modifier.width(Spacing.sm))
+                if (showAvatarNickname) {
+                    GroupAvatar(
+                        avatar = message.senderAvatar,
+                        colorArgb = message.senderColorArgb,
+                        size = 32.dp,
+                        imagePath = message.senderAvatarImagePath
+                    )
+                    Spacer(Modifier.width(Spacing.sm))
+                }
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (showAvatarNickname) Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = message.senderName,
                             style = MaterialTheme.typography.labelMedium,

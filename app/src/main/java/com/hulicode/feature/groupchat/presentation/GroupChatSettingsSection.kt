@@ -1,5 +1,6 @@
 package com.hulicode.feature.groupchat.presentation
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -114,17 +115,17 @@ internal fun GroupChatSettingsSection(
                     ReplyModeChip(
                         label = stringResource(R.string.group_chat_reply_mode_commander),
                         selected = settings.replyMode == GroupReplyMode.COMMANDER,
-                        onClick = { viewModel.saveSettings(settings.copy(replyMode = GroupReplyMode.COMMANDER)) }
+                        onClick = { viewModel.updateSettings { it.copy(replyMode = GroupReplyMode.COMMANDER) } }
                     )
                     ReplyModeChip(
                         label = stringResource(R.string.group_chat_reply_mode_free),
                         selected = settings.replyMode == GroupReplyMode.FREE,
-                        onClick = { viewModel.saveSettings(settings.copy(replyMode = GroupReplyMode.FREE)) }
+                        onClick = { viewModel.updateSettings { it.copy(replyMode = GroupReplyMode.FREE) } }
                     )
                     ReplyModeChip(
                         label = stringResource(R.string.group_chat_reply_mode_mention),
                         selected = settings.replyMode == GroupReplyMode.MENTION_ONLY,
-                        onClick = { viewModel.saveSettings(settings.copy(replyMode = GroupReplyMode.MENTION_ONLY)) }
+                        onClick = { viewModel.updateSettings { it.copy(replyMode = GroupReplyMode.MENTION_ONLY) } }
                     )
                 }
                 Text(
@@ -141,10 +142,10 @@ internal fun GroupChatSettingsSection(
                 trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
-                            onClick = { viewModel.saveSettings(settings.copy(maxRounds = settings.maxRounds - 1)) },
+                            onClick = { viewModel.updateSettings { it.copy(maxRounds = it.maxRounds - 1) } },
                             enabled = settings.maxRounds > 1
                         ) {
-                            Icon(FeatherIcons.Minus, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(FeatherIcons.Minus, contentDescription = stringResource(R.string.group_chat_settings_max_rounds), modifier = Modifier.size(18.dp))
                         }
                         Text(
                             text = settings.maxRounds.toString(),
@@ -152,10 +153,10 @@ internal fun GroupChatSettingsSection(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         IconButton(
-                            onClick = { viewModel.saveSettings(settings.copy(maxRounds = settings.maxRounds + 1)) },
+                            onClick = { viewModel.updateSettings { it.copy(maxRounds = it.maxRounds + 1) } },
                             enabled = settings.maxRounds < 20
                         ) {
-                            Icon(FeatherIcons.Plus, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(FeatherIcons.Plus, contentDescription = stringResource(R.string.group_chat_settings_max_rounds), modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -167,7 +168,7 @@ internal fun GroupChatSettingsSection(
                 trailing = {
                     AppSwitch(
                         checked = settings.showAvatarNickname,
-                        onCheckedChange = { viewModel.saveSettings(settings.copy(showAvatarNickname = it)) }
+                        onCheckedChange = { checked -> viewModel.updateSettings { it.copy(showAvatarNickname = checked) } }
                     )
                 }
             )
@@ -191,6 +192,7 @@ internal fun GroupChatSettingsSection(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clickable { agentToEdit = agent; showAgentEditor = true }
                         .padding(horizontal = Spacing.lg, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -257,11 +259,11 @@ internal fun GroupChatSettingsSection(
             currentProviderId = settings.defaultProviderId.orEmpty(),
             currentModel = settings.defaultModel.orEmpty(),
             onSelect = { providerId, model ->
-                viewModel.saveSettings(settings.copy(defaultProviderId = providerId, defaultModel = model))
+                viewModel.updateSettings { it.copy(defaultProviderId = providerId, defaultModel = model) }
                 showDefaultModelSheet = false
             },
             onClear = {
-                viewModel.saveSettings(settings.copy(defaultProviderId = null, defaultModel = null))
+                viewModel.updateSettings { it.copy(defaultProviderId = null, defaultModel = null) }
                 showDefaultModelSheet = false
             },
             onDismiss = { showDefaultModelSheet = false }

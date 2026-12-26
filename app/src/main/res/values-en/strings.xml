@@ -3205,6 +3205,7 @@
     <string name="group_chat_members">Members</string>
     <string name="group_chat_select_commander">Select commander</string>
     <string name="group_chat_no_members">Select at least one member</string>
+    <string name="group_chat_member_disabled_notice">%1$s is disabled and will not reply; enable in AI group chat settings</string>
     <string name="group_chat_new_agent">New Agent</string>
     <string name="group_chat_edit_agent">Edit Agent</string>
     <string name="group_chat_agent_avatar">Avatar (emoji; blank uses app icon)</string>

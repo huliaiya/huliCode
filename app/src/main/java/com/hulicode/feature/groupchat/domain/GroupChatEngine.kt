@@ -103,7 +103,15 @@ class GroupChatEngine @Inject constructor(
                             output.send(GroupAgentRunEvent.Delta(lastContent, lastReasoning))
                         }
                         is AgentEvent.AssistantText -> {
-                            if (event.content.isNotBlank()) lastContent = event.content
+                            if (event.content.isNotBlank()) {
+                                // 多段工具循环：新段不是已有内容的延续时拼接，避免前段结论丢失。
+                                lastContent = when {
+                                    lastContent.isBlank() -> event.content
+                                    event.content.startsWith(lastContent) -> event.content
+                                    lastContent.contains(event.content) -> lastContent
+                                    else -> lastContent.trimEnd() + "\n\n" + event.content
+                                }
+                            }
                             if (event.reasoning.isNotBlank()) lastReasoning = event.reasoning
                             output.send(GroupAgentRunEvent.Delta(lastContent, lastReasoning))
                         }
@@ -196,16 +204,25 @@ class GroupChatEngine @Inject constructor(
     }
 
     private fun buildUserRequest(messages: List<GroupChatMessage>, task: String): String {
-        val transcript = messages.takeLast(MAX_TRANSCRIPT_MESSAGES).joinToString("\n") { message ->
-            val who = when (message.role) {
-                GroupMessageRole.USER -> "用户"
-                GroupMessageRole.AGENT -> message.senderName.ifBlank { "智能体" }
-                GroupMessageRole.SYSTEM -> "系统"
+        val lines = messages.filter { it.role != GroupMessageRole.SYSTEM }
+            .takeLast(MAX_TRANSCRIPT_MESSAGES)
+            .map { message ->
+                val who = when (message.role) {
+                    GroupMessageRole.USER -> message.senderName.ifBlank { "用户" }
+                    GroupMessageRole.AGENT -> message.senderName.ifBlank { "智能体" }
+                    GroupMessageRole.SYSTEM -> "系统"
+                }
+                "[$who] ${message.content.take(4000)}"
             }
-            "[$who] ${message.content}"
-        }.let { raw ->
-            if (raw.length > MAX_TRANSCRIPT_CHARS) raw.takeLast(MAX_TRANSCRIPT_CHARS) else raw
+        val kept = mutableListOf<String>()
+        var budget = MAX_TRANSCRIPT_CHARS
+        for (line in lines.asReversed()) {
+            if (line.length > budget && kept.isNotEmpty()) break
+            kept += line.take(budget.coerceAtLeast(0))
+            budget -= line.length + 1
+            if (budget <= 0) break
         }
+        val transcript = kept.asReversed().joinToString("\n")
         return if (transcript.isBlank()) {
             task
         } else {

@@ -24,7 +24,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -56,23 +59,51 @@ class GroupChatRunManager @Inject constructor(
     private val _queuedCount = MutableStateFlow(0)
     val queuedCount: StateFlow<Int> = _queuedCount.asStateFlow()
 
+    private val _busyGroups = MutableStateFlow<Set<String>>(emptySet())
+    val busyGroups: StateFlow<Set<String>> = _busyGroups.asStateFlow()
+
+    private val _queuedByGroup = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val queuedByGroup: StateFlow<Map<String, Int>> = _queuedByGroup.asStateFlow()
+
+    private sealed interface PendingTask { val groupId: String }
     private data class PendingMessage(
-        val groupId: String,
+        override val groupId: String,
         val text: String,
         val senderName: String,
         val senderId: String?
-    )
+    ) : PendingTask
+    private data class PendingAnnouncement(
+        override val groupId: String,
+        val announcement: String,
+        val onDone: () -> Unit
+    ) : PendingTask
 
     private val queueLock = Any()
-    private val pendingQueue = ArrayDeque<PendingMessage>()
+    private val pendingQueues = mutableMapOf<String, ArrayDeque<PendingTask>>()
+    private val groupJobs = mutableMapOf<String, Job>()
+
+    private fun refreshQueueCountsLocked() {
+        _queuedByGroup.value = pendingQueues.mapValues { (_, q) -> (q.size).coerceAtLeast(0) }
+            .filterValues { it > 0 }
+        _queuedCount.value = _queuedByGroup.value.values.sum()
+        _busyGroups.value = groupJobs.filterValues { it.isActive }.keys.toSet()
+        _busy.value = _busyGroups.value.isNotEmpty()
+    }
+
+    private fun enqueueLocked(task: PendingTask) {
+        val queue = pendingQueues.getOrPut(task.groupId) { ArrayDeque() }
+        queue.addLast(task)
+        val existing = groupJobs[task.groupId]
+        if (existing?.isActive != true) {
+            groupJobs[task.groupId] = scope.launch { drainQueue(task.groupId) }
+        }
+        // 排队数不含正在处理的一条：队列里首条即待处理，展示时减一由 UI 语义决定，这里报待处理总数-运行中
+        refreshQueueCountsLocked()
+    }
 
     /** 运行期错误提示；界面不在时暂存，界面回来后由 ViewModel 转为 Toast 并清除。 */
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
-
-    /** 当前运行任务（顺序处理排队消息）；[stop] 据此取消并清空排队。 */
-    @Volatile
-    private var activeJob: Job? = null
 
     fun clearMessage() {
         _message.value = null
@@ -85,66 +116,92 @@ class GroupChatRunManager @Inject constructor(
      */
     fun sendUserMessage(groupId: String, text: String, senderName: String, senderId: String?) {
         synchronized(queueLock) {
-            pendingQueue.addLast(PendingMessage(groupId, text, senderName, senderId))
-            _queuedCount.value = (pendingQueue.size - 1).coerceAtLeast(0)
-            if (activeJob?.isActive == true) return
-            activeJob = scope.launch { drainQueue() }
+            enqueueLocked(PendingMessage(groupId, text, senderName, senderId))
         }
     }
 
-    private suspend fun drainQueue() {
-        while (true) {
-            val next = synchronized(queueLock) {
-                val head = pendingQueue.firstOrNull()
-                if (head != null) {
-                    pendingQueue.removeFirst()
-                    _queuedCount.value = pendingQueue.size
+    private suspend fun drainQueue(groupId: String) {
+        try {
+            while (true) {
+                val next = synchronized(queueLock) {
+                    val queue = pendingQueues[groupId]
+                    val head = queue?.firstOrNull()
+                    if (head != null) queue.removeFirst()
+                    refreshQueueCountsLocked()
+                    head
+                } ?: break
+                when (next) {
+                    is PendingMessage -> runTurn(groupId) {
+                        coordinator.processUserMessage(
+                            groupId = next.groupId,
+                            text = next.text,
+                            senderName = next.senderName,
+                            senderId = next.senderId,
+                            onStreaming = { a, c, r, act -> updateStreaming(groupId, a, c, r, act) },
+                            onStreamingEnd = ::endStreaming
+                        )
+                    }
+                    is PendingAnnouncement -> runTurn(groupId) {
+                        coordinator.updateAnnouncement(
+                            groupId = next.groupId,
+                            announcement = next.announcement,
+                            onStreaming = { a, c, r, act -> updateStreaming(groupId, a, c, r, act) },
+                            onStreamingEnd = ::endStreaming
+                        )
+                        next.onDone()
+                    }
                 }
-                if (head == null) activeJob = null
-                head
-            } ?: return
-            runTurn {
-                coordinator.processUserMessage(
-                    groupId = next.groupId,
-                    text = next.text,
-                    senderName = next.senderName,
-                    senderId = next.senderId,
-                    onStreaming = ::updateStreaming,
-                    onStreamingEnd = ::endStreaming
-                )
+            }
+        } finally {
+            val self = currentCoroutineContext()[Job]
+            synchronized(queueLock) {
+                // 仅当登记的仍是自己时才收尾；stop 后新发送已登记新 job 时不要误杀/重复 drain。
+                if (groupJobs[groupId] == self) {
+                    val queue = pendingQueues[groupId]
+                    if (!queue.isNullOrEmpty()) {
+                        groupJobs[groupId] = scope.launch { drainQueue(groupId) }
+                    } else {
+                        groupJobs.remove(groupId)
+                    }
+                }
+                refreshQueueCountsLocked()
             }
         }
     }
 
-    /** 发布/清空群公告并让成员依次确认；[onDone] 在成功完成后回调（用于关闭编辑弹层）。 */
+    /** 发布/清空群公告：进同一队列顺序处理，忙碌不拒绝。 */
     fun updateAnnouncement(groupId: String, announcement: String, onDone: () -> Unit = {}) {
-        activeJob = scope.launch {
-            runTurn {
-                coordinator.updateAnnouncement(
-                    groupId = groupId,
-                    announcement = announcement,
-                    onStreaming = ::updateStreaming,
-                    onStreamingEnd = ::endStreaming
-                )
-                onDone()
-            }
-            drainQueue()
+        synchronized(queueLock) {
+            enqueueLocked(PendingAnnouncement(groupId, announcement, onDone))
         }
     }
 
-    /** 停止当前轮并清空排队消息，避免停下后排队消息又自动跑起来。 */
-    fun stop() {
-        synchronized(queueLock) {
-            pendingQueue.clear()
-            _queuedCount.value = 0
+    /** 停止指定群当前轮并清空其排队；不传则停全部。 */
+    fun stop(groupId: String? = null) {
+        val jobs = synchronized(queueLock) {
+            if (groupId == null) {
+                pendingQueues.clear()
+                groupJobs.values.toList().also { groupJobs.clear() }
+            } else {
+                pendingQueues.remove(groupId)
+                listOfNotNull(groupJobs.remove(groupId))
+            }.also { refreshQueueCountsLocked() }
         }
-        activeJob?.cancel()
+        jobs.forEach { it.cancel() }
+        if (groupId != null) {
+            _streaming.update { current -> current.filterValues { it.groupId != groupId } }
+        } else {
+            _streaming.value = emptyMap()
+        }
     }
 
     /** 进群自我介绍：占位消息先行，模型生成回填；应用级 scope 上执行，离开界面不中断。 */
+    private val joinIntroMutex = Mutex()
+
     fun generateJoinIntro(group: GroupChat, agent: GroupAgentProfile) {
         if (!agent.enabled) return
         scope.launch {
+          joinIntroMutex.withLock {
             // 一次性占位：模型生成期间 UI 先显示正在介绍，避免进群后长时间无消息。
             val placeholder = GroupChatMessage(
                 id = UUID.randomUUID().toString(),
@@ -162,12 +219,13 @@ class GroupChatRunManager @Inject constructor(
             val content = generateJoinIntroContent(group, agent)
                 ?: buildFallbackJoinIntro(group, agent)
             repository.updateMessageContent(placeholder.id, content)
+          }
         }
     }
 
     /** 运行期状态编排：busy 互斥、流式状态收集、异常转提示；成功路径不打扰用户。 */
-    private suspend fun runTurn(block: suspend () -> Unit) {
-        _busy.value = true
+    private suspend fun runTurn(groupId: String, block: suspend () -> Unit) {
+        synchronized(queueLock) { refreshQueueCountsLocked() }
         try {
             block()
         } catch (e: CancellationException) {
@@ -175,20 +233,21 @@ class GroupChatRunManager @Inject constructor(
         } catch (e: Exception) {
             _message.value = e.message ?: context.getString(R.string.group_chat_send_failed)
         } finally {
-            _streaming.value = emptyMap()
-            // 还有排队消息时保持 busy，避免轮次之间闪烁空闲。
-            _busy.value = synchronized(queueLock) { pendingQueue.isNotEmpty() }
+            _streaming.update { current -> current.filterValues { it.groupId != groupId } }
+            synchronized(queueLock) { refreshQueueCountsLocked() }
         }
     }
 
     private fun updateStreaming(
+        groupId: String,
         agent: GroupAgentProfile,
         content: String,
         reasoning: String,
         activity: String?
     ) {
         _streaming.update { current ->
-            current + (agent.id to GroupAgentStreamingState(
+            current + ("$groupId:${agent.id}" to GroupAgentStreamingState(
+                groupId = groupId,
                 agentId = agent.id,
                 name = agent.name,
                 avatar = agent.avatar,
@@ -202,7 +261,7 @@ class GroupChatRunManager @Inject constructor(
     }
 
     private fun endStreaming(agentId: String) {
-        _streaming.update { it - agentId }
+        _streaming.update { current -> current.filterValues { it.agentId != agentId } }
     }
 
     /** 用该智能体配置的模型生成进群自我介绍；失败或超时回退固定模板，不阻塞群聊操作。 */
@@ -214,7 +273,7 @@ class GroupChatRunManager @Inject constructor(
             appendLine("必须包含以下事实要点，但不要生硬照抄：$plainPrompt")
             append("只输出介绍正文，不要加引号或前缀。")
         }
-        return runCatching {
+        return try {
             withTimeoutOrNull(JOIN_INTRO_TIMEOUT_MS) {
                 val events = engine.runAgent(
                     group = group,
@@ -235,7 +294,11 @@ class GroupChatRunManager @Inject constructor(
                 }
                 if (failed) null else content.trim().takeIf { it.isNotEmpty() }?.take(MAX_JOIN_INTRO_CHARS)
             }
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
     }
 
     /** 模型不可用时的固定模板，信息内容与原来一致。 */

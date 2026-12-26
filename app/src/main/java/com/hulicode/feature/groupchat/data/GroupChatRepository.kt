@@ -45,7 +45,12 @@ class GroupChatRepository @Inject constructor(
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+        coerceInputValues = true
     }
+
+    /** 磁盘数据解析失败时为 true：首次写入前先把原文件备份，绝不直接覆盖丢历史。 */
+    @Volatile
+    private var loadCorrupted = false
     private val mutex = Mutex()
     private val file = File(File(context.filesDir, DIR_NAME), FILE_NAME)
 
@@ -132,15 +137,22 @@ class GroupChatRepository @Inject constructor(
             updatedAt = now
         )
         val exists = current.groups.any { it.id == group.id }
+        val mergedGroup = current.groups.firstOrNull { it.id == group.id }?.let { existing ->
+            group.copy(
+                announcement = if (existing.announcementUpdatedAt > group.announcementUpdatedAt) existing.announcement else group.announcement,
+                announcementUpdatedAt = maxOf(existing.announcementUpdatedAt, group.announcementUpdatedAt),
+                files = (existing.files + group.files).distinctBy { it.id }
+            )
+        } ?: group
         val groups = if (exists) {
-            current.groups.map { if (it.id == group.id) group else it }
+            current.groups.map { if (it.id == group.id) mergedGroup else it }
         } else {
             current.groups + group
         }
         val next = current.copy(groups = groups)
         _snapshot.value = next
         persistLocked(next)
-        group
+        mergedGroup
     }
 
     suspend fun updateAnnouncement(groupId: String, announcement: String): GroupChat? = ensureLoadedAndLock {
@@ -215,6 +227,16 @@ class GroupChatRepository @Inject constructor(
         normalized
     }
 
+    /** 变换式更新设置，避免连点时整包快照互相覆盖。 */
+    suspend fun updateSettings(transform: (GroupChatSettings) -> GroupChatSettings): GroupChatSettings =
+        ensureLoadedAndLock {
+            val normalized = transform(_snapshot.value.settings).normalized()
+            val next = _snapshot.value.copy(settings = normalized)
+            _snapshot.value = next
+            persistLocked(next)
+            normalized
+        }
+
     suspend fun saveUserProfile(input: GroupChatUserProfile): GroupChatUserProfile = ensureLoadedAndLock {
         val profile = input.copy(
             name = input.name.trim().take(40),
@@ -230,6 +252,7 @@ class GroupChatRepository @Inject constructor(
 
     suspend fun appendMessage(message: GroupChatMessage) = ensureLoadedAndLock {
         val current = _snapshot.value
+        if (current.groups.none { it.id == message.groupId }) return@ensureLoadedAndLock
         val existing = current.messages[message.groupId].orEmpty()
         val messages = current.messages + (message.groupId to (existing + message))
         val groups = current.groups.map {
@@ -283,7 +306,7 @@ class GroupChatRepository @Inject constructor(
                 agents = builtins,
                 groups = listOf(GroupChatBuiltins.defaultGroup(context)),
                 messages = emptyMap()
-            ).also { corrupted = true }
+            ).also { corrupted = true; loadCorrupted = true }
         }
         if (corrupted) return@withContext parsed
         // 新版本新增的内置智能体补进已有数据；用户对已有内置智能体的改名/改设定保持不变。
@@ -338,6 +361,12 @@ class GroupChatRepository @Inject constructor(
     private suspend fun persistLocked(snapshot: GroupChatSnapshot) {
         withContext(Dispatchers.IO) {
             runCatching {
+                if (loadCorrupted && file.isFile) {
+                    val backup = File(file.parentFile, "$FILE_NAME.bak-${System.currentTimeMillis()}")
+                    file.copyTo(backup, overwrite = false)
+                    loadCorrupted = false
+                    FileLogger.w(TAG, "群聊数据曾解析失败，原文件已备份到 ${backup.name} 后再写入")
+                }
                 file.parentFile?.mkdirs()
                 val text = json.encodeToString(GroupChatSnapshot.serializer(), snapshot)
                 val tmp = File(file.parentFile, "$FILE_NAME.tmp")

@@ -3202,6 +3202,7 @@
     <string name="group_chat_members">群成员</string>
     <string name="group_chat_select_commander">选择指挥官</string>
     <string name="group_chat_no_members">请至少选择一位成员</string>
+    <string name="group_chat_member_disabled_notice">%1$s 已停用，不会回复；可在 AI 群聊设置中启用</string>
     <string name="group_chat_new_agent">新建智能体</string>
     <string name="group_chat_edit_agent">编辑智能体</string>
     <string name="group_chat_agent_avatar">头像（emoji，留空用软件头像）</string>

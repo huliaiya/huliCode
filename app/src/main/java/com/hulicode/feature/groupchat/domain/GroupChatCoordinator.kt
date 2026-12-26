@@ -44,11 +44,14 @@ class GroupChatCoordinator @Inject constructor(
     ) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        val lock = groupLocks.getOrPut(groupId) { Mutex() }
+        repository.ensureLoaded()
+        val lock = groupLocks.computeIfAbsent(groupId) { Mutex() }
         lock.withLock {
             val snap = repository.snapshot.value
             val group = snap.groups.firstOrNull { it.id == groupId } ?: return@withLock
-            val members = group.memberIds.mapNotNull { id -> snap.agents.firstOrNull { it.id == id } }.filter { it.enabled }
+            val allMembers = group.memberIds.mapNotNull { id -> snap.agents.firstOrNull { it.id == id } }
+            val members = allMembers.filter { it.enabled }
+            val parsedMentions = GroupChatMentions.parse(clean, allMembers)
             val userMessage = GroupChatMessage(
                 id = UUID.randomUUID().toString(),
                 groupId = group.id,
@@ -56,10 +59,18 @@ class GroupChatCoordinator @Inject constructor(
                 senderId = senderId,
                 senderName = senderName,
                 content = clean,
-                timestamp = System.currentTimeMillis()
+                timestamp = System.currentTimeMillis(),
+                mentions = parsedMentions.memberIds
             )
             try {
                 repository.appendMessage(userMessage)
+                val disabledMentioned = allMembers.filter { !it.enabled && it.id in parsedMentions.memberIds }
+                if (disabledMentioned.isNotEmpty()) {
+                    val names = disabledMentioned.joinToString("、") { it.name }
+                    val msg = systemMessage(group.id, context.getString(R.string.group_chat_member_disabled_notice, names))
+                    repository.appendMessage(msg)
+                    notifyMessage(onMessage, msg)
+                }
                 if (members.isEmpty()) {
                     val msg = systemMessage(group.id, context.getString(R.string.group_chat_no_members))
                     repository.appendMessage(msg)
@@ -104,23 +115,13 @@ class GroupChatCoordinator @Inject constructor(
         onStreamingEnd: (String) -> Unit = {},
         onMessage: suspend (GroupChatMessage) -> Unit = {}
     ) {
+        repository.ensureLoaded()
         val clean = announcement.trim().take(4000)
-        val lock = groupLocks.getOrPut(groupId) { Mutex() }
+        val lock = groupLocks.computeIfAbsent(groupId) { Mutex() }
         lock.withLock {
             val snap = repository.snapshot.value
             val group = snap.groups.firstOrNull { it.id == groupId } ?: return@withLock
-            val updated = withTimeout(TURN_TIMEOUT_MS) {
-                repository.updateAnnouncement(groupId, clean)
-            } ?: run {
-                val notice = systemMessage(
-                    groupId,
-                    context.getString(R.string.group_chat_stopped)
-                )
-                repository.appendMessage(notice)
-                notifyMessage(onMessage, notice)
-                return@withLock
-            }
-            if (updated == null) return@withLock
+            val updated = repository.updateAnnouncement(groupId, clean) ?: return@withLock
             val notice = if (clean.isBlank()) {
                 context.getString(R.string.group_chat_announcement_cleared)
             } else {
@@ -134,6 +135,8 @@ class GroupChatCoordinator @Inject constructor(
                 snap.agents.firstOrNull { it.id == id }
             }.filter { it.enabled }
             if (members.isEmpty()) return@withLock
+            try {
+              withTimeout(ANNOUNCEMENT_TIMEOUT_MS) {
             members.forEach { member ->
                 val task = buildString {
                     appendLine("群公告已更新：")
@@ -151,6 +154,12 @@ class GroupChatCoordinator @Inject constructor(
                     onStreamingEnd = onStreamingEnd,
                     onMessage = onMessage
                 )
+            }
+              }
+            } catch (e: TimeoutCancellationException) {
+                val msg = systemMessage(groupId, context.getString(R.string.group_chat_run_timeout))
+                repository.appendMessage(msg)
+                notifyMessage(onMessage, msg)
             }
         }
     }
@@ -213,6 +222,38 @@ class GroupChatCoordinator @Inject constructor(
             }
             return
         }
+        if (settings.replyMode == GroupReplyMode.FREE && !forceCommander) {
+            val spoken = mutableSetOf<String>()
+            val first = when {
+                mention.all -> members.filter { it.id != commander.id }
+                explicit.isNotEmpty() -> explicit.filter { it.id != commander.id }
+                else -> members.filter { it.id != commander.id && it.proactive && it.speakFrequency != GroupSpeakFrequency.LOW }
+            }
+            val outcomes = mutableListOf<AgentOutcome>()
+            first.forEach { member ->
+                spoken += member.id
+                outcomes += runOne(group, member, members, currentMessages(group.id),
+                    "用户在群里发言：\n$text\n\n请作为「${member.name}」自由回复，直接给出你的观点。",
+                    onStreaming, onStreamingEnd, onMessage)
+            }
+            // 主动补充：未发言、proactive 且高频的成员可补充一句
+            members.filter { it.id != commander.id && it.id !in spoken && it.proactive && it.speakFrequency == GroupSpeakFrequency.HIGH }
+                .forEach { member ->
+                    outcomes += runOne(group, member, members, currentMessages(group.id),
+                        "用户在群里发言：\n$text\n\n其他成员已回复，如有不同观点请作为「${member.name}」简短补充，没有就简短附议。",
+                        onStreaming, onStreamingEnd, onMessage)
+                }
+            if (outcomes.isNotEmpty()) {
+                runOne(group, commander, members, currentMessages(group.id),
+                    buildCommanderTask(text, outcomes, 1, false, members, commander) + "\n本轮为自由发言汇总：只汇总成员观点给用户，不要再派发（不要输出派发行）。",
+                    onStreaming, onStreamingEnd, onMessage)
+            } else {
+                runOne(group, commander, members, currentMessages(group.id),
+                    "用户在群里发言：\n$text\n\n请作为「${commander.name}」回复。",
+                    onStreaming, onStreamingEnd, onMessage)
+            }
+            return
+        }
         val initialOutcomes = if (directTargets.isNotEmpty()) {
             directTargets.map { member ->
                 val transcript = currentMessages(group.id)
@@ -267,8 +308,14 @@ class GroupChatCoordinator @Inject constructor(
                 onStreamingEnd = onStreamingEnd,
                 onMessage = onMessage
             )
-            val commanderMessage = outcome.message ?: return
-            val mentions = GroupChatMentions.parse(commanderMessage.content, members)
+            var commanderOutcome = outcome
+            if (commanderOutcome.message == null) {
+                commanderOutcome = runOne(group, commander, members, currentMessages(group.id),
+                    task + "\n上次回复失败或为空，请重试并直接给出答复或派发行。",
+                    onStreaming, onStreamingEnd, onMessage)
+            }
+            val commanderMessage = commanderOutcome.message ?: return
+            val mentions = GroupChatMentions.parseDispatch(commanderMessage.content, members)
             val targets = if (mentions.all) {
                 members.filter { it.id != commander.id }
             } else {
@@ -344,9 +391,9 @@ class GroupChatCoordinator @Inject constructor(
                 appendLine("请持续监控所有成员的活动和结果，不要偷懒。")
             }
             appendLine("请决定下一步操作：")
-            appendLine("- 如果需要成员继续执行、重试失败任务或补充协作，请使用 @成员名 点名分配具体任务；")
+            appendLine("- 如果需要成员继续执行、重试失败任务或补充协作，必须单独一行输出：派发 @成员名：具体任务（每位成员一行）；正文里提到 @ 不会触发派发；")
             appendLine("- 成员执行失败、报错或被中断时，必须明确处理：重试、改派、换方案或在最终答复中说明失败原因；")
-            appendLine("- 如果所有工作需要收尾，请直接给用户最终答复，不要再 @成员；")
+            appendLine("- 如果所有工作需要收尾，请直接给用户最终答复，不要输出派发行；")
             appendLine("- 不要替成员编造回复。可派发成员：")
             members.filter { it.id != commander.id }.forEach { member ->
                 appendLine("- ${member.name}：${member.description.ifBlank { "群成员" }}")
@@ -414,7 +461,11 @@ class GroupChatCoordinator @Inject constructor(
         }
         val finalContent = content.trim()
         if (finalContent.isEmpty()) {
-            return AgentOutcome(agent, null, context.getString(R.string.group_chat_empty_reply))
+            val emptyError = context.getString(R.string.group_chat_empty_reply)
+            val msg = systemMessage(group.id, context.getString(R.string.group_chat_reply_failed, agent.name, emptyError))
+            repository.appendMessage(msg)
+            notifyMessage(onMessage, msg)
+            return AgentOutcome(agent, null, emptyError)
         }
         val message = GroupChatMessage(
             id = UUID.randomUUID().toString(),
@@ -465,5 +516,6 @@ class GroupChatCoordinator @Inject constructor(
         const val RUN_TIMEOUT_MS = 15L * 60_000L
         /** 一次用户消息整轮（含多轮指挥官派发）的上限：给协作留足余量，但必须有界。 */
         const val TURN_TIMEOUT_MS = 60L * 60_000L
+        const val ANNOUNCEMENT_TIMEOUT_MS = 10L * 60_000L
     }
 }
