@@ -186,7 +186,6 @@ class AgentLiveNotificationManager @Inject constructor(
                         listOf(NotificationCompat.ProgressStyle.Segment(100).setColor(Color.rgb(249, 115, 22)))
                     )
                     .setProgressIndeterminate(true)
-                    .setTrackerIcon(icon)
             )
         when (brand) {
             SuperIslandBrand.XIAOMI -> {
