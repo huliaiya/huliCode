@@ -33,7 +33,7 @@ enum class LoopDetectionMode {
  */
 data class ReasoningLoopSettings(
     /** 重复思考检测总开关；关了完全不检测、不打断。 */
-    val detectionEnabled: Boolean = true,
+    val detectionEnabled: Boolean = false,
     val detectionMode: LoopDetectionMode = LoopDetectionMode.LOCAL_WITH_JUDGE,
     /** 辅助判定模型引用（供应商 id + 模型 id）；任一为空表示未选，回退本地规则。 */
     val judgeProviderId: String = "",

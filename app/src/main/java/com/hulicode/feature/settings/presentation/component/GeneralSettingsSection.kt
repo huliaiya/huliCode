@@ -107,7 +107,7 @@ internal fun GeneralSettingsSection(
     onSetReasoningMaxTokens: (Int) -> Unit,
     toolLoopRepeatLimit: Int,
     onSetToolLoopRepeatLimit: (Int) -> Unit,
-    loopDetectionEnabled: Boolean = true,
+    loopDetectionEnabled: Boolean = false,
     onToggleLoopDetection: (Boolean) -> Unit = {},
     loopDetectionMode: LoopDetectionMode = LoopDetectionMode.LOCAL_WITH_JUDGE,
     onSelectLoopDetectionMode: (LoopDetectionMode) -> Unit = {},

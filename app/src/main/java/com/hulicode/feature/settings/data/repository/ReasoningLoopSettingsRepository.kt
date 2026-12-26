@@ -52,7 +52,7 @@ class ReasoningLoopSettingsRepository @Inject constructor(
     }
 
     val detectionEnabledFlow: Flow<Boolean> = context.reasoningLoopDataStore.data.map {
-        it[DETECTION_ENABLED_KEY] ?: true
+        it[DETECTION_ENABLED_KEY] ?: false
     }
 
     val detectionModeFlow: Flow<LoopDetectionMode> = context.reasoningLoopDataStore.data.map {
@@ -84,7 +84,7 @@ class ReasoningLoopSettingsRepository @Inject constructor(
     override suspend fun reasoningLoopSettings(): ReasoningLoopSettings {
         val prefs = context.reasoningLoopDataStore.data.first()
         return ReasoningLoopSettings(
-            detectionEnabled = prefs[DETECTION_ENABLED_KEY] ?: true,
+            detectionEnabled = prefs[DETECTION_ENABLED_KEY] ?: false,
             detectionMode = LoopDetectionMode.fromStorage(prefs[DETECTION_MODE_KEY]),
             judgeProviderId = prefs[JUDGE_PROVIDER_ID_KEY].orEmpty(),
             judgeModel = prefs[JUDGE_MODEL_KEY].orEmpty(),

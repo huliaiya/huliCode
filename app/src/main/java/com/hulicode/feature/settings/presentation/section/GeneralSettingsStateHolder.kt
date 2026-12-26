@@ -59,7 +59,7 @@ class GeneralSettingsStateHolder @Inject constructor(
     private val _approvalNotificationEnabled = MutableStateFlow(false)
     val approvalNotificationEnabled: StateFlow<Boolean> = _approvalNotificationEnabled.asStateFlow()
 
-    private val _autoRemoveStaleModels = MutableStateFlow(true)
+    private val _autoRemoveStaleModels = MutableStateFlow(false)
     val autoRemoveStaleModels: StateFlow<Boolean> = _autoRemoveStaleModels.asStateFlow()
 
     private val _startupSessionMode = MutableStateFlow(StartupSessionMode.NEW_SESSION)

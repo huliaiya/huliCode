@@ -35,7 +35,7 @@ internal data class SettingsGeneralState(
     val reasoningMaxDurationSec: Int,
     val reasoningMaxTokens: Int,
     val toolLoopRepeatLimit: Int,
-    val loopDetectionEnabled: Boolean = true,
+    val loopDetectionEnabled: Boolean = false,
     val loopDetectionMode: com.hulicode.feature.agent.domain.preferences.LoopDetectionMode =
         com.hulicode.feature.agent.domain.preferences.LoopDetectionMode.LOCAL_WITH_JUDGE,
     val loopJudgeProviderId: String = "",
