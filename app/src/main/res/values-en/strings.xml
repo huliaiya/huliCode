@@ -2052,6 +2052,9 @@
     <string name="perm_safety_confirm_message">Once disabled, AUTO mode no longer blocks catastrophic deletes and no longer prompts for the Shizuku tool. Proceed with caution.</string>
     <string name="perm_safety_confirm_action">Confirm (%1$d)</string>
     <string name="perm_safety_confirm_action_ready">Confirm</string>
+    <string name="perm_tool_management_group">Tool management</string>
+    <string name="perm_tool_management_desc">Built-in tools are all on by default; a disabled tool is no longer offered to the AI, and calling it reports that it is disabled in Tool management.</string>
+    <string name="perm_tool_management_empty">No manageable built-in tools</string>
     <string name="perm_rules_group">Permission rules</string>
     <string name="perm_tool_denied_globally">Denied globally</string>
     <string name="perm_tool_add">Add a tool to deny</string>

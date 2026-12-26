@@ -79,6 +79,8 @@ internal fun PermissionsSection(
     globalRules: List<PermissionRule>,
     disableSafetyInterception: Boolean,
     toggleableToolNames: List<String>,
+    toggleableTools: List<Pair<String, String>> = emptyList(),
+    onSetToolEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onDenyTool: (PermissionScope, String) -> Unit,
     onToggleSafetyInterception: (Boolean) -> Unit,
     onDeleteProject: (PermissionRule) -> Unit,
@@ -173,6 +175,29 @@ internal fun PermissionsSection(
                 }
             }
         }
+
+        SettingsGroupHeader(text = stringResource(R.string.perm_tool_management_group))
+        SettingsGroup {
+            if (toggleableTools.isEmpty()) {
+                RuleEmptyHint(stringResource(R.string.perm_tool_management_empty))
+            } else {
+                toggleableTools.forEachIndexed { index, (toolName, description) ->
+                    if (index > 0) SettingsDivider()
+                    SettingsRow(
+                        icon = null,
+                        title = toolName,
+                        subtitle = description,
+                        trailing = {
+                            AppSwitch(
+                                checked = toolName !in globalDenied,
+                                onCheckedChange = { enabled -> onSetToolEnabled(toolName, enabled) }
+                            )
+                        }
+                    )
+                }
+            }
+        }
+        FooterNote(stringResource(R.string.perm_tool_management_desc))
 
         FooterNote(stringResource(R.string.perm_rules_short))
     }

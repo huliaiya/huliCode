@@ -17,7 +17,8 @@ internal data class SettingsSystemState(
     val globalRules: List<PermissionRule>,
     val projectRules: List<PermissionRule>,
     val disableSafetyInterception: Boolean,
-    val toggleableToolNames: List<String>
+    val toggleableToolNames: List<String>,
+    val toggleableTools: List<Pair<String, String>> = emptyList()
 )
 
 @Composable
@@ -35,6 +36,8 @@ internal fun SettingsSystemGroupBody(
                     globalRules = globalRules,
                     disableSafetyInterception = disableSafetyInterception,
                     toggleableToolNames = toggleableToolNames,
+                    toggleableTools = toggleableTools,
+                    onSetToolEnabled = viewModel::setToolEnabled,
                     onDenyTool = viewModel::denyTool,
                     onToggleSafetyInterception = { viewModel.setDisableSafetyInterception(it) },
                     onDeleteProject = { viewModel.deleteProjectRule(it) },

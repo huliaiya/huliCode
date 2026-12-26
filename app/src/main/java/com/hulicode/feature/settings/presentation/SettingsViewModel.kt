@@ -389,6 +389,8 @@ class SettingsViewModel @Inject constructor(
     // ── 工具开关（整工具禁止规则，禁止即不下发给模型） ──
 
     fun toggleableToolNames(): List<String> = permissionHolder.toggleableToolNames()
+    fun toggleableTools(): List<Pair<String, String>> = permissionHolder.toggleableTools()
+    fun setToolEnabled(toolName: String, enabled: Boolean) = permissionHolder.setToolEnabled(toolName, enabled)
     fun denyTool(scope: PermissionScope, toolName: String) = permissionHolder.denyTool(scope, toolName)
 
     // ── 容器与执行后端 ──

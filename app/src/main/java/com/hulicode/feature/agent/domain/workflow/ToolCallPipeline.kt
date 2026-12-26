@@ -137,7 +137,7 @@ class ToolCallPipeline @Inject constructor(
         val checkResult = when {
             unavailable -> PermissionCheckResult(
                 approved = false,
-                denyReason = "工具 ${finalCall.name} 未启用，本轮不可调用",
+                denyReason = "工具 ${finalCall.name} 已在工具管理中关闭（或本轮未启用），不可调用；如需使用请让用户在设置 → 工具管理中打开",
                 errorCode = TOOL_NOT_AVAILABLE
             )
             hookDecision?.denied == true -> PermissionCheckResult(

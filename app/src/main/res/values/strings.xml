@@ -2051,6 +2051,9 @@
     <string name="perm_safety_confirm_message">禁用后，AUTO 模式下连灾难性删除也不再拦截，Shizuku 工具也不再逐次确认。请谨慎操作。</string>
     <string name="perm_safety_confirm_action">确认（%1$d）</string>
     <string name="perm_safety_confirm_action_ready">确认</string>
+    <string name="perm_tool_management_group">工具管理</string>
+    <string name="perm_tool_management_desc">自带工具默认全部打开；关闭的工具不再提供给 AI，AI 调用时会提示已在工具管理中关闭。</string>
+    <string name="perm_tool_management_empty">暂无可管理的自带工具</string>
     <string name="perm_rules_group">授权规则</string>
     <string name="perm_tool_denied_globally">全局已禁止</string>
     <string name="perm_tool_add">添加要禁止的工具</string>

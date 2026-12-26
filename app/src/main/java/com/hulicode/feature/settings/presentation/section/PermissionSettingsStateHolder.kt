@@ -81,6 +81,21 @@ class PermissionSettingsStateHolder @Inject constructor(
     fun toggleableToolNames(): List<String> =
         toolRegistry.getAvailableTools().map { it.name }.filter(::isUserToggleableTool)
 
+    /** 工具管理列表：可开关的自带工具（名称+说明，默认全部打开）。 */
+    fun toggleableTools(): List<Pair<String, String>> =
+        toolRegistry.getAvailableTools()
+            .filter { isUserToggleableTool(it.name) }
+            .map { it.name to it.description }
+
+    /** 工具管理开关：关闭写全局整工具禁止规则（不下发给 AI），打开移除该规则。 */
+    fun setToolEnabled(toolName: String, enabled: Boolean) {
+        val rule = PermissionRule(toolName, PermissionRule.WHOLE_TOOL, PermissionDecision.DENY)
+        viewModelScope.launch {
+            if (enabled) permissionRulesRepository.removeGlobalRule(rule)
+            else permissionRulesRepository.add(PermissionScope.GLOBAL, rule)
+        }
+    }
+
     /** 添加一条整工具禁止规则：被禁止的工具不下发给模型。取消禁止即在规则列表里删除该条。 */
     fun denyTool(scope: PermissionScope, toolName: String) {
         val rule = PermissionRule(toolName, PermissionRule.WHOLE_TOOL, PermissionDecision.DENY)

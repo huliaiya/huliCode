@@ -56,6 +56,8 @@ import com.hulicode.feature.settings.data.repository.LanguageSettingsRepository
 import com.hulicode.feature.settings.data.repository.LiveNotificationSettingsRepository
 import com.hulicode.feature.settings.data.repository.LogSettingsRepository
 import com.hulicode.feature.settings.data.repository.ProxySettingsRepository
+import com.hulicode.feature.settings.data.repository.ReasoningLoopSettingsRepository
+import com.hulicode.feature.agent.domain.preferences.LoopDetectionMode
 import com.hulicode.feature.settings.data.repository.PushEmailSecurity
 import com.hulicode.feature.settings.data.repository.PushNotificationSettingsRepository
 import com.hulicode.feature.settings.data.repository.PushWebhookType
@@ -119,6 +121,7 @@ class AppControlTool @Inject constructor(
     private val updateCheckSettings: UpdateCheckSettingsRepository,
     private val proxySettings: ProxySettingsRepository,
     private val toolSafetySettings: ToolSafetySettingsRepository,
+    private val reasoningLoopSettings: ReasoningLoopSettingsRepository,
     private val pushNotificationSettings: PushNotificationSettingsRepository,
     private val syncSettings: SyncSettingsRepository,
     private val defaultModelSettings: DefaultModelSettingsRepository,
@@ -468,6 +471,15 @@ class AppControlTool @Inject constructor(
         put("general.sendFileMaxSizeMb", generalSettings.sendFileMaxSizeMbSnapshot())
         put("general.goalMaxTurns", generalSettings.goalMaxTurnsFlow.first())
         put("general.goalMaxTokens", generalSettings.goalMaxTokensFlow.first())
+        put("general.goalProMode", generalSettings.goalProModeFlow.first())
+        put("general.maxIterationsPerRun", generalSettings.maxIterationsPerRunFlow.first())
+        put("reasoning.detectionEnabled", reasoningLoopSettings.detectionEnabledFlow.first())
+        put("reasoning.detectionMode", reasoningLoopSettings.detectionModeFlow.first().name)
+        put("reasoning.judgeProviderId", reasoningLoopSettings.judgeProviderIdFlow.first())
+        put("reasoning.judgeModel", reasoningLoopSettings.judgeModelFlow.first())
+        put("reasoning.maxDurationSec", reasoningLoopSettings.maxReasoningDurationSecFlow.first())
+        put("reasoning.maxTokens", reasoningLoopSettings.maxReasoningTokensFlow.first())
+        put("reasoning.toolLoopRepeatLimit", reasoningLoopSettings.toolLoopRepeatLimitFlow.first())
         put("general.deleteExternalWorkspaceSessions", generalSettings.deleteExternalWorkspaceSessionsSnapshot())
         put("general.runMessageDeliveryMode", generalSettings.runMessageDeliveryModeSnapshot())
         put("general.sidebarSessionGroupExpansion", generalSettings.sidebarSessionGroupExpansionFlow.first().joinToString(",") { it.name })
@@ -569,6 +581,15 @@ class AppControlTool @Inject constructor(
             "general.sendfilemaxsizemb" -> generalSettings.setSendFileMaxSizeMb(int())
             "general.goalmaxturns" -> generalSettings.setGoalMaxTurns(int())
             "general.goalmaxtokens" -> generalSettings.setGoalMaxTokens(int())
+            "general.goalpromode" -> generalSettings.setGoalProMode(bool())
+            "general.maxiterationsperrun" -> generalSettings.setMaxIterationsPerRun(int())
+            "reasoning.detectionenabled" -> reasoningLoopSettings.setDetectionEnabled(bool())
+            "reasoning.detectionmode" -> reasoningLoopSettings.setDetectionMode(enumValue<LoopDetectionMode>(value))
+            "reasoning.judgeproviderid" -> reasoningLoopSettings.setJudgeModel(value, reasoningLoopSettings.judgeModelFlow.first())
+            "reasoning.judgemodel" -> reasoningLoopSettings.setJudgeModel(reasoningLoopSettings.judgeProviderIdFlow.first(), value)
+            "reasoning.maxdurationsec" -> reasoningLoopSettings.setMaxReasoningDurationSec(int())
+            "reasoning.maxtokens" -> reasoningLoopSettings.setMaxReasoningTokens(int())
+            "reasoning.toollooprepeatlimit" -> reasoningLoopSettings.setToolLoopRepeatLimit(int())
             "general.deleteexternalworkspacesessions" -> generalSettings.setDeleteExternalWorkspaceSessions(bool())
             "general.runmessagedeliverymode" -> generalSettings.setRunMessageDeliveryMode(enumValue<RunMessageDeliveryMode>(value))
             "general.sidebarsessiongroupexpansion" -> {

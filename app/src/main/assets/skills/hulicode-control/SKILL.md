@@ -13,7 +13,7 @@ required_tools: [appControl]
 
 ## 常用设置键（80 个，list_settings 返回全部）
 
-- 通用：`general.autoRemoveStaleModels`、`general.startupSessionMode`、`general.defaultSessionMode`、`general.firstByteTimeoutSec`、`general.streamIdleTimeoutSec`、`general.maxNetworkRetries`、`general.retryBaseDelaySec`、`general.retryMaxDelaySec`、`general.sftpChannelLimit`、`general.subagentMaxRunning`、`general.enterToSend`、`general.runMessageDeliveryMode`（QUEUE / INTERJECT）、`general.autoExpandReasoning`、`general.compactionThresholdPercent`、`general.sendFileMaxSizeMb`、`general.goalMaxTurns`、`general.goalMaxTokens`、`general.sidebarSessionGroupExpansion`（逗号分隔的分组名）、`general.deleteExternalWorkspaceSessions`
+- 通用：`general.autoRemoveStaleModels`、`general.startupSessionMode`、`general.defaultSessionMode`、`general.firstByteTimeoutSec`、`general.streamIdleTimeoutSec`、`general.maxNetworkRetries`、`general.retryBaseDelaySec`、`general.retryMaxDelaySec`、`general.sftpChannelLimit`、`general.subagentMaxRunning`、`general.enterToSend`、`general.runMessageDeliveryMode`（QUEUE / INTERJECT）、`general.autoExpandReasoning`、`general.compactionThresholdPercent`、`general.sendFileMaxSizeMb`、`general.goalMaxTurns`、`general.goalMaxTokens`、`general.goalProMode`（目标 Pro 模式，默认关）、`general.maxIterationsPerRun`、`general.sidebarSessionGroupExpansion`（逗号分隔的分组名）、`general.deleteExternalWorkspaceSessions`
 - 外观：`theme.mode`（AUTO/LIGHT/DARK）、`theme.presetId`、`theme.dynamicColor`、`appearance.backgroundImage`（路径或空串清除）、`appearance.backgroundAlpha`（0~0.2）
 - 终端：`terminal.themeId`、`terminal.fontSizeSp`、`terminal.cursorStyle`、`terminal.fontPath`、`terminal.showPluginTabs`
 - 语言与日志：`language.tag`（空串跟随系统）、`log.level`
@@ -23,6 +23,19 @@ required_tools: [appControl]
 - 模型：`models.defaultProviderId`、`models.defaultModel`、`models.visionProviderId`、`models.visionModel`、`models.compactionProviderId`、`models.compactionModel`、`models.titleProviderId`、`models.titleModel`、`models.imageGenProviderId`、`models.imageGenModel`、`models.subagent.light|standard|strong.providerId/model`
 - 提示词与容器：`prompts.disableBuiltin`、`container.activeProfileId`、`container.defaultContainerId`
 - 安全与同步：`safety.disableSafetyInterception`、`sync.ignoredPatterns`、`sync.useGitIgnore`、`sync.maxSyncBatchSize`
+
+## 深度思考与重复检测配置
+
+- `reasoning.detectionEnabled`：检测重复思考总开关（默认关）。
+- `reasoning.detectionMode`：检测方式 `LOCAL_ONLY` / `LOCAL_WITH_JUDGE`（本地疑似+辅助模型确认）/ `JUDGE_ONLY`。
+- `reasoning.judgeProviderId` + `reasoning.judgeModel`：辅助判定模型（先 `list_providers` 确认供应商与已添加模型再设置；清空写空串）。
+- `reasoning.maxDurationSec` / `reasoning.maxTokens`：单轮思考时长/token 上限（0 为按档位/模型默认）。
+- `reasoning.toolLoopRepeatLimit`：同一工具相同参数连续次数阈值（2~10）。
+
+## 技能与工具管理
+
+- `action=list_skills` 列出全部技能（名称/说明/作用域/是否启用）；`action=set_skill_enabled` + `skill_name` + `enabled` + `skill_scope`（global/project）开关技能。
+- `action=list_tools` 列出自带工具（名称/说明/是否启用，默认全部打开）；`action=set_tool_enabled` + `tool_name` + `enabled` 开关工具。关闭的工具不再下发给 AI，调用会提示已在工具管理中关闭；用户也可在设置 → 工具授权 → 工具管理里逐个开关。
 
 ## 当前聊天会话的深度思考配置
 
