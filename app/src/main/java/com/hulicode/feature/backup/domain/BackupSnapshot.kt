@@ -7,8 +7,8 @@ import com.hulicode.feature.settings.data.repository.SyncSettingsSnapshot
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/** 当前备份元数据格式版本；旧版本备份按缺失字段取默认值还原。 */
-const val BACKUP_FORMAT_VERSION: Int = 2
+/** 当前备份文件格式版本（v3 = 自描述加密文件头 + 兼容旧归档）；旧版本备份按缺失字段取默认值还原。 */
+const val BACKUP_FORMAT_VERSION: Int = 3
 
 /**
  * 单个模型的完整参数快照，键为「提供商ID:模型名」。
@@ -327,10 +327,27 @@ data class BackupMetadata(
     val disabledSkills: List<String> = emptyList(),
     val agentDefinitions: List<SkillFileDto> = emptyList(),
     val workspaces: List<WorkspaceBackupMeta> = emptyList(),
-    val includesAppSettings: Boolean = themeMode != null
+    val includesAppSettings: Boolean = themeMode != null,
+    /** 勾选包含密钥且备份加密时导出的 Git 凭据（含令牌/SSH 私钥）；未勾选时为空。 */
+    val gitCredentials: List<GitCredentialDto> = emptyList()
 )
 
 /** 备份元数据中的一个工作区段：名称 + 备份的文件数（用于导入摘要）。 */
+/** 备份中的一条 Git 凭据（仅 includeSecrets=true 时导出并随外层加密保护）。 */
+@Serializable
+data class GitCredentialDto(
+    val id: String,
+    val host: String,
+    val username: String,
+    val token: String = "",
+    val platformId: String = "generic",
+    val port: Int? = null,
+    val email: String = "",
+    val authType: String = "TOKEN",
+    val sshPrivateKey: String = "",
+    val sshPublicKey: String = ""
+)
+
 @Serializable
 data class WorkspaceBackupMeta(
     val name: String,

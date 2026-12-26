@@ -1,6 +1,7 @@
 package com.hulicode.feature.backup.data
 
 import android.content.Context
+import com.hulicode.feature.credentials.domain.repository.CredentialRepository
 import com.hulicode.feature.agent.data.local.dao.AgentMessageDao
 import com.hulicode.feature.agent.data.local.dao.ChatSessionDao
 import com.hulicode.feature.agent.data.local.dao.TodoItemDao
@@ -102,7 +103,8 @@ class BackupManagerImpl @Inject constructor(
     internal val titleModelSettingsRepository: TitleModelSettingsRepository,
     internal val imageGenModelSettingsRepository: ImageGenModelSettingsRepository,
     internal val modelReasoningEffortRepository: ModelReasoningEffortRepository,
-    internal val subagentTierSettingsRepository: SubagentTierSettingsRepository
+    internal val subagentTierSettingsRepository: SubagentTierSettingsRepository,
+    internal val credentialRepository: CredentialRepository
 ) : BackupManager {
 
     internal val json = Json {

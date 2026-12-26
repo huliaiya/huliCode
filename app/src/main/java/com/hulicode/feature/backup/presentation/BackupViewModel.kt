@@ -9,8 +9,14 @@ import com.hulicode.feature.backup.data.BackupTargetRepository
 import com.hulicode.feature.backup.data.AutoBackupSettingsRepository
 import com.hulicode.feature.backup.domain.AutoBackupFrequency
 import com.hulicode.feature.backup.domain.AutoBackupSettings
+import com.hulicode.feature.backup.domain.BackupCorruptedException
 import com.hulicode.feature.backup.domain.BackupDecryptionException
+import com.hulicode.feature.backup.domain.BackupExportSelfCheckException
+import com.hulicode.feature.backup.domain.BackupImportException
 import com.hulicode.feature.backup.domain.BackupManager
+import com.hulicode.feature.backup.domain.BackupNotBackupException
+import com.hulicode.feature.backup.domain.BackupUnsupportedVersionException
+import com.hulicode.feature.backup.domain.BackupWrongPasswordException
 import com.hulicode.feature.backup.domain.BackupOptions
 import com.hulicode.feature.backup.domain.ConflictPolicy
 import com.hulicode.feature.backup.domain.ImportPreview
@@ -25,6 +31,7 @@ import com.hulicode.core.util.FileLogger
 import dagger.hilt.android.lifecycle.HiltViewModel
 import com.hulicode.R
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,8 +74,15 @@ sealed class BackupState {
         val selectedCategories: Set<RestoreCategory>,
         var conflictPolicy: ConflictPolicy
     ) : BackupState()
-    data class Error(val message: String) : BackupState()
+    data class Error(
+        val message: String,
+        /** 错误由口令不正确引起时给出重试入口；其余错误为 null。 */
+        val retryKind: PasswordRetryKind? = null
+    ) : BackupState()
 }
+
+/** 口令错误后的重试目标。 */
+enum class PasswordRetryKind { IMPORT, SESSION_IMPORT }
 
 /** 网络备份的独立状态；导入/还原结果仍走 [BackupState]。 */
 sealed class NetworkBackupState {
@@ -132,6 +146,14 @@ class BackupViewModel @Inject constructor(
     /** 当前导入来源；Local 临时文件在导入结束/取消时删除。 */
     @Volatile
     private var pendingSource: ImportSource? = null
+
+    /** 口令错误后可重试的导入来源：保留到重试成功、取消或新导入。 */
+    @Volatile
+    private var retryImportSource: ImportSource? = null
+
+    /** 会话包口令错误后可重试的 SAF URI。 */
+    @Volatile
+    private var retrySessionImportUri: Uri? = null
 
     @Volatile
     private var pendingRestoreProgressBase: Int = 0
@@ -237,17 +259,44 @@ class BackupViewModel @Inject constructor(
 
     /** 导入会话包：先物化解密并预览包内数据与目标，等待 [confirmSessionImport] 复核提交。 */
     fun importSessions(uri: Uri, password: String) {
+        startSessionImport(uri, password)
+    }
+
+    /** 会话包口令错误后，用同一 URI 重新输入口令重试。 */
+    fun retrySessionImport(password: String) {
+        val uri = retrySessionImportUri
+        if (uri == null) {
+            _state.value = BackupState.Error(context.getString(R.string.backup_read_failed))
+            return
+        }
+        startSessionImport(uri, password)
+    }
+
+    private fun startSessionImport(uri: Uri, password: String) {
         FileLogger.i(TAG, "会话包导入请求：${describeUri(uri)}（${if (password.isNotEmpty()) "加密" else "明文"}）")
         startWorking(0)
         viewModelScope.launch {
             val pw = password.toCharArray().takeIf { it.isNotEmpty() }
             try {
+                withContext(NonCancellable) {
+                    clearPreparedImport()
+                    pendingSource?.let { old -> discardLocalSource(old) }
+                    pendingSource = null
+                    pendingRestoreProgressBase = 0
+                    retrySessionImportUri = null
+                    retryImportSource?.let { old -> discardLocalSource(old) }
+                    retryImportSource = null
+                }
                 val temp = withContext(Dispatchers.IO + NonCancellable) {
                     val input = context.contentResolver.openInputStream(uri)
                         ?: throw IllegalArgumentException(context.getString(R.string.backup_read_failed))
                     input.use { backupManager.prepareImport(it, pw) }
                 }
                 preparedImport = temp
+                if (!isActive) {
+                    clearPreparedImport()
+                    return@launch
+                }
                 val preview = withContext(Dispatchers.IO + NonCancellable) {
                     temp.inputStream().use { source ->
                         backupManager.previewSessionImport(source, null) { progress ->
@@ -260,13 +309,21 @@ class BackupViewModel @Inject constructor(
                     _state.value = BackupState.SessionImportReady(it)
                 }.onFailure {
                     _backupProgress.value = null
-                    _state.value = BackupState.Error(describeImportError(it))
                     clearPreparedImport()
+                    _state.value = BackupState.Error(describeImportError(it))
                 }
-            } catch (e: Exception) {
-                _backupProgress.value = null
-                _state.value = BackupState.Error(describeImportError(e))
+            } catch (e: CancellationException) {
                 clearPreparedImport()
+                throw e
+            } catch (e: Exception) {
+                val retryable = isWrongPasswordError(e)
+                clearPreparedImport()
+                if (retryable) retrySessionImportUri = uri
+                _backupProgress.value = null
+                _state.value = BackupState.Error(
+                    describeImportError(e),
+                    retryKind = if (retryable) PasswordRetryKind.SESSION_IMPORT else null
+                )
             } finally {
                 pw?.fill('\u0000')
             }
@@ -280,7 +337,7 @@ class BackupViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val temp = preparedImport
-                    ?: throw IllegalArgumentException(context.getString(R.string.backup_read_failed))
+                    ?: throw IllegalStateException(context.getString(R.string.backup_read_failed))
                 val result = withContext(Dispatchers.IO) {
                     temp.inputStream().use { source ->
                         backupManager.importSessions(source, null) { progress ->
@@ -463,69 +520,106 @@ class BackupViewModel @Inject constructor(
 
     // ── 导入 ──────────────────────────────────────────────────
 
-    /** 从 SAF Uri 流式导入：先预览，备份含工作区数据时进入勾选确认，否则全量还原。 */
+    /** 从 SAF Uri 流式导入：先校验/解密并预览，备份含工作区数据时进入勾选确认，否则进入还原预览。 */
     fun import(uri: Uri, password: String) {
         FileLogger.i(TAG, "导入请求：${describeUri(uri)}（${if (password.isNotEmpty()) "加密" else "明文"}）")
         startImport(ImportSource.Saf(uri), password.toCharArray().takeIf { it.isNotEmpty() })
+    }
+
+    /** 口令错误后，用同一来源重新输入口令重试。 */
+    fun retryImport(password: String) {
+        val source = retryImportSource
+        if (source == null) {
+            _state.value = BackupState.Error(context.getString(R.string.backup_read_failed))
+            return
+        }
+        FileLogger.i(TAG, "重试导入口令：${describeSource(source)}")
+        startImport(source, password.toCharArray().takeIf { it.isNotEmpty() })
     }
 
     private fun startImport(source: ImportSource, pw: CharArray?, progressStart: Int = 0) {
         startWorking(progressStart)
         viewModelScope.launch {
             try {
+                withContext(NonCancellable) {
+                    clearPreparedImport()
+                    val stalePending = pendingSource
+                    if (stalePending != null && stalePending != source) discardLocalSource(stalePending)
+                    pendingSource = null
+                    pendingRestoreProgressBase = 0
+                    val staleRetry = retryImportSource
+                    if (staleRetry != null && staleRetry != source) discardLocalSource(staleRetry)
+                    retryImportSource = null
+                    retrySessionImportUri = null
+                }
                 val preview = withContext(Dispatchers.IO + NonCancellable) {
                     val input = openStream(source)
                         ?: throw IllegalArgumentException(context.getString(R.string.backup_read_failed))
                     input.use {
-                        if (pw == null) {
-                            backupManager.previewImport(it, null) { progress ->
-                                updateProgress(progressStart + progress * 5 / 100)
-                            }
-                        } else {
-                            val file = backupManager.prepareImport(it, pw) { progress ->
-                                updateProgress(progressStart + progress * 15 / 100)
-                            }
-                            preparedImport = file
-                            file.inputStream().use { source2 ->
-                                backupManager.previewImport(source2, null) { progress ->
-                                    updateProgress(progressStart + 15 + progress * 5 / 100)
-                                }
-                            }
+                        // 加密和解密流都先物化到临时文件：校验格式/解密/校验和并验证 tar 结构后再进入预览；
+                        // 临时文件保留到还原完成或取消，避免还原阶段重开加密源文件。
+                        val file = backupManager.prepareImport(it, pw) { progress ->
+                            updateProgress(progressStart + progress * 15 / 100)
+                        }
+                        preparedImport = file
+                        file.inputStream().use { decrypted ->
+                            backupManager.previewImport(decrypted, null) { progress ->
+                                updateProgress(progressStart + 15 + progress * 5 / 100)
+                            }.getOrThrow()
                         }
                     }
                 }
-                preview.onSuccess { preview ->
-                    val restoreBase = progressStart + (if (pw != null) 20 else 5)
-                    if (preview.hasWorkspaceData) {
-                        pendingSource = source
-                        pendingRestoreProgressBase = restoreBase
-                        _backupProgress.value = null
-                        _state.value = BackupState.WorkspaceSelection(preview.workspaces)
-                    } else {
-                        pendingSource = source
-                        pendingRestoreProgressBase = restoreBase
-                        _backupProgress.value = null
-                        _state.value = BackupState.RestorePreview(
-                            preview = preview,
-                            selectedCategories = preview.availableCategories,
-                            conflictPolicy = ConflictPolicy.OVERWRITE
-                        )
-                    }
-                }.onFailure {
-                    _backupProgress.value = null
-                    _state.value = BackupState.Error(describeImportError(it))
-                }
-            } catch (e: Exception) {
-                _backupProgress.value = null
-                _state.value = BackupState.Error(describeImportError(e))
-            } finally {
-                pw?.fill('\u0000')
-                if (_state.value !is BackupState.WorkspaceSelection || !isActive) {
+                if (!isActive) {
                     clearPreparedImport()
                     discardLocalSource(source)
+                    return@launch
                 }
+                val restoreBase = progressStart + 20
+                pendingSource = source
+                pendingRestoreProgressBase = restoreBase
+                _backupProgress.value = null
+                _state.value = if (preview.hasWorkspaceData) {
+                    BackupState.WorkspaceSelection(preview.workspaces)
+                } else {
+                    BackupState.RestorePreview(
+                        preview = preview,
+                        selectedCategories = preview.availableCategories,
+                        conflictPolicy = ConflictPolicy.OVERWRITE
+                    )
+                }
+            } catch (e: CancellationException) {
+                clearPreparedImport()
+                discardLocalSource(source)
+                throw e
+            } catch (e: Exception) {
+                val retryable = isWrongPasswordError(e)
+                clearPreparedImport()
+                if (retryable) {
+                    retryImportSource = source
+                } else {
+                    discardLocalSource(source)
+                }
+                _backupProgress.value = null
+                _state.value = BackupState.Error(
+                    describeImportError(e),
+                    retryKind = if (retryable) PasswordRetryKind.IMPORT else null
+                )
+            } finally {
+                pw?.fill('\u0000')
             }
         }
+    }
+
+    /** 判断异常链中是否包含口令错误，用于保留来源并开放重试入口。 */
+    private fun isWrongPasswordError(e: Throwable): Boolean {
+        var current: Throwable? = e
+        var depth = 0
+        while (current != null && depth < 5) {
+            if (current is BackupWrongPasswordException) return true
+            current = current.cause
+            depth++
+        }
+        return false
     }
 
     /** 勾选确认后按所选工作区恢复，复用已校验的解密文件。 */
@@ -535,7 +629,7 @@ class BackupViewModel @Inject constructor(
         startWorking(restoreBase)
         val source = pendingSource
         viewModelScope.launch {
-            if (source != null) {
+            if (source != null && preparedImport != null) {
                 restoreFromSource(source, selected, restoreBase)
             } else {
                 _backupProgress.value = null
@@ -545,7 +639,8 @@ class BackupViewModel @Inject constructor(
     }
 
     /** 取消工作区勾选，中止导入。 */
-    fun cancelImportSelection() {        if (_state.value is BackupState.WorkspaceSelection) {
+    fun cancelImportSelection() {
+        if (_state.value is BackupState.WorkspaceSelection) {
             _state.value = BackupState.Idle
             val source = pendingSource
             pendingSource = null
@@ -586,7 +681,7 @@ class BackupViewModel @Inject constructor(
         startWorking(restoreBase)
         val source = pendingSource
         viewModelScope.launch {
-            if (source != null) {
+            if (source != null && preparedImport != null) {
                 restoreFromSource(source, selectedWorkspaces, restoreBase, current.selectedCategories, current.conflictPolicy)
             } else {
                 _backupProgress.value = null
@@ -620,16 +715,16 @@ class BackupViewModel @Inject constructor(
     ) {
         try {
             FileLogger.i(TAG, "开始还原：${describeSource(source)}${if (selected != null) "，勾选工作区=${selected.size}个" else "，全量"}")
+            val prepared = preparedImport
+                ?: throw IllegalStateException(context.getString(R.string.backup_read_failed))
             val result = withContext(Dispatchers.IO) {
-                val input = preparedImport?.inputStream() ?: openStream(source)
-                    ?: throw IllegalArgumentException(context.getString(R.string.backup_read_failed))
-                input.use {
+                prepared.inputStream().use { input ->
                     if (selectedCategories == null) {
-                        backupManager.import(it, null, selected) { progress ->
+                        backupManager.import(input, null, selected) { progress ->
                             updateProgress(progressBase + progress * (100 - progressBase) / 100)
                         }
                     } else {
-                        backupManager.importSelected(it, null, selectedCategories, conflictPolicy, selected) { progress ->
+                        backupManager.importSelected(input, null, selectedCategories, conflictPolicy, selected) { progress ->
                             updateProgress(progressBase + progress * (100 - progressBase) / 100)
                         }
                     }
@@ -651,6 +746,7 @@ class BackupViewModel @Inject constructor(
             clearPreparedImport()
             discardLocalSource(source)
             pendingSource = null
+            retryImportSource = null
             pendingRestoreProgressBase = 0
         }
     }
@@ -679,6 +775,9 @@ class BackupViewModel @Inject constructor(
         preparedImport = null
         (pendingSource as? ImportSource.Local)?.file?.delete()
         pendingSource = null
+        (retryImportSource as? ImportSource.Local)?.file?.delete()
+        retryImportSource = null
+        retrySessionImportUri = null
         super.onCleared()
     }
 
@@ -694,7 +793,16 @@ class BackupViewModel @Inject constructor(
     }
 
     private fun describeImportError(e: Throwable): String = when (e) {
-        is BackupDecryptionException -> e.message ?: context.getString(R.string.backup_wrong_password)
+        is BackupImportException -> e.message ?: context.getString(R.string.backup_import_failed)
+        is BackupWrongPasswordException -> context.getString(
+            if (e.legacyAmbiguous) R.string.backup_import_wrong_password_legacy
+            else R.string.backup_import_wrong_password_retry
+        )
+        is BackupCorruptedException -> context.getString(R.string.backup_import_file_corrupted_hint)
+        is BackupUnsupportedVersionException -> context.getString(R.string.backup_import_version_too_new_hint)
+        is BackupNotBackupException -> context.getString(R.string.backup_import_not_hulicode_backup_hint)
+        is BackupDecryptionException -> context.getString(R.string.backup_import_wrong_password_legacy)
+        is BackupExportSelfCheckException -> e.message ?: context.getString(R.string.backup_export_failed)
         else -> buildString {
             append(e.message ?: e::class.simpleName ?: context.getString(R.string.backup_import_failed))
             // 诊断期附上 cause 链（最多两层），方便定位真实异常
@@ -719,6 +827,12 @@ class BackupViewModel @Inject constructor(
             else -> {
                 _backupProgress.value = null
                 _state.value = BackupState.Idle
+                val retrySource = retryImportSource
+                retryImportSource = null
+                retrySessionImportUri = null
+                if (retrySource != null) {
+                    viewModelScope.launch(Dispatchers.IO + NonCancellable) { discardLocalSource(retrySource) }
+                }
             }
         }
     }

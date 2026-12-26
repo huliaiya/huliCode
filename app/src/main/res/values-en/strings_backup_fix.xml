@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_import_wrong_password_retry">Incorrect backup password. Please enter the password again and retry.</string>
+    <string name="backup_import_wrong_password_legacy">Incorrect password, or the file is corrupted (legacy encrypted format cannot distinguish). Try the password again; if it still fails, export a new backup.</string>
+    <string name="backup_import_file_corrupted_hint">The backup file is corrupted (integrity check failed or the file was truncated). Please export a new backup and import it again.</string>
+    <string name="backup_import_version_too_new_hint">This backup file is from a newer version and is not supported. Please update the app and try again.</string>
+    <string name="backup_import_not_hulicode_backup_hint">Not a valid HuliCode backup file. Choose the correct backup file (enter the export password if the backup is encrypted).</string>
+    <string name="backup_export_self_check_failed">Export verification failed: the generated encrypted backup did not pass decryption read-back verification. No file was written. Please retry.</string>
+    <string name="backup_password_confirm_label">Confirm password</string>
+    <string name="backup_password_mismatch">Passwords do not match</string>
+    <string name="backup_retry_password">Enter password again</string>
+</resources>

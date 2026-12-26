@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_import_wrong_password_retry">备份口令不正确，请重新输入口令后重试</string>
+    <string name="backup_import_wrong_password_legacy">备份口令不正确，或文件已损坏（旧版加密格式无法区分）；请先重试口令，仍失败请重新导出备份</string>
+    <string name="backup_import_file_corrupted_hint">备份文件已损坏（完整性校验失败或文件被截断）；请重新导出备份后再导入</string>
+    <string name="backup_import_version_too_new_hint">备份文件版本过新，当前应用不支持；请升级 App 后重试</string>
+    <string name="backup_import_not_hulicode_backup_hint">不是有效的 HuliCode 备份文件；请选择正确的备份文件（加密备份需输入导出口令）</string>
+    <string name="backup_export_self_check_failed">导出校验失败：生成的加密备份未能通过解密回读校验，未写入文件；请重试</string>
+    <string name="backup_password_confirm_label">再次输入口令</string>
+    <string name="backup_password_mismatch">两次输入的口令不一致</string>
+    <string name="backup_retry_password">重新输入口令</string>
+</resources>

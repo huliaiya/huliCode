@@ -8,8 +8,13 @@ import com.hulicode.feature.agent.domain.permission.PermissionRule
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.skill.SkillScope
 import com.hulicode.feature.backup.domain.AgentMessageDto
+import com.hulicode.feature.backup.domain.BackupCorruptedException
 import com.hulicode.feature.backup.domain.BackupDecryptionException
+import com.hulicode.feature.backup.domain.BackupImportException
 import com.hulicode.feature.backup.domain.BackupMetadata
+import com.hulicode.feature.backup.domain.BackupNotBackupException
+import com.hulicode.feature.backup.domain.BackupUnsupportedVersionException
+import com.hulicode.feature.backup.domain.BackupWrongPasswordException
 import com.hulicode.feature.backup.domain.BackupSnapshot
 import com.hulicode.feature.backup.domain.ChatSessionDto
 import com.hulicode.feature.backup.domain.ConflictPolicy
@@ -27,13 +32,16 @@ import com.hulicode.feature.workspace.domain.uniqueName
 import com.hulicode.core.workspace.model.Workspace
 import com.hulicode.core.workspace.model.WorkspaceRef
 import com.hulicode.core.workspace.model.WorkspaceType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerializationException
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_LEGACY_SNAPSHOT
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_MESSAGES
@@ -60,22 +68,24 @@ internal suspend fun BackupManagerImpl.importFromStream(
     return withContext(Dispatchers.IO) {
         onProgress(0)
         FileLogger.i(TAG, "导入备份开始（${if (pw != null) "加密" else "明文"}${selected?.let { "，类别=${it.size}个" } ?: "，全量"}）")
-        val snapshot = captureRollbackSnapshot()
-        runCatching {
+        val outcome = runCatching {
             openTar(input, pw).use { source ->
-                restoreFromTar(source.tar, selected, conflictPolicy, selectedWorkspaces, onProgress)
+                // 解密/解包成功后才拍回滚快照并进入还原：解密失败不会触达任何配置写入或回滚写入。
+                val snapshot = captureRollbackSnapshot()
+                try {
+                    restoreFromTar(source.tar, selected, conflictPolicy, selectedWorkspaces, onProgress)
+                } catch (e: Throwable) {
+                    val rolled = rollbackRestore(snapshot)
+                    FileLogger.e(TAG, "导入失败，已回滚：$rolled", e)
+                    throw e
+                }
             }
         }
-        .onSuccess {
+        outcome.onSuccess {
             onProgress(100)
             FileLogger.i(TAG, "导入备份完成：$it")
         }
-        .onFailure { e ->
-            val rolled = rollbackRestore(snapshot)
-            FileLogger.e(TAG, "导入失败，已回滚：$rolled", e)
-            throw IllegalStateException("导入失败，已回滚：$rolled", e)
-        }
-        .recoverCatching { e -> mapImportError(e, pw) }
+        outcome.recoverCatching { e -> mapImportError(e, pw) }
     }
 }
 
@@ -180,7 +190,7 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
                     }
                     entry = tar.nextEntry
                 }
-                val meta = metadata ?: error("不是有效的 HuliCode 备份文件：缺少 metadata.json")
+                val meta = metadata ?: throw BackupNotBackupException()
                 ImportPreview(
                     workspaces = meta.workspaces,
                     formatVersion = meta.formatVersion,
@@ -216,7 +226,7 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
 /** 备份声称包含密钥但密钥标记为已剥离：按损坏拒绝，避免把密文当配置导入。 */
 internal fun BackupManagerImpl.checkFormat(meta: BackupMetadata) {
     if (meta.includesSecrets && meta.strippedSecrets) {
-        error("备份标记异常：声称包含密钥但密钥已被剥离")
+        throw BackupCorruptedException()
     }
 }
 
@@ -260,17 +270,41 @@ internal fun countJsonlLines(tar: TarArchiveInputStream): Int {
     return count
 }
 
-/** 把导入异常映射为用户可读的 IllegalArgumentException（解密异常原样抛出）。 */
+/** 把导入异常映射为带明确中文提示的 [BackupImportException]。 */
 internal fun BackupManagerImpl.mapImportError(e: Throwable, pw: CharArray?): Nothing {
     when (e) {
-        is BackupDecryptionException -> throw e
+        is BackupImportException -> throw e
+        is BackupWrongPasswordException -> throw BackupImportException(
+            context.getString(
+                if (e.legacyAmbiguous) R.string.backup_import_wrong_password_legacy
+                else R.string.backup_import_wrong_password_retry
+            ),
+            e
+        )
+        is BackupCorruptedException -> throw BackupImportException(
+            context.getString(R.string.backup_import_file_corrupted_hint),
+            e
+        )
+        is BackupUnsupportedVersionException -> throw BackupImportException(
+            context.getString(R.string.backup_import_version_too_new_hint),
+            e
+        )
+        is BackupNotBackupException -> throw BackupImportException(
+            context.getString(R.string.backup_import_not_hulicode_backup_hint),
+            e
+        )
+        is BackupDecryptionException -> throw BackupImportException(
+            context.getString(R.string.backup_import_wrong_password_legacy),
+            e
+        )
+        is CancellationException -> throw e
         is IllegalStateException -> throw e
-        else -> throw IllegalArgumentException(
-            if (pw != null) {
-                context.getString(R.string.backup_import_corrupted_or_wrong_password)
-            } else {
-                context.getString(R.string.backup_import_not_hulicode_backup)
-            },
+        is IOException, is SerializationException -> throw BackupImportException(
+            context.getString(R.string.backup_import_not_hulicode_backup_hint),
+            e
+        )
+        else -> throw BackupImportException(
+            e.message ?: context.getString(R.string.backup_import_failed),
             e
         )
     }
@@ -319,6 +353,18 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                     val meta = json.decodeFromString(BackupMetadata.serializer(), String(plain, Charsets.UTF_8))
                     checkVersion(meta.schemaVersion)
                     checkFormat(meta)
+                    val restoreCredentials = meta.gitCredentials.isNotEmpty() &&
+                        (selected == null || RestoreCategory.APP_SETTINGS in selected || RestoreCategory.PROVIDERS in selected)
+                    if (restoreCredentials) {
+                        meta.gitCredentials.forEach { dto ->
+                            if (conflictPolicy == ConflictPolicy.MERGE &&
+                                credentialRepository.findById(dto.id) != null
+                            ) return@forEach
+                            runCatching { credentialRepository.save(dto.toDomain()) }
+                                .onFailure { FileLogger.w(TAG, "恢复 Git 凭据失败: ${it.message}") }
+                        }
+                        FileLogger.i(TAG, "恢复 Git 凭据 ${meta.gitCredentials.size} 条")
+                    }
                     metadata = meta
                     workspaceTotal = meta.workspaces
                         .filter { selectedWorkspaces == null || it.name in selectedWorkspaces }
@@ -395,7 +441,7 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
         }
         val meta = metadata ?: run {
             FileLogger.e(TAG, "导入失败：tar 中缺少 metadata.json")
-            error("不是有效的 HuliCode 备份文件：缺少 metadata.json")
+            throw BackupNotBackupException()
         }
         onProgress(90)
         FileLogger.i(TAG, "tar 解析完成，开始还原元数据段")
@@ -451,7 +497,7 @@ internal suspend fun <T> BackupManagerImpl.restoreJsonl(tar: TarArchiveInputStre
 
 internal fun BackupManagerImpl.checkVersion(schemaVersion: Int) {
     if (schemaVersion > currentSchemaVersion()) {
-        error("备份的数据库版本 v$schemaVersion 高于本应用 v${currentSchemaVersion()}，请升级应用")
+        throw BackupUnsupportedVersionException(schemaVersion, reason = "schema")
     }
 }
 
@@ -694,16 +740,40 @@ internal suspend fun BackupManagerImpl.restoreSessionWorkspace(
         // 同路径可能来自另一台 SSH 服务器；没有原身份时保留为离线会话。
         null
     }
+    val keepRepoBinding = target != null &&
+        isSessionRepoBindingValid(target, dto.id, dto.repoPath, dto.repoOwnerSessionId)
+    if (!keepRepoBinding && (!dto.repoPath.isNullOrBlank() || !dto.repoOwnerSessionId.isNullOrBlank())) {
+        FileLogger.i(TAG, "会话 ${dto.id} 的会话仓库绑定在目标设备无效，已解除：${dto.repoPath}")
+    }
     return target?.let {
         dto.copy(
             workspacePath = it.path,
             backendInstanceId = it.ref.backendInstanceId,
             workspaceId = it.ref.workspaceId,
-            // 备份不包含会话仓库目录，恢复时解除所有权绑定，避免误删目标设备上的目录。
-            repoPath = null,
-            repoOwnerSessionId = null
+            // 仅当目标工作区的会话仓库目录真实存在且归属一致时保留绑定；换机/路径无效时解除，避免误删目标目录。
+            repoPath = if (keepRepoBinding) dto.repoPath else null,
+            repoOwnerSessionId = if (keepRepoBinding) dto.repoOwnerSessionId else null
         )
     } ?: dto.copy(repoPath = null, repoOwnerSessionId = null)
+}
+
+/**
+ * 还原后的会话仓库绑定是否在目标设备有效：归属该会话，且位于目标工作区
+ * `.hulicode-session-repos/` 下的一级真实目录。备份不单独迁移会话仓库目录，
+ * 因此换设备或未带工作区文件时该目录不存在，绑定会被解除。
+ */
+internal fun isSessionRepoBindingValid(
+    workspace: Workspace,
+    sessionId: String,
+    repoPath: String?,
+    repoOwnerSessionId: String?
+): Boolean {
+    if (repoPath.isNullOrBlank() || repoOwnerSessionId != sessionId) return false
+    val root = runCatching { File(workspace.path).canonicalFile }.getOrNull() ?: return false
+    val repoRoot = File(root, ".hulicode-session-repos").canonicalFile
+    val repo = runCatching { File(repoPath).canonicalFile }.getOrNull() ?: return false
+    if (repo.parentFile?.canonicalFile != repoRoot) return false
+    return repo.isDirectory
 }
 
 /** 防路径穿越：工作区必须是本地目录，且相对路径规范化后仍位于其内。 */

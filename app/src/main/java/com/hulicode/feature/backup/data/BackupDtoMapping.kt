@@ -7,6 +7,7 @@ import com.hulicode.feature.agent.data.local.entity.TodoItemEntity
 import com.hulicode.feature.backup.domain.AgentMessageDto
 import com.hulicode.feature.backup.domain.ChatSessionDto
 import com.hulicode.feature.backup.domain.ModelParameterDto
+import com.hulicode.feature.backup.domain.GitCredentialDto
 import com.hulicode.feature.backup.domain.ProviderDto
 import com.hulicode.feature.backup.domain.RemoteConnectionDto
 import com.hulicode.feature.backup.domain.RemoteMountDto
@@ -21,6 +22,36 @@ import com.hulicode.feature.workspace.domain.model.RemoteProtocol
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+
+// ── Git 凭据 ↔ DTO ──────────────────────────────────────
+
+internal fun com.hulicode.feature.credentials.domain.model.GitCredential.toDto() = GitCredentialDto(
+    id = id,
+    host = host,
+    username = username,
+    token = token,
+    platformId = platformId,
+    port = port,
+    email = email,
+    authType = authType.name,
+    sshPrivateKey = sshPrivateKey,
+    sshPublicKey = sshPublicKey
+)
+
+internal fun GitCredentialDto.toDomain() = com.hulicode.feature.credentials.domain.model.GitCredential(
+    id = id,
+    host = host,
+    username = username,
+    token = token,
+    platformId = platformId,
+    port = port,
+    email = email,
+    authType = runCatching {
+        com.hulicode.feature.credentials.domain.model.GitCredentialAuthType.valueOf(authType)
+    }.getOrDefault(com.hulicode.feature.credentials.domain.model.GitCredentialAuthType.TOKEN),
+    sshPrivateKey = sshPrivateKey,
+    sshPublicKey = sshPublicKey
+)
 
 // ── Entity ↔ DTO 转换 ──────────────────────────────────────
 
@@ -47,7 +78,7 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false) = ProviderD
     keyRotationStrategy = keyRotationStrategy,
     keyFailoverThreshold = keyFailoverThreshold,
     keyCooldownMinutes = keyCooldownMinutes,
-    scriptParams = KeystoreCipher.decryptString(scriptParams),
+    scriptParams = if (includeSecrets) KeystoreCipher.decryptString(scriptParams) else null,
     keySwitchStatusCodes = keySwitchStatusCodes,
     maxConcurrentRequests = maxConcurrentRequests,
     vendorProfileId = vendorProfileId,
@@ -58,6 +89,7 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false) = ProviderD
 internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProviderEntity {
     val keepExistingKey = secretsStripped && apiKey.isBlank() && existing != null
     val keepExistingKeys = secretsStripped && apiKeys.isNullOrBlank() && existing != null
+    val keepExistingScriptParams = secretsStripped && scriptParams == null && existing != null
     return AIProviderEntity(
         id = id,
         name = name,
@@ -81,7 +113,7 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         keyRotationStrategy = keyRotationStrategy ?: "SEQUENTIAL",
         keyFailoverThreshold = keyFailoverThreshold ?: 2,
         keyCooldownMinutes = keyCooldownMinutes ?: 5,
-        scriptParams = KeystoreCipher.encryptString(scriptParams ?: ""),
+        scriptParams = if (keepExistingScriptParams) existing!!.scriptParams else KeystoreCipher.encryptString(scriptParams ?: ""),
         keySwitchStatusCodes = keySwitchStatusCodes ?: "",
         maxConcurrentRequests = (maxConcurrentRequests ?: DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS)
             .coerceAtLeast(0),

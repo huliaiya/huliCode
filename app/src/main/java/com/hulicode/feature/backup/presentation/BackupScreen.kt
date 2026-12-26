@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -94,6 +95,8 @@ import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.Download
 import compose.icons.feathericons.DownloadCloud
+import compose.icons.feathericons.Eye
+import compose.icons.feathericons.EyeOff
 import compose.icons.feathericons.Folder
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Server
@@ -156,6 +159,7 @@ internal fun BackupScreen(
     var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var pendingSessionImportUri by remember { mutableStateOf<Uri?>(null) }
+    var retryKind by remember { mutableStateOf<PasswordRetryKind?>(null) }
 
     var editingTarget by remember { mutableStateOf<BackupTarget?>(null) }
     var showTargetSheet by remember { mutableStateOf(false) }
@@ -347,7 +351,8 @@ internal fun BackupScreen(
             onDismiss = {
                 password = ""
                 pendingAction = null
-            }
+            },
+            requireConfirmation = true
         )
     }
 
@@ -392,7 +397,8 @@ internal fun BackupScreen(
             onDismiss = {
                 password = ""
                 pendingAction = null
-            }
+            },
+            requireConfirmation = true
         )
     }
 
@@ -467,7 +473,8 @@ internal fun BackupScreen(
                 }
             },
             onDismiss = { uploadTarget = null; uploadPassword = "" },
-            confirmEnabled = uploadPassword.isNotEmpty()
+            confirmEnabled = uploadPassword.isNotEmpty(),
+            requireConfirmation = true
         )
     }
 
@@ -556,6 +563,9 @@ internal fun BackupScreen(
             Toast.makeText(context, context.getString(R.string.backup_sessions_exported), Toast.LENGTH_SHORT).show()
             viewModel.reset()
         }
+        if (state !is BackupState.Error && retryKind != null) {
+            retryKind = null
+        }
     }
 
     if (state is BackupState.Working) {
@@ -563,11 +573,43 @@ internal fun BackupScreen(
     }
 
     when (val current = state) {
-        is BackupState.Error -> ResultDialog(
-            title = stringResource(R.string.backup_operation_failed),
-            message = current.message,
-            onDismiss = { viewModel.reset() }
-        )
+        is BackupState.Error -> {
+            val retry = current.retryKind
+            if (retry != null && retryKind == retry) {
+                PasswordDialog(
+                    title = stringResource(R.string.backup_password_input),
+                    subtitle = stringResource(R.string.backup_password_optional_hint),
+                    confirmText = stringResource(R.string.backup_import_btn),
+                    password = password,
+                    onPasswordChange = { password = it },
+                    onConfirm = {
+                        val pw = password
+                        password = ""
+                        retryKind = null
+                        when (retry) {
+                            PasswordRetryKind.IMPORT -> viewModel.retryImport(pw)
+                            PasswordRetryKind.SESSION_IMPORT -> viewModel.retrySessionImport(pw)
+                        }
+                    },
+                    onDismiss = {
+                        password = ""
+                        retryKind = null
+                        viewModel.reset()
+                    }
+                )
+            } else {
+                ResultDialog(
+                    title = stringResource(R.string.backup_operation_failed),
+                    message = current.message,
+                    onDismiss = {
+                        retryKind = null
+                        viewModel.reset()
+                    },
+                    actionText = if (retry != null) stringResource(R.string.backup_retry_password) else null,
+                    onAction = if (retry != null) ({ retryKind = retry }) else null
+                )
+            }
+        }
         is BackupState.ImportSuccess -> ResultDialog(
             title = stringResource(R.string.backup_import_done),
             message = buildImportSummary(context, current.stats),
@@ -1281,8 +1323,13 @@ private fun PasswordDialog(
     onPasswordChange: (String) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
-    confirmEnabled: Boolean = true
+    confirmEnabled: Boolean = true,
+    requireConfirmation: Boolean = false
 ) {
+    var visible by remember { mutableStateOf(false) }
+    var confirmPassword by remember { mutableStateOf("") }
+    val mismatch = requireConfirmation && confirmPassword != password
+    val showMismatch = mismatch && (password.isNotEmpty() || confirmPassword.isNotEmpty())
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -1299,14 +1346,42 @@ private fun PasswordDialog(
                     onValueChange = onPasswordChange,
                     label = stringResource(R.string.backup_password_label),
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { visible = !visible }) {
+                            Icon(
+                                imageVector = if (visible) FeatherIcons.Eye else FeatherIcons.EyeOff,
+                                contentDescription = stringResource(if (visible) R.string.common_hide else R.string.common_show),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     colors = dialogTextFieldColors()
                 )
+                if (requireConfirmation) {
+                    Spacer(Modifier.height(Spacing.sm))
+                    AppTextField(
+                        value = confirmPassword,
+                        onValueChange = { confirmPassword = it },
+                        label = stringResource(R.string.backup_password_confirm_label),
+                        singleLine = true,
+                        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                        isError = showMismatch,
+                        supportingText = if (showMismatch) {
+                            { Text(stringResource(R.string.backup_password_mismatch)) }
+                        } else null,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = dialogTextFieldColors()
+                    )
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm, enabled = confirmEnabled) { Text(confirmText) }
+            TextButton(
+                onClick = onConfirm,
+                enabled = confirmEnabled && (!requireConfirmation || password == confirmPassword)
+            ) { Text(confirmText) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
     )
@@ -1389,12 +1464,27 @@ private fun targetSubtitle(target: BackupTarget): String = when (target.type) {
 }
 
 @Composable
-private fun ResultDialog(title: String, message: String, onDismiss: () -> Unit) {
+private fun ResultDialog(
+    title: String,
+    message: String,
+    onDismiss: () -> Unit,
+    actionText: String? = null,
+    onAction: (() -> Unit)? = null
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(message) },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_got_it)) } }
+        confirmButton = {
+            if (actionText != null && onAction != null) {
+                TextButton(onClick = onAction) { Text(actionText) }
+            } else {
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_got_it)) }
+            }
+        },
+        dismissButton = if (actionText != null) {
+            { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
+        } else null
     )
 }
 

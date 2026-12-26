@@ -1,13 +1,16 @@
 package com.hulicode.feature.backup.data
 
+import com.hulicode.R
 import com.hulicode.core.util.GitIgnoreMatcher
 import com.hulicode.feature.backup.domain.AgentMessageDto
 import com.hulicode.feature.backup.domain.BackupCrypto
+import com.hulicode.feature.backup.domain.BackupExportSelfCheckException
 import com.hulicode.feature.backup.domain.BackupMetadata
 import com.hulicode.feature.backup.domain.PushNotificationConfigDto
 import com.hulicode.feature.backup.domain.BackupOptions
 import com.hulicode.feature.backup.domain.ChatSessionDto
 import com.hulicode.feature.backup.domain.ModelParameterDto
+import com.hulicode.feature.backup.domain.GitCredentialDto
 import com.hulicode.feature.backup.domain.PromptFileDto
 import com.hulicode.feature.backup.domain.PluginConfigDto
 import com.hulicode.feature.backup.domain.SkillFileDto
@@ -49,6 +52,8 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.FilterOutputStream
 import java.io.OutputStream
+import java.security.DigestOutputStream
+import java.security.MessageDigest
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_MESSAGES
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_METADATA
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_SESSIONS
@@ -67,6 +72,9 @@ internal suspend fun BackupManagerImpl.exportToOutput(
     withContext(Dispatchers.IO) {
         onProgress(0)
         val pw = password?.takeIf { it.isNotEmpty() }
+        if (pw == null && options.includeSecrets) {
+            throw IllegalArgumentException(context.getString(R.string.backup_secrets_require_password))
+        }
         val sections = pluginArchive.prepareExport(pluginIds)
         try {
             if (pw == null) {
@@ -74,24 +82,47 @@ internal suspend fun BackupManagerImpl.exportToOutput(
                 onProgress(100)
                 return@withContext
             }
-            val temp = createTempFile()
+            val plainTemp = createTempFile()
+            val encryptedTemp = createTempFile()
             try {
-                FileOutputStream(temp).buffered().use { file ->
-                    writeTarGz(file, options, sections) { progress -> onProgress(progress * 85 / 100) }
+                val digest = MessageDigest.getInstance("SHA-256")
+                FileOutputStream(plainTemp).use { file ->
+                    val digestOut = DigestOutputStream(file, digest)
+                    writeTarGz(digestOut, options, sections) { progress -> onProgress(progress * 75 / 100) }
+                    digestOut.flush()
                 }
-                val totalBytes = temp.length().coerceAtLeast(1L)
-                FileInputStream(temp).buffered().use { input ->
-                    BackupCrypto.encryptStream(
-                        input,
-                        output,
-                        pw,
-                        totalBytes = totalBytes,
-                        onProgress = { progress -> onProgress(85 + progress * 15 / 100) }
+                val totalBytes = plainTemp.length()
+                val plaintextSha256 = digest.digest()
+                FileOutputStream(encryptedTemp).buffered().use { encOut ->
+                    FileInputStream(plainTemp).buffered().use { plainIn ->
+                        BackupCrypto.encryptStream(
+                            input = plainIn,
+                            output = encOut,
+                            password = pw,
+                            totalBytes = totalBytes,
+                            plaintextSha256 = plaintextSha256,
+                            onProgress = { progress -> onProgress(75 + progress * 15 / 100) }
+                        )
+                    }
+                }
+                // SAF 输出流不可回读：先把加密结果落到临时文件，回读自检通过后才写入调用方 output。
+                try {
+                    FileInputStream(encryptedTemp).buffered().use { encIn ->
+                        BackupCrypto.verifyEncryptedBackup(encIn, pw, totalBytes, plaintextSha256)
+                    }
+                } catch (e: Exception) {
+                    throw BackupExportSelfCheckException(
+                        context.getString(R.string.backup_export_self_check_failed),
+                        e
                     )
                 }
+                onProgress(95)
+                FileInputStream(encryptedTemp).buffered().use { it.copyTo(output) }
+                output.flush()
                 onProgress(100)
             } finally {
-                temp.delete()
+                plainTemp.delete()
+                encryptedTemp.delete()
             }
         } finally {
             pluginArchive.cleanupExport(sections)
@@ -264,6 +295,9 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
         syncSettings = if (options.appSettings) syncSettingsRepository.snapshot() else null,
         workspaces = if (options.workspaceFiles) collectWorkspaceMetas() else emptyList(),
         includesAppSettings = options.appSettings,
+        gitCredentials = if (includeSecrets) {
+            credentialRepository.getAll().first().map { it.toDto() }
+        } else emptyList(),
         formatVersion = BACKUP_FORMAT_VERSION,
         includesSecrets = includeSecrets,
         strippedSecrets = !includeSecrets,
