@@ -8,12 +8,24 @@ const canvasRef = ref<HTMLCanvasElement | null>(null)
 interface Flake {
   x: number
   y: number
-  r: number
+  size: number
   speed: number
   phase: number
   swayAmp: number
   swayFreq: number
   opacity: number
+  angle: number
+  spin: number
+}
+
+// Lucide Icons "snowflake"（ISC License，https://lucide.dev/icons/snowflake）
+// 24x24 线性路径：横/竖主干 + 四向分支，简洁线性描边。
+const SNOWFLAKE_PATH =
+  'M2 12h20M12 2v20M20 16l-4-4 4-4M4 8l4 4-4 4M16 4l-4 4-4-4M8 20l4-4 4 4'
+let snowflakePath: Path2D | null = null
+function getSnowflakePath(): Path2D {
+  if (!snowflakePath) snowflakePath = new Path2D(SNOWFLAKE_PATH)
+  return snowflakePath
 }
 
 let flakes: Flake[] = []
@@ -25,21 +37,23 @@ let dark = false
 let observer: MutationObserver | null = null
 
 function flakeCount() {
-  const base = Math.round(width / 14)
-  return width < 640 ? Math.min(55, Math.max(28, base)) : Math.min(110, Math.max(50, base))
+  const base = Math.round(width / 22)
+  return width < 640 ? Math.min(36, Math.max(18, base)) : Math.min(72, Math.max(34, base))
 }
 
 function makeFlake(randomY: boolean): Flake {
-  const r = 0.8 + Math.random() * 2.4
+  const size = 7 + Math.random() * 13
   return {
     x: Math.random() * width,
-    y: randomY ? Math.random() * height : -6,
-    r,
-    speed: 18 + r * 14 + Math.random() * 18,
+    y: randomY ? Math.random() * height : -24,
+    size,
+    speed: 16 + size * 1.6 + Math.random() * 16,
     phase: Math.random() * Math.PI * 2,
     swayAmp: 10 + Math.random() * 26,
     swayFreq: 0.4 + Math.random() * 0.9,
-    opacity: 0.35 + Math.random() * 0.55
+    opacity: 0.3 + Math.random() * 0.5,
+    angle: Math.random() * Math.PI * 2,
+    spin: (Math.random() - 0.5) * 0.7
   }
 }
 
@@ -78,19 +92,25 @@ function frame(time: number) {
     f.y += f.speed * dt
     f.phase += f.swayFreq * dt
     const x = f.x + Math.sin(f.phase) * f.swayAmp * 0.35 + wind * dt * 4
-    if (f.y > height + 8) flakes[i] = makeFlake(false)
-    if (x < -10) f.x = width + 8
-    if (x > width + 10) f.x = -8
-    ctx.beginPath()
-    ctx.arc(x, f.y, f.r, 0, Math.PI * 2)
-    ctx.fillStyle = dark
+    if (f.y > height + 24) flakes[i] = makeFlake(false)
+    if (x < -24) f.x = width + 20
+    if (x > width + 24) f.x = -20
+    f.angle += f.spin * dt
+    const scale = f.size / 24
+    ctx.save()
+    ctx.translate(x, f.y)
+    ctx.rotate(f.angle)
+    ctx.scale(scale, scale)
+    ctx.translate(-12, -12)
+    ctx.strokeStyle = dark
       ? `rgba(255, 255, 255, ${f.opacity})`
-      : `rgba(148, 184, 220, ${f.opacity * 0.75})`
-    ctx.shadowColor = dark ? 'rgba(255,255,255,0.55)' : 'rgba(120,165,210,0.35)'
-    ctx.shadowBlur = f.r * 2.2
-    ctx.fill()
+      : `rgba(125, 170, 215, ${f.opacity * 0.8})`
+    ctx.lineWidth = 1.7
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    ctx.stroke(getSnowflakePath())
+    ctx.restore()
   }
-  ctx.shadowBlur = 0
   rafId = requestAnimationFrame(frame)
 }
 
@@ -166,8 +186,9 @@ onBeforeUnmount(() => {
     :title="enabled ? '关闭雪花特效' : '开启雪花特效'"
     @click="toggle"
   >
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-      <path d="M12 2v20M4 6l16 12M20 6L4 18M12 2l-2.5 2.5M12 2l2.5 2.5M12 22l-2.5-2.5M12 22l2.5-2.5" />
+    <!-- Lucide Icons snowflake -->
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2 12h20M12 2v20M20 16l-4-4 4-4M4 8l4 4-4 4M16 4l-4 4-4-4M8 20l4-4 4 4" />
     </svg>
   </button>
 </template>
