@@ -7,6 +7,7 @@ import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupChat
 import com.hulicode.feature.groupchat.domain.GroupChatFile
 import com.hulicode.feature.groupchat.domain.GroupChatMessage
+import com.hulicode.feature.groupchat.domain.GroupChatSettings
 import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
 import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
 import com.hulicode.feature.groupchat.domain.LOCAL_USER_SENDER_ID
@@ -204,6 +205,14 @@ class GroupChatRepository @Inject constructor(
         _snapshot.value = next
         persistLocked(next)
         runCatching { groupFilesDir(id).deleteRecursively() }
+    }
+
+    suspend fun saveSettings(settings: GroupChatSettings): GroupChatSettings = ensureLoadedAndLock {
+        val normalized = settings.normalized()
+        val next = _snapshot.value.copy(settings = normalized)
+        _snapshot.value = next
+        persistLocked(next)
+        normalized
     }
 
     suspend fun saveUserProfile(input: GroupChatUserProfile): GroupChatUserProfile = ensureLoadedAndLock {

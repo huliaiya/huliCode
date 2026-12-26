@@ -14,6 +14,7 @@ import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupChat
 import com.hulicode.feature.groupchat.domain.GroupChatFile
 import com.hulicode.feature.groupchat.presentation.GroupChatRunManager
+import com.hulicode.feature.groupchat.domain.GroupChatSettings
 import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
 import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
 import com.hulicode.feature.groupchat.domain.LOCAL_USER_SENDER_ID
@@ -106,10 +107,15 @@ class GroupChatViewModel @Inject constructor(
     fun appendMention(name: String) {
         val current = _inputText.value
         val token = "@$name "
-        _inputText.value = if (current.isBlank() || current.endsWith(" ") || current.endsWith("\n")) {
-            current + token
-        } else {
-            "$current $token"
+        val atIndex = current.lastIndexOf('@')
+        val partial = if (atIndex >= 0) current.substring(atIndex + 1) else null
+        _inputText.value = when {
+            // 输入 @ 片段后点选成员：替换片段而不是再追加一个 @。
+            partial != null && !partial.contains(' ') && !partial.contains('\n') &&
+                (atIndex == 0 || current[atIndex - 1] == ' ' || current[atIndex - 1] == '\n') ->
+                current.substring(0, atIndex) + token
+            current.isBlank() || current.endsWith(" ") || current.endsWith("\n") -> current + token
+            else -> "$current $token"
         }
     }
 
@@ -151,6 +157,10 @@ class GroupChatViewModel @Inject constructor(
 
     fun deleteAgent(id: String) {
         viewModelScope.launch { repository.deleteAgent(id) }
+    }
+
+    fun saveSettings(settings: GroupChatSettings) {
+        viewModelScope.launch { repository.saveSettings(settings) }
     }
 
     fun saveUserProfile(profile: GroupChatUserProfile, onSaved: (GroupChatUserProfile) -> Unit = {}) {

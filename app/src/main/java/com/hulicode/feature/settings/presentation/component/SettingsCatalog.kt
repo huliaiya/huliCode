@@ -82,6 +82,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     section(R.string.settings_default_models, SettingsSection.DefaultModels, "默认模型 default model")
     section(R.string.settings_mcp, SettingsSection.Mcp, "mcp 工具 server")
     section(R.string.settings_im_bridge, SettingsSection.ImBridge, "qq 微信 飞书 钉钉 桥接 bridge")
+    section(R.string.settings_group_chat, SettingsSection.GroupChat, "ai 群聊 智能体 默认模型 group chat")
     section(R.string.settings_skills, SettingsSection.Skills, "技能 skill")
     section(R.string.settings_subagents, SettingsSection.SubAgents, "子代理 subagent")
     section(R.string.settings_subagent_settings, SettingsSection.SubAgentSettings, "子代理 设置 subagent")

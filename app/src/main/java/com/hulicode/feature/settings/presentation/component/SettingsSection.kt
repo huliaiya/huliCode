@@ -15,6 +15,7 @@ internal enum class SettingsSection(@param:StringRes val titleRes: Int) {
     DefaultModels(R.string.settings_default_models),
     Mcp(R.string.settings_mcp),
     ImBridge(R.string.settings_im_bridge),
+    GroupChat(R.string.settings_group_chat),
     Skills(R.string.settings_skills),
     Prompts(R.string.prompts_title),
     PromptDetail(R.string.prompts_title),

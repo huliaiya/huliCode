@@ -271,6 +271,13 @@ internal fun SettingsMenu(
             )
             SettingsDivider()
             SettingsRow(
+                icon = FeatherIcons.Users,
+                iconKey = "settings.groupChat",
+                title = stringResource(SettingsSection.GroupChat.titleRes),
+                onClick = { onOpen(SettingsSection.GroupChat) }
+            )
+            SettingsDivider()
+            SettingsRow(
                 icon = FeatherIcons.Book,
                 iconKey = "settings.skills",
                 title = stringResource(SettingsSection.Skills.titleRes),

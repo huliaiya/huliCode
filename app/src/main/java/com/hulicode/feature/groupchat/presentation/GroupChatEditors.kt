@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
+import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsGroup
@@ -78,6 +79,7 @@ import com.hulicode.feature.groupchat.domain.DefaultUserColor
 import com.hulicode.feature.groupchat.domain.GroupChat
 import com.hulicode.feature.groupchat.domain.GroupChatFile
 import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
+import com.hulicode.feature.groupchat.domain.GroupSpeakFrequency
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
 import compose.icons.feathericons.ChevronRight
@@ -280,6 +282,14 @@ internal fun GroupEditorSheet(
                 onValueChange = { onGroupChange(group.copy(name = it)) },
                 label = stringResource(R.string.group_chat_group_name)
             )
+            AppTextField(
+                value = group.rules,
+                onValueChange = { onGroupChange(group.copy(rules = it.take(4000))) },
+                label = stringResource(R.string.group_chat_rules),
+                singleLine = false,
+                maxLines = 4,
+                minLines = 2
+            )
 
             SettingsGroupHeader(text = stringResource(R.string.group_chat_members))
             FlowRow(
@@ -419,6 +429,7 @@ internal fun GroupEditorSheet(
 internal fun GroupChatMenuSheet(
     group: GroupChat,
     agents: List<GroupAgentProfile>,
+    busyAgentIds: Set<String> = emptySet(),
     onOpenSettings: () -> Unit,
     onOpenAnnouncement: () -> Unit,
     onOpenFiles: () -> Unit,
@@ -439,16 +450,81 @@ internal fun GroupChatMenuSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 640.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg)
                 .padding(bottom = Spacing.xl),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
-            Text(
-                text = stringResource(R.string.group_chat_manage_menu),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(bottom = Spacing.xs)
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GroupAvatar(group.avatar, group.colorArgb, size = 52.dp, imagePath = group.avatarImagePath)
+                Spacer(Modifier.width(Spacing.sm))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stringResource(R.string.group_chat_member_count, group.memberIds.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            SettingsGroupHeader(text = stringResource(R.string.group_chat_members))
+            SettingsGroup {
+                group.memberIds.mapNotNull { id -> agents.firstOrNull { it.id == id } }
+                    .forEachIndexed { index, member ->
+                        if (index > 0) SettingsDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Spacing.lg, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            GroupAvatar(member.avatar, member.colorArgb, size = 36.dp, imagePath = member.avatarImagePath)
+                            Spacer(Modifier.width(Spacing.sm))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = member.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = stringResource(
+                                        when {
+                                            !member.enabled -> R.string.group_chat_status_disabled
+                                            member.id in busyAgentIds -> R.string.group_chat_status_busy
+                                            else -> R.string.group_chat_status_online
+                                        }
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (member.id == group.commanderId) {
+                                Text(
+                                    text = stringResource(R.string.group_chat_commander_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+            }
+            if (group.rules.isNotBlank()) {
+                SettingsGroupHeader(text = stringResource(R.string.group_chat_rules))
+                Text(
+                    text = group.rules,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             SettingsGroup {
                 SettingsRow(
                     icon = FeatherIcons.Settings,
@@ -661,6 +737,9 @@ internal fun AgentEditorSheet(
     var selectedSkills by remember(key) { mutableStateOf(initial?.skills.orEmpty()) }
     var providerId by remember(key) { mutableStateOf(initial?.providerId.orEmpty()) }
     var model by remember(key) { mutableStateOf(initial?.model.orEmpty()) }
+    var enabled by remember(key) { mutableStateOf(initial?.enabled ?: true) }
+    var proactive by remember(key) { mutableStateOf(initial?.proactive ?: true) }
+    var speakFrequency by remember(key) { mutableStateOf(initial?.speakFrequency ?: GroupSpeakFrequency.NORMAL) }
     var showModelSheet by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val builtin = initial?.builtin == true
@@ -716,6 +795,9 @@ internal fun AgentEditorSheet(
                             providerId = providerId.takeIf { it.isNotBlank() },
                             model = model.takeIf { it.isNotBlank() },
                             skills = selectedSkills.toList(),
+                            enabled = enabled,
+                            proactive = proactive,
+                            speakFrequency = speakFrequency,
                             createdAt = initial?.createdAt?.takeIf { it > 0L } ?: now,
                             updatedAt = now
                         )
@@ -813,6 +895,38 @@ internal fun AgentEditorSheet(
                             modifier = Modifier.size(18.dp)
                         )
                     }
+                )
+            }
+
+            SettingsGroupHeader(text = stringResource(R.string.group_chat_agent_personality))
+            SettingsGroup {
+                SettingsRow(
+                    title = stringResource(R.string.group_chat_agent_enabled),
+                    subtitle = stringResource(R.string.group_chat_agent_enabled_desc),
+                    trailing = { AppSwitch(checked = enabled, onCheckedChange = { enabled = it }) }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = stringResource(R.string.group_chat_agent_proactive),
+                    subtitle = stringResource(R.string.group_chat_agent_proactive_desc),
+                    trailing = { AppSwitch(checked = proactive, onCheckedChange = { proactive = it }) }
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                FilterChip(
+                    selected = speakFrequency == GroupSpeakFrequency.LOW,
+                    onClick = { speakFrequency = GroupSpeakFrequency.LOW },
+                    label = { Text(stringResource(R.string.group_chat_frequency_low)) }
+                )
+                FilterChip(
+                    selected = speakFrequency == GroupSpeakFrequency.NORMAL,
+                    onClick = { speakFrequency = GroupSpeakFrequency.NORMAL },
+                    label = { Text(stringResource(R.string.group_chat_frequency_normal)) }
+                )
+                FilterChip(
+                    selected = speakFrequency == GroupSpeakFrequency.HIGH,
+                    onClick = { speakFrequency = GroupSpeakFrequency.HIGH },
+                    label = { Text(stringResource(R.string.group_chat_frequency_high)) }
                 )
             }
 

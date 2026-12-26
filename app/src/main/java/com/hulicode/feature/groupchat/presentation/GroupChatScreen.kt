@@ -608,6 +608,59 @@ private fun GroupChatConversation(
             .fillMaxSize()
             .imePadding()
     ) {
+        // QQ 群式成员头像行：头像 + 昵称 + 在线/忙碌/停用状态点，点击 @ 该成员。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.md)
+        ) {
+            members.forEach { member ->
+                val busyMember = streaming.any { it.agentId == member.id }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.width(52.dp)
+                ) {
+                    Box {
+                        GroupAvatar(member.avatar, member.colorArgb, size = 40.dp, imagePath = member.avatarImagePath)
+                        Surface(
+                            shape = CircleShape,
+                            color = when {
+                                !member.enabled -> MaterialTheme.colorScheme.outline
+                                busyMember -> MaterialTheme.colorScheme.tertiary
+                                else -> MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier
+                                .size(11.dp)
+                                .align(Alignment.BottomEnd)
+                        ) {}
+                    }
+                    Text(
+                        text = member.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        if (group.announcement.isNotBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = stringResource(R.string.group_chat_announcement_strip, group.announcement),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                )
+            }
+        }
         if (messages.isEmpty() && streaming.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
@@ -762,12 +815,18 @@ private fun GroupChatMessageRow(
                         }
                     }
                     Spacer(Modifier.padding(top = 2.dp))
-                    MarkdownContent(
-                        text = message.content,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        cache = markdownCache,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.semanticColors.cardSurface,
+                        modifier = Modifier.widthIn(max = 320.dp)
+                    ) {
+                        MarkdownContent(
+                            text = message.content,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            cache = markdownCache,
+                            modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm)
+                        )
+                    }
                 }
             }
         }
@@ -852,6 +911,42 @@ private fun GroupChatInputBar(
         verticalArrangement = Arrangement.spacedBy(Spacing.xs)
     ) {
         val mentionAllLabel = stringResource(R.string.group_chat_mention_all)
+        // 输入 @ 时弹出成员选择（按已输入片段过滤），点选插入 @昵称。
+        val mentionQuery = inputText.substringAfterLast('@', "")
+            .takeIf { inputText.contains('@') && !it.contains(' ') && !it.contains('\n') }
+        if (mentionQuery != null) {
+            val candidates = members.filter {
+                mentionQuery.isEmpty() || it.name.contains(mentionQuery, ignoreCase = true)
+            }
+            if (candidates.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    candidates.take(6).forEach { member ->
+                        Surface(
+                            onClick = { onMention(member.name) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = Spacing.sm, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                GroupAvatar(member.avatar, member.colorArgb, size = 28.dp, imagePath = member.avatarImagePath)
+                                Spacer(Modifier.width(Spacing.sm))
+                                Text(
+                                    text = "@${member.name}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()

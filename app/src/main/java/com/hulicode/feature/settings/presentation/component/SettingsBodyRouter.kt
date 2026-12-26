@@ -349,6 +349,11 @@ internal fun SettingsSectionContent(
                                     SettingsSection.Sponsor ->
                                         sponsorViewModel?.let { SponsorSectionHost(viewModel = it) }
                                     SettingsSection.ImBridge -> ImBridgeSection()
+                                    SettingsSection.GroupChat ->
+                                        androidx.hilt.navigation.compose
+                                            .hiltViewModel<com.hulicode.feature.settings.presentation.GroupChatSettingsContributionViewModel>()
+                                            .contribution
+                                            .Section()
                                     SettingsSection.Push -> PushNotificationSection()
                                     SettingsSection.ProviderEditor,
                                     SettingsSection.SkillEditor,

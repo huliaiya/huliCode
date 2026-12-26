@@ -160,6 +160,11 @@ class GroupChatEngine @Inject constructor(
                     appendLine("- ${file.name}：$path")
                 }
             }
+            if (group.rules.isNotBlank()) {
+                appendLine()
+                appendLine("群规（所有成员必须遵守）：")
+                appendLine(group.rules.take(4000))
+            }
             appendLine()
             appendLine("群聊协作规则：")
             appendLine("- 所有成员共享同一份群聊记录，你能看到用户和其他成员的发言。")
@@ -171,6 +176,12 @@ class GroupChatEngine @Inject constructor(
             appendLine()
             appendLine("你的角色：${profile.name}")
             appendLine("角色说明：${profile.description.ifBlank { "群成员" }}")
+            appendLine(when (profile.speakFrequency) {
+                GroupSpeakFrequency.LOW -> "发言频率：低。只说关键结论，尽量简短。"
+                GroupSpeakFrequency.NORMAL -> "发言频率：正常。完整但不啰嗦。"
+                GroupSpeakFrequency.HIGH -> "发言频率：高。可以展开细节并主动补充相关观点。"
+            })
+            if (!profile.proactive) appendLine("不要主动抢话：只完成被点名或派发的部分。")
             appendLine("你的设定：")
             appendLine(profile.systemPrompt.ifBlank { "根据你的角色专长协助群聊。" })
             if (skillTexts.isNotEmpty()) {

@@ -18,6 +18,11 @@ data class GroupAgentProfile(
     val providerId: String? = null,
     val model: String? = null,
     val skills: List<String> = emptyList(),
+    /** 是否启用：关闭后不参与发言（仍保留在成员列表）。旧数据缺失时默认启用。 */
+    val enabled: Boolean = true,
+    /** 主动发言：自由模式下可主动补充观点；关闭时只在被点名/派发时发言。 */
+    val proactive: Boolean = true,
+    val speakFrequency: GroupSpeakFrequency = GroupSpeakFrequency.NORMAL,
     val builtin: Boolean = false,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L
@@ -50,6 +55,8 @@ data class GroupChat(
     val memberIds: List<String> = emptyList(),
     val announcement: String = "",
     val announcementUpdatedAt: Long = 0L,
+    /** 群规：所有成员发言时遵守；旧数据缺失为空。 */
+    val rules: String = "",
     val files: List<GroupChatFile> = emptyList(),
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L
@@ -87,11 +94,52 @@ data class GroupChatUserProfile(
 const val LOCAL_USER_SENDER_ID = "local-user"
 
 @Serializable
+enum class GroupSpeakFrequency { LOW, NORMAL, HIGH }
+
+@Serializable
+enum class GroupReplyMode {
+    /** 指挥官统筹派发（默认，旧行为）。 */
+    COMMANDER,
+    /** 自由发言：被 @ 的成员先答，指挥官再汇总派发。 */
+    FREE,
+    /** 仅 @ 回复：没被 @ 的成员不发言。 */
+    MENTION_ONLY
+}
+
+/** AI 群聊全局设置（设置 → AI 群聊）。旧数据缺失时用默认值，历史不丢。 */
+@Serializable
+data class GroupChatSettings(
+    /** 群聊默认模型：所有智能体共用；单个智能体单独设了模型则覆盖。都为空跟随全局默认。 */
+    val defaultProviderId: String? = null,
+    val defaultModel: String? = null,
+    val replyMode: GroupReplyMode = GroupReplyMode.COMMANDER,
+    /** 指挥官最大协作轮次。 */
+    val maxRounds: Int = 12,
+    /** 同时发言上限（当前逐个发言，预留并钳制 1..8）。 */
+    val maxConcurrent: Int = 1,
+    /** 消息气泡显示头像与昵称。 */
+    val showAvatarNickname: Boolean = true
+) {
+    fun normalized(): GroupChatSettings = copy(
+        defaultProviderId = defaultProviderId?.trim()?.takeIf { it.isNotEmpty() },
+        defaultModel = defaultModel?.trim()?.takeIf { it.isNotEmpty() },
+        maxRounds = maxRounds.coerceIn(1, 20),
+        maxConcurrent = maxConcurrent.coerceIn(1, 8)
+    )
+}
+
+/** 智能体实际模型：单独设置优先，未单独设跟随群聊默认模型，再未设跟随全局默认（null）。 */
+fun GroupAgentProfile.effectiveModel(settings: GroupChatSettings): GroupAgentProfile =
+    if (!providerId.isNullOrBlank() && !model.isNullOrBlank()) this
+    else copy(providerId = settings.defaultProviderId, model = settings.defaultModel)
+
+@Serializable
 data class GroupChatSnapshot(
     val agents: List<GroupAgentProfile> = emptyList(),
     val groups: List<GroupChat> = emptyList(),
     val messages: Map<String, List<GroupChatMessage>> = emptyMap(),
-    val userProfile: GroupChatUserProfile = GroupChatUserProfile()
+    val userProfile: GroupChatUserProfile = GroupChatUserProfile(),
+    val settings: GroupChatSettings = GroupChatSettings()
 )
 
 val DefaultAgentColor: Int = 0xFF3B82F6.toInt()

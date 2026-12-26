@@ -10,6 +10,7 @@ import com.hulicode.feature.groupchat.domain.GroupChatCoordinator
 import com.hulicode.feature.groupchat.domain.GroupChatEngine
 import com.hulicode.feature.groupchat.domain.GroupChatMessage
 import com.hulicode.feature.groupchat.domain.GroupMessageRole
+import com.hulicode.feature.groupchat.domain.effectiveModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
 import javax.inject.Inject
@@ -100,6 +101,7 @@ class GroupChatRunManager @Inject constructor(
 
     /** 进群自我介绍：占位消息先行，模型生成回填；应用级 scope 上执行，离开界面不中断。 */
     fun generateJoinIntro(group: GroupChat, agent: GroupAgentProfile) {
+        if (!agent.enabled) return
         scope.launch {
             // 一次性占位：模型生成期间 UI 先显示正在介绍，避免进群后长时间无消息。
             val placeholder = GroupChatMessage(
@@ -173,7 +175,7 @@ class GroupChatRunManager @Inject constructor(
             withTimeoutOrNull(JOIN_INTRO_TIMEOUT_MS) {
                 val events = engine.runAgent(
                     group = group,
-                    profile = agent,
+                    profile = agent.effectiveModel(repository.snapshot.value.settings.normalized()),
                     members = listOf(agent),
                     transcript = emptyList(),
                     task = task

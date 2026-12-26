@@ -48,7 +48,7 @@ class GroupChatCoordinator @Inject constructor(
         lock.withLock {
             val snap = repository.snapshot.value
             val group = snap.groups.firstOrNull { it.id == groupId } ?: return@withLock
-            val members = group.memberIds.mapNotNull { id -> snap.agents.firstOrNull { it.id == id } }
+            val members = group.memberIds.mapNotNull { id -> snap.agents.firstOrNull { it.id == id } }.filter { it.enabled }
             val userMessage = GroupChatMessage(
                 id = UUID.randomUUID().toString(),
                 groupId = group.id,
@@ -132,7 +132,7 @@ class GroupChatCoordinator @Inject constructor(
             if (clean.isBlank()) return@withLock
             val members = updated.memberIds.mapNotNull { id ->
                 snap.agents.firstOrNull { it.id == id }
-            }
+            }.filter { it.enabled }
             if (members.isEmpty()) return@withLock
             members.forEach { member ->
                 val task = buildString {
@@ -199,6 +199,20 @@ class GroupChatCoordinator @Inject constructor(
             }
         }
 
+        val settings = repository.snapshot.value.settings.normalized()
+        if (settings.replyMode == GroupReplyMode.MENTION_ONLY && !forceCommander) {
+            val targets = when {
+                mention.all -> members
+                explicit.isNotEmpty() -> explicit
+                else -> emptyList()
+            }
+            targets.forEach { member ->
+                runOne(group, member, members, currentMessages(group.id),
+                    "用户在群里 @了你：\n$text\n\n请作为「${member.name}」回复。",
+                    onStreaming, onStreamingEnd, onMessage)
+            }
+            return
+        }
         val initialOutcomes = if (directTargets.isNotEmpty()) {
             directTargets.map { member ->
                 val transcript = currentMessages(group.id)
@@ -240,7 +254,7 @@ class GroupChatCoordinator @Inject constructor(
     ) {
         var currentOutcomes = initialOutcomes
         var round = 0
-        while (round < MAX_COMMANDER_ROUNDS) {
+        while (round < repository.snapshot.value.settings.normalized().maxRounds) {
             round++
             val task = buildCommanderTask(userText, currentOutcomes, round, isForced, members, commander)
             val outcome = runOne(
@@ -288,7 +302,7 @@ class GroupChatCoordinator @Inject constructor(
         }
         val notice = systemMessage(
             group.id,
-            context.getString(R.string.group_chat_commander_max_rounds, MAX_COMMANDER_ROUNDS)
+            context.getString(R.string.group_chat_commander_max_rounds, repository.snapshot.value.settings.normalized().maxRounds)
         )
         repository.appendMessage(notice)
         notifyMessage(onMessage, notice)
@@ -357,7 +371,7 @@ class GroupChatCoordinator @Inject constructor(
         var error: String? = null
         try {
             withTimeout(RUN_TIMEOUT_MS) {
-                engine.runAgent(group, agent, members, transcript, task).collect { event ->
+                engine.runAgent(group, agent.effectiveModel(repository.snapshot.value.settings.normalized()), members, transcript, task).collect { event ->
                 when (event) {
                     is GroupAgentRunEvent.Delta -> {
                         content = event.content
@@ -447,7 +461,6 @@ class GroupChatCoordinator @Inject constructor(
 
     private companion object {
         const val TAG = "GroupChatCoordinator"
-        const val MAX_COMMANDER_ROUNDS = 12
         /** 单个成员/指挥官一轮执行的上限：模型或网络卡死时避免群锁被永久占住。 */
         const val RUN_TIMEOUT_MS = 15L * 60_000L
         /** 一次用户消息整轮（含多轮指挥官派发）的上限：给协作留足余量，但必须有界。 */
