@@ -1,4 +1,4 @@
-name: Android Release
+name: Android Release (arm64)
 
 # 唯一的 Android 构建工作流：在 Actions 页面手动触发（workflow_dispatch），preview / release 二选一。
 #   preview : 构建 armsolo（arm64）签名 APK，仅上传 Actions Artifact（默认保留 90 天），
@@ -34,7 +34,7 @@ permissions:
 
 # 手动触发的发版构建不并发：release 会打 tag、发 Release，排队串行执行。
 concurrency:
-  group: android-release
+  group: android-release-arm64
   cancel-in-progress: false
 
 jobs:
@@ -170,17 +170,12 @@ jobs:
       - name: Build arm64 APK
         run: ./gradlew :app:assembleArmsoloRelease --stacktrace -Papp.versionName=${{ steps.version.outputs.version_name }}
 
-      - name: Build x86_64 APK
-        run: ./gradlew :app:assembleX86soloRelease --stacktrace -Papp.versionName=${{ steps.version.outputs.version_name }}
-
       # 发布前直接读取 APK Manifest，严格匹配本次计算的 versionName。
       - name: Verify APK version name
         run: |
           set -euo pipefail
           expected="${{ steps.version.outputs.version_name }}"
-          for apk in \
-            app/build/outputs/apk/armsolo/release/app-armsolo-release.apk \
-            app/build/outputs/apk/x86solo/release/app-x86solo-release.apk; do
+          for apk in app/build/outputs/apk/armsolo/release/app-armsolo-release.apk; do
             actual="$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest version-name "$apk")"
             if [[ "$actual" != "$expected" ]]; then
               echo "::error::APK versionName 不一致：预期 ${expected}，实际 ${actual}（${apk}）"
@@ -197,7 +192,6 @@ jobs:
           mkdir -p dist
           ver="${{ steps.version.outputs.version_name }}"
           cp app/build/outputs/apk/armsolo/release/app-armsolo-release.apk "dist/hulicode-v${ver}-arm64.apk"
-          cp app/build/outputs/apk/x86solo/release/app-x86solo-release.apk "dist/hulicode-v${ver}-x86_64.apk"
           ls -lh dist/
 
       # preview：只上传 Actions Artifact（默认保留 90 天），不建 tag、不发 Release。
@@ -209,13 +203,6 @@ jobs:
           path: dist/hulicode-v*-arm64.apk
           if-no-files-found: error
 
-      - name: Upload APK artifact (preview, x86_64)
-        if: inputs.build_type == 'preview'
-        uses: actions/upload-artifact@v4
-        with:
-          name: hulicode-preview-${{ github.run_number }}-x86_64
-          path: dist/hulicode-v*-x86_64.apk
-          if-no-files-found: error
 
       # release：构建与单测全部通过后才打 tag 并推送，失败不会产生悬空 tag。
       - name: Push release tag
@@ -270,6 +257,5 @@ jobs:
           # 产物名约定 hulicode-v<版本>-<abi>.apk（手机装 arm64，模拟器/电脑装 x86_64）。
           files: |
             dist/hulicode-v*-arm64.apk
-            dist/hulicode-v*-x86_64.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
