@@ -112,7 +112,7 @@ internal object LocalFallbackSummary {
                 }
             }
         }
-        return found.reversed()
+        return found.reversed().toList()
     }
 
     /** 条目过多时保留开头与最近的，中间省略，避免最早的目标和最新进展被挤掉。 */
@@ -157,7 +157,7 @@ internal object LocalFallbackSummary {
                 }
             }
         }
-        return found.reversed()
+        return found.reversed().toList()
     }
 
     private fun toolStatusItems(material: List<AgentMessage>): List<String> {

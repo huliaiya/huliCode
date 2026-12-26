@@ -234,7 +234,7 @@ class OpenAIAdapter @Inject constructor(
     /**
      * o 系列推理模型不接受 system role，要求改用 developer。
      * 判定规则见 [openAISystemRole]：先取 / 后段，^o\d 或 gpt-5 才用 developer，
-     * 避免 openai/gpt-4、ollama/* 等以 o 开头的模型被误判。
+     * 避免 openai/gpt-4、ollama/… 等以 o 开头的模型被误判。
      */
     internal fun systemRoleForModel(): String = openAISystemRole(model)
 

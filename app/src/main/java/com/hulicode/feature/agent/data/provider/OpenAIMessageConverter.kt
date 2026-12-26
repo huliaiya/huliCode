@@ -25,7 +25,7 @@ internal fun isOpenAIOfficialModel(model: String): Boolean {
 /**
  * 系统提示的 role：o 系列推理模型（o1/o3/o4…）与 gpt-5 系不接受 system，要求 developer。
  * 必须先取 / 后段再判定——带命名空间的 openai/gpt-4、openrouter/deepseek-* 以及
- * ollama/*、omni-* 等以 o 开头的非 o 系列模型都不能误判为 developer。
+ * ollama/…、omni-* 等以 o 开头的非 o 系列模型都不能误判为 developer。
  */
 internal fun openAISystemRole(model: String): String {
     val id = model.trim().lowercase().substringAfterLast('/')

@@ -1,70 +1,3 @@
-    var expanded by remember { mutableStateOf(false) }
-    val latest = rememberUpdatedState(state)
-    // 进度事件只在分块边界到达：耗时/速度/停滞必须按墙钟实时推算，
-    // 否则单块摘要期间界面会长时间冻在 0 秒、0 token/s。
-    var liveElapsedMs by remember(state.startedAtWallMs) { mutableStateOf(state.elapsedMs) }
-    var smoothedSpeed by remember(state.startedAtWallMs) { mutableStateOf<Double?>(null) }
-    var stalledSec by remember(state.startedAtWallMs) { mutableStateOf(0) }
-    LaunchedEffect(state.active, state.startedAtWallMs) {
-        if (!state.active) {
-            liveElapsedMs = latest.value.elapsedMs
-            smoothedSpeed = null
-            stalledSec = 0
-            return@LaunchedEffect
-        }
-        var lastProcessedTokens = latest.value.processedTokens
-        var lastProcessedElapsed = latest.value.elapsedMs
-        var lastProgressElapsed = latest.value.elapsedMs
-        var lastProgressChunks = latest.value.processedChunks
-        while (true) {
-            val s = latest.value
-            if (!s.active) break
-            val wallElapsed = if (s.startedAtWallMs > 0) {
-                System.currentTimeMillis() - s.startedAtWallMs
-            } else {
-                s.elapsedMs
-            }
-            liveElapsedMs = maxOf(s.elapsedMs, wallElapsed).coerceAtLeast(0)
-            if (s.processedTokens != lastProcessedTokens) {
-                // 当前速度按最近一块的实际吞吐算并保持到下一块，不在块间衰减成 0、也不在完成瞬间飙升。
-                val deltaMs = liveElapsedMs - lastProcessedElapsed
-                if (deltaMs > 0 && s.processedTokens > lastProcessedTokens) {
-                    val chunkSpeed = (s.processedTokens - lastProcessedTokens) * 1000.0 / deltaMs
-                    val prev = smoothedSpeed
-                    smoothedSpeed = if (prev == null) chunkSpeed else prev * 0.5 + chunkSpeed * 0.5
-                }
-                lastProcessedTokens = s.processedTokens
-                lastProcessedElapsed = liveElapsedMs
-            }
-            if (s.processedTokens > 0 || s.processedChunks != lastProgressChunks) {
-                if (s.processedChunks != lastProgressChunks) {
-                    lastProgressChunks = s.processedChunks
-                    lastProgressElapsed = liveElapsedMs
-                }
-            }
-            stalledSec = ((liveElapsedMs - lastProgressElapsed) / 1000).toInt().coerceAtLeast(0)
-            delay(500)
-        }
-    }
-    val displayElapsedMs = if (state.active) maxOf(state.elapsedMs, liveElapsedMs) else state.elapsedMs
-    val averageSpeed = if (displayElapsedMs > 0 && state.processedTokens > 0) {
-        state.processedTokens * 1000.0 / displayElapsedMs
-    } else {
-        0.0
-    }
-    val displaySpeed = smoothedSpeed ?: averageSpeed
-    val remainingTokens = (state.totalTokens - state.processedTokens).coerceAtLeast(0)
-    val liveEtaMs = when {
-        !state.active || remainingTokens <= 0 -> null
-        averageSpeed > 0 -> (remainingTokens * 1000.0 / averageSpeed).toLong()
-        else -> state.etaMs
-    }
-    val animatedPercent by animateFloatAsState(
-        targetValue = state.percent.coerceIn(0, 100) / 100f,
-        animationSpec = tween(durationMillis = 400),
-        label = "compactionPercent"
-    )
-
 package com.hulicode.feature.agent.presentation.component
 
 import androidx.compose.animation.AnimatedVisibility
@@ -415,50 +348,70 @@ internal fun CompactionStatusBar(state: CompactionUiState?, onCancel: (() -> Uni
     }
     var expanded by remember { mutableStateOf(false) }
     val latest = rememberUpdatedState(state)
+    // 进度事件只在分块边界到达：耗时/速度/停滞必须按墙钟实时推算，
+    // 否则单块摘要期间界面会长时间冻在 0 秒、0 token/s。
+    var liveElapsedMs by remember(state.startedAtWallMs) { mutableStateOf(state.elapsedMs) }
     var smoothedSpeed by remember(state.startedAtWallMs) { mutableStateOf<Double?>(null) }
-    var lastTokens by remember(state.startedAtWallMs) { mutableStateOf(0) }
-    var lastElapsed by remember(state.startedAtWallMs) { mutableStateOf(0L) }
-    var lastProgressElapsed by remember(state.startedAtWallMs) { mutableStateOf(0L) }
-    var lastProgressTokens by remember(state.startedAtWallMs) { mutableStateOf(-1) }
-    var lastProgressChunks by remember(state.startedAtWallMs) { mutableStateOf(-1) }
     var stalledSec by remember(state.startedAtWallMs) { mutableStateOf(0) }
     LaunchedEffect(state.active, state.startedAtWallMs) {
         if (!state.active) {
+            liveElapsedMs = latest.value.elapsedMs
             smoothedSpeed = null
             stalledSec = 0
             return@LaunchedEffect
         }
-        val initial = latest.value
-        lastTokens = initial.processedTokens
-        lastElapsed = initial.elapsedMs
-        lastProgressElapsed = initial.elapsedMs
-        lastProgressTokens = initial.processedTokens
-        lastProgressChunks = initial.processedChunks
+        var lastProcessedTokens = latest.value.processedTokens
+        var lastProcessedElapsed = latest.value.elapsedMs
+        var lastProgressElapsed = latest.value.elapsedMs
+        var lastProgressChunks = latest.value.processedChunks
         while (true) {
-            delay(750)
             val s = latest.value
             if (!s.active) break
-            val deltaTokens = s.processedTokens - lastTokens
-            val deltaMs = s.elapsedMs - lastElapsed
-            if (deltaMs > 0) {
-                val instant = deltaTokens * 1000.0 / deltaMs
-                val prev = smoothedSpeed
-                smoothedSpeed = if (prev == null) instant else prev * 0.6 + instant * 0.4
+            val wallElapsed = if (s.startedAtWallMs > 0) {
+                System.currentTimeMillis() - s.startedAtWallMs
+            } else {
+                s.elapsedMs
             }
-            lastTokens = s.processedTokens
-            lastElapsed = s.elapsedMs
-            if (s.processedTokens != lastProgressTokens || s.processedChunks != lastProgressChunks) {
-                lastProgressTokens = s.processedTokens
-                lastProgressChunks = s.processedChunks
-                lastProgressElapsed = s.elapsedMs
+            liveElapsedMs = maxOf(s.elapsedMs, wallElapsed).coerceAtLeast(0)
+            if (s.processedTokens != lastProcessedTokens) {
+                // 当前速度按最近一块的实际吞吐算并保持到下一块，不在块间衰减成 0、也不在完成瞬间飙升。
+                val deltaMs = liveElapsedMs - lastProcessedElapsed
+                if (deltaMs > 0 && s.processedTokens > lastProcessedTokens) {
+                    val chunkSpeed = (s.processedTokens - lastProcessedTokens) * 1000.0 / deltaMs
+                    val prev = smoothedSpeed
+                    smoothedSpeed = if (prev == null) chunkSpeed else prev * 0.5 + chunkSpeed * 0.5
+                }
+                lastProcessedTokens = s.processedTokens
+                lastProcessedElapsed = liveElapsedMs
             }
-            stalledSec = ((s.elapsedMs - lastProgressElapsed) / 1000).toInt().coerceAtLeast(0)
+            if (s.processedTokens > 0 || s.processedChunks != lastProgressChunks) {
+                if (s.processedChunks != lastProgressChunks) {
+                    lastProgressChunks = s.processedChunks
+                    lastProgressElapsed = liveElapsedMs
+                }
+            }
+            stalledSec = ((liveElapsedMs - lastProgressElapsed) / 1000).toInt().coerceAtLeast(0)
+            delay(500)
         }
     }
-    val averageSpeed = if (state.elapsedMs > 0) {
-        state.processedTokens * 1000.0 / state.elapsedMs
-    } else state.speedTokensPerSecond ?: 0.0
-    val displaySpeed = smoothedSpeed ?: state.speedTokensPerSecond ?: averageSpeed
+    val displayElapsedMs = if (state.active) maxOf(state.elapsedMs, liveElapsedMs) else state.elapsedMs
+    val averageSpeed = if (displayElapsedMs > 0 && state.processedTokens > 0) {
+        state.processedTokens * 1000.0 / displayElapsedMs
+    } else {
+        0.0
+    }
+    val displaySpeed = smoothedSpeed ?: averageSpeed
+    val remainingTokens = (state.totalTokens - state.processedTokens).coerceAtLeast(0)
+    val liveEtaMs = when {
+        !state.active || remainingTokens <= 0 -> null
+        averageSpeed > 0 -> (remainingTokens * 1000.0 / averageSpeed).toLong()
+        else -> state.etaMs
+    }
+    val animatedPercent by animateFloatAsState(
+        targetValue = state.percent.coerceIn(0, 100) / 100f,
+        animationSpec = tween(durationMillis = 400),
+        label = "compactionPercent"
+    )
 
     Column(
         modifier = Modifier
