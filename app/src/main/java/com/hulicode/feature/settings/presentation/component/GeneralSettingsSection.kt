@@ -33,7 +33,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
+import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.agent.domain.preferences.LoopDetectionMode
 import com.hulicode.feature.agent.domain.preferences.ReasoningLoopDefaults
+import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.AppSwitch
@@ -103,6 +107,16 @@ internal fun GeneralSettingsSection(
     onSetReasoningMaxTokens: (Int) -> Unit,
     toolLoopRepeatLimit: Int,
     onSetToolLoopRepeatLimit: (Int) -> Unit,
+    loopDetectionEnabled: Boolean = true,
+    onToggleLoopDetection: (Boolean) -> Unit = {},
+    loopDetectionMode: LoopDetectionMode = LoopDetectionMode.LOCAL_WITH_JUDGE,
+    onSelectLoopDetectionMode: (LoopDetectionMode) -> Unit = {},
+    loopJudgeProviderId: String = "",
+    loopJudgeModel: String = "",
+    providers: List<AIProviderConfig> = emptyList(),
+    modelMetadata: Map<String, ModelMetadata> = emptyMap(),
+    onSelectLoopJudgeModel: (providerId: String, model: String) -> Unit = { _, _ -> },
+    onClearLoopJudgeModel: () -> Unit = {},
     deleteExternalWorkspaceSessions: Boolean,
     onToggleDeleteExternalWorkspaceSessions: (Boolean) -> Unit
 ) {
@@ -124,6 +138,9 @@ internal fun GeneralSettingsSection(
     var editingReasoningMaxDuration by remember { mutableStateOf(false) }
     var editingReasoningMaxTokens by remember { mutableStateOf(false) }
     var editingToolLoopRepeatLimit by remember { mutableStateOf(false) }
+    var showLoopDetectionModeSheet by remember { mutableStateOf(false) }
+    var showLoopJudgeModelSheet by remember { mutableStateOf(false) }
+    var showLoopJudgeLogSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -446,6 +463,67 @@ internal fun GeneralSettingsSection(
         SettingsGroup {
             SettingsRow(
                 icon = null,
+                title = stringResource(R.string.settings_loop_detection_enabled),
+                subtitle = stringResource(R.string.settings_loop_detection_enabled_desc),
+                trailing = {
+                    AppSwitch(
+                        checked = loopDetectionEnabled,
+                        onCheckedChange = onToggleLoopDetection
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_loop_detection_mode),
+                subtitle = stringResource(R.string.settings_loop_detection_mode_desc),
+                onClick = { showLoopDetectionModeSheet = true },
+                trailing = {
+                    Text(
+                        text = stringResource(loopDetectionMode.labelRes()),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.semanticColors.subtleText
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_loop_judge_model),
+                subtitle = stringResource(
+                    if (loopJudgeModel.isBlank()) {
+                        R.string.settings_loop_judge_model_unselected_desc
+                    } else {
+                        R.string.settings_loop_judge_model_desc
+                    }
+                ),
+                onClick = { showLoopJudgeModelSheet = true },
+                trailing = {
+                    Text(
+                        text = if (loopJudgeModel.isBlank()) {
+                            stringResource(R.string.settings_loop_judge_model_unselected)
+                        } else {
+                            val providerName = providers.firstOrNull { it.id == loopJudgeProviderId }?.name
+                            if (providerName.isNullOrBlank()) loopJudgeModel else "$providerName / $loopJudgeModel"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.semanticColors.subtleText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 180.dp)
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_loop_judge_log),
+                subtitle = stringResource(R.string.settings_loop_judge_log_desc),
+                onClick = { showLoopJudgeLogSheet = true }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
                 title = stringResource(R.string.settings_reasoning_max_duration),
                 subtitle = stringResource(R.string.settings_reasoning_max_duration_desc),
                 onClick = { editingReasoningMaxDuration = true },
@@ -494,6 +572,45 @@ internal fun GeneralSettingsSection(
                 }
             )
         }
+    }
+
+    if (showLoopDetectionModeSheet) {
+        ChoiceSheet(
+            title = stringResource(R.string.settings_loop_detection_mode),
+            options = LoopDetectionMode.entries,
+            selected = loopDetectionMode,
+            onSelect = {
+                onSelectLoopDetectionMode(it)
+                showLoopDetectionModeSheet = false
+            },
+            onDismiss = { showLoopDetectionModeSheet = false },
+            labelRes = LoopDetectionMode::labelRes,
+            descRes = LoopDetectionMode::descRes
+        )
+    }
+
+    if (showLoopJudgeModelSheet) {
+        ModelSelectionSheet(
+            title = stringResource(R.string.settings_loop_judge_model),
+            noModelsText = stringResource(R.string.settings_loop_judge_no_models),
+            providers = providers,
+            currentProviderId = loopJudgeProviderId,
+            currentModel = loopJudgeModel,
+            modelMetadata = modelMetadata,
+            onSelect = { pid, model ->
+                onSelectLoopJudgeModel(pid, model)
+                showLoopJudgeModelSheet = false
+            },
+            onClear = {
+                onClearLoopJudgeModel()
+                showLoopJudgeModelSheet = false
+            },
+            onDismiss = { showLoopJudgeModelSheet = false }
+        )
+    }
+
+    if (showLoopJudgeLogSheet) {
+        LoopJudgeLogSheet(onDismiss = { showLoopJudgeLogSheet = false })
     }
 
     if (showStartupSessionSheet) {
@@ -985,4 +1102,64 @@ private fun DefaultSessionMode.descRes(): Int = when (this) {
     DefaultSessionMode.BUILD -> R.string.settings_default_session_mode_build_desc
     DefaultSessionMode.PLAN -> R.string.settings_default_session_mode_plan_desc
     DefaultSessionMode.AUTO -> R.string.settings_default_session_mode_auto_desc
+}
+private fun LoopDetectionMode.labelRes(): Int = when (this) {
+    LoopDetectionMode.LOCAL_ONLY -> R.string.settings_loop_mode_local_only
+    LoopDetectionMode.LOCAL_WITH_JUDGE -> R.string.settings_loop_mode_local_with_judge
+    LoopDetectionMode.JUDGE_ONLY -> R.string.settings_loop_mode_judge_only
+}
+
+private fun LoopDetectionMode.descRes(): Int = when (this) {
+    LoopDetectionMode.LOCAL_ONLY -> R.string.settings_loop_mode_local_only_desc
+    LoopDetectionMode.LOCAL_WITH_JUDGE -> R.string.settings_loop_mode_local_with_judge_desc
+    LoopDetectionMode.JUDGE_ONLY -> R.string.settings_loop_mode_judge_only_desc
+}
+
+/** 判定日志：从 FileLogger 日志文件里筛 LoopJudge 标签行（疑似/请求/回复/结论/动作），最近在前。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LoopJudgeLogSheet(onDismiss: () -> Unit) {
+    val lines = remember {
+        FileLogger.flushSync()
+        runCatching {
+            FileLogger.listLogFiles().takeLast(3).flatMap { file ->
+                file.readLines().filter { it.contains("LoopJudge") }
+            }.takeLast(200).reversed()
+        }.getOrDefault(emptyList())
+    }
+    AdaptiveModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.lg)
+                .padding(bottom = Spacing.xl),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
+            Text(
+                text = stringResource(R.string.settings_loop_judge_log),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (lines.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.settings_loop_judge_log_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.semanticColors.subtleText
+                )
+            } else {
+                lines.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.semanticColors.subtleText
+                    )
+                }
+            }
+        }
+    }
 }

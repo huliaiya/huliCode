@@ -135,6 +135,10 @@ fun SettingsScreen(
     val reasoningMaxDurationSec by viewModel.reasoningMaxDurationSec.collectAsStateWithLifecycle()
     val reasoningMaxTokens by viewModel.reasoningMaxTokens.collectAsStateWithLifecycle()
     val toolLoopRepeatLimit by viewModel.toolLoopRepeatLimit.collectAsStateWithLifecycle()
+    val loopDetectionEnabled by viewModel.loopDetectionEnabled.collectAsStateWithLifecycle()
+    val loopDetectionMode by viewModel.loopDetectionMode.collectAsStateWithLifecycle()
+    val loopJudgeProviderId by viewModel.loopJudgeProviderId.collectAsStateWithLifecycle()
+    val loopJudgeModel by viewModel.loopJudgeModel.collectAsStateWithLifecycle()
     val deleteExternalWorkspaceSessions by viewModel.deleteExternalWorkspaceSessions.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val themePresetId by viewModel.themePresetId.collectAsStateWithLifecycle()
@@ -514,6 +518,12 @@ fun SettingsScreen(
             reasoningMaxDurationSec = reasoningMaxDurationSec,
             reasoningMaxTokens = reasoningMaxTokens,
             toolLoopRepeatLimit = toolLoopRepeatLimit,
+            loopDetectionEnabled = loopDetectionEnabled,
+            loopDetectionMode = loopDetectionMode,
+            loopJudgeProviderId = loopJudgeProviderId,
+            loopJudgeModel = loopJudgeModel,
+            providers = providers,
+            modelMetadata = modelMetadata,
             deleteExternalWorkspaceSessions = deleteExternalWorkspaceSessions,
             keepaliveEnabled = keepaliveEnabled,
             screenOnEnabled = screenOnEnabled,

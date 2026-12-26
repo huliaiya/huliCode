@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="settings_general_loop_guard">Loop guard</string>
+    <string name="settings_general_loop_guard">Deep thinking</string>
     <string name="settings_reasoning_limit_default">Level default</string>
     <string name="settings_reasoning_duration_value">%1$d s</string>
     <string name="settings_reasoning_tokens_value">%1$d</string>
@@ -14,4 +14,22 @@
     <string name="settings_tool_loop_repeat_limit">Tool repeat threshold</string>
     <string name="settings_tool_loop_repeat_limit_desc">Stop the run when the same tool with identical arguments repeats this many times in a row</string>
     <string name="settings_tool_loop_repeat_limit_input_hint">Range 2-10, default 3</string>
+    <string name="settings_loop_detection_enabled">Detect repetitive thinking</string>
+    <string name="settings_loop_detection_enabled_desc">When off, nothing is detected or interrupted; when on, confirmed loops auto-retry without ending the chat</string>
+    <string name="settings_loop_detection_mode">Detection mode</string>
+    <string name="settings_loop_detection_mode_desc">Who decides when repetition is suspected</string>
+    <string name="settings_loop_mode_local_only">Local rules only</string>
+    <string name="settings_loop_mode_local_only_desc">A local hit auto-retries this turn, keeping context and generated content</string>
+    <string name="settings_loop_mode_local_with_judge">Local suspicion + judge model</string>
+    <string name="settings_loop_mode_local_with_judge_desc">Suspected loops go to the judge model first; normal output continues, confirmed loops auto-retry</string>
+    <string name="settings_loop_mode_judge_only">Judge model only</string>
+    <string name="settings_loop_mode_judge_only_desc">Local rules only trigger suspicion; the judge model always decides</string>
+    <string name="settings_loop_judge_model">Judge model</string>
+    <string name="settings_loop_judge_model_desc">Pick from models added under your providers; a cheap fast model works well</string>
+    <string name="settings_loop_judge_model_unselected_desc">No judge model selected; suspected loops fall back to local auto-retry</string>
+    <string name="settings_loop_judge_model_unselected">Not selected</string>
+    <string name="settings_loop_judge_no_models">No models available; add a model under a provider first</string>
+    <string name="settings_loop_judge_log">Judgement log</string>
+    <string name="settings_loop_judge_log_desc">See suspected triggers, judge replies and verdicts</string>
+    <string name="settings_loop_judge_log_empty">No judgements yet</string>
 </resources>

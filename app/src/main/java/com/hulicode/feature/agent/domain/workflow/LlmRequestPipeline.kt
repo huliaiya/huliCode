@@ -29,6 +29,10 @@ import com.hulicode.feature.agent.domain.preferences.ReasoningLoopPreferences
 import com.hulicode.feature.agent.domain.preferences.ReasoningLoopSettings
 import com.hulicode.feature.agent.domain.workflow.loop.LoopAbort
 import com.hulicode.feature.agent.domain.workflow.loop.LoopGuardConfig
+import com.hulicode.feature.agent.domain.preferences.LoopDetectionMode
+import com.hulicode.feature.agent.domain.preferences.ReasoningLoopDefaults
+import com.hulicode.feature.agent.domain.workflow.loop.LoopJudge
+import com.hulicode.feature.agent.domain.workflow.loop.LoopJudgeAction
 import com.hulicode.feature.agent.domain.workflow.loop.LoopKinds
 import com.hulicode.feature.agent.domain.workflow.loop.LoopRetryPolicy
 import com.hulicode.feature.agent.domain.workflow.loop.ReasoningLoopGuard
@@ -44,6 +48,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import retrofit2.HttpException
 import java.util.UUID
 import javax.inject.Inject
@@ -375,27 +380,57 @@ class LlmRequestPipeline @Inject constructor(
             // 部分 Messages 端点会在生成前校验输入与 max_tokens 的总和：按本轮预测输入临时收紧输出上限。
             val contextWindow = modelMetadata.contextTokens.takeIf { it > 0 } ?: ModelContextPolicy.DEFAULT_CONTEXT_TOKENS
             val outputLimit = provider.maxOutputTokens?.takeIf { it > 0 } ?: ModelContextPolicy.outputReserveTokens(modelMetadata)
-            provider.clampOutputTokensForInput(predictedInput, contextWindow, outputLimit)
+            // 辅助判定模型（深度思考设置）：未选/装配失败为 null，回退本地规则。
+            val judgeProvider = if (loopSettings.detectionEnabled &&
+                LoopJudge.needsJudge(loopSettings.detectionMode, loopSettings.judgeModel.isNotBlank())
+            ) {
+                runCatching {
+                    modelResolver.loopJudgeProvider(
+                        loopSettings.judgeProviderId, loopSettings.judgeModel, context.sessionId
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (loopSettings.detectionEnabled && loopSettings.detectionMode != LoopDetectionMode.LOCAL_ONLY &&
+                judgeProvider == null
+            ) {
+                FileLogger.w(
+                    LoopJudge.LOG_TAG,
+                    "疑似判定回退本地规则: 未选辅助模型或装配失败, mode=${loopSettings.detectionMode}, " +
+                        "judgeModel=${loopSettings.judgeModel}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                )
+            }
+            var autoRetriesUsed = 0
+            var retryPrefixText = ""
+            var attemptContext = context
+            var attemptMessages = messagesToSend
+            var attemptPrompt = effectiveSystemPrompt
+            var attemptEffort = effectiveReasoningEffort
+            // 确认循环后自动重试本轮：不清空会话历史与工具结果（attemptMessages 始终以
+            // messagesToSend 为底），只截断复读、保留已生成有效内容并追加防循环指令续跑。
+            while (true) {
             val loopGuard = ReasoningLoopGuard(loopGuardConfig, callStartElapsed)
             val basePenalty = provider.repetitionPenalty ?: RepetitionPenalty.DEFAULT
             provider.repetitionPenalty = basePenalty.copy(
-                frequencyPenalty = context.loopGuard.frequencyPenalty ?: basePenalty.frequencyPenalty,
-                presencePenalty = context.loopGuard.presencePenalty ?: basePenalty.presencePenalty
+                frequencyPenalty = attemptContext.loopGuard.frequencyPenalty ?: basePenalty.frequencyPenalty,
+                presencePenalty = attemptContext.loopGuard.presencePenalty ?: basePenalty.presencePenalty
             )
+            provider.clampOutputTokensForInput(predictedInput, contextWindow, outputLimit)
             try {
                 try {
                     provider.completeStream(
-                        systemPrompt = effectiveSystemPrompt,
-                        messages = messagesToSend,
+                        systemPrompt = attemptPrompt,
+                        messages = attemptMessages,
                         tools = tools,
-                        reasoningEffort = effectiveReasoningEffort,
+                        reasoningEffort = attemptEffort,
                         fastMode = context.fastMode,
                         httpContext = httpContext
                     ).collect { chunk ->
                         val now = SystemClock.elapsedRealtime()
                         if (chunk is AIStreamChunk.Retrying || chunk is AIStreamChunk.KeySwitched) {
                             loopGuard.resetForRetry()
-                        } else {
+                        } else if (loopSettings.detectionEnabled) {
                             val abort = when (chunk) {
                                 is AIStreamChunk.ReasoningDelta -> loopGuard.onReasoningDelta(chunk.text, now)
                                 is AIStreamChunk.TextDelta -> loopGuard.onTextDelta(chunk.text, now)
@@ -416,7 +451,17 @@ class LlmRequestPipeline @Inject constructor(
                                         "reasoningTokens=${loopGuard.reasoningTokens}, sessionId=${hook.sessionId}, runId=${hook.runId}"
                                 )
                             }
-                            if (abort != null) throw ReasoningLoopInterrupted(abort)
+                            if (abort != null) {
+                                val judgedNormal = judgeSuspectedLoop(
+                                    judgeProvider, abort, chunk, stream, provider.model, hook
+                                )
+                                if (judgedNormal) {
+                                    // 辅助模型判定正常：抑制本请求后续检测，继续原流，已生成内容不丢。
+                                    loopGuard.suppressDetection()
+                                } else {
+                                    throw ReasoningLoopInterrupted(abort)
+                                }
+                            }
                         }
                         stream.onChunk(chunk)
                     }
@@ -424,8 +469,46 @@ class LlmRequestPipeline @Inject constructor(
                     provider.restoreOutputTokens()
                     provider.repetitionPenalty = basePenalty
                 }
+                break
             } catch (interrupted: ReasoningLoopInterrupted) {
                 val aborted = interrupted.abort
+                if (LoopJudge.decide(null, autoRetriesUsed) == LoopJudgeAction.AUTO_RETRY) {
+                    autoRetriesUsed++
+                    // 截断复读部分，保留有效前缀（界面与累积器都不清空）。
+                    stream.trimTo(aborted.trimReasoningRaw, aborted.trimTextRaw)
+                    retryPrefixText = stream.text.toString()
+                    attemptContext = LoopRetryPolicy.retryContext(attemptContext)
+                    attemptPrompt = LoopRetryPolicy.effectiveSystemPrompt(systemPrompt, attemptContext.loopGuard)
+                    attemptEffort = LoopRetryPolicy.effectiveReasoningEffort(
+                        context.reasoningEffort, attemptContext.loopGuard
+                    )
+                    attemptMessages = buildList {
+                        addAll(messagesToSend)
+                        if (retryPrefixText.isNotBlank()) {
+                            add(AgentMessage.AssistantMessage(content = retryPrefixText))
+                        }
+                        add(
+                            AgentMessage.UserMessage(
+                                content = "上一轮输出检测到重复循环并已截断复读部分。" +
+                                    "请保留以上全部上下文与已完成的工作，从截断处继续，直接执行下一步或给出结论，" +
+                                    "不要重复已经说过的内容，不要从头重做。"
+                            )
+                        )
+                    }
+                    FileLogger.w(
+                        LoopJudge.LOG_TAG,
+                        "确认循环自动重试: attempt=$autoRetriesUsed/${ReasoningLoopDefaults.MAX_AUTO_RETRIES_PER_TURN}, " +
+                            "kind=${aborted.kind}, model=${provider.model}, preservedTextChars=${retryPrefixText.length}, " +
+                            "historyMessages=${messagesToSend.size}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                    )
+                    continue
+                }
+                FileLogger.w(
+                    LoopJudge.LOG_TAG,
+                    "循环自动重试已达上限停止: kind=${aborted.kind}, model=${provider.model}, " +
+                        "sessionId=${hook.sessionId}, runId=${hook.runId}"
+                )
+                runCatching { judgeProvider?.close() }
                 callDurationMillis = (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
                 // 用量按完整已消费内容估算（含复读部分），落库内容再截断到有效前缀。
                 val fullText = stream.text.toString()
@@ -499,10 +582,20 @@ class LlmRequestPipeline @Inject constructor(
                     snapshotRecoveryTried = snapshotRecoveryTriedState
                 )
             }
+            }
+            runCatching { judgeProvider?.close() }
             callDurationMillis = stream.durationElapsed?.toInt()
                 ?: (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
             stream.flush()
-            val aiResponse = stream.finalResponse ?: AIResponse(content = stream.text.toString())
+            val rawFinal = stream.finalResponse ?: AIResponse(content = stream.text.toString())
+            // 自动重试续跑时 Final 只含续跑段正文，拼回截断保留的有效前缀。
+            val aiResponse = if (retryPrefixText.isNotBlank() &&
+                !rawFinal.content.startsWith(retryPrefixText)
+            ) {
+                rawFinal.copy(content = retryPrefixText + rawFinal.content)
+            } else {
+                rawFinal
+            }
             hookToolCalls = aiResponse.toolCalls.size
             val (persistedImages, attachments) = if (aiResponse.images.isNotEmpty()) {
                 persistModelImages(aiResponse.images)
@@ -723,6 +816,86 @@ class LlmRequestPipeline @Inject constructor(
             checkNotNull(nextAction),
             snapshotRecoveryTried = snapshotRecoveryTriedState
         )
+    }
+
+    /**
+     * 本地疑似命中后请辅助模型定性。返回 true 表示判定正常、继续原流；
+     * false 表示确认循环或本地降级（无辅助模型/调用失败/超时/回复不可解析），走自动重试。
+     * 疑似、请求摘要、原始回复与结论都记入 [LoopJudge.LOG_TAG] 日志（不记 API Key）。
+     * 时长/token 硬上限不送判定，直接按本地规则处理。
+     */
+    private suspend fun judgeSuspectedLoop(
+        judgeProvider: AIProvider?,
+        abort: LoopAbort,
+        chunk: AIStreamChunk,
+        stream: StreamAccumulator,
+        model: String,
+        hook: RunHookContext
+    ): Boolean {
+        FileLogger.w(
+            LoopJudge.LOG_TAG,
+            "疑似重复思考: kind=${abort.kind}, channel=${abort.channel}, model=$model, " +
+                "elapsedMs=${abort.elapsedMs}, reasoningTokens=${abort.reasoningTokens}, " +
+                "excerpt=${abort.excerpt.take(200)}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+        )
+        if (judgeProvider == null) return false
+        if (abort.kind == LoopKinds.REASONING_TIMEOUT || abort.kind == LoopKinds.REASONING_BUDGET) {
+            FileLogger.w(LoopJudge.LOG_TAG, "硬上限命中不送辅助判定, kind=${abort.kind}")
+            return false
+        }
+        val chunkText = when (chunk) {
+            is AIStreamChunk.ReasoningDelta -> chunk.text
+            is AIStreamChunk.TextDelta -> chunk.text
+            else -> ""
+        }
+        val tail = (if (abort.channel?.name == "TEXT") stream.text.toString() else stream.reasoning.toString()) +
+            chunkText
+        val prompt = LoopJudge.buildPrompt(abort.kind, abort.channel?.label ?: "reasoning", tail)
+        FileLogger.i(
+            LoopJudge.LOG_TAG,
+            "发送辅助判定: judgeModel=${judgeProvider.model}, kind=${abort.kind}, " +
+                "excerptChars=${tail.takeLast(LoopJudge.MAX_EXCERPT_CHARS).length}, " +
+                "sessionId=${hook.sessionId}, runId=${hook.runId}"
+        )
+        val reply = try {
+            withTimeoutOrNull(ReasoningLoopDefaults.JUDGE_TIMEOUT_MS) {
+                judgeProvider.complete(
+                    systemPrompt = LoopJudge.SYSTEM_PROMPT,
+                    messages = listOf(AgentMessage.UserMessage(content = prompt)),
+                    tools = emptyList()
+                ).content
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.w(
+                LoopJudge.LOG_TAG,
+                "辅助判定调用失败按本地规则处理: judgeModel=${judgeProvider.model}, error=${e.message?.take(200)}"
+            )
+            return false
+        }
+        if (reply == null) {
+            FileLogger.w(
+                LoopJudge.LOG_TAG,
+                "辅助判定超时按本地规则处理: judgeModel=${judgeProvider.model}, " +
+                    "timeoutMs=${ReasoningLoopDefaults.JUDGE_TIMEOUT_MS}"
+            )
+            return false
+        }
+        val verdict = LoopJudge.parseVerdict(reply)
+        FileLogger.i(
+            LoopJudge.LOG_TAG,
+            "辅助模型回复: judgeModel=${judgeProvider.model}, reply=${reply.take(500)}, " +
+                "verdict=${verdict?.let { if (it.isLoop) "loop" else "normal" } ?: "unparsed"}, " +
+                "reason=${verdict?.reason?.take(200)}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+        )
+        if (verdict == null) return false
+        FileLogger.i(
+            LoopJudge.LOG_TAG,
+            "判定结论: ${if (verdict.isLoop) "确认循环，自动重试" else "判定正常，继续原对话"}, " +
+                "reason=${verdict.reason.take(200)}"
+        )
+        return !verdict.isLoop
     }
 
     private fun resolveUsageForMessage(

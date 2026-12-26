@@ -146,6 +146,20 @@ class WorkflowModelResolver @Inject constructor(
         return standaloneProvider(config.copy(selectedModel = model), sessionId)
     }
 
+    /**
+     * 深度思考辅助判定模型解析：按设置里的供应商+模型引用装配独立实例；
+     * 未选、供应商不存在/禁用/无 Key、模型不在该供应商已添加列表中时返回 null（回退本地规则）。
+     */
+    suspend fun loopJudgeProvider(providerId: String, model: String, sessionId: String?): AIProvider? {
+        val pid = providerId.trim()
+        val judgeModel = model.trim()
+        if (pid.isEmpty() || judgeModel.isEmpty()) return null
+        val config = aiProviderRepository.getProviderById(pid) ?: return null
+        if (!config.isEnabled || !config.hasUsableApiKey) return null
+        if (judgeModel !in config.models) return null
+        return standaloneProvider(config.copy(selectedModel = judgeModel), sessionId)
+    }
+
     /** 本轮实际使用的模型是否支持图片输入；取不到配置时按不支持处理。 */
     suspend fun supportsVision(context: AgentContext): Boolean {
         val turn = context.turn

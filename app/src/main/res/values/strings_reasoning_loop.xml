@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="settings_general_loop_guard">防循环</string>
+    <string name="settings_general_loop_guard">深度思考</string>
     <string name="settings_reasoning_limit_default">档位默认</string>
     <string name="settings_reasoning_duration_value">%1$d 秒</string>
     <string name="settings_reasoning_tokens_value">%1$d</string>
@@ -14,4 +14,22 @@
     <string name="settings_tool_loop_repeat_limit">工具重复阈值</string>
     <string name="settings_tool_loop_repeat_limit_desc">同一工具相同参数连续达到该次数时判定工具循环并打断</string>
     <string name="settings_tool_loop_repeat_limit_input_hint">范围 2-10，默认 3</string>
+    <string name="settings_loop_detection_enabled">检测重复思考</string>
+    <string name="settings_loop_detection_enabled_desc">关了完全不检测、不打断；开着确认循环后自动重试，不结束对话</string>
+    <string name="settings_loop_detection_mode">检测方式</string>
+    <string name="settings_loop_detection_mode_desc">疑似重复时由谁定性</string>
+    <string name="settings_loop_mode_local_only">仅本地规则</string>
+    <string name="settings_loop_mode_local_only_desc">本地命中即自动重试本轮，保留上下文与已生成内容</string>
+    <string name="settings_loop_mode_local_with_judge">本地疑似 + 辅助模型确认</string>
+    <string name="settings_loop_mode_local_with_judge_desc">本地疑似先发辅助模型判断，正常继续原对话，确认循环自动重试</string>
+    <string name="settings_loop_mode_judge_only">仅辅助模型</string>
+    <string name="settings_loop_mode_judge_only_desc">本地只触发疑似，一律由辅助模型定性</string>
+    <string name="settings_loop_judge_model">辅助判定模型</string>
+    <string name="settings_loop_judge_model_desc">从供应商已添加的模型里选，建议选便宜快速的模型</string>
+    <string name="settings_loop_judge_model_unselected_desc">未选辅助模型，疑似时回退本地规则自动重试</string>
+    <string name="settings_loop_judge_model_unselected">未选择</string>
+    <string name="settings_loop_judge_no_models">暂无可选模型，请先在供应商里添加模型</string>
+    <string name="settings_loop_judge_log">判定日志</string>
+    <string name="settings_loop_judge_log_desc">查看疑似触发、辅助模型回复与判定结论</string>
+    <string name="settings_loop_judge_log_empty">暂无判定记录</string>
 </resources>

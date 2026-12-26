@@ -164,7 +164,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     entry(R.string.settings_goal_max_turns, R.string.settings_goal_max_turns_desc, SettingsSection.General, "")
     entry(R.string.settings_general_models, null, SettingsSection.General, "")
     entry(R.string.settings_general_goal, null, SettingsSection.General, "")
-    entry(R.string.settings_general_loop_guard, null, SettingsSection.General, "防循环 复读 循环 loop")
+    entry(R.string.settings_general_loop_guard, null, SettingsSection.General, "深度思考 防循环 复读 循环 辅助模型 判定 loop judge")
     entry(R.string.settings_reasoning_max_duration, R.string.settings_reasoning_max_duration_desc, SettingsSection.General, "思考 时长 超时 reasoning timeout")
     entry(R.string.settings_reasoning_max_tokens, R.string.settings_reasoning_max_tokens_desc, SettingsSection.General, "思考 token 上限 reasoning budget")
     entry(R.string.settings_tool_loop_repeat_limit, R.string.settings_tool_loop_repeat_limit_desc, SettingsSection.General, "工具 重复 循环 tool loop")

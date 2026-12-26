@@ -93,6 +93,23 @@ internal class StreamAccumulator(
         }
     }
 
+    /**
+     * 循环重试前截断复读部分、保留有效前缀：已生成内容不清空，
+     * 后续续跑增量直接接在前缀后面累积与推送。
+     */
+    suspend fun trimTo(reasoningLimit: Long?, textLimit: Long?) {
+        reasoningLimit?.let {
+            reasoning.setLength(it.coerceIn(0L, reasoning.length.toLong()).toInt())
+            reasoningDirty = true
+        }
+        textLimit?.let {
+            text.setLength(it.coerceIn(0L, text.length.toLong()).toInt())
+            textDirty = true
+        }
+        finalResponse = null
+        flush()
+    }
+
     /** 补发窗口内压着的最后一段文本（流结束时调用）。 */
     suspend fun flush() {
         flushText()

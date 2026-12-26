@@ -249,6 +249,10 @@ class SettingsViewModel @Inject constructor(
     val reasoningMaxDurationSec: StateFlow<Int> get() = generalHolder.reasoningMaxDurationSec
     val reasoningMaxTokens: StateFlow<Int> get() = generalHolder.reasoningMaxTokens
     val toolLoopRepeatLimit: StateFlow<Int> get() = generalHolder.toolLoopRepeatLimit
+    val loopDetectionEnabled: StateFlow<Boolean> get() = generalHolder.loopDetectionEnabled
+    val loopDetectionMode: StateFlow<com.hulicode.feature.agent.domain.preferences.LoopDetectionMode> get() = generalHolder.loopDetectionMode
+    val loopJudgeProviderId: StateFlow<String> get() = generalHolder.loopJudgeProviderId
+    val loopJudgeModel: StateFlow<String> get() = generalHolder.loopJudgeModel
     val deleteExternalWorkspaceSessions: StateFlow<Boolean> get() = generalHolder.deleteExternalWorkspaceSessions
     val languageTag: StateFlow<String?> get() = generalHolder.languageTag
     val promptsAnnouncementText: StateFlow<String> get() = generalHolder.promptsAnnouncementText
@@ -284,6 +288,11 @@ class SettingsViewModel @Inject constructor(
     fun setReasoningMaxDurationSec(sec: Int) = generalHolder.setReasoningMaxDurationSec(sec)
     fun setReasoningMaxTokens(tokens: Int) = generalHolder.setReasoningMaxTokens(tokens)
     fun setToolLoopRepeatLimit(limit: Int) = generalHolder.setToolLoopRepeatLimit(limit)
+    fun setLoopDetectionEnabled(enabled: Boolean) = generalHolder.setLoopDetectionEnabled(enabled)
+    fun setLoopDetectionMode(mode: com.hulicode.feature.agent.domain.preferences.LoopDetectionMode) =
+        generalHolder.setLoopDetectionMode(mode)
+    fun setLoopJudgeModel(providerId: String, model: String) = generalHolder.setLoopJudgeModel(providerId, model)
+    fun clearLoopJudgeModel() = generalHolder.clearLoopJudgeModel()
     fun setDeleteExternalWorkspaceSessions(enabled: Boolean) =
         generalHolder.setDeleteExternalWorkspaceSessions(enabled)
     fun setLanguage(tag: String?) = generalHolder.setLanguage(tag)

@@ -109,6 +109,9 @@ class ReasoningLoopGuard(
     private var watchdogWarned = false
     private var aborted = false
 
+    /** 辅助模型判定正常后置位：本请求剩余流不再做重复检测与看门狗打断（时长/token 硬上限仍生效）。 */
+    private var detectionSuppressed = false
+
     var reasoningTokens: Int = 0
         private set
 
@@ -131,16 +134,18 @@ class ReasoningLoopGuard(
             lastProgressAtMs = nowMs
             watchdogWarned = false
         }
-        update.detection?.let { detection ->
-            aborted = true
-            return LoopAbort(
-                kind = detection.kind,
-                excerpt = detection.excerpt,
-                elapsedMs = elapsedMs(nowMs),
-                reasoningTokens = reasoningTokens,
-                trimReasoningRaw = detection.trimRawLength,
-                channel = LoopChannel.REASONING
-            )
+        if (!detectionSuppressed) {
+            update.detection?.let { detection ->
+                aborted = true
+                return LoopAbort(
+                    kind = detection.kind,
+                    excerpt = detection.excerpt,
+                    elapsedMs = elapsedMs(nowMs),
+                    reasoningTokens = reasoningTokens,
+                    trimReasoningRaw = detection.trimRawLength,
+                    channel = LoopChannel.REASONING
+                )
+            }
         }
         checkHardLimits(nowMs)?.let { abort ->
             aborted = true
@@ -155,18 +160,26 @@ class ReasoningLoopGuard(
         val update = detector.onTextDelta(delta)
         lastProgressAtMs = nowMs
         watchdogWarned = false
-        update.detection?.let { detection ->
-            aborted = true
-            return LoopAbort(
-                kind = detection.kind,
-                excerpt = detection.excerpt,
-                elapsedMs = elapsedMs(nowMs),
-                reasoningTokens = reasoningTokens,
-                trimTextRaw = detection.trimRawLength,
-                channel = LoopChannel.TEXT
-            )
+        if (!detectionSuppressed) {
+            update.detection?.let { detection ->
+                aborted = true
+                return LoopAbort(
+                    kind = detection.kind,
+                    excerpt = detection.excerpt,
+                    elapsedMs = elapsedMs(nowMs),
+                    reasoningTokens = reasoningTokens,
+                    trimTextRaw = detection.trimRawLength,
+                    channel = LoopChannel.TEXT
+                )
+            }
         }
         return null
+    }
+
+    /** 辅助模型判定为正常后调用：继续原流，本请求内不再重复触发检测。 */
+    fun suppressDetection() {
+        detectionSuppressed = true
+        watchdogWarned = true
     }
 
     fun onToolCallDeclared(nowMs: Long) {
@@ -199,6 +212,7 @@ class ReasoningLoopGuard(
         lastProgressAtMs = null
         watchdogWarned = false
         aborted = false
+        detectionSuppressed = false
         reasoningTokens = 0
     }
 
@@ -224,6 +238,7 @@ class ReasoningLoopGuard(
                 reasoningTokens = reasoningTokens
             )
         }
+        if (detectionSuppressed) return null
         val lastProgress = lastProgressAtMs ?: start
         val stalled = nowMs - lastProgress
         if (stalled >= config.watchdogAbortMs) {

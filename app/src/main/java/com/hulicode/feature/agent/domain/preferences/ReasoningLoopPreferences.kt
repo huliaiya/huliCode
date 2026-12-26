@@ -3,8 +3,24 @@ package com.hulicode.feature.agent.domain.preferences
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
 import com.hulicode.feature.agent.domain.provider.RepetitionPenalty
 
+/** 重复思考检测方式。 */
+enum class LoopDetectionMode {
+    /** 仅本地规则判定，命中后自动重试（不结束对话），超限才停。 */
+    LOCAL_ONLY,
+    /** 本地疑似后先发辅助模型确认（默认）；未选辅助模型时回退本地规则。 */
+    LOCAL_WITH_JUDGE,
+    /** 本地只做疑似触发，一律由辅助模型定性；未选辅助模型时回退本地规则。 */
+    JUDGE_ONLY;
+
+    companion object {
+        fun fromStorage(value: String?): LoopDetectionMode =
+            entries.firstOrNull { it.name == value } ?: LOCAL_WITH_JUDGE
+    }
+}
+
 /**
- * 防循环相关偏好（单轮思考双上限、工具重复阈值、重复惩罚）。由 settings 侧 DataStore 仓储实现并绑定。
+ * 防循环相关偏好（深度思考设置：检测开关/方式/辅助模型、单轮思考双上限、工具重复阈值、重复惩罚）。
+ * 由 settings 侧 DataStore 仓储实现并绑定。
  *
  * 各项含义：
  * - [maxReasoningDurationSec]：单轮思考最长时长（秒）；0 表示按思考档位默认（最高档 10 分钟），
@@ -16,6 +32,12 @@ import com.hulicode.feature.agent.domain.provider.RepetitionPenalty
  *   null 表示不发送（跳过）。
  */
 data class ReasoningLoopSettings(
+    /** 重复思考检测总开关；关了完全不检测、不打断。 */
+    val detectionEnabled: Boolean = true,
+    val detectionMode: LoopDetectionMode = LoopDetectionMode.LOCAL_WITH_JUDGE,
+    /** 辅助判定模型引用（供应商 id + 模型 id）；任一为空表示未选，回退本地规则。 */
+    val judgeProviderId: String = "",
+    val judgeModel: String = "",
     val maxReasoningDurationSec: Int = 0,
     val maxReasoningTokens: Int = 0,
     val toolLoopRepeatLimit: Int = ReasoningLoopDefaults.DEFAULT_TOOL_LOOP_REPEAT_LIMIT,
@@ -45,6 +67,12 @@ object ReasoningLoopDefaults {
     const val DEFAULT_TOOL_LOOP_REPEAT_LIMIT: Int = 3
     const val MIN_TOOL_LOOP_REPEAT_LIMIT: Int = 2
     const val MAX_TOOL_LOOP_REPEAT_LIMIT: Int = 10
+
+    /** 同一轮确认循环后最多自动重试次数；超限才停并提示。 */
+    const val MAX_AUTO_RETRIES_PER_TURN: Int = 2
+
+    /** 辅助模型判定超时（毫秒）。 */
+    const val JUDGE_TIMEOUT_MS: Long = 30_000L
 
     /** 两工具来回横跳判定所需的完整往返轮数（A→B→A→B→A→B 为 3 轮）。 */
     const val DEFAULT_TOOL_LOOP_ALTERNATE_CYCLES: Int = 3

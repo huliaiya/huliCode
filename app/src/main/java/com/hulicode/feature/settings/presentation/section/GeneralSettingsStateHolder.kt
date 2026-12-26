@@ -16,6 +16,7 @@ import com.hulicode.feature.settings.data.repository.ReasoningLoopSettingsReposi
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.domain.model.DefaultSessionMode
 import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
+import com.hulicode.feature.agent.domain.preferences.LoopDetectionMode
 import com.hulicode.feature.agent.domain.preferences.ReasoningLoopDefaults
 import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
 import com.hulicode.feature.settings.domain.model.SidebarSessionGroupPreference
@@ -128,6 +129,18 @@ class GeneralSettingsStateHolder @Inject constructor(
 
     private val _toolLoopRepeatLimit = MutableStateFlow(ReasoningLoopDefaults.DEFAULT_TOOL_LOOP_REPEAT_LIMIT)
     val toolLoopRepeatLimit: StateFlow<Int> = _toolLoopRepeatLimit.asStateFlow()
+
+    private val _loopDetectionEnabled = MutableStateFlow(true)
+    val loopDetectionEnabled: StateFlow<Boolean> = _loopDetectionEnabled.asStateFlow()
+
+    private val _loopDetectionMode = MutableStateFlow(LoopDetectionMode.LOCAL_WITH_JUDGE)
+    val loopDetectionMode: StateFlow<LoopDetectionMode> = _loopDetectionMode.asStateFlow()
+
+    private val _loopJudgeProviderId = MutableStateFlow("")
+    val loopJudgeProviderId: StateFlow<String> = _loopJudgeProviderId.asStateFlow()
+
+    private val _loopJudgeModel = MutableStateFlow("")
+    val loopJudgeModel: StateFlow<String> = _loopJudgeModel.asStateFlow()
 
     private val _deleteExternalWorkspaceSessions = MutableStateFlow(false)
     val deleteExternalWorkspaceSessions: StateFlow<Boolean> = _deleteExternalWorkspaceSessions.asStateFlow()
@@ -331,6 +344,30 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             reasoningLoopSettingsRepository.toolLoopRepeatLimitFlow.collectLatest {
                 _toolLoopRepeatLimit.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            reasoningLoopSettingsRepository.detectionEnabledFlow.collectLatest {
+                _loopDetectionEnabled.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            reasoningLoopSettingsRepository.detectionModeFlow.collectLatest {
+                _loopDetectionMode.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            reasoningLoopSettingsRepository.judgeProviderIdFlow.collectLatest {
+                _loopJudgeProviderId.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            reasoningLoopSettingsRepository.judgeModelFlow.collectLatest {
+                _loopJudgeModel.value = it
             }
         }
 
@@ -545,6 +582,25 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             reasoningLoopSettingsRepository.setToolLoopRepeatLimit(limit)
         }
+    }
+
+    /** 重复思考检测总开关；关了完全不检测不打断。 */
+    fun setLoopDetectionEnabled(enabled: Boolean) {
+        viewModelScope.launch { reasoningLoopSettingsRepository.setDetectionEnabled(enabled) }
+    }
+
+    /** 重复思考检测方式（仅本地 / 本地+辅助确认 / 仅辅助）。 */
+    fun setLoopDetectionMode(mode: LoopDetectionMode) {
+        viewModelScope.launch { reasoningLoopSettingsRepository.setDetectionMode(mode) }
+    }
+
+    /** 辅助判定模型（供应商已添加模型中选）。 */
+    fun setLoopJudgeModel(providerId: String, model: String) {
+        viewModelScope.launch { reasoningLoopSettingsRepository.setJudgeModel(providerId, model) }
+    }
+
+    fun clearLoopJudgeModel() {
+        viewModelScope.launch { reasoningLoopSettingsRepository.clearJudgeModel() }
     }
 
     /** 设置应用语言；tag 为空字符串或 null 表示跟随系统。 */

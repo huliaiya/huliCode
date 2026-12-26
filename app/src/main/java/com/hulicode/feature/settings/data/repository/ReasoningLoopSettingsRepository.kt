@@ -2,9 +2,12 @@ package com.hulicode.feature.settings.data.repository
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.hulicode.core.datastore.preferencesCorruptionHandler
+import com.hulicode.feature.agent.domain.preferences.LoopDetectionMode
 import com.hulicode.feature.agent.domain.preferences.ReasoningLoopDefaults
 import com.hulicode.feature.agent.domain.preferences.ReasoningLoopPreferences
 import com.hulicode.feature.agent.domain.preferences.ReasoningLoopSettings
@@ -33,6 +36,10 @@ class ReasoningLoopSettingsRepository @Inject constructor(
     @param:ApplicationContext private val context: Context
 ) : ReasoningLoopPreferences {
     private companion object {
+        val DETECTION_ENABLED_KEY = booleanPreferencesKey("detection_enabled")
+        val DETECTION_MODE_KEY = stringPreferencesKey("detection_mode")
+        val JUDGE_PROVIDER_ID_KEY = stringPreferencesKey("judge_provider_id")
+        val JUDGE_MODEL_KEY = stringPreferencesKey("judge_model")
         val MAX_DURATION_SEC_KEY = intPreferencesKey("max_reasoning_duration_sec")
         val MAX_TOKENS_KEY = intPreferencesKey("max_reasoning_tokens")
         val TOOL_LOOP_REPEAT_LIMIT_KEY = intPreferencesKey("tool_loop_repeat_limit")
@@ -42,6 +49,22 @@ class ReasoningLoopSettingsRepository @Inject constructor(
         const val PENALTY_DISABLED = Int.MIN_VALUE
         const val DEFAULT_FREQUENCY_PENALTY_HUNDREDTHS = 30
         const val DEFAULT_PRESENCE_PENALTY_HUNDREDTHS = 20
+    }
+
+    val detectionEnabledFlow: Flow<Boolean> = context.reasoningLoopDataStore.data.map {
+        it[DETECTION_ENABLED_KEY] ?: true
+    }
+
+    val detectionModeFlow: Flow<LoopDetectionMode> = context.reasoningLoopDataStore.data.map {
+        LoopDetectionMode.fromStorage(it[DETECTION_MODE_KEY])
+    }
+
+    val judgeProviderIdFlow: Flow<String> = context.reasoningLoopDataStore.data.map {
+        it[JUDGE_PROVIDER_ID_KEY].orEmpty()
+    }
+
+    val judgeModelFlow: Flow<String> = context.reasoningLoopDataStore.data.map {
+        it[JUDGE_MODEL_KEY].orEmpty()
     }
 
     val maxReasoningDurationSecFlow: Flow<Int> = context.reasoningLoopDataStore.data.map {
@@ -61,6 +84,10 @@ class ReasoningLoopSettingsRepository @Inject constructor(
     override suspend fun reasoningLoopSettings(): ReasoningLoopSettings {
         val prefs = context.reasoningLoopDataStore.data.first()
         return ReasoningLoopSettings(
+            detectionEnabled = prefs[DETECTION_ENABLED_KEY] ?: true,
+            detectionMode = LoopDetectionMode.fromStorage(prefs[DETECTION_MODE_KEY]),
+            judgeProviderId = prefs[JUDGE_PROVIDER_ID_KEY].orEmpty(),
+            judgeModel = prefs[JUDGE_MODEL_KEY].orEmpty(),
             maxReasoningDurationSec = normalizeDurationSec(prefs[MAX_DURATION_SEC_KEY] ?: 0),
             maxReasoningTokens = normalizeTokens(prefs[MAX_TOKENS_KEY] ?: 0),
             toolLoopRepeatLimit = normalizeToolRepeatLimit(
@@ -74,6 +101,23 @@ class ReasoningLoopSettingsRepository @Inject constructor(
             )
         )
     }
+
+    suspend fun setDetectionEnabled(enabled: Boolean) {
+        context.reasoningLoopDataStore.edit { it[DETECTION_ENABLED_KEY] = enabled }
+    }
+
+    suspend fun setDetectionMode(mode: LoopDetectionMode) {
+        context.reasoningLoopDataStore.edit { it[DETECTION_MODE_KEY] = mode.name }
+    }
+
+    suspend fun setJudgeModel(providerId: String, model: String) {
+        context.reasoningLoopDataStore.edit {
+            it[JUDGE_PROVIDER_ID_KEY] = providerId.trim()
+            it[JUDGE_MODEL_KEY] = model.trim()
+        }
+    }
+
+    suspend fun clearJudgeModel() = setJudgeModel("", "")
 
     suspend fun setMaxReasoningDurationSec(sec: Int) {
         val normalized = normalizeDurationSec(sec)

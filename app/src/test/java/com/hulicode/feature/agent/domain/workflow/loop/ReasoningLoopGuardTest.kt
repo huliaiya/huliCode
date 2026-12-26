@@ -175,4 +175,16 @@ class ReasoningLoopGuardTest {
         assertEquals("high", LoopRetryPolicy.effectiveReasoningEffort("high", options))
         assertEquals(1, LoopRetryPolicy.attemptNumber(0, 1))
     }
+
+    @Test
+    fun suppressDetectionAfterJudgeNormalKeepsStreamAlive() {
+        val g = guard()
+        val sentence = "我需要再次检查这个问题"
+        // 先喂五次（未达六次阈值），模拟辅助判定正常后抑制检测。
+        assertNull(g.onReasoningDelta("$sentence。".repeat(5), 0L))
+        g.suppressDetection()
+        // 之后即使继续重复也不再打断，原流继续。
+        assertNull(g.onReasoningDelta("$sentence。".repeat(5), 1_000L))
+        assertNull(g.onTextDelta("$sentence。".repeat(8), 2_000L))
+    }
 }
