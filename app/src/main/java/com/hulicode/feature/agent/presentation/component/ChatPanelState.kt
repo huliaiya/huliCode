@@ -105,7 +105,6 @@ internal data class ChatPanelRunState(
     val keySwitchState: KeySwitchState?,
     val streamingAssistant: StreamingAssistantMessage?,
     val pluginThinkingLabel: String?,
-    val superIslandEnabled: Boolean = true,
     val isCancelling: Boolean,
     val queuedRequests: List<QueuedRequest>,
     val contextUsages: Map<String, AgentEvent.ContextUsage>,
@@ -297,7 +296,6 @@ internal fun rememberChatPanelState(
     val enterToSend = settingsViewModel?.enterToSend?.collectAsStateWithLifecycle()?.value ?: false
     val runMessageDeliveryMode = settingsViewModel?.runMessageDeliveryMode?.collectAsStateWithLifecycle()?.value
         ?: RunMessageDeliveryMode.QUEUE
-    val superIslandEnabled = settingsViewModel?.superIslandEnabled?.collectAsStateWithLifecycle()?.value ?: true
 
     val currentWorkspace = workspaceViewModel?.current?.collectAsStateWithLifecycle()?.value
     val workspaceInitError = workspaceViewModel?.initError?.collectAsStateWithLifecycle()?.value
@@ -409,7 +407,6 @@ internal fun rememberChatPanelState(
             keySwitchState = keySwitchState,
             streamingAssistant = streamingAssistant,
             pluginThinkingLabel = pluginThinkingLabel,
-            superIslandEnabled = superIslandEnabled,
             isCancelling = isCancelling,
             queuedRequests = queuedRequests,
             contextUsages = contextUsages,

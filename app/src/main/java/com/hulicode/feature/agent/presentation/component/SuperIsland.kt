@@ -1,116 +1,17 @@
 package com.hulicode.feature.agent.presentation.component
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.hulicode.R
-import com.hulicode.core.theme.Spacing
 import kotlinx.serialization.json.Json
-import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 
-/** 应用内超级岛的固定高度（dp），定位计算与渲染共用。 */
-internal const val SUPER_ISLAND_HEIGHT_DP = 32f
-
 /**
- * 应用内超级岛的顶部偏移（dp）：贴合状态栏/挖孔区垂直居中，
- * 横竖屏都按当前 insets 算；无状态栏 inset（如横屏沉浸）时贴顶留 4dp。
+ * 超级岛状态文案推导（纯逻辑）：只供系统超级岛/实时通知使用，
+ * 应用内不再自绘悬浮岛。状态文案与细节（文件名/MCP 服务器·工具等）
+ * 由 RunNotifier 组装进系统通知，再按品牌上岛。
  */
-internal fun superIslandTopOffsetDp(
-    statusBarTopDp: Float,
-    displayCutoutTopDp: Float,
-    islandHeightDp: Float = SUPER_ISLAND_HEIGHT_DP
-): Float {
-    val inset = maxOf(statusBarTopDp, displayCutoutTopDp)
-    if (inset <= 0f) return 4f
-    return maxOf(2f, (inset - islandHeightDp) / 2f)
-}
-
-/**
- * 顶部超级岛（应用内兜底）：系统岛不可用时在状态栏/挖孔区居中显示的
- * 黑色悬浮状态岛，实时显示 AI 在做什么（思考 / 调用工具 / 写文件 / MCP /
- * 命令 / 压缩 / 等审批）。纯展示；开关在设置 → 通用，默认开启。
- */
-@Composable
-internal fun SuperIsland(text: SuperIslandText?, modifier: Modifier = Modifier) {
-    val label = superIslandLabel(text)
-    val terminal = text?.labelRes == R.string.super_island_completed ||
-        text?.labelRes == R.string.super_island_failed
-    var terminalVisible by remember(text) { mutableStateOf(true) }
-    LaunchedEffect(text) {
-        if (terminal) {
-            delay(4_000)
-            terminalVisible = false
-        }
-    }
-    AnimatedVisibility(
-        visible = !label.isNullOrBlank() && (!terminal || terminalVisible),
-        enter = fadeIn() + slideInVertically { -it / 2 },
-        exit = fadeOut() + slideOutVertically { -it / 2 },
-        modifier = modifier
-    ) {
-        Row(
-            modifier = Modifier
-                .heightIn(min = SUPER_ISLAND_HEIGHT_DP.dp)
-                .widthIn(max = 320.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Color.Black.copy(alpha = 0.92f))
-                .padding(horizontal = Spacing.md, vertical = Spacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when (text?.labelRes) {
-                            R.string.super_island_failed -> Color(0xFFF87171)
-                            R.string.super_island_awaiting_approval -> Color(0xFFFBBF24)
-                            else -> Color(0xFF4ADE80)
-                        }
-                    )
-            )
-            Text(
-                text = label.orEmpty(),
-                color = Color.White,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
 
 /** 超级岛文案的纯逻辑结果：基础文案资源 + 可选细节（文件名 / MCP 服务器·工具 / 工具名）。 */
 internal data class SuperIslandText(val labelRes: Int, val detail: String? = null)
@@ -223,12 +124,4 @@ private fun toolArgFirstString(toolArgs: String?, key: String): String? {
         (array?.firstOrNull() as? JsonPrimitive)?.contentOrNull?.trim()
             ?.takeIf { it.isNotEmpty() }
     }.getOrNull()
-}
-
-@Composable
-internal fun superIslandLabel(text: SuperIslandText?): String? {
-    if (text == null) return null
-    if (text.labelRes == 0) return text.detail
-    val base = stringResource(text.labelRes)
-    return if (text.detail.isNullOrBlank()) base else "$base · ${text.detail}"
 }

@@ -17,16 +17,35 @@ class SystemSuperIslandTest {
     }
 
     @Test
-    fun systemIslandLikelyRules() {
-        // 小米 + 通知开：系统岛接管（哪怕 Android 版本不高）。
-        assertTrue(systemSuperIslandLikely(34, "Xiaomi", "Redmi", true, false))
-        // 没通知权限：回退应用内岛。
-        assertFalse(systemSuperIslandLikely(36, "Xiaomi", "Redmi", false, true))
-        // 非小米 Android 16 且允许 promoted：Live Updates 接管。
-        assertTrue(systemSuperIslandLikely(36, "Google", "google", true, true))
-        // 非小米旧系统或不允许 promoted：回退应用内岛。
-        assertFalse(systemSuperIslandLikely(35, "Google", "google", true, true))
-        assertFalse(systemSuperIslandLikely(36, "Google", "google", true, false))
+    fun brandChannelsDetected() {
+        assertEquals(SuperIslandBrand.XIAOMI, superIslandBrand("Xiaomi", "Redmi"))
+        assertEquals(SuperIslandBrand.XIAOMI, superIslandBrand(null, "POCO"))
+        assertEquals(SuperIslandBrand.OPPO, superIslandBrand("OPPO", "OPPO"))
+        assertEquals(SuperIslandBrand.OPPO, superIslandBrand("OnePlus", "OnePlus"))
+        assertEquals(SuperIslandBrand.OPPO, superIslandBrand("realme", "realme"))
+        assertEquals(SuperIslandBrand.VIVO, superIslandBrand("vivo", "vivo"))
+        assertEquals(SuperIslandBrand.VIVO, superIslandBrand("vivo", "iQOO"))
+        assertEquals(SuperIslandBrand.HUAWEI, superIslandBrand("HUAWEI", "HUAWEI"))
+        assertEquals(SuperIslandBrand.HONOR, superIslandBrand("HONOR", "HONOR"))
+        assertEquals(SuperIslandBrand.SAMSUNG, superIslandBrand("samsung", "samsung"))
+        assertEquals(SuperIslandBrand.OTHER, superIslandBrand("Google", "google"))
+        assertEquals(SuperIslandBrand.OTHER, superIslandBrand(null, null))
+    }
+
+    @Test
+    fun islandOperationLifecycle() {
+        assertEquals(0, superIslandOperation(isFirstShow = true, isEnding = false))
+        assertEquals(1, superIslandOperation(isFirstShow = false, isEnding = false))
+        assertEquals(2, superIslandOperation(isFirstShow = false, isEnding = true))
+        assertEquals(2, superIslandOperation(isFirstShow = true, isEnding = true))
+    }
+
+    @Test
+    fun vivoAndHuaweiExtrasKeys() {
+        assertEquals("notification.superx.operation", VivoSuperxKeys.OPERATION)
+        assertEquals("notification.superx.baseInfos", VivoSuperxKeys.BASE_INFOS)
+        assertEquals("notification.live.operation", HuaweiLiveKeys.OPERATION)
+        assertEquals("notification.live.capsule", HuaweiLiveKeys.CAPSULE)
     }
 
     @Test

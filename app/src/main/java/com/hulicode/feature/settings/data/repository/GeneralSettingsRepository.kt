@@ -327,7 +327,7 @@ class GeneralSettingsRepository @Inject constructor(
         context.generalDataStore.edit { it[ENTER_TO_SEND_KEY] = enabled }
     }
 
-    /** 顶部超级岛状态显示；默认开启，关闭后聊天页不显示悬浮状态岛。 */
+    /** 系统超级岛状态显示；默认开启，关闭后不再向系统岛推送状态。 */
     val superIslandEnabledFlow: Flow<Boolean> =
         context.generalDataStore.data.map { it[SUPER_ISLAND_ENABLED_KEY] ?: true }
 

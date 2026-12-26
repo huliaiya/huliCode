@@ -150,8 +150,8 @@ class RunNotifier @Inject constructor(
                     .keys
                     .associateWith { sid ->
                         val activeTool = tools[sid]?.values?.lastOrNull()?.takeIf { it.toolName.isNotBlank() }
-                        // 与应用内超级岛同一套文案推导：状态主干 + 细节（文件名/MCP 服务器·工具/命令），
-                        // 系统岛与自绘岛显示一致。
+                        // 超级岛文案推导：状态主干 + 细节（文件名/MCP 服务器·工具/命令），
+                        // 系统岛显示与状态推导一致。
                         val islandText = superIslandText(
                             isBusy = true,
                             runningToolName = activeTool?.toolName,
