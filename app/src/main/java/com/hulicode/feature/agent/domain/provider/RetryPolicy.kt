@@ -27,6 +27,7 @@ import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.random.Random
 
 /**
  * 参考 opencode 的网络请求重试策略：指数退避，仅针对瞬时故障。
@@ -181,13 +182,35 @@ private val TRANSIENT_MESSAGES = listOf(
     "socket hang up"
 )
 
+/** 退避 jitter 幅度：在名义等待之上再随机增加至多该比例，避免多请求同一时刻齐步重试。 */
+private const val JITTER_FRACTION = 0.25
+
+/**
+ * 给名义退避 [delayMillis] 加 jitter：只加不减（随机增加 0~[JITTER_FRACTION] 倍），
+ * 故不会早于配置的退避、504 的等待下限或服务端要求重发；结果不超过 [capMillis]
+ * （封顶值本身不再上浮）。[randomValue] 取值 [0, 1]，注入固定值即可单测。
+ */
+private fun jitteredDelayMillis(delayMillis: Long, capMillis: Long, randomValue: Double): Long {
+    if (delayMillis <= 0) return delayMillis
+    val extra = (delayMillis * JITTER_FRACTION * randomValue.coerceIn(0.0, 1.0)).toLong()
+    return min(delayMillis + extra, max(capMillis, delayMillis))
+}
+
 /**
  * 第 [retryIndex] 次重试的指数退避等待：[RetryBackoff.baseDelayMs] 乘以 2 的 [retryIndex] 次方，
- * 封顶 [RetryBackoff.maxDelayMs]。
+ * 封顶 [RetryBackoff.maxDelayMs]，再叠加只加不减的 jitter（见 [jitteredDelayMillis]）。
+ *
+ * @param jitterRandom jitter 的随机源，返回 [0, 1]；测试注入固定值（如 `{ 0.0 }` 表示无 jitter）
+ *        即可断言精确等待，生产默认真随机。
  */
-fun exponentialDelayMillis(retryIndex: Int, backoff: RetryBackoff = DEFAULT_RETRY_BACKOFF): Long {
+fun exponentialDelayMillis(
+    retryIndex: Int,
+    backoff: RetryBackoff = DEFAULT_RETRY_BACKOFF,
+    jitterRandom: () -> Double = { Random.nextDouble() }
+): Long {
     val wait = (backoff.baseDelayMs * 2.0.pow(retryIndex)).toLong()
-    return min(wait, backoff.maxDelayMs)
+    val nominal = min(wait, backoff.maxDelayMs)
+    return jitteredDelayMillis(nominal, backoff.maxDelayMs, jitterRandom())
 }
 
 /**
@@ -213,9 +236,31 @@ class StreamApiException(
     val retryAfterMillis: Long? = null
 ) : Exception(message.ifBlank { code ?: "stream error" })
 
+/**
+ * 流内错误码归一：去空白、转小写。Anthropic 的 type 是小写蛇形（`overloaded_error`），
+ * Gemini 的 status 是大写蛇形（`RESOURCE_EXHAUSTED`），统一后同一集合即可覆盖两家别名。
+ */
+internal fun String?.normalizedStreamCode(): String? =
+    this?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
+/**
+ * 流内数字错误码对应的 HTTP 状态码，如 Gemini error.code 的 `"429"`（数字码优先于
+ * status 被取到，故光认 `RESOURCE_EXHAUSTED` 认不到它）。
+ *
+ * 仅认 400..599：该区间外多为各家私有 errcode（如四位数字），无 HTTP 语义，
+ * 返回 null 交回「未知码默认可重试」的原有语义，不擅自改变。
+ */
+internal fun String?.streamStatusCode(): Int? =
+    normalizedStreamCode()?.toIntOrNull()?.takeIf { it in 400..599 }
+
 // 对齐 Codex CLI is_retryable()：这些错误码明确不可重试。
-// 限流类（rate_limit_*）在此列，是让它们优先走多 Key 自动切换；单 Key 无候选时由调用方按限流退避重试。
+// 限流类（rate_limit_* / resource_exhausted）在此列，是让它们优先走多 Key 自动切换；
+// 单 Key 无候选时由调用方按限流退避重试。
 // 额度类（quota_exceeded / insufficient_quota / usage_* 等）不是瞬时限流，重试无益，保持不可重试。
+// 鉴权/权限/计费类直接引用 KeyFailureClassifier 的 KEY_FAILURE_STREAM_CODES，保证
+// 「能切 Key 的流内错误」必然先触发切 Key 回调，而不是被判可重试后同 Key 反复重试。
+// 服务端瞬时别名 overloaded_error / api_error（Anthropic 529/500）、unavailable /
+// deadline_exceeded（Gemini 503/504）不在此列：同 Key 退避重试即可，换 Key 无益。
 private val NON_RETRYABLE_STREAM_CODES = setOf(
     "cyber_policy",
     "invalid_request_error",
@@ -228,16 +273,14 @@ private val NON_RETRYABLE_STREAM_CODES = setOf(
     "context_window_exceeded",
     "context_length_exceeded",
     "input_length_error",
-    "quota_exceeded",
-    "usage_not_included",
-    "usage_limit_reached",
-    "insufficient_quota",
-    "rate_limit_exceeded",
-    "rate_limit_error",
     "invalid_image_request",
+    // Anthropic not_found_error（404）/ OpenAI model_not_found：模型不存在，换 Key 也无益
+    "not_found_error",
+    "not_found",
+    "model_not_found",
     "request_too_large",
     "response_too_large"
-)
+) + KEY_FAILURE_STREAM_CODES
 
 /**
  * 对话请求重试判定：会话被拦截、请求取消或触发本地体积保护时停止重试。
@@ -248,7 +291,7 @@ fun isRetriableConversationError(t: Throwable): Boolean {
     if (isConversationBlocked(t)) return false
     if (isContextOverflowError(t)) return false
     if (t is ThinkingSignatureInvalidException) return false
-    if (t is StreamApiException && t.code?.lowercase() in NON_RETRYABLE_LOCAL_SIZE_CODES) return false
+    if (t is StreamApiException && t.code.normalizedStreamCode() in NON_RETRYABLE_LOCAL_SIZE_CODES) return false
     return true
 }
 
@@ -272,7 +315,10 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
     if (t is StreamApiException) {
         // 上下文超限需要上层先压缩历史再重试；原样重发只会浪费 6 次退避和额度。
         if (isContextOverflowError(t)) return false
-        val code = t.code?.lowercase()
+        // 数字码按 HTTP 状态码同等判定（与下方 HttpException 分支一致）：408/5xx 可重试，
+        // 其余 4xx（含 401/403/404/429）不可重试、先走多 Key 切换。
+        t.code.streamStatusCode()?.let { status -> return status == 408 || status >= 500 }
+        val code = t.code.normalizedStreamCode()
         return code == null || code !in NON_RETRYABLE_STREAM_CODES
     }
 
@@ -294,25 +340,31 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
     return TRANSIENT_MESSAGES.any { message.contains(it) }
 }
 
-/** 流内限流错误码（对齐各 provider 的 SSE error.code）。 */
+/**
+ * 流内限流错误码（对齐各 provider 的 SSE error.code）：含 Gemini 的 `RESOURCE_EXHAUSTED`。
+ * 数字码 `"429"` 不在此列，由 [streamStatusCode] 单独判定。`overloaded_error`/`unavailable`
+ * 是服务端过载而非限流，不在此列——全部 Key 过载时不应走限流耗尽的退避重开轮换。
+ */
 private val RATE_LIMIT_STREAM_CODES = setOf(
     "rate_limit_exceeded",
     "rate_limit_error",
-    "too_many_requests"
+    "too_many_requests",
+    "resource_exhausted"
 )
 
 /** 限流错误文案兜底：HttpException 被 enrich 包成 IllegalStateException 后只能靠消息文本识别。 */
 private val RATE_LIMIT_MESSAGES = listOf(
     "rate limit",
     "too many requests",
-    "http 429"
+    "http 429",
+    "resource_exhausted"
 )
 
 /** 沿 cause 链查找的最大深度，与 [isKeySwitchFailure] 保持一致。 */
 private const val MAX_CAUSE_DEPTH = 5
 
 /**
- * 判断失败是否为限流类错误（HTTP 429 / 流内 rate_limit_* / 服务端限流文案）。
+ * 判断失败是否为限流类错误（HTTP 429 / 流内 rate_limit_*、RESOURCE_EXHAUSTED、数字码 "429" / 服务端限流文案）。
  *
  * 429 归多 Key 自动切换处理，故 [isRetriableNetworkError] 对它返回 false；但当没有可切换的
  * Key（单 Key）且尚未吐字时，退避重试才是正确处理——429 是瞬时限流，常带 Retry-After。
@@ -323,7 +375,9 @@ fun isRateLimitError(t: Throwable): Boolean {
     while (current != null && depth < MAX_CAUSE_DEPTH) {
         when (current) {
             is HttpException -> if (current.code() == 429) return true
-            is StreamApiException -> if (current.code?.lowercase() in RATE_LIMIT_STREAM_CODES) return true
+            is StreamApiException -> if (current.code.normalizedStreamCode() in RATE_LIMIT_STREAM_CODES ||
+                current.code.streamStatusCode() == 429
+            ) return true
         }
         current = current.cause
         depth++
@@ -371,18 +425,14 @@ data class RetryErrorInfo(
 fun Throwable.toRetryErrorInfo(): RetryErrorInfo = when {
     this is HttpException -> when {
         code() == 429 -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT, code())
-        code() == 503 -> RetryErrorInfo(RetryErrorKind.SERVER_OVERLOADED, code())
+        // 503 服务不可用 / 529 Anthropic overloaded
+        code() == 503 || code() == 529 -> RetryErrorInfo(RetryErrorKind.SERVER_OVERLOADED, code())
         code() == 504 || code() == 408 -> RetryErrorInfo(RetryErrorKind.GATEWAY_TIMEOUT, code())
         code() >= 500 -> RetryErrorInfo(RetryErrorKind.SERVER_ERROR, code())
         isNonStandardHttpStatus(code()) -> RetryErrorInfo(RetryErrorKind.NETWORK, code())
         else -> RetryErrorInfo(RetryErrorKind.UNKNOWN, code())
     }
-    this is StreamApiException -> when (code?.lowercase()) {
-        "rate_limit_exceeded", "rate_limit_error", "insufficient_quota" -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT)
-        "server_is_overloaded", "overloaded" -> RetryErrorInfo(RetryErrorKind.SERVER_OVERLOADED)
-        "server_error", "internal_error" -> RetryErrorInfo(RetryErrorKind.SERVER_ERROR)
-        else -> RetryErrorInfo(RetryErrorKind.UNKNOWN)
-    }
+    this is StreamApiException -> streamRetryErrorInfo()
     this is SocketTimeoutException || this is InterruptedIOException -> RetryErrorInfo(RetryErrorKind.TIMEOUT)
     this is UnknownHostException -> RetryErrorInfo(RetryErrorKind.DNS_FAILED)
     this is ConnectException -> RetryErrorInfo(RetryErrorKind.CONNECTION_REFUSED)
@@ -394,6 +444,36 @@ fun Throwable.toRetryErrorInfo(): RetryErrorInfo = when {
         RetryErrorInfo(RetryErrorKind.NETWORK)
     }
     else -> RetryErrorInfo(RetryErrorKind.UNKNOWN)
+}
+
+/**
+ * 流内错误码 → UI 错误摘要：覆盖 Anthropic type（`overloaded_error`/`api_error`/
+ * `not_found_error` 等）与 Gemini status（`RESOURCE_EXHAUSTED`/`UNAVAILABLE`/
+ * `DEADLINE_EXCEEDED`/`PERMISSION_DENIED` 等）别名；数字码按 HTTP 状态码同等归类，
+ * 并把状态码带给 UI（如「速率限制 (429)」）。鉴权/权限/未找到类无对应 UI 类别，
+ * 保持 UNKNOWN（与 HTTP 401/403/404 现状一致），不新增枚举以免波及 UI 的穷举 when。
+ */
+private fun StreamApiException.streamRetryErrorInfo(): RetryErrorInfo {
+    code.streamStatusCode()?.let { status ->
+        val kind = when {
+            status == 429 -> RetryErrorKind.RATE_LIMIT
+            status == 503 || status == 529 -> RetryErrorKind.SERVER_OVERLOADED
+            status == 504 || status == 408 -> RetryErrorKind.GATEWAY_TIMEOUT
+            status >= 500 -> RetryErrorKind.SERVER_ERROR
+            else -> RetryErrorKind.UNKNOWN
+        }
+        return RetryErrorInfo(kind, status)
+    }
+    return when (code.normalizedStreamCode()) {
+        "rate_limit_exceeded", "rate_limit_error", "too_many_requests",
+        "resource_exhausted", "insufficient_quota" -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT)
+        "server_is_overloaded", "overloaded", "overloaded_error",
+        "unavailable" -> RetryErrorInfo(RetryErrorKind.SERVER_OVERLOADED)
+        "deadline_exceeded" -> RetryErrorInfo(RetryErrorKind.GATEWAY_TIMEOUT)
+        "server_error", "internal_error", "api_error",
+        "internal" -> RetryErrorInfo(RetryErrorKind.SERVER_ERROR)
+        else -> RetryErrorInfo(RetryErrorKind.UNKNOWN)
+    }
 }
 
 /** 流被对端/中间设备中断的常见报错文案，命中则归类为 [RetryErrorKind.CONNECTION_RESET]。 */
@@ -418,16 +498,17 @@ private fun isNonStandardHttpStatus(code: Int): Boolean =
     code in 100..199 || code !in 200..599
 
 /**
- * 从 [HttpException] 的响应头中解析 `Retry-After`，返回等待毫秒数。
+ * 解析服务端指定的重试等待毫秒数：[HttpException] 取响应头的 `Retry-After`。
  *
  * `Retry-After` 有两种格式：
  * 1. 秒数（如 `"30"`）→ 直接转为毫秒
  * 2. HTTP 日期（如 `"Fri, 29 Jun 2026 10:00:00 GMT"`）→ 计算距当前时间的差值
  *
- * 非 HttpException 或无 `Retry-After` 头部 → 返回 null。
- * 解析失败也返回 null（降级到指数退避）。
+ * 流内错误则取 [StreamApiException.retryAfterMillis]（上游在 error 事件里给出的等待）。
+ * 其余异常或无 `Retry-After` 头部 → 返回 null。解析失败也返回 null（降级到指数退避）。
  */
 fun extractRetryAfterMillis(t: Throwable): Long? {
+    if (t is StreamApiException) return t.retryAfterMillis
     if (t !is HttpException) return null
     val header = t.response()?.headers()?.get("Retry-After") ?: return null
 
@@ -447,25 +528,43 @@ fun extractRetryAfterMillis(t: Throwable): Long? {
     }.getOrNull()
 }
 
+/** 网关超时类失败：HTTP 504，或流内 `DEADLINE_EXCEEDED` / 数字码 `"504"`。 */
+private fun isGatewayTimeoutError(error: Throwable): Boolean = when (error) {
+    is HttpException -> error.code() == 504
+    is StreamApiException ->
+        error.code.normalizedStreamCode() == "deadline_exceeded" || error.code.streamStatusCode() == 504
+    else -> false
+}
+
 /**
- * 计算重试等待时间：优先使用服务端 `Retry-After` 头部指定的延迟，
- * 否则回退到指数退避 [exponentialDelayMillis]。
+ * 计算重试等待时间：优先使用服务端 `Retry-After` 指定的延迟，
+ * 否则回退到带 jitter 的指数退避 [exponentialDelayMillis]。
  *
- * 对 429（速率限制）尤其重要——尊重服务端要求，避免频繁重试加剧限制。
- * `Retry-After` 的截断上限取 [MAX_RETRY_AFTER_MILLIS] 与 [RetryBackoff.maxDelayMs] 中的较大者：
- * 用户调大「最大延迟」后，服务端要求的长等待会被如实遵守，不会提前重发。
+ * 对 429（速率限制）尤其重要——尊重服务端要求，避免频繁重试加剧限制；服务端指定的
+ * 等待精确遵守、不叠加 jitter。`Retry-After` 的截断上限取 [MAX_RETRY_AFTER_MILLIS]
+ * 与 [RetryBackoff.maxDelayMs] 中的较大者：用户调大「最大延迟」后，服务端要求的
+ * 长等待会被如实遵守，不会提前重发。
+ *
+ * @param jitterRandom jitter 随机源，见 [exponentialDelayMillis]；测试注入固定值断言精确等待。
  */
-fun retryDelayMillis(retryIndex: Int, error: Throwable, backoff: RetryBackoff = DEFAULT_RETRY_BACKOFF): Long {
-    // 504 是上游网关超时：立即重发大概率再次撞上同一拥堵窗口，退避至少 5 秒起、逐次翻倍（上限 30 秒）。
-    if (error is HttpException && error.code() == 504) {
-        val wait = (5_000L * 2.0.pow(retryIndex)).toLong()
-        return min(wait, max(30_000L, backoff.maxDelayMs))
-    }
+fun retryDelayMillis(
+    retryIndex: Int,
+    error: Throwable,
+    backoff: RetryBackoff = DEFAULT_RETRY_BACKOFF,
+    jitterRandom: () -> Double = { Random.nextDouble() }
+): Long {
     val serverDelay = extractRetryAfterMillis(error)
-    if (serverDelay != null && serverDelay > 0) {
-        return min(serverDelay, max(MAX_RETRY_AFTER_MILLIS, backoff.maxDelayMs))
+        ?.takeIf { it > 0 }
+        ?.let { min(it, max(MAX_RETRY_AFTER_MILLIS, backoff.maxDelayMs)) }
+    // 504 是上游网关超时：立即重发大概率再次撞上同一拥堵窗口，退避至少 5 秒起、逐次翻倍（上限 30 秒）。
+    // 同时尊重 Retry-After：服务端要求等更久时以服务端为准，要求更短时也不早于 504 的退避下限。
+    if (isGatewayTimeoutError(error)) {
+        val cap = max(30_000L, backoff.maxDelayMs)
+        val nominal = min((5_000L * 2.0.pow(retryIndex)).toLong(), cap)
+        return max(jitteredDelayMillis(nominal, cap, jitterRandom()), serverDelay ?: 0L)
     }
-    return exponentialDelayMillis(retryIndex, backoff)
+    if (serverDelay != null) return serverDelay
+    return exponentialDelayMillis(retryIndex, backoff, jitterRandom)
 }
 
 /** Retry-After 等待的默认上限，防止服务端返回过大的值导致无限等待；用户调大最大延迟后以用户值为准。 */
@@ -490,18 +589,21 @@ private fun Throwable.describeForRetryLog(): String {
  *
  * @param onKeyFailure 多 Key 切换回调：在判定为「不可重试」的失败时先调用，入参为
  *        (触发失败, 是否允许重发)。返回 true 表示调用方已切 Key、可重置重试计数并重发；
- *        返回 false 时，限流类失败（429 / rate_limit_*）会退避重试，其余抛出原异常。
- *        网络类失败（408/5xx/超时等）不会触发该回调。
+ *        返回 false（单 Key 无候选、或非 Key 故障）时按原有语义退避重试当前 Key，
+ *        次数受 [maxRetries] 约束——限流类靠此等过限流窗口，全部 Key 鉴权失败则由
+ *        调用方在回调内抛终错快速失败。网络类失败（408/5xx/超时等）不会触发该回调。
  * @param onRetry 重试前回调，参数为 (当前重试次数, 最大重试次数)；用于通知上层"正在重试"。
  *                置于 [block] 之前以保证 `retryStaircase { ... }` 的 trailing lambda 仍绑定到 [block]。
  * @param maxRetries 最大重试次数（不含首次请求），由调用方按「偏好设置 → 网络」传入；0 表示不重试。
  * @param backoff 重试退避参数（首次等待与单次上限），同样来自「偏好设置 → 网络」。
+ * @param jitterRandom 退避 jitter 随机源，见 [exponentialDelayMillis]；测试注入固定值断言精确等待。
  */
 suspend fun <T> retryStaircase(
     maxRetries: Int = MAX_NETWORK_RETRIES,
     backoff: RetryBackoff = DEFAULT_RETRY_BACKOFF,
     onKeyFailure: (suspend (Throwable, Boolean) -> Boolean)? = null,
     onRetry: (suspend (attempt: Int, maxRetries: Int, error: RetryErrorInfo) -> Unit)? = null,
+    jitterRandom: () -> Double = { Random.nextDouble() },
     block: suspend () -> T
 ): T {
     var attempt = 0
@@ -520,7 +622,7 @@ suspend fun <T> retryStaircase(
                 }
             }
             if (attempt >= maxRetries) throw e
-            val wait = retryDelayMillis(attempt, e, backoff)
+            val wait = retryDelayMillis(attempt, e, backoff, jitterRandom)
             FileLogger.w(TAG, "网络请求失败，第 ${attempt + 1}/$maxRetries 次重试（等待 ${wait}ms）: ${e.describeForRetryLog()}")
             onRetry?.invoke(attempt + 1, maxRetries, e.toRetryErrorInfo())
             awaitNetworkIfOffline()
@@ -536,20 +638,23 @@ suspend fun <T> retryStaircase(
  * @param onKeyFailure 多 Key 切换回调：在判定为「不可重试」的失败时先调用，入参为
  *        (触发失败, 是否允许重发)。仅当本次尝试尚未收到任何内容时才会传入允许重发；
  *        已吐字时仍可能切换（供后续请求用新 Key）但不会重发，避免用户看到重复内容。
- *        返回 false 时，尚未吐字的限流类失败会退避重试，其余抛出原异常。
+ *        返回 false（单 Key 无候选、或非 Key 故障）时按原有语义退避重试当前 Key，
+ *        次数受 [maxRetries] 约束；全部 Key 鉴权失败由调用方在回调内抛终错快速失败。
  * @param onRetry 重试前回调，参数为 (当前重试次数, 最大重试次数)；用于通知上层"正在重试"。
  *                回调在 delay 之前调用，确保 UI 能立即展示重试状态。声明为 suspend 以便
  *                调用方在其中通过 Flow 的 emit() 推送重试事件。
  * @param attemptOnce 单次流式请求；收到内容后调用 onContent，以判定 Key 切换时是否允许重发。
  * @param maxRetries 最大重试次数（不含首次请求），由调用方按「偏好设置 → 网络」传入；0 表示不重试。
  * @param backoff 重试退避参数（首次等待与单次上限），同样来自「偏好设置 → 网络」。
+ * @param jitterRandom 退避 jitter 随机源，见 [exponentialDelayMillis]；测试注入固定值断言精确等待。
  */
 suspend fun streamWithStaircaseRetry(
     maxRetries: Int = MAX_NETWORK_RETRIES,
     backoff: RetryBackoff = DEFAULT_RETRY_BACKOFF,
     onKeyFailure: (suspend (Throwable, Boolean) -> Boolean)? = null,
     attemptOnce: suspend (onContent: () -> Unit) -> Unit,
-    onRetry: (suspend (attempt: Int, maxRetries: Int, error: RetryErrorInfo) -> Unit)? = null
+    onRetry: (suspend (attempt: Int, maxRetries: Int, error: RetryErrorInfo) -> Unit)? = null,
+    jitterRandom: () -> Double = { Random.nextDouble() }
 ) {
     var attempt = 0
     while (true) {
@@ -569,7 +674,7 @@ suspend fun streamWithStaircaseRetry(
                 }
             }
             if (attempt >= maxRetries) throw e
-            val wait = retryDelayMillis(attempt, e, backoff)
+            val wait = retryDelayMillis(attempt, e, backoff, jitterRandom)
             FileLogger.w(TAG, "流式请求失败，第 ${attempt + 1}/$maxRetries 次重试（等待 ${wait}ms）: ${e.describeForRetryLog()}")
             onRetry?.invoke(attempt + 1, maxRetries, e.toRetryErrorInfo())
             awaitNetworkIfOffline()

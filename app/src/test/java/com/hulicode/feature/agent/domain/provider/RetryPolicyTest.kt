@@ -261,13 +261,13 @@ class RetryPolicyTest {
         return HttpException(Response.error<Any>("{}".toResponseBody(null), raw))
     }
 
-    /** 带 `Retry-After` 头的 429，用于验证服务端指定的等待优先于指数退避。 */
-    private fun httpErrorWithRetryAfter(retryAfter: String): HttpException {
+    /** 带 `Retry-After` 头的错误（默认 429），用于验证服务端指定的等待优先于指数退避。 */
+    private fun httpErrorWithRetryAfter(retryAfter: String, code: Int = 429): HttpException {
         val raw = okhttp3.Response.Builder()
             .request(okhttp3.Request.Builder().url("https://example.com/").build())
             .protocol(okhttp3.Protocol.HTTP_1_1)
-            .code(429)
-            .message("Too Many Requests")
+            .code(code)
+            .message("Error")
             .header("Retry-After", retryAfter)
             .build()
         return HttpException(Response.error<Any>("{}".toResponseBody(null), raw))
@@ -277,7 +277,7 @@ class RetryPolicyTest {
     fun default_backoff_doubles_then_caps() {
         assertEquals(
             listOf(1000L, 2000L, 4000L, 8000L, 10000L, 10000L, 10000L),
-            (0..6).map { exponentialDelayMillis(it) }
+            (0..6).map { exponentialDelayMillis(it, jitterRandom = { 0.0 }) }
         )
     }
 
@@ -286,7 +286,7 @@ class RetryPolicyTest {
         val backoff = RetryBackoff(baseDelayMs = 60_000L, maxDelayMs = 300_000L)
         assertEquals(
             listOf(60_000L, 120_000L, 240_000L, 300_000L, 300_000L),
-            (0..4).map { exponentialDelayMillis(it, backoff) }
+            (0..4).map { exponentialDelayMillis(it, backoff, jitterRandom = { 0.0 }) }
         )
     }
 
@@ -298,7 +298,8 @@ class RetryPolicyTest {
             retryStaircase<Unit>(
                 maxRetries = 3,
                 backoff = RetryBackoff(baseDelayMs = 2_000L, maxDelayMs = 5_000L),
-                onRetry = { _, _, _ -> retryTimes += testScheduler.currentTime }
+                onRetry = { _, _, _ -> retryTimes += testScheduler.currentTime },
+                jitterRandom = { 0.0 }
             ) {
                 attempts++
                 throw IOException("boom")
@@ -345,9 +346,9 @@ class RetryPolicyTest {
 
     @Test
     fun http_504_uses_longer_backoff() {
-        assertEquals(5_000L, retryDelayMillis(0, httpError(504)))
-        assertEquals(10_000L, retryDelayMillis(1, httpError(504)))
-        assertEquals(30_000L, retryDelayMillis(5, httpError(504)))
+        assertEquals(5_000L, retryDelayMillis(0, httpError(504), jitterRandom = { 0.0 }))
+        assertEquals(10_000L, retryDelayMillis(1, httpError(504), jitterRandom = { 0.0 }))
+        assertEquals(30_000L, retryDelayMillis(5, httpError(504), jitterRandom = { 0.0 }))
     }
 
     @Test
@@ -471,7 +472,8 @@ class RetryPolicyTest {
         var attempts = 0
         val result = retryStaircase(
             maxRetries = 3,
-            backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 20L)
+            backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 20L),
+            jitterRandom = { 0.0 }
         ) {
             attempts++
             if (attempts < 3) throw httpError(429)
@@ -481,5 +483,186 @@ class RetryPolicyTest {
         assertEquals(3, attempts)
         // 两次限流退避：10ms + 20ms
         assertEquals(30L, testScheduler.currentTime)
+    }
+
+    /**
+     * 回归：流内鉴权/权限/计费码必须进不可重试集合，否则会被判可重试而绕过切 Key 回调、
+     * 同 Key 反复重试。覆盖 Anthropic type 与 Gemini status 两套别名及数字码。
+     */
+    @Test
+    fun stream_auth_permission_billing_codes_are_not_retriable() {
+        listOf(
+            "authentication_error", "invalid_api_key", "permission_error",
+            "PERMISSION_DENIED", "UNAUTHENTICATED", "unauthorized", "forbidden",
+            "billing_error", "401", "402", "403"
+        ).forEach { code ->
+            assertEquals(
+                "流内码 $code 应不可重试、先走切 Key",
+                false, isRetriableNetworkError(StreamApiException(code, "m"))
+            )
+        }
+    }
+
+    /** Anthropic/Gemini 服务端别名与数字码的重试/限流/UI 分类。 */
+    @Test
+    fun anthropic_gemini_alias_classification() {
+        // Gemini RESOURCE_EXHAUSTED（429）：限流，不可重试、先切 Key，耗尽后按限流退避
+        val exhausted = StreamApiException("RESOURCE_EXHAUSTED", "m")
+        assertEquals(false, isRetriableNetworkError(exhausted))
+        assertEquals(true, isRateLimitError(exhausted))
+        assertEquals(RetryErrorKind.RATE_LIMIT, exhausted.toRetryErrorInfo().kind)
+
+        // Gemini UNAVAILABLE（503）/ Anthropic overloaded_error（529）：服务端过载，同 Key 重试
+        listOf("UNAVAILABLE", "overloaded_error", "503", "529").forEach { code ->
+            val e = StreamApiException(code, "m")
+            assertEquals("流内码 $code 应可重试", true, isRetriableNetworkError(e))
+            assertEquals("流内码 $code 不是限流", false, isRateLimitError(e))
+            assertEquals(RetryErrorKind.SERVER_OVERLOADED, e.toRetryErrorInfo().kind)
+        }
+
+        // Gemini DEADLINE_EXCEEDED（504）：网关超时，同 Key 重试
+        listOf("DEADLINE_EXCEEDED", "504").forEach { code ->
+            val e = StreamApiException(code, "m")
+            assertEquals(true, isRetriableNetworkError(e))
+            assertEquals(RetryErrorKind.GATEWAY_TIMEOUT, e.toRetryErrorInfo().kind)
+        }
+
+        // Anthropic api_error（500）/ Gemini INTERNAL：服务端错误，同 Key 重试
+        listOf("api_error", "INTERNAL", "500", "502").forEach { code ->
+            val e = StreamApiException(code, "m")
+            assertEquals(true, isRetriableNetworkError(e))
+            assertEquals(RetryErrorKind.SERVER_ERROR, e.toRetryErrorInfo().kind)
+        }
+
+        // Anthropic not_found_error（404）：模型不存在，不可重试
+        listOf("not_found_error", "model_not_found", "404").forEach { code ->
+            val e = StreamApiException(code, "m")
+            assertEquals("流内码 $code 应不可重试", false, isRetriableNetworkError(e))
+            assertEquals(RetryErrorKind.UNKNOWN, e.toRetryErrorInfo().kind)
+        }
+
+        // 数字码 429（Gemini error.code 优先于 status 被取到）：限流且带状态码给 UI
+        val numeric429 = StreamApiException("429", "m")
+        assertEquals(false, isRetriableNetworkError(numeric429))
+        assertEquals(true, isRateLimitError(numeric429))
+        assertEquals(RetryErrorKind.RATE_LIMIT, numeric429.toRetryErrorInfo().kind)
+        assertEquals(429, numeric429.toRetryErrorInfo().statusCode)
+        assertEquals(503, StreamApiException("503", "m").toRetryErrorInfo().statusCode)
+
+        // 408 可重试；区间外私有 errcode 与未知码保持原有「默认可重试」语义
+        assertEquals(true, isRetriableNetworkError(StreamApiException("408", "m")))
+        assertEquals(true, isRetriableNetworkError(StreamApiException("1002", "m")))
+        assertEquals(true, isRetriableNetworkError(StreamApiException("some_other", "m")))
+        assertEquals(true, isRetriableNetworkError(StreamApiException(null, "m")))
+    }
+
+    /** 流内鉴权/限流别名必须触发切 Key 回调，切换成功后立即重发且不消耗退避等待。 */
+    @Test
+    fun stream_auth_and_rate_limit_aliases_trigger_key_switch() = runTest {
+        listOf("authentication_error", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "429").forEach { code ->
+            var attempts = 0
+            var switchCalls = 0
+            streamWithStaircaseRetry(
+                maxRetries = 3,
+                backoff = RetryBackoff(baseDelayMs = 10_000L, maxDelayMs = 10_000L),
+                onKeyFailure = { _, canRetry ->
+                    switchCalls++
+                    canRetry
+                },
+                attemptOnce = {
+                    attempts++
+                    if (attempts == 1) throw StreamApiException(code, "m")
+                },
+                jitterRandom = { 0.0 }
+            )
+            assertEquals("流内码 $code 应触发切 Key", 1, switchCalls)
+            assertEquals(2, attempts)
+            assertEquals(0L, testScheduler.currentTime)
+        }
+    }
+
+    /** 服务端瞬时别名同 Key 退避重试，不触发切 Key 回调。 */
+    @Test
+    fun stream_server_aliases_retry_same_key_without_key_switch() = runTest {
+        listOf("overloaded_error", "api_error", "UNAVAILABLE", "DEADLINE_EXCEEDED").forEach { code ->
+            var attempts = 0
+            var switchCalls = 0
+            streamWithStaircaseRetry(
+                maxRetries = 3,
+                backoff = RetryBackoff(baseDelayMs = 0L, maxDelayMs = 0L),
+                onKeyFailure = { _, _ ->
+                    switchCalls++
+                    true
+                },
+                attemptOnce = {
+                    attempts++
+                    if (attempts == 1) throw StreamApiException(code, "m")
+                }
+            )
+            assertEquals("流内码 $code 不应触发切 Key", 0, switchCalls)
+            assertEquals(2, attempts)
+        }
+    }
+
+    /** jitter 只加不减（至多 +25%）、不越封顶、零退避保持零；注入固定随机值可精确断言。 */
+    @Test
+    fun backoff_jitter_only_adds_and_respects_cap() {
+        assertEquals(1_000L, exponentialDelayMillis(0, jitterRandom = { 0.0 }))
+        assertEquals(1_125L, exponentialDelayMillis(0, jitterRandom = { 0.5 }))
+        assertEquals(1_250L, exponentialDelayMillis(0, jitterRandom = { 1.0 }))
+        // 已达封顶时不再上浮
+        assertEquals(10_000L, exponentialDelayMillis(6, jitterRandom = { 1.0 }))
+        // 随机源越界时钳制，不产生负等待或超额等待
+        assertEquals(1_000L, exponentialDelayMillis(0, jitterRandom = { -1.0 }))
+        assertEquals(1_250L, exponentialDelayMillis(0, jitterRandom = { 2.0 }))
+        val zero = RetryBackoff(baseDelayMs = 0L, maxDelayMs = 0L)
+        assertEquals(0L, exponentialDelayMillis(0, zero, jitterRandom = { 1.0 }))
+        // 普通网络错误走带 jitter 的指数退避；504 的 5 秒下限同样只加不减
+        assertEquals(1_250L, retryDelayMillis(0, IOException("boom"), jitterRandom = { 1.0 }))
+        assertEquals(6_250L, retryDelayMillis(0, httpError(504), jitterRandom = { 1.0 }))
+    }
+
+    /** 服务端 Retry-After 精确遵守、不叠加 jitter。 */
+    @Test
+    fun retry_after_is_not_jittered() {
+        assertEquals(30_000L, retryDelayMillis(0, httpErrorWithRetryAfter("30"), jitterRandom = { 1.0 }))
+        val stream = StreamApiException("RESOURCE_EXHAUSTED", "m", retryAfterMillis = 7_000L)
+        assertEquals(7_000L, retryDelayMillis(0, stream, jitterRandom = { 1.0 }))
+    }
+
+    /** 504 尊重 Retry-After：服务端等更久以服务端为准，更短也不早于 504 退避下限。 */
+    @Test
+    fun http_504_respects_retry_after() {
+        assertEquals(
+            20_000L,
+            retryDelayMillis(0, httpErrorWithRetryAfter("20", code = 504), jitterRandom = { 0.0 })
+        )
+        assertEquals(
+            5_000L,
+            retryDelayMillis(0, httpErrorWithRetryAfter("2", code = 504), jitterRandom = { 0.0 })
+        )
+        // 与其它 Retry-After 一致封顶 60 秒；用户调大最大延迟后如实遵守
+        assertEquals(
+            60_000L,
+            retryDelayMillis(0, httpErrorWithRetryAfter("120", code = 504), jitterRandom = { 0.0 })
+        )
+        val raised = RetryBackoff(baseDelayMs = 1_000L, maxDelayMs = 300_000L)
+        assertEquals(
+            120_000L,
+            retryDelayMillis(0, httpErrorWithRetryAfter("120", code = 504), raised, jitterRandom = { 0.0 })
+        )
+        // 流内 DEADLINE_EXCEEDED 同样用 504 退避并尊重流内 retryAfterMillis
+        assertEquals(
+            5_000L,
+            retryDelayMillis(0, StreamApiException("DEADLINE_EXCEEDED", "m"), jitterRandom = { 0.0 })
+        )
+        assertEquals(
+            20_000L,
+            retryDelayMillis(
+                0,
+                StreamApiException("DEADLINE_EXCEEDED", "m", retryAfterMillis = 20_000L),
+                jitterRandom = { 0.0 }
+            )
+        )
     }
 }

@@ -233,15 +233,10 @@ class OpenAIAdapter @Inject constructor(
 
     /**
      * o 系列推理模型不接受 system role，要求改用 developer。
-     * 按前缀判定：o1/o3/o4 及后续 o 系列（o5、o6…），以及 gpt-5 系（官方归入同一「推理模型」角色约定），
-     * 一律用 developer。gpt-4 及更早、以及第三方兼容服务（deepseek/kimi/minimax/moonshot 等）不命中
-     * 前缀，继续走 system，不受影响。
+     * 判定规则见 [openAISystemRole]：先取 / 后段，^o\d 或 gpt-5 才用 developer，
+     * 避免 openai/gpt-4、ollama/* 等以 o 开头的模型被误判。
      */
-    internal fun systemRoleForModel(): String = when {
-        model.startsWith("o", ignoreCase = true) -> "developer"
-        model.startsWith("gpt-5", ignoreCase = true) -> "developer"
-        else -> "system"
-    }
+    internal fun systemRoleForModel(): String = openAISystemRole(model)
 
     /**
      * 思考强度 → 请求字段。档位是否支持、能否关闭、该降级到哪一档全部交给 [ReasoningResolver]：
@@ -437,17 +432,20 @@ class OpenAIAdapter @Inject constructor(
                         // 必须放行 CancellationException，否则会吞掉协程取消信号。
                         try {
                             obj.get("usage")?.takeIf { it.isJsonObject }?.asJsonObject?.let { u ->
-                                streamInputTokens = u.get("prompt_tokens")?.takeIf { !it.isJsonNull }?.asInt ?: streamInputTokens
-                                streamOutputTokens = u.get("completion_tokens")?.takeIf { !it.isJsonNull }?.asInt ?: streamOutputTokens
-                                streamCachedInputTokens = u.getAsJsonObject("prompt_tokens_details")?.get("cached_tokens")?.takeIf { !it.isJsonNull }?.asInt ?: streamCachedInputTokens
-                                streamCacheCreationTokens = u.getAsJsonObject("prompt_tokens_details")?.get("cache_write_tokens")?.takeIf { !it.isJsonNull }?.asInt ?: streamCacheCreationTokens
+                                streamInputTokens = u.get("prompt_tokens").openAIPrimitiveInt() ?: streamInputTokens
+                                streamOutputTokens = u.get("completion_tokens").openAIPrimitiveInt() ?: streamOutputTokens
+                                val details = u.get("prompt_tokens_details")?.takeIf { it.isJsonObject }?.asJsonObject
+                                streamCachedInputTokens = details?.get("cached_tokens").openAIPrimitiveInt() ?: streamCachedInputTokens
+                                streamCacheCreationTokens = details?.get("cache_write_tokens").openAIPrimitiveInt() ?: streamCacheCreationTokens
                             }
-                            val choice = obj.getAsJsonArray("choices")?.firstOrNull()?.asJsonObject ?: continue
-                            val delta = choice.getAsJsonObject("delta") ?: continue
-
-                            choice.get("finish_reason")?.takeIf { !it.isJsonNull }?.asString?.let {
-                                finishReason = it
-                            }
+                            val choice = obj.get("choices")?.takeIf { it.isJsonArray }?.asJsonArray
+                                ?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+                            // finish_reason 必须在 delta 判定之前读：不少服务的终止 chunk 只有
+                            // finish_reason（delta 缺失/null/非对象），先 continue 会把 "length"
+                            // 等截断原因丢掉，上层便无法区分正常结束与被截断。
+                            choice?.get("finish_reason").openAIPrimitiveText()
+                                ?.takeIf { it.isNotEmpty() }?.let { finishReason = it }
+                            val delta = choice?.get("delta")?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
 
                             val remoteMessageId = delta.get("hulicode_message_id")
                                 ?.takeIf {
@@ -455,8 +453,9 @@ class OpenAIAdapter @Inject constructor(
                                         it.isJsonPrimitive && it.asJsonPrimitive.isString
                                 }?.asString
                             if (remoteMessageId != null) send(AIStreamChunk.TextDelta("", remoteMessageId))
-                            // 文字增量
-                            delta.get("content")?.takeIf { !it.isJsonNull }?.asString?.let { c ->
+                            // 文字增量：content 可能是 parts 数组/对象形态，走宽松提取，
+                            // 否则 asString 抛异常会让整行被跳过、连同同 chunk 的 tool_calls 一起丢。
+                            delta.get("content").openAIStreamText()?.let { c ->
                                 if (c.isNotEmpty()) {
                                     budget.add(c)
                                     textBuilder.append(c)
@@ -469,12 +468,11 @@ class OpenAIAdapter @Inject constructor(
                             // （如 mimo）走顶层 reasoning 或 reasoning_details（reasoning.text 数组）。
                             // 仅 UI 实时展示，不计入正文（思考不落库，重试时重新流出即可，无重复文本风险），
                             // 但收到即说明连接已活，取消首字节超时。
-                            val reasoningText = delta.get("reasoning_content")?.takeIf { !it.isJsonNull }?.asString
-                                ?: delta.get("reasoning")?.takeIf { !it.isJsonNull }?.asString
+                            val reasoningText = delta.get("reasoning_content").openAIStreamText()?.takeIf { it.isNotEmpty() }
+                                ?: delta.get("reasoning").openAIStreamText()?.takeIf { it.isNotEmpty() }
                                 ?: delta.get("reasoning_details")?.takeIf { it.isJsonArray }?.asJsonArray
-                                    ?.joinToString("") { el ->
-                                        el.asJsonObject.get("text")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
-                                    }
+                                    ?.joinToString("") { el -> el.openAIStreamText().orEmpty() }
+                                    ?.takeIf { it.isNotEmpty() }
                             if (!reasoningText.isNullOrEmpty()) {
                                 budget.add(reasoningText)
                                 firstContent.receivedContent()
@@ -485,28 +483,65 @@ class OpenAIAdapter @Inject constructor(
                             // 有些模型（如 DeepSeek）在后续增量 chunk 中只传 arguments 片段，
                             // id 和 name 为空字符串 ""，不应覆盖已收到的有效值——否则首次 chunk
                             // 收到的完整 id/name 会被后续空值清空，导致 ToolCall 丢失。
-                            delta.getAsJsonArray("tool_calls")?.takeIf { it.size() > 0 }?.let {
+                            // 也有服务把 id/name 本身切成片段逐 chunk 发，必须拼接（见
+                            // mergeOpenAIToolCallFragment，含重复发完整值/累计值的防重复）。
+                            // tool_calls 偶尔是单个对象而非数组，同样容忍；元素非对象只跳过该元素。
+                            val toolCallElements = when (val tc = delta.get("tool_calls")) {
+                                null -> emptyList()
+                                else -> when {
+                                    tc.isJsonArray -> tc.asJsonArray.toList()
+                                    tc.isJsonObject -> listOf(tc)
+                                    else -> emptyList()
+                                }
+                            }
+                            if (toolCallElements.isNotEmpty()) {
                                 firstContent.receivedContent()
                                 onContent()
                             }
-                            delta.getAsJsonArray("tool_calls")?.forEach { el ->
-                                val tc = el.asJsonObject
-                                val idx = tc.get("index")?.asInt ?: 0
+                            toolCallElements.forEachIndexed { position, el ->
+                                val tc = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEachIndexed
+                                val idx = tc.get("index").openAIPrimitiveInt() ?: position
                                 val acc = toolAccs.getOrPut(idx) { OpenAIToolAcc() }
-                                // 仅在 id/name 非空时更新，避免增量 chunk 的空值覆盖首 chunk 的有效值
-                                tc.get("id")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotEmpty() }?.let { acc.id = it }
-                                tc.getAsJsonObject("function")?.let { fn ->
-                                    fn.get("name")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotEmpty() }?.let { name ->
-                                        // 首次拿到工具名（后续增量只给 arguments 片段）：通知 UI
-                                        // 「模型准备调什么」，免得长参数流式期间一直停在「正在思考」
-                                        if (acc.name.isEmpty()) send(AIStreamChunk.ToolCallDeclared(name))
-                                        acc.name = name
+                                acc.id = mergeOpenAIToolCallFragment(acc.id, tc.get("id").openAIPrimitiveText())
+                                val fn = tc.get("function")?.takeIf { it.isJsonObject }?.asJsonObject
+                                // 少数服务把 name/arguments 直接放在 tool_call 上（无 function 包装）。
+                                val nameFragment = fn?.get("name").openAIPrimitiveText()?.takeIf { it.isNotEmpty() }
+                                    ?: tc.get("name").openAIPrimitiveText()
+                                val mergedName = mergeOpenAIToolCallFragment(acc.name, nameFragment)
+                                if (mergedName != acc.name) {
+                                    acc.name = mergedName
+                                    // 工具名首次到达或分片补全时通知 UI「模型准备调什么」，
+                                    // 免得长参数流式期间一直停在「正在思考」。
+                                    send(AIStreamChunk.ToolCallDeclared(mergedName))
+                                }
+                                val argumentsElement = fn?.get("arguments") ?: tc.get("arguments")
+                                argumentsElement.openAIToolArgumentsText()?.let { argsText ->
+                                    if (argumentsElement != null &&
+                                        (argumentsElement.isJsonObject || argumentsElement.isJsonArray)
+                                    ) {
+                                        // 对象/数组形态是完整入参快照而非片段：替换而非拼接，
+                                        // 重复发同一快照时也不重复计数/拼成非法 JSON。
+                                        if (acc.args.toString() != argsText) {
+                                            budget.add(argsText)
+                                            acc.args.setLength(0)
+                                            acc.args.append(argsText)
+                                        }
+                                    } else {
+                                        budget.add(argsText)
+                                        acc.args.append(argsText)
                                     }
-                                    fn.get("arguments")?.takeIf { !it.isJsonNull }?.asString?.let { budget.add(it); acc.args.append(it) }
                                 }
                             }
                             // 生图扩展：图片整块到达、无增量，累积待 Final 交工作流落盘。
-                            delta.getAsJsonArray("images")?.forEach { el ->
+                            val imageElements = when (val images = delta.get("images")) {
+                                null -> emptyList()
+                                else -> when {
+                                    images.isJsonArray -> images.asJsonArray.toList()
+                                    images.isJsonObject -> listOf(images)
+                                    else -> emptyList()
+                                }
+                            }
+                            imageElements.forEach { el ->
                                 val img = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
                                 img.toOpenAIAgentImage()?.let { image ->
                                     streamedImages.add(image)

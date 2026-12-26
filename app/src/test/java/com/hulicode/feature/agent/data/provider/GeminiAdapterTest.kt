@@ -2,21 +2,30 @@ package com.hulicode.feature.agent.data.provider
 
 import com.hulicode.feature.agent.data.remote.gemini.GeminiApi
 import com.hulicode.feature.agent.domain.model.AgentMessage
+import com.hulicode.feature.agent.domain.provider.AIStreamChunk
 import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
+import com.hulicode.feature.agent.domain.provider.StreamApiException
 import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject as KxJsonObject
 import kotlinx.serialization.json.jsonObject
 import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import retrofit2.Call
+import retrofit2.Callback
+import retrofit2.Response
 
 class GeminiAdapterTest {
 
@@ -24,6 +33,8 @@ class GeminiAdapterTest {
     private class FakeApi(var responseJson: String) : GeminiApi {
         var lastRequest: Map<*, *>? = null
         var lastUrl: String? = null
+        var streamLines: List<String> = emptyList()
+        var streamAttempts: Int = 0
 
         override suspend fun generateContent(
             url: String,
@@ -42,7 +53,24 @@ class GeminiAdapterTest {
             extraHeaders: Map<String, String>,
             request: Any,
             httpContext: AgentHttpRequestContext?
-        ): Call<ResponseBody> = throw UnsupportedOperationException("本测试只覆盖非流式路径")
+        ): Call<ResponseBody> {
+            lastUrl = url
+            lastRequest = request as Map<*, *>
+            streamAttempts++
+            return sseCall(streamLines)
+        }
+
+        private fun sseCall(lines: List<String>): Call<ResponseBody> {
+            val body = (lines.joinToString("\n") + "\n").toResponseBody(null)
+            val call = mockk<Call<ResponseBody>>()
+            var canceled = false
+            every { call.enqueue(any()) } answers {
+                firstArg<Callback<ResponseBody>>().onResponse(call, Response.success(body))
+            }
+            every { call.cancel() } answers { canceled = true }
+            every { call.isCanceled } answers { canceled }
+            return call
+        }
 
         override suspend fun createInteraction(
             url: String,
@@ -182,14 +210,15 @@ class GeminiAdapterTest {
     }
 
     @Test
-    fun function_call_id_falls_back_to_name() = runTest {
+    fun function_call_without_id_gets_unique_local_ids_for_same_name_parallel_calls() = runTest {
         val api = FakeApi(
             """
             {
               "candidates": [{
                 "finishReason": "STOP",
                 "content": {"role": "model", "parts": [
-                  {"functionCall": {"name": "readFile", "args": {}}}
+                  {"functionCall": {"name": "readFile", "args": {"path": "a.txt"}}},
+                  {"functionCall": {"name": "readFile", "args": {"path": "b.txt"}}}
                 ]}
               }]
             }
@@ -197,7 +226,11 @@ class GeminiAdapterTest {
         )
         val result = adapter(api).complete("sys", listOf(user("hi")))
 
-        assertEquals(listOf("readFile"), result.toolCalls.map { it.id })
+        // 无 id 时不能拿工具名当 id：同名并行调用会撞 id、结果互相覆盖。
+        val ids = result.toolCalls.map { it.id }
+        assertEquals(2, ids.toSet().size)
+        assertTrue(ids.all { it.isGeminiLocalToolCallId() })
+        assertTrue(ids.none { it == "readFile" })
     }
 
     @Test
@@ -422,6 +455,83 @@ class GeminiAdapterTest {
     }
 
     @Test
+    fun local_tool_call_ids_are_not_sent_back_in_call_or_response() = runTest {
+        val api = FakeApi(textResponse())
+        val localId1 = GEMINI_LOCAL_TOOL_CALL_ID_PREFIX + "1"
+        val localId2 = GEMINI_LOCAL_TOOL_CALL_ID_PREFIX + "2"
+        adapter(api).complete(
+            "sys",
+            listOf(
+                user("hi"),
+                AgentMessage.AssistantMessage(
+                    content = "",
+                    toolCalls = listOf(
+                        ToolCall(id = localId1, name = "readFile", arguments = KxJsonObject(emptyMap())),
+                        ToolCall(id = localId2, name = "readFile", arguments = KxJsonObject(emptyMap()))
+                    )
+                ),
+                AgentMessage.ToolResultMessage(id = localId1, toolName = "readFile", result = "a"),
+                AgentMessage.ToolResultMessage(id = localId2, toolName = "readFile", result = "b")
+            )
+        )
+
+        // 本地伪 id 只用于客户端配对，回传时 functionCall / functionResponse 都不发 id。
+        val model = contents(api.lastRequest).first { it["role"] == "model" }
+        @Suppress("UNCHECKED_CAST")
+        val modelParts = model["parts"] as List<Map<*, *>>
+        assertEquals(2, modelParts.size)
+        modelParts.forEach { part ->
+            val functionCall = part["functionCall"] as Map<*, *>
+            assertEquals("readFile", functionCall["name"])
+            assertFalse(functionCall.containsKey("id"))
+        }
+        val toolTurn = contents(api.lastRequest).last()
+        @Suppress("UNCHECKED_CAST")
+        val responseParts = toolTurn["parts"] as List<Map<*, *>>
+        assertEquals(2, responseParts.size)
+        responseParts.forEach { part ->
+            val functionResponse = part["functionResponse"] as Map<*, *>
+            assertEquals("readFile", functionResponse["name"])
+            assertFalse(functionResponse.containsKey("id"))
+        }
+    }
+
+    @Test
+    fun snapshot_without_call_ids_replays_for_local_id_parallel_calls() = runTest {
+        val api = FakeApi(textResponse())
+        val localId1 = GEMINI_LOCAL_TOOL_CALL_ID_PREFIX + "1"
+        val localId2 = GEMINI_LOCAL_TOOL_CALL_ID_PREFIX + "2"
+        val snapshot = """[{"text":"上轮答案","thoughtSignature":"sig-a"},""" +
+            """{"functionCall":{"name":"readFile","args":{"path":"a.txt"}}},""" +
+            """{"functionCall":{"name":"readFile","args":{"path":"b.txt"}}}]"""
+        adapter(api).complete(
+            "sys",
+            listOf(
+                user("hi"),
+                AgentMessage.AssistantMessage(
+                    content = "上轮答案",
+                    toolCalls = listOf(
+                        ToolCall(id = localId1, name = "readFile", arguments = KxJsonObject(emptyMap())),
+                        ToolCall(id = localId2, name = "readFile", arguments = KxJsonObject(emptyMap()))
+                    ),
+                    thinkingBlocksJson = snapshot
+                ),
+                AgentMessage.ToolResultMessage(id = localId1, toolName = "readFile", result = "a"),
+                AgentMessage.ToolResultMessage(id = localId2, toolName = "readFile", result = "b")
+            )
+        )
+
+        // 快照里没有 id、本地配对用伪 id：仍应原样回放快照保住 thoughtSignature，
+        // 且回放内容里不出现伪 id。
+        val model = contents(api.lastRequest).first { it["role"] == "model" }
+        val parts = model["parts"] as com.google.gson.JsonArray
+        assertEquals("sig-a", parts[0].asJsonObject.get("thoughtSignature").asString)
+        assertFalse(parts[1].asJsonObject.getAsJsonObject("functionCall").has("id"))
+        assertFalse(parts[2].asJsonObject.getAsJsonObject("functionCall").has("id"))
+        assertFalse(parts.toString().contains(GEMINI_LOCAL_TOOL_CALL_ID_PREFIX))
+    }
+
+    @Test
     fun parallel_tool_results_share_one_user_turn() = runTest {
         val api = FakeApi(textResponse())
         adapter(api).complete(
@@ -477,6 +587,90 @@ class GeminiAdapterTest {
         @Suppress("UNCHECKED_CAST")
         val lastParts = userTurns.last()["parts"] as List<Map<*, *>>
         assertEquals("call-2", (lastParts.single()["functionResponse"] as Map<*, *>)["id"])
+    }
+
+    // ── generateContent 流式 ─────────────────────────────────────────────
+
+    @Test
+    fun stream_top_level_error_throws_stream_api_exception_with_mapped_code() = runTest {
+        val api = FakeApi(textResponse()).apply {
+            streamLines = listOf(
+                """data: {"error":{"code":429,"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED"}}"""
+            )
+        }
+        val chunks = mutableListOf<AIStreamChunk>()
+        try {
+            adapter(api).apply { maxNetworkRetries = 0 }
+                .completeStream("sys", listOf(user("hi"))).toList(chunks)
+            fail("Expected StreamApiException")
+        } catch (e: StreamApiException) {
+            // 数字 code 无法被重试/换 Key 分类，必须映射 status；也不能误判断流。
+            assertEquals("rate_limit_exceeded", e.code)
+            assertTrue(e.message!!.contains("Quota exceeded"))
+            assertTrue(chunks.none { it is AIStreamChunk.Final })
+        }
+        assertEquals(1, api.streamAttempts)
+    }
+
+    @Test
+    fun stream_prompt_feedback_block_reason_finishes_as_aborted_without_retry() = runTest {
+        val api = FakeApi(textResponse()).apply {
+            streamLines = listOf(
+                """data: {"promptFeedback":{"blockReason":"SAFETY"}}""",
+                """data: {"usageMetadata":{"promptTokenCount":7}}"""
+            )
+        }
+
+        val chunks = adapter(api).apply { maxNetworkRetries = 3 }
+            .completeStream("sys", listOf(user("hi"))).toList()
+
+        // 安全拦截是明确终态：正常 Final + isAborted，不能当断流重试。
+        val final = chunks.filterIsInstance<AIStreamChunk.Final>().single()
+        assertEquals("SAFETY", final.response.stopReason)
+        assertTrue(final.response.isAborted)
+        assertEquals(7, final.response.inputTokens)
+        assertTrue(chunks.none { it is AIStreamChunk.Retrying })
+        assertEquals(1, api.streamAttempts)
+    }
+
+    @Test
+    fun stream_usage_after_finish_chunk_is_not_lost() = runTest {
+        val api = FakeApi(textResponse()).apply {
+            streamLines = listOf(
+                """data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}""",
+                """data: {"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":5,"thoughtsTokenCount":3,"cachedContentTokenCount":2}}"""
+            )
+        }
+
+        val chunks = adapter(api).apply { maxNetworkRetries = 0 }
+            .completeStream("sys", listOf(user("hi"))).toList()
+
+        // usage 在 finish 之后的单独 chunk 里，finish 时立刻 break 会把它丢掉。
+        val final = chunks.filterIsInstance<AIStreamChunk.Final>().single()
+        assertEquals("ok", final.response.content)
+        assertEquals("STOP", final.response.stopReason)
+        assertEquals(11, final.response.inputTokens)
+        assertEquals(8, final.response.outputTokens)
+        assertEquals(2, final.response.cachedInputTokens)
+    }
+
+    @Test
+    fun stream_same_name_tool_calls_without_ids_get_unique_local_ids() = runTest {
+        val api = FakeApi(textResponse()).apply {
+            streamLines = listOf(
+                """data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"readFile","args":{"path":"a.txt"}}},{"functionCall":{"name":"readFile","args":{"path":"b.txt"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3}}"""
+            )
+        }
+
+        val chunks = adapter(api).apply { maxNetworkRetries = 0 }
+            .completeStream("sys", listOf(user("hi"))).toList()
+
+        val final = chunks.filterIsInstance<AIStreamChunk.Final>().single()
+        val ids = final.response.toolCalls.map { it.id }
+        assertEquals(2, ids.toSet().size)
+        assertTrue(ids.all { it.isGeminiLocalToolCallId() })
+        // 快照保持服务端原样，不写伪 id。
+        assertFalse(final.response.thinkingBlocksJson!!.contains(GEMINI_LOCAL_TOOL_CALL_ID_PREFIX))
     }
 
     // ── Interactions API（useResponseApi = true）─────────────────────────────

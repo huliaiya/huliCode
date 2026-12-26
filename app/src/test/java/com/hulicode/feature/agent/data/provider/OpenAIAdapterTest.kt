@@ -749,4 +749,132 @@ class OpenAIAdapterTest {
         val text = chunks.filterIsInstance<AIStreamChunk.TextDelta>().joinToString("") { it.text }
         assertEquals("前后", text)
     }
+
+    @Test
+    fun systemRole_onlyOSeriesAndGpt5UseDeveloper() {
+        val api = api()
+        // o 系列 / gpt-5（含带命名空间）→ developer
+        for (model in listOf("o1", "o3-mini", "o4-mini", "openai/o3", "openrouter/openai/o4-mini",
+            "gpt-5", "gpt-5.2", "openai/gpt-5-mini", "O3-Mini")) {
+            assertEquals(model, "developer", adapter(api).apply { this.model = model }.systemRoleForModel())
+        }
+        // 以 o 开头但非 o 系列、带命名空间的非推理模型 → system，不能误判
+        for (model in listOf("gpt-4-turbo", "gpt-4o", "openai/gpt-4o", "ollama/llama3",
+            "openrouter/deepseek/deepseek-chat", "omni-moderation-latest", "o", "deepseek-chat")) {
+            assertEquals(model, "system", adapter(api).apply { this.model = model }.systemRoleForModel())
+        }
+    }
+
+    @Test
+    fun streamChat_finishReasonWithoutDelta_keepsTruncationReason() = runTest {
+        val api = api()
+        // 终止 chunk 只有 finish_reason、没有 delta（或 delta 为 null）：截断原因不能丢。
+        every { api.streamChatCompletion(any(), any(), any(), any(), any()) } returns sseCall(
+            """data: {"choices":[{"delta":{"content":"半截"},"finish_reason":null}]}""",
+            """data: {"choices":[{"finish_reason":"length"}],"usage":{"prompt_tokens":7,"completion_tokens":3}}""",
+            "data: [DONE]"
+        )
+
+        val final = adapter(api).completeStream("", emptyList()).toList()
+            .filterIsInstance<AIStreamChunk.Final>().single()
+
+        assertEquals("半截", final.response.content)
+        assertEquals("length", final.response.stopReason)
+        assertEquals(7, final.response.inputTokens)
+        assertEquals(3, final.response.outputTokens)
+    }
+
+    @Test
+    fun streamChat_finishReasonWithNullDelta_keepsTruncationReason() = runTest {
+        val api = api()
+        every { api.streamChatCompletion(any(), any(), any(), any(), any()) } returns sseCall(
+            """data: {"choices":[{"delta":{"content":"x"},"finish_reason":null}]}""",
+            """data: {"choices":[{"delta":null,"finish_reason":"content_filter"}]}""",
+            "data: [DONE]"
+        )
+
+        val final = adapter(api).completeStream("", emptyList()).toList()
+            .filterIsInstance<AIStreamChunk.Final>().single()
+
+        assertEquals("content_filter", final.response.stopReason)
+    }
+
+    @Test
+    fun streamChat_arrayContentAndObjectArguments_keepsToolCall() = runTest {
+        val api = api()
+        // content 是 parts 数组、arguments 是对象：整行不能被跳过，tool_calls 必须保留；
+        // 同一 arguments 对象快照重复发一次也不能拼成非法 JSON。
+        every { api.streamChatCompletion(any(), any(), any(), any(), any()) } returns sseCall(
+            """data: {"choices":[{"delta":{"content":[{"type":"text","text":"调用"},{"type":"output_text","text":"中"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}],"reasoning_content":[{"type":"thinking","thinking":"想一下"}],"tool_calls":[{"index":0,"id":"call_1","function":{"name":"readFile","arguments":{"path":"/a","count":2}}}]},"finish_reason":null}]}""",
+            """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":{"path":"/a","count":2}}}]},"finish_reason":"tool_calls"}]}""",
+            "data: [DONE]"
+        )
+
+        val chunks = adapter(api).completeStream("", emptyList()).toList()
+
+        val text = chunks.filterIsInstance<AIStreamChunk.TextDelta>().joinToString("") { it.text }
+        assertEquals("调用中", text)
+        assertTrue(!text.contains("iVBORw0KGgo"))
+        val reasoning = chunks.filterIsInstance<AIStreamChunk.ReasoningDelta>().joinToString("") { it.text }
+        assertEquals("想一下", reasoning)
+        val final = chunks.filterIsInstance<AIStreamChunk.Final>().single()
+        assertEquals("调用中", final.response.content)
+        assertEquals(1, final.response.toolCalls.size)
+        assertEquals("call_1", final.response.toolCalls[0].id)
+        assertEquals("readFile", final.response.toolCalls[0].name)
+        assertEquals(JsonPrimitive("/a"), final.response.toolCalls[0].arguments["path"])
+        assertEquals(JsonPrimitive(2), final.response.toolCalls[0].arguments["count"])
+        assertEquals("tool_calls", final.response.stopReason)
+    }
+
+    @Test
+    fun streamChat_toolNameAndIdFragments_areConcatenated() = runTest {
+        val api = api()
+        // id/name 切成片段逐 chunk 发：必须拼接，不能被后一片段覆盖。
+        every { api.streamChatCompletion(any(), any(), any(), any(), any()) } returns sseCall(
+            """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_","function":{"name":"read","arguments":"{\"pat"}}]},"finish_reason":null}]}""",
+            """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"42","function":{"name":"File","arguments":"h\":\"/a\"}"}}]},"finish_reason":"tool_calls"}]}""",
+            "data: [DONE]"
+        )
+
+        val chunks = adapter(api).completeStream("", emptyList()).toList()
+
+        val declared = chunks.filterIsInstance<AIStreamChunk.ToolCallDeclared>().map { it.name }
+        assertEquals("readFile", declared.last())
+        val final = chunks.filterIsInstance<AIStreamChunk.Final>().single()
+        assertEquals(1, final.response.toolCalls.size)
+        assertEquals("call_42", final.response.toolCalls[0].id)
+        assertEquals("readFile", final.response.toolCalls[0].name)
+        assertEquals(JsonPrimitive("/a"), final.response.toolCalls[0].arguments["path"])
+    }
+
+    @Test
+    fun streamChat_repeatedFullToolNameAndId_notDuplicated() = runTest {
+        val api = api()
+        // 每 chunk 重复发完整 id/name（及空片段）：不能拼接成 call_1call_1 / readFilereadFile。
+        every { api.streamChatCompletion(any(), any(), any(), any(), any()) } returns sseCall(
+            """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"readFile","arguments":"{\"path\":"}}]},"finish_reason":null}]}""",
+            """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"readFile","arguments":"\"/a\"}"}}]},"finish_reason":null}]}""",
+            """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"","function":{"name":"","arguments":""}}]},"finish_reason":"tool_calls"}]}""",
+            "data: [DONE]"
+        )
+
+        val final = adapter(api).completeStream("", emptyList()).toList()
+            .filterIsInstance<AIStreamChunk.Final>().single()
+
+        assertEquals(1, final.response.toolCalls.size)
+        assertEquals("call_1", final.response.toolCalls[0].id)
+        assertEquals("readFile", final.response.toolCalls[0].name)
+        assertEquals(JsonPrimitive("/a"), final.response.toolCalls[0].arguments["path"])
+    }
+
+    @Test
+    fun mergeToolCallFragment_handlesCumulativeAndEmptyFragments() {
+        assertEquals("call_1", mergeOpenAIToolCallFragment("", "call_1"))
+        assertEquals("call_42", mergeOpenAIToolCallFragment("call_", "42"))
+        assertEquals("readFile", mergeOpenAIToolCallFragment("read", "readFile")) // 累计值
+        assertEquals("readFile", mergeOpenAIToolCallFragment("readFile", "readFile")) // 重复完整值
+        assertEquals("readFile", mergeOpenAIToolCallFragment("readFile", ""))
+        assertEquals("readFile", mergeOpenAIToolCallFragment("readFile", null))
+    }
 }

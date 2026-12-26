@@ -7,16 +7,88 @@ import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.tool.modelToolResultText
+import com.google.gson.JsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+
+private val OPENAI_O_SERIES = Regex("""^o\d""")
 
 /** OpenAI 官方家族模型：chat/completions 不接受 reasoning_content 等扩展字段。 */
 internal fun isOpenAIOfficialModel(model: String): Boolean {
     // 能力表按 / 后段判定（如 openai/gpt-5、openrouter/openai/o3），这里保持一致。
     val id = model.trim().lowercase().substringAfterLast('/')
     return id.startsWith("gpt") || id.startsWith("chatgpt") || id.startsWith("codex") ||
-        Regex("""^o\d""").containsMatchIn(id)
+        OPENAI_O_SERIES.containsMatchIn(id)
+}
+
+/**
+ * 系统提示的 role：o 系列推理模型（o1/o3/o4…）与 gpt-5 系不接受 system，要求 developer。
+ * 必须先取 / 后段再判定——带命名空间的 openai/gpt-4、openrouter/deepseek-* 以及
+ * ollama/*、omni-* 等以 o 开头的非 o 系列模型都不能误判为 developer。
+ */
+internal fun openAISystemRole(model: String): String {
+    val id = model.trim().lowercase().substringAfterLast('/')
+    return if (OPENAI_O_SERIES.containsMatchIn(id) || id.startsWith("gpt-5")) "developer" else "system"
+}
+
+/** 仅原始值（字符串/数字/布尔）才取文本；对象/数组/null 返回 null，绝不抛类型异常。 */
+internal fun JsonElement?.openAIPrimitiveText(): String? =
+    this?.takeIf { it.isJsonPrimitive }?.asString
+
+/** 原始值转 Int（容忍 "12"、12.0 等形态）；非数字/非原始值返回 null。 */
+internal fun JsonElement?.openAIPrimitiveInt(): Int? =
+    openAIPrimitiveText()?.let { it.toIntOrNull() ?: it.toDoubleOrNull()?.toInt() }
+
+/**
+ * 流式增量的文本提取，容忍各兼容服务的字段形态差异：
+ * - 字符串（标准形态）原样返回，数字/布尔原始值转文本；
+ * - 数组（content parts）逐个提取文本部分拼接，图片/音频等非文本 part 跳过
+ *   （尤其不能把 image_url 的 base64 当正文）；
+ * - 对象取 text/content/thinking/refusal 字段递归提取。
+ * 直接对数组/对象调用 Gson asString 会抛异常，导致整行 SSE 被跳过、连同
+ * 同 chunk 的 tool_calls 一起丢失，故所有增量文本都走这里。
+ */
+internal fun JsonElement?.openAIStreamText(): String? = when {
+    this == null || isJsonNull -> null
+    isJsonPrimitive -> asString
+    isJsonArray -> asJsonArray.joinToString("") { it.openAIStreamText().orEmpty() }
+    isJsonObject -> {
+        val obj = asJsonObject
+        when (obj.get("type").openAIPrimitiveText()?.lowercase()) {
+            "image_url", "input_image", "image", "audio", "input_audio", "file" -> null
+            else -> obj.get("text").openAIStreamText()?.takeIf { it.isNotEmpty() }
+                ?: obj.get("content").openAIStreamText()?.takeIf { it.isNotEmpty() }
+                ?: obj.get("thinking").openAIStreamText()?.takeIf { it.isNotEmpty() }
+                ?: obj.get("refusal").openAIStreamText()?.takeIf { it.isNotEmpty() }
+        }
+    }
+    else -> null
+}
+
+/**
+ * 工具入参增量 → 可累积的 JSON 文本：字符串片段原样返回（靠拼接成完整 JSON）；
+ * 对象/数组形态是已结构化的完整入参，序列化为紧凑 JSON（调用方按快照替换而非拼接）。
+ * 直接对对象调用 asString 同样会抛异常丢掉整行 tool_calls。
+ */
+internal fun JsonElement?.openAIToolArgumentsText(): String? = when {
+    this == null || isJsonNull -> null
+    isJsonPrimitive -> asString
+    isJsonObject || isJsonArray -> toString()
+    else -> null
+}
+
+/**
+ * 合并工具名/id 增量：部分服务把 name/id 切成片段逐 chunk 发（"read"+"File"、
+ * "call_"+"42"），必须拼接而非覆盖；但也有服务每 chunk 重复发完整值或累计值，
+ * 故相等/累计（fragment 以 current 为前缀）时取 fragment、空片段不清空已收到的值，
+ * 避免重复拼接出 "readFilereadFile"。
+ */
+internal fun mergeOpenAIToolCallFragment(current: String, fragment: String?): String = when {
+    fragment.isNullOrEmpty() -> current
+    current.isEmpty() || fragment == current || fragment.startsWith(current) -> fragment
+    current.startsWith(fragment) -> current
+    else -> current + fragment
 }
 
 internal fun convertToOpenAIMessages(

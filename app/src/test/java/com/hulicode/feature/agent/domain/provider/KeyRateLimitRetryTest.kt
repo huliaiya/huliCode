@@ -132,7 +132,8 @@ class KeyRateLimitRetryTest {
             retryStaircase<Unit>(
                 maxRetries = 3,
                 backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 20L),
-                onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null }
+                onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null },
+                jitterRandom = { 0.0 }
             ) {
                 requests++
                 usedKeys += provider.apiKey
@@ -279,6 +280,37 @@ class KeyRateLimitRetryTest {
         assertTrue(thrown is AllKeysFailedException)
         assertEquals(2, requests)
         assertEquals(0L, testScheduler.currentTime)
+    }
+
+    /**
+     * 流内 RESOURCE_EXHAUSTED（Gemini 429 别名）与 HTTP 429 同等对待：先切 Key，
+     * 全部 Key 限流时退避重开轮换，而不是按额度/鉴权类快速失败。
+     */
+    @Test
+    fun allKeys_resourceExhausted_backsOffAndRetries_insteadOfFailingFast() = runTest {
+        val rotator = ProviderKeyRotator()
+        val config = multiKeyConfig("key-a", "key-b")
+        val provider = newProvider(config)
+        installFactoryWiring(provider, rotator, config, scopeId = "session-1", maxRestarts = 3)
+        rotator.activeKey(config, "session-1")
+        val triedKeys = mutableSetOf(provider.currentKeyId())
+        var requests = 0
+
+        val result = retryStaircase(
+            maxRetries = 3,
+            backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 20L),
+            onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null },
+            jitterRandom = { 0.0 }
+        ) {
+            requests++
+            if (requests < 3) throw StreamApiException("RESOURCE_EXHAUSTED", "quota")
+            "ok"
+        }
+
+        assertEquals("ok", result)
+        // key-a 限流切换到 key-b（无等待）→ key-b 限流耗尽退避 10ms 重开轮换 → 成功
+        assertEquals(3, requests)
+        assertEquals(10L, testScheduler.currentTime)
     }
 
     @Test

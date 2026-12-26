@@ -241,6 +241,52 @@ class GeminiInteractionsStreamAccumulatorTest {
     }
 
     @Test
+    fun parse_steps_without_ids_gets_unique_local_ids_and_snapshot_omits_them() {
+        val steps = JsonParser.parseString(
+            """
+            [{'type':'function_call','name':'readFile','arguments':{'path':'a.kt'}},
+             {'type':'function_call','name':'readFile','arguments':{'path':'b.kt'}}]
+            """.trimIndent().replace('\'', '"')
+        ).asJsonArray
+
+        val parsed = parseInteractionSteps(steps)
+
+        // 无 id 时不能拿工具名当 id：同名并行调用会撞 id。
+        val ids = parsed.toolCalls.map { it.id }
+        assertEquals(2, ids.toSet().size)
+        assertTrue(ids.all { it.isGeminiLocalToolCallId() })
+        // 快照保持服务端原样，不写本地伪 id。
+        assertFalse(parsed.stepsSnapshotJson!!.contains(GEMINI_LOCAL_TOOL_CALL_ID_PREFIX))
+        val snapshot = JsonParser.parseString(parsed.stepsSnapshotJson!!).asJsonArray
+        snapshot.forEach { step ->
+            assertFalse(step.asJsonObject.has("id"))
+        }
+    }
+
+    @Test
+    fun stream_same_name_calls_without_ids_get_unique_stable_local_ids() {
+        val acc = GeminiInteractionsStreamAccumulator()
+        feed(
+            acc,
+            "{'event_type':'step.start','index':0,'step':{'type':'function_call','name':'readFile','arguments':{'path':'a.kt'}}}",
+            "{'event_type':'step.start','index':1,'step':{'type':'function_call','name':'readFile','arguments':{'path':'b.kt'}}}",
+            "{'event_type':'interaction.requires_action','interaction':{'status':'requires_action'}}"
+        )
+
+        val first = acc.toResponse()
+        val ids = first.toolCalls.map { it.id }
+        assertEquals(2, ids.toSet().size)
+        assertTrue(ids.all { it.isGeminiLocalToolCallId() })
+        // 重复取结果时本地 id 必须稳定，不能每次生成新 id 导致结果配不上。
+        assertEquals(ids, acc.toResponse().toolCalls.map { it.id })
+        // 快照不写伪 id。
+        assertFalse(first.thinkingBlocksJson!!.contains(GEMINI_LOCAL_TOOL_CALL_ID_PREFIX))
+        snapshotOf(first).forEach { step ->
+            assertFalse(step.asJsonObject.has("id"))
+        }
+    }
+
+    @Test
     fun stream_falls_back_to_steps_carried_by_the_terminal_event() {
         val acc = GeminiInteractionsStreamAccumulator()
         // 中途 delta 全丢时，终止事件带的 steps 用于兜底补齐

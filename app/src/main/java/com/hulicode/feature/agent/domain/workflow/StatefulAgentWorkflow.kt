@@ -16,6 +16,7 @@ import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
 import com.hulicode.feature.agent.domain.provider.toReasoningCapability
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
 import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.feature.agent.domain.tool.modelToolResultText
 import com.hulicode.feature.agent.domain.tool.toTransportString
@@ -26,6 +27,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.UUID
 import javax.inject.Inject
 
@@ -55,6 +59,8 @@ class StatefulAgentWorkflow @Inject constructor(
     private companion object {
         const val TAG = "StatefulAgentWorkflow"
         const val USER_REJECTED_CODE = "USER_REJECTED"
+        const val RESPONSE_TRUNCATED_CODE = "RESPONSE_TRUNCATED"
+        const val RESPONSE_ABORTED_CODE = "RESPONSE_ABORTED"
         const val TITLE_GENERATOR_FILE = "agent/title-generator.md"
         const val TITLE_MAX_CHARS = 50
         const val COMMIT_GENERATOR_FILE = "agent/commit-generator.md"
@@ -112,22 +118,50 @@ class StatefulAgentWorkflow @Inject constructor(
                     iterations = state.iterations + 1
                 )
                 
-                if (action.response.toolCalls.isEmpty()) {
-                    if (action.response.isAborted) {
+                if (action.response.isAborted || action.response.isTruncated) {
+                    // 截断/中止时 toolCalls 可能残缺（参数未写完）或不可信，绝不能执行：
+                    // 与用户拒绝整批同理，为每个调用补合成错误结果保持 assistant(toolCalls)
+                    // 与 tool 消息配对，并补发完成事件落库（见 PublishSyntheticToolResults）。
+                    val aborted = action.response.isAborted
+                    val syntheticResults = action.response.toolCalls.map { call ->
+                        AgentMessage.ToolResultMessage(
+                            id = call.id,
+                            toolName = call.name,
+                            result = ToolResult.Error(
+                                if (aborted) {
+                                    "模型响应已中止，该工具调用未执行。"
+                                } else {
+                                    "模型响应被截断，该工具调用可能不完整，未执行；如仍需调用，请重新发出完整的工具调用。"
+                                },
+                                if (aborted) RESPONSE_ABORTED_CODE else RESPONSE_TRUNCATED_CODE
+                            ).toTransportString()
+                        )
+                    }
+                    newState = newState.copy(
+                        messages = newState.messages + syntheticResults,
+                        batchToolCalls = emptyList(),
+                        pendingPermissionCalls = emptyList(),
+                        approvedToolCalls = emptyList(),
+                        rejectedToolResults = emptyMap()
+                    )
+                    if (syntheticResults.isNotEmpty()) {
+                        effects.add(PublishSyntheticToolResults(action.response.toolCalls, syntheticResults))
+                    }
+                    if (aborted) {
                         // 拒答/上下文超限：正文可能为空，静默结束会让用户看到空白气泡以为卡死。
                         newState = newState.copy(
                             isFinished = true,
                             error = action.response.stopDetail ?: action.response.stopReason ?: "",
                             errorCode = action.response.stopReason
                         )
-                    } else if (action.response.isTruncated) {
+                    } else {
                         val continuation = AgentMessage.UserMessage(content = "Your response was truncated. Continue from where it stopped.")
                         newState = newState.copy(messages = newState.messages + continuation)
                         effects.add(AgentSideEffect.PersistUser(continuation))
                         effects.add(AgentSideEffect.CallLlm)
-                    } else {
-                        newState = newState.copy(isFinished = true)
                     }
+                } else if (action.response.toolCalls.isEmpty()) {
+                    newState = newState.copy(isFinished = true)
                 } else {
                     // 本批多个 tool_call：全部进入待权限队列，逐个弹窗收集批准；
                     // 全部批准后才进入并行执行阶段（见 PermissionEvaluated / ToolBatchFinished）。
@@ -238,6 +272,21 @@ class StatefulAgentWorkflow @Inject constructor(
         }
         
         return Pair(newState, effects)
+    }
+
+    /** 构造有界参数预览（同 [ToolCallPipeline] 的 authorize 路径），避免巨型参数整段进事件/落库。 */
+    private fun boundedArgsPreview(arguments: Map<String, JsonElement>): String {
+        val preview = JsonObject(arguments.mapValues { (_, value) ->
+            if (value is JsonPrimitive) {
+                if (value.isString && value.content.length > 160) {
+                    JsonPrimitive(value.content.take(160) + "…")
+                } else value
+            } else {
+                val raw = value.toString()
+                if (raw.length > 160) JsonPrimitive(raw.take(160) + "…") else value
+            }
+        })
+        return preview.toString().take(500)
     }
 
     override fun executeEvents(
@@ -467,6 +516,23 @@ class StatefulAgentWorkflow @Inject constructor(
                             )
                         }
                     }
+                    is PublishSyntheticToolResults -> {
+                        // 这些调用未走 authorize、没有 ToolCallStarted 占位：逐个补发完成事件
+                        // （同 authorize 拒绝路径），收集器据此落库 TOOL 消息，与已落库的
+                        // assistant(toolCalls) 保持配对，UI 也能看到「未执行」的错误卡片。
+                        effect.results.forEachIndexed { index, result ->
+                            send(
+                                AgentEvent.ToolCallFinished(
+                                    id = result.id,
+                                    toolName = result.toolName,
+                                    result = result.result,
+                                    isError = true,
+                                    argsPreview = effect.toolCalls.getOrNull(index)
+                                        ?.let { boundedArgsPreview(it.arguments) }
+                                )
+                            )
+                        }
+                    }
                     is AgentSideEffect.ExecuteToolBatch -> {
                         // 工具重复调用不检测不打断：有时任务本来就只用一个工具反复调用。
                         val (updatedContext, batchResults) = toolPipeline.executeBatch(
@@ -611,3 +677,13 @@ class StatefulAgentWorkflow @Inject constructor(
         FileLogger.w(TAG, "生成提交信息失败", e)
     }.getOrNull()
 }
+
+/**
+ * 截断/中止时合成的未执行工具结果的发布副作用：逐个补发 [AgentEvent.ToolCallFinished]
+ * 供收集器落库。仅本工作流产生与消费，故定义在本文件而非 AgentWorkflowModels。
+ * [toolCalls] 与 [results] 同序同长，前者仅用于生成参数预览。
+ */
+internal data class PublishSyntheticToolResults(
+    val toolCalls: List<ToolCall>,
+    val results: List<AgentMessage.ToolResultMessage>
+) : AgentSideEffect

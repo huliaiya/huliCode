@@ -27,6 +27,9 @@ import com.hulicode.feature.agent.domain.provider.StreamApiException
 import com.hulicode.feature.agent.domain.provider.StreamBudget
 import com.hulicode.feature.agent.domain.provider.currentKeyId
 import com.hulicode.feature.agent.domain.provider.enrichWithHttpErrorBody
+import com.hulicode.feature.agent.domain.provider.errorCodeText
+import com.hulicode.feature.agent.domain.provider.errorMessageText
+import com.hulicode.feature.agent.domain.provider.errorTypeText
 import com.hulicode.feature.agent.domain.provider.joinUrl
 import com.hulicode.feature.agent.domain.provider.launchStreamIdleWatchdog
 import com.hulicode.feature.agent.domain.provider.resolveCustomHeaders
@@ -199,8 +202,10 @@ class GeminiAdapter @Inject constructor(
                     if (part.has("functionCall")) {
                         val fnCall = part.get("functionCall")?.takeIf { it.isJsonObject }?.asJsonObject
                         val name = fnCall?.get("name")?.takeIf { !it.isJsonNull }?.asString ?: ""
-                        // 并行调用时服务端会给 id；缺失才退回用函数名（同名工具调两次会撞 id）。
-                        val callId = fnCall?.get("id")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() } ?: name
+                        // 并行调用时服务端会给 id；缺失时生成本地唯一 id，
+                        // 不能退回函数名，否则同名并行调用会撞 id。回传时剥离本地 id。
+                        val callId = fnCall?.get("id")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
+                            ?: newGeminiLocalToolCallId()
                         val argsStr = fnCall?.get("args")?.takeIf { it.isJsonObject }?.asJsonObject?.toString() ?: "{}"
                         val argsJson = parseArgs(argsStr)
                         toolCalls.add(ToolCall(id = callId, name = name, arguments = argsJson))
@@ -311,6 +316,16 @@ class GeminiAdapter @Inject constructor(
                 body.use { rb ->
                     firstContent.attach { rb.close() }
                     val idleWatchdog = launchStreamIdleWatchdog(streamIdleTimeoutMs) { firstContent.closeBody() }
+                    // 终态后只为等尾随 usage chunk 短暂 drain；服务端保活不关流时
+                    // 超时关体收尾，避免为等 usage 把已完成正文挂住。
+                    val terminalDrainWatchdog = launchStreamIdleWatchdog(3_000L) { firstContent.closeBody() }
+                    var terminalDrainStarted = false
+                    fun startTerminalDrain() {
+                        if (!terminalDrainStarted) {
+                            terminalDrainStarted = true
+                            terminalDrainWatchdog.touch()
+                        }
+                    }
                     val closeHandle = coroutineContext[Job]?.invokeOnCompletion {
                         runCatching { rb.close() }
                     }
@@ -318,17 +333,40 @@ class GeminiAdapter @Inject constructor(
                         val reader = rb.charStream().buffered()
                         while (true) {
                             coroutineContext.ensureActive()
-                            val line = reader.readLine()
-                                ?: throw IOException("SSE 流被中断（疑似网络断开）")
+                            val lineOrNull = try {
+                                reader.readLine()
+                            } catch (e: IOException) {
+                                coroutineContext.ensureActive()
+                                // 终态后 drain 超时/关体导致的读失败按正常收尾处理。
+                                if (currentFinishReason != null) break
+                                throw e
+                            }
+                            if (lineOrNull == null) {
+                                // 已收到 finishReason / blockReason 后 EOF 是正常收尾；
+                                // 未到终态就 EOF 才算断流，交给重试。
+                                if (currentFinishReason != null) break
+                                throw IOException("SSE 流被中断（疑似网络断开）")
+                            }
+                            val line = lineOrNull
                             idleWatchdog.touch()
                             if (!line.startsWith("data:")) continue
                             val data = line.removePrefix("data:").trim()
                             if (data.isEmpty()) continue
                             sseLog.append(line)
                             val obj = runCatching { JsonParser.parseString(data).asJsonObject }.getOrNull() ?: continue
-                            
+
                             try {
-                                obj.get("usageMetadata")?.takeIf { it.isJsonObject }?.asJsonObject?.let { um ->
+                                // 顶层 error 是服务端明确报错，不能当普通 chunk 忽略后
+                                // 在 EOF 时误判成断流：抛 StreamApiException 交给重试/换 Key 分类。
+                                val streamError = geminiStreamError(obj)
+                                if (streamError != null) {
+                                    // 终态之后尾随的 error 不再推翻已完成正文，避免重复重试整轮。
+                                    if (currentFinishReason != null) break
+                                    throw streamError
+                                }
+                                val usageMetadata = obj.get("usageMetadata")
+                                    ?.takeIf { it.isJsonObject }?.asJsonObject
+                                usageMetadata?.let { um ->
                                     streamInputTokens = um.get("promptTokenCount")?.takeIf { !it.isJsonNull }?.asInt ?: streamInputTokens
                                     // 思考 token 不在 candidatesTokenCount 里，但按输出价计费，两者相加才是真实输出量。
                                     val candidateTokens = um.get("candidatesTokenCount")?.takeIf { !it.isJsonNull }?.asInt
@@ -337,6 +375,14 @@ class GeminiAdapter @Inject constructor(
                                         streamOutputTokens = (candidateTokens ?: 0) + (thoughtTokens ?: 0)
                                     }
                                     streamCachedInputTokens = um.get("cachedContentTokenCount")?.takeIf { !it.isJsonNull }?.asInt ?: streamCachedInputTokens
+                                }
+                                if (currentFinishReason != null) {
+                                    // finish/block 之后可能还有单独的 usageMetadata chunk：
+                                    // 只吸收 usage，收到即收尾；没收到就继续读到 usage、
+                                    // EOF 或 drain 超时，不能在 finish chunk 立刻 break。
+                                    if (usageMetadata != null) break
+                                    startTerminalDrain()
+                                    continue
                                 }
                                 val chunkCandidates = obj.getAsJsonArray("candidates")
                                 chunkCandidates?.firstOrNull()?.asJsonObject?.let { candidate ->
@@ -380,23 +426,46 @@ class GeminiAdapter @Inject constructor(
                                             val name = fnCall.get("name")?.asString ?: ""
                                             // 工具名一出现就通知 UI，把「正在思考」换成具体场景
                                             if (name.isNotEmpty()) send(AIStreamChunk.ToolCallDeclared(name))
-                                            val callId = fnCall.get("id")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() } ?: name
+                                            // 缺 id 时生成本地唯一 id，避免同名并行调用撞 id；回传时剥离。
+                                            val callId = fnCall.get("id")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
+                                                ?: newGeminiLocalToolCallId()
                                             val argsStr = fnCall.getAsJsonObject("args")?.toString() ?: "{}"
                                             val argsJson = parseArgs(argsStr)
                                             toolCalls.add(ToolCall(id = callId, name = name, arguments = argsJson))
                                         }
                                     }
                                 }
-                                if (currentFinishReason != null) break
+                                // 内容安全拦截时通常没有 candidates/finishReason，只有
+                                // promptFeedback.blockReason。它是明确终态：作为 stopReason
+                                // 正常收尾（命中 isAborted），不能忽略后在 EOF 误判断流重试。
+                                if (currentFinishReason == null) {
+                                    obj.get("promptFeedback")?.takeIf { it.isJsonObject }?.asJsonObject
+                                        ?.get("blockReason")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+                                        ?.asString
+                                        ?.takeIf { it.isNotBlank() && it != "null" && it != "BLOCK_REASON_UNSPECIFIED" }
+                                        ?.let { blockReason ->
+                                            currentFinishReason = blockReason
+                                            firstContent.receivedContent()
+                                            onContent()
+                                        }
+                                }
+                                // 即使终态 chunk 自带 usage，也继续 drain 到尾随 usage
+                                // chunk、EOF 或短超时：部分网关会在 finish 后再发
+                                // 一份终态 usage，立刻 break 会丢掉它。
+                                if (currentFinishReason != null) startTerminalDrain()
+                            } catch (e: StreamApiException) {
+                                throw e
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
                                 coroutineContext.ensureActive()
-                                // ignore
+                                if (currentFinishReason != null) startTerminalDrain()
+                                // 单个 chunk 字段异常只跳过该 chunk，不废掉整条流。
                             }
                         }
                     } finally {
                         idleWatchdog.cancel()
+                        terminalDrainWatchdog.cancel()
                         closeHandle?.dispose()
                     }
                 }
@@ -743,18 +812,49 @@ class GeminiAdapter @Inject constructor(
         }
     }
 
-    /** 把快照还原成 parts 数组；仅接受合法 Gemini part 形状，且快照内调用 ID 必须全部属于最终配对结果。 */
-    private fun decodeSnapshotParts(json: String, pairedResultIds: Set<String>): com.google.gson.JsonArray? {
+    /**
+     * 把快照还原成 parts 数组；仅接受合法 Gemini part 形状，且快照内调用必须全部属于最终配对结果。
+     *
+     * 服务端未给 ID 的调用在本地用唯一伪 ID 配对、快照里没有 ID：这类快照调用按
+     * 「同名 + 个数」与配对结果核对，不能再拿工具名当 ID 比对（同名并行会误判）。
+     * 快照里若混入本地伪 ID（旧快照/跨协议数据），回放前剥掉，绝不发给服务端。
+     */
+    private fun decodeSnapshotParts(json: String, pairedCalls: List<ToolCall>): com.google.gson.JsonArray? {
         if (json.isBlank()) return null
         val array = runCatching { JsonParser.parseString(json).asJsonArray }.getOrNull() ?: return null
         if (array.size() == 0) return null
-        val snapshotCallIds = mutableSetOf<String>()
+
+        val pairedIds = pairedCalls.map { it.id }.toMutableList()
+        // 可与「快照无 ID 调用」对应的配对调用：本地伪 ID，或旧数据里 ID 回退为工具名。
+        val idLessPairedNames = pairedCalls
+            .filter { it.id.isGeminiLocalToolCallId() || it.id == it.name }
+            .map { it.name }
+            .toMutableList()
+
+        var snapshotCallCount = 0
         for (element in array) {
             val part = element.takeIf { it.isJsonObject }?.asJsonObject ?: return null
             if (!part.isValidSnapshotPart()) return null
-            part.snapshotFunctionCallId()?.let { snapshotCallIds.add(it) }
+            val call = part.get("functionCall")?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+            snapshotCallCount++
+            val snapshotId = part.snapshotFunctionCallId()
+            when {
+                snapshotId == null -> {
+                    val name = call.get("name")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                    if (!idLessPairedNames.remove(name)) return null
+                }
+                snapshotId.isGeminiLocalToolCallId() -> {
+                    // 伪 ID 不回传：剥掉后按无 ID 调用核对。
+                    call.remove("id")
+                    val name = call.get("name")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                    if (!idLessPairedNames.remove(name)) return null
+                    pairedIds.remove(snapshotId)
+                }
+                else -> if (!pairedIds.remove(snapshotId)) return null
+            }
         }
-        if (!pairedResultIds.containsAll(snapshotCallIds)) return null
+        // 快照调用个数与配对结果不一致时原样回放会留下孤立 functionResponse，降级重建。
+        if (snapshotCallCount != pairedCalls.size) return null
         return array
     }
 
@@ -799,13 +899,11 @@ class GeminiAdapter @Inject constructor(
         return recognized
     }
 
-    /** 快照 functionCall 的调用 ID；缺 ID 时沿用响应解析的回退规则（工具名）。 */
+    /** 快照 functionCall 的显式调用 ID；缺失时返回 null（本地伪 ID 不写进快照）。 */
     private fun com.google.gson.JsonObject.snapshotFunctionCallId(): String? {
         val call = get("functionCall")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
-        val name = call.get("name")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-        val id = call.get("id")?.takeIf { it.isJsonPrimitive && !it.isJsonNull }?.asString
+        return call.get("id")?.takeIf { it.isJsonPrimitive && !it.isJsonNull }?.asString
             ?.takeIf { it.isNotBlank() }
-        return id ?: name.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -828,6 +926,39 @@ class GeminiAdapter @Inject constructor(
         }
     }
 
+    /**
+     * generateContent 流式 chunk 的顶层 `error` → [StreamApiException]；无 error 时返回 null。
+     *
+     * Gemini 的 error 形如 `{"code":429,"message":"...","status":"RESOURCE_EXHAUSTED"}`：
+     * 数字 code 本身无法被重试/换 Key 分类器识别，必须优先看 status 并映射到统一错误码
+     * （限流、鉴权、参数错误、服务端错误），否则会被当断流盲目重试同一 Key。
+     * 部分网关把 error 写成字符串，也一并认。
+     */
+    private fun geminiStreamError(obj: JsonObject): StreamApiException? {
+        val error = obj.get("error")?.takeIf { !it.isJsonNull } ?: return null
+        if (error.isJsonPrimitive) {
+            val message = error.asString.takeIf { it.isNotBlank() } ?: "Gemini 流返回 error 事件"
+            return StreamApiException(code = null, message = message)
+        }
+        if (!error.isJsonObject) return StreamApiException(code = null, message = "Gemini 流返回 error 事件")
+        val errorObj = error.asJsonObject
+        val status = errorObj.get("status")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+            ?.asString?.takeIf { it.isNotBlank() }
+        val code = when (status?.uppercase()) {
+            "RESOURCE_EXHAUSTED" -> "rate_limit_exceeded"
+            "UNAUTHENTICATED" -> "authentication_error"
+            "PERMISSION_DENIED" -> "permission_denied"
+            "INVALID_ARGUMENT" -> "invalid_argument"
+            "FAILED_PRECONDITION", "NOT_FOUND", "ALREADY_EXISTS", "OUT_OF_RANGE" -> "invalid_request"
+            "INTERNAL" -> "internal_error"
+            "UNAVAILABLE", "DEADLINE_EXCEEDED", "ABORTED", "DATA_LOSS", "UNKNOWN" -> "server_error"
+            else -> status ?: errorObj.errorTypeText() ?: errorObj.errorCodeText()
+        }
+        val detail = errorObj.errorMessageText() ?: "Gemini 流返回 error 事件"
+        val message = if (status != null && !detail.contains(status)) "$detail ($status)" else detail
+        return StreamApiException(code = code, message = message)
+    }
+
     private fun parseArgs(raw: String): kotlinx.serialization.json.JsonObject {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return kotlinx.serialization.json.JsonObject(emptyMap())
@@ -846,6 +977,11 @@ class GeminiAdapter @Inject constructor(
             .map { it.id }
             .filter { it.isNotBlank() }
             .toSet()
+        // 工具结果缺 toolName 时按调用 ID 反查函数名；本地伪 ID 绝不能被当成函数名发出。
+        val toolCallNamesById = messages.asSequence()
+            .filterIsInstance<AgentMessage.AssistantMessage>()
+            .flatMap { it.toolCalls.asSequence() }
+            .associate { it.id to it.name }
 
         for (message in messages) {
             when (message) {
@@ -872,8 +1008,8 @@ class GeminiAdapter @Inject constructor(
                     // 上轮 model 输出存有原样快照时直接原样回传：thoughtSignature 是 part 级元数据，
                     // 重建 parts 会丢失签名，Gemini 3 系就接不上上一轮的推理上下文。
                     // 快照内若有调用已被历史配对裁掉，回放会发出无结果的 functionCall，必须降级重建。
-                    val pairedResultIds = message.toolCalls.map { it.id }.filter { it in toolResultIds }.toSet()
-                    val snapshot = decodeSnapshotParts(message.thinkingBlocksJson, pairedResultIds)
+                    val pairedCalls = message.toolCalls.filter { it.id in toolResultIds }
+                    val snapshot = decodeSnapshotParts(message.thinkingBlocksJson, pairedCalls)
                     if (snapshot != null) {
                         result.add(mapOf("role" to "model", "parts" to snapshot))
                         continue
@@ -887,8 +1023,11 @@ class GeminiAdapter @Inject constructor(
                             "name" to toolCall.name,
                             "args" to toolCall.argumentsAsGsonJson()
                         )
-                        // 真实调用 ID（并行调用）；旧数据缺 ID 时 ToolCall.id 回退为工具名，继续按旧格式不发 id。
-                        if (toolCall.id.isNotBlank() && toolCall.id != toolCall.name) {
+                        // 只发服务端真实调用 ID；本地生成的伪 ID 与旧数据回退的工具名都不发，
+                        // 服务端按函数名/顺序配对 functionResponse。
+                        if (toolCall.id.isNotBlank() && toolCall.id != toolCall.name &&
+                            !toolCall.id.isGeminiLocalToolCallId()
+                        ) {
                             functionCall["id"] = toolCall.id
                         }
                         parts.add(mapOf("functionCall" to functionCall))
@@ -913,13 +1052,20 @@ class GeminiAdapter @Inject constructor(
                     val modelText = message.modelResult
                         ?: modelToolResultText(message.toolName, message.result)
                         ?: message.result
-                    // name 发函数名，并行调用时额外带 id 回去配对（旧数据的 id 就是函数名，此时不发 id）。
-                    val functionName = message.toolName.ifBlank { message.id }
+                    // name 发函数名，并行调用时只带服务端真实 id 回去配对；
+                    // 本地伪 ID 与旧数据回退的函数名都不发 id。
+                    val functionName = message.toolName.ifBlank {
+                        toolCallNamesById[message.id]
+                            ?: message.id.takeUnless { it.isGeminiLocalToolCallId() }
+                            ?: ""
+                    }
                     val functionResponse = mutableMapOf<String, Any>(
                         "name" to functionName,
                         "response" to mapOf("result" to modelText)
                     )
-                    if (message.id.isNotBlank() && message.id != functionName) {
+                    if (message.id.isNotBlank() && message.id != functionName &&
+                        !message.id.isGeminiLocalToolCallId()
+                    ) {
                         functionResponse["id"] = message.id
                     }
                     parts.add(mapOf("functionResponse" to functionResponse))

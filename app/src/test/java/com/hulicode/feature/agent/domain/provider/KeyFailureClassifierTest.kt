@@ -50,4 +50,47 @@ class KeyFailureClassifierTest {
         val wrapped = IllegalStateException("wrapped", httpError(403))
         assertTrue(wrapped.isKeySwitchFailure())
     }
+
+    /** Anthropic type / Gemini status 的鉴权、权限、计费、限流别名都应触发切 Key。 */
+    @Test
+    fun anthropic_gemini_key_aliases_trigger_switch() {
+        listOf(
+            "authentication_error", "invalid_api_key", "permission_error",
+            "PERMISSION_DENIED", "UNAUTHENTICATED", "billing_error",
+            "RESOURCE_EXHAUSTED", "rate_limit_error", "too_many_requests"
+        ).forEach { code ->
+            assertTrue("流内码 $code 应触发切换", StreamApiException(code, "m").isKeySwitchFailure())
+        }
+        // 消息文本兜底同样认别名 token
+        assertTrue(IllegalStateException("upstream RESOURCE_EXHAUSTED").isKeySwitchFailure())
+        assertTrue(IllegalStateException("billing_error: payment required").isKeySwitchFailure())
+    }
+
+    /** 服务端瞬时别名与模型不存在不归因于 Key，不触发切换。 */
+    @Test
+    fun server_and_not_found_aliases_do_not_trigger_switch() {
+        listOf(
+            "overloaded_error", "api_error", "UNAVAILABLE", "DEADLINE_EXCEEDED",
+            "not_found_error", "model_not_found", "invalid_request_error"
+        ).forEach { code ->
+            assertFalse("流内码 $code 不应触发切换", StreamApiException(code, "m").isKeySwitchFailure())
+        }
+    }
+
+    /** 流内数字码按 HTTP 状态码判定，且受自定义码表约束（可真正收窄）。 */
+    @Test
+    fun numeric_stream_codes_follow_status_code_table() {
+        listOf("401", "402", "403", "429").forEach { code ->
+            assertTrue("流内数字码 $code 应触发切换", StreamApiException(code, "m").isKeySwitchFailure())
+        }
+        listOf("404", "408", "500", "503", "504", "529").forEach { code ->
+            assertFalse("流内数字码 $code 不应触发切换", StreamApiException(code, "m").isKeySwitchFailure())
+        }
+        val onlyRateLimit = setOf(429)
+        assertTrue(StreamApiException("429", "m").isKeySwitchFailure(onlyRateLimit))
+        assertFalse(
+            "自定义码表未含 401 时流内数字码 401 不应切换",
+            StreamApiException("401", "m").isKeySwitchFailure(onlyRateLimit)
+        )
+    }
 }

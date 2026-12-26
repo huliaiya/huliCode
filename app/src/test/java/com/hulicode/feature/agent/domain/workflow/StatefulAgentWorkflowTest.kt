@@ -244,6 +244,84 @@ class StatefulAgentWorkflowTest {
     }
 
     @Test
+    fun truncatedResponseWithToolCallsSynthesizesResultsAndContinuesWithoutExecuting() = runTest {
+        val tool = mockk<com.hulicode.feature.agent.domain.tool.AgentTool>(relaxed = true)
+        every { tool.name } returns "writeFile"
+        every { tools.getTool("writeFile") } returns tool
+        val calls = listOf(
+            ToolCall("call-1", "writeFile", emptyMap()),
+            ToolCall("call-2", "writeFile", emptyMap())
+        )
+        val requests = mutableListOf<List<AgentMessage>>()
+        every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returnsMany listOf(
+            flowOf(AIStreamChunk.Final(AIResponse("partial", toolCalls = calls, stopReason = "length"))),
+            flowOf(AIStreamChunk.Final(AIResponse("done")))
+        )
+
+        val events = collectEvents(availableTools = listOf(tool))
+
+        // 不走权限/执行：无 Started，工具与策略引擎都未被调用。
+        assertTrue(events.none { it is AgentEvent.ToolCallStarted })
+        coVerify(exactly = 0) { policy.evaluate(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { tool.executeWithContext(any(), any()) }
+        // 每个调用补发合成错误完成事件（供落库配对），且在续写回复之前。
+        val finished = events.filterIsInstance<AgentEvent.ToolCallFinished>()
+        assertEquals(listOf("call-1", "call-2"), finished.map { it.id })
+        assertTrue(finished.all { it.isError && it.result.contains("RESPONSE_TRUNCATED") && it.result.contains("未执行") })
+        val responses = events.filterIsInstance<AgentEvent.AssistantText>()
+        assertEquals(listOf("partial", "done"), responses.map { it.content })
+        assertTrue(events.indexOf(finished.last()) < events.indexOf(responses.last()))
+        assertTrue(events.none { it is AgentEvent.Failed })
+        assertTrue(events.last() is AgentEvent.Completed)
+        // 续写请求中配对顺序：assistant(toolCalls) → 合成 tool 结果 ×2 → 续写 user 消息。
+        assertEquals(2, requests.size)
+        val tail = requests[1].takeLast(4)
+        assertEquals(calls, (tail[0] as AgentMessage.AssistantMessage).toolCalls)
+        assertEquals(
+            listOf("call-1", "call-2"),
+            tail.subList(1, 3).map { (it as AgentMessage.ToolResultMessage).id }
+        )
+        assertTrue(tail[1] is AgentMessage.ToolResultMessage && (tail[1] as AgentMessage.ToolResultMessage).result.contains("未执行"))
+        assertEquals(
+            "Your response was truncated. Continue from where it stopped.",
+            (tail[3] as AgentMessage.UserMessage).content
+        )
+    }
+
+    @Test
+    fun abortedResponseWithToolCallsSynthesizesResultsAndFailsWithoutExecuting() = runTest {
+        val tool = mockk<com.hulicode.feature.agent.domain.tool.AgentTool>(relaxed = true)
+        every { tool.name } returns "writeFile"
+        every { tools.getTool("writeFile") } returns tool
+        val call = ToolCall("call-1", "writeFile", emptyMap())
+        val requests = mutableListOf<List<AgentMessage>>()
+        every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returnsMany listOf(
+            flowOf(
+                AIStreamChunk.Final(
+                    AIResponse("", toolCalls = listOf(call), stopReason = "refusal", stopDetail = "refused")
+                )
+            ),
+            flowOf(AIStreamChunk.Final(AIResponse("done")))
+        )
+
+        val events = collectEvents(availableTools = listOf(tool))
+
+        // 不执行、不再请求模型，直接报错结束。
+        assertEquals(1, requests.size)
+        assertTrue(events.none { it is AgentEvent.ToolCallStarted })
+        coVerify(exactly = 0) { policy.evaluate(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { tool.executeWithContext(any(), any()) }
+        val finished = events.filterIsInstance<AgentEvent.ToolCallFinished>().single()
+        assertEquals("call-1", finished.id)
+        assertTrue(finished.isError && finished.result.contains("RESPONSE_ABORTED") && finished.result.contains("未执行"))
+        val failed = events.filterIsInstance<AgentEvent.Failed>().single()
+        assertEquals("refused", failed.error)
+        assertEquals("refusal", failed.reasonCode)
+        assertTrue(events.indexOf(finished) < events.indexOf(failed))
+        assertTrue(events.last() is AgentEvent.Completed)
+    }
+
+    @Test
     fun toolCycleKeepsStreamAndPersistedIdsAndCreatesNewIdForNextCall() = runTest {
         val requests = mutableListOf<List<AgentMessage>>()
         val toolCall = ToolCall("call", "readFile", emptyMap())

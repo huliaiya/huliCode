@@ -18,6 +18,22 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import java.util.UUID
+
+/**
+ * 服务端未给工具调用 ID 时本地生成的占位 ID 前缀。
+ *
+ * 本地 ID 只用于客户端内部区分同名并行调用、配对工具结果；它不是服务端签发的 ID，
+ * 回传 generateContent 时必须剥离（见 GeminiAdapter），快照里也不写入。
+ * 前缀需要足够独特，避免把服务端真实 ID 误判成本地 ID。
+ */
+internal const val GEMINI_LOCAL_TOOL_CALL_ID_PREFIX = "hulicode-local-gemini-call-"
+
+internal fun newGeminiLocalToolCallId(): String =
+    GEMINI_LOCAL_TOOL_CALL_ID_PREFIX + UUID.randomUUID().toString()
+
+internal fun String.isGeminiLocalToolCallId(): Boolean =
+    startsWith(GEMINI_LOCAL_TOOL_CALL_ID_PREFIX)
 
 /** Interactions `steps` 数组的解析结果。 */
 internal data class InteractionsOutput(
@@ -88,8 +104,10 @@ internal fun parseInteractionSteps(steps: JsonArray?): InteractionsOutput {
                     val name = step.str("name").orEmpty()
                     toolCalls.add(
                         ToolCall(
-                            // 并行调用靠 id 配对；缺失才退回函数名（同名工具调两次会撞 id）。
-                            id = step.str("id")?.takeIf { it.isNotBlank() } ?: name,
+                            // 并行调用靠 id 配对；服务端缺 id 时生成本地唯一 id，
+                            // 不能退回函数名，否则同名并行调用会撞 id、结果互相覆盖。
+                            id = step.str("id")?.takeIf { it.isNotBlank() }
+                                ?: newGeminiLocalToolCallId(),
                             name = name,
                             arguments = parseToolArguments(step.obj("arguments")?.toString().orEmpty())
                         )
@@ -148,6 +166,13 @@ internal class GeminiInteractionsStreamAccumulator {
     private class StepAcc {
         var type: String? = null
         var id = ""
+
+        /** 服务端未给 id 时的本地唯一 id；只生成一次，保证重复 toResponse() 结果稳定。 */
+        private var localId: String? = null
+
+        fun resolvedId(): String =
+            id.ifEmpty { localId ?: newGeminiLocalToolCallId().also { localId = it } }
+
         var name = ""
         var signature: String? = null
         val text = StringBuilder()
@@ -357,10 +382,18 @@ internal class GeminiInteractionsStreamAccumulator {
 
                 InteractionStep.FUNCTION_CALL -> {
                     if (acc.name.isEmpty()) return@forEach
-                    val callId = acc.id.ifEmpty { acc.name }
+                    // 服务端缺 id 时用本地唯一 id 区分同名并行调用；快照不写伪 id，
+                    // 保持与服务端原始 step 一致（无 id）。
+                    val callId = acc.resolvedId()
                     val args = acc.arguments()
                     toolCalls.add(ToolCall(id = callId, name = acc.name, arguments = args))
-                    rebuilt.add(functionCallStep(callId, acc.name, args))
+                    rebuilt.add(
+                        functionCallStep(
+                            id = callId.takeUnless { it.isGeminiLocalToolCallId() },
+                            name = acc.name,
+                            arguments = args
+                        )
+                    )
                 }
 
                 // 服务端工具（google_search_call 等）我们不解析，但带着 signature，原样留着回放。
@@ -393,12 +426,13 @@ internal class GeminiInteractionsStreamAccumulator {
     }
 
     private fun functionCallStep(
-        id: String,
+        id: String?,
         name: String,
         arguments: kotlinx.serialization.json.JsonObject
     ) = JsonObject().apply {
         addProperty("type", InteractionStep.FUNCTION_CALL)
-        addProperty("id", id)
+        // 本地生成的伪 id 不进快照，避免下一轮把它当服务端 id 回传。
+        id?.let { addProperty("id", it) }
         addProperty("name", name)
         add("arguments", JsonParser.parseString(arguments.toString()))
     }
