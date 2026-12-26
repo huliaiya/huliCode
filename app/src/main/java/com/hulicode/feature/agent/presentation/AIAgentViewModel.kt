@@ -66,7 +66,8 @@ import javax.inject.Inject
 enum class EnqueueAgentRequestResult {
     Accepted,
     ExternalSessionBusy,
-    AttachmentsUnsupported
+    AttachmentsUnsupported,
+    AnswerInvalid
 }
 
 /**
@@ -568,6 +569,14 @@ class AIAgentViewModel @Inject constructor(
         persistUserMessage: Boolean = true,
         targetSessionId: String? = null
     ): EnqueueAgentRequestResult {
+        // /answer 回答指令直接注入当前轮，不进待发送队列。
+        if (inputImages.isEmpty() && inputAttachments.isEmpty()) {
+            when (approvals.tryResolveAnswerCommand(targetSessionId ?: currentSessionId.value, request)) {
+                true -> return EnqueueAgentRequestResult.Accepted
+                false -> return EnqueueAgentRequestResult.AnswerInvalid
+                null -> Unit
+            }
+        }
         val ext = externalSessions.activeSession.value
         if (ext != null && (targetSessionId == null || targetSessionId == ext.id)) {
             if (agentRunManager.isSessionRunning(ext.id)) {
@@ -650,6 +659,13 @@ class AIAgentViewModel @Inject constructor(
         inputImages: List<AgentImage> = emptyList(),
         inputAttachments: List<AgentAttachment> = emptyList()
     ): EnqueueAgentRequestResult {
+        if (inputImages.isEmpty() && inputAttachments.isEmpty()) {
+            when (approvals.tryResolveAnswerCommand(currentSessionId.value, request)) {
+                true -> return EnqueueAgentRequestResult.Accepted
+                false -> return EnqueueAgentRequestResult.AnswerInvalid
+                null -> Unit
+            }
+        }
         val ext = externalSessions.activeSession.value
         if (ext != null) {
             return enqueueAgentRequest(

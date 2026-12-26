@@ -8,6 +8,7 @@ import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalChoice
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalManager
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalRequest
+import com.hulicode.feature.agent.domain.tool.question.AnswerCommandParser
 import com.hulicode.feature.agent.domain.tool.question.AskUserQuestionManager
 import com.hulicode.feature.agent.domain.tool.question.PendingUserQuestion
 import com.hulicode.feature.agent.domain.tool.question.UserQuestionAnswer
@@ -92,6 +93,21 @@ class ApprovalCoordinator @Inject constructor(
 
     fun resolveUserQuestion(id: String, answer: UserQuestionAnswer) {
         askUserQuestionManager.resolve(id, answer)
+    }
+
+    /**
+     * 应用内输入 `/answer...` 时直接作为当前提问的回答注入当前轮，不进待发送队列。
+     * 返回 null=不是回答指令或当前会话没有待回答问题（走普通发送）；
+     * true=已提交回答；false=格式有误（不入队，提示用户改）。
+     */
+    fun tryResolveAnswerCommand(sessionId: String?, text: String): Boolean? {
+        val arg = AnswerCommandParser.extractArg(text) ?: return null
+        val pending = askUserQuestionManager.pendingQuestion.value ?: return null
+        if (!sessionId.isNullOrBlank() && pending.sessionId.isNotBlank() && pending.sessionId != sessionId) return null
+        val parsed = AnswerCommandParser.parseAnswers(arg, pending.questions)
+        if (parsed.second != null) return false
+        askUserQuestionManager.resolve(pending.id, UserQuestionAnswer(parsed.first))
+        return true
     }
 
     /**

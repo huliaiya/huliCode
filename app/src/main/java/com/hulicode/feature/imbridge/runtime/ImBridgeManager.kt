@@ -25,10 +25,9 @@ import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalChoice
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalManager
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalRequest
+import com.hulicode.feature.agent.domain.tool.question.AnswerCommandParser
 import com.hulicode.feature.agent.domain.tool.question.AskUserQuestionManager
 import com.hulicode.feature.agent.domain.tool.question.PendingUserQuestion
-import com.hulicode.feature.agent.domain.tool.question.QuestionItem
-import com.hulicode.feature.agent.domain.tool.question.SingleAnswer
 import com.hulicode.feature.agent.domain.tool.question.UserQuestionAnswer
 import com.hulicode.feature.groupchat.data.GroupChatRepository
 import com.hulicode.feature.groupchat.domain.GroupChat
@@ -1867,10 +1866,12 @@ class ImBridgeManager @Inject constructor(
         peerId: String,
         raw: String
     ): Boolean {
+        // /answer1:自定义内容 这类序号紧贴指令的写法先归一，否则会被当未知指令进待发送队列。
+        val answerArg = AnswerCommandParser.extractArg(raw)
         val parts = raw.trim().split(Regex("\\s+"), limit = 2)
         val command = parts[0]
-        val arg = parts.getOrNull(1)?.trim().orEmpty()
-        val name = COMMAND_ALIASES[command.lowercase()] ?: command.lowercase()
+        val arg = answerArg ?: parts.getOrNull(1)?.trim().orEmpty()
+        val name = if (answerArg != null) "/answer" else COMMAND_ALIASES[command.lowercase()] ?: command.lowercase()
         when (name) {
             "/help" -> { sendPlain(account, message, HELP); return true }
             "/new" -> {
@@ -2219,7 +2220,7 @@ class ImBridgeManager @Inject constructor(
                     sendPlain(account, message, "现在没有待回答的问题。")
                     return true
                 }
-                val parsed = parseAnswers(arg, pending.questions)
+                val parsed = AnswerCommandParser.parseAnswers(arg, pending.questions)
                 if (parsed.second != null) {
                     sendPlain(account, message, parsed.second!!)
                     return true
@@ -2316,41 +2317,6 @@ class ImBridgeManager @Inject constructor(
                 return true
             }
         }
-    }
-
-    private fun parseAnswers(input: String, questions: List<QuestionItem>): Pair<List<SingleAnswer>, String?> {
-        val raw = input.trim()
-        if (raw.isEmpty()) return emptyList<SingleAnswer>() to "用法：/answer 1 或 /answer 1:你的内容（多题用逗号分隔）"
-        val segments = raw.split(Regex("[,，]")).map { it.trim() }.filter { it.isNotEmpty() }
-        val answers = mutableListOf<SingleAnswer>()
-        for (index in questions.indices) {
-            val question = questions[index]
-            val segment = segments.getOrNull(index)
-                ?: return emptyList<SingleAnswer>() to "还有 ${questions.size - index} 个问题没回答，用逗号分隔各题答案。"
-            val colon = segment.indexOf(':')
-            if (colon >= 0) {
-                val custom = segment.substring(colon + 1).trim()
-                if (custom.isEmpty()) return emptyList<SingleAnswer>() to "第 ${index + 1} 题的自定义回答是空的。"
-                answers += SingleAnswer(question.question, emptyList(), custom)
-                continue
-            }
-            val picked = segment.split(Regex("[\\s、]+")).mapNotNull { it.toIntOrNull() }
-            if (picked.isEmpty()) {
-                answers += SingleAnswer(question.question, emptyList(), segment)
-                continue
-            }
-            val labels = mutableListOf<String>()
-            for (num in picked) {
-                val option = question.options.getOrNull(num - 1)
-                    ?: return emptyList<SingleAnswer>() to "第 ${index + 1} 题没有序号 $num 的选项（共 ${question.options.size} 个）。"
-                labels += option.label
-            }
-            if (!question.multiSelect && labels.size > 1) {
-                return emptyList<SingleAnswer>() to "第 ${index + 1} 题只能选一个。"
-            }
-            answers += SingleAnswer(question.question, labels)
-        }
-        return answers to null
     }
 
     private suspend fun sendFileToPeer(account: ChannelAccount, message: IncomingMessage, rawPath: String): Pair<Boolean, String> {
@@ -2560,7 +2526,7 @@ class ImBridgeManager @Inject constructor(
             }
             if (item.multiSelect) lines += "   （可多选，用逗号分隔序号）"
         }
-        lines += listOf("", "回复序号即可，例如 /answer 1；自定义回答用 /answer 1:你的内容")
+        lines += listOf("", "回复序号即可，例如 /answer 1；自定义回答用 /answer 1:你的内容（/answer1:你的内容 也可以）")
         if (!sendToSessionPeer(question.sessionId, lines.joinToString("\n"))) notified.remove(key)
     }
 
@@ -2787,7 +2753,7 @@ class ImBridgeManager @Inject constructor(
             "/stop → 停止当前会话或群聊正在执行的一轮（也认 /中断）",
             "/status → 查看运行状态与待审批（也认 /状态）",
             "/allow [序号] / /deny [序号] → 处理工具审批（也认 /允许 /拒绝）",
-            "/answer <序号[:内容]> → 回答 AI 的提问（也认 /回答）",
+            "/answer <序号[:内容]> → 回答 AI 的提问（也认 /回答、/answer1:内容）",
             "/approve / /refine → 批准或让 AI 调整执行计划",
             "/mode → 查看或切换回复模式（complete / stream / summary）",
             "/send <路径> → 把工作区里的文件发回聊天",

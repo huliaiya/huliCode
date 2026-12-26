@@ -827,6 +827,7 @@
     <string name="chat_upload_failed">Upload failed</string>
     <string name="chat_attachment_too_large">Attachment exceeds %1$s, please choose again</string>
     <string name="chat_attachment_workflow_unsupported">This workflow does not accept attachments; switch workflow or remove attachments</string>
+    <string name="chat_answer_invalid">Invalid answer format; use /answer 1 or /answer 1:your text</string>
     <string name="chat_external_session_busy">The current session is busy; the message was not sent. Try again after the current turn finishes</string>
     <string name="chat_attachment_load_failed">Cannot load this attachment, please retry later</string>
     <string name="chat_attachment_plugin_failed">Attachment handling failed, please choose again</string>

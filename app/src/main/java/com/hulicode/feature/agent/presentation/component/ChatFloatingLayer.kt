@@ -211,6 +211,11 @@ internal fun ChatFloatingLayer(
                         context.getString(R.string.chat_attachment_workflow_unsupported),
                         Toast.LENGTH_LONG
                     ).show()
+                    EnqueueAgentRequestResult.AnswerInvalid -> Toast.makeText(
+                        context,
+                        context.getString(R.string.chat_answer_invalid),
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             }
         }
