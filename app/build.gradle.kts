@@ -81,6 +81,8 @@ fun gitCommitCount(): Int = try {
 // 由工作流经 -P 显式注入；本地/普通 CI 不带属性，仍走 git 解析。
 val appVersionName = providers.gradleProperty("app.versionName").orNull
 val appVersionCode = providers.gradleProperty("app.versionCode").orNull?.toIntOrNull()
+// 单架构包用同一基础 versionCode 按架构偏移（arm64=+1、x86_64=+2），避免同版本号冲突。
+val baseVersionCode = appVersionCode ?: gitCommitCount()
 
 // AI 内置文档（~/.hulicode/docs）的源在仓库根的 docs-site/docs：同一份 Markdown 既构建 VitePress
 // 文档站，也在这里复制进 assets/docs 打进 APK，保证「站上看到的」与「AI 读到的」永远一致。
@@ -126,7 +128,7 @@ android {
         //      保活需换 specialUse。
         // 代价：不能上 Google Play。
         targetSdk = 28
-        versionCode = appVersionCode ?: gitCommitCount()
+        versionCode = baseVersionCode * 10
         versionName = appVersionName ?: gitVersionName()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -150,10 +152,12 @@ android {
         }
         create("armsolo") {
             dimension = "container"
+            versionCode = baseVersionCode * 10 + 1
             ndk { abiFilters += "arm64-v8a" }
         }
         create("x86solo") {
             dimension = "container"
+            versionCode = baseVersionCode * 10 + 2
             ndk { abiFilters += "x86_64" }
         }
     }

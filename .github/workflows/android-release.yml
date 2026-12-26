@@ -186,15 +186,15 @@ jobs:
             echo "✓ ${apk}: versionName=${actual}"
           done
 
-      # 产物命名「hulicode-<abi>-<版本>」：hulicode-arm64-1.22.1.apk、hulicode-x86_64-1.22.1.apk
-      # （预览版如 hulicode-arm64-1.22.1-preview.42.apk）。
+      # 产物命名「hulicode-v<版本>-<abi>」：hulicode-v1.22.1-arm64.apk、hulicode-v1.22.1-x86_64.apk
+      # （预发布如 hulicode-v1.22.1-rc.42-arm64.apk）。
       - name: Package APKs
         run: |
           set -euo pipefail
           mkdir -p dist
           ver="${{ steps.version.outputs.version_name }}"
-          cp app/build/outputs/apk/armsolo/release/app-armsolo-release.apk "dist/hulicode-arm64-${ver}.apk"
-          cp app/build/outputs/apk/x86solo/release/app-x86solo-release.apk "dist/hulicode-x86_64-${ver}.apk"
+          cp app/build/outputs/apk/armsolo/release/app-armsolo-release.apk "dist/hulicode-v${ver}-arm64.apk"
+          cp app/build/outputs/apk/x86solo/release/app-x86solo-release.apk "dist/hulicode-v${ver}-x86_64.apk"
           ls -lh dist/
 
       # preview：只上传 Actions Artifact（默认保留 90 天），不建 tag、不发 Release。
@@ -204,8 +204,8 @@ jobs:
         with:
           name: hulicode-preview-${{ github.run_number }}
           path: |
-            dist/hulicode-arm64-*.apk
-            dist/hulicode-x86_64-*.apk
+            dist/hulicode-v*-arm64.apk
+            dist/hulicode-v*-x86_64.apk
           if-no-files-found: error
 
       # release：构建与单测全部通过后才打 tag 并推送，失败不会产生悬空 tag。
@@ -258,10 +258,9 @@ jobs:
           name: Release ${{ steps.version.outputs.tag }}
           body: ${{ steps.changelog.outputs.body }}
           prerelease: ${{ steps.version.outputs.is_prerelease }}
-          # 产物名约定 hulicode-<abi>-<版本>.apk：glob 把 ABI 段放 hulicode- 紧后、版本段 * 兜底。
-          # 不要写成 hulicode-*-<abi>.apk——那会把 abi 误放末段，与 hulicode-<abi>-<ver> 永远匹配不上。
+          # 产物名约定 hulicode-v<版本>-<abi>.apk（手机装 arm64，模拟器/电脑装 x86_64）。
           files: |
-            dist/hulicode-arm64-*.apk
-            dist/hulicode-x86_64-*.apk
+            dist/hulicode-v*-arm64.apk
+            dist/hulicode-v*-x86_64.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
