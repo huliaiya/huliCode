@@ -3,6 +3,7 @@ package com.hulicode.feature.groupchat.domain
 import android.content.Context
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.groupchat.data.GroupChatRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
@@ -34,7 +35,41 @@ class GroupChatCoordinator @Inject constructor(
     private val engine: GroupChatEngine,
     @param:ApplicationContext private val context: Context
 ) {
-    private val groupLocks = ConcurrentHashMap<String, Mutex>()
+    /**
+     * 按群锁（引用计数）：此前 ConcurrentHashMap 只增不删，删群后锁
+     * 永久残留无界增长；直接 remove 又会让两个并发调用拿到不同锁。
+     * 引用计数归零才移除。同一协程重入同群（onMessage 回调里再发
+     * 消息）会自锁在不可重入的 Mutex 上，用上下文标记识别并拒绝重入。
+     */
+    private class GroupLockEntry(val mutex: Mutex = Mutex(), var refs: Int = 0)
+    private val groupLocks = ConcurrentHashMap<String, GroupLockEntry>()
+    private val groupLocksGuard = Any()
+
+    private class GroupTurnMarker(val groupIds: Set<String>) :
+        kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+        companion object Key : kotlin.coroutines.CoroutineContext.Key<GroupTurnMarker>
+    }
+
+    private suspend fun <T> withGroupLock(groupId: String, block: suspend () -> T): T {
+        val active = currentCoroutineContext()[GroupTurnMarker]?.groupIds.orEmpty()
+        if (groupId in active) {
+            FileLogger.w(TAG, "群聊同群重入已拒绝（防自锁）group=$groupId")
+            @Suppress("UNCHECKED_CAST")
+            return Unit as T
+        }
+        val entry = synchronized(groupLocksGuard) {
+            groupLocks.getOrPut(groupId) { GroupLockEntry() }.also { it.refs++ }
+        }
+        try {
+            return entry.mutex.withLock {
+                kotlinx.coroutines.withContext(GroupTurnMarker(active + groupId)) { block() }
+            }
+        } finally {
+            synchronized(groupLocksGuard) {
+                if (--entry.refs <= 0) groupLocks.remove(groupId, entry)
+            }
+        }
+    }
 
     suspend fun processUserMessage(
         groupId: String,
@@ -49,10 +84,9 @@ class GroupChatCoordinator @Inject constructor(
         val clean = text.trim()
         if (clean.isEmpty()) return
         repository.ensureLoaded()
-        val lock = groupLocks.computeIfAbsent(groupId) { Mutex() }
-        lock.withLock {
+        withGroupLock(groupId) {
             val snap = repository.snapshot.value
-            val group = snap.groups.firstOrNull { it.id == groupId } ?: return@withLock
+            val group = snap.groups.firstOrNull { it.id == groupId } ?: return@withGroupLock
             val allMembers = group.memberIds.mapNotNull { id -> snap.agents.firstOrNull { it.id == id } }
             val members = allMembers.filter { it.enabled }
             val parsedMentions = GroupChatMentions.parse(clean, allMembers)
@@ -79,7 +113,7 @@ class GroupChatCoordinator @Inject constructor(
                     val msg = systemMessage(group.id, context.getString(R.string.group_chat_no_members))
                     repository.appendMessage(msg)
                     notifyMessage(onMessage, msg)
-                    return@withLock
+                    return@withGroupLock
                 }
                 withTimeout(TURN_TIMEOUT_MS) {
                     handleUserMessage(
@@ -121,11 +155,10 @@ class GroupChatCoordinator @Inject constructor(
     ) {
         repository.ensureLoaded()
         val clean = announcement.trim().take(4000)
-        val lock = groupLocks.computeIfAbsent(groupId) { Mutex() }
-        lock.withLock {
+        withGroupLock(groupId) {
             val snap = repository.snapshot.value
-            val group = snap.groups.firstOrNull { it.id == groupId } ?: return@withLock
-            val updated = repository.updateAnnouncement(groupId, clean) ?: return@withLock
+            val group = snap.groups.firstOrNull { it.id == groupId } ?: return@withGroupLock
+            val updated = repository.updateAnnouncement(groupId, clean) ?: return@withGroupLock
             val notice = if (clean.isBlank()) {
                 context.getString(R.string.group_chat_announcement_cleared)
             } else {
@@ -134,11 +167,11 @@ class GroupChatCoordinator @Inject constructor(
             val sys = systemMessage(groupId, notice)
             repository.appendMessage(sys)
             notifyMessage(onMessage, sys)
-            if (clean.isBlank()) return@withLock
+            if (clean.isBlank()) return@withGroupLock
             val members = updated.memberIds.mapNotNull { id ->
                 snap.agents.firstOrNull { it.id == id }
             }.filter { it.enabled }
-            if (members.isEmpty()) return@withLock
+            if (members.isEmpty()) return@withGroupLock
             try {
               withTimeout(ANNOUNCEMENT_TIMEOUT_MS) {
             members.forEach { member ->

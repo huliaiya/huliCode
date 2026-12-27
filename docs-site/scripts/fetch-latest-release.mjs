@@ -11,18 +11,52 @@ const enPath = join(here, '..', 'docs', 'en', 'guide', 'changelog.md')
 const API = process.env.HULICODE_RELEASES_API
   || 'https://api.github.com/repos/huliaiya/huliCode/releases?per_page=20'
 
-/** 版本号拆成数字段比较，如 1.22.2-rc.101 > 1.22.2-rc.100。 */
-function versionParts(v) {
-  return (String(v).match(/\d+/g) || []).map(Number)
-}
-function compareVersion(a, b) {
-  const pa = versionParts(a)
-  const pb = versionParts(b)
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] || 0) - (pb[i] || 0)
+/**
+ * SemVer 比较：主.次.修相同则正式版 > 预发布版（1.22.2 > 1.22.2-rc.999），
+ * 预发布段逐段比、数字段按数值（rc.112 > rc.99）。
+ * 旧实现把所有数字抽出来比，会把 rc.112 误判为大于同号正式版。
+ */
+export function compareVersion(a, b) {
+  const parse = (v) => {
+    const clean = String(v).trim().replace(/^v/i, '').split('+')[0]
+    const dash = clean.indexOf('-')
+    return {
+      core: (dash < 0 ? clean : clean.slice(0, dash)).split('.').map((n) => Number(n) || 0),
+      pre: dash < 0 ? '' : clean.slice(dash + 1),
+    }
+  }
+  const pa = parse(a)
+  const pb = parse(b)
+  for (let i = 0; i < Math.max(pa.core.length, pb.core.length); i++) {
+    const d = (pa.core[i] || 0) - (pb.core[i] || 0)
     if (d) return d
   }
+  if (!pa.pre && pb.pre) return 1
+  if (pa.pre && !pb.pre) return -1
+  const seg = (pre) => pre.match(/[A-Za-z]+|\d+/g) || []
+  const sa = seg(pa.pre)
+  const sb = seg(pb.pre)
+  for (let i = 0; i < Math.max(sa.length, sb.length); i++) {
+    const x = sa[i] || ''
+    const y = sb[i] || ''
+    if (x === y) continue
+    const xn = /^\d+$/.test(x) ? Number(x) : null
+    const yn = /^\d+$/.test(y) ? Number(y) : null
+    if (xn !== null && yn !== null) return xn - yn
+    if (!x) return -1
+    if (!y) return 1
+    if (xn !== null) return -1
+    if (yn !== null) return 1
+    return x.toLowerCase() < y.toLowerCase() ? -1 : 1
+  }
   return 0
+}
+
+/** Release 是否已挂齐 arm64 与 x86_64 两个 APK（双架构分开发版的完整标志）。 */
+export function hasBothArchApks(release) {
+  const names = (release.assets || []).map((a) => a.name.toLowerCase())
+  return names.some((n) => n.endsWith('-arm64.apk'))
+    && names.some((n) => n.endsWith('-x86_64.apk'))
 }
 
 /** 静态回退页里声明的最新版本（首个 ## 标题）。 */
@@ -39,6 +73,7 @@ function render(release, lang) {
   const version = release.tag_name.replace(/^v/, '')
   const date = (release.published_at || '').slice(0, 10)
   const apks = (release.assets || []).filter((a) => a.name.endsWith('.apk'))
+    .sort((a, b) => a.name.localeCompare(b.name))
   // 去掉 GitHub 自动生成的 Full Changelog 对比行，避免页面出现旧版本号，只留最新版。
   const body = (release.body || '')
     .split('\n')
@@ -122,9 +157,10 @@ async function main() {
     console.log(`[changelog] static ${fallback} is newer than latest release ${latestVersion}, keeping static`)
     return
   }
-  // 双架构分开构建时 Release 可能先只有一个 APK；静态同版已有双链接时保留静态，避免丢下载项。
-  const apkCount = (latest.assets || []).filter((a) => a.name.endsWith('.apk')).length
-  if (fallback && compareVersion(fallback, latestVersion) === 0 && apkCount < 2) {
+  // 双架构分开构建时 Release 可能先只有一个 APK（另一架构还在构建/失败待补）：
+  // 未挂齐 arm64 + x86_64 前不采纳新版，保留静态回退，避免更新日志只挂单架构下载。
+  if (!hasBothArchApks(latest)) {
+    const apkCount = (latest.assets || []).filter((a) => a.name.endsWith('.apk')).length
     console.log(`[changelog] latest release ${latestVersion} has only ${apkCount} apk(s) so far, keeping static`)
     return
   }
@@ -133,4 +169,7 @@ async function main() {
   console.log(`[changelog] updated to latest release ${latest.tag_name} (only this version shown)`)
 }
 
-await main()
+// 直接运行才拉取；被单测 import 时只暴露纯函数。
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  await main()
+}

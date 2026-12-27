@@ -180,7 +180,7 @@ try {
 }
 ```
 
-Buttons call `hulicode.tools.resolve(approval.id, choice)` returning `once` / `always` / `reject`; show "Always allow" only when `rememberablePatterns` is non-empty. Approval fields, invalidation and error codes: [Tool Catalog and Delegated Execution](/en/advanced/plugin/tools-runtime#tool-catalog-and-delegated-execution).
+Buttons call `hulicode.tools.resolve(approval.id, choice)` returning `once` / `reject`; a plugin-returned `always` is downgraded to a one-time allow, so do not offer "Always allow". Approval fields, invalidation and error codes: [Tool Catalog and Delegated Execution](/en/advanced/plugin/tools-runtime#tool-catalog-and-delegated-execution).
 
 ## Image Input and Output
 

@@ -4,6 +4,7 @@ import android.content.Context
 import com.hulicode.R
 import com.hulicode.core.util.AILogger
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.compareVersions as compareCoreVersions
 import com.hulicode.feature.agent.domain.repository.MessageRepository
 import com.hulicode.feature.agent.domain.tool.ToolOutputStore
 import com.hulicode.feature.agent.domain.tool.file.VisionSessionStore
@@ -342,38 +343,15 @@ class StorageUsageScanner @Inject constructor(
 
         /** 从更新包文件名解析版本：hulicode-v1.22.2-rc.103.apk / hulicode-v1.22.2-rc.103-arm64.apk。 */
         internal fun parseUpdatePackageVersion(fileName: String): String? {
+            // 先剥架构后缀：否则正式版 -x86_64 会被正则截成预发布段 -x86，误判为旧包
             val base = fileName.removeSuffix(".apk").removeSuffix(".APK")
+                .removeSuffix("-arm64").removeSuffix("-x86_64").removeSuffix("-universal")
             val match = Regex("""v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?""").find(base) ?: return null
-            return match.value.removeSuffix("-arm64").removeSuffix("-x86_64")
+            return match.value
         }
 
-        /** 版本比较：数字段逐段比，预发布后缀（-rc.103）小于同号正式版。 */
-        internal fun compareVersions(a: String, b: String): Int {
-            fun parts(v: String): Pair<List<Int>, String> {
-                val core = v.removePrefix("v").substringBefore("-")
-                val suffix = v.removePrefix("v").substringAfter("-", "")
-                return core.split(".").map { it.toIntOrNull() ?: 0 } to suffix
-            }
-            val (coreA, suffixA) = parts(a)
-            val (coreB, suffixB) = parts(b)
-            for (i in 0 until maxOf(coreA.size, coreB.size)) {
-                val diff = (coreA.getOrElse(i) { 0 }) - (coreB.getOrElse(i) { 0 })
-                if (diff != 0) return diff
-            }
-            if (suffixA == suffixB) return 0
-            if (suffixA.isEmpty()) return 1
-            if (suffixB.isEmpty()) return -1
-            val segA = suffixA.split(".")
-            val segB = suffixB.split(".")
-            for (i in 0 until maxOf(segA.size, segB.size)) {
-                val x = segA.getOrElse(i) { "" }
-                val y = segB.getOrElse(i) { "" }
-                val xn = x.toIntOrNull(); val yn = y.toIntOrNull()
-                val diff = if (xn != null && yn != null) xn - yn else x.compareTo(y)
-                if (diff != 0) return diff
-            }
-            return 0
-        }
+        /** 版本比较：统一走 core 的 SemVer 比较（rc 小于同号正式版），不再自维护一份。 */
+        internal fun compareVersions(a: String, b: String): Int = compareCoreVersions(a, b)
 
         /** 删除更新目录内全部 APK，返回释放字节数。只删该目录内的 .apk。 */
         internal fun deleteUpdatePackages(dir: File): Long {

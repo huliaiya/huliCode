@@ -42,15 +42,21 @@ class RoomMessageRepository @Inject constructor(
     // 会话已删除时拒绝落盘：运行协程在删除后收尾写入会产生孤儿消息（无外键约束时
     // 表现为搜索/统计里「复活」的残留）。备份还原走 DAO 直写，不受此守卫影响。
     override suspend fun insert(record: AgentMessageRecord) {
-        // 墓碑先于删行落下：删除进行中/完成后迟到消息一律拒绝，
-        // 不依赖「会话行是否已删」的时序。
-        if (deletedSessions.isDeleted(record.sessionId)) return
-        dao.insertIfSessionExists(record.toEntity())
+        // 检查墓碑与落库持同一道门（与落墓碑原子互斥），再叠加 DAO 的
+        // 会话存在事务检查：迟到消息既不能复活会话也不能成孤儿。
+        deletedSessions.writeIfAlive(listOf(record.sessionId)) {
+            dao.insertIfSessionExists(record.toEntity())
+        }
     }
 
     override suspend fun insertAll(records: List<AgentMessageRecord>) {
-        val kept = records.filterNot { deletedSessions.isDeleted(it.sessionId) }
-        if (kept.isNotEmpty()) dao.insertAllIfSessionExists(kept.map { it.toEntity() })
+        if (records.isEmpty()) return
+        // 按会话分组持门写入：一组被墓碑拒绝不连带丢弃其他会话的消息。
+        records.groupBy { it.sessionId }.forEach { (sessionId, group) ->
+            deletedSessions.writeIfAlive(listOf(sessionId)) {
+                dao.insertAllIfSessionExists(group.map { it.toEntity() })
+            }
+        }
     }
 
     override fun getMessagesBySessionPaged(sessionId: String, limit: Int): Flow<List<AgentMessageUiRow>> =
@@ -79,13 +85,21 @@ class RoomMessageRepository @Inject constructor(
         messages: List<AgentMessageRecord>,
         summaryId: String,
         expectedHistory: List<AgentMessageRecord>
-    ) = dao.commitCompaction(
-        sessionId = sessionId,
-        headIds = headIds,
-        messages = messages.map { it.toEntity() },
-        summaryId = summaryId,
-        expectedHistory = expectedHistory.map { it.toEntity() }
-    )
+    ) {
+        // 压缩摘要同样受墓碑门保护：会话删除进行中落库会留下孤儿摘要
+        // （会话已删、摘要还在，搜索/统计里复活）。被拒绝时抛错，
+        // 调用方（ContextCompactor）会改走内存态结果。
+        val written = deletedSessions.writeIfAlive(listOf(sessionId)) {
+            dao.commitCompaction(
+                sessionId = sessionId,
+                headIds = headIds,
+                messages = messages.map { it.toEntity() },
+                summaryId = summaryId,
+                expectedHistory = expectedHistory.map { it.toEntity() }
+            )
+        }
+        check(written) { "Session deleted while committing compaction: $sessionId" }
+    }
 
     override suspend fun rewindConversation(sessionId: String, cutoff: Long) =
         dao.rewindConversation(sessionId, cutoff)

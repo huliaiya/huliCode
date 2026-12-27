@@ -24,13 +24,17 @@ class RoomTodoRepository @Inject constructor(
     override suspend fun deleteBySession(sessionId: String) = dao.deleteBySession(sessionId)
 
     override suspend fun upsertAll(items: List<TodoItem>) {
-        val kept = items.filterNot { deletedSessions.isDeleted(it.sessionId) }
-        if (kept.isNotEmpty()) dao.upsertAll(kept.map { it.toEntity() })
+        items.groupBy { it.sessionId }.forEach { (sessionId, group) ->
+            deletedSessions.writeIfAlive(listOf(sessionId)) {
+                dao.upsertAll(group.map { it.toEntity() })
+            }
+        }
     }
 
     override suspend fun replaceAll(sessionId: String, items: List<TodoItem>) {
-        if (deletedSessions.isDeleted(sessionId)) return
-        dao.replaceAll(sessionId, items.map { it.toEntity() })
+        deletedSessions.writeIfAlive(listOf(sessionId)) {
+            dao.replaceAll(sessionId, items.map { it.toEntity() })
+        }
     }
 
     override suspend fun completeRemaining(sessionId: String, updatedAt: Long) =

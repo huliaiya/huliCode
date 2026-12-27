@@ -135,8 +135,11 @@ class GroupChatRunManager @Inject constructor(
      * 发送键因此不必让位给停止键。
      */
     fun sendUserMessage(groupId: String, text: String, senderName: String, senderId: String?) {
+        // 排队文本封顶（与仓储单条消息上限一致）：队列条数有上限但
+        // 每条无上限时，20 条超大文本照样能把内存/落盘写爆。
+        val capped = text.take(MAX_QUEUED_TEXT_CHARS)
         synchronized(queueLock) {
-            enqueueLocked(PendingMessage(groupId, text, senderName, senderId))
+            enqueueLocked(PendingMessage(groupId, capped, senderName.take(80), senderId))
         }
     }
 
@@ -196,7 +199,7 @@ class GroupChatRunManager @Inject constructor(
     /** 发布/清空群公告：进同一队列顺序处理，忙碌不拒绝。 */
     fun updateAnnouncement(groupId: String, announcement: String, onDone: () -> Unit = {}) {
         synchronized(queueLock) {
-            enqueueLocked(PendingAnnouncement(groupId, announcement, onDone))
+            enqueueLocked(PendingAnnouncement(groupId, announcement.take(4_000), onDone))
         }
     }
 
@@ -322,9 +325,10 @@ class GroupChatRunManager @Inject constructor(
                 avatar = agent.avatar,
                 avatarImagePath = agent.avatarImagePath,
                 colorArgb = agent.colorArgb,
-                content = content,
-                reasoning = reasoning,
-                activity = activity
+                // 流式状态只供 UI 预览，封顶防模型超长输出无界占内存。
+                content = content.take(MAX_QUEUED_TEXT_CHARS),
+                reasoning = reasoning.take(MAX_QUEUED_TEXT_CHARS),
+                activity = activity?.take(512)
             ))
         }
     }
@@ -397,5 +401,6 @@ class GroupChatRunManager @Inject constructor(
         const val JOIN_INTRO_TIMEOUT_MS = 30_000L
         const val MAX_JOIN_INTRO_CHARS = 400
         const val MAX_QUEUED_PER_GROUP = 20
+        const val MAX_QUEUED_TEXT_CHARS = 64 * 1024
     }
 }

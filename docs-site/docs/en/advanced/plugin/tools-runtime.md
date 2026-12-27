@@ -464,7 +464,7 @@ On ASK permission decisions, `execute` suspends awaiting confirmation; requests 
 | `rememberablePatterns` | Rememberable authorization scopes; empty hides "Always allow" |
 | `rememberDisabledReason?` | Reason remembering is unavailable |
 
-After user clicks call `host.tools.resolve({requestId, choice})`, `choice` `once` / `always` / `reject`; `always` valid only with non-empty `rememberablePatterns`. `pending` returns only specified-session requests; `resolve` accepts only current plugin session-namespace requests.
+After user clicks call `host.tools.resolve({requestId, choice})`, `choice` `once` / `always` / `reject`; a plugin-returned `always` is always downgraded to a one-time allow and never creates persistent authorization (the host cannot distinguish a user click from plugin self-approval) — persistent authorization can only be created by the user in the in-App chat prompt or permission settings, so plugin pages should not offer "Always allow". `pending` returns only specified-session requests; `resolve` accepts only current plugin session-namespace requests.
 
 Authorization-wait timeouts return `TOOL_APPROVAL_TIMEOUT`, execution timeouts `TOOL_TIMEOUT`, policy rejections `TOOL_DENIED`, user rejections `TOOL_USER_REJECTED`; expired/handled/non-own-plugin requests return `APPROVAL_NOT_FOUND`. If users revoke plugin-level authorization while awaiting `Shizuku` approval, pre-execution revalidation returns `SHIZUKU_NOT_AUTHORIZED`.
 

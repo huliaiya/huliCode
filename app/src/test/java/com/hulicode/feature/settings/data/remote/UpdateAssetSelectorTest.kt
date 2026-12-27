@@ -118,6 +118,13 @@ class UpdateAssetSelectorTest {
     }
 
     @Test
+    fun selectUpdateAsset_nullWhenOnlyOtherArchPublished() {
+        // 双架构分开发版窗口期：只有 x86_64 时 arm64 设备选不到包，更新检查据此跳过该版本
+        val assets = listOf(asset("hulicode-v1.22.3-rc.1-x86_64.apk"))
+        assertNull(selectUpdateAsset(assets, "v1.22.3-rc.1", "arm64"))
+    }
+
+    @Test
     fun selectUpdateAsset_nullWhenNoApk() {
         assertNull(
             selectUpdateAsset(

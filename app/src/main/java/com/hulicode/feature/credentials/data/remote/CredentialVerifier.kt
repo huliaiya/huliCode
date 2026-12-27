@@ -84,15 +84,18 @@ class CredentialVerifierImpl @Inject constructor() : CredentialVerifier {
                 } else "$base/api/v3/user"
                 builder.url(url).header("Authorization", "Bearer $token").build()
             }
+            // 令牌走 Authorization 头，不进 URL（URL 会进代理/服务端访问日志）。
             GitPlatform.GITEE -> builder
-                .url("$base/api/v5/user?access_token=$token")
+                .url("$base/api/v5/user")
+                .header("Authorization", "Bearer $token")
                 .build()
             GitPlatform.GITLAB -> builder
                 .url("$base/api/v4/user")
                 .header("Authorization", "Bearer $token")
                 .build()
             GitPlatform.GITCODE -> builder
-                .url("$base/api/v5/user?access_token=$token")
+                .url("$base/api/v5/user")
+                .header("Authorization", "Bearer $token")
                 .build()
             GitPlatform.BITBUCKET -> {
                 val user = credential.username.ifBlank { "x-token-auth" }

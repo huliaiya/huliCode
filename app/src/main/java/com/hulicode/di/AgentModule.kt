@@ -133,14 +133,35 @@ object AgentModule {
                 ).use { it.version }
             }.getOrDefault(0)
             if (currentVersion > 0 && currentVersion != AgentDatabase.SCHEMA_VERSION) {
+                var checkpointBusy = false
                 runCatching {
                     android.database.sqlite.SQLiteDatabase.openDatabase(
                         dbFile.path, null,
                         android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
                     ).use { db ->
-                        db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+                        db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { cursor ->
+                            if (cursor.moveToFirst() && cursor.columnCount >= 3) {
+                                checkpointBusy = !DatabaseOpenGuard.isCheckpointComplete(
+                                    busy = cursor.getInt(0),
+                                    logPages = cursor.getInt(1),
+                                    checkpointedPages = cursor.getInt(2)
+                                )
+                            }
+                        }
                     }
-                }.onFailure { FileLogger.w("AgentModule", "升级前 wal_checkpoint 失败，按现文件备份", it) }
+                }.onFailure {
+                    // 打开/checkpoint 抛错可能是库已损坏：不阻断，后续打开
+                    // 会分类处理（确定性损坏隔离重建），备份按现文件做。
+                    FileLogger.w("AgentModule", "升级前 wal_checkpoint 失败，按现文件备份", it)
+                }
+                if (checkpointBusy) {
+                    // busy = 还有读者占着 WAL，未并入的事务只在 -wal 里；
+                    // 此时分开拷贝主文件与 -wal 会得到不一致的备份对。
+                    // 阻断本次迁移（原库未动），下次启动重试 checkpoint。
+                    throw IllegalStateException(
+                        "数据库升级前 wal_checkpoint 未完成（WAL 被占用），已阻断打开以免备份不一致（原库未动）"
+                    )
+                }
             }
             // 备份没备成绝不继续迁移：无备份升级一旦迁移失败数据无从回退。
             // 版本读不出来（currentVersion=0）同样先备份，不跳过。

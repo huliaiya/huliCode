@@ -69,7 +69,7 @@ export default {
     steps: {
       install: {
         title: "下载安装 APK",
-        desc: "真机推荐 <code>armsolo</code> 精简包；模拟器选 <code>x86solo</code>，或选 <code>universal</code> 通用包。"
+        desc: "每个 Release 只挂两个 APK：手机选 <code>arm64</code> 包，x86_64 模拟器/平板选 <code>x86_64</code> 包，没有 universal 通用包。"
       },
       provider: {
         title: "配置 AI 供应商",
@@ -81,9 +81,9 @@ export default {
       }
     },
     packageTitle: "获取最新安装包",
-    packageDescription: "由 GitHub Actions 自动构建发布，也可通过文档镜像下载。",
+    packageDescription: "由 GitHub Actions 自动构建发布；正式版为纯版本号，预发布带 -rc.N 并标 Pre-release，下载页可按需选择。",
     github: "GitHub 下载",
-    mirror: "文档镜像下载"
+    mirror: "文档站更新日志"
   },
   sponsors: {
     title: "赞助与推荐",

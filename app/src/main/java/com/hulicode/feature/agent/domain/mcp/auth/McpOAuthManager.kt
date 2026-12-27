@@ -231,8 +231,37 @@ class McpOAuthManager @Inject constructor(
         sessions.remove(cfg.name)
     }
 
-    private suspend fun refreshIfNeeded(cfg: McpServerConfig, state: AuthSession) {
-        if (!state.tokens.isExpired(nowSeconds())) return
+    /**
+     * 服务端已回 401 时强制刷新（不看本地过期时间：令牌可能被撤销、
+     * 或服务端时钟与本地偏差，prepare 的到期刷新永远不会触发，旧令牌
+     * 会一直 401 到用户手动重新授权）。返回令牌是否确实变化，传输层
+     * 据此重试原请求一次；无会话/无 refresh_token/刷新失败返回 false。
+     * 调用方须持 McpManager 的 oauthMutex，与 prepare/authorize 串行。
+     */
+    suspend fun refreshAfterUnauthorized(cfg: McpServerConfig): Boolean {
+        if (cfg.auth == null) return false
+        val tokenBeforePrepare = cachedToken(cfg.name, cfg.url)
+        // 会话可能还没恢复（进程重启后首个请求就 401）：先 prepare 恢复+到期刷新。
+        prepare(cfg)
+        val state = sessions[cfg.name] ?: return false
+        if (!bindingMatchesConfig(cfg, state.binding)) return false
+        // prepare 已因到期刷出新令牌：直接重试即可，不再强制刷第二次
+        // （refresh token 轮换时二次刷新可能失败并误报无新令牌）。
+        if (tokenBeforePrepare != null && state.tokens.accessToken != tokenBeforePrepare) {
+            return true
+        }
+        val before = state.tokens.accessToken
+        refreshIfNeeded(cfg, state, force = true)
+        val after = sessions[cfg.name]?.tokens?.accessToken
+        return !after.isNullOrBlank() && after != before
+    }
+
+    private suspend fun refreshIfNeeded(
+        cfg: McpServerConfig,
+        state: AuthSession,
+        force: Boolean = false
+    ) {
+        if (!force && !state.tokens.isExpired(nowSeconds())) return
         val refreshToken = state.tokens.refreshToken ?: return
         val metadata = try {
             discovery.fetchAuthorizationServerMetadata(state.issuer)
@@ -266,7 +295,10 @@ class McpOAuthManager @Inject constructor(
             scope = refreshed.scope ?: state.tokens.scope
         )
         tokenStore.putTokens(state.binding, merged)
-        sessions[cfg.name] = state.copy(tokens = merged)
+        // 刷新期间会话已被 logout 清除或被新授权替换时，不复活旧会话。
+        if (sessions[cfg.name] === state) {
+            sessions[cfg.name] = state.copy(tokens = merged)
+        }
     }
 
     /**

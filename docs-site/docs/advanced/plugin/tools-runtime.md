@@ -464,7 +464,7 @@ handler 返回 `{ data, offset, size, eof, mimeType? }`，规则与 `host.workfl
 | `rememberablePatterns` | 可记住的授权范围；为空时不展示「始终允许」 |
 | `rememberDisabledReason?` | 不能记住时的原因 |
 
-使用者点击后调用 `host.tools.resolve({requestId, choice})`，`choice` 为 `once` / `always` / `reject`；`always` 仅在 `rememberablePatterns` 非空时有效。`pending` 只返回指定会话的请求，`resolve` 只接受当前插件会话命名空间内的请求。
+使用者点击后调用 `host.tools.resolve({requestId, choice})`，`choice` 为 `once` / `always` / `reject`；插件回传的 `always` 一律降级为单次放行、不会生成持久授权（宿主无法区分用户点击与插件自批），持久授权只能由用户在 App 内聊天弹窗或权限设置中建立，插件页不应展示「始终允许」。`pending` 只返回指定会话的请求，`resolve` 只接受当前插件会话命名空间内的请求。
 
 等待授权超时返回 `TOOL_APPROVAL_TIMEOUT`，执行超时返回 `TOOL_TIMEOUT`，策略拒绝返回 `TOOL_DENIED`，使用者拒绝返回 `TOOL_USER_REJECTED`；请求已过期、已处理或不属于当前插件时返回 `APPROVAL_NOT_FOUND`。等待 `Shizuku` 审批期间使用者收回了插件级授权，执行前会再次校验并返回 `SHIZUKU_NOT_AUTHORIZED`。
 

@@ -458,6 +458,79 @@ object BackupSecurity {
             }
         )
 
+    /**
+     * 工作区相对路径是否为 `.git/hooks` 下文件（任意层级仓库）：
+     * hooks 在 git 操作时自动执行，备份导出不带、还原不写，
+     * 否则恶意备份/明文备份可借 hooks 在还原后执行任意命令。
+     */
+    fun isGitHooksPath(parts: List<String>): Boolean =
+        parts.windowed(2).any { it[0] == ".git" && it[1] == "hooks" } ||
+            parts.windowed(4).any { it[0] == ".git" && it[1] == "modules" && it[3] == "hooks" }
+
+    /** 工作区相对路径是否为 git 配置文件（`.git/config`、子模块 config、worktree config）。 */
+    fun isGitConfigPath(parts: List<String>): Boolean {
+        val name = parts.lastOrNull() ?: return false
+        if (name != "config" && name != "config.worktree") return false
+        return parts.dropLast(1).lastOrNull() == ".git" ||
+            parts.windowed(3).any { it[0] == ".git" && it[1] == "modules" }
+    }
+
+    /** `.git` 本身是文件（gitdir 指针）时可指向工作区外目录，导出不带、还原不写。 */
+    fun isGitDirPointerPath(parts: List<String>): Boolean = parts.lastOrNull() == ".git"
+
+    /**
+     * 净化 `.git/config`：远程 URL 的 userinfo/令牌剥离（明文与自动备份
+     * 不得带 token），可执行命令的键整段丢弃（core.hooksPath/fsmonitor/
+     * sshCommand/gitProxy/pager、credential.helper、include.path、
+     * protocol.ext、http.extraHeader、url.insteadOf 重定向等）。
+     * 保留 remote/branch/user 等无害配置，仓库还原后仍可直接使用，
+     * 只是远程地址不带凭据、需经凭据系统重新鉴权。
+     */
+    fun sanitizeGitConfig(content: String): String {
+        val dangerousSections = setOf("credential", "include", "includeif", "url", "protocol")
+        val dangerousKeys = setOf(
+            "hookspath", "fsmonitor", "sshcommand", "gitproxy", "pager", "editor",
+            "askpass", "extraheader", "proxy", "sslkey", "sslcert", "sslcainfo",
+            "helper", "path", "insteadof", "pushinsteadof", "command",
+            "program", "textconv", "driver", "worktree", "commondir"
+        )
+        val result = StringBuilder()
+        var section = ""
+        var sectionDropped = false
+        for (rawLine in content.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.startsWith("[") && line.contains(']')) {
+                section = line.substring(1, line.indexOf(']'))
+                    .substringBefore(' ').substringBefore('"').trim().lowercase()
+                sectionDropped = section in dangerousSections
+                if (!sectionDropped) result.append(rawLine).append('\n')
+                continue
+            }
+            if (sectionDropped) continue
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) {
+                result.append(rawLine).append('\n')
+                continue
+            }
+            val eq = line.indexOf('=')
+            val key = (if (eq >= 0) line.substring(0, eq) else line).trim().lowercase()
+            // 可执行命令的键在任何段都丢（diff.textconv/filter.clean/gpg.program 等）；
+            // 其余危险键只在 core/http 等段丢，避免误伤 submodule.path 等无害同名键。
+            val execKeys = setOf("command", "textconv", "driver", "program")
+            if (key in execKeys) continue
+            if (key in dangerousKeys && section in setOf("core", "http", "https", "transfer")) {
+                continue
+            }
+            if (eq >= 0 && (key == "url" || key == "pushurl")) {
+                val value = line.substring(eq + 1).trim()
+                result.append(rawLine.substringBefore('=')).append("= ")
+                    .append(stripUrlSecrets(value)).append('\n')
+                continue
+            }
+            result.append(rawLine).append('\n')
+        }
+        return result.toString()
+    }
+
     /** 还原的 MCP 一律禁用：stdio command 不得因还原备份被自动执行，用户手动启用。 */
     fun disableRestoredMcpServers(servers: List<McpServerConfig>): List<McpServerConfig> =
         servers.map { it.copy(enabled = false) }

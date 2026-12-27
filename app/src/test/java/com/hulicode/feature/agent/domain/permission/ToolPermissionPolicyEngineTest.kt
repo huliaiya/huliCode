@@ -1194,4 +1194,95 @@ class ToolPermissionPolicyEngineTest {
         )
         assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, read.verdict)
     }
+
+    @Test
+    fun browserLocalUrlAndSubmitActions_askUnrememberable() = runTest {
+        val e = engine(PermissionRule("browser", "action:navigate", PermissionDecision.ALLOW))
+        val local = e.evaluate(
+            tool(ToolCapability.NETWORK_WRITE), "browser",
+            mapOf(
+                "action" to JsonPrimitive("navigate"),
+                "url" to JsonPrimitive("file:///root/.ssh/id_rsa")
+            ),
+            AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, local.verdict)
+        assertTrue(local.rememberablePatterns.isEmpty())
+        for (action in listOf("click", "press", "select", "screenshot")) {
+            val r = e.evaluate(tool(ToolCapability.NETWORK_WRITE), "browser", terminal(action), AgentMode.BUILD)
+            assertEquals(action, ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+            assertTrue("$action 不可记忆", r.rememberablePatterns.isEmpty())
+        }
+    }
+
+    @Test
+    fun taskSendAndTerminalKeyCloseRemoteUse_askUnrememberable() = runTest {
+        val e = engine(
+            PermissionRule("terminal", "action:key", PermissionDecision.ALLOW),
+            PermissionRule("remoteConnection", "action:use", PermissionDecision.ALLOW)
+        )
+        // task send 不再自动放行（可按 action 记忆，用户显式始终允许后才静默）。
+        val send = e.evaluate(tool(ToolCapability.MODIFY_SESSION_STATE), "task", terminal("send"), AgentMode.BUILD)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, send.verdict)
+        assertEquals(listOf("action:send"), send.rememberablePatterns)
+        val key = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "terminal", terminal("key"), AgentMode.BUILD)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, key.verdict)
+        assertTrue(key.rememberablePatterns.isEmpty())
+        val close = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "terminal", terminal("close"), AgentMode.BUILD)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, close.verdict)
+        assertTrue(close.rememberablePatterns.isEmpty())
+        val use = e.evaluate(
+            tool(ToolCapability.MODIFY_SESSION_STATE), "remoteConnection", terminal("use"), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, use.verdict)
+        assertTrue(use.rememberablePatterns.isEmpty())
+    }
+
+    @Test
+    fun searchCombinedHiddenFollowAndListHiddenRecursive_ask() = runTest {
+        val e = engine()
+        for (args in listOf("-nu API_KEY .", "-L API_KEY .", "--follow API_KEY .")) {
+            val r = e.evaluate(
+                autoTool(ToolCapability.READ_WORKSPACE), "search",
+                mapOf("args" to JsonPrimitive(args)), AgentMode.BUILD
+            )
+            assertEquals(args, ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+            assertTrue(r.rememberablePatterns.isEmpty())
+        }
+        val list = e.evaluate(
+            autoTool(ToolCapability.READ_WORKSPACE), "list",
+            mapOf("args" to JsonPrimitive("-aR")), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, list.verdict)
+        assertTrue(list.rememberablePatterns.isEmpty())
+    }
+
+    @Test
+    fun catastrophicDelete_lexicalBypasses_caught() = runTest {
+        val e = engine()
+        listOf(
+            "rm -rf {/etc,/usr}",
+            "rm -rf /{etc,usr}",
+            "rm -rf /[e]tc",
+            "rm -rf /root/workspac[e]",
+            "rm -rf .*",
+            "rm -rf ~/workspace/.*",
+            "rm -rf \$DIR",
+            "rm -rf \${X:-/}",
+            "find . -delete -name '*.tmp'",
+            "find . -name '*.tmp' -o -delete",
+            "find . -exec rm -rf {} +"
+        ).forEach { cmd ->
+            val build = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.BUILD)
+            assertEquals("BUILD 应拒绝: $cmd", ToolPermissionPolicyEngine.Verdict.DENY, build.verdict)
+            val auto = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.AUTO)
+            assertEquals("AUTO 应确认: $cmd", ToolPermissionPolicyEngine.Verdict.ASK, auto.verdict)
+        }
+        // 工作区子目录通配清理仍放行（AUTO）。
+        val ok = e.evaluate(
+            tool(ToolCapability.EXECUTE_COMMANDS), "Bash",
+            bash("rm -rf /root/workspace/build/*.tmp"), AgentMode.AUTO
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, ok.verdict)
+    }
 }

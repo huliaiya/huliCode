@@ -570,16 +570,18 @@ private suspend fun BackupManagerImpl.collectDirFiles(
 ): List<Pair<String, String>> {
     val absolute = File(dir)
     if (java.nio.file.Files.isSymbolicLink(absolute.toPath()) || !absolute.isDirectory) return emptyList()
-    val rootCanonical = runCatching { absolute.canonicalFile }.getOrNull() ?: return emptyList()
     val result = mutableListOf<Pair<String, String>>()
     absolute.walkTopDown()
         .onEnter { d -> !java.nio.file.Files.isSymbolicLink(d.toPath()) }
         .filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
         .forEach { file ->
-            val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return@forEach
-            if (!canonical.path.startsWith(rootCanonical.path + File.separator)) return@forEach
-            if (file.length() > BackupSecurity.MAX_CONFIG_FILE_BYTES) return@forEach
-            val content = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
+            // 检查与读取必须原子：walk 后容器进程可把文件/父目录换成指向
+            // credentials-private 的符号链接，普通 readText 会把令牌带进
+            // 明文/自动备份。dirfd O_NOFOLLOW 打开，任一组件是链接即跳过。
+            val bytes = com.hulicode.core.security.SecureFileIo.readBytesNoFollow(
+                absolute, file, BackupSecurity.MAX_CONFIG_FILE_BYTES.toLong()
+            ) ?: return@forEach
+            val content = bytes.toString(Charsets.UTF_8)
             if (!budget.tryAdd(content.toByteArray(Charsets.UTF_8).size)) return@forEach
             result += file.relativeTo(absolute).invariantSeparatorsPath to content
         }
@@ -638,8 +640,22 @@ internal fun BackupManagerImpl.writeWorkspaceEntries(
 ) {
     var done = 0
     backupLocalWorkspaces().forEach { ws ->
+        val root = File(ws.path)
         walkWorkspaceFiles(ws) { file, parts ->
-            writeTarFileEntry(tar, "workspaces/${ws.name}/${parts.joinToString("/")}", file)
+            val entryName = "workspaces/${ws.name}/${parts.joinToString("/")}"
+            if (BackupSecurity.isGitConfigPath(parts)) {
+                // .git/config 可能带远程 URL 令牌与 hooksPath 等可执行配置：
+                // 净化后写入，明文/自动备份不带 token，还原不带可执行键。
+                val bytes = com.hulicode.core.security.SecureFileIo.readBytesNoFollow(
+                    root, file, 1024L * 1024
+                )
+                if (bytes != null) {
+                    val sanitized = BackupSecurity.sanitizeGitConfig(bytes.toString(Charsets.UTF_8))
+                    writeTarEntry(tar, entryName, sanitized.toByteArray(Charsets.UTF_8))
+                }
+            } else {
+                writeTarFileEntry(tar, entryName, root, file)
+            }
             done++
             if (totalFiles > 0) onProgress(5 + (done * 30 / totalFiles))
         }
@@ -649,7 +665,9 @@ internal fun BackupManagerImpl.writeWorkspaceEntries(
 
 /**
  * 递归遍历本地工作区，按「.gitignore（锚定）+ 同步忽略清单」排除文件；
- * `.git` 目录强制包含（其内部不参与忽略判断）；符号链接跳过（防循环）。
+ * `.git` 目录强制包含（其内部不参与忽略判断），但 `.git/hooks`、
+ * `.git` gitdir 指针与 `.git-credentials`/`.netrc` 凭据文件永不备份，
+ * `.git/config` 写入时净化（见 [writeWorkspaceEntries]）；符号链接跳过。
  */
 internal fun BackupManagerImpl.walkWorkspaceFiles(
     workspace: Workspace,
@@ -659,12 +677,18 @@ internal fun BackupManagerImpl.walkWorkspaceFiles(
     if (java.nio.file.Files.isSymbolicLink(root.toPath()) || !root.isDirectory) return
     val customIgnores = syncSettingsRepository.ignoredPatterns.value
         .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-    val gitignorePatterns = parseGitIgnore(File(root, ".gitignore"))
+    val gitignorePatterns = parseGitIgnore(root, File(root, ".gitignore"))
 
     fun walk(dir: File, relParts: List<String>) {
         dir.listFiles()?.forEach { f ->
             val parts = relParts + f.name
             if (java.nio.file.Files.isSymbolicLink(f.toPath())) return@forEach
+            // hooks 可执行、gitdir 指针可指向工作区外、凭据文件含明文令牌：
+            // 即使在强制包含的 .git 内也一律排除。
+            if (BackupSecurity.isGitHooksPath(parts) ||
+                (f.isFile && BackupSecurity.isGitDirPointerPath(parts)) ||
+                f.name == ".git-credentials" || f.name == ".netrc"
+            ) return@forEach
             if (parts.first() != ".git" &&
                 (customIgnores.any { it in parts } ||
                     GitIgnoreMatcher.isIgnored(gitignorePatterns, parts, anchored = true))
@@ -678,17 +702,47 @@ internal fun BackupManagerImpl.walkWorkspaceFiles(
 }
 
 /** 解析工作区根 .gitignore：去空行/注释/结尾斜杠。 */
-internal fun BackupManagerImpl.parseGitIgnore(file: File): List<String> =
-    if (!file.isFile || java.nio.file.Files.isSymbolicLink(file.toPath()) || file.length() > 1024 * 1024) emptyList()
-    else file.readLines()
+internal fun BackupManagerImpl.parseGitIgnore(root: File, file: File): List<String> {
+    val bytes = com.hulicode.core.security.SecureFileIo.readBytesNoFollow(
+        root, file, 1024L * 1024
+    ) ?: return emptyList()
+    return bytes.toString(Charsets.UTF_8).lines()
         .filter { it.isNotBlank() && !it.startsWith("#") }
         .map { it.trim().removeSuffix("/") }
+}
 
-internal fun BackupManagerImpl.writeTarFileEntry(tar: TarArchiveOutputStream, name: String, file: File) {
-    val entry = TarArchiveEntry(name).apply { size = file.length() }
-    tar.putArchiveEntry(entry)
-    FileInputStream(file).use { it.copyTo(tar) }
-    tar.closeArchiveEntry()
+/**
+ * 把工作区文件写入 tar：dirfd O_NOFOLLOW 打开（检查与读取原子化），
+ * 大小取打开时刻 fstat 且只写该字节数。walk 与打开之间文件被换成
+ * 指向 credentials-private 的符号链接时打开失败、跳过该文件，
+ * 绝不把令牌带进明文/自动备份。
+ */
+internal fun BackupManagerImpl.writeTarFileEntry(
+    tar: TarArchiveOutputStream,
+    name: String,
+    root: File,
+    file: File
+) {
+    val opened = com.hulicode.core.security.SecureFileIo.openNoFollow(root, file) ?: return
+    opened.use { input ->
+        val entry = TarArchiveEntry(name).apply { size = opened.size }
+        tar.putArchiveEntry(entry)
+        val buffer = ByteArray(64 * 1024)
+        var remaining = opened.size
+        while (remaining > 0) {
+            val n = input.stream.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (n < 0) {
+                // 文件被并发截断：补零保持 tar 条目长度一致，避免整包损坏。
+                val zeros = ByteArray(minOf(buffer.size.toLong(), remaining).toInt())
+                tar.write(zeros)
+                remaining -= zeros.size
+            } else {
+                tar.write(buffer, 0, n)
+                remaining -= n
+            }
+        }
+        tar.closeArchiveEntry()
+    }
 }
 
 /** 带内部缓冲的 jsonl 写入器：行缓冲满 64KB 时刷入 tar 流，避免逐行写系统调用。 */

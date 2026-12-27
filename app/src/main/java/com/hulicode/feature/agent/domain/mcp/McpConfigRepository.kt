@@ -175,9 +175,38 @@ class McpConfigRepository @Inject constructor(
         DEFAULT_JSON
     }
 
+    /**
+     * 原子写：临时文件写满+fsync 后 rename 覆盖。此前 writeText 直接截断
+     * 原文件，进程被杀/断电/磁盘满会留下半截 JSON，下次加载解析失败
+     * 回退空配置，全部 server（含 headers/env 凭据）静默丢失；外部监听
+     * 还可能读到写一半的内容触发误重连。rename 失败抛错，绝不退回
+     * 截断写把好文件毁掉。
+     */
     private fun writeFile(file: File, json: String) {
-        file.parentFile?.mkdirs()
-        file.writeText(json)
+        val dir = file.parentFile ?: throw java.io.IOException("MCP 配置路径无父目录: $file")
+        dir.mkdirs()
+        val tmp = File(dir, "${file.name}.tmp-${java.util.UUID.randomUUID()}")
+        try {
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(json.toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
+            runCatching {
+                java.nio.file.Files.move(
+                    tmp.toPath(), file.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            }.getOrElse {
+                java.nio.file.Files.move(
+                    tmp.toPath(), file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+        } finally {
+            runCatching { tmp.delete() }
+        }
     }
 
     /** 全局 MCP 配置流。 */
@@ -217,16 +246,28 @@ class McpConfigRepository @Inject constructor(
      */
     suspend fun setGlobalServers(servers: List<McpServerConfig>): Boolean {
         ensureGlobalLoaded()
-        if (!isWritable(globalState.value)) {
-            FileLogger.w(TAG, "全局 MCP 配置无法解析，已拒绝写入以免覆盖磁盘上的其他 server")
-            return false
-        }
         val json = serialize(servers)
-        mutex.withLock {
-            withContext(Dispatchers.IO) { writeFile(globalFile, json) }
-            globalState.value = json
+        // 可写检查与落盘同锁：检查后、写入前外部编辑把文件改坏时，
+        // 不能仍按旧缓存判断把磁盘上的其他 server 覆盖掉。
+        return mutex.withLock {
+            if (!isWritable(globalState.value)) {
+                FileLogger.w(TAG, "全局 MCP 配置无法解析，已拒绝写入以免覆盖磁盘上的其他 server")
+                return@withLock false
+            }
+            val written = withContext(Dispatchers.IO) {
+                try {
+                    writeFile(globalFile, json)
+                    true
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    FileLogger.w(TAG, "写入全局 MCP 配置失败，原文件保留", e)
+                    false
+                }
+            }
+            if (written) globalState.value = json
+            written
         }
-        return true
     }
 
     /** 全量写入项目级 MCP 配置；语义同 [setGlobalServers]。 */
@@ -234,16 +275,26 @@ class McpConfigRepository @Inject constructor(
         val path = workspaceRepository.currentPath()
         ensureProjectLoaded(path)
         val state = getProjectState(path)
-        if (!isWritable(state.value)) {
-            FileLogger.w(TAG, "项目 MCP 配置无法解析，已拒绝写入以免覆盖磁盘上的其他 server")
-            return false
-        }
         val json = serialize(servers)
-        mutex.withLock {
-            withContext(Dispatchers.IO) { writeFile(projectFileForPath(path), json) }
-            state.value = json
+        return mutex.withLock {
+            if (!isWritable(state.value)) {
+                FileLogger.w(TAG, "项目 MCP 配置无法解析，已拒绝写入以免覆盖磁盘上的其他 server")
+                return@withLock false
+            }
+            val written = withContext(Dispatchers.IO) {
+                try {
+                    writeFile(projectFileForPath(path), json)
+                    true
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    FileLogger.w(TAG, "写入项目 MCP 配置失败，原文件保留", e)
+                    false
+                }
+            }
+            if (written) state.value = json
+            written
         }
-        return true
     }
 
     /**
@@ -292,14 +343,10 @@ class McpConfigRepository @Inject constructor(
                 .entries.toList().takeLast(MAX_TRUSTED_WORKSPACES)
                 .associate { it.key to it.value }
             withContext(Dispatchers.IO) {
-                val file = trustFile
-                file.parentFile?.mkdirs()
-                val tmp = File(file.parentFile, "${file.name}.tmp")
-                tmp.writeText(TRUST_JSON.encodeToString(TrustFile.serializer(), TrustFile(updated)))
-                if (!tmp.renameTo(file)) {
-                    file.writeText(tmp.readText())
-                    tmp.delete()
-                }
+                writeFile(
+                    trustFile,
+                    TRUST_JSON.encodeToString(TrustFile.serializer(), TrustFile(updated))
+                )
             }
         }
     }

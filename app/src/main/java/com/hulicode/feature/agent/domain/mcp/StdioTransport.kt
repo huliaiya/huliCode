@@ -111,6 +111,17 @@ class StdioTransport(
         val payload = JsonRpcRequest(id = id, method = method, params = params)
         val deferred = CompletableDeferred<JsonRpcResponse>()
         pending[id] = Pending(gen, deferred)
+        // 代次竞态：ensureStarted 返回后、登记 pending 前进程已死/被 invalidate 时，
+        // failAllPending 已经跑完，本请求会无人收尾等满超时（tools/call 30 分钟）。
+        // 登记后复查代次与进程登记，失效立即失败（请求尚未发出，不会误执行），
+        // 下一次调用由 McpClient 重新握手。
+        val stillCurrent = synchronized(stateLock) {
+            !closed && generation.get() == gen && process != null && writer === w
+        }
+        if (!stillCurrent) {
+            pending.remove(id)
+            throw McpException(message = "[$serverName] transport 已失效，请重试")
+        }
         FileLogger.d(TAG, "→ [$serverName] $method id=$id")
 
         try {
@@ -350,6 +361,11 @@ class StdioTransport(
                     if (suppressed >= 0) {
                         FileLogger.w(TAG, "[$serverName] 收到无匹配请求的响应 id=${resp.id}${suppressedNote(suppressed)}")
                     }
+                } else if (entry.generation != gen) {
+                    // 旧进程的迟到响应不能完成新代次请求。
+                    entry.deferred.completeExceptionally(
+                        McpException(message = "[$serverName] transport 已失效")
+                    )
                 } else {
                     entry.deferred.complete(resp)
                 }
@@ -362,17 +378,20 @@ class StdioTransport(
             // 复位到可重连状态：否则 process 非空会让 ensureStarted 误以为还活着，
             // 后续请求永远写进死进程的 stdin。仅当登记的仍是本进程时复位，
             // 避免误清重连后新进程的登记。残留进程一并销毁。
+            // 清登记与递增代次必须同一临界区：此前分两步，中间 ensureStarted
+            // 会以旧代次登记新进程，随后代次被递增，新进程的写入全被当旧代次
+            // 跳过、pending 被 failAllPending(gen) 误杀（代次竞态）。
             val wasCurrent = synchronized(stateLock) {
                 if (process === p) {
                     process = null
                     writer = null
+                    generation.incrementAndGet()
                     true
                 } else false
             }
             runCatching { p.destroy() }
             // 旧进程读循环收尾不能误杀重连后新进程的在途请求：只失败本代次的。
             if (wasCurrent) {
-                synchronized(stateLock) { generation.incrementAndGet() }
                 failAllPending("server stdout 已关闭", gen)
             }
         }

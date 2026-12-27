@@ -22,12 +22,10 @@ class BuiltInSafeCommandsTest {
         assertTrue(safe("du -sh ."))
         assertTrue(safe("echo hello"))
         assertTrue(safe("which node"))
-        assertTrue(safe("ps aux"))
         assertTrue(safe("top -n 1"))
         assertTrue(safe("free -m"))
         assertTrue(safe("htop"))
         assertTrue(safe("clear"))
-        assertTrue(safe("history"))
     }
 
     @Test
@@ -92,6 +90,30 @@ class BuiltInSafeCommandsTest {
         assertFalse(safe("cat *"))
         assertTrue(safe("cat *.md"))
         assertTrue(safe("rg pattern src/"))
+    }
+
+    @Test
+    fun sensitiveInfoAndDynamicReads_areNotSafe() {
+        // 进程命令行/历史/远程 URL/blob 内容常带令牌，不自动放行。
+        assertFalse(safe("ps aux"))
+        assertFalse(safe("history"))
+        assertFalse(safe("git remote -v"))
+        assertFalse(safe("git cat-file -p abc1234"))
+        assertFalse(safe("git config --get remote.origin.url"))
+        assertFalse(safe("git log -p"))
+        assertFalse(safe("git log --patch -1"))
+        assertTrue(safe("git log --oneline -5"))
+        // 动态展开与 brace 拼接读敏感文件。
+        assertFalse(safe("echo \$TOKEN"))
+        assertFalse(safe("cat \$FILE"))
+        assertFalse(safe("cat \${FILE}"))
+        assertFalse(safe("cat {.,x}env"))
+        assertFalse(safe("cat \$'\\x2eenv'"))
+        // 搜索组合 flag 与跟随符号链接、diff 递归。
+        assertFalse(safe("rg -nu secret"))
+        assertFalse(safe("rg -L secret"))
+        assertFalse(safe("rg --follow secret"))
+        assertFalse(safe("diff -r . backup"))
     }
 
     @Test

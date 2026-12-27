@@ -1,7 +1,9 @@
 package com.hulicode.core.security
 
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -79,5 +81,137 @@ object SecureFileIo {
             current = current.parentFile
         }
         return false
+    }
+
+    /** [openNoFollow] 打开的普通文件流与其打开时刻的大小（fstat）。 */
+    class NoFollowFile(val stream: InputStream, val size: Long) : AutoCloseable {
+        override fun close() = stream.close()
+    }
+
+    /**
+     * 在可信根 [base] 内打开 [file] 且不跟随任何符号链接，防 TOCTOU：
+     * 先 `isSymbolicLink` 检查再 `readText` 之间，容器进程可把文件/父目录
+     * 换成指向宿主私有凭证的链接，检查与读取必须原子化。
+     *
+     * Android 上用 dirfd 逐级 `openat(O_NOFOLLOW)` 从 [base] 走到目标：
+     * 任一组件在打开瞬间是链接即失败，打开后换名也不影响已打开的 fd。
+     * 非 Android（JVM 单测）回退 NIO `NOFOLLOW_LINKS` 打开 + 打开后
+     * canonical 路径复查。目标不在 [base] 内、不是普通文件或任一组件
+     * 是链接时返回 null。
+     */
+    fun openNoFollow(base: File, file: File): NoFollowFile? {
+        val baseAbs = base.absoluteFile
+        val fileAbs = file.absoluteFile
+        val rel = runCatching { fileAbs.relativeTo(baseAbs) }.getOrNull() ?: return null
+        val parts = rel.path.split(File.separator).filter { it.isNotEmpty() && it != "." }
+        if (parts.isEmpty() || parts.any { it == ".." }) return null
+        if (Files.isSymbolicLink(baseAbs.toPath())) return null
+        return when (val result = openNoFollowDirFd(baseAbs, parts)) {
+            is DirFdResult.Opened -> result.file
+            // dirfd 真拒绝（链接/不存在/非普通文件）不得再走 NIO 回退，
+            // 否则 Android 上重新打开 TOCTOU 窗口。
+            DirFdResult.Rejected -> null
+            DirFdResult.Unsupported -> openNoFollowNio(baseAbs, fileAbs)
+        }
+    }
+
+    private sealed interface DirFdResult {
+        data class Opened(val file: NoFollowFile) : DirFdResult
+        data object Rejected : DirFdResult
+        data object Unsupported : DirFdResult
+    }
+
+    /** dirfd 逐级打开；平台不支持（JVM 桩）时返回 [DirFdResult.Unsupported] 走回退。 */
+    private fun openNoFollowDirFd(base: File, parts: List<String>): DirFdResult {
+        var dirFd: java.io.FileDescriptor? = null
+        try {
+            dirFd = android.system.Os.open(
+                base.absolutePath,
+                android.system.OsConstants.O_RDONLY or android.system.OsConstants.O_DIRECTORY or
+                    android.system.OsConstants.O_NOFOLLOW,
+                0
+            )
+            for ((index, part) in parts.withIndex()) {
+                val isLast = index == parts.lastIndex
+                val flags = android.system.OsConstants.O_RDONLY or
+                    android.system.OsConstants.O_NOFOLLOW or
+                    if (isLast) 0 else android.system.OsConstants.O_DIRECTORY
+                val next = android.system.Os.openat(dirFd, part, flags, 0)
+                android.system.Os.close(dirFd)
+                dirFd = next
+            }
+            val stat = android.system.Os.fstat(dirFd)
+            if (!android.system.OsConstants.S_ISREG(stat.st_mode)) {
+                android.system.Os.close(dirFd)
+                return DirFdResult.Rejected
+            }
+            val stream = FileInputStream(dirFd)
+            dirFd = null // 所有权移交 stream，关闭 stream 即关闭 fd。
+            return DirFdResult.Opened(NoFollowFile(stream, stat.st_size))
+        } catch (e: android.system.ErrnoException) {
+            runCatching { dirFd?.let { android.system.Os.close(it) } }
+            // ENOSYS：平台未实现 openat（部分测试环境），回退 NIO；
+            // 其余（ELOOP 链接/不存在/非目录）是真拒绝，不回退。
+            return if (e.errno == android.system.OsConstants.ENOSYS) {
+                DirFdResult.Unsupported
+            } else {
+                DirFdResult.Rejected
+            }
+        } catch (e: Exception) {
+            // JVM 桩抛 RuntimeException("Stub!")：平台不支持，回退 NIO。
+            runCatching { dirFd?.let { android.system.Os.close(it) } }
+            return DirFdResult.Unsupported
+        }
+    }
+
+    /** NIO 回退：NOFOLLOW 打开 + 打开后 canonical 复查（仍在根内且无链接组件）。 */
+    private fun openNoFollowNio(base: File, file: File): NoFollowFile? {
+        if (hasSymlinkComponent(base, file)) return null
+        val channel = runCatching {
+            java.nio.channels.FileChannel.open(
+                file.toPath(),
+                java.nio.file.StandardOpenOption.READ,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS
+            )
+        }.getOrNull() ?: return null
+        val baseCanonical = runCatching { base.canonicalFile }.getOrNull()
+        val fileCanonical = runCatching { file.canonicalFile }.getOrNull()
+        if (baseCanonical == null || fileCanonical == null ||
+            !fileCanonical.path.startsWith(baseCanonical.path + File.separator) ||
+            hasSymlinkComponent(base, file)
+        ) {
+            runCatching { channel.close() }
+            return null
+        }
+        val size = runCatching { channel.size() }.getOrDefault(-1L)
+        if (size < 0) {
+            runCatching { channel.close() }
+            return null
+        }
+        return NoFollowFile(java.nio.channels.Channels.newInputStream(channel), size)
+    }
+
+    /**
+     * [openNoFollow] + 限量读入内存：超过 [maxBytes] 返回 null。
+     * 读取量以打开时刻 fstat 大小为准并封顶，文件被并发追加也不会超读。
+     */
+    fun readBytesNoFollow(base: File, file: File, maxBytes: Long): ByteArray? {
+        val opened = openNoFollow(base, file) ?: return null
+        if (opened.size > maxBytes) {
+            opened.close()
+            return null
+        }
+        return opened.use { input ->
+            val out = java.io.ByteArrayOutputStream(opened.size.toInt().coerceAtLeast(0))
+            val buffer = ByteArray(64 * 1024)
+            var remaining = opened.size
+            while (remaining > 0) {
+                val n = input.stream.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                if (n < 0) break
+                out.write(buffer, 0, n)
+                remaining -= n
+            }
+            out.toByteArray()
+        }
     }
 }

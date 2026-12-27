@@ -45,8 +45,8 @@ const columns = computed(() => [
     id: "quickLinks",
     title: copy.value.site.footer.columns.quickLinks.title,
     links: [
-      { label: copy.value.site.footer.columns.quickLinks.links.releases, href: "https://github.com/huliaiya/huliCode/releases/latest" },
-      { label: copy.value.site.footer.columns.quickLinks.links.download, href: "https://github.com/huliaiya/huliCode/releases/latest" },
+      { label: copy.value.site.footer.columns.quickLinks.links.releases, href: "https://github.com/huliaiya/huliCode/releases" },
+      { label: copy.value.site.footer.columns.quickLinks.links.download, href: "https://github.com/huliaiya/huliCode/releases" },
       { label: copy.value.site.footer.columns.quickLinks.links.guide, href: "https://huliaiya.github.io/huliCode" },
       { label: copy.value.site.footer.columns.quickLinks.links.quickStart, href: "https://huliaiya.github.io/huliCode/guide/quick-start" }
     ]

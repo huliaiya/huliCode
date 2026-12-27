@@ -412,7 +412,7 @@ export interface ToolApprovalRequest {
   details: string;
   argsPreview: string;
   sessionId: string;
-  /** 非空时才能提交 `always`。 */
+  /** 宿主侧可记忆范围（仅供展示）；插件回传 `always` 一律降级单次，不生成持久授权。 */
   rememberablePatterns: string[];
   rememberDisabledReason?: string;
 }

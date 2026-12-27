@@ -10,6 +10,7 @@ import com.hulicode.feature.agent.domain.model.AgentAttachment
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.model.AgentMessageRecord
 import com.hulicode.feature.agent.domain.model.ChatSession
+import com.hulicode.feature.agent.domain.model.GoalStatus
 import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
 import com.hulicode.feature.agent.domain.permission.PermissionChoice
@@ -162,6 +163,10 @@ class ImBridgeManager @Inject constructor(
     private val groupRunJobs = ConcurrentHashMap<String, Job>()
     private val replyCountByMsg = ConcurrentHashMap<String, Int>()
     private val notified = ConcurrentHashMap.newKeySet<String>()
+
+    /** /list 最近一次展示给该 peer 的目标快照：/use、/bind 按快照序号解析，
+     *  避免两次调用之间新建会话导致序号漂移、绑到错误会话。 */
+    private val lastListSnapshot = ConcurrentHashMap<String, List<SessionChoice>>()
     private val initMutex = Mutex()
 
     /** 账号启停串行化：连接/保存凭证重建通道并发触发时避免双通道并存。 */
@@ -1282,6 +1287,27 @@ class ImBridgeManager @Inject constructor(
             sendPlain(account, message, "创建会话失败：${(e.message ?: "未知原因").take(300)}")
             return
         }
+        // allowAll 非所有者不得借用所有者会话的 AUTO 权限：固定会话若处于 AUTO、
+        // PLAN 退出后将恢复 AUTO、或目标自主运行中（权限等同 AUTO），非所有者
+        // 消息一律拒绝执行，只放行普通 BUILD/PLAN 会话。
+        if (!isGroupTarget(binding.sessionId)) {
+            val session = chatSessionRepository.getById(binding.sessionId)
+            val canDrive = session == null || BridgeSenderPolicy.canDriveSession(
+                account = account,
+                allowList = config.allowList,
+                userId = message.userId,
+                sessionAuto = session.mode == AgentMode.AUTO,
+                modeBeforePlanAuto = session.modeBeforePlan == AgentMode.AUTO,
+                goalActive = session.goalStatus == GoalStatus.ACTIVE
+            )
+            if (!canDrive) {
+                sendPlain(
+                    account, message,
+                    "该会话处于自动执行模式，仅所有者可通过桥接驱动。请联系所有者切换模式或改绑会话。"
+                )
+                return
+            }
+        }
         if (isGroupTarget(binding.sessionId)) {
             runGroupPrompt(account, message, binding, text)
         } else {
@@ -1992,6 +2018,7 @@ class ImBridgeManager @Inject constructor(
             }
             "/list" -> {
                 val targets = loadBindTargets(20)
+                lastListSnapshot[peerId] = targets
                 if (targets.isEmpty()) {
                     sendPlain(account, message, "当前工作区还没有会话或群聊，直接发消息会自动新建一个会话。")
                     return true
@@ -2009,10 +2036,12 @@ class ImBridgeManager @Inject constructor(
                     sendPlain(account, message, "用法：/use <序号>，序号来自 /list")
                     return true
                 }
-                val targets = loadBindTargets(50)
+                // 按 /list 快照序号解析（无快照才现查），防序号漂移绑错会话；
+                // /list 只展示 20 个，序号范围与展示一致。
+                val targets = lastListSnapshot[peerId] ?: loadBindTargets(20)
                 val target = targets.getOrNull(index - 1)
                 if (target == null) {
-                    sendPlain(account, message, "序号超出范围，当前共 ${targets.size} 个目标。")
+                    sendPlain(account, message, "序号超出范围，当前共 ${targets.size} 个目标。先发 /list 查看序号。")
                     return true
                 }
                 val owner = findSessionOwner(target.id, exceptPeerId = peerId, exceptAccountId = account.id)
@@ -2053,10 +2082,10 @@ class ImBridgeManager @Inject constructor(
                     sendPlain(account, message, "用法：/bind <序号> 固定到某个会话，/bind off 取消，/bind 查看当前状态。")
                     return true
                 }
-                val targets = loadBindTargets(50)
+                val targets = lastListSnapshot[peerId] ?: loadBindTargets(20)
                 val target = targets.getOrNull(index - 1)
                 if (target == null) {
-                    sendPlain(account, message, "序号超出范围，当前共 ${targets.size} 个目标。")
+                    sendPlain(account, message, "序号超出范围，当前共 ${targets.size} 个目标。先发 /list 查看序号。")
                     return true
                 }
                 val owner = findSessionOwner(target.id, exceptAccountId = account.id)
@@ -2301,7 +2330,7 @@ class ImBridgeManager @Inject constructor(
                 val mode = config.replyMode
                 lines += listOf("", "回复模式：QQ=${mode.qq.name.lowercase()}，微信=${mode.weixin.name.lowercase()}")
                 toolPermissionManager.pendingForSession(binding.sessionId)?.let {
-                    lines += listOf("", "待审批工具：${it.toolName} — ${it.summary}（回复 /allow 或 /deny）")
+                    lines += listOf("", "待审批工具：${it.toolName} — ${redactBridgeText(it.summary)}（回复 /allow 或 /deny）")
                 }
                 sendPlain(account, message, lines.joinToString("\n"))
                 return true
@@ -2343,6 +2372,12 @@ class ImBridgeManager @Inject constructor(
                 return true
             }
             "/allow", "/deny" -> {
+                // 本会话至多一个待审批（工作流串行）：序号只认空或 1，
+                // /allow 2 之类不得误批到当前这条或跨会话审批。
+                if (arg.isNotBlank() && arg != "1") {
+                    sendPlain(account, message, "当前会话只有一个待审批请求，直接回复 $name 即可。")
+                    return true
+                }
                 val binding = resolveBinding(account, peerId)
                 // 只处理本 peer 绑定会话的审批，禁止回退全局待审批（防陌生人批准本地会话工具）。
                 val pending = binding?.let { toolPermissionManager.pendingForSession(it.sessionId) }
@@ -2352,7 +2387,7 @@ class ImBridgeManager @Inject constructor(
                 }
                 val allow = name == "/allow"
                 toolPermissionManager.resolve(pending.id, if (allow) PermissionChoice.ONCE else PermissionChoice.REJECT)
-                sendPlain(account, message, "${if (allow) "已允许" else "已拒绝"}：${pending.summary}")
+                sendPlain(account, message, "${if (allow) "已允许" else "已拒绝"}：${redactBridgeText(pending.summary)}")
                 return true
             }
             "/mode" -> {
@@ -2648,6 +2683,11 @@ class ImBridgeManager @Inject constructor(
 
     // ── 审批 / 提问 / 计划推送 ────────────────────────────────────────────
 
+    /** 审批摘要回传 IM 前脱敏：命令/参数里可能含明文令牌。 */
+    private fun redactBridgeText(text: String): String =
+        com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+            .redactInlineSecrets(text)
+
     private suspend fun handleToolPending(pending: PendingToolPermission?) {
         pendingTool = pending
         publish()
@@ -2670,7 +2710,7 @@ class ImBridgeManager @Inject constructor(
         if (!notified.add(key)) return
         val text = listOf(
             "需要你确认一次工具调用：",
-            pending.summary,
+            redactBridgeText(pending.summary),
             "",
             "工具：${pending.toolName}",
             "回复 /allow 允许本次，/deny 拒绝。",

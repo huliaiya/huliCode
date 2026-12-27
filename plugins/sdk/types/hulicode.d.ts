@@ -384,7 +384,7 @@ export interface ToolApprovalRequest {
   details: string;
   argsPreview: string;
   sessionId: string;
-  /** 非空时才能提交 `always`。 */
+  /** 宿主侧可记忆范围（仅供展示）；插件回传 `always` 一律降级单次，不生成持久授权。 */
   rememberablePatterns: string[];
   rememberDisabledReason?: string;
 }
@@ -894,7 +894,7 @@ export interface HuliCodeBridge {
     getRunState(sessionId: string): Promise<ChatRunStateResult>;
     waitForRun(sessionId: string, options?: { timeoutMs?: number }): Promise<ChatWaitForRunResult>;
     listApprovals(sessionId: string): Promise<ChatApprovalsResult>;
-    /** `always` 仅在 `rememberablePatterns` 非空时可用。 */
+    /** 只接受 `once` / `reject`；`always` 持久授权只能由用户在 App 内确认。 */
     resolveToolApproval(
       sessionId: string,
       requestId: string,

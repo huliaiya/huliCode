@@ -27,8 +27,10 @@ object BuiltInSafeCommands {
     private val GIT_READ_ONLY_PREFIXES: List<String> = listOf(
         "git status", "git log", "git diff", "git show", "git blame",
         "git rev-parse", "git ls-files", "git describe", "git for-each-ref",
-        "git cat-file", "git ls-tree", "git config --get",
-        "git stash list", "git remote -v"
+        "git ls-tree", "git config --get",
+        "git stash list"
+        // 不收 git cat-file（凭 blob 哈希可读任意历史文件内容，含已删除的 .env）、
+        // git remote -v（远程 URL 常内嵌访问令牌）。
     )
 
     /** 自动放行的安全命令前缀（按 token 前缀匹配）。 */
@@ -37,7 +39,7 @@ object BuiltInSafeCommands {
         // 注意：tree（-o 可写文件）、file（-C -m 可写缓存）不收；less/more（LESSOPEN 可执行命令）不收；
         // sort（-o 可写任意文件）、uniq（第二参数可作输出文件）、date（-s 改系统时间）、hostname（可改主机名）不收。
         "ls", "pwd", "stat", "du", "df",
-        "basename", "dirname", "realpath", "readlink", "lsof",
+        "basename", "dirname", "realpath", "readlink",
         // —— 文件内容查看（只读；相对重定向写工作区文件由 ShellCommandParser 既定策略视为可接受）——
         "cat", "head", "tail", "wc", "nl", "tac", "paste", "column",
         // —— 搜索（只读）——
@@ -46,8 +48,9 @@ object BuiltInSafeCommands {
         "cut", "tr", "fold", "fmt", "expand", "unexpand", "rev", "comm", "diff", "cmp",
         // —— 信息/查找/系统监视（只读；不含 env/printenv——会泄环境变量且可派生执行）——
         "echo", "printf", "whoami", "id", "uname", "uptime", "nproc", "cal",
-        "which", "type", "whereis", "locate", "getconf",
-        "ps", "top", "free", "htop", "vmstat", "lscpu", "lsblk", "arch", "clear", "history", "true", "false"
+        "which", "type", "whereis", "getconf",
+        // 不收 ps（命令行常带令牌）、history（历史命令常带密钥）、locate/lsof（枚举敏感路径）。
+        "top", "free", "htop", "vmstat", "lscpu", "lsblk", "arch", "clear", "true", "false"
     ) + GIT_READ_ONLY_PREFIXES
 
     /** 搜索类程序的可执行参数：`rg --pre=cmd` 会对每个文件执行外部命令，必须拒绝自动放行。 */
@@ -59,9 +62,6 @@ object BuiltInSafeCommands {
 
     /** git 只读子命令中能写文件的选项：`git diff/log/show --output=<file>`。 */
     private val GIT_DANGEROUS_TOKENS = setOf("--output", "--ext-diff", "--open-files-in-pager")
-
-    /** history 的写参数：-c 清空、-w/-a 写文件、-r/-n 读文件、-s 注入历史。 */
-    private val HISTORY_WRITE_FLAGS = setOf("-c", "-w", "-a", "-r", "-n", "-p", "-s", "-d")
 
     /** 搜索读隐藏/被忽略文件的开关（rg/ack/grep 通用形态）。 */
     private val SEARCH_HIDDEN_FLAGS = setOf(
@@ -123,9 +123,45 @@ object BuiltInSafeCommands {
                 return false
             }
         }
-        if (program == "history" && segmentTokens.drop(1).any { t ->
-                t in HISTORY_WRITE_FLAGS ||
-                    (t.startsWith("-") && !t.startsWith("--") && t.drop(1).any { it.toString() in HISTORY_WRITE_FLAGS.map { f -> f.drop(1) } })
+        // 搜索跟随符号链接（rg -L/--follow、ack --follow、grep --dereference-recursive）：
+        // 工作区内预置 link→~/.ssh 后递归搜索可读工作区外文件，不自动放行。
+        // 组合短 flag 同样算（rg -nu 的 u 即 unrestricted，此前只认全 u 形态被绕过）。
+        if (program in setOf("rg", "ack", "grep", "egrep", "fgrep", "zgrep") &&
+            segmentTokens.drop(1).any { t ->
+                t == "--follow" || t.startsWith("--follow=") ||
+                    (program == "rg" && t.startsWith("-") && !t.startsWith("--") &&
+                        t.length > 1 && t.drop(1).any { it == 'L' || it == 'u' })
+            }
+        ) {
+            return false
+        }
+        // git log/show/diff 的补丁形态会整段输出历史文件内容（含曾提交的密钥）：
+        // -p/--patch/-u/--unified 不自动放行，摘要形态（--oneline/--stat）仍安全。
+        if (program == "git" && segmentTokens.getOrNull(1) in setOf("log", "show", "diff") &&
+            segmentTokens.drop(2).any { t ->
+                t in setOf("-p", "--patch", "-u", "--unified") ||
+                    t.startsWith("--unified=") ||
+                    (t.startsWith("-") && !t.startsWith("--") && t.length > 1 &&
+                        t.drop(1).any { it == 'p' || it == 'u' })
+            }
+        ) {
+            return false
+        }
+        // git config --get 读远程 URL/凭据配置：URL 常内嵌令牌。
+        if (program == "git" && segmentTokens.drop(1).any { t ->
+                val lower = t.lowercase()
+                lower.contains("remote.") && lower.endsWith(".url") ||
+                    lower.startsWith("credential") || lower.contains("token") ||
+                    lower.contains("password") || lower.contains("secret")
+            }
+        ) {
+            return false
+        }
+        // diff -r 递归比较目录：会读 .env 等隐藏文件内容，不自动放行。
+        if (program == "diff" && segmentTokens.drop(1).any { t ->
+                t == "--recursive" ||
+                    (t.startsWith("-") && !t.startsWith("--") && t.length > 1 &&
+                        t.drop(1).any { it == 'r' })
             }
         ) {
             return false
@@ -143,6 +179,18 @@ object BuiltInSafeCommands {
 
     fun isOutsideOrSensitiveArg(token: String): Boolean {
         val t = token.trim('"', '\'')
+        // 动态展开形态无法静态判定目标：变量（$FILE/${FILE}/dir/$FILE、echo $TOKEN）、
+        // ANSI-C 转义（$'\x2eenv'）一律按敏感处理改走弹窗。$HOME 前缀另有下方判定。
+        if (t.startsWith("$") || t.contains("\${") || t.contains("/$") ||
+            t.contains("=$") || t.contains("\\x") || t.contains("\\0")
+        ) {
+            return true
+        }
+        // brace 展开任一形态敏感即敏感：cat {.,x}env 展开含 .env，
+        // 此前只做去花括号拼接检查被绕过。展开有界，防组合爆炸。
+        if (t.contains('{') && t.contains(',')) {
+            if (expandBraces(t).any { it != t && isOutsideOrSensitiveArg(it) }) return true
+        }
         // --flag=/path、key=/path 形态取等号后的路径部分判定。
         val pathPart = if (t.contains('=') && (t.substringAfter('=').startsWith("/") ||
                 t.substringAfter('=').startsWith("~") || t.substringAfter('=').contains('/'))
@@ -195,7 +243,43 @@ object BuiltInSafeCommands {
         }
     }
 
-    private fun globSegmentMatches(pattern: String, value: String): Boolean {
+    /** brace 展开（{a,b} 逗号形态，一层），最多 32 条，防组合爆炸。 */
+    fun expandBraces(s: String): List<String> {
+        val start = s.indexOf('{')
+        if (start < 0) return listOf(s)
+        var depth = 0
+        var end = -1
+        for (i in start until s.length) {
+            if (s[i] == '{') depth++
+            if (s[i] == '}') {
+                depth--
+                if (depth == 0) {
+                    end = i
+                    break
+                }
+            }
+        }
+        if (end < 0) return listOf(s)
+        val inner = s.substring(start + 1, end)
+        val alternatives = mutableListOf<String>()
+        var innerDepth = 0
+        var last = 0
+        for (i in inner.indices) {
+            when (inner[i]) {
+                '{' -> innerDepth++
+                '}' -> innerDepth--
+                ',' -> if (innerDepth == 0) {
+                    alternatives += inner.substring(last, i)
+                    last = i + 1
+                }
+            }
+        }
+        alternatives += inner.substring(last)
+        if (alternatives.size < 2) return listOf(s)
+        return alternatives.take(32).map { s.substring(0, start) + it + s.substring(end + 1) }
+    }
+
+    fun globSegmentMatches(pattern: String, value: String): Boolean {
         if (pattern == value) return true
         if (!pattern.any { it == '*' || it == '?' || it == '[' }) return false
         val regex = StringBuilder("^")

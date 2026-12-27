@@ -56,6 +56,22 @@ class GroupChatRepository @Inject constructor(
         /** 单群 JSONL 只读尾部这么多字节（保留上限 1000 条，足够覆盖）。 */
         const val MAX_MESSAGE_FILE_TAIL_BYTES = 32L * 1024 * 1024
         const val MAX_MESSAGE_LINE_CHARS = 1024 * 1024
+        // 写入上限（与读取上限对齐）：此前只有消息正文/公告有上限，
+        // 智能体设定、群文件、发送者字段等可无界写入，state.json 能被
+        // 写到超过读取上限（64MB），下次启动整包不可恢复；消息行也能
+        // 超过单行上限被加载时跳过。写入侧先封顶，读得回才写得进。
+        const val MAX_AGENTS = 256
+        const val MAX_GROUPS = 256
+        const val MAX_FILES_PER_GROUP = 512
+        const val MAX_NAME_CHARS = 80
+        const val MAX_DESCRIPTION_CHARS = 4_000
+        const val MAX_SYSTEM_PROMPT_CHARS = 32_000
+        const val MAX_RULES_CHARS = 8_000
+        const val MAX_SKILLS_PER_AGENT = 64
+        const val MAX_SKILL_CHARS = 128
+        const val MAX_AVATAR_CHARS = 16
+        const val MAX_PATH_CHARS = 4_096
+        const val MAX_DELETED_GROUP_TOMBSTONES = 512
     }
 
     private val json = Json {
@@ -86,7 +102,7 @@ class GroupChatRepository @Inject constructor(
     /** 旧版内嵌消息待迁移到 JSONL。 */
     private var legacyMessagesPending = false
     /** 已删除群墓碑：删群后迟到的 saveGroup/公告/文件写入不得把群复活。 */
-    private val deletedGroupIds = mutableSetOf<String>()
+    private val deletedGroupIds = LinkedHashSet<String>()
 
     private fun messageFile(groupId: String): File =
         File(messagesDir, "${safeGroupDirName(groupId)}.jsonl")
@@ -124,17 +140,24 @@ class GroupChatRepository @Inject constructor(
         val now = System.currentTimeMillis()
         val profile = input.copy(
             id = input.id.ifBlank { UUID.randomUUID().toString() },
-            name = input.name.trim(),
-            avatar = input.avatar.trim(),
-            avatarImagePath = input.avatarImagePath?.trim()?.takeIf { it.isNotEmpty() },
-            description = input.description.trim(),
-            systemPrompt = input.systemPrompt.trim(),
-            skills = input.skills.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            name = input.name.trim().take(MAX_NAME_CHARS),
+            avatar = input.avatar.trim().take(MAX_AVATAR_CHARS),
+            avatarImagePath = input.avatarImagePath?.trim()?.take(MAX_PATH_CHARS)?.takeIf { it.isNotEmpty() },
+            description = input.description.trim().take(MAX_DESCRIPTION_CHARS),
+            systemPrompt = input.systemPrompt.trim().take(MAX_SYSTEM_PROMPT_CHARS),
+            providerId = input.providerId?.trim()?.take(256)?.takeIf { it.isNotEmpty() },
+            model = input.model?.trim()?.take(256)?.takeIf { it.isNotEmpty() },
+            skills = input.skills.map { it.trim().take(MAX_SKILL_CHARS) }
+                .filter { it.isNotEmpty() }.distinct().take(MAX_SKILLS_PER_AGENT),
             createdAt = input.createdAt.takeIf { it > 0L } ?: now,
             updatedAt = now
         )
         val current = _snapshot.value
         val exists = current.agents.any { it.id == profile.id }
+        if (!exists && current.agents.size >= MAX_AGENTS) {
+            FileLogger.w(TAG, "群聊智能体数量已达上限 $MAX_AGENTS，拒绝新增")
+            return@ensureLoadedAndLock profile
+        }
         val agents = if (exists) {
             current.agents.map { if (it.id == profile.id) profile else it }
         } else {
@@ -180,20 +203,27 @@ class GroupChatRepository @Inject constructor(
             // 旧群消息文件已删，不会串回来。
             id = input.id.takeIf { it.isNotBlank() && it !in deletedGroupIds }
                 ?: UUID.randomUUID().toString(),
-            name = input.name.trim(),
-            avatar = input.avatar.trim(),
-            avatarImagePath = input.avatarImagePath?.trim()?.takeIf { it.isNotEmpty() },
+            name = input.name.trim().take(MAX_NAME_CHARS),
+            avatar = input.avatar.trim().take(MAX_AVATAR_CHARS),
+            avatarImagePath = input.avatarImagePath?.trim()?.take(MAX_PATH_CHARS)?.takeIf { it.isNotEmpty() },
             memberIds = memberIds,
+            announcement = input.announcement.trim().take(MAX_ANNOUNCEMENT_CHARS),
+            rules = input.rules.trim().take(MAX_RULES_CHARS),
+            files = capGroupChatFiles(input.files),
             commanderId = commanderId,
             createdAt = input.createdAt.takeIf { it > 0L } ?: now,
             updatedAt = now
         )
         val exists = current.groups.any { it.id == group.id }
+        if (!exists && current.groups.size >= MAX_GROUPS) {
+            FileLogger.w(TAG, "群聊数量已达上限 $MAX_GROUPS，拒绝新增")
+            return@ensureLoadedAndLock group
+        }
         val mergedGroup = current.groups.firstOrNull { it.id == group.id }?.let { existing ->
             group.copy(
-                announcement = if (existing.announcementUpdatedAt > group.announcementUpdatedAt) existing.announcement else group.announcement,
+                announcement = (if (existing.announcementUpdatedAt > group.announcementUpdatedAt) existing.announcement else group.announcement).take(MAX_ANNOUNCEMENT_CHARS),
                 announcementUpdatedAt = maxOf(existing.announcementUpdatedAt, group.announcementUpdatedAt),
-                files = (existing.files + group.files).distinctBy { it.id }
+                files = capGroupChatFiles((existing.files + group.files).distinctBy { it.id })
             )
         } ?: group
         val groups = if (exists) {
@@ -228,7 +258,7 @@ class GroupChatRepository @Inject constructor(
         val current = _snapshot.value
         val existing = current.groups.firstOrNull { it.id == groupId } ?: return@ensureLoadedAndLock null
         val knownIds = existing.files.mapTo(HashSet()) { it.id }
-        val merged = existing.files + files.filter { knownIds.add(it.id) }
+        val merged = capGroupChatFiles(existing.files + files.filter { knownIds.add(it.id) })
         val updated = existing.copy(files = merged, updatedAt = now)
         val next = current.copy(groups = current.groups.map { if (it.id == groupId) updated else it })
         _snapshot.value = next
@@ -287,6 +317,10 @@ class GroupChatRepository @Inject constructor(
         val current = _snapshot.value
         if (current.groups.none { it.id == id }) return@ensureLoadedAndLock
         deletedGroupIds += id
+        // 墓碑只防迟到写入复活，保留最近若干个即可，不能随删群次数无界增长。
+        while (deletedGroupIds.size > MAX_DELETED_GROUP_TOMBSTONES) {
+            deletedGroupIds.remove(deletedGroupIds.first())
+        }
         val next = current.copy(
             groups = current.groups.filterNot { it.id == id },
             messages = current.messages - id
@@ -348,10 +382,7 @@ class GroupChatRepository @Inject constructor(
         }
         val current = _snapshot.value
         if (current.groups.none { it.id == message.groupId }) return@ensureLoadedAndLock
-        val capped = message.copy(
-            content = message.content.take(MAX_MESSAGE_CHARS),
-            reasoning = message.reasoning?.take(MAX_MESSAGE_CHARS)
-        )
+        val capped = capGroupChatMessage(message)
         val existing = current.messages[message.groupId].orEmpty()
         val messages = current.messages + (message.groupId to (existing + capped).takeLast(MAX_MESSAGES_PER_GROUP))
         val groups = current.groups.map {
@@ -399,9 +430,24 @@ class GroupChatRepository @Inject constructor(
         }
     }
 
+    /**
+     * 仓储锁可重入防自锁：Mutex 不可重入，持锁期间的回调/变换函数若
+     * 再调用本仓储的写入方法会永久自锁（整仓写入全部挂起）。用协程
+     * 上下文标记识别同协程重入，重入时直接执行（外层已持锁，仍互斥）。
+     */
+    private object RepoLockMarker :
+        kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+        object Key : kotlin.coroutines.CoroutineContext.Key<RepoLockMarker>
+    }
+
     private suspend fun <T> ensureLoadedAndLock(block: suspend () -> T): T {
+        if (kotlinx.coroutines.currentCoroutineContext()[RepoLockMarker.Key] != null) {
+            return block()
+        }
         ensureLoaded()
-        return mutex.withLock { block() }
+        return mutex.withLock {
+            kotlinx.coroutines.withContext(RepoLockMarker) { block() }
+        }
     }
 
     private suspend fun readFromDisk(): GroupChatSnapshot = withContext(Dispatchers.IO) {
@@ -782,6 +828,11 @@ class GroupChatRepository @Inject constructor(
                     GroupChatSnapshot.serializer(),
                     snapshot.copy(messages = embeddedToKeep)
                 )
+                // 写得进必须读得回：超过读取上限的 state 下次启动会被判
+                // 不可恢复，宁可本次拒绝落盘保留旧文件。
+                check(text.toByteArray(Charsets.UTF_8).size <= MAX_STATE_BYTES) {
+                    "群聊状态超过 ${MAX_STATE_BYTES / 1024 / 1024}MB 上限，拒绝落盘"
+                }
                 writeAtomically(file, text)
                 stateDirty = false
             }.onFailure {
@@ -903,3 +954,26 @@ internal fun salvageGroupChatSnapshot(json: Json, text: String): GroupChatSnapsh
         } ?: GroupChatSettings()
     )
 }
+
+/** 群文件字段封顶+数量封顶（512 个），防 state.json 被无界写爆到读不回。 */
+internal fun capGroupChatFiles(files: List<GroupChatFile>): List<GroupChatFile> =
+    files.take(512).map { file ->
+        file.copy(
+            name = file.name.take(256),
+            path = file.path.take(4_096),
+            containerPath = file.containerPath.take(4_096),
+            mimeType = file.mimeType.take(128),
+            uploadedBy = file.uploadedBy.take(80)
+        )
+    }
+
+/** 消息全部文本字段封顶，保证单行 JSON 不超过加载单行上限（1M 字符）。 */
+internal fun capGroupChatMessage(message: GroupChatMessage): GroupChatMessage =
+    message.copy(
+        senderName = message.senderName.take(80),
+        senderAvatar = message.senderAvatar.take(16),
+        senderAvatarImagePath = message.senderAvatarImagePath?.take(4_096),
+        content = message.content.take(64 * 1024),
+        reasoning = message.reasoning?.take(64 * 1024),
+        mentions = message.mentions.distinct().take(256)
+    )

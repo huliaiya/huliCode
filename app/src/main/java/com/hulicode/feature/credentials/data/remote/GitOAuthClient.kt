@@ -141,9 +141,11 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
 
     override suspend fun fetchUsername(platformId: String, accessToken: String): String = withContext(Dispatchers.IO) {
         val req = when (platformId) {
+            // 令牌走 Authorization 头，不进 URL（URL 会进代理/服务端访问日志）。
             "gitee" -> Request.Builder()
-                .url("https://gitee.com/api/v5/user?access_token=$accessToken")
+                .url("https://gitee.com/api/v5/user")
                 .header("Accept", "application/json")
+                .header("Authorization", "Bearer $accessToken")
                 .build()
             "gitlab" -> Request.Builder()
                 .url("https://gitlab.com/api/v4/user")

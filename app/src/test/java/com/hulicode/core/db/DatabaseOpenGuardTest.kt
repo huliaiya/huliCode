@@ -27,7 +27,7 @@ class DatabaseOpenGuardTest {
     }
 
     @Test
-    fun backupBeforeVersionChange_copiesOnce() {
+    fun backupBeforeVersionChange_copiesAndRedoesWhenSourceChanged() {
         val dir = Files.createTempDirectory("db-guard").toFile()
         try {
             val db = File(dir, "app.db").apply { writeText("v1") }
@@ -35,8 +35,9 @@ class DatabaseOpenGuardTest {
             val backup = File(dir, "app.db.bak-v70-to-v72")
             assertTrue(backup.exists())
             db.writeText("changed")
+            // 源库已变化（上次迁移失败回退旧版继续写入）：旧备份陈旧，必须重备。
             DatabaseOpenGuard.backupBeforeVersionChange(db, 70, 72)
-            assertEquals("v1", backup.readText())
+            assertEquals("changed", backup.readText())
             // 同版本不备份
             DatabaseOpenGuard.backupBeforeVersionChange(db, 72, 72)
             assertFalse(File(dir, "app.db.bak-v72-to-v72").exists())
@@ -209,6 +210,15 @@ class DatabaseOpenGuardTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun checkpointComplete_busyOrPartial_isIncomplete() {
+        assertTrue(DatabaseOpenGuard.isCheckpointComplete(busy = 0, logPages = 10, checkpointedPages = 10))
+        assertTrue(DatabaseOpenGuard.isCheckpointComplete(busy = 0, logPages = -1, checkpointedPages = -1))
+        // busy：还有读者占 WAL，未并入事务只在 -wal 里，不能分开拷贝备份。
+        assertFalse(DatabaseOpenGuard.isCheckpointComplete(busy = 1, logPages = 10, checkpointedPages = 3))
+        assertFalse(DatabaseOpenGuard.isCheckpointComplete(busy = 0, logPages = 10, checkpointedPages = 3))
     }
 
     @Test

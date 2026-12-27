@@ -10,25 +10,33 @@ import javax.inject.Singleton
  *
  * 每台远程服务器独立记忆：开关状态与「是否已询问过」互不影响，避免用户对 A 服务器开启后，
  * 连 B 服务器时被同一状态误伤，也保证首次询问每台服务器只弹一次。
+ *
+ * 服务器键用 SHA-256 全长：旧版 MD5 前 8 位（32 位）生日碰撞概率不低，
+ * 两台服务器撞键会把 A 的「自动注入凭证」开关串到 B，凭证被注入未批准的
+ * 服务器。旧键不迁移（无法判断旧键属于哪台服务器），升级后每台服务器
+ * 重新确认一次，fail-closed。
  */
 @Singleton
 class CredentialInjectSettingsRepository @Inject constructor(
     @param:ApplicationContext private val context: Context
 ) {
-    private companion object {
-        const val PREFS = "credential_inject_prefs"
-        const val KEY_AUTO_INJECT = "auto_inject_cred_"
-        const val KEY_ASKED = "asked_auto_inject_"
+    companion object {
+        private const val PREFS = "credential_inject_prefs"
+        private const val KEY_AUTO_INJECT = "auto_inject_cred_"
+        private const val KEY_ASKED = "asked_auto_inject_"
+
+        /** 服务器标识：SHA-256("host:port") 全长十六进制，host 归一化（小写/去尾点）。 */
+        internal fun serverKeyFor(host: String, port: Int): String {
+            val normalized = host.trim().lowercase().trimEnd('.')
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("$normalized:$port".toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
     }
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** 服务器标识哈希：MD5("host:port") 前 8 位，与记忆目录哈希同风格。 */
-    fun serverKey(host: String, port: Int): String {
-        val digest = java.security.MessageDigest.getInstance("MD5")
-            .digest("$host:$port".toByteArray(Charsets.UTF_8))
-        return java.math.BigInteger(1, digest).toString(16).padStart(32, '0').take(8)
-    }
+    fun serverKey(host: String, port: Int): String = serverKeyFor(host, port)
 
     fun isAutoInjectEnabled(serverKey: String): Boolean =
         prefs.getBoolean(KEY_AUTO_INJECT + serverKey, false)

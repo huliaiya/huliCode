@@ -178,6 +178,23 @@ class PermissionRulesRepositoryTest {
     }
 
     @Test
+    fun addProjectRule_trustsOnlyAddedRule_alwaysAllowEffective() = runBlocking {
+        // 聊天弹窗「始终允许」走 add(PROJECT)：写进文件的那条必须同时已信任，
+        // 否则评估时被剔除、下次仍弹窗；预置的其他 ALLOW 仍未信任。
+        File(target, "permissions.json").writeText(
+            """{"permissions":{"allow":["Bash(git push)"]}}"""
+        )
+        repository.add(PermissionScope.PROJECT, PermissionRule("Bash", "git status"))
+        val effective = repository.loadEffectiveRulesForCurrentProject()
+        assertTrue(effective.rules.contains(PermissionRule("Bash", "git status")))
+        assertTrue(!effective.rules.contains(PermissionRule("Bash", "git push")))
+        assertEquals(
+            listOf(PermissionRule("Bash", "git push")),
+            effective.untrustedProjectAllow
+        )
+    }
+
+    @Test
     fun externalEdit_pickedUpOnNextEvaluation() = runBlocking {
         val file = File(target, "permissions.json")
         file.writeText("""{"permissions":{"allow":[],"deny":["writeFile"]}}""")

@@ -86,6 +86,39 @@ object DatabaseOpenGuard {
     fun isBackupComplete(backup: File): Boolean = backup.isFile && completeMarker(backup).isFile
 
     /**
+     * 源库指纹（主文件与 sidecar 的长度+修改时间）：完成标记里记录备份时
+     * 的指纹，下次同版本对再升级时先比对——源库已变化（上次迁移失败后
+     * 回退旧版继续写入、或备份后又产生新数据）说明现有备份已陈旧，
+     * 必须重备，不能凭「标记存在」跳过拿旧备份冒充当前数据。
+     */
+    internal fun sourceFingerprint(dbFile: File): String {
+        val parts = SIDECARS.joinToString("|") { suffix ->
+            val f = File(dbFile.path + suffix)
+            if (f.isFile) "${f.length()}:${f.lastModified()}" else "-"
+        }
+        // SQLite 文件头 change counter（偏移 24，每事务递增）：同长度、
+        // 同毫秒修改时间时长度+mtime 分不出来，counter 能。
+        val counter = runCatching {
+            dbFile.inputStream().use { input ->
+                val header = ByteArray(28)
+                var read = 0
+                while (read < header.size) {
+                    val n = input.read(header, read, header.size - read)
+                    if (n < 0) break
+                    read += n
+                }
+                if (read < header.size) -1L
+                else (24..27).fold(0L) { acc, i -> (acc shl 8) or (header[i].toLong() and 0xFF) }
+            }
+        }.getOrDefault(-1L)
+        return "$parts|c$counter"
+    }
+
+    /** wal_checkpoint 结果是否完整并入：busy=0 且已 checkpoint 页数不少于日志页数。 */
+    internal fun isCheckpointComplete(busy: Int, logPages: Int, checkpointedPages: Int): Boolean =
+        busy == 0 && (logPages < 0 || checkpointedPages >= logPages)
+
+    /**
      * 升级/降级前备份；同一版本对只备一次。先复制到临时名并 fsync，
      * 主文件与 -wal 都就绪后逐个 rename，最后写完成标记——任何一步崩溃
      * 都不会留下「看起来完整」的半成品，下次启动会重备。
@@ -101,7 +134,13 @@ object DatabaseOpenGuard {
         if (!dbFile.isFile || fromVersion == toVersion) return true
         val fromLabel = if (fromVersion > 0) "v$fromVersion" else "unknown"
         val backup = File(dbFile.parentFile, "${dbFile.name}.bak-$fromLabel-to-v$toVersion")
-        if (isBackupComplete(backup)) return true
+        val fingerprintBefore = sourceFingerprint(dbFile)
+        if (isBackupComplete(backup) &&
+            runCatching { completeMarker(backup).readText() }.getOrNull()
+                ?.endsWith(":$fingerprintBefore") == true
+        ) {
+            return true
+        }
         return runCatching {
             val suffixes = SIDECARS.filter { File(dbFile.path + it).isFile }
             val temps = suffixes.map { suffix ->
@@ -119,9 +158,14 @@ object DatabaseOpenGuard {
             SIDECARS.filter { it !in suffixes }.forEach { suffix ->
                 runCatching { File(backup.path + suffix).delete() }
             }
+            // 拷贝期间源库又被改动：这份备份主文件/-wal 可能不一致，
+            // 不落完成标记并返回失败阻断迁移，下次启动重备。
+            check(sourceFingerprint(dbFile) == fingerprintBefore) {
+                "备份期间源数据库发生变化，备份不可信"
+            }
             val markerTemp = File(completeMarker(backup).path + ".tmp")
             FileOutputStream(markerTemp).use { out ->
-                out.write("v$fromVersion-to-v$toVersion".toByteArray())
+                out.write("v$fromVersion-to-v$toVersion:$fingerprintBefore".toByteArray())
                 out.fd.sync()
             }
             moveAtomically(markerTemp, completeMarker(backup))

@@ -55,6 +55,19 @@ class BridgeSenderPolicyTest {
     }
 
     @Test
+    fun allowAll_cannotBorrowAutoSession() {
+        val tg = account(ChannelKind.TELEGRAM, ownerId = "owner")
+        val list = AllowList(allowAll = true)
+        // 非所有者：AUTO / PLAN 退出恢复 AUTO / 目标运行中都不能驱动。
+        assertFalse(BridgeSenderPolicy.canDriveSession(tg, list, "anyone", true, false, false))
+        assertFalse(BridgeSenderPolicy.canDriveSession(tg, list, "anyone", false, true, false))
+        assertFalse(BridgeSenderPolicy.canDriveSession(tg, list, "anyone", false, false, true))
+        assertTrue(BridgeSenderPolicy.canDriveSession(tg, list, "anyone", false, false, false))
+        // 所有者不受限。
+        assertTrue(BridgeSenderPolicy.canDriveSession(tg, list, "owner", true, true, true))
+    }
+
+    @Test
     fun parseChannelUsers_roundTrip() {
         val parsed = BridgeSenderPolicy.parseChannelUsers(
             "telegram:123\ndiscord:456, telegram:789\nbogus:1\nnocolon"

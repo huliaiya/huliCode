@@ -396,7 +396,10 @@ class BrowserTool @Inject constructor(
                 val clear = args["clear"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
                 FileLogger.i(TAG, "console: level=$level, clear=$clear (tabId=$tabId)")
                 val json = browserManager.getConsoleLogs(level, clear, tabId)
-                buildOk(action, mapOf("logs" to browserManager.parseEvalResult(json)), tabId = tabId)
+                // console 只读自动放行：日志里可能打印令牌，回传前脱敏。
+                val redacted = com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+                    .redactInlineSecrets(json)
+                buildOk(action, mapOf("logs" to browserManager.parseEvalResult(redacted)), tabId = tabId)
             }
 
             "scroll" -> {

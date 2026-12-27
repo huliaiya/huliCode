@@ -104,6 +104,22 @@ object BridgeSenderPolicy {
     fun isAllowed(account: ChannelAccount, allowList: AllowList, userId: String): Boolean =
         allowList.allowAll || isOwner(account, allowList, userId)
 
+    /**
+     * 发送者能否驱动该会话：allowAll 非所有者不得借用所有者会话的 AUTO 权限
+     * （会话 AUTO、PLAN 退出后恢复 AUTO、或目标自主运行中权限等同 AUTO）。
+     */
+    fun canDriveSession(
+        account: ChannelAccount,
+        allowList: AllowList,
+        userId: String,
+        sessionAuto: Boolean,
+        modeBeforePlanAuto: Boolean,
+        goalActive: Boolean
+    ): Boolean {
+        if (isOwner(account, allowList, userId)) return true
+        return !sessionAuto && !modeBeforePlanAuto && !goalActive
+    }
+
     /** 解析设置页填写的其他通道所有者 ID：每行 `kind:id`（如 telegram:123456）。 */
     fun parseChannelUsers(text: String): Map<String, List<String>> {
         val result = LinkedHashMap<String, MutableList<String>>()

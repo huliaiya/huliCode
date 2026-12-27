@@ -1,5 +1,6 @@
 package com.hulicode.feature.groupchat.data
 
+import com.hulicode.feature.groupchat.domain.GroupChatFile
 import com.hulicode.feature.groupchat.domain.GroupChatMessage
 import com.hulicode.feature.groupchat.domain.GroupMessageRole
 import java.io.File
@@ -113,5 +114,28 @@ class GroupChatMessageMergeTest {
         // 彻底救不回返回 null，调用方禁止用默认快照覆盖原文件。
         assertNull(salvageGroupChatSnapshot(json, "not json at all"))
         assertNull(salvageGroupChatSnapshot(json, """{"agents": [], "groups": []}"""))
+    }
+
+    @Test
+    fun capMessageAndFiles_boundAllFields() {
+        val capped = capGroupChatMessage(
+            msg("1", "x".repeat(200_000), 1).copy(
+                senderName = "n".repeat(500),
+                reasoning = "r".repeat(200_000),
+                mentions = (1..1_000).map { "a$it" }
+            )
+        )
+        assertEquals(64 * 1024, capped.content.length)
+        assertEquals(64 * 1024, capped.reasoning!!.length)
+        assertEquals(80, capped.senderName.length)
+        assertEquals(256, capped.mentions.size)
+        val files = capGroupChatFiles(
+            (1..1_000).map {
+                GroupChatFile(id = "f$it", name = "n".repeat(500), path = "p".repeat(10_000))
+            }
+        )
+        assertEquals(512, files.size)
+        assertEquals(256, files.first().name.length)
+        assertEquals(4_096, files.first().path.length)
     }
 }

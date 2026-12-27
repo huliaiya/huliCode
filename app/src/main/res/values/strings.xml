@@ -328,6 +328,10 @@
     <string name="im_bridge_kind_matrix">Matrix</string>
     <string name="im_bridge_reply_mode_matrix">Matrix 回复方式</string>
     <string name="im_bridge_matrix_credentials">Matrix homeserver / 用户名 / 密码</string>
+    <string name="im_bridge_matrix_password">密码</string>
+    <string name="im_bridge_matrix_token_optional">access_token（可选）</string>
+    <string name="im_bridge_whatsapp_template_name">模板名称（窗口外必填，可空）</string>
+    <string name="im_bridge_whatsapp_template_language">模板语言</string>
     <string name="im_bridge_add_discord">添加 Discord</string>
     <string name="im_bridge_kind_discord">Discord Bot</string>
     <string name="im_bridge_reply_mode_discord">Discord 回复方式</string>
@@ -396,7 +400,8 @@
     <string name="tool_phone_permission_title">确认控制手机</string>
     <string name="tool_phone_permission_details">AI 将通过无障碍服务控制手机。\n动作：%1$s\n参数：%2$s</string>
     <string name="tool_phone_control_confirmation_reason">通过无障碍服务控制手机需要逐次授权，无法保存为始终允许。</string>
-    <string name="tool_browser_write_remember_disabled_reason">浏览器执行脚本、填表与对话框处理需要逐次授权，无法保存为始终允许。</string>
+    <string name="tool_browser_write_remember_disabled_reason">浏览器执行脚本、填表、点击提交、截图与打开本地文件需要逐次授权，无法保存为始终允许。</string>
+    <string name="tool_action_remember_disabled_reason">该操作会切换执行环境或终止进程，需要逐次授权，无法保存为始终允许。</string>
     <string name="tool_phone_control_not_ready">无障碍服务未连接，请在「设置 → 软件权限 → 无障碍服务」中开启 HuliCode 手机控制</string>
     <string name="settings_backup">备份与还原</string>
     <string name="settings_sponsor">赞助</string>
@@ -1934,6 +1939,7 @@
 
 配置被修改后信任自动失效，需重新确认。只在你信任该项目时继续。</string>
     <string name="mcp_trust_confirm">信任并连接</string>
+    <string name="mcp_trust_required_hint">项目级 MCP 尚未信任：点开条目审阅命令/端点后点「信任并连接」，启用或重连不会自动信任</string>
     <string name="mcp_auth_enable">OAuth 认证</string>
     <string name="mcp_auth_desc">用于需要浏览器登录授权的远程 MCP 服务</string>
     <string name="mcp_auth_client_id">client_id（可选）</string>

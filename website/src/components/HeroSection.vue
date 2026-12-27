@@ -16,7 +16,7 @@
 
         <div class="hero__actions">
           <a
-            href="https://github.com/huliaiya/huliCode/releases/latest"
+            href="https://github.com/huliaiya/huliCode/releases"
             target="_blank"
             rel="noopener noreferrer"
             class="btn btn--primary btn--lg"

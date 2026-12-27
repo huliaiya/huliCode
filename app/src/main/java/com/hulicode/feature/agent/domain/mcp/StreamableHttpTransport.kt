@@ -32,6 +32,8 @@ class StreamableHttpTransport(
     private val client: OkHttpClient,
     private val extraHeaders: Map<String, String> = emptyMap(),
     private val authorizationProvider: (() -> String?)? = null,
+    /** 401 时强制刷新令牌；返回 true 表示已换新令牌，可重试原请求一次。 */
+    private val onUnauthorized: (suspend () -> Boolean)? = null,
     private val json: Json = DEFAULT_JSON
 ) : McpTransport {
 
@@ -71,6 +73,13 @@ class StreamableHttpTransport(
     @Volatile
     private var closed = false
 
+    /**
+     * 在途 HTTP call 集合：close() 必须取消它们。此前 close 只置标记，
+     * 已发出的 tools/call（上限 30 分钟）继续跑完、服务端继续执行，
+     * 停用/删除 server 后工具仍在后台执行且结果无人接收。
+     */
+    private val activeCalls = java.util.concurrent.ConcurrentHashMap.newKeySet<okhttp3.Call>()
+
     override fun needsReconnect(): Boolean = !closed && session.get().expired
 
     /** 会话失效标记：下一次调用前由 McpClient 重新 initialize。 */
@@ -92,7 +101,23 @@ class StreamableHttpTransport(
         }
     }
 
-    override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse =
+    override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse {
+        return try {
+            requestOnce(method, params)
+        } catch (e: McpAuthRequiredException) {
+            // 401 = 服务端在处理前拒绝鉴权，原请求未执行，重试安全。
+            // 强制刷新一次（令牌撤销/时钟偏差时到期刷新不会触发）；
+            // 用户显式配的 Authorization 不归 OAuth 管，不刷新不重试。
+            if (closed || hasExplicitAuth() || onUnauthorized?.invoke() != true) throw e
+            FileLogger.i(TAG, "[$method] 401 后已刷新令牌，重试一次")
+            requestOnce(method, params)
+        }
+    }
+
+    private fun hasExplicitAuth(): Boolean =
+        extraHeaders.keys.any { it.equals("Authorization", ignoreCase = true) }
+
+    private suspend fun requestOnce(method: String, params: JsonObject?): JsonRpcResponse =
         withContext(Dispatchers.IO) {
             if (closed) throw McpException(message = "HTTP 传输已关闭")
             val id = idCounter.incrementAndGet()
@@ -104,6 +129,8 @@ class StreamableHttpTransport(
             val gen = snapshot.generation
             val httpReq = buildRequest(bodyJson, snapshot)
             val call = timedClient(if (method == "tools/call") TOOL_CALL_TIMEOUT_MS else REQUEST_TIMEOUT_MS).newCall(httpReq)
+            activeCalls += call
+            if (closed) call.cancel()
             val handle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
             try {
             call.execute().use { resp ->
@@ -168,43 +195,61 @@ class StreamableHttpTransport(
                 if (job != null && !job.isActive) {
                     throw kotlinx.coroutines.CancellationException("已取消").apply { initCause(e) }
                 }
+                if (closed) throw McpException(message = "HTTP 传输已关闭", cause = e)
                 // 连接层失败后服务端会话多半已失效：标记重连，下次先 initialize。
                 if (method != "initialize") invalidate(gen)
                 throw e
             } finally {
                 handle?.dispose()
+                activeCalls -= call
             }
         }
 
-    override suspend fun notify(method: String, params: JsonObject?) = withContext(Dispatchers.IO) {
+    override suspend fun notify(method: String, params: JsonObject?) {
+        val first = notifyOnce(method, params)
+        if (first == 401 && !closed && !hasExplicitAuth() && onUnauthorized?.invoke() == true) {
+            notifyOnce(method, params)
+        }
+    }
+
+    /** 返回 HTTP 状态码（-1 表示 IO 失败已记录）；通知失败不阻断流程。 */
+    private suspend fun notifyOnce(method: String, params: JsonObject?): Int = withContext(Dispatchers.IO) {
+        if (closed) return@withContext -1
         val payload = JsonRpcNotification(method = method, params = params)
         val bodyJson = json.encodeToString(JsonRpcNotification.serializer(), payload)
         FileLogger.d(TAG, "→ notify [$method]")
         val call = timedClient(NOTIFY_TIMEOUT_MS).newCall(buildRequest(bodyJson, session.get()))
+        activeCalls += call
+        if (closed) call.cancel()
         val handle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
         try {
-        call.execute().use { resp ->
-            // 通知按 spec 服务端通常返回 202 且无 body；非 2xx 仅记日志，不阻断流程。
-            if (!resp.isSuccessful) {
-                val detail = runCatching { readBodyLimited(resp.body, method, 64 * 1024).trim().take(200) }.getOrNull().orEmpty()
-                val suffix = if (detail.isNotEmpty()) " - $detail" else ""
-                FileLogger.w(TAG, "通知 $method 返回 HTTP ${resp.code}$suffix")
+            call.execute().use { resp ->
+                // 通知按 spec 服务端通常返回 202 且无 body；非 2xx 仅记日志，不阻断流程。
+                if (!resp.isSuccessful) {
+                    val detail = runCatching { readBodyLimited(resp.body, method, 64 * 1024).trim().take(200) }.getOrNull().orEmpty()
+                    val suffix = if (detail.isNotEmpty()) " - $detail" else ""
+                    FileLogger.w(TAG, "通知 $method 返回 HTTP ${resp.code}$suffix")
+                }
+                resp.code
             }
-        }
         } catch (e: java.io.IOException) {
             val job = coroutineContext[kotlinx.coroutines.Job]
             if (job != null && !job.isActive) {
                 throw kotlinx.coroutines.CancellationException("已取消").apply { initCause(e) }
             }
+            if (closed) return@withContext -1
             throw e
         } finally {
             handle?.dispose()
+            activeCalls -= call
         }
     }
 
     override fun close() {
         closed = true
         session.updateAndGet { SessionState(generation = it.generation + 1) }
+        // 取消全部在途请求：停用/删除/重连后旧 tools/call 不能继续在服务端执行。
+        activeCalls.forEach { runCatching { it.cancel() } }
     }
 
     private fun timedClient(timeoutMs: Long): OkHttpClient = client.newBuilder()
@@ -235,8 +280,7 @@ class StreamableHttpTransport(
             snapshot.protocolVersion?.takeIf { it.isNotBlank() }
                 ?.let { add("MCP-Protocol-Version", it) }
             // 用户显式配了 Authorization 时优先，不覆盖。
-            val hasExplicitAuth = extraHeaders.keys.any { it.equals("Authorization", ignoreCase = true) }
-            if (!hasExplicitAuth) {
+            if (!hasExplicitAuth()) {
                 authorizationProvider?.invoke()?.takeIf { it.isNotBlank() }?.let { add("Authorization", "Bearer $it") }
             }
             extraHeaders.forEach { (k, v) -> add(k, v) }

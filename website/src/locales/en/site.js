@@ -69,7 +69,7 @@ export default {
     steps: {
       install: {
         title: "Download and install the APK",
-        desc: "Choose the slim <code>armsolo</code> package for a physical device, <code>x86solo</code> for an emulator, or <code>universal</code> for both."
+        desc: "Each release ships only two APKs: <code>arm64</code> for phones, <code>x86_64</code> for x86_64 emulators/tablets. There is no universal package."
       },
       provider: {
         title: "Set up an AI provider",
@@ -81,9 +81,9 @@ export default {
       }
     },
     packageTitle: "Get the latest APK",
-    packageDescription: "Automatically built and published with GitHub Actions. A mirror is also available on the Chinese docs site.",
+    packageDescription: "Automatically built and published with GitHub Actions. Stable releases use a plain version number; previews carry -rc.N and are marked Pre-release.",
     github: "Download from GitHub",
-    mirror: "Docs mirror (Chinese)"
+    mirror: "Docs changelog (Chinese)"
   },
   sponsors: {
     title: "Sponsors & recommendations",

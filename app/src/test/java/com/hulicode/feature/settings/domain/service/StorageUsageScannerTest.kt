@@ -72,6 +72,8 @@ class StorageUsageScannerTest {
         assertEquals(2, StorageUsageScanner.listUpdatePackages(dir).size)
         assertEquals("v1.22.2-rc.103", StorageUsageScanner.parseUpdatePackageVersion("hulicode-v1.22.2-rc.103.apk"))
         assertEquals("v1.22.2-rc.102", StorageUsageScanner.parseUpdatePackageVersion("hulicode-v1.22.2-rc.102-arm64.apk"))
+        assertEquals("v1.22.2", StorageUsageScanner.parseUpdatePackageVersion("hulicode-v1.22.2-x86_64.apk"))
+        assertEquals("v1.22.2-rc.102", StorageUsageScanner.parseUpdatePackageVersion("hulicode-v1.22.2-rc.102-x86_64.apk"))
         // 路径穿越与非 APK 不删
         assertEquals(0L, StorageUsageScanner.deleteUpdatePackageIn(dir, "../outside.apk"))
         assertEquals(0L, StorageUsageScanner.deleteUpdatePackageIn(dir, "notes.txt"))

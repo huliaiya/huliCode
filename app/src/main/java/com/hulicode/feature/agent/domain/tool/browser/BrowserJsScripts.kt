@@ -479,7 +479,9 @@ internal fun backboneScript(maxDepth: Int, maxNodes: Int): String = """
                 var href = el.getAttribute('href');
                 if (href && (role === 'link' || role === 'menuitem' || role === 'tab')) node.url = href;
             }
+            // 密码/隐藏输入框的值绝不进入无障碍树（getBackbone 是只读自动放行）。
             if ((tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
+                && el.type !== 'password' && el.type !== 'hidden'
                 && el.value != null && String(el.value)) node.value = String(el.value).substring(0, 200);
             if (tag === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) node.checked = !!el.checked;
             else if (el.getAttribute('aria-checked')) node.checked = el.getAttribute('aria-checked') === 'true';

@@ -42,7 +42,7 @@ class SessionUseCase @Inject constructor(
 ) {
     fun isSessionDeleted(id: String): Boolean = deletedSessions.isDeleted(id)
 
-    private fun markDeleted(ids: Collection<String>) = deletedSessions.markDeleted(ids)
+    private suspend fun markDeleted(ids: Collection<String>) = deletedSessions.markDeleted(ids)
 
     /** BFS 收集会话家族（含孙会话，防环）：根在首位，后代按层序。 */
     suspend fun collectFamily(rootId: String): List<ChatSession> {
@@ -255,10 +255,20 @@ class SessionUseCase @Inject constructor(
             if (deleteRepo) {
                 for (sessionId in allIds) {
                     val owner = known[sessionId]
+                    val checkpointPaths = runCatching {
+                        checkpointRepository?.getCreatedFilePathsForSession(sessionId)
+                    }.getOrElse {
+                        // 读不到检查点产物清单就当没有产物会漏删文件还清登记：
+                        // 记残留保留登记，删除结果不假报干净。
+                        FileLogger.w(TAG, "读取检查点产物清单失败: $sessionId", it)
+                        null
+                    }
                     val artifactPaths = (artifactStore?.list(sessionId).orEmpty() +
-                        runCatching { checkpointRepository?.getCreatedFilePathsForSession(sessionId) }
-                            .getOrNull().orEmpty()).distinct()
+                        checkpointPaths.orEmpty()).distinct()
                     val residuals = mutableListOf<String>()
+                    if (checkpointRepository != null && checkpointPaths == null) {
+                        residuals += "<checkpoint-artifacts-unreadable:$sessionId>"
+                    }
                     artifactPaths.forEach { path ->
                         // 归属校验：工作区根/祖先/系统目录/专属仓库内文件一律不单独删。
                         // 跳过不等于删除成功：记残留保留登记，不能清登记假报成功。
@@ -324,15 +334,35 @@ class SessionUseCase @Inject constructor(
         }
     }
 
-    /** 删除单个会话的全部行：消息、待办、检查点快照/检查点、会话本身。 */
+    /**
+     * 删除单个会话的全部行：消息、待办、检查点快照/检查点、会话本身。
+     * 子行删除失败绝不吞：此前 todo/checkpoint 失败只记日志照样删会话行
+     * 并报成功，孤儿行永久残留且无从重试。现在全部子行都尝试删，任一
+     * 失败就上抛且保留会话行（墓碑在 catch 里撤销），调用方能看到失败
+     * 并重试；会话行还在，残留子行仍可追溯。
+     */
     private suspend fun deleteSessionRows(sessionId: String) {
-        messageRepository.deleteBySession(sessionId)
-        runCatching { todoRepository?.deleteBySession(sessionId) }
-            .onFailure { FileLogger.w(TAG, "删除会话待办失败: $sessionId", it) }
-        runCatching {
-            checkpointRepository?.deleteFileSnapshotsForSession(sessionId)
-            checkpointRepository?.deleteCheckpointsForSession(sessionId)
-        }.onFailure { FileLogger.w(TAG, "删除会话检查点失败: $sessionId", it) }
+        val failures = mutableListOf<Throwable>()
+        suspend fun attempt(label: String, block: suspend () -> Unit) {
+            try {
+                block()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FileLogger.w(TAG, "删除会话$label 失败: $sessionId", e)
+                failures += e
+            }
+        }
+        attempt("消息") { messageRepository.deleteBySession(sessionId) }
+        attempt("待办") { todoRepository?.deleteBySession(sessionId) }
+        attempt("检查点快照") { checkpointRepository?.deleteFileSnapshotsForSession(sessionId) }
+        attempt("检查点") { checkpointRepository?.deleteCheckpointsForSession(sessionId) }
+        if (failures.isNotEmpty()) {
+            throw IllegalStateException(
+                "删除会话子行失败（会话行保留可重试）: $sessionId",
+                failures.first()
+            )
+        }
         chatSessionRepository.delete(sessionId)
     }
 

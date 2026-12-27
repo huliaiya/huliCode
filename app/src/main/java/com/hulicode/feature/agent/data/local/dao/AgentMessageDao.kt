@@ -121,6 +121,17 @@ interface AgentMessageDao {
         summaryId: String,
         expectedHistory: List<AgentMessageEntity>
     ) {
+        // 孤儿摘要防线：没有被压缩的历史行、摘要行缺失/串会话时拒绝落库，
+        // 否则摘要无归属地留在会话里，回放时冒充一段不存在的历史。
+        check(headIds.isNotEmpty() && headIds.distinct().size == headIds.size) {
+            "Compaction head is empty or duplicated"
+        }
+        check(messages.all { it.sessionId == sessionId }) { "Compaction rows belong to another session" }
+        check(messages.any { it.id == summaryId && it.isContextSummary }) {
+            "Compaction summary row missing"
+        }
+        check(messages.none { it.id in headIds }) { "Compaction summary overlaps head" }
+        check(sessionExists(sessionId)) { "Session missing while committing compaction" }
         check(getCompactionCandidates(sessionId) == expectedHistory) { "History changed while summarizing" }
         for (ids in headIds.chunked(900)) {
             check(markMessagesCompactedByIds(sessionId, ids, summaryId) == ids.size) { "Compaction candidates changed" }
@@ -173,7 +184,49 @@ interface AgentMessageDao {
             // 仅用于迭代至收敛，无循环体。
         }
         restoreUnattributedCompactedWithoutSummary(sessionId)
+        deleteOrphanCompactionMarkers(sessionId)
         resetLastInputTokens(sessionId)
+    }
+
+    /** 存活的压缩标记/摘要行（按时间序），用于标记-摘要配对清理。 */
+    @Query(
+        "SELECT * FROM agent_messages WHERE sessionId = :sessionId " +
+            "AND (isCompactionMarker = 1 OR isContextSummary = 1) AND isCompacted = 0 " +
+            "ORDER BY timestamp ASC, id ASC"
+    )
+    suspend fun getLiveCompactionPairRows(sessionId: String): List<AgentMessageEntity>
+
+    /**
+     * 删除没有配对摘要的孤儿压缩标记：摘要被删/回退掉后标记单独留在
+     * 回放里，模型只看到「已压缩」却没有摘要内容。摘要单独存在（旧版
+     * 无标记）仍携带上下文，不删。标记与摘要按时间序相邻配对。
+     */
+    suspend fun deleteOrphanCompactionMarkers(sessionId: String) {
+        val rows = getLiveCompactionPairRows(sessionId)
+        var i = 0
+        while (i < rows.size) {
+            val row = rows[i]
+            if (row.isCompactionMarker) {
+                val next = rows.getOrNull(i + 1)
+                if (next != null && next.isContextSummary) {
+                    i += 2
+                } else {
+                    deleteMessageRowById(row.id)
+                    i++
+                }
+            } else {
+                i++
+            }
+        }
+    }
+
+    /** 摘要被删后逐层恢复被它吞掉的历史（含旧摘要），再清孤儿标记。 */
+    suspend fun restoreAfterSummaryRemoval(sessionId: String) {
+        while (restoreCompactedByMissingSummary(sessionId) > 0) {
+            // 迭代至收敛：每轮解开一层压缩链。
+        }
+        restoreUnattributedCompactedWithoutSummary(sessionId)
+        deleteOrphanCompactionMarkers(sessionId)
     }
 
     @Query("DELETE FROM agent_messages")
@@ -198,13 +251,49 @@ interface AgentMessageDao {
     suspend fun clearThinkingSnapshots(ids: List<String>)
 
     @Query("DELETE FROM agent_messages WHERE id = :id")
-    suspend fun deleteMessageById(id: String)
+    suspend fun deleteMessageRowById(id: String)
+
+    /**
+     * 删除单条消息并维护压缩链：删的是摘要时连同配对标记一起删并恢复
+     * 被吞历史；删的是标记时连同配对摘要一起删并恢复。此前只删一行，
+     * 被压缩的历史永久隐藏（孤儿压缩行）、标记/摘要成对残缺。
+     */
+    @Transaction
+    suspend fun deleteMessageById(id: String) {
+        val target = getMessageById(id) ?: return
+        if (target.isCompactionMarker || target.isContextSummary) {
+            val rows = getLiveCompactionPairRows(target.sessionId)
+            val index = rows.indexOfFirst { it.id == id }
+            val partner = when {
+                index < 0 -> null
+                target.isCompactionMarker ->
+                    rows.getOrNull(index + 1)?.takeIf { it.isContextSummary }
+                else ->
+                    rows.getOrNull(index - 1)?.takeIf { it.isCompactionMarker }
+            }
+            partner?.let { deleteMessageRowById(it.id) }
+        }
+        deleteMessageRowById(id)
+        restoreAfterSummaryRemoval(target.sessionId)
+    }
 
     @Query("DELETE FROM agent_messages WHERE sessionId = :sessionId AND timestamp >= :cutoffTimestamp")
     suspend fun deleteMessagesFromTimestamp(sessionId: String, cutoffTimestamp: Long)
 
     @Query("DELETE FROM agent_messages WHERE sessionId = :sessionId AND timestamp > :cutoffTimestamp")
-    suspend fun deleteMessagesAfterTimestamp(sessionId: String, cutoffTimestamp: Long)
+    suspend fun deleteMessagesAfterTimestampRow(sessionId: String, cutoffTimestamp: Long)
+
+    /**
+     * 删除某时刻之后的消息（删用户消息连带整轮）：范围内的压缩摘要被
+     * 删后必须恢复被它吞掉的历史并清孤儿标记，与回退路径一致；此前
+     * 直删会让被压缩历史永久隐藏。
+     */
+    @Transaction
+    suspend fun deleteMessagesAfterTimestamp(sessionId: String, cutoffTimestamp: Long) {
+        deleteMessagesAfterTimestampRow(sessionId, cutoffTimestamp)
+        restoreAfterSummaryRemoval(sessionId)
+        resetLastInputTokens(sessionId)
+    }
 
     /**
      * 把残留的「执行中」工具行（content 以占位标记开头）批量收尾为「已中断」。

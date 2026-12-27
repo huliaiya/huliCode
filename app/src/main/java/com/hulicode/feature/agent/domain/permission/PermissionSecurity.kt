@@ -29,7 +29,7 @@ object SensitiveToolArguments {
     fun isImmutable(toolName: String): Boolean = toolName in IMMUTABLE_TOOLS
 
     private val SENSITIVE_KEY = Regex(
-        "(?i)(secret|password|passwd|pwd|passphrase|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?key|access[_-]?key|auth|bearer|jwt|otp|totp|signing|webhook|dsn|connection[_-]?string|client[_-]?id|refresh|mnemonic|seed[_-]?phrase|one[_-]?time[_-]?code|cvv|cvc|ssn|social[_-]?security|iban|card[_-]?number|database[_-]?url|db[_-]?url|redis[_-]?url|amqp[_-]?url|mongodb[_-]?uri|smtp[_-]?pass|encryption[_-]?key|master[_-]?key|salt[_-]?key)"
+        "(?i)(secret|password|passwd|pwd|passphrase|passcode|verification[_-]?code|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?key|access[_-]?key|auth|bearer|jwt|otp|totp|signing|webhook|dsn|connection[_-]?string|client[_-]?id|refresh|mnemonic|seed[_-]?phrase|one[_-]?time[_-]?code|cvv|cvc|ssn|social[_-]?security|iban|card[_-]?number|database[_-]?url|db[_-]?url|redis[_-]?url|amqp[_-]?url|mongodb[_-]?uri|smtp[_-]?pass|encryption[_-]?key|master[_-]?key|salt[_-]?key)"
     )
 
     /** 整表掩码的字段：env/headers 的值任意命名都可能装令牌（如 {"FOO":"sk-..."}、
@@ -55,6 +55,12 @@ object SensitiveToolArguments {
         // JSON 键值对形态："password":"xxx" / 'api_key': 'xxx'（解析失败的配置原文兜底）。
         Regex("(?i)(\"?(?:api[_-]?key|access[_-]?token|secret|password|passwd|token|authorization)\"?\\s*:\\s*\")[^\"]+(\")"),
         Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]{8,}"),
+        // Cookie 头与 webhook URL：路径段本身就是令牌，键名脱敏认不出。
+        Regex("(?i)((?:set-)?cookie\\s*[:=]\\s*)[^\\s\"',}]+(?:;[^\\s\"',}]+)*"),
+        Regex("(?i)(https://hooks\\.slack\\.com/services/)[^\\s\"']+"),
+        Regex("(?i)(https://(?:discord(?:app)?\\.com)/api/webhooks/)[^\\s\"']+"),
+        Regex("(?i)(api\\.telegram\\.org/bot)[0-9]+:[A-Za-z0-9_-]+"),
+        Regex("(?i)((?:x-api-key|private-token|x-auth-token)\\s*[:=]\\s*)[^\\s\"',}]+"),
         Regex("\\bsk-[A-Za-z0-9_-]{8,}\\b"),
         Regex("\\bghp_[A-Za-z0-9]{8,}\\b"),
         Regex("\\bgithub_pat_[A-Za-z0-9_]{8,}\\b"),
@@ -123,6 +129,13 @@ object SensitiveToolArguments {
     ): JsonElement {
         if (SENSITIVE_KEY.containsMatchIn(key)) return JsonPrimitive(MASK)
         if (isMaskAllKey(key)) return maskAllValues(value)
+        // 通用 value/text 字段在特定工具里就是明文凭据：manageCredentials 的 value、
+        // 浏览器 fill 的 value 与 dialog prompt 的 text，此前键名不敏感直接外发。
+        if (key == "value" && toolName in IMMUTABLE_TOOLS) return JsonPrimitive(MASK)
+        if (toolName == "browser" && (key == "value" || key == "text")) {
+            val action = (arguments["action"] as? JsonPrimitive)?.contentOrNull
+            if (action in setOf("fill", "select", "dialog")) return JsonPrimitive(MASK)
+        }
         // appControl set_setting 的 value 是否敏感取决于 key 参数（如 proxy.password）。
         if (toolName == "appControl" && key == "value") {
             val settingKey = (arguments["key"] as? JsonPrimitive)?.contentOrNull.orEmpty()

@@ -82,7 +82,9 @@ class CredentialRequestBridge @Inject constructor(
         val requestId: String,
         val host: String,
         /** 非 null 表示命中已保存凭据、等待用户批准放行（而非填写新凭据）。 */
-        val savedUsername: String? = null
+        val savedUsername: String? = null,
+        /** 自定义端口（null/443 为默认）：保存新凭据时必须落盘，否则下次同端口请求匹配不到。 */
+        val port: Int? = null
     )
 
     /** 队列条目：请求 + 命中的已保存凭据标识（批准时重新取最新值并刷新）。 */
@@ -90,7 +92,9 @@ class CredentialRequestBridge @Inject constructor(
         val request: CredentialRequest,
         val savedHost: String? = null,
         val savedPort: Int? = null,
-        val savedUsername: String? = null
+        val savedUsername: String? = null,
+        /** 未命中填写新凭据时的请求端口，保存时落盘。 */
+        val requestPort: Int? = null
     )
 
     private val _request = MutableStateFlow<CredentialRequest?>(null)
@@ -232,7 +236,7 @@ class CredentialRequestBridge @Inject constructor(
                 return
             }
             // 未批准：入队等用户批准，绝不因容器进程伪造请求就直接交出 token。
-            val request = CredentialRequest(requestId, host, savedUsername = saved.username)
+            val request = CredentialRequest(requestId, host, savedUsername = saved.username, port = port)
             val queued = queueMutex.withLock {
                 when {
                     pending.any { it.request.host == host } -> false
@@ -261,13 +265,13 @@ class CredentialRequestBridge @Inject constructor(
             return
         }
 
-        val request = CredentialRequest(requestId, host)
+        val request = CredentialRequest(requestId, host, port = port)
         val queued = queueMutex.withLock {
             when {
                 pending.any { it.request.host == host } -> false // 同 host 已在等弹窗，不重复刷
                 pending.size >= MAX_PENDING -> false
                 else -> {
-                    pending.addLast(PendingEntry(request))
+                    pending.addLast(PendingEntry(request, requestPort = port))
                     publishQueueHeadLocked()
                     true
                 }
@@ -296,11 +300,26 @@ class CredentialRequestBridge @Inject constructor(
             return
         }
         scope.launch {
+            // 端口以队列条目为准（不信 UI 回传）：自定义端口必须落盘，
+            // 否则保存的凭据按 443 匹配，下次同端口 git 请求又弹填写框，
+            // 还可能与同 host 443 的凭据互相覆盖。
+            val requestPort = queueMutex.withLock {
+                pending.firstOrNull { it.request.requestId == requestId }?.requestPort
+            }
             if (!settle(requestId, response = "username=$username\npassword=$token\n")) return@launch
             runCatching {
                 val h = host.trim().lowercase()
+                val effectivePort = requestPort?.takeIf { it != 443 }
+                val id = if (effectivePort != null) "$h:$effectivePort#${username.trim()}"
+                else "$h#${username.trim()}"
                 credentialRepository.save(
-                    GitCredential(id = "$h#${username.trim()}", host = h, username = username.trim(), token = token)
+                    GitCredential(
+                        id = id,
+                        host = h,
+                        username = username.trim(),
+                        token = token,
+                        port = effectivePort
+                    )
                 )
             }.onFailure { FileLogger.e(TAG, "保存回填凭据失败", it) }
             FileLogger.i(TAG, "已回填凭据 id=$requestId host=$host")

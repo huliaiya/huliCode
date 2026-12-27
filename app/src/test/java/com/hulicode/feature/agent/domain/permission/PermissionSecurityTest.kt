@@ -170,6 +170,35 @@ class PermissionSecurityTest {
     }
 
     @Test
+    fun redact_valueFieldsAndWebhookCookieForms() {
+        val credential = SensitiveToolArguments.redact(
+            "manageCredentials",
+            buildJsonObject {
+                put("action", "add")
+                put("name", "srv")
+                put("value", "plain-secret-value")
+            }
+        )
+        assertFalse(credential.toString().contains("plain-secret-value"))
+        val fill = SensitiveToolArguments.redact(
+            "browser",
+            buildJsonObject {
+                put("action", "fill")
+                put("selector", "#password")
+                put("value", "hunter2")
+            }
+        )
+        assertFalse(fill.toString().contains("hunter2"))
+        val inline = SensitiveToolArguments.redactInlineSecrets(
+            "Cookie: session=abc123456; theme=dark https://hooks.slack.com/services/T000/B000/xyzsecret " +
+                "https://api.telegram.org/bot123456:ABCsecret/sendMessage"
+        )
+        assertFalse(inline.contains("abc123456"))
+        assertFalse(inline.contains("xyzsecret"))
+        assertFalse(inline.contains("ABCsecret"))
+    }
+
+    @Test
     fun permissionFileCommand_cdSymlinkBasename() {
         assertTrue(PermissionFileGuard.commandTouchesPermissionFile("cd link && echo x > permissions.json"))
         assertFalse(PermissionFileGuard.commandTouchesPermissionFile("cat src/permissions.json"))

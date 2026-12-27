@@ -11,6 +11,7 @@ import com.hulicode.feature.agent.domain.mcp.McpServerConfig
 import com.hulicode.feature.agent.domain.mcp.McpServerEntry
 import com.hulicode.feature.agent.domain.mcp.McpServerStatus
 import com.hulicode.feature.agent.domain.mcp.McpToolDescriptor
+import com.hulicode.feature.agent.domain.mcp.McpTrustRequiredException
 import com.hulicode.feature.agent.domain.mcp.auth.McpOAuthCancelledException
 import com.hulicode.feature.settings.presentation.McpAuthUiState
 import com.hulicode.feature.settings.presentation.McpImportUiState
@@ -100,7 +101,8 @@ class McpSettingsStateHolder @Inject constructor(
             if (originalName != null && originalName != config.name) {
                 mcpManager.removeServer(originalName)
             }
-            mcpManager.reloadServer(config.name, userInitiated = true)
+            // 用户亲自在编辑器保存自己填写/审阅的配置 = 显式确认，可记信任。
+            mcpManager.reloadServer(config.name, explicitTrust = true)
         } finally {
             _mcpReloading.value = false
         }
@@ -121,7 +123,7 @@ class McpSettingsStateHolder @Inject constructor(
             _mcpAuthState.value = when {
                 result.isSuccess -> McpAuthUiState(serverName = config.name, success = true)
                 result.exceptionOrNull() is McpOAuthCancelledException -> McpAuthUiState()
-                else -> McpAuthUiState(serverName = config.name, error = result.exceptionOrNull()?.message)
+                else -> McpAuthUiState(serverName = config.name, error = authErrorText(result.exceptionOrNull()))
             }
         }
     }
@@ -183,7 +185,8 @@ class McpSettingsStateHolder @Inject constructor(
             }
             _mcpReloading.value = true
             try {
-                targets.map { it.first }.distinct().forEach { mcpManager.reloadServer(it, userInitiated = true) }
+                targets.map { it.first }.distinct().forEach { mcpManager.reloadServer(it) }
+                notifyIfTrustRequired(targets.map { it.first })
             } finally {
                 _mcpReloading.value = false
             }
@@ -196,7 +199,8 @@ class McpSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             _mcpReloading.value = true
             try {
-                names.distinct().forEach { mcpManager.reloadServer(it, userInitiated = true) }
+                names.distinct().forEach { mcpManager.reloadServer(it) }
+                notifyIfTrustRequired(names)
             } finally {
                 _mcpReloading.value = false
             }
@@ -210,7 +214,9 @@ class McpSettingsStateHolder @Inject constructor(
             if (!saveServers(scope, updated)) return@launch
             _mcpReloading.value = true
             try {
-                mcpManager.reloadServer(name, userInitiated = true)
+                // 启用不等于信任：未信任的项目级条目保持待信任，等用户点开审阅后显式信任。
+                mcpManager.reloadServer(name)
+                if (enabled) notifyIfTrustRequired(listOf(name))
             } finally {
                 _mcpReloading.value = false
             }
@@ -226,7 +232,7 @@ class McpSettingsStateHolder @Inject constructor(
             _mcpAuthState.value = when {
                 result.isSuccess -> McpAuthUiState(serverName = name, success = true)
                 result.exceptionOrNull() is McpOAuthCancelledException -> McpAuthUiState()
-                else -> McpAuthUiState(serverName = name, error = result.exceptionOrNull()?.message)
+                else -> McpAuthUiState(serverName = name, error = authErrorText(result.exceptionOrNull()))
             }
         }
     }
@@ -303,7 +309,9 @@ class McpSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             _mcpReloading.value = true
             try {
-                mcpManager.reloadServer(name, userInitiated = true)
+                // 刷新工具/重连不等于信任：未信任项目级条目不连接。
+                mcpManager.reloadServer(name)
+                notifyIfTrustRequired(listOf(name))
             } finally {
                 _mcpReloading.value = false
             }
@@ -321,6 +329,23 @@ class McpSettingsStateHolder @Inject constructor(
             }
         }
     }
+
+    /** 启用/重连后仍有项目级条目待信任时提示去点开审阅，不静默假装已连接。 */
+    private fun notifyIfTrustRequired(names: Collection<String>) {
+        val untrusted = mcpManager.statuses.value.any {
+            it.name in names && it.state == McpServerStatus.State.UNTRUSTED
+        }
+        if (untrusted) {
+            Toast.makeText(context, R.string.mcp_trust_required_hint, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun authErrorText(error: Throwable?): String? =
+        if (error is McpTrustRequiredException) {
+            context.getString(R.string.mcp_trust_required_hint)
+        } else {
+            error?.message
+        }
 
     fun getMcpServerTools(serverName: String?): List<McpToolDescriptor> {
         if (serverName.isNullOrBlank()) return emptyList()

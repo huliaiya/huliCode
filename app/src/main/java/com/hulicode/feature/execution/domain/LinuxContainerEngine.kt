@@ -768,7 +768,7 @@ class LinuxContainerEngine @Inject constructor(
             argv.addAll(programArgs)
             return ProotInvocation(
                 argv,
-                buildSharedContainerEnv(profile) + profile.env + extraEnv,
+                buildSharedContainerEnv(profile) + safeEnv(profile) + extraEnv,
                 cwd = containerInstaller.rootfsDirFor(profile).absolutePath
             )
         }
@@ -778,7 +778,7 @@ class LinuxContainerEngine @Inject constructor(
         argv.add("exec \"\$0\" \"\$@\"")
         argv.add(program)
         argv.addAll(programArgs)
-        return ProotInvocation(argv, buildContainerEnv(profile) + profile.env + extraEnv)
+        return ProotInvocation(argv, buildContainerEnv(profile) + safeEnv(profile) + extraEnv)
     }
 
     /**
@@ -796,7 +796,7 @@ class LinuxContainerEngine @Inject constructor(
             argv.add(fullCmd)
             return ProotInvocation(
                 argv,
-                buildSharedContainerEnv(profile) + profile.env,
+                buildSharedContainerEnv(profile) + safeEnv(profile),
                 cwd = containerInstaller.rootfsDirFor(profile).absolutePath
             )
         }
@@ -805,7 +805,7 @@ class LinuxContainerEngine @Inject constructor(
         argv.add(defaultShell())
         argv.add("-c")
         argv.add(command)
-        return ProotInvocation(argv, buildContainerEnv(profile) + profile.env)
+        return ProotInvocation(argv, buildContainerEnv(profile) + safeEnv(profile))
     }
 
     private fun effectiveWorkingDir(projectPath: String?, workingDir: String?): String? = when {
@@ -816,6 +816,27 @@ class LinuxContainerEngine @Inject constructor(
 
     private fun shellSingleQuote(value: String): String =
         "'" + value.replace("'", "'\\''") + "'"
+
+    /** App 私有根：profile 绑定/参数不得把这些目录（或其祖先）绑进容器。 */
+    private fun privateRoots(): List<String> = listOfNotNull(
+        context.dataDir?.absolutePath,
+        context.filesDir.absolutePath,
+        context.cacheDir.absolutePath,
+        context.getExternalFilesDir(null)?.absolutePath
+    )
+
+    private fun canonicalizePath(path: String): String =
+        runCatching { java.io.File(path).canonicalPath }.getOrDefault(path)
+
+    /** 启动时净化 profile 绑定：还原落盘的存量恶意绑定、符号链接源在此拦截。 */
+    private fun safeBindings(profile: ContainerProfile): List<String> =
+        ContainerProfileSafety.sanitizeBindings(profile.extraBindings, privateRoots(), ::canonicalizePath)
+
+    private fun safeExtraArgs(profile: ContainerProfile): List<String> =
+        ContainerProfileSafety.sanitizeExtraArgs(profile.extraArgs, privateRoots(), ::canonicalizePath)
+
+    private fun safeEnv(profile: ContainerProfile): Map<String, String> =
+        ContainerProfileSafety.sanitizeEnv(profile.env)
 
     /**
      * 构造实验性 tawcroot 调用的公共前缀 argv（含 `--` 分隔符，不含最终的客户机命令）。
@@ -844,7 +865,7 @@ class LinuxContainerEngine @Inject constructor(
         val hulicodeDir = containerInstaller.hulicodeDir.apply { mkdirs() }
         argv.add("-b")
         argv.add("${hulicodeDir.absolutePath}:/root/.hulicode")
-        for (b in profile.extraBindings) {
+        for (b in safeBindings(profile)) {
             argv.add("-b")
             argv.add(if (':' in b) b else "$b:$b")
         }
@@ -901,11 +922,11 @@ class LinuxContainerEngine @Inject constructor(
 
         // profile 的额外绑定与参数：内置与导入容器默认也在此注入（见 ContainerProfile.DEFAULT_PROOT_ARGS），
         // 与用户手动添加同一条路径，保证参数落在 argv 末尾。
-        for (b in profile.extraBindings) {
+        for (b in safeBindings(profile)) {
             argv.add("-b")
             argv.add(b)
         }
-        argv.addAll(profile.extraArgs)
+        argv.addAll(safeExtraArgs(profile))
 
         return argv
     }

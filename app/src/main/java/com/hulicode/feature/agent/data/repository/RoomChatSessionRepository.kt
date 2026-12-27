@@ -26,11 +26,13 @@ class RoomChatSessionRepository @Inject constructor(
      * 子会话也不落盘（否则成孤儿）。
      */
     override suspend fun upsert(session: ChatSession) {
-        if (deletedSessions.isDeleted(session.id) || deletedSessions.isDeleted(session.parentId)) {
-            FileLogger.w("RoomChatSessionRepository", "拒绝复活已删除会话: ${session.id}")
-            return
+        // 检查墓碑与落库持同一道门：与落墓碑原子互斥，不再 check-then-write 复活。
+        val written = deletedSessions.writeIfAlive(listOf(session.id, session.parentId)) {
+            dao.upsert(session.toEntity())
         }
-        dao.upsert(session.toEntity())
+        if (!written) {
+            FileLogger.w("RoomChatSessionRepository", "拒绝复活已删除会话: ${session.id}")
+        }
     }
 
     override fun getAllStandardSessionsFlow(): Flow<List<ChatSession>> =

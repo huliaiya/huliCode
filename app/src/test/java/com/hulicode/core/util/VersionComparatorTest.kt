@@ -34,6 +34,13 @@ class VersionComparatorTest {
     }
 
     @Test
+    fun parseVersionTag_returnsNullForNonVersionTag() {
+        assertNull(parseVersionTag("nightly"))
+        assertNull(parseVersionTag("release-foo"))
+        assertEquals("1.22.2-rc.112", parseVersionTag("V1.22.2-rc.112"))
+    }
+
+    @Test
     fun parseVersionTag_takesSegmentBeforeSpace() {
         assertEquals("1.7.0", parseVersionTag("1.7.0 extra metadata"))
     }
@@ -108,37 +115,28 @@ class VersionComparatorTest {
         assertEquals(0, compareVersions("1.7", "1.7.0"))
     }
 
-    // ---- isUpToDate ----
-
     @Test
-    fun sameVersion_isUpToDate() {
-        assertTrue(isUpToDate("1.7.0", "1.7.0"))
-        assertTrue(isUpToDate("1.7.0-rc1", "1.7.0-rc1"))
+    fun compareVersions_rcNeverAboveSameCoreRelease() {
+        // 发版竞态防线：rc 序号再大也不大于同号正式版，稳定通道不会被 rc 顶掉
+        assertTrue(compareVersions("1.22.2-rc.112", "1.22.2") < 0)
+        assertTrue(compareVersions("1.22.2-rc.999", "1.22.2") < 0)
+        assertTrue(compareVersions("1.22.2", "1.22.2-rc.112") > 0)
+        // 下一版 rc 仍高于当前正式版
+        assertTrue(compareVersions("1.22.3-rc.1", "1.22.2") > 0)
     }
 
     @Test
-    fun currentIsRc_latestIsRelease_needsUpdate() {
-        assertFalse(isUpToDate("1.7.0", "1.7.0-rc1"))
+    fun compareVersions_rcDottedNumericOrdering() {
+        assertTrue(compareVersions("1.22.2-rc.112", "1.22.2-rc.99") > 0)
+        assertEquals(0, compareVersions("1.22.2-rc112", "1.22.2-rc.112"))
+        assertEquals(0, compareVersions("v1.22.2", "1.22.2"))
     }
 
     @Test
-    fun currentIsDevBuild_latestIsRc_needsUpdate() {
-        assertFalse(isUpToDate("1.7.0-rc1", "1.7.0-dev.2+g04bc2fa"))
-    }
-
-    @Test
-    fun currentIsOlder_needsUpdate() {
-        assertFalse(isUpToDate("1.7.0", "1.6.0"))
-    }
-
-    @Test
-    fun currentIsNewer_isUpToDate() {
-        assertTrue(isUpToDate("1.7.0", "1.8.0-dev"))
-    }
-
-    @Test
-    fun latestEqualsCurrentWithBuildHash_isUpToDate() {
-        // 1.7.0 == 1.7.0+g04bc2fa (build hash stripped)
-        assertTrue(isUpToDate("1.7.0", "1.7.0+g04bc2fa"))
+    fun hasPrereleaseSuffix_detectsRcAndStable() {
+        assertTrue(hasPrereleaseSuffix("1.22.2-rc.112"))
+        assertTrue(hasPrereleaseSuffix("v1.22.2-beta.1"))
+        assertFalse(hasPrereleaseSuffix("1.22.2"))
+        assertFalse(hasPrereleaseSuffix("1.22.2+g04bc2fa"))
     }
 }

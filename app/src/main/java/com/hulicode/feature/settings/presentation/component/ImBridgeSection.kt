@@ -1192,9 +1192,9 @@ private fun MatrixDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             OutlinedTextField(value = hs, onValueChange = { hs = it }, label = { Text("homeserver") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("用户名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("密码") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text("access_token（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text(stringResource(R.string.common_username)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text(stringResource(R.string.im_bridge_matrix_password)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text(stringResource(R.string.im_bridge_matrix_token_optional)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
         },
         confirmButton = { TextButton(onClick = { onSave(hs, user, password, token) }) { Text(stringResource(R.string.im_bridge_save)) } },
@@ -1244,8 +1244,8 @@ private fun WhatsAppDialog(
                 OutlinedTextField(value = version, onValueChange = { version = it }, label = { Text("API Version") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone Number ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text("Access Token") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = tpl, onValueChange = { tpl = it }, label = { Text("模板名称（窗口外必填，可空）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = lang, onValueChange = { lang = it }, label = { Text("模板语言") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = tpl, onValueChange = { tpl = it }, label = { Text(stringResource(R.string.im_bridge_whatsapp_template_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = lang, onValueChange = { lang = it }, label = { Text(stringResource(R.string.im_bridge_whatsapp_template_language)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = { TextButton(onClick = { onSave(version, phone, token, tpl, lang) }) { Text(stringResource(R.string.im_bridge_save)) } },

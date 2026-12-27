@@ -1290,7 +1290,18 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         meta.containerConfig?.let { config ->
             val existingProfiles = containerSettings.customProfilesFlow.first()
                 .associateBy { it.id }
-            config.customProfiles.filter { !it.isBuiltin }.forEach { profile ->
+            // 还原的 profile 不可信：extraBindings/extraArgs 可把 credentials-private
+            // 绑进容器、id 可穿越 rootfs 目录，必须净化后才落盘（非法整条丢弃）。
+            val sanitizedProfiles = config.customProfiles.mapNotNull { profile ->
+                com.hulicode.feature.execution.domain.ContainerProfileSafety
+                    .sanitizeRestoredProfile(profile)
+                    .also {
+                        if (it == null) {
+                            FileLogger.w(TAG, "还原容器 profile 已丢弃（不安全）: id=${profile.id}")
+                        }
+                    }
+            }
+            sanitizedProfiles.forEach { profile ->
                 // 未含密钥导出时 env 值被剥离为空：同 id 保留本地已有 env 值。
                 val existing = existingProfiles[profile.id]
                 val restored = if (existing != null &&
@@ -1308,7 +1319,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
                 runCatching { containerSettings.upsertCustomProfile(restored) }
                     .onFailure { FileLogger.w(TAG, "恢复容器 profile 失败: ${it.message}") }
             }
-            val knownIds = existingProfiles.keys + config.customProfiles.map { it.id } +
+            val knownIds = existingProfiles.keys + sanitizedProfiles.map { it.id } +
                 com.hulicode.feature.execution.domain.ContainerProfile.BUILTIN_ID
             if (config.defaultContainerId in knownIds) {
                 runCatching { containerSettings.setDefaultContainerId(config.defaultContainerId) }
@@ -1452,6 +1463,14 @@ internal suspend fun BackupManagerImpl.restoreWorkspaceEntry(
     val wsName = segments[1]
     if (selectedWorkspaces != null && wsName !in selectedWorkspaces) return RestoreStats()
 
+    // hooks 可执行、gitdir 指针可指向工作区外、凭据文件含明文令牌：
+    // 恶意备份塞入也一律不写（与导出侧排除规则对称）。
+    val relParts = segments[2].split('/').filter { it.isNotEmpty() }
+    if (com.hulicode.feature.backup.domain.BackupSecurity.isGitHooksPath(relParts) ||
+        com.hulicode.feature.backup.domain.BackupSecurity.isGitDirPointerPath(relParts) ||
+        relParts.lastOrNull() == ".git-credentials" || relParts.lastOrNull() == ".netrc"
+    ) return RestoreStats()
+
     val ws = resolveWorkspaceForRestore(wsName, restoreMapping) ?: return RestoreStats()
 
     val wsDir = File(ws.path)
@@ -1466,8 +1485,15 @@ internal suspend fun BackupManagerImpl.restoreWorkspaceEntry(
     val parent = target.parentFile ?: return RestoreStats()
     val tmp = File.createTempFile(".hulicode-restore-", ".tmp", parent)
     try {
-        FileOutputStream(tmp).use { out ->
-            copyCapped(tar, out, BackupSecurity.MAX_TOTAL_BYTES)
+        if (BackupSecurity.isGitConfigPath(relParts)) {
+            // .git/config 净化后落盘：远程 URL 令牌与 hooksPath 等可执行键不进工作区。
+            val bytes = readEntryCapped(tar, 1024L * 1024)
+            val sanitized = BackupSecurity.sanitizeGitConfig(bytes.toString(Charsets.UTF_8))
+            FileOutputStream(tmp).use { out -> out.write(sanitized.toByteArray(Charsets.UTF_8)) }
+        } else {
+            FileOutputStream(tmp).use { out ->
+                copyCapped(tar, out, BackupSecurity.MAX_TOTAL_BYTES)
+            }
         }
         try {
             java.nio.file.Files.move(

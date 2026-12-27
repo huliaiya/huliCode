@@ -119,7 +119,9 @@ class ToolPermissionPolicyEngine @Inject constructor(
         )
 
         const val TASK_TOOL = "task"
-        private val TASK_AUTO_ACTIONS = setOf("read", "list", "send")
+        // send 是向子代理注入新指令（可唤醒已完成子代理继续执行写操作），不是只读：
+        // 此前与 read/list 一起自动放行，等于免确认派活。只放行 read/list。
+        private val TASK_AUTO_ACTIONS = setOf("read", "list")
         private const val TASK_DELETE_ACTION = "del"
 
         /**
@@ -129,8 +131,20 @@ class ToolPermissionPolicyEngine @Inject constructor(
         const val BROWSER_TOOL = "browser"
         private val BROWSER_READ_ONLY_ACTIONS = setOf("getText", "getHtml", "getBackbone", "console", "wait", "listTabs")
 
-        /** 浏览器高危写动作：逐次确认、不可记忆（任意页面执行 JS / 填表 / 处理对话框）。 */
-        private val BROWSER_NEVER_REMEMBER_ACTIONS = setOf("evaluate", "fill", "dialog")
+        /**
+         * 浏览器高危写动作：逐次确认、不可记忆。evaluate 任意 JS、fill 填表、
+         * dialog 处理对话框、click/press/select 可提交表单或触发删除类按钮、
+         * screenshot 可截取已登录页面——记 action 等于长期放行同类操作。
+         */
+        private val BROWSER_NEVER_REMEMBER_ACTIONS =
+            setOf("evaluate", "fill", "dialog", "click", "press", "select", "screenshot")
+
+        /** 终端/远程连接的不可记忆动作：key 可回车执行已输入命令、close 杀进程、
+         *  use/use_local 切换执行环境到远程服务器。 */
+        private val ACTION_NEVER_REMEMBER = mapOf(
+            TERMINAL_TOOL to setOf("key", "close"),
+            "remoteConnection" to setOf("use", "use_local")
+        )
 
         /**
          * 多 action 工具：「始终允许」按 action 分别记忆（pattern=`action:<action>`），
@@ -336,6 +350,28 @@ class ToolPermissionPolicyEngine @Inject constructor(
                     rememberDisabledReason = appContext.getString(R.string.tool_browser_write_remember_disabled_reason)
                 )
             }
+            // navigate/newTab 到本地文件/特殊协议：随后 getText 只读自动放行即可读任意
+            // 文件（file:///root/.ssh/id_rsa），故逐次确认且不可记忆；普通 http(s)
+            // 导航仍可按 action 记忆。
+            if (action == "navigate" || action == "newTab") {
+                val url = (args["url"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                if (isLocalOrSensitiveBrowserUrl(url)) {
+                    return EvalResult(
+                        Verdict.ASK,
+                        rememberablePatterns = emptyList(),
+                        rememberDisabledReason = appContext.getString(R.string.tool_browser_write_remember_disabled_reason)
+                    )
+                }
+            }
+        }
+
+        val actionName = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+        if (actionName != null && actionName in ACTION_NEVER_REMEMBER[toolName].orEmpty()) {
+            return EvalResult(
+                Verdict.ASK,
+                rememberablePatterns = emptyList(),
+                rememberDisabledReason = appContext.getString(R.string.tool_action_remember_disabled_reason)
+            )
         }
 
         val rules = effective.rules.filter { it.toolName == toolName }
@@ -358,6 +394,25 @@ class ToolPermissionPolicyEngine @Inject constructor(
     ): PermissionRulesRepository.EffectiveRules =
         if (project == null) rulesRepo.loadEffectiveRulesForCurrentProject()
         else rulesRepo.loadEffectiveRulesForProject(project)
+
+    /** 浏览器导航目标是否为本地文件/特殊协议/敏感路径（非普通 http(s) 网页）。 */
+    private fun isLocalOrSensitiveBrowserUrl(url: String): Boolean {
+        if (url.isEmpty()) return false
+        val lower = url.lowercase()
+        if (lower.startsWith("http://") || lower.startsWith("https://")) {
+            // http(s) URL 里也可能带本机管理端点，交给普通导航确认即可。
+            return false
+        }
+        // file:/javascript:/data:/intent:/about:/chrome:/blob:/view-source: 等特殊协议，
+        // 以及裸容器路径（/etc/...、~/...、./...、../...）。
+        if (Regex("^[a-z][a-z0-9+.-]*:").containsMatchIn(lower)) return true
+        if (url.startsWith("/") || url.startsWith("~") ||
+            url.startsWith("./") || url.startsWith("../")
+        ) {
+            return true
+        }
+        return BuiltInSafeCommands.isOutsideOrSensitiveArg(url)
+    }
 
     /** 敏感工具的写操作（只读 action 除外）；Shizuku/Root/PhoneControl 无只读形态。 */
     private fun isSensitiveWrite(toolName: String, args: Map<String, JsonElement>): Boolean {
@@ -612,14 +667,28 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val tokens = rawValues.flatMap { it.split(Regex("\\s+")) }
             .map { it.trim('"', '\'', ',', ';') }.filter { it.isNotEmpty() }
         // search 带 --hidden/--no-ignore/-u 会读 .env 等隐藏/忽略文件：
-        // 目标路径本身在工作区内也必须逐次确认。
+        // 目标路径本身在工作区内也必须逐次确认。组合短 flag（-nu）与 --flag=value
+        // 形态同样算；-L/--follow 跟随符号链接可读工作区外文件，一并逐次确认。
         if (toolName == "search" && tokens.any { token ->
                 token in SEARCH_HIDDEN_FLAGS ||
+                    SEARCH_HIDDEN_FLAGS.any { token.startsWith("$it=") } ||
+                    token == "--follow" || token.startsWith("--follow=") ||
                     (token.startsWith("-") && !token.startsWith("--") && token.length > 1 &&
-                        token.drop(1).all { it == 'u' })
+                        token.drop(1).any { it == 'u' || it == 'L' })
             }
         ) {
             return true
+        }
+        // list -a/-A/-f 显示隐藏文件再加 -R 递归：会枚举 .hulicode/.ssh 等目录结构
+        // （含 permissions.json 等敏感文件名），逐次确认。单独 -la 只看当前层不拦。
+        if (toolName == "list") {
+            val shortFlags = tokens.filter {
+                it.startsWith("-") && !it.startsWith("--") && it.length > 1
+            }.flatMap { it.drop(1).toList() }.toSet()
+            val showHidden = shortFlags.any { it == 'a' || it == 'A' || it == 'f' } ||
+                tokens.any { it == "--all" || it == "--almost-all" }
+            val recursive = 'R' in shortFlags || "--recursive" in tokens
+            if (showHidden && recursive) return true
         }
         return tokens.any { token ->
             BuiltInSafeCommands.isOutsideOrSensitiveArg(token) ||
@@ -709,16 +778,29 @@ class ToolPermissionPolicyEngine @Inject constructor(
             }
             if (prog != "find") continue
             val args = seg.drop(1)
-            if ("-delete" !in args) continue
+            // 破坏动作：-delete，或 -exec/-execdir 直接跑 rm/shred
+            // （find . -exec rm -rf {} + 等价全删）。
+            val deleteIndex = args.indexOf("-delete")
+            val execIndex = args.indexOfFirst { it in setOf("-exec", "-execdir", "-ok", "-okdir") }
+            val execRm = execIndex >= 0 &&
+                args.getOrNull(execIndex + 1)?.substringAfterLast('/') in setOf("rm", "shred")
+            if (deleteIndex < 0 && !execRm) continue
+            val actionIndex = listOf(deleteIndex, if (execRm) execIndex else -1)
+                .filter { it >= 0 }.min()
             val targets = args.takeWhile { !it.startsWith("-") && it != "!" && it != "(" }
                 .ifEmpty { listOf(".") }
-            val hasFilter = args.any {
-                it in setOf(
-                    "-name", "-iname", "-path", "-ipath", "-type", "-mtime", "-mmin",
-                    "-size", "-regex", "-iregex", "-newer", "-empty", "-perm", "-user", "-group"
-                )
-            }
-            for (target in targets) {
+            // 过滤条件必须出现在破坏动作之前且表达式无 -o/!/( 分支：
+            // find . -delete -name x 先删后过滤、find . -name x -o -delete 删其余，
+            // 都等价无过滤全删，此前只要出现过滤词就算有过滤被绕过。
+            val beforeAction = args.take(actionIndex)
+            val hasFilter = beforeAction.none { it in setOf("-o", "-or", "!", "(", "-not") } &&
+                beforeAction.any {
+                    it in setOf(
+                        "-name", "-iname", "-path", "-ipath", "-type", "-mtime", "-mmin",
+                        "-size", "-regex", "-iregex", "-newer", "-empty", "-perm", "-user", "-group"
+                    )
+                }
+            for (target in targets.flatMap { BuiltInSafeCommands.expandBraces(it) }) {
                 val resolved = resolveAgainstCwd(target, cwd)
                 val inWorkspace = resolved == "$HOME_DIR/workspace" ||
                     resolved.startsWith("$HOME_DIR/workspace/")
@@ -817,10 +899,29 @@ class ToolPermissionPolicyEngine @Inject constructor(
             val rmInfo = ShellCommandParser.parseRmInfo(seg)
             if (!rmInfo.isRm) continue
             for (rawPath in rmInfo.targetPaths) {
-                catastrophicReasonFor(rawPath, cwd)?.let { return it }
+                // brace 展开任一形态灾难即灾难：rm -rf {/etc,/usr}、/{etc,usr}。
+                for (expanded in BuiltInSafeCommands.expandBraces(rawPath)) {
+                    catastrophicReasonFor(expanded, cwd)?.let { return it }
+                }
+                // 递归删除的动态目标无法静态判定：rm -rf $DIR、${X:-/}、$'\x2f'
+                // 展开后可能是根/系统目录，按灾难删除走提权确认。
+                if (rmInfo.isRecursive && isDynamicDeleteTarget(rawPath)) {
+                    return appContext.getString(R.string.tool_reason_destructive_command, "rm -rf")
+                }
             }
         }
         return null
+    }
+
+    /** 删除目标是否为无法静态判定的动态展开（$HOME 形态除外，已在路径解析中展开）。 */
+    private fun isDynamicDeleteTarget(rawPath: String): Boolean {
+        val raw = rawPath.trim()
+        if (raw.contains("\\x") || raw.contains("\\0") || raw.contains('`')) return true
+        if (!raw.contains('$')) return false
+        val withoutHome = raw
+            .replace("\${HOME}", "")
+            .replace(Regex("\\\$HOME(?![A-Za-z0-9_])"), "")
+        return withoutHome.contains('$')
     }
 
     /** 绑定运行的真实工作区根（SSH 远端路径或本地宿主路径）；用于补齐符号链接别名之外的保护。 */
@@ -864,6 +965,16 @@ class ToolPermissionPolicyEngine @Inject constructor(
             path == HOME_DIR || path == "$HOME_DIR/*" -> appContext.getString(reasonRmHome)
             path in WORKSPACE_ROOT_TARGETS -> appContext.getString(reasonRmWorkspace)
             boundRoot != null && (path == boundRoot || path == "$boundRoot/*") -> appContext.getString(reasonRmWorkspace)
+            // 工作区根的隐藏/全量通配等价删根：rm -rf .*、**、.[!.]* 此前凭
+            // 「工作区子树」豁免放行，会连 .hulicode 一起删掉。
+            path in setOf(
+                "$HOME_DIR/workspace/.*", "$HOME_DIR/workspace/**",
+                "$HOME_DIR/workspace/.[!.]*", "$HOME_DIR/workspace/..?*",
+                "/tmp/.*", "/tmp/**"
+            ) -> appContext.getString(reasonRmWorkspace)
+            // glob 字符类形态：rm -rf /[e]tc、/root/workspac[e] 展开即受保护目录，
+            // 词法上不等于目标路径。任一段 glob 能匹配同位置受保护段即拦截。
+            globMatchesProtectedPath(path) -> appContext.getString(reasonRmSystemDir)
             // 工作区别名子目录（构建产物等）属正常操作，置于系统目录判定之前放行；
             // 绑定真实根不追加子树豁免，避免把根设到 /etc 等受保护目录下绕过原规则。
             path.startsWith("$HOME_DIR/workspace/") || path.startsWith("workspace/") -> null
@@ -872,6 +983,34 @@ class ToolPermissionPolicyEngine @Inject constructor(
             path == "/tmp" || path == "/tmp/*" -> appContext.getString(reasonRmTmp)
             PROTECTED_SYSTEM_DIRS.any { path == it || path.startsWith("$it/") } -> appContext.getString(reasonRmSystemDir)
             else -> null
+        }
+    }
+
+    /** glob 路径的段序列能否逐段匹配某个受保护路径（/etc、/root、/root/workspace、/tmp）。 */
+    private fun globMatchesProtectedPath(path: String): Boolean {
+        if (!path.any { it == '*' || it == '?' || it == '[' }) return false
+        val segments = path.split('/').filter { it.isNotEmpty() }
+        // 字面工作区子树内的通配清理是正常操作（/root/workspace/*.tmp），
+        // 不因 /root 受保护而误拦；删根形态由下方等深匹配与隐藏通配清单覆盖。
+        if (segments.size > 2 && segments[0] == "root" && segments[1] == "workspace") {
+            return false
+        }
+        // 系统目录：目标在其子树内也算（/[e]tc/passwd）；工作区/tmp 只算删根本身
+        // （/root/workspac[e]），其子目录通配清理是正常操作。
+        val systemHit = PROTECTED_SYSTEM_DIRS.any { protectedPath ->
+            val protectedSegments = protectedPath.split('/').filter { it.isNotEmpty() }
+            segments.size >= protectedSegments.size &&
+                protectedSegments.indices.all { i ->
+                    BuiltInSafeCommands.globSegmentMatches(segments[i], protectedSegments[i])
+                }
+        }
+        if (systemHit) return true
+        return setOf("$HOME_DIR/workspace", "/tmp").any { protectedPath ->
+            val protectedSegments = protectedPath.split('/').filter { it.isNotEmpty() }
+            segments.size == protectedSegments.size &&
+                protectedSegments.indices.all { i ->
+                    BuiltInSafeCommands.globSegmentMatches(segments[i], protectedSegments[i])
+                }
         }
     }
 

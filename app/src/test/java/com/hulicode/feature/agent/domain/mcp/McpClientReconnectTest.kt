@@ -140,6 +140,69 @@ class McpClientReconnectTest {
         )
     }
 
+    /** 半握手（initialize 成功、tools/list 失败）后 callTool 必须补完整握手，不能直发 tools/call。 */
+    @Test
+    fun callTool_afterHalfHandshake_rehandshakesFirst() = runTest {
+        var listFailures = 1
+        val transport = object : McpTransport {
+            val methods = mutableListOf<String>()
+            override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse {
+                methods += method
+                if (method == "tools/list" && listFailures > 0) {
+                    listFailures--
+                    throw McpException(message = "list failed")
+                }
+                val result = when (method) {
+                    "tools/list" -> buildJsonObject {
+                        putJsonArray("tools") { addJsonObject { put("name", "echo") } }
+                    }
+                    "tools/call" -> buildJsonObject {
+                        putJsonArray("content") {
+                            addJsonObject { put("type", "text"); put("text", "ok") }
+                        }
+                    }
+                    else -> JsonObject(emptyMap())
+                }
+                return JsonRpcResponse(id = 1, result = result)
+            }
+            override suspend fun notify(method: String, params: JsonObject?) { methods += method }
+            override fun close() {}
+            // 传输层还活着：needsReconnect=false，此前会半握手放行。
+            override fun needsReconnect(): Boolean = false
+        }
+        val client = McpClient("fake", transport)
+        try {
+            client.connect()
+            org.junit.Assert.fail("Expected McpException")
+        } catch (e: McpException) {
+            // expected: tools/list 失败，握手未完成
+        }
+        transport.methods.clear()
+        assertEquals("ok", client.callTool("echo", JsonObject(emptyMap())).text)
+        assertEquals(
+            listOf("initialize", "notifications/initialized", "tools/list", "tools/call"),
+            transport.methods
+        )
+    }
+
+    /** 从未 connect 时 callTool/refreshTools 先完整握手，不直发 tools/call 或 tools/list。 */
+    @Test
+    fun callTool_withoutConnect_handshakesFirst() = runTest {
+        val transport = FakeTransport()
+        val client = McpClient("fake", transport)
+        assertEquals("ok", client.callTool("echo", JsonObject(emptyMap())).text)
+        assertEquals(
+            listOf("initialize", "notifications/initialized", "tools/list", "tools/call"),
+            transport.methods
+        )
+        val transport2 = FakeTransport()
+        McpClient("fake", transport2).refreshTools()
+        assertEquals(
+            listOf("initialize", "notifications/initialized", "tools/list"),
+            transport2.methods
+        )
+    }
+
     /** 工具执行取消必须冒泡为 CancellationException，不能吞成工具错误结果。 */
     @Test
     fun mcpTool_cancellationPropagates() = runTest {

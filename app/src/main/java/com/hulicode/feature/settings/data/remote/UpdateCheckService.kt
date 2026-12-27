@@ -9,6 +9,7 @@ import com.hulicode.core.net.GitHubMirrorLookup
 import com.hulicode.core.net.GitHubRateLimitException
 import com.hulicode.core.net.applyGitHubMirror
 import com.hulicode.core.util.compareVersions
+import com.hulicode.core.util.hasPrereleaseSuffix
 import com.hulicode.core.util.parseVersionTag
 import com.hulicode.feature.settings.data.repository.UpdateChannel
 import com.google.gson.JsonParser
@@ -120,14 +121,26 @@ class UpdateCheckService @Inject constructor(
         currentVersion: String,
         channel: UpdateChannel
     ): UpdateCheckResult {
+        val abiToken = preferredAbiToken(Build.SUPPORTED_ABIS.toList())
         val updates = releases
-            .filter { if (channel == UpdateChannel.STABLE) !it.prerelease else true }
+            // 稳定通道双保险：GitHub prerelease 标记与 tag 后缀任一表明预发布即过滤，
+            // 防发版竞态/误标把 rc 推给稳定通道用户。
+            .filter {
+                if (channel == UpdateChannel.STABLE) {
+                    !it.prerelease && !hasPrereleaseSuffix(it.version)
+                } else {
+                    true
+                }
+            }
             .filter { compareVersions(it.version, currentVersion) > 0 }
+            // 双架构分开发版的窗口期 Release 可能只有另一架构的 APK：
+            // 本机装不了的版本不算更新（等另一架构补齐后再提示），避免弹窗下载必失败。
+            .filter { selectUpdateAsset(it.assets, it.rawTag, abiToken) != null }
             .sortedWith { a, b -> compareVersions(b.version, a.version) }
         return if (updates.isEmpty()) {
             UpdateCheckResult.UpToDate
         } else {
-            val versionUpdates = updates.map { toVersionUpdate(it) }
+            val versionUpdates = updates.map { toVersionUpdate(it, abiToken) }
             val latest = updates.first()
             UpdateCheckResult.NewVersion(
                 UpdateInfo(
@@ -153,7 +166,7 @@ class UpdateCheckService @Inject constructor(
                 version = version,
                 rawTag = tag,
                 notes = obj.get("body")?.let { if (it.isJsonNull) null else it.asString }.orEmpty(),
-                prerelease = obj.get("prerelease")?.asBoolean ?: false,
+                prerelease = (obj.get("prerelease")?.asBoolean ?: false) || hasPrereleaseSuffix(version),
                 assets = parseAssets(obj),
                 publishedAt = obj.get("published_at")?.let { if (it.isJsonNull) null else it.asString }
                     ?.takeIf { it.isNotBlank() }
@@ -204,7 +217,7 @@ class UpdateCheckService @Inject constructor(
                 version = version,
                 rawTag = tag,
                 notes = atomHtmlToText(content),
-                prerelease = PRERELEASE_TAG_REGEX.containsMatchIn(tag),
+                prerelease = hasPrereleaseSuffix(version),
                 assets = synthesizeAtomAssets(tag),
                 publishedAt = publishedAt
             )
@@ -250,7 +263,7 @@ class UpdateCheckService @Inject constructor(
             .trim()
     }
 
-    private fun toVersionUpdate(release: ReleaseInfo): VersionUpdate {
+    private fun toVersionUpdate(release: ReleaseInfo, abiToken: String?): VersionUpdate {
         val notes = release.notes.trim()
         return VersionUpdate(
             tag = release.rawTag,
@@ -261,7 +274,7 @@ class UpdateCheckService @Inject constructor(
             },
             rawNotes = notes,
             publishedAt = release.publishedAt,
-            asset = selectUpdateAsset(release.assets, release.rawTag, preferredAbiToken(Build.SUPPORTED_ABIS.toList()))
+            asset = selectUpdateAsset(release.assets, release.rawTag, abiToken)
         )
     }
 
@@ -314,7 +327,6 @@ class UpdateCheckService @Inject constructor(
         val TAG_ID_REGEX = Regex("Repository/\\d+/([^<\\s]+)")
         val CONTENT_REGEX = Regex("<content[^>]*>(.*?)</content>", RegexOption.DOT_MATCHES_ALL)
         val PUBLISHED_REGEX = Regex("<(?:published|updated)>(.*?)</(?:published|updated)>", RegexOption.DOT_MATCHES_ALL)
-        val PRERELEASE_TAG_REGEX = Regex("-(rc|beta|alpha|dev)([.0-9-]*)?$", RegexOption.IGNORE_CASE)
     }
 }
 

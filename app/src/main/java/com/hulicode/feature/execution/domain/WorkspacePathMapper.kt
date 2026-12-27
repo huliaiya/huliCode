@@ -251,7 +251,12 @@ class WorkspacePathMapper @Inject constructor(
      * 与容器内 shell（proot `-b` bind mount）看到的不一致。
      */
     private fun extraMounts(): List<Pair<String, String>> =
-        currentProfile.extraBindings.mapNotNull { binding ->
+        // 与引擎同一净化：不安全绑定（指向 App 私有目录等）不得经文件工具映射读到宿主私有文件。
+        ContainerProfileSafety.sanitizeBindings(
+            currentProfile.extraBindings,
+            privateRoots = listOfNotNull(containerInstaller.hulicodeDir.parentFile?.absolutePath),
+            canonicalize = { path -> runCatching { File(path).canonicalPath }.getOrDefault(path) }
+        ).mapNotNull { binding ->
             val idx = binding.indexOf(':')
             val src = (if (idx >= 0) binding.substring(0, idx) else binding).trim()
             val dstRaw = if (idx >= 0) binding.substring(idx + 1) else binding

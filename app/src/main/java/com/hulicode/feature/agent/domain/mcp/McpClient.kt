@@ -56,13 +56,23 @@ class McpClient(
     @Volatile
     private var closed = false
 
+    /**
+     * 完整握手（initialize → initialized → tools/list）是否已成功完成。
+     * 半握手（initialize 成功但 initialized/tools/list 失败、或从未 connect）时
+     * 传输层 needsReconnect 可能为 false（HTTP 无状态、stdio 进程还活着），
+     * 此前 callTool 会直接发 tools/call 被服务端拒绝且工具表为空/陈旧；
+     * 现在以本标记为准，未完成一律先补完整握手再放行。
+     */
+    @Volatile
+    private var handshakeComplete = false
+
     /** 工具表变化回调（重连刷新后）：上层据此重注册工具并更新状态显示。 */
     @Volatile
     var onToolsChanged: ((List<McpToolDescriptor>) -> Unit)? = null
 
-    /** 连接状态回调：true=已（重）连通，false=重连失败/连接失效。 */
+    /** 连接状态回调：true=已（重）连通，false=重连失败/连接失效；needsAuth 表示 401 需重新授权。 */
     @Volatile
-    var onConnectionChanged: ((Boolean, String?) -> Unit)? = null
+    var onConnectionChanged: ((Boolean, String?, Boolean) -> Unit)? = null
 
     /**
      * 连接已死（stdio 进程退出 / SSE 断流 / 半开失效）时在下一次调用前重新握手。
@@ -76,15 +86,15 @@ class McpClient(
         if (closed) throw McpException(message = "[$serverName] 客户端已关闭")
         handshakeMutex.withLock {
             if (closed) throw McpException(message = "[$serverName] 客户端已关闭")
-            if (!transport.needsReconnect()) return
-            FileLogger.i(TAG, "[$serverName] 连接已断开，重新握手")
+            if (handshakeComplete && !transport.needsReconnect()) return
+            FileLogger.i(TAG, "[$serverName] 连接未就绪（握手完成=$handshakeComplete），重新握手")
             try {
                 connectLocked()
-                onConnectionChanged?.invoke(true, null)
+                onConnectionChanged?.invoke(true, null, false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onConnectionChanged?.invoke(false, e.message)
+                onConnectionChanged?.invoke(false, e.message, e is McpAuthRequiredException)
                 throw e
             }
         }
@@ -95,10 +105,13 @@ class McpClient(
 
     private suspend fun connectLocked(): Int {
         if (closed) throw McpException(message = "[$serverName] 客户端已关闭")
+        // 任一步失败都保持未完成：下一次调用补完整握手，不半握手放行。
+        handshakeComplete = false
         FileLogger.i(TAG, "[$serverName] 开始连接")
         initialize()
         transport.notify("notifications/initialized")
         val count = refreshToolsLocked()
+        handshakeComplete = true
         FileLogger.i(TAG, "[$serverName] 握手完成，发现 $count 个工具")
         return count
     }
@@ -119,8 +132,15 @@ class McpClient(
         // 返回的 serverInfo / capabilities 暂不使用，只要不报错即视为握手成功。
     }
 
-    /** 重新拉取工具列表（配置变更或手动刷新时调用）；与握手互斥，不与半握手交错。 */
-    suspend fun refreshTools(): Int = handshakeMutex.withLock { refreshToolsLocked() }
+    /**
+     * 重新拉取工具列表（配置变更或手动刷新时调用）；与握手互斥，不与半握手交错。
+     * 握手未完成时不能只发 tools/list（服务端会拒绝），先补完整握手。
+     */
+    suspend fun refreshTools(): Int = handshakeMutex.withLock {
+        if (closed) throw McpException(message = "[$serverName] 客户端已关闭")
+        if (!handshakeComplete || transport.needsReconnect()) connectLocked()
+        else refreshToolsLocked()
+    }
 
     private suspend fun refreshToolsLocked(): Int {
         FileLogger.i(TAG, "[$serverName] 拉取工具列表 tools/list")
@@ -196,9 +216,11 @@ class McpClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // 调用失败且连接已失效：状态显示同步为失败，不再假报已连接。
-            if (transport.needsReconnect()) {
-                onConnectionChanged?.invoke(false, e.message)
+            // 调用失败且连接已失效/需授权：状态显示同步，不再假报已连接。
+            // 401 刷新重试后仍失败说明令牌已失效，状态须落 NEEDS_AUTH 而非 CONNECTED。
+            if (transport.needsReconnect() || e is McpAuthRequiredException) {
+                if (transport.needsReconnect()) handshakeComplete = false
+                onConnectionChanged?.invoke(false, e.message, e is McpAuthRequiredException)
             }
             throw e
         }
@@ -234,6 +256,7 @@ class McpClient(
 
     fun close() {
         closed = true
+        handshakeComplete = false
         transport.close()
     }
 }

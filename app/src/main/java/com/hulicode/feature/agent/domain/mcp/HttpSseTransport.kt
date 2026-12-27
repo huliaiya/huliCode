@@ -42,6 +42,8 @@ class HttpSseTransport(
     private val client: OkHttpClient,
     private val extraHeaders: Map<String, String> = emptyMap(),
     private val authorizationProvider: (() -> String?)? = null,
+    /** 401 时强制刷新令牌；返回 true 表示已换新令牌，可重试一次。 */
+    private val onUnauthorized: (suspend () -> Boolean)? = null,
     private val json: Json = DEFAULT_JSON
 ) : McpTransport {
 
@@ -84,6 +86,8 @@ class HttpSseTransport(
     private val logThrottle = McpLogThrottle()
 
     @Volatile private var eventStreamCall: Call? = null
+    /** 在途 POST call：close() 必须一并取消，不能只断事件流留 POST 继续执行。 */
+    private val activePostCalls = java.util.concurrent.ConcurrentHashMap.newKeySet<Call>()
     @Volatile private var postUrl: String? = null
     @Volatile private var startError: Throwable? = null
     @Volatile private var closed = false
@@ -93,11 +97,32 @@ class HttpSseTransport(
     override fun needsReconnect(): Boolean = !closed && startedOnce && postUrl == null
 
     override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse {
+        return try {
+            requestOnce(method, params)
+        } catch (e: McpAuthRequiredException) {
+            // POST/建流 401 = 处理前拒绝鉴权，原请求未执行，刷新后重试安全。
+            if (closed || hasExplicitAuth() || onUnauthorized?.invoke() != true) throw e
+            FileLogger.i(TAG, "[$method] 401 后已刷新令牌，重试一次")
+            requestOnce(method, params)
+        }
+    }
+
+    private fun hasExplicitAuth(): Boolean =
+        extraHeaders.keys.any { it.equals("Authorization", ignoreCase = true) }
+
+    private suspend fun requestOnce(method: String, params: JsonObject?): JsonRpcResponse {
         val (gen, endpointUrl) = ensureEndpoint()
         val id = idCounter.incrementAndGet()
         val payload = JsonRpcRequest(id = id, method = method, params = params)
         val deferred = CompletableDeferred<JsonRpcResponse>()
         pending[id] = Pending(gen, deferred)
+        // 代次竞态：ensureEndpoint 返回后、登记 pending 前事件流已死时，
+        // failAllPending 已经跑完，本请求会无人收尾等满超时（tools/call 30 分钟）。
+        // 登记后复查代次，失效立即失败，下一次调用重建流+重新握手。
+        if (closed || generation.get() != gen || postUrl == null) {
+            pending.remove(id)
+            throw McpException(message = "SSE 连接已失效，请重试")
+        }
         FileLogger.d(TAG, "→ [$method] id=$id")
 
         try {
@@ -139,6 +164,20 @@ class HttpSseTransport(
         FileLogger.d(TAG, "→ notify [$method]")
         try {
             post(json.encodeToString(JsonRpcNotification.serializer(), payload), ensureEndpoint().second, method)
+        } catch (e: McpAuthRequiredException) {
+            if (!closed && !hasExplicitAuth() && onUnauthorized?.invoke() == true) {
+                runCatching {
+                    post(
+                        json.encodeToString(JsonRpcNotification.serializer(), payload),
+                        ensureEndpoint().second, method
+                    )
+                }.onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    FileLogger.w(TAG, "发送通知 $method 失败: ${it.message}")
+                }
+            } else {
+                FileLogger.w(TAG, "发送通知 $method 失败: ${e.message}")
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -178,6 +217,7 @@ class HttpSseTransport(
         }
         FileLogger.i(TAG, "关闭 SSE 传输")
         runCatching { call?.cancel() }
+        activePostCalls.forEach { runCatching { it.cancel() } }
         failAllPending("SSE 连接已关闭")
         scope.cancel()
     }
@@ -210,7 +250,7 @@ class HttpSseTransport(
         gen to url
     }
 
-    private fun openEventStream(gen: Long, deferred: CompletableDeferred<String>) {
+    private fun openEventStream(gen: Long, deferred: CompletableDeferred<String>, authRetried: Boolean = false) {
         scope.launch {
             var myCall: Call? = null
             try {
@@ -261,6 +301,19 @@ class HttpSseTransport(
                 if (wasCurrent) failAllPending("server 关闭了 SSE 事件流", gen)
             } catch (e: Exception) {
                 if (closed) return@launch
+                // 建流 401：强制刷新一次后同代次重开，不把整次握手打成 NEEDS_AUTH
+                // （令牌撤销/时钟偏差时到期刷新不会触发）。只重试一次防死循环。
+                if (e is McpAuthRequiredException && !authRetried && !hasExplicitAuth() &&
+                    generation.get() == gen &&
+                    runCatching { onUnauthorized?.invoke() == true }
+                        .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else false }
+                ) {
+                    synchronized(stateLock) {
+                        if (eventStreamCall === myCall) eventStreamCall = null
+                    }
+                    openEventStream(gen, deferred, authRetried = true)
+                    return@launch
+                }
                 val wasCurrent = synchronized(stateLock) {
                     if (generation.get() == gen && (eventStreamCall === myCall || eventStreamCall == null)) {
                         generation.incrementAndGet()
@@ -326,6 +379,10 @@ class HttpSseTransport(
             if (logThrottle.tryAcquire() >= 0) {
                 FileLogger.w(TAG, "收到无匹配请求的响应 id=$id")
             }
+        } else if (entry.generation != gen) {
+            // 旧代次事件流的迟到响应不能完成新代次请求（id 虽唯一，
+            // 跨代次完成会把旧会话结果当新会话结果）。
+            entry.deferred.completeExceptionally(McpException(message = "SSE 连接已失效"))
         } else {
             entry.deferred.complete(response)
         }
@@ -340,6 +397,8 @@ class HttpSseTransport(
         val call = client.newBuilder()
             .callTimeout(POST_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
             .build().newCall(request)
+        activePostCalls += call
+        if (closed) call.cancel()
         val handle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
         try {
         call.execute().use { resp ->
@@ -360,14 +419,14 @@ class HttpSseTransport(
             throw e
         } finally {
             handle?.dispose()
+            activePostCalls -= call
         }
     }
 
     private fun buildHeaders(accept: String): Headers = Headers.Builder().apply {
         add("Accept", accept)
         // 用户显式配了 Authorization 时优先，不覆盖。
-        val hasExplicitAuth = extraHeaders.keys.any { it.equals("Authorization", ignoreCase = true) }
-        if (!hasExplicitAuth) {
+        if (!hasExplicitAuth()) {
             authorizationProvider?.invoke()?.takeIf { it.isNotBlank() }?.let { add("Authorization", "Bearer $it") }
         }
         extraHeaders.forEach { (k, v) -> add(k, v) }

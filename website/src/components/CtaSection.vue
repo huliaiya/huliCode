@@ -10,7 +10,7 @@
         </div>
         <div class="cta-section__actions">
           <a
-            href="https://github.com/huliaiya/huliCode/releases/latest"
+            href="https://github.com/huliaiya/huliCode/releases"
             target="_blank"
             rel="noopener noreferrer"
             class="btn btn--lg btn--primary"

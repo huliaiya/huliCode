@@ -489,7 +489,7 @@ class PluginToolServiceTest {
     }
 
     @Test
-    fun execute_alwaysRemembersPatterns() = runTest {
+    fun execute_alwaysDowngradesToOnceWithoutRemembering() = runTest {
         val tool = FakeTool(name = "writeFile", permissionPolicy = ToolPermissionPolicy.ASK)
         val env = env(tools = listOf(tool), eval = ask(listOf("*")))
         val job = async { env.service.execute(pluginId, executeParams("writeFile")) }
@@ -506,8 +506,9 @@ class PluginToolServiceTest {
         runCurrent()
 
         assertEquals("success", job.await().jsonObject["status"]!!.jsonPrimitive.content)
-        coVerify {
-            env.policyEngine.remember("writeFile", listOf("*"), env.project)
+        // 插件自批 always 只降级单次，绝不生成已信任持久规则。
+        coVerify(exactly = 0) {
+            env.policyEngine.remember(any(), any(), env.project)
         }
     }
 
@@ -757,13 +758,9 @@ class PluginToolServiceTest {
     }
 
     @Test
-    fun execute_workspaceChangeDuringRememberDoesNotExecute() = runTest {
+    fun execute_workspaceChangeAfterAlwaysDowngradeDoesNotExecute() = runTest {
         val tool = FakeTool(name = "writeFile", permissionPolicy = ToolPermissionPolicy.ASK)
         val env = env(tools = listOf(tool), eval = ask())
-        val writing = CompletableDeferred<Unit>()
-        coEvery { env.policyEngine.remember("writeFile", any(), env.project) } coAnswers {
-            writing.await()
-        }
         val job = async { errorOf { env.service.execute(pluginId, executeParams("writeFile")) } }
         runCurrent()
         val requestId = env.permissionManager.pendingForSession("plugin:$pluginId")!!.id
@@ -771,8 +768,7 @@ class PluginToolServiceTest {
             put("requestId", requestId)
             put("choice", "always")
         })
-        runCurrent()
-        coVerify(exactly = 1) { env.policyEngine.remember("writeFile", listOf("*"), env.project) }
+        coVerify(exactly = 0) { env.policyEngine.remember(any(), any(), env.project) }
 
         env.workspaces.value = Workspace(name = "other", path = "/root/workspace/other")
         runCurrent()

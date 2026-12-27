@@ -6,13 +6,16 @@ import com.hulicode.feature.agent.domain.session.AgentRunLiveSnapshot
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 
 internal fun bridgePreviewToolArgs(raw: String): String? {
-    val cleaned = raw.replace(Regex("\\s+"), " ").trim()
+    // 工具参数可能含明文凭据（命令里的 token、配置 JSON）：回传 IM 前先脱敏。
+    val cleaned = com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+        .redactInlineSecrets(raw).replace(Regex("\\s+"), " ").trim()
     if (cleaned.isEmpty()) return null
     return if (cleaned.length > 120) cleaned.take(120) + "…" else cleaned
 }
 
 internal fun bridgeToolErrorPreview(raw: String): String? {
-    val cleaned = raw.replace(Regex("\\s+"), " ").trim()
+    val cleaned = com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+        .redactInlineSecrets(raw).replace(Regex("\\s+"), " ").trim()
     if (cleaned.isEmpty()) return null
     return if (cleaned.length > 300) cleaned.take(300) + "…" else cleaned
 }

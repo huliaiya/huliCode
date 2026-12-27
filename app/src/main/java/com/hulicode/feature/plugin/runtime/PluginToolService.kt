@@ -55,6 +55,9 @@ import kotlinx.serialization.json.put
  * 请求只交给插件页面呈现，由使用者选择后通过 [pending] / [resolve] 回传。
  * 插件自己回传审批结果，因此策略引擎的 ASK 不构成对插件的安全边界：Shizuku 这类高危工具
  * 另经 [PluginShizukuRunner.requireGrant] 校验清单声明与使用者授权，未授权不进入策略评估。
+ * 同理插件回传的 `always` 一律降级为单次放行、绝不记忆为已信任规则——宿主无法区分
+ * 「用户在插件页点了始终允许」与「插件代码自批」，持久授权只能由用户在 App 内
+ * （聊天弹窗「始终允许」/权限设置）建立。
  *
  * 会话 id 以 `plugin:<插件 ID>` 为根，插件可加 `:` 后缀区分自己的多个任务；不能使用其它会话，
  * 避免读到或放行聊天页的授权请求。
@@ -199,7 +202,8 @@ class PluginToolService @Inject constructor(
         }
         val choice = when (rawChoice) {
             "once" -> PermissionChoice.ONCE
-            "always" -> PermissionChoice.ALWAYS
+            // always 降级单次：插件自批不得生成已信任的持久规则（见类注释）。
+            "always" -> PermissionChoice.ONCE
             "reject" -> PermissionChoice.REJECT
             else -> throw paramInvalid("unknown approval choice")
         }
@@ -254,10 +258,8 @@ class PluginToolService @Inject constructor(
         when (choice) {
             PermissionChoice.REJECT ->
                 throw PluginHostException("TOOL_USER_REJECTED", "user rejected tool execution: $name")
-            PermissionChoice.ALWAYS -> if (eval.rememberablePatterns.isNotEmpty()) {
-                policyEngine.remember(name, eval.rememberablePatterns, project)
-                guard.check()
-            }
+            // 纵深防御：即便 ALWAYS 从其他入口到达此处也不记忆，持久授权只认 App 内确认。
+            PermissionChoice.ALWAYS -> Unit
             PermissionChoice.ONCE -> Unit
         }
     }

@@ -198,4 +198,33 @@ class FileCredentialRepositoryTest {
         assertEquals(listOf("a.example.com", "b.example.com"), reloaded.map { it.host })
         assertEquals("pw:a@b", reloaded.first { it.host == "a.example.com" }.token)
     }
+
+    @Test
+    fun `meta为真源时派生文件残留的已删除凭据不复活`() = runTest {
+        val repo = FileCredentialRepository(context)
+        repo.save(GitCredential("keep.example.com", "keep.example.com", "alice", "pw1"))
+        repo.save(GitCredential("gone.example.com", "gone.example.com", "bob", "pw2"))
+        repo.delete("gone.example.com")
+        // 模拟删除在 meta 提交后、派生文件重写前进程被杀：派生文件仍有残留行。
+        writePlain("https://bob:pw2@gone.example.com\nhttps://alice:pw1@keep.example.com\n")
+
+        val reloaded = FileCredentialRepository(context).getAll().first()
+        assertEquals(listOf("keep.example.com"), reloaded.map { it.host })
+    }
+
+    @Test
+    fun `同host同账号不同端口是两条凭据不互相覆盖`() = runTest {
+        val repo = FileCredentialRepository(context)
+        repo.save(GitCredential("git.example.com#alice", "git.example.com", "alice", "pw443"))
+        repo.save(
+            GitCredential(
+                "git.example.com:8443#alice", "git.example.com", "alice", "pw8443", port = 8443
+            )
+        )
+
+        val reloaded = FileCredentialRepository(context).getAll().first()
+        assertEquals(2, reloaded.size)
+        assertEquals("pw443", reloaded.first { (it.port ?: 443) == 443 }.token)
+        assertEquals("pw8443", reloaded.first { it.port == 8443 }.token)
+    }
 }

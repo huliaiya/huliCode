@@ -40,6 +40,10 @@ data class McpServerStatus(
     enum class State { CONNECTING, CONNECTED, NEEDS_AUTH, FAILED, DISABLED, UNTRUSTED }
 }
 
+/** 项目级 MCP 未经显式信任确认：启用/重连/授权都不能代替信任确认。 */
+class McpTrustRequiredException(serverName: String) :
+    Exception("Project MCP server '$serverName' is not trusted yet")
+
 // reloadMutex 串行化重连，避免设置页连点导致并发注册/反注册竞态。
 @Singleton
 class McpManager @Inject constructor(
@@ -298,13 +302,15 @@ class McpManager @Inject constructor(
                     endpoint = cfg.url.orEmpty(),
                     client = okHttpClient,
                     extraHeaders = cfg.headers,
-                    authorizationProvider = { oauthManager.cachedToken(cfg.name, cfg.url) }
+                    authorizationProvider = { oauthManager.cachedToken(cfg.name, cfg.url) },
+                    onUnauthorized = { refreshTokenAfter401(cfg) }
                 )
                 else -> StreamableHttpTransport(
                     endpoint = cfg.url.orEmpty(),
                     client = okHttpClient,
                     extraHeaders = cfg.headers,
-                    authorizationProvider = { oauthManager.cachedToken(cfg.name, cfg.url) }
+                    authorizationProvider = { oauthManager.cachedToken(cfg.name, cfg.url) },
+                    onUnauthorized = { refreshTokenAfter401(cfg) }
                 )
             }
             closeTransport = transport
@@ -325,12 +331,14 @@ class McpManager @Inject constructor(
                     }
                 }
             }
-            client.onConnectionChanged = { connected, error ->
+            client.onConnectionChanged = { connected, error, needsAuth ->
                 synchronized(activeClients) {
                     if (activeClients[cfg.name] === client) {
                         if (connected) {
                             val count = registeredToolsByServer[cfg.name]?.size ?: 0
                             updateStatus(cfg.name, McpServerStatus.State.CONNECTED, toolCount = count)
+                        } else if (needsAuth) {
+                            updateStatus(cfg.name, McpServerStatus.State.NEEDS_AUTH, error = error)
                         } else {
                             updateStatus(cfg.name, McpServerStatus.State.FAILED, error = error)
                         }
@@ -374,13 +382,16 @@ class McpManager @Inject constructor(
      * 配置中不存在该 name 时静默返回。
      */
     /**
-     * [userInitiated] 为 true 表示用户在设置页亲自保存/启用/重连该 server，
-     * 即对当前项目级配置的明确确认，记为已信任；AI 工具改配置等自动路径传 false，
-     * 未信任的项目级 server 只落 UNTRUSTED 状态、不连接。
+     * [explicitTrust] 只允许两条显式确认路径传 true：用户在信任弹窗点
+     * 「信任并连接」，或用户亲自在编辑器保存自己填写的配置。启用开关、
+     * 批量启用、重连、刷新工具、OAuth 授权都不构成对项目级配置的审阅，
+     * 一律传 false：未信任的项目级 server 只落 UNTRUSTED 状态、不连接，
+     * 等用户点开条目审阅命令/端点后显式信任（此前启用/重连即隐式信任，
+     * 仓库塞一条 enabled=false 的恶意配置，用户批量启用就会直接执行）。
      */
-    suspend fun reloadServer(name: String, userInitiated: Boolean = false) = reloadMutex.withLock {
+    suspend fun reloadServer(name: String, explicitTrust: Boolean = false) = reloadMutex.withLock {
         var server = effectiveServers().firstOrNull { it.name == name } ?: return@withLock
-        if (userInitiated && server.cfg.enabled && server.scope == McpScope.PROJECT && !server.trusted) {
+        if (explicitTrust && server.scope == McpScope.PROJECT && !server.trusted) {
             configRepository.trustProjectServers(workspaceRepository.currentPath(), listOf(server.cfg))
             server = server.copy(trusted = true)
         }
@@ -398,7 +409,7 @@ class McpManager @Inject constructor(
     }
 
     /** 用户在设置页审阅后信任某个项目级 server 并立即连接。 */
-    suspend fun trustProjectServer(name: String) = reloadServer(name, userInitiated = true)
+    suspend fun trustProjectServer(name: String) = reloadServer(name, explicitTrust = true)
 
     /** 用户亲自导入到项目级的 server 批量记为已信任（不连带信任仓库原有的其它条目）。 */
     suspend fun trustProjectServers(names: Collection<String>) {
@@ -457,6 +468,17 @@ class McpManager @Inject constructor(
             }
             if (exists) reloadServer(name) else removeServer(name)
         }
+    }
+
+    /**
+     * HTTP 401 后强制刷新一次令牌（服务端撤销/时钟偏差时本地过期时间
+     * 还没到，prepare 的到期刷新不会触发，旧令牌会一直 401）。与
+     * prepare/authorize/logout 同锁；刷新成功且令牌确实变化才返回 true，
+     * 传输层据此把原请求重试一次，仍 401 则落 NEEDS_AUTH 等用户重新授权。
+     */
+    private suspend fun refreshTokenAfter401(cfg: McpServerConfig): Boolean {
+        if (cfg.auth == null) return false
+        return oauthMutex(cfg.name).withLock { oauthManager.refreshAfterUnauthorized(cfg) }
     }
 
     private suspend fun reconnectOne(cfg: McpServerConfig) {

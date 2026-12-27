@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vitepress dev --host 0.0.0.0",
     "build": "node scripts/fetch-latest-release.mjs && vitepress build && node scripts/export-ai-docs.mjs",
-    "preview": "vitepress preview --host 0.0.0.0"
+    "preview": "vitepress preview --host 0.0.0.0",
+    "test": "node --test scripts/*.test.mjs"
   },
   "devDependencies": {
     "vitepress": "1.6.4"

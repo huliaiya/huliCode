@@ -180,7 +180,7 @@ try {
 }
 ```
 
-按钮调用 `hulicode.tools.resolve(approval.id, choice)` 回传 `once` / `always` / `reject`；只有 `rememberablePatterns` 非空时才展示「始终允许」。审批字段、失效条件与错误码见[工具目录与代执行](/advanced/plugin/tools-runtime#工具目录与代执行)。
+按钮调用 `hulicode.tools.resolve(approval.id, choice)` 回传 `once` / `reject`；插件回传的 `always` 会被降级为单次放行，不应展示「始终允许」。审批字段、失效条件与错误码见[工具目录与代执行](/advanced/plugin/tools-runtime#工具目录与代执行)。
 
 ## 图片输入与输出
 

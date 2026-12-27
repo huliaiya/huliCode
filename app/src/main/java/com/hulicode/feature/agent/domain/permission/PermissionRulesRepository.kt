@@ -397,7 +397,11 @@ class PermissionRulesRepository @Inject constructor(
     /** 调用方须持有 [mutex]。只追加信任指定条目（「始终允许」批准的那条），不信任整项目。 */
     private suspend fun markRulesTrusted(file: File, currentRules: List<PermissionRule>, added: List<PermissionRule>) {
         val existing = trustedAllowRules(file, currentRules).map { it.toCompact() }
-        val compacts = (existing + added.map { it.toCompact() }).distinct().sorted()
+        // 信任记录只存 compact 字符串、不含方向：DENY 条目绝不能进信任集，
+        // 否则文件里同名条目日后被改成 ALLOW 时会凭旧记录直接生效。
+        val compacts = (existing + added
+            .filter { it.decision == PermissionDecision.ALLOW }
+            .map { it.toCompact() }).distinct().sorted()
         writeTrustRecord(file, compacts)
     }
 
@@ -509,7 +513,12 @@ class PermissionRulesRepository @Inject constructor(
             PermissionScope.GLOBAL -> editGlobal { if (rule !in it) it.add(rule) }
             PermissionScope.PROJECT -> {
                 val workspacePath = workspaceRepository.currentPath()
-                editProject(workspacePath) { if (rule !in it) it.add(rule) }
+                // 「始终允许」/设置页显式新增的这一条必须同时记为已信任，否则规则虽写进
+                // 项目文件、评估时却因未信任被剔除，下次仍弹窗（始终允许失效）。
+                // 只信任这一条，文件里预置的其他 ALLOW 仍未信任。
+                editProject(workspacePath, trustAdded = listOf(rule)) {
+                    if (rule !in it) it.add(rule)
+                }
             }
         }
         FileLogger.i(TAG, "记忆授权规则[$scope]: ${rule.toolName} ${rule.pattern}")
@@ -553,7 +562,11 @@ class PermissionRulesRepository @Inject constructor(
         }
     }
 
-    private suspend fun editProject(workspacePath: String, mutate: (MutableList<PermissionRule>) -> Unit) {
+    private suspend fun editProject(
+        workspacePath: String,
+        trustAdded: List<PermissionRule> = emptyList(),
+        mutate: (MutableList<PermissionRule>) -> Unit
+    ) {
         mutex.withLock {
             val state = getProjectState(workspacePath)
             val file = projectFileForPath(workspacePath)
@@ -570,7 +583,12 @@ class PermissionRulesRepository @Inject constructor(
             projectLoadFailed[resolved.absolutePath] = false
             // 设置页增删/提升只保留仍存在的已信任条目：删除一条规则不能连带
             // 信任文件里其余未审阅的 ALLOW；整项目信任须走 trustCurrentProject 显式确认。
-            pruneTrustRecord(resolved, list)
+            // 例外是本次显式新增的条目（「始终允许」批准的那条）：只追加信任它本身。
+            if (trustAdded.isEmpty()) {
+                pruneTrustRecord(resolved, list)
+            } else {
+                markRulesTrusted(resolved, list, trustAdded.filter { it in list })
+            }
         }
     }
 }

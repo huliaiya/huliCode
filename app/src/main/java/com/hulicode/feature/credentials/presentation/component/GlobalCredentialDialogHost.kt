@@ -31,7 +31,13 @@ fun GlobalCredentialDialogHost(
                 onDismissRequest = { bridge.cancel(req.requestId) },
                 title = { Text(stringResource(R.string.git_credential_approve_title)) },
                 text = {
-                    Text(stringResource(R.string.git_credential_approve_body, req.host, savedUsername))
+                    Text(
+                        stringResource(
+                            R.string.git_credential_approve_body,
+                            if (req.port != null && req.port != 443) "${req.host}:${req.port}" else req.host,
+                            savedUsername
+                        )
+                    )
                 },
                 confirmButton = {
                     TextButton(onClick = { bridge.approve(req.requestId) }) {
@@ -46,7 +52,7 @@ fun GlobalCredentialDialogHost(
             )
         } else {
             CredentialPromptDialog(
-                host = req.host,
+                host = if (req.port != null && req.port != 443) "${req.host}:${req.port}" else req.host,
                 onConfirm = { username, token ->
                     bridge.respond(req.requestId, req.host, username, token)
                 },

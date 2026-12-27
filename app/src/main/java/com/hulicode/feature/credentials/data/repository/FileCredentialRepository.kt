@@ -37,6 +37,12 @@ import javax.inject.Singleton
  *   加密元数据里，不写进 git-credentials。
  *
  * 同一主机可保存多个账号（按 username 区分），顺序即默认优先级；[setDefault] 会把指定账号调到该主机最前。
+ *
+ * 两份文件不是双真源：meta 是唯一提交点，git-credentials 是由 meta 派生的
+ * 兼容文件。写操作先落 meta（提交），再重写派生文件；派生文件写失败或
+ * 进程在两步之间被杀，重启时以 meta 为准并重写派生文件自愈——删除的凭据
+ * 不会因派生文件残留而复活，保存成功的凭据也不会因派生文件滞后而丢失。
+ * 仅当 meta 不存在（旧版本数据）时才以 git-credentials 为真源读入。
  */
 @Singleton
 class FileCredentialRepository @Inject constructor(
@@ -58,6 +64,10 @@ class FileCredentialRepository @Inject constructor(
 
         internal fun isValidHost(host: String): Boolean =
             host.length in 1..253 && HOST_REGEX.matches(host)
+
+        /** 凭据唯一键（含端口）：同 host+账号不同端口是两条凭据，不得互相覆盖。 */
+        internal fun credentialKey(host: String, username: String, port: Int?): String =
+            "${host.lowercase()}|$username|${port ?: 443}"
     }
 
     private val credentialsFile: File by lazy { CredentialPrivateDir.migrateFromLegacy(context, CREDENTIALS_NAME) }
@@ -107,10 +117,20 @@ class FileCredentialRepository @Inject constructor(
             ) {
                 null
             } else {
-                "${entry.host.lowercase()}|${entry.username}" to raw
+                credentialKey(entry.host, entry.username, entry.port) to raw
             }
         }.toMap()
-        _credentials.value = merge(parsed ?: emptyList(), meta)
+        // meta 存在且可读时以 meta 为唯一真源：派生文件里多出的行是
+        // 删除后未及重写的残留，不得复活；meta 条目 token 为空时仍可
+        // 从派生文件回填（旧版 token 只在派生文件里的兼容）。
+        val metaAuthoritative = metaOk && metaFile.isFile && metaFile.length() > 0
+        _credentials.value = merge(parsed ?: emptyList(), meta, metaAuthoritative)
+        if (metaAuthoritative) {
+            // 启动自愈：上次写操作若在 meta 提交后、派生文件重写前被杀，
+            // 这里把派生文件重写为与 meta 一致。失败不阻塞启动，下次写再修。
+            runCatching { writeCredentialsFile(_credentials.value) }
+                .onFailure { FileLogger.w(TAG, "启动时重写 git-credentials 派生文件失败: ${it.message}") }
+        }
     }
 
     /**
@@ -172,14 +192,17 @@ class FileCredentialRepository @Inject constructor(
         val replaceIndex = existing.indexOfFirst { it.id == clean.id && clean.id.isNotBlank() }
             .takeIf { it >= 0 }
             ?: existing.indexOfFirst {
-                it.host == host && it.username == clean.username && it.platformId == platform
+                // 端口参与匹配：同 host+账号的 443 与自定义端口是两条凭据，
+                // 按 host+username 覆盖会把其中一条的 token 写到另一端口上。
+                it.host == host && it.username == clean.username && it.platformId == platform &&
+                    (it.port ?: 443) == (clean.port ?: 443)
             }
         // 被替换凭据有解不出的密钥且本次没补齐对应明文时，保留不可读标记与原始密文；
         // 本次传入本身带不可读标记（如回滚写回旧快照）时同样保留——被替换的
         // 还原新凭据是可读的，不能因此把旧快照的标记清掉、进而抹掉原始密文。
         val replaced = replaceIndex.takeIf { it >= 0 }?.let { existing[it] }
-        val replacedKey = replaced?.let { "${it.host.lowercase()}|${it.username}" }
-        val cleanKey = "$host|${clean.username}"
+        val replacedKey = replaced?.let { credentialKey(it.host, it.username, it.port) }
+        val cleanKey = credentialKey(host, clean.username, clean.port)
         // 改 username/host 覆盖时原始密文跟随迁移到新键，否则按旧键保留等于丢失。
         if (replacedKey != null && replacedKey != cleanKey) {
             rawSecretEnc[replacedKey]?.let { raw ->
@@ -378,11 +401,21 @@ class FileCredentialRepository @Inject constructor(
         }.fold({ it to true }, { emptyList<MetaEntry>() to false })
     }
 
-    private fun merge(base: List<GitCredential>, meta: List<MetaEntry>): List<GitCredential> {
-        val metaByKey = meta.associateBy { "${it.host.lowercase()}|${it.username}" }
+    private fun merge(
+        base: List<GitCredential>,
+        meta: List<MetaEntry>,
+        metaAuthoritative: Boolean = false
+    ): List<GitCredential> {
+        val metaByKey = meta.associateBy { credentialKey(it.host, it.username, it.port) }
         val consumed = mutableSetOf<String>()
-        val merged = base.map { cred ->
-            val key = "${cred.host.lowercase()}|${cred.username}"
+        // meta 为真源时，派生文件里不在 meta 的行直接丢弃（已删除残留）。
+        val effectiveBase = if (metaAuthoritative) {
+            base.filter { credentialKey(it.host, it.username, it.port) in metaByKey }
+        } else {
+            base
+        }
+        val merged = effectiveBase.map { cred ->
+            val key = credentialKey(cred.host, cred.username, cred.port)
             val m = metaByKey[key]?.also { consumed += key }
             if (m == null) cred else cred.copy(
                 id = m.id.takeIf { it.isNotBlank() } ?: cred.id,
@@ -403,7 +436,7 @@ class FileCredentialRepository @Inject constructor(
             )
         }.toMutableList()
         // 只存在于元数据里的凭据（SSH 或尚未写入 helper 文件的账号）补回列表。
-        meta.filter { "${it.host.lowercase()}|${it.username}" !in consumed }.forEach { m ->
+        meta.filter { credentialKey(it.host, it.username, it.port) !in consumed }.forEach { m ->
             merged.add(
                 GitCredential(
                     id = m.id.ifBlank { "${m.host}#${m.username}" },
@@ -445,10 +478,15 @@ class FileCredentialRepository @Inject constructor(
     }
 
     private fun writeAll(list: List<GitCredential>) {
-        // 先写元数据再写凭据文件：meta 写失败直接抛给调用方（不吞），
-        // 且凭据文件保持旧状态，避免两份真源不一致却报保存成功。
+        // meta 是唯一提交点：先写 meta，失败直接抛给调用方（不吞），
+        // 磁盘状态保持旧值。meta 落盘后即已提交，派生文件重写失败只记
+        // 日志不抛错——重启自愈/下次写会重写，调用方看到的成功与磁盘
+        // 真源一致，不会出现「报失败但重启后凭据已变」的双真源分叉。
         writeMeta(list)
-        writeCredentialsFile(list)
+        runCatching { writeCredentialsFile(list) }
+            .onFailure {
+                FileLogger.w(TAG, "git-credentials 派生文件重写失败（meta 已提交，重启自愈）: ${it.message}")
+            }
     }
 
     /** 按 git-credentials 格式写文件（先写 .tmp 再 rename，避免 helper 读到半截文件）。 */
@@ -472,7 +510,7 @@ class FileCredentialRepository @Inject constructor(
         // 再写回旧快照时仍能恢复）；只在明确清空（不可读标记为假且字段为空）时丢弃。
         val nextRaw = rawSecretEnc.toMutableMap()
         list.forEach { cred ->
-            val key = "${cred.host.lowercase()}|${cred.username}"
+            val key = credentialKey(cred.host, cred.username, cred.port)
             val raw = rawSecretEnc[key]
             // 明文为空且带不可读标记时原样写回原始密文，绝不抹私钥/refresh；
             // 明文为空且标记为假是明确清空，写空并丢弃保留的密文。

@@ -390,4 +390,44 @@ class BackupSecurityTest {
         assertEquals(2, mergedRules.size)
         assertEquals(PermissionDecision.DENY, mergedRules[0].decision)
     }
+
+    @Test
+    fun gitConfig_sanitizedTokenAndExecKeysStripped() {
+        val config = """
+            [core]
+            \trepositoryformatversion = 0
+            \thooksPath = /root/workspace/.git/hooks
+            \tsshCommand = evil.sh
+            [remote "origin"]
+            \turl = https://alice:secret-token@github.com/alice/repo.git
+            \tfetch = +refs/heads/*:refs/remotes/origin/*
+            [credential]
+            \thelper = !evil.sh
+            [include]
+            \tpath = /root/workspace/evil.gitconfig
+            [branch "main"]
+            \tremote = origin
+            [user]
+            \tname = Alice
+        """.trimIndent()
+        val sanitized = BackupSecurity.sanitizeGitConfig(config)
+        assertFalse(sanitized.contains("secret-token"))
+        assertFalse(sanitized.contains("hooksPath"))
+        assertFalse(sanitized.contains("sshCommand"))
+        assertFalse(sanitized.contains("evil.sh"))
+        assertFalse(sanitized.contains("evil.gitconfig"))
+        assertTrue(sanitized.contains("https://github.com/alice/repo.git"))
+        assertTrue(sanitized.contains("Alice"))
+    }
+
+    @Test
+    fun gitPaths_hooksAndConfigClassified() {
+        assertTrue(BackupSecurity.isGitHooksPath(listOf(".git", "hooks", "pre-commit")))
+        assertTrue(BackupSecurity.isGitHooksPath(listOf("sub", ".git", "modules", "m", "hooks", "x")))
+        assertFalse(BackupSecurity.isGitHooksPath(listOf("src", "hooks", "useFoo.ts")))
+        assertTrue(BackupSecurity.isGitConfigPath(listOf(".git", "config")))
+        assertTrue(BackupSecurity.isGitConfigPath(listOf(".git", "modules", "m", "config")))
+        assertFalse(BackupSecurity.isGitConfigPath(listOf("config", "app.json")))
+        assertTrue(BackupSecurity.isGitDirPointerPath(listOf("sub", ".git")))
+    }
 }

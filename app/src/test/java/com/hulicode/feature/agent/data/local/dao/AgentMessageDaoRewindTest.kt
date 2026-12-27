@@ -246,6 +246,68 @@ class AgentMessageDaoRewindTest {
         coVerify(exactly = 1) { sink.publishTransientInstruction(any(), SUMMARY) }
     }
 
+    @Test
+    fun deleteSummaryRestoresCompactedHistoryAndRemovesMarker() = runTest {
+        dao.insertAll(
+            listOf(
+                message("old", 100, compacted = true, summaryId = "summary"),
+                message("marker", 200, marker = true),
+                message("summary", 201, role = "ASSISTANT", summary = true),
+                message("kept", 300)
+            )
+        )
+        dao.deleteMessageById("summary")
+        val byId = dao.getMessagesBySessionOnce(SESSION).associateBy { it.id }
+        // 摘要+标记成对删除，被吞历史恢复，不留孤儿标记/孤儿压缩行。
+        assertEquals(setOf("old", "kept"), byId.keys)
+        assertFalse(byId.getValue("old").isCompacted)
+        assertNull(byId.getValue("old").compactedBySummaryId)
+    }
+
+    @Test
+    fun deleteAfterTimestampRemovingSummaryRestoresHistory() = runTest {
+        dao.insertAll(
+            listOf(
+                message("old", 100, compacted = true, summaryId = "summary"),
+                message("user", 150),
+                message("marker", 200, marker = true),
+                message("summary", 201, role = "ASSISTANT", summary = true)
+            )
+        )
+        // 删用户消息连带整轮（含摘要）：被压缩历史必须恢复。
+        dao.deleteMessagesAfterTimestamp(SESSION, 150)
+        dao.deleteMessageById("user")
+        val byId = dao.getMessagesBySessionOnce(SESSION).associateBy { it.id }
+        assertEquals(setOf("old"), byId.keys)
+        assertFalse(byId.getValue("old").isCompacted)
+    }
+
+    @Test
+    fun commitCompactionWithoutHeadOrSummaryIsRejected() = runTest {
+        db.chatSessionDao().upsert(
+            ChatSessionEntity(id = SESSION, title = "Session", createdAt = 1, updatedAt = 300)
+        )
+        val old = message("old", 100)
+        dao.insert(old)
+        val summary = message("summary", 201, role = "ASSISTANT", summary = true)
+        // 空 head：摘要无归属（孤儿摘要），拒绝落库。
+        try {
+            dao.commitCompaction(SESSION, emptyList(), listOf(summary), "summary", listOf(old))
+            org.junit.Assert.fail("Expected IllegalStateException")
+        } catch (e: IllegalStateException) {
+            // expected
+        }
+        // 摘要行缺失同样拒绝，历史不被标记压缩。
+        try {
+            dao.commitCompaction(SESSION, listOf("old"), emptyList(), "summary", listOf(old))
+            org.junit.Assert.fail("Expected IllegalStateException")
+        } catch (e: IllegalStateException) {
+            // expected
+        }
+        assertFalse(dao.getMessageById("old")!!.isCompacted)
+        assertNull(dao.getMessageById("summary"))
+    }
+
     private suspend fun seedCompactionHistory(): List<AgentMessageEntity> {
         db.chatSessionDao().upsert(
             ChatSessionEntity(id = SESSION, title = "Session", createdAt = 1, updatedAt = 300, lastInputTokens = LAST_INPUT_TOKENS)

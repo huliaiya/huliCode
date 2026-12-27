@@ -194,8 +194,21 @@ class AgentLiveNotificationManager @Inject constructor(
         val attachExtras = shouldAttachIslandExtras(superIslandEnabled, brand)
         if (islandShowing && !attachExtras && brand == SuperIslandBrand.VIVO) {
             // 关超级岛但实时通知还开着：先发 vivo 结束操作收胶囊，再发普通通知替换，
-            // 否则只去掉 extras 胶囊可能残留到系统超时。
+            // 否则只去掉 extras 胶囊可能残留到系统超时。结束操作同样受 10 秒
+            // 更新上限约束：间隔内发会被系统丢弃、胶囊残留，故等满间隔再
+            // trailing 重渲染（期间岛保持显示，与系统约束一致）。
+            val delayMs = vivoUpdateDelayMs(lastVivoSentAtMs, System.currentTimeMillis())
+            if (delayMs > 0) {
+                vivoTrailingJob?.cancel()
+                vivoTrailingJob = scope.launch {
+                    delay(delayMs)
+                    render()
+                }
+                return@withLock
+            }
             notifyEnding(manager, brand)
+            lastVivoSentAtMs = System.currentTimeMillis()
+            vivoCreatedAtMs = 0L
         }
         // 多会话时等待审批的会话优先上岛并作为点击目标，不能被先开始的思考会话盖住。
         val first = running.minByOrNull { islandKindPriority(it.kind) } ?: running.first()
@@ -220,8 +233,10 @@ class AgentLiveNotificationManager @Inject constructor(
             return@withLock
         }
         // vivo 每 10 秒最多更新一次、超限直接丢弃：间隔内合并，trailing 发最新状态，
-        // 保证等待审批等关键状态最终送达而不是被丢。首次创建不受限。
-        if (brand == SuperIslandBrand.VIVO && attachExtras && islandShowing && !force) {
+        // 保证等待审批等关键状态最终送达而不是被丢。从未发送过（lastVivoSentAtMs=0）
+        // 不受限；结束操作刚发完就重新上岛同样受限——只看 islandShowing 会绕过
+        // 节流，创建包被系统丢弃后岛再也不出现。
+        if (brand == SuperIslandBrand.VIVO && attachExtras && !force) {
             val delayMs = vivoUpdateDelayMs(lastVivoSentAtMs, System.currentTimeMillis())
             if (delayMs > 0) {
                 vivoTrailingJob?.cancel()
@@ -387,6 +402,15 @@ class AgentLiveNotificationManager @Inject constructor(
         if (!renderMutex.tryLock()) return
         try {
             val brand = superIslandBrand(Build.MANUFACTURER, Build.BRAND)
+            // vivo 间隔内发送会被系统丢弃：脱敏包仍先发（普通通知层立即
+            // 脱敏），同时排 trailing 重渲染在间隔满后补发 extras 脱敏版，
+            // 否则锁屏胶囊会一直挂未脱敏文案。lastVivoSentAtMs 只记 vivo，
+            // 其它品牌更新它会污染后续 vivo 节流判断。
+            val vivoDelayMs = if (brand == SuperIslandBrand.VIVO) {
+                vivoUpdateDelayMs(lastVivoSentAtMs, System.currentTimeMillis())
+            } else {
+                0L
+            }
             runCatching {
                 NotificationManagerCompat.from(context).notify(
                     NOTIFICATION_ID,
@@ -402,9 +426,18 @@ class AgentLiveNotificationManager @Inject constructor(
                         kind = lastKind
                     )
                 )
-                lastVivoSentAtMs = System.currentTimeMillis()
+                if (brand == SuperIslandBrand.VIVO) {
+                    lastVivoSentAtMs = System.currentTimeMillis()
+                }
                 lastPayloadKey = null
             }.onFailure { FileLogger.w(TAG, "息屏脱敏通知发送失败", it) }
+            if (vivoDelayMs > 0) {
+                vivoTrailingJob?.cancel()
+                vivoTrailingJob = scope.launch {
+                    delay(VIVO_MIN_UPDATE_INTERVAL_MS)
+                    render()
+                }
+            }
         } finally {
             renderMutex.unlock()
         }

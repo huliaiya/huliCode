@@ -328,6 +328,10 @@
     <string name="im_bridge_kind_matrix">Matrix</string>
     <string name="im_bridge_reply_mode_matrix">Matrix reply mode</string>
     <string name="im_bridge_matrix_credentials">Matrix homeserver / user / password</string>
+    <string name="im_bridge_matrix_password">Password</string>
+    <string name="im_bridge_matrix_token_optional">access_token (optional)</string>
+    <string name="im_bridge_whatsapp_template_name">Template name (required outside window, may be empty)</string>
+    <string name="im_bridge_whatsapp_template_language">Template language</string>
     <string name="im_bridge_add_discord">Add Discord</string>
     <string name="im_bridge_kind_discord">Discord Bot</string>
     <string name="im_bridge_reply_mode_discord">Discord reply mode</string>
@@ -396,7 +400,8 @@
     <string name="tool_phone_permission_title">Confirm phone control</string>
     <string name="tool_phone_permission_details">AI will control the phone via the accessibility service.\nAction: %1$s\nArguments: %2$s</string>
     <string name="tool_phone_control_confirmation_reason">Controlling the phone via the accessibility service requires per-call authorization; always-allow is unavailable.</string>
-    <string name="tool_browser_write_remember_disabled_reason">Browser script execution, form filling, and dialog handling require per-call authorization; always-allow is unavailable.</string>
+    <string name="tool_browser_write_remember_disabled_reason">Browser script execution, form filling, click-to-submit, screenshots, and opening local files require per-call authorization; always-allow is unavailable.</string>
+    <string name="tool_action_remember_disabled_reason">This action switches the execution environment or terminates processes and requires per-call authorization; always-allow is unavailable.</string>
     <string name="tool_phone_control_not_ready">Accessibility service is not connected. Enable HuliCode Phone Control in Settings → App Permissions → Accessibility service</string>
     <string name="settings_backup">Backup &amp; Restore</string>
     <string name="settings_sponsor">Sponsor</string>
@@ -1935,6 +1940,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
 
 Trust is revoked automatically if the configuration changes. Continue only if you trust this project.</string>
     <string name="mcp_trust_confirm">Trust and connect</string>
+    <string name="mcp_trust_required_hint">This project MCP server is not trusted yet: open it, review the command/endpoint, then tap Trust and connect. Enabling or reconnecting does not trust it automatically.</string>
     <string name="mcp_auth_enable">OAuth authentication</string>
     <string name="mcp_auth_desc">For remote MCP servers that require browser sign-in</string>
     <string name="mcp_auth_client_id">client_id (optional)</string>
@@ -3140,7 +3146,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="goal_resume_or_clear_hint">\nRun `/goal resume` to continue or `/goal clear` to clear the goal.</string>
     <string name="goal_pro_retry_notice">Goal Pro mode: automatic retry #%1$d in %2$d s. Latest error: %3$s</string>
     <string name="goal_pro_non_retryable_notice">Goal Pro mode: this error cannot be fixed by retrying, stopped for your attention: %1$s</string>
-    <string name="goal_pro_budget_warning_notice">Goal budget is over 90% used (turns %1$d/%2$d, tokens %3$d/%4$d); it will stop at the limit.</string>
+    <string name="goal_pro_budget_warning_notice">Goal budget is over 90%% used (turns %1$d/%2$d, tokens %3$d/%4$d); it will stop at the limit.</string>
     <string name="goal_pro_status_suffix">(Pro mode on, %1$d automatic retries so far)</string>
     <string name="goal_budget_exhausted_notice">The autonomous goal loop reached its budget limit (turn limit %1$d / token budget %2$d) and has stopped.</string>
     <string name="chat_skill_unavailable_in_workspace">Skill “%1$s” is not available in the workspace bound to this session and was not run.</string>
