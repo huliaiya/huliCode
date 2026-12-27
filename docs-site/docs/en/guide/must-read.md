@@ -16,7 +16,7 @@ HuliCode does not bundle models or lock you into a vendor. Configure your own AP
 ## 3. Permissions and AI execution
 
 - Grant local container, terminal, storage, notification, overlay, accessibility and Shizuku permissions only as needed, and turn them off when not in use.
-- BUILD / PLAN / AUTO modes and tool permissions control what the AI can do. AUTO skips per-action confirmation and may run commands and edit files directly.
+- BUILD / PLAN / AUTO modes and tool permissions control what the AI can do. Under AUTO, ordinary operations skip per-action confirmation and may run commands and edit files directly; explicit deny rules, destructive operations, and device/credential sensitive tools are still blocked or confirmed per call.
 - Back up important projects or use Checkpoints & Undo first; AI can make mistakes, so review builds, deletions and releases manually.
 - Root, Shizuku and accessibility permissions can control the host device; grant them only for trusted tasks.
 

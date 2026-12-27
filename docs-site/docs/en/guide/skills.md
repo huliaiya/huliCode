@@ -98,7 +98,7 @@ The app ships a built-in skill named `hulicode-control`, released on startup to 
 - View installed plugins, search the plugin store, install plugins from local zip / HTTP(S) URL / store, and enable, disable or uninstall plugins;
 - View model vendors and enable or disable them.
 
-Calls modifying settings or managing plugins need your confirmation by default; password-type settings are write-only and masked on read. This skill only manages HuliCode's own settings and plugins; it does not change the AI's authorization rules for workspace files or commands.
+Key counts follow what `list_settings` actually returns: it is a readable snapshot that includes read-only status keys (such as notification/overlay/live-update permission state, device manufacturer, and last automatic-backup time), synonymous alias keys (such as the two key names for the super-island switch), and subagent model keys expanded per tier, so the returned key count is not the number of writable settings; the writable scope is whatever `set_setting` accepts, and writing a read-only key is explicitly rejected. Calls modifying settings or managing plugins need your confirmation by default; password-type settings are write-only and masked on read. This skill only manages HuliCode's own settings and plugins; it does not change the AI's authorization rules for workspace files or commands.
 
 ## FAQ
 

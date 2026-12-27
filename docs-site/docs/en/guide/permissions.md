@@ -63,7 +63,7 @@ In BUILD mode, catastrophic operations like `rm` deleting root, system-critical 
 
 Authorization prompts have no "Deny" option (denial affects only that once), so conversation itself never creates deny rules.
 
-Below on the page is the "Tool management" group: built-in tools listed individually (name + description), all on by default, individually toggleable. Disabled tools are no longer offered to the AI; if the AI calls one it is explicitly told it is disabled in tool management; re-enabling restores it. The AI can also query and toggle tools via `appControl`'s `list_tools` / `set_tool_enabled`, manage skills via `list_skills` / `set_skill_enabled`, and read/write all settings (including deep-thinking detection, auxiliary model, goal Pro mode, etc.) via `list_settings` / `get_setting` / `set_setting` (secret-type settings write-only, never echoed).
+Below on the page is the "Tool management" group: built-in tools listed individually (name + description), all on by default, individually toggleable. Disabled tools are no longer offered to the AI; if the AI calls one it is explicitly told it is disabled in tool management; re-enabling restores it. The AI can also query and toggle tools via `appControl`'s `list_tools` / `set_tool_enabled`, manage skills via `list_skills` / `set_skill_enabled`, and read settings (including deep-thinking detection, auxiliary model, goal Pro mode, etc.) via `list_settings` / `get_setting` and modify them via `set_setting` (secret-type settings write-only, never echoed; the `list_settings` snapshot includes read-only status and alias keys, so its key count is not the writable count — see the [built-in app-control skill](/en/guide/skills#built-in-app-control-skill)).
 
 Whole-tool deny rules are added via the **+** on the "Authorization rules" group header; patterned denies (e.g. `Bash(rm -rf /)`) still require manually editing config files: project rules in `<project root>/.hulicode/permissions.json`, global rules in `~/.hulicode/permissions.json`. After manual edits the app auto-detects within seconds and refreshes the page.
 
@@ -83,3 +83,7 @@ Config file format:
 ::: tip Global deny beats project allow
 Rules in `deny` block same-named `allow` rules. For example, globally denying `Bash(rm -rf /)` means no project can pass that command. For extra safety backstop, add rules to global `deny`.
 :::
+
+## Strong confirmation for sensitive changes
+
+Sensitive changes made through `appControl` (proxy/push endpoints, plugin sources, container profiles, provider endpoints and keys, installing/uninstalling/enabling plugins, enabling skills/tools, turning off approval notifications, enabling goal Pro mode, etc.) require strong confirmation: the approval dialog shows old vs. new values (secrets masked, webhook/plugin-source URLs reduced to host name, plugin installs previewed for permissions and origin first). Strong confirmations can only be approved inside the app; the notification shade and message bridge can only deny, never blind-approve. If detail loading fails the change is still treated as sensitive rather than downgraded. Read-only queries (settings snapshot, provider list, container profiles, permission rules) return redacted values without secrets, token-bearing URLs, or account plaintext.

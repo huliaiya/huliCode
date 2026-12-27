@@ -7,7 +7,7 @@ Can't find a switch? Start here: the Settings home is arranged in six groups, an
 | Entry | What it controls | Docs |
 | --- | --- | --- |
 | Preferences | Session on startup, default mode for new sessions, input and replies, context compaction, network timeouts and retries, deep-thinking anti-loop, send-while-running behavior | [Preferences](/en/guide/general) |
-| Memory Management | Global memory and per-workspace session (project) memory: search, add, edit, delete | [Memory & Project Rules](/en/guide/memory#managing-manually) |
+| Memory Management | Global memory and per-workspace session (project) memory: search, add, edit, delete, drafts, orphan-store cleanup | [Memory & Project Rules](/en/guide/memory#managing-manually) |
 | Super Island | System island / Fluid Cloud switch and permission guides, all fox floating window options | [Super Island & Fox Floating Window](/en/guide/super-island) |
 | Appearance | Light/dark mode, color schemes, Monet dynamic color, theme packs, fonts | [Appearance & Language](/en/guide/appearance) |
 | Terminal settings (sheet) | Terminal color theme, font, font size, cursor style | [Terminal](/en/guide/terminal#appearance-settings) |
@@ -19,7 +19,7 @@ Can't find a switch? Start here: the Settings home is arranged in six groups, an
 | Entry | What it controls | Docs |
 | --- | --- | --- |
 | AI Vendors | Add vendors and models, multi-key, reasoning effort | [AI Vendors & Models](/en/guide/providers) |
-| Default Models | Which model chat / compaction / titles / vision / image generation / subagent tiers use | [Default & Dedicated Models](/en/guide/default-models) |
+| Default Models | Which model vision / compaction / titles / image generation use (the chat default is remembered when you switch models in an empty session; subagent tiers live in Subagent Settings) | [Default & Dedicated Models](/en/guide/default-models) |
 | MCP Servers | Add local stdio and remote HTTP MCP servers, project-level trust | [MCP Servers](/en/guide/mcp) |
 | Message Bridge | QQ, WeChat, Feishu, DingTalk, Telegram and other channels, sender allowlist | [Message Bridge](/en/guide/im-bridge) |
 | AI Group Chat | Group-chat default model, commander supervision, announcements and group files | [AI Group Chat](/en/guide/group-chat) |
@@ -35,7 +35,7 @@ Can't find a switch? Start here: the Settings home is arranged in six groups, an
 | --- | --- | --- |
 | Containers & Images | Local Linux container, download / import images, mount phone folders, InstaBox | [Containers & Images](/en/guide/container) |
 | Network Proxy | Proxy switch and type, GitHub download acceleration mirrors, per-vendor proxy | [Network Proxy](/en/guide/proxy) |
-| Remote Servers | SSH / SFTP / FTP servers and remote workspaces | [Remote SSH Mode](/en/guide/remote-ssh), [Workspace Sync](/en/guide/sync) |
+| Connections & Sync | SSH / SFTP / FTP servers and remote workspaces | [Remote SSH Mode](/en/guide/remote-ssh), [Workspace Sync](/en/guide/sync) |
 
 ## Permissions & Background
 
@@ -53,7 +53,7 @@ Can't find a switch? Start here: the Settings home is arranged in six groups, an
 | Session Management | View, move, batch-organize and delete sessions, session-package migration | [Session Management](/en/guide/session-management) |
 | Token Statistics | Usage and cost, trends, request logs | [Token Statistics & Cost](/en/guide/token-stats) |
 | Storage | Usage breakdown and reclaimable space | [Storage](/en/guide/storage) |
-| Backup & Restore | Export / import, session packages, network backup, optional credentials | [Backup & Restore](/en/guide/backup) |
+| Backup & Restore | Export / import, session packages, automatic backup, network backup, optional credentials | [Backup & Restore](/en/guide/backup) |
 | Logs | In-app logs, crash reports and troubleshooting | [Logs & Troubleshooting](/en/guide/logs) |
 
 ## Help & About

@@ -124,15 +124,20 @@ In remote mode, Git identity is written to the server; credentials remain phone-
 Remote SSH channels can use InstaBox cloud machines directly:
 
 1. In the InstaBox Dashboard machine details, create an SSH token and copy the whole `ssh -p 2222 ibssh_...@ssh.instabox.sh` command line.
-2. Open "Settings → Runtime → Remote servers", create a connection, and paste the whole command into "InstaBox SSH command"; host, port and token fill in automatically with `InstaBox Token` auth selected.
+2. Open "Settings → Runtime → Connections & Sync", create a connection, and paste the whole command into "InstaBox SSH command"; host, port and token fill in automatically with `InstaBox Token` auth selected.
 3. Save, then create a remote SSH container under "Containers & images" selecting that connection; InstaBox's remote workspace path defaults to `/data/home/workspace`, and first connection auto-creates that directory and the default workspace. Even a previously saved old default path is auto-corrected to InstaBox's persistent directory.
 
 InstaBox tokens use SSH `none` authentication, with the token itself as the SSH username; when a token expires, regenerate it in the Dashboard and update the connection.
 
 ### Sandbox Keepalive
 
-InstaBox sandboxes decide sleep by recent CPU/memory activity. While SSH is connected, the app by default generates a small load burst in the sandbox every 3 minutes to keep it active; if real commands or file operations happened within the last minute it yields automatically instead of stacking onto your tasks. Keepalive stops on disconnect or switching back to a local container.
+Keepalive runs on two channels and is on by default while SSH is connected:
 
-This is on by default; toggle "InstaBox sandbox keepalive" in "Settings → General → Preferences → Remote connection". It only affects InstaBox hosts; toggling never disconnects the current connection nor affects other servers.
+- **Activity lease**: renewed every 20 minutes (lease TTL 3600 seconds). It only prevents idle suspension; it does not count as "use" and cannot extend the free tier's per-run runtime. The lease is released when keepalive is turned off or the connection drops.
+- **Real activity**: every 10 minutes a lightweight command (such as `uptime`) runs over SSH to create platform-recognized activity that extends runtime — no CPU-burning loop. If real commands or file operations happened within the last minute, that round waits until the minute is up instead of stacking onto your tasks.
+
+Keepalive stops on disconnect, switching servers, or switching back to a local container. When the runtime cap triggers a cooldown (`409 machine_cooldown`), the app waits out the server-provided cooldown before waking instead of retrying frequently; waking waits at most about 45 seconds and shows a "waking" state meanwhile. Keepalive status and the latest result are visible in settings.
+
+The toggle is "InstaBox sandbox keepalive" under "Settings → General → Preferences → Remote connection". It only affects InstaBox hosts; toggling never disconnects the current connection nor affects other servers.
 
 If the connection drops unexpectedly during command execution, the app auto-reconnects: commands not yet sent to the server resend automatically, already-sent side-effect-free read-only commands may rerun once, and write commands never repeat; after reconnecting you can continue without manual reconnection.

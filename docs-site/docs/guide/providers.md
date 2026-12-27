@@ -5,7 +5,7 @@ HuliCode 不自带模型。需要先接一个供应商，给它添加模型，�
 ## 添加第一个供应商
 
 1. 打开「设置 → AI 配置 → AI 供应商」，点右上角 +。
-2. 底部弹出添加面板。第一项是「自定义供应商」；上方支持按名称、模型或标签搜索，下面按「国内厂商 / 国外厂商 / 本地运行 / 聚合中转」分组展示 24 家预设与「Huli公益站」，每项带标签和「点击获取 Key」官方入口。
+2. 底部弹出添加面板。第一项是「自定义供应商」；上方支持按名称、模型或标签搜索，下面按「国内厂商 / 国外厂商 / 本地运行 / 聚合中转」分组展示共 24 项预设（23 家厂商预设加「Huli公益站」），每项带标签和「点击获取 Key」官方入口。
 - 国内：DeepSeek、智谱 GLM、豆包（火山方舟）、通义千问（DashScope）、Kimi、MiniMax（大陆主站）、硅基流动、阶跃星辰、百川智能。
 - 国外：OpenAI、Anthropic、Gemini、xAI、Mistral、Cohere、Groq、NVIDIA NIM、Cloudflare Workers AI、Together、Fireworks。
 - 本地：Ollama（默认 `http://localhost:11434/v1/`）、LM Studio（默认 `http://localhost:1234/v1`），Key 可为空。

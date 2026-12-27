@@ -13,8 +13,8 @@ Under "**Settings → General → Super Island**" in the app (in the General gro
 - **1.12.0**: [onboarding](/en/guide/quick-start), [built-in browser](/en/guide/browser), [Git clone and stash](/en/guide/git), [Shizuku tool](/en/guide/shizuku), [storage management](/en/guide/storage), plus [new prompt fragments](/en/guide/custom-prompts) and adjustable [AI file-send size cap](/en/guide/general).
 - **1.13.0**: [session goals](/en/guide/goal), [GitHub quick login](/en/guide/git#credentials-and-identity), [task folding in chat](/en/guide/chat#viewing-execution-and-changes).
 - **1.14.0**: [plugins](/en/guide/plugins) (preview) and the [chat right-side message navigator](/en/guide/chat#right-side-message-navigator).
-- **1.22.2**: [deep-thinking settings and auxiliary judging](/en/guide/general#deep-thinking-settings-and-anti-loop) (detection off by default), [goal Pro mode](/en/guide/goal#pro-mode), [tool management](/en/guide/permissions), [skill tag injection](/en/guide/skills#skill-tag-injection), [per-session Git repository binding and multi-platform credentials](/en/guide/git), queue-by-default sending while running, [credentials entry and one-tap authorization](/en/guide/credentials), [backup credential opt-in](/en/guide/backup), [super island entry and fox floating window](/en/guide/super-island), [project-level MCP trust](/en/guide/mcp).
 - **1.21.2 - 1.21.8**: [AI group chat](/en/guide/group-chat) and bridge group chat, group announcements/files and commander supervision, [app-control skill](/en/guide/skills#built-in-app-control-skill), [message push](/en/guide/push-notifications), and GitHub auto speed-test mirrors in [network proxy](/en/guide/proxy#github-download-acceleration-mirrors).
+- **1.22.2**: [deep-thinking settings and auxiliary judging](/en/guide/general#deep-thinking-settings-and-anti-loop) (detection off by default), [goal Pro mode](/en/guide/goal#pro-mode), [tool management](/en/guide/permissions), [skill tag injection](/en/guide/skills#skill-tag-injection), [per-session Git repository binding and multi-platform credentials](/en/guide/git), queue-by-default sending while running, [credentials entry and one-tap authorization](/en/guide/credentials), [backup credential opt-in](/en/guide/backup), [super island entry and fox floating window](/en/guide/super-island), [project-level MCP trust](/en/guide/mcp).
 :::
 
 ## Using AI in Projects
@@ -28,7 +28,7 @@ Under "**Settings → General → Super Island**" in the app (in the General gro
 ## Connecting Models and Viewing Usage
 
 - [Add vendors and models](/en/guide/providers), or configure multiple keys for one vendor (since 1.11.0). No API key yet? Join the HuliCode QQ group (992913382) for the [free vendor Huli Public Station](/en/guide/free-providers).
-- [Set default and dedicated models](/en/guide/default-models) for chat, vision, image generation and summarization separately.
+- [Set default and dedicated models](/en/guide/default-models) for vision, compaction, titles and image generation separately; the chat default is remembered when you switch models in an empty session.
 - [View token usage and cost](/en/guide/token-stats). To adjust model reasoning effort, check [which tiers models support](/en/advanced/reasoning-modes).
 
 ## Where Code Runs

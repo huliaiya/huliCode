@@ -32,7 +32,7 @@ Only the three brands below are specifically adapted; other brands get no specia
 | OPPO / OnePlus / realme | ColorOS Fluid Cloud | Enable notification permission and allow this app in system Fluid Cloud settings; on ColorOS 16 (Android 16) also allow live-update notifications (see below) | ColorOS 16+ goes to the island via Android 16 Live Updates; Fluid Cloud on older systems needs vendor whitelisting and may show only ordinary live notifications |
 | vivo / iQOO | OriginOS Atomic Island | Enable atomic notifications in system "Settings → Notifications & status bar → Atomic Island", and allow notifications for this app | Atomic Island scenes are governed by vivo's whitelist; unapproved cases degrade to ordinary live notifications. Status updates merge every 10 seconds per vivo rules; key states like waiting-for-approval are never dropped |
 
-Other brands: an ordinary live notification in the background (no resident notification in the foreground), with no system-island effect. For a floating status indicator, enable the [fox floating window](#fox-floating-window-all-options).
+Foreground vs background: for the three brands above, with Super Island on the island notification is posted **in both foreground and background** (the system island depends on it). Other brands have no system-island effect and get an ordinary live notification only in the background, with **no resident notification in the foreground**. With only [live notifications](/en/guide/background-run#live-notifications) on and Super Island off, likewise only the background ordinary notification shows. For a floating status indicator, enable the [fox floating window](#fox-floating-window-all-options).
 
 Whitelists are vendor-side admission lists; HuliCode cannot apply for or bypass them. If every permission is on yet you only see an ordinary notification, your device most likely is not on that vendor's whitelist yet — the fox floating window is the working alternative.
 
@@ -42,9 +42,9 @@ All of these are on the "Settings → General → Super Island" page; rows appea
 
 - **Super Island** (on by default): turning it off also closes the brand island channels, keeping only ordinary live notifications (if enabled under [Background Running](/en/guide/background-run#live-notifications)).
 - **Notifications are off**: the island rides on notifications. With Super Island on but notification permission off, this guide row appears on the page — tap it to enable (the row is hidden while Super Island is off). Turning the Super Island switch on also requests the permission once if it is missing.
-- **Fluid Cloud / Live Updates permission**: this row only appears on Android 16 devices. If OPPO Fluid Cloud does not show, tap it to allow live-update notifications for this app in system settings; once allowed, the row shows the granted state. Older systems have no such row and rely on vendor whitelisting or ordinary live notifications.
-- **vivo Atomic Island**: only on vivo / iQOO; tap it to open this app's notification settings. Atomic notifications themselves must also be enabled in system "Settings → Notifications & status bar → Atomic Island".
-- **Xiaomi focus notifications**: only on Xiaomi / Redmi / POCO; tap it to open this app's notification settings and allow focus notifications / super island there.
+- **Fluid Cloud / Live Updates permission**: this row appears on all Android 16 devices (not just OPPO, and even while the Super Island switch is off). If OPPO Fluid Cloud does not show, tap it to allow live-update notifications for this app in system settings; once allowed, the row subtitle says so and reminds you to check notification permission and the system Fluid Cloud settings. Older systems have no such row and rely on vendor whitelisting or ordinary live notifications.
+- **vivo Atomic Island**: only on vivo / iQOO (regardless of the Super Island switch); tap it to open this app's notification settings. Atomic notifications themselves must also be enabled in system "Settings → Notifications & status bar → Atomic Island".
+- **Xiaomi focus notifications**: only on Xiaomi / Redmi / POCO (regardless of the Super Island switch); tap it to open this app's notification settings and allow focus notifications / super island there.
 
 ## Fox floating window (all options)
 
