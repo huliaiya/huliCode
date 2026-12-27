@@ -34,7 +34,7 @@ After enabling "Enable email push", fill:
 - **Sender / recipients**: recipients can be multiple addresses separated by commas or semicolons.
 - **Encryption**: SSL/TLS, STARTTLS, and none supported.
 
-Email push connects via SMTP directly, bypassing HTTP proxies. Send failures show in the test result; the test email subject is "HuliCode test push".
+Email push connects via SMTP directly, bypassing HTTP proxies. SSL/STARTTLS verify both the certificate and the server hostname; with encryption set to none and a password filled in, only local relays at literal localhost/LAN addresses are allowed — public servers must use SSL or STARTTLS so the password is never sent in plaintext. Send failures show in the test result; the test email subject is "HuliCode test push".
 
 ## Push Content
 
@@ -50,3 +50,5 @@ Overlong text is truncated to stay within platform message length limits.
 - **WeCom / DingTalk / Feishu errors**: check the bot is enabled, the URL is complete, and platform rate limiting.
 - **Email auth failure**: confirm port, SSL/STARTTLS and username/authorization code match; some mailboxes need SMTP service enabled in web settings first.
 - **No automatic push**: confirm the corresponding event switch is on and the task is not a subagent session.
+
+The push webhook URL and SMTP password are encrypted at rest with the system Keystore (legacy plaintext is re-encrypted at startup) and are not carried by backups without secrets.

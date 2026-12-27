@@ -1,0 +1,110 @@
+package com.hulicode.core.net
+
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+// 重定向时鉴权头防泄漏：OkHttp 内置跟随只在跨 host 时剥 Authorization，
+// x-api-key / x-goog-api-key / Cookie 以及用户自定义头会原样带到新 host，
+// 上游一个 302 就能把 API Key 送到第三方。本拦截器在应用层记录原始
+// host 与原始请求头集合，在网络层（每个重定向跳都经过）发现 host 变化
+// 或 https 降级 http 时，剥掉全部原始头，只保留安全名单内的通用头。
+
+private class RedirectOrigin(val scheme: String, val host: String, val headerNames: Set<String>)
+
+// 跨 host 仍可保留的通用头：不含任何凭据语义。
+private val SAFE_REDIRECT_HEADERS = setOf(
+    "accept", "accept-encoding", "accept-language", "content-type",
+    "content-length", "user-agent", "cache-control", "pragma"
+)
+
+// 即使同 host、仅 https 降级 http 时也必须剥的鉴权头（含常见自定义鉴权名）。
+private val SENSITIVE_HEADERS = setOf(
+    "authorization", "proxy-authorization", "cookie", "x-api-key",
+    "x-goog-api-key", "api-key", "apikey", "x-auth-token", "auth-token",
+    "x-access-token", "access-token", "token", "x-csrf-token"
+)
+
+internal fun isSensitiveHeaderName(name: String): Boolean {
+    val n = name.lowercase()
+    return n in SENSITIVE_HEADERS || n.contains("api-key") || n.contains("apikey") ||
+        n.endsWith("-token") || n.endsWith("-secret") || n.contains("password")
+}
+
+// 纯判定：给定原始与当前请求，返回应剥掉的头名集合（小写）。
+internal fun redirectHeadersToStrip(
+    originScheme: String,
+    originHost: String,
+    originHeaderNames: Set<String>,
+    currentScheme: String,
+    currentHost: String,
+    currentHeaderNames: Set<String>
+): Set<String> {
+    val crossHost = !originHost.equals(currentHost, ignoreCase = true)
+    val downgrade = originScheme.equals("https", ignoreCase = true) &&
+        currentScheme.equals("http", ignoreCase = true)
+    if (!crossHost && !downgrade) return emptySet()
+    return currentHeaderNames.map { it.lowercase() }.filter { name ->
+        when {
+            // 跨 host：原始请求带来的头除安全名单外全剥（覆盖未知自定义头）；
+            // 重定向链中途新加的头（如代理认证）只剥已知鉴权名。
+            crossHost && name in originHeaderNames -> name !in SAFE_REDIRECT_HEADERS
+            else -> isSensitiveHeaderName(name)
+        }
+    }.toSet()
+}
+
+private val tagOriginInterceptor = Interceptor { chain ->
+    val request = chain.request()
+    if (request.tag(RedirectOrigin::class.java) != null) {
+        chain.proceed(request)
+    } else {
+        val origin = RedirectOrigin(
+            scheme = request.url.scheme,
+            host = request.url.host,
+            headerNames = request.headers.names().map { it.lowercase() }.toSet()
+        )
+        chain.proceed(request.newBuilder().tag(RedirectOrigin::class.java, origin).build())
+    }
+}
+
+private val stripOnRedirectInterceptor = Interceptor { chain ->
+    val request = chain.request()
+    val origin = request.tag(RedirectOrigin::class.java)
+        ?: return@Interceptor chain.proceed(request)
+    val strip = redirectHeadersToStrip(
+        originScheme = origin.scheme,
+        originHost = origin.host,
+        originHeaderNames = origin.headerNames,
+        currentScheme = request.url.scheme,
+        currentHost = request.url.host,
+        currentHeaderNames = request.headers.names()
+    )
+    if (strip.isEmpty()) {
+        chain.proceed(request)
+    } else {
+        val builder = request.newBuilder()
+        strip.forEach { builder.removeHeader(it) }
+        chain.proceed(builder.build())
+    }
+}
+
+// 给带鉴权头的客户端挂载：应用层打标 + 网络层逐跳剥头。
+// 注意须在加头的应用拦截器之后挂载，原始头集合才完整；
+// 挂载点之后再加头的拦截器注入的未知自定义头不在覆盖内（已知鉴权名仍剥）。
+fun OkHttpClient.Builder.addSensitiveRedirectProtection(): OkHttpClient.Builder =
+    addInterceptor(tagOriginInterceptor).addNetworkInterceptor(stripOnRedirectInterceptor)
+
+// 供测试与复用：按同一规则清洗一个请求（无原始标记时原样返回）。
+internal fun Request.stripSensitiveHeadersForRedirect(): Request {
+    val origin = tag(RedirectOrigin::class.java) ?: return this
+    val strip = redirectHeadersToStrip(
+        origin.scheme, origin.host, origin.headerNames,
+        url.scheme, url.host, headers.names()
+    )
+    if (strip.isEmpty()) return this
+    val builder = newBuilder()
+    strip.forEach { builder.removeHeader(it) }
+    return builder.build()
+}
+

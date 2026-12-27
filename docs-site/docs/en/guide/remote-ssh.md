@@ -141,3 +141,5 @@ Keepalive stops on disconnect, switching servers, or switching back to a local c
 The toggle is "InstaBox sandbox keepalive" under "Settings → General → Preferences → Remote connection". It only affects InstaBox hosts; toggling never disconnects the current connection nor affects other servers.
 
 If the connection drops unexpectedly during command execution, the app auto-reconnects: commands not yet sent to the server resend automatically, already-sent side-effect-free read-only commands may rerun once, and write commands never repeat; after reconnecting you can continue without manual reconnection.
+
+The InstaBox SSH token is stored encrypted with the system Keystore in the connection credentials (legacy records that kept the token as a plaintext username are migrated and encrypted at startup); backups without secrets do not carry the token.

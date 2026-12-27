@@ -1,0 +1,73 @@
+package com.hulicode.core.security
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.nio.file.Files
+
+/** 宿主私有目录迁移：旧绑定目录文件/目录迁入私有目录并删除旧副本。 */
+class HostPrivateDirTest {
+
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    private fun boundDir(): File = File(temp.root, "hulicode").apply { mkdirs() }
+
+    @Test
+    fun migrateFileMovesAndDeletesLegacy() {
+        val bound = boundDir()
+        File(bound, "permission-trust.json").writeText("{\"trusted\":{}}")
+        val target = HostPrivateDir.migrateFile(bound, "permission-trust.json")
+        assertEquals("host-private", target.parentFile?.name)
+        assertTrue(target.isFile)
+        assertEquals("{\"trusted\":{}}", target.readText())
+        assertFalse(File(bound, "permission-trust.json").exists())
+    }
+
+    @Test
+    fun migrateFileKeepsPrivateAndDeletesLegacy() {
+        val bound = boundDir()
+        val target = HostPrivateDir.migrateFile(bound, "mcp.json")
+        target.writeText("private")
+        File(bound, "mcp.json").writeText("legacy")
+        val again = HostPrivateDir.migrateFile(bound, "mcp.json")
+        assertEquals("private", again.readText())
+        assertFalse(File(bound, "mcp.json").exists())
+    }
+
+    @Test
+    fun migrateDirMergesAndDeletesLegacy() {
+        val bound = boundDir()
+        val legacyMemory = File(bound, "memory").apply { mkdirs() }
+        File(legacyMemory, "a.md").writeText("a")
+        File(legacyMemory, "b.md").writeText("legacy-b")
+        val target = HostPrivateDir.migrateDir(bound, "memory")
+        assertTrue(File(target, "a.md").isFile)
+        assertFalse(legacyMemory.exists())
+
+        // 两者并存时私有优先，旧文件不覆盖。
+        val legacyAgain = File(bound, "memory").apply { mkdirs() }
+        File(legacyAgain, "b.md").writeText("new-legacy-b")
+        File(legacyAgain, "c.md").writeText("c")
+        val merged = HostPrivateDir.migrateDir(bound, "memory")
+        assertEquals("legacy-b", File(merged, "b.md").readText())
+        assertEquals("c", File(merged, "c.md").readText())
+        assertFalse(legacyAgain.exists())
+    }
+
+    @Test
+    fun migrateDirDoesNotFollowSymlink() {
+        val bound = boundDir()
+        val outside = File(temp.root, "outside").apply { mkdirs() }
+        File(outside, "secret.md").writeText("secret")
+        Files.createSymbolicLink(File(bound, "memory").toPath(), outside.toPath())
+        val target = HostPrivateDir.migrateDir(bound, "memory")
+        assertFalse(File(target, "secret.md").exists())
+        assertTrue(File(outside, "secret.md").isFile)
+        assertFalse(Files.isSymbolicLink(File(bound, "memory").toPath()))
+    }
+}
