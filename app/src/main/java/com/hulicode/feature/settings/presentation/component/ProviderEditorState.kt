@@ -75,6 +75,9 @@ internal class ProviderEditorState(
         addAll(prefilledModels)
     }
 
+    var defaultModel by mutableStateOf(initialProvider?.defaultModel ?: "")
+    var selectedModel by mutableStateOf(initialProvider?.selectedModel ?: "")
+
     private var lastSubmittedConfig by mutableStateOf(if (initialProvider != null) currentConfig() else null)
 
     fun currentConfig() = AIProviderConfig(
@@ -94,9 +97,9 @@ internal class ProviderEditorState(
         baseUrl = baseUrl.ifBlank { defaultProviderBaseUrl(type) },
         useFullUrl = useFullUrl,
         isEnabled = isEnabled,
-        defaultModel = initialProvider?.defaultModel ?: "",
+        defaultModel = defaultModel,
         models = models.toList(),
-        selectedModel = initialProvider?.selectedModel ?: "",
+        selectedModel = selectedModel,
         useResponseApi = useResponseApi,
         useResponseWebSocket = useResponseWebSocket,
         anthropicCacheBreakpoints = anthropicCacheBreakpoints,
@@ -136,6 +139,24 @@ internal class ProviderEditorState(
             models.clear()
             models.addAll(preset.models.distinct())
         }
+    }
+
+    /**
+     * 公益站账号登录成功后回填表单：名称 / 类型 / Base URL / 令牌 / 模型与默认选中模型，
+     * 随编辑页自动保存落库（不直接 saveProvider，避免与正在编辑的供应商 id 冲突）。
+     */
+    fun applyHuliGatewayLogin(config: AIProviderConfig) {
+        vendorProfileId = null
+        name = config.name
+        type = config.type
+        baseUrl = config.baseUrl
+        apiKey = config.apiKey
+        multiKeyEnabled = false
+        useFullUrl = false
+        models.clear()
+        models.addAll(config.models)
+        defaultModel = config.defaultModel
+        selectedModel = config.selectedModel
     }
 
     /** 切回自定义：仅解除厂商档案绑定，保留当前字段供继续编辑。 */

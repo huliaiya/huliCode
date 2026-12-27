@@ -52,6 +52,9 @@ import com.hulicode.feature.settings.presentation.McpImportUiState
 import com.hulicode.feature.settings.presentation.SettingsLogViewer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hulicode.feature.settings.domain.service.DEFAULT_HULI_GATEWAY_URL
+import com.hulicode.feature.settings.domain.service.findHuliGatewayProvider
 
 /** 根级弹层 / 底部弹层渲染所需的只读数据。 */
 internal data class SettingsDialogsState(
@@ -83,6 +86,9 @@ internal data class SettingsDialogsState(
 @Composable
 internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiState) {
     val context = LocalContext.current
+    // 公益站账号登录：已有公益站供应商（固定 id 或旧预设地址）用于回填令牌态与更新落库。
+    val providers by state.viewModel.providers.collectAsStateWithLifecycle()
+    var showHuliGatewayLoginSheet by remember { mutableStateOf(false) }
     with(state) {
         with(ui) {
             if (showMcpAddSheet) {
@@ -179,7 +185,27 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                         providerPresetPrefill = null
                         providerProfilePrefill = profile
                         section = SettingsSection.ProviderEditor
+                    },
+                    onHuliGatewayLogin = {
+                        showAddProviderSheet = false
+                        showHuliGatewayLoginSheet = true
                     }
+                )
+            }
+
+            if (showHuliGatewayLoginSheet) {
+                HuliGatewayLoginSheet(
+                    existingProvider = findHuliGatewayProvider(
+                        providers = providers,
+                        gatewayUrl = DEFAULT_HULI_GATEWAY_URL,
+                        legacyPublicBaseUrl = HULI_PUBLIC_BASE_URL
+                    ),
+                    onLoginSuccess = { config -> viewModel.saveProvider(config) },
+                    onLoggedOut = { cleared ->
+                        // 退出只清令牌保留配置；无已有配置时无事可做。
+                        cleared?.let { viewModel.saveProvider(it) }
+                    },
+                    onDismiss = { showHuliGatewayLoginSheet = false }
                 )
             }
 

@@ -23,6 +23,17 @@ If the vendor name or ID contains `ollama` or `lm studio` (`lmstudio` / `lm-stud
 
 After setup, the vendor appears in the list. Preset vendors already come with recommended models; for a custom vendor, switch to the "Models" tab to fetch or add models, then head back to the home page and start chatting.
 
+## Huli Public Station account sign-in
+
+The Huli Public Station card in the add-vendor sheet has a **Sign in to Huli Public Site** entry below it (also available from the vendor preset sheet on the edit page). Once account sign-in is available, you can sign in either way:
+
+- **GitHub**: tap **Sign in with GitHub**, then enter the code shown in the sheet on the GitHub authorization page that opens in your browser. The flow continues automatically after you authorize.
+- **Email code**: enter your email, tap **Send code**, then enter the code sent to your inbox (if the gateway has no mail service configured, it will ask you to use GitHub instead).
+
+On success, HuliCode fetches the available models and sets up the Huli Public Station vendor automatically (name, upstream format, Base URL, account token and model list, with the first model selected) — no manual key needed. If a Huli Public Station vendor already exists, it is updated instead of duplicated. Reopen the sign-in sheet any time to see your account and today's quota (used / limit / remaining and reset time), or refresh the quota. **Sign out** revokes and clears the account token stored on this device but keeps the vendor config and model list; signing in again restores access.
+
+If the sheet says sign-in is not available yet, the gateway service has not been deployed. You can still use **Get Key** to get a key from the QQ group and add the vendor manually as before.
+
 ## Managing the Vendor List
 
 Each row shows the name, upstream format, model count and enabled status.

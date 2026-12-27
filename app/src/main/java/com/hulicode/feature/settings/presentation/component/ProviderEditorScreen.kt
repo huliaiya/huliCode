@@ -95,6 +95,8 @@ import com.hulicode.feature.agent.domain.provider.model.mergeModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.modelMetadataKey
 import com.hulicode.feature.settings.presentation.FetchState
 import com.hulicode.feature.settings.presentation.SettingsViewModel
+import com.hulicode.feature.settings.domain.service.DEFAULT_HULI_GATEWAY_URL
+import com.hulicode.feature.settings.domain.service.findHuliGatewayProvider
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import compose.icons.FeatherIcons
@@ -158,6 +160,8 @@ fun ProviderEditorScreen(
     }
     var showTypeSheet by remember { mutableStateOf(false) }
     var showVendorPresetSheet by remember { mutableStateOf(false) }
+    var showHuliGatewayLoginSheet by remember { mutableStateOf(false) }
+    val allProviders by viewModel.providers.collectAsStateWithLifecycle()
     var showAddModelSheet by remember { mutableStateOf(false) }
     var showFetchDialog by remember { mutableStateOf(false) }
     var showScriptPickerSheet by remember { mutableStateOf(false) }
@@ -908,7 +912,30 @@ fun ProviderEditorScreen(
             onSelectProfile = { profile ->
                 showVendorPresetSheet = false
                 editorState.applyVendorProfile(profile)
+            },
+            onHuliGatewayLogin = {
+                showVendorPresetSheet = false
+                showHuliGatewayLoginSheet = true
             }
+        )
+    }
+
+    if (showHuliGatewayLoginSheet) {
+        HuliGatewayLoginSheet(
+            existingProvider = findHuliGatewayProvider(
+                providers = allProviders,
+                gatewayUrl = DEFAULT_HULI_GATEWAY_URL,
+                legacyPublicBaseUrl = HULI_PUBLIC_BASE_URL
+            ) ?: initialProvider?.takeIf {
+                it.baseUrl.trim().trimEnd('/') == HULI_PUBLIC_BASE_URL
+            },
+            onLoginSuccess = { config -> editorState.applyHuliGatewayLogin(config) },
+            onLoggedOut = {
+                // 编辑页退出只清表单令牌，配置与模型保留，随自动保存落库。
+                editorState.apiKey = ""
+                editorState.multiKeyEnabled = false
+            },
+            onDismiss = { showHuliGatewayLoginSheet = false }
         )
     }
 
