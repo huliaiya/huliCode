@@ -3,14 +3,12 @@ package com.hulicode.feature.agent.presentation.run
 import android.content.Context
 import android.os.PowerManager
 import com.hulicode.core.util.FileLogger
-import com.hulicode.feature.terminal.domain.KeepalivePreferences
-import com.hulicode.feature.terminal.domain.TerminalSessionManager
 import com.hulicode.feature.terminal.service.TerminalKeepaliveService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -18,14 +16,15 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 运行期保活：有会话在执行时持有 CPU 唤醒锁并让终端常驻服务转为前台，
- * 全部会话结束后按用户的保活开关决定是否撤下。
+ * 运行期保活：有会话/命令/待重试在执行时持有 CPU 唤醒锁，并以独立 owner
+ * 登记前台服务（不冒充用户常驻开关）。引用计数配对 acquire/release：
+ * 旧轮次结束、队列/通知/目标重试接续新轮次时计数不归零，保活不出现空档——
+ * 空档里服务一旦撤下，退后台后再启动前台服务会被 Android 12+ 拒绝，
+ * 运行就被系统冻结/回收中断。
  */
 @Singleton
 class RunKeepalive @Inject constructor(
-    @param:ApplicationContext private val context: Context,
-    private val terminalSessionManager: TerminalSessionManager,
-    private val keepaliveSettings: KeepalivePreferences
+    @param:ApplicationContext private val context: Context
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -35,79 +34,73 @@ class RunKeepalive @Inject constructor(
             .apply { setReferenceCounted(false) }
     }
 
-    @Volatile
-    private var userKeepaliveEnabled = false
-
-    private var wakeLockRenewJob: Job? = null
-
-    /**
-     * 保活代次与期望状态（由 [lock] 守护）：续期协程在 delay 后、重新
-     * acquire 前必须核对代次未变，否则 release 之后它会把唤醒锁重新
-     * 拿回来且无人释放（泄漏到超时）。acquire/release 可来自不同线程。
-     */
     private val lock = Any()
+    private var holdCount = 0
     private var generation = 0L
-    private var desired = false
+    private var watchdogJob: Job? = null
 
-    /** 订阅用户保活开关；由 [AgentRunManager.start] 的幂等入口调用一次。 */
-    fun start() {
-        scope.launch {
-            keepaliveSettings.enabledFlow.collect { userKeepaliveEnabled = it }
-        }
-    }
-
-    fun acquire(hasActiveSessions: () -> Boolean) {
-        TerminalKeepaliveService.enablePersistent(context)
+    fun acquire() {
         synchronized(lock) {
-            desired = true
+            holdCount++
+            if (holdCount > 1) return
             val gen = ++generation
-            // 每次 acquire 都重新延长超时（非引用计数锁重复 acquire 只续期）：
-            // 只在未持有时 acquire 的话，续期协程一旦异常退出，
-            // 新会话也续不上，锁会在旧超时点被系统收回。
-            runCatching { wakeLock.acquire(KEEPALIVE_TIMEOUT_MS) }
-                .onFailure { FileLogger.e(TAG, "acquire wakeLock failed", it) }
-            startWakeLockRenewalLocked(gen, hasActiveSessions)
+            acquireWakeLockLocked()
+            TerminalKeepaliveService.startSession(context, OWNER)
+            startWatchdogLocked(gen)
         }
     }
 
     fun release() {
         synchronized(lock) {
-            desired = false
+            if (holdCount == 0) return
+            holdCount--
+            if (holdCount > 0) return
             generation++
-            wakeLockRenewJob?.cancel()
-            wakeLockRenewJob = null
+            watchdogJob?.cancel()
+            watchdogJob = null
             if (wakeLock.isHeld) {
                 runCatching { wakeLock.release() }
                     .onFailure { FileLogger.e(TAG, "release wakeLock failed", it) }
             }
         }
-        if (!userKeepaliveEnabled && !terminalSessionManager.hasBackgroundTabs()) {
-            TerminalKeepaliveService.disablePersistent(context)
-        }
+        TerminalKeepaliveService.stopSession(context, OWNER)
     }
 
-    /** 须在 [lock] 内调用；新代次直接取代旧续期协程，避免旧闭包/旧节奏续期。 */
-    private fun startWakeLockRenewalLocked(gen: Long, hasActiveSessions: () -> Boolean) {
-        wakeLockRenewJob?.cancel()
-        wakeLockRenewJob = scope.launch {
+    private fun acquireWakeLockLocked() {
+        // 每次都重新延长超时（非引用计数锁重复 acquire 只续期）。
+        runCatching { wakeLock.acquire(KEEPALIVE_TIMEOUT_MS) }
+            .onFailure { FileLogger.e(TAG, "acquire wakeLock failed", it) }
+    }
+
+    /**
+     * 看门狗：运行期间周期复查前台服务与唤醒锁。
+     * 服务可能因后台启动被拒从未拉起、或被厂商功耗治理杀掉而进程还活着；
+     * owner 登记幂等，重复 startSession 不会重复计数，可安全重试，
+     * 回到前台后最迟一个周期内补上。唤醒锁被系统收回时同样补拿。
+     */
+    private fun startWatchdogLocked(gen: Long) {
+        watchdogJob?.cancel()
+        watchdogJob = scope.launch {
             while (isActive) {
-                delay(KEEPALIVE_TIMEOUT_MS - WAKE_LOCK_RENEW_MARGIN_MS)
-                if (!hasActiveSessions()) break
+                delay(WATCHDOG_INTERVAL_MS)
+                val stillHeld = synchronized(lock) { holdCount > 0 && gen == generation }
+                if (!stillHeld) break
+                if (!TerminalKeepaliveService.isRunning(context)) {
+                    FileLogger.i(TAG, "保活服务不在运行，尝试重新拉起")
+                    TerminalKeepaliveService.startSession(context, OWNER)
+                }
                 synchronized(lock) {
-                    // release/新 acquire 已递增代次时旧协程不得再拿锁。
-                    if (desired && gen == generation) {
-                        runCatching { wakeLock.acquire(KEEPALIVE_TIMEOUT_MS) }
-                            .onFailure { FileLogger.e(TAG, "renew wakeLock failed", it) }
-                    }
+                    // 每周期续期而非等过期再补拿，避免超时点附近 CPU 睡眠空档。
+                    if (holdCount > 0 && gen == generation) acquireWakeLockLocked()
                 }
             }
         }
     }
 
     private companion object {
-        // 日志标签沿用拆分前的名字，既有日志过滤仍能命中。
         const val TAG = "AgentRunManager"
+        const val OWNER = "agent-run"
         const val KEEPALIVE_TIMEOUT_MS = 60 * 60 * 1000L
-        const val WAKE_LOCK_RENEW_MARGIN_MS = 10 * 60 * 1000L
+        const val WATCHDOG_INTERVAL_MS = 15_000L
     }
 }

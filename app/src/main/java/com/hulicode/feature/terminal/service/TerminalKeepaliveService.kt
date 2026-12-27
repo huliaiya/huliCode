@@ -9,6 +9,7 @@ import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -27,7 +28,14 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class TerminalKeepaliveService : Service() {
     private val binder = LocalBinder()
-    private var sessionCount = 0
+
+    /**
+     * 已登记的保活 owner 集合（agent 运行 / 后台终端 / SSH 各一个）。
+     * 幂等登记：同一 owner 重复 start 不重复计数，stop 只摘自己，
+     * 避免计数泄漏导致服务永不停止、或一方结束误停另一方的保活。
+     */
+    private val sessionOwners = mutableSetOf<String>()
+    private val sessionCount: Int get() = sessionOwners.size
 
     /** 当前是否已成功进入前台。 */
     private var inForeground = false
@@ -50,6 +58,9 @@ class TerminalKeepaliveService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var wifiLockInitialized = false
 
+    /** 前台期间持有的 CPU 唤醒锁：终端/SSH/常驻保活没有 Agent 的唤醒锁兜底，靠它防息屏冻结。 */
+    private var wakeLock: PowerManager.WakeLock? = null
+
     inner class LocalBinder : Binder() {
         fun getService(): TerminalKeepaliveService = this@TerminalKeepaliveService
     }
@@ -64,6 +75,10 @@ class TerminalKeepaliveService : Service() {
                 persistent = true
                 ensureForeground()
                 FileLogger.i(TAG, "Restored persistent keepalive after restart")
+            } else if (!persistent && sessionOwners.isEmpty() && !explicitPersistentAction) {
+                // START_STICKY 空重建且无人持有：先前 ensureForeground 只是占位满足
+                // 前台启动时限，确认无常驻需求后撤下，不留常驻通知。
+                stopForegroundAndSelf()
             }
         }
     }
@@ -73,7 +88,22 @@ class TerminalKeepaliveService : Service() {
         inForeground = false
         serviceScope.cancel()
         releaseWifiLocks()
+        releaseWakeLock()
         super.onDestroy()
+    }
+
+    /** Android 15+ dataSync 前台服务超时回调：必须在时限内停前台，否则系统强杀进程。 */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        FileLogger.w(TAG, "Foreground service timeout startId=$startId type=$fgsType, stopping")
+        stopForegroundAndSelf()
+    }
+
+    private fun stopForegroundAndSelf() {
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        inForeground = false
+        releaseWifiLocks()
+        releaseWakeLock()
+        stopSelf()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -83,28 +113,31 @@ class TerminalKeepaliveService : Service() {
         // 开关本身保持不变，下次打开 app 时由 MainActivity / AIEditorApp 自动恢复。
         taskRemoved = true
         KeepaliveWorker.cancel(this)
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        inForeground = false
-        releaseWifiLocks()
-        stopSelf()
+        stopForegroundAndSelf()
         FileLogger.i(TAG, "Task removed, keepalive stopped")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            // START_STICKY 重建：立即进前台满足启动时限，常驻与否由 onCreate
+            // 异步核对开关后决定（无人持有时在那里撤下）。
+            ensureForeground()
+            return START_STICKY
+        }
+        when (intent.action) {
             ACTION_START_SESSION -> {
-                sessionCount++
+                sessionOwners.add(intent.getStringExtra(EXTRA_OWNER) ?: OWNER_LEGACY)
                 ensureForeground()
-                FileLogger.i(TAG, "Session started, count=$sessionCount")
+                FileLogger.i(TAG, "Session started, owners=$sessionOwners")
             }
             ACTION_STOP_SESSION -> {
-                sessionCount = (sessionCount - 1).coerceAtLeast(0)
-                if (sessionCount == 0 && !persistent) {
-                    stopSelf(startId)
+                sessionOwners.remove(intent.getStringExtra(EXTRA_OWNER) ?: OWNER_LEGACY)
+                if (sessionOwners.isEmpty() && !persistent) {
+                    stopForegroundAndSelf()
                     FileLogger.i(TAG, "All sessions ended, stopping service")
                 } else {
                     ensureForeground()
-                    FileLogger.i(TAG, "Session ended, count=$sessionCount, persistent=$persistent")
+                    FileLogger.i(TAG, "Session ended, owners=$sessionOwners, persistent=$persistent")
                 }
             }
             ACTION_ENABLE_PERSISTENT -> {
@@ -116,8 +149,8 @@ class TerminalKeepaliveService : Service() {
             ACTION_DISABLE_PERSISTENT -> {
                 explicitPersistentAction = true
                 persistent = false
-                if (sessionCount == 0) {
-                    stopSelf(startId)
+                if (sessionOwners.isEmpty()) {
+                    stopForegroundAndSelf()
                     FileLogger.i(TAG, "Persistent keepalive disabled, no sessions, stopping service")
                 } else {
                     ensureForeground()
@@ -172,6 +205,7 @@ class TerminalKeepaliveService : Service() {
             .onSuccess {
                 inForeground = true
                 acquireWifiLocks()
+                acquireWakeLock()
             }
             .onFailure {
                 FileLogger.e(TAG, "startForeground failed", it)
@@ -207,6 +241,20 @@ class TerminalKeepaliveService : Service() {
         }
     }
 
+    private fun acquireWakeLock() {
+        runCatching {
+            val lock = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HuliCode:KeepaliveService")
+                ?.apply { setReferenceCounted(false) }
+                .also { wakeLock = it }
+            if (lock != null && !lock.isHeld) lock.acquire()
+        }.onFailure { FileLogger.w(TAG, "acquireWakeLock failed", it) }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+    }
+
     companion object {
         private const val TAG = "TerminalKeepaliveService"
         private const val NOTIFICATION_ID = 1
@@ -215,6 +263,10 @@ class TerminalKeepaliveService : Service() {
         const val ACTION_STOP_SESSION = "com.hulicode.action.STOP_SESSION"
         const val ACTION_ENABLE_PERSISTENT = "com.hulicode.action.ENABLE_PERSISTENT"
         const val ACTION_DISABLE_PERSISTENT = "com.hulicode.action.DISABLE_PERSISTENT"
+        private const val EXTRA_OWNER = "owner"
+        private const val OWNER_LEGACY = "legacy"
+        const val OWNER_TERMINAL = "terminal-background"
+        const val OWNER_SSH = "ssh"
 
         @Volatile
         private var startRequested = false
@@ -253,10 +305,11 @@ class TerminalKeepaliveService : Service() {
                 }
         }
 
-        /** 登记一个后台会话（不改变用户常驻开关）。由调用方按状态迁移保证不重复计数；返回是否投递成功。 */
-        fun startSession(context: Context): Boolean {
+        /** 以 owner 幂等登记保活（不改变用户常驻开关）；返回是否投递成功。 */
+        fun startSession(context: Context, owner: String): Boolean {
             val intent = Intent(context, TerminalKeepaliveService::class.java).apply {
                 action = ACTION_START_SESSION
+                putExtra(EXTRA_OWNER, owner)
             }
             return runCatching {
                 ContextCompat.startForegroundService(context, intent)
@@ -271,11 +324,12 @@ class TerminalKeepaliveService : Service() {
             }.getOrDefault(false)
         }
 
-        /** 结束一个后台会话。服务未启动且未运行中时跳过，避免在后台拉起已停止服务。 */
-        fun stopSession(context: Context) {
+        /** 摘除 owner 的保活登记。服务未启动且未运行中时跳过，避免在后台拉起已停止服务。 */
+        fun stopSession(context: Context, owner: String) {
             if (!startRequested && !isRunning(context)) return
             val intent = Intent(context, TerminalKeepaliveService::class.java).apply {
                 action = ACTION_STOP_SESSION
+                putExtra(EXTRA_OWNER, owner)
             }
             runCatching { context.startService(intent) }
                 .onFailure {

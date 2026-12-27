@@ -9,7 +9,7 @@ When on, a foreground notification shows, preventing the process being terminate
 Enable before long tasks like builds.
 
 ::: tip Auto-keepalive while the AI executes
-Even with this switch off, when the AI starts executing it auto-lights the same resident notification and keeps the CPU awake (avoiding reply interruption and stuck tools after screen-off), retracting automatically when all sessions' tasks end. Manually enabling means "resident even when idle": keep it on if background commands you run yourself in the terminal must not be interrupted. With the switch on, AI task completion does not turn it off.
+Even with this switch off, when the AI starts executing it auto-lights the same resident notification and keeps the CPU awake (avoiding reply interruption and stuck tools after screen-off), retracting automatically when all sessions' tasks end; keepalive stays up across queued follow-ups, notification-triggered turns, commands/compaction, and goal Pro retry backoff, and relaunches itself if the system reclaims it mid-run. Manually enabling means "resident even when idle": keep it on if background commands you run yourself in the terminal must not be interrupted. With the switch on, AI task completion does not turn it off.
 :::
 
 ## Keep Screen On

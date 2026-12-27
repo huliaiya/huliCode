@@ -430,11 +430,11 @@ class AIEditorApp : Application(), Configuration.Provider {
             com.hulicode.feature.execution.domain.ConnectionState.CONNECTED
         synchronized(sshKeepaliveLock) {
             if (connected && !sshKeepaliveHeld) {
-                if (TerminalKeepaliveService.startSession(this)) {
+                if (TerminalKeepaliveService.startSession(this, TerminalKeepaliveService.OWNER_SSH)) {
                     sshKeepaliveHeld = true
                 }
             } else if (!connected && sshKeepaliveHeld) {
-                TerminalKeepaliveService.stopSession(this)
+                TerminalKeepaliveService.stopSession(this, TerminalKeepaliveService.OWNER_SSH)
                 sshKeepaliveHeld = false
             }
         }

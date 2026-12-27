@@ -33,7 +33,9 @@ internal class GoalCoordinator(
     private val resolveRunContext: suspend (sessionId: String) -> RunContext?,
     private val rejectRun: (sessionId: String) -> Job,
     private val enqueueGoalTurn: (sessionId: String, workspacePath: String, prompt: String) -> Unit,
-    private val hasQueuedRequests: (sessionId: String) -> Boolean
+    private val hasQueuedRequests: (sessionId: String) -> Boolean,
+    private val holdKeepalive: () -> Unit = {},
+    private val releaseKeepalive: () -> Unit = {}
 ) {
 
     private val goalEmptyTurnCounts = ConcurrentHashMap<String, Int>()
@@ -222,7 +224,11 @@ internal class GoalCoordinator(
             )
         )
         cancelProRetry(sessionId)
+        // 退避期间没有活跃会话，持有保活防退后台被冻结/回收导致重试永不触发；
+        // 重试 job 结束（含取消）配对释放，新轮次已先 acquire，计数不归零。
+        holdKeepalive()
         goalProRetryJobs[sessionId] = scope.launch {
+            try {
             delay(delayMs)
             // 退避期间用户暂停/清除/关 Pro/目标完成，都不再拉起。
             if (!generalSettingsRepository.goalProMode()) return@launch
@@ -238,7 +244,15 @@ internal class GoalCoordinator(
                     GoalProPolicy.strategyHint(retryCount) +
                     "保留全部上下文与已完成工作，不要从头开始。"
             )
+            } finally {
+                releaseKeepalive()
+            }
         }
+    }
+
+    fun cancelAllProRetries() {
+        goalProRetryJobs.values.forEach { it.cancel() }
+        goalProRetryJobs.clear()
     }
 
     private fun cancelProRetry(sessionId: String) {

@@ -640,13 +640,13 @@ class TerminalSessionManager @Inject constructor(
     }
 
     private fun startKeepaliveService() {
-        if (TerminalKeepaliveService.startSession(appContext)) {
+        if (TerminalKeepaliveService.startSession(appContext, TerminalKeepaliveService.OWNER_TERMINAL)) {
             FileLogger.i(TAG, "后台保活 Service 已启动")
         }
     }
 
     private fun stopKeepaliveService() {
-        TerminalKeepaliveService.stopSession(appContext)
+        TerminalKeepaliveService.stopSession(appContext, TerminalKeepaliveService.OWNER_TERMINAL)
         FileLogger.i(TAG, "后台保活 Service 已停止")
     }
 

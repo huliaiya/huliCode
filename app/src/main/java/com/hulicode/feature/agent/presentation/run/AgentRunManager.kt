@@ -239,7 +239,9 @@ class AgentRunManager @Inject constructor(
         resolveRunContext = ::resolveGoalRunContext,
         rejectRun = ::rejectRun,
         enqueueGoalTurn = ::enqueueGoalTurn,
-        hasQueuedRequests = { sessionId -> requestQueue.head(sessionId) != null }
+        hasQueuedRequests = { sessionId -> requestQueue.head(sessionId) != null },
+        holdKeepalive = { runKeepalive.acquire() },
+        releaseKeepalive = { runKeepalive.release() }
     )
 
     private val subAgentEventCoordinator = SubAgentEventCoordinator(
@@ -313,7 +315,6 @@ class AgentRunManager @Inject constructor(
             }
         }
 
-        runKeepalive.start()
         runNotifier.start()
         runNotifier.observeRunningSessions(
             agentStates = stream.agentStates,
@@ -534,6 +535,9 @@ class AgentRunManager @Inject constructor(
         stream.setCommandRunning(sessionId, true)
         commandJobs[sessionId] = job
         trackLocalJob(sessionId, job)
+        // 命令/压缩同样保活：登记时同步 acquire，job 结束配对 release。
+        runKeepalive.acquire()
+        job.invokeOnCompletion { runKeepalive.release() }
         job.start()
         true
     }
@@ -894,6 +898,7 @@ class AgentRunManager @Inject constructor(
         agentNotificationCenter.clearAll()
         requestQueue.clearAll()
         goalCoordinator.clearGoalEmptyTurns()
+        goalCoordinator.cancelAllProRetries()
         val activeSubIds = subAgentEventBus.activeSubSessionIds.value.toList()
         activeSubIds.forEach { subAgentEventBus.release(it) }
         activeSubIds.forEach { id ->
@@ -910,7 +915,8 @@ class AgentRunManager @Inject constructor(
         commandJobs.clear()
         _runningCommandSessions.value = emptySet()
         stream.resetAll()
-        runKeepalive.release()
+        // 保活引用计数随各 job 完成回调配对释放，不在此强行清零，
+        // 免得旧 job 的迟到 release 扣掉停止后新启动运行的保活。
     }
 
     /**
@@ -1035,7 +1041,10 @@ class AgentRunManager @Inject constructor(
             TAG,
             "flushPendingNotifications: sid=$sessionId items=${items.size} state=${stream.stateOf(sessionId)}"
         )
+        // 异步启动空档先持有保活：旧轮次释放后服务撤下，退后台再拉起会被系统拒绝。
+        runKeepalive.acquire()
         scope.launch {
+            try {
             val workspacePath = sessionUseCase.getSessionById(sessionId)?.workspacePath.orEmpty()
             executeAgentRequestStream(
                 request = AgentNotificationFormatter.buildMessage(items),
@@ -1045,6 +1054,9 @@ class AgentRunManager @Inject constructor(
                 targetSessionId = sessionId,
                 notificationSeqs = items.map { it.seq }
             )
+            } finally {
+                runKeepalive.release()
+            }
         }
         return true
     }
@@ -1140,7 +1152,6 @@ class AgentRunManager @Inject constructor(
 
         FileLogger.d(TAG, "stream start: sid=$sessionId prevState=${stream.stateOf(sessionId)} isAutoTrigger=$isAutoTrigger")
         stream.setState(sessionId, AgentUIState.Streaming)
-        runKeepalive.acquire { activeSessionIds().isNotEmpty() }
 
         val isSubSession = currentSession?.parentId != null
         var turnSucceeded = false
@@ -1311,9 +1322,6 @@ class AgentRunManager @Inject constructor(
                 }
                 processNextInQueue(sessionId)
             }
-            if (activeSessionIds().isEmpty()) {
-                runKeepalive.release()
-            }
         }
         }
     }
@@ -1327,11 +1335,15 @@ class AgentRunManager @Inject constructor(
             trackLocalJob(sessionId, job)
             _rewindContextUsages.update { it - sessionId }
             stream.startRun(sessionId, runToken)
+            // 登记时同步保活（不等 job 体内异步解析），结束配对释放；
+            // processNext 先启动下一轮 acquire，计数不归零、无保活空档。
+            runKeepalive.acquire()
             job.invokeOnCompletion {
                 val removed = sessionJobs.remove(sessionId, job)
                 _cancellingSessions.update { it - sessionId }
                 stream.finishRun(sessionId, runToken)
                 if (removed) processNextInQueue(sessionId)
+                runKeepalive.release()
             }
             job.start()
         }
@@ -1369,7 +1381,7 @@ class AgentRunManager @Inject constructor(
             externalSessionIds.add(externalSessionId)
             stream.startRun(externalSessionId, runToken)
             stream.setState(externalSessionId, AgentUIState.Streaming)
-            runKeepalive.acquire { activeSessionIds().isNotEmpty() }
+            runKeepalive.acquire()
             scope.launch(
                 context = BackendExecutionContext.bind(runContext.backend, runContext.workspace),
                 start = CoroutineStart.LAZY
@@ -1461,9 +1473,6 @@ class AgentRunManager @Inject constructor(
                     ) {
                         stream.setState(externalSessionId, AgentUIState.Idle)
                     }
-                    if (activeSessionIds().isEmpty()) {
-                        runKeepalive.release()
-                    }
                     withContext(NonCancellable) {
                         runCatching { onFinished(turnSucceeded) }
                             .onFailure {
@@ -1473,7 +1482,10 @@ class AgentRunManager @Inject constructor(
                 }
             }.also { created ->
                 sessionJobs[externalSessionId] = created
-                created.invokeOnCompletion { stream.finishRun(externalSessionId, runToken) }
+                created.invokeOnCompletion {
+                    stream.finishRun(externalSessionId, runToken)
+                    runKeepalive.release()
+                }
             }
         }
         job.start()
