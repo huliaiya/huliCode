@@ -11,16 +11,13 @@ package com.hulicode.feature.agent.presentation.notification
  *   旧系统流体云需厂商白名单/意图表意接入，无公开 extras 可写；
  * - vivo/iQOO（OriginOS）：`notification.superx.*` 原子岛/原子通知 extras
  *   （本地通知扩展，场景与模板受 vivo 白名单管控，未获批时系统忽略）；
- * - 华为（HarmonyOS/EMUI）：`notification.live.*` 实况窗 extras
- *   （需在 AppGallery Connect 开通实况窗权益，未开通时系统忽略）；
- * - 荣耀（MagicOS）：灵动胶囊无公开第三方 extras，走 Live Updates/普通通知；
- * - 三星（One UI）：Now Bar 走 Android 16 Live Updates promoted 通知；
- * - 其他品牌：Android 16 Live Updates 通用兜底，再不行普通 ongoing 通知。
+ * - 其他品牌：不做专门适配，降级普通 ongoing 通知 + 小狐狸悬浮窗。
+ * Android 16 Live Updates 仅作为上述三家（尤其 OPPO 流体云）的底层通道保留。
  */
 
 /** 系统岛品牌通道。 */
 internal enum class SuperIslandBrand {
-    XIAOMI, OPPO, VIVO, HUAWEI, HONOR, SAMSUNG, OTHER
+    XIAOMI, OPPO, VIVO, OTHER
 }
 
 /** 按 MANUFACTURER/BRAND 识别系统岛品牌通道（大小写不敏感）。 */
@@ -31,10 +28,6 @@ internal fun superIslandBrand(manufacturer: String?, brand: String?): SuperIslan
         any("xiaomi", "redmi", "poco") -> SuperIslandBrand.XIAOMI
         any("oppo", "oneplus", "realme") -> SuperIslandBrand.OPPO
         any("vivo", "iqoo") -> SuperIslandBrand.VIVO
-        // 荣耀独立后 MANUFACTURER 多为 HONOR，须先于华为判断。
-        any("honor") -> SuperIslandBrand.HONOR
-        any("huawei") -> SuperIslandBrand.HUAWEI
-        any("samsung") -> SuperIslandBrand.SAMSUNG
         else -> SuperIslandBrand.OTHER
     }
 }
@@ -94,33 +87,7 @@ internal object VivoSuperxKeys {
     const val SCENE_MEETING = "MEETING"
 }
 
-/** 华为实况窗 extras 键（`notification.live.*`）。 */
-internal object HuaweiLiveKeys {
-    const val OPERATION = "notification.live.operation"
-    const val EVENT = "notification.live.event"
-    const val TYPE = "notification.live.type"
-    const val TITLE_OVERLAY = "notification.live.titleOverlay"
-    const val CONTENT_OVERLAY = "notification.live.contentOverlay"
-    const val FEATURE = "notification.live.feature"
-    const val CAPSULE = "notification.live.capsule"
-    const val VERSION = "notification.live.version"
-    const val FEATURE_EXTEND_TYPE = "notification.live.feature.extendType"
-    const val FEATURE_EXTEND_TEXT = "notification.live.feature.extendText"
-    const val CAPSULE_STATUS = "notification.live.capsuleStatus"
-    const val CAPSULE_TYPE = "notification.live.capsuleType"
-    const val CAPSULE_ICON = "notification.live.capsuleIcon"
-    const val CAPSULE_BG_COLOR = "notification.live.capsuleBgColor"
-    const val CAPSULE_TITLE = "notification.live.capsuleTitle"
-    const val CAPSULE_CONTENT = "notification.live.capsuleContent"
-
-    /** 强调文本类型：扩展区显示文本+图标。 */
-    const val TYPE_HIGHLIGHT_TEXT = 4
-
-    /** 场景：计时（已文档化的场景值里与「进行中的任务」最接近）。 */
-    const val EVENT_TIMER = "TIMER"
-}
-
-/** 系统岛生命周期操作：0 创建、1 更新、2 结束（vivo/华为 extras 通用）。 */
+/** 系统岛生命周期操作：0 创建、1 更新、2 结束（vivo extras）。 */
 internal fun superIslandOperation(isFirstShow: Boolean, isEnding: Boolean): Int = when {
     isEnding -> 2
     isFirstShow -> 0

@@ -25,9 +25,10 @@ class SystemSuperIslandTest {
         assertEquals(SuperIslandBrand.OPPO, superIslandBrand("realme", "realme"))
         assertEquals(SuperIslandBrand.VIVO, superIslandBrand("vivo", "vivo"))
         assertEquals(SuperIslandBrand.VIVO, superIslandBrand("vivo", "iQOO"))
-        assertEquals(SuperIslandBrand.HUAWEI, superIslandBrand("HUAWEI", "HUAWEI"))
-        assertEquals(SuperIslandBrand.HONOR, superIslandBrand("HONOR", "HONOR"))
-        assertEquals(SuperIslandBrand.SAMSUNG, superIslandBrand("samsung", "samsung"))
+        // 只适配小米/vivo/OPPO一加，其余品牌一律 OTHER 降级普通通知。
+        assertEquals(SuperIslandBrand.OTHER, superIslandBrand("HUAWEI", "HUAWEI"))
+        assertEquals(SuperIslandBrand.OTHER, superIslandBrand("HONOR", "HONOR"))
+        assertEquals(SuperIslandBrand.OTHER, superIslandBrand("samsung", "samsung"))
         assertEquals(SuperIslandBrand.OTHER, superIslandBrand("Google", "google"))
         assertEquals(SuperIslandBrand.OTHER, superIslandBrand(null, null))
     }
@@ -41,11 +42,9 @@ class SystemSuperIslandTest {
     }
 
     @Test
-    fun vivoAndHuaweiExtrasKeys() {
+    fun vivoExtrasKeys() {
         assertEquals("notification.superx.operation", VivoSuperxKeys.OPERATION)
         assertEquals("notification.superx.baseInfos", VivoSuperxKeys.BASE_INFOS)
-        assertEquals("notification.live.operation", HuaweiLiveKeys.OPERATION)
-        assertEquals("notification.live.capsule", HuaweiLiveKeys.CAPSULE)
     }
 
     @Test

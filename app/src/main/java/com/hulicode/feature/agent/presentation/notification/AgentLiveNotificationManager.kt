@@ -30,12 +30,11 @@ import javax.inject.Singleton
  *
  * 同一条 ongoing 通知按品牌附加系统岛 extras，不支持/未授权自动降级：
  * - 小米 HyperOS：`miui.focus.param` 焦点通知/超级岛；
- * - OPPO/一加/真我 ColorOS 流体云、三星 One UI Now Bar、荣耀灵动胶囊：
- *   走 Android 16 Live Updates（promoted ongoing + ProgressStyle + 短文本芯片），
- *   ColorOS 16 起流体云已接入该标准通道；旧系统需厂商白名单，无公开 extras；
+ * - OPPO/一加/真我 ColorOS 流体云：走 Android 16 Live Updates
+ *   （promoted ongoing + ProgressStyle + 短文本芯片），ColorOS 16 起流体云
+ *   已接入该标准通道；旧系统需厂商白名单，无公开 extras；
  * - vivo/iQOO OriginOS：`notification.superx.*` 原子岛 extras（白名单管控）；
- * - 华为实况窗：`notification.live.*` extras（需开通实况窗权益）；
- * - 其余设备：Live Updates 通用兜底，再不行普通 ongoing 通知。
+ * - 其余品牌不做专门适配：普通 ongoing 通知 + 小狐狸悬浮窗。
  *
  * 超级岛开关开时前后台都发（系统岛在前台也要显示）；只开「实时通知」时
  * 维持旧行为，仅后台展示。两者都关或任务结束立即撤销。
@@ -62,7 +61,7 @@ class AgentLiveNotificationManager @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val sessions = MutableStateFlow<List<RunningSession>>(emptyList())
     private var sequence = 0L
-    /** 上一次是否已上岛（决定 vivo/华为 extras 用创建还是更新、结束时要不要发结束操作）。 */
+    /** 上一次是否已上岛（决定 vivo extras 用创建还是更新、结束时要不要发结束操作）。 */
     private var islandShowing = false
     private var lastTitle: String? = null
     private var lastSessionTitle: String? = null
@@ -109,7 +108,7 @@ class AgentLiveNotificationManager @Inject constructor(
             inForeground = inForeground()
         )
         if (!show) {
-            // vivo/华为岛需要显式结束操作，否则胶囊可能残留到系统超时。
+            // vivo 岛需要显式结束操作，否则胶囊可能残留到系统超时。
             if (islandShowing) {
                 islandShowing = false
                 runCatching {
@@ -175,18 +174,19 @@ class AgentLiveNotificationManager @Inject constructor(
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setColor(Color.rgb(249, 115, 22))
             .setShowWhen(true)
-            // Android 16 Live Updates：OPPO 流体云（ColorOS 16+）、三星 Now Bar、
-            // 荣耀/其他品牌通用通道。请求提升为状态栏芯片/锁屏突出展示，
-            // 短文本是芯片文案（状态主干，不带文件名等细节），进度为不确定态。
-            .setRequestPromotedOngoing(true)
-            .setShortCriticalText(shortCriticalText(title))
-            .setStyle(
-                NotificationCompat.ProgressStyle()
-                    .setProgressSegments(
-                        listOf(NotificationCompat.ProgressStyle.Segment(100).setColor(Color.rgb(249, 115, 22)))
-                    )
-                    .setProgressIndeterminate(true)
-            )
+        if (brand != SuperIslandBrand.OTHER) {
+            // Android 16 Live Updates：三家底层通道（OPPO 流体云 ColorOS 16+ 依赖它）。
+            // 其他品牌不请求提升，只发普通 ongoing 通知。
+            builder.setRequestPromotedOngoing(true)
+                .setShortCriticalText(shortCriticalText(title))
+                .setStyle(
+                    NotificationCompat.ProgressStyle()
+                        .setProgressSegments(
+                            listOf(NotificationCompat.ProgressStyle.Segment(100).setColor(Color.rgb(249, 115, 22)))
+                        )
+                        .setProgressIndeterminate(true)
+                )
+        }
         when (brand) {
             SuperIslandBrand.XIAOMI -> {
                 // 小米 HyperOS 焦点通知/超级岛：图片包走 addExtras，param 必须 build 后写入 extras。
@@ -210,34 +210,8 @@ class AgentLiveNotificationManager @Inject constructor(
                     putLong(VivoSuperxKeys.CHANGE_RECORD, seq)
                 })
             }
-            SuperIslandBrand.HUAWEI -> {
-                // 华为实况窗：notification.live.* extras，胶囊为图标+文本类型。
-                val feature = Bundle().apply {
-                    putInt(HuaweiLiveKeys.FEATURE_EXTEND_TYPE, 2)
-                    putString(HuaweiLiveKeys.FEATURE_EXTEND_TEXT, title.take(60))
-                }
-                val capsule = Bundle().apply {
-                    putInt(HuaweiLiveKeys.CAPSULE_STATUS, if (ending) -1 else 1)
-                    putInt(HuaweiLiveKeys.CAPSULE_TYPE, 1)
-                    putParcelable(HuaweiLiveKeys.CAPSULE_ICON, icon)
-                    putInt(HuaweiLiveKeys.CAPSULE_BG_COLOR, Color.BLACK)
-                    putString(HuaweiLiveKeys.CAPSULE_TITLE, title.take(60))
-                    putString(HuaweiLiveKeys.CAPSULE_CONTENT, sessionTitle.take(60))
-                }
-                builder.addExtras(Bundle().apply {
-                    putInt(HuaweiLiveKeys.OPERATION, operation)
-                    putString(HuaweiLiveKeys.EVENT, HuaweiLiveKeys.EVENT_TIMER)
-                    putInt(HuaweiLiveKeys.TYPE, HuaweiLiveKeys.TYPE_HIGHLIGHT_TEXT)
-                    putCharSequence(HuaweiLiveKeys.TITLE_OVERLAY, title.take(128))
-                    putCharSequence(HuaweiLiveKeys.CONTENT_OVERLAY, sessionTitle.take(128))
-                    putBundle(HuaweiLiveKeys.FEATURE, feature)
-                    putBundle(HuaweiLiveKeys.CAPSULE, capsule)
-                    putInt(HuaweiLiveKeys.VERSION, seq.toInt())
-                })
-            }
-            // OPPO/荣耀/三星/其他：无公开品牌 extras，靠上面的 Live Updates 通道上岛。
-            SuperIslandBrand.OPPO, SuperIslandBrand.HONOR,
-            SuperIslandBrand.SAMSUNG, SuperIslandBrand.OTHER -> Unit
+            // OPPO 靠上面的 Live Updates 通道上岛；其他品牌普通 ongoing 通知。
+            SuperIslandBrand.OPPO, SuperIslandBrand.OTHER -> Unit
         }
         val notification = builder.build()
         if (brand == SuperIslandBrand.XIAOMI && !ending) {
