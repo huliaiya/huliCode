@@ -126,7 +126,7 @@ TypeScript SDK 负责消息收发；使用其他语言或自行接入协议时�
 | `host.fs.readBinary` | `{path}` | `{base64, size}`；单次最多 512 KiB |
 | `host.fs.writeBinary` | `{path, base64}` | Base64 写入；解码后最多 1 MiB |
 
-宿主文件接口的路径规则与[页面文件接口](/advanced/plugin/ui-pages#文件)相同，支持真实路径、`~` 和 `data://`。进程另有 `HULICODE_DATA_DIR` 与 `HULICODE_WORKSPACE` 环境变量；偏好设置里配置了 GitHub 加速镜像时还会下发 `HULICODE_GITHUB_MIRROR`（用法见[系统、密钥与网络](#系统密钥与网络)）；SSH 模式下，`host.fs.*` 操作远端路径，进程自身的文件操作仍发生在手机容器。
+宿主文件接口的路径规则与[页面文件接口](/advanced/plugin/ui-pages#文件)相同，支持真实路径、`~` 和 `data://`。进程另有 `HULICODE_DATA_DIR` 与 `HULICODE_WORKSPACE` 环境变量；偏好设置里配置了 GitHub 加速镜像时还会下发 `HULICODE_GITHUB_MIRROR`（用法见[系统、密钥与网络](#系统、密钥与网络)）；SSH 模式下，`host.fs.*` 操作远端路径，进程自身的文件操作仍发生在手机容器。
 
 ### 命令与终端
 

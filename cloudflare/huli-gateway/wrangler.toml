@@ -75,7 +75,9 @@ TURNSTILE_EXPECTED_HOSTNAMES = ""
 TURNSTILE_EXPECTED_ACTIONS = ""
 # GitHub 令牌允许 scope 清单（逗号分隔）：classic PAT/OAuth token 的
 # X-OAuth-Scopes 必须为清单子集；GitHub App token 该头为空不拦截。
-# 留空时代码默认同样只允许 read:user,user:email。
+# App 设备码流不申请 scope，只需只读身份；与代码默认一致，留空时
+# 代码默认同样只允许 read:user,user:email。"user"（含写资料/邮箱）
+# 与 "offline_access" 不是只读权限，不要加进清单。
 GITHUB_TOKEN_ALLOWED_SCOPES = "read:user,user:email"
 # GitHub App hulicode-app 的 client id（公开标识，与 App 内置一致）：
 # 与 secret GITHUB_OAUTH_CLIENT_SECRET（wrangler secret put 设置，

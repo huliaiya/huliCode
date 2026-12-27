@@ -45,9 +45,9 @@ Tool and thinking cards can be expanded or collapsed any time; manual choices ar
 
 ## Message Queue
 
-While the AI is running, type a new message and tap send. The default is **queue**: the message enters the queue and sends in order when the current round ends; the queue above the input box can be drag-reordered, edited, or removed. If you switch "Send while running" to **insert into conversation** in [Preferences](/en/guide/general#sending-text-while-running), sent messages enter the current round's next step as plain user bubbles without interrupting running tool calls or restarting the round.
+While the AI is running, type a new message and tap send. The default is **queue**: the message enters the queue and sends in order when the current round ends; the queue above the input box can be drag-reordered, edited, or removed. If you switch "Send while running" to **insert into conversation** in [Preferences](/en/guide/general#sending-text-while-running), sent messages enter the current round's next step as plain user bubbles without interrupting running tool calls or restarting the round; even if you insert while the final reply is streaming, the turn continues once more to read and answer it instead of dropping it.
 
-- To add a requirement urgently, tap the lightning button next to the message, "Insert to AI now". If the AI is calling tools, the message can be received this round; if it is only outputting text, it queues for the next round.
+- To add a requirement urgently, tap the lightning button next to the message, "Insert to AI now". If the AI is calling tools, the message enters the context at the current round's next step; even if it is already streaming the final reply, the turn continues once more to read and answer it.
 - To skip the current reply, clear the input box and tap "Stop". Queued messages still send next.
 
 The queue does not survive switching execution environment or the app process being killed. Unsent drafts are saved per session; long drafts can be edited via the expand button at the top right of the input box.
@@ -99,7 +99,7 @@ The ring around the send button shows how much of the model's input space the cu
 
 Switching to a model with a smaller context window auto-compacts before sending; no manual cleanup needed. Summaries keep, in a fixed structure, the current goal, verified results, key decisions, file paths and errors, unfinished items and next steps. If the compaction model call fails, history is very long, or the current model's window is tiny, it falls back to a local extractive summary (marked "local fallback summary" at the start; details may be less complete than a model summary). The local summary prioritizes recent requirements and todos so the conversation can continue.
 
-If it still reports over-limit after compaction, the system prompt and tool definitions themselves probably exceed that model's window: switch to a model with a larger window, or disable unused tools and MCP servers to free space; also verify the context window in the [model configuration](/en/guide/providers).
+If it still reports over-limit after compaction, the system prompt and tool definitions themselves probably exceed that model's window: switch to a model with a larger window, or disable unused tools and MCP servers to free space; also verify the context window in the [model configuration](/en/guide/providers#model-management); relay model names with a short channel prefix are stripped automatically to match the real window — if it is still wrong, set the window manually.
 
 ## Viewing Images and Files
 

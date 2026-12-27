@@ -324,27 +324,30 @@ test("email code: per-email/per-IP failures do not burn global quota; global fai
     ).n;
   assert.equal(globalCount(), 1);
 
-  // 同邮箱冷却失败：全站额度不增。
+  // 同邮箱冷却失败：专属 code（App 按已发送处理），全站额度不增。
   const cooldown = await h.call("POST", "/auth/email/request", {
     body: { email: "a@example.com" },
     ip: "4.4.4.1",
   });
   assert.equal(cooldown.status, 429);
+  assert.equal(cooldown.json.error.code, "email_code_cooldown");
   assert.equal(globalCount(), 1);
 
-  // 另一邮箱 per-* 通过但全站已满：429 且其冷却额度被退还（无残留行计数）。
+  // 另一邮箱 per-* 通过但全站已满：429 email_rate_limited（非冷却，
+  // App 不得误报已发送）且其冷却额度被退还（无残留行计数）。
   const blocked = await h.call("POST", "/auth/email/request", {
     body: { email: "b@example.com" },
     ip: "4.4.4.2",
   });
   assert.equal(blocked.status, 429);
+  assert.equal(blocked.json.error.code, "email_rate_limited");
   const cooldownTotal = h.row(
     "SELECT COALESCE(SUM(count),0) AS n FROM rate_limits WHERE key LIKE 'email_code_cooldown:%'",
   ).n;
   assert.equal(cooldownTotal, 1); // 只有 a@ 的冷却，b@ 已退还
 });
 
-test("email code: mail send failure refunds global quota", async (t) => {
+test("email code: mail send failure refunds global quota and cooldown", async (t) => {
   const h = makeHarness(t, { EMAIL_CODE_GLOBAL_DAILY_LIMIT: "1" });
   h.state.mailOk = false;
   const failed = await h.call("POST", "/auth/email/request", {
@@ -352,12 +355,53 @@ test("email code: mail send failure refunds global quota", async (t) => {
     ip: "5.5.5.1",
   });
   assert.equal(failed.status, 502);
+  assert.equal(failed.json.error.code, "mail_send_failed");
   h.state.mailOk = true;
+  // 同邮箱立刻重试：冷却已退还（不撞 email_code_cooldown 误报已发送）、
+  // 全站额度已退还（上限 1 仍能发）。
   const retry = await h.call("POST", "/auth/email/request", {
-    body: { email: "b@example.com" },
-    ip: "5.5.5.2",
+    body: { email: "a@example.com" },
+    ip: "5.5.5.1",
   });
   assert.equal(retry.status, 200);
+});
+
+test("email code: per-IP limit is email_rate_limited, not cooldown", async (t) => {
+  const h = makeHarness(t);
+  // 同 IP 每小时 10 次：10 个不同邮箱发满后，第 11 个新邮箱被 IP 限流。
+  for (let i = 0; i < 10; i++) {
+    const res = await h.call("POST", "/auth/email/request", {
+      body: { email: `u${i}@example.com` },
+      ip: "5.5.6.1",
+    });
+    assert.equal(res.status, 200, `u${i}`);
+  }
+  const blocked = await h.call("POST", "/auth/email/request", {
+    body: { email: "u10@example.com" },
+    ip: "5.5.6.1",
+  });
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.json.error.code, "email_rate_limited");
+});
+
+test("email code: cooldown is per-purpose (login code does not fake bind code sent)", async (t) => {
+  const h = makeHarness(t);
+  await h.seedAccount({ id: "acct", email: "acct@example.com", token: "huli_tok" });
+  const login = await h.call("POST", "/auth/email/request", {
+    body: { email: "new@example.com" }, ip: "5.5.7.1",
+  });
+  assert.equal(login.status, 200);
+  // 登录码刚发：绑邮箱发码不撞登录冷却，能真正发出绑邮箱码。
+  const bind = await h.call("POST", "/auth/bind/email/request", {
+    body: { email: "new@example.com" }, token: "huli_tok", ip: "5.5.7.1",
+  });
+  assert.equal(bind.status, 200);
+  // 同 purpose 再发才撞冷却专属 code。
+  const again = await h.call("POST", "/auth/bind/email/request", {
+    body: { email: "new@example.com" }, token: "huli_tok", ip: "5.5.7.1",
+  });
+  assert.equal(again.status, 429);
+  assert.equal(again.json.error.code, "email_code_cooldown");
 });
 
 test("registration: per-IP failure does not burn global; global failure refunds per-IP", async (t) => {
@@ -755,6 +799,21 @@ test("github PAT rejected; default scope allowlist applies without env config", 
   });
   assert.equal(scoped.status, 401);
   assert.equal(scoped.json.error.code, "github_token_scope_not_allowed");
+  // 默认清单与 wrangler.toml 一致、只读：user（含写）/offline_access 拒绝。
+  for (const [scopes, ip] of [["user", "9.9.9.5"], ["offline_access", "9.9.9.6"]]) {
+    h.state.githubScopes = scopes;
+    const res = await h.call("POST", "/auth/github", {
+      body: { github_token: "gho_wide" }, ip,
+    });
+    assert.equal(res.status, 401, scopes);
+    assert.equal(res.json.error.code, "github_token_scope_not_allowed", scopes);
+  }
+  h.state.githubScopes = "read:user, user:email";
+  const readonly = await h.call("POST", "/auth/github", {
+    body: { github_token: "gho_readonly" }, ip: "9.9.9.7",
+  });
+  assert.equal(readonly.status, 200);
+  assert.ok(readonly.json.token);
 });
 
 test("email code purpose binding: login code cannot bind email", async (t) => {

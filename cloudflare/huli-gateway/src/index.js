@@ -1754,12 +1754,15 @@ async function verifyGithubTokenPolicy(env, githubToken, headers) {
       "github_token_type_not_allowed",
     );
   }
-  // 未配置清单时默认只允许只读身份 scope（X-OAuth-Scopes 可见时校验；
+  // 未配置清单时默认只允许只读身份 scope，与 wrangler.toml 的
+  // GITHUB_TOKEN_ALLOWED_SCOPES 一致（X-OAuth-Scopes 可见时校验；
   // GitHub App token 该头为空不拦截，audience 仍靠配置 client 校验）。
+  // App 设备码流不申请 scope；"user"（含写资料/邮箱）与
+  // "offline_access" 不是只读身份权限，一律不在默认清单内。
   const configuredScopes = parseCsvEnv(env.GITHUB_TOKEN_ALLOWED_SCOPES);
   const allowedScopes = configuredScopes.length
     ? configuredScopes
-    : ["read:user", "user:email", "user", "offline_access"];
+    : ["read:user", "user:email"];
   if (headers) {
     const rawScopes = headers.get("x-oauth-scopes");
     if (rawScopes) {
@@ -2293,7 +2296,8 @@ async function checkBindEmailConflicts(env, primary, email) {
 }
 
 // 发起绑邮箱第一步（发码）：已登录账号请求向目标邮箱发送验证码。
-// 与登录发码共用同一验证码池与限流；已登录态本身是第一重身份证明，
+// 与登录发码共用验证码池与小时/IP/全站限流，60 秒冷却按 purpose
+// 分开（登录码不冒充绑邮箱码已发送）；已登录态本身是第一重身份证明，
 // 不再要求 Turnstile。目标邮箱就是当前账号邮箱时直接 already_bound。
 async function handleBindEmailRequest(request, env, ctx) {
   const { account: primary } = await requireAccount(request, env, ctx);
@@ -3062,6 +3066,19 @@ async function handleBindCancel(request, env, ctx) {
 // 限流、验证码行与哈希都按 canonical，+tag/点号变体共用同一冷却与验证码池。
 async function sendEmailCode(env, ctx, request, deliveryEmail, canonical, purpose = "login") {
   const email = canonical || canonicalEmail(deliveryEmail);
+  // 只有 per-email 60 秒冷却用 email_code_cooldown：它表示该邮箱刚有
+  // 同 purpose 验证码发出（或正在发出），App 据此按「已发送」处理
+  // （发码响应丢失后自动重试撞冷却的场景）。冷却按 purpose 分开：
+  // 登录码不能冒充绑邮箱码已发送（验证码本身也按 purpose 校验）；
+  // 同邮箱小时上限、同 IP 上限与全站熔断仍共用且用
+  // email_rate_limited，App 不得误报已发送——那些情况本次并未发码。
+  const cooldownId = `${purpose}:${email}`;
+  const cooldownError = {
+    status: 429,
+    message: "验证码已发送，请稍后再试",
+    type: "rate_limit_error",
+    code: "email_code_cooldown",
+  };
   const rateError = {
     status: 429,
     message: "验证码发送过于频繁，请稍后再试",
@@ -3074,8 +3091,33 @@ async function sendEmailCode(env, ctx, request, deliveryEmail, canonical, purpos
   // 的 per-* 额度，全站额度扣取失败也不让用户白等冷却。
   const ip = clientIp(request);
   const perClaims = [];
+  let cooldownClaim = null;
   let globalClaim = null;
   let globalHourClaim = null;
+  // 冷却只读预检必须排在全站预检之前：刚发出的码可能正好把全站额度
+  // 打满，响应丢失后的重试若先撞全站 email_rate_limited，App 会误报
+  // 发送失败；先认冷却才能按已发送处理。原子抢占仍在下面兜底并发。
+  if (
+    await peekRateLimitFull(
+      env, "email_code_cooldown", cooldownId, 1, EMAIL_RESEND_COOLDOWN_MS,
+    )
+  ) {
+    throw new ApiError(
+      cooldownError.status,
+      cooldownError.message,
+      cooldownError.type,
+      cooldownError.code,
+      {
+        "Retry-After": String(Math.max(
+          1,
+          Math.ceil(
+            (rateWindowStart(EMAIL_RESEND_COOLDOWN_MS) +
+              EMAIL_RESEND_COOLDOWN_MS - Date.now()) / 1000,
+          ),
+        )),
+      },
+    );
+  }
   // 全站日/小时发码熔断只读预检：已满直接 429，不扣 per-* 再退还。
   if (
     (await peekRateLimitFull(
@@ -3096,12 +3138,11 @@ async function sendEmailCode(env, ctx, request, deliveryEmail, canonical, purpos
     );
   }
   try {
-    perClaims.push(
-      await enforceRateLimit(
-        env, ctx, "email_code_cooldown", email, 1,
-        EMAIL_RESEND_COOLDOWN_MS, rateError,
-      ),
+    cooldownClaim = await enforceRateLimit(
+      env, ctx, "email_code_cooldown", cooldownId, 1,
+      EMAIL_RESEND_COOLDOWN_MS, cooldownError,
     );
+    perClaims.push(cooldownClaim);
     perClaims.push(
       await enforceRateLimit(
         env, ctx, "email_code_hour", email,
@@ -3160,9 +3201,15 @@ async function sendEmailCode(env, ctx, request, deliveryEmail, canonical, purpos
       .bind(codeId, email, codeHash, ip ? `sha256:${await sha256Hex(`email-code-ip:${ip}`)}` : null, now, now + EMAIL_CODE_TTL_MS)
       .run();
   } catch (error) {
-    // 码未落库/未发出：退还全站额度（per-email/IP 额度保留，防锤击）。
+    // 码未落库/未发出：退还全站额度与冷却（冷却保留会让紧接着的重试
+    // 撞 email_code_cooldown 被 App 误报已发送）；同邮箱小时/IP 上限
+    // 保留，单邮箱每小时尝试次数仍封顶，防锤击。唯一索引冲突除外：
+    // 并发下已有有效码落库，冷却语义成立，不退还。
     await releaseRateLimit(env, globalClaim);
     await releaseRateLimit(env, globalHourClaim);
+    if (!isUniqueConstraintError(error)) {
+      await releaseRateLimit(env, cooldownClaim);
+    }
     if (isUniqueConstraintError(error)) {
       throw new ApiError(
         429,
@@ -3209,9 +3256,12 @@ async function sendEmailCode(env, ctx, request, deliveryEmail, canonical, purpos
       .bind(Date.now(), codeId)
       .run()
       .catch(() => {});
-    // 邮件未发出：退还全站发码额度；per-email/IP 额度保留防锤击邮件服务。
+    // 邮件未发出：退还全站发码额度与冷却（否则用户立刻重试会撞
+    // email_code_cooldown 被 App 误报已发送，却根本没收到码）；同邮箱
+    // 小时/IP 上限保留，邮件服务调用次数仍被小时上限封顶防锤击。
     await releaseRateLimit(env, globalClaim);
     await releaseRateLimit(env, globalHourClaim);
+    await releaseRateLimit(env, cooldownClaim);
     throw new ApiError(
       502,
       "验证码邮件发送失败，请稍后重试",

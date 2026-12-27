@@ -51,7 +51,7 @@ Completion and authorization-approval notifications are on by default: with the 
 
 ## What is Goal Pro mode?
 
-A switch in goal settings, off by default. When on, a running goal retries automatically with backoff on any error (network, rate limits, stream breaks, tool failures, loop interrupts, etc.), keeping context, until the task completes. It stops only on manual stop, max continuation rounds/token budget, or problems retrying cannot fix — invalid key, insufficient balance, login authorization needed.
+A switch in goal settings, off by default. When on, a running goal retries automatically with backoff on any error (network, rate limits, stream breaks, tool failures, loop interrupts, insufficient balance/quota, etc.), keeping context, until the task completes; a 403 carrying balance evidence such as `INSUFFICIENT_BALANCE` also retries with backoff and continues once balance recovers or quota refreshes. It stops only on manual stop, max continuation rounds/token budget, or problems retrying cannot fix — invalid key, login authorization needed, or a 403 permission denial with no balance evidence.
 
 ## Where is tool management? What does disabling a tool do?
 

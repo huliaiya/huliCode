@@ -6,29 +6,29 @@ Huli Public Station is HuliCode's free model service, built in as an AI vendor p
 
 ### Account sign-in (recommended, no key to enter)
 
-Sign-in entries sit at the top of Settings, at the top of Home, and below the Huli Public Station card in the add-vendor sheet; all share the same state. Tap **Sign in** and choose either:
+Sign-in entries sit at the top of Settings, at the top of Home, and below the Huli Public Station card in the add-vendor sheet; all share the same state. Tap **Sign in** to open the account page and choose either:
 
 - **GitHub**: enter the code shown on the account page on the GitHub authorization page that opens in your browser; the flow continues automatically. Your GitHub avatar is shown by default.
 - **Email code**: enter your email, tap **Send code**, then enter the code from your inbox. You can upload a local avatar, which takes priority over the GitHub avatar and is stored only on this device.
 
-On success, available models are fetched and the Huli Public Station vendor is configured automatically — no manual key needed. Signing out clears the token on this device but keeps the vendor config; sign-in state, token and local avatar are never included in backups, so sign in again after restoring one. See [AI Vendors & Models](/en/guide/providers#huli-public-station-account-sign-in) for details.
+On success, available models are fetched and the Huli Public Station vendor is configured automatically — no manual key needed. Sign-in uses multi-entry, multi-route resilience: `workers.dev` as the primary entry and `gateway.huliaiya.icu` as fallback, up to 8 attempts; a send-code cooldown means the code was already sent — enter the code in your inbox instead of tapping send repeatedly. Signing out clears the token on this device but keeps the vendor config; sign-in state, token and local avatar are never included in backups, so sign in again after restoring one. See [AI Vendors & Models](/en/guide/providers#huli-public-site-account-sign-in) for details.
 
 ### Daily quota and reset notifications
 
 - Daily quota: **500 requests / 5,000,000 tokens**; whichever runs out first limits further calls, resetting at midnight Beijing time (UTC+8 calendar day).
-- The account sheet shows used / limit / remaining for requests and tokens plus the reset time, and can be refreshed manually on the account page (where you can also edit your avatar and name).
+- The account page shows used / limit / remaining for requests and tokens plus the reset time, and can be refreshed manually there (where you can also edit your avatar and name).
 - **Quota reset notifications** are off by default; when on, a local notification fires when the quota resets (midnight Beijing time, via an exact alarm with a background-task fallback), once per day. If midnight was missed, opening the account page, refreshing quota, or newly granting notification permission at any time that day delivers the most recent reset once (across multiple days, only the most recent one). Tapping the notification opens the account page with today's quota; signing out, a revoked token, or deleting the Huli provider stops further notifications.
 
 ### Linking and merging accounts
 
-The account sheet shows GitHub and email link status. Email accounts can link GitHub and GitHub accounts can link email, both with two-step confirmation: first preview usage for both accounts and the merged total, choose which account to keep if one already exists (or cancel to keep them separate), then confirm to merge. After merging, today's usage (and any already recorded against tomorrow) is added together **without a cap**: any excess is kept, so today may already be over the limit or tomorrow's quota may be partly consumed. The merged account's tokens are revoked and both sign-in methods share one account and quota. Link confirmations expire after 10 minutes; re-registering with an email released by a merge seeds the original today/tomorrow usage back, so quota cannot be reclaimed that way. Ordinary sign-in never merges automatically. Unlinking/relinking is not offered.
+The account page shows GitHub and email link status. Email accounts can link GitHub and GitHub accounts can link email, both with two-step confirmation: first preview usage for both accounts and the merged total, choose which account to keep if one already exists (or cancel to keep them separate), then confirm to merge. After merging, today's usage (and any already recorded against tomorrow) is added together **without a cap**: any excess is kept, so today may already be over the limit or tomorrow's quota may be partly consumed. The merged account's tokens are revoked and both sign-in methods share one account and quota. Link confirmations expire after 10 minutes; re-registering with an email released by a merge seeds the original today/tomorrow usage back, so quota cannot be reclaimed that way. Ordinary sign-in never merges automatically. Unlinking/relinking is not offered.
 
 ### Get a key from the QQ group (fallback)
 
 You can also join the HuliCode QQ group (group number: 992913382 — search the number in QQ) to get an API key. Open "Settings → AI Vendors", choose the "Huli Public Station" preset, enter the key, then fetch models.
 
 ::: tip
-Available models follow the account sheet's fetched list and QQ group announcements. Do not share your API key with others.
+Available models follow the account page's fetched list and QQ group announcements. Do not share your API key with others.
 :::
 
 ## Huli Public Site limits

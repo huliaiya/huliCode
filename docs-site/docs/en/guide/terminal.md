@@ -47,3 +47,5 @@ Tap the gear icon at the top right of the terminal page (or go to "Settings → 
 - **Cursor style**: block, underline, or bar.
 
 Appearance settings include Show plugin runs, controlling plugin run tabs in the terminal.
+
+To keep background commands you run yourself in the terminal (builds, resident services) from being reclaimed by the system, enable [Background keepalive](/en/guide/background-run#background-keepalive) — automatic keepalive while the AI runs covers AI tasks only; idle terminal residency relies on that manual switch.
