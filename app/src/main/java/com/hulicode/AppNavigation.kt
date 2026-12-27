@@ -389,7 +389,16 @@ fun AppNavigation(
             // 从独立 Git 等路由打开差异时不堆叠新的 chat：无论当前宽度，都退回现有 chat 再显示编辑器。
             if (navController.currentDestination?.route != "chat") {
                 if (!navController.popBackStack("chat", inclusive = false)) {
-                    navController.navigate("chat") { launchSingleTop = true }
+                    // 必须走底部栏的标准 tab 导航（popUpTo home + save/restore），
+                    // 不能把 chat 直接压在 files 等 tab 之上：否则之后点「文件」时
+                    // popUpTo home 的 saveState 会把 files+chat 整栈存下，
+                    // restoreState 又把整栈恢复回来，点文件永远跳回对话/编辑器，
+                    // 文件页再也打不开。
+                    navController.navigate("chat") {
+                        popUpTo("home") { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
                 }
             }
             if (codeEditorViewModel.tabs.value.isNotEmpty()) editorSurface.paneKind = WorkbenchPaneKind.EDITOR
@@ -567,7 +576,10 @@ fun AppNavigation(
             navController.navigate(tab.route) {
                 popUpTo("home") { saveState = true }
                 launchSingleTop = true
-                restoreState = true
+                // 文件页不恢复保存栈：旧版本打开文件曾把 chat 压在 files 之上，
+                // 保存栈里可能残留 files+chat，恢复会让点「文件」跳回对话。
+                // 文件树状态都在 ViewModel 里，文件页本身无须恢复。
+                restoreState = tab != MainTab.FILES
             }
         } else {
             // 重选当前 tab：对话开侧栏、文件刷新、首页滚顶、设置回菜单根。

@@ -516,4 +516,19 @@ class ToolGroupExpansionTest {
         assertTrue("思考成为轮头过程项", items.header().turnProcess.any { it.key == "a1#reasoning" })
         assertFalse("结果正文块不重复渲染思考", items.first { it.key == "a1" }.reasoningVisible)
     }
+
+    @Test
+    fun interjectionSplittingTurn_toolMovingAcross_doesNotDuplicateHeaderKey() {
+        // 运行中插话 u2 把一轮切成两轮；插话前开始的工具 t1 完成后时间戳刷新，
+        // 行序移到 u2 之后。两轮不得继承同一个 turn key，否则轮头 key 重复闪退。
+        val previousKeys = mapOf("u1" to "turn:u1", "a1" to "turn:u1", "t1" to "turn:u1")
+        val messages = listOf(user("u1"), assistant("a1"), user("u2"), tool("t1"))
+        val keys = reconcileTurnKeys(messages, previousKeys, "s1")
+        assertEquals("turn:u1", keys.getValue("u1"))
+        assertEquals("turn:u2", keys.getValue("u2"))
+        val rendered = flattenChatProcesses(buildChatItems(
+            messages, emptyMap(), activeTurnKey = keys.getValue("t1"), turnKeys = keys,
+        ))
+        assertEquals(rendered.size, rendered.map { it.key }.toSet().size)
+    }
 }

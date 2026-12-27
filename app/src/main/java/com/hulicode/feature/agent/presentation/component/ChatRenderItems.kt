@@ -150,20 +150,28 @@ internal fun reconcileTurnKeys(
     sessionId: String?,
 ): Map<String, String> = buildMap {
     val (leading, turns) = splitChatTurns(messages)
+    // 继承必须单射：运行中插话把一轮切成两轮、工具行完成时又跨过插话消息
+    // 移入新轮时，两轮都会想继承同一个旧 key，轮头 item key 随之重复，
+    // LazyColumn 直接抛 "Key was already used" 闪退。已被前一段占用的
+    // 继承候选一律放弃，回退到本段自己的唯一 key。
+    val usedKeys = HashSet<String>()
     if (leading.isNotEmpty()) {
-        val key = leading.asReversed().firstNotNullOfOrNull { previousKeys[it.id] }
+        val inherited = leading.asReversed().firstNotNullOfOrNull { previousKeys[it.id] }
+        val key = inherited?.takeIf { it !in usedKeys }
             ?: if (turns.isEmpty() && sessionId != null) {
                 "turn:head:session:$sessionId"
             } else {
                 leadingHeadKey(leading.last())
             }
+        usedKeys += key
         leading.forEach { put(it.id, key) }
     }
     for (turn in turns) {
         // 分页补齐轮首时，沿用已显示的半轮标识，保留展开选择与列表锚点。
-        val key = previousKeys[turn.userMessage.id]
+        val inherited = previousKeys[turn.userMessage.id]
             ?: turn.messages.firstNotNullOfOrNull { previousKeys[it.id] }
-            ?: turn.key
+        val key = inherited?.takeIf { it !in usedKeys } ?: turn.key
+        usedKeys += key
         put(turn.userMessage.id, key)
         turn.messages.forEach { put(it.id, key) }
     }
@@ -258,6 +266,9 @@ internal fun buildChatItems(
 }
 
 internal fun flattenChatProcesses(items: List<ChatRenderItem>): List<ChatRenderItem> = buildList {
+    // 兜底防闪退：消息 id 重复（外部会话复用工具 id、跨会话串行等）时
+    // LazyColumn 会因 key 重复直接崩；宁可少渲染一条重复项也不能崩。
+    // 实际去重在函数末尾 distinctBy(key) 完成。
     for (item in items) {
         if (item.turnHeader == null) {
             add(item)
@@ -284,7 +295,7 @@ internal fun flattenChatProcesses(items: List<ChatRenderItem>): List<ChatRenderI
             }
         }
     }
-}
+}.distinctBy { it.key }
 
 /** 一轮任务：轮首用户消息 + 其后的全部消息（助手 / 工具 / 压缩卡片等）。 */
 internal class ChatTurn(
