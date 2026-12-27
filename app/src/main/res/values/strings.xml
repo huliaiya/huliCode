@@ -651,6 +651,15 @@
     <string name="huli_gateway_code_required">请输入验证码</string>
     <string name="huli_gateway_github_expired">GitHub 授权码已过期，请重新发起登录</string>
     <string name="huli_gateway_github_denied">GitHub 授权已被拒绝</string>
+    <string name="huli_account_login_entry">登录账号</string>
+    <string name="huli_account_login_entry_desc">GitHub 或邮箱验证码登录公益站账号</string>
+    <string name="huli_account_entry_title">公益站账号</string>
+    <string name="huli_account_avatar_upload">上传头像</string>
+    <string name="huli_account_avatar_change">更换头像</string>
+    <string name="huli_account_avatar_delete">删除头像</string>
+    <string name="huli_account_avatar_saved">头像已保存到本机</string>
+    <string name="huli_account_avatar_failed">头像保存失败，图片可能过大或无法读取</string>
+    <string name="huli_account_avatar_local_desc">头像只保存在本机，不随备份迁移。</string>
     <string name="settings_keepalive_title">后台运行保活</string>
     <string name="settings_keepalive_subtitle">显示前台通知，防止后台被杀</string>
     <string name="settings_screen_on_title">屏幕常亮</string>

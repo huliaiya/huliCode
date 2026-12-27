@@ -16,6 +16,7 @@ import com.hulicode.feature.backup.domain.RemoteMountDto
 import com.hulicode.feature.backup.domain.RestoreStats
 import com.hulicode.feature.backup.domain.TodoItemDto
 import com.hulicode.feature.settings.data.local.entity.AIProviderEntity
+import com.hulicode.feature.settings.domain.service.isHuliGatewayProviderIdentity
 import com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.workspace.data.local.entity.RemoteConnectionEntity
@@ -87,13 +88,17 @@ internal fun GenericCredentialDto.toDomain() = com.hulicode.feature.credentials.
 
 // ── Entity ↔ DTO 转换 ──────────────────────────────────────
 
-internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false) = ProviderDto(
+internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDto {
+    // 公益站账号令牌不进备份：即使勾选包含密钥也剥离，导入后需重新登录。
+    val gatewayAccount = isHuliGatewayProviderIdentity(id, baseUrl)
+    val withSecrets = includeSecrets && !gatewayAccount
+    return ProviderDto(
     id = id,
     name = name,
     type = type,
-    apiKey = if (includeSecrets) KeystoreCipher.decryptStringStrict(apiKey) else "",
+    apiKey = if (withSecrets) KeystoreCipher.decryptStringStrict(apiKey) else "",
     // 未含密钥时 baseUrl 的 userinfo/查询/片段令牌一并剥离，明文/自动备份不带令牌。
-    baseUrl = if (includeSecrets) baseUrl else BackupSecurity.stripUrlSecrets(baseUrl),
+    baseUrl = if (withSecrets) baseUrl else BackupSecurity.stripUrlSecrets(baseUrl),
     defaultModel = defaultModel,
     models = models,
     selectedModel = selectedModel,
@@ -107,22 +112,25 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false) = ProviderD
     dashboardRefreshInterval = dashboardRefreshInterval,
     sortOrder = sortOrder,
     multiKeyEnabled = multiKeyEnabled,
-    apiKeys = if (includeSecrets) KeystoreCipher.decryptStringStrict(apiKeys) else "",
+    apiKeys = if (withSecrets) KeystoreCipher.decryptStringStrict(apiKeys) else "",
     keyRotationStrategy = keyRotationStrategy,
     keyFailoverThreshold = keyFailoverThreshold,
     keyCooldownMinutes = keyCooldownMinutes,
-    scriptParams = if (includeSecrets) KeystoreCipher.decryptStringStrict(scriptParams) else null,
+    scriptParams = if (withSecrets) KeystoreCipher.decryptStringStrict(scriptParams) else null,
     keySwitchStatusCodes = keySwitchStatusCodes,
     maxConcurrentRequests = maxConcurrentRequests,
     vendorProfileId = vendorProfileId,
-    secretsStripped = !includeSecrets
-)
+    secretsStripped = !withSecrets
+    )
+}
 
 /** 备份里的 ProviderDto → Entity；导入时若密钥段被剥离（apiKey 空且 secretsStripped=true），保留本地已有 key。 */
 internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProviderEntity {
     // 保留本地 Key 的前提：端点同源且类型不变。恶意备份只改 baseUrl（不带 Key）
     // 时若仍保留本地 Key，下一次请求就会把 Key 发到第三方——此时宁可清空 Key。
-    val sameEndpoint = existing != null && existing.type == type &&
+    // 公益站账号登录状态不随备份迁移：导入一律清空令牌（旧备份里即使带了也不恢复），需重新登录。
+    val gatewayAccount = isHuliGatewayProviderIdentity(id, baseUrl)
+    val sameEndpoint = !gatewayAccount && existing != null && existing.type == type &&
         BackupSecurity.sameOrigin(existing.baseUrl, baseUrl)
     val keepExistingKey = secretsStripped && apiKey.isBlank() && sameEndpoint
     val keepExistingKeys = secretsStripped && apiKeys.isNullOrBlank() && sameEndpoint
@@ -132,7 +140,7 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         id = id,
         name = name,
         type = type,
-        apiKey = if (keepExistingKey) existing!!.apiKey else KeystoreCipher.encryptStringStrict(apiKey),
+        apiKey = if (gatewayAccount) KeystoreCipher.encryptStringStrict("") else if (keepExistingKey) existing!!.apiKey else KeystoreCipher.encryptStringStrict(apiKey),
         baseUrl = baseUrl,
         defaultModel = defaultModel,
         models = models,
@@ -147,7 +155,7 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         dashboardRefreshInterval = dashboardRefreshInterval ?: 5,
         sortOrder = sortOrder ?: 0,
         multiKeyEnabled = multiKeyEnabled ?: false,
-        apiKeys = if (keepExistingKeys) existing!!.apiKeys else KeystoreCipher.encryptStringStrict(apiKeys ?: ""),
+        apiKeys = if (gatewayAccount) KeystoreCipher.encryptStringStrict("") else if (keepExistingKeys) existing!!.apiKeys else KeystoreCipher.encryptStringStrict(apiKeys ?: ""),
         keyRotationStrategy = keyRotationStrategy ?: "SEQUENTIAL",
         keyFailoverThreshold = keyFailoverThreshold ?: 2,
         keyCooldownMinutes = keyCooldownMinutes ?: 5,

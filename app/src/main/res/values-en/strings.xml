@@ -652,6 +652,15 @@
     <string name="huli_gateway_code_required">Please enter the verification code</string>
     <string name="huli_gateway_github_expired">The GitHub code expired. Please start sign-in again</string>
     <string name="huli_gateway_github_denied">GitHub authorization was denied</string>
+    <string name="huli_account_login_entry">Sign in</string>
+    <string name="huli_account_login_entry_desc">Sign in to Huli Public Site with GitHub or an email code</string>
+    <string name="huli_account_entry_title">Huli Public Site account</string>
+    <string name="huli_account_avatar_upload">Upload avatar</string>
+    <string name="huli_account_avatar_change">Change avatar</string>
+    <string name="huli_account_avatar_delete">Remove avatar</string>
+    <string name="huli_account_avatar_saved">Avatar saved on this device</string>
+    <string name="huli_account_avatar_failed">Could not save avatar. The image may be too large or unreadable</string>
+    <string name="huli_account_avatar_local_desc">The avatar is stored only on this device and is not included in backups.</string>
     <string name="settings_keepalive_title">Background keepalive</string>
     <string name="settings_keepalive_subtitle">Foreground notification prevents background kill</string>
     <string name="settings_screen_on_title">Keep screen on</string>

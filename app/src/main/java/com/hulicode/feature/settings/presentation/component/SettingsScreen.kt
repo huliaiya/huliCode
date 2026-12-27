@@ -429,6 +429,8 @@ fun SettingsScreen(
             },
             onRerunOnboarding = { if (!ui.appearanceBusy) onRerunOnboarding() },
             pluginPages = pluginPages,
+            providers = providers,
+            onSaveProvider = { viewModel.saveProvider(it) },
             onOpenPluginPage = { page ->
                 if (!ui.appearanceBusy) {
                     ui.activePluginPage = page

@@ -24,12 +24,16 @@ class BackupSecretsMappingTest {
         every { KeystoreCipher.encryptStringStrict(any()) } answers { firstArg() }
     }
 
-    private fun provider(scriptParams: String = "") = AIProviderEntity(
-        id = "p",
+    private fun provider(
+        scriptParams: String = "",
+        id: String = "p",
+        baseUrl: String = "https://example.com"
+    ) = AIProviderEntity(
+        id = id,
         name = "P",
         type = "openai",
         apiKey = "API_KEY_PLAIN",
-        baseUrl = "https://example.com",
+        baseUrl = baseUrl,
         defaultModel = "m",
         models = "m",
         selectedModel = "m",
@@ -78,6 +82,24 @@ class BackupSecretsMappingTest {
 
         val withSecret = stripped.copy(secretsStripped = false, scriptParams = "NEW_TOKEN")
         assertEquals("NEW_TOKEN", withSecret.toEntity(existing).scriptParams)
+    }
+
+    @Test
+    fun gatewayAccountToken_neverBackedUpAndImportClearsIt() {
+        stubCipher()
+        // 即使勾选包含密钥，公益站账号令牌也不进备份。
+        val gateway = provider(id = "huli-gateway", baseUrl = "https://huli-gateway.huli-1ec.workers.dev")
+        val dto = gateway.toDto(includeSecrets = true)
+        assertEquals("", dto.apiKey)
+        assertEquals("", dto.apiKeys)
+        assertNull(dto.scriptParams)
+        assertTrue(dto.secretsStripped)
+
+        // 旧备份里即使带了令牌，导入也清空且不保留本地已有令牌，需重新登录。
+        val oldBackup = dto.copy(secretsStripped = false, apiKey = "OLD_TOKEN", apiKeys = "[\"OLD\"]")
+        val entity = oldBackup.toEntity(existing = gateway)
+        assertEquals("", entity.apiKey)
+        assertEquals("", entity.apiKeys)
     }
 
     @Test

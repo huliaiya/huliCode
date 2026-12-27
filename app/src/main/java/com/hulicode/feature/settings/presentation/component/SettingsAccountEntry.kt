@@ -1,0 +1,269 @@
+package com.hulicode.feature.settings.presentation.component
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.hulicode.R
+import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.decodeSampledBitmap
+import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.settings.data.repository.HuliAccountProfile
+import com.hulicode.feature.settings.data.repository.HuliAccountProfileStore
+import com.hulicode.feature.settings.domain.service.DEFAULT_HULI_GATEWAY_URL
+import com.hulicode.feature.settings.domain.service.HuliGatewayClient
+import com.hulicode.feature.settings.domain.service.HuliGatewayException
+import com.hulicode.feature.settings.domain.service.findHuliGatewayProvider
+import compose.icons.FeatherIcons
+import compose.icons.feathericons.ChevronRight
+import compose.icons.feathericons.User
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
+
+/**
+ * 设置页最顶部的账号入口：未登录显示「登录账号」，已登录显示头像 + 名称/邮箱 + 今日额度。
+ * 点击打开公益站登录弹层（GitHub / 邮箱验证码，含退出登录）。
+ * 登录态以公益站供应商里的账号令牌为准，展示资料走本机缓存并在进入设置页时刷新。
+ */
+@Composable
+internal fun SettingsAccountEntry(
+    providers: List<AIProviderConfig>,
+    onSaveProvider: (AIProviderConfig) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val store = remember(context) { HuliAccountProfileStore(context) }
+    val client = remember { HuliGatewayClient() }
+    val gatewayProvider = remember(providers) {
+        findHuliGatewayProvider(providers, DEFAULT_HULI_GATEWAY_URL, HULI_PUBLIC_BASE_URL)
+    }
+    val token = gatewayProvider?.apiKey?.takeIf { it.isNotBlank() }
+    var profile by remember { mutableStateOf(store.load()) }
+    var showSheet by remember { mutableStateOf(false) }
+    // 头像文件变更（上传/删除）后靠这个计数触发重读。
+    var avatarVersion by remember { mutableStateOf(0) }
+
+    LaunchedEffect(token) {
+        if (token == null) {
+            profile = null
+            return@LaunchedEffect
+        }
+        if (!client.isConfigured) return@LaunchedEffect
+        runCatching { client.me(token) }
+            .onSuccess { me ->
+                store.save(me.account, me.quota)
+                profile = store.load()
+            }
+            .onFailure { error ->
+                // 令牌已失效：回落未登录展示，点进去可重新登录。
+                if (error is HuliGatewayException && error.httpStatus in listOf(401, 403)) {
+                    profile = null
+                }
+            }
+    }
+
+    val loggedIn = token != null && profile != null
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable { showSheet = true }
+            .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (loggedIn) {
+            AccountAvatar(
+                profile = profile!!,
+                store = store,
+                version = avatarVersion,
+                size = 48.dp
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    FeatherIcons.User,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+        Spacer(Modifier.width(Spacing.md))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (loggedIn) {
+                    profile!!.label.ifBlank { stringResource(R.string.huli_account_entry_title) }
+                } else {
+                    stringResource(R.string.huli_account_login_entry)
+                },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = when {
+                    !loggedIn -> stringResource(R.string.huli_account_login_entry_desc)
+                    profile!!.quota != null -> stringResource(
+                        R.string.huli_gateway_quota_line,
+                        profile!!.quota!!.usedToday,
+                        profile!!.quota!!.dailyLimit,
+                        profile!!.quota!!.remaining
+                    )
+                    profile!!.email.isNotBlank() && profile!!.email != profile!!.label ->
+                        profile!!.email
+                    else -> stringResource(R.string.huli_gateway_logged_in_title)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (loggedIn && profile!!.email.isNotBlank() &&
+                profile!!.email != profile!!.label && profile!!.quota != null
+            ) {
+                Text(
+                    text = profile!!.email,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Icon(
+            FeatherIcons.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+
+    if (showSheet) {
+        HuliGatewayLoginSheet(
+            existingProvider = gatewayProvider,
+            onLoginSuccess = { config ->
+                onSaveProvider(config)
+                profile = store.load()
+                avatarVersion++
+            },
+            onLoggedOut = { cleared ->
+                cleared?.let { onSaveProvider(it) }
+                profile = null
+                avatarVersion++
+            },
+            onDismiss = {
+                showSheet = false
+                profile = if (token != null) store.load() else null
+                avatarVersion++
+            }
+        )
+    }
+}
+
+/**
+ * 账号头像：GitHub 登录显示 GitHub 头像（远程下载解码），邮箱登录显示本机上传的头像文件；
+ * 都没有时显示名称首字占位。
+ */
+@Composable
+internal fun AccountAvatar(
+    profile: HuliAccountProfile,
+    store: HuliAccountProfileStore,
+    version: Int,
+    size: Dp,
+    modifier: Modifier = Modifier
+) {
+    var bitmap by remember(profile.accountId, profile.email, profile.avatarUrl, version) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
+    LaunchedEffect(profile.accountId, profile.email, profile.avatarUrl, version) {
+        bitmap = withContext(Dispatchers.IO) {
+            val local = if (!profile.isGitHub && store.hasLocalAvatar(profile)) {
+                decodeSampledBitmap(store.localAvatarFile(profile).absolutePath, 256)
+            } else {
+                null
+            }
+            local ?: profile.avatarUrl.takeIf { it.isNotBlank() }?.let { url ->
+                runCatching {
+                    val request = Request.Builder().url(url).build()
+                    AVATAR_CLIENT.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) return@use null
+                        val bytes = response.body?.bytes() ?: return@use null
+                        if (bytes.size > MAX_REMOTE_AVATAR_BYTES) null
+                        else decodeSampledBitmap(bytes, 256)
+                    }
+                }.getOrNull()
+            } ?: if (store.hasLocalAvatar(profile)) {
+                decodeSampledBitmap(store.localAvatarFile(profile).absolutePath, 256)
+            } else {
+                null
+            }
+        }
+    }
+    val image = bitmap
+    if (image != null) {
+        Image(
+            bitmap = image,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier.size(size).clip(CircleShape)
+        )
+    } else {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = profile.label.take(1).uppercase().ifBlank { "?" },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        }
+    }
+}
+
+private const val MAX_REMOTE_AVATAR_BYTES = 4 * 1024 * 1024
+
+private val AVATAR_CLIENT: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+}

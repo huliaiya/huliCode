@@ -25,12 +25,12 @@ After setup, the vendor appears in the list. Preset vendors already come with re
 
 ## Huli Public Station account sign-in
 
-The Huli Public Station card in the add-vendor sheet has a **Sign in to Huli Public Site** entry below it (also available from the vendor preset sheet on the edit page). Once account sign-in is available, you can sign in either way:
+The top of Settings has an account entry: **Sign in** when signed out, or your avatar, name/email and today's quota when signed in; tap it to refresh quota or sign out. The Huli Public Station card in the add-vendor sheet also has a **Sign in to Huli Public Site** entry below it (also available from the vendor preset sheet on the edit page), and all entries share the same sign-in state. GitHub sign-in shows your GitHub avatar; email sign-in can upload an avatar in the sign-in sheet, stored only on this device and removable. Once account sign-in is available, you can sign in either way:
 
 - **GitHub**: tap **Sign in with GitHub**, then enter the code shown in the sheet on the GitHub authorization page that opens in your browser. The flow continues automatically after you authorize.
 - **Email code**: enter your email, tap **Send code**, then enter the code sent to your inbox (if the gateway has no mail service configured, it will ask you to use GitHub instead).
 
-On success, HuliCode fetches the available models and sets up the Huli Public Station vendor automatically (name, upstream format, Base URL, account token and model list, with the first model selected) — no manual key needed. If a Huli Public Station vendor already exists, it is updated instead of duplicated. Reopen the sign-in sheet any time to see your account and today's quota (used / limit / remaining and reset time), or refresh the quota. **Sign out** revokes and clears the account token stored on this device but keeps the vendor config and model list; signing in again restores access.
+On success, HuliCode fetches the available models and sets up the Huli Public Station vendor automatically (name, upstream format, Base URL, account token and model list, with the first model selected) — no manual key needed. If a Huli Public Station vendor already exists, it is updated instead of duplicated. Reopen the sign-in sheet any time to see your account and today's quota (used / limit / remaining and reset time), or refresh the quota. **Sign out** revokes and clears the account token stored on this device but keeps the vendor config and model list; signing in again restores access. Sign-in state, the account token and the local avatar are never included in backups: the token is stripped even when "include secrets" is checked, and you must sign in again after restoring a backup.
 
 If the sheet says sign-in is not available yet, the gateway service has not been deployed. You can still use **Get Key** to get a key from the QQ group and add the vendor manually as before.
 

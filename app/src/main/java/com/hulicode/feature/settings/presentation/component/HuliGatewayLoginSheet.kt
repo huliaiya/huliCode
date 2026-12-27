@@ -3,6 +3,8 @@ package com.hulicode.feature.settings.presentation.component
 import android.content.ClipData
 import android.util.Patterns
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -57,6 +59,8 @@ import com.hulicode.feature.settings.domain.service.HuliGatewayMe
 import com.hulicode.feature.settings.domain.service.HuliGatewaySession
 import com.hulicode.feature.settings.domain.service.HuliGitHubDeviceCode
 import com.hulicode.feature.settings.domain.service.HuliGitHubPollResult
+import com.hulicode.feature.settings.data.repository.HuliAccountProfile
+import com.hulicode.feature.settings.data.repository.HuliAccountProfileStore
 import com.hulicode.feature.settings.domain.service.buildHuliGatewayProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -86,6 +90,8 @@ internal fun HuliGatewayLoginSheet(
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val client = remember { HuliGatewayClient() }
+    val profileStore = remember(context) { HuliAccountProfileStore(context) }
+    var avatarVersion by remember { mutableStateOf(0) }
     val publicName = stringResource(R.string.provider_huli_public_name)
     val latestExisting by rememberUpdatedState(existingProvider)
     val latestOnLoginSuccess by rememberUpdatedState(onLoginSuccess)
@@ -127,6 +133,8 @@ internal fun HuliGatewayLoginSheet(
         code = ""
         me = runCatching { client.me(session.token) }
             .getOrElse { HuliGatewayMe(session.account, null) }
+        profileStore.save(me!!.account, me!!.quota)
+        avatarVersion++
         modelsResult.exceptionOrNull()?.let { showError(it.message) }
         Toast.makeText(
             context,
@@ -261,6 +269,7 @@ internal fun HuliGatewayLoginSheet(
         scope.launch {
             try {
                 me = client.me(token)
+                profileStore.save(me!!.account, me!!.quota)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -283,6 +292,7 @@ internal fun HuliGatewayLoginSheet(
                     runCatching { client.logout(token) }
                 }
                 val cleared = latestExisting?.copy(apiKey = "", multiKeyEnabled = false)
+                profileStore.clear()
                 latestOnLoggedOut(cleared)
                 me = null
                 currentToken = null
@@ -315,6 +325,7 @@ internal fun HuliGatewayLoginSheet(
             .onSuccess {
                 me = it
                 currentToken = token
+                profileStore.save(it.account, it.quota)
             }
             .onFailure { showError(it.message) }
         checking = false
@@ -322,6 +333,32 @@ internal fun HuliGatewayLoginSheet(
 
     DisposableEffect(Unit) {
         onDispose { pollJob?.cancel() }
+    }
+
+    val avatarPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        val account = me?.account
+        if (uri != null && account != null) {
+            val profile = HuliAccountProfile(
+                accountId = account.id,
+                displayName = account.displayName,
+                email = account.email,
+                avatarUrl = account.avatarUrl,
+                provider = account.provider
+            )
+            scope.launch {
+                val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    profileStore.saveLocalAvatar(profile, uri)
+                }
+                if (saved) {
+                    avatarVersion++
+                    Toast.makeText(context, R.string.huli_account_avatar_saved, Toast.LENGTH_SHORT).show()
+                } else {
+                    showError(context.getString(R.string.huli_account_avatar_failed))
+                }
+            }
+        }
     }
 
     AdaptiveModalBottomSheet(
@@ -394,10 +431,81 @@ internal fun HuliGatewayLoginSheet(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    if (accountLabel.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.md)
+                    ) {
+                        AccountAvatar(
+                            profile = HuliAccountProfile(
+                                accountId = account.id,
+                                displayName = account.displayName,
+                                email = account.email,
+                                avatarUrl = account.avatarUrl,
+                                provider = account.provider
+                            ),
+                            store = profileStore,
+                            version = avatarVersion,
+                            size = 56.dp
+                        )
+                        Column {
+                            if (accountLabel.isNotBlank()) {
+                                Text(
+                                    text = accountLabel,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            if (account.email.isNotBlank() && account.email != accountLabel) {
+                                Text(
+                                    text = account.email,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    if (!account.provider.equals("github", ignoreCase = true)) {
+                        // 邮箱登录没有远程头像：可上传本地头像（只存本机，不进备份）。
+                        val avatarProfile = HuliAccountProfile(
+                            accountId = account.id,
+                            email = account.email,
+                            provider = account.provider
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                            OutlinedButton(
+                                onClick = { avatarPicker.launch("image/*") },
+                                enabled = !busy,
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(
+                                    stringResource(
+                                        if (profileStore.hasLocalAvatar(avatarProfile)) {
+                                            R.string.huli_account_avatar_change
+                                        } else {
+                                            R.string.huli_account_avatar_upload
+                                        }
+                                    )
+                                )
+                            }
+                            if (profileStore.hasLocalAvatar(avatarProfile)) {
+                                TextButton(
+                                    onClick = {
+                                        profileStore.deleteLocalAvatar(avatarProfile)
+                                        avatarVersion++
+                                    },
+                                    enabled = !busy
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.huli_account_avatar_delete),
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
                         Text(
-                            text = stringResource(R.string.huli_gateway_account_line, accountLabel),
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = stringResource(R.string.huli_account_avatar_local_desc),
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }

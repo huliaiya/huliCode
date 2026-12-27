@@ -24,6 +24,22 @@ const val DEFAULT_HULI_GATEWAY_URL = "https://huli-gateway.huli-1ec.workers.dev"
 /** 公益站账号登录落库的供应商固定 id：重复登录更新同一条配置，不产生重复供应商。 */
 const val HULI_GATEWAY_PROVIDER_ID = "huli-gateway"
 
+/** 旧公益站预设地址：手动按预设添加的供应商也按公益站账号配置对待（备份不带令牌）。 */
+const val HULI_LEGACY_PUBLIC_BASE_URL = "https://aiapi.huliaiya.icu"
+
+/**
+ * 是否公益站账号供应商（固定 id，或 Base URL 指向网关 / 旧预设地址）。
+ * 这类配置的 apiKey 是账号令牌：备份导出一律剥离、导入一律清空，需重新登录。
+ */
+fun isHuliGatewayProviderIdentity(id: String, baseUrl: String): Boolean {
+    if (id == HULI_GATEWAY_PROVIDER_ID) return true
+    val normalized = HuliGatewayClient.normalizeGatewayUrl(baseUrl)
+    return normalized.isNotEmpty() && normalized in setOf(
+        HuliGatewayClient.normalizeGatewayUrl(DEFAULT_HULI_GATEWAY_URL),
+        HuliGatewayClient.normalizeGatewayUrl(HULI_LEGACY_PUBLIC_BASE_URL)
+    )
+}
+
 /** 网关账号信息（account 字段）。email / avatarUrl 可能为空。 */
 data class HuliGatewayAccount(
     val id: String,

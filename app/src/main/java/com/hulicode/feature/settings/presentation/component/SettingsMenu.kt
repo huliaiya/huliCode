@@ -65,6 +65,7 @@ import compose.icons.feathericons.Zap
 import com.hulicode.feature.onboarding.domain.OnboardingStep
 import com.hulicode.feature.onboarding.presentation.onboardingTarget
 import com.hulicode.feature.terminal.domain.model.TerminalSettings
+import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
@@ -89,6 +90,8 @@ internal fun SettingsMenu(
     onRerunOnboarding: () -> Unit,
     pluginPages: List<PluginPage>,
     onOpenPluginPage: (PluginPage) -> Unit,
+    providers: List<AIProviderConfig> = emptyList(),
+    onSaveProvider: (AIProviderConfig) -> Unit = {},
     onOpen: (SettingsSection) -> Unit,
     onOpenFocused: (SettingsSection, String) -> Unit = { section, _ -> onOpen(section) }
 ) {
@@ -120,6 +123,12 @@ internal fun SettingsMenu(
             .padding(bottom = Spacing.xl),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
+        // 账号入口固定在设置最顶部：未登录「登录账号」，已登录显示头像/额度。
+        SettingsAccountEntry(
+            providers = providers,
+            onSaveProvider = onSaveProvider,
+            modifier = Modifier.padding(top = Spacing.sm)
+        )
         ModelSearchField(
             query = searchQuery,
             onQueryChange = { searchQuery = it },
