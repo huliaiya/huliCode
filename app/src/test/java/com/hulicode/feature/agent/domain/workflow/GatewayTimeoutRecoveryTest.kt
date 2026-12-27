@@ -22,6 +22,9 @@ class GatewayTimeoutRecoveryTest {
         assertEquals("medium", GatewayTimeoutRecovery.lowerEffort("xhigh"))
         assertEquals("low", GatewayTimeoutRecovery.lowerEffort("medium"))
         assertEquals("low", GatewayTimeoutRecovery.lowerEffort("low"))
+        // none/minimal 绝不被下限钳制升成 low
+        assertEquals("none", GatewayTimeoutRecovery.lowerEffort("none"))
+        assertEquals("minimal", GatewayTimeoutRecovery.lowerEffort("minimal"))
         assertEquals(null, GatewayTimeoutRecovery.lowerEffort(null))
         assertEquals("unknown", GatewayTimeoutRecovery.lowerEffort("unknown"))
     }

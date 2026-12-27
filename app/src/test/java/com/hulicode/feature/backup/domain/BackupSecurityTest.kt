@@ -21,7 +21,10 @@ class BackupSecurityTest {
         includesMcp: Boolean = false,
         includesAppSettings: Boolean = true,
         proxyConfig: ProxyConfigDto? = null,
-        containerConfig: ContainerConfigDto? = null
+        containerConfig: ContainerConfigDto? = null,
+        providers: List<ProviderDto> = emptyList(),
+        remoteConnections: List<RemoteConnectionDto> = emptyList(),
+        memoryFiles: List<NamedFileDto> = emptyList()
     ) = BackupMetadata(
         schemaVersion = 1,
         createdAt = 0,
@@ -33,7 +36,10 @@ class BackupSecurityTest {
         includesAppSettings = includesAppSettings,
         defaultSessionMode = defaultMode,
         proxyConfig = proxyConfig,
-        containerConfig = containerConfig
+        containerConfig = containerConfig,
+        providers = providers,
+        remoteConnections = remoteConnections,
+        memoryFiles = memoryFiles
     )
 
     @Test
@@ -97,6 +103,52 @@ class BackupSecurityTest {
         assertFalse(
             BackupSecurity.plaintextSecretsPresent(
                 meta(mcp = listOf(McpServerConfig(name = "x", command = "sh", env = mapOf("KEY" to ""))))
+            )
+        )
+    }
+
+    @Test
+    fun plaintextSecrets_providerProxyHeadersMemoryAndInstabox() {
+        val base = ProviderDto(
+            id = "p", name = "p", type = "openai", baseUrl = "https://e",
+            defaultModel = "m"
+        )
+        assertTrue(
+            BackupSecurity.plaintextSecretsPresent(
+                meta(providers = listOf(base.copy(proxyPassword = "secret")))
+            )
+        )
+        assertTrue(
+            BackupSecurity.plaintextSecretsPresent(
+                meta(providers = listOf(base.copy(customHeaders = "{\"X-Api-Key\":\"k\"}")))
+            )
+        )
+        assertFalse(
+            BackupSecurity.plaintextSecretsPresent(
+                meta(providers = listOf(base.copy(proxyHost = "127.0.0.1", proxyPort = 7890)))
+            )
+        )
+        assertTrue(
+            BackupSecurity.plaintextSecretsPresent(
+                meta(
+                    remoteConnections = listOf(
+                        RemoteConnectionDto(
+                            id = "r", name = "r", protocol = "SSH", host = "h",
+                            port = 2222, username = "ibssh_abcdefgh12345678",
+                            authType = "NONE"
+                        )
+                    )
+                )
+            )
+        )
+        assertTrue(
+            BackupSecurity.plaintextSecretsPresent(
+                meta(memoryFiles = listOf(NamedFileDto("a.md", "key: sk-abcdefgh12345678")))
+            )
+        )
+        assertFalse(
+            BackupSecurity.plaintextSecretsPresent(
+                meta(memoryFiles = listOf(NamedFileDto("a.md", "普通记忆内容")))
             )
         )
     }

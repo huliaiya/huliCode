@@ -7,3 +7,23 @@ workers_dev = true
 # 用 `wrangler secret put GITEE_CLIENT_SECRET` 加密存入。
 [vars]
 GITEE_CLIENT_ID = "2cc0f688fa57ef3538c0f5633feaf7b0654f2af0f3d3c68f0df74891004ee20f"
+# 无鉴权限流（每分钟）：同 IP / 同一 code 或 refresh token / 全局。
+RATE_LIMIT_IP_PER_MINUTE = "10"
+RATE_LIMIT_TOKEN_PER_MINUTE = "5"
+RATE_LIMIT_GLOBAL_PER_MINUTE = "600"
+# 向 Gitee 换 token 的超时（毫秒）；超时返回 504 upstream_timeout。
+UPSTREAM_TIMEOUT_MS = "15000"
+
+# 限流存储（强烈建议绑 D1 原子限流；不绑则退回单 isolate 内存计数，
+# 多 isolate 下实际限额会放大）。启用步骤见 README：
+#   npx wrangler d1 create hulicode-gitee-oauth
+# 然后取消下面三行注释并填入输出的 database_id，再执行 schema.sql。
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "hulicode-gitee-oauth"
+# database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+# 或绑 KV（读-改-写非原子、最终一致，次选）：
+# [[kv_namespaces]]
+# binding = "RATE_LIMIT_KV"
+# id = "REPLACE_WITH_KV_NAMESPACE_ID"

@@ -12,4 +12,5 @@
     <string name="backup_endpoint_invalid">备份目标地址无效，请检查协议与主机名。</string>
     <string name="tool_sensitive_read_reason">该只读调用指向工作区外或敏感路径，需要逐次确认，无法保存为始终允许。</string>
     <string name="tool_redirect_write_remember_disabled_reason">命令通过重定向写入工作区文件，属于写操作，需要逐次确认，无法保存为始终允许。</string>
+    <string name="backup_plaintext_export_secrets">明文备份内容包含密钥（如记忆/技能文件内嵌令牌），已拒绝导出；请设置口令加密备份。</string>
 </resources>

@@ -14,7 +14,7 @@ Switching to another workspace closes old tabs and cancels in-progress browser o
 
 ## Local File Preview
 
-To preview a single HTML file, enter a workspace path in the address bar, e.g. `~/workspace/index.html`; files on the phone can use an address like `file:///storage/emulated/0/Download/index.html`.
+To preview a single HTML file, enter a workspace path in the address bar, e.g. `~/workspace/index.html`; files on the phone can use an address like `file:///storage/emulated/0/Download/index.html`. Local pages may only load relative resources (styles, scripts, images) inside that file's own directory; files outside it are not loaded. Once you navigate from a local page to a remote site, local directory access is revoked, so remote pages cannot read local files. The browser only allows http/https page navigation; web pages cannot directly open `file:`, `intent:` or similar links. Plain http pages are blocked by the system by default (localhost / 127.0.0.1 excepted); for LAN http pages use https, or serve locally and map the port to a localhost address.
 
 If the project needs a dev server, start it in the [terminal](/en/guide/terminal) first, then open the service address in the browser. This works especially well for remote SSH workspaces: opening a remote HTML file directly cannot load its relatively-referenced styles, scripts and images. Map the service port to your phone as described in [remote port forwarding](/en/guide/remote-ssh), then open the mapped address.
 
@@ -36,7 +36,7 @@ If you only need to search for information or extract static page text, just ask
 
 Tap "More settings" at the right of the bottom bar and enable "Developer tools". A floating button appears at the bottom right of the page; tap it to view page elements, console logs and network requests.
 
-To debug from a computer, enable developer tools, connect the phone via USB, and open `chrome://inspect` in Chrome on the computer.
+The in-page developer tools (floating button) work in release builds; remote debugging via desktop Chrome `chrome://inspect` is only enabled in debug builds, never in release builds.
 
 ## Adjusting Page Appearance
 

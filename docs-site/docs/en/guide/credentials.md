@@ -27,3 +27,5 @@ When the AI needs a new credential:
 ## Credentials in Backups
 
 Excluded from backups by default. Only with "Include credentials" checked and a passphrase of at least 8 characters do generic credentials and Git credentials (tokens and SSH private keys) travel with the encrypted backup, never in plaintext. Import preview shows credential counts with separate restore selection. See [Backup and Restore](/en/guide/backup).
+
+Git tokens live only in encrypted metadata in the host-private directory; the old base64-obfuscated derived file is merged into the encrypted metadata at startup and deleted, and no second token copy is written again. Approved credential env files are removed by a scheduled expiry cleanup when their TTL lapses (even while the app keeps running), without waiting for the next action or a restart.

@@ -12,4 +12,5 @@
     <string name="backup_endpoint_invalid">Invalid backup target URL. Check the scheme and host.</string>
     <string name="tool_sensitive_read_reason">This read-only call targets a path outside the workspace or a sensitive path. It needs one-time confirmation and cannot be remembered.</string>
     <string name="tool_redirect_write_remember_disabled_reason">This command writes a workspace file through redirection. As a write operation it needs one-time confirmation and cannot be remembered.</string>
+    <string name="backup_plaintext_export_secrets">Plaintext backup content contains secrets (for example tokens embedded in memory or skill files) and export was refused. Set a password to encrypt the backup.</string>
 </resources>

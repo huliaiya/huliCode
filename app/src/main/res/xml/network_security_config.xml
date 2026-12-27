@@ -1,9 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
     <!--
-        AI provider Base URLs are user-configurable and may point at plain-HTTP
-        endpoints (self-hosted proxies, LAN servers). Permit cleartext so those
-        endpoints work. Note: HTTP traffic, including the API key, is unencrypted.
+        默认禁止明文 HTTP：平台网络栈（WebView、HttpURLConnection）一律拒绝
+        公网 http，避免页面/API 被中间人篡改或窃听。
+        例外只有本机回环（本地模型服务、本地调试页）：localhost / 127.0.0.1 / ::1。
+        局域网地址无法在此写通配（domain-config 只认精确主机名，不支持网段），
+        故 WebView 访问局域网 http 页面会被平台拦截；用户在设置里显式填写的
+        http 接口地址（自建 provider、webhook、插件 HTTP）走 OkHttp，不受本配置
+        约束，仍按用户配置工作，但传输不加密、API Key 明文，界面与文档均已提示。
     -->
-    <base-config cleartextTrafficPermitted="true" />
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">::1</domain>
+    </domain-config>
 </network-security-config>

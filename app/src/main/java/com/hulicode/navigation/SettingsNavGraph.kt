@@ -30,7 +30,8 @@ internal fun NavGraphBuilder.settingsNavGraph(
     expanded: Boolean,
     scope: CoroutineScope,
     drawerState: DrawerState,
-    revealChatOnPhone: () -> Unit
+    revealChatOnPhone: () -> Unit,
+    reselectSignal: Int = 0
 ) {
     composable("settings") {
         // 复用 Activity 级 settingsViewModel（MainActivity 顶部已创建并 init），
@@ -51,7 +52,15 @@ internal fun NavGraphBuilder.settingsNavGraph(
                 workspaceNavigation.requestWorkspaceNavigation(
                     WorkspaceNavigation(targetWs.ref, targetWs.path, sessionId = sessionId)
                 )
-                navController.popBackStack()
+                // 打开会话必须回对话页：只 pop 一层的话，从底部栏进设置时会
+                // 回到首页而不是会话。按 tab 方式切 chat 且不重复堆叠。
+                if (!navController.popBackStack("chat", inclusive = false)) {
+                    navController.navigate("chat") {
+                        popUpTo("home") { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
             },
             onFollowMovedSession = { targetWs, sessionId ->
                 workspaceNavigation.requestWorkspaceNavigation(
@@ -67,12 +76,17 @@ internal fun NavGraphBuilder.settingsNavGraph(
                     onboardingRepository.resetToInProgress()
                     onboardingCoordinator.resetAndStart()
                     revealChatOnPhone()
-                    navController.navigate("chat") {
-                        popUpTo("chat") { inclusive = false }
+                    if (!navController.popBackStack("chat", inclusive = false)) {
+                        navController.navigate("chat") {
+                            popUpTo("home") { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
                 }
             },
             onShowStarPrompt = { starPromptCoordinator.showManual() },
+            reselectSignal = reselectSignal,
             onboardingStep = onboardingUiState.step.takeIf { onboardingUiState.active },
             onOnboardingModelAdded = {
                 if (onboardingUiState.active && onboardingUiState.step == OnboardingStep.SIMULATE_FETCH_DIALOG) {

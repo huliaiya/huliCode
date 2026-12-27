@@ -11,7 +11,39 @@ Worker 不记录任何 code/token 日志。
 - `POST /gitee/token`，JSON：`{"code": "...", "redirect_uri": "http://127.0.0.1:53682/oauth/gitee/callback"}`
 - `POST /gitee/refresh`，JSON：`{"refresh_token": "..."}`
 
-只接受无 `Origin` 的原生请求（浏览器跨站拒绝），同 IP 每分钟限 20 次。
+只接受无 `Origin` 的原生请求（浏览器跨站拒绝 403 `origin_not_allowed`），回调地址固定校验，
+请求体按实际字节数限长 4KB（413 `body_too_large`）。Gitee 返回的 JSON 原样透传状态码与正文；
+上游超时（默认 15 秒）返回 504 `upstream_timeout`，连接失败 502 `upstream_unavailable`，
+非 JSON 正文归一化为 `upstream_error`。
+
+## 限流（无鉴权口的主要防线）
+
+每分钟固定窗口，超限 429 `rate_limited` 并带 `Retry-After`：
+
+| 维度 | 默认上限 | 变量 |
+| --- | --- | --- |
+| 同 IP | 10 | `RATE_LIMIT_IP_PER_MINUTE` |
+| 同一 code / refresh token（只存哈希） | 5 | `RATE_LIMIT_TOKEN_PER_MINUTE` |
+| 全局 | 600 | `RATE_LIMIT_GLOBAL_PER_MINUTE` |
+
+存储按优先级自动选择：
+
+1. **D1（推荐，原子）**：绑定名 `DB`，条件更新抢占，并发下不超发。表不存在时 Worker 会自动建表，也可先执行 `schema.sql`。
+2. **KV（次选，非原子）**：绑定名 `RATE_LIMIT_KV`，读-改-写 + 最终一致，并发下可能多放行少量请求。
+3. **内存兜底**：都没绑定时单 isolate 计数，多 isolate 下实际限额会成倍放大，只作最后防线。
+
+限流存储故障时 fail-closed 返回 503 `rate_limit_unavailable`，不无限制放行。
+无论绑哪种存储，都建议再在 Cloudflare 面板给该 Worker 加一条 Rate Limiting / WAF 规则兜底。
+
+启用 D1 限流：
+
+```bash
+cd cloudflare/gitee-oauth-proxy
+npx wrangler d1 create hulicode-gitee-oauth
+# 把输出的 database_id 填进 wrangler.toml 并取消 [[d1_databases]] 三行注释
+npx wrangler d1 execute hulicode-gitee-oauth --remote --file=./schema.sql
+npx wrangler deploy
+```
 
 ## 部署
 

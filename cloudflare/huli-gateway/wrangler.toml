@@ -4,6 +4,13 @@ compatibility_date = "2025-09-01"
 workers_dev = true
 
 # 非敏感配置可直接写在这里；密钥请用 wrangler secret put 设置，不要写进仓库。
+# 密钥清单：
+#   UPSTREAM_API_KEY       上游 API 密钥（必填）
+#   MAIL_API_KEY           邮件服务密钥（邮箱登录必填）
+#   EMAIL_CODE_PEPPER      验证码哈希 pepper（可选，强烈建议设置一段随机长串；
+#                          更换后已发出的验证码失效，用户重新获取即可）
+#   TURNSTILE_SECRET_KEY   Turnstile secret（可选；配置后发码/GitHub 登录必须带
+#                          turnstile_token，App 支持传 token 前不要配置，见 README）
 [vars]
 # 上游 OpenAI 兼容服务地址，带或不带 /v1 结尾均可，例如 https://api.example.com 或 https://api.example.com/v1
 UPSTREAM_BASE_URL = "https://aiapi.huliaiya.icu"
@@ -12,12 +19,26 @@ MAIL_API_URL = "https://api.resend.com/emails"
 # 发件人可自定义二级域名，如 "huli <noreply@mail.huliaiya.icu>"；
 # 但该二级域名必须先在 Resend 单独添加并验证通过（根域名验证不覆盖二级域名），步骤见 README。
 MAIL_FROM = "hulicode@hello.huliaiya.icu"
+# 模型白名单（逗号分隔）。留空则从上游 /models 拉取并缓存 5 分钟作为白名单；
+# 上游模型多/贵时建议显式填写只开放便宜模型。白名单外模型返回 403 model_not_allowed。
+ALLOWED_MODELS = ""
 # 每账号每日对话请求上限（北京时间自然日）。
-DAILY_REQUEST_LIMIT = "200"
-# 每账号每分钟请求上限（/v1 接口，内存计数）。
+DAILY_REQUEST_LIMIT = "500"
+# 每账号每日 token 上限（预扣/按实际 usage 结算；上游失败退还）。
+DAILY_TOKEN_LIMIT = "5000000"
+# 单次输出 token 上限：max_tokens/max_completion_tokens 超过会被钳制，未传时显式写入。
+MAX_OUTPUT_TOKENS = "16384"
+# 每账号每分钟请求上限（/v1 接口，D1 原子计数）。
 RATE_LIMIT_PER_MINUTE = "20"
+# 上游响应头超时（毫秒）；超时返回 504 upstream_timeout 触发 App 瘦身重试。
+# 流式正文不受此限。长思考模型首字节慢时可调大。
+UPSTREAM_TIMEOUT_MS = "240000"
 # 账号令牌有效期（天）。
-TOKEN_TTL_DAYS = "90"
+TOKEN_TTL_DAYS = "30"
+# 每账号同时有效令牌数；新登录撤销超出数量的旧令牌（1 = 只保留最新登录）。
+TOKEN_MAX_ACTIVE = "1"
+# 同 IP 每日新建账号上限（已有账号登录不受影响）。
+REGISTRATION_IP_DAILY_LIMIT = "10"
 
 [[d1_databases]]
 binding = "DB"

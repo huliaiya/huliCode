@@ -10,8 +10,8 @@ Automatic memory is a long-term knowledge base the AI maintains itself. Project 
 
 | Scope | Description | Storage |
 | --- | --- | --- |
-| Global | Personal preferences across projects | `~/.hulicode/memory/` |
-| Project | Conventions and experience specific to the current project | Local mode: `<project root>/.hulicode/memory/`; remote SSH mode: `~/.hulicode/memory/projects/<project name>-<id hash>/` |
+| Global | Personal preferences across projects | App host-private directory (never bound into the container) |
+| Project | Conventions and experience specific to the current project | Local mode: `<project root>/.hulicode/memory/`; remote SSH mode: a private project store in the app host-private directory (never bound into the container) |
 
 In remote mode project memory lives on the phone, isolated by a strong "backend instance + workspace path" identifier (SHA-256), so same-named projects on different servers or paths never share a store, unaffected by container resets. Legacy weak-identifier directories migrate automatically to the strong-identifier directory on first access; if a legacy directory already mixed in another project's memories through an identifier collision it cannot be split automatically — when the strong directory already exists, the legacy one stays in the "Orphan memory stores" section of Memory Management for manual review and cleanup.
 

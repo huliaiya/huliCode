@@ -51,7 +51,10 @@ class MemoryRepositoryTest {
 
         assertTrue(repo.deleteOrphanStore("orphan-store").isSuccess)
         assertFalse(orphan.exists())
-        assertTrue(known.exists())
+        // 旧绑定目录的记忆库已整体迁到宿主私有目录，known 库在新位置保留。
+        val migratedKnown = File(hulicodeDir.parentFile, "host-private/memory/projects/known-store")
+        assertTrue(File(migratedKnown, "a.md").isFile)
+        assertFalse(File(hulicodeDir, "memory").exists())
     }
 
     @Test

@@ -34,6 +34,9 @@ class PluginWebSecurityTest {
         assertTrue(HTML_CONTENT_SECURITY_POLICY.contains("object-src 'none'"))
         assertTrue(HTML_CONTENT_SECURITY_POLICY.contains("base-uri 'none'"))
         assertTrue(HTML_CONTENT_SECURITY_POLICY.contains("frame-ancestors 'none'"))
+        // 明文 http 与远程样式/字体不再放行
+        assertFalse(HTML_CONTENT_SECURITY_POLICY.contains("http:"))
+        assertFalse(HTML_CONTENT_SECURITY_POLICY.contains("style-src 'self' appassets.androidplatform.net 'unsafe-inline' https:"))
     }
 
     @Test
@@ -45,7 +48,7 @@ class PluginWebSecurityTest {
         )
         assertTrue(
             HTML_CONTENT_SECURITY_POLICY.contains(
-                "style-src 'self' appassets.androidplatform.net 'unsafe-inline' https: data:"
+                "style-src 'self' appassets.androidplatform.net 'unsafe-inline' data:"
             )
         )
         assertTrue(
@@ -55,7 +58,7 @@ class PluginWebSecurityTest {
         )
         assertTrue(
             HTML_CONTENT_SECURITY_POLICY.contains(
-                "font-src 'self' appassets.androidplatform.net data: https:"
+                "font-src 'self' appassets.androidplatform.net data:"
             )
         )
         assertTrue(
@@ -65,7 +68,7 @@ class PluginWebSecurityTest {
         )
         assertTrue(
             HTML_CONTENT_SECURITY_POLICY.contains(
-                "connect-src 'self' appassets.androidplatform.net http: https:"
+                "connect-src 'self' appassets.androidplatform.net https: wss:"
             )
         )
     }

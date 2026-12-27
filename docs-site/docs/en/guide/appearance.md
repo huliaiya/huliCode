@@ -31,7 +31,7 @@ Requires Android 12+; on older devices the switch is unavailable with an explana
 
 ### Navigation Bar Style
 
-The bottom navigation bar has four tabs: Home / Chat / Files / Settings. The app opens on Home (Huli Public Site account and today's quota, recent sessions); tap Chat for the conversation page and Files to manage the current workspace. A dot on the Chat icon means a conversation is running; switching tabs does not interrupt it.
+The bottom navigation bar has four tabs: Home / Chat / Files / Settings. The app opens on Home (Huli Public Site account and today's quota, recent sessions); tap Chat for the conversation page and Files to manage the current workspace. A dot on the Chat icon means a conversation is running; switching tabs does not interrupt it. Re-selecting the current tab scrolls Home to top, opens the Chat sidebar, refreshes Files, or returns Settings to its menu root. The bottom bar is hidden during first-run onboarding, so Home/Files are unreachable then.
 
 Under "Settings → Appearance theme → Navigation bar style" you can switch between three styles, applied and saved immediately: Default edge bar, iOS Liquid Glass (floating capsule with frosted glass and highlight edge), and MIUI style (selected icon in a light capsule).
 

@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -45,6 +46,28 @@ class PlanApprovalManagerTest {
         assertEquals(PlanApprovalChoice.APPROVE, replacement.await())
         assertNull(manager.pendingApproval.value)
         verify { sessionRepository wasNot Called }
+    }
+
+    @Test
+    fun externalConfirmation_longPlanOrAutoTarget() {
+        assertFalse(
+            PlanApprovalRequest(
+                reason = "short plan",
+                targetMode = com.hulicode.feature.agent.domain.model.AgentMode.BUILD
+            ).requiresInAppConfirmation()
+        )
+        assertTrue(
+            PlanApprovalRequest(
+                reason = "x".repeat(PLAN_APPROVAL_EXTERNAL_FULL_TEXT_LIMIT + 1),
+                targetMode = com.hulicode.feature.agent.domain.model.AgentMode.BUILD
+            ).requiresInAppConfirmation()
+        )
+        assertTrue(
+            PlanApprovalRequest(
+                reason = "short plan",
+                targetMode = com.hulicode.feature.agent.domain.model.AgentMode.AUTO
+            ).requiresInAppConfirmation()
+        )
     }
 
     @Test

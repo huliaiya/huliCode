@@ -340,9 +340,26 @@ class RetryPolicyTest {
         assertEquals(RetryErrorKind.SERVER_ERROR, httpError(500).toRetryErrorInfo().kind)
         assertEquals(RetryErrorKind.SERVER_OVERLOADED, httpError(503).toRetryErrorInfo().kind)
         assertEquals(503, httpError(503).toRetryErrorInfo().statusCode)
-        assertEquals(RetryErrorKind.SERVER_ERROR, httpError(502).toRetryErrorInfo().kind)
+        assertEquals(RetryErrorKind.GATEWAY_TIMEOUT, httpError(502).toRetryErrorInfo().kind)
         assertEquals(RetryErrorKind.GATEWAY_TIMEOUT, httpError(504).toRetryErrorInfo().kind)
         assertEquals(504, httpError(504).toRetryErrorInfo().statusCode)
+    }
+
+    @Test
+    fun gateway_502_and_504_are_boundedAndUseLongerBackoff() {
+        // 502 与 504 同为网关类：触发瘦身判定、原样重试封顶、退避下限一致
+        assertTrue(isGatewayTimeoutError(httpError(502)))
+        assertTrue(isGatewayTimeoutError(httpError(504)))
+        assertTrue(isGatewayTimeoutError(StreamApiException("502", "bad gateway")))
+        assertTrue(isGatewayTimeoutError(StreamApiException("bad_gateway", "bad gateway")))
+        assertFalse(isGatewayTimeoutError(httpError(500)))
+        assertFalse(isGatewayTimeoutError(RuntimeException("tokens used: 1504")))
+        assertEquals(MAX_GATEWAY_TIMEOUT_RETRIES, effectiveMaxRetries(httpError(502), 1000))
+        assertEquals(MAX_GATEWAY_TIMEOUT_RETRIES, effectiveMaxRetries(httpError(504), 1000))
+        assertEquals(5_000L, retryDelayMillis(0, httpError(502), jitterRandom = { 0.0 }))
+        // 非网关错误也受绝对上限约束，配置填 1000 不会无限重发
+        assertEquals(MAX_CONFIGURED_NETWORK_RETRIES, effectiveMaxRetries(httpError(500), 1000))
+        assertEquals(0, effectiveMaxRetries(httpError(500), -3))
     }
 
     @Test

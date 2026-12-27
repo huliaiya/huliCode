@@ -75,7 +75,7 @@ class FileCredentialRepositoryTest {
             repo.save(GitCredential("x.example.com", "x.example.com", "u", "t"))
         }.isFailure)
         assertTrue(runCatching { repo.delete("whatever") }.isFailure)
-        repo.migrateToEncoded()
+        repo.purgeDerivedFile()
 
         assertEquals(garbage, file.readText())
     }
@@ -87,9 +87,11 @@ class FileCredentialRepositoryTest {
         legacy.writeText("https://alice:secret@legacy.example.com\n")
         val repo = FileCredentialRepository(context)
         assertEquals(listOf("legacy.example.com"), repo.getAll().first().map { it.host })
-        // 容器绑定目录不再留令牌文件。
+        // 容器绑定目录与私有目录都不再留 base64 派生令牌文件，
+        // 令牌只存加密元数据。
         assertTrue(!legacy.exists())
-        assertTrue(file.exists())
+        assertTrue(!file.exists())
+        assertTrue(metaFile.exists())
     }
 
     @Test
@@ -189,11 +191,12 @@ class FileCredentialRepositoryTest {
     }
 
     @Test
-    fun `编码格式往返一致，新实例读到全部凭据`() = runTest {
+    fun `加密元数据往返一致且不生成派生文件，新实例读到全部凭据`() = runTest {
         val repo = FileCredentialRepository(context)
         repo.save(GitCredential("a.example.com", "a.example.com", "alice", "pw:a@b"))
         repo.save(GitCredential("b.example.com", "b.example.com", "bob", "tok"))
 
+        assertTrue(!file.exists())
         val reloaded = FileCredentialRepository(context).getAll().first()
         assertEquals(listOf("a.example.com", "b.example.com"), reloaded.map { it.host })
         assertEquals("pw:a@b", reloaded.first { it.host == "a.example.com" }.token)
@@ -210,6 +213,8 @@ class FileCredentialRepositoryTest {
 
         val reloaded = FileCredentialRepository(context).getAll().first()
         assertEquals(listOf("keep.example.com"), reloaded.map { it.host })
+        // 派生残留并入元数据后即删除。
+        assertTrue(!file.exists())
     }
 
     @Test

@@ -46,3 +46,7 @@ Beyond uncaught exceptions, exits that never reach the error page — native cra
 If long AI tasks (builds, deep code review) or time-consuming terminal commands get killed when backgrounded, enable **background keepalive** under "Settings → Permissions & background → Background running", plus **ignore battery optimization** and **autostart management** under "Settings → Permissions & background → App permissions"; see [Background Running](/en/guide/background-run) and [App Permissions](/en/guide/app-permissions).
 
 If only the chat UI was recycled by the system while the process lives, AI tasks do not interrupt; reopening returns to the original session and reattaches to in-progress output.
+
+## Log redaction and sharing
+
+App logs and AI session logs are redacted before writing (Authorization, token/password/api-key pairs, URL credentials, cookies, common token prefixes, private-key blocks and oversized base64 media); the logcat mirror is redacted too. Sharing a single file or a zip from the log viewer redacts line by line again (including older logs); native crash dumps are shared only as redacted parsed text, never as the raw binary.

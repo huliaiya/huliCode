@@ -79,6 +79,19 @@ class HuliGatewayClientTest {
     }
 
     @Test
+    fun parseSessionReadsBindHint() {
+        val session = HuliGatewayClient.parseSession(
+            """{"token":"tok","account":{"id":"g","provider":"github","github_bound":true,"email_bound":false},"bind_hint":{"type":"email_account_exists","email":"a@example.com","suggested_action":"bind","message":"未自动合并"}}"""
+        )
+        assertEquals("a@example.com", session.bindHintEmail)
+        assertEquals("未自动合并", session.bindHintMessage)
+        val plain = HuliGatewayClient.parseSession(
+            """{"token":"tok","account":{"id":"g","provider":"github"}}"""
+        )
+        assertEquals("", plain.bindHintEmail)
+    }
+
+    @Test
     fun parseSessionRejectsMissingToken() {
         try {
             HuliGatewayClient.parseSession("""{"account":{"id":"acc-1"}}""")
@@ -306,6 +319,181 @@ class HuliGatewayClientTest {
         )
         assertEquals("model-a", config.defaultModel)
         assertEquals("model-a", config.selectedModel)
+    }
+
+    @Test
+    fun gatewayIdentityMatchesUrlVariants() {
+        // 备份剥离按主机判定：大小写/端口/http/尾点/路径/userinfo 变体都算公益站。
+        for (url in listOf(
+            "https://HULI-GATEWAY.huli-1ec.workers.dev",
+            "https://huli-gateway.huli-1ec.workers.dev:443/v1",
+            "http://huli-gateway.huli-1ec.workers.dev/v1/chat/completions",
+            "https://huli-gateway.huli-1ec.workers.dev./",
+            "https://user@aiapi.huliaiya.icu/v1",
+            "aiapi.huliaiya.icu"
+        )) {
+            assertTrue(url, isHuliGatewayProviderIdentity("other", url))
+        }
+        assertTrue(isHuliGatewayProviderIdentity(" HULI-GATEWAY ", "https://api.openai.com"))
+        assertFalse(isHuliGatewayProviderIdentity("other", "https://aiapi.huliaiya.icu.evil.com"))
+        assertFalse(isHuliGatewayProviderIdentity("other", "https://api.openai.com"))
+    }
+
+    @Test
+    fun parseAccountGithubBound() {
+        val bound = HuliGatewayClient.parseMe(
+            "{\"account\":{\"id\":\"a\",\"provider\":\"email\",\"github_bound\":true}}"
+        )
+        assertTrue(bound.account.githubBound)
+        val unbound = HuliGatewayClient.parseMe(
+            "{\"account\":{\"id\":\"a\",\"provider\":\"email\"}}"
+        )
+        assertFalse(unbound.account.githubBound)
+        val legacy = HuliGatewayClient.parseMe(
+            "{\"account\":{\"id\":\"a\",\"provider\":\"github\"}}"
+        )
+        assertTrue(legacy.account.githubBound)
+    }
+
+    @Test
+    fun parseBindPreviewReadsGatewayShapeUsageAndKeepOptions() {
+        val preview = HuliGatewayClient.parseBindPreview(
+            HuliBindKind.GITHUB,
+            """
+            {
+              "ok": true,
+              "status": "pending_confirmation",
+              "bind_id": "bind-1",
+              "kind": "github",
+              "expires_at": "2026-12-27T20:00:00Z",
+              "merged": false,
+              "already_bound": false,
+              "account": {"id": "a", "email": "a@example.com", "provider": "email"},
+              "preview": {
+                "kind": "github",
+                "initiator": {
+                  "account": {"id": "a", "email": "a@example.com", "provider": "email", "email_bound": true},
+                  "usage_today": {"count": 3, "tokens": 100}
+                },
+                "other": {
+                  "account": {"id": "b", "email": "b@example.com", "provider": "github", "github_bound": true},
+                  "usage_today": {"count": 4, "tokens": 900}
+                },
+                "target": {"github_id": 42, "verified_email": "b@example.com"},
+                "email_conflict": true,
+                "requires_keep_choice": true,
+                "merged_usage_today": {"count": 7, "tokens": 1000, "daily_limit": 500, "capped": false},
+                "keep_options": [
+                  {"account_id": "a", "role": "initiator", "resulting_email": "a@example.com", "new_token_issued": false},
+                  {"account_id": "b", "role": "other", "resulting_email": "b@example.com", "new_token_issued": true}
+                ]
+              }
+            }
+            """.trimIndent()
+        )
+        assertEquals("bind-1", preview.bindId)
+        assertTrue(preview.willMerge)
+        assertTrue(preview.hasEmailConflict)
+        assertTrue(preview.requiresKeepChoice)
+        assertEquals("a@example.com", preview.currentEmail)
+        assertEquals("b@example.com", preview.otherEmail)
+        assertEquals(3L, preview.currentUsage?.todayRequests)
+        assertEquals(100L, preview.currentUsage?.todayTokens)
+        assertEquals(4L, preview.otherUsage?.todayRequests)
+        assertEquals(900L, preview.otherUsage?.todayTokens)
+        assertEquals(7L, preview.mergedUsage?.todayRequests)
+        assertEquals(1000L, preview.mergedUsage?.todayTokens)
+        assertEquals(2, preview.keepOptions.size)
+        assertTrue(preview.keepOptions[0].isCurrentAccount)
+        assertFalse(preview.keepOptions[0].newTokenIssued)
+        assertFalse(preview.keepOptions[1].isCurrentAccount)
+        assertTrue(preview.keepOptions[1].newTokenIssued)
+        assertNull(preview.completedResult)
+    }
+
+    @Test
+    fun parseBindPreviewNoOtherAccountNeedsNoKeepChoice() {
+        val preview = HuliGatewayClient.parseBindPreview(
+            HuliBindKind.EMAIL,
+            """{"ok":true,"bind_id":"bind-2","account":{"id":"g","provider":"github"},"preview":{"kind":"email","initiator":{"account":{"id":"g","provider":"github","email_bound":false},"usage_today":{"count":1,"tokens":10}},"other":null,"target":{"email":"a@example.com"},"email_conflict":false,"requires_keep_choice":false,"merged_usage_today":{"count":1,"tokens":10},"keep_options":[{"account_id":"g","role":"initiator","resulting_email":"a@example.com","new_token_issued":false}]}}"""
+        )
+        assertEquals("bind-2", preview.bindId)
+        assertFalse(preview.currentAccount!!.emailBound)
+        assertNull(preview.otherAccount)
+        assertEquals("a@example.com", preview.otherEmail)
+        assertFalse(preview.willMerge)
+        assertFalse(preview.requiresKeepChoice)
+        assertFalse(preview.hasEmailConflict)
+    }
+
+    @Test
+    fun parseBindPreviewRecognizesAlreadyBoundAndLegacyCompleted() {
+        val already = HuliGatewayClient.parseBindPreview(
+            HuliBindKind.GITHUB,
+            """{"ok":true,"status":"already_bound","merged":false,"already_bound":true,"account":{"id":"a","provider":"email","github_bound":true}}"""
+        )
+        assertTrue(already.alreadyBound)
+        assertEquals("a", already.completedResult?.account?.id)
+        assertTrue(already.completedResult!!.account.githubBound)
+        assertNull(already.completedResult!!.token)
+        // 旧网关一步绑定响应同样按已完成处理，不再要求确认。
+        val legacy = HuliGatewayClient.parseBindPreview(
+            HuliBindKind.GITHUB,
+            """{"ok":true,"merged":true,"already_bound":false,"account":{"id":"a","provider":"email","github_bound":true}}"""
+        )
+        assertTrue(legacy.completedResult!!.merged)
+    }
+
+    @Test
+    fun parseBindResultKeepsCurrentTokenWhenNoNewToken() {
+        // 保留当前账号：确认响应无 token，保留当前令牌不覆盖。
+        val result = HuliGatewayClient.parseBindResult(
+            """{"ok":true,"status":"confirmed","merged":true,"already_bound":false,"keep_account_id":"a","account":{"id":"a","provider":"email","github_bound":true,"email_bound":true}}"""
+        )
+        assertTrue(result.merged)
+        assertNull(result.token)
+        assertEquals("current-token", HuliGatewayClient.effectiveBindToken(result, "current-token"))
+        // 保留对方账号：响应带新 token，必须替换保存。
+        val withToken = HuliGatewayClient.parseBindResult(
+            """{"ok":true,"status":"confirmed","merged":true,"already_bound":false,"token":"new-token","account":{"id":"b"}}"""
+        )
+        assertEquals("new-token", HuliGatewayClient.effectiveBindToken(withToken, "current-token"))
+    }
+
+    @Test
+    fun buildBindConfirmBodyCarriesBindIdAndKeepAccount() {
+        val body = HuliGatewayClient.buildBindConfirmBody("bind-1", "b")
+        assertEquals("bind-1", body.get("bind_id").asString)
+        assertEquals("b", body.get("keep_account_id").asString)
+        val noOther = HuliGatewayClient.buildBindConfirmBody("bind-2", null)
+        assertEquals("bind-2", noOther.get("bind_id").asString)
+        assertFalse(noOther.has("keep_account_id"))
+    }
+
+    @Test
+    fun emailBoundParsing() {
+        val githubNoEmail = HuliGatewayClient.parseMe(
+            """{"account":{"id":"g","provider":"github","email_bound":false}}"""
+        )
+        assertFalse(githubNoEmail.account.emailBound)
+        val legacyEmail = HuliGatewayClient.parseMe(
+            """{"account":{"id":"e","provider":"email","email":"e@example.com"}}"""
+        )
+        assertTrue(legacyEmail.account.emailBound)
+    }
+
+    @Test
+    fun buildGatewayProviderClearsApiKeys() {
+        val existing = provider(id = HULI_GATEWAY_PROVIDER_ID, baseUrl = "https://gateway.example.com")
+            .copy(apiKeys = listOf(com.hulicode.feature.agent.domain.provider.model.ProviderKey("old-token")))
+        val config = buildHuliGatewayProvider(
+            existing = existing,
+            publicName = "Huli公益站",
+            gatewayUrl = "https://gateway.example.com",
+            token = "tok-new",
+            modelIds = listOf("model-a")
+        )
+        assertEquals(emptyList<Any>(), config.apiKeys)
     }
 
     private fun provider(id: String, baseUrl: String): AIProviderConfig = AIProviderConfig(

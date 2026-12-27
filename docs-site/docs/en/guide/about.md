@@ -33,7 +33,7 @@ Either channel downloads that dialog version's own package: detecting an RC prev
 
 ## Download Mirror Sources
 
-Update packages download via acceleration mirrors by default, configured centrally on the [Network Proxy](/en/guide/proxy#github-download-acceleration-mirrors) page: auto speed-test of free nodes at each launch by default, or custom mirrors / direct GitHub; the plugin store and repository data share this config. When one mirror fails (e.g. new assets not yet synced returning 404), the app auto-rotates other mirrors, finally direct as backstop; only total failure pops an explanation.
+Update packages download via acceleration mirrors by default, configured centrally on the [Network Proxy](/en/guide/proxy#github-download-acceleration-mirrors) page: auto speed-test of free nodes at each launch by default, or custom mirrors / direct GitHub; the plugin store and repository data share this config. When one mirror fails (e.g. new assets not yet synced returning 404), the app auto-rotates other mirrors, finally direct as backstop; only total failure pops an explanation. Before installing, the app verifies the package name, signature, and that the package version matches the target release; a mirror returning an older or different version is refused. When a release has no sha256 digest, mirrors are skipped and the package downloads directly from GitHub.
 
 ## Other Entries
 

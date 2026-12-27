@@ -75,8 +75,10 @@ class McpTrustPaginationGuardTest {
         )
         // 另一个工作区同名同配置不连带信任
         assertTrue(fresh.trustedProjectFingerprints("/other/ws").isEmpty())
-        // 信任文件损坏 → fail closed
-        File(globalDir, "mcp-project-trust.json").writeText("{broken")
+        // 信任记录在宿主私有目录而非容器绑定目录；文件损坏 → fail closed
+        assertFalse(File(globalDir, "mcp-project-trust.json").exists())
+        File(globalDir.parentFile, "host-private/mcp-project-trust.json")
+            .writeText("{broken")
         assertTrue(fresh.trustedProjectFingerprints(workspaceDir.absolutePath).isEmpty())
     }
 

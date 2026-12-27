@@ -1,14 +1,14 @@
 # huli-gateway
 
-huli 公益站账号体系 Cloudflare Worker：GitHub / 邮箱验证码登录、账号令牌、每日额度，以及 OpenAI 兼容的 `/v1/models` 与 `/v1/chat/completions` 代理（流式透传）。
+huli 公益站账号体系 Cloudflare Worker：GitHub / 邮箱验证码登录、账号令牌、每日额度（请求数 + token），以及 OpenAI 兼容的 `/v1/models` 与 `/v1/chat/completions` 代理（流式透传）。
 
-上游密钥只放在 Worker 环境变量里，不下发到 App；账号令牌与邮箱验证码在 D1 中只保存 SHA-256 哈希；Worker 不记录对话内容与令牌日志。
+上游密钥只放在 Worker 环境变量里，不下发到 App；账号令牌在 D1 中只保存 SHA-256 哈希，邮箱验证码只保存加盐哈希；Worker 不记录对话内容与令牌日志。
 
 ## 文件
 
 - `src/index.js`：Worker 入口（无第三方依赖）
 - `wrangler.toml`：部署配置（D1 绑定、非敏感变量）
-- `schema.sql`：D1 表结构（`accounts` / `tokens` / `email_codes` / `usage_daily`）
+- `schema.sql`：D1 表结构（`accounts` / `tokens` / `email_codes` / `usage_daily` / `rate_limits` / `bind_requests` / `account_bind_audit`）
 
 ## 部署步骤
 
@@ -24,13 +24,23 @@ npx wrangler d1 create huli-gateway
 
 把输出的 `database_id` 填进 `wrangler.toml`，替换占位符 `REPLACE_WITH_D1_DATABASE_ID`。
 
-### 2. 执行表结构
+### 2. 执行表结构（已有库升级也先做这步，再部署新代码）
 
 ```bash
 npx wrangler d1 execute huli-gateway --remote --file=./schema.sql
+# 已有库再单独补 usage_daily.tokens 列（新库跳过；重复执行报 duplicate column 可忽略）：
+npx wrangler d1 execute huli-gateway --remote \
+  --command "ALTER TABLE usage_daily ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0;"
 ```
 
 （本地调试可用 `--local` 代替 `--remote`，再配合 `npx wrangler dev`。）
+
+迁移说明：
+
+- `schema.sql` 全部可重复执行；已有库只新增 `rate_limits` / `bind_requests` / `account_bind_audit` 表与索引，不改已有列。双向绑定两步确认依赖后两张表：未迁移时绑定接口返回 503 `bind_unavailable`（fail-closed，不退回立即合并），登录与额度不受影响。
+- 唯一部分索引要求同邮箱至多一个未消费验证码；若建索引失败，先执行 schema.sql 头部注释里的清理语句（会让当时未用的验证码失效），再重跑。
+- 验证码哈希改为 v2 加盐格式存于原 `code_hash` 字段，无需改表；部署前已发出的旧码 10 分钟内仍可校验，之后自然过期。
+- 若先部署代码、后迁移：限流自动退回单 isolate 内存计数，额度退回只计请求次数，绑定接口 503 `bind_unavailable`；原子限流、token 计费与双向绑定要等迁移完成才生效，**仍应先迁移再部署**。App 侧也须先支持两步确认流程再部署新网关，否则旧 App 会把「待确认」当绑定成功。
 
 ### 3. 设置变量与密钥
 
@@ -38,13 +48,16 @@ npx wrangler d1 execute huli-gateway --remote --file=./schema.sql
 
 - `UPSTREAM_BASE_URL`：上游 OpenAI 兼容地址，带或不带 `/v1` 结尾均可
 - `MAIL_API_URL` / `MAIL_FROM`：邮件发送接口与发件人（不填则邮箱登录返回 501 `mail_not_configured`，GitHub 登录不受影响）
-- 按需调整 `DAILY_REQUEST_LIMIT`（默认 200）、`RATE_LIMIT_PER_MINUTE`（默认 20）、`TOKEN_TTL_DAYS`（默认 90）
+- `ALLOWED_MODELS`：模型白名单（逗号分隔）；留空则从上游 `/models` 拉取并缓存 5 分钟作为白名单，上游模型多/贵时建议显式填写只开放便宜模型
+- 按需调整 `DAILY_REQUEST_LIMIT`（默认 500）、`DAILY_TOKEN_LIMIT`（默认 500 万 token/天）、`MAX_OUTPUT_TOKENS`（默认 16384）、`RATE_LIMIT_PER_MINUTE`（默认 20）、`UPSTREAM_TIMEOUT_MS`（默认 240000）、`TOKEN_TTL_DAYS`（默认 30）、`TOKEN_MAX_ACTIVE`（默认 1）、`REGISTRATION_IP_DAILY_LIMIT`（默认 10）
 
 密钥用 secret 设置，不要写进仓库：
 
 ```bash
 npx wrangler secret put UPSTREAM_API_KEY
 npx wrangler secret put MAIL_API_KEY
+npx wrangler secret put EMAIL_CODE_PEPPER   # 可选但强烈建议：一段随机长串，验证码哈希 pepper
+# npx wrangler secret put TURNSTILE_SECRET_KEY  # 可选，见下「Turnstile」警告
 ```
 
 邮件接口约定：Worker 向 `MAIL_API_URL` 发送 `POST` JSON `{from, to, subject, text, html}`（HTML 版验证码邮件 + 纯文本兜底，Resend 接口原生支持），请求头带 `Authorization: Bearer <MAIL_API_KEY>`；接口返回 2xx 视为发送成功。若邮件服务商的接口格式不同，需要在中间加一层适配转发。
@@ -76,7 +89,7 @@ npx wrangler deploy
 
 ```bash
 curl https://huli-gateway.<你的子域>.workers.dev/health
-# {"ok":true,"configured":{"upstream":true,"mail":true}}
+# {"ok":true,"configured":{"upstream":true,"mail":true,"turnstile":false,"allowed_models":false}}
 ```
 
 `configured.upstream` / `configured.mail` 为 `false` 时，回到第 3 步检查变量与密钥是否齐全。
@@ -89,14 +102,19 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 
 | 方法与路径 | 鉴权 | 说明 |
 | --- | --- | --- |
-| `GET /health` | 无 | 健康检查与上游/邮件配置状态 |
-| `POST /auth/github` | 请求体 `{"github_token": "..."}` | 用 GitHub 令牌换 huli 账号令牌；Worker 调 `api.github.com/user` 验证，不保存 GitHub 令牌 |
-| `POST /auth/email/request` | 请求体 `{"email": "..."}` | 发送 6 位邮箱验证码（10 分钟有效）；未配置邮件时 501 `mail_not_configured`；同邮箱每小时最多 5 次、同 IP 每小时最多 20 次 |
-| `POST /auth/email/verify` | 请求体 `{"email": "...", "code": "123456"}` | 校验验证码（最多尝试 5 次）并签发令牌 |
-| `GET /auth/me` | `Authorization: Bearer <huli_令牌>` | 当前账号与今日额度（`daily_limit` / `used_today` / `remaining` / `reset_at`） |
+| `GET /health` | 无 | 健康检查与上游/邮件/Turnstile/白名单配置状态 |
+| `POST /auth/github` | 请求体 `{"github_token": "..."}` | 用 GitHub 令牌换 huli 账号令牌；只按 `github_id` 查号，**不自动合并**已有邮箱账号（冲突时响应带 `bind_hint` 提示走绑定流程） |
+| `POST /auth/bind/github` | `Authorization: Bearer <huli_令牌>` + 请求体 `{"github_token": "..."}` | 发起绑定 GitHub（两步确认第一步）：只返回待确认单与合并预览，不绑定不合并 |
+| `POST /auth/bind/email/request` | `Authorization: Bearer <huli_令牌>` + 请求体 `{"email": "..."}` | 已登录账号向目标邮箱发送绑定验证码（与登录发码共用限流与验证码池） |
+| `POST /auth/bind/email` | `Authorization: Bearer <huli_令牌>` + 请求体 `{"email": "...", "code": "123456"}` | 发起绑定邮箱（两步确认第一步）：验证码通过后只返回待确认单与合并预览 |
+| `POST /auth/bind/confirm` | `Authorization: Bearer <huli_令牌>` + 请求体 `{"bind_id": "...", "keep_account_id": "..."}` | 确认绑定/合并（第二步）；有对方账号时 `keep_account_id` 必填（选保留哪个账号） |
+| `POST /auth/bind/cancel` | `Authorization: Bearer <huli_令牌>` + 请求体 `{"bind_id": "..."}` | 取消待确认绑定；未确认不合并 |
+| `POST /auth/email/request` | 请求体 `{"email": "..."}` | 发送 6 位邮箱验证码（10 分钟有效，60 秒冷却）；未配置邮件时 501 `mail_not_configured` |
+| `POST /auth/email/verify` | 请求体 `{"email": "...", "code": "123456"}` | 校验验证码（每码最多尝试 5 次）并签发令牌 |
+| `GET /auth/me` | `Authorization: Bearer <huli_令牌>` | 当前账号与今日额度（请求数与 token 两组字段） |
 | `POST /auth/logout` | `Authorization: Bearer <huli_令牌>` | 撤销当前令牌 |
-| `GET /v1/models` | `Authorization: Bearer <huli_令牌>` | 透传上游模型列表 |
-| `POST /v1/chat/completions` | `Authorization: Bearer <huli_令牌>` | 透传上游对话接口，支持流式响应；计入每日额度 |
+| `GET /v1/models` | `Authorization: Bearer <huli_令牌>` | 上游模型列表（配了 `ALLOWED_MODELS` 时按白名单过滤） |
+| `POST /v1/chat/completions` | `Authorization: Bearer <huli_令牌>` | 上游对话代理，支持流式；模型白名单 + token 预扣/结算 |
 
 登录成功（GitHub / 邮箱）统一返回：
 
@@ -109,15 +127,56 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
     "display_name": "...",
     "email": "...",
     "avatar_url": "...",
-    "provider": "github"
+    "provider": "github",
+    "github_bound": true,
+    "email_bound": false
   }
 }
 ```
 
-## 规则说明
+`account` 统一带 `github_bound` / `email_bound`。GitHub 登录时若已验证邮箱已有邮箱账号，响应另带 `bind_hint: {type: "email_account_exists", email, suggested_action: "bind", message}`，账号本身独立登录、未合并，App 应提示用户登录后走绑定流程。
 
-- 每日额度只统计 `POST /v1/chat/completions`，按北京时间自然日重置；超额返回 429 `daily_quota_exceeded`。每分钟速率限制作用于两个 `/v1` 接口（单实例内存计数）。
-- 错误统一为 OpenAI 风格：`{"error": {"message": "中文说明", "type": "...", "code": "..."}}`；鉴权失败 401，限流/超额 429 并带 `Retry-After`。
+## 安全与额度规则
+
+- **普通登录不自动合并**：GitHub 登录只按 `github_id` 查号。已验证邮箱（`/user/emails` 中 `verified`，公开资料邮箱永不用）命中已有邮箱账号时不合并、不接管、不改绑：GitHub 账号独立登录（该邮箱被占用则本账号 `email` 留空；有其他未占用已验证邮箱时填入），响应带 `bind_hint` 提示走绑定流程。已有账号登录只补缺失的昵称/头像/邮箱，不覆盖保留账号已有资料，也不因 GitHub 已验证邮箱不同而改绑邮箱。
+- **双向绑定两步确认**：邮箱账号绑 GitHub（已登录 + GitHub 令牌，`POST /auth/bind/github`）；GitHub 账号绑邮箱（已登录 + 先 `POST /auth/bind/email/request` 发码、再 `POST /auth/bind/email` 带验证码）。发起只验证对方身份、落 `bind_requests` 待确认单（10 分钟有效，同一账号新发起作废旧单）并返回 `{ok, status: "pending_confirmation", bind_id, kind, expires_at, merged: false, already_bound: false, account, preview}`，**不绑定不合并**；`preview` 含两账号资料与今日用量（`initiator` / `other`，无对方账号时 `other: null`）、目标身份（`target`）、`email_conflict`、合并后封顶用量 `merged_usage_today`、`requires_keep_choice` 与保留方向选项 `keep_options`（每项含 `account_id` / `role` / `resulting_email` / `new_token_issued`）。用户确认才合并：`POST /auth/bind/confirm {bind_id, keep_account_id}`，有对方账号时 `keep_account_id` 必填、由用户选保留哪个账号/合并方向（邮箱冲突时保留账号的邮箱留下、另一邮箱释放，之后用它登录会新建账号）；无对方账号时可省略（默认保留发起账号）。`POST /auth/bind/cancel {bind_id}` 取消；过期确认返回 410 `bind_expired`，已取消/已确认重复提交 409，未确认一律不合并。
+- **合并事务与审计**：确认时先复核两账号身份未变化（变了返回 409 `bind_conflict` 要求重新发起看新预览），再以单个 D1 `batch` 事务完成：抢占待确认单、`usage_daily` 按天请求数与 token 相加并封顶每日额度（500 次 / 500 万 token，env 可调）、撤销并删除被合并账号全部令牌与账号行、作废相关其他待确认单、保留账号写入最终 `github_id`/邮箱（资料保留账号优先，缺失才用对方/GitHub 资料补；本地头像优先由 App 侧保证）、写 `account_bind_audit`（发起/保留/合并账号 id、目标 GitHub id 或目标邮箱哈希、两账号与合并后今日用量、时间；不记令牌/验证码）。batch 内合并语句以抢占成功为守卫，抢占失败整批无副作用。确认成功返回 `{ok, status: "confirmed", bind_id, kind, merged, already_bound: false, keep_account_id, merged_account_id, account, usage_today}`；保留发起账号时当前令牌继续有效、响应不带新令牌；保留对方账号时当前令牌随被合并账号撤销，响应带新 `token` / `expires_at`，App 必须替换保存。
+- **绑定冲突规则**：已绑同一 GitHub/邮箱幂等返回 `status: "already_bound"`；已绑其他 GitHub 返回 409 `github_already_bound`、当前账号已有不同邮箱且目标邮箱无账号返回 409 `email_already_bound`（不提供解绑/换绑）；两账号已绑不同 GitHub 时绑邮箱合并返回 409 `account_conflict`（合并会丢一个 GitHub）。不再要求 GitHub 已验证邮箱与主账号邮箱一致——两边身份都已证明（登录态 + GitHub 令牌/邮箱验证码），邮箱不一致在预览标 `email_conflict` 由用户选方向。绑定限流：发起同 IP 每小时 20 次、同账号每小时 10 次、同一 GitHub 令牌每小时 20 次；绑邮箱发码/验码与登录共用邮箱限流（60 秒冷却、同邮箱每小时 3 次、验码同 IP 每小时 30 次）；确认同 IP/同账号每小时 20 次。
+- **验证码**：加盐哈希存储（随机盐 + 可选 `EMAIL_CODE_PEPPER`）；尝试次数、消费、发送限流全部 D1 条件更新原子抢占，并发爆破每码最多 5 次尝试、并发重放只有一个能签发令牌；同邮箱同时只有一个有效码。发送限额：同邮箱 60 秒冷却、每小时 3 次；同 IP 每小时 10 次；验证同 IP 每小时 30 次。
+- **注册门槛**：同 IP 每日新建账号上限 `REGISTRATION_IP_DAILY_LIMIT`（默认 10，已有账号登录不受影响）；GitHub 登录同 IP 每小时 60 次、同一 GitHub 令牌每小时 20 次。
+- **Turnstile（可选）**：配置 `TURNSTILE_SECRET_KEY` 后，邮箱发码与 GitHub 登录必须带 `turnstile_token` 并通过校验（未配置则只靠限流，不阻断现有登录）。**警告：App 发版支持传 token 之前不要配置此 secret**，否则现有 App 登录会被 403 `turnstile_required` 拦住。
+- **令牌**：默认 30 天有效；新登录撤销旧令牌（只保留最新 `TOKEN_MAX_ACTIVE` 个，默认 1，多设备登录会互踢）；退出登录即时撤销；D1 只存哈希。
+- **模型与输出**：模型必须在白名单内（`ALLOWED_MODELS` 或上游 `/models`，拉不到且无缓存时 503 fail-closed），否则 403 `model_not_allowed`；`max_tokens`/`max_completion_tokens` 钳制到 `MAX_OUTPUT_TOKENS`，未传时显式写入；`n` 固定为 1。
+- **额度**：每日请求数与 token 双限额（北京时间自然日）。请求先原子预扣「输入估算（文本字节/3，图片约 2000 token/张，data URL 不按字节计）+ 输出上限」，成功后按上游 `usage` 结算差额（流式自动注入 `stream_options.include_usage` 并旁路解析末尾 usage）；上游失败/超时/连接错误退还全部预扣；拿不到 usage 或客户端中途断开时保留预估扣费。超额 429 `daily_quota_exceeded` / `daily_token_quota_exceeded` 并带 `Retry-After`。
+- **限流**：`/v1` 每账号每分钟限流与上述登录限流均为 D1 原子条件更新（固定窗口，边界最多 2 倍突发）；标识符只存哈希。`rate_limits` 表未迁移时退回单 isolate 内存计数。
+- **请求体**：`/auth/*` 64KB、`/v1/chat/completions` 10MB，按**实际字节数**流式限长（不信任 `Content-Length`），超限 413 `request_too_large`；对话请求会解析 JSON 后转发钳制后的参数，不再盲透传原始流。
 - 带 `Origin` 请求头的浏览器跨站请求会被拒绝（403）；原生 App 请求不带 `Origin`，不受影响。
-- 请求体大小上限：`/auth/*` 64KB，`/v1/chat/completions` 10MB（按 `Content-Length` 检查）。
-- 账号令牌默认 90 天有效，可通过退出登录即时撤销；D1 中只存哈希，泄露数据库也无法还原令牌。
+
+## 错误码
+
+错误统一为 OpenAI 风格：`{"error": {"message": "中文说明", "type": "...", "code": "..."}}`。
+
+| 状态 | code | 说明 |
+| --- | --- | --- |
+| 400 | `invalid_email` / `invalid_code` / `code_expired` / `missing_github_token` / `missing_bind_id` / `keep_account_required` / `invalid_keep_account` | 参数/验证码问题；确认合并未选保留账号或选择不正确 |
+| 401 | `invalid_token` / `invalid_github_token` | huli 令牌或 GitHub 令牌无效 |
+| 403 | `model_not_allowed` / `turnstile_required` / `turnstile_failed` / `origin_not_allowed` | 模型不在白名单 / 人机验证 / 跨站 |
+| 404 | `model_not_found` / `bind_not_found` | 上游称模型不存在 / 绑定确认单不存在 |
+| 409 | `account_conflict` / `github_already_bound` / `email_already_bound` / `bind_conflict` / `bind_cancelled` / `bind_already_confirmed` | 两账号已绑不同 GitHub 不能合并 / 已绑其他 GitHub 或邮箱（不能换绑）/ 绑定状态已变化需重新发起 / 待确认单已取消或已确认 |
+| 410 | `bind_expired` | 待确认绑定已过期（10 分钟），需重新发起 |
+| 413 | `request_too_large` | 请求体超限 |
+| 429 | `rate_limit_exceeded` / `daily_quota_exceeded` / `daily_token_quota_exceeded` / `email_rate_limited` / `too_many_attempts` / `auth_rate_limited` / `registration_rate_limited` / `upstream_rate_limited` | 各类限流/超额，带 `Retry-After` |
+| 502 | `upstream_unavailable` / `upstream_error` / `upstream_auth_failed` / `github_unavailable` / `mail_send_failed` | 上游连接/服务/鉴权异常（上游 401/403 不透传为用户令牌无效） |
+| 501 | `mail_not_configured` | 邮件发送未配置，邮箱登录/绑邮箱不可用 |
+| 503 | `upstream_not_configured` / `model_list_unavailable` / `rate_limit_unavailable` / `bind_unavailable` | 未配置 / 白名单拉取失败 / 限流存储故障 / 绑定表未迁移（先跑 schema.sql） |
+| 504 | `upstream_timeout` | 网关等上游响应头超时，或上游返回 504/408；App 据此走 504 瘦身重试与退避 |
+
+上游其他 4xx 保留状态码、code 归一化为 `upstream_invalid_request` 并保留上游 message（截断 300 字）；流式已开始后的流内错误 chunk 原样透传。
+
+## 已知残留
+
+- 固定窗口限流在窗口边界可短时 2 倍突发；无单账号并发请求数上限（靠分钟限流 + token 预扣约束总成本）。
+- 上游超时/失败退还额度：反复触发超时的请求仍消耗上游资源，靠分钟限流与 IP 登录限流约束；如被滥用可在 Cloudflare 面板加 Rate Limiting / WAF 规则。
+- 未做一次性邮箱域名拦截；Turnstile 默认未启用（需 App 先支持传 token）。攻击者可刷满某邮箱的发码限额使其暂时收不到验证码，启用 Turnstile 或面板 Rate Limiting 规则可缓解。
+- 输入 token 为字节粗估，实际以 usage 结算；上游不返回 usage 时按预估扣费，可能略多扣。
+- 待确认绑定单过期/取消后行保留备查（无自动清理，量小）；绑定不提供解绑，绑错只能靠审计定位后人工处理。登录态令牌被盗时攻击者仍可发起并确认绑定自己的 GitHub/邮箱（两步确认防误合并、不防令牌被盗），审计表可追溯合并来源。

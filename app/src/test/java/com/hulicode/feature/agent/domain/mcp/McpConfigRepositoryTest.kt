@@ -9,6 +9,7 @@ import io.mockk.mockk
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
@@ -47,7 +48,9 @@ class McpConfigRepositoryTest {
         val hub = mockk<FileChangeHub>(relaxed = true)
         val repo = McpConfigRepository(installer, workspace, root, hub)
 
-        val globalFile = File(globalDir, "mcp.json")
+        // 全局配置在宿主私有目录；旧绑定目录文件首次访问迁入并删除。
+        val globalFile = File(globalDir.parentFile, "host-private/mcp.json")
+            .apply { parentFile!!.mkdirs() }
         val projectFile = File(workspaceDir, ".hulicode/mcp.json").apply { parentFile!!.mkdirs() }
         val broken = "{not json"
         globalFile.writeText(broken)
@@ -56,6 +59,7 @@ class McpConfigRepositoryTest {
         repo.setGlobalServers(listOf(McpServerConfig(name = "new", command = "echo")))
         repo.setProjectServers(listOf(McpServerConfig(name = "new", command = "echo")))
         assertEquals(broken, globalFile.readText())
+        assertFalse(File(globalDir, "mcp.json").exists())
         assertEquals(broken, projectFile.readText())
 
         val valid = """{"mcpServers":{"old":{"command":"true"}}}"""

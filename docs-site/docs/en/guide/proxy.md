@@ -51,9 +51,14 @@ All changes **take effect immediately**; new connections use the proxy at once, 
 
 But resident processes already running in the container do not inherit new environment variables; restart that process or the whole container. In-container proxying works via environment variables: HTTP type injects `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`; SOCKS5 injects `ALL_PROXY=socks5h://...` (remote DNS).
 
+::: warning Authenticated proxy password exposure
+When the proxy has a username/password, the password enters the container environment variables as userinfo, readable by any process in the container (including commands run by the AI). This is the standard way curl/git and similar tools discover proxies and cannot be hidden from commands while staying visible to tools. Use a dedicated, low-privilege, revocable proxy credential; do not reuse a password from other accounts. On the app side, proxy credentials are only sent to the exact configured proxy (address and port verified), never to another proxy that merely returns 407.
+:::
+
 ## Notes
 
 - Proxy config lives in the app's private directory and does not affect system proxy settings.
 - If the proxy is unavailable (wrong address, proxy not running), network requests fail; turn off "Enable proxy" to restore direct connection.
 - **In remote SSH mode, server commands do not go through the local proxy**; configure it on the server.
 - HTTPS proxies (TLS to the proxy server itself) are not supported.
+- The global proxy password is encrypted at rest with the system Keystore on the app side (legacy plaintext is re-encrypted at startup); the in-container environment exposure above is unchanged.
