@@ -96,6 +96,7 @@ import com.hulicode.feature.settings.domain.model.NavBarStyle
 import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.settings.presentation.component.SettingsAccountEntry
 import com.hulicode.feature.workspace.presentation.WorkspaceViewModel
+import com.hulicode.feature.workspace.presentation.component.WorkspaceChip
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Folder
 import compose.icons.feathericons.Home
@@ -711,7 +712,8 @@ internal fun FilesScreen(
     val clipboard by agentViewModel.fileBrowse.browseClipboard.collectAsStateWithLifecycle()
     val pasteConflict by agentViewModel.fileBrowse.pasteConflict.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) { agentViewModel.refreshBrowse() }
+    // 进入文件页与切换工作区后都刷新文件树，避免停留在上一个工作区的内容。
+    LaunchedEffect(currentWorkspace?.ref) { agentViewModel.refreshBrowse() }
 
     val openTreeEntry: (String) -> Unit = { path ->
         val name = path.trimEnd('/').substringAfterLast('/')
@@ -747,12 +749,26 @@ internal fun FilesScreen(
             .background(settingsPageBackground())
             .statusBarsPadding()
     ) {
-        Text(
-            stringResource(R.string.main_tab_files),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                stringResource(R.string.main_tab_files),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.weight(1f))
+            // 点当前工作区打开面板：切换工作区 / 新建内部工作区 / 添加外部工作区。
+            WorkspaceChip(
+                viewModel = workspaceViewModel,
+                hasRunningSessions = { agentViewModel.requiresWorkspaceSwitchStop() },
+                isWorkspaceBusy = { ws -> agentViewModel.isWorkspaceBusy(ws.ref, ws.path) },
+                onSwitchConfirmed = { agentViewModel.stopForWorkspaceSwitchIfNeeded() }
+            )
+        }
         Box(modifier = Modifier.weight(1f)) {
             FileTreeTab(
                 FileTreeTabState(
