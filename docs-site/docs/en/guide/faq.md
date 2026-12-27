@@ -19,7 +19,7 @@ No. The UI shows only a capsule tag and your raw input. Skill instructions are i
 
 ## Does sending a message while the agent is working restart the run?
 
-No when **Interject** mode is selected. The message appears as a plain user bubble and is injected in order before the next model request in the same turn, without interrupting tool calls or cancelling the run. **Queue** mode stays unchanged.
+No when **Interject** mode is selected. The message appears as a plain user bubble and is injected in order before the next model request in the same turn, without interrupting tool calls or cancelling the run; even if you interject while the final reply is streaming, the turn continues once more to read and answer it instead of dropping it. **Queue** mode stays unchanged.
 
 ## Why did my InstaBox sandbox still pause?
 

@@ -159,6 +159,9 @@ class AgentRunManager @Inject constructor(
 
     private val lastTurnRequests = ConcurrentHashMap<String, LastTurnRequest>()
 
+    /** 各会话最近一次点「停止」的时刻：停止前插入的消息不复活已停运行，停止后新发的照常启动。 */
+    private val stoppedAtMs = ConcurrentHashMap<String, Long>()
+
     /** 各会话的待执行请求；准入与消费时机见 [processNextInQueue]。 */
     val queuedRequests: StateFlow<Map<String, List<QueuedRequest>>> = requestQueue.requests
 
@@ -479,26 +482,66 @@ class AgentRunManager @Inject constructor(
     ) {
         val message = modelRequest.ifBlank { request }
         val id = UUID.randomUUID().toString()
+        // 先同步入队再异步落库：此前落库完成才入队，运行恰在落库期间结束时
+        // 收尾复查看到空队列、随后入队的插话无人消费（有时插入不生效的竞态）。
+        // dbId 预先分配，工作流注入与落库气泡用同一 id，不依赖落库先完成。
+        interjectionQueue.enqueue(
+            sessionId,
+            AgentInterjection(
+                message = request,
+                modelMessage = message,
+                inputImages = inputImages,
+                inputAttachments = inputAttachments,
+                dbId = id
+            )
+        )
         scope.launch {
-            messagePersistenceUseCase.persist(
-                sessionId = sessionId,
-                role = MessageRole.USER,
-                content = request,
-                id = id,
-                attachments = inputAttachments
-            )
-            messagePersistenceUseCase.invalidateHistory(sessionId)
-            interjectionQueue.enqueue(
-                sessionId,
-                AgentInterjection(
-                    message = request,
-                    modelMessage = message,
-                    inputImages = inputImages,
-                    inputAttachments = inputAttachments,
-                    dbId = id
+            runCatching {
+                messagePersistenceUseCase.persist(
+                    sessionId = sessionId,
+                    role = MessageRole.USER,
+                    content = request,
+                    id = id,
+                    attachments = inputAttachments
                 )
-            )
+                messagePersistenceUseCase.invalidateHistory(sessionId)
+            }.onFailure { e ->
+                // 落库失败不撤插话：模型仍能读到，只是历史里少一条气泡；撤掉等于消息被吞。
+                FileLogger.w(TAG, "插话落库失败: sid=$sessionId", e)
+            }
         }
+        // 忙时由当前轮下一次模型请求注入（或收尾续跑）；已空闲（命令/排队条目插入、
+        // 运行刚结束）则立即补发一轮，不能只入队干等下一次发送。
+        flushPendingInterjections(sessionId)
+    }
+
+    /**
+     * 补发无人消费的插话：运行在插话入队后直接结束（最终回复、报错、命令占用等，
+     * 没有下一次模型请求）时，把待读插话合并成一轮新请求启动。
+     * 插话已落库为用户气泡，补发轮次不重复落库，并从历史里排除这几条，
+     * 由本轮输入携带，避免同一条消息在上下文出现两遍。
+     * 返回是否实际启动了运行；忙时不认领，交给占用方收尾时再补发。
+     */
+    private fun flushPendingInterjections(sessionId: String, onlyAfterMs: Long? = null): Boolean {
+        if (isSessionBusy(sessionId)) return false
+        val items = interjectionQueue.claim(sessionId, onlyAfterMs)
+        if (items.isEmpty()) return false
+        FileLogger.d(TAG, "flushPendingInterjections: sid=$sessionId items=${items.size}")
+        val job = executeAgentRequestStream(
+            request = items.joinToString("\n\n") { it.message },
+            modelRequest = items.joinToString("\n\n") { it.modelMessage },
+            inputImages = items.flatMap { it.inputImages },
+            inputAttachments = items.flatMap { it.inputAttachments },
+            targetSessionId = sessionId,
+            persistUserMessage = false,
+            isInterjectionFlush = true,
+            excludeHistoryMessageIds = items.map { it.dbId }.filter { it.isNotBlank() }.toSet()
+        )
+        if (job == null) {
+            interjectionQueue.restore(sessionId, items)
+            return false
+        }
+        return true
     }
 
     private fun processNextInQueue(sessionId: String) = synchronized(sessionJobs) {
@@ -553,8 +596,8 @@ class AgentRunManager @Inject constructor(
                 return
             }
         }
-        // 插话优先：通知（含用户插话）先于队列下一条启动，避免队列抢占会话让插话干等。
-        if (!flushPendingNotifications(sessionId)) {
+        // 插话优先：命令占用期间插入的消息先补发，再通知/队列，避免干等。
+        if (!flushPendingInterjections(sessionId) && !flushPendingNotifications(sessionId)) {
             processNextInQueue(sessionId)
         }
     }
@@ -586,8 +629,9 @@ class AgentRunManager @Inject constructor(
             }
         } finally {
             synchronized(sessionJobs) { rewindingSessions.update { it - sessionId } }
-            flushPendingNotifications(sessionId)
-            processNextInQueue(sessionId)
+            if (!flushPendingInterjections(sessionId) && !flushPendingNotifications(sessionId)) {
+                processNextInQueue(sessionId)
+            }
         }
     }
 
@@ -801,6 +845,7 @@ class AgentRunManager @Inject constructor(
         if (sessionId in rewindingSessions.value) return
         val job = sessionJobs[sessionId] ?: return
         if (!job.isActive) return
+        stoppedAtMs[sessionId] = System.currentTimeMillis()
         val isExternal = sessionId in externalSessionIds
         if (!isExternal && subAgentEventBus.release(sessionId)) {
             scope.launch {
@@ -896,6 +941,8 @@ class AgentRunManager @Inject constructor(
     fun stopAllAgents() {
         val jobs = sessionJobs.values.filter { it.isActive }
         agentNotificationCenter.clearAll()
+        interjectionQueue.clearAll()
+        stoppedAtMs.clear()
         requestQueue.clearAll()
         goalCoordinator.clearGoalEmptyTurns()
         goalCoordinator.cancelAllProRetries()
@@ -928,6 +975,8 @@ class AgentRunManager @Inject constructor(
     suspend fun cancelSessionAndJoin(sessionId: String, timeoutMs: Long = 10_000L) {
         requestQueue.clear(sessionId)
         agentNotificationCenter.clear(sessionId)
+        interjectionQueue.clear(sessionId)
+        stoppedAtMs.remove(sessionId)
         val jobs = synchronized(sessionJobs) {
             listOfNotNull(sessionJobs[sessionId], commandJobs[sessionId]) +
                 localJobs[sessionId].orEmpty().toList()
@@ -967,6 +1016,8 @@ class AgentRunManager @Inject constructor(
         subAgentEventBus.release(sessionId)
         subAgentEventCoordinator.forgetSubAgent(sessionId)
         agentNotificationCenter.clear(sessionId)
+        interjectionQueue.clear(sessionId)
+        stoppedAtMs.remove(sessionId)
         requestQueue.clear(sessionId)
         sessionJobs[sessionId]?.cancel()
         sessionJobs.remove(sessionId)
@@ -1103,7 +1154,9 @@ class AgentRunManager @Inject constructor(
         persistUserMessage: Boolean = true,
         skipTitleUpdate: Boolean = false,
         notificationSeqs: List<Long> = emptyList(),
-        loopGuard: LoopGuardRunOptions = LoopGuardRunOptions.DEFAULT
+        loopGuard: LoopGuardRunOptions = LoopGuardRunOptions.DEFAULT,
+        isInterjectionFlush: Boolean = false,
+        excludeHistoryMessageIds: Set<String> = emptySet()
     ): Job? {
         val sessionId = targetSessionId ?: return null
         // 会话忙时保持原有「入队」语义，等占用方结束后再解析固定的工作区上下文。
@@ -1162,7 +1215,8 @@ class AgentRunManager @Inject constructor(
             pendingTitleRequest = null
             start()
         }
-        val isGoalTurn = !persistUserMessage
+        // 插话补发轮次同样不落库，但它是用户输入而非目标续跑，不能按目标轮次计空转。
+        val isGoalTurn = !persistUserMessage && !isInterjectionFlush
         val tracker = TurnReasoningTracker(stream, sessionId)
         val collector = RoomTurnCollector(
             sessionId = sessionId,
@@ -1226,7 +1280,8 @@ class AgentRunManager @Inject constructor(
                 skipTitleUpdate = skipTitleUpdate,
                 notificationSeqs = notificationSeqs,
                 skillHash = skillHash,
-                loopGuard = loopGuard
+                loopGuard = loopGuard,
+                excludeHistoryMessageIds = excludeHistoryMessageIds
             )
             pendingTitleRequest = setup.pendingTitleRequest
             goalActiveAtTurn = setup.turn.goalActive
@@ -1305,22 +1360,32 @@ class AgentRunManager @Inject constructor(
                 idle && sessionId !in rewindingSessions.value
             }
             if (canContinue) {
-                if (notificationSeqs.isEmpty() || agentNotificationCenter.peek(sessionId).none { it.seq in notificationSeqs }) {
-                    flushPendingNotifications(sessionId)
+                // 插话兜底：本轮没有下一次模型请求可注入时（最终回复后入队、
+                // 报错结束、迭代上限等）补发一轮；用户点停止的只补发停止后新发的，
+                // 停止前插入的不复活已停运行。补发成功则目标续跑/队列交给补发轮收尾。
+                val interjectionFlushed = if (runStatus == "cancelled") {
+                    flushPendingInterjections(sessionId, onlyAfterMs = stoppedAtMs[sessionId] ?: Long.MAX_VALUE)
+                } else {
+                    flushPendingInterjections(sessionId)
                 }
-                if (turnSucceeded) {
-                    runCatching { goalCoordinator.maybeQueueGoalContinuation(sessionId, isGoalTurn, collector.turnHadActivity) }
-                } else if (goalActiveAtTurn && runStatus != "cancelled") {
-                    // 目标 Pro 模式：轮次失败不结束目标，退避后保留上下文自动重试（Pro 关时内部直接返回）。
-                    runCatching {
-                        goalCoordinator.maybeQueueGoalProRetry(
-                            sessionId,
-                            collector.failureText ?: runError,
-                            collector.failureReasonCode
-                        )
+                if (!interjectionFlushed) {
+                    if (notificationSeqs.isEmpty() || agentNotificationCenter.peek(sessionId).none { it.seq in notificationSeqs }) {
+                        flushPendingNotifications(sessionId)
                     }
+                    if (turnSucceeded) {
+                        runCatching { goalCoordinator.maybeQueueGoalContinuation(sessionId, isGoalTurn, collector.turnHadActivity) }
+                    } else if (goalActiveAtTurn && runStatus != "cancelled") {
+                        // 目标 Pro 模式：轮次失败不结束目标，退避后保留上下文自动重试（Pro 关时内部直接返回）。
+                        runCatching {
+                            goalCoordinator.maybeQueueGoalProRetry(
+                                sessionId,
+                                collector.failureText ?: runError,
+                                collector.failureReasonCode
+                            )
+                        }
+                    }
+                    processNextInQueue(sessionId)
                 }
-                processNextInQueue(sessionId)
             }
         }
         }

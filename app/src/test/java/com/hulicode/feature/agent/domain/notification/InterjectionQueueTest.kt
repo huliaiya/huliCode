@@ -41,4 +41,27 @@ class InterjectionQueueTest {
         assertEquals("msg-1", item.dbId)
         assertEquals("改用 Go", AgentInterjection(message = "改用 Go").modelMessage)
     }
+
+    @Test
+    fun `补发认领原子移除且启动失败可原序放回`() {
+        val queue = InterjectionQueue()
+        queue.enqueue("s1", AgentInterjection(message = "第一条"))
+        queue.enqueue("s1", AgentInterjection(message = "第二条"))
+        val claimed = queue.claim("s1")
+        assertEquals(listOf("第一条", "第二条"), claimed.map { it.message })
+        assertEquals(0, queue.pendingCount("s1"))
+        queue.enqueue("s1", AgentInterjection(message = "第三条"))
+        queue.restore("s1", claimed)
+        assertEquals(listOf("第一条", "第二条", "第三条"), queue.peek("s1").map { it.message })
+    }
+
+    @Test
+    fun `停止后只认领停止时刻之后新发的插话`() {
+        val queue = InterjectionQueue()
+        queue.enqueue("s1", AgentInterjection(message = "停止前", enqueuedAtMs = 100L))
+        queue.enqueue("s1", AgentInterjection(message = "停止后", enqueuedAtMs = 300L))
+        val claimed = queue.claim("s1", onlyAfterMs = 200L)
+        assertEquals(listOf("停止后"), claimed.map { it.message })
+        assertEquals(listOf("停止前"), queue.peek("s1").map { it.message })
+    }
 }

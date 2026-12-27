@@ -3,6 +3,7 @@ package com.hulicode.feature.agent.presentation.run
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.checkpoint.CheckpointManager
 import com.hulicode.feature.agent.domain.model.AgentImage
+import com.hulicode.feature.agent.domain.model.id
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.domain.model.LoopGuardRunOptions
 import com.hulicode.feature.agent.domain.notification.AgentNotificationCenter
@@ -71,7 +72,8 @@ class RoomTurnPreparer @Inject constructor(
         skipTitleUpdate: Boolean,
         notificationSeqs: List<Long>,
         skillHash: String? = null,
-        loopGuard: LoopGuardRunOptions = LoopGuardRunOptions.DEFAULT
+        loopGuard: LoopGuardRunOptions = LoopGuardRunOptions.DEFAULT,
+        excludeHistoryMessageIds: Set<String> = emptySet()
     ): RoomTurnSetup {
         val historyStartedNs = System.nanoTime()
         FileLogger.memoryCheckpoint(
@@ -79,7 +81,9 @@ class RoomTurnPreparer @Inject constructor(
             "history.start",
             details = "operation=$historyStartedNs requestChars=${request.length} attachments=${inputAttachments.size}"
         )
+        // 插话补发：消息已落库、本轮输入又携带原文，从历史排除防上下文重复出现两遍。
         val history = messagePersistenceUseCase.buildHistory(sessionId, SessionUseCase.PENDING_TOOL_MARKER)
+            .filterNot { it.id in excludeHistoryMessageIds }
         FileLogger.memoryCheckpoint(
             TAG,
             "history.ready",

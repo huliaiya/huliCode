@@ -24,7 +24,9 @@ data class AgentInterjection(
     val inputImages: List<AgentImage> = emptyList(),
     val inputAttachments: List<AgentAttachment> = emptyList(),
     val dbId: String = "",
-    val seq: Long = 0
+    val seq: Long = 0,
+    /** 入队时刻：区分「停止前插入」（停止后不复活）与「停止后新发」（应正常启动）。 */
+    val enqueuedAtMs: Long = System.currentTimeMillis()
 )
 
 /**
@@ -68,7 +70,35 @@ class InterjectionQueue @Inject constructor() {
         queue[sessionId]?.size ?: 0
     }
 
+    /**
+     * 原子认领待补发插话（运行已结束、无下一次模型请求可注入时由运行器补发一轮）。
+     * 认领即移除，避免补发轮次的首次模型请求又 peek 到同一批重复注入；
+     * 启动失败时用 [restore] 原序放回。onlyAfterMs 非空时只认领该时刻之后入队的
+     * （用户点停止后新发的消息），停止前插入的留在队列里不复活已停的运行。
+     */
+    fun claim(sessionId: String, onlyAfterMs: Long? = null): List<AgentInterjection> = synchronized(lock) {
+        val list = queue[sessionId] ?: return emptyList()
+        val claimed = list.filter { onlyAfterMs == null || it.enqueuedAtMs > onlyAfterMs }
+        if (claimed.isEmpty()) return emptyList()
+        list.removeAll(claimed.toSet())
+        if (list.isEmpty()) queue.remove(sessionId)
+        claimed
+    }
+
+    /** 补发启动失败时把认领的插话按原序放回队首。 */
+    fun restore(sessionId: String, items: List<AgentInterjection>) {
+        if (items.isEmpty()) return
+        synchronized(lock) {
+            val list = queue.getOrPut(sessionId) { mutableListOf() }
+            list.addAll(0, items)
+        }
+    }
+
     fun clear(sessionId: String) {
         synchronized(lock) { queue.remove(sessionId) }
+    }
+
+    fun clearAll() {
+        synchronized(lock) { queue.clear() }
     }
 }

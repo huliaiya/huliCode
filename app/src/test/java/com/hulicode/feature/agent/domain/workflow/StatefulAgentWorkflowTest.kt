@@ -102,6 +102,7 @@ class StatefulAgentWorkflowTest {
         observationEvents = observations,
         modeTransitions = modeTransitions
     )
+    private val interjectionQueue = com.hulicode.feature.agent.domain.notification.InterjectionQueue()
     private val workflow = StatefulAgentWorkflow(
         promptProvider = prompts,
         modelResolver = modelResolver,
@@ -111,7 +112,7 @@ class StatefulAgentWorkflowTest {
         modeTransitions = modeTransitions,
         messagePersistenceUseCase = persistence,
         agentNotificationCenter = notificationCenter,
-        interjectionQueue = com.hulicode.feature.agent.domain.notification.InterjectionQueue(),
+        interjectionQueue = interjectionQueue,
         pluginHookDispatcher = hooks,
         callRecorder = callRecorder
     )
@@ -241,6 +242,38 @@ class StatefulAgentWorkflowTest {
         io.mockk.coVerify(exactly = 1) { hooks.executeDelegatedTool(any(), any(), "call", "writeFile", finalArgs, any()) }
         io.mockk.coVerify(exactly = 0) { tool.executeWithContext(any(), any()) }
         io.mockk.coVerify(exactly = 0) { checkpoints.beforeFileModified(any(), any()) }
+    }
+
+    @Test
+    fun interjectionDuringFinalReplyContinuesSameTurnAndIsRead() = runTest {
+        // 最终回复（无工具调用）流式期间插入：本轮不能直接结束，
+        // 须续跑一次模型请求把插话注入上下文，否则插话永远无人读。
+        val requests = mutableListOf<List<AgentMessage>>()
+        every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returnsMany listOf(
+            flow {
+                interjectionQueue.enqueue(
+                    "session",
+                    com.hulicode.feature.agent.domain.notification.AgentInterjection(
+                        message = "改用 Go", modelMessage = "改用 Go", dbId = "interjection-1"
+                    )
+                )
+                emit(AIStreamChunk.Final(AIResponse("first")))
+            },
+            flowOf(AIStreamChunk.Final(AIResponse("second")))
+        )
+
+        val events = collectEvents(context.copy(sessionId = "session"))
+
+        assertEquals(2, requests.size)
+        val injected = requests[1].filterIsInstance<AgentMessage.UserMessage>()
+        assertEquals(listOf("request", "改用 Go"), injected.map { it.content })
+        assertEquals("interjection-1", injected.last().id)
+        assertEquals(
+            listOf("first", "second"),
+            events.filterIsInstance<AgentEvent.AssistantText>().map { it.content }
+        )
+        assertEquals(0, interjectionQueue.pendingCount("session"))
+        assertTrue(events.last() is AgentEvent.Completed)
     }
 
     @Test

@@ -269,8 +269,11 @@ class StatefulAgentWorkflow @Inject constructor(
                 )
                 effects.add(AgentSideEffect.CallLlm)
             }
+            is AgentAction.ContinueAfterInterjection -> {
+                effects.add(AgentSideEffect.CallLlm)
+            }
         }
-        
+
         return Pair(newState, effects)
     }
 
@@ -544,8 +547,24 @@ class StatefulAgentWorkflow @Inject constructor(
                     }
                 }
             }
+            // 插话不生效的主因：用户在最终回复（无工具调用）流式期间插入，
+            // 本轮随后直接结束、没有下一次模型请求，插话永远留在队列里无人读。
+            // 收尾前复查：有待读插话就续跑一次模型请求（CallLlm 前会注入），
+            // 仍在同一轮内，不重开轮次。迭代已达上限时不在此续跑，
+            // 交运行器在轮次结束后补发新一轮，避免突破上限死循环。
+            if (state.isFinished && state.iterations < maxIterationsPerRun &&
+                action is AgentAction.LlmResponse &&
+                action.response.toolCalls.isEmpty() &&
+                !action.response.isAborted && !action.response.isTruncated
+            ) {
+                val sid = currentContext.sessionId
+                if (sid != null && interjectionQueue.pendingCount(sid) > 0) {
+                    state = state.copy(isFinished = false)
+                    actionQueue.addLast(AgentAction.ContinueAfterInterjection)
+                }
+            }
         }
-        
+
         state.error?.let {
             hookTerminalError = true
             hookErrorCode = state.errorCode

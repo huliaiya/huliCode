@@ -39,6 +39,9 @@ sealed interface AgentAction {
     data class ToolBatchFinished(
         val results: List<ToolBatchResult>
     ) : AgentAction
+
+    /** 最终回复流式期间有插话入队：不结束本轮，再请求一次模型读插话。 */
+    object ContinueAfterInterjection : AgentAction
 }
 
 internal data class PermissionCheckResult(
