@@ -117,21 +117,41 @@ async function claimKv(env, key, windowStart, limit) {
   return true;
 }
 
+const MEMORY_BUCKET_CAP = 10000;
 function claimMemory(key, windowStart, limit) {
   const bucketKey = `${key}:${windowStart}`;
-  if (memoryBuckets.size > 10000) {
+  // 确定性淘汰过期窗口（不靠概率）；当前窗口桶数达上限时新标识
+  // fail-closed 拒绝，防轮换 IP/凭证把内存 Map 撑爆。内存限流只是
+  // 无 D1/KV 时的兜底，多 isolate 下限额仍会放大，部署应绑 D1。
+  if (memoryBuckets.size > 1000) {
     for (const [k, bucket] of memoryBuckets) {
       if (bucket.windowStart < windowStart) memoryBuckets.delete(k);
     }
   }
   let bucket = memoryBuckets.get(bucketKey);
   if (!bucket) {
+    if (memoryBuckets.size >= MEMORY_BUCKET_CAP) return false;
     bucket = { windowStart, count: 0 };
     memoryBuckets.set(bucketKey, bucket);
   }
   if (bucket.count >= limit) return false;
   bucket.count += 1;
   return true;
+}
+
+// IPv6 按 /64 前缀归一，防轮换低 64 位地址绕过 per-IP 限流。
+function normalizeIp(raw) {
+  const value = String(raw || "unknown").trim().toLowerCase();
+  if (!value.includes(":")) return value;
+  const [head, tail] = value.split("::");
+  const headParts = head ? head.split(":").filter(Boolean) : [];
+  const tailParts = tail ? tail.split(":").filter(Boolean) : [];
+  const missing = Math.max(0, 8 - headParts.length - tailParts.length);
+  const parts = [...headParts, ...Array(missing).fill("0"), ...tailParts]
+    .slice(0, 4)
+    .map((part) => part.replace(/^0+(?=.)/, ""));
+  while (parts.length < 4) parts.push("0");
+  return `${parts.join(":")}::/64`;
 }
 
 // 原子（D1）/近似（KV、内存）限流抢占；存储故障时 fail-closed 返回 false 由调用方 429/503。
@@ -190,7 +210,10 @@ async function releaseRateLimit(env, claim) {
 function scheduleRateLimitCleanup(env, ctx) {
   if (!env.DB || typeof env.DB.prepare !== "function") return;
   if (!ctx || typeof ctx.waitUntil !== "function") return;
-  if (Math.random() >= 0.01) return;
+  // 确定性节流：每 isolate 至多每分钟清理一次。
+  const nowMs = Date.now();
+  if (nowMs - (scheduleRateLimitCleanup.lastAt || 0) < 60_000) return;
+  scheduleRateLimitCleanup.lastAt = nowMs;
   ctx.waitUntil(
     env.DB.prepare("DELETE FROM rate_limits WHERE window_start < ?")
       .bind(Date.now() - 2 * 60 * 60 * 1000)
@@ -361,7 +384,7 @@ export default {
     if (isTokenExchange && body.redirect_uri !== EXPECTED_REDIRECT_URI) {
       return json(400, { error: "invalid_redirect_uri" });
     }
-    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+    const ip = normalizeIp(request.headers.get("CF-Connecting-IP"));
     const perClaims = [];
     try {
       const ipClaim = await claimRateLimit(

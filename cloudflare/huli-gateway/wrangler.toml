@@ -22,9 +22,11 @@ MAIL_API_URL = "https://api.resend.com/emails"
 # 发件人可自定义二级域名，如 "huli <noreply@mail.huliaiya.icu>"；
 # 但该二级域名必须先在 Resend 单独添加并验证通过（根域名验证不覆盖二级域名），步骤见 README。
 MAIL_FROM = "hulicode@hello.huliaiya.icu"
-# 模型白名单（逗号分隔）。部署放量前必须显式填写（/health ok 要求非空）；
-# 留空时业务仍从上游 /models 拉取缓存作白名单，但 /health 返回 503。
-# 只开放便宜模型；白名单外模型返回 403 model_not_allowed。
+# 模型白名单（逗号分隔显式 id；"*" = 上游 /models 全部模型通配；
+# "前缀*" 如 gpt-* = 上游该前缀全部；可混合）。通配以上游清单为准
+# 过滤 /v1/models 与对话模型，拉不到上游清单时 503 fail-closed。
+# /health configured.allowed_models_mode 标示 explicit/wildcard/prefix/upstream。
+# 当前 "*" 即开放上游全部模型（公益站现状）；要收紧改显式清单只开放便宜模型。
 ALLOWED_MODELS = "*"
 # 每账号每日对话请求上限（北京时间自然日）。
 DAILY_REQUEST_LIMIT = "500"

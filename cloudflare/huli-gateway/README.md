@@ -61,7 +61,7 @@ npx wrangler d1 execute huli-gateway --remote --file=./schema.sql
 
 - `UPSTREAM_BASE_URL`：上游 OpenAI 兼容地址，带或不带 `/v1` 结尾均可
 - `MAIL_API_URL` / `MAIL_FROM`：邮件发送接口与发件人（不填则邮箱登录返回 501 `mail_not_configured`，GitHub 登录不受影响）
-- `ALLOWED_MODELS`：模型白名单（逗号分隔）；**部署放量前必须显式填写**（`/health` 的 `ok` 要求它非空）；留空时业务接口仍会从上游 `/models` 拉取并缓存 5 分钟作为白名单，但 `/health` 返回 503 `ok=false` 提醒未完成显式配置
+- `ALLOWED_MODELS`：模型白名单（逗号分隔显式 id；`*` = 上游 `/models` 全部模型通配；`前缀*` 如 `gpt-*` = 上游该前缀全部；可混合）。通配以上游清单为准过滤，拉不到且无缓存时 503 fail-closed；`/health` 的 `configured.allowed_models_mode` 标示 `explicit`/`wildcard`/`prefix`/`upstream`，`ok` 要求已配置（显式或通配）。留空时业务仍从上游拉取作白名单，但 `/health` 返回 503。当前线上为 `*`（开放上游全部模型），收紧时改显式清单
 - 按需调整 `DAILY_REQUEST_LIMIT`（默认 500）、`DAILY_TOKEN_LIMIT`（默认 500 万 token/天）、`MAX_OUTPUT_TOKENS`（默认 16384）、`RATE_LIMIT_PER_MINUTE`（默认 20）、`UPSTREAM_TIMEOUT_MS`（默认 240000）、`TOKEN_TTL_DAYS`（默认 30）、`TOKEN_MAX_ACTIVE`（默认 1）、`REGISTRATION_IP_DAILY_LIMIT`（默认 10）、全站熔断 `GLOBAL_DAILY_REQUEST_LIMIT`（默认 10000）/ `GLOBAL_DAILY_TOKEN_LIMIT`（默认 1 亿）/ `GLOBAL_REGISTRATION_DAILY_LIMIT`（默认 200）/ `EMAIL_CODE_GLOBAL_DAILY_LIMIT`（默认 1000）、并发 `MAX_CONCURRENT_PER_ACCOUNT`（默认 3）/ `MAX_CONCURRENT_GLOBAL`（默认 50）、`DISPOSABLE_EMAIL_DOMAINS`（一次性域名追加黑名单）
 
 密钥用 secret 设置，不要写进仓库：
@@ -105,7 +105,7 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 # {"ok":true,"configured":{...,"email_code_pepper":true},"migrations":{"ok":true,...}}
 # ok 是部署放量门槛，须同时满足：迁移完整（表/列/索引齐全）+
 # email_canonical_missing=0 + EMAIL_CODE_PEPPER 已设置 +
-# ALLOWED_MODELS 显式填写 + 上游已配置；缺一即 503 ok=false，
+# ALLOWED_MODELS 已配置（显式或 * 通配）+ 上游已配置；缺一即 503 ok=false，
 # 按 configured/migrations 明细补齐再放量。
 ```
 
@@ -164,7 +164,7 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 - **GitHub 令牌 scope/audience（可选，能查则查）**：配置 `GITHUB_TOKEN_ALLOWED_SCOPES`（如 `read:user,user:email`）后，`/user` 响应头 `X-OAuth-Scopes` 可见的 classic PAT/OAuth token 必须为清单子集，否则 401 `github_token_scope_not_allowed`（GitHub App user token / fine-grained PAT 该头为空，无法据此判断、不拦截）。配置 `GITHUB_OAUTH_CLIENT_ID` + `GITHUB_OAUTH_CLIENT_SECRET`（secret）后，调 GitHub check-a-token 接口确认令牌确由本应用签发，否则 401 `github_token_audience_mismatch`；未配置则无法校验 audience（只认 `github_id`），属已知残留。
 - **Turnstile（可选）**：配置 `TURNSTILE_SECRET_KEY` 后，邮箱发码与 GitHub 登录必须带 `turnstile_token` 并通过校验（未配置则只靠限流，不阻断现有登录）。启用时应同时配置 `TURNSTILE_EXPECTED_HOSTNAMES` / `TURNSTILE_EXPECTED_ACTIONS`（逗号分隔，填 App 内 Turnstile widget 的 hostname 与 action），siteverify 返回值必须命中清单，防其他站点/动作的 token 重放；未配置清单时不校验这两项（`/health` 的 `configured.turnstile_hostname_check` / `turnstile_action_check` 标示是否开启）。**警告：App 发版支持传 token 之前不要配置此 secret**，否则现有 App 登录会被 403 `turnstile_required` 拦住；当前 App 尚未支持传 token，保持未配置。
 - **令牌**：默认 30 天有效；新登录撤销旧令牌（只保留最新 `TOKEN_MAX_ACTIVE` 个，默认 1，多设备登录会互踢）；退出登录即时撤销；D1 只存哈希。
-- **模型与输出**：模型必须在白名单内（`ALLOWED_MODELS` 或上游 `/models`，拉不到且无缓存时 503 fail-closed），否则 403 `model_not_allowed`；部署时应显式填写 `ALLOWED_MODELS` 只开放便宜模型。所有已知输出上限字段（`max_tokens`/`max_completion_tokens`/`max_output_tokens`/`max_new_tokens`/`max_length`/`num_predict` 等别名）与嵌套思考预算（`thinking.budget_tokens`/`reasoning.max_tokens` 等）取较大值钳制到 `MAX_OUTPUT_TOKENS` 并纳入预扣，只保留一个规范字段转发、别名删除（防双字段低预扣），未传时显式写入；`n`/`best_of` 固定为 1；音频输出/联网搜索/`extra_body` 嵌套透传/托管工具（`tools` 只允许 `type=function`，web_search/file_search/code_interpreter/computer/mcp 等拒绝）直接 400 `unsupported_capability`。
+- **模型与输出**：模型必须在白名单内（`ALLOWED_MODELS` 显式/前缀通配/`*` 全通配均以上游 `/models` 清单过滤，拉不到且无缓存时 503 fail-closed），否则 403 `model_not_allowed`；`*` 即开放上游全部模型，收紧时改显式清单只开放便宜模型。顶层未知字段剥离不透传，`service_tier` 剥离走默认档；音频/文件/视频等未计价能力深层键名扫描拒绝，图片单请求上限 20 张。所有已知输出上限字段（`max_tokens`/`max_completion_tokens`/`max_output_tokens`/`max_new_tokens`/`max_length`/`num_predict` 等别名）与嵌套思考预算（`thinking.budget_tokens`/`reasoning.max_tokens` 等）取较大值钳制到 `MAX_OUTPUT_TOKENS` 并纳入预扣，只保留一个规范字段转发、别名删除（防双字段低预扣），未传时显式写入；`n`/`best_of` 固定为 1；音频输出/联网搜索/`extra_body` 嵌套透传/托管工具（`tools` 只允许 `type=function`，web_search/file_search/code_interpreter/computer/mcp 等拒绝）直接 400 `unsupported_capability`。
 - **额度**：每日请求数与 token 双限额（北京时间自然日）+ 全站日预算熔断 + 单账号/全站并发上限（默认 3/50，超限 429 `concurrent_limit_exceeded`）。请求先原子预扣「输入保守估算（文本字节/2，图片 4000/张，音频/文件 20000/份，未知扩展字段字符串也计入）+ 输出上限」，成功后按上游 `usage` 结算：多预扣退回，补扣今日封顶、超额记次日债务（流式自动注入 `stream_options.include_usage` 并旁路解析末尾 usage）；usage 畸形（`total_tokens: null`/空串/字符串/零总量等）不清零，保留预扣不全额退还。失败扣费：明确 4xx 参数错误全额退；429 扣次数；超时/连接错误/5xx/客户端断开扣次数 + 输入估算（连接错误只扣次数），不全额退款防免费重试消耗上游；拿不到 usage 时保留预估扣费。超额 429 `daily_quota_exceeded` / `daily_token_quota_exceeded` / `global_quota_exceeded` 并带 `Retry-After`。
 - **限流**：`/v1` 每账号每分钟限流与上述登录限流均为 D1 原子条件更新（固定窗口，边界最多 2 倍突发）；标识符只存哈希。`rate_limits` 表未迁移时 fail-closed 503，不退回内存计数。清理为确定性节流（每 isolate 至多每分钟一次后台清理，不靠随机概率）；`bind_requests` 过期转 `expired` 并清目标邮箱/头像明文、终态清明文、终态满 30 天删除，且绑定发起/确认/取消路径同步执行同一清理。绑邮箱发码不预检冲突、验码后才查，防枚举邮箱注册状态。
 - **请求体**：`/auth/*` 64KB、`/v1/chat/completions` 10MB，按**实际字节数**流式限长（不信任 `Content-Length`），超限 413 `request_too_large`；对话请求会解析 JSON 后转发钳制后的参数，不再盲透传原始流。

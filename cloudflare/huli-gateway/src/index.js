@@ -140,13 +140,31 @@ function upstreamConfigured(env) {
   return Boolean(env.UPSTREAM_BASE_URL && env.UPSTREAM_API_KEY);
 }
 
-function allowedModelsFromEnv(env) {
+// ALLOWED_MODELS 解析：逗号分隔的显式模型 id；"*" 表示上游 /models
+// 全部模型（通配语义，不是名为 * 的模型）；"前缀*"（如 gpt-*）表示
+// 上游模型中该前缀的全部。通配必须以上游清单为准过滤，拉不到上游
+// 清单时 fail-closed 503，绝不放行任意模型名。
+function modelAllowlistFromEnv(env) {
   const raw = typeof env.ALLOWED_MODELS === "string" ? env.ALLOWED_MODELS : "";
-  const ids = raw
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-  return ids.length ? new Set(ids) : null;
+  const explicit = new Set();
+  const prefixes = [];
+  let wildcard = false;
+  for (const item of raw.split(",").map((v) => v.trim()).filter(Boolean)) {
+    if (item === "*") wildcard = true;
+    else if (item.endsWith("*") && item.length > 1) prefixes.push(item.slice(0, -1));
+    else explicit.add(item);
+  }
+  const configured = wildcard || prefixes.length > 0 || explicit.size > 0;
+  return {
+    explicit, prefixes, wildcard, configured,
+    mode: !configured ? "upstream" : wildcard ? "wildcard"
+      : prefixes.length ? "prefix" : "explicit",
+  };
+}
+
+function allowedModelsFromEnv(env) {
+  const allow = modelAllowlistFromEnv(env);
+  return allow.configured ? allow.explicit : null;
 }
 
 // 按北京时间（UTC+8，无夏令时）计算自然日与下一次重置时间。
@@ -201,28 +219,28 @@ function randomSaltHex() {
 // 验证码哈希 v2：随机盐存于 code_hash 字段内（v2:<salt>:<hash>），无需改表结构；
 // 若配置 EMAIL_CODE_PEPPER（secret），再混入 pepper，数据库泄露也无法离线爆破 6 位码。
 // 旧格式（无盐 sha256(email:code)）只在部署前已发出、10 分钟内未过期的码上兼容校验。
-async function hashEmailCodeV2(env, email, code, salt) {
+// 验证码用途绑定：登录码（login）与绑邮箱码（bind）哈希输入不同，
+// 一处发出的码不能拿到另一处用（防登录码被用来把邮箱绑到他人账号）。
+async function hashEmailCodeV2(env, email, code, salt, purpose = "login") {
   const pepper = typeof env.EMAIL_CODE_PEPPER === "string" ? env.EMAIL_CODE_PEPPER : "";
-  return sha256Hex(`v2:${pepper}:${salt}:${email}:${code}`);
+  return sha256Hex(`v2:${pepper}:${salt}:${purpose}:${email}:${code}`);
 }
 
-async function buildStoredEmailCodeHash(env, email, code) {
+async function buildStoredEmailCodeHash(env, email, code, purpose = "login") {
   const salt = randomSaltHex();
-  const hash = await hashEmailCodeV2(env, email, code, salt);
+  const hash = await hashEmailCodeV2(env, email, code, salt, purpose);
   return `v2:${salt}:${hash}`;
 }
 
-async function verifyStoredEmailCodeHash(env, email, code, stored) {
+async function verifyStoredEmailCodeHash(env, email, code, stored, purpose = "login") {
   if (typeof stored !== "string") return false;
   if (stored.startsWith("v2:")) {
     const parts = stored.split(":");
     if (parts.length !== 3) return false;
-    const candidate = await hashEmailCodeV2(env, email, code, parts[1]);
+    const candidate = await hashEmailCodeV2(env, email, code, parts[1], purpose);
     return constantTimeEqual(candidate, parts[2]);
   }
-  // 兼容部署前已发出的旧码（最长再活 10 分钟）；新码一律 v2 加盐。
-  const legacy = await sha256Hex(`${email}:${code}`);
-  return constantTimeEqual(legacy, stored);
+  return false;
 }
 
 // 验证码邮件：HTML 版用表格布局 + 内联样式（兼容各邮箱客户端，不依赖外部图片/字体），
@@ -466,7 +484,21 @@ function publicAccount(account) {
 function clientIp(request) {
   // Cloudflare 边缘写入并覆盖此头；本地开发无此头时返回 null（跳过 IP 限流）。
   const ip = request.headers.get("CF-Connecting-IP");
-  return ip && ip.trim() ? ip.trim() : null;
+  if (!ip || !ip.trim()) return null;
+  const value = ip.trim().toLowerCase();
+  // IPv6 按 /64 前缀归一：同一接入网可轮换低 64 位地址，逐地址限流可绕过。
+  if (value.includes(":")) {
+    const [head, tail] = value.split("::");
+    const headParts = head ? head.split(":").filter(Boolean) : [];
+    const tailParts = tail ? tail.split(":").filter(Boolean) : [];
+    const missing = Math.max(0, 8 - headParts.length - tailParts.length);
+    const parts = [...headParts, ...Array(missing).fill("0"), ...tailParts]
+      .slice(0, 4)
+      .map((part) => part.replace(/^0+(?=.)/, ""));
+    while (parts.length < 4) parts.push("0");
+    return `${parts.join(":")}::/64`;
+  }
+  return value;
 }
 
 function changesOf(result) {
@@ -625,10 +657,13 @@ function scheduleCleanup(env, ctx) {
   if (now - lastCleanupAt < 60_000) return;
   lastCleanupAt = now;
   const statements = [
+    // 限流窗口最长 1 天、验证码 TTL 10 分钟：过期行尽快清，防轮换
+    // 邮箱/IP 刷 D1 行只增不删（释放邮箱墓碑 window_start 为当日/次日
+    // 北京时间零点，不会被误删）。
     env.DB.prepare("DELETE FROM rate_limits WHERE window_start < ?")
-      .bind(now - 2 * DAY_MS),
+      .bind(now - DAY_MS),
     env.DB.prepare("DELETE FROM email_codes WHERE created_at < ?")
-      .bind(now - 7 * DAY_MS),
+      .bind(now - DAY_MS),
     env.DB.prepare("DELETE FROM chat_in_flight WHERE expires_at <= ?").bind(now),
   ];
   const run = (async () => {
@@ -1114,6 +1149,55 @@ async function getUsageToday(env, accountId, day) {
   }
 }
 
+// ===== 释放邮箱墓碑 =====
+// 合并后被合并账号的邮箱被释放：若不留痕，用该邮箱重新注册即可拿到
+// 全新额度（额度回收）。合并事务内把被合并账号今日/次日用量写进
+// rate_limits 墓碑行（key 只存加 pepper 哈希，window_start 为对应
+// 北京时间零点，count 分别编码 tokens 与请求数两行）；该邮箱下次
+// 登录/绑定到任一账号时原子消费墓碑并种回 usage_daily。
+async function releasedEmailKeys(env, canonical) {
+  const pepper =
+    (typeof env.AUDIT_HASH_PEPPER === "string" && env.AUDIT_HASH_PEPPER) ||
+    (typeof env.EMAIL_CODE_PEPPER === "string" && env.EMAIL_CODE_PEPPER) ||
+    "";
+  const hash = await sha256Hex(`released-email:${pepper}:${canonical}`);
+  return { tokens: `released_email_tokens:${hash}`, count: `released_email_count:${hash}` };
+}
+
+async function consumeReleasedEmailUsage(env, accountId, email) {
+  if (!accountId || !email) return;
+  const canonical = canonicalEmail(email);
+  if (!canonical) return;
+  const keys = await releasedEmailKeys(env, canonical);
+  const { day, resetAtMs } = beijingDay();
+  const windows = [
+    { start: resetAtMs - DAY_MS, day },
+    { start: resetAtMs, day: nextDayString(day) },
+  ];
+  for (const [kind, key] of Object.entries(keys)) {
+    for (const window of windows) {
+      const { results } = await env.DB.prepare(
+        "DELETE FROM rate_limits WHERE key = ? AND window_start = ? RETURNING count",
+      ).bind(key, window.start).all().catch(() => ({ results: [] }));
+      const amount = results && results[0] ? Number(results[0].count) || 0 : 0;
+      if (amount <= 0) continue;
+      const column = kind === "tokens" ? "tokens" : "count";
+      await env.DB.prepare(
+        `INSERT INTO usage_daily (account_id, day, count, tokens, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(account_id, day) DO UPDATE
+            SET ${column} = ${column} + excluded.${column},
+                updated_at = excluded.updated_at`,
+      ).bind(
+        accountId, window.day,
+        kind === "count" ? amount : 0,
+        kind === "tokens" ? amount : 0,
+        Date.now(),
+      ).run().catch(() => {});
+    }
+  }
+}
+
 // ===== 双向绑定（两步确认）共用逻辑 =====
 // 发起绑定（bind/github、bind/email）只验证对方身份（GitHub 令牌 / 邮箱验证码）
 // 并落一张 bind_requests 待确认单 + 返回合并预览，不改任何账号；确认
@@ -1163,7 +1247,8 @@ function usageTodayView(usage) {
   return { count: usage.count, tokens: usage.tokens };
 }
 
-// 合并后今日用量预览：两账号相加并封顶每日额度（请求数与 token 都封顶）。
+// 合并后今日用量预览：两账号相加不封顶（封顶会把超额/次日债务洗掉，
+// 合并后超限只是当日不能再发，预扣守卫自然拦截）。
 function mergedUsagePreview(env, initiatorUsage, otherUsage) {
   const limit = dailyLimit(env);
   const tokenLimit = dailyTokenLimit(env);
@@ -1171,11 +1256,12 @@ function mergedUsagePreview(env, initiatorUsage, otherUsage) {
   const rawTokens =
     initiatorUsage.tokens + (otherUsage ? otherUsage.tokens : 0);
   return {
-    count: Math.min(rawCount, limit),
-    tokens: Math.min(rawTokens, tokenLimit),
+    count: rawCount,
+    tokens: rawTokens,
     daily_limit: limit,
     daily_token_limit: tokenLimit,
-    capped: rawCount > limit || rawTokens > tokenLimit,
+    capped: false,
+    over_limit: rawCount > limit || rawTokens > tokenLimit,
   };
 }
 
@@ -1383,8 +1469,24 @@ async function fetchGithubVerifiedEmailInfo(env, githubToken) {
 //   防其他应用签发的同用户令牌被拿来登录网关。未配置则无法校验
 //   audience（网关只认 github_id），属已知残留，靠令牌保密兜底。
 async function verifyGithubTokenPolicy(env, githubToken, headers) {
-  const allowedScopes = parseCsvEnv(env.GITHUB_TOKEN_ALLOWED_SCOPES);
-  if (allowedScopes.length && headers) {
+  // 只接受 OAuth/App user token（gho_/ghu_ 或无前缀旧 OAuth token）：
+  // classic PAT（ghp_）、fine-grained PAT（github_pat_）、server-to-server
+  // （ghs_）与 refresh token（ghr_）一律拒绝，防任意高权限令牌被拿来登录。
+  if (/^(ghp_|github_pat_|ghs_|ghr_)/.test(githubToken)) {
+    throw new ApiError(
+      401,
+      "请通过 App 内 GitHub 授权登录，不要使用个人访问令牌",
+      "authentication_error",
+      "github_token_type_not_allowed",
+    );
+  }
+  // 未配置清单时默认只允许只读身份 scope（X-OAuth-Scopes 可见时校验；
+  // GitHub App token 该头为空不拦截，audience 仍靠配置 client 校验）。
+  const configuredScopes = parseCsvEnv(env.GITHUB_TOKEN_ALLOWED_SCOPES);
+  const allowedScopes = configuredScopes.length
+    ? configuredScopes
+    : ["read:user", "user:email"];
+  if (headers) {
     const rawScopes = headers.get("x-oauth-scopes");
     if (rawScopes) {
       const scopes = rawScopes
@@ -1725,6 +1827,9 @@ async function handleGithubAuth(request, env, ctx) {
     }
   }
 
+  if (account.email) {
+    await consumeReleasedEmailUsage(env, account.id, account.email);
+  }
   const session = await issueToken(env, account);
   const hint =
     bindHint ||
@@ -1908,7 +2013,7 @@ async function handleBindEmailRequest(request, env, ctx) {
     },
   );
   return jsonResponse(
-    await sendEmailCode(env, ctx, request, email, canonical),
+    await sendEmailCode(env, ctx, request, email, canonical, "bind"),
   );
 }
 
@@ -1959,7 +2064,7 @@ async function handleBindEmail(request, env, ctx) {
     env, ctx, "bind_email_account_hour", primary.id, 10, HOUR_MS, rateError,
   );
 
-  await verifyAndConsumeEmailCode(env, canonical, code);
+  await verifyAndConsumeEmailCode(env, canonical, code, null, "bind");
 
   // 验码后才查对方账号与冲突（并发下可能刚被创建/合并），以最新状态生成预览。
   const other = await checkBindEmailConflicts(env, primary, canonical);
@@ -2254,9 +2359,16 @@ async function handleBindConfirm(request, env, ctx) {
     sanitizeAvatarUrl(merged ? merged.avatar_url : null) ||
     sanitizeAvatarUrl(bindRow.target_avatar_url);
 
-  const { day } = beijingDay();
+  const { day, resetAtMs } = beijingDay();
   const initiatorUsage = await getUsageToday(env, initiator.id, day);
   const otherUsage = other ? await getUsageToday(env, other.id, day) : null;
+  const releasedEmail =
+    merged && merged.email && canonicalEmail(merged.email) !== finalEmail
+      ? canonicalEmail(merged.email)
+      : null;
+  const releasedKeys = releasedEmail
+    ? await releasedEmailKeys(env, releasedEmail)
+    : null;
   // 审计目标邮箱哈希混入 pepper（EMAIL_CODE_PEPPER / AUDIT_HASH_PEPPER），
   // 库泄露时不能用无盐 SHA-256 字典反查邮箱；pepper 未配置时 health 会标示。
   const auditPepper =
@@ -2325,20 +2437,38 @@ async function handleBindConfirm(request, env, ctx) {
       "EXISTS (SELECT 1 FROM bind_requests WHERE id = ? AND status = 'confirmed' AND confirm_nonce = ?)";
     const statements = [claim];
     if (merged) {
-      // 用量按天相加并封顶每日额度（请求数 500 / token 500 万，env 可调）。
+      // 用量按天相加不封顶：今日超额与次日结算债务都完整并入保留账号，
+      // 不能靠合并把债务洗掉（超限时预扣守卫自然拦截当日请求）。
       statements.push(
         env.DB.prepare(
           `INSERT INTO usage_daily (account_id, day, count, tokens, updated_at)
-           SELECT ?, day, MIN(count, ?), MIN(tokens, ?), ? FROM usage_daily
+           SELECT ?, day, count, tokens, ? FROM usage_daily
             WHERE account_id = ? AND ${guard}
            ON CONFLICT(account_id, day) DO UPDATE
-              SET count = MIN(count + excluded.count, ?),
-                  tokens = MIN(tokens + excluded.tokens, ?),
+              SET count = count + excluded.count,
+                  tokens = tokens + excluded.tokens,
                   updated_at = excluded.updated_at`,
-        ).bind(
-          survivor.id, limit, tokenLimit, now, merged.id, bindId, confirmNonce,
-          limit, tokenLimit,
-        ),
+        ).bind(survivor.id, now, merged.id, bindId, confirmNonce),
+        // 释放邮箱墓碑：被合并账号今日/次日用量（tokens+请求数）留痕，
+        // 该邮箱再注册时种回新账号，防合并释放邮箱回收额度。必须在
+        // 下方 DELETE usage_daily 之前执行（batch 内顺序执行）。
+        ...(releasedKeys
+          ? [
+              [releasedKeys.tokens, resetAtMs - DAY_MS, day, "tokens"],
+              [releasedKeys.count, resetAtMs - DAY_MS, day, "count"],
+              [releasedKeys.tokens, resetAtMs, nextDayString(day), "tokens"],
+              [releasedKeys.count, resetAtMs, nextDayString(day), "count"],
+            ].map(([key, windowStart, usageDay, column]) =>
+              env.DB.prepare(
+                `INSERT INTO rate_limits (key, window_start, count, updated_at)
+                 SELECT ?, ?, ${column}, ? FROM usage_daily
+                  WHERE account_id = ? AND day = ? AND ${guard}
+                 ON CONFLICT(key, window_start) DO UPDATE
+                    SET count = count + excluded.count,
+                        updated_at = excluded.updated_at`,
+              ).bind(key, windowStart, now, merged.id, usageDay, bindId, confirmNonce),
+            )
+          : []),
         env.DB.prepare(
           `DELETE FROM usage_daily WHERE account_id = ? AND ${guard}`,
         ).bind(merged.id, bindId, confirmNonce),
@@ -2480,6 +2610,7 @@ async function handleBindConfirm(request, env, ctx) {
     display_name: finalDisplayName,
     avatar_url: finalAvatarUrl,
   };
+  if (finalEmail) await consumeReleasedEmailUsage(env, survivor.id, finalEmail);
   const usageAfter = await getUsageToday(env, survivor.id, day);
   const response = {
     ok: true,
@@ -2571,7 +2702,7 @@ async function handleBindCancel(request, env, ctx) {
 // 与 Turnstile（登录）/已登录态（绑邮箱）校验。
 // deliveryEmail 为投递地址（用户填写的原始邮箱），canonical 为身份地址：
 // 限流、验证码行与哈希都按 canonical，+tag/点号变体共用同一冷却与验证码池。
-async function sendEmailCode(env, ctx, request, deliveryEmail, canonical) {
+async function sendEmailCode(env, ctx, request, deliveryEmail, canonical, purpose = "login") {
   const email = canonical || canonicalEmail(deliveryEmail);
   const rateError = {
     status: 429,
@@ -2624,7 +2755,7 @@ async function sendEmailCode(env, ctx, request, deliveryEmail, canonical) {
 
   const now = Date.now();
   const code = randomEmailCode();
-  const codeHash = await buildStoredEmailCodeHash(env, email, code);
+  const codeHash = await buildStoredEmailCodeHash(env, email, code, purpose);
   const codeId = crypto.randomUUID();
   // 新验证码发出后，旧验证码立即失效；唯一部分索引兜底保证同时只有一个有效码。
   await env.DB.prepare(
@@ -2637,7 +2768,7 @@ async function sendEmailCode(env, ctx, request, deliveryEmail, canonical) {
       `INSERT INTO email_codes (id, email, code_hash, request_ip, attempts, created_at, expires_at, consumed_at)
        VALUES (?, ?, ?, ?, 0, ?, ?, NULL)`,
     )
-      .bind(codeId, email, codeHash, ip, now, now + EMAIL_CODE_TTL_MS)
+      .bind(codeId, email, codeHash, ip ? `sha256:${await sha256Hex(`email-code-ip:${ip}`)}` : null, now, now + EMAIL_CODE_TTL_MS)
       .run();
   } catch (error) {
     // 码未落库/未发出：退还全站额度（per-email/IP 额度保留，防锤击）。
@@ -2732,7 +2863,7 @@ async function handleEmailRequest(request, env, ctx) {
 // 校验并原子消费邮箱验证码（邮箱登录与绑邮箱共用）：尝试次数原子抢占，
 // 并发爆破每码最多 5 次；beforeConsume 在校验通过、消费前执行（如注册
 // 限流），其抛错时不消费验证码；消费用条件更新，并发重放只有一个成功。
-async function verifyAndConsumeEmailCode(env, email, code, beforeConsume) {
+async function verifyAndConsumeEmailCode(env, email, code, beforeConsume, purpose = "login") {
   const row = await env.DB.prepare(
     `SELECT * FROM email_codes
       WHERE email = ? AND consumed_at IS NULL
@@ -2802,7 +2933,7 @@ async function verifyAndConsumeEmailCode(env, email, code, beforeConsume) {
     );
   }
 
-  const matched = await verifyStoredEmailCodeHash(env, email, code, row.code_hash);
+  const matched = await verifyStoredEmailCodeHash(env, email, code, row.code_hash, purpose);
   if (!matched) {
     throw new ApiError(
       400,
@@ -2920,6 +3051,7 @@ async function handleEmailVerify(request, env, ctx) {
     }
   }
 
+  await consumeReleasedEmailUsage(env, account.id, canonical);
   return jsonResponse(await issueToken(env, account));
 }
 
@@ -2947,8 +3079,13 @@ async function handleMe(request, env, ctx) {
 async function handleUpdateProfile(request, env, ctx) {
   const { account } = await requireAccount(request, env, ctx);
   const body = await readJsonBody(request);
-  const displayName =
-    typeof body.display_name === "string" ? body.display_name.trim() : "";
+  const displayName = (
+    typeof body.display_name === "string" ? body.display_name : ""
+  )
+    // 去控制/双向文本字符并折叠空白，防改名注入不可见字符冒充他人。
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!displayName || [...displayName].length > 40) {
     throw new ApiError(
       400,
@@ -2992,11 +3129,25 @@ function extractModelIds(payload) {
   return ids.length ? new Set(ids) : null;
 }
 
-// 模型白名单：优先 ALLOWED_MODELS 环境配置；未配置则从上游 /models 拉取并缓存。
+function filterAllowedModels(allow, upstreamIds) {
+  if (!allow.configured || allow.wildcard) {
+    return new Set([...upstreamIds, ...allow.explicit]);
+  }
+  const result = new Set(allow.explicit);
+  for (const id of upstreamIds) {
+    if (allow.prefixes.some((prefix) => id.startsWith(prefix))) result.add(id);
+  }
+  return result;
+}
+
+// 模型白名单：优先 ALLOWED_MODELS 环境配置（显式/前缀通配/* 全通配）；
+// 通配与未配置都从上游 /models 拉取并缓存后过滤。
 // 拉不到且无缓存时 fail-closed（503），不放行任意模型烧上游额度。
 async function resolveAllowedModels(env) {
-  const fromEnv = allowedModelsFromEnv(env);
-  if (fromEnv) return fromEnv;
+  const allow = modelAllowlistFromEnv(env);
+  if (allow.configured && !allow.wildcard && allow.prefixes.length === 0) {
+    return allow.explicit;
+  }
   const now = Date.now();
   const base = String(env.UPSTREAM_BASE_URL || "");
   if (
@@ -3004,7 +3155,7 @@ async function resolveAllowedModels(env) {
     upstreamModelsCache.base === base &&
     now - upstreamModelsCache.fetchedAt < UPSTREAM_MODELS_CACHE_MS
   ) {
-    return upstreamModelsCache.ids;
+    return filterAllowedModels(allow, upstreamModelsCache.ids);
   }
   try {
     const response = await fetchWithTimeout(
@@ -3022,10 +3173,10 @@ async function resolveAllowedModels(env) {
     const ids = extractModelIds(payload);
     if (!ids) throw new Error("models payload invalid");
     upstreamModelsCache = { ids, fetchedAt: now, base };
-    return ids;
+    return filterAllowedModels(allow, ids);
   } catch {
     if (upstreamModelsCache && upstreamModelsCache.base === base) {
-      return upstreamModelsCache.ids; // 用旧缓存兜底
+      return filterAllowedModels(allow, upstreamModelsCache.ids); // 用旧缓存兜底
     }
     throw new ApiError(
       503,
@@ -3602,12 +3753,14 @@ async function handleModels(request, env, ctx) {
       base: String(env.UPSTREAM_BASE_URL || ""),
     };
   }
-  const fromEnv = allowedModelsFromEnv(env);
-  if (fromEnv && payload && Array.isArray(payload.data)) {
+  if (payload && Array.isArray(payload.data)) {
+    // 按白名单过滤（含 * 通配 = 上游全量、前缀通配）；解析失败 fail-closed，
+    // 不把未过滤的上游清单原样透传。
+    const allowed = await resolveAllowedModels(env);
     payload = {
       ...payload,
       data: payload.data.filter(
-        (item) => item && typeof item.id === "string" && fromEnv.has(item.id),
+        (item) => item && typeof item.id === "string" && allowed.has(item.id),
       ),
     };
     return jsonResponse(payload);
@@ -3647,7 +3800,7 @@ function estimateInputTokens(payload) {
       for (const item of value) walk(item, key);
     } else if (value && typeof value === "object") {
       for (const [childKey, item] of Object.entries(value)) {
-        if (childKey === "image_url") mediaTokens += 4000;
+        if (/^image[_-]?url$/i.test(childKey) || childKey === "input_image") mediaTokens += 4000;
         else if (
           childKey === "input_audio" || childKey === "audio_url" ||
           childKey === "input_file" || childKey === "file" ||
@@ -3665,7 +3818,7 @@ function estimateInputTokens(payload) {
   const counted = new Set([
     "messages", "tools", "model", "max_tokens", "max_completion_tokens",
     "stream", "stream_options", "temperature", "top_p", "n", "best_of",
-    "frequency_penalty", "presence_penalty", "seed", "stop", "user",
+    "frequency_penalty", "presence_penalty", "seed",
   ]);
   for (const [key, value] of Object.entries(payload)) {
     if (!counted.has(key)) walk(value, key);
@@ -3692,6 +3845,66 @@ function unsupportedCapabilityError() {
     "invalid_request_error",
     "unsupported_capability",
   );
+}
+
+// 顶层字段白名单：未知字段一律剥离不透传（防扩展字段藏未计价能力/
+// 输出上限绕过预扣）；service_tier 优先档单独计费，剥离走默认档。
+const ALLOWED_CHAT_FIELDS = new Set([
+  "model", "messages", "temperature", "top_p", "reasoning_effort",
+  "thinking", "enable_thinking", "reasoning", "tools", "tool_choice",
+  "functions", "function_call", "parallel_tool_calls", "stream",
+  "stream_options", "prompt_cache_key", "frequency_penalty",
+  "presence_penalty", "seed", "stop", "user", "n", "best_of",
+  "logit_bias", "logprobs", "top_logprobs", "response_format",
+  "modalities", "response_modalities", "metadata", "store",
+  "max_tokens", "max_completion_tokens", "max_output_tokens",
+  "max_new_tokens", "max_length", "num_predict", "max_gen_tokens",
+  "output_tokens",
+  "output_config", "generation_config",
+]);
+
+function stripUnknownChatFields(payload) {
+  for (const key of Object.keys(payload)) {
+    if (!ALLOWED_CHAT_FIELDS.has(key)) delete payload[key];
+  }
+  delete payload.service_tier;
+}
+
+// 深层键名扫描：音频/文件/视频/联网等未计价能力无论藏在 messages
+// 内容部件、tools 还是嵌套对象里（键名大小写/下划线变体）一律拒绝；
+// 图片数量封顶防单请求海量图片烧视觉额度。
+const UNPRICED_NESTED_KEYS = new Set([
+  "inputaudio", "audiourl", "inputfile", "fileid", "videourl",
+  "inputvideo", "websearch", "filesearch", "codeinterpreter",
+  "computercall", "mcpcall", "imagegeneration", "grounding",
+]);
+function rejectUnpricedNested(payload) {
+  let images = 0;
+  const walk = (value, depth) => {
+    if (depth > 32 || !value || typeof value !== "object") return;
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, depth + 1);
+      return;
+    }
+    for (const [key, item] of Object.entries(value)) {
+      const normalized = key.toLowerCase().replace(/[_-]/g, "");
+      if (UNPRICED_NESTED_KEYS.has(normalized)) {
+        throw unsupportedCapabilityError();
+      }
+      if (normalized === "imageurl" || normalized === "inputimage") {
+        images += 1;
+        if (images > 20) throw unsupportedCapabilityError();
+      }
+      if (
+        normalized === "type" && typeof item === "string" &&
+        /^(input_audio|audio_url|input_file|video_url|input_video|web_search|file_search|code_interpreter|computer|mcp|image_generation)/i.test(item)
+      ) {
+        throw unsupportedCapabilityError();
+      }
+      walk(item, depth + 1);
+    }
+  };
+  walk(payload, 0);
 }
 
 function rejectUnpricedFields(payload) {
@@ -3863,6 +4076,8 @@ async function handleChat(request, env, ctx) {
   }
 
   rejectUnpricedFields(payload);
+  rejectUnpricedNested(payload);
+  stripUnknownChatFields(payload);
   const outputReserve = normalizeOutputReserve(payload, env);
   if (payload.n !== undefined && Number(payload.n) !== 1) {
     payload.n = 1;
@@ -3877,6 +4092,16 @@ async function handleChat(request, env, ctx) {
         ? payload.stream_options
         : {};
     payload.stream_options = { ...streamOptions, include_usage: true };
+  }
+
+  // 鉴权后复核：读 body/拉模型清单期间令牌可能被撤销或过期，
+  // 预扣前再验一次且必须是同一账号。
+  const rechecked = await requireAccount(request, env, ctx);
+  if (rechecked.account.id !== account.id) {
+    throw new ApiError(
+      401, "未登录或登录已失效，请重新登录",
+      "authentication_error", "invalid_token",
+    );
   }
 
   // 并发槽先抢占（单账号/全站），再预扣；任一失败释放已抢占资源。
@@ -3999,11 +4224,21 @@ async function handleChat(request, env, ctx) {
       );
     }
     let actualTokens = null;
+    let upstreamError = false;
     try {
       const parsed = JSON.parse(text);
       actualTokens = usageTotalTokens(parsed && parsed.usage);
+      upstreamError = Boolean(parsed && parsed.error);
     } catch {
       actualTokens = null;
+    }
+    if (upstreamError && actualTokens === null) {
+      // 上游 200 包 error 对象：按失败扣次数+输入估算，不当成功结算，
+      // 也不把上游错误原文透传给客户端。
+      await failQuota(env, reservation, reservation.estimatedInputTokens);
+      throw new ApiError(
+        502, "上游服务异常，请稍后重试", "api_error", "upstream_error",
+      );
     }
     await settleQuota(env, reservation, actualTokens);
     return new Response(text, {
@@ -4078,7 +4313,8 @@ async function handleRequest(request, env, ctx) {
         ).length > 0,
         turnstile_action_check: parseCsvEnv(env.TURNSTILE_EXPECTED_ACTIONS)
           .length > 0,
-        allowed_models: Boolean(allowedModelsFromEnv(env)),
+        allowed_models: modelAllowlistFromEnv(env).configured,
+        allowed_models_mode: modelAllowlistFromEnv(env).mode,
         email_code_pepper: Boolean(
           typeof env.EMAIL_CODE_PEPPER === "string" &&
             env.EMAIL_CODE_PEPPER.trim(),
@@ -4098,8 +4334,16 @@ async function handleRequest(request, env, ctx) {
         configured.email_code_pepper &&
         configured.allowed_models &&
         configured.upstream;
+      // health 未鉴权：只暴露放量判定所需状态，不暴露表/列/索引明细。
       return jsonResponse(
-        { ok, configured, migrations },
+        {
+          ok,
+          configured,
+          migrations: {
+            ok: migrations.ok,
+            email_canonical_missing: migrations.email_canonical_missing,
+          },
+        },
         ok ? 200 : 503,
       );
     }

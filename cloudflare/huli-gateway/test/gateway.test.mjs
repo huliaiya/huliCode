@@ -517,7 +517,7 @@ async function bindHarness(t) {
   return h;
 }
 
-test("bind confirm merges usage capped, deletes merged account, writes audit", async (t) => {
+test("bind confirm merges usage uncapped (no debt washing), deletes merged account, writes audit", async (t) => {
   const h = await bindHarness(t);
   const res = await h.call("POST", "/auth/bind/confirm", {
     body: { bind_id: "bind-1", keep_account_id: "initiator" },
@@ -530,8 +530,8 @@ test("bind confirm merges usage capped, deletes merged account, writes audit", a
   const usage = h.row(
     "SELECT count, tokens FROM usage_daily WHERE account_id='initiator'",
   );
-  assert.equal(usage.count, 500); // 400+300 封顶
-  assert.equal(usage.tokens, 5000000);
+  assert.equal(usage.count, 700); // 400+300 不封顶，超额保留
+  assert.equal(usage.tokens, 7000000);
   assert.equal(h.row("SELECT COUNT(*) AS n FROM account_bind_audit").n, 1);
   assert.equal(
     h.row("SELECT github_id FROM accounts WHERE id='initiator'").github_id,
@@ -654,7 +654,7 @@ test("github token scope allowlist and audience check enforced when configured",
   });
   scoped.state.githubScopes = "repo, read:user";
   const res1 = await scoped.call("POST", "/auth/github", {
-    body: { github_token: "ghp_test" },
+    body: { github_token: "gho_test" },
     ip: "9.9.9.1",
   });
   assert.equal(res1.status, 401);
@@ -701,4 +701,123 @@ test("profile update changes display name for token account only", async (t) => 
     body: { display_name: "x" },
   });
   assert.equal(anon.status, 401);
+});
+
+
+// ================= ALLOWED_MODELS 通配 =================
+
+test("ALLOWED_MODELS=* is wildcard over upstream models, not a literal model", async (t) => {
+  const h = makeHarness(t, { ALLOWED_MODELS: "*" });
+  await h.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
+  const health = await h.call("GET", "/health");
+  assert.equal(health.status, 200);
+  assert.equal(health.json.configured.allowed_models_mode, "wildcard");
+  assert.equal(health.json.migrations.tables, undefined); // health 不暴露明细
+  const models = await h.call("GET", "/v1/models", { token: "huli_tok" });
+  assert.equal(models.status, 200);
+  assert.deepEqual(models.json.data.map((m) => m.id), ["test-model"]);
+  const chat = await h.call("POST", "/v1/chat/completions", {
+    body: { model: "test-model", messages: [{ role: "user", content: "hi" }] },
+    token: "huli_tok",
+  });
+  assert.equal(chat.status, 200);
+  const denied = await h.call("POST", "/v1/chat/completions", {
+    body: { model: "not-upstream", messages: [{ role: "user", content: "hi" }] },
+    token: "huli_tok",
+  });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.json.error.code, "model_not_allowed");
+});
+
+test("ALLOWED_MODELS prefix wildcard filters upstream models", async (t) => {
+  const h = makeHarness(t, { ALLOWED_MODELS: "test-*,other-model" });
+  await h.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
+  const models = await h.call("GET", "/v1/models", { token: "huli_tok" });
+  assert.deepEqual(models.json.data.map((m) => m.id), ["test-model"]);
+  const chat = await h.call("POST", "/v1/chat/completions", {
+    body: { model: "other-model", messages: [{ role: "user", content: "hi" }] },
+    token: "huli_tok",
+  });
+  assert.equal(chat.status, 200); // 显式清单与通配并集
+});
+
+test("github PAT rejected; default scope allowlist applies without env config", async (t) => {
+  const h = makeHarness(t);
+  const pat = await h.call("POST", "/auth/github", {
+    body: { github_token: "ghp_secret" }, ip: "9.9.9.3",
+  });
+  assert.equal(pat.status, 401);
+  assert.equal(pat.json.error.code, "github_token_type_not_allowed");
+  h.state.githubScopes = "repo";
+  const scoped = await h.call("POST", "/auth/github", {
+    body: { github_token: "gho_wide" }, ip: "9.9.9.4",
+  });
+  assert.equal(scoped.status, 401);
+  assert.equal(scoped.json.error.code, "github_token_scope_not_allowed");
+});
+
+test("email code purpose binding: login code cannot bind email", async (t) => {
+  const h = makeHarness(t);
+  await h.seedAccount({ id: "acct", email: "acct@example.com", token: "huli_tok" });
+  const req = await h.call("POST", "/auth/email/request", {
+    body: { email: "new@example.com" }, ip: "6.6.6.1",
+  });
+  assert.equal(req.status, 200);
+  const bind = await h.call("POST", "/auth/bind/email", {
+    body: { email: "new@example.com", code: h.lastMailCode() },
+    token: "huli_tok", ip: "6.6.6.1",
+  });
+  assert.equal(bind.status, 400);
+  assert.equal(bind.json.error.code, "invalid_code");
+});
+
+test("released email re-registration inherits merged usage (tombstone)", async (t) => {
+  const h = await bindHarness(t);
+  const res = await h.call("POST", "/auth/bind/confirm", {
+    body: { bind_id: "bind-1", keep_account_id: "initiator" },
+    token: "huli_init", ip: "7.7.7.9",
+  });
+  assert.equal(res.status, 200);
+  // other@example.com 已释放：重新注册应继承 other 的今日用量 300 次/300 万 token
+  const req = await h.call("POST", "/auth/email/request", {
+    body: { email: "other@example.com" }, ip: "6.6.6.2",
+  });
+  assert.equal(req.status, 200);
+  const verify = await h.call("POST", "/auth/email/verify", {
+    body: { email: "other@example.com", code: h.lastMailCode() }, ip: "6.6.6.2",
+  });
+  assert.equal(verify.status, 200);
+  const usage = h.row(
+    "SELECT count, tokens FROM usage_daily WHERE account_id = ?",
+    verify.json.account.id,
+  );
+  assert.equal(usage.count, 300);
+  assert.equal(usage.tokens, 3000000);
+});
+
+test("chat: unknown top-level fields stripped, nested unpriced media rejected", async (t) => {
+  const h = makeHarness(t);
+  await h.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
+  const ok = await h.call("POST", "/v1/chat/completions", {
+    body: {
+      model: "test-model",
+      messages: [{ role: "user", content: "hi" }],
+      service_tier: "priority",
+      evil_extension: { max_tokens: 999999 },
+    },
+    token: "huli_tok",
+  });
+  assert.equal(ok.status, 200);
+  const forwarded = h.state.chatBodies[h.state.chatBodies.length - 1];
+  assert.equal(forwarded.service_tier, undefined);
+  assert.equal(forwarded.evil_extension, undefined);
+  const bad = await h.call("POST", "/v1/chat/completions", {
+    body: {
+      model: "test-model",
+      messages: [{ role: "user", content: [{ type: "input_file", file_id: "f1" }] }],
+    },
+    token: "huli_tok",
+  });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.error.code, "unsupported_capability");
 });
