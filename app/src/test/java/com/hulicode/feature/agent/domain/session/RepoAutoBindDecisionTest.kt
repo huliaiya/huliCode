@@ -35,6 +35,14 @@ class RepoAutoBindDecisionTest {
     }
 
     @Test
+    fun `克隆到 tmp 未绑定时绑定`() {
+        assertEquals(
+            RepoAutoBindDecision.Action.BIND,
+            RepoAutoBindDecision.decide(current = null, currentValid = false, added = "/tmp/poke-pages-git")
+        )
+    }
+
+    @Test
     fun `同一仓库或空路径忽略`() {
         assertEquals(
             RepoAutoBindDecision.Action.IGNORE,

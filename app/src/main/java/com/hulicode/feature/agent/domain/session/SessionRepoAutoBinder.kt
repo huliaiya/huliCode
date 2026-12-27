@@ -27,6 +27,8 @@ class SessionRepoAutoBinder @Inject constructor(
     private companion object {
         const val TAG = "SessionRepoAutoBinder"
         const val MAX_SCAN_DEPTH = 4
+        /** AI 常把仓库克隆到 /tmp（如 /tmp/poke-pages-git），一并扫描否则永不绑定。 */
+        val EXTRA_SCAN_ROOTS = listOf("/tmp" to 2)
         val GIT_COMMAND = Regex("(^|[\\s;&|(`])git([\\s;&|)`]|$)")
     }
 
@@ -36,7 +38,10 @@ class SessionRepoAutoBinder @Inject constructor(
     suspend fun snapshotRepos(root: String): Set<String> {
         val cleanRoot = root.trimEnd('/')
         if (cleanRoot.isBlank()) return emptySet()
-        val cmd = "find ${shellQuote(cleanRoot)} -maxdepth $MAX_SCAN_DEPTH -name .git -type d 2>/dev/null"
+        val roots = listOf(cleanRoot to MAX_SCAN_DEPTH) + EXTRA_SCAN_ROOTS.filter { it.first != cleanRoot }
+        val cmd = roots.joinToString("; ") { (r, d) ->
+            "find ${shellQuote(r)} -maxdepth $d -name .git -type d 2>/dev/null"
+        }
         val output = runCatching { commandEngine.runCommandSync(cmd, cleanRoot, 15_000) }.getOrDefault("")
         return output.lineSequence()
             .map { it.trim().removeSuffix("\r") }
@@ -50,11 +55,11 @@ class SessionRepoAutoBinder @Inject constructor(
         if (sessionId.isNullOrBlank() || root.isBlank()) return
         val session = runCatching { sessionUseCase.getSessionById(sessionId) }.getOrNull() ?: return
         val current = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
-        val added = snapshotRepos(root).filter { it !in before }
-            .sortedBy { it.length }
-            .firstOrNull { it != current } ?: return
-        val withinSession = added.startsWith(root.trimEnd('/') + "/") || added == root.trimEnd('/')
-        if (!withinSession) return
+        // 优先会话目录内新增仓库，其次 /tmp 等额外扫描根（AI 克隆到 /tmp 也要绑定）。
+        val cleanRoot = root.trimEnd('/')
+        val added = snapshotRepos(root).filter { it !in before && it != current }
+            .sortedWith(compareBy({ !(it == cleanRoot || it.startsWith("$cleanRoot/")) }, { it.length }))
+            .firstOrNull() ?: return
         val currentValid = current != null && isGitWorkTree(current)
         when (RepoAutoBindDecision.decide(current, currentValid, added)) {
             RepoAutoBindDecision.Action.IGNORE -> return
@@ -83,6 +88,31 @@ class SessionRepoAutoBinder @Inject constructor(
             persistNote(sessionId, "仓库自动绑定失败：${it.message ?: "未知错误"}，未绑定")
         }
     }
+
+    /**
+     * 打开 Git 页时兜底：会话未绑（或绑定失效）且会话目录下恰好一个仓库时自动绑定。
+     * 多个仓库不猜，避免绑错；返回绑定后的路径，未绑定返回 null。
+     */
+    suspend fun bindExistingIfUnique(sessionId: String?, root: String): String? {
+        if (sessionId.isNullOrBlank() || root.isBlank()) return null
+        val session = runCatching { sessionUseCase.getSessionById(sessionId) }.getOrNull() ?: return null
+        val current = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        if (current != null && isGitWorkTree(current)) return current
+        val cleanRoot = root.trimEnd('/')
+        val inRoot = snapshotRepos(root).filter { it == cleanRoot || it.startsWith("$cleanRoot/") }
+        // 嵌套仓库（仓库内的子克隆）不单独计数，只看最外层。
+        val candidates = inRoot.filter { c -> inRoot.none { other -> other != c && c.startsWith("$other/") } }
+        val only = candidates.singleOrNull() ?: return null
+        if (!isGitWorkTree(only)) return null
+        val owned = only.contains("/.hulicode-session-repos/")
+        return runCatching {
+            sessionUseCase.updateRepoBinding(sessionId, only, ownedBySession = owned)
+            persistNote(sessionId, "已绑定仓库 ${only.substringAfterLast('/').ifBlank { only }}")
+            FileLogger.i(TAG, "打开 Git 页自动绑定唯一仓库: session=$sessionId repo=$only")
+            only
+        }.getOrNull()
+    }
+
 
     private suspend fun persistNote(sessionId: String, content: String) {
         runCatching {

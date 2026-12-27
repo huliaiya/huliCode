@@ -10,6 +10,7 @@ import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.LineDiff
 import com.hulicode.feature.agent.domain.session.ActiveSessionStore
 import com.hulicode.feature.agent.domain.session.SessionRepoStore
+import com.hulicode.feature.agent.domain.session.SessionRepoAutoBinder
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.workflow.AgentWorkflow
 import com.hulicode.feature.credentials.domain.model.GitCredential
@@ -79,7 +80,8 @@ class GitViewModel @Inject constructor(
     private val sessionRepoStore: SessionRepoStore,
     private val workspaceRepository: WorkspaceRepository,
     private val remoteSshConnection: RemoteSshConnection,
-    private val credentialRepository: CredentialRepository
+    private val credentialRepository: CredentialRepository,
+    private val repoAutoBinder: SessionRepoAutoBinder
 ) : ViewModel() {
 
     private companion object {
@@ -374,10 +376,19 @@ class GitViewModel @Inject constructor(
         refreshJob = viewModelScope.launch {
             try {
                 val sid = _state.value.sessionId
-                val boundRepo = _state.value.sessionRepoPath
+                var boundRepo = _state.value.sessionRepoPath
                 val wsRoot = resolveWorkspaceRoot(sid)
+                // 打开 Git 页兜底：未绑/失效且会话目录下恰好一个仓库时自动绑定并立即显示。
+                if ((boundRepo.isNullOrBlank() || !repository.isGitRepo(boundRepo.orEmpty())) && sid != null) {
+                    repoAutoBinder.bindExistingIfUnique(sid, wsRoot)?.let { auto ->
+                        boundRepo = auto
+                        repository.setSessionRepoPath(auto)
+                        _state.update { it.copy(sessionRepoPath = auto) }
+                    }
+                }
                 val subdirs = repository.listSubdirectoriesAt(wsRoot)
-                if (boundRepo.isNullOrBlank()) {
+                val bound = boundRepo
+                if (bound.isNullOrBlank()) {
                     _state.update { it.copy(
                         loading = false, notARepo = true, repos = emptyList(), subdirs = subdirs,
                         workspaceRoot = wsRoot, currentRepo = null, status = null, graph = GitGraph.EMPTY,
@@ -387,7 +398,7 @@ class GitViewModel @Inject constructor(
                     ) }
                     return@launch
                 }
-                if (!repository.isGitRepo(boundRepo)) {
+                if (!repository.isGitRepo(bound)) {
                     _state.update { it.copy(
                         loading = false, notARepo = true, repos = emptyList(), subdirs = subdirs,
                         workspaceRoot = wsRoot, currentRepo = null, status = null, graph = GitGraph.EMPTY,
@@ -406,15 +417,15 @@ class GitViewModel @Inject constructor(
                 runCatching {
                     remoteSshConnection.updateGitCredentialScope(primary?.ref?.platform?.id, primary?.ref?.host)
                 }
-                val shared = sid?.let { runCatching { sessionUseCase.countSessionsSharingRepo(boundRepo, it) }.getOrDefault(0) } ?: 0
+                val shared = sid?.let { runCatching { sessionUseCase.countSessionsSharingRepo(bound, it) }.getOrDefault(0) } ?: 0
                 val commits = snap.graph.toGitCommits()
                 _state.update {
                     it.copy(
                         loading = false, notARepo = false, status = snap.status, commits = commits,
                         graph = snap.graph, hasRemote = snap.hasRemote, hasIdentity = snap.hasIdentity,
                         untrackedDirFiles = snap.untrackedDirFiles, branchesLoaded = false, branchesLoading = false,
-                        branches = emptyList(), tags = emptyList(), repos = listOf(boundRepo), subdirs = subdirs,
-                        workspaceRoot = wsRoot, currentRepo = boundRepo, remotes = remotes,
+                        branches = emptyList(), tags = emptyList(), repos = listOf(bound), subdirs = subdirs,
+                        workspaceRoot = wsRoot, currentRepo = bound, remotes = remotes,
                         platform = primary?.ref, currentBranch = branch, sharedRepoCount = shared
                     )
                 }

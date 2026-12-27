@@ -37,7 +37,7 @@ class GitHubDeviceFlowClient @Inject constructor() : GitHubDeviceFlowPort {
         const val DEVICE_CODE_URL = "https://github.com/login/device/code"
         const val ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
         const val USER_API_URL = "https://api.github.com/user"
-        const val USER_INSTALLATIONS_URL = "https://api.github.com/user/installations"
+        const val USER_INSTALLATIONS_URL = "https://api.github.com/user/installations?per_page=100"
         const val DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 
         val SHARED_CLIENT: OkHttpClient by lazy {
@@ -159,9 +159,14 @@ class GitHubDeviceFlowClient @Inject constructor() : GitHubDeviceFlowPort {
             .build()
         SHARED_CLIENT.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) return@withContext false
             val installations = JsonParser.parseString(body).asJsonObject.getAsJsonArray("installations")
                 ?: return@withContext false
-            installations.any { it.asJsonObject.get("app_slug")?.asString == GITHUB_APP_SLUG }
+            installations.any {
+                val obj = it.asJsonObject
+                obj.get("app_slug")?.asString == GITHUB_APP_SLUG &&
+                    obj.get("suspended_at")?.isJsonNull != false
+            }
         }
     }
 }

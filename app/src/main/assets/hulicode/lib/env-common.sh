@@ -585,9 +585,10 @@ EOF
 git_config() {
     # git 未安装（手动安装/退出路径）时跳过凭据配置
     command -v git >/dev/null 2>&1 || return 0
-    # 凭据注入最小化：只对工作区根目录（$HOME/workspace/）下的仓库生效——
-    # credential.helper 写进 gitconfig.credential，经 includeIf 按目录条件加载，
-    # 容器内其它目录的 git 仓库不会被注入（hulicode 自定义 helper 解码凭据文件命中秒过，未命中时经文件 IPC 弹窗回填）。
+    # credential.helper 全局生效：AI 在 /tmp 等任意目录克隆的仓库 push/pull 也能用已保存凭据
+    # （此前 includeIf 只限 $HOME/workspace/，/tmp 仓库用不上）。helper 按 host 精确匹配、
+    # 命中已保存凭据仍需 App 侧用户批准，token 不落盘。App 侧另经 GIT_CONFIG_* 环境变量
+    # 注入同一 helper，旧容器不重跑 provision 也生效；此处写全局配置作双保险。
     # 用 $HOME 而非写死 /root：容器 home 由环境决定，保持一致（App 侧 GIT_CONFIG_GLOBAL 同指向 $HOME/.hulicode/.gitconfig）。
     HULICODE_DIR="$HOME/.hulicode"
     mkdir -p "$HULICODE_DIR"
@@ -599,10 +600,7 @@ EOF
     # 段名必须带 subsection：真实段是 [includeIf "gitdir:…"]，只写 `--remove-section includeIf`
     # 匹配不到它、报 fatal 后被 2>/dev/null 吞掉，于是每跑一次初始化就 --add 累加一条重复 path。
     git config --global --remove-section "includeIf.gitdir:$HOME/workspace/" 2>/dev/null || true
-    git config --global --add includeIf."gitdir:$HOME/workspace/".path "$HULICODE_DIR/gitconfig.credential"
-    # 清掉全局顶层 [credential] 段：helper 只应经上面的 includeIf 按目录加载，
-    # 写在顶层会对容器内所有仓库生效，破坏「只注入工作区根下」的最小化设计。
-    git config --global --remove-section credential 2>/dev/null || true
+    git config --global credential.helper "$HULICODE_DIR/git-credential-hulicode"
     # 默认新仓库初始分支统一为 main（现代平台如 GitHub / GitLab 标准，避免 master 导致的错位）
     git config --global init.defaultBranch main
 }

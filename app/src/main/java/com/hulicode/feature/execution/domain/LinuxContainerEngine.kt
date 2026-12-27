@@ -962,8 +962,7 @@ class LinuxContainerEngine @Inject constructor(
             // 该路径不存在——mktemp/dpkg 等会因找不到临时目录失败，故显式覆盖为容器内 /tmp。
             "TMPDIR" to "/tmp",
             // git 全局配置指向持久挂载里的 .gitconfig（/root/.hulicode 绑定到宿主 filesDir/hulicode，
-            // 跨 rootfs 升级不丢）。git-credentials 同放该目录，credential.helper=store 经此读；
-            // credential.helper 由 provision.sh 经 includeIf 限定 /root/workspace/ 加载（最小化注入）。
+            // 跨 rootfs 升级不丢）。credential.helper 经下方 GIT_CONFIG_* 全局注入（见注释）。
             "GIT_CONFIG_GLOBAL" to "/root/.hulicode/.gitconfig",
             // safe.directory=* 关掉 git 的 dubious ownership 检查。用户自选的外部工作区落在
             // sdcardfs/FUSE 存储，其合成的文件属主 uid 与 proot 内 euid(0) 不一致，git 判为可疑属主
@@ -971,9 +970,16 @@ class LinuxContainerEngine @Inject constructor(
             // Git 页因此一直显示「未初始化」。容器是单用户沙盒，不存在跨用户仓库，全量放行是安全的。
             // 用 GIT_CONFIG_COUNT 注入而非写进 .gitconfig：对已初始化的旧容器也立即生效，且不改用户配置文件。
             // Git 页 / 终端 / agent 都经此环境启动，一处覆盖全部本地 git 入口。
-            "GIT_CONFIG_COUNT" to "1",
+            // credential.helper 全局注入：此前 provision.sh 用 includeIf 只对 /root/workspace/
+            // 下仓库生效，AI 在 /tmp 克隆的仓库 git push 用不上已保存凭据（ls-remote 在工作区内
+            // 能用、push 在 /tmp 不能）。helper 本身按 host 精确匹配、命中已保存凭据仍需用户
+            // 批准放行（10 分钟窗口），token 不落盘到仓库配置，故可全局生效覆盖任意目录的
+            // clone/pull/push。环境变量注入对已初始化的旧容器也立即生效。
+            "GIT_CONFIG_COUNT" to "2",
             "GIT_CONFIG_KEY_0" to "safe.directory",
             "GIT_CONFIG_VALUE_0" to "*",
+            "GIT_CONFIG_KEY_1" to "credential.helper",
+            "GIT_CONFIG_VALUE_1" to "/root/.hulicode/git-credential-hulicode",
             "TERM" to "xterm-256color",
             "LANG" to "C.UTF-8",
             // 时区跟随手机：容器镜像默认写死 UTC（/etc/localtime → Etc/UTC），注入 TZ 后

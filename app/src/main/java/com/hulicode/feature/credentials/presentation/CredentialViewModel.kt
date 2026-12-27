@@ -630,6 +630,30 @@ class CredentialViewModel @Inject constructor(
                 login, needsInstall = !installed, replacedExistingToken = replacedPat
             )
         )
+        if (!installed) pollInstallState(accessToken, login, replacedPat, generation)
+    }
+
+    /**
+     * 未安装时后台轮询安装状态：用户去浏览器装好 hulicode-app 回来后，
+     * 成功页的「去安装」提示自动消失，不必重新授权。最多轮询约 5 分钟。
+     */
+    private fun pollInstallState(accessToken: String, login: String, replacedPat: Boolean, generation: Int) {
+        pollJob?.cancel()
+        pollJob = viewModelScope.launch {
+            repeat(60) {
+                delay(5_000)
+                if (generation != quickLoginGeneration) return@launch
+                val nowInstalled = runCatching { gitHubDeviceFlow.isAppInstalled(accessToken) }
+                    .getOrDefault(false)
+                if (nowInstalled) {
+                    setQuickLogin(
+                        generation,
+                        QuickLoginUiState.Success(login, needsInstall = false, replacedExistingToken = replacedPat)
+                    )
+                    return@launch
+                }
+            }
+        }
     }
 
     /** 拉取用户名：网络抖动时重试若干次，避免刚拿到令牌就因瞬时断网判失败。 */
