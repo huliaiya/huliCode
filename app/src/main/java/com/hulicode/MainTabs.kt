@@ -1,16 +1,23 @@
 package com.hulicode
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -41,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -128,52 +136,127 @@ internal fun MainBottomBar(
             }
         }
         NavBarStyle.LIQUID_GLASS -> {
-            // 悬浮胶囊：半透明毛玻璃底 + 渐变高光描边 + 柔和投影，选中项内嵌胶囊高亮。
+            // LSPosed 式液态玻璃：窄悬浮胶囊居中，选中项是一颗凸出胶囊上下边缘的
+            // 玻璃水滴，切换时弹性滑动并轻微拉伸；无真背景模糊，用半透明渐变、
+            // 高光描边与柔和投影模拟玻璃。点击不带涟漪，避免灰黑覆盖。
             val surface = MaterialTheme.colorScheme.surface
+            val primary = MaterialTheme.colorScheme.primary
+            val selectedIndex = MainTab.entries.indexOf(current).coerceAtLeast(0)
+            val dropletIndex by animateFloatAsState(
+                targetValue = selectedIndex.toFloat(),
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+                label = "liquid-droplet-index"
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+                    .padding(horizontal = 44.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .shadow(12.dp, RoundedCornerShape(28.dp))
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(surface.copy(alpha = 0.72f))
-                        .border(
-                            1.dp,
-                            Brush.verticalGradient(
-                                listOf(Color.White.copy(alpha = 0.65f), Color.White.copy(alpha = 0.08f))
-                            ),
-                            RoundedCornerShape(28.dp)
-                        )
-                        .padding(6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    MainTab.entries.forEach { tab ->
-                        val selected = tab == current
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(
-                                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                    else Color.Transparent
+                BoxWithConstraints(modifier = Modifier.widthIn(max = 380.dp).fillMaxWidth()) {
+                    val itemWidth = maxWidth / MainTab.entries.size
+                    val dropletWidth = itemWidth * 1.22f
+                    val stretch = 1f + (kotlin.math.abs(selectedIndex - dropletIndex) * 0.18f)
+                        .coerceAtMost(0.22f)
+                    // 胶囊本体。
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxWidth()
+                            .height(62.dp)
+                            .shadow(14.dp, RoundedCornerShape(31.dp))
+                            .clip(RoundedCornerShape(31.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        surface.copy(alpha = 0.88f),
+                                        surface.copy(alpha = 0.68f)
+                                    )
                                 )
-                                .clickable { onSelect(tab) }
-                                .padding(vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            TabIcon(tab, chatRunning)
-                            Text(
-                                stringResource(tab.labelRes),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            .border(
+                                1.dp,
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = 0.85f),
+                                        Color.White.copy(alpha = 0.10f)
+                                    )
+                                ),
+                                RoundedCornerShape(31.dp)
+                            )
+                    )
+                    // 选中水滴：比胶囊高，上下各凸出约 7dp。
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .offset(
+                                x = itemWidth * dropletIndex - (dropletWidth - itemWidth) / 2,
+                                y = 0.dp
+                            )
+                            .width(dropletWidth)
+                            .height(76.dp)
+                            .graphicsLayer { scaleX = stretch }
+                            .shadow(10.dp, RoundedCornerShape(38.dp))
+                            .clip(RoundedCornerShape(38.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        surface.copy(alpha = 0.92f),
+                                        surface.copy(alpha = 0.52f),
+                                        surface.copy(alpha = 0.34f)
+                                    )
+                                )
+                            )
+                            .border(
+                                1.dp,
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = 0.95f),
+                                        primary.copy(alpha = 0.18f),
+                                        Color.White.copy(alpha = 0.35f)
+                                    )
+                                ),
+                                RoundedCornerShape(38.dp)
+                            )
+                    )
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxWidth()
+                            .height(76.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MainTab.entries.forEach { tab ->
+                            val selected = tab == current
+                            val interaction = remember(tab) { MutableInteractionSource() }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(
+                                        interactionSource = interaction,
+                                        indication = null
+                                    ) { onSelect(tab) }
+                                    .padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                TabIcon(
+                                    tab,
+                                    chatRunning,
+                                    size = 24,
+                                    tint = if (selected) primary
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    stringResource(tab.labelRes),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.SemiBold
+                                    else FontWeight.Normal,
+                                    color = if (selected) primary
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                 }
@@ -192,10 +275,15 @@ internal fun MainBottomBar(
                 ) {
                     MainTab.entries.forEach { tab ->
                         val selected = tab == current
+                        val interaction = remember(tab) { MutableInteractionSource() }
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clickable { onSelect(tab) }
+                                // 无涟漪：默认方形涟漪会盖住整格形成黑灰方块。
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null
+                                ) { onSelect(tab) }
                                 .padding(vertical = 2.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
@@ -227,11 +315,12 @@ internal fun MainBottomBar(
 }
 
 @Composable
-private fun TabIcon(tab: MainTab, chatRunning: Boolean, size: Int = 22) {
+private fun TabIcon(tab: MainTab, chatRunning: Boolean, size: Int = 22, tint: Color = Color.Unspecified) {
     Box {
         Icon(
             tab.icon,
             contentDescription = stringResource(tab.labelRes),
+            tint = tint,
             modifier = Modifier.size(size.dp)
         )
         if (tab == MainTab.CHAT && chatRunning) {
