@@ -8,6 +8,7 @@ import com.hulicode.core.plugin.PluginPage
 internal enum class SettingsSection(@param:StringRes val titleRes: Int) {
     Menu(R.string.settings_title),
     General(R.string.settings_general),
+    SuperIsland(R.string.settings_super_island),
     Appearance(R.string.settings_theme_title),
     ThemePacks(R.string.appearance_pack_title),
     Providers(R.string.settings_providers),

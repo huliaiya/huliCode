@@ -175,6 +175,13 @@ internal fun SettingsMenu(
             )
             SettingsDivider()
             SettingsRow(
+                icon = FeatherIcons.Zap,
+                iconKey = "settings.superIsland",
+                title = stringResource(SettingsSection.SuperIsland.titleRes),
+                onClick = { onOpen(SettingsSection.SuperIsland) }
+            )
+            SettingsDivider()
+            SettingsRow(
                 icon = FeatherIcons.Moon,
                 iconKey = "settings.appearance",
                 title = stringResource(SettingsSection.Appearance.titleRes),

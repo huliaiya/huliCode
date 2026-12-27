@@ -90,16 +90,6 @@ internal fun SettingsGeneralGroupBody(
                     onToggleSandboxKeepalive = { viewModel.setSandboxKeepaliveEnabled(it) },
                     enterToSend = enterToSend,
                     onToggleEnterToSend = { viewModel.setEnterToSend(it) },
-                    superIslandEnabled = superIslandEnabled,
-                    onToggleSuperIsland = { viewModel.setSuperIslandEnabled(it) },
-                    floatingWindowSettings = floatingWindowSettings,
-                    onToggleFloatingWindow = { viewModel.setFloatingWindowEnabled(it) },
-                    onSetFloatingWindowSizeDp = { viewModel.setFloatingWindowSizeDp(it) },
-                    onSetFloatingWindowOpacityPercent = { viewModel.setFloatingWindowOpacityPercent(it) },
-                    onToggleFloatingWindowOnlyBackground = { viewModel.setFloatingWindowOnlyInBackground(it) },
-                    onToggleFloatingWindowEdgeDock = { viewModel.setFloatingWindowEdgeDock(it) },
-                    onToggleFloatingWindowShowText = { viewModel.setFloatingWindowShowText(it) },
-                    onToggleFloatingWindowShowStatusDot = { viewModel.setFloatingWindowShowStatusDot(it) },
                     runMessageDeliveryMode = runMessageDeliveryMode,
                     onSelectRunMessageDeliveryMode = { viewModel.setRunMessageDeliveryMode(it) },
                     autoExpandReasoning = autoExpandReasoning,
@@ -140,6 +130,18 @@ internal fun SettingsGeneralGroupBody(
                     onClearLoopJudgeModel = { viewModel.clearLoopJudgeModel() },
                     deleteExternalWorkspaceSessions = deleteExternalWorkspaceSessions,
                     onToggleDeleteExternalWorkspaceSessions = { viewModel.setDeleteExternalWorkspaceSessions(it) }
+                )
+                SettingsSection.SuperIsland -> SuperIslandSettingsSection(
+                    superIslandEnabled = superIslandEnabled,
+                    onToggleSuperIsland = { viewModel.setSuperIslandEnabled(it) },
+                    floatingWindowSettings = floatingWindowSettings,
+                    onToggleFloatingWindow = { viewModel.setFloatingWindowEnabled(it) },
+                    onSetFloatingWindowSizeDp = { viewModel.setFloatingWindowSizeDp(it) },
+                    onSetFloatingWindowOpacityPercent = { viewModel.setFloatingWindowOpacityPercent(it) },
+                    onToggleFloatingWindowOnlyBackground = { viewModel.setFloatingWindowOnlyInBackground(it) },
+                    onToggleFloatingWindowEdgeDock = { viewModel.setFloatingWindowEdgeDock(it) },
+                    onToggleFloatingWindowShowText = { viewModel.setFloatingWindowShowText(it) },
+                    onToggleFloatingWindowShowStatusDot = { viewModel.setFloatingWindowShowStatusDot(it) }
                 )
                 SettingsSection.BackgroundRun -> BackgroundRunSection(
                     keepaliveEnabled = keepaliveEnabled,

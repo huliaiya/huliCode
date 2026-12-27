@@ -292,6 +292,7 @@ internal fun SettingsSectionContent(
                                     SettingsSection.ThemePacks ->
                                         SettingsAppearanceGroupBody(current, groups.appearance, ui)
                                     SettingsSection.General,
+                                    SettingsSection.SuperIsland,
                                     SettingsSection.BackgroundRun,
                                     SettingsSection.TokenStats,
                                     SettingsSection.About ->

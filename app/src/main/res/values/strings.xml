@@ -173,6 +173,7 @@
     <string name="chat_queue_hint_interject">AI 正在处理中，发送将插入当前对话</string>
     <string name="chat_upload_video">上传视频</string>
     <string name="settings_super_island">超级岛</string>
+    <string name="settings_super_island_system_group">系统超级岛 / 流体云</string>
     <string name="settings_super_island_desc">调用手机自带超级岛显示思考、读/写/编辑文件（带文件名）、搜索、命令、子代理、MCP 与插件工具、压缩、审批、重试等状态：小米焦点通知、OPPO 流体云、vivo 原子岛、华为实况窗、荣耀/三星/其他走 Android 16 实时更新，不支持的设备显示普通实时通知。默认开启；需开启通知权限，部分品牌还需在系统设置允许焦点通知/原子岛/实况窗</string>
     <string name="settings_live_update_permission">流体云/实时更新权限</string>
     <string name="settings_live_update_permission_desc">OPPO 流体云等系统岛需要允许本应用发送实时更新通知，点这里去系统设置开启；同时确认通知权限已开</string>
