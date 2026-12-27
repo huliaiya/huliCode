@@ -70,13 +70,18 @@ import kotlinx.coroutines.flow.flowOn
 import com.hulicode.feature.agent.data.remote.openai.OpenAIToolDefinition
 import com.hulicode.feature.agent.data.remote.openai.OpenAIFunctionDefinition
 import com.hulicode.feature.agent.data.remote.openai.StreamOptions
+import com.hulicode.core.net.addCleartextPolicy
 
 class OpenAIAdapter @Inject constructor(
     internal val api: OpenAIApi,
     private val okHttpClient: OkHttpClient,
     internal val webSocketClient: OkHttpClient
 ) : AIProvider {
-    constructor(api: OpenAIApi) : this(api, OkHttpClient.Builder().build(), OkHttpClient.Builder().build())
+    constructor(api: OpenAIApi) : this(
+        api,
+        OkHttpClient.Builder().addCleartextPolicy().build(),
+        OkHttpClient.Builder().addCleartextPolicy().build()
+    )
     constructor(api: OpenAIApi, client: OkHttpClient) : this(api, client, client)
 
     override var apiKey = ""

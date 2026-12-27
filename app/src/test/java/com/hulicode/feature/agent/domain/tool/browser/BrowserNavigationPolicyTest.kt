@@ -13,7 +13,9 @@ class BrowserNavigationPolicyTest {
     @Test
     fun navigationWhitelist_onlyHttpHttpsAndBlank() {
         assertTrue(isAllowedBrowserNavigation("https", "example.com", "https://example.com", false))
-        assertTrue(isAllowedBrowserNavigation("http", "example.com", "http://example.com", false))
+        // 明文只放行局域网/私有地址，公网 http 拦截。
+        assertFalse(isAllowedBrowserNavigation("http", "example.com", "http://example.com", false))
+        assertTrue(isAllowedBrowserNavigation("http", "192.168.1.24", "http://192.168.1.24:3000", false))
         assertTrue(isAllowedBrowserNavigation("about", "", "about:blank", false))
         assertFalse(isAllowedBrowserNavigation("file", "", "file:///data/data/secret", false))
         assertFalse(isAllowedBrowserNavigation("content", "com.example", "content://com.example/x", false))

@@ -7,6 +7,7 @@ import com.hulicode.feature.credentials.domain.GitHubDeviceFlowPort
 import com.hulicode.feature.credentials.domain.GitHubTokenPollResult
 import com.hulicode.feature.credentials.domain.OAuthTokens
 import com.hulicode.feature.credentials.domain.model.GitOAuth
+import com.hulicode.core.net.addCleartextPolicy
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -41,7 +42,7 @@ class GitHubDeviceFlowClient @Inject constructor() : GitHubDeviceFlowPort {
         const val DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 
         val SHARED_CLIENT: OkHttpClient by lazy {
-            OkHttpClient.Builder()
+            OkHttpClient.Builder().addCleartextPolicy()
                 .proxyAuthenticator(AppProxy.okHttpAuthenticator)
                 .followRedirects(false).followSslRedirects(false)
                 .build()

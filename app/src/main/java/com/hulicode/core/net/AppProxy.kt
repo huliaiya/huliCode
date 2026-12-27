@@ -357,7 +357,7 @@ object AppProxy {
                     .build()
             }
         }
-        val client = okhttp3.OkHttpClient.Builder()
+        val client = okhttp3.OkHttpClient.Builder().addCleartextPolicy()
             .connectTimeout(TEST_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(TEST_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
             .writeTimeout(TEST_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)

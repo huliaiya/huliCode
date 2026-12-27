@@ -18,7 +18,7 @@ For custom setup, these fields are required:
 You can switch presets or go back to Custom any time from **Vendor Preset** under Basic Info on the edit page; saved vendors are never rewritten automatically.
 
 ::: warning Plaintext http endpoints
-The app blocks plaintext HTTP by default (localhost / 127.0.0.1 excepted). An `http://` Base URL you explicitly enter (self-hosted relay, LAN service) is still requested as configured, but traffic is unencrypted and your API key and conversation are visible on the network; use it only on a trusted LAN and prefer https for public services. When a provider address redirects to a different host, authorization and custom headers are stripped instead of leaking to the new host.
+Plaintext `http://` is only allowed for loopback and LAN/private addresses (e.g. `localhost`, `192.168.1.24:3000`, `10.x`, `172.16-31.x`, Tailscale `100.x`, `.local` names); public addresses must use https, and a public http Base URL is rejected with a prompt to switch to https. LAN plaintext is unencrypted, so your API key and conversation are visible on the LAN; use it only on a trusted LAN. When a provider address redirects to a different host, authorization and custom headers are stripped instead of leaking to the new host.
 :::
 
 ::: tip Local runtimes can skip the API key

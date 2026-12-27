@@ -42,6 +42,7 @@ import com.hulicode.feature.settings.domain.service.DEFAULT_HULI_GATEWAY_URL
 import com.hulicode.feature.settings.domain.service.HuliGatewayClient
 import com.hulicode.feature.settings.domain.service.HuliGatewayException
 import com.hulicode.feature.settings.domain.service.findHuliGatewayProvider
+import com.hulicode.core.net.addCleartextPolicy
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.User
@@ -319,7 +320,7 @@ internal fun AccountAvatar(
 private const val MAX_REMOTE_AVATAR_BYTES = 4 * 1024 * 1024
 
 private val AVATAR_CLIENT: OkHttpClient by lazy {
-    OkHttpClient.Builder()
+    OkHttpClient.Builder().addCleartextPolicy()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         // 禁重定向：白名单地址 302 到内网也不能跟随。

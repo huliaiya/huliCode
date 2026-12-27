@@ -19,6 +19,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import com.hulicode.R
+import com.hulicode.core.net.isPrivateOrLoopbackHost
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.workspace.model.BrowserWorkspaceToken
 import java.io.ByteArrayInputStream
@@ -200,6 +201,10 @@ private fun BrowserManager.configureWebView(tab: TabHolder) {
             }
             // 远程页/本地页都不许直接摸 file/content/android_asset 等本地面。
             if (scheme in setOf("file", "content", "android_asset", "android_res")) {
+                return blockedBrowserResponse()
+            }
+            // 子资源明文同口径：http 只放行局域网/私有地址，公网子资源走 https。
+            if (scheme == "http" && !isPrivateOrLoopbackHost(url.host.orEmpty())) {
                 return blockedBrowserResponse()
             }
             return null
@@ -648,7 +653,9 @@ internal fun isAllowedBrowserNavigation(
     localActive: Boolean
 ): Boolean = when (scheme?.lowercase()) {
     "https" -> if (host.equals(LOCAL_BROWSER_HOST, ignoreCase = true)) localActive else true
-    "http" -> !host.equals(LOCAL_BROWSER_HOST, ignoreCase = true)
+    // 明文只放行局域网/私有地址（与 CleartextPolicy 同口径），公网走 https。
+    "http" -> !host.equals(LOCAL_BROWSER_HOST, ignoreCase = true) &&
+        host != null && isPrivateOrLoopbackHost(host)
     "about" -> url == "about:blank"
     else -> false
 }

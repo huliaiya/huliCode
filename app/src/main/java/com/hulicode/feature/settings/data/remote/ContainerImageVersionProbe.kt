@@ -2,6 +2,7 @@ package com.hulicode.feature.settings.data.remote
 
 import com.hulicode.core.net.AppProxy
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.net.addCleartextPolicy
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +27,7 @@ import javax.inject.Singleton
 class ContainerImageVersionProbe @Inject constructor() {
 
     private val client by lazy {
-        OkHttpClient.Builder()
+        OkHttpClient.Builder().addCleartextPolicy()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .proxyAuthenticator(AppProxy.okHttpAuthenticator)

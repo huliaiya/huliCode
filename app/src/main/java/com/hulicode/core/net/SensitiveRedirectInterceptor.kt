@@ -94,6 +94,8 @@ private val stripOnRedirectInterceptor = Interceptor { chain ->
 // 挂载点之后再加头的拦截器注入的未知自定义头不在覆盖内（已知鉴权名仍剥）。
 fun OkHttpClient.Builder.addSensitiveRedirectProtection(): OkHttpClient.Builder =
     addInterceptor(tagOriginInterceptor).addNetworkInterceptor(stripOnRedirectInterceptor)
+        // 明文策略同挂 network 层：公网 http 拒绝、局域网/私有 IP 放行。
+        .addCleartextPolicy()
 
 // 供测试与复用：按同一规则清洗一个请求（无原始标记时原样返回）。
 internal fun Request.stripSensitiveHeadersForRedirect(): Request {
