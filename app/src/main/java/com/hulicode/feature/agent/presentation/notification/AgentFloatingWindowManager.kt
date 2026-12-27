@@ -81,6 +81,8 @@ class AgentFloatingWindowManager @Inject constructor(
     /** 上次见到的持久化位置；与新设置不同即外部写入（appControl/设置页），须采纳。 */
     private var lastPersistedX = Int.MIN_VALUE
     private var lastPersistedY = Int.MIN_VALUE
+    /** 拖动期间到达的外部位置写入：松手后采纳，不被拖动保存覆盖。 */
+    private var externalPositionPending = false
     private var lastScreenWidth = 0
     private var lastScreenHeight = 0
 
@@ -218,12 +220,29 @@ class AgentFloatingWindowManager @Inject constructor(
         // expandedX<0 时读一次设置，AI 改 positionX/Y 后窗口纹丝不动。
         // 自身拖动/贴边的保存回声与 expanded 相同，采纳为无操作；
         // 旋转迁移只改 expanded、不改持久化值，不会被旧值拽回。
-        if (!dragging && (s.positionX != lastPersistedX || s.positionY != lastPersistedY)) {
-            lastPersistedX = s.positionX
-            lastPersistedY = s.positionY
-            expandedX = if (s.positionX >= 0) s.positionX else screenWidth - expandedWidthPx - margin
-            expandedY = if (s.positionY >= 0) s.positionY else (screenHeight * 0.35f).toInt()
-            dockRight = expandedX + expandedWidthPx / 2 >= screenWidth / 2
+        if (s.positionX != lastPersistedX || s.positionY != lastPersistedY) {
+            if (dragging) {
+                // 拖动中不拽窗口，但记下外部写入；松手时采纳而非用拖动坐标覆盖它。
+                externalPositionPending = true
+            } else {
+                lastPersistedX = s.positionX
+                lastPersistedY = s.positionY
+                val targetX = if (s.positionX >= 0) s.positionX
+                else screenWidth - expandedWidthPx - margin
+                val targetY = if (s.positionY >= 0) s.positionY
+                else (screenHeight * 0.35f).toInt()
+                // 与当前展开坐标相同 = 自身保存回声，不解贴边、不重排计时；
+                // 真外部改位（含写 -1 复位）须解除贴边收起并重排计时，
+                // 否则窗口仍贴在旧边缘、回执却报已移动。
+                if (targetX != expandedX || targetY != expandedY) {
+                    expandedX = targetX
+                    expandedY = targetY
+                    dockRight = expandedX + expandedWidthPx / 2 >= screenWidth / 2
+                    collapsed = false
+                    collapseJob?.cancel()
+                    collapseJob = null
+                }
+            }
         }
         if (expandedX < 0) {
             expandedX = screenWidth - expandedWidthPx - margin
@@ -365,6 +384,13 @@ class AgentFloatingWindowManager @Inject constructor(
         }
         fox.onDragEnd = { x, y ->
             dragging = false
+            if (externalPositionPending) {
+                // 拖动期间有外部改位（appControl 等）：采纳外部位置，
+                // 不保存拖动坐标去覆盖它。
+                externalPositionPending = false
+                collapsed = false
+                render(settings, content.value, foreground.value)
+            } else {
             expandedX = x
             expandedY = y
             val (screenWidth, _) = screenSize()
@@ -397,7 +423,11 @@ class AgentFloatingWindowManager @Inject constructor(
             // 先发的旧坐标可能后落盘覆盖贴边坐标。
             val finalX = expandedX
             val finalY = expandedY
+            // 先记为已见持久化值：保存回声到达时不被误判外部改位而解贴边。
+            lastPersistedX = finalX
+            lastPersistedY = finalY
             scope.launch { preferences.saveFloatingWindowPosition(finalX, finalY) }
+            }
         }
     }
 
@@ -414,7 +444,11 @@ class AgentFloatingWindowManager @Inject constructor(
                     (floatingWindowExpandedWidthDp(settings) * density).toInt()
                 dockRight = expandedX + expandedWidthPx / 2 >= screenWidth / 2
                 expandedX = floatingWindowDockedExpandedX(dockRight, expandedWidthPx, screenWidth)
-                scope.launch { preferences.saveFloatingWindowPosition(expandedX, expandedY) }
+                lastPersistedX = expandedX
+                lastPersistedY = expandedY
+                val dockX = expandedX
+                val dockY = expandedY
+                scope.launch { preferences.saveFloatingWindowPosition(dockX, dockY) }
                 collapsed = true
                 render(settings, content.value, foreground.value)
             }
@@ -423,6 +457,7 @@ class AgentFloatingWindowManager @Inject constructor(
 
     private fun removeView() {
         dragging = false
+        externalPositionPending = false
         val v = view ?: return
         view = null
         params = null

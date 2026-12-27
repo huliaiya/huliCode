@@ -34,6 +34,8 @@ data class UpstreamFormatOption(
     val id: String,
     val label: String,
     val description: String,
+    /** 本地化描述资源；非空时优先于 [description]（厂商项的 description 是 baseUrl）。 */
+    val descriptionRes: Int? = null,
     val type: ProviderType,
     val baseUrl: String,
     val profileId: String? = null
@@ -42,10 +44,10 @@ data class UpstreamFormatOption(
 /** 通用协议、国内厂商与国外厂商的格式清单，按分组展示。 */
 object UpstreamFormats {
     val general: List<UpstreamFormatOption> = listOf(
-        UpstreamFormatOption("openai-chat", "OpenAI Chat Completions", "最通用的对话协议，流式与工具调用支持最广", ProviderType.OPENAI, "https://api.openai.com/v1"),
-        UpstreamFormatOption("openai-responses", "OpenAI Responses", "OpenAI 新版统一端点，支持服务端工具与推理项", ProviderType.OPENAI, "https://api.openai.com/v1", null),
-        UpstreamFormatOption("anthropic-messages", "Anthropic Messages", "Claude 原生协议，支持扩展思考与提示缓存", ProviderType.ANTHROPIC, "https://api.anthropic.com/v1/"),
-        UpstreamFormatOption("gemini-generate", "Gemini generateContent", "Google Gemini 原生生成与流式协议", ProviderType.GEMINI, "https://generativelanguage.googleapis.com/v1beta")
+        UpstreamFormatOption("openai-chat", "OpenAI Chat Completions", "", ProviderType.OPENAI, "https://api.openai.com/v1", descriptionRes = R.string.provider_format_openai_chat_desc),
+        UpstreamFormatOption("openai-responses", "OpenAI Responses", "", ProviderType.OPENAI, "https://api.openai.com/v1", null, R.string.provider_format_openai_responses_desc),
+        UpstreamFormatOption("anthropic-messages", "Anthropic Messages", "", ProviderType.ANTHROPIC, "https://api.anthropic.com/v1/", descriptionRes = R.string.provider_format_anthropic_desc),
+        UpstreamFormatOption("gemini-generate", "Gemini generateContent", "", ProviderType.GEMINI, "https://generativelanguage.googleapis.com/v1beta", descriptionRes = R.string.provider_format_gemini_desc)
     )
 
     val domestic: List<UpstreamFormatOption> = ProviderCatalog.byGroup(ProviderGroup.DOMESTIC).map {
@@ -55,9 +57,6 @@ object UpstreamFormats {
     val international: List<UpstreamFormatOption> = ProviderCatalog.byGroup(ProviderGroup.INTERNATIONAL).map {
         UpstreamFormatOption(it.id, it.displayName, it.baseUrl, it.type, it.baseUrl, it.id)
     }
-
-    fun byProfileId(id: String?): UpstreamFormatOption? =
-        (domestic + international + general).firstOrNull { it.profileId == id }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -127,7 +126,7 @@ internal fun ProviderTypeSelectionSheet(
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                                 )
                                 Text(
-                                    text = option.description,
+                                    text = option.descriptionRes?.let { stringResource(it) } ?: option.description,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

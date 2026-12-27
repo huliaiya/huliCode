@@ -346,9 +346,10 @@ class PluginProcessTransport(
             connector = connector,
             ipcToken = token,
             onRequest = { req ->
-                onBinaryRequest?.invoke(req) ?: throw PluginProcessException(
-                    "BINARY_UNSUPPORTED", "[$pluginId] 未绑定二进制 host 请求: ${req.method}"
-                )
+                // 未绑定专用二进制 handler 时走默认路由：与 NDJSON peer 请求
+                // 同一条 host API（handleBinaryPeerRequest 此前无人调用，
+                // 二进制通道的插件请求一律 BINARY_UNSUPPORTED）。
+                onBinaryRequest?.invoke(req) ?: handleBinaryPeerRequest(req)
             },
             onEvent = { eventMethod, meta, payload ->
                 onBinaryEvent?.invoke(eventMethod, meta, payload)
@@ -380,6 +381,19 @@ class PluginProcessTransport(
     }
 
     private suspend fun handleBinaryPeerRequest(req: BinaryIncomingRequest): BinaryResult {
+        // 与 NDJSON peer 请求共用在途上限，防插件经二进制通道洪泛 host 请求。
+        if (peerInFlight.incrementAndGet() > MAX_PEER_CONCURRENT) {
+            peerInFlight.decrementAndGet()
+            throw PluginProcessException("PEER_BUSY", "host peer request limit exceeded")
+        }
+        try {
+            return handleBinaryPeerRequestCapped(req)
+        } finally {
+            peerInFlight.decrementAndGet()
+        }
+    }
+
+    private suspend fun handleBinaryPeerRequestCapped(req: BinaryIncomingRequest): BinaryResult {
         val params = (req.meta["args"] as? JsonObject)
             ?: (req.meta["params"] as? JsonObject)
             ?: req.meta

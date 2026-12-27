@@ -807,6 +807,7 @@ internal fun GeneralSettingsSection(
             initialValue = goalMaxTurns,
             hint = stringResource(R.string.settings_goal_max_turns_input_hint),
             minValue = 1,
+            maxValue = com.hulicode.feature.settings.data.repository.GeneralSettingsRepository.MAX_GOAL_MAX_TURNS,
             onConfirm = {
                 onSetGoalMaxTurns(it)
                 editingGoalMaxTurns = false
@@ -821,6 +822,7 @@ internal fun GeneralSettingsSection(
             initialValue = goalMaxTokens,
             hint = stringResource(R.string.settings_goal_max_tokens_input_hint),
             minValue = 1000,
+            maxValue = com.hulicode.feature.settings.data.repository.GeneralSettingsRepository.MAX_GOAL_MAX_TOKENS,
             onConfirm = {
                 onSetGoalMaxTokens(it)
                 editingGoalMaxTokens = false

@@ -61,6 +61,7 @@ import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_SESSION
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_TODOS
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.PAGE_SIZE
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.SKILLS_DIR
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.MEMORY_DIR
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.AGENTS_DIR
 
 internal suspend fun BackupManagerImpl.exportToOutput(
@@ -282,6 +283,7 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
     val skillFiles = if (options.skills) collectSkillFiles(configBudget) else emptyList()
     val promptFiles = if (options.prompts) collectPromptFiles(configBudget) else emptyList()
     val agentFiles = if (options.prompts) collectAgentDefinitionFiles(configBudget) else emptyList()
+    val memoryFiles = if (options.memory) collectMemoryFiles(configBudget) else emptyList()
     return BackupMetadata(
         schemaVersion = currentSchemaVersion(),
         appVersion = appVersionName(),
@@ -404,6 +406,7 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
             skillConfigRepository.disabledNames().take(BackupSecurity.MAX_METADATA_ITEMS)
         } else emptyList(),
         agentDefinitions = agentFiles,
+        memoryFiles = memoryFiles,
         includesWorkspaceFiles = options.workspaceFiles,
         includesMcpServers = options.mcpServers,
         includesPermissionRules = options.permissionRules,
@@ -492,6 +495,57 @@ internal suspend fun BackupManagerImpl.collectAgentDefinitionFiles(
 ): List<SkillFileDto> =
     collectDirFiles(File(containerInstaller.hulicodeDir, AGENTS_DIR).absolutePath, budget)
         .map { SkillFileDto(path = "$AGENTS_DIR/$it.first", content = it.second) }
+
+/**
+ * 记忆文件：全局 `memory/*.md` + 私有项目 `memory/projects/<库>/*.md`。
+ * 本地项目记忆在工作区 `.hulicode/memory/` 内，随工作区文件备份（勾选时）；
+ * 这里只带 App 私有目录下的两类，避免与工作区段重复。符号链接不跟随，
+ * 非 .md 文件与更深层嵌套不带（与记忆库口径一致）。
+ */
+internal suspend fun BackupManagerImpl.collectMemoryFiles(
+    budget: ConfigCollectBudget = ConfigCollectBudget()
+): List<com.hulicode.feature.backup.domain.NamedFileDto> {
+    val memoryRoot = File(containerInstaller.hulicodeDir, MEMORY_DIR)
+    if (java.nio.file.Files.isSymbolicLink(memoryRoot.toPath()) ||
+        !memoryRoot.isDirectory
+    ) {
+        return emptyList()
+    }
+    val candidates = mutableListOf<Pair<String, File>>()
+    memoryRoot.listFiles()?.forEach { file ->
+        if (file.isFile && file.extension.equals("md", ignoreCase = true)) {
+            candidates += file.name to file
+        }
+    }
+    val projectsDir = File(memoryRoot, "projects")
+    if (!java.nio.file.Files.isSymbolicLink(projectsDir.toPath()) &&
+        projectsDir.isDirectory
+    ) {
+        projectsDir.listFiles()?.forEach { store ->
+            if (store.isDirectory &&
+                !java.nio.file.Files.isSymbolicLink(store.toPath())
+            ) {
+                store.listFiles()?.forEach { file ->
+                    if (file.isFile && file.extension.equals("md", ignoreCase = true)) {
+                        candidates += "projects/${store.name}/${file.name}" to file
+                    }
+                }
+            }
+        }
+    }
+    val result = mutableListOf<com.hulicode.feature.backup.domain.NamedFileDto>()
+    for ((rel, file) in candidates.sortedBy { it.first }) {
+        val bytes = com.hulicode.core.security.SecureFileIo.readBytesNoFollow(
+            memoryRoot, file,
+            com.hulicode.feature.backup.domain.BackupSecurity.MAX_MEMORY_FILE_BYTES.toLong()
+        ) ?: continue
+        if (!budget.tryAdd(bytes.size)) continue
+        result += com.hulicode.feature.backup.domain.NamedFileDto(
+            path = rel, content = bytes.toString(Charsets.UTF_8)
+        )
+    }
+    return result
+}
 
 /** 插件安装记录（不含插件包本身）。 */
 internal suspend fun BackupManagerImpl.collectPluginConfigs(

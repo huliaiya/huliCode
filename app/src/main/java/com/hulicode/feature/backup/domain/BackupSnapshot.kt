@@ -250,6 +250,8 @@ data class BackupSnapshot(
     val disabledSkills: List<String> = emptyList(),
     /** 代理（子代理）定义文件，来自全局 agents 目录。 */
     val agentDefinitions: List<SkillFileDto> = emptyList(),
+    /** 记忆文件（全局 memory/*.md 与私有项目 memory/projects/<库>/*.md，相对 memory 根）。 */
+    val memoryFiles: List<NamedFileDto> = emptyList(),
     /** 是否勾选包含凭证（通用 + Git）；仅加密备份允许为 true。 */
     val includesCredentials: Boolean = false,
     val gitCredentials: List<GitCredentialDto> = emptyList(),
@@ -336,6 +338,8 @@ data class BackupMetadata(
     val includesPlugins: Boolean = false,
     val disabledSkills: List<String> = emptyList(),
     val agentDefinitions: List<SkillFileDto> = emptyList(),
+    /** 记忆文件（全局 memory/*.md 与私有项目 memory/projects/<库>/*.md，相对 memory 根）。 */
+    val memoryFiles: List<NamedFileDto> = emptyList(),
     val workspaces: List<WorkspaceBackupMeta> = emptyList(),
     val includesAppSettings: Boolean = themeMode != null,
     /** 勾选「包含凭证」且备份加密时导出的 Git 凭据（含令牌/SSH 私钥）；未勾选时为空。旧备份可能由「包含密钥」带入。 */
@@ -453,6 +457,7 @@ fun BackupSnapshot.toMetadata() = BackupMetadata(
     proxyConfig = proxyConfig,
     disabledSkills = disabledSkills,
     agentDefinitions = agentDefinitions,
+    memoryFiles = memoryFiles,
     includesWorkspaceFiles = includesWorkspaceFiles,
     includesMcpServers = includesMcpServers,
     includesPermissionRules = includesPermissionRules,

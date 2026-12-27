@@ -344,12 +344,15 @@ class PluginChatService @Inject constructor(
         // AUTO/goal-AUTO 会话的全部审批、以及「始终允许」的持久授权同样不可由插件回传。
         if (rawChoice != "reject" && rawChoice != "deny" &&
             (rawChoice == "always" ||
+                pending.requiresInAppConfirmation ||
                 session.mode == AgentMode.AUTO ||
                 session.goalStatus == com.hulicode.feature.agent.domain.model.GoalStatus.ACTIVE ||
                 pending.rememberablePatterns.isEmpty() ||
-                com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
-                    .isImmutable(pending.toolName) ||
-                pending.toolName in setOf("ImBridgeSend", "remoteConnection", "browser", "task"))
+                // 可记忆不等于插件可自批：只有低危白名单工具可由插件回传放行，
+                // Bash/writeFile/MCP/插件工具等交回用户在 App 内确认（见
+                // SensitiveToolArguments.isPluginApprovable）。
+                !com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+                    .isPluginApprovable(pending.toolName))
         ) {
             throw PluginHostException(
                 "APPROVAL_FORBIDDEN",

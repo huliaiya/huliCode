@@ -12,8 +12,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 
-private val OVERLAY_KEYS = setOf("purpose", "surfaces")
-private val OVERLAY_SURFACE_KEYS = setOf("id", "page", "width", "height", "draggable", "snap")
 private const val MAX_OVERLAY_PURPOSE = 200
 private const val MAX_OVERLAY_SURFACES = 3
 private const val MIN_OVERLAY_EDGE = 48

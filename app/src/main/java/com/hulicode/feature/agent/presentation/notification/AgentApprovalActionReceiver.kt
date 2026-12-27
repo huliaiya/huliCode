@@ -41,7 +41,8 @@ class AgentApprovalActionReceiver : BroadcastReceiver() {
             ApprovalKind.PERMISSION -> {
                 val permissionChoice = PermissionChoice.entries.find { it.name == choice } ?: return
                 if (permissionChoice != PermissionChoice.ONCE && permissionChoice != PermissionChoice.REJECT) return
-                ({ toolPermissionManager.resolve(requestId, permissionChoice) })
+                // 强确认不挂允许按钮；此处再兜底，旧通知的允许广播也不得放行。
+                ({ toolPermissionManager.resolveFromExternalChannel(requestId, permissionChoice) })
             }
             ApprovalKind.PLAN -> {
                 val planChoice = PlanApprovalChoice.entries.find { it.name == choice } ?: return

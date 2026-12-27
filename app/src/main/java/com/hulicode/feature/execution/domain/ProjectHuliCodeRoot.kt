@@ -10,7 +10,7 @@ import javax.inject.Singleton
  * - 远端或声明为 [ProjectConfigLocation.APP_PRIVATE_DIR] 的后端：宿主 [java.io.File] 无法在本地直接创建目录，
  *   故改存 App 私有目录 `filesDir/hulicode/projects/<项目名-标识哈希>/`，标识由后端 [projectKey] 生成。
  *
- * 与项目级记忆 `ProjectMemorySource` 使用同一套标识算法。
+ * 项目级记忆的私有库另用强标识 [memoryProjectKey]（旧标识哈希太短会碰撞串库）。
  */
 @Singleton
 class ProjectHuliCodeRoot @Inject constructor(
@@ -47,6 +47,29 @@ class ProjectHuliCodeRoot @Inject constructor(
 
     fun projectKey(workspacePath: String, backend: ExecutionBackend): String =
         backend.projectConfigKey(workspacePath)
+
+    /** 运行期实际后端：绑定上下文优先，否则当前后端。管理页传显式后端时不用此值。 */
+    fun boundOrCurrentBackend(): ExecutionBackend = backend()
+
+    /**
+     * 项目记忆私有库的强标识：清洗后的项目名 + SHA-256(后端实例身份 + 路径) 前 32 位。
+     * 旧 [projectKey] 只有 MD5 前 8 位（32 bit），同名项目生日碰撞可串库；
+     * 记忆库改用强标识，旧目录由 ProjectMemorySource 首次访问时迁移。
+     * 后端实例身份取 [ExecutionBackend.instanceId]：运行期绑定与管理页解析
+     * 都来自注册表同一实例，口径一致；服务器/配置档变化即新库，旧库成孤儿可清理。
+     */
+    fun memoryProjectKey(workspacePath: String, backend: ExecutionBackend): String {
+        val rawName = workspacePath.trimEnd('/').substringAfterLast('/')
+        val name = rawName.map { ch ->
+            if (ch.isLetterOrDigit() || ch == '-' || ch == '_') ch else '-'
+        }.joinToString("").trim('-').take(48).ifBlank { "project" }
+        val identity = backend.instanceId + "\u0000" + workspacePath.trimEnd('/')
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(identity.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(32)
+        return "$name-$digest"
+    }
 
     private companion object {
         const val HULICODE_DIR = ".hulicode"

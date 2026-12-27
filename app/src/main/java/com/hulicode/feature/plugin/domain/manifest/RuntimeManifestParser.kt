@@ -11,8 +11,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
-private val RUNTIME_KEYS = setOf("type", "entry", "command", "dependencies", "resident")
-private val RUNTIME_DEPENDENCY_KEYS = setOf("tool", "file")
 private const val MAX_COMMAND_PARTS = 16
 private const val MAX_COMMAND_PART_CHARS = 200
 

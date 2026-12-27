@@ -34,31 +34,41 @@ import com.hulicode.core.ui.SettingsGroupHeader
 import com.hulicode.core.ui.SettingsRow
 import com.hulicode.core.ui.SwipeToDeleteRow
 import com.hulicode.feature.agent.domain.memory.Memory
+import com.hulicode.feature.agent.domain.memory.MemoryIssue
 import com.hulicode.feature.agent.domain.memory.MemoryScope
+import com.hulicode.feature.agent.domain.memory.MemorySource
+import com.hulicode.feature.agent.domain.memory.MemoryStoreIssue
+import com.hulicode.feature.agent.domain.memory.OrphanMemoryStore
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.presentation.memorymgmt.MemoryManagementLogic
 import com.hulicode.feature.agent.presentation.memorymgmt.MemoryManagementViewModel
 import com.hulicode.feature.agent.presentation.memorymgmt.MemoryTarget
+import com.hulicode.feature.agent.presentation.memorymgmt.SessionMemoryInfo
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ChevronDown
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.Database
 import compose.icons.feathericons.Plus
+import compose.icons.feathericons.Trash2
 
 private data class EditorRequest(val target: MemoryTarget, val initial: Memory?)
 private data class DeleteRequest(val target: MemoryTarget, val memory: Memory)
 
 /**
- * 设置页「记忆管理」：全局记忆一组，会话记忆按会话展开（即该会话工作区的项目级记忆）。
- * 查看 / 新增 / 编辑走 [MemoryEditorSheet]，左滑或编辑器内删除均先确认。
+ * 设置页「记忆管理」：全局记忆一组，会话记忆按会话展开（行内标注后端与
+ * 有效记忆库路径/工作树），孤儿私有库一组可见可清理。
+ * 查看 / 新增 / 编辑走 [MemoryEditorSheet]，左滑或编辑器内删除均先确认；
+ * 库目录有问题（链接/已删）时只提示不提供新增，绝不复活已删目录。
  */
 @Composable
 internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var expandedSessionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var expandedOrphanDirs by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editor by remember { mutableStateOf<EditorRequest?>(null) }
     var pendingDelete by remember { mutableStateOf<DeleteRequest?>(null) }
+    var pendingOrphanDelete by remember { mutableStateOf<OrphanMemoryStore?>(null) }
 
     LaunchedEffect(Unit) { viewModel.refresh() }
 
@@ -66,9 +76,17 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
     val globalTarget = MemoryTarget(MemoryScope.GLOBAL)
     val filteredGlobal = MemoryManagementLogic.filter(state.globalMemories, query)
     val visibleSessions = state.sessions.filter { session ->
+        val info = state.infoFor(session)
         !searching ||
-            MemoryManagementLogic.sessionMatches(session, query) ||
+            MemoryManagementLogic.sessionMatches(
+                session, query,
+                backendName = info?.backendName.orEmpty(),
+                effectiveRoot = info?.effectiveRoot.orEmpty()
+            ) ||
             MemoryManagementLogic.filter(state.memoriesFor(session), query).isNotEmpty()
+    }
+    val visibleOrphans = state.orphanStores.filter {
+        MemoryManagementLogic.orphanMatches(it, query)
     }
 
     Column(
@@ -100,10 +118,16 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
             modifier = Modifier.padding(horizontal = Spacing.md)
         )
         SettingsGroup {
-            if (filteredGlobal.isEmpty()) {
+            if (state.globalStoreIssue != null) {
+                EmptyRow(text = storeIssueText(state.globalStoreIssue))
+            } else if (filteredGlobal.isEmpty()) {
                 EmptyRow(
                     text = stringResource(
-                        if (searching) R.string.memory_mgmt_empty_search else R.string.memory_mgmt_empty_global
+                        if (searching) {
+                            R.string.memory_mgmt_empty_search
+                        } else {
+                            R.string.memory_mgmt_empty_global
+                        }
                     )
                 )
             } else {
@@ -116,7 +140,7 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
                     )
                 }
             }
-            if (!searching) {
+            if (!searching && state.globalStoreIssue == null) {
                 SettingsDivider()
                 SettingsRow(
                     icon = FeatherIcons.Plus,
@@ -138,7 +162,11 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
             SettingsGroup {
                 EmptyRow(
                     text = stringResource(
-                        if (searching) R.string.memory_mgmt_empty_search else R.string.memory_mgmt_no_sessions
+                        if (searching) {
+                            R.string.memory_mgmt_empty_search
+                        } else {
+                            R.string.memory_mgmt_no_sessions
+                        }
                     )
                 )
             }
@@ -146,8 +174,15 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
             SettingsGroup {
                 visibleSessions.forEachIndexed { index, session ->
                     if (index > 0) SettingsDivider()
+                    val info = state.infoFor(session)
                     val memories = state.memoriesFor(session)
-                    val filtered = if (MemoryManagementLogic.sessionMatches(session, query)) {
+                    val filtered = if (
+                        MemoryManagementLogic.sessionMatches(
+                            session, query,
+                            backendName = info?.backendName.orEmpty(),
+                            effectiveRoot = info?.effectiveRoot.orEmpty()
+                        )
+                    ) {
                         memories
                     } else {
                         MemoryManagementLogic.filter(memories, query)
@@ -155,6 +190,7 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
                     val expanded = searching || session.id in expandedSessionIds
                     SessionRow(
                         session = session,
+                        info = info,
                         memoryCount = memories.size,
                         expanded = expanded,
                         onClick = {
@@ -166,32 +202,54 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
                         }
                     )
                     if (expanded) {
-                        // 目标带后端实例与有效 projectRoot（工作树优先）；
-                        // 绑定后端不可用时 target 为 null，只提示不串读。
                         val target = state.targetFor(session)
-                        if (filtered.isEmpty() || target == null) {
-                            SettingsDivider()
-                            EmptyRow(
-                                text = stringResource(
-                                    when {
-                                        session.workspacePath.isBlank() -> R.string.memory_mgmt_no_workspace
-                                        target == null -> R.string.memory_mgmt_backend_unavailable
-                                        searching -> R.string.memory_mgmt_empty_search
-                                        else -> R.string.memory_mgmt_empty_session
-                                    }
-                                )
-                            )
-                        } else {
-                            filtered.forEach { memory ->
+                        when {
+                            session.workspacePath.isBlank() -> {
                                 SettingsDivider()
-                                MemoryRow(
-                                    memory = memory,
-                                    onClick = { editor = EditorRequest(target, memory) },
-                                    onDelete = { pendingDelete = DeleteRequest(target, memory) }
+                                EmptyRow(
+                                    text = stringResource(R.string.memory_mgmt_no_workspace)
                                 )
                             }
+                            target == null -> {
+                                SettingsDivider()
+                                EmptyRow(
+                                    text = stringResource(
+                                        R.string.memory_mgmt_backend_unavailable
+                                    )
+                                )
+                            }
+                            info?.storeIssue != null -> {
+                                SettingsDivider()
+                                EmptyRow(text = storeIssueText(info.storeIssue))
+                            }
+                            filtered.isEmpty() -> {
+                                SettingsDivider()
+                                EmptyRow(
+                                    text = stringResource(
+                                        if (searching) {
+                                            R.string.memory_mgmt_empty_search
+                                        } else {
+                                            R.string.memory_mgmt_empty_session
+                                        }
+                                    )
+                                )
+                            }
+                            else -> {
+                                filtered.forEach { memory ->
+                                    SettingsDivider()
+                                    MemoryRow(
+                                        memory = memory,
+                                        onClick = {
+                                            editor = EditorRequest(target, memory)
+                                        },
+                                        onDelete = {
+                                            pendingDelete = DeleteRequest(target, memory)
+                                        }
+                                    )
+                                }
+                            }
                         }
-                        if (!searching && target != null) {
+                        if (!searching && target != null && info?.storeIssue == null) {
                             SettingsDivider()
                             SettingsRow(
                                 icon = FeatherIcons.Plus,
@@ -203,21 +261,112 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
                 }
             }
         }
+
+        // ── 孤儿记忆库 ──
+        if (visibleOrphans.isNotEmpty() || !searching) {
+            SettingsGroupHeader(text = stringResource(R.string.memory_mgmt_orphan_title))
+            Text(
+                text = stringResource(R.string.memory_mgmt_orphan_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = Spacing.md)
+            )
+            SettingsGroup {
+                if (visibleOrphans.isEmpty()) {
+                    EmptyRow(text = stringResource(R.string.memory_mgmt_orphan_empty))
+                } else {
+                    visibleOrphans.forEachIndexed { index, store ->
+                        if (index > 0) SettingsDivider()
+                        val expanded = searching || store.dirName in expandedOrphanDirs
+                        SettingsRow(
+                            icon = FeatherIcons.Database,
+                            title = store.dirName,
+                            subtitle = if (store.isSymlink) {
+                                stringResource(R.string.memory_mgmt_orphan_symlink)
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                expandedOrphanDirs =
+                                    if (store.dirName in expandedOrphanDirs) {
+                                        expandedOrphanDirs - store.dirName
+                                    } else {
+                                        expandedOrphanDirs + store.dirName
+                                    }
+                            },
+                            trailing = {
+                                Text(
+                                    text = stringResource(
+                                        R.string.memory_mgmt_count, store.memories.size
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.semanticColors.subtleText
+                                )
+                                Icon(
+                                    imageVector = if (expanded) {
+                                        FeatherIcons.ChevronDown
+                                    } else {
+                                        FeatherIcons.ChevronRight
+                                    },
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        )
+                        if (expanded) {
+                            MemoryManagementLogic.filter(store.memories, query)
+                                .forEach { memory ->
+                                    SettingsDivider()
+                                    SettingsRow(
+                                        icon = FeatherIcons.Database,
+                                        title = memory.name,
+                                        subtitle = memorySubtitle(memory)
+                                    )
+                                }
+                            SettingsDivider()
+                            SettingsRow(
+                                icon = FeatherIcons.Trash2,
+                                title = stringResource(
+                                    R.string.memory_mgmt_orphan_delete_title
+                                ),
+                                onClick = { pendingOrphanDelete = store }
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     editor?.let { request ->
+        // 以最新状态解析初始记忆：清理重复/外部修改后编辑器看到新快照；
+        // 条目已消失时保留打开时快照，保存会走冲突/不存在判定。
+        val initial = request.initial?.let { snapshot ->
+            state.memoriesFor(request.target)
+                .firstOrNull { MemorySource.matchesName(it.name, snapshot.name) }
+                ?: snapshot
+        }
         MemoryEditorSheet(
             target = request.target,
-            initial = request.initial,
+            initial = initial,
             existingNames = state.memoriesFor(request.target).map { it.name },
+            restoredDraft = viewModel.draftFor(request.target, initial?.name),
             onDismiss = { editor = null },
             onSave = { draft, onResult -> viewModel.save(request.target, draft, onResult) },
-            onDelete = request.initial?.let { memory ->
+            onDraftChange = { draft -> viewModel.saveDraft(request.target, draft) },
+            onDiscardDraft = { viewModel.clearDraft(request.target, initial?.name) },
+            onDelete = initial?.let { memory ->
                 {
                     editor = null
                     pendingDelete = DeleteRequest(request.target, memory)
                 }
-            }
+            },
+            onDeleteDuplicates = initial
+                ?.takeIf { it.duplicateFileNames.isNotEmpty() }
+                ?.let { memory ->
+                    { viewModel.deleteDuplicates(request.target, memory) }
+                }
         )
     }
 
@@ -225,7 +374,21 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text(stringResource(R.string.memory_mgmt_delete_title)) },
-            text = { Text(stringResource(R.string.memory_mgmt_delete_message, request.memory.name)) },
+            text = {
+                Text(
+                    if (request.memory.duplicateFileNames.isEmpty()) {
+                        stringResource(
+                            R.string.memory_mgmt_delete_message, request.memory.name
+                        )
+                    } else {
+                        stringResource(
+                            R.string.memory_mgmt_delete_message_duplicates,
+                            request.memory.name,
+                            request.memory.duplicateFileNames.size
+                        )
+                    }
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     pendingDelete = null
@@ -239,6 +402,38 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
+    }
+
+    pendingOrphanDelete?.let { store ->
+        AlertDialog(
+            onDismissRequest = { pendingOrphanDelete = null },
+            title = { Text(stringResource(R.string.memory_mgmt_orphan_delete_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.memory_mgmt_orphan_delete_message,
+                        store.dirName,
+                        store.memories.size
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingOrphanDelete = null
+                    viewModel.deleteOrphanStore(store)
+                }) {
+                    Text(
+                        text = stringResource(R.string.common_delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingOrphanDelete = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -259,12 +454,45 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
 }
 
 @Composable
+private fun storeIssueText(issue: MemoryStoreIssue?): String = stringResource(
+    when (issue) {
+        MemoryStoreIssue.ROOT_SYMLINK -> R.string.memory_mgmt_store_symlink
+        MemoryStoreIssue.ROOT_NOT_DIRECTORY -> R.string.memory_mgmt_store_not_directory
+        MemoryStoreIssue.BASE_MISSING, null -> R.string.memory_mgmt_store_base_missing
+    }
+)
+
+@Composable
+private fun memorySubtitle(memory: Memory): String? {
+    val parts = mutableListOf<String>()
+    if (memory.description.isNotBlank()) parts += memory.description
+    memory.issue?.let { issue ->
+        parts += stringResource(
+            when (issue) {
+                MemoryIssue.SYMLINK -> R.string.memory_mgmt_issue_symlink
+                MemoryIssue.OVERSIZED -> R.string.memory_mgmt_issue_oversized
+                MemoryIssue.INVALID_FRONTMATTER ->
+                    R.string.memory_mgmt_issue_invalid_frontmatter
+                MemoryIssue.INVALID_ENCODING -> R.string.memory_mgmt_issue_invalid_encoding
+                MemoryIssue.UNREADABLE -> R.string.memory_mgmt_issue_unreadable
+            }
+        )
+    }
+    if (memory.duplicateFileNames.isNotEmpty()) {
+        parts += stringResource(
+            R.string.memory_mgmt_duplicate_count, memory.duplicateFileNames.size
+        )
+    }
+    return parts.joinToString(" · ").takeIf { it.isNotBlank() }
+}
+
+@Composable
 private fun MemoryRow(memory: Memory, onClick: () -> Unit, onDelete: () -> Unit) {
     SwipeToDeleteRow(onDelete = onDelete) {
         SettingsRow(
             icon = FeatherIcons.Database,
             title = memory.name,
-            subtitle = memory.description.takeIf { it.isNotBlank() },
+            subtitle = memorySubtitle(memory),
             onClick = onClick
         )
     }
@@ -273,13 +501,28 @@ private fun MemoryRow(memory: Memory, onClick: () -> Unit, onDelete: () -> Unit)
 @Composable
 private fun SessionRow(
     session: ChatSession,
+    info: SessionMemoryInfo?,
     memoryCount: Int,
     expanded: Boolean,
     onClick: () -> Unit
 ) {
+    val subtitle = when {
+        session.workspacePath.isBlank() -> null
+        info == null -> session.workspacePath
+        else -> {
+            val rootLabel = if (info.isWorktree) {
+                "${info.effectiveRoot}（${stringResource(R.string.memory_mgmt_worktree)}）"
+            } else {
+                info.effectiveRoot
+            }
+            stringResource(
+                R.string.memory_mgmt_session_detail, info.backendName, rootLabel
+            )
+        }
+    }
     SettingsRow(
         title = session.title.ifBlank { stringResource(R.string.storage_untitled_session) },
-        subtitle = session.workspacePath.takeIf { it.isNotBlank() },
+        subtitle = subtitle,
         onClick = onClick,
         trailing = {
             Text(
@@ -288,7 +531,11 @@ private fun SessionRow(
                 color = MaterialTheme.semanticColors.subtleText
             )
             Icon(
-                imageVector = if (expanded) FeatherIcons.ChevronDown else FeatherIcons.ChevronRight,
+                imageVector = if (expanded) {
+                    FeatherIcons.ChevronDown
+                } else {
+                    FeatherIcons.ChevronRight
+                },
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp)

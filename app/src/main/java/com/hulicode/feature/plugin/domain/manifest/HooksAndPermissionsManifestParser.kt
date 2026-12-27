@@ -11,10 +11,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-private val HOOK_KEYS = setOf("id", "event", "handler", "mode")
-private val SHIZUKU_KEYS = setOf("purpose")
-private val BACKUP_KEYS = setOf("purpose")
-private val MODEL_ACCESS_KEYS = setOf("purpose")
 private const val MAX_SHIZUKU_PURPOSE = 200
 private const val MAX_BACKUP_PURPOSE = 200
 private const val MAX_MODEL_ACCESS_PURPOSE = 200

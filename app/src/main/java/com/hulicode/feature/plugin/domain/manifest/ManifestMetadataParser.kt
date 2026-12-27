@@ -10,13 +10,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 
-private val TOP_LEVEL_KEYS = setOf(
     // 仅给编辑器（JSON Schema）用，宿主不解析其内容。
     "\$schema",
     "manifestVersion", "id", "name", "version", "publisher", "repository",
     "description", "license", "engines", "runtime", "contributes", "configPage", "icon"
 )
-private val ENGINE_KEYS = setOf("pluginApi")
 private val PUBLISHER = Regex("^[a-z][a-z0-9-]{0,31}$")
 private val BUILTIN_ICON = Regex("^[a-z][a-z0-9-]{0,31}$")
 internal const val MAX_LICENSE = 100

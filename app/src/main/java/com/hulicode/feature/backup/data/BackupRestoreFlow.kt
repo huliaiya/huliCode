@@ -64,6 +64,7 @@ import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.WORKSPACE_PR
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.AGENTS_DIR
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.PROMPTS_CUSTOM_DIR
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.SKILLS_DIR
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.MEMORY_DIR
 
 internal suspend fun BackupManagerImpl.importFromStream(
     input: InputStream,
@@ -190,6 +191,7 @@ internal data class RollbackSnapshot(
     val skillsFiles: ConfigDirSnapshot,
     val promptFiles: ConfigDirSnapshot,
     val agentFiles: ConfigDirSnapshot,
+    val memoryFiles: ConfigDirSnapshot = ConfigDirSnapshot(),
     val gitCredentials: List<com.hulicode.feature.credentials.domain.model.GitCredential> = emptyList(),
     val genericCredentials: List<com.hulicode.feature.credentials.domain.model.GenericCredential> = emptyList(),
     /** 应用设置段快照（主题/字体/模式/同步等 restoreMeta 实际会改的字段）。 */
@@ -214,6 +216,9 @@ internal suspend fun BackupManagerImpl.captureRollbackSnapshot(journalDir: File)
     agentFiles = captureConfigDir(
         File(containerInstaller.hulicodeDir, AGENTS_DIR), File(journalDir, "config-agents")
     ),
+    memoryFiles = captureConfigDir(
+        File(containerInstaller.hulicodeDir, MEMORY_DIR), File(journalDir, "config-memory")
+    ),
     gitCredentials = credentialRepository.getAll().first(),
     genericCredentials = genericCredentialRepository.getAll().first(),
     appSettingsMeta = runCatching {
@@ -221,7 +226,7 @@ internal suspend fun BackupManagerImpl.captureRollbackSnapshot(journalDir: File)
             BackupOptions(
                 providers = false, remoteConnections = false, chatHistory = false,
                 mcpServers = false, permissionRules = false, appSettings = true,
-                skills = false, prompts = false, plugins = false,
+                skills = false, memory = false, prompts = false, plugins = false,
                 modelParameters = false, includeSecrets = true
             )
         )
@@ -383,6 +388,10 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
         sectionFailures += restoreConfigDir(
             File(containerInstaller.hulicodeDir, AGENTS_DIR), snapshot.agentFiles
         )
+        sectionFailures += restoreConfigDir(
+            File(containerInstaller.hulicodeDir, MEMORY_DIR), snapshot.memoryFiles
+        )
+        memoryRepository?.notifyExternalChange()
     }
     rollbackSection("凭证") {
         // 凭证回滚：删掉还原新增的、写回快照原有（覆盖过的恢复原值）。
@@ -659,6 +668,7 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
                     remoteConnectionCount = meta.remoteConnections.size,
                     permissionRuleCount = meta.globalPermissionRules.size,
                     skillCount = meta.skills.size,
+                    memoryCount = meta.memoryFiles.size,
                     promptFileCount = meta.promptFiles.size,
                     pluginCount = maxOf(meta.plugins.size, scan.pluginIds.size),
                     includesAppSettings = BackupSecurity.hasAppSettings(meta),
@@ -727,6 +737,10 @@ internal suspend fun BackupManagerImpl.conflictingCategories(meta: BackupMetadat
     if (meta.providers.isNotEmpty() && aiProviderDao.getAllProvidersOnce().isNotEmpty()) conflicts += RestoreCategory.PROVIDERS
     if (meta.modelParameters.isNotEmpty() && customModelMetadataStore.all().isNotEmpty()) conflicts += RestoreCategory.MODEL_PARAMETERS
     if (meta.mcpServers.isNotEmpty() && mcpConfigRepository.getGlobalServers().isNotEmpty()) conflicts += RestoreCategory.MCP_SERVERS
+    if (meta.memoryFiles.isNotEmpty() &&
+        File(containerInstaller.hulicodeDir, MEMORY_DIR).listFiles()
+            ?.any { it.isFile && it.extension.equals("md", ignoreCase = true) } == true
+    ) conflicts += RestoreCategory.MEMORY
     if (meta.plugins.isNotEmpty() && pluginManager.plugins.value.isNotEmpty()) conflicts += RestoreCategory.PLUGINS
     if ((meta.gitCredentials.isNotEmpty() || meta.genericCredentials.isNotEmpty()) &&
         (credentialRepository.getAll().first().isNotEmpty() ||
@@ -1391,6 +1405,38 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             runCatching { SecureFileIo.writeAtomically(target, dto.content) }
         }
     }
+    var restoredMemoryFiles = 0
+    if (selected == null || RestoreCategory.MEMORY in selected) {
+        // 只接受全局 `<名>.md` 与私有项目 `projects/<库>/<名>.md` 两种形态，
+        // 其余路径一律拒绝落入记忆目录；合并策略下已有文件跳过不覆盖。
+        val memoryDir = File(containerInstaller.hulicodeDir, MEMORY_DIR)
+        meta.memoryFiles.forEach { dto ->
+            val segments = dto.path.split('/')
+            val shapeOk = when (segments.size) {
+                1 -> segments[0].endsWith(".md", ignoreCase = true)
+                3 -> segments[0] == "projects" &&
+                    segments[2].endsWith(".md", ignoreCase = true)
+                else -> false
+            }
+            if (!shapeOk || segments.any { it.isBlank() || it == "." || it == ".." }) {
+                return@forEach
+            }
+            val target = safeRestoreTarget(memoryDir, dto.path) ?: return@forEach
+            if (conflictPolicy == ConflictPolicy.MERGE &&
+                (target.exists() ||
+                    java.nio.file.Files.isSymbolicLink(target.toPath()))
+            ) {
+                return@forEach
+            }
+            runCatching {
+                SecureFileIo.writeAtomically(
+                    target, dto.content.toByteArray(Charsets.UTF_8), memoryDir
+                )
+            }.onSuccess { restoredMemoryFiles++ }
+                .onFailure { FileLogger.w(TAG, "恢复记忆文件失败: ${it.message}") }
+        }
+        if (restoredMemoryFiles > 0) memoryRepository?.notifyExternalChange()
+    }
     if (selected == null || RestoreCategory.PLUGINS in selected) {
         meta.plugins.forEach { dto ->
             val installed = pluginManager.plugins.value.firstOrNull { it.id == dto.id }
@@ -1435,6 +1481,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         globalPermissionRules = countIf(RestoreCategory.PERMISSION_RULES, meta.globalPermissionRules.size),
         modelParameters = countIf(RestoreCategory.MODEL_PARAMETERS, meta.modelParameters.size),
         skills = countIf(RestoreCategory.SKILLS, meta.skills.size),
+        memoryFiles = restoredMemoryFiles,
         promptFiles = countIf(RestoreCategory.PROMPTS, meta.promptFiles.size),
         plugins = countIf(RestoreCategory.PLUGINS, meta.plugins.size),
         appSettingsRestored = if (BackupSecurity.hasAppSettings(meta) &&

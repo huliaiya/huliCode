@@ -65,6 +65,7 @@ object BackupSecurity {
         if (meta.mcpServers.isNotEmpty()) categories += RestoreCategory.MCP_SERVERS
         if (meta.globalPermissionRules.isNotEmpty()) categories += RestoreCategory.PERMISSION_RULES
         if (meta.skills.isNotEmpty() || meta.disabledSkills.isNotEmpty()) categories += RestoreCategory.SKILLS
+        if (meta.memoryFiles.isNotEmpty()) categories += RestoreCategory.MEMORY
         if (meta.promptFiles.isNotEmpty() || meta.agentDefinitions.isNotEmpty()) categories += RestoreCategory.PROMPTS
         if (meta.plugins.isNotEmpty() || scan.pluginIds.isNotEmpty()) categories += RestoreCategory.PLUGINS
         if (hasAppSettings(meta)) categories += RestoreCategory.APP_SETTINGS
@@ -92,6 +93,8 @@ object BackupSecurity {
             RestoreCategory.REMOTE_CONNECTIONS,
             RestoreCategory.WORKSPACE_FILES,
             RestoreCategory.SKILLS,
+            // 记忆还原后进入系统提示词摘要，属持久指令注入面，按高危默认不勾选。
+            RestoreCategory.MEMORY,
             RestoreCategory.PROMPTS
         ).forEach { if (it in available) high += it }
         // 应用设置本身不高危，但带 AUTO 权限模式时按高危处理。
@@ -183,6 +186,8 @@ object BackupSecurity {
     const val MAX_CONFIG_FILES: Int = 2_000
     const val MAX_CONFIG_FILE_BYTES: Int = 2 * 1024 * 1024
     const val MAX_CONFIG_TOTAL_BYTES: Long = 32L * 1024 * 1024
+    /** 单个记忆文件上限，与 MemoryParser.MAX_FILE_BYTES 一致。 */
+    const val MAX_MEMORY_FILE_BYTES: Int = 256 * 1024
     /** jsonl 总行数上限（会话/消息/待办合计）。 */
     const val MAX_JSONL_ROWS: Int = 2_000_000
 
@@ -197,7 +202,7 @@ object BackupSecurity {
         )
         if (counts.any { it > MAX_METADATA_ITEMS }) throw BackupCorruptedException()
         val configFiles = meta.skills + meta.agentDefinitions
-        if (configFiles.size + meta.promptFiles.size > MAX_CONFIG_FILES) throw BackupCorruptedException()
+        if (configFiles.size + meta.promptFiles.size + meta.memoryFiles.size > MAX_CONFIG_FILES) throw BackupCorruptedException()
         var configBytes = 0L
         for (file in configFiles) {
             val bytes = file.content.toByteArray(Charsets.UTF_8).size
@@ -207,6 +212,12 @@ object BackupSecurity {
         for (file in meta.promptFiles) {
             val bytes = file.content.toByteArray(Charsets.UTF_8).size
             if (bytes > MAX_CONFIG_FILE_BYTES) throw BackupCorruptedException()
+            configBytes += bytes
+        }
+        for (file in meta.memoryFiles) {
+            val bytes = file.content.toByteArray(Charsets.UTF_8).size
+            // 与记忆解析上限一致：超限文件还原后也读不了，直接拒绝整包。
+            if (bytes > MAX_MEMORY_FILE_BYTES) throw BackupCorruptedException()
             configBytes += bytes
         }
         if (configBytes > MAX_CONFIG_TOTAL_BYTES) throw BackupCorruptedException()
@@ -308,12 +319,19 @@ object BackupSecurity {
             isSecretKeyName(normalized)
     }
 
-    /** MCP 配置是否实际携带密钥：env/headers 值、args 中的令牌、url 的 userinfo/查询令牌。 */
+    /**
+     * MCP 配置是否实际携带密钥：env/headers 值、args/command 中的令牌、
+     * url/authServer 的 userinfo/查询令牌。auth.clientId 是 OAuth 公开标识、
+     * 不算密钥（明文导入不因此拒绝），但导出剥离时仍一并去掉，见 [stripMcpSecrets]。
+     */
     fun mcpSecretsPresent(server: McpServerConfig): Boolean =
         server.env.values.any { it.isNotBlank() } ||
             server.headers.values.any { it.isNotBlank() } ||
             stripMcpArgs(server.args) != server.args ||
-            (server.url != null && stripUrlSecrets(server.url) != server.url)
+            (server.command != null && stripMcpCommand(server.command) != server.command) ||
+            (server.url != null && stripUrlSecrets(server.url) != server.url) ||
+            (server.auth?.authServer != null &&
+                stripUrlSecrets(server.auth.authServer) != server.auth.authServer)
 
     /**
      * 未勾选「包含密钥」导出时剥离 MCP 密钥（保留键名/参数名便于用户回填）：
@@ -326,9 +344,18 @@ object BackupSecurity {
                 env = server.env.mapValues { "" },
                 headers = server.headers.mapValues { "" },
                 args = stripMcpArgs(server.args),
-                url = server.url?.let { stripUrlSecrets(it) }
+                // command 可能是整条 shell 命令（`TOKEN=… npx … --token …`），
+                // 只剥 args/env 会让它原样进明文/自动备份。
+                command = server.command?.let { stripMcpCommand(it) },
+                url = server.url?.let { stripUrlSecrets(it) },
+                // auth 的 clientId/authServer 不进明文备份（authServer 可能带
+                // userinfo/查询令牌，也暴露内网授权服务器）；保留 type/scopes 便于回填。
+                auth = server.auth?.copy(clientId = null, authServer = null)
             )
         }
+
+    /** 剥离 command 字符串内嵌的密钥（env 赋值、--flag 值、头行、Bearer、URL 令牌）。 */
+    fun stripMcpCommand(command: String): String = stripInlineSecrets(command)
 
     /**
      * 剥离 args 中的密钥值；普通参数原样保留。覆盖形态：
@@ -395,6 +422,18 @@ object BackupSecurity {
                 .replaceFirstChar { it.uppercase() }
             "$scheme "
         }
+        // 整条命令形态的内嵌密钥：`TOKEN=… npx …`、`--token 值`（空格分隔）、
+        // `-H "X-Api-Key: …"`。此前只认单个 arg 恰为 --token=值 / TOKEN=值，
+        // command 字段与拼成一串的 args 都会漏。
+        result = result.replace(
+            Regex("(?i)(--(?:api[-_]?key|access[-_]?key|access[-_]?token|token|secret|password|passwd|pwd|auth|credential|private[-_]?key|cookie|session|key)(?:[-_][\\w]+)?\\s+)\\S+")
+        ) { it.groupValues[1] }
+        result = result.replace(Regex("([A-Za-z_][A-Za-z0-9_-]*)=([^\\s\"'&;,)\\]}]+)")) { match ->
+            if (isSecretKeyName(match.groupValues[1])) "${match.groupValues[1]}=" else match.value
+        }
+        result = result.replace(
+            Regex("(?i)((?:authorization|cookie|set-cookie|x-api-key|x-auth-token|private-token)\\s*:\\s*)\\S+")
+        ) { it.groupValues[1] }
         result = stripUrlSecrets(result)
         return result
     }

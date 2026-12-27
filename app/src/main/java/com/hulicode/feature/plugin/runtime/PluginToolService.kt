@@ -191,8 +191,9 @@ class PluginToolService @Inject constructor(
             ?.takeIf { it.id == requestId && it.origin == PendingToolPermission.ORIGIN_PLUGIN }
             ?: throw PluginHostException("APPROVAL_NOT_FOUND", "tool approval not found: $requestId")
         val rawChoice = PluginHostPaths.requireString(params, "choice").trim().lowercase()
-        // 纵深防御：强制逐次确认（不可记忆）不得由插件回传批准（Shizuku 授权例外）。
-        if (rawChoice != "reject" && pending.rememberablePatterns.isEmpty() &&
+        // 纵深防御：强制逐次确认（不可记忆）与强确认不得由插件回传批准（Shizuku 授权例外）。
+        if (rawChoice != "reject" && (pending.requiresInAppConfirmation ||
+                pending.rememberablePatterns.isEmpty()) &&
             pending.toolName != SHIZUKU_TOOL
         ) {
             throw PluginHostException(
@@ -235,7 +236,9 @@ class PluginToolService @Inject constructor(
         // 审批预览回传给插件呈现：先脱敏，env/headers/secret 明文不得借审批通道外发。
         val argsPreview = com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
             .redact(name, JsonObject(arguments)).toString().take(MAX_ARGS_PREVIEW_CHARS)
-        val request = tool.buildPermissionRequest(callId, arguments, argsPreview).copy(
+        // 用异步版：appControl 等工具的强确认详情（新旧值/插件权限来源）只在异步版生成，
+        // 同步版会让插件侧审批只看到通用摘要。
+        val request = tool.buildPermissionRequestAsync(callId, arguments, argsPreview).copy(
             rememberablePatterns = eval.rememberablePatterns,
             rememberDisabledReason = eval.rememberDisabledReason,
             sessionId = sessionId,

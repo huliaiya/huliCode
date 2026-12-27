@@ -66,6 +66,7 @@ internal suspend fun BackupManagerImpl.runAutoBackupToDirectory(
                         appSettings = true,
                         workspaceFiles = false,
                         skills = true,
+                        memory = true,
                         prompts = true,
                         plugins = true,
                         modelParameters = true,

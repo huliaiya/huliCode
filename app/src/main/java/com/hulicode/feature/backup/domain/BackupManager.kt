@@ -155,6 +155,7 @@ data class ImportPreview(
     val remoteConnectionCount: Int = 0,
     val permissionRuleCount: Int = 0,
     val skillCount: Int = 0,
+    val memoryCount: Int = 0,
     val promptFileCount: Int = 0,
     val pluginCount: Int = 0,
     val includesAppSettings: Boolean = false,
@@ -191,6 +192,7 @@ enum class RestoreCategory {
     MCP_SERVERS,
     PERMISSION_RULES,
     SKILLS,
+    MEMORY,
     PROMPTS,
     PLUGINS,
     APP_SETTINGS,
@@ -245,6 +247,8 @@ data class BackupOptions(
     val workspaceFiles: Boolean = false,
     /** 技能与子代理定义文件。 */
     val skills: Boolean = true,
+    /** 记忆文件（全局 + 私有项目记忆；本地项目记忆随工作区文件备份）。 */
+    val memory: Boolean = true,
     /** 提示词自定义覆盖（prompts.custom）与子代理/代理定义。 */
     val prompts: Boolean = true,
     /** 插件配置（安装记录、默认模型句柄配置）。 */
@@ -291,6 +295,7 @@ data class RestoreStats(
     val workspaceFiles: Int = 0,
     val modelParameters: Int = 0,
     val skills: Int = 0,
+    val memoryFiles: Int = 0,
     val promptFiles: Int = 0,
     val plugins: Int = 0,
     val appSettingsRestored: Int = 0,
@@ -311,6 +316,7 @@ data class RestoreStats(
         workspaceFiles = workspaceFiles + other.workspaceFiles,
         modelParameters = modelParameters + other.modelParameters,
         skills = skills + other.skills,
+        memoryFiles = memoryFiles + other.memoryFiles,
         promptFiles = promptFiles + other.promptFiles,
         plugins = plugins + other.plugins,
         appSettingsRestored = appSettingsRestored + other.appSettingsRestored,

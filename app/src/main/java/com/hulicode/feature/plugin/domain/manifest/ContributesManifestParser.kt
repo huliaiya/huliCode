@@ -23,8 +23,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-private val CONTRIBUTION_KEYS = setOf("id", "file")
-private val CONTRIBUTES_KEYS = setOf(
     "themes", "skills", "agents", "languages", "completions", "languageServers",
     "workspaceTools", "uiEntries", "tools", "hooks", "mcp", "executionBackends",
     "workflows", "sessions", "shizuku", "overlay", "backup", "modelAccess", "configPage"

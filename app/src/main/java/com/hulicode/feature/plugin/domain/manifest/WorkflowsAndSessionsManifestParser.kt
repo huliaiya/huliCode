@@ -13,11 +13,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 
-private val WORKFLOW_KEYS = setOf("id", "title", "description", "capabilities", "handlers")
-private val WORKFLOW_CAPABILITY_KEYS = setOf("streaming", "tools", "compaction", "titleGeneration", "attachments")
-private val WORKFLOW_HANDLER_KEYS = setOf("startTurn", "cancelTurn", "compact", "generateTitle")
-private val SESSION_KEYS = setOf("id", "title", "description", "handlers")
-private val SESSION_HANDLER_KEYS = setOf(
     "refresh", "readMessages", "createSession", "deleteSession", "renameSession", "pinSession",
     "watchMessages", "readAttachment"
 )

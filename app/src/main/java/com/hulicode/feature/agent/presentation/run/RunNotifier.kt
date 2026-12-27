@@ -64,6 +64,20 @@ class RunNotifier @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    private data class ApprovalEntry(
+        val sessionId: String,
+        val kind: ApprovalKind,
+        val requestId: String?,
+        val summary: String = "",
+        val details: String = "",
+        val requiresInAppConfirmation: Boolean = false
+    )
+
+    /** 审批文案进通知前脱敏：命令/参数里可能内嵌明文令牌。 */
+    private fun redactApprovalText(text: String): String =
+        com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+            .redactInlineSecrets(text)
+
     private data class RunningSnapshot(
         val states: Map<String, AgentUIState>,
         val tools: Map<String, Map<String, RunningToolOutput>>,
@@ -134,32 +148,45 @@ class RunNotifier @Inject constructor(
                 buildList {
                     permissionRequests.forEach { request ->
                         request.sessionId.takeIf { it.isNotBlank() }?.let { sid ->
-                            add(Triple(sid, ApprovalKind.PERMISSION, request.id))
+                            // 摘要/详情/强确认标记一并带上：此前只传通用标签，
+                            // 通知栏点「允许」时看不到改什么（盲批）。
+                            add(
+                                ApprovalEntry(
+                                    sid, ApprovalKind.PERMISSION, request.id,
+                                    summary = redactApprovalText(request.summary),
+                                    details = redactApprovalText(request.details),
+                                    requiresInAppConfirmation = request.requiresInAppConfirmation
+                                )
+                            )
                         }
                     }
                     question?.sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
-                        add(Triple(sid, ApprovalKind.QUESTION, question.id))
+                        add(ApprovalEntry(sid, ApprovalKind.QUESTION, question.id))
                     }
                     plans.forEach { plan ->
                         plan.sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
-                            add(Triple(sid, ApprovalKind.PLAN, plan.id))
+                            add(ApprovalEntry(sid, ApprovalKind.PLAN, plan.id))
                         }
                     }
                 }
             }.distinctUntilChanged().collect { entries ->
-                val pending = entries.mapNotNull { (sid, kind, requestId) ->
-                    val session = sessionUseCase.getSessionById(sid) ?: return@mapNotNull null
-                    val labelRes = when (kind) {
+                val pending = entries.mapNotNull { entry ->
+                    val session = sessionUseCase.getSessionById(entry.sessionId)
+                        ?: return@mapNotNull null
+                    val labelRes = when (entry.kind) {
                         ApprovalKind.PERMISSION -> R.string.notification_approval_label_permission
                         ApprovalKind.QUESTION -> R.string.notification_approval_label_question
                         ApprovalKind.PLAN -> R.string.notification_approval_label_plan
                     }
                     AgentApprovalNotificationManager.PendingApproval(
-                        sessionId = sid,
+                        sessionId = entry.sessionId,
                         sessionTitle = session.title.ifBlank { context.getString(R.string.chat_default_session_title) },
                         label = context.getString(labelRes),
-                        kind = kind,
-                        requestId = requestId
+                        kind = entry.kind,
+                        requestId = entry.requestId,
+                        summary = entry.summary,
+                        details = entry.details,
+                        requiresInAppConfirmation = entry.requiresInAppConfirmation
                     )
                 }
                 agentApprovalNotificationManager.update(pending)
@@ -170,7 +197,16 @@ class RunNotifier @Inject constructor(
                 fresh.forEach { item ->
                     scope.launch {
                         runCatching {
-                            agentPushNotifier.notifyApprovalRequired(item.sessionTitle, item.label)
+                            // 外部推送（webhook/邮件）只带标签不带详情；强确认明示须回 App。
+                            agentPushNotifier.notifyApprovalRequired(
+                                item.sessionTitle,
+                                if (item.requiresInAppConfirmation) {
+                                    item.label + " · " +
+                                        context.getString(R.string.notification_approval_in_app_only)
+                                } else {
+                                    item.label
+                                }
+                            )
                         }.onFailure { FileLogger.w(TAG, "发送审批消息推送失败", it) }
                     }
                 }

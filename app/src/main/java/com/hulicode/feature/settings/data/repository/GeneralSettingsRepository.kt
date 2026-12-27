@@ -127,6 +127,10 @@ class GeneralSettingsRepository @Inject constructor(
 
         /** goal 自主循环 token 预算默认 500k（按输入+输出累计）。 */
         const val DEFAULT_GOAL_MAX_TOKENS = 500_000
+
+        /** goal 预算硬上限：此前只有下限，AI 经 appControl 可写 Int.MAX 变相取消预算。 */
+        const val MAX_GOAL_MAX_TURNS = 1_000
+        const val MAX_GOAL_MAX_TOKENS = 100_000_000
     }
 
     /** 拉取模型后自动对齐本地列表的开关流；未设置时回退到 true（默认开启）。 */
@@ -519,11 +523,11 @@ class GeneralSettingsRepository @Inject constructor(
 
     /** goal 自主循环最大续跑轮数；默认 50，下限 1。 */
     val goalMaxTurnsFlow: Flow<Int> = context.generalDataStore.data.map {
-        (it[GOAL_MAX_TURNS_KEY] ?: DEFAULT_GOAL_MAX_TURNS).coerceAtLeast(1)
+        (it[GOAL_MAX_TURNS_KEY] ?: DEFAULT_GOAL_MAX_TURNS).coerceIn(1, MAX_GOAL_MAX_TURNS)
     }
 
     suspend fun setGoalMaxTurns(turns: Int) {
-        context.generalDataStore.edit { it[GOAL_MAX_TURNS_KEY] = turns.coerceAtLeast(1) }
+        context.generalDataStore.edit { it[GOAL_MAX_TURNS_KEY] = turns.coerceIn(1, MAX_GOAL_MAX_TURNS) }
     }
 
     /** 启动 goal 循环前读取一次轮次上限。 */
@@ -546,11 +550,11 @@ class GeneralSettingsRepository @Inject constructor(
 
     /** goal 自主循环 token 预算（输入+输出累计）；默认 500000，下限 1000。 */
     val goalMaxTokensFlow: Flow<Int> = context.generalDataStore.data.map {
-        (it[GOAL_MAX_TOKENS_KEY] ?: DEFAULT_GOAL_MAX_TOKENS).coerceAtLeast(1000)
+        (it[GOAL_MAX_TOKENS_KEY] ?: DEFAULT_GOAL_MAX_TOKENS).coerceIn(1000, MAX_GOAL_MAX_TOKENS)
     }
 
     suspend fun setGoalMaxTokens(tokens: Int) {
-        context.generalDataStore.edit { it[GOAL_MAX_TOKENS_KEY] = tokens.coerceAtLeast(1000) }
+        context.generalDataStore.edit { it[GOAL_MAX_TOKENS_KEY] = tokens.coerceIn(1000, MAX_GOAL_MAX_TOKENS) }
     }
 
     /** 单轮最大 LLM 迭代次数；默认 300，范围 10..2000（调大也有绝对上限）。 */

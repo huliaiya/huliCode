@@ -8,8 +8,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-private val TOOL_KEYS = setOf("id", "title", "description", "inputSchema", "handler")
-private val WORKSPACE_TOOL_KEYS = setOf("id", "title", "description", "icon", "category", "pageFile")
 private const val MAX_WORKSPACE_TOOL_ICON = 32
 private const val MAX_WORKSPACE_TOOL_CATEGORY = 32
 

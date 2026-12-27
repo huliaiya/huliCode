@@ -211,6 +211,7 @@ class BackupViewModel @Inject constructor(
             .putBoolean(KEY_APP_SETTINGS, options.appSettings)
             .putBoolean(KEY_WORKSPACE_FILES, options.workspaceFiles)
             .putBoolean(KEY_SKILLS, options.skills)
+            .putBoolean(KEY_MEMORY, options.memory)
             .putBoolean(KEY_PROMPTS, options.prompts)
             .putBoolean(KEY_PLUGINS, options.plugins)
             .putBoolean(KEY_MODEL_PARAMETERS, options.modelParameters)
@@ -228,6 +229,7 @@ class BackupViewModel @Inject constructor(
         appSettings = prefs.getBoolean(KEY_APP_SETTINGS, true),
         workspaceFiles = prefs.getBoolean(KEY_WORKSPACE_FILES, false),
         skills = prefs.getBoolean(KEY_SKILLS, true),
+        memory = prefs.getBoolean(KEY_MEMORY, true),
         prompts = prefs.getBoolean(KEY_PROMPTS, true),
         plugins = prefs.getBoolean(KEY_PLUGINS, true),
         modelParameters = prefs.getBoolean(KEY_MODEL_PARAMETERS, true),
@@ -992,6 +994,7 @@ class BackupViewModel @Inject constructor(
         private const val KEY_APP_SETTINGS = "app_settings"
         private const val KEY_WORKSPACE_FILES = "workspace_files"
         private const val KEY_SKILLS = "skills"
+        private const val KEY_MEMORY = "memory"
         private const val KEY_PROMPTS = "prompts"
         private const val KEY_PLUGINS = "plugins"
         private const val KEY_MODEL_PARAMETERS = "model_parameters"

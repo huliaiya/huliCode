@@ -10,6 +10,7 @@ import com.hulicode.feature.agent.data.local.dao.ChatSessionDao
 import com.hulicode.feature.agent.data.local.dao.TodoItemDao
 import com.hulicode.feature.agent.data.local.database.AgentDatabase
 import com.hulicode.feature.agent.domain.mcp.McpConfigRepository
+import com.hulicode.feature.agent.domain.memory.MemoryRepository
 import com.hulicode.feature.agent.domain.mcp.McpManager
 import com.hulicode.feature.agent.domain.permission.PermissionRulesRepository
 import com.hulicode.feature.agent.domain.skill.SkillConfigRepository
@@ -113,7 +114,8 @@ class BackupManagerImpl @Inject constructor(
     internal val credentialRepository: CredentialRepository,
     internal val genericCredentialRepository: GenericCredentialRepository,
     internal val credentialInjectionRevoker: CredentialInjectionRevoker =
-        NoopCredentialInjectionRevoker
+        NoopCredentialInjectionRevoker,
+    internal val memoryRepository: MemoryRepository? = null
 ) : BackupManager {
 
     internal val json = Json {
@@ -241,6 +243,7 @@ class BackupManagerImpl @Inject constructor(
             appSettings = false,
             workspaceFiles = false,
             skills = false,
+            memory = false,
             prompts = false,
             plugins = false,
             modelParameters = false
@@ -248,6 +251,7 @@ class BackupManagerImpl @Inject constructor(
 
         const val FILE_METADATA = "metadata.json"
         const val SKILLS_DIR = "skills"
+        const val MEMORY_DIR = "memory"
         const val AGENTS_DIR = "agents"
         const val PROMPTS_CUSTOM_DIR = "prompts.custom"
         const val FILE_SESSIONS = "chatSessions.jsonl"

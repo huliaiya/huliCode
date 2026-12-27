@@ -2330,7 +2330,18 @@ class ImBridgeManager @Inject constructor(
                 val mode = config.replyMode
                 lines += listOf("", "回复模式：QQ=${mode.qq.name.lowercase()}，微信=${mode.weixin.name.lowercase()}")
                 toolPermissionManager.pendingForSession(binding.sessionId)?.let {
-                    lines += listOf("", "待审批工具：${it.toolName} — ${redactBridgeText(it.summary)}（回复 /allow 或 /deny）")
+                    lines += listOf(
+                        "",
+                        "待审批工具：${it.toolName} — ${redactBridgeText(it.summary)}" +
+                            if (it.requiresInAppConfirmation) {
+                                "（敏感变更，须在 App 内查看详情确认；可回复 /deny 拒绝）"
+                            } else {
+                                "（回复 /allow 或 /deny）"
+                            }
+                    )
+                    if (it.details.isNotBlank()) {
+                        lines += redactBridgeText(it.details).take(1200)
+                    }
                 }
                 sendPlain(account, message, lines.joinToString("\n"))
                 return true
@@ -2386,7 +2397,15 @@ class ImBridgeManager @Inject constructor(
                     return true
                 }
                 val allow = name == "/allow"
-                toolPermissionManager.resolve(pending.id, if (allow) PermissionChoice.ONCE else PermissionChoice.REJECT)
+                // 强确认详情在桥接里看不全：/allow 不得放行，只能回 App 确认（/deny 不受限）。
+                if (allow && pending.requiresInAppConfirmation) {
+                    sendPlain(
+                        account, message,
+                        "这是敏感变更，详情须在 App 内查看后确认，桥接不能批准：${redactBridgeText(pending.summary)}"
+                    )
+                    return true
+                }
+                toolPermissionManager.resolveFromExternalChannel(pending.id, if (allow) PermissionChoice.ONCE else PermissionChoice.REJECT)
                 sendPlain(account, message, "${if (allow) "已允许" else "已拒绝"}：${redactBridgeText(pending.summary)}")
                 return true
             }
@@ -2699,23 +2718,33 @@ class ImBridgeManager @Inject constructor(
         // 绝不能替用户批掉这类 ASK，否则只读工具可被用来读任意文件并回传。
         if (pending.toolName in config.autoAllowTools &&
             pending.toolName in BRIDGE_AUTO_ALLOW_CAP &&
+            !pending.requiresInAppConfirmation &&
             pending.rememberablePatterns.isNotEmpty() &&
             peer != null &&
             BridgeSenderPolicy.isOwner(peer.first, config.allowList, peer.second)
         ) {
-            toolPermissionManager.resolve(pending.id, PermissionChoice.ONCE)
+            toolPermissionManager.resolveFromExternalChannel(pending.id, PermissionChoice.ONCE)
             return
         }
         val key = "tool:${pending.id}"
         if (!notified.add(key)) return
-        val text = listOf(
-            "需要你确认一次工具调用：",
-            redactBridgeText(pending.summary),
-            "",
-            "工具：${pending.toolName}",
-            "回复 /allow 允许本次，/deny 拒绝。",
-            "超过 4 分钟未处理会自动交回 App 内确认。"
-        ).joinToString("\n")
+        val text = buildList {
+            add("需要你确认一次工具调用：")
+            add(redactBridgeText(pending.summary))
+            // 详情必须一并外发：此前只发摘要，桥接批准看不到改什么（盲批）。
+            if (pending.details.isNotBlank()) {
+                add("")
+                add(redactBridgeText(pending.details).take(1500))
+            }
+            add("")
+            add("工具：${pending.toolName}")
+            if (pending.requiresInAppConfirmation) {
+                add("⚠ 敏感变更：须在 App 内查看详情后确认，桥接回复 /allow 不会放行；可回复 /deny 拒绝。")
+            } else {
+                add("回复 /allow 允许本次，/deny 拒绝。")
+            }
+            add("超过 4 分钟未处理会自动交回 App 内确认。")
+        }.joinToString("\n")
         if (!sendToSessionPeer(pending.sessionId, text)) notified.remove(key)
     }
 

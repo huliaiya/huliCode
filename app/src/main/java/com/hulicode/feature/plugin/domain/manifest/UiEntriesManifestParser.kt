@@ -11,8 +11,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 
-private val UI_ENTRY_KEYS = setOf("id", "slot", "title", "page", "handler", "confirm", "icon", "when")
-private val UI_ENTRY_WHEN_KEYS = setOf("extensions", "filenames")
 
 internal class UiEntriesManifestParser(ctx: ManifestReaderContext) : ManifestSectionParser(ctx) {
     /** 缺省视为空列表；每项必须有局部 ID、标题、已知槽位，以及 page / handler 二者之一。 */

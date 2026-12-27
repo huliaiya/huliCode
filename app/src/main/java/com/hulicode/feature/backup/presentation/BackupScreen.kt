@@ -794,6 +794,16 @@ private fun LocalBackupTab(
             )
             SettingsDivider()
             SettingsRow(
+                title = stringResource(R.string.backup_data_memory),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.memory,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(memory = it)) }
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
                 title = stringResource(R.string.backup_data_prompts),
                 trailing = {
                     AppSwitch(
@@ -1124,6 +1134,7 @@ private fun RestorePreviewDialog(
         RestoreCategory.MCP_SERVERS to R.string.backup_data_mcp,
         RestoreCategory.PERMISSION_RULES to R.string.backup_data_permissions,
         RestoreCategory.SKILLS to R.string.backup_data_skills,
+        RestoreCategory.MEMORY to R.string.backup_data_memory,
         RestoreCategory.PROMPTS to R.string.backup_data_prompts,
         RestoreCategory.PLUGINS to R.string.backup_data_plugins,
         RestoreCategory.APP_SETTINGS to R.string.backup_data_app_settings,
@@ -1596,6 +1607,7 @@ private fun buildImportSummary(context: android.content.Context, stats: RestoreS
     if (stats.workspaceFiles > 0) appendLine(context.getString(R.string.backup_stat_workspace_files, stats.workspaceFiles))
     if (stats.modelParameters > 0) appendLine(context.getString(R.string.backup_stat_model_parameters, stats.modelParameters))
     if (stats.skills > 0) appendLine(context.getString(R.string.backup_stat_skills, stats.skills))
+    if (stats.memoryFiles > 0) appendLine(context.getString(R.string.backup_stat_memory, stats.memoryFiles))
     if (stats.promptFiles > 0) appendLine(context.getString(R.string.backup_stat_prompt_files, stats.promptFiles))
     if (stats.plugins > 0) appendLine(context.getString(R.string.backup_stat_plugins, stats.plugins))
     if (stats.appSettingsRestored > 0) appendLine(context.getString(R.string.backup_stat_app_settings, stats.appSettingsRestored))

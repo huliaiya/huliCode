@@ -362,6 +362,31 @@ class GroupChatRepository @Inject constructor(
             normalized
         }
 
+    /**
+     * 提供商被删除时清掉群聊侧全部引用（默认模型 + 各智能体绑定模型），
+     * 在同一把锁内一次落盘；返回被清理的智能体数量。
+     * 此前只清默认模型，智能体仍指向已删提供商、运行时才失败。
+     */
+    suspend fun clearProviderReferences(providerId: String): Int = ensureLoadedAndLock {
+        val current = _snapshot.value
+        val affectedAgents = current.agents.count { it.providerId == providerId }
+        val settingsHit = current.settings.defaultProviderId == providerId
+        if (affectedAgents == 0 && !settingsHit) return@ensureLoadedAndLock 0
+        val next = current.copy(
+            agents = current.agents.map { agent ->
+                if (agent.providerId == providerId) agent.copy(providerId = null, model = null) else agent
+            },
+            settings = if (settingsHit) {
+                current.settings.copy(defaultProviderId = null, defaultModel = null)
+            } else {
+                current.settings
+            }
+        )
+        _snapshot.value = next
+        persistLocked(next)
+        affectedAgents
+    }
+
     suspend fun saveUserProfile(input: GroupChatUserProfile): GroupChatUserProfile = ensureLoadedAndLock {
         val profile = input.copy(
             name = input.name.trim().take(40),

@@ -60,7 +60,12 @@ class AgentApprovalNotificationManager @Inject constructor(
         val sessionTitle: String,
         val label: String,
         val kind: ApprovalKind,
-        val requestId: String?
+        val requestId: String?,
+        /** 审批摘要/详情（已脱敏）：通知正文必须带上，否则通知栏按钮是盲批。 */
+        val summary: String = "",
+        val details: String = "",
+        /** 强确认：不挂「允许」按钮，只能点开 App 看详情后批准（拒绝仍可）。 */
+        val requiresInAppConfirmation: Boolean = false
     ) {
         /** 提醒去重键：同一请求重复渲染只提醒一次，新请求必提醒。 */
         val alertKey: String get() = "$sessionId:$kind:${requestId.orEmpty()}"
@@ -68,6 +73,7 @@ class AgentApprovalNotificationManager @Inject constructor(
 
     companion object {
         const val NOTIFICATION_ID = 1003
+        private const val MAX_NOTIFICATION_DETAIL_CHARS = 1200
         private const val TAG = "ApprovalNotification"
         private const val CHANNEL_ID = "agent_approval"
     }
@@ -179,7 +185,18 @@ class AgentApprovalNotificationManager @Inject constructor(
         } else {
             context.getString(R.string.notification_approval_multi_title, pending.size)
         }
-        val body = pending.joinToString("\n") { "${it.sessionTitle} · ${it.label}" }
+        val body = pending.joinToString("\n\n") { item ->
+            buildString {
+                append(item.sessionTitle).append(" · ").append(item.label)
+                if (item.summary.isNotBlank()) append("\n").append(item.summary)
+                if (item.details.isNotBlank()) {
+                    append("\n").append(item.details.take(MAX_NOTIFICATION_DETAIL_CHARS))
+                }
+                if (item.requiresInAppConfirmation) {
+                    append("\n").append(context.getString(R.string.notification_approval_in_app_only))
+                }
+            }
+        }
         val currentKeys = pending.map { it.alertKey }.toSet()
         val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_info_details)
@@ -210,7 +227,10 @@ class AgentApprovalNotificationManager @Inject constructor(
             when (single.kind) {
                 ApprovalKind.PERMISSION -> {
                     builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.REJECT.name, requestId, 11))
-                    builder.addAction(0, context.getString(R.string.notification_approval_action_allow), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.ONCE.name, requestId, 12))
+                    // 强确认详情在通知栏看不全：不挂允许按钮，防盲批；点通知进 App 确认。
+                    if (!single.requiresInAppConfirmation) {
+                        builder.addAction(0, context.getString(R.string.notification_approval_action_allow), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.ONCE.name, requestId, 12))
+                    }
                 }
                 ApprovalKind.PLAN -> {
                     builder.addAction(0, context.getString(R.string.notification_approval_action_approve_plan), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.APPROVE.name, requestId, 13))
