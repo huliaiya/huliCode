@@ -35,10 +35,29 @@ internal fun clampFloatingPosition(
 internal fun floatingWindowExpandedWidthDp(settings: FloatingWindowSettings): Int =
     if (settings.showText) settings.sizeDp + 132 else settings.sizeDp
 
-/** 贴边收起后的小条宽度（dp）。 */
-internal const val FLOATING_WINDOW_DOCKED_WIDTH_DP = 22
+/**
+ * 贴边收起后的宽度（dp）：与图标同宽，完整显示小狐狸，
+ * 不做半隐藏、不被屏幕裁掉一半。
+ */
+internal fun floatingWindowDockedWidthDp(settings: FloatingWindowSettings): Int =
+    settings.sizeDp
 
-/** 拖动结束位置是否贴近左右边缘；返回 true 表示贴右边缘，false 贴左，null 不贴边。 */
+/**
+ * 贴边状态的窗口 x：整窗完整落在屏内贴住左右边缘（可留小内边距），
+ * 保证 x >= 0 且 x + 宽度 <= 屏幕宽度，狐狸图标不被裁切。
+ */
+internal fun floatingWindowDockedX(
+    dockRight: Boolean,
+    dockedWidthPx: Int,
+    screenWidth: Int,
+    edgeInsetPx: Int = 0
+): Int {
+    val maxX = (screenWidth - dockedWidthPx).coerceAtLeast(0)
+    val inset = edgeInsetPx.coerceIn(0, maxX)
+    return if (dockRight) maxX - inset else inset
+}
+
+/** 拖动结束位置是否贴近或越过左右边缘；返回 true 表示贴右边缘，false 贴左，null 不贴边。 */
 internal fun floatingWindowDockSide(
     x: Int,
     viewWidth: Int,

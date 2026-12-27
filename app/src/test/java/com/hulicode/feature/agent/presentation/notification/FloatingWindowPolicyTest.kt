@@ -48,6 +48,33 @@ class FloatingWindowPolicyTest {
         assertEquals(false, floatingWindowDockSide(10, 500, 1080, 72))
         assertEquals(true, floatingWindowDockSide(560, 500, 1080, 72))
         assertEquals(null, floatingWindowDockSide(300, 500, 1080, 72))
+        // 一直拖过边缘也吸附到对应一侧。
+        assertEquals(false, floatingWindowDockSide(-400, 500, 1080, 72))
+        assertEquals(true, floatingWindowDockSide(900, 500, 1080, 72))
+    }
+
+    @Test
+    fun dockedFoxFullyVisibleOnScreen() {
+        // 贴边宽度与图标同宽，完整显示小狐狸。
+        assertEquals(56, floatingWindowDockedWidthDp(FloatingWindowSettings(sizeDp = 56)))
+        assertEquals(80, floatingWindowDockedWidthDp(FloatingWindowSettings(sizeDp = 80)))
+        val dockedWidthPx = 168
+        val leftX = floatingWindowDockedX(dockRight = false, dockedWidthPx, screenWidth = 1080)
+        val rightX = floatingWindowDockedX(dockRight = true, dockedWidthPx, screenWidth = 1080)
+        assertEquals(0, leftX)
+        assertEquals(1080 - dockedWidthPx, rightX)
+        // 两侧整窗都在屏内，不被裁掉一半。
+        assertTrue(leftX >= 0 && leftX + dockedWidthPx <= 1080)
+        assertTrue(rightX >= 0 && rightX + dockedWidthPx <= 1080)
+        // 拖动钳制（margin=0）拖过边缘也只贴到边缘，不越界。
+        assertEquals(
+            0 to 200,
+            clampFloatingPosition(-500, 200, 500, 168, 1080, 2400, 0)
+        )
+        assertEquals(
+            580 to 200,
+            clampFloatingPosition(5000, 200, 500, 168, 1080, 2400, 0)
+        )
     }
 
     @Test

@@ -192,7 +192,7 @@
     <string name="settings_floating_window_only_background">Only in background</string>
     <string name="settings_floating_window_only_background_desc">Show only after leaving the app; hides automatically when you return</string>
     <string name="settings_floating_window_edge_dock">Edge dock</string>
-    <string name="settings_floating_window_edge_dock_desc">Drag to the left or right screen edge to collapse into a small strip; tap to expand, tap again to open the chat</string>
+    <string name="settings_floating_window_edge_dock_desc">Drag all the way to the left or right screen edge to dock with the full fox visible; tap to pop out and expand, tap again to open the chat</string>
     <string name="settings_floating_window_show_text">Show text</string>
     <string name="settings_floating_window_show_text_desc">Show status and chat name; when off, only the fox icon is shown</string>
     <string name="settings_floating_window_show_status_dot">Show status dot</string>

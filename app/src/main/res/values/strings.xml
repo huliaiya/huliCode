@@ -192,7 +192,7 @@
     <string name="settings_floating_window_only_background">仅后台显示</string>
     <string name="settings_floating_window_only_background_desc">开启后只在退到后台时显示悬浮窗，回到应用内自动收起</string>
     <string name="settings_floating_window_edge_dock">贴边收起</string>
-    <string name="settings_floating_window_edge_dock_desc">拖到屏幕左右边缘后收成小条半隐藏，点击展开，再点跳回会话</string>
+    <string name="settings_floating_window_edge_dock_desc">一直拖到屏幕左右边缘会自动贴边，完整显示小狐狸，点击弹出展开，再点跳回会话</string>
     <string name="settings_floating_window_show_text">显示文案</string>
     <string name="settings_floating_window_show_text_desc">显示状态与会话名；关闭后只显示小狐狸图标</string>
     <string name="settings_floating_window_show_status_dot">显示状态点</string>

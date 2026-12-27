@@ -24,7 +24,7 @@ data class FloatingWindowSettings(
     val sizeDp: Int = DEFAULT_SIZE_DP,
     val opacityPercent: Int = DEFAULT_OPACITY_PERCENT,
     val onlyInBackground: Boolean = true,
-    /** 贴边收起：拖到屏幕左右边缘后收成小条，点击展开。 */
+    /** 贴边收起：拖到屏幕左右边缘后完整小狐狸贴边，点击弹出展开。 */
     val edgeDockEnabled: Boolean = false,
     /** 是否显示状态与会话文案；关闭后只显示小狐狸图标。 */
     val showText: Boolean = true,

@@ -127,7 +127,7 @@ class AgentFloatingWindowManager @Inject constructor(
         val sizePx = (s.sizeDp * density).toInt()
         val expandedWidthPx = (floatingWindowExpandedWidthDp(s) * density).toInt()
         val widthPx = if (collapsed) {
-            (FLOATING_WINDOW_DOCKED_WIDTH_DP * density).toInt()
+            (floatingWindowDockedWidthDp(s) * density).toInt()
         } else expandedWidthPx
         val heightPx = sizePx
         val margin = (12 * density).toInt()
@@ -145,7 +145,8 @@ class AgentFloatingWindowManager @Inject constructor(
         expandedX = clampedX
         expandedY = clampedY
         val x = if (collapsed) {
-            if (dockRight) metrics.widthPixels - widthPx else 0
+            // 贴边整窗完整在屏内，完整显示小狐狸，不负偏移裁切。
+            floatingWindowDockedX(dockRight, widthPx, metrics.widthPixels)
         } else expandedX
         val y = expandedY
         val existing = view
@@ -233,9 +234,10 @@ class AgentFloatingWindowManager @Inject constructor(
                     x = x,
                     viewWidth = lp.width,
                     screenWidth = metrics.widthPixels,
-                    edgeThresholdPx = (36 * metrics.density).toInt()
+                    edgeThresholdPx = (48 * metrics.density).toInt()
                 )
                 if (side != null) {
+                    // 一直拖到屏幕边缘松手就立即自动贴边（完整小狐狸），不等定时收起。
                     dockRight = side
                     expandedX = if (side) {
                         metrics.widthPixels - lp.width - (12 * metrics.density).toInt()
@@ -243,20 +245,31 @@ class AgentFloatingWindowManager @Inject constructor(
                         (12 * metrics.density).toInt()
                     }
                     scope.launch { preferences.saveFloatingWindowPosition(expandedX, expandedY) }
+                    collapseJob?.cancel()
+                    collapsed = true
                     render(settings, content.value, foreground.value)
-                    scheduleCollapse(settings)
                 }
             }
         }
     }
 
-    /** 贴边模式下展开几秒后自动收成小条。 */
+    /** 贴边模式下展开几秒后自动收成完整小狐狸贴在最近一侧边缘。 */
     private fun scheduleCollapse(s: FloatingWindowSettings) {
         collapseJob?.cancel()
         if (!s.edgeDockEnabled || collapsed) return
         collapseJob = scope.launch {
             delay(3000)
             if (settings.edgeDockEnabled && content.value != null) {
+                val metrics = context.resources.displayMetrics
+                val expandedWidthPx =
+                    (floatingWindowExpandedWidthDp(settings) * metrics.density).toInt()
+                dockRight = expandedX + expandedWidthPx / 2 >= metrics.widthPixels / 2
+                expandedX = if (dockRight) {
+                    metrics.widthPixels - expandedWidthPx - (12 * metrics.density).toInt()
+                } else {
+                    (12 * metrics.density).toInt()
+                }
+                scope.launch { preferences.saveFloatingWindowPosition(expandedX, expandedY) }
                 collapsed = true
                 render(settings, content.value, foreground.value)
             }
@@ -333,21 +346,32 @@ internal class FoxFloatingView(context: Context) : View(context) {
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downX; val dy = event.rawY - downY
-                    if (abs(dx) > 8 || abs(dy) > 8) {
-                        if (!moved) {
-                            moved = true
-                            onDragStart?.invoke()
-                            startX = lp.x
-                            startY = lp.y
-                            downX = event.rawX
-                            downY = event.rawY
-                        }
-                    }
-                    if (moved) {
-                        lp.x = startX + dx.toInt()
-                        lp.y = startY + dy.toInt()
+                    if (!moved && (abs(dx) > 8 || abs(dy) > 8)) {
+                        moved = true
+                        onDragStart?.invoke()
+                        startX = lp.x
+                        startY = lp.y
+                        downX = event.rawX
+                        downY = event.rawY
+                    } else if (moved) {
+                        // 拖动全程钳制在屏内：一直往边缘拖只会贴到边缘，
+                        // 窗口不越界、小狐狸不被屏幕裁掉；松手后按边缘吸附贴边。
+                        val metrics = resources.displayMetrics
+                        val (clampedX, clampedY) = clampFloatingPosition(
+                            x = startX + dx.toInt(), y = startY + dy.toInt(),
+                            viewWidth = lp.width, viewHeight = lp.height,
+                            screenWidth = metrics.widthPixels,
+                            screenHeight = metrics.heightPixels,
+                            margin = 0
+                        )
+                        lp.x = clampedX
+                        lp.y = clampedY
                         runCatching { wm.updateViewLayout(this, lp) }
                     }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (moved) onDragEnd?.invoke(lp.x, lp.y)
                     true
                 }
                 MotionEvent.ACTION_UP -> {
@@ -370,16 +394,8 @@ internal class FoxFloatingView(context: Context) : View(context) {
         canvas.drawRoundRect(RectF(0f, 0f, w, h), h / 2, h / 2, bg)
         foxBitmap?.let { bitmap ->
             val inset = h * 0.03f
-            val foxRect = if (collapsed) {
-                // 贴边小条只露出小狐狸一侧，形成半隐藏效果。
-                if (dockRight) {
-                    RectF(-h * 0.58f, inset, h * 0.42f, h - inset)
-                } else {
-                    RectF(w - h * 0.42f, inset, w + h * 0.58f, h - inset)
-                }
-            } else {
-                RectF(inset, inset, h - inset, h - inset)
-            }
+            // 贴边与展开都完整绘制小狐狸，不负偏移、不半隐藏。
+            val foxRect = RectF(inset, inset, h - inset, h - inset)
             canvas.drawBitmap(bitmap, null, foxRect, foxPaint)
         }
         if (showStatusDot) {
@@ -391,11 +407,7 @@ internal class FoxFloatingView(context: Context) : View(context) {
                 FloatingStatusKind.ERROR -> Color.rgb(248, 113, 113)
             }
             val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dotColor }
-            if (collapsed) {
-                canvas.drawCircle(w / 2, h * 0.18f, h * 0.08f, dot)
-            } else {
-                canvas.drawCircle(h * 0.82f, h * 0.22f, h * 0.09f, dot)
-            }
+            canvas.drawCircle(h * 0.82f, h * 0.22f, h * 0.09f, dot)
         }
         if (!collapsed && showText) {
             val textX = h + 4 * density
