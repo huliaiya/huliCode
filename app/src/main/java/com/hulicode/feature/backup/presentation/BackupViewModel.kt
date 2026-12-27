@@ -495,7 +495,7 @@ class BackupViewModel @Inject constructor(
                     }
                 }
                 updateProgress(60)
-                val name = "hulicode-backup-${fileTimestamp()}.tar.gz"
+                val name = "hulicode-backup-${fileTimestamp()}-${java.util.UUID.randomUUID().toString().take(8)}.tar.gz"
                 val result = withContext(Dispatchers.IO) {
                     runCatching { targetRepository.storageFor(target).upload(name, file).getOrThrow() }
                 }
@@ -513,7 +513,7 @@ class BackupViewModel @Inject constructor(
                 _backupProgress.value = null
                 pw?.fill('\u0000')
                 val file = temp
-                if (file != null) withContext(Dispatchers.IO + NonCancellable) { file.delete() }
+                if (file != null) withContext(Dispatchers.IO + NonCancellable) { runCatching { java.io.RandomAccessFile(file, "rw").use { it.setLength(0) } }; file.delete() }
             }
         }
     }

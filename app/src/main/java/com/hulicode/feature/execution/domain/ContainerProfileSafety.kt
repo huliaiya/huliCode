@@ -33,14 +33,23 @@ object ContainerProfileSafety {
     private val ENV_KEY_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 
     /** 会影响宿主 proot 进程本身的 env 前缀：LD_PRELOAD 等可把公共目录里的 .so 载入 App 进程。 */
-    private val FORBIDDEN_ENV_PREFIXES = listOf("LD_", "DYLD_", "PROOT_", "GLIBC_", "MALLOC_")
+    private val FORBIDDEN_ENV_PREFIXES = listOf("LD_", "DYLD_", "PROOT_", "GLIBC_", "MALLOC_", "GIT_CONFIG_")
 
     /**
      * 不得由 profile / MCP 等外部配置覆写的宿主 env 键：PATH/HOME 决定 proot 与
      * 容器内命令的解析与家目录，SHELL/USER/LOGNAME/TMPDIR 同理只由宿主设定。
      * 大小写不敏感比较（env 键在部分工具链里会被归一化）。
      */
-    private val FORBIDDEN_ENV_KEYS = setOf("PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR")
+    private val FORBIDDEN_ENV_KEYS = setOf(
+        "PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR",
+        // 工具链启动注入：改 credential.helper、ssh 命令或解释器启动代码，
+        // 会污染后续所有 git/node/python/java/shell 调用语义。
+        "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM", "GIT_DIR", "GIT_WORK_TREE",
+        "NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME",
+        "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS",
+        "BASH_ENV", "ENV", "ZDOTDIR", "RUBYOPT", "PERL5OPT", "PERL5LIB"
+    )
 
     /** 该 env 键是否被黑名单拦截（供 MCP 等入口在保存/连接前提示被丢弃的键）。 */
     fun isForbiddenEnvKey(key: String): Boolean {

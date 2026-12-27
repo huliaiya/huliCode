@@ -41,6 +41,7 @@ class OnboardingRepository @Inject constructor(
 ) {
     private companion object {
         val ONBOARDING_STATUS_KEY = stringPreferencesKey("onboarding_status")
+        val ONBOARDING_STEP_KEY = stringPreferencesKey("onboarding_step")
     }
 
     /** 当前引导状态；首次安装（从未写过）时为 null，由调用方当作 IN_PROGRESS 处理。 */
@@ -52,6 +53,20 @@ class OnboardingRepository @Inject constructor(
 
     suspend fun markStatus(status: OnboardingStatus) {
         context.onboardingDataStore.edit { it[ONBOARDING_STATUS_KEY] = status.persisted }
+    }
+
+    // 当前步骤名（OnboardingStep.name）；进程被杀重启后回到该步而非第一步。
+    val stepFlow: Flow<String?> =
+        context.onboardingDataStore.data.map { it[ONBOARDING_STEP_KEY] }
+
+    suspend fun step(): String? = stepFlow.first()
+
+    // 状态与步骤同一次 edit 原子落盘。
+    suspend fun markProgress(status: OnboardingStatus, stepName: String) {
+        context.onboardingDataStore.edit {
+            it[ONBOARDING_STATUS_KEY] = status.persisted
+            it[ONBOARDING_STEP_KEY] = stepName
+        }
     }
 
     /** 完成引导；收到真实完成事件后调用，只在状态未完成时写一次。 */
@@ -68,7 +83,10 @@ class OnboardingRepository @Inject constructor(
 
     /** 重置为进行中（设置页「重新运行引导」用）。 */
     suspend fun resetToInProgress() {
-        val current = status()
-        if (current != OnboardingStatus.IN_PROGRESS) markStatus(OnboardingStatus.IN_PROGRESS)
+        // 重新运行引导从第一步开始，清掉上次的步骤进度。
+        context.onboardingDataStore.edit {
+            it[ONBOARDING_STATUS_KEY] = OnboardingStatus.IN_PROGRESS.persisted
+            it.remove(ONBOARDING_STEP_KEY)
+        }
     }
 }

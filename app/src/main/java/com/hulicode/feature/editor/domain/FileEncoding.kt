@@ -21,7 +21,10 @@ enum class FileEncoding(val charset: Charset, val bom: ByteArray?) {
     UTF_8(Charsets.UTF_8, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())),
     UTF_16_LE(Charsets.UTF_16LE, byteArrayOf(0xFF.toByte(), 0xFE.toByte())),
     UTF_16_BE(Charsets.UTF_16BE, byteArrayOf(0xFE.toByte(), 0xFF.toByte())),
-    GBK(Charset.forName("GBK"), null);
+    GBK(Charset.forName("GBK"), null),
+    // GBK 严格解码也失败时的无损兜底：ISO-8859-1 字节与字符一一对应，
+    // 打开再保存不会把原字节写成替换字符（Latin-1 等单字节编码可完整往返）。
+    LATIN_1(Charset.forName("ISO-8859-1"), null);
 
     /** 展示名，供状态栏等 UI 显示。 */
     val displayName: String
@@ -30,6 +33,7 @@ enum class FileEncoding(val charset: Charset, val bom: ByteArray?) {
             UTF_16_LE -> "UTF-16 LE"
             UTF_16_BE -> "UTF-16 BE"
             GBK -> "GBK"
+            LATIN_1 -> "ISO-8859-1"
         }
 
     companion object {
@@ -54,16 +58,50 @@ enum class FileEncoding(val charset: Charset, val bom: ByteArray?) {
             return null
         }
 
-        /** 无 BOM 时：严格 UTF-8 成功即 UTF-8，否则 GBK。 */
+        // 无 BOM 时：先认 UTF-16 的 NUL 分布特征，再严格 UTF-8，再严格 GBK，
+        // 都失败才落到无损的 ISO-8859-1，绝不有损解码后写回替换字符。
         private fun detectBomless(bytes: ByteArray): FileEncoding {
-            val decoder = Charsets.UTF_8.newDecoder()
+            utf16WithoutBom(bytes)?.let { return it }
+            if (decodesStrictly(bytes, Charsets.UTF_8)) return UTF_8
+            if (decodesStrictly(bytes, GBK.charset)) return GBK
+            return LATIN_1
+        }
+
+        private fun decodesStrictly(bytes: ByteArray, charset: Charset): Boolean {
+            val decoder = charset.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
             return try {
                 decoder.decode(ByteBuffer.wrap(bytes))
-                UTF_8
+                true
             } catch (e: CharacterCodingException) {
-                GBK
+                false
+            }
+        }
+
+        // 无 BOM 的 UTF-16：ASCII 占比高时一半字节是 NUL 且集中在奇数位（LE）
+        // 或偶数位（BE）。供编辑器二进制嗅探放行这类文本。
+        fun looksLikeUtf16WithoutBom(bytes: ByteArray): Boolean = utf16WithoutBom(bytes) != null
+
+        private fun utf16WithoutBom(bytes: ByteArray): FileEncoding? {
+            val limit = minOf(bytes.size, 8000)
+            if (limit < 4) return null
+            var nulEven = 0
+            var nulOdd = 0
+            var pairs = 0
+            var i = 0
+            while (i + 1 < limit) {
+                if (bytes[i].toInt() == 0) nulEven++
+                if (bytes[i + 1].toInt() == 0) nulOdd++
+                pairs++
+                i += 2
+            }
+            if (pairs == 0) return null
+            // 一侧 NUL 占比过半、另一侧近乎没有，才判定为 UTF-16，避免误认二进制。
+            return when {
+                nulOdd * 2 > pairs && nulEven * 20 < pairs -> UTF_16_LE
+                nulEven * 2 > pairs && nulOdd * 20 < pairs -> UTF_16_BE
+                else -> null
             }
         }
     }

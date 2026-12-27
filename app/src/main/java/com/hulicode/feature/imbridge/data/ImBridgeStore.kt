@@ -39,7 +39,7 @@ class ImBridgeStore @Inject constructor(
 
     suspend fun saveConfig(config: BridgeConfig): BridgeConfig = locked {
         val clean = config.sanitized()
-        prefs.edit().putString(KEY_CONFIG, json.encodeToString(clean)).apply()
+        prefs.edit().putString(KEY_CONFIG, json.encodeToString(clean)).commit()
         clean
     }
 
@@ -48,7 +48,7 @@ class ImBridgeStore @Inject constructor(
             ?.let { runCatching { json.decodeFromString<BridgeConfig>(it) }.getOrNull() }
             ?.sanitized() ?: BridgeConfig()
         val next = transform(current).sanitized()
-        prefs.edit().putString(KEY_CONFIG, json.encodeToString(next)).apply()
+        prefs.edit().putString(KEY_CONFIG, json.encodeToString(next)).commit()
         next
     }
 
@@ -63,7 +63,7 @@ class ImBridgeStore @Inject constructor(
                 ?.let { runCatching { json.decodeFromString<Map<String, PeerBinding>>(it) }.getOrNull() }
                 ?.toMutableMap() ?: mutableMapOf()
             current[binding.peerId] = binding
-            prefs.edit().putString(KEY_BINDINGS, json.encodeToString(current.toMap())).apply()
+            prefs.edit().putString(KEY_BINDINGS, json.encodeToString(current.toMap())).commit()
         }
     }
 
@@ -73,7 +73,7 @@ class ImBridgeStore @Inject constructor(
                 ?.let { runCatching { json.decodeFromString<Map<String, PeerBinding>>(it) }.getOrNull() }
                 ?.toMutableMap() ?: return@locked
             if (current.remove(peerId) != null) {
-                prefs.edit().putString(KEY_BINDINGS, json.encodeToString(current.toMap())).apply()
+                prefs.edit().putString(KEY_BINDINGS, json.encodeToString(current.toMap())).commit()
             }
         }
     }
@@ -88,7 +88,7 @@ class ImBridgeStore @Inject constructor(
                 com.hulicode.feature.imbridge.domain.parsePeerId(key)?.accountId == accountId
             }
             if (current.size != before) {
-                prefs.edit().putString(KEY_BINDINGS, json.encodeToString(current.toMap())).apply()
+                prefs.edit().putString(KEY_BINDINGS, json.encodeToString(current.toMap())).commit()
             }
         }
     }
@@ -100,8 +100,8 @@ class ImBridgeStore @Inject constructor(
 
     suspend fun saveQqSecret(accountId: String, secret: String) {
         locked {
-            if (secret.isBlank()) prefs.edit().remove("qq_secret:$accountId").apply()
-            else prefs.edit().putString("qq_secret:$accountId", KeystoreCipher.encryptString(secret)).apply()
+            if (secret.isBlank()) prefs.edit().remove("qq_secret:$accountId").commit()
+            else prefs.edit().putString("qq_secret:$accountId", KeystoreCipher.encryptString(secret)).commit()
         }
     }
 
@@ -117,12 +117,12 @@ class ImBridgeStore @Inject constructor(
             prefs.edit().putString(
                 "wx_cred:$accountId",
                 KeystoreCipher.encryptString(json.encodeToString(credential))
-            ).apply()
+            ).commit()
         }
     }
 
     suspend fun clearWeixinCredential(accountId: String) {
-        locked { prefs.edit().remove("wx_cred:$accountId").apply() }
+        locked { prefs.edit().remove("wx_cred:$accountId").commit() }
     }
 
     suspend fun loadWecomCredential(accountId: String): WecomCredential? = locked {
@@ -137,12 +137,12 @@ class ImBridgeStore @Inject constructor(
             prefs.edit().putString(
                 "wecom_cred:$accountId",
                 KeystoreCipher.encryptString(json.encodeToString(credential))
-            ).apply()
+            ).commit()
         }
     }
 
     suspend fun clearWecomCredential(accountId: String) {
-        locked { prefs.edit().remove("wecom_cred:$accountId").apply() }
+        locked { prefs.edit().remove("wecom_cred:$accountId").commit() }
     }
 
     suspend fun loadTelegramToken(accountId: String): String = locked {
@@ -152,8 +152,8 @@ class ImBridgeStore @Inject constructor(
 
     suspend fun saveTelegramToken(accountId: String, token: String) {
         locked {
-            if (token.isBlank()) prefs.edit().remove("tg_token:$accountId").apply()
-            else prefs.edit().putString("tg_token:$accountId", KeystoreCipher.encryptString(token)).apply()
+            if (token.isBlank()) prefs.edit().remove("tg_token:$accountId").commit()
+            else prefs.edit().putString("tg_token:$accountId", KeystoreCipher.encryptString(token)).commit()
         }
     }
 
@@ -164,8 +164,8 @@ class ImBridgeStore @Inject constructor(
 
     suspend fun saveDiscordToken(accountId: String, token: String) {
         locked {
-            if (token.isBlank()) prefs.edit().remove("dc_token:$accountId").apply()
-            else prefs.edit().putString("dc_token:$accountId", KeystoreCipher.encryptString(token)).apply()
+            if (token.isBlank()) prefs.edit().remove("dc_token:$accountId").commit()
+            else prefs.edit().putString("dc_token:$accountId", KeystoreCipher.encryptString(token)).commit()
         }
     }
 
@@ -177,12 +177,11 @@ class ImBridgeStore @Inject constructor(
 
     suspend fun saveSlackTokens(accountId: String, appToken: String, botToken: String) {
         locked {
-            prefs.edit()
-                .remove("slack_app:$accountId")
-                .remove("slack_bot:$accountId")
-                .apply()
-            if (appToken.isNotBlank()) prefs.edit().putString("slack_app:$accountId", KeystoreCipher.encryptString(appToken)).apply()
-            if (botToken.isNotBlank()) prefs.edit().putString("slack_bot:$accountId", KeystoreCipher.encryptString(botToken)).apply()
+            prefs.edit().apply {
+                remove("slack_app:$accountId"); remove("slack_bot:$accountId")
+                if (appToken.isNotBlank()) putString("slack_app:$accountId", KeystoreCipher.encryptString(appToken))
+                if (botToken.isNotBlank()) putString("slack_bot:$accountId", KeystoreCipher.encryptString(botToken))
+            }.commit()
         }
     }
 
@@ -194,9 +193,11 @@ class ImBridgeStore @Inject constructor(
 
     suspend fun saveDingTalk(accountId: String, clientId: String, clientSecret: String) {
         locked {
-            prefs.edit().remove("dt_id:$accountId").remove("dt_secret:$accountId").apply()
-            if (clientId.isNotBlank()) prefs.edit().putString("dt_id:$accountId", KeystoreCipher.encryptString(clientId)).apply()
-            if (clientSecret.isNotBlank()) prefs.edit().putString("dt_secret:$accountId", KeystoreCipher.encryptString(clientSecret)).apply()
+            prefs.edit().apply {
+                remove("dt_id:$accountId"); remove("dt_secret:$accountId")
+                if (clientId.isNotBlank()) putString("dt_id:$accountId", KeystoreCipher.encryptString(clientId))
+                if (clientSecret.isNotBlank()) putString("dt_secret:$accountId", KeystoreCipher.encryptString(clientSecret))
+            }.commit()
         }
     }
 
@@ -208,9 +209,11 @@ class ImBridgeStore @Inject constructor(
 
     suspend fun saveWecomBot(accountId: String, botId: String, secret: String) {
         locked {
-            prefs.edit().remove("wb_id:$accountId").remove("wb_secret:$accountId").apply()
-            if (botId.isNotBlank()) prefs.edit().putString("wb_id:$accountId", KeystoreCipher.encryptString(botId)).apply()
-            if (secret.isNotBlank()) prefs.edit().putString("wb_secret:$accountId", KeystoreCipher.encryptString(secret)).apply()
+            prefs.edit().apply {
+                remove("wb_id:$accountId"); remove("wb_secret:$accountId")
+                if (botId.isNotBlank()) putString("wb_id:$accountId", KeystoreCipher.encryptString(botId))
+                if (secret.isNotBlank()) putString("wb_secret:$accountId", KeystoreCipher.encryptString(secret))
+            }.commit()
         }
     }
 
@@ -234,26 +237,28 @@ class ImBridgeStore @Inject constructor(
 
     suspend fun saveWhatsApp(accountId: String, config: WhatsAppCloudConfig) {
         locked {
-            prefs.edit().putString("wa_cred:$accountId", KeystoreCipher.encryptString(json.encodeToString(config))).apply()
+            prefs.edit().putString("wa_cred:$accountId", KeystoreCipher.encryptString(json.encodeToString(config))).commit()
         }
     }
 
     suspend fun clearWhatsApp(accountId: String) {
-        locked { prefs.edit().remove("wa_cred:$accountId").apply() }
+        locked { prefs.edit().remove("wa_cred:$accountId").commit() }
     }
 
     suspend fun saveFeishu(accountId: String, appId: String, appSecret: String) {
         locked {
-            prefs.edit().remove("fs_id:$accountId").remove("fs_secret:$accountId").apply()
-            if (appId.isNotBlank()) prefs.edit().putString("fs_id:$accountId", KeystoreCipher.encryptString(appId)).apply()
-            if (appSecret.isNotBlank()) prefs.edit().putString("fs_secret:$accountId", KeystoreCipher.encryptString(appSecret)).apply()
+            prefs.edit().apply {
+                remove("fs_id:$accountId"); remove("fs_secret:$accountId")
+                if (appId.isNotBlank()) putString("fs_id:$accountId", KeystoreCipher.encryptString(appId))
+                if (appSecret.isNotBlank()) putString("fs_secret:$accountId", KeystoreCipher.encryptString(appSecret))
+            }.commit()
         }
     }
 
     suspend fun saveMatrix(accountId: String, homeserver: String, user: String, password: String, token: String) {
         locked {
             val json = JSONObject().put("homeserver", homeserver).put("user", user).put("password", password).put("token", token).toString()
-            prefs.edit().putString("mx_cred:$accountId", KeystoreCipher.encryptString(json)).apply()
+            prefs.edit().putString("mx_cred:$accountId", KeystoreCipher.encryptString(json)).commit()
         }
     }
 

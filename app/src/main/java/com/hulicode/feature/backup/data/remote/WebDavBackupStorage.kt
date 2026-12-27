@@ -94,6 +94,12 @@ class WebDavBackupStorage(
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) error("上传失败：HTTP ${response.code}")
             }
+            val headReq = Request.Builder().url(objectUrl(name)).auth().head().build()
+            client.newCall(headReq).execute().use { response ->
+                if (!response.isSuccessful) error("上传校验失败：HTTP ${response.code}")
+                val len = response.header("Content-Length")?.toLongOrNull()
+                if (len != null && len != source.length()) error("上传校验失败：大小不一致")
+            }
             Unit
         }
     }

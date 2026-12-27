@@ -74,8 +74,20 @@ data class ProotInvocation(
      * 「会话已结束」而日志无其他报错）。故在此显式合并父进程环境，复刻 ProcessBuilder 语义。
      */
     val ptyEnvArray: Array<String>
-        get() = (System.getenv() + env).map { "${it.key}=${it.value}" }.toTypedArray()
+        get() = (parentEnvWhitelist() + env).map { "${it.key}=${it.value}" }.toTypedArray()
 }
+
+// 父进程环境只透传 Android 系统必需键：App 环境若出现代理鉴权等敏感值，
+// 不得默认泄漏进容器。proot 本体需要的 ANDROID_ROOT 等在此列。
+private val PARENT_ENV_WHITELIST = setOf(
+    "ANDROID_ROOT", "ANDROID_DATA", "ANDROID_STORAGE", "ANDROID_ART_ROOT",
+    "ANDROID_I18N_ROOT", "ANDROID_TZDATA_ROOT", "ANDROID_RUNTIME_ROOT", "BOOTCLASSPATH",
+    "DEX2OATBOOTCLASSPATH", "SYSTEMSERVERCLASSPATH", "EXTERNAL_STORAGE",
+    "ASEC_MOUNTPOINT", "ANDROID_ASSETS", "ANDROID_BOOTLOGO"
+)
+
+internal fun parentEnvWhitelist(): Map<String, String> =
+    System.getenv().filterKeys { it in PARENT_ENV_WHITELIST }
 
 @OptIn(InternalCoroutinesApi::class)
 internal fun Job.terminateCommandOnCancellation(process: Process) =
@@ -110,8 +122,7 @@ class LinuxContainerEngine @Inject constructor(
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** 当前在途的初始化 job 及其所属 profile id（受 [initMutex] 保护）；仅同一 profile 才复用。 */
-    private var initJob: Job? = null
-    private var initJobProfileId: String? = null
+    private val initJobs = mutableMapOf<String, Job>()
 
     /**
      * 当前选中的 profile（缓存自 [containerSettingsRepository.activeProfileFlow]，避免同步读 DataStore）。
@@ -548,16 +559,17 @@ class LinuxContainerEngine @Inject constructor(
             return
         }
         // 启动或复用后台初始化 job；initMutex 只保护 job 的创建/复用，真正的耗时工作在 initScope 里跑。
+        // 按 profile 分别登记 job：不同 profile 并发初始化互不替换，
+        // 进度只由当前激活 profile 的 job 写入（见 doInit）。
         val job = initMutex.withLock {
-            val existing = initJob
-            if (existing == null || !existing.isActive || initJobProfileId != profile.id) {
+            val existing = initJobs[profile.id]
+            if (existing == null || !existing.isActive) {
                 FileLogger.i(TAG, "创建后台初始化任务：profile=${profile.id}")
-                initJob = initScope.launch { doInit(profile) }
-                initJobProfileId = profile.id
+                initScope.launch { doInit(profile) }.also { initJobs[profile.id] = it }
             } else {
                 FileLogger.i(TAG, "复用进行中的后台初始化任务：profile=${profile.id}")
+                existing
             }
-            initJob!!
         }
         // 后台 job 内部抛出的异常不会由 join 重新抛出，这里挂完成回调记录下来，
         // 避免“日志断在开始安装”后就没了下文。
@@ -632,8 +644,11 @@ class LinuxContainerEngine @Inject constructor(
 
     /** 在 [initScope] 中真正执行一次性初始化：解压 rootfs（基础工具由进入终端时的初始化菜单引导安装）。 */
     private suspend fun doInit(profile: ContainerProfile) {
-        // installRootfsIfNeed 在真正解压/部署时回调更新进度（已安装则快路径不回调）
-        containerInstaller.installRootfsIfNeed(profile) { _initProgress.value = it }
+        // installRootfsIfNeed 在真正解压/部署时回调更新进度（已安装则快路径不回调）；
+        // 非当前 profile 的初始化不覆盖界面进度，避免多 profile 并发互相刷状态。
+        containerInstaller.installRootfsIfNeed(profile) {
+            if (profile.id == currentProfile.id) _initProgress.value = it
+        }
     }
 
     /** 查容器内 $HOME 并写入 [HomeResolver] 缓存，供各工具展开 ~。 */
@@ -1030,6 +1045,9 @@ class LinuxContainerEngine @Inject constructor(
 
     private fun buildProcessBuilder(invocation: ProotInvocation): ProcessBuilder {
         val processBuilder = ProcessBuilder(invocation.argv)
+        // 清掉父进程全量环境，只保留系统白名单再叠加容器环境。
+        processBuilder.environment().clear()
+        processBuilder.environment().putAll(parentEnvWhitelist())
         processBuilder.environment().putAll(invocation.env)
         invocation.cwd?.let { processBuilder.directory(java.io.File(it)) }
         return processBuilder

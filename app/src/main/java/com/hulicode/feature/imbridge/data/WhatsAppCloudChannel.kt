@@ -57,7 +57,10 @@ class WhatsAppCloudChannel(
     }
 
     private suspend fun post(payload: JSONObject) {
-        val url = "https://graph.facebook.com/${config.apiVersion.ifBlank { DEFAULT_API_VERSION }}/${config.phoneNumberId}/messages"
+        val version = config.apiVersion.ifBlank { DEFAULT_API_VERSION }.trim()
+        require(version.matches(Regex("v[0-9]+(\\.[0-9]+)?"))) { "WhatsApp API version invalid" }
+        require(config.phoneNumberId.all { it.isDigit() }) { "WhatsApp phone number id invalid" }
+        val url = "https://graph.facebook.com/$version/${config.phoneNumberId}/messages"
         val request = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer ${config.accessToken}")

@@ -97,6 +97,8 @@ private fun parseIsoDateOrNull(raw: String): java.time.LocalDate? =
 
 /** EOL 预警窗口：距停止支持不足这些天即标注。 */
 const val EOL_SOON_DAYS = 30L
+private const val CATALOG_MAX_AGE_SECONDS = 180L * 24 * 60 * 60
+private const val MAX_CATALOG_IMAGE_BYTES = 4L * 1024 * 1024 * 1024
 
 /**
  * 展示用名称：发行版名 + 版本 + 可选后缀。
@@ -153,7 +155,9 @@ data class ContainerImageSource(
 @Serializable
 data class ContainerImageCatalogData(
     val sources: Map<String, ContainerImageSource> = emptyMap(),
-    val images: List<ContainerImageEntry> = emptyList()
+    val images: List<ContainerImageEntry> = emptyList(),
+    // 目录生成时间（ISO-8601 UTC）；远程目录据此防冻结，缺失时不校验。
+    val generatedAt: String = ""
 )
 
 /** 目录 JSON 统一用宽松解析：新增字段（如后续加 generatedAt）不该让老版本 App 整份目录报废。 */
@@ -189,8 +193,21 @@ internal fun parseContainerImageCatalog(raw: String?): ContainerImageCatalogData
  */
 internal fun sanitizeRemoteCatalog(
     remote: ContainerImageCatalogData,
-    builtin: ContainerImageCatalogData
+    builtin: ContainerImageCatalogData,
+    nowMillis: Long = System.currentTimeMillis()
 ): ContainerImageCatalogData? {
+    // 防冻结：远程目录带 generatedAt 时不得早于内置基线、不得过旧或在未来。
+    if (remote.generatedAt.isNotBlank()) {
+        val remoteAt = runCatching { java.time.Instant.parse(remote.generatedAt) }.getOrNull()
+            ?: return null
+        val builtinAt = builtin.generatedAt.takeIf { it.isNotBlank() }?.let {
+            runCatching { java.time.Instant.parse(it) }.getOrNull()
+        }
+        if (builtinAt != null && remoteAt.isBefore(builtinAt)) return null
+        val now = java.time.Instant.ofEpochMilli(nowMillis)
+        if (remoteAt.isAfter(now.plusSeconds(24 * 60 * 60))) return null
+        if (remoteAt.isBefore(now.minusSeconds(CATALOG_MAX_AGE_SECONDS))) return null
+    }
     val sources = remote.sources.mapNotNull { (sourceId, source) ->
         val builtinSource = builtin.sources[sourceId] ?: return@mapNotNull null
         val distros = source.distros.filter { (distro, prefix) ->
@@ -198,14 +215,16 @@ internal fun sanitizeRemoteCatalog(
                 ?.takeIf { it.isNotBlank() } ?: return@filter false
             prefix.trimEnd('/') == builtinPrefix.trimEnd('/')
         }
-        if (distros.isEmpty()) null else sourceId to source.copy(distros = distros)
+        if (distros.isEmpty()) null else sourceId to source.copy(name = builtinSource.name, distros = distros)
     }.toMap()
     if (sources.isEmpty()) return null
     val builtinById = builtin.images.associateBy { it.id }
     val shaPattern = Regex("^[0-9a-fA-F]{64}$")
-    val images = remote.images.filter { entry ->
-        val base = builtinById[entry.id] ?: return@filter false
-        entry.distro == base.distro &&
+    val seenIds = HashSet<String>()
+    val images = remote.images.mapNotNull { entry ->
+        val base = builtinById[entry.id] ?: return@mapNotNull null
+        if (!seenIds.add(entry.id)) return@mapNotNull null
+        val valid = entry.distro == base.distro &&
             entry.abiNames == base.abiNames &&
             isSafeCatalogPath(entry.path) &&
             catalogPathTemplate(entry.path) == catalogPathTemplate(base.path) &&
@@ -217,9 +236,26 @@ internal fun sanitizeRemoteCatalog(
                 entry.sha256ByAbi[abi]?.let { shaPattern.matches(it) } == true
             } &&
             !isCatalogVersionRollback(entry.version, base.version)
+        if (!valid) return@mapNotNull null
+        // 展示字段以条目 id 查内置文案：远程目录不得伪造名称/描述/EOL 误导用户；
+        // sizeBytes 只接受合理范围，越界回退内置值。
+        entry.copy(
+            name = base.name,
+            versionSuffix = base.versionSuffix,
+            eol = base.eol,
+            supportEnds = base.supportEnds,
+            supportExtension = base.supportExtension,
+            description = base.description,
+            sizeBytes = entry.sizeBytes.takeIf { it in 0..MAX_CATALOG_IMAGE_BYTES }
+                ?: base.sizeBytes
+        )
     }
     if (images.isEmpty()) return null
-    return ContainerImageCatalogData(sources = sources, images = images)
+    return ContainerImageCatalogData(
+        sources = sources,
+        images = images,
+        generatedAt = remote.generatedAt
+    )
 }
 
 /** 目录相对路径白名单：只允许安全字符与 {abi} 占位符，段不能为空或为 . / ..。 */
@@ -271,6 +307,7 @@ class ContainerImageCatalog @Inject constructor(
 
     @Volatile
     private var loaded = false
+    private val loadLock = Any()
 
     @Volatile
     private var refreshAttempted = false
@@ -284,7 +321,8 @@ class ContainerImageCatalog @Inject constructor(
      * [RepoDataFetcher] 的 12h TTL 一过即被网络结果覆盖，属可自愈的取舍，不值得为此引入版本时间戳比对。
      */
     fun load(): List<ContainerImageEntry> {
-        if (!loaded) {
+        if (!loaded) synchronized(loadLock) {
+            if (!loaded) {
             val fromDisk = runCatching { newFetcher().readLocalCache(REMOTE_PATH) }
                 .getOrNull()
             val builtin = parseContainerImageCatalog(readAsset())
@@ -293,6 +331,7 @@ class ContainerImageCatalog @Inject constructor(
                 ?: builtin
                 ?: ContainerImageCatalogData()
             loaded = true
+            }
         }
         return _catalog.value.images
     }

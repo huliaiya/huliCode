@@ -35,7 +35,7 @@ import javax.inject.Singleton
 
 /** 凭证审批通知 ID：每请求独立，多条审批互不覆盖。 */
 internal fun credentialNotificationId(requestKey: String): Int =
-    0x180000 + ((requestKey.hashCode()) and 0x3FFFF)
+    0x300000 + ((requestKey.hashCode()) and 0xFFFFF)
 
 /**
  * 只在后台发：前台已有全局审批弹窗，再弹 heads-up 是重复打扰（截图反馈
@@ -72,7 +72,8 @@ internal fun sanitizeCredentialNotificationText(raw: String, maxLength: Int = In
                 CharCategory.LINE_SEPARATOR,
                 CharCategory.PARAGRAPH_SEPARATOR
             )
-            append(if (misleading || ch.isWhitespace()) ' ' else ch)
+            // 字段分隔符 · 本身也替换：字段内含 · 可伪造字段边界误导批准。
+            append(if (misleading || ch.isWhitespace() || ch == '·') ' ' else ch)
         }
     }.replace(Regex(" +"), " ").trim()
     return if (cleaned.length > maxLength) {
@@ -159,14 +160,14 @@ class CredentialApprovalNotificationManager @Inject constructor(
             // 主机/账号是批准决策的关键信息，放正文最前且先清洗，
             // 防异常字符把主机名伪装成别的域名。
             val rawHost = if (req.port != null && req.port != 443) "${req.host}:${req.port}" else req.host
-            val host = sanitizeCredentialNotificationText(rawHost)
+            val host = sanitizeCredentialNotificationText(rawHost, 96)
             // Git 请求来自容器、无会话归属：用最近查看的会话标注并作为点击落点。
             val sessionId = activeSessionStore.current.value
             val body = if (req.savedUsername != null) {
                 context.getString(
                     R.string.notification_credential_git_approve_body,
                     host,
-                    sanitizeCredentialNotificationText(req.savedUsername)
+                    sanitizeCredentialNotificationText(req.savedUsername, 64)
                 )
             } else {
                 context.getString(R.string.notification_credential_git_fill_body, host)
@@ -190,10 +191,11 @@ class CredentialApprovalNotificationManager @Inject constructor(
             val sessionId = req.sessionId.ifBlank { activeSessionStore.current.value }
             // 服务器/账号/名称在前（决策关键信息），AI 写的理由截断置后；
             // 全部清洗控制/双向字符，防伪造文案误导批准。
+            // 各字段限长：长 server 不得把 username/name 挤出折叠态（半盲批）。
             val detail = listOf(
-                sanitizeCredentialNotificationText(req.server),
-                sanitizeCredentialNotificationText(req.username),
-                sanitizeCredentialNotificationText(req.name),
+                sanitizeCredentialNotificationText(req.server, 80),
+                sanitizeCredentialNotificationText(req.username, 64),
+                sanitizeCredentialNotificationText(req.name, 48),
                 sanitizeCredentialNotificationText(req.reason, MAX_REASON_LENGTH)
             ).filter { it.isNotBlank() }.joinToString(" · ")
             items += Item(
@@ -209,10 +211,11 @@ class CredentialApprovalNotificationManager @Inject constructor(
         }
         genericRequestManager.useRequest.value?.let { req ->
             val sessionId = req.sessionId.ifBlank { activeSessionStore.current.value }
+            // 各字段限长：长 server 不得把 username/name 挤出折叠态（半盲批）。
             val detail = listOf(
-                sanitizeCredentialNotificationText(req.server),
-                sanitizeCredentialNotificationText(req.username),
-                sanitizeCredentialNotificationText(req.name),
+                sanitizeCredentialNotificationText(req.server, 80),
+                sanitizeCredentialNotificationText(req.username, 64),
+                sanitizeCredentialNotificationText(req.name, 48),
                 sanitizeCredentialNotificationText(req.purpose, MAX_REASON_LENGTH)
             ).filter { it.isNotBlank() }.joinToString(" · ")
             items += Item(

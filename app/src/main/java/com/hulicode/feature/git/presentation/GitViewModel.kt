@@ -330,10 +330,13 @@ class GitViewModel @Inject constructor(
      */
     fun loadBranches() {
         if (_state.value.branchesLoading || _state.value.branchesLoaded) return
+        val capturedRepo = _state.value.sessionRepoPath
+        val capturedSession = _state.value.sessionId
         _state.update { it.copy(branchesLoading = true) }
         viewModelScope.launch {
             try {
                 val allRefs = repository.loadAllRefs()
+                if (_state.value.sessionRepoPath != capturedRepo || _state.value.sessionId != capturedSession) return@launch
                 // 用全量 refs 更新 graph 标注（远程分支+标签补全）。
                 val graph = repository.graphAppend(_state.value.graph.commits, allRefs.refsByCommit)
                 val commits = graph.toGitCommits()
@@ -353,9 +356,11 @@ class GitViewModel @Inject constructor(
      */
     private fun refreshBranchesIfLoaded() {
         if (!_state.value.branchesLoaded) return
+        val capturedRepo = _state.value.sessionRepoPath
         viewModelScope.launch {
             try {
                 val allRefs = repository.loadAllRefs()
+                if (_state.value.sessionRepoPath != capturedRepo) return@launch
                 _state.update { it.copy(branches = allRefs.branches, tags = allRefs.tags) }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -446,10 +451,16 @@ class GitViewModel @Inject constructor(
         onComplete: (suspend () -> Unit)? = null
     ) {
         if (_state.value.busy) return
+        val capturedRepo = _state.value.sessionRepoPath
+        val capturedSession = _state.value.sessionId
         _state.update { it.copy(busy = true, toast = null) }
         viewModelScope.launch {
             val name = context.getString(nameRes)
             val msg = try {
+                if (_state.value.sessionRepoPath != capturedRepo || _state.value.sessionId != capturedSession ||
+                    repository.sessionRepoPath != capturedRepo) {
+                    throw GitCommandFailureException("仓库已切换，操作已取消")
+                }
                 action()
                 context.getString(R.string.git_toast_action_success, name)
             } catch (e: Exception) {
@@ -717,10 +728,16 @@ class GitViewModel @Inject constructor(
         action: suspend () -> Any?
     ) {
         if (_state.value.busy) return
+        val capturedRepo = _state.value.sessionRepoPath
+        val capturedSession = _state.value.sessionId
         _state.update { it.copy(busy = true, toast = null) }
         viewModelScope.launch {
             val name = context.getString(nameRes)
             val msg = try {
+                if (_state.value.sessionRepoPath != capturedRepo || _state.value.sessionId != capturedSession ||
+                    repository.sessionRepoPath != capturedRepo) {
+                    throw GitCommandFailureException("仓库已切换，操作已取消")
+                }
                 action()
                 successMessage?.invoke() ?: context.getString(R.string.git_toast_action_success, name)
             } catch (e: Exception) {

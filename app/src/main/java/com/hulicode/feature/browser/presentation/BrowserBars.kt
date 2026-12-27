@@ -40,6 +40,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -163,20 +167,34 @@ internal fun BrowserTopBar(
                 }
 
                 // 中间：标题与输入胶囊框
+                // 非编辑态优先显示真实域名防仿冒标题误导；标题退为次要信息。
+                val host = remember(url) {
+                    runCatching { android.net.Uri.parse(url).host }.getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                }
+                val addressLabel = listOfNotNull(host, title.takeIf { it.isNotBlank() })
+                    .joinToString("，").ifBlank { stringResource(R.string.browser_address_hint) }
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(24.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f))
+                        .then(
+                            if (!isEditing) Modifier.semantics(mergeDescendants = true) {
+                                role = Role.Button
+                                contentDescription = addressLabel
+                            } else Modifier
+                        )
                         .clickable(!isEditing) { onEditingChange(true) }
                         .padding(horizontal = Spacing.sm),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     if (!isEditing) {
                         val displayTitle = when {
-                            title.isNotBlank() -> title
+                            host != null -> host
                             url.isNotBlank() -> url.removePrefix("https://").removePrefix("http://")
+                            title.isNotBlank() -> title
                             else -> stringResource(R.string.browser_title)
                         }
 
@@ -249,7 +267,7 @@ internal fun BrowserTopBar(
                             if (addressInput.text.isNotEmpty()) {
                                 IconButton(
                                     onClick = { addressInput = TextFieldValue("") },
-                                    modifier = Modifier.size(24.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         FeatherIcons.X,
@@ -267,7 +285,7 @@ internal fun BrowserTopBar(
                 IconButton(
                     onClick = onReload,
                     enabled = !loading,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     if (loading) {
                         CircularProgressIndicator(
@@ -371,26 +389,37 @@ internal fun BrowserBottomBar(
                 }
 
                 // 4. 标签页管理按钮（数字方框徽标）
+                val tabsLabel = stringResource(R.string.browser_tabs_count, tabsCount)
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .border(
-                            1.8.dp,
-                            MaterialTheme.colorScheme.onSurfaceVariant,
-                            RoundedCornerShape(7.dp)
-                        )
+                        .size(48.dp)
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = tabsLabel
+                        }
                         .clickable(onClick = onOpenTabs),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "$tabsCount",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .border(
+                                1.8.dp,
+                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                RoundedCornerShape(7.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "$tabsCount",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
                 // 5. 更多更改菜单（三条杠图标）

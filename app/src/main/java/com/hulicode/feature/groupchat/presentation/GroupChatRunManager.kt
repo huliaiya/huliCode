@@ -83,6 +83,9 @@ class GroupChatRunManager @Inject constructor(
     private val queueLock = Any()
     private val pendingQueues = mutableMapOf<String, ArrayDeque<PendingTask>>()
     private val groupJobs = mutableMapOf<String, Job>()
+    // stop 时被丢弃公告的异步落盘任务：新一轮 drain 前先等它完成，
+    // 避免公告晚于 stop 后新发的消息生效（顺序竞态）。
+    private val announcementPersistJobs = mutableMapOf<String, Job>()
 
     private fun refreshQueueCountsLocked() {
         _queuedByGroup.value = pendingQueues.mapValues { (_, q) -> (q.size).coerceAtLeast(0) }
@@ -147,6 +150,8 @@ class GroupChatRunManager @Inject constructor(
 
     private suspend fun drainQueue(groupId: String) {
         try {
+            // 先等 stop 丢弃公告的落盘完成，保证公告先于本轮新消息生效。
+            synchronized(queueLock) { announcementPersistJobs[groupId] }?.join()
             while (true) {
                 val next = synchronized(queueLock) {
                     val queue = pendingQueues[groupId]
@@ -163,7 +168,7 @@ class GroupChatRunManager @Inject constructor(
                             senderName = next.senderName,
                             senderId = next.senderId,
                             onStreaming = { a, c, r, act -> updateStreaming(groupId, a, c, r, act) },
-                            onStreamingEnd = ::endStreaming
+                            onStreamingEnd = { agentId -> endStreaming(groupId, agentId) }
                         )
                     }
                     is PendingAnnouncement -> try {
@@ -172,7 +177,7 @@ class GroupChatRunManager @Inject constructor(
                                 groupId = next.groupId,
                                 announcement = next.announcement,
                                 onStreaming = { a, c, r, act -> updateStreaming(groupId, a, c, r, act) },
-                                onStreamingEnd = ::endStreaming
+                                onStreamingEnd = { agentId -> endStreaming(groupId, agentId) }
                             )
                         }
                     } finally {
@@ -238,12 +243,22 @@ class GroupChatRunManager @Inject constructor(
             }
         }
         droppedAnnouncements.forEach { announcement ->
-            scope.launch {
+            val job = scope.launch {
                 runCatching {
                     repository.ensureLoaded()
                     repository.updateAnnouncement(announcement.groupId, announcement.announcement)
                 }
                 announcement.onDone()
+            }
+            synchronized(queueLock) {
+                announcementPersistJobs[announcement.groupId] = job
+            }
+            job.invokeOnCompletion {
+                synchronized(queueLock) {
+                    if (announcementPersistJobs[announcement.groupId] == job) {
+                        announcementPersistJobs.remove(announcement.groupId)
+                    }
+                }
             }
         }
         if (groupId != null) {
@@ -254,7 +269,10 @@ class GroupChatRunManager @Inject constructor(
     }
 
     /** 进群自我介绍：占位消息先行，模型生成回填；应用级 scope 上执行，离开界面不中断。 */
-    private val joinIntroMutex = Mutex()
+    // 按群串行介绍生成（同群防刷屏），不同群互不阻塞；占位消息在锁外先行发出。
+    private val joinIntroMutexes = mutableMapOf<String, Mutex>()
+    private fun joinIntroMutex(groupId: String): Mutex =
+        synchronized(queueLock) { joinIntroMutexes.getOrPut(groupId) { Mutex() } }
     /** 进群介绍任务按群登记，删群/停止时一并取消，不再游离于 groupJobs 之外。 */
     private val joinIntroJobs = mutableMapOf<String, Job>()
 
@@ -264,8 +282,8 @@ class GroupChatRunManager @Inject constructor(
         // 否则 stop/删群只能取消最后一个，其余介绍任务游离继续跑。
         val introKey = "${group.id}:${agent.id}"
         val job = scope.launch {
-          joinIntroMutex.withLock {
             // 一次性占位：模型生成期间 UI 先显示正在介绍，避免进群后长时间无消息。
+            // 占位在锁外发出，其他群的介绍生成不会让本群长时间无反馈。
             val placeholder = GroupChatMessage(
                 id = UUID.randomUUID().toString(),
                 groupId = group.id,
@@ -281,10 +299,12 @@ class GroupChatRunManager @Inject constructor(
             repository.appendMessage(placeholder)
             var filled = false
             try {
+              joinIntroMutex(group.id).withLock {
                 val content = generateJoinIntroContent(group, agent)
                     ?: buildFallbackJoinIntro(group, agent)
                 repository.updateMessageContent(placeholder.id, content)
                 filled = true
+              }
             } finally {
                 // 取消/异常时占位不得悬空停在「正在介绍」：回填兜底介绍
                 // （删群后 updateMessageContent 找不到消息自然无操作，
@@ -299,7 +319,6 @@ class GroupChatRunManager @Inject constructor(
                     }
                 }
             }
-          }
         }
         synchronized(queueLock) { joinIntroJobs[introKey]?.cancel(); joinIntroJobs[introKey] = job }
         job.invokeOnCompletion {
@@ -356,8 +375,9 @@ class GroupChatRunManager @Inject constructor(
         }
     }
 
-    private fun endStreaming(agentId: String) {
-        _streaming.update { current -> current.filterValues { it.agentId != agentId } }
+    // 按群+成员清流式预览：同一智能体在两群同时流式时，一群结束不得清掉另一群。
+    private fun endStreaming(groupId: String, agentId: String) {
+        _streaming.update { current -> current - "$groupId:$agentId" }
     }
 
     /** 用该智能体配置的模型生成进群自我介绍；失败或超时回退固定模板，不阻塞群聊操作。 */

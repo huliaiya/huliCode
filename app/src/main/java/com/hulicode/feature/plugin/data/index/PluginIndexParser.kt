@@ -19,6 +19,14 @@ internal object PluginIndexParser {
             throw PluginIndexException("index.json 解析失败", e)
         }
         if (index.schemaVersion != 1) throw PluginIndexException("不支持的 schema_version=${index.schemaVersion}")
+        index.generatedAt?.let { raw ->
+            val parsed = runCatching { java.time.Instant.parse(raw) }.getOrNull()
+                ?: throw PluginIndexException("generated_at 非法: $raw")
+            val now = java.time.Instant.now()
+            if (parsed.isAfter(now.plusSeconds(24 * 60 * 60))) {
+                throw PluginIndexException("generated_at 在未来: $raw")
+            }
+        }
         if (index.plugins.size > MAX_PLUGINS) throw PluginIndexException("插件数量超过 $MAX_PLUGINS")
         val ids = HashSet<String>()
         index.plugins.forEach { plugin ->

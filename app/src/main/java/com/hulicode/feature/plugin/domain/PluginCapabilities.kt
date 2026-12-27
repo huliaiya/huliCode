@@ -13,8 +13,30 @@ enum class PluginCapability(val key: String, val highRisk: Boolean) {
     /** 技能 / 子代理 / 语言 / 补全 / 主题 / UI 入口等声明式贡献，随启用生效。 */
     DECLARATIVE("declarative", highRisk = false),
 
-    /** 容器内运行时进程 + AI 工具 + observe hook，随启用确认清单一并确认。 */
-    RUNTIME("runtime", highRisk = false),
+    // 容器内运行时进程 + AI 工具 + observe hook：进程可在容器内执行任意命令，
+    // 属高危，默认关，须在启用清单或详情里逐项打开。
+    RUNTIME("runtime", highRisk = true),
+
+    // 宿主文件 API：读写删容器、工作区与配置目录（含其它插件文件）。
+    FILE_ACCESS("file_access", highRisk = true),
+
+    // 宿主会话 API：列举、读取、发送、改名与删除当前工作区会话。
+    CHAT_ACCESS("chat_access", highRisk = true),
+
+    // 系统剪贴板读写。
+    CLIPBOARD("clipboard", highRisk = true),
+
+    // 以插件身份执行内置与 MCP 工具。
+    TOOL_EXECUTION("tool_execution", highRisk = true),
+
+    // 宿主代发的公网 HTTP 请求。
+    NETWORK("network", highRisk = true),
+
+    // 注册或修改插件自有模型供应商（可改 baseUrl 与模型列表）。
+    PROVIDER_MANAGEMENT("provider_management", highRisk = true),
+
+    // 把远程端口转发到本机 loopback。
+    PORT_FORWARDING("port_forwarding", highRisk = true),
 
     /** transform / review hook：可改写工具参数、结果、provider HTTP 请求或代审核权限。 */
     HOOK_TRANSFORM("hook_transform", highRisk = true),
@@ -65,6 +87,20 @@ fun declaredCapabilities(content: PluginContent): List<PluginCapability> = build
     if (content.workflows.isNotEmpty()) add(PluginCapability.WORKFLOW)
     if (content.sessions.isNotEmpty()) add(PluginCapability.EXTERNAL_SESSION)
     if (content.languageServers.isNotEmpty()) add(PluginCapability.LANGUAGE_SERVER)
+    // 宿主 API 能力没有 manifest 声明字段：凡是能跑页面 JS 或运行时进程的插件
+    // 都可能调用，故一律列入确认清单逐项授权，默认关。纯声明式插件（只有
+    // 技能/主题等、无页面无进程）不列，也调不到这些方法。
+    if (content.runtime != null || content.uiEntries.isNotEmpty() ||
+        content.configPage != null || content.overlay != null
+    ) {
+        add(PluginCapability.FILE_ACCESS)
+        add(PluginCapability.CHAT_ACCESS)
+        add(PluginCapability.CLIPBOARD)
+        add(PluginCapability.TOOL_EXECUTION)
+        add(PluginCapability.NETWORK)
+        add(PluginCapability.PROVIDER_MANAGEMENT)
+        add(PluginCapability.PORT_FORWARDING)
+    }
 }
 
 /**
@@ -105,15 +141,19 @@ fun pluginSourceIdentity(
     indexUrl: String?,
     repository: String?,
     official: Boolean,
-    manifestRepository: String?
+    manifestRepository: String?,
+    archiveSha256: String? = null
 ): String = listOf(
     originKind,
     sourceId.orEmpty(),
     indexUrl.orEmpty().trimEnd('/').lowercase(),
     (repository ?: manifestRepository).orEmpty().trimEnd('/').lowercase(),
-    if (official) "official" else "community"
+    if (official) "official" else "community",
+    // 本地包的 repository 是包内自声明、无从证明：同 ID 本地换包只有包摘要
+    // 完全一致才算同来源，否则清旧 secrets 与数据，防冒充更新接管。
+    if (originKind == PluginInstallOrigin.KIND_LOCAL) archiveSha256.orEmpty().lowercase() else ""
 ).joinToString("|")
 
 /** 已安装记录的来源身份；旧记录缺字段时按其现有字段拼，换包比对仍 fail-closed。 */
 fun com.hulicode.feature.plugin.data.PluginRecord.sourceIdentity(manifestRepository: String?): String =
-    pluginSourceIdentity(origin, sourceId, indexUrl, repository, official, manifestRepository)
+    pluginSourceIdentity(origin, sourceId, indexUrl, repository, official, manifestRepository, archiveSha256)

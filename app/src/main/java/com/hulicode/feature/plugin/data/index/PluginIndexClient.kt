@@ -184,7 +184,10 @@ class PluginIndexClient @Inject constructor(
                     return@withContext PluginIndexSnapshot(index, stale = true, fetchedAt = source.lastFetchedAt)
                 }
             }
-            val url = accelerated(source.indexUrl)
+            // 官方索引不走加速镜像：镜像被攻陷时可整体替换索引（改仓库指向、
+            // 省略钉扎、冻结版本），官方源只接受 TLS 直连的固定地址。
+            val official = PluginOfficialRepositories.isOfficialSource(source)
+            val url = if (official) source.indexUrl else accelerated(source.indexUrl)
             val bytes = try {
                 getBytes(url, MAX_INDEX_BYTES, noCache = forceRefresh)
             } catch (e: IOException) {
@@ -192,7 +195,15 @@ class PluginIndexClient @Inject constructor(
                 val fallback = readCache(cached) ?: throw e
                 return@withContext PluginIndexSnapshot(fallback, stale = true, fetchedAt = cached.lastModified())
             }
-            val index = PluginIndexParser.parse(bytes)
+            val index = try {
+                PluginIndexParser.parse(bytes).also { parsed ->
+                    if (official) validateOfficialIndexFreshness(parsed, readCache(cached))
+                }
+            } catch (e: PluginIndexException) {
+                if (forceRefresh) throw e
+                val fallback = readCache(cached) ?: throw e
+                return@withContext PluginIndexSnapshot(fallback, stale = true, fetchedAt = cached.lastModified())
+            }
             writeCache(cached, bytes)
             PluginIndexSnapshot(index, stale = false, fetchedAt = System.currentTimeMillis())
         }
@@ -218,7 +229,12 @@ class PluginIndexClient @Inject constructor(
             if (!forceRefresh && (checkedRecently || cachedRecently)) return@withLock cached
 
             val bytes = try {
-                getBytes(accelerated(url), MAX_INDEX_BYTES, noCache = forceRefresh)
+                val rankingUrl = if (PluginOfficialRepositories.isOfficialSource(source)) {
+                    url
+                } else {
+                    accelerated(url)
+                }
+                getBytes(rankingUrl, MAX_INDEX_BYTES, noCache = forceRefresh)
             } catch (e: HttpStatusException) {
                 if (e.statusCode == 404 || e.statusCode == 410) {
                     file.delete()
@@ -397,6 +413,27 @@ class PluginIndexClient @Inject constructor(
         val file = File(context.cacheDir, "plugin-${actualSha256.take(16)}.zip")
         file.writeBytes(bytes)
         DownloadedPluginPackage(file, asset)
+    }
+
+    // 官方索引防冻结/回滚：generated_at 存在时不得早于已缓存索引，
+    // 且不得超过最大年龄（镜像或仓库被冻结在旧版时拒绝并回退缓存/报错）。
+    private fun validateOfficialIndexFreshness(
+        index: PluginIndexDocument,
+        cached: PluginIndexDocument?
+    ) {
+        val generatedAt = index.generatedAt?.let {
+            runCatching { Instant.parse(it) }.getOrNull()
+        } ?: return
+        val now = Instant.now()
+        if (generatedAt.isBefore(now.minusSeconds(OFFICIAL_INDEX_MAX_AGE_SECONDS))) {
+            throw PluginIndexException("官方索引已过期（generated_at=$generatedAt），拒绝使用")
+        }
+        val cachedAt = cached?.generatedAt?.let {
+            runCatching { Instant.parse(it) }.getOrNull()
+        }
+        if (cachedAt != null && generatedAt.isBefore(cachedAt)) {
+            throw PluginIndexException("官方索引回滚（generated_at=$generatedAt），拒绝使用")
+        }
     }
 
     /** 偏好设置里配置了 GitHub 加速镜像时给 GitHub 地址套上镜像；其他主机的索引仓库保持原地址。 */
@@ -790,6 +827,7 @@ class PluginIndexClient @Inject constructor(
         private val GITHUB_REPOSITORY_KEY = Regex("[a-z0-9_.-]+/[a-z0-9_.-]+")
         const val TAG = "PluginIndexClient"
         const val MAX_INDEX_BYTES = 2L * 1024 * 1024
+        private const val OFFICIAL_INDEX_MAX_AGE_SECONDS = 180L * 24 * 60 * 60
         private const val STORE_RANKING_PATH = "data/stats.json"
         private const val STORE_RANKING_SCHEMA_VERSION = 3
         private const val STORE_RANKING_REFRESH_MS = 60L * 60 * 1000

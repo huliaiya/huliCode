@@ -49,6 +49,7 @@ class QqBotChannel(
     private var heartbeatJob: Job? = null
     private var scope: CoroutineScope? = null
     private val seqByMsgId = ConcurrentHashMap<String, Int>()
+    private val seenMessageIds = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val tokenMutex = Mutex()
     @Volatile var selfId: String = ""
         private set
@@ -193,6 +194,11 @@ class QqBotChannel(
         val text = data.optString("content").trim()
         val attachments = parseAttachments(data.optJSONArray("attachments"))
         if (userId.isBlank() || (text.isBlank() && attachments.isEmpty())) return
+        val msgId = data.optString("id").takeIf { it.isNotBlank() }
+        if (msgId != null) {
+            if (seenMessageIds.size > 2000) seenMessageIds.clear()
+            if (!seenMessageIds.add(msgId)) return
+        }
         onMessage(
             IncomingMessage(
                 kind = ChannelKind.QQ,

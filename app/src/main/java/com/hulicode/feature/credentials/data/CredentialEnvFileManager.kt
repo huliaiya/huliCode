@@ -302,8 +302,8 @@ class CredentialEnvFileManager(
     }
 
     companion object {
-        /** 批准注入的明文驻留上限：2 小时，过期自动删除需重新批准。 */
-        const val INJECT_TTL_MS = 2 * 60 * 60 * 1000L
+        /** 批准注入的明文驻留上限：1 小时，过期自动删除需重新批准。 */
+        const val INJECT_TTL_MS = 60 * 60 * 1000L
 
         /** 导出变量名白名单：固定前缀 + 大写字母/数字/下划线，杜绝拼 shell。 */
         val ENV_VAR_REGEX = Regex("^HULICODE_CRED_[A-Z0-9_]{1,80}$")

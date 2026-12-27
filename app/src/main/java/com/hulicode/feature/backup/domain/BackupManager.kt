@@ -302,7 +302,8 @@ data class RestoreStats(
     /** 实际恢复的凭证数（通用 + Git），及分项。 */
     val credentials: Int = 0,
     val gitCredentials: Int = 0,
-    val genericCredentials: Int = 0
+    val genericCredentials: Int = 0,
+    val failures: Int = 0
 ) {
     operator fun plus(other: RestoreStats) = RestoreStats(
         providers = providers + other.providers,
@@ -322,6 +323,7 @@ data class RestoreStats(
         appSettingsRestored = appSettingsRestored + other.appSettingsRestored,
         credentials = credentials + other.credentials,
         gitCredentials = gitCredentials + other.gitCredentials,
-        genericCredentials = genericCredentials + other.genericCredentials
+        genericCredentials = genericCredentials + other.genericCredentials,
+        failures = failures + other.failures
     )
 }

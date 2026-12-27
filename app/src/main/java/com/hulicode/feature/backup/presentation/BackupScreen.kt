@@ -1628,6 +1628,7 @@ private fun buildImportSummary(context: android.content.Context, stats: RestoreS
     if (stats.plugins > 0) appendLine(context.getString(R.string.backup_stat_plugins, stats.plugins))
     if (stats.appSettingsRestored > 0) appendLine(context.getString(R.string.backup_stat_app_settings, stats.appSettingsRestored))
     if (stats.credentials > 0) appendLine(context.getString(R.string.backup_stat_credentials, stats.credentials))
+    if (stats.failures > 0) appendLine(context.getString(R.string.backup_stat_failures, stats.failures))
     append(context.getString(R.string.backup_settings_covered))
 }
 

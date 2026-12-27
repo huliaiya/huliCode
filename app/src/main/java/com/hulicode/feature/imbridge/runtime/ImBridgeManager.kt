@@ -683,8 +683,17 @@ class ImBridgeManager @Inject constructor(
     suspend fun saveMatrix(accountId: String, homeserver: String, user: String, password: String, token: String): Pair<Boolean, String> {
         val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
         if (account.kind != ChannelKind.MATRIX) return false to "仅 Matrix 账号使用 homeserver / 账号 / 密码"
-        if (homeserver.isBlank() || user.isBlank() || password.isBlank()) return false to "请填写 homeserver、用户名与密码"
-        store.saveMatrix(accountId, homeserver, user, password, token)
+        if (homeserver.isBlank() || user.isBlank() || (password.isBlank() && token.isBlank())) return false to "请填写 homeserver、用户名与密码或 Token"
+        val hs = homeserver.trim().trimEnd('/')
+        val uri = runCatching { java.net.URI(if ("://" in hs) hs else "https://$hs") }.getOrNull()
+        val host = uri?.host?.lowercase().orEmpty()
+        val privateHost = host == "localhost" || host.startsWith("127.") || host.startsWith("192.168.") ||
+            host.startsWith("10.") || host.endsWith(".local")
+        if (uri == null || host.isBlank() || uri.userInfo != null ||
+            (uri.scheme != "https" && !(uri.scheme == "http" && privateHost))) {
+            return false to "Matrix homeserver 必须使用 https（本机/局域网地址除外）"
+        }
+        store.saveMatrix(accountId, hs, user, if (token.isNotBlank()) "" else password, token)
         refreshRuntimeFlags(accountId)
         publish()
         val fresh = config.accounts.firstOrNull { it.id == accountId } ?: account
@@ -742,8 +751,8 @@ class ImBridgeManager @Inject constructor(
         val user = runCatching { JSONObject(store.loadMatrix(account.id)).optString("user") }.getOrDefault("")
         val password = runCatching { JSONObject(store.loadMatrix(account.id)).optString("password") }.getOrDefault("")
         val token = runCatching { JSONObject(store.loadMatrix(account.id)).optString("token") }.getOrDefault("")
-        if (homeserver.isBlank() || user.isBlank() || password.isBlank()) {
-            updateRuntime(account.id) { it.copy(status = AccountStatus.IDLE, error = "尚未填写 Matrix homeserver / 用户名 / 密码") }
+        if (homeserver.isBlank() || user.isBlank() || (password.isBlank() && token.isBlank())) {
+            updateRuntime(account.id) { it.copy(status = AccountStatus.IDLE, error = "尚未填写 Matrix homeserver / 用户名 / 密码或 Token") }
             return StartResult(false, "「${account.label}」还没有填写 Matrix 凭据")
         }
         stopAccount(account.id)
@@ -793,6 +802,8 @@ class ImBridgeManager @Inject constructor(
         val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
         if (account.kind != ChannelKind.WHATSAPP) return false to "仅 WhatsApp 账号使用 Cloud API 配置"
         if (phoneNumberId.isBlank() || accessToken.isBlank()) return false to "请填写 Phone Number ID 与 Access Token"
+        if (!phoneNumberId.trim().all { it.isDigit() }) return false to "Phone Number ID 必须为数字"
+        if (apiVersion.isNotBlank() && !apiVersion.trim().matches(Regex("v[0-9]+(\\.[0-9]+)?"))) return false to "API 版本格式不合法"
         val cfg = WhatsAppCloudConfig(apiVersion.trim(), phoneNumberId.trim(), accessToken.trim(), templateName.trim(), templateLanguage.trim().ifBlank { "en_US" })
         store.saveWhatsApp(accountId, cfg)
         refreshRuntimeFlags(accountId)
@@ -1546,7 +1557,7 @@ class ImBridgeManager @Inject constructor(
                         groupId = groupId,
                         text = text,
                         senderName = senderName,
-                        forceCommander = true,
+                        forceCommander = BridgeSenderPolicy.isOwner(account, config.allowList, message.userId),
                         onMessage = { groupMessage ->
                             sendGroupMessage(account, message, groupMessage)
                         }
@@ -2607,9 +2618,18 @@ class ImBridgeManager @Inject constructor(
                 val inWorkspace = workspaceRoot.isNotBlank() &&
                     (canonical == workspaceRoot || canonical.startsWith("${workspaceRoot.trimEnd('/')}/"))
                 if (!inGroup && !inWorkspace) return false to "只能发送工作区内的文件"
-                if (!local.isFile) return false to "读不到这个文件，检查路径是否正确（相对工作区）"
+                val sensitiveName = local.name.lowercase().let { n ->
+                    n == ".env" || n.startsWith(".env.") || n == "permissions.json" ||
+                    n.startsWith("id_rsa") || n.startsWith("id_ed25519") ||
+                    n.endsWith(".pem") || n.endsWith(".key") || n.contains("credential")
+                }
+                if (sensitiveName || canonical.split('/').any { it == ".ssh" || it == ".gnupg" }) {
+                    return false to "只能发送工作区内的文件"
+                }
+                if (!local.isFile || java.nio.file.Files.isSymbolicLink(local.toPath())) return false to "读不到这个文件，检查路径是否正确（相对工作区）"
                 if (local.length() > maxBytes) return false to "文件超过 ${maxBytes / 1024 / 1024} MB"
-                bytes = local.readBytes()
+                bytes = java.nio.file.Files.newInputStream(local.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.readBytes() }
+                if (local.canonicalPath != canonical) return false to "只能发送工作区内的文件"
             }
             val name = displayName.trim().ifBlank {
                 (containerPath.ifBlank { path }).substringAfterLast('/').ifBlank { "file" }
@@ -2693,7 +2713,7 @@ class ImBridgeManager @Inject constructor(
             }
             .toList()
         val parts = buildList {
-            if (reasoning.isNotBlank()) add("【深度思考】\n${truncateTrace(reasoning, 2000)}")
+            if (reasoning.isNotBlank()) add("【深度思考】\n${truncateTrace(redactBridgeText(reasoning), 2000)}")
             if (tools.isNotEmpty()) {
                 val failed = tools.filter { it.contains("（失败）") }
                 val shown = if (tools.size <= 20) tools else (failed + tools.filterNot { it in failed }).take(20)

@@ -96,6 +96,55 @@ class PluginDependencyStore(private val rootDir: File) {
         ?: File(root, ".venv").takeIf { it.exists() }
         ?: File(root, "site-packages")
 
+    // 依赖输出全量内容指纹：相对路径、条目类型、链接目标与文件字节。
+    // 不跟随内部符号链接（链接本身入摘要），条目数与总量设上限防异常目录拖死宿主。
+    fun contentFingerprint(output: File): String? {
+        val root = runCatching { output.canonicalFile }.getOrNull() ?: return null
+        if (!root.isDirectory) return null
+        val digest = MessageDigest.getInstance("SHA-256")
+        var entries = 0
+        var bytes = 0L
+        val paths = mutableListOf<Path>()
+        runCatching {
+            Files.walk(root.toPath()).use { stream -> stream.forEach { paths.add(it) } }
+        }.getOrNull() ?: return null
+        for (path in paths.sortedBy { root.toPath().relativize(it).toString() }) {
+            if (path == root.toPath()) continue
+            if (++entries > MAX_FINGERPRINT_ENTRIES) return null
+            val rel = root.toPath().relativize(path).toString()
+            // 运行时生成的字节码/缓存不入指纹，否则正常运行即造成漂移误判。
+            val segments = rel.split('/')
+            if (segments.any { it == "__pycache__" || it == ".cache" } ||
+                rel.endsWith(".pyc") || rel.endsWith(".pyo")
+            ) continue
+            digest.update(rel.toByteArray(Charsets.UTF_8))
+            digest.update(0)
+            when {
+                Files.isSymbolicLink(path) -> {
+                    digest.update("link:".toByteArray(Charsets.UTF_8))
+                    digest.update(Files.readSymbolicLink(path).toString().toByteArray(Charsets.UTF_8))
+                }
+                Files.isDirectory(path, NOFOLLOW_LINKS) -> digest.update("dir".toByteArray(Charsets.UTF_8))
+                Files.isRegularFile(path, NOFOLLOW_LINKS) -> {
+                    val size = Files.size(path)
+                    bytes += size
+                    if (bytes > MAX_FINGERPRINT_BYTES) return null
+                    Files.newInputStream(path).use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            digest.update(buffer, 0, n)
+                        }
+                    }
+                }
+                else -> digest.update("other".toByteArray(Charsets.UTF_8))
+            }
+            digest.update(0)
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     fun deleteForPlugin(pluginId: String) {
         deleteTree(File(dependenciesDir, pluginId))
     }
@@ -139,5 +188,7 @@ class PluginDependencyStore(private val rootDir: File) {
 
     companion object {
         const val COMPLETE_MARKER = ".complete"
+        private const val MAX_FINGERPRINT_ENTRIES = 200_000
+        private const val MAX_FINGERPRINT_BYTES = 4L * 1024 * 1024 * 1024
     }
 }

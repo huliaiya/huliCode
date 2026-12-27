@@ -165,7 +165,7 @@ class GitRepository @Inject constructor(
 
     /** 拼成交给 `/bin/sh -c` 的单条命令字符串，逐参数 [shellQuote] 转义。 */
     private fun buildGitCommand(args: Array<out String>): String = buildString {
-        append("git -c core.quotepath=false")
+        append("git -c core.quotepath=false -c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.ext.allow=never -c protocol.fd.allow=never")
         args.forEach { append(' '); append(shellQuote(it)) }
     }
 
@@ -187,8 +187,32 @@ class GitRepository @Inject constructor(
         return runCatching { engine.runCommandSyncUnbounded(cmd, cwd).output }.getOrDefault("")
     }
 
+    private fun validateGitUrl(raw: String): String {
+        val url = raw.trim()
+        if (url.isBlank() || url.startsWith("-") || url.any { it.isISOControl() }) throw GitCommandFailureException("非法仓库地址")
+        val lower = url.lowercase()
+        if (lower.startsWith("ext::") || lower.startsWith("fd::")) throw GitCommandFailureException("不支持的仓库传输协议")
+        val scheme = lower.substringBefore("://", "")
+        if ("://" in url && scheme !in setOf("https", "http", "ssh", "git")) throw GitCommandFailureException("不支持的仓库协议：$scheme")
+        if ("::" in url.substringBefore('/')) throw GitCommandFailureException("不支持的仓库传输协议")
+        return url
+    }
+    private fun validateRef(raw: String, what: String = "分支"): String {
+        val v = raw.trim()
+        if (v.isBlank() || v.startsWith("-") || v.startsWith("/") || v.contains("..") ||
+            v.contains("//") || v.endsWith("/") || v.endsWith(".lock") ||
+            v.any { it.isISOControl() || it in " ~^:?*[\\" }) throw GitCommandFailureException("非法${what}名：$raw")
+        return v
+    }
+    private fun validateRemoteName(raw: String): String {
+        val v = raw.trim()
+        if (!v.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}"))) throw GitCommandFailureException("非法远程名：$raw")
+        return v
+    }
+
     /** 在指定目录克隆仓库：目标目录存在且为空时克隆到 `.`，否则作为新目录名。 */
     suspend fun cloneInto(url: String, targetDir: String, baseDir: String): String {
+        val safeUrl = validateGitUrl(url)
         val target = targetDir.trimEnd('/')
         val exists = engine.runCommandSyncWithExit("test -e ${shellQuote(target)}", baseDir).exitCode == 0
         val empty = exists && engine.runCommandSyncWithExit(
@@ -196,11 +220,11 @@ class GitRepository @Inject constructor(
             baseDir
         ).exitCode == 0
         return if (empty) {
-            gitCheckedWithTimeout(600_000L, "clone", url.trim(), ".", cwdOverride = target)
+            gitCheckedWithTimeout(600_000L, "clone", "--", safeUrl, ".", cwdOverride = target)
         } else {
             val parent = target.substringBeforeLast('/', missingDelimiterValue = "")
             if (parent.isNotBlank()) ensureDirectory(parent)
-            gitCheckedWithTimeout(600_000L, "clone", url.trim(), target.ifBlank { "." }, cwdOverride = baseDir)
+            gitCheckedWithTimeout(600_000L, "clone", "--", safeUrl, target.ifBlank { "." }, cwdOverride = baseDir)
         }
     }
 
@@ -263,23 +287,23 @@ class GitRepository @Inject constructor(
 
     /** 设置远程地址：已存在则 set-url，不存在则 add。 */
     suspend fun setRemote(name: String, url: String): String {
-        val cleanName = name.trim().ifBlank { "origin" }
+        val cleanName = validateRemoteName(name.trim().ifBlank { "origin" })
         val exists = remoteNames().contains(cleanName)
         return if (exists) {
             if (url.isBlank()) gitChecked("remote", "remove", cleanName)
-            else gitChecked("remote", "set-url", cleanName, url.trim())
+            else gitChecked("remote", "set-url", cleanName, validateGitUrl(url))
         } else {
             if (url.isBlank()) throw GitCommandFailureException("远程地址不能为空")
-            gitChecked("remote", "add", cleanName, url.trim())
+            gitChecked("remote", "add", cleanName, validateGitUrl(url))
         }
     }
 
     /** 删除远程。 */
-    suspend fun removeRemote(name: String): String = gitChecked("remote", "remove", name.trim())
+    suspend fun removeRemote(name: String): String = gitChecked("remote", "remove", validateRemoteName(name))
 
     /** 读取指定远程的 URL；remote 缺省 origin。 */
     suspend fun getRemoteUrl(remote: String = "origin"): String =
-        runCatching { git("config", "--get", "remote.${remote.trim()}.url").trim() }
+        runCatching { git("config", "--get", "remote.${validateRemoteName(remote)}.url").trim() }
             .getOrDefault("").removeSuffix("\r")
 
     /** 当前分支名；detached HEAD 或失败返回空串。 */
@@ -342,7 +366,7 @@ class GitRepository @Inject constructor(
 
     /** 克隆远程仓库到当前工作区根目录（`git clone <url> .`）。据退出码判成败，失败抛 [GitCommandFailureException]。 */
     suspend fun cloneRepo(url: String): String =
-        gitCheckedWithTimeout(600_000L, "clone", url.trim(), ".")
+        gitCheckedWithTimeout(600_000L, "clone", "--", validateGitUrl(url), ".")
 
     /** 是否已配置至少一个远程仓库（`git remote` 输出非空）。拉取/推送前据此门控。 */
     suspend fun hasRemote(): Boolean = git("remote").trim().isNotEmpty()
@@ -674,8 +698,9 @@ class GitRepository @Inject constructor(
             val hasUpstream = runCatching {
                 git("config", "--get", "branch.${branch.trim()}.remote").trim()
             }.getOrDefault("").isNotBlank()
-            return if (hasUpstream) gitChecked("push", remote.trim())
-            else gitChecked("push", "--set-upstream", remote.trim(), branch)
+            val safeRemote = validateRemoteName(remote)
+            return if (hasUpstream) gitChecked("push", safeRemote)
+            else gitChecked("push", "--set-upstream", safeRemote, validateRef(branch))
         }
         val hasUpstream = runCatching { git("rev-parse", "--abbrev-ref", "@{upstream}").trim() }
             .getOrDefault("")
@@ -686,7 +711,7 @@ class GitRepository @Inject constructor(
         val branch = git("rev-parse", "--abbrev-ref", "HEAD").removeSuffix("\r").trim()
             .takeIf { it.isNotBlank() && it != "HEAD" }
             ?: throw GitCommandFailureException("无法确定当前分支（处于 detached HEAD）")
-        return gitChecked("push", "--set-upstream", remoteName, branch)
+        return gitChecked("push", "--set-upstream", validateRemoteName(remoteName), validateRef(branch))
     }
 
     /**
@@ -717,12 +742,14 @@ class GitRepository @Inject constructor(
      * 起点不存在或分支名非法时由 [gitChecked] 据退出码抛 [GitCommandFailureException]，上层 toast。
      */
     suspend fun createBranch(name: String, startPoint: String?, checkout: Boolean): String {
+        val safeName = validateRef(name)
+        val safeStart = startPoint?.takeIf { it.isNotBlank() }?.let { validateRef(it, "起点") }
         return if (checkout) {
-            if (startPoint.isNullOrBlank()) gitChecked("checkout", "-b", name)
-            else gitChecked("checkout", "-b", name, startPoint)
+            if (safeStart == null) gitChecked("checkout", "-b", safeName)
+            else gitChecked("checkout", "-b", safeName, safeStart)
         } else {
-            if (startPoint.isNullOrBlank()) gitChecked("branch", name)
-            else gitChecked("branch", name, startPoint)
+            if (safeStart == null) gitChecked("branch", safeName)
+            else gitChecked("branch", safeName, safeStart)
         }
     }
 
@@ -730,7 +757,7 @@ class GitRepository @Inject constructor(
      * 安全删除本地分支（`git branch -d`）：仅删除已合并到上游的分支，未合并时 git 报错
      * 由 [gitChecked] 据退出码抛 [GitCommandFailureException]，上层 toast。当前分支不可删（git 自身拦截）。
      */
-    suspend fun deleteBranch(name: String): String = gitChecked("branch", "-d", name)
+    suspend fun deleteBranch(name: String): String = gitChecked("branch", "-d", validateRef(name))
 
     /**
      * 重命名本地分支（`git branch -m <old> <new>`）。当前分支也可重命名：传单参数 `git branch -m <new>`
@@ -738,21 +765,24 @@ class GitRepository @Inject constructor(
      * 据退出码抛 [GitCommandFailureException]，上层 toast。
      */
     suspend fun renameBranch(oldName: String, newName: String): String =
-        gitChecked("branch", "-m", oldName, newName)
+        gitChecked("branch", "-m", validateRef(oldName), validateRef(newName))
 
     /**
      * 创建轻量标签（`git tag <name>`），指向当前 HEAD 或指定提交。
      */
     suspend fun createTag(name: String, commitHash: String? = null): String =
-        if (commitHash.isNullOrBlank()) gitChecked("tag", name)
-        else gitChecked("tag", name, commitHash)
+        if (commitHash.isNullOrBlank()) gitChecked("tag", validateRef(name, "标签"))
+        else gitChecked("tag", validateRef(name, "标签"), validateRef(commitHash, "提交"))
 
     /**
      * 重置当前分支到指定提交。
      * [mode] 可以是 "soft" 或 "mixed"。
      */
-    suspend fun resetToCommit(commitHash: String, mode: String = "mixed"): String =
-        gitChecked("reset", "--$mode", commitHash)
+    suspend fun resetToCommit(commitHash: String, mode: String = "mixed"): String {
+        val safeMode = mode.lowercase().takeIf { it in setOf("soft", "mixed") }
+            ?: throw GitCommandFailureException("非法 reset 模式：$mode")
+        return gitChecked("reset", "--$safeMode", validateRef(commitHash, "提交"))
+    }
 
     /**
      * 将忽略规则追加到工作区的 .gitignore 文件中。
@@ -778,15 +808,15 @@ class GitRepository @Inject constructor(
     /**
      * 删除本地标签（`git tag -d <name>`）。不存在时由 [gitChecked] 据退出码抛 [GitCommandFailureException]，上层 toast。
      */
-    suspend fun deleteTag(name: String): String = gitChecked("tag", "-d", name)
+    suspend fun deleteTag(name: String): String = gitChecked("tag", "-d", validateRef(name, "标签"))
 
     /**
      * 删除远程分支（`git push <remote> --delete <branch>`）。ref 形如 `origin/feature`，拆出 remote 与分支名；
      * 无 remote 前缀时按 `origin` 兜底。会改远端，失败由 [gitChecked] 抛 [GitCommandFailureException]。
      */
     suspend fun deleteRemoteBranch(ref: String): String {
-        val remote = ref.substringBefore('/', "origin")
-        val branch = ref.substringAfter('/', ref)
+        val remote = validateRemoteName(ref.substringBefore('/', "origin"))
+        val branch = validateRef(ref.substringAfter('/', ref))
         return gitChecked("push", remote, "--delete", branch)
     }
 
@@ -802,10 +832,11 @@ class GitRepository @Inject constructor(
      */
     suspend fun checkout(branch: String, isRemote: Boolean): String {
         return if (isRemote) {
-            val localName = branch.substringAfter('/', branch)
-            gitChecked("checkout", "-b", localName, "--track", branch)
+            val safe = validateRef(branch)
+            val localName = validateRef(safe.substringAfter('/', safe))
+            gitChecked("checkout", "-b", localName, "--track", safe)
         } else {
-            gitChecked("checkout", branch)
+            gitChecked("checkout", validateRef(branch))
         }
     }
 

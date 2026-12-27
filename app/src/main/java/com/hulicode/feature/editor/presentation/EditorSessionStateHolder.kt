@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlin.coroutines.CoroutineContext
 
 /** 顶部文件标签的展示状态；只包含 UI 需要的数据，不包含编辑器 View/Language。 */
@@ -149,7 +150,8 @@ internal class EditorSessionStateHolder(
             val fingerprint: String,
             val fileIdentity: FileIdentity,
             val encoding: FileEncoding,
-            val hadBom: Boolean
+            val hadBom: Boolean,
+            val draft: DraftData?
         ) : LoadOutcome
 
         data class TooLarge(val sizeBytes: Long) : LoadOutcome
@@ -157,6 +159,9 @@ internal class EditorSessionStateHolder(
         data object Unavailable : LoadOutcome
         data class Error(val detail: String?) : LoadOutcome
     }
+
+    // 草稿内容 + 落盘时的基线指纹；旧格式草稿无基线，baselineFingerprint 为 null。
+    private data class DraftData(val content: String, val baselineFingerprint: String?)
 
     private data class Viewport(
         val line: Int,
@@ -197,6 +202,8 @@ internal class EditorSessionStateHolder(
         var encoding: FileEncoding = FileEncoding.UTF_8
         var hadBom: Boolean = false
         var viewport: Viewport? = null
+        // 冲突时选「重新加载磁盘」后，下一次加载不得再把同一草稿恢复回来。
+        var suppressNextDraftRestore = false
         var pendingReveal: EditorReveal? = null
 
         val fileName: String
@@ -235,6 +242,11 @@ internal class EditorSessionStateHolder(
 
     private val documents = LinkedHashMap<String, Document>()
     private val draftJobs = HashMap<String, Job>()
+    private val dirtyCheckJobs = HashMap<String, Job>()
+    // 草稿读写删统一走单线程 IO：不占主线程，且写/删按提交顺序执行不互相覆盖。
+    private val draftIoDispatcher = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "editor-drafts").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
     private var nextTabOrdinal = 0L
     private var nextContentGeneration = 0L
     private var nextRevealId = 0L
@@ -482,7 +494,8 @@ internal class EditorSessionStateHolder(
         _dialog.value = null
         closeDocuments(
             pending.tabIds.mapNotNull { documents[it] }
-                .filter { isScopeCurrent(it) && !it.saving }
+                .filter { isScopeCurrent(it) && !it.saving },
+            discardDrafts = true
         )
     }
 
@@ -530,7 +543,7 @@ internal class EditorSessionStateHolder(
 
     internal fun confirmWorkspaceSwitchDiscard() {
         if (_dialog.value !is EditorDialogState.WorkspaceSwitch) return
-        pendingWorkspaceChange?.let(::commitWorkspaceChange)
+        pendingWorkspaceChange?.let { commitWorkspaceChange(it, discardDrafts = true) }
     }
 
     internal fun overwriteConflictedSave() {
@@ -553,8 +566,11 @@ internal class EditorSessionStateHolder(
         if (!isSameEditorContent(doc, conflict.localContent, conflict.revision)) {
             _events.tryEmit(EditorEvent.EditsChanged)
         } else if (conflict.closeAfterSave) {
+            clearDraft(doc)
             closeDocumentIfPresent(doc)
         } else {
+            doc.suppressNextDraftRestore = true
+            clearDraft(doc)
             startLoad(doc, keepContentOnFailure = true)
         }
     }
@@ -579,7 +595,7 @@ internal class EditorSessionStateHolder(
     private fun isCurrent(request: WorkspaceChange): Boolean =
         pendingWorkspaceChange === request && request.scope == currentScopeKey()
 
-    private fun commitWorkspaceChange(request: WorkspaceChange) {
+    private fun commitWorkspaceChange(request: WorkspaceChange, discardDrafts: Boolean = false) {
         if (!isCurrent(request)) return
         _dialog.value = null
         pendingWorkspaceChange = null
@@ -591,7 +607,12 @@ internal class EditorSessionStateHolder(
         val closingIds = current.mapTo(HashSet()) { it.tabId }
         endLsp()
         navigationHistory.clear()
-        current.forEach { documents.remove(it.tabId) }
+        current.forEach { doc ->
+            if (discardDrafts && doc.dirty) clearDraft(doc)
+            draftJobs.remove(doc.tabId)?.cancel()
+            dirtyCheckJobs.remove(doc.tabId)?.cancel()
+            documents.remove(doc.tabId)
+        }
         if (activeTabId in closingIds) activeTabId = null
         val scope = currentScopeKey()
         activeByScope.remove(scope)
@@ -607,10 +628,14 @@ internal class EditorSessionStateHolder(
     fun markEdited(documentId: String) {
         val document = documents.values.firstOrNull { it.identity?.id == documentId } ?: return
         document.revision++
-        val wasDirty = document.dirty
-        document.dirty = document.content?.toString() != document.baseline
-        if (document.dirty != wasDirty) publishTabs()
-        if (document.dirty) scheduleDraftSave(document) else forgetDraft(document)
+        // 每键不做全文拷贝比对（2MB 文件即每键 O(n) 分配）：先保守标脏，
+        // 停顿后防抖比对一次，撤销回基线时再清脏并删草稿。
+        if (!document.dirty) {
+            document.dirty = true
+            publishTabs()
+        }
+        scheduleDraftSave(document)
+        scheduleDirtyCheck(document)
         if (document === activeDocument()) activeRevision = document.revision
         val session = lspSession
         if (session != null && lspDocumentId == documentId) {
@@ -966,47 +991,129 @@ internal class EditorSessionStateHolder(
      * 编辑防抖 2s 落盘到 filesDir 草稿目录，按 后端+工作区+路径 定位；下次打开同一文件
      * 且草稿与磁盘内容不一致时自动恢复并提示。保存成功或用户放弃改动后清除草稿。
      */
+    private fun scheduleDirtyCheck(doc: Document) {
+        dirtyCheckJobs.remove(doc.tabId)?.cancel()
+        dirtyCheckJobs[doc.tabId] = coroutineScope.launch {
+            delay(DIRTY_CHECK_DEBOUNCE_MS)
+            if (documents[doc.tabId] !== doc || !doc.dirty) return@launch
+            if (doc.content?.toString() == doc.baseline) {
+                doc.dirty = false
+                publishTabs()
+                forgetDraft(doc)
+            }
+        }
+    }
+
     private fun scheduleDraftSave(doc: Document) {
         draftJobs.remove(doc.tabId)?.cancel()
         if (!doc.dirty) return
         draftJobs[doc.tabId] = coroutineScope.launch {
             delay(DRAFT_DEBOUNCE_MS)
             if (documents[doc.tabId] !== doc || !doc.dirty) return@launch
-            runCatching {
-                val file = draftFile(doc)
-                file.parentFile?.mkdirs()
-                file.writeText(doc.content?.toString().orEmpty())
-            }.onFailure { FileLogger.w(TAG, "草稿落盘失败: ${doc.path}", it) }
+            // 主线程只取快照与基线指纹，写盘走单线程 IO + tmp rename 原子替换，
+            // 进程在写一半被杀也不会留下截断草稿。
+            val text = doc.content?.toString() ?: return@launch
+            val baseline = doc.fingerprint.orEmpty()
+            val file = draftFile(doc)
+            val legacy = legacyDraftFile(doc)
+            withContext(draftIoDispatcher) {
+                runCatching {
+                    file.parentFile?.mkdirs()
+                    val tmp = File(file.parentFile, file.name + ".tmp")
+                    tmp.writeText(DRAFT_HEADER + baseline + "\n" + text)
+                    if (!tmp.renameTo(file)) {
+                        tmp.delete()
+                        error("draft rename failed")
+                    }
+                    legacy.delete()
+                }.onFailure { FileLogger.w(TAG, "草稿落盘失败: ${doc.path}", it) }
+            }
         }
     }
 
     private fun clearDraft(doc: Document) {
         draftJobs.remove(doc.tabId)?.cancel()
-        runCatching { draftFile(doc).delete() }
+        val file = draftFile(doc)
+        val legacy = legacyDraftFile(doc)
+        coroutineScope.launch(draftIoDispatcher) {
+            runCatching { file.delete() }
+            runCatching { File(file.parentFile, file.name + ".tmp").delete() }
+            runCatching { legacy.delete() }
+        }
     }
 
-    /** 全部改动被撤销（回到基线）时草稿已无意义，连同任务一起清掉。 */
+    // 全部改动被撤销（回到基线）时草稿已无意义，连同任务一起清掉。
     private fun forgetDraft(doc: Document) {
         clearDraft(doc)
     }
 
-    private fun draftKey(doc: Document): String =
+    // 键用 SHA-256 哈希：旧拼接替换法会让 a/b.kt 与 a_b.kt、含中文/空格的
+    // 不同路径碰撞，且长路径文件名超 255 字节静默写失败。
+    private fun draftKey(doc: Document): String = sha256Fingerprint(
         listOf(
+            doc.binding.instanceId,
+            doc.binding.backendId,
+            doc.binding.environmentCacheKey,
+            doc.workspace?.instanceId ?: "",
+            doc.workspace?.id ?: "",
+            doc.workspace?.path ?: "",
+            doc.path
+        ).joinToString("\u0000").toByteArray(Charsets.UTF_8)
+    )
+
+    private fun draftFile(doc: Document): File =
+        File(File(context.filesDir, DRAFTS_DIR_NAME), "${draftKey(doc)}.draft")
+
+    // 升级前旧键格式的草稿文件：只读兜底恢复（无基线指纹），恢复/清除时一并删掉。
+    private fun legacyDraftFile(doc: Document): File {
+        val key = listOf(
             doc.binding.instanceId,
             doc.binding.backendId,
             doc.workspace?.instanceId ?: "",
             doc.workspace?.path ?: "",
             doc.path
         ).joinToString(" ").replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return File(File(context.filesDir, DRAFTS_DIR_NAME), "$key.draft")
+    }
 
-    private fun draftFile(doc: Document): File =
-        File(File(context.filesDir, DRAFTS_DIR_NAME), "${draftKey(doc)}.draft")
+    // 在加载的 IO 线程读草稿；空白内容也是有效草稿（用户删空文件），不按 blank 过滤。
+    private fun readDraft(doc: Document): DraftData? {
+        val file = draftFile(doc).takeIf { it.isFile } ?: legacyDraftFile(doc).takeIf { it.isFile }
+            ?: return null
+        if (file.length() > MAX_EDITABLE_BYTES + DRAFT_HEADER.length + 128) return null
+        val raw = runCatching { file.readText() }.getOrNull() ?: return null
+        if (!raw.startsWith(DRAFT_HEADER)) {
+            // 旧格式无基线：空文件多半是写一半截断，不恢复；非空按未知基线恢复。
+            return raw.takeIf { it.isNotEmpty() }?.let { DraftData(it, null) }
+        }
+        val rest = raw.removePrefix(DRAFT_HEADER)
+        val sep = rest.indexOf('\n')
+        if (sep < 0) return null
+        return DraftData(
+            content = rest.substring(sep + 1),
+            baselineFingerprint = rest.substring(0, sep).takeIf { it.isNotEmpty() }
+        )
+    }
 
-    private fun restoreDraftIfPresent(doc: Document, diskText: String) {
-        val draft = runCatching { draftFile(doc).readText() }.getOrNull()
-        if (draft.isNullOrBlank() || draft == diskText) return
-        doc.content = Content(draft)
+    private fun restoreDraftIfPresent(doc: Document, diskText: String, draft: DraftData?) {
+        if (doc.suppressNextDraftRestore) {
+            doc.suppressNextDraftRestore = false
+            clearDraft(doc)
+            return
+        }
+        if (draft == null) return
+        if (draft.content == diskText) {
+            clearDraft(doc)
+            return
+        }
+        doc.content = Content(draft.content)
         doc.dirty = true
+        // 草稿基线与当前磁盘不一致（期间被 agent/外部改过，或旧格式未知基线）：
+        // 把 doc.fingerprint 留在草稿基线，保存时必然触发冲突对话框让用户选，
+        // 不再静默覆盖外部修改。
+        if (draft.baselineFingerprint != doc.fingerprint) {
+            doc.fingerprint = draft.baselineFingerprint ?: UNKNOWN_DRAFT_BASELINE
+        }
         _events.tryEmit(EditorEvent.DraftRestored)
         FileLogger.i(TAG, "已恢复未保存的草稿: ${doc.path}")
     }
@@ -1046,7 +1153,8 @@ internal class EditorSessionStateHolder(
             fingerprint = sha256Fingerprint(bytes),
             fileIdentity = fileIdentity,
             encoding = decoded.encoding,
-            hadBom = hadBom
+            hadBom = hadBom,
+            draft = readDraft(doc)
         )
     }
 
@@ -1084,7 +1192,7 @@ internal class EditorSessionStateHolder(
                 doc.dirty = false
                 doc.fileUnavailable = false
                 doc.loadError = null
-                restoreDraftIfPresent(doc, outcome.text)
+                restoreDraftIfPresent(doc, outcome.text, outcome.draft)
                 publishTabs()
                 if (doc === activeDocument()) publishUiState()
             }
@@ -1122,7 +1230,7 @@ internal class EditorSessionStateHolder(
     }
 
     /** 批量关闭：激活标签被关时优先落到左侧存活标签，否则取右侧；最后统一发布一次状态。 */
-    private fun closeDocuments(targets: List<Document>) {
+    private fun closeDocuments(targets: List<Document>, discardDrafts: Boolean = false) {
         val closing = targets.filter { documents[it.tabId] === it && !it.saving }
         if (closing.isEmpty()) return
         val closingIds = closing.mapTo(HashSet()) { it.tabId }
@@ -1144,6 +1252,9 @@ internal class EditorSessionStateHolder(
             }
         }
         closing.forEach { doc ->
+            if (discardDrafts && doc.dirty) clearDraft(doc)
+            draftJobs.remove(doc.tabId)?.cancel()
+            dirtyCheckJobs.remove(doc.tabId)?.cancel()
             if (lspDocumentId == doc.identity?.id) endLsp()
             documents.remove(doc.tabId)
             doc.pendingReveal = null
@@ -1166,6 +1277,8 @@ internal class EditorSessionStateHolder(
                 activeByScope.remove(scopeKey(doc.binding, doc.workspace))
             }
         }
+        draftJobs.remove(doc.tabId)?.cancel()
+        dirtyCheckJobs.remove(doc.tabId)?.cancel()
         if (lspDocumentId == doc.identity?.id) endLsp()
         documents.remove(doc.tabId)
         if (doc.pendingReveal != null) doc.pendingReveal = null
@@ -1326,6 +1439,10 @@ internal class EditorSessionStateHolder(
 
     fun clear() {
         endLsp()
+        draftJobs.values.forEach { it.cancel() }
+        draftJobs.clear()
+        dirtyCheckJobs.values.forEach { it.cancel() }
+        dirtyCheckJobs.clear()
         documents.clear()
         navigationHistory.clear()
     }
@@ -1344,7 +1461,10 @@ internal class EditorSessionStateHolder(
 
         /** 脏内容落盘草稿的防抖间隔：停止编辑约 2s 后写盘，进程被杀也不丢。 */
         const val DRAFT_DEBOUNCE_MS = 2_000L
+        const val DIRTY_CHECK_DEBOUNCE_MS = 300L
         const val DRAFTS_DIR_NAME = "editor-drafts"
+        const val DRAFT_HEADER = "HULI-DRAFT-1\n"
+        const val UNKNOWN_DRAFT_BASELINE = "unknown-draft-baseline"
 
         /** 补全在 Sora 补全线程内最多等这么久，超时回落原有词表。 */
         const val LSP_COMPLETION_BUDGET_MS = 250L
@@ -1354,6 +1474,7 @@ internal class EditorSessionStateHolder(
 
         /** 二进制判定：开头采样段内出现 NUL 字节即视为二进制（文本文件不含 NUL，误判率极低）。 */
         fun looksBinary(bytes: ByteArray): Boolean {
+            if (FileEncoding.looksLikeUtf16WithoutBom(bytes)) return false
             val limit = minOf(bytes.size, BINARY_SNIFF_BYTES)
             for (i in 0 until limit) {
                 if (bytes[i].toInt() == 0) return true

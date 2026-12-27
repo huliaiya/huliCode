@@ -19,17 +19,14 @@ internal fun BackupManagerImpl.writePluginArchiveSections(
     sections.forEach { section ->
         var total = 0L
         for (relative in pluginArchive.listExportFiles(section)) {
-            if (!pluginArchive.isValidSectionPath(relative)) continue
+            if (!pluginArchive.isValidSectionPath(relative)) throw IllegalStateException("插件备份路径不合法：$relative")
             val remaining = MAX_PLUGIN_TOTAL_BYTES - total
-            if (remaining == 0L) break
+            if (remaining == 0L) throw IllegalStateException("插件备份超过总量上限，已取消导出以免静默截断")
             val limit = minOf(MAX_PLUGIN_FILE_BYTES, remaining)
             val bytes = try {
                 pluginArchive.readExportFile(section, relative, limit)
             } catch (e: FileReadTooLargeException) {
-                FileLogger.w(TAG, "跳过超过读取上限的插件文件: ${section.pluginId}/$relative (${limit}B)")
-                continue
-            } catch (e: Exception) {
-                continue
+                throw IllegalStateException("插件文件超过备份上限：${section.pluginId}/$relative", e)
             }
             writeTarEntry(tar, "$PLUGIN_PREFIX${section.pluginId}/$relative", bytes)
             total += bytes.size

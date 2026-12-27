@@ -399,4 +399,5 @@ internal fun RestoreStats.toJson(): JsonObject = buildJsonObject {
     put("credentials", credentials)
     put("gitCredentials", gitCredentials)
     put("genericCredentials", genericCredentials)
+    put("failures", failures)
 }

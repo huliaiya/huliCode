@@ -58,15 +58,24 @@ import javax.inject.Inject
 /** 快速登录（设备码流）界面状态。 */
 sealed interface QuickLoginUiState {
     data object Idle : QuickLoginUiState
-    data class RequestingCode(val platformId: String = "github") : QuickLoginUiState
+    // 申请设备码中；[exchanging] 为 true 时是 Gitee 已拿到授权码、正在换令牌。
+    data class RequestingCode(
+        val platformId: String = "github", val exchanging: Boolean = false
+    ) : QuickLoginUiState
     /** 未配置自有 OAuth 应用（GitLab/Gitee）：界面引导注册并填 client_id（Gitee 另需 secret）。 */
     data class NeedsConfig(
         val platformId: String, val clientId: String, val hasSecret: Boolean,
         val proxyUrl: String = ""
     ) : QuickLoginUiState
     data class Awaiting(val userCode: String, val verificationUri: String, val platformId: String = "github") : QuickLoginUiState
-    /** Gitee 授权码：已打开浏览器等待回环回调，界面同时提供手动粘贴授权码兜底。 */
-    data class AwaitingBrowser(val platformId: String, val authorizeUri: String) : QuickLoginUiState
+    // Gitee 授权码：回环端口已监听、浏览器已打开，等待自动回调完成授权。
+    // [callbackUnavailable] 为 true 表示回环监听失败/超时，界面才展开
+    // 手动粘贴回调链接的兜底入口（正常路径不打扰用户）。
+    data class AwaitingBrowser(
+        val platformId: String,
+        val authorizeUri: String,
+        val callbackUnavailable: Boolean = false
+    ) : QuickLoginUiState
     data class Success(
         val username: String,
         val needsInstall: Boolean,
@@ -404,7 +413,7 @@ class CredentialViewModel @Inject constructor(
     /** 当前远程服务器标识（host:port 哈希）；本地模式/未连接时为 null。 */
     private fun currentServerKey(): String? {
         val cfg = remoteSshConnection.config ?: return null
-        return injectSettings.serverKey(cfg.host, cfg.port)
+        return injectSettings.serverKey(cfg.host, cfg.port, cfg.username)
     }
 
     /** 按当前服务器刷新开关状态与「是否首次询问」。进入凭据页/连接变化时调用。 */
@@ -800,15 +809,40 @@ class CredentialViewModel @Inject constructor(
         val generation = nextQuickLoginGeneration()
         val state = GitOAuth.randomToken()
         giteeState = state
-        _quickLogin.value = QuickLoginUiState.AwaitingBrowser("gitee", GitOAuth.giteeAuthorizeUrl(config.clientId, state))
+        val authorizeUri = GitOAuth.giteeAuthorizeUrl(config.clientId, state)
+        // 先停在准备态，等回环端口真正监听成功（onListening）才进等待态并
+        // 由界面自动打开浏览器。先开浏览器再监听时，已登录 Gitee 的授权页
+        // 会瞬间重定向回 127.0.0.1，回调撞上未监听端口报连接被重置。
+        _quickLogin.value = QuickLoginUiState.RequestingCode("gitee")
         pollJob = viewModelScope.launch {
             val code = try {
-                gitOAuthClient.awaitGiteeCallback(state)
+                gitOAuthClient.awaitGiteeCallback(state) {
+                    setQuickLogin(
+                        generation,
+                        QuickLoginUiState.AwaitingBrowser("gitee", authorizeUri)
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // 回环端口被占/超时不判死：保持等待态，用户可手动粘贴授权码完成。
-                FileLogger.w(TAG, "Gitee 回环回调未完成，转手动粘贴: ${e.message}")
+                if (e.message == "access_denied") {
+                    setQuickLogin(
+                        generation,
+                        QuickLoginUiState.Failed(
+                            context.getString(R.string.credential_device_denied), "gitee"
+                        )
+                    )
+                } else {
+                    // 端口被占/等待超时不判死：仍可打开浏览器授权，
+                    // 界面展开手动粘贴回调链接的兜底入口。
+                    FileLogger.w(TAG, "Gitee 回环回调不可用，转手动粘贴兜底: ${e.message}")
+                    setQuickLogin(
+                        generation,
+                        QuickLoginUiState.AwaitingBrowser(
+                            "gitee", authorizeUri, callbackUnavailable = true
+                        )
+                    )
+                }
                 return@launch
             }
             exchangeGiteeCode(config, code, generation)
@@ -831,13 +865,16 @@ class CredentialViewModel @Inject constructor(
             return
         }
         val generation = nextQuickLoginGeneration()
-        _quickLogin.value = QuickLoginUiState.RequestingCode("gitee")
+        _quickLogin.value = QuickLoginUiState.RequestingCode("gitee", exchanging = true)
         pollJob = viewModelScope.launch {
             exchangeGiteeCode(oauthAppConfigStore.load("gitee"), code, generation)
         }
     }
 
     private suspend fun exchangeGiteeCode(config: OAuthAppConfig, code: String, generation: Int) {
+        setQuickLogin(
+            generation, QuickLoginUiState.RequestingCode("gitee", exchanging = true)
+        )
         try {
             val tokens = gitOAuthClient.exchangeGiteeCode(
                 config.clientId, config.clientSecret, code, config.proxyUrl
@@ -861,8 +898,21 @@ class CredentialViewModel @Inject constructor(
         tokens: OAuthTokens,
         generation: Int
     ) {
-        val username = runCatching { gitOAuthClient.fetchUsername(platformId, tokens.accessToken) }.getOrNull()
-        if (username.isNullOrBlank()) {
+        // fetchUsername 内部已退避重试；这里只区分取消与真实失败，
+        // 失败文案走 mapOAuthError，不再一律报「未知错误」。
+        val username = try {
+            gitOAuthClient.fetchUsername(platformId, tokens.accessToken)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.e(TAG, "OAuth 拉取用户名失败 platform=$platformId", e)
+            setQuickLogin(
+                generation,
+                QuickLoginUiState.Failed(mapOAuthError(e.message), platformId)
+            )
+            return
+        }
+        if (username.isBlank()) {
             setQuickLogin(
                 generation,
                 QuickLoginUiState.Failed(
@@ -895,6 +945,8 @@ class CredentialViewModel @Inject constructor(
             )
             return
         }
+        // 用户已取消/重启授权时旧代次结果直接丢弃，不落盘凭据。
+        if (generation != quickLoginGeneration) return
         val replacedPat = hasExistingManualToken(host, username)
         try {
             credentialRepository.save(
@@ -939,10 +991,29 @@ class CredentialViewModel @Inject constructor(
             }
         }.getOrDefault(false)
 
-    private fun mapOAuthError(code: String?): String = when (code) {
-        "invalid_client", "incorrect_client_credentials" -> context.getString(R.string.credential_oauth_bad_client)
-        "invalid_grant" -> context.getString(R.string.credential_oauth_invalid_grant)
-        else -> code ?: context.getString(R.string.credential_device_unknown_error)
+    // 把 OAuth 错误码映射为友好文案。原始异常消息（如 Connection reset）
+    // 绝不直出界面：认不出的码一律落到通用文案，细节只进日志。
+    private fun mapOAuthError(code: String?): String = when {
+        code == "invalid_client" || code == "incorrect_client_credentials" ->
+            context.getString(R.string.credential_oauth_bad_client)
+        code == "invalid_grant" || code == "invalid_code" || code == "invalid_refresh_token" ->
+            context.getString(R.string.credential_oauth_invalid_grant)
+        code == "access_denied" ->
+            context.getString(R.string.credential_device_denied)
+        code == "rate_limited" ->
+            context.getString(R.string.credential_oauth_rate_limited)
+        code == "callback_port_in_use" ->
+            context.getString(R.string.credential_oauth_port_in_use)
+        code == "callback_timeout" ->
+            context.getString(R.string.credential_oauth_callback_timeout)
+        code == "network_unavailable" || code == "upstream_unavailable" ||
+            code == "upstream_timeout" || code == "upstream_error" ||
+            code == "proxy_unavailable" || code == "rate_limit_unavailable" ||
+            code == "proxy_not_configured" || code == "rate_limit_backend_required" ||
+            code.orEmpty().startsWith("http_5") ||
+            code.orEmpty().startsWith("proxy_http_5") ->
+            context.getString(R.string.credential_oauth_network_unavailable)
+        else -> context.getString(R.string.credential_device_unknown_error)
     }
 
     /** 把设备码申请阶段返回的错误码映射为用户可读文案。 */

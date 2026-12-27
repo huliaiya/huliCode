@@ -32,6 +32,10 @@ class ContainerInstaller @Inject constructor(
 ) {
     companion object {
         private const val TAG = "ContainerInstaller"
+        private const val MAX_ROOTFS_ENTRIES = 500_000
+        private const val MAX_ROOTFS_FILE_BYTES = 2L * 1024 * 1024 * 1024
+        private const val MAX_ROOTFS_TOTAL_BYTES = 8L * 1024 * 1024 * 1024
+        private const val MIN_FREE_BYTES = 256L * 1024 * 1024
         @Volatile private var docsExtractedSession = false
 
         /**
@@ -92,8 +96,14 @@ class ContainerInstaller @Inject constructor(
                 val assetPath = "$assetDir/$entry"
                 val destFile = File(destDir, entry)
                 try {
+                    // tmp + rename 原子替换：读者不会看到写一半的文件。
                     context.assets.open(assetPath).use { input ->
-                        destFile.outputStream().use { output -> input.copyTo(output) }
+                        val tmp = File(destDir, "$entry.tmp-${Thread.currentThread().id}")
+                        tmp.outputStream().use { output -> input.copyTo(output) }
+                        if (!tmp.renameTo(destFile)) {
+                            tmp.copyTo(destFile, overwrite = true)
+                            tmp.delete()
+                        }
                     }
                 } catch (e: IOException) {
                     // 目录项：assets.open 对目录抛 IOException，递归处理
@@ -510,6 +520,19 @@ class ContainerInstaller @Inject constructor(
      * rootfs 兼容性巡检（幂等，失败静默）：修复已知的 Ubuntu 25.10+ 布局问题。
      * 所有容器统一调用，作用面由内部存在性检测收敛——非命中容器零改动。
      */
+    // 目标路径的父目录链（rootfs 之下）任一级是符号链接即视为不可信：
+    // 后处理写文件/chmod 不得顺着预埋链接落到 rootfs 外的宿主目录。
+    private fun hasSymlinkParent(rootfs: File, target: File): Boolean {
+        val rootPath = rootfs.absoluteFile.toPath()
+        var current = target.absoluteFile.parentFile
+        while (current != null && current.toPath() != rootPath) {
+            if (Files.isSymbolicLink(current.toPath())) return true
+            if (!current.toPath().startsWith(rootPath)) return true
+            current = current.parentFile
+        }
+        return current == null
+    }
+
     fun repairRootfsCompatibility(rootfs: File) {
         fixCoreutilsPermissions(rootfs)
         fixNodeGlobEntry(rootfs)
@@ -517,7 +540,9 @@ class ContainerInstaller @Inject constructor(
 
     private fun fixCoreutilsPermissions(rootfs: File) {
         val coreutilsDir = File(rootfs, "usr/lib/cargo/bin/coreutils")
-        if (!coreutilsDir.isDirectory) return
+        if (!coreutilsDir.isDirectory || Files.isSymbolicLink(coreutilsDir.toPath()) ||
+            hasSymlinkParent(rootfs, coreutilsDir)
+        ) return
         val target = PosixFilePermissions.fromString("rwxr-xr-x")
         var fixed = 0
         fun fix(path: File) {
@@ -551,7 +576,9 @@ class ContainerInstaller @Inject constructor(
             File(rootfs, "usr/share/node_modules/glob/package.json")
         )
         for (f in candidates) {
-            if (!f.isFile || Files.isSymbolicLink(f.toPath())) continue
+            if (!f.isFile || Files.isSymbolicLink(f.toPath()) ||
+                hasSymlinkParent(rootfs, f)
+            ) continue
             runCatching {
                 val text = f.readText()
                 if (text.contains("dist/cjs/src/")) {
@@ -685,7 +712,14 @@ class ContainerInstaller @Inject constructor(
         onProgress: (ContainerInitState) -> Unit = {}
     ): Int {
         var processed = 0
+        var totalBytes = 0L
         val startedAt = System.currentTimeMillis()
+        destDir.mkdirs()
+        // 空间预检：可用空间过低直接拒绝，避免解压一半填满磁盘。
+        val usable = runCatching { destDir.usableSpace }.getOrDefault(0L)
+        if (usable in 1 until MIN_FREE_BYTES) {
+            throw IOException("可用空间不足，无法解压 rootfs")
+        }
         val decompressed = when (format) {
             CompressedFormat.GZIP -> GZIPInputStream(input)
             CompressedFormat.XZ -> XZCompressorInputStream(input)
@@ -694,6 +728,23 @@ class ContainerInstaller @Inject constructor(
             TarArchiveInputStream(decompIn).use { tarIn ->
                 var entry: TarArchiveEntry? = tarIn.nextEntry
                 while (entry != null) {
+                    // tar 炸弹上限：条目数与解压总量任一超限整包拒绝。
+                    if (processed >= MAX_ROOTFS_ENTRIES) {
+                        throw IOException("rootfs 条目数超过上限")
+                    }
+                    if (entry.isFile) {
+                        if (entry.size < 0 || entry.size > MAX_ROOTFS_FILE_BYTES) {
+                            throw IOException("rootfs 单文件超过上限: " + entry.name)
+                        }
+                        totalBytes += entry.size
+                        if (totalBytes > MAX_ROOTFS_TOTAL_BYTES) {
+                            throw IOException("rootfs 解压总量超过上限")
+                        }
+                        val free = runCatching { destDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+                        if (free in 1 until MIN_FREE_BYTES) {
+                            throw IOException("可用空间不足，停止解压 rootfs")
+                        }
+                    }
                     extractEntry(destDir, tarIn, entry)
                     processed++
                     onProgress(ContainerInitState.ExtractingRootfs(processed))
@@ -783,7 +834,11 @@ class ContainerInstaller @Inject constructor(
      * 空文件或坏链（Ubuntu/Debian base 常把 resolv.conf 链到 systemd-resolved 的 stub，PRoot 下不可用）先删再写。
      */
     private fun configureResolvConf(rootfs: File = rootfsDir) {
-        val etc = File(rootfs, "etc").apply { mkdirs() }
+        // etc 若是预埋符号链接，先删链接本身再建真目录，绝不顺链接写宿主文件。
+        val etcLink = File(rootfs, "etc")
+        if (Files.isSymbolicLink(etcLink.toPath())) Files.delete(etcLink.toPath())
+        val etc = etcLink.apply { mkdirs() }
+        if (hasSymlinkParent(rootfs, File(etc, "resolv.conf"))) return
         val conf = File(etc, "resolv.conf")
         if (conf.isFile) {
             runCatching {

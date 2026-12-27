@@ -183,6 +183,14 @@ class PluginHostPaths(
         return PluginWatchTarget.Remote(target)
     }
 
+    // 路径是否落在插件自己的数据目录内（含 data:// 形式）；符号链接按真实
+    // 目标判定，链出数据目录即不算自有。供能力门禁放行低危自有数据访问。
+    fun isOwnDataPath(path: String): Boolean = runCatching {
+        val target = identity(resolve(path))
+        val root = identity(dataRoot())
+        target == root || target.startsWith("$root/")
+    }.getOrDefault(false)
+
     private fun resolveWritable(path: String, followFinalLink: Boolean = true): String {
         val target = resolve(path)
         if (isProtectedRoot(target, followFinalLink)) {

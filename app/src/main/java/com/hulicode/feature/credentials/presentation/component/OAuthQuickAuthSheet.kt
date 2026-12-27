@@ -1,8 +1,11 @@
 package com.hulicode.feature.credentials.presentation.component
 
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.IBinder
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,6 +21,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,8 +55,9 @@ import kotlinx.coroutines.launch
 
 /**
  * GitLab / Gitee 一键授权弹层：未配置自有 OAuth 应用时引导注册并填 client_id
- * （Gitee 另填 client_secret，本机加密保存）；GitLab 显示设备码，Gitee 打开浏览器
- * 等回环回调并提供手动粘贴授权码兜底。手动令牌入口保留在凭据编辑页，不受影响。
+ * （Gitee 另填 client_secret，本机加密保存）；GitLab 显示设备码，Gitee 在回环
+ * 端口监听就绪后自动打开浏览器（优先 Custom Tab）等自动回调，手动粘贴回调
+ * 链接只作折叠的兜底。手动令牌入口保留在凭据编辑页，不受影响。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -192,10 +198,19 @@ internal fun OAuthQuickAuthSheet(
 
                 is QuickLoginUiState.RequestingCode -> {
                     Text(
-                        text = stringResource(R.string.credential_device_requesting),
+                        text = stringResource(
+                            when {
+                                state.exchanging -> R.string.credential_oauth_exchanging
+                                platformId == "gitee" -> R.string.credential_oauth_preparing
+                                else -> R.string.credential_device_requesting
+                            }
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
                 }
 
                 is QuickLoginUiState.Awaiting -> {
@@ -232,28 +247,71 @@ internal fun OAuthQuickAuthSheet(
                 }
 
                 is QuickLoginUiState.AwaitingBrowser -> {
-                    var pasted by remember(state) { mutableStateOf("") }
+                    var pasted by remember(state.authorizeUri) { mutableStateOf("") }
+                    // 手动粘贴只是兜底：正常自动回调路径折叠隐藏，
+                    // 回环不可用（端口被占/超时）时才自动展开。
+                    var showPaste by remember(state.authorizeUri, state.callbackUnavailable) {
+                        mutableStateOf(state.callbackUnavailable)
+                    }
+                    // 回环已监听才进到这个状态，自动打开授权页，用户不用再点一次；
+                    // rememberSaveable 保证旋转/重组不重复拉起浏览器。
+                    var autoOpenedUri by rememberSaveable { mutableStateOf("") }
+                    LaunchedEffect(state.authorizeUri) {
+                        if (autoOpenedUri != state.authorizeUri) {
+                            autoOpenedUri = state.authorizeUri
+                            if (!openAuthorizePage(context, state.authorizeUri)) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.credential_oauth_no_browser),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
                     Text(
                         text = stringResource(R.string.credential_oauth_gitee_waiting),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (state.callbackUnavailable) {
+                        Text(
+                            text = stringResource(R.string.credential_oauth_callback_unavailable),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                     Button(
-                        onClick = { openUrl(context, state.authorizeUri) },
+                        onClick = { openAuthorizePage(context, state.authorizeUri) },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(stringResource(R.string.credential_oauth_open_authorize, platformName)) }
-                    AppTextField(
-                        value = pasted,
-                        onValueChange = { pasted = it },
-                        label = stringResource(R.string.credential_oauth_paste_code),
-                        singleLine = true,
+                    TextButton(
+                        onClick = { openAuthorizePage(context, state.authorizeUri, preferCustomTab = false) },
                         modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedButton(
-                        onClick = { onSubmitGiteeCode(pasted) },
-                        enabled = pasted.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(stringResource(R.string.credential_oauth_submit_code)) }
+                    ) { Text(stringResource(R.string.credential_oauth_open_other_browser)) }
+                    if (!showPaste) {
+                        TextButton(
+                            onClick = { showPaste = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(stringResource(R.string.credential_oauth_paste_toggle)) }
+                    } else {
+                        Text(
+                            text = stringResource(R.string.credential_oauth_paste_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        AppTextField(
+                            value = pasted,
+                            onValueChange = { pasted = it },
+                            label = stringResource(R.string.credential_oauth_paste_code),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedButton(
+                            onClick = { onSubmitGiteeCode(pasted) },
+                            enabled = pasted.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(stringResource(R.string.credential_oauth_submit_code)) }
+                    }
                     OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.common_cancel))
                     }
@@ -292,4 +350,53 @@ internal fun OAuthQuickAuthSheet(
             }
         }
     }
+}
+
+// 打开 OAuth 授权页：优先 Custom Tab（进程保持温热、授权后回环页可自动关闭，
+// 回到应用更顺），无支持 Custom Tab 的浏览器时回退普通 ACTION_VIEW；
+// [preferCustomTab] 为 false 时走系统默认浏览器/选择器，供用户换浏览器重试。
+// 不引入 androidx.browser 依赖（不改构建配置），用 Custom Tabs 协议的
+// 公开 Intent extra 手工构造：带 SESSION extra 的 ACTION_VIEW 即被浏览器
+// 识别为 Custom Tab。返回是否成功拉起。
+private fun openAuthorizePage(
+    context: Context, url: String, preferCustomTab: Boolean = true
+): Boolean {
+    val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+    if (preferCustomTab) {
+        customTabPackage(context)?.let { pkg ->
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                setPackage(pkg)
+                putExtra("android.support.customtabs.extra.SESSION", null as IBinder?)
+                putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
+                putExtra(
+                    Intent.EXTRA_REFERRER,
+                    Uri.parse("android-app://" + context.packageName)
+                )
+            }
+            if (runCatching { context.startActivity(intent) }.isSuccess) return true
+        }
+    }
+    return runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+    }.isSuccess
+}
+
+// 选支持 Custom Tab 的浏览器包名：默认浏览器支持就用默认的（尊重用户选择），
+// 否则取第一个支持的；都没有返回 null。包可见性靠 Manifest 的 queries 声明。
+@Suppress("DEPRECATION")
+private fun customTabPackage(context: Context): String? {
+    val pm = context.packageManager
+    val serviceIntent = Intent("android.support.customtabs.action.CustomTabsService")
+    val supporters = runCatching {
+        pm.queryIntentServices(serviceIntent, PackageManager.MATCH_ALL)
+            .map { it.serviceInfo.packageName }
+    }.getOrDefault(emptyList())
+    if (supporters.isEmpty()) return null
+    val defaultBrowser = runCatching {
+        pm.resolveActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://gitee.com")),
+            PackageManager.MATCH_DEFAULT_ONLY
+        )?.activityInfo?.packageName
+    }.getOrNull()
+    return defaultBrowser?.takeIf { it in supporters } ?: supporters.first()
 }

@@ -729,7 +729,7 @@ object BackupSecurity {
         val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return "invalid"
         val scheme = uri.scheme?.lowercase() ?: return "invalid"
         if (scheme != "https" && scheme != "http") return "invalid"
-        if (uri.userInfo != null) return "invalid"
+        if (uri.userInfo != null || uri.rawQuery != null || uri.rawFragment != null) return "invalid"
         val host = uri.host?.lowercase() ?: return "invalid"
         if (host.isBlank()) return "invalid"
         if (scheme == "http" && !isLoopbackHost(host)) return "https_required"
@@ -755,9 +755,7 @@ object BackupSecurity {
 
     fun isPrivateOrLoopbackHost(host: String): Boolean {
         val h = host.trim().lowercase().trimEnd('.').removeSurrounding("[", "]")
-        if (isLoopbackHost(h) || h.endsWith(".local") || h.endsWith(".lan") ||
-            h.endsWith(".internal") || h.endsWith(".home.arpa") || h.endsWith(".intranet")
-        ) return true
+        if (isLoopbackHost(h) || h.endsWith(".local")) return true
         if (h.contains(':')) {
             // IPv6 字面量：回环/唯一本地/链路本地。
             return h == "::1" || h.startsWith("fc") || h.startsWith("fd") ||

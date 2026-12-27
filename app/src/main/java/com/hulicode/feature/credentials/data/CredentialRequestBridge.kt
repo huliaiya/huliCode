@@ -31,7 +31,7 @@ import javax.inject.Singleton
  * 凭据真源在宿主私有目录（不绑定进容器），容器内没有可直接读的令牌文件：
  * helper 每次都写 `cred-req-<id>`（host + 可选 username）经绑定目录向 App 索取。
  * 命中已保存凭据也不直接回填：容器内任意进程都能伪造请求按 host 索 token，
- * 必须先经用户批准（批准后同 host+端口+账号 10 分钟内自动放行，窗口内
+ * 必须先经用户批准（批准后同 host+端口+账号 3 分钟内自动放行，窗口内
  * 容器进程仍可复用，属可用性取舍）；未命中则弹全局弹窗请用户填写。
  * 响应文件只含该 host 的一条凭据，helper 取走后自删。
  *
@@ -67,8 +67,9 @@ class CredentialRequestBridge @Inject constructor(
          * 避免 git 操作挂 25 分钟才失败、队列被伪造请求长期占满。
          */
         const val PROMPT_TIMEOUT_MS = 5 * 60 * 1000L
+        const val RESP_CLEANUP_MS = 60 * 1000L
         /** 用户批准后同 host+端口+账号的自动放行窗口。 */
-        const val APPROVAL_WINDOW_MS = 10 * 60 * 1000L
+        const val APPROVAL_WINDOW_MS = 3 * 60 * 1000L
         val REQUEST_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
         val HOST_REGEX = Regex(
             "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
@@ -396,6 +397,14 @@ class CredentialRequestBridge @Inject constructor(
         // 固定名 tmp + writeText 会跟随链接覆盖；统一走随机 tmp + rename。
         runCatching { SecureFileIo.writeAtomically(target, content) }
             .onFailure { FileLogger.e(TAG, "写凭据响应文件失败", it) }
+        // 响应含 token 明文且在绑定目录：helper 正常取走自删；helper 被杀
+        // 时宿主兜底清理，缩短任意容器进程抢读的驻留窗口。
+        scope.launch {
+            delay(RESP_CLEANUP_MS)
+            runCatching {
+                if (!java.nio.file.Files.isSymbolicLink(target.toPath())) target.delete()
+            }
+        }
     }
 }
 

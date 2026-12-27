@@ -14,7 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
-import java.net.URLDecoder
 import java.nio.file.Paths
 import javax.inject.Inject
 import kotlin.coroutines.CoroutineContext
@@ -43,6 +42,9 @@ class MarkdownPreviewViewModel @Inject constructor(
         private const val ASSET_BASE = "https://$ASSET_HOST/assets/plugin-ui/markdown/"
         private const val LOCAL_PREFIX = "/local/"
         private const val TAG = "MarkdownPreview"
+
+        // 本地资源单文件上限：图片/媒体足够大，又不至于把几百 MB 二进制全量读进内存 OOM。
+        private const val MAX_LOCAL_ASSET_BYTES = 32L * 1024 * 1024
 
         /** 工作区在容器内的根路径，与 [com.hulicode.feature.execution.domain.WorkspacePathMapper.CONTAINER_ROOT] 一致。 */
         private const val WS_ROOT = "~/workspace"
@@ -101,7 +103,8 @@ class MarkdownPreviewViewModel @Inject constructor(
      * 归一化把 `..` 收在根内，避免请求跳出工作区。
      */
     fun containerPathOf(relativePath: String): String? {
-        val decoded = runCatching { URLDecoder.decode(relativePath, "UTF-8") }.getOrNull() ?: return null
+        // Uri.decode 不把 + 解成空格（URLDecoder 是表单编码语义，会让含 + 的文件名 404）。
+        val decoded = runCatching { Uri.decode(relativePath) }.getOrNull() ?: return null
         if (decoded.isEmpty()) return null
         val normalized = runCatching { Paths.get("/$decoded").normalize().toString() }.getOrNull() ?: return null
         val trimmed = normalized.trimStart('/')
@@ -135,7 +138,9 @@ class MarkdownPreviewViewModel @Inject constructor(
                 FileLogger.w(TAG, "预览资源路径无法解析: $path")
                 return notFound()
             }
-            val bytes = runCatching { runBlocking(execution) { fileAccess.readBytes(containerPath) } }
+            val bytes = runCatching {
+                    runBlocking(execution) { fileAccess.readBytes(containerPath, MAX_LOCAL_ASSET_BYTES) }
+                }
                 .onFailure { FileLogger.w(TAG, "读取预览资源失败: $containerPath", it) }
                 .getOrNull()
             if (bytes == null) return notFound()

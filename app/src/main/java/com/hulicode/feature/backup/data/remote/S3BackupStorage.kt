@@ -59,7 +59,7 @@ class S3BackupStorage(
 
     /** 构造对象 URL（含 bucket 路径或虚拟主机前缀，不含 query）。 */
     private fun buildUrl(segments: List<String>): HttpUrl {
-        val builder = endpointUrl.newBuilder().query(null)
+        val builder = endpointUrl.newBuilder().query(null).fragment(null)
         if (target.pathStyle) {
             builder.addPathSegment(bucket)
         } else {
@@ -121,6 +121,14 @@ class S3BackupStorage(
                 .build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) error("上传失败：HTTP ${response.code}")
+            }
+            val headReq = Request.Builder().url(url)
+                .apply { signHeaders("HEAD", url, "", S3SigV4.emptyPayloadHash()).forEach { (k, v) -> header(k, v) } }
+                .head().build()
+            client.newCall(headReq).execute().use { response ->
+                if (!response.isSuccessful) error("上传校验失败：HTTP ${response.code}")
+                val len = response.header("Content-Length")?.toLongOrNull()
+                if (len != null && len != source.length()) error("上传校验失败：大小不一致")
             }
             Unit
         }

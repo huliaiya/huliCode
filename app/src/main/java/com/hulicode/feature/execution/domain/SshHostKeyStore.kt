@@ -24,16 +24,16 @@ class SharedPrefsSshHostKeyStore @Inject constructor(
 ) : SshHostKeyStore {
     private val preferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private fun key(host: String, port: Int): String = "$host:$port"
+    private fun key(host: String, port: Int): String = "${host.trim().lowercase().removeSurrounding("[", "]")}:$port"
 
     override fun get(host: String, port: Int): String? = preferences.getString(key(host, port), null)
 
     override fun save(host: String, port: Int, fingerprint: String) {
-        preferences.edit().putString(key(host, port), fingerprint).apply()
+        preferences.edit().putString(key(host, port), fingerprint).commit()
     }
 
     override fun remove(host: String, port: Int) {
-        preferences.edit().remove(key(host, port)).apply()
+        preferences.edit().remove(key(host, port)).commit()
     }
 
     override fun entries(): Map<String, String> = preferences.all.mapNotNull { (key, value) ->
@@ -61,32 +61,29 @@ class SshHostKeyVerifier @Inject constructor(
 ) : net.schmizz.sshj.transport.verification.HostKeyVerifier {
     /** 最近一次校验失败（待确认）详情；sshj 会把 verify 抛出的异常包装成 TransportException，
      *  连接层无法按异常类型捕获，故通过此字段传递。consumePending 读取后清空。 */
-    @Volatile
-    private var pending: SshHostKeyPendingException? = null
-
+    private val pendingByHost = java.util.concurrent.ConcurrentHashMap<String, SshHostKeyPendingException>()
+    @Volatile private var lastPendingKey: String? = null
+    private fun pkey(host: String, port: Int) = "${host.trim().lowercase()}:$port"
     fun consumePending(): SshHostKeyPendingException? {
-        val p = pending
-        pending = null
-        return p
+        val k = lastPendingKey ?: return null
+        return pendingByHost.remove(k)
     }
-
-    /** 查看待确认的主机密钥但不清空；自动连接失败时据此弹窗，不影响测试连接的 consume。 */
-    fun peekPending(): SshHostKeyPendingException? = pending
+    fun consumePending(host: String, port: Int): SshHostKeyPendingException? = pendingByHost.remove(pkey(host, port))
+    fun peekPending(): SshHostKeyPendingException? = lastPendingKey?.let { pendingByHost[it] }
 
     override fun findExistingAlgorithms(hostname: String, port: Int): MutableList<String> = mutableListOf()
 
     override fun verify(hostname: String, port: Int, key: PublicKey): Boolean {
-        pending = null
         val fingerprint = sshHostKeyFingerprint(key)
         val saved = store.get(hostname, port)
         if (saved == null) {
             val e = SshHostKeyPendingException(hostname, port, key.algorithm, fingerprint, changed = false)
-            pending = e
+            pendingByHost[pkey(hostname, port)] = e; lastPendingKey = pkey(hostname, port)
             throw e
         }
         if (saved != fingerprint) {
             val e = SshHostKeyPendingException(hostname, port, key.algorithm, fingerprint, changed = true)
-            pending = e
+            pendingByHost[pkey(hostname, port)] = e; lastPendingKey = pkey(hostname, port)
             throw e
         }
         return true

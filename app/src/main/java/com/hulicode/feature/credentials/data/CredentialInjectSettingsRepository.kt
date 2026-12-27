@@ -25,18 +25,25 @@ class CredentialInjectSettingsRepository @Inject constructor(
         private const val KEY_AUTO_INJECT = "auto_inject_cred_"
         private const val KEY_ASKED = "asked_auto_inject_"
 
-        /** 服务器标识：SHA-256("host:port") 全长十六进制，host 归一化（小写/去尾点）。 */
-        internal fun serverKeyFor(host: String, port: Int): String {
+        /**
+         * 服务器标识：SHA-256("host:port:username") 全长十六进制，host 归一化
+         * （小写/去尾点）。绑定登录账号：同 host 换账号不继承自动注入开关；
+         * hostkey 变化由 SSH 层 TOFU 校验在连接阶段拦截，注入发生在连接后。
+         * 旧键（无 username）不迁移，升级后重新确认一次，fail-closed。
+         */
+        internal fun serverKeyFor(host: String, port: Int, username: String = ""): String {
             val normalized = host.trim().lowercase().trimEnd('.')
+            val user = username.trim()
             val digest = java.security.MessageDigest.getInstance("SHA-256")
-                .digest("$normalized:$port".toByteArray(Charsets.UTF_8))
+                .digest("$normalized:$port:$user".toByteArray(Charsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) }
         }
     }
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun serverKey(host: String, port: Int): String = serverKeyFor(host, port)
+    fun serverKey(host: String, port: Int, username: String = ""): String =
+        serverKeyFor(host, port, username)
 
     fun isAutoInjectEnabled(serverKey: String): Boolean =
         prefs.getBoolean(KEY_AUTO_INJECT + serverKey, false)

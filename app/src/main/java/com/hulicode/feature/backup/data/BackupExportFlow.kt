@@ -97,7 +97,12 @@ internal suspend fun BackupManagerImpl.exportToOutput(
         val sections = pluginArchive.prepareExport(pluginIds)
         try {
             if (pw == null) {
-                writeTarGz(output, options, sections, onProgress, plaintextExport = true)
+                val plainTemp = createTempFile()
+                try {
+                    FileOutputStream(plainTemp).use { writeTarGz(it, options, sections, onProgress, plaintextExport = true) }
+                    FileInputStream(plainTemp).use { it.copyTo(output) }
+                    output.flush()
+                } finally { deleteTempSecurely(plainTemp) }
                 onProgress(100)
                 return@withContext
             }
@@ -194,7 +199,7 @@ internal suspend fun BackupManagerImpl.exportSessionToOutput(sessionId: String, 
             }
             FileInputStream(temp).use { it.copyTo(output) }
         } finally {
-            temp.delete()
+            deleteTempSecurely(temp)
         }
     }
 }
@@ -230,6 +235,11 @@ internal suspend fun BackupManagerImpl.writeTarGz(
                     built
                 }
                 if (plaintextExport && BackupSecurity.plaintextSecretsPresent(metadata)) {
+                    throw IllegalArgumentException(
+                        context.getString(R.string.backup_plaintext_export_secrets)
+                    )
+                }
+                if (plaintextExport && options.workspaceFiles && workspaceSecretsPresent()) {
                     throw IllegalArgumentException(
                         context.getString(R.string.backup_plaintext_export_secrets)
                     )
@@ -297,9 +307,34 @@ internal suspend fun BackupManagerImpl.writeTarGz(
     }
 }
 
+internal fun BackupManagerImpl.workspaceSecretsPresent(): Boolean {
+    var found = false
+    backupLocalWorkspaces().forEach { ws ->
+        if (found) return@forEach
+        val root = File(ws.path)
+        walkWorkspaceFiles(ws) { file, parts ->
+            if (found) return@walkWorkspaceFiles
+            val name = parts.lastOrNull()?.lowercase().orEmpty()
+            val sensitiveName = (name == ".env" || name.startsWith(".env.") && !name.endsWith(".example") && !name.endsWith(".sample")) ||
+                name.endsWith(".pem") || name.endsWith(".key") || name == "id_rsa" || name == "id_ed25519" ||
+                name.contains("credentials") && (name.endsWith(".json") || name.endsWith(".xml"))
+            if (sensitiveName) { found = true; return@walkWorkspaceFiles }
+            if (file.length() in 1..(1024L * 1024)) {
+                val bytes = com.hulicode.core.security.SecureFileIo.readBytesNoFollow(root, file, 1024L * 1024)
+                if (bytes != null && bytes.none { it == 0.toByte() }) {
+                    val text = bytes.toString(Charsets.UTF_8)
+                    if (com.hulicode.core.util.LogRedactor.redactInlineSecrets(text) != text) found = true
+                }
+            }
+        }
+    }
+    return found
+}
+
 internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): BackupMetadata {
     val includeSecrets = options.includeSecrets
-    val providers = if (options.providers) aiProviderDao.getAllProvidersOnce() else emptyList()
+    val providers = if (options.providers || options.modelParameters) aiProviderDao.getAllProvidersOnce() else emptyList()
+    if (providers.size > BackupSecurity.MAX_METADATA_ITEMS) throw IllegalStateException("备份条目超过上限 ${BackupSecurity.MAX_METADATA_ITEMS}，已取消导出以免静默截断")
     val fontSettings = if (options.appSettings) fontSettingsRepository.snapshot() else null
     // 配置文件三目录共享同一导入上限（文件数/总字节）：逐目录各自计数会导出
     // 自己导入时被限量拒绝的备份（上下限不一致）。
@@ -308,12 +343,13 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
     val promptFiles = if (options.prompts) collectPromptFiles(configBudget) else emptyList()
     val agentFiles = if (options.prompts) collectAgentDefinitionFiles(configBudget) else emptyList()
     val memoryFiles = if (options.memory) collectMemoryFiles(configBudget) else emptyList()
+    if (configBudget.skipped > 0) throw IllegalStateException("配置文件超过备份上限（跳过 ${configBudget.skipped} 个），已取消导出以免静默截断")
     return BackupMetadata(
         schemaVersion = currentSchemaVersion(),
         appVersion = appVersionName(),
         createdAt = System.currentTimeMillis(),
         // 各列表截断到导入上限：导出自己导不回来的备份比少带尾部条目更糟。
-        providers = providers.take(BackupSecurity.MAX_METADATA_ITEMS).map { it.toDto(includeSecrets) },
+        providers = if (options.providers) providers.take(BackupSecurity.MAX_METADATA_ITEMS).map { it.toDto(includeSecrets) } else emptyList(),
         remoteConnections = if (options.remoteConnections) {
             remoteConnectionDao.getAllConnectionsOnce()
                 .take(BackupSecurity.MAX_METADATA_ITEMS).map { it.toDto(includeSecrets) }
@@ -445,7 +481,7 @@ internal suspend fun BackupManagerImpl.collectModelParameters(providers: List<AI
     val custom = customModelMetadataStore.all()
     val result = mutableListOf<ModelParameterDto>()
     providers.forEach { provider ->
-        provider.models.split("\n").filter { it.isNotBlank() }.forEach { model ->
+        (if (provider.models.trimStart().startsWith("[")) runCatching { json.decodeFromString<List<String>>(provider.models) }.getOrDefault(emptyList()) else provider.models.split("\n")).filter { it.isNotBlank() }.forEach { model ->
             val key = modelMetadataKey(provider.id, model)
             val metadata = custom[key]
             result += (metadata ?: ModelMetadata(
@@ -465,7 +501,7 @@ internal suspend fun BackupManagerImpl.collectModelReasoningEfforts(
 ): List<com.hulicode.feature.backup.domain.ModelReasoningEffortDto> {
     val result = mutableListOf<com.hulicode.feature.backup.domain.ModelReasoningEffortDto>()
     providers.forEach { provider ->
-        provider.models.split("\n").filter { it.isNotBlank() }.forEach { model ->
+        (if (provider.models.trimStart().startsWith("[")) runCatching { json.decodeFromString<List<String>>(provider.models) }.getOrDefault(emptyList()) else provider.models.split("\n")).filter { it.isNotBlank() }.forEach { model ->
             val effort = modelReasoningEffortRepository.get(provider.id, model)
             if (effort != null) {
                 result += com.hulicode.feature.backup.domain.ModelReasoningEffortDto(
@@ -488,11 +524,12 @@ internal suspend fun BackupManagerImpl.collectSubagentTiers(): List<com.hulicode
 internal class ConfigCollectBudget {
     var files: Int = 0
     var bytes: Long = 0
+    var skipped: Int = 0
 
     /** 尝试计入一个文件；超限返回 false（调用方跳过该文件）。 */
     fun tryAdd(byteCount: Int): Boolean {
-        if (files >= BackupSecurity.MAX_CONFIG_FILES) return false
-        if (bytes + byteCount > BackupSecurity.MAX_CONFIG_TOTAL_BYTES) return false
+        if (files >= BackupSecurity.MAX_CONFIG_FILES) { skipped++; return false }
+        if (bytes + byteCount > BackupSecurity.MAX_CONFIG_TOTAL_BYTES) { skipped++; return false }
         files++
         bytes += byteCount
         return true
@@ -659,7 +696,12 @@ private suspend fun BackupManagerImpl.collectDirFiles(
             val bytes = com.hulicode.core.security.SecureFileIo.readBytesNoFollow(
                 absolute, file, BackupSecurity.MAX_CONFIG_FILE_BYTES.toLong()
             ) ?: return@forEach
-            val content = bytes.toString(Charsets.UTF_8)
+            if (bytes.any { it == 0.toByte() }) { budget.skipped++; return@forEach }
+            val content = runCatching {
+                Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+            }.getOrElse { budget.skipped++; return@forEach }
             if (!budget.tryAdd(content.toByteArray(Charsets.UTF_8).size)) return@forEach
             result += file.relativeTo(absolute).invariantSeparatorsPath to content
         }
@@ -719,6 +761,17 @@ internal fun BackupManagerImpl.writeWorkspaceEntries(
     var done = 0
     backupLocalWorkspaces().forEach { ws ->
         val root = File(ws.path)
+        if (root.isDirectory && !java.nio.file.Files.isSymbolicLink(root.toPath())) {
+            root.walkTopDown().onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+                .filter { it.isDirectory && it != root && (it.listFiles()?.isEmpty() == true) }
+                .forEach { dir ->
+                    val rel = dir.relativeTo(root).invariantSeparatorsPath
+                    if (!rel.startsWith(".git/") && rel != ".git") {
+                        tar.putArchiveEntry(TarArchiveEntry("workspaces/${ws.name}/$rel/"))
+                        tar.closeArchiveEntry()
+                    }
+                }
+        }
         walkWorkspaceFiles(ws) { file, parts ->
             val entryName = "workspaces/${ws.name}/${parts.joinToString("/")}"
             if (BackupSecurity.isGitConfigPath(parts)) {
@@ -803,17 +856,14 @@ internal fun BackupManagerImpl.writeTarFileEntry(
 ) {
     val opened = com.hulicode.core.security.SecureFileIo.openNoFollow(root, file) ?: return
     opened.use { input ->
-        val entry = TarArchiveEntry(name).apply { size = opened.size }
+        val entry = TarArchiveEntry(name).apply { size = opened.size; if (file.canExecute()) mode = 0b111101101 }
         tar.putArchiveEntry(entry)
         val buffer = ByteArray(64 * 1024)
         var remaining = opened.size
         while (remaining > 0) {
             val n = input.stream.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
             if (n < 0) {
-                // 文件被并发截断：补零保持 tar 条目长度一致，避免整包损坏。
-                val zeros = ByteArray(minOf(buffer.size.toLong(), remaining).toInt())
-                tar.write(zeros)
-                remaining -= zeros.size
+                throw java.io.IOException("文件在备份期间被截断：$name")
             } else {
                 tar.write(buffer, 0, n)
                 remaining -= n

@@ -98,6 +98,9 @@ import compose.icons.feathericons.X
 import compose.icons.feathericons.Zap
 import kotlinx.coroutines.launch
 
+private fun maskGitUrl(raw: String): String =
+    raw.replace(Regex("://[^/@\\s]+@"), "://" + "***@")
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GitScreen(
@@ -433,7 +436,7 @@ fun GitScreen(
                             Spacer(Modifier.width(Spacing.sm))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(remote.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                Text(remote.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(maskGitUrl(remote.url), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1175,7 +1178,7 @@ private fun RepoMenuSheet(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                     GitPlatformIcon(platformId = remote.platform.id, boxSize = 24, modifier = Modifier.size(24.dp))
                     Text(
-                        text = "${remote.platformName} · ${remote.url}",
+                        text = "${remote.platformName} · ${maskGitUrl(remote.url)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
@@ -1257,7 +1260,7 @@ private fun RemotesSheet(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(remote.name + " · " + remote.platformName, style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    text = remote.url,
+                                    text = maskGitUrl(remote.url),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,

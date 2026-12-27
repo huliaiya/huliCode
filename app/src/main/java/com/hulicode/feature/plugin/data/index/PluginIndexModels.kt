@@ -24,6 +24,8 @@ internal val PluginIndexJson = Json {
 @Serializable
 data class PluginIndexDocument(
     @SerialName("schema_version") val schemaVersion: Int,
+    // 索引生成时间（ISO-8601 UTC）；官方索引据此防冻结/回滚，缺失时不校验。
+    @SerialName("generated_at") val generatedAt: String? = null,
     val plugins: List<PluginIndexPlugin> = emptyList()
 )
 

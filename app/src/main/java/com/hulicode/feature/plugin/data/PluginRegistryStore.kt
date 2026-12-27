@@ -60,7 +60,10 @@ data class PluginRecord(
      * 运行时文件被篡改（漂移）即判 CORRUPTED 不运行。旧记录为 null
      * 时无法复核（重装后生效），不把当前内容当可信基线写入。
      */
-    val contentFingerprint: String? = null
+    val contentFingerprint: String? = null,
+    // 依赖输出目录（node_modules/.venv）内容指纹，准备完成时由宿主计算并
+    // 存入私有 registry；进程启动前复核，依赖代码被篡改即拒绝启动。
+    val dependencyContentFingerprint: String? = null
 )
 
 @Serializable

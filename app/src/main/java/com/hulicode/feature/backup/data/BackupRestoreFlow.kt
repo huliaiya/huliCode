@@ -130,10 +130,10 @@ internal suspend fun BackupManagerImpl.importFromStream(
                 }
                 throw e
             } finally {
-                runCatching { journal.dir.deleteRecursively() }
+                runCatching { deleteTempSecurely(journal.dir) }
             }
         }
-        prepared?.delete()
+        prepared?.let { deleteTempSecurely(it) }
         outcome.onSuccess {
             onProgress(100)
             FileLogger.i(TAG, "导入备份完成：$it")
@@ -248,9 +248,9 @@ internal class RestoreJournal(val dir: File) {
     val workspaceFiles = mutableMapOf<String, File?>()
     private var counter = 0
 
-    fun recordWorkspaceFile(target: File) {
+    fun recordWorkspaceFile(target: File): Boolean {
         val key = target.absolutePath
-        if (key in workspaceFiles) return
+        if (key in workspaceFiles) return true
         when {
             target.isFile && !java.nio.file.Files.isSymbolicLink(target.toPath()) -> {
                 val copy = File(dir, "ws-${counter++}")
@@ -260,11 +260,13 @@ internal class RestoreJournal(val dir: File) {
                     }
                 }.onSuccess { workspaceFiles[key] = copy }
                     .onFailure { runCatching { copy.delete() } }
+                return key in workspaceFiles
             }
-            !target.exists() && !java.nio.file.Files.isSymbolicLink(target.toPath()) ->
+            !target.exists() && !java.nio.file.Files.isSymbolicLink(target.toPath()) -> {
                 workspaceFiles[key] = null
-            // 目录/符号链接目标：还原写入会被拒绝或失败，无需记录。
-            else -> Unit
+                return true
+            }
+            else -> return false
         }
     }
 }
@@ -1101,6 +1103,9 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     // （预览已通过说明文件本身有效，92% 处失败是还原写入问题）。
     var restoreStage = context.getString(R.string.backup_restore_stage_providers)
     var restoredMemoryFiles = 0
+    var restoredSkills = 0
+    var restoredPrompts = 0
+    var restoreFailures = 0
     var restoredGitCredentials = 0
     var restoredGenericCredentials = 0
     // 新设备/未装容器时配置目录可能不存在，技能/记忆/MCP/权限等文件写入会 IO 失败；
@@ -1349,16 +1354,16 @@ internal suspend fun BackupManagerImpl.restoreMeta(
                 } else {
                     profile
                 }
-                runCatching { containerSettings.upsertCustomProfile(restored) }
+                runCatching { containerSettings.upsertCustomProfile(restored) }.onFailure { restoreFailures++; FileLogger.w(TAG, "恢复容器档案失败: ${it.message}") }
                     .onFailure { FileLogger.w(TAG, "恢复容器 profile 失败: ${it.message}") }
             }
             val knownIds = existingProfiles.keys + sanitizedProfiles.map { it.id } +
                 com.hulicode.feature.execution.domain.ContainerProfile.BUILTIN_ID
             if (config.defaultContainerId in knownIds) {
-                runCatching { containerSettings.setDefaultContainerId(config.defaultContainerId) }
+                runCatching { containerSettings.setDefaultContainerId(config.defaultContainerId) }.onFailure { restoreFailures++ }
             }
             if (config.activeProfileId in knownIds) {
-                runCatching { containerSettings.setActiveProfile(config.activeProfileId) }
+                runCatching { containerSettings.setActiveProfile(config.activeProfileId) }.onFailure { restoreFailures++ }
             }
         }
         meta.proxyConfig?.let { dto ->
@@ -1410,21 +1415,24 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     if (selected == null || RestoreCategory.SKILLS in selected) {
         val skillsDir = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, SKILLS_DIR)
         meta.skills.forEach { dto ->
-            val target = safeRestoreTarget(skillsDir, dto.path.removePrefix("$SKILLS_DIR/")) ?: return@forEach
+            val target = safeRestoreTarget(skillsDir, dto.path.removePrefix("$SKILLS_DIR/")) ?: run { restoreFailures++; return@forEach }
             runCatching { SecureFileIo.writeAtomically(target, dto.content) }
+                .onSuccess { restoredSkills++ }.onFailure { restoreFailures++ }
         }
         meta.disabledSkills.forEach { name -> skillConfigRepository.setDisabled(name, true, SkillScope.GLOBAL) }    }
     restoreStage = context.getString(R.string.backup_restore_stage_prompts)
     if (selected == null || RestoreCategory.PROMPTS in selected) {
         val promptsDir = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR)
         meta.promptFiles.forEach { dto ->
-            val target = safeRestoreTarget(promptsDir, dto.path) ?: return@forEach
+            val target = safeRestoreTarget(promptsDir, dto.path) ?: run { restoreFailures++; return@forEach }
             runCatching { SecureFileIo.writeAtomically(target, dto.content) }
+                .onSuccess { restoredPrompts++ }.onFailure { restoreFailures++ }
         }
         val agentsDir = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, AGENTS_DIR)
         meta.agentDefinitions.forEach { dto ->
-            val target = safeRestoreTarget(agentsDir, dto.path.removePrefix("$AGENTS_DIR/")) ?: return@forEach
+            val target = safeRestoreTarget(agentsDir, dto.path.removePrefix("$AGENTS_DIR/")) ?: run { restoreFailures++; return@forEach }
             runCatching { SecureFileIo.writeAtomically(target, dto.content) }
+                .onSuccess { restoredPrompts++ }.onFailure { restoreFailures++ }
         }
     }
     restoreStage = context.getString(R.string.backup_restore_stage_memory)
@@ -1456,7 +1464,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
                     target, dto.content.toByteArray(Charsets.UTF_8), memoryDir
                 )
             }.onSuccess { restoredMemoryFiles++ }
-                .onFailure { FileLogger.w(TAG, "恢复记忆文件失败: ${it.message}") }
+                .onFailure { restoreFailures++; FileLogger.w(TAG, "恢复记忆文件失败: ${it.message}") }
         }
         if (restoredMemoryFiles > 0) memoryRepository?.notifyExternalChange()
     }
@@ -1481,7 +1489,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             ) return@forEach
             runCatching { credentialRepository.save(dto.toDomain()) }
                 .onSuccess { restoredGitCredentials++ }
-                .onFailure { FileLogger.w(TAG, "恢复 Git 凭据失败: ${it.message}") }
+                .onFailure { restoreFailures++; FileLogger.w(TAG, "恢复 Git 凭据失败: ${it.message}") }
         }
         meta.genericCredentials.forEach { dto ->
             if (conflictPolicy == ConflictPolicy.MERGE &&
@@ -1489,7 +1497,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             ) return@forEach
             runCatching { genericCredentialRepository.save(dto.toDomain()) }
                 .onSuccess { restoredGenericCredentials++ }
-                .onFailure { FileLogger.w(TAG, "恢复通用凭证失败: ${it.message}") }
+                .onFailure { restoreFailures++; FileLogger.w(TAG, "恢复通用凭证失败: ${it.message}") }
         }
         if (restoredGitCredentials > 0 || restoredGenericCredentials > 0) {
             FileLogger.i(TAG, "恢复凭证：Git $restoredGitCredentials 条，通用 $restoredGenericCredentials 条")
@@ -1520,16 +1528,17 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         mcpServers = countIf(RestoreCategory.MCP_SERVERS, meta.mcpServers.size),
         globalPermissionRules = countIf(RestoreCategory.PERMISSION_RULES, meta.globalPermissionRules.size),
         modelParameters = countIf(RestoreCategory.MODEL_PARAMETERS, meta.modelParameters.size),
-        skills = countIf(RestoreCategory.SKILLS, meta.skills.size),
+        skills = restoredSkills,
         memoryFiles = restoredMemoryFiles,
-        promptFiles = countIf(RestoreCategory.PROMPTS, meta.promptFiles.size),
+        promptFiles = restoredPrompts,
         plugins = countIf(RestoreCategory.PLUGINS, meta.plugins.size),
         appSettingsRestored = if (BackupSecurity.hasAppSettings(meta) &&
             (selected == null || RestoreCategory.APP_SETTINGS in selected)
         ) 1 else 0,
         credentials = restoredGitCredentials + restoredGenericCredentials,
         gitCredentials = restoredGitCredentials,
-        genericCredentials = restoredGenericCredentials
+        genericCredentials = restoredGenericCredentials,
+        failures = restoreFailures
     )
 }
 
@@ -1567,7 +1576,7 @@ internal suspend fun BackupManagerImpl.restoreWorkspaceEntry(
     if (SecureFileIo.hasSymlinkComponent(wsDir, target)) return RestoreStats()
     target.parentFile?.mkdirs()
     if (SecureFileIo.hasSymlinkComponent(wsDir, target)) return RestoreStats()
-    journal?.recordWorkspaceFile(target)
+    if (journal != null && !journal.recordWorkspaceFile(target)) return RestoreStats(failures = 1)
     // 先写同目录随机临时文件再 rename，rename 不跟随目标链接；实际字节限量封顶。
     val parent = target.parentFile ?: return RestoreStats()
     val tmp = File.createTempFile(".hulicode-restore-", ".tmp", parent)

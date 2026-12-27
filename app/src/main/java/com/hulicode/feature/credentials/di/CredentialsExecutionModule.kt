@@ -64,7 +64,8 @@ class RepositoryCredentialInjectSettings @Inject constructor(
     private val repository: CredentialInjectSettingsRepository
 ) : CredentialInjectSettings {
 
-    override fun serverKey(host: String, port: Int): String = repository.serverKey(host, port)
+    override fun serverKey(host: String, port: Int, username: String): String =
+        repository.serverKey(host, port, username)
 
     override fun isAutoInjectEnabled(serverKey: String): Boolean = repository.isAutoInjectEnabled(serverKey)
 }

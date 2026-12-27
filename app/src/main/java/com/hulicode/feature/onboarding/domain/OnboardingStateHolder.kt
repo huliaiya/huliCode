@@ -22,10 +22,10 @@ class OnboardingStateHolder {
     val state: StateFlow<OnboardingUiState> = _state.asStateFlow()
 
     /** 启动引导：从第一步 [OnboardingStep.OPEN_SIDEBAR] 开始。 */
-    fun start() {
+    fun start(step: OnboardingStep = OnboardingStep.OPEN_SIDEBAR) {
         _state.value = OnboardingUiState(
             active = true,
-            step = OnboardingStep.OPEN_SIDEBAR,
+            step = step,
             status = OnboardingStatus.IN_PROGRESS
         )
     }

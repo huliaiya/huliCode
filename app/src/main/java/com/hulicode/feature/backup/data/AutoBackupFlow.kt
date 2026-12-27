@@ -8,6 +8,9 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.Constraints
+import androidx.work.BackoffPolicy
+import androidx.work.NetworkType
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.backup.domain.AutoBackupFrequency
 import com.hulicode.feature.backup.domain.AutoBackupRecord
@@ -45,7 +48,7 @@ internal suspend fun BackupManagerImpl.runAutoBackupToDirectory(
             val tree = DocumentFile.fromTreeUri(context, uri)
                 ?: error("无法访问备份目录")
             val now = System.currentTimeMillis()
-            val fileName = "${AUTO_BACKUP_NAME_PREFIX}${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now))}$AUTO_BACKUP_NAME_SUFFIX"
+            val fileName = "${AUTO_BACKUP_NAME_PREFIX}${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now))}-${java.util.UUID.randomUUID().toString().take(8)}$AUTO_BACKUP_NAME_SUFFIX"
             val target = tree.createFile("application/gzip", fileName)
                 ?: error("无法在目录内创建备份文件")
             FileLogger.i(TAG, "自动备份开始：$fileName")
@@ -100,7 +103,7 @@ private fun BackupManagerImpl.pruneAutoBackups(tree: DocumentFile, keepCount: In
     runCatching {
         val backups = tree.listFiles()
             .filter { it.name?.startsWith(AUTO_BACKUP_NAME_PREFIX) == true && it.name?.endsWith(AUTO_BACKUP_NAME_SUFFIX) == true }
-            .sortedByDescending { it.lastModified() }
+            .sortedByDescending { it.name.orEmpty() }
         // keepCount 至少 1：0/负数不得把全部（含刚写完的）自动备份删光。
         backups.drop(keepCount.coerceIn(1, 30)).forEach { backup ->
             runCatching { backup.delete() }
@@ -113,7 +116,10 @@ private fun BackupManagerImpl.pruneAutoBackups(tree: DocumentFile, keepCount: In
 object AutoBackupScheduler {
     fun schedule(context: Context, frequency: AutoBackupFrequency) {
         val interval = if (frequency == AutoBackupFrequency.DAILY) 1L else 7L
-        val request = PeriodicWorkRequestBuilder<AutoBackupWorker>(interval, TimeUnit.DAYS).build()
+        val request = PeriodicWorkRequestBuilder<AutoBackupWorker>(interval, TimeUnit.DAYS)
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.MINUTES)
+            .build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             UNIQUE_NAME, ExistingPeriodicWorkPolicy.UPDATE, request
         )
@@ -139,7 +145,7 @@ class AutoBackupWorker @AssistedInject constructor(
         if (!settings.enabled || settings.directoryUri == null) return Result.success()
         return backupManager.runAutoBackupToDirectory(settings, onProgress = {}).fold(
             { Result.success() },
-            { e -> FileLogger.e(TAG, "自动备份任务失败", e); Result.retry() }
+            { e -> FileLogger.e(TAG, "自动备份任务失败", e); if (runAttemptCount >= 3) Result.failure() else Result.retry() }
         )
     }
 

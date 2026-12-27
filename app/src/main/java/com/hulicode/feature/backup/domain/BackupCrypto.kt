@@ -102,7 +102,7 @@ object BackupCrypto {
     private const val SALT_MAX_LEN = 64
     private const val PLAINTEXT_HASH_LEN = 32
     private const val KEY_CHECK_LEN = 16
-    private const val MIN_ITERATIONS = 1
+    private const val MIN_ITERATIONS = 100_000
 
     /**
      * 文件头迭代次数上限：导出固定 210k，上限留约 4.7 倍余量给未来提升；
@@ -277,7 +277,7 @@ object BackupCrypto {
         val iterations = readIntOrCorrupt(input)
         if (iterations !in MIN_ITERATIONS..MAX_ITERATIONS) throw BackupCorruptedException()
         val saltLen = readByteOrCorrupt(input)
-        if (saltLen !in 1..SALT_MAX_LEN) throw BackupCorruptedException()
+        if (saltLen !in 16..SALT_MAX_LEN) throw BackupCorruptedException()
         val salt = readBytesOrCorrupt(input, saltLen)
         val nonceBaseLen = readByteOrCorrupt(input)
         if (nonceBaseLen != NONCE_BASE_LEN) throw BackupCorruptedException()

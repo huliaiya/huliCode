@@ -88,7 +88,17 @@ interface GitOAuthPort {
     ): OAuthTokens
 
     suspend fun fetchUsername(platformId: String, accessToken: String): String
-    suspend fun awaitGiteeCallback(expectedState: String, timeoutMs: Long = 5 * 60 * 1000L): String
+
+    // 等 Gitee 回环回调并返回授权码。[onListening] 在回环端口真正监听成功后
+    // 才回调，上层必须等它触发后再打开浏览器：已登录时授权页会瞬间重定向，
+    // 先开浏览器会让回调撞上未监听的端口（浏览器报连接被重置，授权码丢失）。
+    // 端口被占抛 callback_port_in_use，超时抛 callback_timeout，
+    // 用户拒绝授权抛 Gitee 的 error 码（如 access_denied）。
+    suspend fun awaitGiteeCallback(
+        expectedState: String,
+        timeoutMs: Long = 10 * 60 * 1000L,
+        onListening: () -> Unit = {}
+    ): String
 }
 
 /** GitHub App 设备码流端口，实现见 data.remote.GitHubDeviceFlowClient。 */
