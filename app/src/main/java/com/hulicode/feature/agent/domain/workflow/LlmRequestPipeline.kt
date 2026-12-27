@@ -587,7 +587,6 @@ class LlmRequestPipeline @Inject constructor(
                     ),
                     snapshotRecoveryTried = snapshotRecoveryTriedState
                 )
-            }
             } catch (gatewayError: Exception) {
                 // 大上下文 504：原样重发已在重试层封顶，这里逐级瘦身再发——
                 // 先裁旧工具输出+降思考档，仍 504 再强制压缩上下文+再降一档。
