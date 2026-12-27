@@ -1,0 +1,682 @@
+// huli-gateway 自动化测试（node --test）：真实 SQLite 假 D1 + mock fetch，
+// 覆盖绑定合并/在途拦截、额度预扣结算与畸形 usage、邮箱规范化、
+// 发码/注册全站额度顺序、/health 放量门槛、Turnstile hostname/action、
+// GitHub 主邮箱一次性域名与 scope/audience 复核。
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import worker from "../src/index.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const schemaSql = fs.readFileSync(path.join(here, "..", "schema.sql"), "utf8");
+
+// ---- 假 D1：prepare/bind/run/first/all/batch，底层真 SQLite ----
+function makeDb() {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(schemaSql);
+  const wrap = (sql, params = []) => ({
+    bind: (...args) => wrap(sql, args),
+    async run() {
+      const info = sqlite.prepare(sql).run(...params);
+      return { meta: { changes: Number(info.changes) } };
+    },
+    async first() {
+      return sqlite.prepare(sql).get(...params) ?? null;
+    },
+    async all() {
+      return { results: sqlite.prepare(sql).all(...params) };
+    },
+    _sql: sql,
+    _params: params,
+  });
+  return {
+    sqlite,
+    prepare: (sql) => wrap(sql),
+    async batch(statements) {
+      sqlite.exec("BEGIN");
+      try {
+        const results = [];
+        for (const statement of statements) results.push(await statement.run());
+        sqlite.exec("COMMIT");
+        return results;
+      } catch (error) {
+        sqlite.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+}
+
+function beijingDay() {
+  return new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+// ---- 测试装配：env + fetch mock（邮件/GitHub/上游/Turnstile）----
+function makeHarness(t, envOverrides = {}) {
+  const db = makeDb();
+  const state = {
+    mails: [],
+    mailOk: true,
+    githubUser: { id: 424242, login: "octo", name: "Octo", avatar_url: null },
+    githubEmails: [],
+    githubScopes: null,
+    audienceStatus: 200,
+    chatUsage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 },
+    chatBodies: [],
+    turnstile: { success: true, hostname: "app.example.com", action: "login" },
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    const target = String(url);
+    if (target === "https://mail.test/send") {
+      const body = JSON.parse(options.body);
+      state.mails.push(body);
+      return state.mailOk
+        ? Response.json({ id: "mail-1" })
+        : Response.json({ error: "nope" }, { status: 500 });
+    }
+    if (target === "https://api.github.com/user") {
+      const headers = state.githubScopes
+        ? { "x-oauth-scopes": state.githubScopes }
+        : {};
+      return Response.json(state.githubUser, { headers });
+    }
+    if (target === "https://api.github.com/user/emails") {
+      return Response.json(state.githubEmails);
+    }
+    if (target.includes("api.github.com/applications/")) {
+      return state.audienceStatus === 200
+        ? Response.json({ app: { client_id: "test-client-id" } })
+        : Response.json({ message: "Not Found" }, { status: 404 });
+    }
+    if (target === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
+      return Response.json(state.turnstile);
+    }
+    if (target.endsWith("/chat/completions")) {
+      state.chatBodies.push(JSON.parse(options.body));
+      return Response.json({
+        id: "chat-1",
+        choices: [{ message: { role: "assistant", content: "hi" } }],
+        usage: state.chatUsage,
+      });
+    }
+    if (target.endsWith("/models")) {
+      return Response.json({ data: [{ id: "test-model" }] });
+    }
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const env = {
+    DB: db,
+    UPSTREAM_BASE_URL: "https://upstream.test/v1",
+    UPSTREAM_API_KEY: "upstream-key",
+    MAIL_API_URL: "https://mail.test/send",
+    MAIL_API_KEY: "mail-key",
+    MAIL_FROM: "huli <noreply@example.com>",
+    EMAIL_CODE_PEPPER: "test-pepper",
+    ALLOWED_MODELS: "test-model",
+    ...envOverrides,
+  };
+  const pending = [];
+  const ctx = { waitUntil: (promise) => pending.push(Promise.resolve(promise)) };
+
+  async function call(method, pathname, { body, token, ip } = {}) {
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (ip) headers["CF-Connecting-IP"] = ip;
+    const response = await worker.fetch(
+      new Request(`https://gateway.test${pathname}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }),
+      env,
+      ctx,
+    );
+    await Promise.allSettled(pending.splice(0));
+    const text = await response.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    return { status: response.status, json, text };
+  }
+
+  function rows(sql, ...params) {
+    return db.sqlite.prepare(sql).all(...params);
+  }
+  function row(sql, ...params) {
+    return db.sqlite.prepare(sql).get(...params) ?? null;
+  }
+  function exec(sql, ...params) {
+    return db.sqlite.prepare(sql).run(...params);
+  }
+  async function seedAccount({
+    id,
+    githubId = null,
+    email = null,
+    provider = "email",
+    token = null,
+  }) {
+    const now = Date.now();
+    exec(
+      `INSERT INTO accounts (id, github_id, email, email_canonical, display_name, avatar_url, provider, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+      id,
+      githubId,
+      email,
+      email,
+      id,
+      provider,
+      now,
+      now,
+    );
+    if (token) {
+      exec(
+        `INSERT INTO tokens (id, account_id, token_hash, created_at, expires_at, revoked_at, last_used_at)
+         VALUES (?, ?, ?, ?, ?, NULL, NULL)`,
+        `token-${id}`,
+        id,
+        await sha256Hex(token),
+        now,
+        now + 30 * 24 * 60 * 60 * 1000,
+      );
+    }
+  }
+  function lastMailCode() {
+    const mail = state.mails[state.mails.length - 1];
+    const match = /验证码是：(\d{6})/.exec(mail.text);
+    assert.ok(match, "mail contains code");
+    return match[1];
+  }
+  return { db, env, state, call, rows, row, exec, seedAccount, lastMailCode };
+}
+
+// ================= /health 放量门槛 =================
+
+test("health ok only with pepper + explicit ALLOWED_MODELS + canonical backfilled + migrations", async (t) => {
+  const good = makeHarness(t);
+  const okRes = await good.call("GET", "/health");
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.json.ok, true);
+  assert.equal(okRes.json.migrations.email_canonical_missing, 0);
+
+  const noPepper = makeHarness(t, { EMAIL_CODE_PEPPER: "" });
+  const pepperRes = await noPepper.call("GET", "/health");
+  assert.equal(pepperRes.status, 503);
+  assert.equal(pepperRes.json.ok, false);
+  assert.equal(pepperRes.json.configured.email_code_pepper, false);
+
+  const noModels = makeHarness(t, { ALLOWED_MODELS: "" });
+  const modelsRes = await noModels.call("GET", "/health");
+  assert.equal(modelsRes.status, 503);
+  assert.equal(modelsRes.json.configured.allowed_models, false);
+
+  const missing = makeHarness(t);
+  missing.exec(
+    `INSERT INTO accounts (id, github_id, email, email_canonical, display_name, avatar_url, provider, created_at, updated_at)
+     VALUES ('legacy', NULL, 'legacy@example.com', NULL, 'legacy', NULL, 'email', 1, 1)`,
+  );
+  const missingRes = await missing.call("GET", "/health");
+  assert.equal(missingRes.status, 503);
+  assert.equal(missingRes.json.migrations.email_canonical_missing, 1);
+});
+
+// ================= 邮箱规范化 =================
+
+test("canonical: gmail dots/+tag/googlemail/trailing-dot collapse; outlook +tag stripped", async (t) => {
+  const h = makeHarness(t);
+  const res = await h.call("POST", "/auth/email/request", {
+    body: { email: "User.Name+tag@GoogleMail.com." },
+    ip: "1.1.1.1",
+  });
+  assert.equal(res.status, 200);
+  assert.equal(h.state.mails[0].to, "user.name+tag@googlemail.com");
+  assert.equal(h.row("SELECT email FROM email_codes").email, "username@gmail.com");
+
+  const verify = await h.call("POST", "/auth/email/verify", {
+    body: { email: "username@gmail.com", code: h.lastMailCode() },
+    ip: "1.1.1.1",
+  });
+  assert.equal(verify.status, 200);
+  assert.equal(verify.json.account.email, "username@gmail.com");
+
+  const outlook = makeHarness(t);
+  await outlook.call("POST", "/auth/email/request", {
+    body: { email: "bob+promo@outlook.com." },
+    ip: "1.1.1.2",
+  });
+  assert.equal(outlook.row("SELECT email FROM email_codes").email, "bob@outlook.com");
+});
+
+test("canonical: unknown domains keep +tag distinct (no false merge)", async (t) => {
+  const h = makeHarness(t);
+  await h.call("POST", "/auth/email/request", {
+    body: { email: "user+tag@example.com" },
+    ip: "2.2.2.1",
+  });
+  const codeA = h.lastMailCode();
+  await h.call("POST", "/auth/email/request", {
+    body: { email: "user@example.com" },
+    ip: "2.2.2.2",
+  });
+  const codeB = h.lastMailCode();
+  assert.deepEqual(
+    h.rows("SELECT email FROM email_codes ORDER BY email").map((r) => r.email),
+    ["user+tag@example.com", "user@example.com"],
+  );
+  const a = await h.call("POST", "/auth/email/verify", {
+    body: { email: "user+tag@example.com", code: codeA },
+    ip: "2.2.2.1",
+  });
+  const b = await h.call("POST", "/auth/email/verify", {
+    body: { email: "user@example.com", code: codeB },
+    ip: "2.2.2.2",
+  });
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.notEqual(a.json.account.id, b.json.account.id);
+});
+
+test("disposable blacklist cannot be bypassed with trailing dot or subdomain", async (t) => {
+  const h = makeHarness(t);
+  for (const email of ["x@mailinator.com.", "x@sub.mailinator.com", "x@yopmail.com."]) {
+    const res = await h.call("POST", "/auth/email/request", {
+      body: { email },
+      ip: "3.3.3.3",
+    });
+    assert.equal(res.status, 400, email);
+    assert.equal(res.json.error.code, "disposable_email_not_allowed");
+  }
+  assert.equal(h.state.mails.length, 0);
+});
+
+// ================= 发码/注册全站额度顺序 =================
+
+test("email code: per-email/per-IP failures do not burn global quota; global failure refunds per-*", async (t) => {
+  const h = makeHarness(t, { EMAIL_CODE_GLOBAL_DAILY_LIMIT: "1" });
+  const first = await h.call("POST", "/auth/email/request", {
+    body: { email: "a@example.com" },
+    ip: "4.4.4.1",
+  });
+  assert.equal(first.status, 200);
+  const globalCount = () =>
+    h.row(
+      "SELECT COALESCE(SUM(count),0) AS n FROM rate_limits WHERE key LIKE 'email_code_global_day:%'",
+    ).n;
+  assert.equal(globalCount(), 1);
+
+  // 同邮箱冷却失败：全站额度不增。
+  const cooldown = await h.call("POST", "/auth/email/request", {
+    body: { email: "a@example.com" },
+    ip: "4.4.4.1",
+  });
+  assert.equal(cooldown.status, 429);
+  assert.equal(globalCount(), 1);
+
+  // 另一邮箱 per-* 通过但全站已满：429 且其冷却额度被退还（无残留行计数）。
+  const blocked = await h.call("POST", "/auth/email/request", {
+    body: { email: "b@example.com" },
+    ip: "4.4.4.2",
+  });
+  assert.equal(blocked.status, 429);
+  const cooldownTotal = h.row(
+    "SELECT COALESCE(SUM(count),0) AS n FROM rate_limits WHERE key LIKE 'email_code_cooldown:%'",
+  ).n;
+  assert.equal(cooldownTotal, 1); // 只有 a@ 的冷却，b@ 已退还
+});
+
+test("email code: mail send failure refunds global quota", async (t) => {
+  const h = makeHarness(t, { EMAIL_CODE_GLOBAL_DAILY_LIMIT: "1" });
+  h.state.mailOk = false;
+  const failed = await h.call("POST", "/auth/email/request", {
+    body: { email: "a@example.com" },
+    ip: "5.5.5.1",
+  });
+  assert.equal(failed.status, 502);
+  h.state.mailOk = true;
+  const retry = await h.call("POST", "/auth/email/request", {
+    body: { email: "b@example.com" },
+    ip: "5.5.5.2",
+  });
+  assert.equal(retry.status, 200);
+});
+
+test("registration: per-IP failure does not burn global; global failure refunds per-IP", async (t) => {
+  const h = makeHarness(t, {
+    GLOBAL_REGISTRATION_DAILY_LIMIT: "1",
+    REGISTRATION_IP_DAILY_LIMIT: "1",
+  });
+  async function register(email, ip) {
+    await h.call("POST", "/auth/email/request", { body: { email }, ip });
+    return h.call("POST", "/auth/email/verify", {
+      body: { email, code: h.lastMailCode() },
+      ip,
+    });
+  }
+  assert.equal((await register("u1@example.com", "6.6.6.1")).status, 200);
+  const globalCount = () =>
+    h.row(
+      "SELECT COALESCE(SUM(count),0) AS n FROM rate_limits WHERE key LIKE 'register_global_day:%'",
+    ).n;
+  assert.equal(globalCount(), 1);
+
+  // 同 IP 第二个新账号：per-IP 先失败，全站不增。
+  const sameIp = await register("u2@example.com", "6.6.6.1");
+  assert.equal(sameIp.status, 429);
+  assert.equal(globalCount(), 1);
+
+  // 新 IP：per-IP 通过、全站已满 -> 429 且 per-IP 额度退还（总和仍为 1）。
+  const newIp = await register("u3@example.com", "6.6.6.2");
+  assert.equal(newIp.status, 429);
+  const ipTotal = h.row(
+    "SELECT COALESCE(SUM(count),0) AS n FROM rate_limits WHERE key LIKE 'register_ip_day:%'",
+  ).n;
+  assert.equal(ipTotal, 1);
+});
+
+// ================= 额度 / usage / 输出字段 =================
+
+async function chatHarness(t, envOverrides = {}) {
+  const h = makeHarness(t, envOverrides);
+  await h.seedAccount({ id: "acct", email: "acct@example.com", token: "huli_testtoken" });
+  return h;
+}
+function chatBody(extra = {}) {
+  return {
+    model: "test-model",
+    messages: [{ role: "user", content: "hello" }],
+    ...extra,
+  };
+}
+
+test("quota: normal usage settles to actual; malformed usage keeps reserve (no zeroing)", async (t) => {
+  const h = await chatHarness(t);
+  const ok = await h.call("POST", "/v1/chat/completions", {
+    body: chatBody({ max_tokens: 100 }),
+    token: "huli_testtoken",
+  });
+  assert.equal(ok.status, 200);
+  let usage = h.row("SELECT count, tokens FROM usage_daily WHERE account_id='acct'");
+  assert.equal(usage.count, 1);
+  assert.equal(usage.tokens, 10);
+
+  for (const badUsage of [
+    { total_tokens: null },
+    { total_tokens: 0, prompt_tokens: 0, completion_tokens: 0 },
+    { prompt_tokens: "abc", completion_tokens: 5 },
+    { total_tokens: "" },
+    null,
+  ]) {
+    const h2 = await chatHarness(t);
+    h2.state.chatUsage = badUsage;
+    const res = await h2.call("POST", "/v1/chat/completions", {
+      body: chatBody({ max_tokens: 100 }),
+      token: "huli_testtoken",
+    });
+    assert.equal(res.status, 200);
+    usage = h2.row("SELECT count, tokens FROM usage_daily WHERE account_id='acct'");
+    assert.equal(usage.count, 1);
+    assert.ok(usage.tokens > 100, `reserve kept for ${JSON.stringify(badUsage)}: ${usage.tokens}`);
+  }
+});
+
+test("chat: unknown output-limit alias is pre-deducted and normalized; hosted tools rejected", async (t) => {
+  const h = await chatHarness(t);
+  h.state.chatUsage = { total_tokens: 50 };
+  const res = await h.call("POST", "/v1/chat/completions", {
+    body: chatBody({ max_tokens: 1, max_output_tokens: 100 }),
+    token: "huli_testtoken",
+  });
+  assert.equal(res.status, 200);
+  const forwarded = h.state.chatBodies[0];
+  assert.equal(forwarded.max_tokens, 100);
+  assert.equal(forwarded.max_output_tokens, undefined);
+
+  const h2 = await chatHarness(t);
+  const toolRes = await h2.call("POST", "/v1/chat/completions", {
+    body: chatBody({ tools: [{ type: "web_search" }] }),
+    token: "huli_testtoken",
+  });
+  assert.equal(toolRes.status, 400);
+  assert.equal(toolRes.json.error.code, "unsupported_capability");
+  assert.equal(h2.row("SELECT COUNT(*) AS n FROM usage_daily").n, 0);
+
+  const extraRes = await h2.call("POST", "/v1/chat/completions", {
+    body: chatBody({ extra_body: { max_tokens: 99999 } }),
+    token: "huli_testtoken",
+  });
+  assert.equal(extraRes.status, 400);
+
+  const unknownOutputRes = await h2.call("POST", "/v1/chat/completions", {
+    body: chatBody({ max_completion_length: 99999 }),
+    token: "huli_testtoken",
+  });
+  assert.equal(unknownOutputRes.status, 400);
+
+  // function 工具与 App 常用字段不受影响。
+  const fnRes = await h2.call("POST", "/v1/chat/completions", {
+    body: chatBody({
+      tools: [{ type: "function", function: { name: "f", parameters: {} } }],
+      thinking: { type: "disabled" },
+      enable_thinking: false,
+      reasoning_effort: "low",
+      service_tier: "fast",
+      prompt_cache_key: "k",
+    }),
+    token: "huli_testtoken",
+  });
+  assert.equal(fnRes.status, 200);
+});
+
+// ================= 绑定 =================
+
+async function bindHarness(t) {
+  const h = makeHarness(t);
+  await h.seedAccount({ id: "initiator", email: "init@example.com", token: "huli_init" });
+  await h.seedAccount({
+    id: "other",
+    githubId: 777,
+    email: "other@example.com",
+    provider: "github",
+    token: "huli_other",
+  });
+  const day = beijingDay();
+  const now = Date.now();
+  h.exec(
+    "INSERT INTO usage_daily (account_id, day, count, tokens, updated_at) VALUES ('initiator', ?, 400, 4000000, ?)",
+    day, now,
+  );
+  h.exec(
+    "INSERT INTO usage_daily (account_id, day, count, tokens, updated_at) VALUES ('other', ?, 300, 3000000, ?)",
+    day, now,
+  );
+  h.exec(
+    `INSERT INTO bind_requests (id, initiator_account_id, kind, target_github_id, target_email, other_account_id, status, created_at, expires_at)
+     VALUES ('bind-1', 'initiator', 'github', 777, NULL, 'other', 'pending', ?, ?)`,
+    now, now + 10 * 60 * 1000,
+  );
+  return h;
+}
+
+test("bind confirm merges usage capped, deletes merged account, writes audit", async (t) => {
+  const h = await bindHarness(t);
+  const res = await h.call("POST", "/auth/bind/confirm", {
+    body: { bind_id: "bind-1", keep_account_id: "initiator" },
+    token: "huli_init",
+    ip: "7.7.7.1",
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.merged, true);
+  assert.equal(h.row("SELECT COUNT(*) AS n FROM accounts WHERE id='other'").n, 0);
+  const usage = h.row(
+    "SELECT count, tokens FROM usage_daily WHERE account_id='initiator'",
+  );
+  assert.equal(usage.count, 500); // 400+300 封顶
+  assert.equal(usage.tokens, 5000000);
+  assert.equal(h.row("SELECT COUNT(*) AS n FROM account_bind_audit").n, 1);
+  assert.equal(
+    h.row("SELECT github_id FROM accounts WHERE id='initiator'").github_id,
+    777,
+  );
+});
+
+test("bind confirm blocked while either account has in-flight chat; succeeds after slot release", async (t) => {
+  const h = await bindHarness(t);
+  const now = Date.now();
+  h.exec(
+    "INSERT INTO chat_in_flight (id, account_id, created_at, expires_at) VALUES ('slot-1', 'other', ?, ?)",
+    now, now + 60000,
+  );
+  const blocked = await h.call("POST", "/auth/bind/confirm", {
+    body: { bind_id: "bind-1", keep_account_id: "initiator" },
+    token: "huli_init",
+    ip: "7.7.7.2",
+  });
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.json.error.code, "bind_in_flight_chat");
+  assert.equal(h.row("SELECT COUNT(*) AS n FROM accounts").n, 2);
+
+  h.exec("DELETE FROM chat_in_flight WHERE id='slot-1'");
+  const ok = await h.call("POST", "/auth/bind/confirm", {
+    body: { bind_id: "bind-1", keep_account_id: "initiator" },
+    token: "huli_init",
+    ip: "7.7.7.2",
+  });
+  assert.equal(ok.status, 200);
+});
+
+test("bind cleanup: expired/cancelled clear target email; old terminal rows deleted deterministically", async (t) => {
+  const h = makeHarness(t);
+  await h.seedAccount({ id: "initiator", email: "init@example.com", token: "huli_init" });
+  const now = Date.now();
+  h.exec(
+    `INSERT INTO bind_requests (id, initiator_account_id, kind, target_email, status, created_at, expires_at)
+     VALUES ('bind-expired', 'initiator', 'email', 'target@example.com', 'pending', ?, ?)`,
+    now - 20 * 60 * 1000, now - 10 * 60 * 1000,
+  );
+  h.exec(
+    `INSERT INTO bind_requests (id, initiator_account_id, kind, target_email, status, created_at, expires_at)
+     VALUES ('bind-old', 'initiator', 'email', 'old@example.com', 'cancelled', ?, ?)`,
+    now - 31 * 24 * 60 * 60 * 1000, now - 31 * 24 * 60 * 60 * 1000,
+  );
+  h.exec(
+    `INSERT INTO bind_requests (id, initiator_account_id, kind, target_email, status, created_at, expires_at)
+     VALUES ('bind-cancel', 'initiator', 'email', 'cancel@example.com', 'pending', ?, ?)`,
+    now, now + 10 * 60 * 1000,
+  );
+  const cancel = await h.call("POST", "/auth/bind/cancel", {
+    body: { bind_id: "bind-cancel" },
+    token: "huli_init",
+    ip: "7.7.7.3",
+  });
+  assert.equal(cancel.status, 200);
+  const expired = h.row("SELECT status, target_email FROM bind_requests WHERE id='bind-expired'");
+  assert.equal(expired.status, "expired");
+  assert.equal(expired.target_email, null);
+  assert.equal(
+    h.row("SELECT target_email FROM bind_requests WHERE id='bind-cancel'").target_email,
+    null,
+  );
+  assert.equal(h.row("SELECT COUNT(*) AS n FROM bind_requests WHERE id='bind-old'").n, 0);
+});
+
+test("bind github preview: disposable primary email is not used as verified email", async (t) => {
+  const h = makeHarness(t);
+  await h.seedAccount({ id: "initiator", email: "init@example.com", token: "huli_init" });
+  h.state.githubEmails = [
+    { email: "x@mailinator.com.", primary: true, verified: true },
+    { email: "real@example.com", primary: false, verified: true },
+  ];
+  const res = await h.call("POST", "/auth/bind/github", {
+    body: { github_token: "gho_test" },
+    token: "huli_init",
+    ip: "7.7.7.4",
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.preview.target.verified_email, "real@example.com");
+  assert.deepEqual(res.json.preview.target.verified_emails, ["real@example.com"]);
+});
+
+// ================= Turnstile / GitHub token policy =================
+
+test("turnstile hostname/action enforced when expected lists configured", async (t) => {
+  const env = {
+    TURNSTILE_SECRET_KEY: "secret",
+    TURNSTILE_EXPECTED_HOSTNAMES: "app.example.com",
+    TURNSTILE_EXPECTED_ACTIONS: "login",
+  };
+  const wrongHost = makeHarness(t, env);
+  wrongHost.state.turnstile = { success: true, hostname: "evil.example.com", action: "login" };
+  const res1 = await wrongHost.call("POST", "/auth/email/request", {
+    body: { email: "a@example.com", turnstile_token: "tok" },
+    ip: "8.8.8.1",
+  });
+  assert.equal(res1.status, 403);
+
+  const wrongAction = makeHarness(t, env);
+  wrongAction.state.turnstile = { success: true, hostname: "app.example.com", action: "signup" };
+  const res2 = await wrongAction.call("POST", "/auth/email/request", {
+    body: { email: "a@example.com", turnstile_token: "tok" },
+    ip: "8.8.8.1",
+  });
+  assert.equal(res2.status, 403);
+
+  const good = makeHarness(t, env);
+  const res3 = await good.call("POST", "/auth/email/request", {
+    body: { email: "a@example.com", turnstile_token: "tok" },
+    ip: "8.8.8.1",
+  });
+  assert.equal(res3.status, 200);
+});
+
+test("github token scope allowlist and audience check enforced when configured", async (t) => {
+  const scoped = makeHarness(t, {
+    GITHUB_TOKEN_ALLOWED_SCOPES: "read:user,user:email",
+  });
+  scoped.state.githubScopes = "repo, read:user";
+  const res1 = await scoped.call("POST", "/auth/github", {
+    body: { github_token: "ghp_test" },
+    ip: "9.9.9.1",
+  });
+  assert.equal(res1.status, 401);
+  assert.equal(res1.json.error.code, "github_token_scope_not_allowed");
+
+  const audience = makeHarness(t, {
+    GITHUB_OAUTH_CLIENT_ID: "test-client-id",
+    GITHUB_OAUTH_CLIENT_SECRET: "client-secret",
+  });
+  audience.state.audienceStatus = 404;
+  const res2 = await audience.call("POST", "/auth/github", {
+    body: { github_token: "gho_other_app" },
+    ip: "9.9.9.2",
+  });
+  assert.equal(res2.status, 401);
+  assert.equal(res2.json.error.code, "github_token_audience_mismatch");
+
+  audience.state.audienceStatus = 200;
+  const res3 = await audience.call("POST", "/auth/github", {
+    body: { github_token: "gho_ours" },
+    ip: "9.9.9.2",
+  });
+  assert.equal(res3.status, 200);
+  assert.ok(res3.json.token);
+});

@@ -30,6 +30,8 @@ Switching containers prompts for confirmation:
 Confirming the backend switch stops running AI tasks and closes terminal tabs. Save your work first.
 :::
 
+When the AI switches the remote environment via tool, the approval shows the target host/port/user/workspace and execution re-checks them: if the configuration changed after approval (host/user/workspace mismatch), execution is refused and must be re-confirmed.
+
 After a successful switch:
 
 - The container name shows in theme color, tagged "SSH" in the list.

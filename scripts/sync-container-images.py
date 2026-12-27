@@ -11,7 +11,8 @@ App 拉不到时回退内置 assets，所以本脚本失败只会让列表停在
   - 各发行版 base URL 与 sources 表：读内置 assets，避免镜像地址两处维护
   - Alpine 校验和：<base>/alpine/<branch>/releases/<arch>/alpine-minirootfs-<ver>-<arch>.tar.gz.sha256
   - Ubuntu 版本与校验和：<base>/ubuntu-base/releases/<cycle>/release/SHA256SUMS（纯文本，一次拿到全部版本）
-  - Debian 版本：<base>/job/tianon/job/debuerreotype/job/<abi>/.../<suite>/rootfs.debian_version
+  - Debian 版本：<base>/job/tianon/job/debuerreotype/job/<abi>/.../<suite>/rootfs.debian_version；
+    校验和由 CI 下载双架构 rootfs.tar.xz 流式计算（上游不提供 .sha256）
 
 失败处理：任一分支抓取失败即以非零退出（仍写文件便于排查），工作流据此跳过发布——
 宁可让列表停在上一版，也不发布一个悄悄少了分支的残缺目录。临时抖动第二天自动恢复。
@@ -20,6 +21,7 @@ App 拉不到时回退内置 assets，所以本脚本失败只会让列表停在
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -65,6 +67,20 @@ def http_get_text(url: str) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
         return resp.read().decode("utf-8", "replace")
+
+
+def http_sha256(url: str) -> str:
+    """流式下载并计算 SHA-256（Debian Jenkins artifact 不提供校验和文件，
+    由 CI 下载双架构 rootfs 计算后钉扎进目录，App 侧强制校验）。"""
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(req, timeout=TIMEOUT * 10) as resp:
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def http_content_length(url: str) -> int:
@@ -212,7 +228,7 @@ def build_debian(base: str, cycles: list, prev_by_id: dict) -> list:
         suite = (row.get("codename") or "").lower()
         if not suite:
             raise ValueError(f"Debian {cycle} 缺少 codename，无法拼镜像路径")
-        patches, sizes = {}, []
+        patches, sizes, sha_by_abi = {}, [], {}
         for abi, abi_dir in ABI_NAMES["debian"].items():
             artifact = f"{base}/job/tianon/job/debuerreotype/job/{abi_dir}/lastSuccessfulBuild/artifact/{suite}"
             patch = http_get_text(artifact + "/rootfs.debian_version").strip()
@@ -220,6 +236,9 @@ def build_debian(base: str, cycles: list, prev_by_id: dict) -> list:
                 raise ValueError(f"Debian {suite} {abi_dir} 的 rootfs.debian_version 异常：{patch!r}")
             patches[abi] = patch
             sizes.append(http_content_length(artifact + "/rootfs.tar.xz"))
+            # 双架构 sha 钉扎：滚动 artifact 内容变化时目录同步更新，
+            # App 拒绝无校验的远程 Debian 条目。
+            sha_by_abi[abi] = http_sha256(artifact + "/rootfs.tar.xz")
         if len(set(patches.values())) != 1:
             raise ValueError(f"Debian {suite} 各架构补丁不一致：{patches}")
         version = next(iter(patches.values()))
@@ -235,7 +254,7 @@ def build_debian(base: str, cycles: list, prev_by_id: dict) -> list:
                 support_extension="LTS",
                 size=max(sizes),
                 path=f"{artifact_path}/rootfs.tar.xz",
-                sha_by_abi={},  # Jenkins artifact 不提供校验和，App 侧跳过校验
+                sha_by_abi=sha_by_abi,  # CI 下载双架构 artifact 计算，App 侧强制校验
                 fallback_description=f"Debian {cycle} 稳定版，Docker 官方镜像同源 rootfs（debuerreotype 构建）",
                 extra={
                     "versionSuffix": f"({suite})",

@@ -17,7 +17,7 @@ Huli公益站是 HuliCode 提供的免费模型服务，已内置为 AI 供应�
 
 - 每日额度 **500 次请求 / 500 万 token**，任一先用完即限流，北京时间午夜（UTC+8 自然日）重置。
 - 账号弹层显示次数与 token 的已用 / 上限 / 剩余和重置时间，可手动刷新。
-- 「额度重置通知」开关默认关闭；打开后额度重置时发一条本地通知，同一天只通知一次，错过午夜后 12 小时内打开账号页或刷新额度会补发一次。
+- 「额度重置通知」开关默认关闭；打开后额度重置（北京时间午夜，精确闹钟触发、不可用时自动回落后台任务）发一条本地通知，同一天只通知一次。错过午夜后同日任意时刻打开账号页、刷新额度或刚授予通知权限，都会补发最近一次（跨多天也只补最近一次）。点通知直达账号弹层看今日额度；退出登录、令牌失效或删除公益站供应商后不再通知。
 
 ### 绑定与合并账号
 
@@ -25,7 +25,7 @@ Huli公益站是 HuliCode 提供的免费模型服务，已内置为 AI 供应�
 
 ### 进群获取 Key（备用）
 
-也可以加入 HuliCode QQ 交流群（群号：992913382）在群内获取 API Key：[点击加入 HuliCode QQ 群](https://qun.qq.com/universal-share/share?ac=1&authKey=M5HjDjdEAbqly5Ky3sY%2Ft0kQStMjiuniYVWM723bcEOOK%2F1ySBTK7Hd2ITlNm9l5&busi_data=eyJncm91cENvZGUiOiI5OTI5MTMzODIiLCJ0b2tlbiI6IlF0WlU4Q25VVHR0MHFqckVabk9rbzZNRUFGUlE1SWl3TjQrR242ZFczQlBuNFk0YWNEcjl4S0o4U2daZXBhUDEiLCJ1aW4iOiIyMjA5MTc2NjY2In0%3D&data=6l_qgnYScnyy8G7QvfyFpn_tR3r5fhUJuJCTNL75dIMhJMZNn_N3UcLsGK66WNtMGemG4AAhfPkQb5YNub017g&svctype=4&tempid=h5_group_info)。打开「设置 → AI 配置 → AI 供应商」，选择「Huli公益站」预设，填入 Key 后拉取模型即可。
+也可以加入 HuliCode QQ 交流群（群号：992913382，在 QQ 里搜群号加入）在群内获取 API Key。打开「设置 → AI 配置 → AI 供应商」，选择「Huli公益站」预设，填入 Key 后拉取模型即可。
 
 ::: tip
 可用模型以账号弹层拉取结果和群内公告为准，请勿将 API Key 分享给他人。
