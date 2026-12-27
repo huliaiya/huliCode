@@ -48,4 +48,13 @@ class LogRedactorTest {
         val sha = "0123456789abcdef0123456789abcdef01234567"
         assertTrue(LogRedactor.redact("commit $sha").contains(sha))
     }
+
+    @Test
+    fun redactsQuotedPasswordAndWebhookPathToken() {
+        val out = LogRedactor.redact(
+            "password=\"my pass phrase\" url https://example.com/webhook/abc123XYZtoken"
+        )
+        assertFalse(out.contains("my pass phrase"))
+        assertFalse(out.contains("abc123XYZtoken"))
+    }
 }

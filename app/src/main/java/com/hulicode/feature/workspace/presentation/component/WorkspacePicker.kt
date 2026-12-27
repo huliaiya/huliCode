@@ -5,7 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +24,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -52,10 +58,21 @@ fun WorkspaceChip(
     val sidebarPreferences by viewModel.sidebarPreferences.collectAsStateWithLifecycle()
     var showSheet by remember { mutableStateOf(false) }
 
+    val chipName = current?.let { it.displayNameFor(sidebarPreferences.alias(it.ref)) }
+        ?: stringResource(R.string.workspace_select)
+    val switchLabel = stringResource(R.string.workspace_switch)
     Row(
         modifier = modifier
+            // 长工作区名时给 Chip 本身限宽，内部 Ellipsis 才有约束可依，不挤出标题/屏幕。
+            .widthIn(max = 220.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(Radius.pill))
             .background(MaterialTheme.colorScheme.primaryContainer)
+            // 合并为单个读屏节点：名称 + 切换动作，而不是图标与文本两个节点。
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = "$chipName，$switchLabel"
+            }
             .clickable { showSheet = true }
             .padding(horizontal = Spacing.md, vertical = Spacing.xs),
         verticalAlignment = Alignment.CenterVertically
@@ -68,16 +85,16 @@ fun WorkspaceChip(
         )
         Spacer(Modifier.width(Spacing.xs))
         Text(
-            text = current?.let { it.displayNameFor(sidebarPreferences.alias(it.ref)) }
-                ?: stringResource(R.string.workspace_select),
+            text = chipName,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
         )
         Icon(
             FeatherIcons.MoreHorizontal,
-            contentDescription = stringResource(R.string.workspace_switch),
+            contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(16.dp)
         )

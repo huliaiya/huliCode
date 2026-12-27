@@ -3,7 +3,7 @@
 // - 上游密钥只从环境变量读取；账号令牌只存 SHA-256 哈希；
 // - GitHub 登录只按 github_id 查号，绝不按已验证邮箱自动合并/接管已有邮箱账号
 //   （冲突只返回 bind_hint 提示走绑定流程）；公开资料邮箱永不作任何依据；
-// - 邮箱验证码存 v2 格式哈希：随机盐 + 可选 EMAIL_CODE_PEPPER（secret），明文不落库；
+// - 邮箱验证码存 v2 格式哈希：随机盐 + 必填 EMAIL_CODE_PEPPER（secret，未设业务 503），明文不落库；
 // - 验证码尝试/消费、发送与各类限流、额度预扣都用 D1 条件更新并检查 changes，防并发绕过；
 // - 对话按 token 预扣（输入估算 + 输出上限），成功后按上游 usage 结算差额
 //   （结算超日限额部分记次日债务）；上游已接受后失败/超时至少扣次数与输入
@@ -18,7 +18,7 @@
 //   邮箱（已登录 + 邮箱验证码）发起时只建待确认单并返回合并预览（两账号今日
 //   用量、保留方向选项），/auth/bind/confirm 确认后才在 D1 batch 事务里合并并
 //   写审计表；未确认/已取消/已过期不合并。邮箱冲突由用户选保留哪个账号
-//   （keep_account_id），用量相加封顶每日额度、撤销被合并账号令牌；不提供解绑；
+//   （keep_account_id），用量相加不封顶、撤销被合并账号令牌；不提供解绑；
 // - 不记录对话内容、令牌或验证码日志。
 
 const AUTH_BODY_LIMIT = 64 * 1024;
@@ -65,6 +65,10 @@ function jsonResponse(data, status = 200, headers = {}) {
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "X-Frame-Options": "DENY",
+      "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
       ...headers,
     },
   });
@@ -77,6 +81,40 @@ function errorResponse(status, message, type, code, headers = {}) {
 function parsePositiveInt(value, fallback) {
   const parsed = Number.parseInt(String(value ?? ""), 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+const NUMERIC_ENV_VARS = [
+  "DAILY_REQUEST_LIMIT", "DAILY_TOKEN_LIMIT", "RATE_LIMIT_PER_MINUTE",
+  "TOKEN_TTL_DAYS", "TOKEN_MAX_ACTIVE", "MAX_OUTPUT_TOKENS",
+  "UPSTREAM_TIMEOUT_MS", "REGISTRATION_IP_DAILY_LIMIT",
+  "GLOBAL_DAILY_REQUEST_LIMIT", "GLOBAL_DAILY_TOKEN_LIMIT",
+  "GLOBAL_REGISTRATION_DAILY_LIMIT", "EMAIL_CODE_GLOBAL_DAILY_LIMIT",
+  "EMAIL_CODE_GLOBAL_HOURLY_LIMIT", "GLOBAL_REGISTRATION_HOURLY_LIMIT",
+  "MAX_CONCURRENT_PER_ACCOUNT", "MAX_CONCURRENT_GLOBAL", "CHAT_SLOT_TTL_MS",
+];
+// 配置写错不静默回退默认值：已填写但非正整数的数值变量使 /health 与
+// 业务 fail-closed（config_invalid），避免误以为限额已按填写值生效。
+function invalidNumericEnvVars(env) {
+  return NUMERIC_ENV_VARS.filter((name) => {
+    const value = env[name];
+    if (value === undefined || value === null || value === "") return false;
+    return !/^[1-9][0-9]*$/.test(String(value).trim());
+  });
+}
+
+function pepperValue(env) {
+  return typeof env.EMAIL_CODE_PEPPER === "string"
+    ? env.EMAIL_CODE_PEPPER.trim()
+    : "";
+}
+
+function isHttpsUrl(value) {
+  try {
+    const url = new URL(String(value || ""));
+    return url.protocol === "https:" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
 }
 
 function dailyLimit(env) {
@@ -133,11 +171,13 @@ function maxConcurrentGlobal(env) {
 }
 
 function mailConfigured(env) {
-  return Boolean(env.MAIL_API_URL && env.MAIL_API_KEY && env.MAIL_FROM);
+  // 邮件接口带 Bearer 密钥，只允许 https，防配置误填 http 明文泄露。
+  return Boolean(isHttpsUrl(env.MAIL_API_URL) && env.MAIL_API_KEY && env.MAIL_FROM);
 }
 
 function upstreamConfigured(env) {
-  return Boolean(env.UPSTREAM_BASE_URL && env.UPSTREAM_API_KEY);
+  // 上游带 API 密钥，只允许 https（本地联调请用 https 隧道/自签代理）。
+  return Boolean(isHttpsUrl(env.UPSTREAM_BASE_URL) && env.UPSTREAM_API_KEY);
 }
 
 // ALLOWED_MODELS 解析：逗号分隔的显式模型 id；"*" 表示上游 /models
@@ -221,8 +261,8 @@ function randomSaltHex() {
 // 旧格式（无盐 sha256(email:code)）只在部署前已发出、10 分钟内未过期的码上兼容校验。
 // 验证码用途绑定：登录码（login）与绑邮箱码（bind）哈希输入不同，
 // 一处发出的码不能拿到另一处用（防登录码被用来把邮箱绑到他人账号）。
-async function hashEmailCodeV2(env, email, code, salt, purpose = "login") {
-  const pepper = typeof env.EMAIL_CODE_PEPPER === "string" ? env.EMAIL_CODE_PEPPER : "";
+async function hashEmailCodeV2(env, email, code, salt, purpose = "login", pepperOverride) {
+  const pepper = pepperOverride !== undefined ? pepperOverride : pepperValue(env);
   return sha256Hex(`v2:${pepper}:${salt}:${purpose}:${email}:${code}`);
 }
 
@@ -238,7 +278,18 @@ async function verifyStoredEmailCodeHash(env, email, code, stored, purpose = "lo
     const parts = stored.split(":");
     if (parts.length !== 3) return false;
     const candidate = await hashEmailCodeV2(env, email, code, parts[1], purpose);
-    return constantTimeEqual(candidate, parts[2]);
+    if (constantTimeEqual(candidate, parts[2])) return true;
+    // pepper 轮换：EMAIL_CODE_PEPPER_PREVIOUS 保留旧 pepper 一个验证码
+    // TTL（10 分钟）即可，轮换不再让已发出的码全部失效。
+    const previous =
+      typeof env.EMAIL_CODE_PEPPER_PREVIOUS === "string"
+        ? env.EMAIL_CODE_PEPPER_PREVIOUS.trim()
+        : "";
+    if (!previous || previous === pepperValue(env)) return false;
+    const oldCandidate = await hashEmailCodeV2(
+      env, email, code, parts[1], purpose, previous,
+    );
+    return constantTimeEqual(oldCandidate, parts[2]);
   }
   return false;
 }
@@ -469,10 +520,22 @@ function sanitizeAvatarUrl(value) {
   return url.toString();
 }
 
+// 显示名清洗（GitHub 资料/存量行出口统一）：去控制与双向文本字符、
+// 折叠空白、截断 40 字符，防不可见字符冒充他人。
+function sanitizeDisplayName(value) {
+  if (typeof value !== "string") return null;
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return null;
+  return [...cleaned].slice(0, 40).join("");
+}
+
 function publicAccount(account) {
   return {
     id: account.id,
-    display_name: account.display_name || null,
+    display_name: sanitizeDisplayName(account.display_name),
     email: account.email || null,
     avatar_url: sanitizeAvatarUrl(account.avatar_url),
     provider: account.provider,
@@ -481,24 +544,58 @@ function publicAccount(account) {
   };
 }
 
-function clientIp(request) {
-  // Cloudflare 边缘写入并覆盖此头；本地开发无此头时返回 null（跳过 IP 限流）。
+function rawClientIp(request) {
   const ip = request.headers.get("CF-Connecting-IP");
   if (!ip || !ip.trim()) return null;
-  const value = ip.trim().toLowerCase();
-  // IPv6 按 /64 前缀归一：同一接入网可轮换低 64 位地址，逐地址限流可绕过。
-  if (value.includes(":")) {
-    const [head, tail] = value.split("::");
-    const headParts = head ? head.split(":").filter(Boolean) : [];
-    const tailParts = tail ? tail.split(":").filter(Boolean) : [];
-    const missing = Math.max(0, 8 - headParts.length - tailParts.length);
-    const parts = [...headParts, ...Array(missing).fill("0"), ...tailParts]
-      .slice(0, 4)
-      .map((part) => part.replace(/^0+(?=.)/, ""));
-    while (parts.length < 4) parts.push("0");
-    return `${parts.join(":")}::/64`;
+  const value = ip.trim().toLowerCase().split("%")[0];
+  // 只接受合法 IPv4/IPv6 字面量（Turnstile remoteip 传原始地址，
+  // 不能传 /64 归一串）；非法值按无 IP 处理。
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(value)) {
+    return value.split(".").every((part) => Number(part) <= 255) ? value : null;
   }
-  return value;
+  if (value.includes(":") && /^[0-9a-f:.]+$/.test(value)) return value;
+  return null;
+}
+
+// IPv6 展开为 8 组（处理 :: 压缩与 ::ffff:1.2.3.4 嵌入式 IPv4），
+// 非法返回 null。限流按 /64 前缀归一，防轮换低 64 位绕过。
+function expandIpv6(value) {
+  let text = value;
+  const v4 = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
+  if (v4) {
+    const octets = v4.slice(1).map(Number);
+    if (octets.some((n) => n > 255)) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    text = `${text.slice(0, v4.index)}${hi}:${lo}`;
+    if (text.endsWith("::")) text = `${text}0`;
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  if (halves.length === 1 && head.length !== 8) return null;
+  const missing = 8 - head.length - tail.length;
+  if (missing < 0 || (halves.length === 2 && missing < 1)) return null;
+  const parts = [...head, ...Array(missing).fill("0"), ...tail];
+  if (parts.some((part) => !/^[0-9a-f]{1,4}$/.test(part))) return null;
+  return parts.map((part) => part.replace(/^0+(?=.)/, ""));
+}
+
+function clientIp(request) {
+  // Cloudflare 边缘写入并覆盖此头；本地开发无此头时返回 null（跳过 IP 限流）。
+  const value = rawClientIp(request);
+  if (!value) return null;
+  if (!value.includes(":")) return value;
+  const parts = expandIpv6(value);
+  if (!parts) return null;
+  // IPv4-mapped（::ffff:a.b.c.d）按 IPv4 本身归一，与直连 IPv4 同桶。
+  if (parts.slice(0, 5).every((part) => part === "0") && parts[5] === "ffff") {
+    const hi = Number.parseInt(parts[6], 16);
+    const lo = Number.parseInt(parts[7], 16);
+    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  }
+  return `${parts.slice(0, 4).join(":")}::/64`;
 }
 
 function changesOf(result) {
@@ -559,6 +656,7 @@ async function checkMigrations(env) {
     columns: {},
     indexes: {},
     email_canonical_missing: null,
+    email_canonical_duplicates: null,
   };
   try {
     if (!env.DB || typeof env.DB.prepare !== "function") {
@@ -566,16 +664,26 @@ async function checkMigrations(env) {
       return state;
     }
     const { results: objects } = await env.DB.prepare(
-      "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+      "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
     ).all();
     const tables = new Set();
-    const indexes = new Set();
+    const indexSql = new Map();
     for (const row of objects || []) {
       if (row.type === "table") tables.add(row.name);
-      if (row.type === "index") indexes.add(row.name);
+      if (row.type === "index") indexSql.set(row.name, String(row.sql || ""));
     }
     for (const table of REQUIRED_TABLES) state.tables[table] = tables.has(table);
-    for (const index of REQUIRED_INDEXES) state.indexes[index] = indexes.has(index);
+    // 不只查索引名字：必须是 UNIQUE 且建在目标列上（同名普通索引或
+    // 建错列都不能保证一个规范化邮箱至多一个账号/一个有效验证码）。
+    const indexExpect = {
+      idx_email_codes_one_active: /email_codes\s*\(\s*email\s*\)/i,
+      idx_accounts_email_canonical: /accounts\s*\(\s*email_canonical\s*\)/i,
+    };
+    for (const index of REQUIRED_INDEXES) {
+      const sql = indexSql.get(index) || "";
+      state.indexes[index] =
+        /create\s+unique\s+index/i.test(sql) && indexExpect[index].test(sql);
+    }
     for (const [table, columns] of Object.entries(REQUIRED_COLUMNS)) {
       state.columns[table] = {};
       if (!tables.has(table)) {
@@ -596,6 +704,14 @@ async function checkMigrations(env) {
           WHERE email IS NOT NULL AND email_canonical IS NULL`,
       ).first();
       state.email_canonical_missing = row ? Number(row.n) || 0 : null;
+      const dup = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM (
+           SELECT email_canonical FROM accounts
+            WHERE email_canonical IS NOT NULL
+            GROUP BY email_canonical HAVING COUNT(*) > 1
+         )`,
+      ).first();
+      state.email_canonical_duplicates = dup ? Number(dup.n) || 0 : null;
     }
     state.ok =
       Object.values(state.tables).every(Boolean) &&
@@ -610,6 +726,10 @@ async function checkMigrations(env) {
   return state;
 }
 
+// 业务放量闸门（不只 /health）：迁移完整 + 规范化邮箱回填清零且无重复
+// + EMAIL_CODE_PEPPER 已设 + 数值配置合法，缺一业务接口 503 fail-closed。
+// 未回填行继续运行会让同一邮箱登录新建账号身份分裂；pepper 缺失时
+// 6 位验证码哈希可离线爆破，均不能只靠 /health 标示。
 async function ensureMigrated(env) {
   const state = await checkMigrations(env);
   if (!state.ok) {
@@ -618,6 +738,19 @@ async function ensureMigrated(env) {
       "服务维护中，请稍后重试",
       "api_error",
       "migration_required",
+    );
+  }
+  if (
+    state.email_canonical_missing !== 0 ||
+    state.email_canonical_duplicates !== 0 ||
+    !pepperValue(env) ||
+    invalidNumericEnvVars(env).length > 0
+  ) {
+    throw new ApiError(
+      503,
+      "服务维护中，请稍后重试",
+      "api_error",
+      "gateway_not_ready",
     );
   }
   return state;
@@ -665,6 +798,22 @@ function scheduleCleanup(env, ctx) {
     env.DB.prepare("DELETE FROM email_codes WHERE created_at < ?")
       .bind(now - DAY_MS),
     env.DB.prepare("DELETE FROM chat_in_flight WHERE expires_at <= ?").bind(now),
+    // 保留期清理：撤销/过期满 30 天的令牌行、90 天前的日用量行删除，
+    // 防表只增不删；审计表保留 1 年后删除。
+    env.DB.prepare(
+      `DELETE FROM tokens
+        WHERE (revoked_at IS NOT NULL AND revoked_at < ?)
+           OR expires_at < ?`,
+    ).bind(now - 30 * DAY_MS, now - 30 * DAY_MS),
+    env.DB.prepare("DELETE FROM usage_daily WHERE day < ?")
+      .bind(new Date(now - 90 * DAY_MS + 8 * 60 * 60 * 1000).toISOString().slice(0, 10)),
+    env.DB.prepare("DELETE FROM global_usage_daily WHERE day < ?")
+      .bind(new Date(now - 90 * DAY_MS + 8 * 60 * 60 * 1000).toISOString().slice(0, 10)),
+    env.DB.prepare("DELETE FROM account_bind_audit WHERE created_at < ?")
+      .bind(now - 365 * DAY_MS),
+    env.DB.prepare(
+      "DELETE FROM rate_limits WHERE count = 0 AND window_start < ?",
+    ).bind(now - HOUR_MS),
   ];
   const run = (async () => {
     for (const statement of statements) {
@@ -678,14 +827,30 @@ function scheduleCleanup(env, ctx) {
 // 原子限流：D1 条件 upsert（count<limit 才 +1），并发下只有一个能抢到最后一个名额。
 // 固定窗口（窗口边界最多 2 倍突发，可接受）；标识符只存哈希，不落邮箱/IP 明文。
 // rate_limits 表未迁移时 fail-closed 503（ensureMigrated 已先行拦截）。
+function rateWindowStart(windowMs, now = Date.now()) {
+  // 日窗口按北京时间自然日对齐（与额度重置一致），不用 UTC 日界；
+  // 分钟/小时窗口 epoch 对齐即可。
+  if (windowMs === DAY_MS) return beijingDay(now).resetAtMs - DAY_MS;
+  return Math.floor(now / windowMs) * windowMs;
+}
+
+async function rateLimitKey(env, scope, identifier) {
+  // 标识符哈希混入 pepper：库泄露时不能用无盐 SHA-256 字典反查
+  // 邮箱/IP/令牌。pepper 轮换会重置限流窗口（最长 1 天，可接受）。
+  const pepper =
+    (typeof env.AUDIT_HASH_PEPPER === "string" && env.AUDIT_HASH_PEPPER.trim()) ||
+    pepperValue(env);
+  return `${scope}:${await sha256Hex(`${scope}:${pepper}:${identifier}`)}`;
+}
+
 async function claimRateLimit(env, ctx, scope, identifier, limit, windowMs) {
   const now = Date.now();
-  const windowStart = Math.floor(now / windowMs) * windowMs;
+  const windowStart = rateWindowStart(windowMs, now);
   const retryAfterSec = Math.max(
     1,
     Math.ceil((windowStart + windowMs - now) / 1000),
   );
-  const key = `${scope}:${await sha256Hex(`${scope}:${identifier}`)}`;
+  const key = await rateLimitKey(env, scope, identifier);
   try {
     const result = await env.DB.prepare(
       `INSERT INTO rate_limits (key, window_start, count, updated_at)
@@ -734,11 +899,33 @@ async function enforceRateLimit(env, ctx, scope, identifier, limit, windowMs, er
   return claim;
 }
 
+// 只读预检某限流桶是否已满：全站额度已满时直接 429，不先扣 per-*
+// 再退还（否则分布式垃圾请求每发都产生多次 D1 写锤击）。
+async function peekRateLimitFull(env, scope, identifier, limit, windowMs) {
+  const windowStart = rateWindowStart(windowMs);
+  const key = await rateLimitKey(env, scope, identifier);
+  const row = await env.DB.prepare(
+    "SELECT count FROM rate_limits WHERE key = ? AND window_start = ?",
+  )
+    .bind(key, windowStart)
+    .first()
+    .catch(() => null);
+  return Boolean(row) && Number(row.count) >= limit;
+}
+
 // 退还一次已扣限流额度（后续校验/发送/建号失败时用）：只减自己扣的
-// 那一格窗口计数，下限 0；best-effort，失败不掩盖原始错误。
+// 那一格窗口计数；减到 0 直接删行，防轮换标识符填桶刷行。best-effort。
 async function releaseRateLimit(env, claim) {
   if (!claim || !claim.ok || !claim.key) return;
   claim.ok = false; // 防重复退还
+  const deleted = await env.DB.prepare(
+    `DELETE FROM rate_limits
+      WHERE key = ? AND window_start = ? AND count <= 1`,
+  )
+    .bind(claim.key, claim.windowStart)
+    .run()
+    .catch(() => null);
+  if (deleted && changesOf(deleted) === 1) return;
   await env.DB.prepare(
     `UPDATE rate_limits SET count = MAX(count - 1, 0), updated_at = ?
       WHERE key = ? AND window_start = ?`,
@@ -755,6 +942,29 @@ async function releaseRateLimit(env, claim) {
 // 实际是已有账号时调用 release() 把两格额度都退回。
 async function enforceRegistrationLimit(env, ctx, request) {
   const claims = [];
+  // 全站日/小时熔断只读预检：已满直接 429，不扣 per-IP 再退还刷 D1 写。
+  const globalFullError = {
+    status: 429,
+    message: "今日注册账号过多，请明天再试",
+    type: "rate_limit_error",
+    code: "registration_rate_limited",
+  };
+  if (
+    (await peekRateLimitFull(
+      env, "register_global_day", "global",
+      globalRegistrationDailyLimit(env), DAY_MS,
+    )) ||
+    (await peekRateLimitFull(
+      env, "register_global_hour", "global",
+      parsePositiveInt(env.GLOBAL_REGISTRATION_HOURLY_LIMIT, 100), HOUR_MS,
+    ))
+  ) {
+    throw new ApiError(
+      globalFullError.status, globalFullError.message,
+      globalFullError.type, globalFullError.code,
+      { "Retry-After": "3600" },
+    );
+  }
   const ip = clientIp(request);
   if (ip) {
     claims.push(
@@ -777,14 +987,16 @@ async function enforceRegistrationLimit(env, ctx, request) {
   try {
     claims.push(
       await enforceRateLimit(
+        env, ctx, "register_global_hour", "global",
+        parsePositiveInt(env.GLOBAL_REGISTRATION_HOURLY_LIMIT, 100), HOUR_MS,
+        globalFullError,
+      ),
+    );
+    claims.push(
+      await enforceRateLimit(
         env, ctx, "register_global_day", "global",
         globalRegistrationDailyLimit(env), DAY_MS,
-        {
-          status: 429,
-          message: "今日注册账号过多，请明天再试",
-          type: "rate_limit_error",
-          code: "registration_rate_limited",
-        },
+        globalFullError,
       ),
     );
   } catch (error) {
@@ -810,6 +1022,19 @@ async function enforceRegistrationLimit(env, ctx, request) {
 // 可选，见 README「Turnstile」），/health configured 会标示校验是否开启。
 async function verifyTurnstileIfConfigured(env, body, request) {
   if (!env.TURNSTILE_SECRET_KEY) return;
+  // 配了 secret 就必须同时配 hostname/action 清单，否则其他站点/动作
+  // 签发的 token 可重放；清单为空 fail-closed，不静默跳过校验。
+  if (
+    parseCsvEnv(env.TURNSTILE_EXPECTED_HOSTNAMES).length === 0 ||
+    parseCsvEnv(env.TURNSTILE_EXPECTED_ACTIONS).length === 0
+  ) {
+    throw new ApiError(
+      503,
+      "人机验证配置不完整，请联系管理员",
+      "api_error",
+      "turnstile_misconfigured",
+    );
+  }
   const token =
     typeof body.turnstile_token === "string"
       ? body.turnstile_token.trim()
@@ -830,7 +1055,7 @@ async function verifyTurnstileIfConfigured(env, body, request) {
       secret: env.TURNSTILE_SECRET_KEY,
       response: token,
     });
-    const ip = clientIp(request);
+    const ip = rawClientIp(request);
     if (ip) form.set("remoteip", ip);
     response = await fetchWithTimeout(
       "https://challenges.cloudflare.com/turnstile/v0/siteverify",
@@ -845,7 +1070,14 @@ async function verifyTurnstileIfConfigured(env, body, request) {
       "turnstile_unavailable",
     );
   }
-  const data = await response.json().catch(() => null);
+  const { text: turnstileText, truncated: turnstileTruncated } =
+    await readResponseTextBounded(response, 64 * 1024, 10_000);
+  let data = null;
+  try {
+    data = turnstileTruncated ? null : JSON.parse(turnstileText);
+  } catch {
+    data = null;
+  }
   if (!response.ok || !data || data.success !== true) {
     throw new ApiError(
       403,
@@ -937,6 +1169,21 @@ async function readBodyBytes(request, limit) {
   return bytes;
 }
 
+function assertJsonDepth(value, maxDepth = 64) {
+  // 迭代式深度检查：深嵌套 JSON 会让后续递归估算/扫描栈溢出。
+  const stack = [[value, 0]];
+  while (stack.length) {
+    const [item, depth] = stack.pop();
+    if (!item || typeof item !== "object") continue;
+    if (depth > maxDepth) {
+      throw new ApiError(
+        400, "请求体嵌套过深", "invalid_request_error", "invalid_json",
+      );
+    }
+    for (const child of Object.values(item)) stack.push([child, depth + 1]);
+  }
+}
+
 function parseJsonObject(bytes) {
   const text = new TextDecoder().decode(bytes);
   if (!text.trim()) return {};
@@ -945,8 +1192,10 @@ function parseJsonObject(bytes) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("not an object");
     }
+    assertJsonDepth(parsed);
     return parsed;
-  } catch {
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
     throw new ApiError(
       400,
       "请求体不是有效的 JSON",
@@ -1155,12 +1404,22 @@ async function getUsageToday(env, accountId, day) {
 // rate_limits 墓碑行（key 只存加 pepper 哈希，window_start 为对应
 // 北京时间零点，count 分别编码 tokens 与请求数两行）；该邮箱下次
 // 登录/绑定到任一账号时原子消费墓碑并种回 usage_daily。
-async function releasedEmailKeys(env, canonical) {
-  const pepper =
-    (typeof env.AUDIT_HASH_PEPPER === "string" && env.AUDIT_HASH_PEPPER) ||
-    (typeof env.EMAIL_CODE_PEPPER === "string" && env.EMAIL_CODE_PEPPER) ||
-    "";
-  const hash = await sha256Hex(`released-email:${pepper}:${canonical}`);
+function auditPepper(env, previous = false) {
+  const audit = previous ? env.AUDIT_HASH_PEPPER_PREVIOUS : env.AUDIT_HASH_PEPPER;
+  const code = previous
+    ? env.EMAIL_CODE_PEPPER_PREVIOUS
+    : env.EMAIL_CODE_PEPPER;
+  return (
+    (typeof audit === "string" && audit.trim()) ||
+    (typeof code === "string" && code.trim()) ||
+    ""
+  );
+}
+
+async function releasedEmailKeys(env, canonical, previous = false) {
+  const hash = await sha256Hex(
+    `released-email:${auditPepper(env, previous)}:${canonical}`,
+  );
   return { tokens: `released_email_tokens:${hash}`, count: `released_email_count:${hash}` };
 }
 
@@ -1168,13 +1427,19 @@ async function consumeReleasedEmailUsage(env, accountId, email) {
   if (!accountId || !email) return;
   const canonical = canonicalEmail(email);
   if (!canonical) return;
-  const keys = await releasedEmailKeys(env, canonical);
+  // pepper 轮换后旧墓碑键失联会让释放邮箱回收额度：消费时同时查
+  // 当前与上一代 pepper 的键（*_PREVIOUS 至少保留 2 天再移除）。
+  const keySets = [await releasedEmailKeys(env, canonical)];
+  if (auditPepper(env, true) && auditPepper(env, true) !== auditPepper(env)) {
+    keySets.push(await releasedEmailKeys(env, canonical, true));
+  }
   const { day, resetAtMs } = beijingDay();
   const windows = [
     { start: resetAtMs - DAY_MS, day },
     { start: resetAtMs, day: nextDayString(day) },
   ];
-  for (const [kind, key] of Object.entries(keys)) {
+  for (const keys of keySets) {
+   for (const [kind, key] of Object.entries(keys)) {
     for (const window of windows) {
       const { results } = await env.DB.prepare(
         "DELETE FROM rate_limits WHERE key = ? AND window_start = ? RETURNING count",
@@ -1195,6 +1460,7 @@ async function consumeReleasedEmailUsage(env, accountId, email) {
         Date.now(),
       ).run().catch(() => {});
     }
+   }
   }
 }
 
@@ -1280,7 +1546,7 @@ function resultingGithubId(initiator, other, targetGithubId) {
   return initiator.github_id || (other ? other.github_id : null) || targetGithubId || null;
 }
 
-// 合并预览：两账号资料与今日用量、合并后封顶用量、保留方向选项。
+// 合并预览：两账号资料与今日用量、合并后用量（相加不封顶）、保留方向选项。
 // keep_options 每项给出选它时合并后邮箱与是否新发令牌（保留对方账号时
 // 当前令牌随被合并账号撤销，确认响应会带新令牌，App 必须替换保存）。
 function buildBindPreview(env, { kind, initiator, other, initiatorUsage, otherUsage, target }) {
@@ -1429,7 +1695,15 @@ async function fetchGithubVerifiedEmailInfo(env, githubToken) {
       15_000,
     );
     if (!response.ok) return empty;
-    const emails = await response.json().catch(() => null);
+    const { text, truncated } = await readResponseTextBounded(
+      response, 256 * 1024, 15_000,
+    );
+    let emails = null;
+    try {
+      emails = truncated ? null : JSON.parse(text);
+    } catch {
+      emails = null;
+    }
     if (!Array.isArray(emails)) return empty;
     const verified = emails.filter(
       (item) =>
@@ -1511,7 +1785,20 @@ async function verifyGithubTokenPolicy(env, githubToken, headers) {
     typeof env.GITHUB_OAUTH_CLIENT_SECRET === "string"
       ? env.GITHUB_OAUTH_CLIENT_SECRET
       : "";
-  if (!clientId || !clientSecret) return;
+  if (!clientId || !clientSecret) {
+    // REQUIRE_GITHUB_AUDIENCE=true 时未配置 client secret 直接拒绝
+    // GitHub 登录（fail-closed）；灰度验证 check-a-token 与 GitHub App
+    // token 兼容后再打开，防全量误杀。默认关，/health 标示状态。
+    if (String(env.REQUIRE_GITHUB_AUDIENCE || "").toLowerCase() === "true") {
+      throw new ApiError(
+        503,
+        "GitHub 登录校验未配置，请联系管理员或改用邮箱登录",
+        "api_error",
+        "github_audience_not_configured",
+      );
+    }
+    return;
+  }
   let response;
   try {
     response = await fetchWithTimeout(
@@ -1552,7 +1839,14 @@ async function verifyGithubTokenPolicy(env, githubToken, headers) {
       "github_unavailable",
     );
   }
-  const info = await response.json().catch(() => null);
+  const { text: infoText, truncated: infoTruncated } =
+    await readResponseTextBounded(response, 256 * 1024, 15_000);
+  let info = null;
+  try {
+    info = infoTruncated ? null : JSON.parse(infoText);
+  } catch {
+    info = null;
+  }
   const appClientId =
     info && info.app && typeof info.app.client_id === "string"
       ? info.app.client_id
@@ -1606,7 +1900,14 @@ async function fetchGithubUser(env, githubToken) {
       "github_unavailable",
     );
   }
-  const user = await response.json().catch(() => null);
+  const { text: userText, truncated: userTruncated } =
+    await readResponseTextBounded(response, 256 * 1024, 15_000);
+  let user = null;
+  try {
+    user = userTruncated ? null : JSON.parse(userText);
+  } catch {
+    user = null;
+  }
   if (!user || !Number.isFinite(Number(user.id))) {
     throw new ApiError(
       502,
@@ -1657,7 +1958,7 @@ async function handleGithubAuth(request, env, ctx) {
   const githubId = Number(user.id);
   // 邮箱只取 verified 的；user.email（公开资料）一律不用。
   const verifiedInfo = await fetchGithubVerifiedEmailInfo(env, githubToken);
-  const displayName = user.name || user.login || "huli 用户";
+  const displayName = sanitizeDisplayName(user.name) || sanitizeDisplayName(user.login) || "huli 用户";
   const avatarUrl = sanitizeAvatarUrl(user.avatar_url);
   const now = Date.now();
 
@@ -1907,7 +2208,7 @@ async function handleBindGithub(request, env, ctx) {
   const { day } = beijingDay();
   const initiatorUsage = await getUsageToday(env, primary.id, day);
   const otherUsage = other ? await getUsageToday(env, other.id, day) : null;
-  const targetDisplayName = user.name || user.login || null;
+  const targetDisplayName = sanitizeDisplayName(user.name) || sanitizeDisplayName(user.login);
   const targetAvatarUrl = sanitizeAvatarUrl(user.avatar_url);
   const preview = buildBindPreview(env, {
     kind: "github",
@@ -2095,7 +2396,7 @@ async function handleBindEmail(request, env, ctx) {
 }
 
 // 确认绑定（两步确认第二步）：校验待确认单与两账号当前状态后，单个 D1
-// batch 事务内完成：抢占待确认单、用量相加封顶、撤销并删除被合并账号
+// batch 事务内完成：抢占待确认单、用量相加不封顶、撤销并删除被合并账号
 // 令牌与账号、保留账号写入最终 github_id/邮箱、写审计表。batch 内每条
 // 合并语句都以「待确认单已被本次确认抢占」为守卫，抢占失败（已确认/
 // 已取消/过期/账号状态变化）时整批无副作用。保留对方账号时当前令牌随
@@ -2132,6 +2433,13 @@ async function handleBindConfirm(request, env, ctx) {
     env, ctx, "bind_confirm_account_hour", initiator.id, 20, HOUR_MS, rateError,
   );
   await cleanupBindRequests(env);
+  // 二次证明（REQUIRE_BIND_CONFIRM_REPROOF=true 时强制）：确认合并/删号
+  // 前必须重新证明目标身份（kind=github 带 github_token 且须与待确认单
+  // 一致；kind=email 带目标邮箱新验证码）。当前 App 确认请求只带
+  // bind_id/keep_account_id，App 支持传 reproof 前不要打开此开关，
+  // 否则确认会被拦。默认关时若请求带了 reproof 也照样校验。
+  const reproofRequired =
+    String(env.REQUIRE_BIND_CONFIRM_REPROOF || "").toLowerCase() === "true";
 
   let bindRow;
   try {
@@ -2184,6 +2492,39 @@ async function handleBindConfirm(request, env, ctx) {
       "invalid_request_error",
       "bind_expired",
     );
+  }
+
+  {
+    const reproofToken =
+      typeof body.github_token === "string" ? body.github_token.trim() : "";
+    const reproofCode =
+      typeof body.code === "string" ? body.code.trim() : "";
+    if (bindRow.kind === "github" && (reproofRequired || reproofToken)) {
+      if (!reproofToken) {
+        throw new ApiError(
+          403, "请重新验证 GitHub 身份后再确认绑定",
+          "authentication_error", "bind_reproof_required",
+        );
+      }
+      const reproofUser = await fetchGithubUser(env, reproofToken);
+      if (Number(reproofUser.id) !== Number(bindRow.target_github_id)) {
+        throw new ApiError(
+          403, "GitHub 身份与待确认绑定不一致，请重新发起绑定",
+          "authentication_error", "bind_reproof_mismatch",
+        );
+      }
+    }
+    if (bindRow.kind === "email" && (reproofRequired || reproofCode)) {
+      if (!/^\d{6}$/.test(reproofCode) || !bindRow.target_email) {
+        throw new ApiError(
+          403, "请重新验证邮箱后再确认绑定",
+          "authentication_error", "bind_reproof_required",
+        );
+      }
+      await verifyAndConsumeEmailCode(
+        env, canonicalEmail(bindRow.target_email), reproofCode, null, "bind",
+      );
+    }
   }
 
   const other = bindRow.other_account_id
@@ -2371,13 +2712,9 @@ async function handleBindConfirm(request, env, ctx) {
     : null;
   // 审计目标邮箱哈希混入 pepper（EMAIL_CODE_PEPPER / AUDIT_HASH_PEPPER），
   // 库泄露时不能用无盐 SHA-256 字典反查邮箱；pepper 未配置时 health 会标示。
-  const auditPepper =
-    (typeof env.AUDIT_HASH_PEPPER === "string" && env.AUDIT_HASH_PEPPER) ||
-    (typeof env.EMAIL_CODE_PEPPER === "string" && env.EMAIL_CODE_PEPPER) ||
-    "";
   const targetEmailHash = bindRow.target_email
     ? await sha256Hex(
-        `bind-target-email:${auditPepper}:${canonicalEmail(bindRow.target_email)}`,
+        `bind-target-email:${auditPepper(env)}:${canonicalEmail(bindRow.target_email)}`,
       )
     : null;
   // 本次确认的随机 nonce 守卫：同毫秒并发双确认只有一个 nonce 能抢占成功，
@@ -2652,6 +2989,10 @@ async function handleBindCancel(request, env, ctx) {
       "missing_bind_id",
     );
   }
+  await enforceRateLimit(
+    env, ctx, "bind_cancel_account_hour", initiator.id, 20, HOUR_MS,
+    { status: 429, message: "绑定尝试过于频繁，请稍后再试", type: "rate_limit_error", code: "auth_rate_limited" },
+  );
   await cleanupBindRequests(env);
   let result;
   try {
@@ -2717,6 +3058,26 @@ async function sendEmailCode(env, ctx, request, deliveryEmail, canonical, purpos
   const ip = clientIp(request);
   const perClaims = [];
   let globalClaim = null;
+  let globalHourClaim = null;
+  // 全站日/小时发码熔断只读预检：已满直接 429，不扣 per-* 再退还。
+  if (
+    (await peekRateLimitFull(
+      env, "email_code_global_day", "global",
+      parsePositiveInt(env.EMAIL_CODE_GLOBAL_DAILY_LIMIT, 1000), DAY_MS,
+    )) ||
+    (await peekRateLimitFull(
+      env, "email_code_global_hour", "global",
+      parsePositiveInt(env.EMAIL_CODE_GLOBAL_HOURLY_LIMIT, 300), HOUR_MS,
+    ))
+  ) {
+    throw new ApiError(
+      429,
+      "今日验证码发送过多，请明天再试或改用 GitHub 登录",
+      "rate_limit_error",
+      "email_rate_limited",
+      { "Retry-After": "3600" },
+    );
+  }
   try {
     perClaims.push(
       await enforceRateLimit(
@@ -2738,6 +3099,16 @@ async function sendEmailCode(env, ctx, request, deliveryEmail, canonical, purpos
         ),
       );
     }
+    globalHourClaim = await enforceRateLimit(
+      env, ctx, "email_code_global_hour", "global",
+      parsePositiveInt(env.EMAIL_CODE_GLOBAL_HOURLY_LIMIT, 300), HOUR_MS,
+      {
+        status: 429,
+        message: "验证码发送过于频繁，请稍后再试或改用 GitHub 登录",
+        type: "rate_limit_error",
+        code: "email_rate_limited",
+      },
+    );
     globalClaim = await enforceRateLimit(
       env, ctx, "email_code_global_day", "global",
       parsePositiveInt(env.EMAIL_CODE_GLOBAL_DAILY_LIMIT, 1000), DAY_MS,
@@ -2750,6 +3121,7 @@ async function sendEmailCode(env, ctx, request, deliveryEmail, canonical, purpos
     );
   } catch (error) {
     for (const claim of perClaims) await releaseRateLimit(env, claim);
+    await releaseRateLimit(env, globalHourClaim);
     throw error;
   }
 
@@ -2773,6 +3145,7 @@ async function sendEmailCode(env, ctx, request, deliveryEmail, canonical, purpos
   } catch (error) {
     // 码未落库/未发出：退还全站额度（per-email/IP 额度保留，防锤击）。
     await releaseRateLimit(env, globalClaim);
+    await releaseRateLimit(env, globalHourClaim);
     if (isUniqueConstraintError(error)) {
       throw new ApiError(
         429,
@@ -2809,6 +3182,9 @@ async function sendEmailCode(env, ctx, request, deliveryEmail, canonical, purpos
   } catch {
     mailResponse = null;
   }
+  if (mailResponse && mailResponse.body) {
+    await mailResponse.body.cancel().catch(() => {});
+  }
   if (!mailResponse || !mailResponse.ok) {
     await env.DB.prepare(
       "UPDATE email_codes SET consumed_at = ? WHERE id = ?",
@@ -2818,6 +3194,7 @@ async function sendEmailCode(env, ctx, request, deliveryEmail, canonical, purpos
       .catch(() => {});
     // 邮件未发出：退还全站发码额度；per-email/IP 额度保留防锤击邮件服务。
     await releaseRateLimit(env, globalClaim);
+    await releaseRateLimit(env, globalHourClaim);
     throw new ApiError(
       502,
       "验证码邮件发送失败，请稍后重试",
@@ -3022,7 +3399,7 @@ async function handleEmailVerify(request, env, ctx) {
       id: crypto.randomUUID(),
       github_id: null,
       email: canonical,
-      display_name: canonical.split("@")[0],
+      display_name: sanitizeDisplayName(canonical.split("@")[0]),
       avatar_url: null,
       provider: "email",
     };
@@ -3078,6 +3455,10 @@ async function handleMe(request, env, ctx) {
 /** 修改显示名字：只改当前令牌所属账号，名字 1-40 字符。 */
 async function handleUpdateProfile(request, env, ctx) {
   const { account } = await requireAccount(request, env, ctx);
+  await enforceRateLimit(
+    env, ctx, "profile_account_hour", account.id, 20, HOUR_MS,
+    { status: 429, message: "操作过于频繁，请稍后再试", type: "rate_limit_error", code: "auth_rate_limited" },
+  );
   const body = await readJsonBody(request);
   const displayName = (
     typeof body.display_name === "string" ? body.display_name : ""
@@ -3235,6 +3616,17 @@ async function claimChatSlot(env, accountId) {
   let released = false;
   return {
     id: slotId,
+    // 长流式心跳续期：槽位不再 30 分钟固定过期，合并守卫/并发上限
+    // 在超长流式期间持续有效，结算不落到已合并删除的账号上。
+    async extend() {
+      if (released) return;
+      await env.DB.prepare(
+        "UPDATE chat_in_flight SET expires_at = ? WHERE id = ?",
+      )
+        .bind(Date.now() + ttlMs, slotId)
+        .run()
+        .catch(() => {});
+    },
     async release() {
       if (released) return;
       released = true;
@@ -3633,12 +4025,12 @@ async function upstreamErrorResponse(response) {
 
 // 流式透传并旁路解析末尾 usage chunk 做结算；不改动、不缓冲正文给客户端。
 // 客户端中途断开导致流异常时 flush 不触发，保留预扣估算（防断开白嫖）。
-function tapStreamUsage(body, onUsage) {
+function tapStreamUsage(body, onUsage, onChunk) {
   let finished = false;
-  const finish = (usage) => {
+  const finish = (usage, cancelled = false) => {
     if (finished) return;
     finished = true;
-    onUsage(usage);
+    onUsage(usage, cancelled);
   };
   const decoder = new TextDecoder();
   let buffer = "";
@@ -3659,6 +4051,7 @@ function tapStreamUsage(body, onUsage) {
   const transform = new TransformStream({
     transform(chunk, controller) {
       controller.enqueue(chunk);
+      if (onChunk) onChunk();
       buffer += decoder.decode(chunk, { stream: true });
       let newlineIndex = buffer.indexOf("\n");
       while (newlineIndex >= 0) {
@@ -3674,15 +4067,31 @@ function tapStreamUsage(body, onUsage) {
       if (buffer) scanLine(buffer);
       finish(usage);
     },
-    // 客户端中途断开：按已见 usage 结算（无 usage 时保留预扣），并释放并发槽。
+    // 客户端中途断开：按已见 usage 结算；无 usage 时由调用方按失败
+    // 口径扣次数+输入估算（与非流式断开一致，不全额保留预扣）。
     cancel() {
-      finish(usage);
+      finish(usage, true);
     },
   });
   return body.pipeThrough(transform);
 }
 
+// /v1 放量闸门：ALLOWED_MODELS 必须是显式清单。通配（* / 前缀）会开放
+// 上游全部/整族模型，token 上限不是金额上限，高价模型可烧成本；
+// 未收紧为显式便宜清单前 /v1 fail-closed 503（登录等 /auth 不受影响）。
+function ensureExplicitModels(env) {
+  if (modelAllowlistFromEnv(env).mode !== "explicit") {
+    throw new ApiError(
+      503,
+      "公益站模型清单尚未配置，请联系管理员",
+      "api_error",
+      "allowed_models_not_explicit",
+    );
+  }
+}
+
 async function handleModels(request, env, ctx) {
+  ensureExplicitModels(env);
   const { account } = await requireAccount(request, env, ctx);
   if (!upstreamConfigured(env)) {
     throw new ApiError(
@@ -3753,25 +4162,21 @@ async function handleModels(request, env, ctx) {
       base: String(env.UPSTREAM_BASE_URL || ""),
     };
   }
-  if (payload && Array.isArray(payload.data)) {
-    // 按白名单过滤（含 * 通配 = 上游全量、前缀通配）；解析失败 fail-closed，
-    // 不把未过滤的上游清单原样透传。
-    const allowed = await resolveAllowedModels(env);
-    payload = {
-      ...payload,
-      data: payload.data.filter(
-        (item) => item && typeof item.id === "string" && allowed.has(item.id),
-      ),
-    };
-    return jsonResponse(payload);
+  if (!payload || !Array.isArray(payload.data)) {
+    // 非标准响应不原样透传（会绕过白名单过滤泄露上游全部模型）。
+    throw new ApiError(
+      502,
+      "上游模型列表异常，请稍后重试",
+      "api_error",
+      "upstream_error",
+    );
   }
-  return new Response(text, {
-    status: 200,
-    headers: {
-      "Content-Type":
-        upstreamResponse.headers.get("Content-Type") || "application/json",
-      "Cache-Control": "no-store",
-    },
+  const allowed = await resolveAllowedModels(env);
+  return jsonResponse({
+    ...payload,
+    data: payload.data.filter(
+      (item) => item && typeof item.id === "string" && allowed.has(item.id),
+    ),
   });
 }
 
@@ -3784,7 +4189,8 @@ function estimateInputTokens(payload) {
   const encoder = new TextEncoder();
   let textBytes = 0;
   let mediaTokens = 0;
-  const walk = (value, key) => {
+  const walk = (value, key, depth = 0) => {
+    if (depth > 64) return;
     if (typeof value === "string") {
       if (value.startsWith("data:")) {
         const mime = value.slice(5, value.indexOf(";") > 0 ? value.indexOf(";") : 32);
@@ -3797,10 +4203,16 @@ function estimateInputTokens(payload) {
       }
       textBytes += encoder.encode(value).length;
     } else if (Array.isArray(value)) {
-      for (const item of value) walk(item, key);
+      for (const item of value) walk(item, key, depth + 1);
     } else if (value && typeof value === "object") {
       for (const [childKey, item] of Object.entries(value)) {
-        if (/^image[_-]?url$/i.test(childKey) || childKey === "input_image") mediaTokens += 4000;
+        if (
+          /^image[_-]?url$/i.test(childKey) || childKey === "input_image" ||
+          childKey === "image" ||
+          (childKey === "type" &&
+            typeof item === "string" &&
+            /^(image|input_image|image_url)$/i.test(item))
+        ) mediaTokens += 4000;
         else if (
           childKey === "input_audio" || childKey === "audio_url" ||
           childKey === "input_file" || childKey === "file" ||
@@ -3808,7 +4220,7 @@ function estimateInputTokens(payload) {
         ) {
           mediaTokens += 20000;
         }
-        walk(item, childKey);
+        walk(item, childKey, depth + 1);
       }
     }
   };
@@ -3856,7 +4268,7 @@ const ALLOWED_CHAT_FIELDS = new Set([
   "stream_options", "prompt_cache_key", "frequency_penalty",
   "presence_penalty", "seed", "stop", "user", "n", "best_of",
   "logit_bias", "logprobs", "top_logprobs", "response_format",
-  "modalities", "response_modalities", "metadata", "store",
+  "modalities", "response_modalities", "metadata",
   "max_tokens", "max_completion_tokens", "max_output_tokens",
   "max_new_tokens", "max_length", "num_predict", "max_gen_tokens",
   "output_tokens",
@@ -3868,6 +4280,8 @@ function stripUnknownChatFields(payload) {
     if (!ALLOWED_CHAT_FIELDS.has(key)) delete payload[key];
   }
   delete payload.service_tier;
+  // store=true 会让上游留存对话并可能单独计费/被后续引用，公益站不开放。
+  delete payload.store;
 }
 
 // 深层键名扫描：音频/文件/视频/联网等未计价能力无论藏在 messages
@@ -3877,13 +4291,23 @@ const UNPRICED_NESTED_KEYS = new Set([
   "inputaudio", "audiourl", "inputfile", "fileid", "videourl",
   "inputvideo", "websearch", "filesearch", "codeinterpreter",
   "computercall", "mcpcall", "imagegeneration", "grounding",
+  "servicetier", "extrabody", "background", "websearchoptions",
+  "searchparameters", "retrieval", "browsing", "plugins",
+]);
+// 已知嵌套思考预算路径（parent.child 归一化）；其他位置出现的
+// 输出上限类键名一律拒绝，防藏在未知嵌套配置里绕过预扣。
+const KNOWN_NESTED_BUDGET_PATHS = new Set([
+  "thinking.budgettokens", "reasoning.maxtokens",
+  "reasoning.budgettokens", "outputconfig.maxtokens",
+  "generationconfig.maxoutputtokens",
 ]);
 function rejectUnpricedNested(payload) {
   let images = 0;
-  const walk = (value, depth) => {
-    if (depth > 32 || !value || typeof value !== "object") return;
+  const walk = (value, depth, parentKey = "") => {
+    if (!value || typeof value !== "object") return;
+    if (depth > 64) throw unsupportedCapabilityError();
     if (Array.isArray(value)) {
-      for (const item of value) walk(item, depth + 1);
+      for (const item of value) walk(item, depth + 1, parentKey);
       return;
     }
     for (const [key, item] of Object.entries(value)) {
@@ -3891,7 +4315,22 @@ function rejectUnpricedNested(payload) {
       if (UNPRICED_NESTED_KEYS.has(normalized)) {
         throw unsupportedCapabilityError();
       }
-      if (normalized === "imageurl" || normalized === "inputimage") {
+      if (
+        depth > 0 &&
+        // 工具参数 JSON Schema 的 properties 子树里出现 max_tokens 等
+        // 属性名是合法定义，不是输出上限配置，不拦截。
+        !parentKey.split(".").includes("properties") &&
+        /(?:max|limit|budget)[a-z]*tokens?|tokens?[a-z]*(?:max|limit|budget)|max[a-z]*(?:output|generation|length)/.test(normalized) &&
+        !KNOWN_NESTED_BUDGET_PATHS.has(`${parentKey.split(".").pop()}.${normalized}`)
+      ) {
+        throw unsupportedCapabilityError();
+      }
+      if (
+        normalized === "imageurl" || normalized === "inputimage" ||
+        normalized === "image" ||
+        (normalized === "type" && typeof item === "string" &&
+          /^(image|input_image|image_url)$/i.test(item))
+      ) {
         images += 1;
         if (images > 20) throw unsupportedCapabilityError();
       }
@@ -3901,7 +4340,7 @@ function rejectUnpricedNested(payload) {
       ) {
         throw unsupportedCapabilityError();
       }
-      walk(item, depth + 1);
+      walk(item, depth + 1, parentKey ? `${parentKey}.${normalized}` : normalized);
     }
   };
   walk(payload, 0);
@@ -4008,6 +4447,9 @@ function normalizeOutputReserve(payload, env) {
       parseOutputLimitValue(field, payload[field]),
     );
   }
+  // 思考预算与输出上限相加预扣（部分上游思考 token 独立于输出上限
+  // 计费，取大者会低估）；各自钳制到 cap，预扣总量封顶 2*cap。
+  let thinkingReserve = 0;
   for (const [parent, child] of NESTED_BUDGET_FIELDS) {
     const container = payload[parent];
     if (!container || typeof container !== "object" || Array.isArray(container)) {
@@ -4018,10 +4460,13 @@ function normalizeOutputReserve(payload, env) {
       `${parent}.${child}`,
       container[child],
     );
-    effective = Math.max(effective, budget);
+    thinkingReserve += Math.min(budget, cap);
     container[child] = Math.min(budget, cap);
   }
-  const outputReserve = effective > 0 ? Math.min(effective, cap) : cap;
+  const outputReserve = Math.min(
+    (effective > 0 ? Math.min(effective, cap) : cap) + thinkingReserve,
+    cap * 2,
+  );
   const keepField = presentFields.includes("max_completion_tokens")
     ? "max_completion_tokens"
     : "max_tokens";
@@ -4031,6 +4476,7 @@ function normalizeOutputReserve(payload, env) {
 }
 
 async function handleChat(request, env, ctx) {
+  ensureExplicitModels(env);
   const { account } = await requireAccount(request, env, ctx);
   if (!upstreamConfigured(env)) {
     throw new ApiError(
@@ -4076,8 +4522,10 @@ async function handleChat(request, env, ctx) {
   }
 
   rejectUnpricedFields(payload);
-  rejectUnpricedNested(payload);
+  // 先剥未知顶层字段再深扫：未知扩展字段不转发，其嵌套内容不构成
+  // 绕过；保留字段（thinking/tools/messages 等）内的嵌套配置仍深扫。
   stripUnknownChatFields(payload);
+  rejectUnpricedNested(payload);
   const outputReserve = normalizeOutputReserve(payload, env);
   if (payload.n !== undefined && Number(payload.n) !== 1) {
     payload.n = 1;
@@ -4189,18 +4637,37 @@ async function handleChat(request, env, ctx) {
     const requestId = upstreamResponse.headers.get("x-request-id");
     if (requestId) responseHeaders.set("x-request-id", requestId);
     responseHeaders.set("Cache-Control", "no-store");
+    responseHeaders.set("X-Content-Type-Options", "nosniff");
+    responseHeaders.set("Referrer-Policy", "no-referrer");
 
     const isSse =
       isStream && (contentType || "").toLowerCase().includes("text/event-stream");
     if (isSse && upstreamResponse.body) {
       streamTransferred = true;
-      const tapped = tapStreamUsage(upstreamResponse.body, (actualTokens) => {
-        const done = (async () => {
-          await settleQuota(env, reservation, actualTokens);
-          await slot.release();
-        })();
-        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(done);
-      });
+      let lastExtendAt = Date.now();
+      const tapped = tapStreamUsage(
+        upstreamResponse.body,
+        (actualTokens, cancelled) => {
+          const done = (async () => {
+            if (cancelled && actualTokens === null) {
+              await failQuota(env, reservation, reservation.estimatedInputTokens);
+            } else {
+              await settleQuota(env, reservation, actualTokens);
+            }
+            await slot.release();
+          })();
+          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(done);
+        },
+        () => {
+          const nowMs = Date.now();
+          if (nowMs - lastExtendAt < 5 * 60 * 1000) return;
+          lastExtendAt = nowMs;
+          const extending = slot.extend();
+          if (ctx && typeof ctx.waitUntil === "function") {
+            ctx.waitUntil(extending);
+          }
+        },
+      );
       return new Response(tapped, {
         status: upstreamResponse.status,
         headers: responseHeaders,
@@ -4303,6 +4770,16 @@ async function handleRequest(request, env, ctx) {
 
   switch (path) {
     case "/health": {
+      const healthIp = clientIp(request);
+      if (healthIp) {
+        await enforceRateLimit(
+          env, ctx, "health_ip_minute", healthIp, 120, 60_000,
+          { status: 429, message: "请求过于频繁", type: "rate_limit_error", code: "rate_limit_exceeded" },
+        ).catch((error) => {
+          // 迁移未完成时限流表可能不存在，health 本身仍须可达。
+          if (error instanceof ApiError && error.status === 429) throw error;
+        });
+      }
       const migrations = await checkMigrations(env);
       const configured = {
         upstream: upstreamConfigured(env),
@@ -4325,14 +4802,19 @@ async function handleRequest(request, env, ctx) {
         github_token_audience_check: Boolean(
           env.GITHUB_OAUTH_CLIENT_ID && env.GITHUB_OAUTH_CLIENT_SECRET,
         ),
+        github_audience_required:
+          String(env.REQUIRE_GITHUB_AUDIENCE || "").toLowerCase() === "true",
+        config_valid: invalidNumericEnvVars(env).length === 0,
       };
       // ok 是部署放量门槛：迁移完整 + 规范化邮箱回填清零 + pepper 已设
       // + ALLOWED_MODELS 显式填写 + 上游已配置，缺一即 503 不放量。
       const ok =
         migrations.ok &&
         migrations.email_canonical_missing === 0 &&
+        migrations.email_canonical_duplicates === 0 &&
         configured.email_code_pepper &&
-        configured.allowed_models &&
+        configured.allowed_models_mode === "explicit" &&
+        configured.config_valid &&
         configured.upstream;
       // health 未鉴权：只暴露放量判定所需状态，不暴露表/列/索引明细。
       return jsonResponse(
@@ -4342,6 +4824,7 @@ async function handleRequest(request, env, ctx) {
           migrations: {
             ok: migrations.ok,
             email_canonical_missing: migrations.email_canonical_missing,
+            email_canonical_duplicates: migrations.email_canonical_duplicates,
           },
         },
         ok ? 200 : 503,

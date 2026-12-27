@@ -19,12 +19,23 @@ import org.junit.Test
 
 class PluginManagerDependencyTest : PluginManagerTestBase() {
 
+    // 依赖准备会执行安装器，须先授予运行时能力（高危默认关）。
+    private suspend fun grantRuntime() {
+        check(
+            manager.setEnabledWithCapabilities(
+                PluginFixtures.PLUGIN_ID,
+                setOf(PluginCapability.RUNTIME)
+            )
+        )
+    }
+
     @Test
     fun dependenciesReady_isPersistedAndSurvivesRestart() = runTest {
         val preparer = mockk<PluginDependencyPreparer>()
         manager = newManager(preparer)
         val preview = previewOf(runtimePackage())
         assertTrue(manager.install(preview.token) is PluginInstallResult.Installed)
+        grantRuntime()
         val hash = PluginPackageReader.sha256Hex(File(root, "installed/community.demo-kit/package.json").readBytes())
         coEvery { preparer.prepare(any()) } returns PluginDependencyResult.Ready(hash)
 
@@ -44,6 +55,7 @@ class PluginManagerDependencyTest : PluginManagerTestBase() {
         manager = newManager(preparer)
         val preview = previewOf(runtimePackage())
         check(manager.install(preview.token) is PluginInstallResult.Installed)
+        grantRuntime()
         val hash = PluginPackageReader.sha256Hex(File(root, "installed/community.demo-kit/package.json").readBytes())
         coEvery { preparer.prepare(any()) } returns PluginDependencyResult.Ready(hash)
         manager.prepareDependencies(PluginFixtures.PLUGIN_ID)
@@ -62,6 +74,7 @@ class PluginManagerDependencyTest : PluginManagerTestBase() {
         manager = newManager(preparer)
         val preview = previewOf(runtimePackage())
         check(manager.install(preview.token) is PluginInstallResult.Installed)
+        grantRuntime()
         coEvery { preparer.prepare(any()) } returns PluginDependencyResult.Ready("hash")
         blockRegistryWrites()
 
@@ -77,6 +90,7 @@ class PluginManagerDependencyTest : PluginManagerTestBase() {
         manager = newManager(preparer)
         val first = previewOf(runtimePackage())
         check(manager.install(first.token) is PluginInstallResult.Installed)
+        grantRuntime()
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         coEvery { preparer.prepare(any()) } coAnswers {
@@ -88,6 +102,7 @@ class PluginManagerDependencyTest : PluginManagerTestBase() {
         started.await()
         val replacement = previewOf(runtimePackage("export const value = 'new';"))
         check(manager.install(replacement.token) is PluginInstallResult.Installed)
+        grantRuntime()
         val newRecord = manager.plugins.value.single().record
         release.complete(Unit)
 
@@ -105,6 +120,7 @@ class PluginManagerDependencyTest : PluginManagerTestBase() {
         val bytes = runtimePackage()
         val first = previewOf(bytes)
         check(manager.install(first.token) is PluginInstallResult.Installed)
+        grantRuntime()
         val oldRecord = manager.plugins.value.single().record
         val hash = PluginPackageReader.sha256Hex(File(root, "installed/community.demo-kit/package.json").readBytes())
         val started = CompletableDeferred<Unit>()
@@ -118,6 +134,7 @@ class PluginManagerDependencyTest : PluginManagerTestBase() {
         started.await()
         val replacement = previewOf(bytes)
         check(manager.install(replacement.token) is PluginInstallResult.Installed)
+        grantRuntime()
         val newRecord = manager.plugins.value.single().record
         assertEquals(oldRecord.installedAt, newRecord.installedAt)
         assertEquals(oldRecord.archiveSha256, newRecord.archiveSha256)
@@ -139,6 +156,7 @@ class PluginManagerDependencyTest : PluginManagerTestBase() {
         manager = newManager(preparer)
         val first = previewOf(runtimePackage())
         check(manager.install(first.token) is PluginInstallResult.Installed)
+        grantRuntime()
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         coEvery { preparer.prepare(any()) } coAnswers {

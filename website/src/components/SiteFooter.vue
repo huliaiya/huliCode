@@ -38,7 +38,7 @@
 import { computed } from "vue";
 import { useLocale } from "../composables/useLocale.js";
 
-const { copy } = useLocale();
+const { copy, docsBase } = useLocale();
 
 const columns = computed(() => [
   {
@@ -47,8 +47,8 @@ const columns = computed(() => [
     links: [
       { label: copy.value.site.footer.columns.quickLinks.links.releases, href: "https://github.com/huliaiya/huliCode/releases" },
       { label: copy.value.site.footer.columns.quickLinks.links.download, href: "https://github.com/huliaiya/huliCode/releases" },
-      { label: copy.value.site.footer.columns.quickLinks.links.guide, href: "https://huliaiya.github.io/huliCode" },
-      { label: copy.value.site.footer.columns.quickLinks.links.quickStart, href: "https://huliaiya.github.io/huliCode/guide/quick-start" }
+      { label: copy.value.site.footer.columns.quickLinks.links.guide, href: docsBase.value },
+      { label: copy.value.site.footer.columns.quickLinks.links.quickStart, href: `${docsBase.value}/guide/quick-start` }
     ]
   },
   {

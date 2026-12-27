@@ -43,7 +43,7 @@ Coordinates are 1-based rows/columns with half-open `end`; max 100 entries, 1M c
 
 Sidebar-bottom plugin groups default collapsed; clicking group headers expands, scrolling within groups beyond height limits; top-bar menus hide wholly without plugin items.
 
-Entries appear immediately after install and vanish on disable/uninstall. On large screens, pages from sidebar/top-bar/session-menu/file-tree show in the right workbench; settings entries use settings' split layout; narrow screens use fullscreen pages; editor selection entries open in editor floating menus.
+Entries appear after the plugin is enabled (new installs are disabled by default; installing alone shows no entry) and vanish on disable/uninstall. On large screens, pages from sidebar/top-bar/session-menu/file-tree show in the right workbench; settings entries use settings' split layout; narrow screens use fullscreen pages; editor selection entries open in editor floating menus.
 
 File-tree/editor action `path`s are real current-environment paths: container paths locally, remote server paths in SSH, passable directly to `host.fs.*`; directory items carry `isDirectory`.
 

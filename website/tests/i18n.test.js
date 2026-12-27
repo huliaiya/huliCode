@@ -115,3 +115,10 @@ test("both languages provide translated page metadata", () => {
   assert.doesNotMatch(translations.en.site.meta.title, /[\u4e00-\u9fff]/);
   assert.doesNotMatch(translations.en.site.meta.description, /[\u4e00-\u9fff]/);
 });
+
+test("docs links follow the site locale (English docs exist in full)", () => {
+  const state = createLocale();
+  assert.equal(state.docsBase.value, "https://huliaiya.github.io/huliCode");
+  state.setLocale("en");
+  assert.equal(state.docsBase.value, "https://huliaiya.github.io/huliCode/en");
+});

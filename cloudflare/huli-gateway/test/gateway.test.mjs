@@ -706,39 +706,40 @@ test("profile update changes display name for token account only", async (t) => 
 
 // ================= ALLOWED_MODELS 通配 =================
 
-test("ALLOWED_MODELS=* is wildcard over upstream models, not a literal model", async (t) => {
-  const h = makeHarness(t, { ALLOWED_MODELS: "*" });
-  await h.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
-  const health = await h.call("GET", "/health");
-  assert.equal(health.status, 200);
-  assert.equal(health.json.configured.allowed_models_mode, "wildcard");
-  assert.equal(health.json.migrations.tables, undefined); // health 不暴露明细
-  const models = await h.call("GET", "/v1/models", { token: "huli_tok" });
-  assert.equal(models.status, 200);
-  assert.deepEqual(models.json.data.map((m) => m.id), ["test-model"]);
-  const chat = await h.call("POST", "/v1/chat/completions", {
-    body: { model: "test-model", messages: [{ role: "user", content: "hi" }] },
-    token: "huli_tok",
-  });
-  assert.equal(chat.status, 200);
-  const denied = await h.call("POST", "/v1/chat/completions", {
-    body: { model: "not-upstream", messages: [{ role: "user", content: "hi" }] },
-    token: "huli_tok",
-  });
-  assert.equal(denied.status, 403);
-  assert.equal(denied.json.error.code, "model_not_allowed");
+test("ALLOWED_MODELS wildcard/prefix is not explicit: health 503 and /v1 fail-closed", async (t) => {
+  for (const allowed of ["*", "test-*,other-model", ""]) {
+    const h = makeHarness(t, { ALLOWED_MODELS: allowed });
+    await h.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
+    const health = await h.call("GET", "/health");
+    assert.equal(health.status, 503, `ALLOWED_MODELS=${allowed}`);
+    assert.notEqual(health.json.configured.allowed_models_mode, "explicit");
+    const models = await h.call("GET", "/v1/models", { token: "huli_tok" });
+    assert.equal(models.status, 503);
+    assert.equal(models.json.error.code, "allowed_models_not_explicit");
+    const chat = await h.call("POST", "/v1/chat/completions", {
+      body: { model: "test-model", messages: [{ role: "user", content: "hi" }] },
+      token: "huli_tok",
+    });
+    assert.equal(chat.status, 503);
+    // /auth 不受模型清单闸门影响。
+    const me = await h.call("GET", "/auth/me", { token: "huli_tok" });
+    assert.equal(me.status, 200);
+  }
 });
 
-test("ALLOWED_MODELS prefix wildcard filters upstream models", async (t) => {
-  const h = makeHarness(t, { ALLOWED_MODELS: "test-*,other-model" });
+test("gateway not ready: missing pepper or unbackfilled canonical blocks business", async (t) => {
+  const noPepper = makeHarness(t, { EMAIL_CODE_PEPPER: "" });
+  await noPepper.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
+  const me = await noPepper.call("GET", "/auth/me", { token: "huli_tok" });
+  assert.equal(me.status, 503);
+  assert.equal(me.json.error.code, "gateway_not_ready");
+
+  const h = makeHarness(t);
   await h.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
-  const models = await h.call("GET", "/v1/models", { token: "huli_tok" });
-  assert.deepEqual(models.json.data.map((m) => m.id), ["test-model"]);
-  const chat = await h.call("POST", "/v1/chat/completions", {
-    body: { model: "other-model", messages: [{ role: "user", content: "hi" }] },
-    token: "huli_tok",
-  });
-  assert.equal(chat.status, 200); // 显式清单与通配并集
+  h.exec("UPDATE accounts SET email_canonical = NULL WHERE id = 'acct'");
+  const me2 = await h.call("GET", "/auth/me", { token: "huli_tok" });
+  assert.equal(me2.status, 503);
+  assert.equal(me2.json.error.code, "gateway_not_ready");
 });
 
 test("github PAT rejected; default scope allowlist applies without env config", async (t) => {
@@ -820,4 +821,69 @@ test("chat: unknown top-level fields stripped, nested unpriced media rejected", 
   });
   assert.equal(bad.status, 400);
   assert.equal(bad.json.error.code, "unsupported_capability");
+});
+
+test("turnstile secret without hostname/action lists fail-closed", async (t) => {
+  const h = makeHarness(t, { TURNSTILE_SECRET_KEY: "secret" });
+  const res = await h.call("POST", "/auth/email/request", {
+    body: { email: "a@example.com", turnstile_token: "tok" },
+    ip: "7.7.7.1",
+  });
+  assert.equal(res.status, 503);
+  assert.equal(res.json.error.code, "turnstile_misconfigured");
+});
+
+test("chat: store stripped, thinking budget added to reserve, deep nesting rejected", async (t) => {
+  const h = makeHarness(t);
+  await h.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
+  h.state.chatUsage = null;
+  const res = await h.call("POST", "/v1/chat/completions", {
+    body: {
+      model: "test-model",
+      messages: [{ role: "user", content: "hi" }],
+      max_tokens: 100,
+      thinking: { type: "enabled", budget_tokens: 50 },
+      store: true,
+    },
+    token: "huli_tok",
+  });
+  assert.equal(res.status, 200);
+  assert.equal(h.state.chatBodies[0].store, undefined);
+  const usage = h.row("SELECT tokens FROM usage_daily WHERE account_id = 'acct'");
+  // 输入估算约 17 + 输出 100 + 思考 50 相加预扣，usage 缺失保留预扣。
+  assert.ok(usage.tokens >= 150, `reserve ${usage.tokens}`);
+
+  let deep = { leaf: 1 };
+  for (let i = 0; i < 80; i += 1) deep = { nested: deep };
+  const deepRes = await h.call("POST", "/v1/chat/completions", {
+    body: {
+      model: "test-model",
+      messages: [{ role: "user", content: "hi" }],
+      metadata: deep,
+    },
+    token: "huli_tok",
+  });
+  assert.equal(deepRes.status, 400);
+});
+
+test("bind confirm reproof enforced when REQUIRE_BIND_CONFIRM_REPROOF=true", async (t) => {
+  const h = makeHarness(t, { REQUIRE_BIND_CONFIRM_REPROOF: "true" });
+  await h.seedAccount({ id: "initiator", email: "init@example.com", token: "huli_init" });
+  const now = Date.now();
+  h.exec(
+    `INSERT INTO bind_requests (id, initiator_account_id, kind, target_github_id, target_email, other_account_id, status, created_at, expires_at)
+     VALUES ('bind-1', 'initiator', 'github', 424242, NULL, NULL, 'pending', ?, ?)`,
+    now, now + 10 * 60 * 1000,
+  );
+  const noProof = await h.call("POST", "/auth/bind/confirm", {
+    body: { bind_id: "bind-1" },
+    token: "huli_init",
+  });
+  assert.equal(noProof.status, 403);
+  assert.equal(noProof.json.error.code, "bind_reproof_required");
+  const ok = await h.call("POST", "/auth/bind/confirm", {
+    body: { bind_id: "bind-1", github_token: "gho_proof" },
+    token: "huli_init",
+  });
+  assert.equal(ok.status, 200);
 });

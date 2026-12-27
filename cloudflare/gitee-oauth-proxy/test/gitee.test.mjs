@@ -1,0 +1,195 @@
+// gitee 代换 Worker 测试：内存限流路径 + mock fetch（不连真实 Gitee）。
+import assert from "node:assert/strict";
+import test from "node:test";
+import worker from "../src/index.js";
+
+function makeHarness(t, envOverrides = {}) {
+  const state = {
+    upstreamStatus: 200,
+    upstreamBody: { access_token: "at", refresh_token: "rt" },
+    calls: [],
+    failuresBeforeSuccess: 0,
+    statusSequence: [],
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    state.calls.push({ url: String(url), options });
+    if (state.failuresBeforeSuccess > 0) {
+      state.failuresBeforeSuccess -= 1;
+      throw new TypeError("fetch failed: connection reset");
+    }
+    const status = state.statusSequence.length > 0
+      ? state.statusSequence.shift()
+      : state.upstreamStatus;
+    return Response.json(state.upstreamBody, { status });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const env = {
+    GITEE_CLIENT_ID: "test-client",
+    GITEE_CLIENT_SECRET: "test-secret",
+    REQUIRE_D1_RATE_LIMIT: "false",
+    ...envOverrides,
+  };
+  const ctx = { waitUntil: () => {} };
+  async function call(method, pathname, { body, ip, origin } = {}) {
+    const headers = { "Content-Type": "application/json" };
+    if (ip) headers["CF-Connecting-IP"] = ip;
+    if (origin) headers.Origin = origin;
+    const response = await worker.fetch(
+      new Request(`https://proxy.test${pathname}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }),
+      env,
+      ctx,
+    );
+    const text = await response.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    return { status: response.status, json };
+  }
+  return { env, state, call };
+}
+
+const REDIRECT = "http://127.0.0.1:53682/oauth/gitee/callback";
+
+test("health reports backend and D1 requirement", async (t) => {
+  const h = makeHarness(t, { REQUIRE_D1_RATE_LIMIT: "true" });
+  const res = await h.call("GET", "/health");
+  assert.equal(res.status, 503);
+  assert.equal(res.json.rate_backend, "memory");
+  assert.equal(res.json.d1_required, true);
+});
+
+test("require D1: exchange fail-closed without DB binding", async (t) => {
+  const h = makeHarness(t, { REQUIRE_D1_RATE_LIMIT: "true" });
+  const res = await h.call("POST", "/gitee/token", {
+    body: { code: "abc", redirect_uri: REDIRECT },
+    ip: "1.2.3.4",
+  });
+  assert.equal(res.status, 503);
+  assert.equal(res.json.error, "rate_limit_backend_required");
+  assert.equal(h.state.calls.length, 0);
+});
+
+test("origin rejected, invalid redirect/code rejected before upstream", async (t) => {
+  const h = makeHarness(t);
+  const origin = await h.call("POST", "/gitee/token", {
+    body: { code: "abc", redirect_uri: REDIRECT },
+    origin: "https://evil.example",
+  });
+  assert.equal(origin.status, 403);
+  const badRedirect = await h.call("POST", "/gitee/token", {
+    body: { code: "abc", redirect_uri: "https://evil.example/cb" },
+    ip: "1.2.3.5",
+  });
+  assert.equal(badRedirect.status, 400);
+  const badCode = await h.call("POST", "/gitee/token", {
+    body: { code: "a b", redirect_uri: REDIRECT },
+    ip: "1.2.3.5",
+  });
+  assert.equal(badCode.status, 400);
+  assert.equal(h.state.calls.length, 0);
+});
+
+test("exchange forwards code with secret, manual redirect, no secret in response", async (t) => {
+  const h = makeHarness(t);
+  const res = await h.call("POST", "/gitee/token", {
+    body: { code: "code-1", redirect_uri: REDIRECT },
+    ip: "1.2.3.6",
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.access_token, "at");
+  assert.equal(h.state.calls.length, 1);
+  assert.equal(h.state.calls[0].options.redirect, "manual");
+  assert.match(String(h.state.calls[0].options.body), /grant_type=authorization_code/);
+});
+
+test("upstream 3xx normalized to 502, not passed through", async (t) => {
+  const h = makeHarness(t);
+  h.state.upstreamStatus = 302;
+  const res = await h.call("POST", "/gitee/refresh", {
+    body: { refresh_token: "rt-1" },
+    ip: "1.2.3.7",
+  });
+  assert.equal(res.status, 502);
+});
+
+test("per-IP rate limit enforced; IPv4-mapped IPv6 shares bucket", async (t) => {
+  const h = makeHarness(t, { RATE_LIMIT_IP_PER_MINUTE: "2" });
+  for (let i = 0; i < 2; i += 1) {
+    const res = await h.call("POST", "/gitee/refresh", {
+      body: { refresh_token: `rt-${i}` },
+      ip: "5.6.7.8",
+    });
+    assert.equal(res.status, 200);
+  }
+  const mapped = await h.call("POST", "/gitee/refresh", {
+    body: { refresh_token: "rt-3" },
+    ip: "::ffff:5.6.7.8",
+  });
+  assert.equal(mapped.status, 429);
+});
+
+test("turnstile secret without lists fail-closed", async (t) => {
+  const h = makeHarness(t, { TURNSTILE_SECRET_KEY: "secret" });
+  const res = await h.call("POST", "/gitee/token", {
+    body: { code: "abc", redirect_uri: REDIRECT, turnstile_token: "tok" },
+    ip: "1.2.3.9",
+  });
+  assert.equal(res.status, 503);
+  assert.equal(res.json.error, "turnstile_misconfigured");
+});
+
+test("upstream connection reset retried inside one exchange", async (t) => {
+  const h = makeHarness(t);
+  h.state.failuresBeforeSuccess = 2;
+  const res = await h.call("POST", "/gitee/token", {
+    body: { code: "code-retry", redirect_uri: REDIRECT },
+    ip: "1.2.3.10",
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.access_token, "at");
+  assert.equal(h.state.calls.length, 3);
+});
+
+test("upstream 5xx retried, business 4xx not retried", async (t) => {
+  const h = makeHarness(t);
+  h.state.statusSequence = [503, 200];
+  const ok = await h.call("POST", "/gitee/token", {
+    body: { code: "code-5xx", redirect_uri: REDIRECT },
+    ip: "1.2.3.11",
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(h.state.calls.length, 2);
+
+  const h2 = makeHarness(t);
+  h2.state.upstreamStatus = 400;
+  h2.state.upstreamBody = { error: "invalid_grant" };
+  const bad = await h2.call("POST", "/gitee/token", {
+    body: { code: "code-bad", redirect_uri: REDIRECT },
+    ip: "1.2.3.12",
+  });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.error, "invalid_grant");
+  assert.equal(h2.state.calls.length, 1);
+});
+
+test("upstream reset exhausted after retries returns 502", async (t) => {
+  const h = makeHarness(t);
+  h.state.failuresBeforeSuccess = 99;
+  const res = await h.call("POST", "/gitee/refresh", {
+    body: { refresh_token: "rt-reset" },
+    ip: "1.2.3.13",
+  });
+  assert.equal(res.status, 502);
+  assert.equal(res.json.error, "upstream_unavailable");
+  assert.equal(h.state.calls.length, 3);
+});

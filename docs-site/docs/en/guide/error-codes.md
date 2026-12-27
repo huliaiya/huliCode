@@ -4,7 +4,7 @@ First check whether the error is in a **chat bubble** or a **tool card**. Chat-b
 
 ## Chat Request Failures
 
-On "Retrying", wait for that retry to finish first. Default max 6 retries, adjustable in [Preferences](/en/guide/general); except cancellation, context over-limit, thinking signature errors and local request/response size protection, conversation error codes auto-retry per the configured count. After repeated failure, follow the bubble's hint:
+On "Retrying", wait for that retry to finish first. Default max 6 retries, adjustable in [Preferences](/en/guide/general); except cancellation, context over-limit, thinking signature errors, local request/response size protection, safety interceptions (such as `cyber_policy` session blocks), non-streaming timeouts with an uncertain outcome, and interruptions after output has already started, conversation error codes auto-retry per the configured count — the last three are not resent, to avoid duplicate execution or billing. Note that with a single key, errors retrying cannot fix (401 auth failures, exhausted quota) still back off and retry the full configured count before surfacing; a mistyped key only shows its final error after retries are exhausted (or you stop it manually). After repeated failure, follow the bubble's hint:
 
 | Prompt seen | First action |
 | --- | --- |
@@ -36,7 +36,7 @@ If errors recur, check whether another session, terminal or editor is modifying 
 
 | Keywords | Meaning | Handling |
 | --- | --- | --- |
-| `insufficient_quota`, `insufficient balance`, `quota_exceeded` | Insufficient balance or quota exhausted; retrying will not recover | Top up / check quota in the vendor console, or switch vendor/key; free quotas often reset daily — wait for reset |
+| `insufficient_quota`, `insufficient balance`, `quota_exceeded` | Insufficient balance or quota exhausted; retrying will not recover (but with a single key it still retries the full configured count first) | Top up / check quota in the vendor console, or switch vendor/key; free quotas often reset daily — wait for reset |
 | `rate_limit_exceeded`, `rate_limit_error`, 429 | Too many requests in a short time | Wait before sending again; if recurring, lower concurrency, switch model, or check vendor limits. Honor `Retry-After` when present |
 | 401 / auth failed | Key invalid, expired or mistyped | Re-copy the key (watch surrounding spaces); confirm it belongs to the current vendor |
 | 403 / insufficient permission | Key lacks that model's permission, or region/account restricted | Enable model permission in the vendor console, or switch to a permitted model |

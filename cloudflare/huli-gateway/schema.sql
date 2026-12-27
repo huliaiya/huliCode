@@ -28,7 +28,7 @@
 
 -- accounts.github_id / email 为绑定关系：双向绑定两步确认（发起只落
 -- bind_requests 待确认单，确认后才合并）；合并时被合并账号整行删除、
--- 用量相加封顶并入保留账号，审计写入 account_bind_audit；不提供解绑。
+-- 用量相加不封顶并入保留账号，审计写入 account_bind_audit；不提供解绑。
 CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY,
   github_id INTEGER UNIQUE,
@@ -60,7 +60,7 @@ CREATE INDEX IF NOT EXISTS idx_tokens_account_active
   ON tokens(account_id, revoked_at, created_at);
 
 -- 只保存邮箱验证码的加盐哈希：code_hash = v2:<随机盐hex>:sha256(pepper:盐:email:code)，
--- pepper 来自可选 secret EMAIL_CODE_PEPPER；含过期与尝试次数（原子条件更新）。
+-- pepper 来自必填 secret EMAIL_CODE_PEPPER（未设业务 503）；含过期与尝试次数（原子条件更新）。
 CREATE TABLE IF NOT EXISTS email_codes (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL,
@@ -134,7 +134,7 @@ CREATE INDEX IF NOT EXISTS idx_bind_requests_expires_at
 
 -- 绑定/合并审计：谁发起、保留谁（survivor）、合并谁（merged，纯绑定无
 -- 对方账号时为空）、目标身份、两账号与合并后当日用量、确认时间。
--- 不记任何令牌/验证码；目标邮箱只记 SHA-256 哈希。bind_id 唯一防重复记账；
+-- 不记任何令牌/验证码；目标邮箱只记加 pepper 的 SHA-256 哈希。bind_id 唯一防重复记账；
 -- 不设 accounts 外键，被合并账号删除后审计仍保留。
 CREATE TABLE IF NOT EXISTS account_bind_audit (
   id TEXT PRIMARY KEY,

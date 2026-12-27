@@ -8,13 +8,15 @@
 
 输出：plugin-packages/<插件ID>-<版本>.zip，包根目录直接包含 plugin.json。
 写入后删除同一插件 ID 的旧版本包，目录里只保留每个插件的最新产物。
-脚本只做打包，不修改清单、不执行插件代码；格式与限额以宿主 PluginPackageReader 为准。
+打包前会用 node 运行仓库自带的 plugins/build.mjs 从 src 重新生成每个示例的产物（会执行构建脚本，
+只对可信的仓库内示例运行）；不修改清单。格式与限额以宿主 PluginPackageReader 为准。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -33,6 +35,7 @@ MAX_TOTAL_BYTES = 128 * 1024 * 1024
 
 SKIPPED_DIRS = {".git", ".gradle", "node_modules", ".venv", "__pycache__", ".idea", "test"}
 SKIPPED_NAMES = {".DS_Store", "Thumbs.db"}
+SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def fail(message: str) -> None:
@@ -71,7 +74,7 @@ def iter_package_files(sample_dir: Path):
         if any(part in SKIPPED_DIRS for part in relative.parts):
             continue
         if path.stat().st_size > MAX_ENTRY_BYTES:
-            fail(f"单文件超过 4 MiB: {relative}")
+            fail(f"单文件超过 {MAX_ENTRY_BYTES // 1048576} MiB: {relative}")
         yield path, relative.as_posix()
 
 
@@ -98,8 +101,10 @@ def package_sample(sample_dir: Path, output_dir: Path) -> Path:
     manifest = load_manifest(sample_dir)
     plugin_id = manifest["id"]
     version = manifest["version"]
-    if "/" in plugin_id or "\\" in plugin_id or plugin_id in {".", ".."}:
+    if not SAFE_NAME_RE.match(plugin_id) or ".." in plugin_id:
         fail(f"非法插件 id: {plugin_id}")
+    if not SAFE_NAME_RE.match(version) or ".." in version:
+        fail(f"非法插件 version（不得含路径分隔符/..）: {version}")
 
     files = list(iter_package_files(sample_dir))
     if not files:
@@ -115,15 +120,18 @@ def package_sample(sample_dir: Path, output_dir: Path) -> Path:
             for path, name in files:
                 total_bytes += path.stat().st_size
                 if total_bytes > MAX_TOTAL_BYTES:
-                    fail(f"{sample_dir} 解压总量超过 32 MiB")
+                    fail(f"{sample_dir} 解压总量超过 {MAX_TOTAL_BYTES // 1048576} MiB")
                 archive.write(path, name)
         if temp.stat().st_size > MAX_ARCHIVE_BYTES:
-            fail(f"{target.name} 超过 16 MiB")
+            fail(f"{target.name} 超过 {MAX_ARCHIVE_BYTES // 1048576} MiB")
         temp.replace(target)
     finally:
         if temp.exists():
             temp.unlink()
-    for stale in output_dir.glob(f"{plugin_id}-*.zip"):
+    # 不用 glob 拼 id（id 含 glob 字符会误删他人包），逐个按前缀比对
+    for stale in output_dir.iterdir():
+        if not (stale.name.startswith(f"{plugin_id}-") and stale.name.endswith(".zip")):
+            continue
         if stale.name != target.name:
             stale.unlink()
             print(f"清理旧版本 {stale.relative_to(ROOT)}")
@@ -143,6 +151,9 @@ def main() -> int:
             old.unlink()
 
     if args.samples:
+        for name in args.samples:
+            if not SAFE_NAME_RE.match(name) or ".." in name:
+                fail(f"非法示例目录名: {name}")
         sample_dirs = [SAMPLES_DIR / name for name in args.samples]
     else:
         sample_dirs = sorted(

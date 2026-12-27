@@ -21,7 +21,7 @@ On success, available models are fetched and the Huli Public Station vendor is c
 
 ### Linking and merging accounts
 
-The account sheet shows GitHub and email link status. Email accounts can link GitHub and GitHub accounts can link email, both with two-step confirmation: first preview usage for both accounts and the merged total, choose which account to keep if one already exists (or cancel to keep them separate), then confirm to merge. After merging, today's usage is added together (capped at the daily limit), the merged account's tokens are revoked, and both sign-in methods share one account and quota; ordinary sign-in never merges automatically. Unlinking/relinking is not offered.
+The account sheet shows GitHub and email link status. Email accounts can link GitHub and GitHub accounts can link email, both with two-step confirmation: first preview usage for both accounts and the merged total, choose which account to keep if one already exists (or cancel to keep them separate), then confirm to merge. After merging, today's usage (and any already recorded against tomorrow) is added together **without a cap**: any excess is kept, so today may already be over the limit or tomorrow's quota may be partly consumed. The merged account's tokens are revoked and both sign-in methods share one account and quota. Link confirmations expire after 10 minutes; re-registering with an email released by a merge seeds the original today/tomorrow usage back, so quota cannot be reclaimed that way. Ordinary sign-in never merges automatically. Unlinking/relinking is not offered.
 
 ### Get a key from the QQ group (fallback)
 

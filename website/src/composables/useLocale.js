@@ -23,6 +23,8 @@ export function createLocale(initialLocale = DEFAULT_LOCALE) {
   const copy = computed(() => translations[locale.value]);
   const alternateLocale = computed(() => locale.value === "zh-CN" ? "en" : "zh-CN");
   const alternateHref = computed(() => LOCALE_PATHS[alternateLocale.value] + suffix.value);
+  // 文档站中英全量对应：英文官网链到 /en/ 文档，不再标注 Chinese。
+  const docsBase = computed(() => locale.value === "en" ? "https://huliaiya.github.io/huliCode/en" : "https://huliaiya.github.io/huliCode");
 
   function setLocale(value) {
     if (value === "zh-CN" || value === "en") locale.value = value;
@@ -33,7 +35,7 @@ export function createLocale(initialLocale = DEFAULT_LOCALE) {
     suffix.value = search + hash;
   }
 
-  return { locale: readonly(locale), copy, setLocale, syncLocation, alternateLocale, alternateHref };
+  return { locale: readonly(locale), copy, setLocale, syncLocation, alternateLocale, alternateHref, docsBase };
 }
 
 export function useLocale() {

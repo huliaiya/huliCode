@@ -12,7 +12,9 @@ class GatewayTimeoutRecoveryTest {
     fun shouldRecover_onlyLargeContextAndBounded() {
         assertTrue(GatewayTimeoutRecovery.shouldRecover(842_600, 0))
         assertTrue(GatewayTimeoutRecovery.shouldRecover(842_600, 1))
-        assertFalse(GatewayTimeoutRecovery.shouldRecover(842_600, 2))
+        assertTrue(GatewayTimeoutRecovery.shouldRecover(842_600, 2))
+        assertFalse(GatewayTimeoutRecovery.shouldRecover(842_600, 3))
+        assertTrue(GatewayTimeoutRecovery.shouldRecover(80_000, 0))
         assertFalse(GatewayTimeoutRecovery.shouldRecover(10_000, 0))
     }
 
@@ -27,6 +29,44 @@ class GatewayTimeoutRecoveryTest {
         assertEquals("minimal", GatewayTimeoutRecovery.lowerEffort("minimal"))
         assertEquals(null, GatewayTimeoutRecovery.lowerEffort(null))
         assertEquals("unknown", GatewayTimeoutRecovery.lowerEffort("unknown"))
+    }
+
+    @Test
+    fun identicalStageRetries_shrinksWithContextSize() {
+        assertEquals(2, GatewayTimeoutRecovery.identicalStageRetries(50_000, 2))
+        assertEquals(1, GatewayTimeoutRecovery.identicalStageRetries(150_000, 2))
+        // 300k+ 第一次 504 就瘦身，不原样重发大包
+        assertEquals(0, GatewayTimeoutRecovery.identicalStageRetries(901_000, 2))
+    }
+
+    @Test
+    fun preSlimLevel_escalatesBySizeAndRatio() {
+        assertEquals(0, GatewayTimeoutRecovery.preSlimLevel(10_000, 900_000))
+        assertEquals(1, GatewayTimeoutRecovery.preSlimLevel(100_000, 900_000))
+        assertEquals(2, GatewayTimeoutRecovery.preSlimLevel(400_000, 900_000))
+        // 901k 对话：首发前预压缩
+        assertEquals(3, GatewayTimeoutRecovery.preSlimLevel(901_000, 950_000))
+        // 小窗口占比高同样升级
+        assertEquals(2, GatewayTimeoutRecovery.preSlimLevel(95_000, 100_000))
+    }
+
+    @Test
+    fun aggressiveTrim_stripsOldReasoningAndImagesKeepsRecent() {
+        val old = AgentMessage.AssistantMessage(
+            content = "x".repeat(5_000),
+            reasoning = "y".repeat(5_000),
+            signature = "sig",
+            thinkingBlocksJson = "[{}]"
+        )
+        val recent = AgentMessage.UserMessage(content = "继续")
+        val (trimmed, trimmedChars) =
+            GatewayTimeoutRecovery.aggressiveTrim(listOf(old, recent), keepRecentMessages = 1)
+        assertTrue(trimmedChars > 0)
+        val first = trimmed.first() as AgentMessage.AssistantMessage
+        assertEquals("", first.reasoning)
+        assertEquals("", first.thinkingBlocksJson)
+        assertTrue(first.content.length < 3_000)
+        assertEquals(recent, trimmed.last())
     }
 
     @Test

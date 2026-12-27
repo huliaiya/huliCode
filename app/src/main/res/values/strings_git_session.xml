@@ -118,12 +118,23 @@
     <string name="credential_oauth_client_secret">Client Secret（加密保存在本机）</string>
     <string name="credential_oauth_client_secret_saved">Client Secret（已保存，留空不改）</string>
     <string name="credential_oauth_save_and_authorize">保存并授权</string>
-    <string name="credential_oauth_gitee_waiting">点下方按钮在浏览器完成 Gitee 授权，授权后会自动回到应用保存凭据。如果没有自动回来，把浏览器地址栏里的完整回调地址或授权码粘贴到下面。</string>
+    <string name="credential_oauth_gitee_waiting">已为你打开 Gitee 授权页，在浏览器完成授权后会自动回到应用保存凭据，无需复制任何链接。没打开的话点下方按钮重试。</string>
     <string name="credential_oauth_open_authorize">打开 %1$s 授权页</string>
-    <string name="credential_oauth_paste_code">授权码或完整回调地址</string>
+    <string name="credential_oauth_paste_code">完整回调地址（须带 state 参数）</string>
     <string name="credential_oauth_submit_code">用授权码完成</string>
-    <string name="credential_oauth_code_invalid">没识别到授权码，请粘贴授权码或完整回调地址</string>
+    <string name="credential_oauth_code_invalid">没识别到授权码，请粘贴浏览器地址栏里的完整回调地址</string>
     <string name="credential_oauth_state_mismatch">授权状态校验失败，请重新发起授权</string>
     <string name="credential_oauth_bad_client">Client ID/Secret 无效，请检查你注册的应用配置</string>
     <string name="credential_oauth_invalid_grant">授权码无效或已过期，请重新发起授权</string>
+    <string name="credential_oauth_preparing">正在准备授权…</string>
+    <string name="credential_oauth_exchanging">授权已收到，正在保存凭据…</string>
+    <string name="credential_oauth_open_other_browser">用其他浏览器打开</string>
+    <string name="credential_oauth_no_browser">没有找到可用的浏览器，请安装浏览器后重试</string>
+    <string name="credential_oauth_callback_unavailable">自动接收授权结果失败（端口被占用或等待超时）。完成浏览器授权后，把地址栏里的完整回调地址粘贴到下面即可。</string>
+    <string name="credential_oauth_paste_toggle">自动返回没成功？手动粘贴回调链接</string>
+    <string name="credential_oauth_paste_hint">仅在自动返回失败时需要：复制浏览器地址栏里的完整回调地址（带 code 和 state 参数）粘贴到下面。</string>
+    <string name="credential_oauth_network_unavailable">网络连接不稳定，自动重试后仍未成功。请检查网络或代理后重新发起授权。</string>
+    <string name="credential_oauth_rate_limited">授权请求太频繁，请稍等一分钟后重新发起授权。</string>
+    <string name="credential_oauth_port_in_use">本机授权端口被占用，无法自动接收授权结果。请关闭占用该端口的应用后重试。</string>
+    <string name="credential_oauth_callback_timeout">等待授权超时，请重新发起授权。</string>
 </resources>

@@ -45,6 +45,15 @@ In the "Installed" list you can search, filter by enable state, and toggle plugi
 
 Enabling shows a capability confirmation list: declarative contributions and runtime/tools take effect on enable; high-risk capabilities (transform hooks, MCP, model access, execution backends, workflows, external sessions, language servers) are individual switches, off by default, and can also be toggled in details. Plugins needing overlay, Shizuku, backup events or chat display transformation are still authorized per item in details. Overlays additionally need the system to allow HuliCode to display over other apps first. After upgrading, existing plugins' high-risk capabilities are off by default until switched on in details.
 
+What takes effect on enable is broader than "high-risk off by default" — use this table for the authorization boundary:
+
+| Takes effect on enable (low-risk, confirmed together) | Per-item opt-in, off by default (high-risk / separate) |
+| --- | --- |
+| Declarative contributions (skills, subagents, themes, UI page entries, etc.) and runtime/tools; **a page-only plugin (no runtime declared) can still call host methods from its page**, including workspace file read/write/delete, sending messages/deleting sessions, changing provider Base URLs and adding/deleting models, reading the clipboard, HTTP requests, executing tools, port forwarding, and adding/removing workspaces | Rewrite hooks (transform/review/delegated approval), MCP, model access, execution backends, workflows, external sessions, language servers; Shizuku, overlay, backup events, and chat-display transforms are authorized separately in details |
+
+In other words, **enabling a plugin that only adds a page entry is roughly equivalent to granting it workspace file read/write/delete, message sending, and provider-configuration changes** — not just an extra entry point. Only install plugins you trust, and disable them when not needed.
+
+
 - **Chat display transformation** changes only what you see, not saved, copied or exported messages.
 - **Delegated review** can handle tool calls that would need your confirmation, including some high-risk operations, but cannot override app denials or PLAN mode, nor review itself. Background authorization may also request via overlay. Check the authorization source; reject when unsure.
 - **Remote mode** never uploads plugins themselves or plugin authorizations to the server. Switching devices requires reinstalling plugins; plugin-declared backable data is covered in [Backup and Restore](/en/guide/backup).

@@ -7,7 +7,8 @@ tm4e 的 IThemeSource 不解析 include、也不容忍注释。这里在构建�
 的 tokenColors 追加在后（同 scope 后者覆盖），semanticTokenColors 合并覆盖，
 产出纯 JSON 放到 app/src/main/assets/textmate/{dark_plus,light_plus}.json。
 
-发版/依赖升级时如需刷新配色，重跑本脚本即可。
+发版/依赖升级时如需刷新配色，重跑本脚本即可。注意上游按 tag 1.85.0 拉取（可变引用、无哈希钉扎），
+脚本只做限长与结构校验；产物进仓库前应人工 diff 审查。
 """
 import json
 import re
@@ -65,9 +66,19 @@ def strip_jsonc(text: str) -> str:
     return cleaned
 
 
+MAX_THEME_BYTES = 4 * 1024 * 1024
+
+
 def load(name: str) -> dict:
-    raw = urllib.request.urlopen(BASE + name, timeout=30).read().decode("utf-8")
-    return json.loads(strip_jsonc(raw), strict=False)
+    with urllib.request.urlopen(BASE + name, timeout=30) as resp:
+        raw_bytes = resp.read(MAX_THEME_BYTES + 1)
+    if len(raw_bytes) > MAX_THEME_BYTES:
+        raise ValueError(f"{name} 超过 {MAX_THEME_BYTES} 字节上限")
+    data = json.loads(strip_jsonc(raw_bytes.decode("utf-8")), strict=False)
+    if not isinstance(data, dict) or not isinstance(data.get("colors", {}), dict) \
+            or not isinstance(data.get("tokenColors", []), list):
+        raise ValueError(f"{name} 结构异常：colors/tokenColors 类型不对")
+    return data
 
 
 def merge(base_name: str, plus_name: str, out_name: str, kind: str) -> None:
@@ -95,7 +106,9 @@ def merge(base_name: str, plus_name: str, out_name: str, kind: str) -> None:
         colors.setdefault("editorIndentGuide.activeBackground", colors["editorIndentGuide.activeBackground1"])
 
     out = OUT_DIR / out_name
-    out.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp = out.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(out)
     print(f"{out_name}: {len(merged['tokenColors'])} token rules, {len(merged['colors'])} colors")
 
 

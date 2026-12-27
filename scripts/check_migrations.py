@@ -11,7 +11,8 @@
    违反时说明 main 未在 hotfix 合流时把未发布迁移后移，或有人篡改了已发布迁移。
 
 依赖本地 git refs：CI 用 actions/checkout fetch-depth: 0（含 tags）即可，本地请先 git fetch --tags。
-用法：python3 scripts/check_migrations.py   （退出码 0 = 通过，1 = 有冲突）
+用法：python3 scripts/check_migrations.py [--allow-no-tags]   （退出码 0 = 通过，1 = 有冲突）
+无 v* tag（浅克隆）默认失败而非假绿；确无已发布版本时显式加 --allow-no-tags。
 """
 
 import os
@@ -87,7 +88,7 @@ if auto_migs and max_file is not None and auto_migs[0][0] != max_file:
     )
 
 # ---------- 4. 已发布冻结校验 ----------
-_, tags_out = git(["for-each-ref", "--sort=-creatordate", "--format=%(refname:short)", "refs/tags/v*"])
+_, tags_out = git(["for-each-ref", "--sort=creatordate", "--format=%(refname:short)", "refs/tags/v*"])
 tags = [t.strip() for t in tags_out.splitlines() if t.strip()]
 published_max = 0
 tag_schema = {}  # tag -> schema version
@@ -100,11 +101,16 @@ for tag in tags:
         tag_schema[tag] = int(m.group(1))
         published_max = max(published_max, int(m.group(1)))
 
-if tags and not tag_schema:
-    notes.append("找到 v* tag 但未能解析其中的 SCHEMA_VERSION，跳过已发布冻结校验")
+allow_no_tags = "--allow-no-tags" in sys.argv
+if not tags and not allow_no_tags:
+    errors.append("未找到 v* tag（浅克隆未拉 tags？），无法做已发布冻结校验；git fetch --tags 后重跑，确无已发布版本时加 --allow-no-tags")
+elif tags and not tag_schema and not allow_no_tags:
+    errors.append("找到 v* tag 但未能解析其中的 SCHEMA_VERSION，冻结校验无法进行")
 elif versions and published_max > 0:
+    if schema_ver is not None and published_max > schema_ver:
+        errors.append("已发布 SCHEMA_VERSION 上限 %d 大于本地 SCHEMA_VERSION %d：已发布迁移被删除/降版" % (published_max, schema_ver))
     published_content = {}  # version -> (tag, file_name, content)
-    for tag in tags:  # 已按创建时间倒序，先写入的即含该版本的最新 tag
+    for tag in tags:  # 已按创建时间正序，先写入的即含该版本的最早发布 tag
         rc, listing = git(["ls-tree", "--name-only", tag, MIGRATIONS_REL + "/"])
         if rc != 0:
             continue
@@ -115,7 +121,7 @@ elif versions and published_max > 0:
                 continue
             ver = int(m.group(1))
             if ver > published_max or ver in published_content:
-                continue  # 只看已发布号段，且仅取最新 tag 的内容
+                continue  # 只看已发布号段，且仅取最早发布 tag 的内容
             rc2, content = git(["show", "%s:%s/%s" % (tag, MIGRATIONS_REL, name)])
             if rc2 == 0:
                 published_content[ver] = (tag, name, norm(content))
@@ -130,6 +136,9 @@ elif versions and published_max > 0:
                     "已发布迁移不可修改或复用。若是 hotfix 合流后 main 未后移，"
                     "请把该迁移重编号为 %d+1 及之后的连续号再提交。" % (ver, name, tag, tag_name, published_max)
                 )
+    for ver in sorted(published_content):
+        if ver not in versions:
+            errors.append("已发布迁移版本 %d（tag %s）在本地缺失：已发布迁移不可删除" % (ver, published_content[ver][0]))
     notes.append("已发布版本号上限（全部 tag 最大 SCHEMA_VERSION）= %d" % published_max)
 
 # ---------- 输出 ----------

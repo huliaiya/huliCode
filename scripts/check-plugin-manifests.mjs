@@ -5,7 +5,8 @@
  * 宿主 PluginManifestParser 是严格解析器（未知字段直接拒绝），但那是装上去才知道；
  * 这个脚本让 CI 和本地在提交前就把清单字段写错的问题暴露出来。
  *
- * 实现上不引依赖，只支持 schema 里实际用到的关键字；顺带做一次 $ref 自检，
+ * 实现上不引依赖，支持 schema 里实际用到的关键字（$ref 含兄弟关键字、oneOf/anyOf/allOf/not、
+ * if/then/else、minItems/uniqueItems/prefixItems 等）；顺带做一次 $ref 自检，
  * 防止改了 schema 结构留下断链（编辑器里表现为整份 schema 失效）。
  *
  * 用法：node scripts/check-plugin-manifests.mjs
@@ -53,28 +54,49 @@ function describe(value) {
 }
 
 function validate(node, value, at, errors, schema) {
-  if (node == null || typeof node !== 'object') return;
+  if (node === true || node == null) return;
+  if (node === false) { errors.push(`${at}: 不允许此值`); return; }
+  if (typeof node !== 'object') return;
 
   if (node.$ref) {
     const target = resolveRef(node.$ref, schema);
     if (target == null) {
       errors.push(`${at}: schema 引用了不存在的定义 ${node.$ref}`);
-      return;
+    } else {
+      validate(target, value, at, errors, schema);
     }
-    validate(target, value, at, errors, schema);
+    // $ref 旁的兄弟关键字同样生效，不能跳过
+    const { $ref, ...siblings } = node;
+    if (Object.keys(siblings).length > 0) validate(siblings, value, at, errors, schema);
     return;
   }
 
+  const branchPasses = (branch) => {
+    const branchErrors = [];
+    validate(branch, value, at, branchErrors, schema);
+    return branchErrors.length === 0;
+  };
   if (node.oneOf) {
-    const passes = node.oneOf.filter((branch) => {
-      const branchErrors = [];
-      validate(branch, value, at, branchErrors, schema);
-      return branchErrors.length === 0;
-    });
+    const passes = node.oneOf.filter(branchPasses);
     if (passes.length !== 1) {
       errors.push(`${at}: 不满足 oneOf 中恰好一个分支（实际匹配 ${passes.length} 个）`);
     }
-    return;
+  }
+  if (node.anyOf && !node.anyOf.some(branchPasses)) {
+    errors.push(`${at}: 不满足 anyOf 中任一分支`);
+  }
+  if (node.allOf) {
+    node.allOf.forEach((branch) => validate(branch, value, at, errors, schema));
+  }
+  if (node.not && branchPasses(node.not)) {
+    errors.push(`${at}: 命中了 not 禁止的形态`);
+  }
+  if (node.if) {
+    if (branchPasses(node.if)) {
+      if (node.then) validate(node.then, value, at, errors, schema);
+    } else if (node.else) {
+      validate(node.else, value, at, errors, schema);
+    }
   }
 
   if ('const' in node && value !== node.const) {
@@ -118,7 +140,19 @@ function validate(node, value, at, errors, schema) {
     if (node.maxItems != null && value.length > node.maxItems) {
       errors.push(`${at}: 条数 ${value.length} 超过上限 ${node.maxItems}`);
     }
-    if (node.items) value.forEach((item, i) => validate(node.items, item, `${at}[${i}]`, errors, schema));
+    if (node.minItems != null && value.length < node.minItems) {
+      errors.push(`${at}: 条数 ${value.length} 小于下限 ${node.minItems}`);
+    }
+    if (node.uniqueItems) {
+      const seen = new Set(value.map((item) => JSON.stringify(item)));
+      if (seen.size !== value.length) errors.push(`${at}: uniqueItems 要求元素不重复`);
+    }
+    if (node.prefixItems) {
+      node.prefixItems.forEach((child, i) => {
+        if (i < value.length) validate(child, value[i], `${at}[${i}]`, errors, schema);
+      });
+    }
+    if (node.items) value.forEach((item, i) => { if (!node.prefixItems || i >= node.prefixItems.length) validate(node.items, item, `${at}[${i}]`, errors, schema); });
   }
 
   if (value && typeof value === 'object' && !Array.isArray(value)) {

@@ -67,9 +67,9 @@ Common combinations:
 
 ## Trust and Authorization
 
-- Once enabled, declared capabilities take effect together; plugin processes have in-container file, network and command capabilities, and pages can operate the current execution environment via the host bridge.
+- Enabling only grants low-risk capabilities: declarative contributions and runtime/tools take effect on enable, and even a pure page can read/write/delete workspace files, send messages/delete sessions, change provider configuration, read the clipboard, and make HTTP requests via the host bridge (see the capability table in the [plugin guide](/en/guide/plugins)); plugin processes have in-container file, network and command capabilities.
 - Sending messages to sessions consumes tokens normally and passes host mode/tool permission judgment; model-handle requests count toward the corresponding vendor's usage.
-- Shizuku, system overlays, and backup/restore events need separate user authorization in plugin details.
+- High-risk capabilities are per-item opt-in and off by default: rewrite hooks (transform/review/delegated approval), MCP, model access, execution backends, workflows, external sessions, and language servers. Shizuku, system overlays, backup/restore events, and chat-display transforms also need separate user authorization in plugin details.
 - Delegated review can approve pending calls; HTTP hooks can read and rewrite request bodies. Boundaries: [Hooks docs](/en/advanced/plugin/hooks).
 
 ## Demo Plugins

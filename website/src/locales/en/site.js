@@ -11,7 +11,7 @@ export default {
       features: "Features",
       download: "Quick start",
       sponsors: "Sponsors & recommendations",
-      docs: "Docs (Chinese)",
+      docs: "Docs",
       changelog: "Changelog"
     },
     lightMode: "Switch to light mode",
@@ -29,7 +29,7 @@ export default {
   hero: {
     subtitle: "A general-purpose AI Coding Agent for Android, bringing a complete Linux development workspace to your phone and tablet",
     download: "Download APK for free",
-    docs: "Read docs (Chinese)"
+    docs: "Read the docs"
   },
   features: {
     title: "Features",
@@ -41,7 +41,7 @@ export default {
       },
       modes: {
         title: "Three modes & checkpoint undo",
-        desc: "BUILD for regular development, read-only PLAN with write operations blocked at the tool layer, and AUTO with all actions allowed without approval. The Agent automatically snapshots files before editing code, so you can roll back code, the conversation or both in one click."
+        desc: "BUILD for regular development, read-only PLAN with write operations blocked at the tool layer, and AUTO at the highest privilege (only truly destructive actions and device/credential tools still confirm per call). The Agent automatically snapshots files before editing code, so you can roll back code, the conversation or both in one click."
       },
       terminal: {
         title: "Built-in terminal & Linux containers",
@@ -73,7 +73,7 @@ export default {
       },
       provider: {
         title: "Set up an AI provider",
-        desc: "In Settings → AI providers, choose a built-in preset or a custom endpoint, enter your own API Key and enable a model."
+        desc: "Sign in to a Huli Public Site account (GitHub/email, no API key needed, 500 requests / 5M tokens per day); or in Settings → AI Config → AI Vendors, choose a built-in preset or custom endpoint, enter your own API Key and enable a model."
       },
       environment: {
         title: "Choose an environment and start chatting",
@@ -83,7 +83,7 @@ export default {
     packageTitle: "Get the latest APK",
     packageDescription: "Automatically built and published with GitHub Actions. Stable releases use a plain version number; previews carry -rc.N and are marked Pre-release.",
     github: "Download from GitHub",
-    mirror: "Docs changelog (Chinese)"
+    mirror: "Docs changelog"
   },
   sponsors: {
     title: "Sponsors & recommendations",
@@ -118,9 +118,9 @@ export default {
         title: "Quick links",
         links: {
           releases: "GitHub Releases",
-          download: "APK downloads (Chinese)",
-          guide: "User guide (Chinese)",
-          quickStart: "Getting started (Chinese)"
+          download: "APK downloads",
+          guide: "User guide",
+          quickStart: "Getting started"
         }
       },
       contribute: {

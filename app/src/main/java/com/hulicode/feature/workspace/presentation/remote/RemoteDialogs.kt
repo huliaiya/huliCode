@@ -358,6 +358,9 @@ fun AddRemoteConnectionDialog(
                     )
                     SheetOutlinedTextField(value = port, onValueChange = { port = it.filter { char -> char.isDigit() }.take(5) }, label = { Text(stringResource(R.string.remote_port)) }, modifier = Modifier.fillMaxWidth())
                     SheetOutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(stringResource(R.string.common_username)) }, modifier = Modifier.fillMaxWidth())
+                    if (protocol == RemoteProtocol.FTP) {
+                        Text(stringResource(R.string.ftp_plaintext_warning), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
 
                     if (protocol != RemoteProtocol.FTP) {
                         SheetOutlinedTextField(

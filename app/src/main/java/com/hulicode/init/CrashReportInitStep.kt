@@ -20,6 +20,9 @@ private const val MAX_EXIT_RECORDS = 20
 /** 单条退出 trace 落盘时保留的字节上限（按字节截断，避免超大 trace 撑爆内存）。 */
 private const val TRACE_HEAD_BYTES = 16 * 1024
 
+// native tombstone 读取上限：超大 tombstone 不全量读入内存。
+private const val MAX_TOMBSTONE_BYTES = 4 * 1024 * 1024
+
 /** 崩溃 tombstone 落盘目录保留的文件数上限（超出则删除最旧的）。 */
 private const val MAX_CRASH_TRACE_FILES = 20
 
@@ -131,13 +134,27 @@ class CrashReportInitStep(
      * 那条路径会丢掉线程边界、无法定位到崩溃线程。
      */
     private fun describeNativeTrace(stream: java.io.InputStream?, timestamp: Long): String {
-        val bytes = runCatching { stream?.use { it.readBytes() } }.getOrNull()
+        val bytes = runCatching {
+            stream?.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(64 * 1024)
+                var total = 0
+                while (total < MAX_TOMBSTONE_BYTES) {
+                    val n = input.read(buffer, 0, minOf(buffer.size, MAX_TOMBSTONE_BYTES - total))
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    total += n
+                }
+                out.toByteArray()
+            }
+        }.getOrNull()
         if (bytes == null || bytes.isEmpty()) return "trace: (无)"
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
             .format(java.util.Date(timestamp))
         val dir = FileLogger.logDirectory()?.let { File(it, "crash-traces").apply { mkdirs() } }
         val rawPath = dir?.let { d ->
-            File(d, "tombstone-$stamp.pb").also { f ->
+            // 带毫秒时间戳，同秒两次崩溃不互相覆盖。
+            File(d, "tombstone-$stamp-$timestamp.pb").also { f ->
                 runCatching { f.writeBytes(bytes) }
                     .onFailure { FileLogger.w(AIEditorApp.TAG, "落盘原始 tombstone 失败", it) }
             }.absolutePath

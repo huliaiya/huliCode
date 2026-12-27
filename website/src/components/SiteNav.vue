@@ -90,7 +90,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useLocale } from "../composables/useLocale.js";
 import { useTheme } from "../composables/useTheme";
 
-const { copy, syncLocation, alternateLocale, alternateHref } = useLocale();
+const { copy, syncLocation, alternateLocale, alternateHref, docsBase } = useLocale();
 const { theme, toggleTheme } = useTheme();
 const menuOpen = ref(false);
 const scrolled = ref(false);
@@ -102,7 +102,7 @@ const links = computed(() => [
   { label: copy.value.site.nav.links.features, href: "#features" },
   { label: copy.value.site.nav.links.download, href: "#download" },
   { label: copy.value.site.nav.links.sponsors, href: "#sponsors" },
-  { label: copy.value.site.nav.links.docs, href: "https://huliaiya.github.io/huliCode", external: true },
+  { label: copy.value.site.nav.links.docs, href: docsBase.value, external: true },
   { label: copy.value.site.nav.links.changelog, href: "https://github.com/huliaiya/huliCode/releases", external: true }
 ]);
 

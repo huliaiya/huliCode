@@ -1,21 +1,131 @@
+diff --git a/.github/dependabot.yml b/.github/dependabot.yml
+new file mode 100644
+index 0000000..0ddee9a
+--- /dev/null
++++ b/.github/dependabot.yml
+@@ -0,0 +1,16 @@
++# 依赖更新：action 已 pin SHA，靠 dependabot 提 PR 更新 pin；
++# Gradle/npm 依赖精确版本，靠 dependabot 跟进安全更新。
++version: 2
++updates:
++  - package-ecosystem: github-actions
++    directory: /
++    schedule:
++      interval: weekly
++  - package-ecosystem: gradle
++    directory: /
++    schedule:
++      interval: weekly
++  - package-ecosystem: npm
++    directory: /docs-site
++    schedule:
++      interval: weekly
+diff --git a/.github/workflows/README.md b/.github/workflows/README.md
+index 3b38251..011519b 100644
+--- a/.github/workflows/README.md
++++ b/.github/workflows/README.md
+@@ -32,3 +32,27 @@ keytool -genkeypair -v -keystore app\hulicode.jks -alias hulicode -keyalg RSA -k
+ ```
+ 
+ > `hulicode.jks` 与 `keystore.properties` 都在 `.gitignore` 里，不会入仓库，本地签名不受影响。
++
++## 签名证书指纹变量（release 必填）
++
++release 构建的 sign job 会核对 APK 签名证书 SHA-256 指纹，未配置直接失败。
++在仓库 `Settings → Secrets and variables → Actions → Variables` 添加：
++
++| Variable 名称 | 取值 |
++|---|---|
++| `HULICODE_CERT_SHA256` | 签名证书 SHA-256 指纹（冒号可有可无） |
++
++本地查看指纹（Android SDK build-tools）：
++
++```bash
++apksigner verify --print-certs app-armsolo-release.apk | grep -i 'SHA-256'
++# 或 keytool -list -v -keystore app/hulicode.jks -alias <KEY_ALIAS> | grep -i 'SHA256'
++```
++
++## 构建权限拆分与审批
++
++`android-release-*.yml` 拆成 build（只读、无密钥）→ sign（只读、无 checkout，
++只签名）→ release（写权限、无密钥）三 job；preview 不跑 release job。
++sign job 使用 `release-signing` / `preview-signing` environment，如需人工审批，
++在仓库 `Settings → Environments → release-signing` 加 required reviewers
++（双架构各需批准一次）。所有 action 已 pin commit SHA，dependabot 每周提更新 PR。
+diff --git a/.github/workflows/android-release-arm64.yml b/.github/workflows/android-release-arm64.yml
+index bea605d..923efc8 100644
 --- a/.github/workflows/android-release-arm64.yml
 +++ b/.github/workflows/android-release-arm64.yml
-@@ -43,7 +43,7 @@
+@@ -1,26 +1,21 @@
+ name: Android Release (arm64)
+ 
+-# Android 构建工作流（arm64）：在 Actions 页面手动触发（workflow_dispatch），preview / release 二选一。
+-#   preview : 构建 armsolo（arm64）签名 APK，仅上传 Actions Artifact，不建 tag、不发 Release。
+-#             version 留空时按“最新有效 tag 的下一版本 + -rc.<HEAD 提交数>”生成，只取决于最新
+-#             tag 与本次提交，故同一提交的双架构 preview 版本一致（与各自 run_number 无关）。
+-#             手填必须 X.Y.Z-rc.N、不得与已有 tag 同名且 SemVer 大于最新 tag，否则报错
+-#             （自动生成同样过此守卫）。
+-#   release : version 必须手填 X.Y.Z 或 X.Y.Z-rc.N（可带 v 前缀），留空或格式不对直接报错；
+-#             构建成功后推送 tag 并发布 GitHub Release（只挂 arm64 与 x86_64 两个 APK）。
+-# 双架构发版协议（与 android-release-x86_64.yml 完全对称）：
+-#   1. tag 幂等：远端 tag 指向本次提交则继续补传；指向别处但 Release 仍为 draft 时也允许同版补传缺失架构（不移动 tag、不覆盖已有 APK），Release 不存在/已发布则报错；
+-#      push 被拒时复查远端，若对方架构刚建了同提交 tag 则继续。
+-#   2. Release 先建 draft（状态经 releases 列表接口按 tag 读取，新建后可见有延迟故重试）：先到者建 draft 并传自己的 APK，后到者用 gh release upload
+-#      补传缺失 APK（不改标题/正文）；draft 与已发布均禁止 --clobber 覆盖已有资产：
+-#      先比对 sha256 digest，相同跳过、不同报错，缺资产才不带 --clobber 补传。上传后校验
+-#      远端 digest 与本地 APK 一致（远端无 digest 时下载回算），不一致拒绝发布。两 APK 都挂齐（state=uploaded 且大小>0）才发布，
+-#      任一架构失败/重跑补传即可，不会出现只挂一个 APK 的已发布 Release。
+-#   3. changelog 的 PREV_TAG 排除目标 tag，按 SemVer 取小于目标版本的最大有效 tag
+-#      （同核心稳定版 > rc 版，rc 按序号数值比）。
+-#   4. release 也上传 Actions Artifact 兜底。
+-# 版本号经 -Papp.versionName 注入（见 app/build.gradle.kts）；versionCode 由 git 提交数
+-# 推导（见 app/build.gradle.kts），故 checkout 需要完整历史。跳过单元测试，只构建签名 APK。
++# Android 构建工作流（arm64）：workflow_dispatch 手动触发，preview / release 二选一。
++# 安全拆分（CI-2）：build（contents:read、无签名密钥、执行仓库代码构建 unsigned APK）
++#   -> sign（contents:read、无 checkout/不执行仓库代码、只用 apksigner 签名并核验证书指纹）
++#   -> release（contents:write、无签名密钥、推 tag/建 Release；preview 不跑此 job）。
++# preview 只有 read 权限，不建 tag 不发 Release。所有 action pin 到 commit SHA，
++# checkout persist-credentials: false（推 tag 时才用 GH_TOKEN 临时配 remote）。
++# 双架构发版协议（与另一架构 workflow 完全对称）：
++#   1. tag 必须指向本次提交：已存在且指向别处一律拒绝，不同提交的 APK 不补进旧 tag。
++#   2. Release 先建 draft，双 APK 挂齐才发布；禁止 --clobber 覆盖已有资产
++#      （digest 相同跳过、不同报错）；上传前与发布前复查 tag 指向与 draft 状态，
++#      发布前互验对方 APK（签名证书指纹一致、versionName 一致、versionCode 差 1），
++#      且 Release 资产必须恰好是两个预期 APK，多余资产拒绝发布。
++#   3. release 签名须预先在仓库 Variables 设置 HULICODE_CERT_SHA256（签名证书
++#      SHA-256 指纹，冒号可有可无），sign job 核对不一致直接失败。
++# 版本号经 -Papp.versionName 注入；versionCode 由提交数推导，checkout 需完整历史。
++# 跳过单元测试（单测/lint 门禁在 ci.yml 的 PR/push 检查里跑）。
+ on:
+   workflow_dispatch:
+     inputs:
+@@ -36,29 +31,38 @@ on:
+           - release
+       version:
+         description: >-
+-          版本号。release 格式 X.Y.Z 或 X.Y.Z-rc.N；preview 手填必须 X.Y.Z-rc.N、不得与已有 tag 同名且 SemVer 大于最新 tag（可带 v 前缀，如 1.14.1、v1.14.1-rc.1）。
++          版本号。release 格式 X.Y.Z 或 X.Y.Z-rc.N；preview 手填必须 X.Y.Z-rc.N、不得与已有 tag 同名且 SemVer 大于最新 tag（可带 v 前缀）。
+           release 必须手填，留空报错；preview 留空自动生成（同一提交双架构同版本，同样过守卫）
+         required: false
+         default: ''
          type: string
  
  permissions:
 -  contents: write # release 构建推送 tag、创建 GitHub Release 与上传资产
-+  contents: read # 默认只读；写权限只给 release job（见下）
++  contents: read
  
- # 同架构手动构建不并发；双架构是不同 workflow，可并行发版，靠上面的幂等协议协调。
+-# 同架构手动构建不并发；双架构是不同 workflow，可并行发版，靠上面的幂等协议协调。
  concurrency:
-@@ -52,8 +52,16 @@
+   group: android-release-arm64
+   cancel-in-progress: false
  
  jobs:
    build:
 -    name: Build & Release (${{ inputs.build_type }})
-+    name: Build unsigned (${{ inputs.build_type }})
-     runs-on: ubuntu-latest
+-    runs-on: ubuntu-latest
++    name: Build unsigned (arm64)
++    runs-on: ubuntu-24.04
++    timeout-minutes: 60
 +    permissions:
 +      contents: read
 +    outputs:
@@ -23,70 +133,156 @@
 +      tag: ${{ steps.version.outputs.tag }}
 +      prev_tag: ${{ steps.version.outputs.prev_tag }}
 +      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
-+      release_draft: ${{ steps.version.outputs.release_draft }}
++      commit_count: ${{ steps.version.outputs.commit_count }}
      steps:
        - name: Checkout
-         uses: actions/checkout@v4
-@@ -154,7 +162,7 @@
+-        uses: actions/checkout@v4
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+         with:
+-          fetch-depth: 0 # 完整历史：versionCode 按提交数推导、生成 changelog、看到全部 tag
++          fetch-depth: 0
++          persist-credentials: false
+ 
+       - name: Compute version
+         id: version
+@@ -137,13 +141,15 @@ jobs:
+           PREV_TAG="$(printf '%s\n' "$REMOTE_TAGS" | semver_pick "$TAG" | sed -n '2p')"
+           remote_tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '/\^\{\}$/{p=$1} !/\^\{\}$/{d=$1} END{print(p!=""?p:d)}'; }
+           if [ "$BUILD_TYPE" = "release" ]; then
+-            # 幂等预检：tag 已存在（对方架构已建/补跑）必须指向本次提交，否则版本号已被占用。
++            # 幂等预检：tag 已存在（对方架构已建/补跑）必须指向本次提交；
++            # 指向别处一律拒绝（不同提交的 APK 不得补进旧 tag 的 Release，
++            # draft 也不例外；补传请在 tag 指向的提交上重跑）。
+             EXISTING="$(remote_tag_commit "$TAG")"
+-            RELEASE_DRAFT=false; if [ -n "$EXISTING" ] && [ "$EXISTING" != "$HEAD_SHA" ]; then RELEASE_JSON=""; for attempt in 1 2 3; do RELEASE_JSON="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s -c --arg tag "$TAG" '(add // []) | map(select(.tag_name == $tag)) | first // empty' || true)"; [ -n "$RELEASE_JSON" ] && break; sleep 5; done; if [ "$(printf '%s' "$RELEASE_JSON" | jq -r '.draft // false')" = "true" ]; then RELEASE_DRAFT=true; echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），但 Release 仍为 draft，允许同版补传缺失架构：不移动 tag、不覆盖已有 APK。"; fi; fi; if [ -n "$EXISTING" ] && [ "$EXISTING" != "$HEAD_SHA" ] && [ "$RELEASE_DRAFT" != "true" ]; then
+-              if [ "${RELEASE_DRAFT:-}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
++            if [ -n "$EXISTING" ] && [ "$EXISTING" != "$HEAD_SHA" ]; then
++              echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，拒绝构建/补传，请换 version 或在 tag 提交上重跑。"
+               exit 1
+             fi
+-            [ -z "$EXISTING" ] || echo "tag $TAG 已存在，继续构建并补传 arm64 APK（不移动 tag）。"
++            [ -z "$EXISTING" ] || echo "tag $TAG 已存在且指向本次提交，继续构建并补传 APK（不移动 tag）。"
+           fi
+           # versionCode（提交数）单调性：不得小于最新 tag 处的提交数，否则覆盖安装会被拒。
+           # 补传时最新 tag 即目标 tag 且指向本次提交，两边相等，可通过。
+@@ -154,8 +160,8 @@ jobs:
              fi
              PREV_VC="$(git rev-list --count "$LATEST_TAG")"
              echo "versionCode 校验：当前 $CUR_VC，最新 tag $LATEST_TAG 处 $PREV_VC"
 -            if [ "$CUR_VC" -lt "$PREV_VC" ]; then
+-              echo "::error::当前提交数 $CUR_VC 小于最新 tag $LATEST_TAG 的 $PREV_VC，versionCode 会倒退，拒绝构建。"
 +            if [ "$CUR_VC" -lt "$PREV_VC" ] || { [ "$CUR_VC" -eq "$PREV_VC" ] && [ "$LATEST_TAG" != "$TAG" ]; }; then
-               echo "::error::当前提交数 $CUR_VC 小于最新 tag $LATEST_TAG 的 $PREV_VC，versionCode 会倒退，拒绝构建。"
++              echo "::error::当前提交数 $CUR_VC 不大于最新 tag $LATEST_TAG 的 $PREV_VC，versionCode 会倒退或与已发布版相等，拒绝构建。"
                exit 1
              fi
-@@ -168,6 +176,7 @@
+           fi
+@@ -168,89 +174,175 @@ jobs:
              echo "tag=$TAG"
              echo "prev_tag=$PREV_TAG"
              echo "is_prerelease=$IS_PRERELEASE"
-+            echo "release_draft=${RELEASE_DRAFT:-false}"
++            echo "commit_count=$(git rev-list --count HEAD)"
            } >> "$GITHUB_OUTPUT"
            echo "build_type=$BUILD_TYPE version_name=$VERSION_NAME tag=$TAG prev_tag=${PREV_TAG:-无} prerelease=$IS_PRERELEASE"
  
-@@ -180,6 +189,38 @@
-       - name: Set up Gradle
-         uses: gradle/actions/setup-gradle@v4
+       - name: Set up JDK 17
+-        uses: actions/setup-java@v4
++        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+         with:
+           distribution: temurin
+           java-version: '17'
  
+       - name: Set up Gradle
+-        uses: gradle/actions/setup-gradle@v4
++        uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+ 
+-      - name: Restore release keystore
 +      - name: Make gradlew executable
 +        run: chmod +x gradlew
 +
 +      - name: Verify Room migration schema history
 +        run: python3 scripts/check_migrations.py
 +
-+      # 跳过单元测试：只构建签名 APK，不跑 test 任务。
++      # 无 keystore.properties 时产出 unsigned APK；签名密钥不在本 job。
 +      - name: Build unsigned APK (arm64)
 +        run: ./gradlew :app:assembleArmsoloRelease -Papp.versionName=${{ steps.version.outputs.version_name }} --console=plain --stacktrace
 +
-+      # 无 keystore.properties 时 AGP 产出 unsigned APK；签名在独立 sign job 完成，
-+      # 构建 job 不接触签名密钥、只有 contents:read，仓库代码被投毒也拿不到密钥/写权限。
 +      - name: Upload unsigned APK
-+        uses: actions/upload-artifact@v4
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
 +        with:
 +          name: hulicode-unsigned-${{ steps.version.outputs.version_name }}-arm64
 +          path: app/build/outputs/apk/armsolo/release/*-unsigned.apk
 +          if-no-files-found: error
++          retention-days: 7
++
++      # R8 mapping 归档（崩溃堆栈反混淆用），不进 Release 资产。
++      - name: Upload R8 mapping
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
++        with:
++          name: hulicode-mapping-${{ steps.version.outputs.version_name }}-arm64
++          path: app/build/outputs/mapping/**/mapping.txt
++          if-no-files-found: ignore
++          retention-days: 90
 +
 +  sign:
 +    name: Sign APK (arm64)
 +    needs: build
-+    runs-on: ubuntu-latest
++    runs-on: ubuntu-24.04
++    timeout-minutes: 20
 +    permissions:
 +      contents: read
++    # release 签名走 release-signing environment（可在仓库 Settings ->
++    # Environments 给它加 required reviewers 做人工审批；未配置保护规则时
++    # 不阻塞）。preview 用 preview-signing，不与 release 共用审批。
++    environment: ${{ inputs.build_type == 'release' && 'release-signing' || 'preview-signing' }}
 +    steps:
 +      - name: Download unsigned APK
-+        uses: actions/download-artifact@v4
++        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
 +        with:
 +          name: hulicode-unsigned-${{ needs.build.outputs.version_name }}-arm64
 +          path: unsigned
 +
-       - name: Restore release keystore
++      - name: Precheck signing secrets
          env:
-           # base64 编码的签名 keystore（app/hulicode.jks），从 secret 还原。
-@@ -202,21 +243,30 @@
-           EOF
-           echo "keystore.properties 已生成"
+-          # base64 编码的签名 keystore（app/hulicode.jks），从 secret 还原。
+           KEYSTORE_BASE64: ${{ secrets.HULICODE_KEYSTORE_BASE64 }}
++          KEYSTORE_PASSWORD: ${{ secrets.HULICODE_KEYSTORE_PASSWORD }}
++          KEY_ALIAS: ${{ secrets.HULICODE_KEY_ALIAS }}
++          KEY_PASSWORD: ${{ secrets.HULICODE_KEY_PASSWORD }}
++          EXPECTED_CERT: ${{ vars.HULICODE_CERT_SHA256 }}
++          BUILD_TYPE: ${{ inputs.build_type }}
+         run: |
+-          echo "$KEYSTORE_BASE64" | base64 -d > app/hulicode.jks
+-          echo "keystore 已还原：$(stat -c%s app/hulicode.jks) 字节"
++          set -euo pipefail
++          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
++            if [ -z "${!name:-}" ]; then
++              echo "::error::签名 secret $name 未配置，拒绝签名。"
++              exit 1
++            fi
++          done
++          if [ "$BUILD_TYPE" = "release" ] && [ -z "${EXPECTED_CERT:-}" ]; then
++            echo "::error::release 必须先在仓库 Variables 设置 HULICODE_CERT_SHA256（签名证书 SHA-256 指纹），sign job 才能核对签名身份。"
++            exit 1
++          fi
++          echo "签名 secret 预检通过。"
  
+-      - name: Generate keystore.properties
++      - name: Align and sign APK
+         env:
++          KEYSTORE_BASE64: ${{ secrets.HULICODE_KEYSTORE_BASE64 }}
+           KEYSTORE_PASSWORD: ${{ secrets.HULICODE_KEYSTORE_PASSWORD }}
+           KEY_ALIAS: ${{ secrets.HULICODE_KEY_ALIAS }}
+           KEY_PASSWORD: ${{ secrets.HULICODE_KEY_PASSWORD }}
++          EXPECTED_CERT: ${{ vars.HULICODE_CERT_SHA256 }}
+         run: |
+-          cat > app/keystore.properties <<EOF
+-          storeFile=hulicode.jks
+-          storePassword=$KEYSTORE_PASSWORD
+-          keyAlias=$KEY_ALIAS
+-          keyPassword=$KEY_PASSWORD
+-          EOF
+-          echo "keystore.properties 已生成"
+-
 -      - name: Make gradlew executable
 -        run: chmod +x gradlew
 -
@@ -96,23 +292,31 @@
 -      # 跳过单元测试：只构建签名 APK，不跑 test 任务。
 -      - name: Build signed APK (arm64)
 -        run: ./gradlew :app:assembleArmsoloRelease -Papp.versionName=${{ steps.version.outputs.version_name }} --console=plain --stacktrace
-+      - name: Align and sign APK
-+        env:
-+          KEY_ALIAS: ${{ secrets.HULICODE_KEY_ALIAS }}
-+          KEY_PASSWORD: ${{ secrets.HULICODE_KEY_PASSWORD }}
-+          KEYSTORE_PASSWORD: ${{ secrets.HULICODE_KEYSTORE_PASSWORD }}
-+        run: |
 +          set -euo pipefail
 +          UNSIGNED="$(ls unsigned/*-unsigned.apk)"
-+          mkdir -p dist
++          mkdir -p dist signing
++          echo "$KEYSTORE_BASE64" | base64 -d > signing/hulicode.jks
 +          OUT="dist/hulicode-v${{ needs.build.outputs.version_name }}-arm64.apk"
 +          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
-+          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" aligned.apk
-+          "$BUILD_TOOLS/apksigner" sign --ks app/hulicode.jks --ks-key-alias "$KEY_ALIAS" \
++          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" signing/aligned.apk
++          "$BUILD_TOOLS/apksigner" sign --ks signing/hulicode.jks --ks-key-alias "$KEY_ALIAS" \
 +            --ks-pass "env:KEYSTORE_PASSWORD" --key-pass "env:KEY_PASSWORD" \
-+            --out "$OUT" aligned.apk
-+          "$BUILD_TOOLS/apksigner" verify --verbose "$OUT"
-+          rm -f app/hulicode.jks app/keystore.properties aligned.apk
++            --out "$OUT" signing/aligned.apk
++          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT" > signing/certs.txt
++          cat signing/certs.txt
++          ACTUAL_CERT="$(grep -i 'certificate SHA-256 digest' signing/certs.txt | head -1 | sed 's/.*: *//' | tr -d ': ' | tr 'A-F' 'a-f')"
++          echo "签名证书 SHA-256：$ACTUAL_CERT"
++          if [ -n "${EXPECTED_CERT:-}" ]; then
++            EXPECTED_NORM="$(printf '%s' "$EXPECTED_CERT" | tr -d ': ' | tr 'A-F' 'a-f')"
++            if [ "$ACTUAL_CERT" != "$EXPECTED_NORM" ]; then
++              echo "::error::签名证书指纹与 HULICODE_CERT_SHA256 不一致，拒绝出包。"
++              exit 1
++            fi
++            echo "证书指纹核对通过。"
++          else
++            echo "::warning::未设置 HULICODE_CERT_SHA256（preview），跳过证书指纹核对。"
++          fi
++          rm -rf signing
 +          ls -lh dist
  
        - name: Verify APK version
@@ -122,12 +326,19 @@
 -          EXPECTED_NAME="${{ steps.version.outputs.version_name }}"
 +          APK=dist/hulicode-v${{ needs.build.outputs.version_name }}-arm64.apk
 +          EXPECTED_NAME="${{ needs.build.outputs.version_name }}"
++          EXPECTED_CODE=$(( ${{ needs.build.outputs.commit_count }} * 10 + 1 ))
            APKANALYZER=""
            for candidate in "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" "$ANDROID_HOME/cmdline-tools/bin/apkanalyzer"; do
              if [ -x "$candidate" ]; then APKANALYZER="$candidate"; break; fi
-@@ -226,28 +276,36 @@
-           echo "expected versionName=$EXPECTED_NAME actual=$ACTUAL_NAME"
+           done
+-          if [ -z "$APKANALYZER" ]; then echo "::error::未找到 apkanalyzer（ANDROID_HOME=$ANDROID_HOME）"; exit 1; fi
++          if [ -z "$APKANALYZER" ]; then echo "::error::未找到 apkanalyzer"; exit 1; fi
+           ACTUAL_NAME="$("$APKANALYZER" manifest version-name "$APK")"
+-          echo "expected versionName=$EXPECTED_NAME actual=$ACTUAL_NAME"
++          ACTUAL_CODE="$("$APKANALYZER" manifest version-code "$APK")"
++          echo "versionName expected=$EXPECTED_NAME actual=$ACTUAL_NAME; versionCode expected=$EXPECTED_CODE actual=$ACTUAL_CODE"
            test "$ACTUAL_NAME" = "$EXPECTED_NAME"
++          test "$ACTUAL_CODE" = "$EXPECTED_CODE"
  
 -      - name: Package APK
 -        run: |
@@ -139,74 +350,128 @@
 -      # preview 与 release 都上传 Artifact：release 时作为兜底，tag/Release 步骤失败
 -      # 也能从本次运行取回签名 APK 补传。
 -      - name: Upload APK artifact
+-        uses: actions/upload-artifact@v4
 +      - name: Upload signed APK artifact
-         uses: actions/upload-artifact@v4
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
          with:
 -          name: hulicode-${{ inputs.build_type }}-${{ steps.version.outputs.version_name }}-${{ github.run_number }}-${{ github.run_attempt }}-arm64
 +          name: hulicode-${{ inputs.build_type }}-${{ needs.build.outputs.version_name }}-${{ github.run_number }}-${{ github.run_attempt }}-arm64
            path: dist/hulicode-v*-arm64.apk
            if-no-files-found: error
- 
--      # 幂等打 tag（与 x86_64 对称）：已存在且指向本次提交则跳过；push 被拒后复查远端，
--      # 若对方架构刚建了指向同一提交的 tag 则继续，否则报错。
++          retention-days: 14
++
 +  release:
 +    name: Tag & Release (arm64)
 +    needs: [build, sign]
 +    if: inputs.build_type == 'release'
-+    runs-on: ubuntu-latest
++    runs-on: ubuntu-24.04
++    timeout-minutes: 30
 +    permissions:
-+      contents: write # 仅此 job 可推 tag / 建 Release；不接触签名密钥
++      contents: write
 +    steps:
 +      - name: Checkout
-+        uses: actions/checkout@v4
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 +        with:
-+          fetch-depth: 0 # 完整历史：versionCode 按提交数推导、生成 changelog、看到全部 tag
++          fetch-depth: 0
++          persist-credentials: false
 +
 +      - name: Download signed APK
-+        uses: actions/download-artifact@v4
++        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
 +        with:
 +          name: hulicode-${{ inputs.build_type }}-${{ needs.build.outputs.version_name }}-${{ github.run_number }}-${{ github.run_attempt }}-arm64
 +          path: dist
-+
+ 
+-      # 幂等打 tag（与 x86_64 对称）：已存在且指向本次提交则跳过；push 被拒后复查远端，
+-      # 若对方架构刚建了指向同一提交的 tag 则继续，否则报错。
        - name: Push release tag
-         if: inputs.build_type == 'release'
+-        if: inputs.build_type == 'release'
          env:
 -          TAG: ${{ steps.version.outputs.tag }}
 +          TAG: ${{ needs.build.outputs.tag }}
++          GH_TOKEN: ${{ github.token }}
          run: |
            set -euo pipefail
            HEAD_SHA="$(git rev-parse HEAD)"
-@@ -258,7 +316,7 @@
++          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+           remote_tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '/\^\{\}$/{p=$1} !/\^\{\}$/{d=$1} END{print(p!=""?p:d)}'; }
+           EXISTING="$(remote_tag_commit "$TAG")"
+           if [ -n "$EXISTING" ]; then
+@@ -258,13 +350,12 @@ jobs:
                echo "tag $TAG 已存在且指向本次提交，跳过打 tag，继续补传。"
                exit 0
              fi
 -            if [ "${RELEASE_DRAFT:-}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
-+            if [ "${{ needs.build.outputs.release_draft }}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
++            echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，拒绝补传。"
              exit 1
            fi
            git config user.name "github-actions[bot]"
-@@ -283,7 +341,7 @@
+           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+           if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+-            # 本地残留同名 tag：指向本次提交则直接推，指向别处但远端已无此 tag 则删掉重建。
+             if [ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$HEAD_SHA" ]; then
+               git tag -d "$TAG"
+               git tag "$TAG"
+@@ -282,41 +373,28 @@ jobs:
+             echo "push 被拒，但远端 tag $TAG 已由对方架构创建且指向本次提交，继续补传。"
              exit 0
            fi
-           if [ -n "$EXISTING" ]; then
+-          if [ -n "$EXISTING" ]; then
 -            if [ "${RELEASE_DRAFT:-}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
-+            if [ "${{ needs.build.outputs.release_draft }}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
-           else
-             echo "::error::推送 tag $TAG 失败，且远端仍无此 tag（见上方 push 输出）。"
-           fi
-@@ -293,8 +351,8 @@
+-          else
+-            echo "::error::推送 tag $TAG 失败，且远端仍无此 tag（见上方 push 输出）。"
+-          fi
++          echo "::error::推送 tag $TAG 失败或远端 tag 指向不一致（$EXISTING）。"
+           exit 1
+ 
+       - name: Generate changelog
          id: changelog
-         if: inputs.build_type == 'release'
+-        if: inputs.build_type == 'release'
          env:
 -          TAG: ${{ steps.version.outputs.tag }}
 -          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
 +          TAG: ${{ needs.build.outputs.tag }}
 +          PREV_TAG: ${{ needs.build.outputs.prev_tag }}
++          GH_TOKEN: ${{ github.token }}
          run: |
            set -euo pipefail
-           # PREV_TAG 已在 Compute version 中排除目标 tag 并按 SemVer 选定；
-@@ -334,8 +392,8 @@
-         if: inputs.build_type == 'release'
+-          # PREV_TAG 已在 Compute version 中排除目标 tag 并按 SemVer 选定；
+-          # 本地没有该 tag 对象时先 fetch。
++          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+           if [ -n "$PREV_TAG" ] && ! git rev-parse -q --verify "refs/tags/$PREV_TAG^{commit}" >/dev/null; then
+             git fetch --no-tags origin "refs/tags/$PREV_TAG:refs/tags/$PREV_TAG"
+           fi
+-          if [ -n "$PREV_TAG" ]; then
+-            RANGE="$PREV_TAG..HEAD"
+-          else
+-            RANGE="HEAD"
+-          fi
++          if [ -n "$PREV_TAG" ]; then RANGE="$PREV_TAG..HEAD"; else RANGE="HEAD"; fi
+           {
+             echo "body<<CHANGELOG_EOF"
+             echo "## What's Changed"
+             echo ""
+             LOG="$(git log --pretty=format:'- %s (%h)' "$RANGE")"
+-            if [ -n "$LOG" ]; then
+-              echo "$LOG"
+-            else
+-              echo "- 无新增提交"
+-            fi
++            if [ -n "$LOG" ]; then echo "$LOG"; else echo "- 无新增提交"; fi
+             if [ -n "$PREV_TAG" ]; then
+               echo ""
+               echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/$PREV_TAG...$TAG"
+@@ -324,29 +402,33 @@ jobs:
+             echo "CHANGELOG_EOF"
+           } >> "$GITHUB_OUTPUT"
+ 
+-      # 先建 draft、双 APK 挂齐才发布（与 x86_64 对称）：Release 不存在时以 draft 创建
+-      # （正文为 changelog，并发创建失败则复查对方是否刚建好）；已存在时补传：
+-      # draft 阶段用 gh release upload --clobber 补传本架构 APK，不改标题/正文；已发布
+-      # Release 重跑禁止 --clobber 覆盖已有资产（digest 相同跳过、不同报错）。上传后校验
+-      # 远端 digest 与本地 APK 一致（无 digest 时下载回算），不一致拒绝发布，再检查
+-      # arm64 与 x86_64 两 APK 是否挂齐，挂齐且仍是 draft 才发布（rc 保持 prerelease）。
+       - name: Create draft release / upload APK / publish when complete
+-        if: inputs.build_type == 'release'
          env:
            GH_TOKEN: ${{ github.token }}
 -          TAG: ${{ steps.version.outputs.tag }}
@@ -216,24 +481,244 @@
            BODY: ${{ steps.changelog.outputs.body }}
          run: |
            set -euo pipefail
++          HEAD_SHA="$(git rev-parse HEAD)"
++          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+           APK="hulicode-$TAG-arm64.apk"
++          OTHER_APK="hulicode-$TAG-x86_64.apk"
+           LOCAL_DIGEST="sha256:$(sha256sum "dist/$APK" | awk '{print $1}')"
+           echo "本地 APK digest：$LOCAL_DIGEST"
+-          # 按 tag 取 Release JSON（列表接口含 draft，tags 接口取不到 draft）。
+           fetch_release() { local attempts="${1:-1}" attempt result; for ((attempt = 1; attempt <= attempts; attempt++)); do
+             result="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s -c --arg tag "$TAG" '(add // []) | map(select(.tag_name == $tag)) | first // empty' || true)"; if [ -n "$result" ]; then printf '%s' "$result"; return 0; fi; if [ "$attempt" -lt "$attempts" ]; then echo "Release $TAG 在 releases 列表中尚不可见，5 秒后重试（$attempt/$attempts）..." >&2; sleep 5; fi; done; return 0
+           }
+-          # 本架构资产的远端 sha256 digest；资产不存在输出空；远端无 digest 时下载回算。
++          remote_tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '/\^\{\}$/{p=$1} !/\^\{\}$/{d=$1} END{print(p!=""?p:d)}'; }
++          # 上传前复查（TOCTOU 收窄）：tag 仍指向本次提交，否则拒绝上传。
++          assert_tag_at_head() {
++            local existing
++            existing="$(remote_tag_commit "$TAG")"
++            if [ "$existing" != "$HEAD_SHA" ]; then
++              echo "::error::上传前复查失败：tag $TAG 指向 $existing，不是本次提交 $HEAD_SHA，拒绝上传。"
++              exit 1
++            fi
++          }
+           asset_digest() {
+             local json digest exists dir
+             json="$(fetch_release 6)"
+@@ -361,14 +443,13 @@ jobs:
+             rm -rf "$dir"
+             printf '%s' "$digest"
+           }
++          assert_tag_at_head
+           if [ -n "$(fetch_release 3)" ]; then
+             echo "Release $TAG 已存在，只补传 $APK，不覆盖标题/正文。"
+           else
+             printf '%s\n' "$BODY" > changelog.md
+             ARGS=(--draft --title "Release $TAG" --notes-file changelog.md)
+-            if [ "$IS_PRERELEASE" = "true" ]; then
+-              ARGS+=(--prerelease)
+-            fi
++            if [ "$IS_PRERELEASE" = "true" ]; then ARGS+=(--prerelease); fi
+             if gh release create "$TAG" "${ARGS[@]}"; then
+               echo "已创建 draft Release $TAG。"
+             else
+@@ -378,10 +459,10 @@ jobs:
+                 if [ -n "$(fetch_release 3)" ]; then FOUND=true; break; fi
+               done
+               if [ "$FOUND" != "true" ]; then
+-                echo "::error::创建 Release $TAG 失败，且复查后仍不存在（见上方输出）。"
++                echo "::error::创建 Release $TAG 失败，且复查后仍不存在。"
+                 exit 1
+               fi
+-              echo "Release $TAG 已由对方架构创建，转入补传，不覆盖标题/正文。"
++              echo "Release $TAG 已由对方架构创建，转入补传。"
+             fi
+           fi
+           RELEASE_JSON="$(fetch_release 12)"
+@@ -389,26 +470,20 @@ jobs:
+             echo "::error::无法读取 Release $TAG 的状态，拒绝上传。"
+             exit 1
+           fi
+-          if [ "$(printf '%s' "$RELEASE_JSON" | jq -r '.draft')" = "true" ]; then
+-            EXISTING_DIGEST="$(asset_digest)"; if [ -n "$EXISTING_DIGEST" ]; then if [ "$EXISTING_DIGEST" = "$LOCAL_DIGEST" ]; then echo "draft Release $TAG 已有同名资产且 digest 一致，跳过上传，不覆盖已有 APK：$APK"; else echo "::error::draft Release $TAG 已有同名资产 $APK 但 digest 不同（远端 $EXISTING_DIGEST，本地 $LOCAL_DIGEST），拒绝覆盖已有 APK。"; exit 1; fi; else echo "draft Release $TAG 缺本架构 APK，补传（不带 --clobber）。"; gh release upload "$TAG" "dist/$APK"; fi
+-          else
+-            # 已发布 Release 重跑：禁止 --clobber 覆盖已有资产。digest 相同跳过、
+-            # 不同报错；仅缺资产时才不带 --clobber 补传。
+-            EXISTING_DIGEST="$(asset_digest)"
+-            if [ -n "$EXISTING_DIGEST" ]; then
+-              if [ "$EXISTING_DIGEST" = "$LOCAL_DIGEST" ]; then
+-                echo "已发布 Release $TAG 已有同名资产且 digest 一致，跳过上传：$APK"
+-              else
+-                echo "::error::已发布 Release $TAG 已有同名资产 $APK 但 digest 不同（远端 $EXISTING_DIGEST，本地 $LOCAL_DIGEST），拒绝 --clobber 覆盖；如需换包请发新版本。"
+-                exit 1
+-              fi
++          assert_tag_at_head
++          EXISTING_DIGEST="$(asset_digest)"
++          if [ -n "$EXISTING_DIGEST" ]; then
++            if [ "$EXISTING_DIGEST" = "$LOCAL_DIGEST" ]; then
++              echo "Release $TAG 已有同名资产且 digest 一致，跳过上传：$APK"
+             else
+-              echo "已发布 Release $TAG 缺本架构 APK，补传（不带 --clobber）。"
+-              gh release upload "$TAG" "dist/$APK"
++              echo "::error::Release $TAG 已有同名资产 $APK 但 digest 不同（远端 $EXISTING_DIGEST，本地 $LOCAL_DIGEST），拒绝覆盖；如需换包请发新版本。"
++              exit 1
+             fi
++          else
++            # 已发布 Release 缺资产且 tag 指向本次提交时才允许补传（上面已复查）。
++            echo "Release $TAG 缺本架构 APK，补传（不带 --clobber）。"
++            gh release upload "$TAG" "dist/$APK"
+           fi
+-          # 上传后校验：远端 digest 必须与本地 APK 一致（无 digest 时 asset_digest
+-          # 已下载回算），不一致或远端找不到资产则拒绝发布（不执行下面转正式）。
+           REMOTE_DIGEST=""
+           for attempt in 1 2 3 4 5; do
+             REMOTE_DIGEST="$(asset_digest)"
+@@ -416,23 +491,61 @@ jobs:
+             echo "远端资产尚未可见，等待重试 ($attempt/5)..."
+             sleep 3
+           done
+-          if [ -z "$REMOTE_DIGEST" ]; then
+-            echo "::error::上传后远端找不到资产 $APK，拒绝发布 $TAG。"
+-            exit 1
+-          fi
+-          if [ "$REMOTE_DIGEST" != "$LOCAL_DIGEST" ]; then
+-            echo "::error::远端资产 $APK digest $REMOTE_DIGEST 与本地 $LOCAL_DIGEST 不一致，拒绝发布 $TAG。"
++          if [ -z "$REMOTE_DIGEST" ] || [ "$REMOTE_DIGEST" != "$LOCAL_DIGEST" ]; then
++            echo "::error::远端资产 $APK digest 校验失败（远端 $REMOTE_DIGEST，本地 $LOCAL_DIGEST），拒绝发布 $TAG。"
+             exit 1
+           fi
+           echo "远端 digest 校验通过：$APK $REMOTE_DIGEST"
+-          echo "本架构 APK 已就绪：$APK。"
+-          JSON="$(fetch_release 12)"; if [ -z "$JSON" ]; then echo "::error::无法读取 Release $TAG 的状态，拒绝发布。"; exit 1; fi
++          assert_tag_at_head
++          JSON="$(fetch_release 12)"
++          if [ -z "$JSON" ]; then echo "::error::无法读取 Release $TAG 的状态，拒绝发布。"; exit 1; fi
+           READY="$(printf '%s' "$JSON" | jq --arg a "hulicode-$TAG-arm64.apk" --arg b "hulicode-$TAG-x86_64.apk" '[.assets[] | select(.state == "uploaded" and .size > 0 and (.name == $a or .name == $b)) | .name] | unique | length')"
+           IS_DRAFT="$(printf '%s' "$JSON" | jq -r '.draft')"
+-          echo "已挂齐的 APK：$READY/2（arm64 + x86_64），isDraft=$IS_DRAFT"
++          echo "已挂齐的 APK：$READY/2，isDraft=$IS_DRAFT"
++          if [ "$READY" -eq 2 ]; then
++            # 资产集合必须恰好是两个预期 APK，多余资产拒绝发布。
++            EXTRA="$(printf '%s' "$JSON" | jq -r --arg a "hulicode-$TAG-arm64.apk" --arg b "hulicode-$TAG-x86_64.apk" '[.assets[] | select(.name != $a and .name != $b) | .name] | join(",")')"
++            if [ -n "$EXTRA" ]; then
++              echo "::error::Release $TAG 存在预期外资产：$EXTRA，拒绝发布，请人工核对。"
++              exit 1
++            fi
++            # 双架构互验：下载对方 APK，核对签名证书指纹、versionName、
++            # versionCode（双架构差 1）。任一不一致拒绝发布。
++            VERIFY_DIR="$(mktemp -d)"
++            gh release download "$TAG" --pattern "$OTHER_APK" --dir "$VERIFY_DIR" --clobber
++            BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
++            APKANALYZER=""
++            for candidate in "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" "$ANDROID_HOME/cmdline-tools/bin/apkanalyzer"; do
++              if [ -x "$candidate" ]; then APKANALYZER="$candidate"; break; fi
++            done
++            cert_of() { "$BUILD_TOOLS/apksigner" verify --print-certs "$1" | grep -i 'certificate SHA-256 digest' | head -1 | sed 's/.*: *//' | tr -d ': ' | tr 'A-F' 'a-f'; }
++            OWN_CERT="$(cert_of "dist/$APK")"
++            OTHER_CERT="$(cert_of "$VERIFY_DIR/$OTHER_APK")"
++            OWN_NAME="$("$APKANALYZER" manifest version-name "dist/$APK")"
++            OTHER_NAME="$("$APKANALYZER" manifest version-name "$VERIFY_DIR/$OTHER_APK")"
++            OWN_CODE="$("$APKANALYZER" manifest version-code "dist/$APK")"
++            OTHER_CODE="$("$APKANALYZER" manifest version-code "$VERIFY_DIR/$OTHER_APK")"
++            echo "互验：cert own=$OWN_CERT other=$OTHER_CERT; versionName own=$OWN_NAME other=$OTHER_NAME; versionCode own=$OWN_CODE other=$OTHER_CODE"
++            rm -rf "$VERIFY_DIR"
++            if [ -z "$OWN_CERT" ] || [ "$OWN_CERT" != "$OTHER_CERT" ]; then
++              echo "::error::双架构签名证书指纹不一致，拒绝发布 $TAG。"
++              exit 1
++            fi
++            if [ "$OWN_NAME" != "$OTHER_NAME" ]; then
++              echo "::error::双架构 versionName 不一致，拒绝发布 $TAG。"
++              exit 1
++            fi
++            CODE_DIFF=$(( OWN_CODE > OTHER_CODE ? OWN_CODE - OTHER_CODE : OTHER_CODE - OWN_CODE ))
++            if [ "$CODE_DIFF" -ne 1 ]; then
++              echo "::error::双架构 versionCode 差应为 1（实际 $CODE_DIFF），拒绝发布 $TAG。"
++              exit 1
++            fi
++            echo "双架构互验通过。"
++          fi
+           if [ "$READY" -eq 2 ] && [ "$IS_DRAFT" = "true" ]; then
++            assert_tag_at_head
+             gh release edit "$TAG" --draft=false --prerelease="$IS_PRERELEASE"
+-            echo "双 APK 已挂齐，Release $TAG 已发布（prerelease=$IS_PRERELEASE）。"
++            echo "双 APK 已挂齐且互验通过，Release $TAG 已发布（prerelease=$IS_PRERELEASE）。"
+           elif [ "$READY" -eq 2 ]; then
+             echo "双 APK 已挂齐且 Release $TAG 已发布，无需重复发布。"
+           else
+diff --git a/.github/workflows/android-release-x86_64.yml b/.github/workflows/android-release-x86_64.yml
+index 752b860..974b74b 100644
 --- a/.github/workflows/android-release-x86_64.yml
 +++ b/.github/workflows/android-release-x86_64.yml
-@@ -43,7 +43,7 @@
+@@ -1,26 +1,21 @@
+ name: Android Release (x86_64)
+ 
+-# Android 构建工作流（x86_64）：在 Actions 页面手动触发（workflow_dispatch），preview / release 二选一。
+-#   preview : 构建 x86solo（x86_64）签名 APK，仅上传 Actions Artifact，不建 tag、不发 Release。
+-#             version 留空时按“最新有效 tag 的下一版本 + -rc.<HEAD 提交数>”生成，只取决于最新
+-#             tag 与本次提交，故同一提交的双架构 preview 版本一致（与各自 run_number 无关）。
+-#             手填必须 X.Y.Z-rc.N、不得与已有 tag 同名且 SemVer 大于最新 tag，否则报错
+-#             （自动生成同样过此守卫）。
+-#   release : version 必须手填 X.Y.Z 或 X.Y.Z-rc.N（可带 v 前缀），留空或格式不对直接报错；
+-#             构建成功后推送 tag 并发布 GitHub Release（只挂 arm64 与 x86_64 两个 APK）。
+-# 双架构发版协议（与 android-release-arm64.yml 完全对称）：
+-#   1. tag 幂等：远端 tag 指向本次提交则继续补传；指向别处但 Release 仍为 draft 时也允许同版补传缺失架构（不移动 tag、不覆盖已有 APK），Release 不存在/已发布则报错；
+-#      push 被拒时复查远端，若对方架构刚建了同提交 tag 则继续。
+-#   2. Release 先建 draft（状态经 releases 列表接口按 tag 读取，新建后可见有延迟故重试）：先到者建 draft 并传自己的 APK，后到者用 gh release upload
+-#      补传缺失 APK（不改标题/正文）；draft 与已发布均禁止 --clobber 覆盖已有资产：
+-#      先比对 sha256 digest，相同跳过、不同报错，缺资产才不带 --clobber 补传。上传后校验
+-#      远端 digest 与本地 APK 一致（远端无 digest 时下载回算），不一致拒绝发布。两 APK 都挂齐（state=uploaded 且大小>0）才发布，
+-#      任一架构失败/重跑补传即可，不会出现只挂一个 APK 的已发布 Release。
+-#   3. changelog 的 PREV_TAG 排除目标 tag，按 SemVer 取小于目标版本的最大有效 tag
+-#      （同核心稳定版 > rc 版，rc 按序号数值比）。
+-#   4. release 也上传 Actions Artifact 兜底。
+-# 版本号经 -Papp.versionName 注入（见 app/build.gradle.kts）；versionCode 由 git 提交数
+-# 推导（见 app/build.gradle.kts），故 checkout 需要完整历史。跳过单元测试，只构建签名 APK。
++# Android 构建工作流（x86_64）：workflow_dispatch 手动触发，preview / release 二选一。
++# 安全拆分（CI-2）：build（contents:read、无签名密钥、执行仓库代码构建 unsigned APK）
++#   -> sign（contents:read、无 checkout/不执行仓库代码、只用 apksigner 签名并核验证书指纹）
++#   -> release（contents:write、无签名密钥、推 tag/建 Release；preview 不跑此 job）。
++# preview 只有 read 权限，不建 tag 不发 Release。所有 action pin 到 commit SHA，
++# checkout persist-credentials: false（推 tag 时才用 GH_TOKEN 临时配 remote）。
++# 双架构发版协议（与另一架构 workflow 完全对称）：
++#   1. tag 必须指向本次提交：已存在且指向别处一律拒绝，不同提交的 APK 不补进旧 tag。
++#   2. Release 先建 draft，双 APK 挂齐才发布；禁止 --clobber 覆盖已有资产
++#      （digest 相同跳过、不同报错）；上传前与发布前复查 tag 指向与 draft 状态，
++#      发布前互验对方 APK（签名证书指纹一致、versionName 一致、versionCode 差 1），
++#      且 Release 资产必须恰好是两个预期 APK，多余资产拒绝发布。
++#   3. release 签名须预先在仓库 Variables 设置 HULICODE_CERT_SHA256（签名证书
++#      SHA-256 指纹，冒号可有可无），sign job 核对不一致直接失败。
++# 版本号经 -Papp.versionName 注入；versionCode 由提交数推导，checkout 需完整历史。
++# 跳过单元测试（单测/lint 门禁在 ci.yml 的 PR/push 检查里跑）。
+ on:
+   workflow_dispatch:
+     inputs:
+@@ -36,29 +31,38 @@ on:
+           - release
+       version:
+         description: >-
+-          版本号。release 格式 X.Y.Z 或 X.Y.Z-rc.N；preview 手填必须 X.Y.Z-rc.N、不得与已有 tag 同名且 SemVer 大于最新 tag（可带 v 前缀，如 1.14.1、v1.14.1-rc.1）。
++          版本号。release 格式 X.Y.Z 或 X.Y.Z-rc.N；preview 手填必须 X.Y.Z-rc.N、不得与已有 tag 同名且 SemVer 大于最新 tag（可带 v 前缀）。
+           release 必须手填，留空报错；preview 留空自动生成（同一提交双架构同版本，同样过守卫）
+         required: false
+         default: ''
          type: string
  
  permissions:
 -  contents: write # release 构建推送 tag、创建 GitHub Release 与上传资产
-+  contents: read # 默认只读；写权限只给 release job（见下）
++  contents: read
  
- # 同架构手动构建不并发；双架构是不同 workflow，可并行发版，靠上面的幂等协议协调。
+-# 同架构手动构建不并发；双架构是不同 workflow，可并行发版，靠上面的幂等协议协调。
  concurrency:
-@@ -52,8 +52,16 @@
+   group: android-release-x86_64
+   cancel-in-progress: false
  
  jobs:
    build:
 -    name: Build & Release (${{ inputs.build_type }})
-+    name: Build unsigned (${{ inputs.build_type }})
-     runs-on: ubuntu-latest
+-    runs-on: ubuntu-latest
++    name: Build unsigned (x86_64)
++    runs-on: ubuntu-24.04
++    timeout-minutes: 60
 +    permissions:
 +      contents: read
 +    outputs:
@@ -241,70 +726,156 @@
 +      tag: ${{ steps.version.outputs.tag }}
 +      prev_tag: ${{ steps.version.outputs.prev_tag }}
 +      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
-+      release_draft: ${{ steps.version.outputs.release_draft }}
++      commit_count: ${{ steps.version.outputs.commit_count }}
      steps:
        - name: Checkout
-         uses: actions/checkout@v4
-@@ -154,7 +162,7 @@
+-        uses: actions/checkout@v4
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+         with:
+-          fetch-depth: 0 # 完整历史：versionCode 按提交数推导、生成 changelog、看到全部 tag
++          fetch-depth: 0
++          persist-credentials: false
+ 
+       - name: Compute version
+         id: version
+@@ -137,13 +141,15 @@ jobs:
+           PREV_TAG="$(printf '%s\n' "$REMOTE_TAGS" | semver_pick "$TAG" | sed -n '2p')"
+           remote_tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '/\^\{\}$/{p=$1} !/\^\{\}$/{d=$1} END{print(p!=""?p:d)}'; }
+           if [ "$BUILD_TYPE" = "release" ]; then
+-            # 幂等预检：tag 已存在（对方架构已建/补跑）必须指向本次提交，否则版本号已被占用。
++            # 幂等预检：tag 已存在（对方架构已建/补跑）必须指向本次提交；
++            # 指向别处一律拒绝（不同提交的 APK 不得补进旧 tag 的 Release，
++            # draft 也不例外；补传请在 tag 指向的提交上重跑）。
+             EXISTING="$(remote_tag_commit "$TAG")"
+-            RELEASE_DRAFT=false; if [ -n "$EXISTING" ] && [ "$EXISTING" != "$HEAD_SHA" ]; then RELEASE_JSON=""; for attempt in 1 2 3; do RELEASE_JSON="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s -c --arg tag "$TAG" '(add // []) | map(select(.tag_name == $tag)) | first // empty' || true)"; [ -n "$RELEASE_JSON" ] && break; sleep 5; done; if [ "$(printf '%s' "$RELEASE_JSON" | jq -r '.draft // false')" = "true" ]; then RELEASE_DRAFT=true; echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），但 Release 仍为 draft，允许同版补传缺失架构：不移动 tag、不覆盖已有 APK。"; fi; fi; if [ -n "$EXISTING" ] && [ "$EXISTING" != "$HEAD_SHA" ] && [ "$RELEASE_DRAFT" != "true" ]; then
+-              if [ "${RELEASE_DRAFT:-}" = "false" ]; then if [ "${RELEASE_DRAFT:-}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
++            if [ -n "$EXISTING" ] && [ "$EXISTING" != "$HEAD_SHA" ]; then
++              echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，拒绝构建/补传，请换 version 或在 tag 提交上重跑。"
+               exit 1
+             fi
+-            [ -z "$EXISTING" ] || echo "tag $TAG 已存在，继续构建并补传 x86_64 APK（不移动 tag）。"
++            [ -z "$EXISTING" ] || echo "tag $TAG 已存在且指向本次提交，继续构建并补传 APK（不移动 tag）。"
+           fi
+           # versionCode（提交数）单调性：不得小于最新 tag 处的提交数，否则覆盖安装会被拒。
+           # 补传时最新 tag 即目标 tag 且指向本次提交，两边相等，可通过。
+@@ -154,8 +160,8 @@ jobs:
              fi
              PREV_VC="$(git rev-list --count "$LATEST_TAG")"
              echo "versionCode 校验：当前 $CUR_VC，最新 tag $LATEST_TAG 处 $PREV_VC"
 -            if [ "$CUR_VC" -lt "$PREV_VC" ]; then
+-              echo "::error::当前提交数 $CUR_VC 小于最新 tag $LATEST_TAG 的 $PREV_VC，versionCode 会倒退，拒绝构建。"
 +            if [ "$CUR_VC" -lt "$PREV_VC" ] || { [ "$CUR_VC" -eq "$PREV_VC" ] && [ "$LATEST_TAG" != "$TAG" ]; }; then
-               echo "::error::当前提交数 $CUR_VC 小于最新 tag $LATEST_TAG 的 $PREV_VC，versionCode 会倒退，拒绝构建。"
++              echo "::error::当前提交数 $CUR_VC 不大于最新 tag $LATEST_TAG 的 $PREV_VC，versionCode 会倒退或与已发布版相等，拒绝构建。"
                exit 1
              fi
-@@ -168,6 +176,7 @@
+           fi
+@@ -168,89 +174,175 @@ jobs:
              echo "tag=$TAG"
              echo "prev_tag=$PREV_TAG"
              echo "is_prerelease=$IS_PRERELEASE"
-+            echo "release_draft=${RELEASE_DRAFT:-false}"
++            echo "commit_count=$(git rev-list --count HEAD)"
            } >> "$GITHUB_OUTPUT"
            echo "build_type=$BUILD_TYPE version_name=$VERSION_NAME tag=$TAG prev_tag=${PREV_TAG:-无} prerelease=$IS_PRERELEASE"
  
-@@ -180,6 +189,38 @@
-       - name: Set up Gradle
-         uses: gradle/actions/setup-gradle@v4
+       - name: Set up JDK 17
+-        uses: actions/setup-java@v4
++        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+         with:
+           distribution: temurin
+           java-version: '17'
  
+       - name: Set up Gradle
+-        uses: gradle/actions/setup-gradle@v4
++        uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+ 
+-      - name: Restore release keystore
 +      - name: Make gradlew executable
 +        run: chmod +x gradlew
 +
 +      - name: Verify Room migration schema history
 +        run: python3 scripts/check_migrations.py
 +
-+      # 跳过单元测试：只构建签名 APK，不跑 test 任务。
++      # 无 keystore.properties 时产出 unsigned APK；签名密钥不在本 job。
 +      - name: Build unsigned APK (x86_64)
 +        run: ./gradlew :app:assembleX86soloRelease -Papp.versionName=${{ steps.version.outputs.version_name }} --console=plain --stacktrace
 +
-+      # 无 keystore.properties 时 AGP 产出 unsigned APK；签名在独立 sign job 完成，
-+      # 构建 job 不接触签名密钥、只有 contents:read，仓库代码被投毒也拿不到密钥/写权限。
 +      - name: Upload unsigned APK
-+        uses: actions/upload-artifact@v4
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
 +        with:
 +          name: hulicode-unsigned-${{ steps.version.outputs.version_name }}-x86_64
 +          path: app/build/outputs/apk/x86solo/release/*-unsigned.apk
 +          if-no-files-found: error
++          retention-days: 7
++
++      # R8 mapping 归档（崩溃堆栈反混淆用），不进 Release 资产。
++      - name: Upload R8 mapping
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
++        with:
++          name: hulicode-mapping-${{ steps.version.outputs.version_name }}-x86_64
++          path: app/build/outputs/mapping/**/mapping.txt
++          if-no-files-found: ignore
++          retention-days: 90
 +
 +  sign:
 +    name: Sign APK (x86_64)
 +    needs: build
-+    runs-on: ubuntu-latest
++    runs-on: ubuntu-24.04
++    timeout-minutes: 20
 +    permissions:
 +      contents: read
++    # release 签名走 release-signing environment（可在仓库 Settings ->
++    # Environments 给它加 required reviewers 做人工审批；未配置保护规则时
++    # 不阻塞）。preview 用 preview-signing，不与 release 共用审批。
++    environment: ${{ inputs.build_type == 'release' && 'release-signing' || 'preview-signing' }}
 +    steps:
 +      - name: Download unsigned APK
-+        uses: actions/download-artifact@v4
++        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
 +        with:
 +          name: hulicode-unsigned-${{ needs.build.outputs.version_name }}-x86_64
 +          path: unsigned
 +
-       - name: Restore release keystore
++      - name: Precheck signing secrets
          env:
-           # base64 编码的签名 keystore（app/hulicode.jks），从 secret 还原。
-@@ -202,21 +243,30 @@
-           EOF
-           echo "keystore.properties 已生成"
+-          # base64 编码的签名 keystore（app/hulicode.jks），从 secret 还原。
+           KEYSTORE_BASE64: ${{ secrets.HULICODE_KEYSTORE_BASE64 }}
++          KEYSTORE_PASSWORD: ${{ secrets.HULICODE_KEYSTORE_PASSWORD }}
++          KEY_ALIAS: ${{ secrets.HULICODE_KEY_ALIAS }}
++          KEY_PASSWORD: ${{ secrets.HULICODE_KEY_PASSWORD }}
++          EXPECTED_CERT: ${{ vars.HULICODE_CERT_SHA256 }}
++          BUILD_TYPE: ${{ inputs.build_type }}
+         run: |
+-          echo "$KEYSTORE_BASE64" | base64 -d > app/hulicode.jks
+-          echo "keystore 已还原：$(stat -c%s app/hulicode.jks) 字节"
++          set -euo pipefail
++          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
++            if [ -z "${!name:-}" ]; then
++              echo "::error::签名 secret $name 未配置，拒绝签名。"
++              exit 1
++            fi
++          done
++          if [ "$BUILD_TYPE" = "release" ] && [ -z "${EXPECTED_CERT:-}" ]; then
++            echo "::error::release 必须先在仓库 Variables 设置 HULICODE_CERT_SHA256（签名证书 SHA-256 指纹），sign job 才能核对签名身份。"
++            exit 1
++          fi
++          echo "签名 secret 预检通过。"
  
+-      - name: Generate keystore.properties
++      - name: Align and sign APK
+         env:
++          KEYSTORE_BASE64: ${{ secrets.HULICODE_KEYSTORE_BASE64 }}
+           KEYSTORE_PASSWORD: ${{ secrets.HULICODE_KEYSTORE_PASSWORD }}
+           KEY_ALIAS: ${{ secrets.HULICODE_KEY_ALIAS }}
+           KEY_PASSWORD: ${{ secrets.HULICODE_KEY_PASSWORD }}
++          EXPECTED_CERT: ${{ vars.HULICODE_CERT_SHA256 }}
+         run: |
+-          cat > app/keystore.properties <<EOF
+-          storeFile=hulicode.jks
+-          storePassword=$KEYSTORE_PASSWORD
+-          keyAlias=$KEY_ALIAS
+-          keyPassword=$KEY_PASSWORD
+-          EOF
+-          echo "keystore.properties 已生成"
+-
 -      - name: Make gradlew executable
 -        run: chmod +x gradlew
 -
@@ -314,23 +885,31 @@
 -      # 跳过单元测试：只构建签名 APK，不跑 test 任务。
 -      - name: Build signed APK (x86_64)
 -        run: ./gradlew :app:assembleX86soloRelease -Papp.versionName=${{ steps.version.outputs.version_name }} --console=plain --stacktrace
-+      - name: Align and sign APK
-+        env:
-+          KEY_ALIAS: ${{ secrets.HULICODE_KEY_ALIAS }}
-+          KEY_PASSWORD: ${{ secrets.HULICODE_KEY_PASSWORD }}
-+          KEYSTORE_PASSWORD: ${{ secrets.HULICODE_KEYSTORE_PASSWORD }}
-+        run: |
 +          set -euo pipefail
 +          UNSIGNED="$(ls unsigned/*-unsigned.apk)"
-+          mkdir -p dist
++          mkdir -p dist signing
++          echo "$KEYSTORE_BASE64" | base64 -d > signing/hulicode.jks
 +          OUT="dist/hulicode-v${{ needs.build.outputs.version_name }}-x86_64.apk"
 +          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
-+          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" aligned.apk
-+          "$BUILD_TOOLS/apksigner" sign --ks app/hulicode.jks --ks-key-alias "$KEY_ALIAS" \
++          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" signing/aligned.apk
++          "$BUILD_TOOLS/apksigner" sign --ks signing/hulicode.jks --ks-key-alias "$KEY_ALIAS" \
 +            --ks-pass "env:KEYSTORE_PASSWORD" --key-pass "env:KEY_PASSWORD" \
-+            --out "$OUT" aligned.apk
-+          "$BUILD_TOOLS/apksigner" verify --verbose "$OUT"
-+          rm -f app/hulicode.jks app/keystore.properties aligned.apk
++            --out "$OUT" signing/aligned.apk
++          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT" > signing/certs.txt
++          cat signing/certs.txt
++          ACTUAL_CERT="$(grep -i 'certificate SHA-256 digest' signing/certs.txt | head -1 | sed 's/.*: *//' | tr -d ': ' | tr 'A-F' 'a-f')"
++          echo "签名证书 SHA-256：$ACTUAL_CERT"
++          if [ -n "${EXPECTED_CERT:-}" ]; then
++            EXPECTED_NORM="$(printf '%s' "$EXPECTED_CERT" | tr -d ': ' | tr 'A-F' 'a-f')"
++            if [ "$ACTUAL_CERT" != "$EXPECTED_NORM" ]; then
++              echo "::error::签名证书指纹与 HULICODE_CERT_SHA256 不一致，拒绝出包。"
++              exit 1
++            fi
++            echo "证书指纹核对通过。"
++          else
++            echo "::warning::未设置 HULICODE_CERT_SHA256（preview），跳过证书指纹核对。"
++          fi
++          rm -rf signing
 +          ls -lh dist
  
        - name: Verify APK version
@@ -340,12 +919,19 @@
 -          EXPECTED_NAME="${{ steps.version.outputs.version_name }}"
 +          APK=dist/hulicode-v${{ needs.build.outputs.version_name }}-x86_64.apk
 +          EXPECTED_NAME="${{ needs.build.outputs.version_name }}"
++          EXPECTED_CODE=$(( ${{ needs.build.outputs.commit_count }} * 10 + 2 ))
            APKANALYZER=""
            for candidate in "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" "$ANDROID_HOME/cmdline-tools/bin/apkanalyzer"; do
              if [ -x "$candidate" ]; then APKANALYZER="$candidate"; break; fi
-@@ -226,28 +276,36 @@
-           echo "expected versionName=$EXPECTED_NAME actual=$ACTUAL_NAME"
+           done
+-          if [ -z "$APKANALYZER" ]; then echo "::error::未找到 apkanalyzer（ANDROID_HOME=$ANDROID_HOME）"; exit 1; fi
++          if [ -z "$APKANALYZER" ]; then echo "::error::未找到 apkanalyzer"; exit 1; fi
+           ACTUAL_NAME="$("$APKANALYZER" manifest version-name "$APK")"
+-          echo "expected versionName=$EXPECTED_NAME actual=$ACTUAL_NAME"
++          ACTUAL_CODE="$("$APKANALYZER" manifest version-code "$APK")"
++          echo "versionName expected=$EXPECTED_NAME actual=$ACTUAL_NAME; versionCode expected=$EXPECTED_CODE actual=$ACTUAL_CODE"
            test "$ACTUAL_NAME" = "$EXPECTED_NAME"
++          test "$ACTUAL_CODE" = "$EXPECTED_CODE"
  
 -      - name: Package APK
 -        run: |
@@ -357,74 +943,128 @@
 -      # preview 与 release 都上传 Artifact：release 时作为兜底，tag/Release 步骤失败
 -      # 也能从本次运行取回签名 APK 补传。
 -      - name: Upload APK artifact
+-        uses: actions/upload-artifact@v4
 +      - name: Upload signed APK artifact
-         uses: actions/upload-artifact@v4
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
          with:
 -          name: hulicode-${{ inputs.build_type }}-${{ steps.version.outputs.version_name }}-${{ github.run_number }}-${{ github.run_attempt }}-x86_64
 +          name: hulicode-${{ inputs.build_type }}-${{ needs.build.outputs.version_name }}-${{ github.run_number }}-${{ github.run_attempt }}-x86_64
            path: dist/hulicode-v*-x86_64.apk
            if-no-files-found: error
- 
--      # 幂等打 tag（与 arm64 对称）：已存在且指向本次提交则跳过；push 被拒后复查远端，
--      # 若对方架构刚建了指向同一提交的 tag 则继续，否则报错。
++          retention-days: 14
++
 +  release:
 +    name: Tag & Release (x86_64)
 +    needs: [build, sign]
 +    if: inputs.build_type == 'release'
-+    runs-on: ubuntu-latest
++    runs-on: ubuntu-24.04
++    timeout-minutes: 30
 +    permissions:
-+      contents: write # 仅此 job 可推 tag / 建 Release；不接触签名密钥
++      contents: write
 +    steps:
 +      - name: Checkout
-+        uses: actions/checkout@v4
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 +        with:
-+          fetch-depth: 0 # 完整历史：versionCode 按提交数推导、生成 changelog、看到全部 tag
++          fetch-depth: 0
++          persist-credentials: false
 +
 +      - name: Download signed APK
-+        uses: actions/download-artifact@v4
++        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
 +        with:
 +          name: hulicode-${{ inputs.build_type }}-${{ needs.build.outputs.version_name }}-${{ github.run_number }}-${{ github.run_attempt }}-x86_64
 +          path: dist
-+
+ 
+-      # 幂等打 tag（与 arm64 对称）：已存在且指向本次提交则跳过；push 被拒后复查远端，
+-      # 若对方架构刚建了指向同一提交的 tag 则继续，否则报错。
        - name: Push release tag
-         if: inputs.build_type == 'release'
+-        if: inputs.build_type == 'release'
          env:
 -          TAG: ${{ steps.version.outputs.tag }}
 +          TAG: ${{ needs.build.outputs.tag }}
++          GH_TOKEN: ${{ github.token }}
          run: |
            set -euo pipefail
            HEAD_SHA="$(git rev-parse HEAD)"
-@@ -258,7 +316,7 @@
++          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+           remote_tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '/\^\{\}$/{p=$1} !/\^\{\}$/{d=$1} END{print(p!=""?p:d)}'; }
+           EXISTING="$(remote_tag_commit "$TAG")"
+           if [ -n "$EXISTING" ]; then
+@@ -258,13 +350,12 @@ jobs:
                echo "tag $TAG 已存在且指向本次提交，跳过打 tag，继续补传。"
                exit 0
              fi
 -            if [ "${RELEASE_DRAFT:-}" = "false" ]; then if [ "${RELEASE_DRAFT:-}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
-+            if [ "${{ needs.build.outputs.release_draft }}" = "false" ]; then if [ "${{ needs.build.outputs.release_draft }}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
++            echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，拒绝补传。"
              exit 1
            fi
            git config user.name "github-actions[bot]"
-@@ -283,7 +341,7 @@
+           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+           if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+-            # 本地残留同名 tag：指向本次提交则直接推，指向别处但远端已无此 tag 则删掉重建。
+             if [ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$HEAD_SHA" ]; then
+               git tag -d "$TAG"
+               git tag "$TAG"
+@@ -282,41 +373,28 @@ jobs:
+             echo "push 被拒，但远端 tag $TAG 已由对方架构创建且指向本次提交，继续补传。"
              exit 0
            fi
-           if [ -n "$EXISTING" ]; then
+-          if [ -n "$EXISTING" ]; then
 -            if [ "${RELEASE_DRAFT:-}" = "false" ]; then if [ "${RELEASE_DRAFT:-}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
-+            if [ "${{ needs.build.outputs.release_draft }}" = "false" ]; then if [ "${{ needs.build.outputs.release_draft }}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
-           else
-             echo "::error::推送 tag $TAG 失败，且远端仍无此 tag（见上方 push 输出）。"
-           fi
-@@ -293,8 +351,8 @@
+-          else
+-            echo "::error::推送 tag $TAG 失败，且远端仍无此 tag（见上方 push 输出）。"
+-          fi
++          echo "::error::推送 tag $TAG 失败或远端 tag 指向不一致（$EXISTING）。"
+           exit 1
+ 
+       - name: Generate changelog
          id: changelog
-         if: inputs.build_type == 'release'
+-        if: inputs.build_type == 'release'
          env:
 -          TAG: ${{ steps.version.outputs.tag }}
 -          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
 +          TAG: ${{ needs.build.outputs.tag }}
 +          PREV_TAG: ${{ needs.build.outputs.prev_tag }}
++          GH_TOKEN: ${{ github.token }}
          run: |
            set -euo pipefail
-           # PREV_TAG 已在 Compute version 中排除目标 tag 并按 SemVer 选定；
-@@ -334,8 +392,8 @@
-         if: inputs.build_type == 'release'
+-          # PREV_TAG 已在 Compute version 中排除目标 tag 并按 SemVer 选定；
+-          # 本地没有该 tag 对象时先 fetch。
++          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+           if [ -n "$PREV_TAG" ] && ! git rev-parse -q --verify "refs/tags/$PREV_TAG^{commit}" >/dev/null; then
+             git fetch --no-tags origin "refs/tags/$PREV_TAG:refs/tags/$PREV_TAG"
+           fi
+-          if [ -n "$PREV_TAG" ]; then
+-            RANGE="$PREV_TAG..HEAD"
+-          else
+-            RANGE="HEAD"
+-          fi
++          if [ -n "$PREV_TAG" ]; then RANGE="$PREV_TAG..HEAD"; else RANGE="HEAD"; fi
+           {
+             echo "body<<CHANGELOG_EOF"
+             echo "## What's Changed"
+             echo ""
+             LOG="$(git log --pretty=format:'- %s (%h)' "$RANGE")"
+-            if [ -n "$LOG" ]; then
+-              echo "$LOG"
+-            else
+-              echo "- 无新增提交"
+-            fi
++            if [ -n "$LOG" ]; then echo "$LOG"; else echo "- 无新增提交"; fi
+             if [ -n "$PREV_TAG" ]; then
+               echo ""
+               echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/$PREV_TAG...$TAG"
+@@ -324,29 +402,33 @@ jobs:
+             echo "CHANGELOG_EOF"
+           } >> "$GITHUB_OUTPUT"
+ 
+-      # 先建 draft、双 APK 挂齐才发布（与 arm64 对称）：Release 不存在时以 draft 创建
+-      # （正文为 changelog，并发创建失败则复查对方是否刚建好）；已存在时补传：
+-      # draft 阶段用 gh release upload --clobber 补传本架构 APK，不改标题/正文；已发布
+-      # Release 重跑禁止 --clobber 覆盖已有资产（digest 相同跳过、不同报错）。上传后校验
+-      # 远端 digest 与本地 APK 一致（无 digest 时下载回算），不一致拒绝发布，再检查
+-      # arm64 与 x86_64 两 APK 是否挂齐，挂齐且仍是 draft 才发布（rc 保持 prerelease）。
+       - name: Create draft release / upload APK / publish when complete
+-        if: inputs.build_type == 'release'
          env:
            GH_TOKEN: ${{ github.token }}
 -          TAG: ${{ steps.version.outputs.tag }}
@@ -434,110 +1074,340 @@
            BODY: ${{ steps.changelog.outputs.body }}
          run: |
            set -euo pipefail
++          HEAD_SHA="$(git rev-parse HEAD)"
++          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+           APK="hulicode-$TAG-x86_64.apk"
++          OTHER_APK="hulicode-$TAG-arm64.apk"
+           LOCAL_DIGEST="sha256:$(sha256sum "dist/$APK" | awk '{print $1}')"
+           echo "本地 APK digest：$LOCAL_DIGEST"
+-          # 按 tag 取 Release JSON（列表接口含 draft，tags 接口取不到 draft）。
+           fetch_release() { local attempts="${1:-1}" attempt result; for ((attempt = 1; attempt <= attempts; attempt++)); do
+             result="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s -c --arg tag "$TAG" '(add // []) | map(select(.tag_name == $tag)) | first // empty' || true)"; if [ -n "$result" ]; then printf '%s' "$result"; return 0; fi; if [ "$attempt" -lt "$attempts" ]; then echo "Release $TAG 在 releases 列表中尚不可见，5 秒后重试（$attempt/$attempts）..." >&2; sleep 5; fi; done; return 0
+           }
+-          # 本架构资产的远端 sha256 digest；资产不存在输出空；远端无 digest 时下载回算。
++          remote_tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '/\^\{\}$/{p=$1} !/\^\{\}$/{d=$1} END{print(p!=""?p:d)}'; }
++          # 上传前复查（TOCTOU 收窄）：tag 仍指向本次提交，否则拒绝上传。
++          assert_tag_at_head() {
++            local existing
++            existing="$(remote_tag_commit "$TAG")"
++            if [ "$existing" != "$HEAD_SHA" ]; then
++              echo "::error::上传前复查失败：tag $TAG 指向 $existing，不是本次提交 $HEAD_SHA，拒绝上传。"
++              exit 1
++            fi
++          }
+           asset_digest() {
+             local json digest exists dir
+             json="$(fetch_release 6)"
+@@ -361,14 +443,13 @@ jobs:
+             rm -rf "$dir"
+             printf '%s' "$digest"
+           }
++          assert_tag_at_head
+           if [ -n "$(fetch_release 3)" ]; then
+             echo "Release $TAG 已存在，只补传 $APK，不覆盖标题/正文。"
+           else
+             printf '%s\n' "$BODY" > changelog.md
+             ARGS=(--draft --title "Release $TAG" --notes-file changelog.md)
+-            if [ "$IS_PRERELEASE" = "true" ]; then
+-              ARGS+=(--prerelease)
+-            fi
++            if [ "$IS_PRERELEASE" = "true" ]; then ARGS+=(--prerelease); fi
+             if gh release create "$TAG" "${ARGS[@]}"; then
+               echo "已创建 draft Release $TAG。"
+             else
+@@ -378,10 +459,10 @@ jobs:
+                 if [ -n "$(fetch_release 3)" ]; then FOUND=true; break; fi
+               done
+               if [ "$FOUND" != "true" ]; then
+-                echo "::error::创建 Release $TAG 失败，且复查后仍不存在（见上方输出）。"
++                echo "::error::创建 Release $TAG 失败，且复查后仍不存在。"
+                 exit 1
+               fi
+-              echo "Release $TAG 已由对方架构创建，转入补传，不覆盖标题/正文。"
++              echo "Release $TAG 已由对方架构创建，转入补传。"
+             fi
+           fi
+           RELEASE_JSON="$(fetch_release 12)"
+@@ -389,26 +470,20 @@ jobs:
+             echo "::error::无法读取 Release $TAG 的状态，拒绝上传。"
+             exit 1
+           fi
+-          if [ "$(printf '%s' "$RELEASE_JSON" | jq -r '.draft')" = "true" ]; then
+-            EXISTING_DIGEST="$(asset_digest)"; if [ -n "$EXISTING_DIGEST" ]; then if [ "$EXISTING_DIGEST" = "$LOCAL_DIGEST" ]; then echo "draft Release $TAG 已有同名资产且 digest 一致，跳过上传，不覆盖已有 APK：$APK"; else echo "::error::draft Release $TAG 已有同名资产 $APK 但 digest 不同（远端 $EXISTING_DIGEST，本地 $LOCAL_DIGEST），拒绝覆盖已有 APK。"; exit 1; fi; else echo "draft Release $TAG 缺本架构 APK，补传（不带 --clobber）。"; gh release upload "$TAG" "dist/$APK"; fi
+-          else
+-            # 已发布 Release 重跑：禁止 --clobber 覆盖已有资产。digest 相同跳过、
+-            # 不同报错；仅缺资产时才不带 --clobber 补传。
+-            EXISTING_DIGEST="$(asset_digest)"
+-            if [ -n "$EXISTING_DIGEST" ]; then
+-              if [ "$EXISTING_DIGEST" = "$LOCAL_DIGEST" ]; then
+-                echo "已发布 Release $TAG 已有同名资产且 digest 一致，跳过上传：$APK"
+-              else
+-                echo "::error::已发布 Release $TAG 已有同名资产 $APK 但 digest 不同（远端 $EXISTING_DIGEST，本地 $LOCAL_DIGEST），拒绝 --clobber 覆盖；如需换包请发新版本。"
+-                exit 1
+-              fi
++          assert_tag_at_head
++          EXISTING_DIGEST="$(asset_digest)"
++          if [ -n "$EXISTING_DIGEST" ]; then
++            if [ "$EXISTING_DIGEST" = "$LOCAL_DIGEST" ]; then
++              echo "Release $TAG 已有同名资产且 digest 一致，跳过上传：$APK"
+             else
+-              echo "已发布 Release $TAG 缺本架构 APK，补传（不带 --clobber）。"
+-              gh release upload "$TAG" "dist/$APK"
++              echo "::error::Release $TAG 已有同名资产 $APK 但 digest 不同（远端 $EXISTING_DIGEST，本地 $LOCAL_DIGEST），拒绝覆盖；如需换包请发新版本。"
++              exit 1
+             fi
++          else
++            # 已发布 Release 缺资产且 tag 指向本次提交时才允许补传（上面已复查）。
++            echo "Release $TAG 缺本架构 APK，补传（不带 --clobber）。"
++            gh release upload "$TAG" "dist/$APK"
+           fi
+-          # 上传后校验：远端 digest 必须与本地 APK 一致（无 digest 时 asset_digest
+-          # 已下载回算），不一致或远端找不到资产则拒绝发布（不执行下面转正式）。
+           REMOTE_DIGEST=""
+           for attempt in 1 2 3 4 5; do
+             REMOTE_DIGEST="$(asset_digest)"
+@@ -416,23 +491,61 @@ jobs:
+             echo "远端资产尚未可见，等待重试 ($attempt/5)..."
+             sleep 3
+           done
+-          if [ -z "$REMOTE_DIGEST" ]; then
+-            echo "::error::上传后远端找不到资产 $APK，拒绝发布 $TAG。"
+-            exit 1
+-          fi
+-          if [ "$REMOTE_DIGEST" != "$LOCAL_DIGEST" ]; then
+-            echo "::error::远端资产 $APK digest $REMOTE_DIGEST 与本地 $LOCAL_DIGEST 不一致，拒绝发布 $TAG。"
++          if [ -z "$REMOTE_DIGEST" ] || [ "$REMOTE_DIGEST" != "$LOCAL_DIGEST" ]; then
++            echo "::error::远端资产 $APK digest 校验失败（远端 $REMOTE_DIGEST，本地 $LOCAL_DIGEST），拒绝发布 $TAG。"
+             exit 1
+           fi
+           echo "远端 digest 校验通过：$APK $REMOTE_DIGEST"
+-          echo "本架构 APK 已就绪：$APK。"
+-          JSON="$(fetch_release 12)"; if [ -z "$JSON" ]; then echo "::error::无法读取 Release $TAG 的状态，拒绝发布。"; exit 1; fi
++          assert_tag_at_head
++          JSON="$(fetch_release 12)"
++          if [ -z "$JSON" ]; then echo "::error::无法读取 Release $TAG 的状态，拒绝发布。"; exit 1; fi
+           READY="$(printf '%s' "$JSON" | jq --arg a "hulicode-$TAG-arm64.apk" --arg b "hulicode-$TAG-x86_64.apk" '[.assets[] | select(.state == "uploaded" and .size > 0 and (.name == $a or .name == $b)) | .name] | unique | length')"
+           IS_DRAFT="$(printf '%s' "$JSON" | jq -r '.draft')"
+-          echo "已挂齐的 APK：$READY/2（arm64 + x86_64），isDraft=$IS_DRAFT"
++          echo "已挂齐的 APK：$READY/2，isDraft=$IS_DRAFT"
++          if [ "$READY" -eq 2 ]; then
++            # 资产集合必须恰好是两个预期 APK，多余资产拒绝发布。
++            EXTRA="$(printf '%s' "$JSON" | jq -r --arg a "hulicode-$TAG-arm64.apk" --arg b "hulicode-$TAG-x86_64.apk" '[.assets[] | select(.name != $a and .name != $b) | .name] | join(",")')"
++            if [ -n "$EXTRA" ]; then
++              echo "::error::Release $TAG 存在预期外资产：$EXTRA，拒绝发布，请人工核对。"
++              exit 1
++            fi
++            # 双架构互验：下载对方 APK，核对签名证书指纹、versionName、
++            # versionCode（双架构差 1）。任一不一致拒绝发布。
++            VERIFY_DIR="$(mktemp -d)"
++            gh release download "$TAG" --pattern "$OTHER_APK" --dir "$VERIFY_DIR" --clobber
++            BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
++            APKANALYZER=""
++            for candidate in "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" "$ANDROID_HOME/cmdline-tools/bin/apkanalyzer"; do
++              if [ -x "$candidate" ]; then APKANALYZER="$candidate"; break; fi
++            done
++            cert_of() { "$BUILD_TOOLS/apksigner" verify --print-certs "$1" | grep -i 'certificate SHA-256 digest' | head -1 | sed 's/.*: *//' | tr -d ': ' | tr 'A-F' 'a-f'; }
++            OWN_CERT="$(cert_of "dist/$APK")"
++            OTHER_CERT="$(cert_of "$VERIFY_DIR/$OTHER_APK")"
++            OWN_NAME="$("$APKANALYZER" manifest version-name "dist/$APK")"
++            OTHER_NAME="$("$APKANALYZER" manifest version-name "$VERIFY_DIR/$OTHER_APK")"
++            OWN_CODE="$("$APKANALYZER" manifest version-code "dist/$APK")"
++            OTHER_CODE="$("$APKANALYZER" manifest version-code "$VERIFY_DIR/$OTHER_APK")"
++            echo "互验：cert own=$OWN_CERT other=$OTHER_CERT; versionName own=$OWN_NAME other=$OTHER_NAME; versionCode own=$OWN_CODE other=$OTHER_CODE"
++            rm -rf "$VERIFY_DIR"
++            if [ -z "$OWN_CERT" ] || [ "$OWN_CERT" != "$OTHER_CERT" ]; then
++              echo "::error::双架构签名证书指纹不一致，拒绝发布 $TAG。"
++              exit 1
++            fi
++            if [ "$OWN_NAME" != "$OTHER_NAME" ]; then
++              echo "::error::双架构 versionName 不一致，拒绝发布 $TAG。"
++              exit 1
++            fi
++            CODE_DIFF=$(( OWN_CODE > OTHER_CODE ? OWN_CODE - OTHER_CODE : OTHER_CODE - OWN_CODE ))
++            if [ "$CODE_DIFF" -ne 1 ]; then
++              echo "::error::双架构 versionCode 差应为 1（实际 $CODE_DIFF），拒绝发布 $TAG。"
++              exit 1
++            fi
++            echo "双架构互验通过。"
++          fi
+           if [ "$READY" -eq 2 ] && [ "$IS_DRAFT" = "true" ]; then
++            assert_tag_at_head
+             gh release edit "$TAG" --draft=false --prerelease="$IS_PRERELEASE"
+-            echo "双 APK 已挂齐，Release $TAG 已发布（prerelease=$IS_PRERELEASE）。"
++            echo "双 APK 已挂齐且互验通过，Release $TAG 已发布（prerelease=$IS_PRERELEASE）。"
+           elif [ "$READY" -eq 2 ]; then
+             echo "双 APK 已挂齐且 Release $TAG 已发布，无需重复发布。"
+           else
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..5fe58a5
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,80 @@
++name: CI
++
++# PR / push main 门禁：网关与 gitee Worker 测试、Android 单元测试与 lint、
++# 预编译二进制 provenance 核验、workflow YAML 校验。
++# release 构建仍跳过单测（见 android-release-*.yml），靠本 workflow 在
++# 合并前把关；建议在分支保护里把本 workflow 设为 required check。
++on:
++  pull_request:
++  push:
++    branches: [main]
++
++permissions:
++  contents: read
++
++concurrency:
++  group: ci-${{ github.ref }}
++  cancel-in-progress: true
++
++jobs:
++  workers:
++    name: Worker tests
++    runs-on: ubuntu-24.04
++    timeout-minutes: 15
++    permissions:
++      contents: read
++    steps:
++      - name: Checkout
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
++        with:
++          persist-credentials: false
++
++      - name: Setup Node
++        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
++        with:
++          node-version: 22
++
++      - name: Gateway tests
++        run: npm --prefix cloudflare/huli-gateway test
++
++      - name: Gitee proxy tests
++        run: npm --prefix cloudflare/gitee-oauth-proxy test
++
++      - name: Workflow YAML and binary provenance
++        run: |
++          python3 -c "import yaml,glob,sys; [yaml.safe_load(open(f)) for f in glob.glob('.github/workflows/*.yml')]; print('workflow yaml ok')"
++          python3 scripts/check-binary-provenance.py
++
++  android:
++    name: Android unit tests & lint
++    runs-on: ubuntu-24.04
++    timeout-minutes: 60
++    permissions:
++      contents: read
++    steps:
++      - name: Checkout
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
++        with:
++          fetch-depth: 0
++          persist-credentials: false
++
++      - name: Set up JDK 17
++        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
++        with:
++          distribution: temurin
++          java-version: '17'
++
++      - name: Set up Gradle
++        uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
++
++      - name: Make gradlew executable
++        run: chmod +x gradlew
++
++      - name: Verify Room migration schema history
++        run: python3 scripts/check_migrations.py
++
++      - name: Unit tests
++        run: ./gradlew :app:testUniversalDebugUnitTest --console=plain --stacktrace
++
++      - name: Lint
++        run: ./gradlew :app:lintUniversalDebug --console=plain --stacktrace
+diff --git a/.github/workflows/docs-deploy.yml b/.github/workflows/docs-deploy.yml
+index 363d5e6..89f97a8 100644
 --- a/.github/workflows/docs-deploy.yml
 +++ b/.github/workflows/docs-deploy.yml
-@@ -23,12 +23,11 @@
+@@ -1,7 +1,8 @@
+ name: Docs Deploy
+ 
+ # 文档站（VitePress）构建并发布到 GitHub Pages 项目页 https://huliaiya.github.io/huliCode/。
+-# Pages 已启用 build_type=workflow，本工作流是唯一部署入口，不使用 gh-pages 分支。
++# 权限拆分：build job 只读（执行仓库代码/npm 依赖），deploy job 才有
++# pages:write + id-token:write 且不执行仓库代码。所有 action pin SHA。
+ on:
+   push:
+     branches: [main]
+@@ -14,27 +15,26 @@ on:
+ 
+ permissions:
+   contents: read
+-  pages: write    # 发布 Pages
+-  id-token: write # Pages 部署鉴权（OIDC）
+ 
+-# 连续推送只部署最新一次，排队中的旧构建直接取消。
+ concurrency:
+   group: docs-deploy
    cancel-in-progress: true
  
  jobs:
 -  deploy:
 -    name: Build & Deploy
-+  build:
-+    name: Build docs
-     runs-on: ubuntu-latest
+-    runs-on: ubuntu-latest
 -    environment:
 -      name: github-pages
 -      url: ${{ steps.deployment.outputs.page_url }}
++  build:
++    name: Build docs
++    runs-on: ubuntu-24.04
++    timeout-minutes: 20
 +    permissions:
 +      contents: read
      steps:
        - name: Checkout
-         uses: actions/checkout@v4
-@@ -47,14 +46,25 @@
+-        uses: actions/checkout@v4
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
++        with:
++          persist-credentials: false
+ 
+       - name: Setup Node
+-        uses: actions/setup-node@v4
++        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+         with:
+           node-version: 20
+           cache: npm
+@@ -43,18 +43,30 @@ jobs:
+       - name: Install dependencies
+         run: npm --prefix docs-site ci
+ 
+-      # vitepress build，随后 export-ai-docs 导出 /md/ 镜像与 llms.txt
        - name: Build docs site
          run: npm --prefix docs-site run build
  
--      - name: Configure Pages
+       - name: Configure Pages
 -        uses: actions/configure-pages@v5
--
++        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+ 
        - name: Upload artifact
-         uses: actions/upload-pages-artifact@v3
+-        uses: actions/upload-pages-artifact@v3
++        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
          with:
            path: docs-site/.vitepress/dist
  
 +  deploy:
 +    name: Deploy to GitHub Pages
 +    needs: build
-+    runs-on: ubuntu-latest
++    runs-on: ubuntu-24.04
++    timeout-minutes: 10
 +    permissions:
++      contents: read
 +      pages: write
 +      id-token: write
 +    environment:
 +      name: github-pages
 +      url: ${{ steps.deployment.outputs.page_url }}
 +    steps:
-+      - name: Configure Pages
-+        uses: actions/configure-pages@v5
-+
        - name: Deploy to GitHub Pages
          id: deployment
-         uses: actions/deploy-pages@v4
---- a/.github/workflows/unit-tests.yml
-+++ b/.github/workflows/unit-tests.yml
-@@ -0,0 +1,56 @@
-+name: Unit Tests
-+
-+# 与发版构建分离：发版按用户规矩跳过单测直接打包，本工作流在 push/PR 时
-+# 独立跑 JVM 单测与网关 node 测试，失败不阻塞发版但可见。
-+on:
-+  push:
-+    branches: [main]
-+    paths:
-+      - 'app/src/**'
-+      - 'cloudflare/**'
-+      - 'build.gradle.kts'
-+      - 'settings.gradle.kts'
-+      - 'gradle/**'
-+      - '.github/workflows/unit-tests.yml'
-+  pull_request:
-+    paths:
-+      - 'app/src/**'
-+      - 'cloudflare/**'
-+  workflow_dispatch:
-+
-+permissions:
-+  contents: read
-+
-+concurrency:
-+  group: unit-tests-${{ github.ref }}
-+  cancel-in-progress: true
-+
-+jobs:
-+  gateway-tests:
-+    name: Gateway node tests
-+    runs-on: ubuntu-latest
-+    steps:
-+      - uses: actions/checkout@v4
-+      - uses: actions/setup-node@v4
-+        with:
-+          node-version: 20
-+      - name: Run gateway tests
-+        working-directory: cloudflare/huli-gateway
-+        run: npm test
-+
-+  android-unit-tests:
-+    name: Android JVM unit tests
-+    runs-on: ubuntu-latest
-+    steps:
-+      - uses: actions/checkout@v4
-+        with:
-+          fetch-depth: 0
-+      - uses: actions/setup-java@v4
-+        with:
-+          distribution: temurin
-+          java-version: '17'
-+      - uses: gradle/actions/setup-gradle@v4
-+      - name: Run unit tests
-+        run: |
-+          chmod +x gradlew
-+          ./gradlew :app:testArmsoloReleaseUnitTest --console=plain
+-        uses: actions/deploy-pages@v4
++        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

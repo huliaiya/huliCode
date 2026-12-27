@@ -25,7 +25,7 @@
             <span>{{ copy.site.hero.download }}</span>
           </a>
           <a
-            href="https://huliaiya.github.io/huliCode"
+            :href="docsBase"
             target="_blank"
             rel="noopener noreferrer"
             class="btn btn--outline btn--lg btn--arrow"
@@ -45,5 +45,5 @@
 import { useLocale } from "../composables/useLocale.js";
 import AppReplica from "./AppReplica.vue";
 
-const { copy } = useLocale();
+const { copy, docsBase } = useLocale();
 </script>

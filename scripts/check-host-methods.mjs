@@ -18,16 +18,58 @@ const HOST_KT = 'app/src/main/java/com/hulicode/feature/plugin/runtime/PluginHos
 const SDK_DTS = 'plugins/sdk/types/host.d.ts';
 const DTS_PATTERN = /^\s*'(host\.[A-Za-z0-9_.]+)'\s*:/gm;
 
-function dispatchInternalBody(source) {
-  const start = source.indexOf('fun dispatchInternal(');
-  if (start < 0) return null;
-  const bodyStart = source.indexOf('{', start);
+/**
+ * 从 startIndex 处的第一个 '{' 起找配对的 '}'，正确跳过 Kotlin 字符串
+ * （含模板/转义）、字符字面量、行注释与嵌套块注释，避免字符串/注释里
+ * 的花括号截断函数体。返回 [bodyStart, bodyEndExclusive] 或 null。
+ */
+function matchingBraceBody(source, startIndex) {
+  const bodyStart = source.indexOf('{', startIndex);
+  if (bodyStart < 0) return null;
   let depth = 0;
-  for (let i = bodyStart; i < source.length; i += 1) {
-    if (source[i] === '{') depth += 1;
-    else if (source[i] === '}' && --depth === 0) return source.slice(bodyStart, i + 1);
+  let i = bodyStart;
+  while (i < source.length) {
+    const c = source[i];
+    const next = source[i + 1] || '';
+    if (c === '/' && next === '/') {
+      while (i < source.length && source[i] !== '\n') i += 1;
+      continue;
+    }
+    if (c === '/' && next === '*') {
+      let commentDepth = 1;
+      i += 2;
+      while (i < source.length && commentDepth > 0) {
+        if (source[i] === '/' && source[i + 1] === '*') { commentDepth += 1; i += 2; }
+        else if (source[i] === '*' && source[i + 1] === '/') { commentDepth -= 1; i += 2; }
+        else i += 1;
+      }
+      continue;
+    }
+    if (c === '"' && source.startsWith('"""', i)) {
+      const end = source.indexOf('"""', i + 3);
+      i = end < 0 ? source.length : end + 3;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      const quote = c;
+      i += 1;
+      while (i < source.length && source[i] !== quote) {
+        if (source[i] === '\\') i += 1;
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    if (c === '{') depth += 1;
+    else if (c === '}' && --depth === 0) return source.slice(bodyStart, i + 1);
+    i += 1;
   }
   return null;
+}
+
+function dispatchInternalBody(source) {
+  const start = source.indexOf('fun dispatchInternal(');
+  return start < 0 ? null : matchingBraceBody(source, start);
 }
 
 function collectHostMethods() {
@@ -41,6 +83,41 @@ function collectHostMethods() {
     for (const name of branch[1].matchAll(/"([A-Za-z][A-Za-z0-9_.]*)"/g)) methods.add(`host.${name[1]}`);
   }
   return { methods, error: null };
+}
+
+// 启用即生效（低危）方法显式清单：新增宿主方法必须先做能力分类——
+// 要么进 dispatcher 的 requiredCapability/RUNTIME_METHODS（高危/运行时门禁），
+// 要么加到这里并同步更新插件指南的能力表；否则本脚本失败，防止新方法默认无门禁上线。
+const ENABLE_EFFECTIVE_METHODS = new Set([
+  'fs.read', 'fs.write', 'fs.list', 'fs.delete', 'fs.stat', 'fs.mkdir', 'fs.rename',
+  'fs.copy', 'fs.append', 'fs.readBinary', 'fs.writeBinary',
+  'app.isForeground', 'app.info', 'notify', 'tip',
+  'overlay.create', 'overlay.update', 'overlay.close', 'overlay.postMessage',
+  'chat.listSessions', 'chat.createSession', 'chat.listMessages', 'chat.sendMessage',
+  'chat.setDraft', 'chat.stop', 'chat.openSession', 'chat.getSession',
+  'chat.renameSession', 'chat.pinSession', 'chat.deleteSession', 'chat.getRunState',
+  'chat.waitForRun', 'chat.listApprovals',
+  'providers.register', 'providers.unregister', 'providers.setBaseUrl',
+  'providers.listModels', 'providers.addModel', 'providers.deleteModel',
+  'providers.setModelContext', 'providers.setApiKey',
+  'clipboard.read', 'clipboard.write', 'share.text', 'ui.openUrl', 'log',
+  'secrets.get', 'secrets.set', 'secrets.delete', 'secrets.list',
+  'tools.list', 'permissions.request', 'permissions.cancel', 'tools.execute',
+  'tools.pending', 'http.request', 'ports.forward', 'ports.close', 'ports.list',
+  'workspaces.upsert', 'workspaces.remove', 'workspaces.set'
+]);
+
+function collectClassifiedMethods() {
+  const source = readFileSync(join(root, HOST_KT), 'utf8');
+  const classified = new Set(ENABLE_EFFECTIVE_METHODS);
+  // requiredCapability 的前缀门禁与显式集合
+  const prefixes = [...source.matchAll(/name\.startsWith\("([A-Za-z]+\.)"\)/g)].map((m) => m[1]);
+  const runtimeBlock = source.match(/RUNTIME_METHODS = setOf\(([\s\S]*?)\)/);
+  const runtime = runtimeBlock ? [...runtimeBlock[1].matchAll(/"([A-Za-z][A-Za-z0-9_.]*)"/g)].map((m) => m[1]) : [];
+  const resolveBlock = source.match(/name in setOf\(\s*"chat\.resolveToolApproval"[\s\S]*?\) -> PluginCapability\.HOOK_TRANSFORM/);
+  const gated = resolveBlock ? [...resolveBlock[0].matchAll(/"([A-Za-z][A-Za-z0-9_.]*)"/g)].map((m) => m[1]) : [];
+  if (source.includes('name == "mcp.status"')) gated.push('mcp.status');
+  return { classified, prefixes, runtime: new Set(runtime), gated: new Set(gated) };
 }
 
 function collectDeclaredMethods() {
@@ -66,6 +143,19 @@ function main() {
   }
   if (missingInHost.length > 0) {
     problems.push(`SDK 声明但宿主没有对应分支：\n${missingInHost.map((m) => `  - ${m}`).join('\n')}`);
+  }
+  const { classified, prefixes, runtime, gated } = collectClassifiedMethods();
+  const unclassified = [...hostMethods]
+    .map((m) => m.replace(/^host\./, ''))
+    .filter((name) => name !== 'log.write' && !classified.has(name) && !runtime.has(name)
+      && !gated.has(name) && !prefixes.some((prefix) => name.startsWith(prefix)))
+    .sort();
+  if (unclassified.length > 0) {
+    problems.push(`宿主方法未做能力分类（新方法默认无门禁）：\n${unclassified.map((m) => `  - ${m}`).join('\n')}\n请进 requiredCapability/RUNTIME_METHODS，或加入 ENABLE_EFFECTIVE_METHODS 并同步插件指南能力表`);
+  }
+  const staleAllowlist = [...classified].filter((name) => !hostMethods.has(`host.${name}`)).sort();
+  if (staleAllowlist.length > 0) {
+    problems.push(`ENABLE_EFFECTIVE_METHODS 有已不存在的方法：${staleAllowlist.join(', ')}`);
   }
   if (problems.length > 0) {
     console.error(`插件 host 方法表不一致（${relative(root, join(root, SDK_DTS))}）：\n`);

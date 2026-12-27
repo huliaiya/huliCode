@@ -578,6 +578,28 @@ class HuliGatewayClientTest {
         assertEquals("a", confirmed.completedResult?.account?.id)
     }
 
+    @Test
+    fun transientNetworkError_connectionResetIsRetryable() {
+        assertEquals(
+            true,
+            HuliGatewayClient.isTransientNetworkError(
+                java.net.SocketException("Connection reset")
+            )
+        )
+        assertEquals(
+            true,
+            HuliGatewayClient.isTransientNetworkError(
+                java.io.IOException("stream was reset: INTERNAL_ERROR")
+            )
+        )
+        assertEquals(
+            false,
+            HuliGatewayClient.isTransientNetworkError(
+                com.hulicode.core.net.LocalPolicyException("blocked")
+            )
+        )
+    }
+
     private fun provider(id: String, baseUrl: String): AIProviderConfig = AIProviderConfig(
         id = id,
         name = "provider-$id",

@@ -1,5 +1,7 @@
 # 插件三轴解耦架构与传输/清理设计
 
+> **状态：已实施（历史设计文档，2026-12-27 标注）。** 三轴（executionBackends / workflows / sessions）已落地，下文「现状问题」中列出的待移除文件（如 PluginRemoteRunManager、ExecutionModeRepository）已不存在，文中以将来时描述的改造不要再当作待办。保留本文仅作设计背景与决策记录；现行插件能力与授权边界以文档站插件指南为准。
+
 > 本文档定义 HuliCode 插件系统的下一代扩展架构：将 **执行后端（Execution Backend）**、**Agent 工作流（Agent Workflow）** 与 **会话源（Session Source）** 彻底拆分为三条正交能力轴，支持任意组合，并配套 **工作区双模式发现** 与 **二进制高速传输通道**，同时明确需要移除的旧版耦合 API。
 
 ---

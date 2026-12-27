@@ -4,30 +4,38 @@ import { computed, ref } from 'vue'
 const props = defineProps<{ bvid: string }>()
 
 const loaded = ref(false)
+// 点击后才加载第三方播放器，避免打开页面即向 Bilibili 发请求（隐私页已披露）。
+const activated = ref(false)
 const src = computed(
-  () => `https://player.bilibili.com/player.html?bvid=${props.bvid}&autoplay=0&danmaku=0`
+  () => `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(props.bvid)}&autoplay=0&danmaku=0`
 )
 </script>
 
 <template>
   <div class="bili-embed">
     <iframe
+      v-if="activated"
       class="bili-embed__frame"
       :src="src"
       scrolling="no"
       frameborder="no"
       framespacing="0"
       allowfullscreen="true"
+      sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+      referrerpolicy="no-referrer"
+      loading="lazy"
+      title="Bilibili video player"
       @load="loaded = true"
     />
-    <div v-show="!loaded" class="bili-embed__skeleton">
+    <button v-if="!activated" type="button" class="bili-embed__skeleton bili-embed__activate" @click="activated = true">
       <span class="bili-embed__play">
         <svg viewBox="0 0 24 24" width="32" height="32" aria-hidden="true">
           <path d="M8 5v14l11-7z" fill="currentColor" />
         </svg>
       </span>
-      <span class="bili-embed__hint">视频加载中…</span>
-    </div>
+      <span class="bili-embed__hint">点击加载 Bilibili 播放器</span>
+    </button>
+    <div v-else v-show="!loaded" class="bili-embed__skeleton"><span class="bili-embed__hint">视频加载中…</span></div>
   </div>
 </template>
 
@@ -49,6 +57,7 @@ const src = computed(
   border: 0;
 }
 
+.bili-embed__activate { border: 0; cursor: pointer; width: 100%; height: 100%; font: inherit; }
 .bili-embed__skeleton {
   position: absolute;
   inset: 0;

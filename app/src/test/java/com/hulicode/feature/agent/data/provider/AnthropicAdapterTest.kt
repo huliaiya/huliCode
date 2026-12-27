@@ -29,7 +29,7 @@ class AnthropicAdapterTest {
 
         override suspend fun createMessage(
             url: String,
-            apiKey: String,
+            apiKey: String?,
             version: String,
             extraHeaders: Map<String, String>,
             request: AnthropicMessageRequest
@@ -40,7 +40,7 @@ class AnthropicAdapterTest {
 
         override fun streamMessage(
             url: String,
-            apiKey: String,
+            apiKey: String?,
             version: String,
             extraHeaders: Map<String, String>,
             request: AnthropicMessageRequest,
@@ -294,7 +294,8 @@ class AnthropicAdapterTest {
                 AgentMessage.AssistantMessage(
                     content = "调用工具",
                     toolCalls = listOf(ToolCall(id = "c1", name = "readFile", arguments = arguments))
-                )
+                ),
+                AgentMessage.ToolResultMessage(id = "c1", toolName = "readFile", result = "ok")
             )
         )
 

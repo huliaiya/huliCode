@@ -7,9 +7,14 @@ workers_dev = true
 # 密钥清单：
 #   UPSTREAM_API_KEY       上游 API 密钥（必填）
 #   MAIL_API_KEY           邮件服务密钥（邮箱登录必填）
-#   EMAIL_CODE_PEPPER      验证码哈希 pepper（部署前必须设置一段随机长串；
-#                          更换后已发出的验证码失效，用户重新获取即可；
-#                          同时用作绑定审计邮箱哈希 pepper，/health 会标示）
+#   EMAIL_CODE_PEPPER      验证码哈希 pepper（必填：未设置时业务接口
+#                          503 gateway_not_ready，不只 /health 标示；
+#                          轮换时把旧值放 EMAIL_CODE_PEPPER_PREVIOUS
+#                          保留至少 2 天，已发验证码与释放邮箱墓碑
+#                          按新旧两代 pepper 都能校验/消费）
+#   EMAIL_CODE_PEPPER_PREVIOUS  上一代 pepper（轮换过渡期，见上）
+#   AUDIT_HASH_PEPPER[_PREVIOUS] 审计/限流键哈希 pepper（可选，缺省
+#                          用 EMAIL_CODE_PEPPER）
 #   TURNSTILE_SECRET_KEY   Turnstile secret（可选；配置后发码/GitHub 登录必须带
 #                          turnstile_token，App 支持传 token 前不要配置，见 README）
 #   GITHUB_OAUTH_CLIENT_SECRET  GitHub OAuth client secret（可选；与下方
@@ -22,12 +27,13 @@ MAIL_API_URL = "https://api.resend.com/emails"
 # 发件人可自定义二级域名，如 "huli <noreply@mail.huliaiya.icu>"；
 # 但该二级域名必须先在 Resend 单独添加并验证通过（根域名验证不覆盖二级域名），步骤见 README。
 MAIL_FROM = "hulicode@hello.huliaiya.icu"
-# 模型白名单（逗号分隔显式 id；"*" = 上游 /models 全部模型通配；
-# "前缀*" 如 gpt-* = 上游该前缀全部；可混合）。通配以上游清单为准
-# 过滤 /v1/models 与对话模型，拉不到上游清单时 503 fail-closed。
-# /health configured.allowed_models_mode 标示 explicit/wildcard/prefix/upstream。
-# 当前 "*" 即开放上游全部模型（公益站现状）；要收紧改显式清单只开放便宜模型。
-ALLOWED_MODELS = "*"
+# 模型白名单：必须是逗号分隔的显式模型 id 清单（只开放便宜模型）。
+# "*" / "前缀*" 通配会开放上游全部/整族模型，token 上限不是金额
+# 上限，高价模型可烧成本——通配或留空时 /v1 接口 503
+# allowed_models_not_explicit、/health ok=false（/auth 不受影响）。
+# 合并/部署前先按上游 /models 与单价填显式清单（示例格式：
+# "model-a,model-b"），不要留空或通配上线。
+ALLOWED_MODELS = "bu-deepseek-v4.1-flash,huli-flash,bai-deepseek-v4.1-flash-1214,bai-hy4,tok-deepseek/deepseek-v4.1-flash-1214-free,bai-hy4-free,huli-free"
 # 每账号每日对话请求上限（北京时间自然日）。
 DAILY_REQUEST_LIMIT = "500"
 # 每账号每日 token 上限（预扣/按实际 usage 结算；上游失败退还）。
@@ -50,25 +56,37 @@ GLOBAL_DAILY_REQUEST_LIMIT = "10000"
 GLOBAL_DAILY_TOKEN_LIMIT = "100000000"
 # 全站每日新建账号上限 / 每日验证码发送上限。
 GLOBAL_REGISTRATION_DAILY_LIMIT = "200"
+GLOBAL_REGISTRATION_HOURLY_LIMIT = "100"
 EMAIL_CODE_GLOBAL_DAILY_LIMIT = "1000"
+EMAIL_CODE_GLOBAL_HOURLY_LIMIT = "300"
 # 并发上限：单账号 / 全站同时进行的对话数。
 MAX_CONCURRENT_PER_ACCOUNT = "3"
 MAX_CONCURRENT_GLOBAL = "50"
 # 一次性邮箱域名追加黑名单（逗号分隔，内置常见域名之外再加）。
 DISPOSABLE_EMAIL_DOMAINS = ""
-# Turnstile 期望 hostname/action 清单（逗号分隔，可选）：启用
-# TURNSTILE_SECRET_KEY 时应同时填写 App widget 的 hostname/action，
-# siteverify 返回值必须命中；留空则不校验这两项。App 未支持传 token 前
+# Turnstile 期望 hostname/action 清单（逗号分隔）：配置
+# TURNSTILE_SECRET_KEY 时必须同时填写 App widget 的 hostname/action，
+# siteverify 返回值必须命中；配了 secret 但清单为空时发码/GitHub
+# 登录 503 turnstile_misconfigured fail-closed。App 未支持传 token 前
 # 不要配置 TURNSTILE_SECRET_KEY（见 README）。
 TURNSTILE_EXPECTED_HOSTNAMES = ""
 TURNSTILE_EXPECTED_ACTIONS = ""
-# GitHub 令牌允许 scope 清单（逗号分隔，可选，如 "read:user,user:email"）：
-# 配置后 classic PAT/OAuth token 的 X-OAuth-Scopes 必须为清单子集；
-# GitHub App/fine-grained token 该头为空不拦截。留空不校验。
-GITHUB_TOKEN_ALLOWED_SCOPES = ""
-# GitHub OAuth client id（可选）：与 secret GITHUB_OAUTH_CLIENT_SECRET
-# 同时配置后，校验 GitHub 令牌确由本应用签发（audience）。
-GITHUB_OAUTH_CLIENT_ID = ""
+# GitHub 令牌允许 scope 清单（逗号分隔）：classic PAT/OAuth token 的
+# X-OAuth-Scopes 必须为清单子集；GitHub App token 该头为空不拦截。
+# 留空时代码默认同样只允许 read:user,user:email。
+GITHUB_TOKEN_ALLOWED_SCOPES = "read:user,user:email"
+# GitHub App hulicode-app 的 client id（公开标识，与 App 内置一致）：
+# 与 secret GITHUB_OAUTH_CLIENT_SECRET（wrangler secret put 设置，
+# 值取 GitHub App 设置页的 client secret）同时配置后，校验 GitHub
+# 令牌确由本应用签发（audience），防其他应用的同用户令牌登录。
+GITHUB_OAUTH_CLIENT_ID = "Iv23lirqBv55N7kHJNZR"
+# audience 强制开关：先配 secret 灰度验证 check-a-token 与 GitHub App
+# token 兼容（自己登录一次确认不误杀），再改 "true"；为 true 且
+# secret 未配置时 GitHub 登录 503 fail-closed。
+REQUIRE_GITHUB_AUDIENCE = "false"
+# 绑定确认二次证明开关：App 确认请求支持带 github_token/code 后再
+# 改 "true"；为 true 时确认合并前必须重新证明目标身份。
+REQUIRE_BIND_CONFIRM_REPROOF = "false"
 
 [[d1_databases]]
 binding = "DB"

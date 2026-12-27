@@ -38,7 +38,7 @@ class GeminiAdapterTest {
 
         override suspend fun generateContent(
             url: String,
-            apiKey: String,
+            apiKey: String?,
             extraHeaders: Map<String, String>,
             request: Any
         ): JsonObject {
@@ -49,7 +49,7 @@ class GeminiAdapterTest {
 
         override fun streamGenerateContent(
             url: String,
-            apiKey: String,
+            apiKey: String?,
             extraHeaders: Map<String, String>,
             request: Any,
             httpContext: AgentHttpRequestContext?
@@ -74,7 +74,7 @@ class GeminiAdapterTest {
 
         override suspend fun createInteraction(
             url: String,
-            apiKey: String,
+            apiKey: String?,
             extraHeaders: Map<String, String>,
             request: Any
         ): JsonObject {
@@ -85,7 +85,7 @@ class GeminiAdapterTest {
 
         override fun streamInteraction(
             url: String,
-            apiKey: String,
+            apiKey: String?,
             extraHeaders: Map<String, String>,
             request: Any,
             httpContext: AgentHttpRequestContext?

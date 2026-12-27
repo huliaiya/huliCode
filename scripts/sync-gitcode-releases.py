@@ -28,6 +28,7 @@
     且 GitCode 未公布附件配额限制，故本脚本不做自动清理
 """
 
+import hashlib
 import json
 import os
 import re
@@ -40,6 +41,22 @@ import urllib.parse
 import urllib.request
 
 UA = "hulicode-gitcode-sync"
+MAX_JSON_BYTES = 32 * 1024 * 1024
+ASSET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.apk$")
+DOWNLOAD_HOSTS = {"github.com"}
+
+
+class _StripAuthRedirect(urllib.request.HTTPRedirectHandler):
+    """跨主机重定向时剥离 Authorization，避免令牌随 302 泄漏到第三方主机。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urllib.parse.urlparse(newurl).netloc != urllib.parse.urlparse(req.full_url).netloc:
+            new.remove_header("Authorization")
+        return new
+
+
+_OPENER = urllib.request.build_opener(_StripAuthRedirect)
 
 GH_REPO = os.environ.get("GH_REPO", "huliaiya/huliCode")
 GITCODE_OWNER = os.environ.get("GITCODE_OWNER") or GH_REPO.split("/")[0]
@@ -79,8 +96,11 @@ def http_json(url: str, payload: dict | None = None, method: str | None = None,
             headers={**hdrs, "Content-Type": "application/json"},
             method=method or "POST",
         )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        body = resp.read().decode()
+    with _OPENER.open(req, timeout=timeout) as resp:
+        raw = resp.read(MAX_JSON_BYTES + 1)
+        if len(raw) > MAX_JSON_BYTES:
+            raise ValueError(f"响应超过 {MAX_JSON_BYTES} 字节上限: {url}")
+        body = raw.decode()
         if not body:  # 部分接口（如 DELETE）成功时返回空响应体
             return None
         return json.loads(body)
@@ -105,15 +125,43 @@ def gh_get(path: str):
     return http_json(f"{GH_API}{path}")
 
 
-def download(url: str, dest: str) -> bool:
+def download(url: str, dest: str, expected_size: int, digest: str | None = None) -> bool:
+    """限长下载并核对大小与 GitHub 资产 digest（sha256:...，有则必核）。"""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname not in DOWNLOAD_HOSTS:
+        print(f"    拒绝下载非 GitHub https 地址: {url}")
+        return False
+    expected_hash = None
+    if digest:
+        if not digest.startswith("sha256:") or not re.fullmatch(r"[0-9a-f]{64}", digest[7:]):
+            print(f"    资产 digest 格式异常，拒绝下载: {digest}")
+            return False
+        expected_hash = digest[7:]
     for attempt in range(3):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=300) as resp, open(dest, "wb") as f:
-                shutil.copyfileobj(resp, f)
+            hasher = hashlib.sha256()
+            written = 0
+            with _OPENER.open(req, timeout=300) as resp, open(dest, "wb") as f:
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > expected_size or written > MAX_ATTACH:
+                        raise ValueError(f"下载超过预期大小 {expected_size} 字节")
+                    hasher.update(chunk)
+                    f.write(chunk)
+            if written != expected_size:
+                raise ValueError(f"下载大小 {written} 与资产 size {expected_size} 不一致")
+            if expected_hash and hasher.hexdigest() != expected_hash:
+                raise ValueError("下载内容 SHA-256 与 GitHub 资产 digest 不一致")
             return True
         except Exception as e:
             print(f"    下载失败（第 {attempt + 1} 次）：{e}")
+            if os.path.exists(dest):
+                if os.path.exists(dest):
+                    os.remove(dest)
             time.sleep(2 * (attempt + 1))
     return False
 
@@ -132,12 +180,16 @@ def upload(release_tag: str, path: str) -> bool:
                 time.sleep(2 * (attempt + 1))
                 continue
             url = up["url"]
+            if urllib.parse.urlparse(url).scheme != "https":
+                print(f"    拒绝向非 https 预签名地址上传: {url}")
+                return False
             headers = {k: str(v) for k, v in (up.get("headers") or {}).items()}
+            headers.setdefault("Content-Length", str(os.path.getsize(path)))
             with open(path, "rb") as f:
-                data = f.read()
-            req = urllib.request.Request(url, data=data, method="PUT", headers=headers)
-            with urllib.request.urlopen(req, timeout=1800) as resp:
-                resp.read()
+                # 文件对象流式发送，不把整包读入内存
+                req = urllib.request.Request(url, data=f, method="PUT", headers=headers)
+                with _OPENER.open(req, timeout=1800) as resp:
+                    resp.read(1024 * 1024)
             return True
         except Exception as e:
             print(f"    上传失败（第 {attempt + 1} 次）：{e}")
@@ -218,14 +270,14 @@ def main() -> int:
         for rel in sorted(gh_releases, key=lambda r: r["created_at"]):
             tag = rel["tag_name"]
             existing = gc_releases.get(tag)
-            attach_names = set()
+            attach_by_name = {}
             if existing is not None:
                 # GitCode 列表接口直接带 assets（含平台自动生成的源码包，忽略）
-                attach_names = {
-                    a.get("name") for a in existing.get("assets", [])
+                attach_by_name = {
+                    a.get("name"): a for a in existing.get("assets", [])
                     if a.get("name", "").endswith(".apk")
                 }
-                print(f"[跳过创建] {tag}（已存在，APK 附件 {len(attach_names)} 个）")
+                print(f"[跳过创建] {tag}（已存在，APK 附件 {len(attach_by_name)} 个）")
             else:
                 print(f"[创建] {tag} ...")
                 try:
@@ -236,7 +288,7 @@ def main() -> int:
                         "target_commitish": "main",
                     })
                     if isinstance(created, dict) and created.get("tag_name"):
-                        attach_names = set()
+                        attach_by_name = {}
                     else:
                         raise RuntimeError(f"创建返回异常: {created}")
                 except Exception as e:
@@ -247,17 +299,27 @@ def main() -> int:
             for asset in rel.get("assets", []):
                 name = asset["name"]
                 size = asset["size"]
+                if not ASSET_NAME_RE.match(name) or name != os.path.basename(name):
+                    print(f"  [拒绝] 资产名不合法: {name!r}")
+                    failed += 1
+                    continue
                 if size > MAX_ATTACH:
                     print(f"  [跳过] {name}（{size / 1048576:.1f}MB 超过 {MAX_ATTACH // 1048576}MB 上限）")
                     skipped += 1
                     continue
-                if name in attach_names:
-                    print(f"  [已存在] {name}")
-                    skipped += 1
+                if name in attach_by_name:
+                    existing_size = attach_by_name[name].get("size")
+                    if existing_size is not None and existing_size != size:
+                        # 同名但大小不一致 = GitCode 上是损坏/截断包，不能报成功跳过
+                        print(f"  [不一致] {name} GitCode 上 {existing_size} 字节，GitHub {size} 字节，需人工删除后重跑")
+                        failed += 1
+                    else:
+                        print(f"  [已存在] {name}")
+                        skipped += 1
                     continue
                 dest = os.path.join(tmpdir, name)
                 print(f"  下载 {name}（{size / 1048576:.1f}MB）...")
-                if not download(asset["browser_download_url"], dest):
+                if not download(asset["browser_download_url"], dest, size, asset.get("digest")):
                     print(f"  [失败] {name} 下载失败")
                     failed += 1
                     continue
@@ -267,7 +329,8 @@ def main() -> int:
                 else:
                     print(f"  [失败] {name} 上传失败")
                     failed += 1
-                os.remove(dest)
+                if os.path.exists(dest):
+                    os.remove(dest)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

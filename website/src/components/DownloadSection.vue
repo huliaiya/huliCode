@@ -39,7 +39,7 @@
               <span>{{ copy.site.download.github }}</span>
             </a>
             <a
-              href="https://huliaiya.github.io/huliCode/guide/changelog"
+              :href="`${docsBase}/guide/changelog`"
               target="_blank"
               rel="noopener noreferrer"
               class="quick-start__download-secondary"
@@ -58,7 +58,7 @@
 import { computed } from "vue";
 import { useLocale } from "../composables/useLocale.js";
 
-const { copy } = useLocale();
+const { copy, docsBase } = useLocale();
 
 const steps = computed(() => [
   { id: "install", num: "01" },

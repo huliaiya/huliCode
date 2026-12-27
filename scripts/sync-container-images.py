@@ -14,10 +14,13 @@ App 拉不到时回退内置 assets，所以本脚本失败只会让列表停在
   - Debian 版本：<base>/job/tianon/job/debuerreotype/job/<abi>/.../<suite>/rootfs.debian_version；
     校验和由 CI 下载双架构 rootfs.tar.xz 流式计算（上游不提供 .sha256）
 
-失败处理：任一分支抓取失败即以非零退出（仍写文件便于排查），工作流据此跳过发布——
+失败处理：任一分支抓取失败即以非零退出且不写文件，工作流据此跳过发布——
 宁可让列表停在上一版，也不发布一个悄悄少了分支的残缺目录。临时抖动第二天自动恢复。
 
-`--self-test` 用内置样本离线校验解析器，供 ci.yml 在每次 PR 上跑，避免上游改版式后才发现。
+`--self-test` 用内置样本离线校验解析器，提交前本地（或未来的 PR CI）跑，避免上游改版式后才发现。
+注意：Alpine/Ubuntu 校验和与文件同源且未验上游签名（.asc/SHA256SUMS.gpg），完整性上限即镜像本身；
+Debian 校验和钉扎同步时下载的滚动构建，上游随后滚动会使校验持续失败至下轮同步（脚本会在算完
+校验和后复查版本文件，版本已变则放弃本轮发布，缩小 TOCTOU 窗口但不能消除）。
 """
 
 import argparse
@@ -35,6 +38,10 @@ TARGET_PATH = os.path.join(REPO_ROOT, "data", "container-images.json")
 
 UA = "hulicode-container-images-sync"
 TIMEOUT = 30
+MAX_TEXT_BYTES = 4 * 1024 * 1024
+MAX_ROOTFS_BYTES = 512 * 1024 * 1024
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+CODENAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 
 EOL_API = {
     "alpine": "https://endoflife.date/api/alpine-linux.json",
@@ -66,7 +73,10 @@ VERSION_RE = re.compile(r"^\d+(\.\d+)*$")
 def http_get_text(url: str) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        return resp.read().decode("utf-8", "replace")
+        raw = resp.read(MAX_TEXT_BYTES + 1)
+    if len(raw) > MAX_TEXT_BYTES:
+        raise ValueError(f"响应超过 {MAX_TEXT_BYTES} 字节上限: {url}")
+    return raw.decode("utf-8", "replace")
 
 
 def http_sha256(url: str) -> str:
@@ -74,11 +84,15 @@ def http_sha256(url: str) -> str:
     由 CI 下载双架构 rootfs 计算后钉扎进目录，App 侧强制校验）。"""
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     digest = hashlib.sha256()
+    total = 0
     with urllib.request.urlopen(req, timeout=TIMEOUT * 10) as resp:
         while True:
             chunk = resp.read(1024 * 1024)
             if not chunk:
                 break
+            total += len(chunk)
+            if total > MAX_ROOTFS_BYTES:
+                raise ValueError(f"rootfs 超过 {MAX_ROOTFS_BYTES} 字节上限: {url}")
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -114,7 +128,11 @@ def parse_sha256sums(text: str) -> dict:
         name = parts[1].strip().lstrip("*")
         matched = UBUNTU_FILE_RE.match(name)
         if matched and SHA256_RE.match(digest):
-            out[(matched.group(1), matched.group(2))] = digest
+            key = (matched.group(1), matched.group(2))
+            if key in out and out[key] != digest:
+                # 同名条目校验和冲突（疑似 SHA256SUMS 被追加伪造行）：拒绝整份文件
+                raise ValueError(f"SHA256SUMS 中 {name} 出现冲突的校验和")
+            out[key] = digest
     return out
 
 
@@ -144,6 +162,21 @@ def select_cycles(rows: list, distro: str, today: date):
     return picked[: KEEP_CYCLES[distro]]
 
 
+def _date_field(value, distro: str, field: str) -> str:
+    """eol/support 等日期字段只接受 YYYY-MM-DD 或空，异常格式直接失败不写入目录。"""
+    if value in (None, "", False):
+        return ""
+    if not isinstance(value, str) or not DATE_RE.match(value):
+        raise ValueError(f"{distro} 的 {field} 字段格式异常: {value!r}")
+    return value
+
+
+def _version_field(value, distro: str) -> str:
+    if not isinstance(value, str) or not VERSION_RE.match(value):
+        raise ValueError(f"{distro} 的版本号格式异常: {value!r}")
+    return value
+
+
 # ------------------------------------------------------------------------- 各发行版
 
 
@@ -152,7 +185,7 @@ def build_alpine(base: str, cycles: list, prev_by_id: dict) -> list:
     for row in cycles:
         cycle = row["cycle"]
         branch = "v" + cycle
-        version = row["latest"]
+        version = _version_field(row.get("latest"), "alpine")
         sha_by_abi, sizes = {}, []
         for abi, arch in ABI_NAMES["alpine"].items():
             url = f"{base}/alpine/{branch}/releases/{arch}/alpine-minirootfs-{version}-{arch}.tar.gz"
@@ -167,7 +200,7 @@ def build_alpine(base: str, cycles: list, prev_by_id: dict) -> list:
                 cycle=cycle,
                 version=version,
                 # Alpine 只有单一 EOL，没有「常规支持 → 延长支持」两段，故 support_ends 留空
-                eol=row.get("eol") or "",
+                eol=_date_field(row.get("eol"), "alpine", "eol"),
                 size=max(sizes),
                 path=f"alpine/{branch}/releases/{{abi}}/alpine-minirootfs-{version}-{{abi}}.tar.gz",
                 sha_by_abi=sha_by_abi,
@@ -198,7 +231,9 @@ def build_ubuntu(base: str, cycles: list, prev_by_id: dict) -> list:
             # 镜像正在滚动发布时会短暂出现各架构补丁号不一致，此时不发布，等明天
             raise ValueError(f"Ubuntu {cycle} 各架构最新补丁不一致：{per_abi}")
         version = next(iter(per_abi.values()))
-        codename = (row.get("codename") or "").split()[0] if row.get("codename") else ""
+        codename = (row.get("codename") or "").split()[0].lower() if row.get("codename") else ""
+        if codename and not CODENAME_RE.match(codename):
+            raise ValueError(f"Ubuntu codename 格式异常: {codename!r}")
         suffix = f" LTS ({codename})" if codename else " LTS"
         entries.append(
             _entry(
@@ -208,8 +243,8 @@ def build_ubuntu(base: str, cycles: list, prev_by_id: dict) -> list:
                 # Ubuntu 的字段口径与其他两家不同：常规（标准）支持结束在 `eol`，
                 # 之后的 ESM 结束在 `extendedSupport`。故这里把 eol 映射到 ESM 结束，
                 # support_ends 映射到标准支持结束——App 侧两级判定才能统一。
-                eol=row.get("extendedSupport") or row.get("eol") or "",
-                support_ends=row.get("eol") or "",
+                eol=_date_field(row.get("extendedSupport") or row.get("eol"), "ubuntu", "eol"),
+                support_ends=_date_field(row.get("eol"), "ubuntu", "support_ends"),
                 support_extension="ESM",
                 size=max(sizes),
                 path=f"ubuntu-base/releases/{cycle}/release/ubuntu-base-{version}-base-{{abi}}.tar.gz",
@@ -226,6 +261,8 @@ def build_debian(base: str, cycles: list, prev_by_id: dict) -> list:
     for row in cycles:
         cycle = row["cycle"]
         suite = (row.get("codename") or "").lower()
+        if suite and not CODENAME_RE.match(suite):
+            raise ValueError(f"Debian codename 格式异常: {suite!r}")
         if not suite:
             raise ValueError(f"Debian {cycle} 缺少 codename，无法拼镜像路径")
         patches, sizes, sha_by_abi = {}, [], {}
@@ -239,6 +276,10 @@ def build_debian(base: str, cycles: list, prev_by_id: dict) -> list:
             # 双架构 sha 钉扎：滚动 artifact 内容变化时目录同步更新，
             # App 拒绝无校验的远程 Debian 条目。
             sha_by_abi[abi] = http_sha256(artifact + "/rootfs.tar.xz")
+            # 复查版本：下载校验和期间上游若已滚动，钉扎的 sha 与版本对不上，放弃本轮
+            patch_after = http_get_text(artifact + "/rootfs.debian_version").strip()
+            if patch_after != patch:
+                raise ValueError(f"Debian {suite} {abi_dir} 下载期间上游滚动 {patch} -> {patch_after}，等下轮同步")
         if len(set(patches.values())) != 1:
             raise ValueError(f"Debian {suite} 各架构补丁不一致：{patches}")
         version = next(iter(patches.values()))
@@ -249,8 +290,8 @@ def build_debian(base: str, cycles: list, prev_by_id: dict) -> list:
                 cycle=cycle,
                 version=version,
                 # Debian 的 `support` 是常规支持结束（之后移交 LTS 团队），`eol` 是含 LTS 的完全结束
-                eol=row.get("eol") or "",
-                support_ends=row.get("support") or "",
+                eol=_date_field(row.get("eol"), "debian", "eol"),
+                support_ends=_date_field(row.get("support"), "debian", "support_ends"),
                 support_extension="LTS",
                 size=max(sizes),
                 path=f"{artifact_path}/rootfs.tar.xz",
@@ -375,7 +416,12 @@ def self_test() -> int:
         )
     )
     check("parse_sha256sums 只收 arm64/amd64", sorted(sums), [("24.04.4", "arm64"), ("24.04.5", "amd64"), ("24.04.5", "arm64")])
-    check("parse_sha256sums 后出现的同名条目覆盖前者", sums[("24.04.5", "arm64")], "b" * 64)
+    check("parse_sha256sums 同名同校验和可重复", sums[("24.04.5", "arm64")], "b" * 64)
+    try:
+        parse_sha256sums(f"{'a' * 64} *ubuntu-base-24.04.5-base-arm64.tar.gz\n{'b' * 64} *ubuntu-base-24.04.5-base-arm64.tar.gz")
+        check("parse_sha256sums 冲突校验和应拒绝", "未抛错", "ValueError")
+    except ValueError:
+        pass
     check("version_key 补丁号按数字比", version_key("24.04.10") > version_key("24.04.9"), True)
 
     today = date(2026, 10, 12)

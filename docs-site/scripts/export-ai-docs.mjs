@@ -102,7 +102,7 @@ mkdirSync(mdOutDir, { recursive: true })
 
 // 首页单列「入口」，guide/advanced 各自成节。
 const sections = [
-  { name: '入口', rels: ['index.md'] },
+  { name: '入口', rels: rels.filter((r) => !r.includes('/')) },
   { name: '使用手册（guide）', rels: rels.filter((r) => r.startsWith('guide/')) },
   { name: '进阶教程（advanced）', rels: rels.filter((r) => r.startsWith('advanced/')) },
   { name: 'English', rels: rels.filter((r) => r.startsWith('en/')) }
@@ -139,7 +139,7 @@ for (const section of sections) {
   lines.push('')
 }
 writeFileSync(join(distDir, 'llms.txt'), lines.join('\n'))
-console.log(`export-ai-docs: ${rels.length} markdown 镜像到 ${mdOutDir}，llms.txt 已生成`)
+console.log(`export-ai-docs: ${metaByRel.size} markdown 镜像到 ${mdOutDir}，llms.txt 已生成`)
 
 // 语言切换器会为每个中文页生成对应英文链接；英文页尚未翻译时会指向不存在页面。
 // 构建后扫描产物，把这类死链改回对应中文页（不伪造未翻译内容）。

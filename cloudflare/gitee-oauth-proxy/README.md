@@ -10,6 +10,11 @@ Worker 不记录任何 code/token 日志。
 
 - `POST /gitee/token`，JSON：`{"code": "...", "redirect_uri": "http://127.0.0.1:53682/oauth/gitee/callback"}`
 - `POST /gitee/refresh`，JSON：`{"refresh_token": "..."}`
+- `GET /health`：`{ok, rate_backend, d1_required, turnstile}`，部署后核验 D1 绑定是否生效（`rate_backend` 应为 `d1`）
+
+**设计残留（明示）**：这是无鉴权口，任何人拿到被盗的 code/refresh token 都可经此代换成
+access token——代换口本身即独立凭证通道，无法区分 App 与攻击者。防线只有 code 一次性+
+短时效、refresh token 保密、多维限流与面板 WAF。
 
 只接受无 `Origin` 的原生请求（浏览器跨站拒绝 403 `origin_not_allowed`），回调地址固定校验，
 请求体按实际字节数限长 4KB（413 `body_too_large`）。Gitee 返回的 JSON 原样透传状态码与正文；
@@ -24,7 +29,7 @@ Worker 不记录任何 code/token 日志。
 | --- | --- | --- |
 | 同 IP | 10 | `RATE_LIMIT_IP_PER_MINUTE` |
 | 同一 code / refresh token（只存哈希） | 5 | `RATE_LIMIT_TOKEN_PER_MINUTE` |
-| 全局 | 600 | `RATE_LIMIT_GLOBAL_PER_MINUTE` |
+| 全局（token/refresh 分池） | 每池 300/分钟 + 5000/小时 | `RATE_LIMIT_GLOBAL_PER_MINUTE` / `RATE_LIMIT_GLOBAL_PER_HOUR` |
 
 存储按优先级自动选择：
 
@@ -33,11 +38,18 @@ Worker 不记录任何 code/token 日志。
 3. **内存兜底**：都没绑定时单 isolate 计数，多 isolate 下实际限额会成倍放大，只作最后防线。
 
 限流存储故障时 fail-closed 返回 503 `rate_limit_unavailable`，不无限制放行。
+可选 Turnstile：配置 `TURNSTILE_SECRET_KEY`（secret）后请求必须带 `turnstile_token`
+且 `TURNSTILE_EXPECTED_HOSTNAMES`/`TURNSTILE_EXPECTED_ACTIONS` 必须同时填写，
+否则 503；当前 App 未传 token，保持未配置。可选 `RATE_LIMIT_PEPPER`（secret）
+混入限流键哈希。Worker 输出结构化日志（路径/状态/限流后端，不记 IP/code/token）。
 请求先校验格式/凭证/回调地址再扣限流，无效请求不烧全局/IP 配额；限流扣取顺序为 per-IP -> per-token -> 全局，全局额度最后扣，per-* 校验失败不烧全局额度，全局扣取失败退还已扣 per-* 额度；D1
 `rate_limits` 过期行机会式清理（超过 2 小时删除），上游响应体 64KB 有界读取。
 无论绑哪种存储，都建议再在 Cloudflare 面板给该 Worker 加一条 Rate Limiting / WAF 规则兜底。
-注意：`wrangler.toml` 里 D1 绑定默认注释，未绑时跑内存兜底多 isolate 放大限额，
-部署时务必绑 D1 并核验（仓库内无法验证线上实际绑定）。
+注意：`wrangler.toml` 里 D1 绑定默认注释，但 `REQUIRE_D1_RATE_LIMIT = "true"` 时
+未绑 D1 代换口直接 503 `rate_limit_backend_required` fail-closed（不退回内存限流
+放大限额）。合并/部署前必须先建 D1、把 `database_id` 写回 `wrangler.toml` 并取消
+绑定注释，部署后 `curl /health` 确认 `rate_backend: "d1"`。仓库部署会以
+`wrangler.toml` 为准覆盖面板绑定，所以 database_id 必须写回仓库、不能只在面板绑。
 
 启用 D1 限流：
 

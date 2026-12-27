@@ -41,7 +41,7 @@ export default {
       },
       modes: {
         title: "三种模式与检查点撤销",
-        desc: "提供 BUILD 正常开发、PLAN 只读规划（工具层拦截写操作）、AUTO 免授权全放行三种模式；Agent 改代码前自动记录文件快照，对话中可一键回滚代码、对话或两者。"
+        desc: "提供 BUILD 正常开发、PLAN 只读规划（工具层拦截写操作）、AUTO 最高权限（仅真正高危操作与设备/凭证类工具仍逐次确认）三种模式；Agent 改代码前自动记录文件快照，对话中可一键回滚代码、对话或两者。"
       },
       terminal: {
         title: "内置终端与 Linux 容器",
@@ -73,7 +73,7 @@ export default {
       },
       provider: {
         title: "配置 AI 供应商",
-        desc: "在「设置 → AI 供应商」选择内置预设或自定义端点，填入自己的 API Key 并启用模型。"
+        desc: "登录 Huli公益站账号（GitHub/邮箱，免填 Key，每日 500 次 / 500 万 token）；或在「设置 → AI 配置 → AI 供应商」选择内置预设或自定义端点，填入自己的 API Key 并启用模型。"
       },
       environment: {
         title: "选择环境，开始对话",

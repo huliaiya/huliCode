@@ -1,7 +1,6 @@
 import DefaultTheme from 'vitepress/theme'
 import './custom.css'
 import MarkdownActions from './components/MarkdownActions.vue'
-import TranslationBanner from './components/TranslationBanner.vue'
 import BilibiliEmbed from './components/BilibiliEmbed.vue'
 import Snowfall from './components/Snowfall.vue'
 import { h } from 'vue'
@@ -12,9 +11,8 @@ export default {
   extends: DefaultTheme,
   Layout() {
     return h(DefaultTheme.Layout, null, {
-      'home-hero-before': () => h(TranslationBanner),
       'aside-outline-before': () => h(MarkdownActions, { mode: 'aside' }),
-      'doc-before': () => [h(TranslationBanner), h(MarkdownActions, { mode: 'doc' })],
+      'doc-before': () => h(MarkdownActions, { mode: 'doc' }),
       'layout-bottom': () => h(Snowfall)
     })
   },

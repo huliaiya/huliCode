@@ -1,5 +1,5 @@
 // 构建前自动生成「只显示最新一个版本」的更新日志。
-// 拉取 GitHub 最新 Release（含 prerelease，按发布时间取最新）写入中英文 changelog 页；
+// 拉取 GitHub 最新 Release（含 prerelease，按版本号取最新）写入中英文 changelog 页；
 // 拉取失败/无网络时保留仓库内静态回退内容；静态版本比最新 Release 更新时（如新版构建中）也保留静态。
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -8,8 +8,19 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const zhPath = join(here, '..', 'docs', 'guide', 'changelog.md')
 const enPath = join(here, '..', 'docs', 'en', 'guide', 'changelog.md')
-const API = process.env.HULICODE_RELEASES_API
-  || 'https://api.github.com/repos/huliaiya/huliCode/releases?per_page=20'
+const DEFAULT_API = 'https://api.github.com/repos/huliaiya/huliCode/releases?per_page=20'
+// 环境变量只能指向本仓库的 GitHub Releases API，防止构建环境被改指向任意数据源注入更新日志
+const API = (() => {
+  const raw = process.env.HULICODE_RELEASES_API
+  if (!raw) return DEFAULT_API
+  try {
+    const u = new URL(raw)
+    if (u.protocol === 'https:' && u.hostname === 'api.github.com'
+      && u.pathname.startsWith('/repos/huliaiya/huliCode/releases')) return raw
+  } catch { /* fall through */ }
+  console.log('[changelog] ignoring non-allowlisted HULICODE_RELEASES_API')
+  return DEFAULT_API
+})()
 
 /**
  * SemVer 比较：主.次.修相同则正式版 > 预发布版（1.22.2 > 1.22.2-rc.999），
@@ -59,6 +70,37 @@ export function hasBothArchApks(release) {
     && names.some((n) => n.endsWith('-x86_64.apk'))
 }
 
+/** 净化 Release body：VitePress 允许 md 内 HTML/Vue，发布说明被注入不得在文档站执行脚本/改版面。 */
+export function sanitizeReleaseBody(body) {
+  return String(body || '')
+    .replace(/<(script|iframe|object|embed|form|style|link|meta|base)\b[\s\S]*?(?:<\/\1\s*>|\/>|>)/gi, '')
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1=$2#$2')
+    .replace(/\]\(\s*javascript:[^)]*\)/gi, '](#)')
+    .replace(/\{\{/g, '{\u200b{')
+    .replace(/<([A-Z][A-Za-z0-9]*)(\s|>)/g, '&lt;$1$2')
+}
+
+/** 按版本号（而非发布时间）选最新 Release：旧分支热修复后发不得顶掉新版日志。 */
+export function pickLatestRelease(releases) {
+  return (Array.isArray(releases) ? releases : [])
+    .filter((r) => r && !r.draft && r.published_at && r.tag_name)
+    .sort((a, b) => compareVersion(b.tag_name, a.tag_name)
+      || String(b.published_at).localeCompare(String(a.published_at)))[0] || null
+}
+
+function escapeMdText(text) {
+  return String(text).replace(/([\[\]])/g, '\\$1')
+}
+
+function isAllowedAssetUrl(url) {
+  try {
+    const u = new URL(url)
+    return u.protocol === 'https:' && u.hostname === 'github.com'
+      && u.pathname.startsWith('/huliaiya/huliCode/releases/download/')
+  } catch { return false }
+}
+
 /** 静态回退页里声明的最新版本（首个 ## 标题）。 */
 function staticVersion() {
   try {
@@ -75,7 +117,7 @@ function render(release, lang) {
   const apks = (release.assets || []).filter((a) => a.name.endsWith('.apk'))
     .sort((a, b) => a.name.localeCompare(b.name))
   // 去掉 GitHub 自动生成的 Full Changelog 对比行，避免页面出现旧版本号，只留最新版。
-  const body = (release.body || '')
+  const body = sanitizeReleaseBody(release.body || '')
     .split('\n')
     .filter((l) => !/^\*\*Full Changelog\*\*/.test(l.trim()))
     .join('\n')
@@ -117,10 +159,14 @@ function render(release, lang) {
   if (apks.length) {
     lines.push(`### ${t.download}`, '')
     for (const a of apks) {
+      if (!isAllowedAssetUrl(a.browser_download_url)) continue
       const mb = (a.size / 1048576).toFixed(1)
-      lines.push(`- [${a.name}](${a.browser_download_url})（${mb} MB）`)
+      lines.push(`- [${escapeMdText(a.name)}](${a.browser_download_url})（${mb} MB）`)
     }
     lines.push('')
+  }
+  if (lang === 'en' && /[\u4e00-\u9fff]/.test(body)) {
+    lines.push('> Release notes below are provided in Chinese in the original release.', '')
   }
   lines.push(body || t.noNotes, '')
   lines.push(`${t.history} [GitHub Releases](https://github.com/huliaiya/huliCode/releases)`, '')
@@ -144,9 +190,7 @@ async function main() {
     console.log(`[changelog] fetch failed (${e.message}), keeping static fallback`)
     return
   }
-  const latest = (Array.isArray(releases) ? releases : [])
-    .filter((r) => !r.draft && r.published_at)
-    .sort((a, b) => b.published_at.localeCompare(a.published_at))[0]
+  const latest = pickLatestRelease(releases)
   if (!latest) {
     console.log('[changelog] no release found, keeping static fallback')
     return

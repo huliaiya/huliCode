@@ -8,9 +8,12 @@ api.official.json 的结构：
 用法：python3 scripts/update-models-dev-assets.py
 """
 
+import ipaddress
 import json
 import os
+import re
 import sys
+import urllib.parse
 import urllib.request
 
 MODELS_DEV_URL = "https://models.dev/api.json"
@@ -18,6 +21,8 @@ ASSET_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "assets", "api.official.json")
 )
 UA = "hulicode-assets-updater"
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 
 # 官方 provider 的默认 Base URL（models.dev 的 api 字段缺失时回退）。
 DEFAULT_BASE_URL = {
@@ -65,22 +70,52 @@ def map_type(npm: str) -> str:
     return "OPENAI"
 
 
-def normalize_base_url(raw: str, pid: str) -> str:
-    """规整 Base URL：去末尾斜杠；OPENAI 兼容路径若带 /v1 则去掉，
-    因为 App 会自行拼接 v1/chat/completions，避免出现 /v1/v1/...。"""
-    if not raw:
-        return DEFAULT_BASE_URL.get(pid, "https://api.openai.com/")
-    url = raw.strip().rstrip("/")
-    if url.endswith("/v1"):
-        url = url[: -len("/v1")].rstrip("/")
+def validate_base_url(url: str, pid: str) -> str:
+    """baseUrl 强制 https + 公网主机名；http/内网/带凭据地址一律拒绝写入快照。"""
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not HOST_RE.match(host) or parsed.username or parsed.password:
+        raise ValueError(f"{pid} 的 baseUrl 不合法（须 https 公网主机）: {url!r}")
+    try:
+        ip = ipaddress.ip_address(host)
+        if not ip.is_global:
+            raise ValueError(f"{pid} 的 baseUrl 指向非公网 IP: {url!r}")
+    except ValueError as e:
+        if "非公网" in str(e):
+            raise
+        pass  # 主机名而非 IP，正常
+    if host in ("localhost",) or host.endswith((".local", ".internal", ".lan")):
+        raise ValueError(f"{pid} 的 baseUrl 指向内网主机: {url!r}")
     return url
 
 
-def build_provider_meta(pid: str, pv: dict) -> dict:
+def normalize_base_url(raw: str, pid: str, previous: str | None = None) -> str:
+    """规整 Base URL：去末尾斜杠；OPENAI 兼容路径若带 /v1 则去掉，
+    因为 App 会自行拼接 v1/chat/completions，避免出现 /v1/v1/...。
+
+    models.dev 的 api 缺失时绝不回退到 OpenAI 官方地址（会把该供应商的
+    Key 发往 OpenAI）：优先保留旧快照端点，其次已知官方默认表，
+    都没有则报错放弃更新。"""
+    if not raw:
+        if previous:
+            return validate_base_url(previous, pid)
+        if pid in DEFAULT_BASE_URL:
+            return DEFAULT_BASE_URL[pid]
+        raise ValueError(f"{pid} 在 models.dev 无 api 且旧快照无端点，拒绝猜测端点")
+    url = raw.strip().rstrip("/")
+    if url.endswith("/v1"):
+        url = url[: -len("/v1")].rstrip("/")
+    return validate_base_url(url, pid)
+
+
+def build_provider_meta(pid: str, pv: dict, previous: dict | None = None) -> dict:
     """计算单个 provider 的展示元数据（name / type / baseUrl），写入 api.official.json 的 provider 节点。"""
     npm = pv.get("npm")
     override = PROVIDER_OVERRIDES.get(pid, {})
-    base_url = override.get("baseUrl") if "baseUrl" in override else normalize_base_url(pv.get("api"), pid)
+    if "baseUrl" in override:
+        base_url = validate_base_url(override["baseUrl"], pid)
+    else:
+        base_url = normalize_base_url(pv.get("api"), pid, (previous or {}).get("baseUrl"))
     return {
         "name": pv.get("name") or pid,
         "type": override.get("type", map_type(npm)),
@@ -92,7 +127,10 @@ def fetch_remote() -> dict:
     print(f"拉取 {MODELS_DEV_URL} ...")
     req = urllib.request.Request(MODELS_DEV_URL, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        raw = resp.read(MAX_RESPONSE_BYTES + 1)
+    if len(raw) > MAX_RESPONSE_BYTES:
+        raise ValueError(f"响应超过 {MAX_RESPONSE_BYTES} 字节上限")
+    return json.loads(raw.decode("utf-8"))
 
 
 def main() -> int:
@@ -110,8 +148,12 @@ def main() -> int:
         print(f"拉取/解析失败（{e}），跳过更新，保持现有文件")
         return 1
 
-    if not isinstance(remote, dict):
-        print("远端数据格式异常，跳过更新，保持现有文件")
+    if not isinstance(remote, dict) or len(remote) < 20:
+        print("远端数据格式异常或供应商数骤降，跳过更新，保持现有文件")
+        return 1
+    missing = [pid for pid in providers if not isinstance(remote.get(pid), dict)]
+    if missing:
+        print(f"远端缺少已有供应商 {missing}，跳过更新，保持现有文件")
         return 1
 
     # 1) 更新 api.official.json（仅保留已有 provider，合并新模型，并写入 provider 展示元数据）
@@ -127,7 +169,11 @@ def main() -> int:
             if mid not in models:
                 models[mid] = mv
         remote_pv = remote.get(pid, {})
-        meta = build_provider_meta(pid, remote_pv) if isinstance(remote_pv, dict) else {}
+        try:
+            meta = build_provider_meta(pid, remote_pv, current.get(pid))
+        except ValueError as e:
+            print(f"供应商元数据校验失败（{e}），放弃更新，保持现有文件")
+            return 1
         merged[pid] = {**meta, "models": models}
 
     old_total = sum(len(p.get("models", {})) for p in current.values())

@@ -21,18 +21,60 @@ const HOST_BRIDGES = [
 ];
 const PAGE_SDK = 'app/src/main/assets/plugin-ui/hulicode.js';
 
+/**
+ * 从 startIndex 处的第一个 '{' 起找配对的 '}'，正确跳过 Kotlin 字符串
+ * （含模板/转义）、字符字面量、行注释与嵌套块注释，避免字符串/注释里
+ * 的花括号截断函数体。返回 [bodyStart, bodyEndExclusive] 或 null。
+ */
+function matchingBraceBody(source, startIndex) {
+  const bodyStart = source.indexOf('{', startIndex);
+  if (bodyStart < 0) return null;
+  let depth = 0;
+  let i = bodyStart;
+  while (i < source.length) {
+    const c = source[i];
+    const next = source[i + 1] || '';
+    if (c === '/' && next === '/') {
+      while (i < source.length && source[i] !== '\n') i += 1;
+      continue;
+    }
+    if (c === '/' && next === '*') {
+      let commentDepth = 1;
+      i += 2;
+      while (i < source.length && commentDepth > 0) {
+        if (source[i] === '/' && source[i + 1] === '*') { commentDepth += 1; i += 2; }
+        else if (source[i] === '*' && source[i + 1] === '/') { commentDepth -= 1; i += 2; }
+        else i += 1;
+      }
+      continue;
+    }
+    if (c === '"' && source.startsWith('"""', i)) {
+      const end = source.indexOf('"""', i + 3);
+      i = end < 0 ? source.length : end + 3;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      const quote = c;
+      i += 1;
+      while (i < source.length && source[i] !== quote) {
+        if (source[i] === '\\') i += 1;
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    if (c === '{') depth += 1;
+    else if (c === '}' && --depth === 0) return source.slice(bodyStart, i + 1);
+    i += 1;
+  }
+  return null;
+}
+
 function collectDispatchBodies(source) {
   const bodies = [];
   for (const match of source.matchAll(/fun (dispatchInternal|dispatch)\s*\(/g)) {
-    const bodyStart = source.indexOf('{', match.index);
-    let depth = 0;
-    for (let i = bodyStart; i < source.length; i += 1) {
-      if (source[i] === '{') depth += 1;
-      else if (source[i] === '}' && --depth === 0) {
-        bodies.push(source.slice(bodyStart, i + 1));
-        break;
-      }
-    }
+    const body = matchingBraceBody(source, match.index);
+    if (body) bodies.push(body);
   }
   return bodies;
 }

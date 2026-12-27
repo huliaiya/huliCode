@@ -857,4 +857,40 @@ class RetryPolicyTest {
             assertEquals(false, isRetriableConversationError(e))
         }
     }
+
+    @Test
+    fun deterministic400_isNotRetried() = runTest {
+        var attempts = 0
+        try {
+            retryStaircase<Unit>(maxRetries = 5, backoff = RetryBackoff(0L, 0L)) {
+                attempts++
+                throw httpError(400)
+            }
+            org.junit.Assert.fail("Expected HttpException")
+        } catch (_: HttpException) {
+            assertEquals(1, attempts)
+        }
+        assertEquals(true, isDeterministicClientError(httpError(400)))
+        assertEquals(false, isDeterministicClientError(httpError(429)))
+        assertEquals(false, isDeterministicClientError(httpError(503)))
+    }
+
+    @Test
+    fun keySwitch_countsTowardTotalRetries() = runTest {
+        var attempts = 0
+        try {
+            retryStaircase<Unit>(
+                maxRetries = 2,
+                backoff = RetryBackoff(0L, 0L),
+                onKeyFailure = { _, _ -> true }
+            ) {
+                attempts++
+                throw httpError(401)
+            }
+            org.junit.Assert.fail("Expected HttpException")
+        } catch (_: HttpException) {
+            // 首次 + 2 次 Key 切换重发，总次数不被切换重置放大。
+            assertEquals(3, attempts)
+        }
+    }
 }

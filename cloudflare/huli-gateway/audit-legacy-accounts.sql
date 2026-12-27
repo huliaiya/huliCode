@@ -180,12 +180,21 @@ SELECT id, provider, github_id, email,
  ORDER BY created_at;
 
 -- ===== 5. 污染头像（白名单外 avatar_url，App 侧已拦截，存量建议清空） =====
+-- 按 host 精确判断（LIKE 'https://%.githubusercontent.com/%' 会被
+-- https://evil.example/a.githubusercontent.com/b 路径伪装绕过）。
 SELECT id, provider, github_id, email, avatar_url
   FROM accounts
  WHERE avatar_url IS NOT NULL
    AND NOT (
-     lower(avatar_url) LIKE 'https://avatars.githubusercontent.com/%'
-     OR lower(avatar_url) LIKE 'https://%.githubusercontent.com/%'
+     lower(avatar_url) LIKE 'https://%'
+     AND (
+       substr(lower(avatar_url), 9,
+              instr(substr(lower(avatar_url), 9) || '/', '/') - 1)
+         = 'githubusercontent.com'
+       OR substr(lower(avatar_url), 9,
+              instr(substr(lower(avatar_url), 9) || '/', '/') - 1)
+         LIKE '%.githubusercontent.com'
+     )
    )
  ORDER BY created_at;
 
@@ -216,7 +225,8 @@ SELECT id, provider, github_id, email, display_name
 --          updated_at = strftime('%s','now') * 1000
 --    WHERE id = '<ACCOUNT_ID>';
 --
--- 方案 C：规范化重复多开账号，保留主账号、封停其余（撤销令牌并改邮箱为
+-- 方案 C：规范化重复多开账号，保留主账号、封停其余（撤销令牌、解绑
+-- github_id 防 GitHub 登录复活该行，并改邮箱为
 -- 不可登录占位；用量不合并，防刷量转移）。占位邮箱必须每行唯一且其
 -- 规范化形式也唯一：用 'disabled-' || id（连字符不用 '+'，旧写法
 -- 'disabled+' || id 在剥 +tag 规则下全部碰撞成 disabled@invalid.local），
@@ -228,15 +238,23 @@ SELECT id, provider, github_id, email, display_name
 --   UPDATE accounts
 --      SET email = 'disabled-' || id || '@invalid.local',
 --          email_canonical = 'disabled-' || id || '@invalid.local',
+--          github_id = NULL,
 --          updated_at = strftime('%s','now') * 1000
 --    WHERE id = '<DUPLICATE_ACCOUNT_ID>';
 --
--- 污染头像批量清空（确认第 5 节输出无误后）：
+-- 污染头像批量清空（确认第 5 节输出无误后，host 判断与第 5 节一致）：
 --   UPDATE accounts SET avatar_url = NULL
 --    WHERE avatar_url IS NOT NULL
 --      AND NOT (
---        lower(avatar_url) LIKE 'https://avatars.githubusercontent.com/%'
---        OR lower(avatar_url) LIKE 'https://%.githubusercontent.com/%'
+--        lower(avatar_url) LIKE 'https://%'
+--        AND (
+--          substr(lower(avatar_url), 9,
+--                 instr(substr(lower(avatar_url), 9) || '/', '/') - 1)
+--            = 'githubusercontent.com'
+--          OR substr(lower(avatar_url), 9,
+--                 instr(substr(lower(avatar_url), 9) || '/', '/') - 1)
+--            LIKE '%.githubusercontent.com'
+--        )
 --      );
 --
 -- 处置后：按 schema.sql 头部顺序补列、回填 email_canonical、跑 schema.sql，

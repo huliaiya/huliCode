@@ -33,7 +33,7 @@ Encrypted backups cannot be decrypted or recovered if the passphrase is lost; th
 
 ## Import
 
-Restoring from a backup file **merges**, never clearing existing data. Enter the corresponding passphrase; unencrypted backups leave it empty. Under merge, MCP servers and authorization rules only append entries missing locally; existing local config and decisions are never overwritten by the backup. Before restoring credentials, approved container environment injections of generic credentials are revoked; after restore, re-approval is needed before re-injection, so new secrets never enter the container unapproved.
+Restoring from a backup file **merges by default**, without clearing existing data; some categories offer an overwrite policy, and checked workspace files overwrite same-named workspaces directly (see the warning below). Enter the corresponding passphrase; unencrypted backups leave it empty. Under merge, MCP servers and authorization rules only append entries missing locally; existing local config and decisions are never overwritten by the backup. Before restoring credentials, approved container environment injections of generic credentials are revoked; after restore, re-approval is needed before re-injection, so new secrets never enter the container unapproved.
 
 App settings are judged by the backup's actual content (not just in-package self-reported markers): when it actually carries theme, default/title/image models, language, push, proxy, container, execution mode, etc., preview lists an "App settings" category, restored only when checked; with proxy, push webhooks, container config or AUTO permission mode it is a high-risk category unchecked by default. Backups without app settings (including standalone chat-history exports) keep current app settings on import, never overwritten by defaults. Restoring app settings from a secrets-excluded backup keeps local values for stripped secrets — proxy passwords, SMTP passwords, webhook URLs, container environment variables — when targets match.
 
@@ -91,10 +91,10 @@ The local backup page has an "Automatic backup" group below (off by default): tu
 - **Backup directory**: picked via the system directory picker; enabling without a directory prompts you to choose one first.
 - **Back up now**: write one immediately instead of waiting for the schedule.
 
-Automatic backups always cover vendors, connections & sync, chat history, MCP servers, permission rules, app settings, skills, prompts and the plugin list (not plugin-provided backup data sections), and **exclude workspace files**. Because no passphrase can be entered during automatic runs, they **always strip secrets and credentials and are not encrypted** (file names look like `hulicode-backup-<timestamp>.tar.gz`); restore them like a local backup import with an empty passphrase. For an encrypted backup carrying secrets/credentials, export manually with a passphrase or upload via [network backup](#network-backup).
+Automatic backups always cover vendors, connections & sync, chat history, MCP servers, permission rules, app settings, skills, prompts, **memory, model parameters** and the plugin list (not plugin-provided backup data sections), and **exclude workspace files**. Because no passphrase can be entered during automatic runs, they **always strip secrets and credentials and are not encrypted** (file names look like `hulicode-backup-<timestamp>.tar.gz`); restore them like a local backup import with an empty passphrase. For an encrypted backup carrying secrets/credentials, export manually with a passphrase or upload via [network backup](#network-backup).
 
 ::: warning Pick a trusted directory for automatic backups
-Automatic backup files are unencrypted; secrets and credentials are stripped, but chat history and settings remain. Do not point the directory at a public or shared location.
+Automatic backup files are unencrypted; secrets and credentials are stripped, but chat history, settings and **plaintext memory** remain (memory enters the prompt summary, a persistent instruction surface). Do not point the directory at a public or shared location.
 :::
 
 ## Additional Notes
@@ -110,5 +110,4 @@ On plaintext export or auto-backup, tokens embedded in memory/skill/prompt/subag
 ## Model parameters and auto-backup notes
 
 - Backup categories include Model Parameters (custom windows, pricing, capabilities, reasoning tiers; on by default), counted in the import summary.
-- Auto-backup also includes memories and model parameters; unencrypted auto-backups store memory content on disk.
 - Auto-cleanup identifies files by the hulicode-backup- prefix and .tar.gz suffix; do not mix manual/network backups with that prefix in the same folder.
