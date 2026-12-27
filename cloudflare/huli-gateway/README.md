@@ -199,4 +199,4 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 - Turnstile 默认未启用（需 App 先支持传 token），GitHub 小号多开靠全站熔断兜底；攻击者可刷满某邮箱的发码限额使其暂时收不到验证码，启用 Turnstile 或面板 Rate Limiting 规则可缓解。一次性邮箱存量账号将无法再用邮箱验证码登录（审计脚本第 4 节提前处置）。
 - 输入 token 为保守粗估，实际以 usage 结算；上游不返回 usage 时按预估扣费，可能略多扣。结算债务只记次日，超次日限额部分次日后不再追扣。
 - 待确认绑定单终态 30 天后清理、目标邮箱明文终态即清空；绑定不提供解绑，绑错只能靠审计定位后人工处理。登录态令牌被盗时攻击者仍可发起并确认绑定自己的 GitHub/邮箱（两步确认防误合并、不防令牌被盗）。服务端已支持确认二次证明（`REQUIRE_BIND_CONFIRM_REPROOF=true` 时确认须带 `github_token` 或邮箱验证码且与待确认单一致），但当前 App 确认请求只带 `bind_id`/`keep_account_id`，App 支持传 reproof 前开关保持关，属已知残留；审计表可追溯合并来源。
-- Turnstile 未启用（App 未支持传 token）；启用时须同时配 hostname/action 清单。GitHub 令牌 audience 需配置 client secret 并灰度后打开 `REQUIRE_GITHUB_AUDIENCE`，scope 对 GitHub App token 不可见。在途对话槽位带心跳续期，超长流式期间合并守卫持续有效。`workers.dev` 为 App 现行域名，未绑定自定义域名前不能关闭（`workers_dev = true` 保持），绑定自定义域名并更新 App 常量后再关。
+- Turnstile 未启用（App 未支持传 token）；启用时须同时配 hostname/action 清单。GitHub 令牌 audience 需配置 client secret 并灰度后打开 `REQUIRE_GITHUB_AUDIENCE`，scope 对 GitHub App token 不可见。在途对话槽位带心跳续期，超长流式期间合并守卫持续有效。App 优先走自有域名 `gateway.huliaiya.icu`（wrangler.toml custom_domain），`workers.dev` 保留作兜底入口（`workers_dev = true` 不要关），两入口任一可达即可登录。

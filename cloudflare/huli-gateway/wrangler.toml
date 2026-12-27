@@ -2,6 +2,8 @@ name = "huli-gateway"
 main = "src/index.js"
 compatibility_date = "2025-09-01"
 workers_dev = true
+# 自有域名入口：workers.dev 在部分移动网络会被重置，App 优先走此域名、workers.dev 兜底。
+routes = [{ pattern = "gateway.huliaiya.icu", custom_domain = true }]
 
 # 非敏感配置可直接写在这里；密钥请用 wrangler secret put 设置，不要写进仓库。
 # 密钥清单：

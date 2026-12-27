@@ -602,6 +602,13 @@ class HuliGatewayClientTest {
 
     @Test
     fun loginRetryPolicy_delaysAndCooldown() {
+        assertEquals(
+            listOf(
+                "https://gateway.huliaiya.icu",
+                "https://huli-gateway.huli-1ec.workers.dev"
+            ),
+            HuliGatewayClient.gatewayBaseUrls("https://gateway.huliaiya.icu/")
+        )
         assertEquals(400L, HuliGatewayClient.retryDelayMs(1))
         assertEquals(3_500L, HuliGatewayClient.retryDelayMs(4))
         assertEquals(3_500L, HuliGatewayClient.retryDelayMs(9))
