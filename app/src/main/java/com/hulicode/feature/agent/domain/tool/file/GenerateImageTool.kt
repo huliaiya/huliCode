@@ -130,13 +130,13 @@ class GenerateImageTool @Inject constructor(
         return PendingToolPermission(
             id = callId,
             toolName = name,
-            title = "确认生成图片",
-            summary = "AI 请求调用生图模型生成图片",
-            details = if (outputPath.isBlank()) {
-                "提示词：$prompt\n数量：$count\n保存到：$DEFAULT_OUTPUT_DIR/"
-            } else {
-                "提示词：$prompt\n数量：$count\n保存到：$outputPath"
-            },
+            titleRes = com.hulicode.R.string.tool_confirm_generate_image_title,
+            summaryRes = com.hulicode.R.string.tool_confirm_generate_image_summary,
+            detailsRes = com.hulicode.R.string.tool_confirm_generate_image_details,
+            detailsArgs = listOf(
+                prompt, count.toString(),
+                outputPath.ifBlank { "$DEFAULT_OUTPUT_DIR/" }
+            ),
             argsPreview = argsPreview
         )
     }

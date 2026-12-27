@@ -35,6 +35,8 @@ import java.security.MessageDigest
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -238,6 +240,56 @@ class PermissionRulesRepository @Inject constructor(
         }
     }
 
+    // ── 评估读缓存（性能）：每次 evaluate 都直读+解析全局/项目/信任三文件，
+    // 一批工具逐个授权即重复读 N 次。按 (mtime 纳秒, 大小, fileKey) 戳缓存
+    // 解析结果：外部编辑/git pull/原子替换都会改戳并失效重读；只有刻意
+    // 恢复 mtime 且同大小同 inode 的原地改写才会命中旧缓存（AI 写授权文件
+    // 本就被守卫拦截，外部能这样改的人已有文件系统写权）。
+    private data class FileStamp(val modifiedNanos: Long, val size: Long, val fileKey: String?)
+
+    private val rulesStampCache =
+        ConcurrentHashMap<String, Pair<FileStamp, List<PermissionRule>?>>()
+    private val trustStampCache =
+        ConcurrentHashMap<String, Pair<FileStamp, Map<String, String>>>()
+
+    private fun stampOf(file: File): FileStamp? {
+        if (!file.exists()) return FileStamp(-1L, -1L, null)
+        return runCatching {
+            val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+            FileStamp(
+                attrs.lastModifiedTime().to(TimeUnit.NANOSECONDS),
+                attrs.size(),
+                attrs.fileKey()?.toString()
+            )
+        }.getOrNull()
+    }
+
+    private suspend fun loadFromResolvedFileCached(file: File): List<PermissionRule>? {
+        val key = file.absolutePath
+        val stamp = stampOf(file)
+        if (stamp != null) {
+            rulesStampCache[key]?.let { (cachedStamp, rules) ->
+                if (cachedStamp == stamp) return rules
+            }
+        }
+        val rules = loadFromResolvedFile(file)
+        // 读期间文件又被改则不缓存，避免把中间态钉住。
+        if (stamp != null && stamp == stampOf(file)) {
+            rulesStampCache[key] = stamp to rules
+        } else {
+            rulesStampCache.remove(key)
+        }
+        return rules
+    }
+
+    /** 工作区 canonical 路径缓存（canonicalOutsideOrSensitive 逐 token 调用）。 */
+    private val workspaceCanonicalCache = ConcurrentHashMap<String, String>()
+
+    private fun workspaceCanonical(workspacePath: String): String =
+        workspaceCanonicalCache.computeIfAbsent(workspacePath) {
+            runCatching { File(it).canonicalPath }.getOrDefault(it)
+        }
+
     // ── 公共 API ────────────────────────────────────────────────
 
     class ProjectContext internal constructor(internal val file: File)
@@ -266,7 +318,7 @@ class PermissionRulesRepository @Inject constructor(
         val trimmed = rawPath.trim().trim('"', '\'')
         if (trimmed.isEmpty() || trimmed.startsWith("-")) return@runCatching false
         val target = pathMapper.toHostFile(trimmed).canonicalFile
-        val workspace = File(workspaceRepository.currentPath()).canonicalFile
+        val workspace = File(workspaceCanonical(workspaceRepository.currentPath()))
         val path = target.path.replace('\\', '/')
         val lower = path.lowercase()
         val sensitive = listOf(
@@ -291,16 +343,16 @@ class PermissionRulesRepository @Inject constructor(
 
     /**
      * 评估用：剔除未信任的项目 ALLOW，并报告权限文件损坏（fail-closed）。
-     * 评估时直读磁盘而非只信内存缓存：外部编辑（git pull、手工改文件、容器内写入）
-     * 若被文件监听漏掉，缓存里的旧 ALLOW/DENY 会继续生效——规则缓存即授权面，
-     * 每次评估读最新文件并回填缓存。
+     * 评估时按文件戳校验磁盘现状而非只信内存缓存：外部编辑（git pull、手工改
+     * 文件、容器内写入）改戳即重读并回填缓存，文件监听漏报也不会让旧
+     * ALLOW/DENY 继续生效；戳未变才复用解析结果（见 stamp 缓存）。
      */
     suspend fun loadEffectiveRulesForProject(project: ProjectContext): EffectiveRules {
-        val globalLoaded = loadFromFile(globalFile)
+        val globalLoaded = loadFromResolvedFileCached(pathMapper.resolveHostFile(globalFile))
         globalLoadFailed = globalLoaded == null
         if (globalLoaded != null) globalState.value = globalLoaded
         val global = globalLoaded ?: globalState.value ?: emptyList()
-        val projectLoaded = loadFromResolvedFile(project.file)
+        val projectLoaded = loadFromResolvedFileCached(project.file)
         projectLoadFailed[project.file.absolutePath] = projectLoaded == null
         if (projectLoaded != null) getProjectState(project).value = projectLoaded
         val projectRules = projectLoaded ?: getProjectState(project).value ?: emptyList()
@@ -358,12 +410,26 @@ class PermissionRulesRepository @Inject constructor(
     private fun trustKey(file: File): String =
         runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
 
-    private suspend fun readTrustFile(): Map<String, String> = withContext(Dispatchers.IO) {
+    private suspend fun readTrustFile(): Map<String, String> {
         val file = trustFile
-        if (!file.isFile) return@withContext emptyMap()
-        // 信任记录损坏按未信任处理（fail-closed），不猜测。
-        runCatching { JSON.decodeFromString<TrustFile>(file.readText()).trusted }
-            .getOrDefault(emptyMap())
+        val stamp = stampOf(file)
+        if (stamp != null) {
+            trustStampCache[file.absolutePath]?.let { (cachedStamp, trusted) ->
+                if (cachedStamp == stamp) return trusted
+            }
+        }
+        val trusted = withContext(Dispatchers.IO) {
+            if (!file.isFile) return@withContext emptyMap()
+            // 信任记录损坏按未信任处理（fail-closed），不猜测。
+            runCatching { JSON.decodeFromString<TrustFile>(file.readText()).trusted }
+                .getOrDefault(emptyMap())
+        }
+        if (stamp != null && stamp == stampOf(file)) {
+            trustStampCache[file.absolutePath] = stamp to trusted
+        } else {
+            trustStampCache.remove(file.absolutePath)
+        }
+        return trusted
     }
 
     private suspend fun isProjectTrusted(file: File, rules: List<PermissionRule>): Boolean {

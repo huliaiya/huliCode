@@ -90,6 +90,8 @@ class AgentDefinitionConfigRepository @Inject constructor(
 
     /** 在指定作用域的配置中启用/禁用某个子代理。 */
     fun setDisabled(name: String, disabled: Boolean, scope: AgentDefinitionScope) {
+        // PLUGIN 作用域没有自己的禁用名单：此前 else 分支把它串写进项目名单。
+        require(scope != AgentDefinitionScope.PLUGIN) { "插件子代理不能按 plugin 作用域开关，请启停对应插件" }
         val names = (if (scope == AgentDefinitionScope.GLOBAL) readGlobalDisabled() else readDisabled(projectFile()))
             .toMutableSet()
         if (disabled) names.add(name) else names.removeAll { it.equals(name, ignoreCase = true) }

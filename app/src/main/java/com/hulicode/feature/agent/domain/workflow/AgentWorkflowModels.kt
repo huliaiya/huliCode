@@ -44,7 +44,9 @@ sealed interface AgentAction {
 internal data class PermissionCheckResult(
     val approved: Boolean,
     val denyReason: String = "用户拒绝执行该工具",
-    val errorCode: String = "USER_REJECTED"
+    val errorCode: String = "USER_REJECTED",
+    /** 批准依据的引擎结论（ALLOW=自动放行，ASK=用户/代审核确认）；执行前复检用。 */
+    val verdict: com.hulicode.feature.agent.domain.permission.ToolPermissionPolicyEngine.Verdict? = null
 )
 
 internal data class ToolRunResult(

@@ -195,15 +195,21 @@ class WriteFileTool @Inject constructor(
         args: Map<String, JsonElement>,
         argsPreview: String
     ): PendingToolPermission {
-        val path = args["path"]?.jsonPrimitive?.contentOrNull ?: "未知文件"
+        val path = args["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val content = args["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val overwrite = args["overwrite"]?.jsonPrimitive?.booleanOrNull ?: true
         return PendingToolPermission(
             id = callId,
             toolName = name,
-            title = "确认写入文件",
-            summary = "AI 请求写入 $path",
-            details = "字符数：${content.length}\n行数：${content.lines().size}\n允许覆盖：${if (overwrite) "是" else "否"}",
+            titleRes = com.hulicode.R.string.tool_confirm_write_file_title,
+            summaryRes = com.hulicode.R.string.tool_confirm_write_file_summary,
+            summaryArgs = listOf(path),
+            detailsRes = if (overwrite) {
+                com.hulicode.R.string.tool_confirm_write_file_details_overwrite
+            } else {
+                com.hulicode.R.string.tool_confirm_write_file_details_no_overwrite
+            },
+            detailsArgs = listOf(content.length.toString(), content.lines().size.toString()),
             argsPreview = argsPreview
         )
     }

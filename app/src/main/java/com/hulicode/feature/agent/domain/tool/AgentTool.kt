@@ -96,9 +96,9 @@ enum class ToolCapability {
 data class PendingToolPermission(
     val id: String,
     val toolName: String,
-    val title: String,
-    val summary: String,
-    val details: String,
+    val title: String = "",
+    val summary: String = "",
+    val details: String = "",
     val argsPreview: String,
     /**
      * 「始终允许」会记忆的模式列表（shell 命令为命令前缀：子命令分发器记 `git pull` 这类带子命令的
@@ -116,7 +116,24 @@ data class PendingToolPermission(
      */
     val origin: String = ORIGIN_CHAT,
     val pluginId: String? = null,
-    val pluginName: String? = null
+    val pluginName: String? = null,
+    /**
+     * 强确认：详情（新旧值/来源/权限）必须在 App 内看完才能批准。
+     * 通知栏按钮、消息桥接 /allow、插件代批一律不得放行（拒绝不受限），
+     * 否则详情在这些通道丢失时就是盲批。
+     */
+    val requiresInAppConfirmation: Boolean = false,
+    /**
+     * 本地化文案资源：工具无 Context 时只填 res + 参数，由
+     * [ToolPermissionManager.awaitApproval] 入口统一解析成 title/summary/details，
+     * 避免各工具硬编码中文 UI 文案。res 非空时覆盖对应文本字段。
+     */
+    val titleRes: Int? = null,
+    val titleArgs: List<String> = emptyList(),
+    val summaryRes: Int? = null,
+    val summaryArgs: List<String> = emptyList(),
+    val detailsRes: Int? = null,
+    val detailsArgs: List<String> = emptyList()
 ) {
     companion object {
         const val ORIGIN_CHAT = "chat"
@@ -156,8 +173,9 @@ abstract class AgentTool {
         return PendingToolPermission(
             id = callId,
             toolName = name,
-            title = "确认执行工具",
-            summary = "AI 请求执行 $name",
+            titleRes = com.hulicode.R.string.tool_confirm_execute_title,
+            summaryRes = com.hulicode.R.string.tool_confirm_execute_summary,
+            summaryArgs = listOf(name),
             details = argsPreview,
             argsPreview = argsPreview
         )

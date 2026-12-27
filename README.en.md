@@ -56,12 +56,12 @@ There is nothing to set up beforehand: install the app, configure a model under 
 - **AI Agent** — Built-in tools for file read/write/edit, shell execution, background terminal, code & web search, image recognition, todo lists, and more; streaming output with live Markdown rendering and automatic context compression
 - **Built-in browser** — A multi-tab WebView browser the AI can drive to navigate, click, fill forms and take screenshots to complete web tasks; supports night mode and local file previews
 - **Parallel subagents** — Spawn subagents with their own isolated context to research, review or compare approaches in the background without blocking the current chat; a read-only **Explore** subagent is built in, and you can define your own with a custom model, tool set and prompt
-- **AI group chat** — Multiple agents collaborate in one group chat while the commander supervises completed, failed or interrupted member runs and decides the next step; supports group announcements, group files and QQ / WeChat bridge binding (see [AI group chat](https://huliaiya.github.io/huliCode/guide/group-chat))
+- **AI group chat** — Multiple agents collaborate in one group chat while the commander supervises completed, failed or interrupted member runs and decides the next step; supports group announcements, group files and QQ / WeChat bridge binding (see [AI group chat](https://huliaiya.github.io/huliCode/en/guide/group-chat))
 - **Three run modes** — BUILD, PLAN (read-only), and AUTO (highest privilege: no heuristic command blocking; only truly destructive operations ask once, while explicit deny rules and device/credential tools still confirm per call)
 - **Checkpoints & Undo** — Snapshots are recorded before the agent edits code; one-tap rollback of code, chat history, or both
 - **Skills & Auto Memory** — Global/project-level skills and long-term memory let the AI reuse experience and project conventions across sessions; the built-in `hulicode-control` skill lets the AI manage app settings and plugins
 - **MCP Protocol** — Local (stdio) and remote HTTP MCP servers with paste-to-import auto-detection; project-level MCP is untrusted by default and only connects after you review and tap Trust
-- **Plugin system (preview)** — Install plugins from a local `.zip` or the built-in plugin store to add skills, subagents, AI tools, MCP servers, OpenAI-compatible providers, settings/sidebar pages, run hooks and more in one package, with unified enable/disable and uninstall; plugin logic runs in a container subprocess rather than in the app process. A TypeScript SDK and template are provided for building your own (see the [plugin docs](https://huliaiya.github.io/huliCode/guide/plugins))
+- **Plugin system (preview)** — Install plugins from a local `.zip` or the built-in plugin store to add skills, subagents, AI tools, MCP servers, OpenAI-compatible providers, settings/sidebar pages, run hooks and more in one package, with unified enable/disable and uninstall; plugin logic runs in a container subprocess rather than in the app process. A TypeScript SDK and template are provided for building your own (see the [plugin docs](https://huliaiya.github.io/huliCode/en/guide/plugins))
 - **Message bridge** — 11 channels (QQ, WeChat, WeCom, Feishu, DingTalk, Telegram, Discord, Slack, Matrix, etc.) to drive sessions from chat; default-deny with an owner allowlist on every channel
 - **Tool permissions & custom prompts** — Per-tool authorization rules; system prompts can be overridden by the user and survive app upgrades
 
@@ -77,7 +77,9 @@ There is nothing to set up beforehand: install the app, configure a model under 
 - **Remote SSH Mode** — Use a remote SSH server as the execution backend: commands, files and terminal all act on the remote project; Connections & Sync also supports adding a direct SSH channel without creating an SFTP mount first
 - **Shizuku backend** — With Shizuku, the AI can run shell and adb commands on the host Android system to debug or operate other devices (requires per-call approval)
 - **File tree & code editor** — An indented file tree that opens files in a full-screen editor with syntax highlighting for mainstream languages and Markdown preview; `file:line` links in AI replies jump straight to that line, in both local and remote SSH workspaces
-- **Git Integration** — Per-session repository binding with auto-bind on create/clone; GitHub/Gitee/GitLab/GitCode/Bitbucket/Coding/self-hosted Gitea and any remote; one-tap OAuth for GitHub/GitLab/Gitee (own OAuth apps), manual tokens elsewhere
+- **Git Integration** — Per-session repository binding with auto-bind on create/clone; GitHub/Gitee/GitLab/GitCode/Bitbucket/Coding/self-hosted Gitea and any remote, multi-remote mirroring and per-repository identity; one-tap OAuth for GitHub/GitLab/Gitee (own OAuth apps), manual tokens elsewhere
+- **Anti-loop thinking** — Streaming repetition detection, a no-progress watchdog, thinking duration/token caps and one-tap retry after a loop interrupt, so models do not repeat themselves forever in the thinking area
+- **Compaction progress** — The compaction status bar shows real stage/chunk progress, live speed and ETA; expand for details, cancel anytime, and keep the completion summary
 - **Workspace Sync** — SSH / SFTP / FTP connections and synchronization with a built-in FTP server for desktop file management
 
 ### Experience
@@ -86,9 +88,9 @@ There is nothing to set up beforehand: install the app, configure a model under 
 - **Token stats** — Usage and cost estimates per provider and model, with a drill-down into individual calls
 - **Appearance & language** — Light/dark themes, preset color schemes, Material You colors, custom background images, and a bilingual (Chinese/English) UI
 - **Network proxy** — Configure a global proxy, per-provider proxies and a GitHub download mirror; the mirror speed-tests free nodes at startup by default and can be set to custom or direct
-- **Message push** — Send task completion, failure and approval events to WeCom, DingTalk, Feishu, a generic webhook or SMTP email; see [Message push](https://huliaiya.github.io/huliCode/guide/push-notifications)
+- **Message push** — Send task completion, failure and approval events to WeCom, DingTalk, Feishu, a generic webhook or SMTP email; see [Message push](https://huliaiya.github.io/huliCode/en/guide/push-notifications)
 - **Credentials** — A dedicated Credentials entry in the chat menu; encrypted generic credentials (server/optional username/secret), AI asks first then pops a form so you enter the secret yourself, approved injection into the container auto-refreshes on edits
-- **Super Island & fox overlay** — Dedicated Settings → Super Island page; Xiaomi focus notifications, vivo/iQOO Atomic Island and OPPO/OnePlus Fluid Cloud only, other brands get plain notifications; a Q-style matrix fox floating window (adjustable size/opacity, edge-dock fully visible, tap to expand) covers unsupported phones
+- **Super Island & fox overlay** — Dedicated entry under Settings → General → Super Island; Xiaomi focus notifications, vivo/iQOO Atomic Island and OPPO/OnePlus Fluid Cloud only, other brands get plain notifications; a Q-style matrix fox floating window (adjustable size/opacity, edge-dock fully visible, tap to expand back to the session) covers unsupported phones (see the [Super Island docs](https://huliaiya.github.io/huliCode/en/guide/super-island))
 - **Backup & Restore** — Encrypted backups with an opt-in Include credentials checkbox (off by default, passphrase required, never plaintext); high-risk categories default unchecked with a second confirmation, restored MCP stays disabled
 
 ## Getting Started
@@ -99,7 +101,7 @@ There is nothing to set up beforehand: install the app, configure a model under 
 | Download | [GitHub Releases](https://github.com/huliaiya/huliCode/releases): each release ships only arm64 and x86_64 APKs (no archives) — arm64 for phones, x86_64 for emulators/tablets; stable versions have no suffix, previews carry `-rc.N` and are marked Pre-release |
 | Quick start | Settings → AI Config → AI Vendors to add a model → Settings → Runtime → Container & Images to pick local or SSH → new session and chat |
 | Changelog | [Releases](https://github.com/huliaiya/huliCode/releases) (all versions & notes) |
-| User guide | [Online docs](https://huliaiya.github.io/huliCode): quick start, user manual and advanced guides (same content as the in-app docs) |
+| User guide | [Online docs](https://huliaiya.github.io/huliCode/en/): quick start, user manual and advanced guides (same content as the in-app docs) |
 
 ## Support
 

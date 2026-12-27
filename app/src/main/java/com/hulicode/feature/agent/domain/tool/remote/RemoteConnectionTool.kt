@@ -84,18 +84,19 @@ class RemoteConnectionTool @Inject constructor(
         argsPreview: String
     ): PendingToolPermission {
         val action = args["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val summary = when (action) {
-            "use" -> "切换执行环境到远程服务器"
-            "use_local" -> "切回本地容器"
-            "status" -> "读取当前执行环境状态"
-            else -> "读取远程连接列表"
+        val summaryRes = when (action) {
+            "use" -> com.hulicode.R.string.tool_confirm_remote_summary_use
+            "use_local" -> com.hulicode.R.string.tool_confirm_remote_summary_use_local
+            "status" -> com.hulicode.R.string.tool_confirm_remote_summary_status
+            else -> com.hulicode.R.string.tool_confirm_remote_summary_list
         }
         return PendingToolPermission(
             id = callId,
             toolName = name,
-            title = "确认远程连接操作",
-            summary = summary,
-            details = "操作：$action\n切换执行环境后，后续命令与文件读写会走目标服务器；不会修改连接配置。",
+            titleRes = com.hulicode.R.string.tool_confirm_remote_title,
+            summaryRes = summaryRes,
+            detailsRes = com.hulicode.R.string.tool_confirm_remote_details,
+            detailsArgs = listOf(action),
             argsPreview = argsPreview
         )
     }

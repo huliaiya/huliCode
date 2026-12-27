@@ -73,8 +73,35 @@ class ToolCallPipeline @Inject constructor(
     private val modeTransitions: AgentModeTransitions,
     private val loopPreferences: ReasoningLoopPreferences = ReasoningLoopPreferences.Default
 ) {
+    /**
+     * 已批准调用的引擎结论（callId → verdict），执行前复检的对照依据：
+     * 同批先全部授权再执行，先执行的调用可能新建符号链接改变后到调用的
+     * canonical 落点（授权 TOCTOU）。有界淘汰，整批取消时残留条目不会无限增长。
+     */
+    private val authorizedVerdicts =
+        LinkedHashMap<String, ToolPermissionPolicyEngine.Verdict>()
+
+    private fun recordAuthorizedVerdict(
+        callId: String,
+        verdict: ToolPermissionPolicyEngine.Verdict?
+    ) {
+        synchronized(authorizedVerdicts) {
+            if (verdict == null) {
+                authorizedVerdicts.remove(callId)
+            } else {
+                authorizedVerdicts[callId] = verdict
+                while (authorizedVerdicts.size > 256) {
+                    authorizedVerdicts.remove(authorizedVerdicts.keys.first())
+                }
+            }
+        }
+    }
+
     private companion object {
         const val LIVE_TAIL_CHARS = 4_000
+        const val PERMISSION_RECHECK_FAILED = "PERMISSION_RECHECK_FAILED"
+        /** 能改变文件系统拓扑（建符号链接等）的工具：同批含它们时整批串行执行。 */
+        val SEQUENTIAL_BATCH_TOOLS = setOf("Bash", "terminal", "Shizuku", "Root")
         const val PROGRESS_INTERVAL_MS = 250L
         const val PLUGIN_HOOK_DENIED = "PLUGIN_HOOK_DENIED"
         const val PLUGIN_REVIEW_DENIED = "PLUGIN_REVIEW_DENIED"
@@ -157,6 +184,9 @@ class ToolCallPipeline @Inject constructor(
         }
 
         delegations.remove(finalCall.id)
+        recordAuthorizedVerdict(
+            finalCall.id, if (checkResult.approved) checkResult.verdict else null
+        )
         if (checkResult.approved) {
             hookDecision?.delegation?.let { delegations[finalCall.id] = it }
         }
@@ -205,40 +235,52 @@ class ToolCallPipeline @Inject constructor(
             }
         }
 
-        val runResults = if (toolCalls.isEmpty()) {
-            emptyList()
-        } else {
-            coroutineScope {
-                val pathLocks = ConcurrentHashMap<String, Mutex>()
-                toolCalls.map { toolCall ->
-                    async {
-                        toolStartedAt[toolCall.id] = SystemClock.elapsedRealtime()
-                        pluginHookDispatcher.dispatchToolStarted(
-                            sessionId = hook.sessionId,
-                            runId = hook.runId,
-                            callId = toolCall.id,
-                            toolName = toolCall.name,
-                            mode = currentContext.mode.name,
-                            scope = hook.scope,
-                            agentName = hook.agentName
-                        )
-                        val run: suspend () -> ToolRunResult = {
-                            val delegation = delegations[toolCall.id]
-                            val tool = toolRegistry.getTool(toolCall.name)
-                            if (delegation != null) {
-                                runToolDelegate(delegation, hook.runId, toolCall, sendEvent)
-                            } else if (tool is StreamingAgentTool) {
-                                runToolStream(tool, toolCall, currentContext, sendEvent)
-                            } else {
-                                runToolSync(tool, toolCall, currentContext)
-                            }
-                        }
-                        // Same-path calls must remain serial; calls for different paths can still run concurrently.
-                        val path = (toolCall.arguments["path"] as? JsonPrimitive)?.contentOrNull
-                        if (path.isNullOrBlank()) run()
-                        else pathLocks.computeIfAbsent(path) { Mutex() }.withLock { run() }
+        // 同批 TOCTOU：授权在整批执行前逐个完成，先执行的 shell/插件/MCP 调用
+        // 可新建符号链接改变后到调用的 canonical 落点（如 ln -s .hulicode link
+        // 后 writeFile link/permissions.json 授权时 link 尚不存在）。含这类调用
+        // 时整批按序串行，且每个调用执行前复检（见 recheckBeforeExecute），
+        // 使复检看到的是前序调用落盘后的真实状态；纯文件/只读批次仍并行。
+        val sequentialBatch = toolCalls.size > 1 && toolCalls.any { call ->
+            call.id in delegations || call.name in SEQUENTIAL_BATCH_TOOLS ||
+                call.name.startsWith("plugin__") || call.name.startsWith("mcp__") ||
+                // 配置/凭据类同批保序串行（审批旧值与执行顺序一致）。
+                isSerialConfigCall(call)
+        }
+        val pathLocks = ConcurrentHashMap<String, Mutex>()
+        val runOne: suspend (ToolCall) -> ToolRunResult = { toolCall ->
+            toolStartedAt[toolCall.id] = SystemClock.elapsedRealtime()
+            pluginHookDispatcher.dispatchToolStarted(
+                sessionId = hook.sessionId,
+                runId = hook.runId,
+                callId = toolCall.id,
+                toolName = toolCall.name,
+                mode = currentContext.mode.name,
+                scope = hook.scope,
+                agentName = hook.agentName
+            )
+            val run: suspend () -> ToolRunResult = {
+                recheckBeforeExecute(toolCall, currentContext) ?: run {
+                    val delegation = delegations[toolCall.id]
+                    val tool = toolRegistry.getTool(toolCall.name)
+                    if (delegation != null) {
+                        runToolDelegate(delegation, hook.runId, toolCall, sendEvent)
+                    } else if (tool is StreamingAgentTool) {
+                        runToolStream(tool, toolCall, currentContext, sendEvent)
+                    } else {
+                        runToolSync(tool, toolCall, currentContext)
                     }
-                }.awaitAll()
+                }
+            }
+            // Same-path calls must remain serial; calls for different paths can still run concurrently.
+            val path = (toolCall.arguments["path"] as? JsonPrimitive)?.contentOrNull
+            if (path.isNullOrBlank()) run()
+            else pathLocks.computeIfAbsent(path) { Mutex() }.withLock { run() }
+        }
+        val runResults = when {
+            toolCalls.isEmpty() -> emptyList()
+            sequentialBatch -> toolCalls.map { runOne(it) }
+            else -> coroutineScope {
+                toolCalls.map { toolCall -> async { runOne(toolCall) } }.awaitAll()
             }
         }
 
@@ -360,6 +402,51 @@ class ToolCallPipeline @Inject constructor(
             agentNotificationCenter.ack(notifySessionId, notifications.map { it.seq })
         }
         return currentContext to batchResults
+    }
+
+    /** 同批需保序串行的调用：改 Agent 配置/容器环境，或参数不可改写的敏感工具。 */
+    private fun isSerialConfigCall(toolCall: ToolCall): Boolean {
+        if (com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+                .isImmutable(toolCall.name)
+        ) {
+            return true
+        }
+        val tool = toolRegistry.getTool(toolCall.name) ?: return false
+        val capabilities = runCatching { tool.effectiveCapabilities(toolCall.arguments) }
+            .getOrDefault(tool.capabilities)
+        return ToolCapability.MODIFY_AGENT_CONFIG in capabilities ||
+            ToolCapability.MODIFY_CONTAINER_ENV in capabilities
+    }
+
+    /**
+     * 执行前复检：与授权时结论对照。授权时自动放行（ALLOW）的调用若因同批
+     * 前序调用改变文件系统（新建符号链接等）或规则被撤销而变为 ASK/DENY，
+     * 原授权依据已失效，拦截并要求重新发起；用户已确认（ASK）的调用只在
+     * 变为硬 DENY（如落点变成授权文件）时拦截。返回 null 表示放行。
+     */
+    private suspend fun recheckBeforeExecute(
+        toolCall: ToolCall,
+        context: AgentContext
+    ): ToolRunResult? {
+        val prior = synchronized(authorizedVerdicts) {
+            authorizedVerdicts.remove(toolCall.id)
+        } ?: return null
+        val tool = toolRegistry.getTool(toolCall.name) ?: return null
+        val eval = policyEngine.evaluate(
+            tool, toolCall.name, toolCall.arguments, context.permissionMode
+        )
+        val blocked = eval.verdict == ToolPermissionPolicyEngine.Verdict.DENY ||
+            (prior == ToolPermissionPolicyEngine.Verdict.ALLOW &&
+                eval.verdict != ToolPermissionPolicyEngine.Verdict.ALLOW)
+        if (!blocked) return null
+        return ToolRunResult(
+            ToolResult.Error(
+                "执行前复检未通过：同批调用已改变文件系统状态（如新建符号链接）" +
+                    "或授权规则已变化，该调用的授权依据失效，未执行；请重新发起并确认。",
+                PERMISSION_RECHECK_FAILED
+            ).toTransportString(),
+            true
+        )
     }
 
     private suspend fun runToolSync(tool: AgentTool?, toolCall: ToolCall, context: AgentContext): ToolRunResult {
@@ -551,7 +638,8 @@ class ToolCallPipeline @Inject constructor(
         // 对敏感读（工作区外/敏感路径）给出强制 ASK，此处必须尊重 ASK，
         // 否则 readFile/list/search 可被桥接等会话用来读任意文件。
         return when (eval.verdict) {
-            ToolPermissionPolicyEngine.Verdict.ALLOW -> PermissionCheckResult(true)
+            ToolPermissionPolicyEngine.Verdict.ALLOW ->
+                PermissionCheckResult(true, verdict = ToolPermissionPolicyEngine.Verdict.ALLOW)
             ToolPermissionPolicyEngine.Verdict.DENY -> PermissionCheckResult(false)
             ToolPermissionPolicyEngine.Verdict.ASK -> {
                 // 模式切换仍由本人确认；代审核可拒绝任何 ASK，但只能放行可记忆的
@@ -573,8 +661,13 @@ class ToolCallPipeline @Inject constructor(
                             // 代审核只能放行可记忆的普通 ASK：不可记忆即强制逐次确认
                             // （敏感读、灾难性 rm 提权、浏览器 evaluate、task 删除等），
                             // 插件代批等于绕过用户本人确认，忽略其 ALLOW 交回弹窗。
-                            if (eval.rememberablePatterns.isNotEmpty()) {
-                                return PermissionCheckResult(true)
+                            if (eval.rememberablePatterns.isNotEmpty() &&
+                                com.hulicode.feature.agent.domain.permission
+                                    .SensitiveToolArguments.isPluginApprovable(tool.name)
+                            ) {
+                                return PermissionCheckResult(
+                                    true, verdict = ToolPermissionPolicyEngine.Verdict.ASK
+                                )
                             }
                         }
                         PermissionReviewDecision.DENY -> return PermissionCheckResult(
@@ -594,12 +687,16 @@ class ToolCallPipeline @Inject constructor(
                 )
                 when (permissionManager.awaitApproval(request)) {
                     PermissionChoice.REJECT -> PermissionCheckResult(false, "用户拒绝执行该工具", "USER_REJECTED")
-                    PermissionChoice.ONCE -> PermissionCheckResult(true)
+                    PermissionChoice.ONCE -> PermissionCheckResult(
+                        true, verdict = ToolPermissionPolicyEngine.Verdict.ASK
+                    )
                     PermissionChoice.ALWAYS -> {
                         if (eval.rememberablePatterns.isNotEmpty()) {
                             policyEngine.remember(tool.name, eval.rememberablePatterns, PermissionScope.PROJECT)
                         }
-                        PermissionCheckResult(true)
+                        PermissionCheckResult(
+                            true, verdict = ToolPermissionPolicyEngine.Verdict.ASK
+                        )
                     }
                 }
             }

@@ -200,51 +200,68 @@ class TerminalSessionTool @Inject constructor(
         argsPreview: String
     ): PendingToolPermission = when (actionOf(args)) {
         "start" -> {
-            val command = args["command"]?.asPlainString() ?: "未知命令"
+            val command = args["command"]?.asPlainString().orEmpty()
             val title = args["title"]?.asPlainString()
             PendingToolPermission(
                 id = callId,
                 toolName = name,
-                title = "确认启动后台命令",
+                titleRes = com.hulicode.R.string.tool_confirm_terminal_start_title,
                 summary = command,
-                details = "后台标签：${title?.takeIf { it.isNotBlank() } ?: "自动命名"}\n命令会持续运行，直到进程退出或手动停止。",
+                detailsRes = if (title.isNullOrBlank()) {
+                    com.hulicode.R.string.tool_confirm_terminal_start_details_auto
+                } else {
+                    com.hulicode.R.string.tool_confirm_terminal_start_details
+                },
+                detailsArgs = listOf(title.orEmpty()),
                 argsPreview = argsPreview
             )
         }
         "send" -> {
-            val tabId = args["tab_id"]?.asPlainString() ?: "未知标签"
-            val input = args["input"]?.asPlainString() ?: "未知输入"
+            val tabId = args["tab_id"]?.asPlainString().orEmpty()
+            val input = args["input"]?.asPlainString().orEmpty()
             val submit = args["submit"]?.asPlainString()?.toBooleanStrictOrNull() ?: true
             PendingToolPermission(
                 id = callId,
                 toolName = name,
-                title = "确认发送终端输入",
+                titleRes = com.hulicode.R.string.tool_confirm_terminal_send_title,
                 summary = input,
-                details = "目标终端：$tabId\n自动回车执行：${if (submit) "是" else "否"}",
+                detailsRes = if (submit) {
+                    com.hulicode.R.string.tool_confirm_terminal_send_details_submit
+                } else {
+                    com.hulicode.R.string.tool_confirm_terminal_send_details_no_submit
+                },
+                detailsArgs = listOf(tabId),
                 argsPreview = argsPreview
             )
         }
         "key" -> {
-            val tabId = args["tab_id"]?.asPlainString() ?: "未知标签"
-            val key = args["key"]?.asPlainString() ?: "未知快捷键"
+            val tabId = args["tab_id"]?.asPlainString().orEmpty()
+            val key = args["key"]?.asPlainString().orEmpty()
             PendingToolPermission(
                 id = callId,
                 toolName = name,
-                title = "确认发送终端快捷键",
+                titleRes = com.hulicode.R.string.tool_confirm_terminal_key_title,
                 summary = key,
-                details = "目标终端：$tabId",
+                detailsRes = com.hulicode.R.string.tool_confirm_terminal_key_details,
+                detailsArgs = listOf(tabId),
                 argsPreview = argsPreview
             )
         }
         "close" -> {
             val ids = (parseTabIds(args["tab_ids"]) + parseTabIds(args["tab_id"])).distinct()
-            val summary = ids.joinToString("、").ifBlank { "未知标签" }
+            val summary = ids.joinToString(", ")
             PendingToolPermission(
                 id = callId,
                 toolName = name,
-                title = if (ids.size > 1) "确认关闭 ${ids.size} 个终端标签" else "确认关闭终端标签",
+                titleRes = if (ids.size > 1) {
+                    com.hulicode.R.string.tool_confirm_terminal_close_multi_title
+                } else {
+                    com.hulicode.R.string.tool_confirm_terminal_close_title
+                },
+                titleArgs = listOf(ids.size.toString()),
                 summary = summary,
-                details = "将关闭终端 $summary，并终止其中仍在运行的进程。",
+                detailsRes = com.hulicode.R.string.tool_confirm_terminal_close_details,
+                detailsArgs = listOf(summary),
                 argsPreview = argsPreview
             )
         }
@@ -253,9 +270,19 @@ class TerminalSessionTool @Inject constructor(
             PendingToolPermission(
                 id = callId,
                 toolName = name,
-                title = "确认读取终端输出",
-                summary = tabId?.takeIf { it.isNotBlank() } ?: "列出所有标签",
-                details = if (tabId.isNullOrBlank()) "列出当前所有终端标签及其状态" else "读取终端 $tabId 的当前输出",
+                titleRes = com.hulicode.R.string.tool_confirm_terminal_read_title,
+                summary = tabId?.takeIf { it.isNotBlank() }.orEmpty(),
+                summaryRes = if (tabId.isNullOrBlank()) {
+                    com.hulicode.R.string.tool_confirm_terminal_read_summary_list
+                } else {
+                    null
+                },
+                detailsRes = if (tabId.isNullOrBlank()) {
+                    com.hulicode.R.string.tool_confirm_terminal_read_details_list
+                } else {
+                    com.hulicode.R.string.tool_confirm_terminal_read_details
+                },
+                detailsArgs = listOf(tabId.orEmpty()),
                 argsPreview = argsPreview
             )
         }

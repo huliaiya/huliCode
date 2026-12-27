@@ -64,22 +64,24 @@ class ManageCredentialsTool @Inject constructor(
         argsPreview: String
     ): PendingToolPermission {
         val action = args["action"]?.jsonPrimitive?.contentOrNull ?: "list"
-        val credName = args["name"]?.jsonPrimitive?.contentOrNull ?: args["credential_id"]?.jsonPrimitive?.contentOrNull ?: "未指定"
-        val summary = when (action) {
-            "add" -> "保存凭据：$credName（密钥掩码显示）"
-            "request_add" -> "请求添加凭据：$credName（弹窗由你填写）"
-            "use" -> "请求使用凭据：$credName"
-            "revoke" -> "撤销凭据注入"
-            else -> "列出凭据"
+        val credName = args["name"]?.jsonPrimitive?.contentOrNull ?: args["credential_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val summaryRes = when (action) {
+            "add" -> com.hulicode.R.string.tool_confirm_credentials_summary_add
+            "request_add" -> com.hulicode.R.string.tool_confirm_credentials_summary_request_add
+            "use" -> com.hulicode.R.string.tool_confirm_credentials_summary_use
+            "revoke" -> com.hulicode.R.string.tool_confirm_credentials_summary_revoke
+            else -> com.hulicode.R.string.tool_confirm_credentials_summary_list
         }
         // argsPreview 已在管线层对 secret 脱敏；此处再构造一份不含明文的预览兜底。
         val maskedPreview = JsonObject(args.filterKeys { it != "secret" } + ("secret" to JsonPrimitive("••••"))).toString()
         return PendingToolPermission(
             id = callId,
             toolName = name,
-            title = "确认凭据操作",
-            summary = summary,
-            details = "操作：$action\n凭据：$credName\n密钥不会显示给 AI，也不会写入日志。",
+            titleRes = com.hulicode.R.string.tool_confirm_credentials_title,
+            summaryRes = summaryRes,
+            summaryArgs = listOf(credName),
+            detailsRes = com.hulicode.R.string.tool_confirm_credentials_details,
+            detailsArgs = listOf(action, credName),
             argsPreview = maskedPreview
         )
     }

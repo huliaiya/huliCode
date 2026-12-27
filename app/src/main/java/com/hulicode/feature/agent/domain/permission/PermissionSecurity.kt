@@ -28,18 +28,37 @@ object SensitiveToolArguments {
 
     fun isImmutable(toolName: String): Boolean = toolName in IMMUTABLE_TOOLS
 
+    /**
+     * 插件可代批（代审核 ALLOW / 回传审批 once）的工具白名单。
+     * 此前只要 ASK 可记忆插件就能自批——包括 Bash(python) 这类可记忆前缀、
+     * writeFile、MCP/插件工具，插件往会话发一条消息即可自批执行任意命令，
+     * 与「强制逐次确认不可代批」的防线不一致。宿主无法区分插件页面里用户
+     * 点的允许与插件代码自动调用，故只放行低危工具，其余交回 App 内弹窗；
+     * 插件拒绝（DENY/reject）不受此限。
+     */
+    private val PLUGIN_APPROVABLE_TOOLS = setOf(
+        "todo", "goalStatus", "askUserQuestion", "loadSkill", "messageParent",
+        "readFile", "list", "search", "glob", "viewImage"
+    )
+
+    fun isPluginApprovable(toolName: String): Boolean = toolName in PLUGIN_APPROVABLE_TOOLS
+
     private val SENSITIVE_KEY = Regex(
-        "(?i)(secret|password|passwd|pwd|passphrase|passcode|verification[_-]?code|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?key|access[_-]?key|auth|bearer|jwt|otp|totp|signing|webhook|dsn|connection[_-]?string|client[_-]?id|refresh|mnemonic|seed[_-]?phrase|one[_-]?time[_-]?code|cvv|cvc|ssn|social[_-]?security|iban|card[_-]?number|database[_-]?url|db[_-]?url|redis[_-]?url|amqp[_-]?url|mongodb[_-]?uri|smtp[_-]?pass|encryption[_-]?key|master[_-]?key|salt[_-]?key)"
+        "(?i)(secret|password|passwd|pwd|passphrase|passcode|verification[_-]?code|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?key|access[_-]?key|auth|bearer|jwt|otp|totp|signing|webhook|dsn|connection[_-]?string|client[_-]?id|refresh|mnemonic|seed[_-]?phrase|one[_-]?time[_-]?code|cvv|cvc|ssn|social[_-]?security|iban|card[_-]?number|database[_-]?url|db[_-]?url|redis[_-]?url|amqp[_-]?url|mongodb[_-]?uri|smtp[_-]?pass|encryption[_-]?key|master[_-]?key|salt[_-]?key|signature|session[_-]?id|keystore|encryption)"
     )
 
     /** 整表掩码的字段：env/headers 的值任意命名都可能装令牌（如 {"FOO":"sk-..."}、
      *  {"X-Custom":"Bearer ..."}），只按敏感键名掩码必然漏。键名变体（extraHeaders、
      *  environmentVariables 等）按包含判定，见 [isMaskAllKey]。 */
-    private val MASK_ALL_KEYS = setOf("env", "headers", "environment", "cookies", "customheaders")
+    private val MASK_ALL_KEYS = setOf(
+        "env", "headers", "environment", "cookies", "customheaders", "scriptparams"
+    )
 
     private fun isMaskAllKey(key: String): Boolean {
-        val lower = key.lowercase()
+        // 归一化去掉 _/-：script_params / custom-headers / extraEnv 等变体同样整表掩码。
+        val lower = key.lowercase().replace("_", "").replace("-", "")
         return lower in MASK_ALL_KEYS || lower.endsWith("headers") ||
+            lower.endsWith("header") || lower.endsWith("env") ||
             lower == "environmentvariables" || lower.endsWith("envvars")
     }
 
@@ -47,13 +66,13 @@ object SensitiveToolArguments {
     private val INLINE_SECRET = listOf(
         Regex("(?i)(authorization\\s*[:=]\\s*)(?:bearer|basic|token)?\\s*[^\\s\"',}]+"),
         Regex("(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|passphrase|token|signature|signing[_-]?key|private[_-]?key|client[_-]?secret|webhook[_-]?secret)\\s*[:=]\\s*)[^\\s\"',}&]+"),
-        // 空格分隔的 flag 形态：--token xxx / --api-key xxx（此前只认 --token=xxx）。
-        Regex("(?i)(--(?:api[_-]?key|access[_-]?token|token|secret|password|passwd|auth)\\s+)[^\\s\"',}]+"),
+        // 空格分隔的 flag 形态：--token xxx / --api-key xxx / --key xxx。
+        Regex("(?i)(--(?:api[_-]?key|access[_-]?key|access[_-]?token|token|secret|password|passwd|pwd|auth|credential|private[_-]?key|cookie|session|signature|key)(?:[-_][\\w]+)?\\s+)[^\\s\"',}]+"),
         // URL userinfo 与查询串凭据：https://user:pass@host、?key=xxx&signature=xxx。
         Regex("(?i)(https?://)[^\\s/@:\"']+:[^\\s/@\"']+@"),
-        Regex("(?i)([?&](?:key|api[_-]?key|token|access[_-]?token|secret|signature|sig|password|auth)=)[^\\s\"'&#}]+"),
+        Regex("(?i)([?&][^=&#\\s]*(?:key|token|secret|signature|sig|password|auth|credential|session)[^=&#\\s]*=)[^\\s\"'&#}]+"),
         // JSON 键值对形态："password":"xxx" / 'api_key': 'xxx'（解析失败的配置原文兜底）。
-        Regex("(?i)(\"?(?:api[_-]?key|access[_-]?token|secret|password|passwd|token|authorization)\"?\\s*:\\s*\")[^\"]+(\")"),
+        Regex("(?i)(\"?(?:api[_-]?key|access[_-]?key|access[_-]?token|secret|password|passwd|token|authorization|signature|private[_-]?key|cookie|session[_-]?id)\"?\\s*:\\s*\")[^\"]+(\")"),
         Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]{8,}"),
         // Cookie 头与 webhook URL：路径段本身就是令牌，键名脱敏认不出。
         Regex("(?i)((?:set-)?cookie\\s*[:=]\\s*)[^\\s\"',}]+(?:;[^\\s\"',}]+)*"),
@@ -91,6 +110,21 @@ object SensitiveToolArguments {
         return out
     }
 
+    /** URL 只保留 scheme://host[:port]/path，userinfo 与查询串整体去掉。 */
+    fun redactUrlAuthority(raw: String): String {
+        val trimmed = raw.trim()
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull()
+        if (uri == null || uri.scheme.isNullOrBlank() || uri.host.isNullOrBlank()) {
+            return redactInlineSecrets(trimmed)
+        }
+        return buildString {
+            append(uri.scheme).append("://").append(uri.host)
+            if (uri.port > 0) append(":").append(uri.port)
+            append(uri.path.orEmpty())
+            if (!uri.query.isNullOrBlank()) append("?…")
+        }
+    }
+
     /** 递归脱敏：敏感键名的值、env/headers 整表、嵌套对象/数组、JSON 字符串 config、
      *  以及字符串值内嵌的凭据形态。 */
     fun redact(toolName: String, arguments: JsonObject): JsonObject =
@@ -104,7 +138,7 @@ object SensitiveToolArguments {
                 else -> redactElement(toolName, v)
             }
         })
-        is JsonArray -> JsonArray(value.map { redactElement(toolName, it) })
+        is JsonArray -> JsonArray(redactArray(toolName, value))
         is JsonPrimitive -> if (value.isString) {
             val redacted = redactInlineSecrets(value.content)
             if (redacted == value.content) value else JsonPrimitive(redacted)
@@ -112,6 +146,53 @@ object SensitiveToolArguments {
             value
         }
         else -> value
+    }
+
+    /**
+     * 数组逐项脱敏，额外处理分开的 flag/值对：`["--token", "abc"]`、
+     * `["-H", "X-Api-Key: abc"]`、`["Bearer", "abc"]`——值单独成项时
+     * 内嵌正则认不出，此前 args 数组里的令牌原样外发给插件 hook。
+     */
+    private fun redactArray(toolName: String, value: JsonArray): List<JsonElement> {
+        var maskNext = false
+        var headerNext = false
+        return value.map { element ->
+            val text = (element as? JsonPrimitive)?.takeIf { it.isString }?.content
+            when {
+                maskNext -> {
+                    maskNext = false
+                    JsonPrimitive(MASK)
+                }
+                headerNext -> {
+                    headerNext = false
+                    if (text != null && isSecretHeaderLine(text)) JsonPrimitive(MASK)
+                    else redactElement(toolName, element)
+                }
+                else -> {
+                    if (text != null) {
+                        when {
+                            text == "-H" || text.equals("--header", true) -> headerNext = true
+                            text.equals("Bearer", true) || text.equals("Basic", true) ->
+                                maskNext = true
+                            SECRET_FLAG.matches(text) -> maskNext = true
+                        }
+                    }
+                    redactElement(toolName, element)
+                }
+            }
+        }
+    }
+
+    private val SECRET_FLAG = Regex(
+        "(?i)--(?:api[-_]?key|access[-_]?key|access[-_]?token|token|secret|password|passwd|pwd|auth|credential|private[-_]?key|cookie|session|signature|key)(?:[-_][\\w]+)?"
+    )
+
+    private fun isSecretHeaderLine(text: String): Boolean {
+        val colon = text.indexOf(':')
+        if (colon <= 0) return false
+        val name = text.substring(0, colon).trim().lowercase()
+        return name == "authorization" || name == "cookie" || name == "set-cookie" ||
+            SENSITIVE_KEY.containsMatchIn(name)
     }
 
     /** env/headers 整表：保留键名（插件需要知道结构），所有值掩码。 */
@@ -139,12 +220,27 @@ object SensitiveToolArguments {
         // appControl set_setting 的 value 是否敏感取决于 key 参数（如 proxy.password）。
         if (toolName == "appControl" && key == "value") {
             val settingKey = (arguments["key"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            // push.* 端点 URL 的路径段本身常就是令牌，内嵌脱敏认不出，整值掩码。
+            val lowerKey = settingKey.lowercase()
+            // push.* 端点 URL 的路径段本身常就是令牌，内嵌脱敏认不出，整值掩码；
+            // 插件源/镜像 URL 可带令牌查询串与 userinfo，备份目录/SMTP 账号为 PII，
+            // 同样不得明文进 preview/hook/落库（键名本身仍可见）。
             if (SENSITIVE_KEY.containsMatchIn(settingKey) ||
-                settingKey.lowercase().startsWith("push.")
+                lowerKey.startsWith("push.") ||
+                lowerKey in setOf(
+                    "plugins.customindexurls", "network.githubmirror",
+                    "backup.autodirectoryuri", "proxy.username",
+                    "appearance.backgroundimage", "terminal.fontpath"
+                )
             ) {
                 return JsonPrimitive(MASK)
             }
+        }
+        // URL 类参数（插件下载地址等）只保留 scheme://host/path，
+        // userinfo 与查询串（常即令牌）不进 preview/hook/落库。
+        if ((key.endsWith("_url") || key.endsWith("Url")) &&
+            value is JsonPrimitive && value.isString
+        ) {
+            return JsonPrimitive(redactUrlAuthority(value.content))
         }
         val primitive = value as? JsonPrimitive
         if (primitive != null && primitive.isString &&

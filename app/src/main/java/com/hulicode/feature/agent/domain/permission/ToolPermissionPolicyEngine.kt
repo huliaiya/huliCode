@@ -267,6 +267,14 @@ class ToolPermissionPolicyEngine @Inject constructor(
         }
 
         if (mode == com.hulicode.feature.agent.domain.model.AgentMode.AUTO) {
+            // 全局记忆是跨项目持久指令：AUTO 下静默删除/覆盖等于改写所有未来会话的
+            // 长期偏好，逐次强确认且不可记忆，也不被「禁用安全拦截」取消。
+            // 项目级记忆随工作区走、影响面限于本项目，AUTO 下仍可静默维护。
+            if (isGlobalMemoryWrite(toolName, args)) {
+                return autoHighRiskAsk(
+                    appContext.getString(R.string.tool_memory_global_auto_reason)
+                )
+            }
             // 凭据/配置/设备类工具的写操作在 AUTO 下仍逐次确认：这类调用是持久化提权
             // （改代理/提供商端点、装插件、注入凭据、操控宿主），不随 AUTO 静默放行，
             // 也不被「禁用安全拦截」取消。
@@ -411,6 +419,19 @@ class ToolPermissionPolicyEngine @Inject constructor(
             return true
         }
         return BuiltInSafeCommands.isOutsideOrSensitiveArg(url)
+    }
+
+    /**
+     * 全局记忆写操作：memory 工具 save/edit/delete 且 scope=global。
+     * 解析口径与 MemoryTool 一致（trim + 小写；省略 scope 默认 project，
+     * 非法 scope 工具侧直接报错，不会落到全局）。
+     */
+    private fun isGlobalMemoryWrite(toolName: String, args: Map<String, JsonElement>): Boolean {
+        if (toolName != "memory") return false
+        val action = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+        if (action !in setOf("save", "edit", "delete")) return false
+        val scope = (args["scope"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+        return scope == "global"
     }
 
     /** 敏感工具的写操作（只读 action 除外）；Shizuku/Root/PhoneControl 无只读形态。 */

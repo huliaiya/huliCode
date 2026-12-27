@@ -110,14 +110,16 @@ class EditFileTool @Inject constructor(
         args: Map<String, JsonElement>,
         argsPreview: String
     ): PendingToolPermission {
-        val path = args["path"]?.jsonPrimitive?.contentOrNull ?: "未知文件"
+        val path = args["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val editCount = (args["edits"] as? JsonArray)?.size ?: 1
         return PendingToolPermission(
             id = callId,
             toolName = name,
-            title = "确认修改文件",
-            summary = "AI 请求修改 $path",
-            details = "编辑数量：$editCount\n工具会先完整匹配，任一编辑失败则不会写入。",
+            titleRes = com.hulicode.R.string.tool_confirm_edit_file_title,
+            summaryRes = com.hulicode.R.string.tool_confirm_edit_file_summary,
+            summaryArgs = listOf(path),
+            detailsRes = com.hulicode.R.string.tool_confirm_edit_file_details,
+            detailsArgs = listOf(editCount.toString()),
             argsPreview = argsPreview
         )
     }

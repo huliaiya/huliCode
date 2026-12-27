@@ -118,9 +118,11 @@ class McpTool(
         return PendingToolPermission(
             id = callId,
             toolName = name,
-            title = "确认调用 MCP 工具",
-            summary = "AI 请求调用 MCP 工具「$remoteName」（服务 $serverName）",
-            details = "MCP 工具：$remoteName\n服务：$serverName\n参数：$argsPreview",
+            titleRes = com.hulicode.R.string.tool_confirm_mcp_title,
+            summaryRes = com.hulicode.R.string.tool_confirm_mcp_summary,
+            summaryArgs = listOf(remoteName, serverName),
+            detailsRes = com.hulicode.R.string.tool_confirm_mcp_details,
+            detailsArgs = listOf(remoteName, serverName, argsPreview),
             argsPreview = argsPreview
         )
     }

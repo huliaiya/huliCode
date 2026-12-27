@@ -124,23 +124,30 @@ class ManageMcpTool @Inject constructor(
         argsPreview: String
     ): PendingToolPermission {
         val action = resolveAction(args)
-        val server = args["server_name"]?.jsonPrimitive?.contentOrNull ?: "未指定"
+        val server = args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val scope = resolveScope(args)
         val scopeLabel = appContext.getString(if (scope == McpScope.PROJECT) R.string.mcp_scope_project else R.string.mcp_scope_global)
-        val summary = when (action) {
-            "add_stdio" -> "添加本地 MCP server：$server（$scopeLabel）"
-            "add_http" -> "添加 HTTP MCP server：$server（$scopeLabel）"
-            "remove" -> "移除 MCP server：$server（$scopeLabel）"
-            "import" -> "导入 MCP 配置（$scopeLabel）"
-            "list" -> "列出 MCP server（$scopeLabel）"
-            else -> "管理 MCP server"
+        val summaryRes = when (action) {
+            "add_stdio" -> R.string.tool_confirm_manage_mcp_summary_add_stdio
+            "add_http" -> R.string.tool_confirm_manage_mcp_summary_add_http
+            "remove" -> R.string.tool_confirm_manage_mcp_summary_remove
+            "import" -> R.string.tool_confirm_manage_mcp_summary_import
+            "list" -> R.string.tool_confirm_manage_mcp_summary_list
+            else -> R.string.tool_confirm_manage_mcp_summary_manage
+        }
+        val summaryArgs = when (action) {
+            "import", "list" -> listOf(scopeLabel)
+            "add_stdio", "add_http", "remove" -> listOf(server, scopeLabel)
+            else -> emptyList()
         }
         return PendingToolPermission(
             id = callId,
             toolName = name,
-            title = "确认修改 MCP 配置",
-            summary = summary,
-            details = "操作：$action\n服务：$server\n作用域：$scopeLabel\n该操作会修改 Agent 的 MCP 配置，新增配置将在下一次会话生效。",
+            titleRes = R.string.tool_confirm_manage_mcp_title,
+            summaryRes = summaryRes,
+            summaryArgs = summaryArgs,
+            detailsRes = R.string.tool_confirm_manage_mcp_details,
+            detailsArgs = listOf(action, server, scopeLabel),
             argsPreview = argsPreview
         )
     }

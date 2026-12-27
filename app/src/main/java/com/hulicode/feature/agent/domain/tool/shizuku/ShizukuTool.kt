@@ -73,14 +73,15 @@ class ShizukuTool @Inject constructor(
         args: Map<String, JsonElement>,
         argsPreview: String
     ): PendingToolPermission {
-        val command = args["command"]?.jsonPrimitive?.contentOrNull ?: "未知命令"
+        val command = args["command"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val timeoutSeconds = resolveTimeoutMs(args) / 1000L
         return PendingToolPermission(
             id = callId,
             toolName = name,
-            title = "确认执行 Shizuku 命令",
+            titleRes = com.hulicode.R.string.tool_confirm_shizuku_title,
             summary = command,
-            details = "将通过 Shizuku 在 Android 系统上执行。\n超时：${timeoutSeconds} 秒",
+            detailsRes = com.hulicode.R.string.tool_confirm_shizuku_details,
+            detailsArgs = listOf(timeoutSeconds.toString()),
             argsPreview = argsPreview
         )
     }

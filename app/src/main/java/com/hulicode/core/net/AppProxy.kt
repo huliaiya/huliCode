@@ -67,16 +67,6 @@ object AppProxy {
         val username: String, val password: String
     )
 
-    /** 按目标 host+路径分派：provider 级代理优先（路径前缀最具体者胜），否则全局代理；不可用返回 null。 */
-    private fun selectProxy(host: String, path: String?): SelectedProxy? {
-        providerRegistry?.findByUrl(host, path)?.takeIf { it.valid }?.let { e ->
-            return SelectedProxy(e.type, e.host, e.port, e.username, e.password)
-        }
-        val cfg = config()
-        if (!cfg.enabled || !cfg.valid) return null
-        return SelectedProxy(cfg.type, cfg.host, cfg.port, cfg.username, cfg.password)
-    }
-
     private fun proxyOf(sel: SelectedProxy): Proxy {
         val type = when (sel.type) {
             ProxyType.HTTP -> Proxy.Type.HTTP

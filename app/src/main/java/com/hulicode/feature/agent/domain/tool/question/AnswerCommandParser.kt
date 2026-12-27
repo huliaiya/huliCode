@@ -18,8 +18,6 @@ object AnswerCommandParser {
         return match.groupValues[1].trim()
     }
 
-    fun isAnswerCommand(text: String): Boolean = extractArg(text) != null
-
     /**
      * 把参数解析成各题回答；失败时 second 为给用户看的错误说明。
      * 自定义回答（冒号后内容）整段保留，含逗号；多题时以「序号:」标记切分下一题。

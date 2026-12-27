@@ -65,6 +65,9 @@ class SkillConfigRepository @Inject constructor(
 
     /** 在指定作用域的配置中启用/禁用某个技能。 */
     fun setDisabled(name: String, disabled: Boolean, scope: SkillScope) {
+        // PLUGIN 作用域没有自己的禁用名单：此前 else 分支把它串写进项目名单，
+        // 停用插件技能反而改了项目配置。插件技能经启停对应插件管理。
+        require(scope != SkillScope.PLUGIN) { "插件技能不能按 plugin 作用域开关，请启停对应插件" }
         val names = (if (scope == SkillScope.GLOBAL) readGlobalDisabled() else readDisabled(projectFile()))
             .toMutableSet()
         if (disabled) names.add(name) else names.removeAll { it.equals(name, ignoreCase = true) }

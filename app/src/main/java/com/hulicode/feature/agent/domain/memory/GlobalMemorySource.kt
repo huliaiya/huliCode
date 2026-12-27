@@ -5,24 +5,20 @@ import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * 全局记忆数据源：`~/.hulicode/memory/*.md`。
+ * 不在构造/读取时 mkdirs：目录缺失时列表为空，首次保存才在
+ * hulicodeDir 存在的前提下逐级创建（见 MemorySource.ensureRoot）。
+ */
 @Singleton
 class GlobalMemorySource @Inject constructor(
     private val containerInstaller: ContainerInstaller
 ) : MemorySource {
 
-    private val memoryRoot: File by lazy {
-        File(containerInstaller.hulicodeDir, "memory").also { it.mkdirs() }
-    }
-
-    override fun listMemories(): List<Memory> =
-        MemorySource.listFrom(memoryRoot, MemoryScope.GLOBAL)
-
-    override fun loadContent(name: String): String? =
-        listMemories().firstOrNull { MemorySource.matchesName(it.name, name) }?.content
-
-    override fun saveMemory(name: String, description: String, content: String): Boolean =
-        MemorySource.saveTo(memoryRoot, MemoryScope.GLOBAL, name, description, content)
-
-    override fun deleteMemory(name: String): Boolean =
-        MemorySource.deleteFrom(memoryRoot, MemoryScope.GLOBAL, name)
+    override val store: MemoryStore
+        get() = MemoryStore(
+            root = File(containerInstaller.hulicodeDir, "memory"),
+            trustedBase = containerInstaller.hulicodeDir,
+            scope = MemoryScope.GLOBAL
+        )
 }
