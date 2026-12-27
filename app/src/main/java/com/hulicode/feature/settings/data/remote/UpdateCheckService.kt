@@ -6,6 +6,7 @@ import com.hulicode.R
 import com.hulicode.core.net.AppProxy
 import com.hulicode.core.net.GitHubApi
 import com.hulicode.core.net.GitHubMirrorLookup
+import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.GitHubRateLimitException
 import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.net.applyGitHubMirror
@@ -162,14 +163,14 @@ class UpdateCheckService @Inject constructor(
         val array = runCatching { JsonParser.parseString(body).asJsonArray }.getOrNull()
             ?: throw IOException(context.getString(R.string.about_parse_version_failed))
         return array.mapNotNull { el ->
-            val obj = el.asJsonObject
-            val tag = obj.get("tag_name")?.asString ?: return@mapNotNull null
+            val obj = runCatching { el.asJsonObject }.getOrNull() ?: return@mapNotNull null
+            val tag = runCatching { obj.get("tag_name")?.asString }.getOrNull() ?: return@mapNotNull null
             val version = parseVersionTag(tag) ?: return@mapNotNull null
             ReleaseInfo(
                 version = version,
                 rawTag = tag,
-                notes = obj.get("body")?.let { if (it.isJsonNull) null else it.asString }.orEmpty(),
-                prerelease = (obj.get("prerelease")?.asBoolean ?: false) || hasPrereleaseSuffix(version),
+                notes = runCatching { obj.get("body")?.let { if (it.isJsonNull) null else it.asString } }.getOrNull().orEmpty(),
+                prerelease = (runCatching { obj.get("prerelease")?.asBoolean }.getOrNull() ?: false) || hasPrereleaseSuffix(version),
                 assets = parseAssets(obj),
                 publishedAt = obj.get("published_at")?.let { if (it.isJsonNull) null else it.asString }
                     ?.takeIf { it.isNotBlank() }
@@ -183,7 +184,8 @@ class UpdateCheckService @Inject constructor(
      * 校验包名、签名与版本，摘要缺失时跳过 digest 校验。
      */
     private suspend fun fetchReleasesViaAtom(): List<ReleaseInfo>? {
-        val mirror = runCatching { mirrorLookup.mirror.first() }.getOrDefault("")
+        val mode = runCatching { mirrorLookup.mode.first() }.getOrDefault(GitHubMirrorMode.DIRECT)
+        val mirror = if (mode == GitHubMirrorMode.DIRECT) "" else runCatching { mirrorLookup.mirror.first() }.getOrDefault("")
         val mirrored = applyGitHubMirror(RELEASES_ATOM_URL, mirror)
         val candidates = buildList {
             if (mirrored != RELEASES_ATOM_URL) add(mirrored)
@@ -310,16 +312,19 @@ class UpdateCheckService @Inject constructor(
     private fun parseAssets(obj: com.google.gson.JsonObject): List<UpdateAsset> =
         obj.getAsJsonArray("assets")?.mapNotNull { el ->
             val asset = runCatching { el.asJsonObject }.getOrNull() ?: return@mapNotNull null
-            val name = asset.get("name")?.asString ?: return@mapNotNull null
-            val url = asset.get("browser_download_url")?.asString ?: return@mapNotNull null
+            val name = runCatching { asset.get("name")?.asString }.getOrNull() ?: return@mapNotNull null
+            val url = runCatching { asset.get("browser_download_url")?.asString }.getOrNull() ?: return@mapNotNull null
             // 更新包地址只认 https；digest 只认 64 位十六进制，格式不对按无摘要处理
             // （下载侧无摘要时只直连，不走镜像）。
             if (!url.startsWith("https://", ignoreCase = true)) return@mapNotNull null
+            val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull()
+            if (host != "github.com" && host?.endsWith(".githubusercontent.com") != true &&
+                host != "objects.githubusercontent.com") return@mapNotNull null
             UpdateAsset(
                 name = name,
                 url = url,
-                size = (asset.get("size")?.asLong ?: 0L).coerceAtLeast(0L),
-                sha256 = asset.get("digest")?.asString
+                size = (runCatching { asset.get("size")?.asLong }.getOrNull() ?: 0L).coerceAtLeast(0L),
+                sha256 = runCatching { asset.get("digest")?.asString }.getOrNull()
                     ?.takeIf { it.startsWith(SHA256_PREFIX, ignoreCase = true) }
                     ?.substring(SHA256_PREFIX.length)
                     ?.trim()

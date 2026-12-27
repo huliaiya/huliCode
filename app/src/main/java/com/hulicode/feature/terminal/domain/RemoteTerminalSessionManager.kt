@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -54,6 +55,7 @@ private const val OUTPUT_CHANNEL_CAPACITY = 64
 private const val EXIT_MARKER_PREFIX = "[command exited: "
 private const val EXIT_MARKER_POLL_MS = 1_000L
 private const val EXIT_MARKER_GRACE_MS = 1_500L
+private const val MAX_TABS = 64
 
 /**
  * 构造 SSH shell 启动后要写入的首行脚本：先继承 Git 凭据环境，再 cd 到调用时固定的工作区路径。
@@ -64,7 +66,8 @@ internal fun buildRemoteShellInit(
     command: String?,
     environmentPrefix: String,
     notify: Boolean,
-    exitOnFinish: Boolean
+    exitOnFinish: Boolean,
+    exitNonce: String = ""
 ): String {
     val env = environmentPrefix.trimEnd()
     val prefix = when {
@@ -75,8 +78,10 @@ internal fun buildRemoteShellInit(
     val cd = "cd ${shellQuote(workspacePath)} || exit 1"
     if (command == null) return prefix + cd + "\n"
     val after = if (notify || exitOnFinish) "exit \$ec" else "exec /bin/sh"
+    val nonceEcho = if (exitNonce.isEmpty()) "" else
+        "echo \"[hulicode-exit:$exitNonce:\$ec]\"; "
     return prefix + cd + "; " + command +
-        "; ec=\$?; echo \"$EXIT_MARKER_PREFIX\$ec]\"; " + after + "\n"
+        "; ec=\$?; echo \"$EXIT_MARKER_PREFIX\$ec]\"; " + nonceEcho + after + "\n"
 }
 
 /**
@@ -107,6 +112,7 @@ class RemoteTerminalSessionManager @Inject constructor(
     override val tabFinishedEvents: SharedFlow<TabFinishedEvent> = _tabFinishedEvents.asSharedFlow()
 
     private val idCounter = AtomicInteger(0)
+    private val idRandom = java.security.SecureRandom()
 
     /** 每个标签的原始输出有界队列，由 [tabOutput] 暴露给日志消费端。 */
     private val outputChannels = ConcurrentHashMap<String, Channel<ByteArray>>()
@@ -215,7 +221,9 @@ class RemoteTerminalSessionManager @Inject constructor(
         val workspaceRef = workspace.ref
         val workspacePath = workspace.path
         require(workspacePath.isNotBlank()) { "终端缺少工作区路径" }
+        checkTabCapacity()
         val id = nextId()
+        val exitNonce = if (command == null) null else newExitNonce()
         val connectionGeneration = connection.connectionGeneration
         // sshj startSession/startShell 走网络 I/O，必须离开主线程，否则 NetworkOnMainThreadException。
         // 但 TerminalSession 构造时会 new Handler()（绑当前线程 Looper），必须在有 Looper 的线程（主线程）构造，
@@ -241,7 +249,7 @@ class RemoteTerminalSessionManager @Inject constructor(
         // shell 登录后默认在 home：先继承当前固定工作区的 Git 凭据配置环境，再 cd 到该实际路径；
         // cd 失败立即退出，绝不回退 ~/workspace 或继续执行后续命令。
         val envPrefix = connection.gitCredentialEnvironmentPrefix(workspacePath)
-        termSession.write(buildRemoteShellInit(workspacePath, command, envPrefix, notify, exitOnFinish))
+        termSession.write(buildRemoteShellInit(workspacePath, command, envPrefix, notify, exitOnFinish, exitNonce.orEmpty()))
         val tab = TerminalTab(
             id = id,
             title = title ?: id,
@@ -253,6 +261,7 @@ class RemoteTerminalSessionManager @Inject constructor(
             ownerPluginId = ownerPluginId,
             workspaceRef = workspaceRef,
             workspacePath = workspacePath,
+            exitMarkerNonce = exitNonce,
             runState = RunState.Running
         )
         addTabChecked(tab)
@@ -317,14 +326,19 @@ class RemoteTerminalSessionManager @Inject constructor(
         runCatching { tab.session.finishIfRunning() }
         outputChannels.remove(id)?.close()
         tab.view = null
-        val remaining = _tabs.value.filterNot { it.id == id }
-        _tabs.value = remaining
+        var remaining: List<TerminalTab> = emptyList()
+        _tabs.update { current ->
+            remaining = current.filterNot { it.id == id }
+            remaining
+        }
         val ref = tab.workspaceRef
         val key = ref?.stableKey
         if (key != null && _activeTabIds.value[key] == id) {
             val next = remaining.lastOrNull { it.workspaceRef == ref }?.id
-            _activeTabIds.value = _activeTabIds.value.toMutableMap().apply {
-                if (next != null) put(key, next) else remove(key)
+            _activeTabIds.update { current ->
+                current.toMutableMap().apply {
+                    if (next != null) put(key, next) else remove(key)
+                }
             }
         }
         bumpRevision()
@@ -362,10 +376,35 @@ class RemoteTerminalSessionManager @Inject constructor(
         tab.session.write(arr, 0, arr.size)
     }
 
-    private fun nextId(): String = "term-${idCounter.incrementAndGet()}"
+    private fun nextId(): String {
+        val suffix = ByteArray(8).also { idRandom.nextBytes(it) }
+            .joinToString("") { "%02x".format(it) }
+        return "term-${idCounter.incrementAndGet()}-$suffix"
+    }
+
+    private fun newExitNonce(): String =
+        ByteArray(16).also { idRandom.nextBytes(it) }
+            .joinToString("") { "%02x".format(it) }
+
+    private fun checkTabCapacity() {
+        if (_tabs.value.size >= MAX_TABS) {
+            throw IllegalStateException("terminal tab limit reached")
+        }
+    }
 
     private fun addTab(tab: TerminalTab) {
-        _tabs.value = _tabs.value + tab
+        var accepted = false
+        _tabs.update { current ->
+            if (current.size >= MAX_TABS) current else {
+                accepted = true
+                current + tab
+            }
+        }
+        if (!accepted) {
+            outputChannels.remove(tab.id)?.close()
+            runCatching { tab.session.finishIfRunning() }
+            throw IllegalStateException("terminal tab limit reached")
+        }
         bumpRevision()
     }
 
@@ -382,7 +421,7 @@ class RemoteTerminalSessionManager @Inject constructor(
     }
 
     private fun setActive(ref: WorkspaceRef, id: String) {
-        _activeTabIds.value = _activeTabIds.value + (ref.stableKey to id)
+        _activeTabIds.update { it + (ref.stableKey to id) }
     }
 
     private fun resolveWorkspace(): Workspace {
@@ -403,7 +442,7 @@ class RemoteTerminalSessionManager @Inject constructor(
     }
 
     private fun bumpRevision() {
-        _revision.value = _revision.value + 1
+        _revision.update { it + 1 }
     }
 
     /**
@@ -421,13 +460,13 @@ class RemoteTerminalSessionManager @Inject constructor(
                 if (!seenMarker) {
                     if (output.length != lastOutputLen) {
                         lastOutputLen = output.length
-                        if (extractExitCode(output) != null) seenMarker = true
+                        if (extractExitCode(output, current.exitMarkerNonce) != null) seenMarker = true
                     }
                 } else {
                     delay(EXIT_MARKER_GRACE_MS)
                     val tab2 = tab(tabId) ?: return@launch
                     if (tab2.runState is RunState.Running) {
-                        val exitCode = extractExitCode(getTabOutput(tabId) ?: "") ?: 0
+                        val exitCode = extractExitCode(getTabOutput(tabId) ?: "", tab2.exitMarkerNonce) ?: 0
                         tab2.runState = RunState.Finished(exitCode)
                         outputChannels.remove(tabId)?.close()
                         bumpRevision()
@@ -449,12 +488,14 @@ class RemoteTerminalSessionManager @Inject constructor(
         }
     }
 
-    private fun extractExitCode(output: String): Int? {
+    private fun extractExitCode(output: String, nonce: String?): Int? {
+        if (nonce.isNullOrEmpty()) return null
+        val prefix = "[hulicode-exit:$nonce:"
         val tail = output.takeLast(1000)
-        val idx = tail.lastIndexOf(EXIT_MARKER_PREFIX)
+        val idx = tail.lastIndexOf(prefix)
         if (idx < 0) return null
         if (idx > 0 && tail[idx - 1] != '\n' && tail[idx - 1] != '\r') return null
-        var end = idx + EXIT_MARKER_PREFIX.length
+        var end = idx + prefix.length
         if (end >= tail.length || !tail[end].isDigit()) return null
         var code = 0
         while (end < tail.length && tail[end].isDigit()) {
@@ -473,7 +514,7 @@ class RemoteTerminalSessionManager @Inject constructor(
         override fun onTitleChanged(changedSession: TerminalSession) {}
         override fun onSessionFinished(finishedSession: TerminalSession) {
             _tabs.value.firstOrNull { it.session === finishedSession }?.let { target ->
-                val exitCode = extractExitCode(getTabOutput(target.id) ?: "") ?: 0
+                val exitCode = extractExitCode(getTabOutput(target.id) ?: "", target.exitMarkerNonce) ?: 0
                 target.runState = RunState.Finished(exitCode)
                 outputChannels.remove(target.id)?.close()
                 bumpRevision()

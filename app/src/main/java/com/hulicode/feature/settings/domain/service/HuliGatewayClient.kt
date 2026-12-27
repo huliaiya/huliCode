@@ -3,6 +3,7 @@ package com.hulicode.feature.settings.domain.service
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.hulicode.core.net.AppProxy
+import com.hulicode.core.net.LocalPolicyException
 import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
@@ -272,11 +273,16 @@ class HuliGatewayClient(
         val text = postJson("auth/bind/email/request", body, currentToken)
         val obj = runCatching {
             com.google.gson.JsonParser.parseString(text).asJsonObject
-        }.getOrNull() ?: return null
+        }.getOrNull() ?: throw HuliGatewayException("gateway_invalid_response")
         val alreadyBound = runCatching { obj.get("already_bound")?.asBoolean }
             .getOrNull() == true ||
             runCatching { obj.get("status")?.asString }.getOrNull() == "already_bound"
-        return if (alreadyBound) parseBindResult(text) else null
+        if (alreadyBound) return parseBindResult(text)
+        val ok = runCatching { obj.get("ok")?.asBoolean }.getOrNull() == true ||
+            runCatching { obj.get("sent")?.asBoolean }.getOrNull() == true ||
+            runCatching { obj.get("status")?.asString }.getOrNull() in setOf("sent", "code_sent", "ok")
+        if (!ok) throw HuliGatewayException("gateway_invalid_response")
+        return null
     }
 
     /**
@@ -314,6 +320,10 @@ class HuliGatewayClient(
         preview.completedResult?.let { return it }
         val bindId = preview.bindId?.takeIf { it.isNotBlank() }
             ?: throw HuliGatewayException("gateway_invalid_response")
+        if (preview.requiresKeepChoice &&
+            (preview.keepOptions.isEmpty() || keepAccountId !in preview.keepOptions.map { it.accountId })) {
+            throw HuliGatewayException("invalid_keep_account")
+        }
         val body = buildBindConfirmBody(bindId, keepAccountId)
         return parseBindResult(postJson("auth/bind/confirm", body, currentToken))
             .also { invalidateMeCache(currentToken, it.token) }
@@ -323,20 +333,28 @@ class HuliGatewayClient(
     suspend fun cancelBind(currentToken: String, preview: HuliBindPreview) {
         val bindId = preview.bindId?.takeIf { it.isNotBlank() } ?: return
         val body = JsonObject().apply { addProperty("bind_id", bindId) }
-        postJson("auth/bind/cancel", body, currentToken)
+        postJson("auth/bind/cancel", body, currentToken, idempotent = true)
     }
 
     private fun invalidateMeCache(currentToken: String, newToken: String?) {
         synchronized(ME_CACHE) {
-            ME_CACHE.remove(currentToken)
-            newToken?.let { ME_CACHE.remove(it) }
+            ME_CACHE.remove(cacheKey(currentToken))
+            newToken?.let { ME_CACHE.remove(cacheKey(it)) }
         }
     }
 
     /** 发送邮箱验证码；网关未配置邮件服务时抛带服务端 message 的 [HuliGatewayException]。 */
     suspend fun requestEmailCode(email: String) {
         val body = JsonObject().apply { addProperty("email", email.trim()) }
-        postJson("auth/email/request", body)
+        val text = postJson("auth/email/request", body)
+        if (text.isNotBlank()) {
+            val obj = runCatching { com.google.gson.JsonParser.parseString(text).asJsonObject }.getOrNull()
+                ?: throw HuliGatewayException("gateway_invalid_response")
+            val ok = runCatching { obj.get("ok")?.asBoolean }.getOrNull() == true ||
+                runCatching { obj.get("sent")?.asBoolean }.getOrNull() == true ||
+                runCatching { obj.get("status")?.asString }.getOrNull() in setOf("sent", "code_sent", "ok")
+            if (!ok && obj.size() > 0) throw HuliGatewayException("gateway_invalid_response")
+        }
     }
 
     /** 用邮箱 + 验证码换公益站账号令牌。 */
@@ -356,28 +374,28 @@ class HuliGatewayClient(
     suspend fun me(token: String, forceRefresh: Boolean = false): HuliGatewayMe {
         if (!forceRefresh) {
             synchronized(ME_CACHE) {
-                ME_CACHE[token]?.takeIf {
+                ME_CACHE[cacheKey(token)]?.takeIf {
                     System.currentTimeMillis() - it.first < ME_CACHE_TTL_MS
                 }?.let { return it.second }
             }
         }
         val result = parseMe(getJson("auth/me", token))
-        synchronized(ME_CACHE) { ME_CACHE[token] = System.currentTimeMillis() to result }
+        synchronized(ME_CACHE) { if (ME_CACHE.size >= 4) ME_CACHE.clear(); ME_CACHE[cacheKey(token)] = System.currentTimeMillis() to result }
         return result
     }
 
     /** 修改显示名字（服务端保存，换设备登录也生效）；成功后清 me 缓存。 */
     suspend fun updateDisplayName(token: String, displayName: String): HuliGatewayAccount {
         val body = JsonObject().apply { addProperty("display_name", displayName.trim()) }
-        val result = parseMe(postJson("auth/profile", body, token))
-        synchronized(ME_CACHE) { ME_CACHE.remove(token) }
+        val result = parseMe(postJson("auth/profile", body, token, idempotent = true))
+        synchronized(ME_CACHE) { ME_CACHE.remove(cacheKey(token)) }
         return result.account
     }
 
     /** 注销账号令牌（服务端失效）；本地清 apiKey 由调用方在成功或失败后都执行。 */
     suspend fun logout(token: String) {
-        synchronized(ME_CACHE) { ME_CACHE.remove(token) }
-        postJson("auth/logout", JsonObject(), token)
+        synchronized(ME_CACHE) { ME_CACHE.remove(cacheKey(token)) }
+        postJson("auth/logout", JsonObject(), token, idempotent = true)
     }
 
     /** 拉取网关可用模型 id 列表（OpenAI 风格 data 数组）。 */
@@ -416,7 +434,12 @@ class HuliGatewayClient(
             parseGitHubPollResult(executeText(req))
         }
 
-    private suspend fun postJson(path: String, body: JsonObject, token: String? = null): String =
+    private suspend fun postJson(
+        path: String,
+        body: JsonObject,
+        token: String? = null,
+        idempotent: Boolean = false
+    ): String =
         withContext(Dispatchers.IO) {
             val req = Request.Builder()
                 .url("$gatewayUrl/$path")
@@ -424,7 +447,7 @@ class HuliGatewayClient(
                 .apply { if (!token.isNullOrBlank()) header("Authorization", "Bearer $token") }
                 .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
                 .build()
-            executeGateway(req)
+            executeGateway(req, idempotent)
         }
 
     private suspend fun getJson(path: String, token: String): String =
@@ -434,25 +457,65 @@ class HuliGatewayClient(
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer $token")
                 .build()
-            executeGateway(req)
+            executeGateway(req, idempotent = true)
         }
 
-    /** 执行网关请求：非 2xx 或响应带 error 对象时抛带服务端 message 的异常。 */
-    private fun executeGateway(req: Request): String {
-        SHARED_CLIENT.newCall(req).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw parseGatewayError(text, resp.code)
-            parseGatewayErrorOrNull(text, resp.code)?.let { throw it }
-            return text
+    /**
+     * 执行网关请求：非 2xx 或响应带 error 对象时抛带服务端 message 的异常。
+     *
+     * 连接被重置（Connection reset，常见于连接池复用到已被网关/CDN 关闭的
+     * 空闲连接，health 正常也照样发生）等瞬时网络错误：幂等请求（GET、
+     * 注销、改名、取消绑定）自动退避重试最多 3 次并清连接池；非幂等请求
+     * （登录换令牌、发验证码、绑定确认等）不自动重发，防重复消费验证码/
+     * 重复发码。最终失败统一抛 gateway_network_error，UI 映射友好文案，
+     * 不把原始英文异常透传给用户。
+     */
+    private fun executeGateway(req: Request, idempotent: Boolean): String {
+        var attempt = 0
+        while (true) {
+            try {
+                return SHARED_CLIENT.newCall(req).execute().use { resp ->
+                    val text = readBounded(resp)
+                    if (!resp.isSuccessful) throw parseGatewayError(text, resp.code)
+                    parseGatewayErrorOrNull(text, resp.code)?.let { throw it }
+                    text
+                }
+            } catch (e: java.io.IOException) {
+                if (!isTransientNetworkError(e)) throw networkError(e)
+                attempt++
+                if (!idempotent || attempt >= MAX_NETWORK_ATTEMPTS) throw networkError(e)
+                // 池中可能还有同批被对端关闭的连接，一并清掉再重试。
+                runCatching { SHARED_CLIENT.connectionPool.evictAll() }
+                Thread.sleep(NETWORK_RETRY_DELAYS_MS[attempt - 1])
+            }
+
         }
+    }
+
+    private fun readBounded(resp: okhttp3.Response): String {
+        val body = resp.body ?: return ""
+        val bytes = body.byteStream().readNBytes(1_048_577)
+        if (bytes.size > 1_048_576) throw HuliGatewayException("gateway_response_too_large")
+        return String(bytes, Charsets.UTF_8)
     }
 
     /** 执行 GitHub 设备码请求：错误以响应体 error 字段表达，交给纯解析逻辑处理。 */
     private fun executeText(req: Request): String {
-        SHARED_CLIENT.newCall(req).execute().use { resp ->
-            return resp.body?.string().orEmpty()
+        try {
+            return SHARED_CLIENT.newCall(req).execute().use { resp ->
+                readBounded(resp)
+            }
+        } catch (e: java.io.IOException) {
+            // 设备码轮询由调用方循环重试，这里只做友好错误映射。
+            throw networkError(e)
         }
     }
+
+    private fun networkError(cause: java.io.IOException): HuliGatewayException =
+        HuliGatewayException(
+            message = NETWORK_ERROR_CODE,
+            code = NETWORK_ERROR_CODE
+        ).apply { initCause(cause) }
 
     companion object {
         /**
@@ -468,6 +531,31 @@ class HuliGatewayClient(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private const val ME_CACHE_TTL_MS = 60_000L
+
+        const val NETWORK_ERROR_CODE = "gateway_network_error"
+        private const val MAX_NETWORK_ATTEMPTS = 3
+        private val NETWORK_RETRY_DELAYS_MS = longArrayOf(400L, 1_200L)
+
+        /** 瞬时网络错误判定：连接重置/超时/DNS/流中断可重试，本地策略与证书错误不可。 */
+        internal fun isTransientNetworkError(e: java.io.IOException): Boolean {
+            if (e is LocalPolicyException) return false
+            if (e.cause is java.security.cert.CertificateException) return false
+            if (e is java.net.SocketException ||
+                e is java.net.SocketTimeoutException ||
+                e is java.net.UnknownHostException ||
+                e is java.io.EOFException ||
+                e is java.net.ProtocolException
+            ) return true
+            val message = e.message?.lowercase().orEmpty()
+            return message.contains("connection reset") ||
+                message.contains("stream was reset") ||
+                message.contains("unexpected end of stream") ||
+                message.contains("connection closed") ||
+                message.contains("broken pipe")
+        }
+        private fun cacheKey(token: String): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(token.toByteArray())
+                .joinToString("") { "%02x".format(it) }
         private val ME_CACHE = mutableMapOf<String, Pair<Long, HuliGatewayMe>>()
 
         /** 提取 URL 主机名并规范化（小写、去尾点、IDN 转 ASCII）；解析不出返回 null。 */
@@ -491,6 +579,7 @@ class HuliGatewayClient(
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(20, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
                 .followRedirects(false)
                 .followSslRedirects(false)
                 .build()
@@ -524,6 +613,7 @@ class HuliGatewayClient(
             val obj = parseObject(body)
             val token = obj.stringOrEmpty("token")
             if (token.isBlank()) throw HuliGatewayException("gateway_login_no_token")
+            if (parseAccount(obj.getAsJsonObject("account")).id.isBlank()) throw HuliGatewayException("gateway_invalid_response")
             val hint = obj.getAsJsonObject("bind_hint")
             return HuliGatewaySession(
                 token = token,
@@ -545,15 +635,20 @@ class HuliGatewayClient(
             return HuliGatewayMe(
                 account = account,
                 quota = quotaObj?.let {
-                    HuliGatewayQuota(
-                        dailyLimit = it.intOrZero("daily_limit"),
-                        usedToday = it.intOrZero("used_today"),
-                        remaining = it.intOrZero("remaining"),
-                        resetAt = it.stringOrEmpty("reset_at"),
-                        dailyTokenLimit = it.longOrNull("daily_token_limit") ?: 0L,
-                        tokensUsedToday = it.longOrNull("tokens_used_today") ?: 0L,
-                        tokensRemaining = it.longOrNull("tokens_remaining") ?: 0L
-                    )
+                    run {
+                        val limit = it.intOrZero("daily_limit").coerceAtLeast(0)
+                        val used = it.intOrZero("used_today").coerceIn(0, maxOf(limit, 0).takeIf { l -> l > 0 } ?: Int.MAX_VALUE)
+                        val tLimit = (it.longOrNull("daily_token_limit") ?: 0L).coerceAtLeast(0)
+                        val tUsed = (it.longOrNull("tokens_used_today") ?: 0L).coerceAtLeast(0)
+                            .let { u -> if (tLimit > 0) u.coerceAtMost(tLimit) else u }
+                        HuliGatewayQuota(
+                            dailyLimit = limit, usedToday = used,
+                            remaining = if (limit > 0) (limit - used).coerceAtLeast(0) else it.intOrZero("remaining").coerceAtLeast(0),
+                            resetAt = it.stringOrEmpty("reset_at"),
+                            dailyTokenLimit = tLimit, tokensUsedToday = tUsed,
+                            tokensRemaining = if (tLimit > 0) (tLimit - tUsed).coerceAtLeast(0) else (it.longOrNull("tokens_remaining") ?: 0L).coerceAtLeast(0)
+                        )
+                    }
                 }
             )
         }
@@ -645,8 +740,10 @@ class HuliGatewayClient(
             val root = parseObject(body)
             val accountObj = root.getAsJsonObject("account")
                 ?: throw HuliGatewayException("gateway_invalid_response")
+            val parsedAccount = parseAccount(accountObj)
+            if (parsedAccount.id.isBlank()) throw HuliGatewayException("gateway_invalid_response")
             return HuliGatewayBindResult(
-                account = parseAccount(accountObj),
+                account = parsedAccount,
                 merged = root.boolOrNull("merged") ?: false,
                 alreadyBound = root.boolOrNull("already_bound") ?: false,
                 token = root.stringOrEmpty("token").takeIf { it.isNotBlank() }

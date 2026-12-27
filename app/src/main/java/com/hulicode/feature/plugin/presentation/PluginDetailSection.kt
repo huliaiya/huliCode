@@ -63,6 +63,7 @@ import com.hulicode.feature.plugin.data.SOURCE_DEVELOPMENT
 import com.hulicode.feature.plugin.domain.InstalledPlugin
 import com.hulicode.feature.plugin.domain.PluginCapability
 import com.hulicode.feature.plugin.domain.declaredCapabilities
+import com.hulicode.feature.plugin.domain.hasCapability
 import com.hulicode.feature.plugin.domain.PluginInstallOrigin
 import com.hulicode.core.plugin.PluginPage
 import com.hulicode.feature.plugin.domain.PluginStatus
@@ -459,13 +460,12 @@ private fun PluginNativeConfigContent(
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            // 安装命令全文展示，不用省略号截断尾部参数。
                             Text(
                                 text = server.install.orEmpty().joinToString(" "),
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             installState?.message?.let { message ->
                                 Text(
@@ -479,7 +479,8 @@ private fun PluginNativeConfigContent(
                         }
                         TextButton(
                             onClick = { onInstallLanguageServer(server.localId) },
-                            enabled = plugin.isActive && installState?.running != true
+                            enabled = plugin.hasCapability(PluginCapability.LANGUAGE_SERVER) &&
+                                installState?.running != true
                         ) {
                             Text(
                                 stringResource(
@@ -533,7 +534,8 @@ private fun PluginNativeConfigContent(
                     }
                     TextButton(
                         onClick = onPrepareDependencies,
-                        enabled = dependencyState?.running != true
+                        enabled = plugin.hasCapability(PluginCapability.RUNTIME) &&
+                            dependencyState?.running != true
                     ) {
                         Text(
                             stringResource(

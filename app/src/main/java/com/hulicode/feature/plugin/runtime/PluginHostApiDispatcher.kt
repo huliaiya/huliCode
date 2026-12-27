@@ -110,7 +110,15 @@ class PluginHostApiDispatcher @Inject constructor(
         val plugin = pluginManager.plugins.value
             .firstOrNull { it.id == pluginId && it.isActive }
             ?: throw PluginHostException("PLUGIN_INACTIVE", "plugin is not active: $pluginId")
-        requiredCapability(name)?.let { capability ->
+        // 自有数据目录的 fs 访问是低危面，不要求 FILE_ACCESS；其余 fs 路径
+        // （工作区、容器、其它插件文件）必须逐项获授。
+        val ownDataOnly = name.startsWith("fs.") && run {
+            val paths = PluginHostPaths(fileAccess, homeResolver, workspaceRoot, pluginId)
+            listOf("path", "from", "to").mapNotNull {
+                (params[it] as? JsonPrimitive)?.contentOrNull
+            }.let { it.isNotEmpty() && it.all(paths::isOwnDataPath) }
+        }
+        requiredCapability(name)?.takeUnless { ownDataOnly }?.let { capability ->
             if (!plugin.hasCapability(capability)) {
                 throw PluginHostException(
                     "CAPABILITY_NOT_GRANTED",
@@ -414,17 +422,29 @@ class PluginHostApiDispatcher @Inject constructor(
         put("truncated", truncated)
     }
 
-    /** 方法 → 必需能力（中央门禁单一事实源；未列出的方法为启用即用的低危面）。 */
+    // 方法到必需能力的中央映射。未列出的方法只剩低危面：自有 secrets、
+    // app.info、log、tip、notify、share.text、ui.openUrl、permissions
+    // 请求（仍弹用户确认）与 overlay（另有悬浮窗授权闸）。未知方法在
+    // when 分发处默认拒绝，不存在启用即全开的默认面。
     private fun requiredCapability(name: String): PluginCapability? = when {
-        name.startsWith("model.") -> PluginCapability.MODEL_ACCESS
-        name.startsWith("sessions.") -> PluginCapability.EXTERNAL_SESSION
-        name.startsWith("workflows.") -> PluginCapability.WORKFLOW
-        name == "mcp.status" -> PluginCapability.MCP
         // 代决审批属 review 能力：未获授 hook_transform 的插件进程也不能自批。
         name in setOf(
             "chat.resolveToolApproval", "chat.resolveQuestion",
             "chat.resolvePlanApproval", "tools.resolve"
         ) -> PluginCapability.HOOK_TRANSFORM
+        name.startsWith("fs.") -> PluginCapability.FILE_ACCESS
+        name.startsWith("chat.") -> PluginCapability.CHAT_ACCESS
+        name.startsWith("clipboard.") -> PluginCapability.CLIPBOARD
+        name.startsWith("tools.") -> PluginCapability.TOOL_EXECUTION
+        name == "http.request" -> PluginCapability.NETWORK
+        name.startsWith("providers.") -> PluginCapability.PROVIDER_MANAGEMENT
+        name.startsWith("ports.") -> PluginCapability.PORT_FORWARDING
+        name.startsWith("workspaces.") -> PluginCapability.EXECUTION_BACKEND
+        name in RUNTIME_METHODS -> PluginCapability.RUNTIME
+        name.startsWith("model.") -> PluginCapability.MODEL_ACCESS
+        name.startsWith("sessions.") -> PluginCapability.EXTERNAL_SESSION
+        name.startsWith("workflows.") -> PluginCapability.WORKFLOW
+        name == "mcp.status" -> PluginCapability.MCP
         else -> null
     }
 

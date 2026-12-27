@@ -69,7 +69,8 @@ class LocalFileAccess @Inject constructor(
     override fun readFile(path: String): String {
         val file = resolve(path)
         if (!file.exists()) throw NoSuchFileException(file)
-        return file.readText()
+        if (file.length() > 64L * 1024 * 1024) throw FileReadTooLargeException(64L * 1024 * 1024)
+        return file.inputStream().use { String(it.readBytesBounded(64L * 1024 * 1024), Charsets.UTF_8) }
     }
 
     override fun readLines(path: String): Sequence<String> {
@@ -134,7 +135,8 @@ class LocalFileAccess @Inject constructor(
     override fun readBytes(path: String): ByteArray {
         val file = resolve(path)
         if (!file.exists()) throw NoSuchFileException(file)
-        return file.readBytes()
+        if (file.length() > 256L * 1024 * 1024) throw FileReadTooLargeException(256L * 1024 * 1024)
+        return file.inputStream().use { it.readBytesBounded(256L * 1024 * 1024) }
     }
 
     override fun readBytes(path: String, maxBytes: Long): ByteArray {
@@ -157,12 +159,12 @@ class LocalFileAccess @Inject constructor(
                 val child = resolveEntry(entry)
                 val relative = prefix + entry.name
                 if (child.isFile) paths.add(relative)
-                if (child.isDirectory && child.absolutePath !in ancestors) {
-                    visit(child, "$relative/", depth + 1, ancestors + child.absolutePath)
+                if (child.isDirectory && child.canonicalPath !in ancestors) {
+                    visit(child, "$relative/", depth + 1, ancestors + child.canonicalPath)
                 }
             }
         }
-        visit(dir, "", 0, setOf(dir.absolutePath))
+        visit(dir, "", 0, setOf(dir.canonicalPath))
         return paths
     }
 
@@ -202,7 +204,9 @@ class LocalFileAccess @Inject constructor(
             if (actual != bytes.size.toLong()) {
                 throw IOException("write verification failed: ${file.absolutePath} expected ${bytes.size} bytes, found $actual")
             }
+            val wasExecutable = file.canExecute()
             replaceTarget(tmp, file)
+            if (wasExecutable) file.setExecutable(true, false)
             FileLogger.i(TAG, "写入: '$displayPath' -> ${file.absolutePath} (${bytes.size} 字节)")
         } finally {
             // 替换成功后 tmp 已不存在，这里是失败路径与异常路径的兜底清理。
@@ -255,7 +259,9 @@ class LocalFileAccess @Inject constructor(
                 out.flush()
                 out.fd.sync()
             }
+            val wasExecutable = file.canExecute()
             replaceTarget(tmp, file)
+            if (wasExecutable) file.setExecutable(true, false)
             total
         } catch (e: Exception) {
             if (tmp.exists()) tmp.delete()
@@ -266,7 +272,8 @@ class LocalFileAccess @Inject constructor(
     override fun copyToLocal(path: String): File = resolve(path)
 
     override fun delete(path: String) {
-        resolve(path, followFinalLink = false).delete()
+        val f = resolve(path, followFinalLink = false)
+        if (entryExists(f) && !f.delete()) throw IOException("delete failed: $path")
     }
 
     override fun deleteRecursively(path: String) {
@@ -293,15 +300,34 @@ class LocalFileAccess @Inject constructor(
         if (targetPath == sourcePath || (source.isDirectory && targetPath.startsWith(sourcePath))) {
             throw IOException("destination is the source or its descendant: $newPath")
         }
-        if (entryExists(target)) {
-            if (!overwrite) throw FileAlreadyExistsException(target)
-            deleteTree(target)
-        }
+        if (entryExists(target) && !overwrite) throw FileAlreadyExistsException(target)
         target.parentFile?.mkdirs()
-        if (source.isDirectory) {
-            source.copyRecursively(target, overwrite = false)
-        } else {
-            source.copyTo(target, overwrite = false)
+        val staging = File(target.parentFile, ".hulicode-copy-" + java.util.UUID.randomUUID())
+        try {
+            copyNoFollow(source, staging)
+            if (entryExists(target)) deleteTree(target)
+            if (!staging.renameTo(target)) {
+                copyNoFollow(staging, target)
+                deleteTree(staging)
+            }
+        } catch (e: Exception) {
+            runCatching { deleteTree(staging) }
+            throw e
+        }
+    }
+
+    private fun copyNoFollow(source: File, target: File) {
+        when {
+            Files.isSymbolicLink(source.toPath()) ->
+                Files.copy(source.toPath(), target.toPath(), LinkOption.NOFOLLOW_LINKS)
+            source.isDirectory -> {
+                if (!target.mkdirs() && !target.isDirectory) throw IOException("mkdir failed: $target")
+                source.listFiles().orEmpty().forEach { copyNoFollow(it, File(target, it.name)) }
+            }
+            else -> {
+                source.copyTo(target, overwrite = false)
+                if (source.canExecute()) target.setExecutable(true, false)
+            }
         }
     }
 
@@ -314,34 +340,31 @@ class LocalFileAccess @Inject constructor(
         if (targetPath == sourcePath || (source.isDirectory && targetPath.startsWith(sourcePath))) {
             throw IOException("destination is the source or its descendant: $newPath")
         }
-        if (entryExists(target)) {
-            if (!overwrite) throw FileAlreadyExistsException(target)
-            deleteTree(target)
-        }
+        if (entryExists(target) && !overwrite) throw FileAlreadyExistsException(target)
         target.parentFile?.mkdirs()
+        val backup = if (entryExists(target)) File(target.parentFile, ".hulicode-move-backup-" + java.util.UUID.randomUUID()) else null
+        if (backup != null && !target.renameTo(backup)) throw IOException("cannot stage existing target: $newPath")
         val moved = try {
             source.renameTo(target)
         } catch (e: SecurityException) {
             false
         }
-        if (moved) return
+        if (moved) { backup?.let { runCatching { deleteTree(it) } }; return }
         // 跨文件系统移动链接时保留链接文本，不复制或删除它指向的内容。
-        if (Files.isSymbolicLink(source.toPath())) {
-            Files.copy(source.toPath(), target.toPath(), LinkOption.NOFOLLOW_LINKS)
-            Files.delete(source.toPath())
-            return
-        }
-        // 回退：复制后删除源（复制中断时源保留，下次重试安全）。
-        if (source.isDirectory) {
-            source.copyRecursively(target, overwrite = false)
-        } else {
-            source.copyTo(target, overwrite = false)
+        try {
+            copyNoFollow(source, target)
+        } catch (e: Exception) {
+            runCatching { deleteTree(target) }
+            if (backup != null && entryExists(backup)) backup.renameTo(target)
+            throw e
         }
         deleteTree(source)
+        backup?.let { runCatching { deleteTree(it) } }
     }
 
     override fun mkdirs(path: String) {
-        resolve(path).mkdirs()
+        val f = resolve(path)
+        if (!f.isDirectory && !f.mkdirs() && !f.isDirectory) throw IOException("mkdirs failed: $path")
     }
 
     override fun parentPath(path: String): String? {

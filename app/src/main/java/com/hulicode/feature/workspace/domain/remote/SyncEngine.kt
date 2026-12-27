@@ -23,6 +23,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
 import com.hulicode.feature.execution.domain.RemoteAuth
 
 class SyncEngine(
@@ -56,9 +57,7 @@ class SyncEngine(
         // 统一转为「相对挂载根」的路径段再匹配：GitIgnoreMatcher 契约是相对路径段，
         // 直接传宿主/远程绝对路径会让前缀段参与匹配，可能误命中（如 gitignore 写了 `data` 而
         // 宿主路径恰好有 /data 前缀）。本地路径剥 localMountPath，远程路径剥 remotePath。
-        val relative = path
-            .removePrefix(mount.localMountPath)
-            .removePrefix(mount.remotePath)
+        val relative = (relUnder(path, mount.localMountPath) ?: relUnder(path, mount.remotePath) ?: path)
             .trimStart('/', File.separatorChar)
         val parts = relative.split(File.separatorChar, '/').filter { it.isNotEmpty() }
 
@@ -76,7 +75,7 @@ class SyncEngine(
 
     /** 相对挂载根的路径，作为索引 key（挂载本地路径改动后仍可复用）。 */
     private fun relativeKey(absolutePath: String): String =
-        absolutePath.removePrefix(mount.localMountPath).removePrefix("/")
+        relUnder(absolutePath, mount.localMountPath) ?: absolutePath.substringAfterLast('/')
 
     /** 计算文件内容 SHA-256（十六进制小写）；读盘失败返回 null（调用方据此保守上传）。 */
     private fun sha256Of(file: File): String? = runCatching {
@@ -114,9 +113,13 @@ class SyncEngine(
     private fun snapshotFingerprint(rel: String, file: File): FileFingerprint =
         FileFingerprint(file.length(), file.lastModified(), sha256Of(file))
 
-    private fun saveIndex() {
-        if (fingerprints.isNotEmpty()) indexStore.save(mount.id, HashMap(fingerprints))
+    private fun saveIndex() { indexStore.save(mount.id, HashMap(fingerprints)) }
+    private fun relUnder(path: String, root: String): String? {
+        val r = root.trimEnd('/')
+        return when { path == r -> ""; path.startsWith("$r/") -> path.removePrefix("$r/"); else -> null }
     }
+    private fun validName(name: String): Boolean =
+        name.isNotBlank() && name != "." && name != ".." && !name.contains('/') && !name.contains('\\') && !name.contains('\u0000')
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val retryCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -131,7 +134,7 @@ class SyncEngine(
     // 使用 Channel 做缓冲和防抖（上限内堆积，满则丢弃最旧项）
     private val syncChannel = Channel<String>(
         capacity = MAX_PENDING_SYNC,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST
+        onBufferOverflow = BufferOverflow.SUSPEND
     )
 
     init {
@@ -213,14 +216,20 @@ class SyncEngine(
             val files = syncClient.listFiles(remoteDir)
             for (file in files) {
                 currentCoroutineContext().ensureActive()
+                if (!validName(file.name) || file.isSymlink) { FileLogger.w(TAG, "Sync: skip unsafe remote entry ${file.name}"); continue }
                 if (isIgnored("$remoteDir/${file.name}")) continue
                 val rPath = "$remoteDir/${file.name}"
                 val lFile = File(localDir, file.name)
+                if (!lFile.canonicalPath.startsWith(File(mount.localMountPath).canonicalPath + File.separator)) continue
+                if (Files.isSymbolicLink(lFile.toPath())) { FileLogger.w(TAG, "Sync: skip local symlink $lFile"); continue }
                 if (file.isDirectory) {
-                    lFile.mkdirs()
+                    if (!lFile.exists() && !lFile.mkdirs()) throw java.io.IOException("mkdir failed: $lFile")
                     pull(rPath, lFile)
                 } else {
                     try {
+                        if (lFile.isFile && fingerprints[relativeKey(lFile.absolutePath)]?.let { it.size != lFile.length() } == true) {
+                            lFile.copyTo(File(lFile.parentFile, lFile.name + ".conflict-" + System.currentTimeMillis()), overwrite = false)
+                        }
                         syncClient.downloadFile(rPath, lFile.absolutePath)
                         fingerprints[relativeKey(lFile.absolutePath)] =
                             FileFingerprint(lFile.length(), lFile.lastModified(), sha256Of(lFile))
@@ -251,6 +260,7 @@ class SyncEngine(
             val files = localDir.listFiles() ?: return
             for (file in files) {
                 currentCoroutineContext().ensureActive()
+                if (Files.isSymbolicLink(file.toPath())) continue
                 if (isIgnored(file.absolutePath)) continue
                 val rPath = "$remoteDir/${file.name}"
                 if (file.isDirectory) {
@@ -294,19 +304,25 @@ class SyncEngine(
      * 本地变更后投递进来；与失败重试共用同一队列，保持原有批处理与节流语义。
      */
     fun enqueueLocalChange(localPath: String) {
-        FileLogger.d(TAG, "[diag] enqueueLocalChange localPath=$localPath ignored=${isIgnored(localPath)}")
-        syncChannel.trySend(localPath)
+        if (relUnder(localPath, mount.localMountPath) == null) return
+        if (syncChannel.trySend(localPath).isFailure) {
+            // Queue full: do not silently drop; schedule a full upload for reconciliation.
+            scope.launch { runCatching { uploadWorkspace() } }
+        }
     }
 
     private suspend fun handleLocalChange(localPath: String) {
         if (isIgnored(localPath)) return
         val file = File(localPath)
         // 计算对应的远程路径
-        val relativePath = localPath.removePrefix(mount.localMountPath).removePrefix("/")
+        val relativePath = relUnder(localPath, mount.localMountPath) ?: return
+        if (relativePath.split('/').any { it == ".." }) return
         val remotePath = "${mount.remotePath}/$relativePath"
 
         try {
-            if (file.exists()) {
+            if (Files.isSymbolicLink(file.toPath())) {
+                FileLogger.w(TAG, "Sync: skip symlink $localPath"); return
+            } else if (file.exists()) {
                 if (file.isDirectory) {
                     syncClient.createDirectory(remotePath)
                     FileLogger.i(TAG, "Sync: Created remote directory $remotePath")

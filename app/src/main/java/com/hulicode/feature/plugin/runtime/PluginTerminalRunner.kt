@@ -154,6 +154,9 @@ class PluginTerminalRunner @Inject constructor(
     }
 
     private val runs = ConcurrentHashMap<String, Run>()
+    private val startLock = Any()
+    private var pendingStarts = 0
+    private val pendingByPlugin = mutableMapOf<String, Int>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** 新建插件命令标签；命令结束后标签保留为已结束，由插件调用 [close]。 */
@@ -163,13 +166,28 @@ class PluginTerminalRunner @Inject constructor(
         if (command.length > PluginHostPaths.MAX_COMMAND_CHARS) {
             throw PluginTerminalException("PARAM_INVALID", "command too long")
         }
+        // 标签池上限：每插件与全局都封顶，预留计数防并发 start 绕过检查。
+        synchronized(startLock) {
+            val mine = runs.values.count { it.pluginId == pluginId } +
+                (pendingByPlugin[pluginId] ?: 0)
+            if (mine >= MAX_TABS_PER_PLUGIN || runs.size + pendingStarts >= MAX_TABS_TOTAL) {
+                throw PluginTerminalException("TOO_MANY_TABS", "terminal tab limit reached")
+            }
+            pendingStarts++
+            pendingByPlugin[pluginId] = (pendingByPlugin[pluginId] ?: 0) + 1
+        }
         val tabId = try {
             provider.startPluginCommand(command, title, pluginId)
         } catch (e: ContainerNotInitializedException) {
+            releasePending(pluginId)
             throw PluginTerminalException("CONTAINER_NOT_INITIALIZED", e.message.orEmpty())
+        } catch (e: Exception) {
+            releasePending(pluginId)
+            throw e
         }
         val run = Run(pluginId, provider, tabId, title ?: tabId, command)
-        runs[tabId] = run
+        synchronized(startLock) { runs[tabId] = run }
+        releasePending(pluginId)
         run.collector = scope.launch {
             try {
                 run.provider.tabOutput(run.tabId)?.collect { bytes -> run.append(bytes) }
@@ -295,6 +313,14 @@ class PluginTerminalRunner @Inject constructor(
         }
     }
 
+    private fun releasePending(pluginId: String) {
+        synchronized(startLock) {
+            pendingStarts = (pendingStarts - 1).coerceAtLeast(0)
+            val next = (pendingByPlugin[pluginId] ?: 1) - 1
+            if (next > 0) pendingByPlugin[pluginId] = next else pendingByPlugin.remove(pluginId)
+        }
+    }
+
     private fun owned(pluginId: String, tabId: String): Run {
         val run = runs[tabId]
             ?: throw PluginTerminalException("TAB_NOT_FOUND", "unknown terminal tab: $tabId")
@@ -317,5 +343,7 @@ class PluginTerminalRunner @Inject constructor(
 
         /** 单次写入的字符上限。 */
         const val MAX_INPUT_CHARS = 4000
+        const val MAX_TABS_PER_PLUGIN = 8
+        const val MAX_TABS_TOTAL = 32
     }
 }

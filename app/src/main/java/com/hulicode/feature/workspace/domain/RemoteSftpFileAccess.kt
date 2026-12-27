@@ -399,8 +399,10 @@ class RemoteSftpFileAccess @Inject constructor(
         val tempFile = File(tempDir, fileName).apply { deleteOnExit() }
         return try {
             withSftp { sftp ->
-                if (sftp.statExistence(remote) == null) throw NoSuchFileException(File(remote))
+                val attrs = sftp.statExistence(remote) ?: throw NoSuchFileException(File(remote))
+                if (attrs.size > 200L * 1024 * 1024) throw IOException("远程文件超过 200MB")
                 sftp.get(remote, tempFile.absolutePath)
+                if (tempFile.length() > 200L * 1024 * 1024) throw IOException("远程文件超过 200MB")
             }
             tempFile
         } catch (e: Exception) {
@@ -513,6 +515,7 @@ class RemoteSftpFileAccess @Inject constructor(
             if (n <= 0) break
             out.write(buf, 0, n)
             offset += n
+            if (offset > MAX_REMOTE_READ_BYTES) throw RemoteOutputTooLargeException("远程文件超过上限")
         }
         return out.toByteArray()
     }
@@ -532,8 +535,8 @@ class RemoteSftpFileAccess @Inject constructor(
         if (attrs.type == FileMode.Type.DIRECTORY) {
             for (info in sftp.ls(remote)) {
                 val name = info.name
-                if (name == "." || name == "..") continue
-                deleteRecursive(sftp, info.path)
+                if (name == "." || name == ".." || '/' in name || '\\' in name) continue
+                deleteRecursive(sftp, "$remote/$name")
             }
             sftp.rmdir(remote)
         } else {
@@ -542,14 +545,17 @@ class RemoteSftpFileAccess @Inject constructor(
     }
 
     /** 递归复制（SFTP 无服务端复制原语）：目录建好后逐项复制，文件流式读写。 */
-    private fun copyRecursive(sftp: SFTPClient, from: String, to: String) {
+    private fun copyRecursive(sftp: SFTPClient, from: String, to: String, ancestors: Set<String> = emptySet()) {
+        val lattrs = lstatOrNull(sftp, from) ?: throw NoSuchFileException(File(from))
+        if (lattrs.type == FileMode.Type.SYMLINK) throw IOException("拒绝复制符号链接: $from")
         val attrs = sftp.statExistence(from) ?: throw NoSuchFileException(File(from))
         if (attrs.type == FileMode.Type.DIRECTORY) {
+            if (from in ancestors) throw IOException("目录环: $from")
             sftp.mkdirs(to)
             for (info in sftp.ls(from)) {
                 val name = info.name
-                if (name == "." || name == "..") continue
-                copyRecursive(sftp, info.path, "$to/$name")
+                if (name == "." || name == ".." || '/' in name || '\\' in name) continue
+                copyRecursive(sftp, "$from/$name", "$to/$name", ancestors + from)
             }
         } else {
             sftp.open(from).use { src ->

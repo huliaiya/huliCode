@@ -93,9 +93,24 @@ class PluginDependencyPreparer @Inject constructor(
         return try {
             val packageJson = productionPackageJson(dependencyFile)
             if (!tempDir.mkdirs()) throw IOException(appContext.getString(R.string.plugin_deps_create_dir_failed))
-            File(tempDir, "package.json").writeText(packageJson)
+            // 有 lockfile 时按 lockfile 精确安装（npm ci），版本不随 registry
+            // 漂移；npm ci 要求 package.json 与 lockfile 同步，故此时用原始
+            // 清单（脚本仍被禁用、dev 依赖仍省略）。无 lockfile 只能按声明
+            // 区间解析，用裁剪后的生产清单。两种路径都禁用 lifecycle 脚本，
+            // 依赖包的安装脚本不得在准备阶段执行任意代码。
+            val lockFile = listOf("package-lock.json", "npm-shrinkwrap.json")
+                .map { File(dependencyFile.parentFile, it) }
+                .firstOrNull { it.isFile }
+            File(tempDir, "package.json").writeText(
+                if (lockFile != null) dependencyFile.readText() else packageJson
+            )
             val tempPath = shellQuote(installer.containerPathFor(tempDir))
-            val command = "cd $tempPath && npm install --no-save --package-lock=false --no-audit --no-fund"
+            val command = if (lockFile != null) {
+                lockFile.copyTo(File(tempDir, lockFile.name), overwrite = true)
+                "cd $tempPath && npm ci --omit=dev --ignore-scripts --no-audit --no-fund"
+            } else {
+                "cd $tempPath && npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund"
+            }
             FileLogger.i(TAG, "[${runtime.pluginId}] 准备依赖: npm ${dependencyFile.name}")
             val result = runCommand(runtime.pluginId, command, appContext.getString(R.string.plugin_deps_tab_title, runtime.pluginId))
             if (result.exitCode != 0) {
@@ -121,9 +136,14 @@ class PluginDependencyPreparer @Inject constructor(
     }
 
     private suspend fun preparePip(runtime: PluginRuntime, dependencyFile: File): PluginDependencyResult {
+        val requireHashes = validateRequirements(dependencyFile)
+            ?: return PluginDependencyResult.Failed("unsupported pip requirement source")
         val dir = shellQuote(installer.containerPathFor(runtime.installDir))
         val file = shellQuote(installer.containerPathFor(dependencyFile))
-        val command = "cd $dir && python3 -m venv .venv && .venv/bin/pip install --disable-pip-version-check -r $file"
+        // only-binary 拒绝 sdist 构建（构建即执行任意代码）；文件带 hash 时
+        // 强制校验 hash。index 来源不由 requirements 改写（见校验）。
+        val hashFlag = if (requireHashes) " --require-hashes" else ""
+        val command = "cd $dir && python3 -m venv .venv && .venv/bin/pip install --disable-pip-version-check --only-binary=:all:$hashFlag -r $file"
         FileLogger.i(TAG, "[${runtime.pluginId}] 准备依赖: pip ${dependencyFile.name}")
         val result = runCommand(runtime.pluginId, command, appContext.getString(R.string.plugin_deps_tab_title, runtime.pluginId))
         if (result.exitCode != 0) {
@@ -133,8 +153,43 @@ class PluginDependencyPreparer @Inject constructor(
         return PluginDependencyResult.Ready(sha256(dependencyFile))
     }
 
+    // requirements 只允许默认 index 上的普通包规格：拒绝选项行（改 index、
+    // 可编辑安装等）、直链与 VCS/本地路径。返回是否带 hash 钉扎，非法返回 null。
+    private fun validateRequirements(file: File): Boolean? {
+        var hasHash = false
+        val text = runCatching { file.readText() }.getOrNull() ?: return null
+        if (text.length > MAX_REQUIREMENTS_CHARS) return null
+        for (rawLine in text.lines()) {
+            val line = rawLine.substringBefore('#').trim().removeSuffix("\\").trim()
+            if (line.isEmpty()) continue
+            val lower = line.lowercase()
+            when {
+                lower.startsWith("--hash=") -> hasHash = true
+                line.startsWith("-") -> return null
+                lower.contains("://") || lower.startsWith("git+") ||
+                    lower.startsWith("file:") || line.contains(" @ ") -> return null
+                !REQUIREMENT_LINE.matches(line) -> return null
+            }
+        }
+        return hasHash
+    }
+
     private fun productionPackageJson(file: File): String {
         val source = Json.parseToJsonElement(file.readText()).jsonObject
+        // 依赖只允许 registry 版本区间：file/link/git/直链会绕过 registry
+        // 与 lockfile 钉扎，指向任意来源代码。
+        val deps = source["dependencies"] as? JsonObject
+        deps?.forEach { (name, spec) ->
+            val value = (spec as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+            val lower = value.lowercase()
+            if (value.isBlank() || lower.startsWith("file:") || lower.startsWith("link:") ||
+                lower.startsWith("git+") || lower.startsWith("git:") ||
+                lower.startsWith("http:") || lower.startsWith("https:") ||
+                lower.startsWith("github:") || value.contains("://")
+            ) {
+                throw IOException("unsupported npm dependency source: $name")
+            }
+        }
         val production = buildJsonObject {
             source["name"]?.let { put("name", it) }
             source["version"]?.let { put("version", it) }
@@ -243,5 +298,7 @@ class PluginDependencyPreparer @Inject constructor(
         const val MAX_TAIL_CHARS = 2_000
         const val MAX_OUTPUT_CHARS = 16_000
         const val POLL_INTERVAL_MS = 300L
+        const val MAX_REQUIREMENTS_CHARS = 256 * 1024
+        val REQUIREMENT_LINE = Regex("^[A-Za-z0-9_.-]+(\\[[A-Za-z0-9_,.-]+\\])?\\s*([<>=!~]=?[^;]+)?(;.*)?$")
     }
 }

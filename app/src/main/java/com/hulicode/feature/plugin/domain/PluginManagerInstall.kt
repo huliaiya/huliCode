@@ -32,12 +32,25 @@ internal suspend fun PluginManager.preparePluginDependencies(id: String): Plugin
     ensureLoaded()
     val plugin = mutex.withLock { _plugins.value.firstOrNull { it.id == id } }
         ?: return@withContext PluginDependencyResult.Failed("插件不存在")
+    // 准备依赖会在容器内执行包管理器安装：必须已启用且运行时能力已获授，
+    // 未确认能力的停用插件不得借此先跑供应链代码。
+    if (!plugin.hasCapability(PluginCapability.RUNTIME)) {
+        return@withContext PluginDependencyResult.Failed(
+            "插件未启用或运行时能力未获授，不能准备依赖",
+            code = "CAPABILITY_NOT_GRANTED"
+        )
+    }
     val runtime = plugin.content.runtime
         ?: return@withContext PluginDependencyResult.Failed("插件没有运行时，无需依赖")
     val preparer = dependencyPreparer
         ?: return@withContext PluginDependencyResult.Failed("依赖准备不可用")
     val fingerprint = dependencyStore.fingerprint(runtime)
     val result = preparer.prepare(runtime)
+    val dependencyContentFingerprint = if (result is PluginDependencyResult.Ready) {
+        runCatching {
+            dependencyStore.contentFingerprint(dependencyStore.dependencyOutput(runtime.installDir))
+        }.getOrNull()
+    } else null
     val cacheSaved = if (result is PluginDependencyResult.Ready) {
         runCatching {
             val output = dependencyStore.dependencyOutput(runtime.installDir)
@@ -60,12 +73,14 @@ internal suspend fun PluginManager.preparePluginDependencies(id: String): Plugin
                     is PluginDependencyResult.Ready -> installed.record.copy(
                         dependenciesReady = true,
                         dependenciesHash = prepared.hash,
-                        dependencyFingerprint = fingerprint.takeIf { cacheSaved }
+                        dependencyFingerprint = fingerprint.takeIf { cacheSaved },
+                        dependencyContentFingerprint = dependencyContentFingerprint
                     )
                     else -> installed.record.copy(
                         dependenciesReady = false,
                         dependenciesHash = null,
-                        dependencyFingerprint = null
+                        dependencyFingerprint = null,
+                        dependencyContentFingerprint = null
                     )
                 }
                 installed.copy(record = record)
@@ -149,7 +164,8 @@ private fun PluginManager.previewExtracted(token: String, pkg: ExtractedPackage,
             installedOfficial = existing?.official,
             installedSourceIdentity = existing?.let {
                 it.dataSourceIdentity ?: it.sourceIdentity(existingPlugin.manifest?.repository)
-            }
+            },
+            archiveSha256 = pkg.archiveSha256
         )
     )
 }
@@ -229,7 +245,7 @@ private suspend fun PluginManager.commitInstall(token: String, pending: StagedPa
     }
     val newSourceIdentity = pluginSourceIdentity(
         origin.kind, origin.sourceId, origin.indexUrl, origin.repository,
-        origin.official, manifest.repository
+        origin.official, manifest.repository, pending.pkg.archiveSha256
     )
     val existingSourceIdentity = existing?.record?.let {
         it.dataSourceIdentity ?: it.sourceIdentity(existing.manifest?.repository)
@@ -256,6 +272,8 @@ private suspend fun PluginManager.commitInstall(token: String, pending: StagedPa
         dependenciesReady = preservedDependency != null,
         dependenciesHash = preservedDependency,
         dependencyFingerprint = preservedDependency,
+        dependencyContentFingerprint = existing?.record?.dependencyContentFingerprint
+            .takeIf { preservedDependency != null },
         sourceKind = SOURCE_PACKAGE,
         devDirName = null,
         installRevision = installRevision,
@@ -525,4 +543,39 @@ internal fun PluginManager.refreshDependencyState(record: PluginRecord, content:
     } else {
         record.copy(dependenciesReady = false)
     }
+}
+
+
+// 启用与进程启动前的内容复核：旧记录无指纹一律不通过（重装后生成），
+// 不把当前可能已被篡改的内容当可信基线。开发目录是使用者自己的代码，跳过。
+internal fun PluginManager.verifyContentFingerprint(plugin: InstalledPlugin): Boolean {
+    if (plugin.record.sourceKind != SOURCE_PACKAGE) return true
+    val expected = plugin.record.contentFingerprint ?: return false
+    val dir = File(installedDir, plugin.id)
+    if (runCatching { directoryFingerprint(dir) }.getOrNull() != expected) return false
+    // 依赖输出若是符号链接，目标必须落在该插件自己的依赖缓存内，
+    // 防止链接被换到其它插件或攻击者目录后绕过内容指纹盲区。
+    for (name in listOf("node_modules", ".venv")) {
+        val output = File(dir, name)
+        if (!Files.isSymbolicLink(output.toPath())) continue
+        val target = runCatching { output.canonicalFile }.getOrNull() ?: return false
+        val cacheRoot = runCatching {
+            File(rootDir, "dependencies/" + plugin.id).canonicalFile
+        }.getOrNull() ?: return false
+        if (target.path != cacheRoot.path && !target.path.startsWith(cacheRoot.path + File.separator)) {
+            return false
+        }
+    }
+    return true
+}
+
+// 依赖代码复核：声明了依赖且输出已存在时必须有宿主记录的内容指纹且一致；
+// 无指纹（旧版准备的依赖）要求重新准备，不直接信任现有目录。
+internal fun PluginManager.verifyDependencyFingerprint(plugin: InstalledPlugin): Boolean {
+    val runtime = plugin.content.runtime ?: return true
+    if (runtime.dependencies == null) return true
+    val output = dependencyStore.dependencyOutput(runtime.installDir)
+    if (!output.exists()) return true
+    val expected = plugin.record.dependencyContentFingerprint ?: return false
+    return runCatching { dependencyStore.contentFingerprint(output) }.getOrNull() == expected
 }

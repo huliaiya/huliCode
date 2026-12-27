@@ -85,9 +85,8 @@ class ApkDownloader @Inject constructor(
             )
         }
         val dir = File(context.cacheDir, UPDATE_DIR).apply { mkdirs() }
-        // 清掉历史版本的包，别在 cacheDir 里堆积（每个约 15MB）
-        dir.listFiles()?.forEach { if (it.name != safeName) it.delete() }
-        val dest = File(dir, safeName)
+        val taskDir = File(dir, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
+        val dest = File(taskDir, safeName)
 
         // 有 sha256 摘要时才允许走镜像（镜像换包会被摘要拦下，失败回退直连）；
         // 无摘要时镜像返回旧版/异版签名包只能靠版本自检兜底，风险不值得，
@@ -113,11 +112,22 @@ class ApkDownloader @Inject constructor(
             val result = runCatching {
                 fetch(candidate, dest, expectedSize, expectedSha256, onProgress)
             }
-            result.getOrNull()?.let { return@withContext ApkDownloadResult.Success(dest, it) }
+            result.getOrNull()?.let {
+                val finalDest = File(dir, safeName)
+                if (finalDest.exists()) finalDest.delete()
+                if (!dest.renameTo(finalDest)) dest.copyTo(finalDest, overwrite = true)
+                taskDir.deleteRecursively()
+                return@withContext ApkDownloadResult.Success(finalDest, it)
+            }
+            if (result.exceptionOrNull() is kotlinx.coroutines.CancellationException) {
+                taskDir.deleteRecursively()
+                throw result.exceptionOrNull()!!
+            }
             errors += result.exceptionOrNull()?.message.orEmpty()
                 .ifBlank { context.getString(R.string.about_update_download_failed) }
             dest.delete()
         }
+        taskDir.deleteRecursively()
         ApkDownloadResult.Failure(
             context.getString(
                 R.string.about_update_download_all_failed,

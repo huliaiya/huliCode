@@ -45,7 +45,24 @@ object ProviderPresetLibrary {
     private var cached: List<ProviderPreset>? = null
 
     @Volatile
-    private var refreshAttemptedThisProcess = false
+    private var lastRefreshAttemptMs = 0L
+
+    private fun sanitize(list: List<ProviderPreset>): List<ProviderPreset> = list.mapNotNull { p ->
+        val type = p.type.uppercase()
+        if (type !in setOf("OPENAI", "ANTHROPIC", "GEMINI")) return@mapNotNull null
+        val base = runCatching { java.net.URI(p.baseUrl.trim()) }.getOrNull() ?: return@mapNotNull null
+        if (base.scheme != "https" || base.host.isNullOrBlank() || base.userInfo != null) return@mapNotNull null
+        val site = p.websiteUrl?.let { raw ->
+            val u = runCatching { java.net.URI(raw.trim()) }.getOrNull()
+            val q = u?.rawQuery.orEmpty().lowercase()
+            if (u == null || u.scheme != "https" || u.host.isNullOrBlank() || u.userInfo != null ||
+                listOf("authkey=", "token=", "api_key=", "apikey=", "secret=", "password=").any { it in q }) null else raw.trim()
+        }
+        p.copy(type = type, baseUrl = p.baseUrl.trim(), websiteUrl = site,
+            name = p.name.filter { !it.isISOControl() }.take(80),
+            models = p.models.map { it.trim() }.filter { it.isNotEmpty() && it.length <= 512 && it.none { c -> c.isISOControl() } }.distinct().take(256),
+            tags = p.tags.map { it.filter { c -> !c.isISOControl() }.take(40) }.take(8))
+    }
 
     /**
      * 仅供 App 启动阶段（AIEditorApp）在后台协程异步调用：
@@ -56,8 +73,8 @@ object ProviderPresetLibrary {
         context: Context,
         mirrorProvider: suspend () -> String? = { null }
     ) = withContext(Dispatchers.IO) {
-        if (refreshAttemptedThisProcess) return@withContext
-        refreshAttemptedThisProcess = true
+        if (System.currentTimeMillis() - lastRefreshAttemptMs < 6 * 60 * 60 * 1000L) return@withContext
+        lastRefreshAttemptMs = System.currentTimeMillis()
 
         val fetcher = RepoDataFetcher(context, mirrorProvider = mirrorProvider)
         val remoteResult = runCatching { fetcher.fetch(REMOTE_PROVIDERS_PATH) }.getOrNull()
@@ -72,7 +89,7 @@ object ProviderPresetLibrary {
                 json.decodeFromString<List<ProviderPreset>>(remoteContent)
             }.getOrNull()
             if (!parsedRemote.isNullOrEmpty()) {
-                val sorted = parsedRemote.sortedWith(
+                val sorted = sanitize(parsedRemote).sortedWith(
                     compareByDescending<ProviderPreset> { it.isRecommended }
                         .thenBy { it.name.lowercase() }
                 )
@@ -96,7 +113,7 @@ object ProviderPresetLibrary {
                 json.decodeFromString<List<ProviderPreset>>(diskContent)
             }.getOrNull()
             if (!parsed.isNullOrEmpty()) {
-                val sorted = parsed.sortedWith(
+                val sorted = sanitize(parsed).sortedWith(
                     compareByDescending<ProviderPreset> { it.isRecommended }
                         .thenBy { it.name.lowercase() }
                 )
@@ -114,7 +131,7 @@ object ProviderPresetLibrary {
     private fun loadFromAssets(context: Context): List<ProviderPreset> = runCatching {
         val text = context.assets.open(PROVIDERS_ASSET_FILE_NAME).bufferedReader().use { it.readText() }
         val list = json.decodeFromString<List<ProviderPreset>>(text)
-        list.sortedWith(
+        sanitize(list).sortedWith(
             compareByDescending<ProviderPreset> { it.isRecommended }
                 .thenBy { it.name.lowercase() }
         )

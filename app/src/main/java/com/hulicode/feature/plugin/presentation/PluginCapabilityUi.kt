@@ -39,6 +39,13 @@ internal fun PluginCapability.labelRes(): Int = when (this) {
     PluginCapability.WORKFLOW -> R.string.plugins_capability_workflow
     PluginCapability.EXTERNAL_SESSION -> R.string.plugins_capability_external_session
     PluginCapability.LANGUAGE_SERVER -> R.string.plugins_capability_language_server
+    PluginCapability.FILE_ACCESS -> R.string.plugins_capability_file_access
+    PluginCapability.CHAT_ACCESS -> R.string.plugins_capability_chat_access
+    PluginCapability.CLIPBOARD -> R.string.plugins_capability_clipboard
+    PluginCapability.TOOL_EXECUTION -> R.string.plugins_capability_tool_execution
+    PluginCapability.NETWORK -> R.string.plugins_capability_network
+    PluginCapability.PROVIDER_MANAGEMENT -> R.string.plugins_capability_provider_management
+    PluginCapability.PORT_FORWARDING -> R.string.plugins_capability_port_forwarding
 }
 
 @StringRes
@@ -52,6 +59,13 @@ internal fun PluginCapability.descRes(): Int = when (this) {
     PluginCapability.WORKFLOW -> R.string.plugins_capability_workflow_desc
     PluginCapability.EXTERNAL_SESSION -> R.string.plugins_capability_external_session_desc
     PluginCapability.LANGUAGE_SERVER -> R.string.plugins_capability_language_server_desc
+    PluginCapability.FILE_ACCESS -> R.string.plugins_capability_file_access_desc
+    PluginCapability.CHAT_ACCESS -> R.string.plugins_capability_chat_access_desc
+    PluginCapability.CLIPBOARD -> R.string.plugins_capability_clipboard_desc
+    PluginCapability.TOOL_EXECUTION -> R.string.plugins_capability_tool_execution_desc
+    PluginCapability.NETWORK -> R.string.plugins_capability_network_desc
+    PluginCapability.PROVIDER_MANAGEMENT -> R.string.plugins_capability_provider_management_desc
+    PluginCapability.PORT_FORWARDING -> R.string.plugins_capability_port_forwarding_desc
 }
 
 /**

@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,24 +73,26 @@ internal fun SettingsAccountEntry(
         findHuliGatewayProvider(providers, DEFAULT_HULI_GATEWAY_URL, HULI_PUBLIC_BASE_URL)
     }
     val token = gatewayProvider?.apiKey?.takeIf { it.isNotBlank() }
-    var profile by remember { mutableStateOf(store.load()) }
+    var profile by remember { mutableStateOf<HuliAccountProfile?>(null) }
+    var resumeTick by remember { mutableStateOf(0) }
+    LifecycleResumeEffect(Unit) { resumeTick++; onPauseOrDispose { } }
     var showSheet by remember { mutableStateOf(false) }
     // 头像文件变更（上传/删除）后靠这个计数触发重读。
     var avatarVersion by remember { mutableStateOf(0) }
 
-    LaunchedEffect(token) {
+    LaunchedEffect(token, resumeTick) {
         if (token == null) {
             profile = null
             return@LaunchedEffect
         }
         // 冷启动 providers 异步加载：token 晚到时先回填缓存资料，
         // 否则 me() 成功前（或非 401 失败时）会误显示未登录。
-        if (profile == null) profile = store.load()
+        profile = store.load(token)
         if (!client.isConfigured) return@LaunchedEffect
         runCatching { client.me(token) }
             .onSuccess { me ->
-                store.save(me.account, me.quota)
-                profile = store.load()
+                store.save(me.account, me.quota, token)
+                profile = store.load(token)
             }
             .onFailure { error ->
                 // 只有 401 是令牌失效；403 可能是额度/权限限制，误判会把已登录
@@ -152,10 +155,10 @@ internal fun SettingsAccountEntry(
             Text(
                 text = when {
                     !loggedIn -> stringResource(R.string.huli_account_login_entry_desc)
-                    profile!!.quota != null -> stringResource(
+                    profile!!.quota != null && profile!!.quota!!.dailyLimit > 0 -> stringResource(
                         R.string.huli_gateway_quota_line,
-                        profile!!.quota!!.usedToday,
-                        profile!!.quota!!.dailyLimit,
+                        java.text.NumberFormat.getIntegerInstance().format(profile!!.quota!!.usedToday),
+                        java.text.NumberFormat.getIntegerInstance().format(profile!!.quota!!.dailyLimit),
                         profile!!.quota!!.remaining
                     )
                     profile!!.email.isNotBlank() && profile!!.email != profile!!.label ->
@@ -171,8 +174,8 @@ internal fun SettingsAccountEntry(
                 Text(
                     text = stringResource(
                         R.string.huli_gateway_token_quota_line,
-                        profile!!.quota!!.tokensUsedToday,
-                        profile!!.quota!!.dailyTokenLimit,
+                        java.text.NumberFormat.getIntegerInstance().format(profile!!.quota!!.tokensUsedToday),
+                        java.text.NumberFormat.getIntegerInstance().format(profile!!.quota!!.dailyTokenLimit),
                         profile!!.quota!!.tokensRemaining
                     ),
                     style = MaterialTheme.typography.bodySmall,

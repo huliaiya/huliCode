@@ -126,27 +126,28 @@ class ModelApiService @Inject constructor(
             client.newCall(request).execute().use { response ->
                 val latency = (System.nanoTime() - start) / 1_000_000
                 val body = readBodyBounded(response.body, MAX_MODELS_BODY_BYTES, failOnOverflow = true)
-                val respHeadersMap = response.headers.names().associateWith { response.header(it).orEmpty() }
+                val respHeadersMap = response.headers.names().associateWith { redactHeader(it, response.header(it).orEmpty()) }
 
                 if (!response.isSuccessful) {
                     val debug = ModelTestResult(
                         success = false,
                         latencyMs = latency,
-                        message = "HTTP ${response.code}: ${body.take(160)}",
+                        message = "HTTP ${response.code}: ${redactBody(body, apiKey).take(160)}",
                         requestUrl = url,
                         requestHeaders = reqHeadersMap,
                         requestBody = "",
                         responseCode = response.code,
                         responseHeaders = respHeadersMap,
-                        responseBody = body.take(MAX_DEBUG_BODY_CHARS),
-                        errorDetail = body.take(MAX_DEBUG_BODY_CHARS)
+                        responseBody = redactBody(body, apiKey).take(MAX_DEBUG_BODY_CHARS),
+                        errorDetail = redactBody(body, apiKey).take(MAX_DEBUG_BODY_CHARS)
                     )
-                    throw FetchModelsException("HTTP ${response.code}: ${body.take(200)}", debug)
+                    throw FetchModelsException("HTTP ${response.code}: ${redactBody(body, apiKey).take(200)}", debug)
                 }
 
-                val jsonObj = json.parseToJsonElement(body).jsonObject
+                val rootEl = json.parseToJsonElement(body)
+                val jsonObj = rootEl as? JsonObject ?: JsonObject(mapOf("data" to rootEl))
                 // OpenAI 风格是顶层 `data`；智谱 BigModel 等返回顶层 `models`（条目 id 在 `slug`）。
-                val data = jsonObj["data"]?.jsonArray ?: jsonObj["models"]?.jsonArray ?: run {
+                val data = (jsonObj["data"] as? JsonArray) ?: (jsonObj["models"] as? JsonArray) ?: run {
                     val debug = ModelTestResult(
                         success = false,
                         latencyMs = latency,
@@ -156,8 +157,8 @@ class ModelApiService @Inject constructor(
                         requestBody = "",
                         responseCode = response.code,
                         responseHeaders = respHeadersMap,
-                        responseBody = body.take(MAX_DEBUG_BODY_CHARS),
-                        errorDetail = context.getString(R.string.provider_fetch_missing_fields_detail, body)
+                        responseBody = redactBody(body, apiKey).take(MAX_DEBUG_BODY_CHARS),
+                        errorDetail = context.getString(R.string.provider_fetch_missing_fields_detail, redactBody(body, apiKey))
                     )
                     throw FetchModelsException(context.getString(R.string.provider_fetch_missing_fields), debug)
                 }
@@ -167,7 +168,8 @@ class ModelApiService @Inject constructor(
                 }
                 val apiMetadata = buildApiMetadata(data, type)
                 val modelList = data.mapNotNull { entry ->
-                        val obj = entry.jsonObject
+                        (entry as? JsonPrimitive)?.contentOrNull?.let { return@mapNotNull it }
+                        val obj = entry as? JsonObject ?: return@mapNotNull null
                         val id = if (type == ProviderType.GEMINI) {
                             obj["name"]?.jsonPrimitive?.contentOrNull
                         } else {
@@ -190,7 +192,7 @@ class ModelApiService @Inject constructor(
                     requestBody = "",
                     responseCode = response.code,
                     responseHeaders = respHeadersMap,
-                    responseBody = body.take(MAX_DEBUG_BODY_CHARS)
+                    responseBody = redactBody(body, apiKey).take(MAX_DEBUG_BODY_CHARS)
                 )
                 FetchModelsResult(modelList, debug, apiMetadata)
             }
@@ -306,9 +308,13 @@ class ModelApiService @Inject constructor(
             client.newCall(request).execute().use { response ->
                 val latency = (System.nanoTime() - start) / 1_000_000
                 val body = readBodyBounded(response.body, MAX_TEST_BODY_BYTES, failOnOverflow = false)
-                val respHeadersMap = response.headers.names().associateWith { response.header(it).orEmpty() }
+                val respHeadersMap = response.headers.names().associateWith { redactHeader(it, response.header(it).orEmpty()) }
 
-                if (response.isSuccessful) {
+                val businessError = response.isSuccessful && (
+                    body.contains("\"error\"") && (body.contains("\"message\"") || body.contains("\"code\"")) &&
+                    !body.contains("\"choices\"") && !body.contains("\"candidates\"") &&
+                    !body.contains("\"content\"") && !body.contains("\"output\""))
+                if (response.isSuccessful && !businessError) {
                     TestAttempt(ModelTestResult(
                         success = true,
                         latencyMs = latency,
@@ -318,7 +324,7 @@ class ModelApiService @Inject constructor(
                         requestBody = payload,
                         responseCode = response.code,
                         responseHeaders = respHeadersMap,
-                        responseBody = body.take(MAX_DEBUG_BODY_CHARS)
+                        responseBody = redactBody(body, apiKey).take(MAX_DEBUG_BODY_CHARS)
                     ))
                 } else {
                     // 智谱 Coding Plan 目录模型（/v1/models 返回的 slug）对开放 API 无权限：
@@ -328,19 +334,19 @@ class ModelApiService @Inject constructor(
                         success = false,
                         latencyMs = latency,
                         message = if (response.code == 504) {
-                            context.getString(R.string.retry_error_gateway_timeout) + ": " + body.take(120)
+                            context.getString(R.string.retry_error_gateway_timeout) + ": " + redactBody(body, apiKey).take(120)
                         } else if (denied) {
-                            context.getString(R.string.provider_test_model_access_denied, body.take(120))
+                            context.getString(R.string.provider_test_model_access_denied, redactBody(body, apiKey).take(120))
                         } else {
-                            "HTTP ${response.code}: ${body.take(160)}"
+                            "HTTP ${response.code}: ${redactBody(body, apiKey).take(160)}"
                         },
                         requestUrl = url,
                         requestHeaders = reqHeadersMap,
                         requestBody = payload,
                         responseCode = response.code,
                         responseHeaders = respHeadersMap,
-                        responseBody = body.take(MAX_DEBUG_BODY_CHARS),
-                        errorDetail = body.take(MAX_DEBUG_BODY_CHARS)
+                        responseBody = redactBody(body, apiKey).take(MAX_DEBUG_BODY_CHARS),
+                        errorDetail = redactBody(body, apiKey).take(MAX_DEBUG_BODY_CHARS)
                     ))
                 }
             }
@@ -370,6 +376,12 @@ class ModelApiService @Inject constructor(
 
     /** 调试面板展示的请求头脱敏：除 Authorization/x-api-key 外，也要掩盖 Gemini 的 x-goog-api-key、Cookie、
      *  以及自定义头里常见的 api-key/token/secret/password 等敏感字段，避免一键复制泄露凭据。 */
+    private fun redactBody(raw: String, apiKey: String): String {
+        var out = if (apiKey.isNotBlank()) raw.replace(apiKey, "***") else raw
+        out = out.replace(Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]{8,}"), "$1***")
+        out = out.replace(Regex("(?i)(api[_-]?key|token|secret|password)([\"':=\\s]+)[^\"',\\s}]{4,}"), "$1$2***")
+        return out
+    }
     private fun redactHeader(name: String, raw: String): String {
         val lower = name.lowercase()
         val sensitive = lower == "authorization" || lower == "proxy-authorization" ||
@@ -377,7 +389,7 @@ class ModelApiService @Inject constructor(
             lower.contains("api-key") || lower.contains("apikey") ||
             lower.contains("token") || lower.contains("secret") || lower.contains("password")
         return if (sensitive) {
-            if (raw.length > 12) raw.take(7) + "..." + raw.takeLast(4) else "***"
+            "***"
         } else {
             raw
         }

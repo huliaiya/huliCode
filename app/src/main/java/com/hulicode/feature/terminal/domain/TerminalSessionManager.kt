@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.receiveAsFlow
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -81,6 +82,7 @@ class TerminalSessionManager @Inject constructor(
         const val EXIT_MARKER_PREFIX = "[command exited: "
         /** 交互标签创建后多久仍无任何输出就 dump 容器诊断（proot 没起来/卡住时的主动取证）。 */
         const val SILENT_DIAGNOSTIC_DELAY_MS = 10_000L
+        const val MAX_TABS = 64
     }
 
     private val _tabs = MutableStateFlow<List<TerminalTab>>(emptyList())
@@ -98,6 +100,7 @@ class TerminalSessionManager @Inject constructor(
     override val tabFinishedEvents: SharedFlow<TabFinishedEvent> = _tabFinishedEvents.asSharedFlow()
 
     private val idCounter = AtomicInteger(0)
+    private val idRandom = java.security.SecureRandom()
 
     /** 每个标签的原始输出有界队列，由 [tabOutput] 暴露给日志消费端。 */
     private val outputChannels = ConcurrentHashMap<String, Channel<ByteArray>>()
@@ -146,6 +149,7 @@ class TerminalSessionManager @Inject constructor(
         FileLogger.i(TAG, "新建交互终端标签：开始准备容器 workspace=${workspaceRef.workspaceId}")
         ensureContainer()
         currentCoroutineContext().ensureActive()
+        checkTabCapacity()
         val id = nextId()
         val shellCommand = buildInteractiveCommand()
         FileLogger.i(TAG, "交互 shell 命令（$id）：$shellCommand")
@@ -222,6 +226,7 @@ class TerminalSessionManager @Inject constructor(
         val workspacePath = workspace.path
         ensureContainer()
         currentCoroutineContext().ensureActive()
+        checkTabCapacity()
         val id = nextId()
         // 用 `ec=$?` 捕获命令真实退出码后再 echo，否则 echo 本身恒为 0 会覆盖进程退出码，导致
         // onFinished 回调里的 exitStatus 永远是 0、与屏幕上 echo 出来的码对不上。
@@ -231,8 +236,10 @@ class TerminalSessionManager @Inject constructor(
         // notify=false：echo 后 `exec ${shell}` 保活，标签可复用（dev server 退出后也能继续输入）；
         //   此时进程不退出、不回调，退出码无意义，符合 dev server 场景设计。
         val afterCommand = if (notify) "; exit \$ec" else "; exec ${containerEngine.defaultShell()}"
+        val exitNonce = newExitNonce()
         val shellCommand = "cd ~/workspace 2>/dev/null; export ENV=/etc/profile; " +
-            "$command; ec=\$?; echo \"[command exited: \$ec]\"$afterCommand"
+            "$command; ec=\$?; echo \"[command exited: \$ec]\"; " +
+            "echo \"[hulicode-exit:$exitNonce:\$ec]\"$afterCommand"
         val (session, client) = buildSession(id, shellCommand, workspacePath)
         addTabChecked(
             TerminalTab(
@@ -243,6 +250,7 @@ class TerminalSessionManager @Inject constructor(
                 command = command,
                 notifyOnExit = notify,
                 sourceSessionId = sourceSessionId,
+                exitMarkerNonce = exitNonce,
                 client = client,
                 workspaceRef = workspaceRef,
                 workspacePath = workspacePath,
@@ -268,9 +276,12 @@ class TerminalSessionManager @Inject constructor(
         val workspacePath = workspace.path
         ensureContainer()
         currentCoroutineContext().ensureActive()
+        checkTabCapacity()
         val id = nextId()
+        val exitNonce = newExitNonce()
         val shellCommand = "cd ~/workspace 2>/dev/null; export ENV=/etc/profile; " +
-            "$command; ec=\$?; echo \"[command exited: \$ec]\"; exit \$ec"
+            "$command; ec=\$?; echo \"[command exited: \$ec]\"; " +
+            "echo \"[hulicode-exit:$exitNonce:\$ec]\"; exit \$ec"
         val (session, client) = buildSession(id, shellCommand, workspacePath)
         addTabChecked(
             TerminalTab(
@@ -281,6 +292,7 @@ class TerminalSessionManager @Inject constructor(
                 command = command,
                 notifyOnExit = false,
                 ownerPluginId = pluginId,
+                exitMarkerNonce = exitNonce,
                 client = client,
                 workspaceRef = workspaceRef,
                 workspacePath = workspacePath,
@@ -386,14 +398,19 @@ class TerminalSessionManager @Inject constructor(
         runCatching { tab.session.finishIfRunning() }
         outputChannels.remove(id)?.close()
         tab.view = null
-        val remaining = _tabs.value.filterNot { it.id == id }
-        _tabs.value = remaining
+        var remaining: List<TerminalTab> = emptyList()
+        _tabs.update { current ->
+            remaining = current.filterNot { it.id == id }
+            remaining
+        }
         val ref = tab.workspaceRef
         val key = ref?.stableKey
         if (key != null && _activeTabIds.value[key] == id) {
             val next = remaining.lastOrNull { it.workspaceRef == ref }?.id
-            _activeTabIds.value = _activeTabIds.value.toMutableMap().apply {
-                if (next != null) put(key, next) else remove(key)
+            _activeTabIds.update { current ->
+                current.toMutableMap().apply {
+                    if (next != null) put(key, next) else remove(key)
+                }
             }
         }
         bumpRevision()
@@ -419,7 +436,21 @@ class TerminalSessionManager @Inject constructor(
         FileLogger.i(TAG, "容器就绪（耗时 ${System.currentTimeMillis() - startedAt}ms）")
     }
 
-    private fun nextId(): String = "term-${idCounter.incrementAndGet()}"
+    private fun nextId(): String {
+        val suffix = ByteArray(8).also { idRandom.nextBytes(it) }
+            .joinToString("") { "%02x".format(it) }
+        return "term-${idCounter.incrementAndGet()}-$suffix"
+    }
+
+    private fun newExitNonce(): String =
+        ByteArray(16).also { idRandom.nextBytes(it) }
+            .joinToString("") { "%02x".format(it) }
+
+    private fun checkTabCapacity() {
+        if (_tabs.value.size >= MAX_TABS) {
+            throw IllegalStateException("terminal tab limit reached")
+        }
+    }
 
     /**
      * 完成兜底监控：termux 的会话结束依赖 PTY 读到 EOF，而 proot 宿主进程在 Android 上可能
@@ -429,12 +460,14 @@ class TerminalSessionManager @Inject constructor(
      */
     /** 在输出文本的末尾行中定位退出标记 `[command exited: N]` 并解析退出码；未找到返回 null。
      *  要求退出标记必须作为独立行出现（以换行开头或位于文本起始），且从末尾向后定位，避免 PTY 命令行回显误判。 */
-    private fun extractExitCode(output: String): Int? {
+    private fun extractExitCode(output: String, nonce: String?): Int? {
+        if (nonce.isNullOrEmpty()) return null
+        val prefix = "[hulicode-exit:$nonce:"
         val tail = output.takeLast(1000)
-        val idx = tail.lastIndexOf(EXIT_MARKER_PREFIX)
+        val idx = tail.lastIndexOf(prefix)
         if (idx < 0) return null
         if (idx > 0 && tail[idx - 1] != '\n' && tail[idx - 1] != '\r') return null
-        var end = idx + EXIT_MARKER_PREFIX.length
+        var end = idx + prefix.length
         if (end >= tail.length || !tail[end].isDigit()) return null
         var code = 0
         while (end < tail.length && tail[end].isDigit()) {
@@ -456,14 +489,14 @@ class TerminalSessionManager @Inject constructor(
                     // 输出无增长时跳过扫描：仅比较长度，省去每轮全量定位退出标记。
                     if (output.length != lastOutputLen) {
                         lastOutputLen = output.length
-                        if (extractExitCode(output) != null) seenMarker = true
+                        if (extractExitCode(output, tab.exitMarkerNonce) != null) seenMarker = true
                     }
                 } else {
                     delay(EXIT_MARKER_GRACE_MS)
                     // 缓冲后再查：正常 onFinished 回调若已触发，状态不再 Running，此处直接退出。
                     val current = tab(tabId) ?: return@launch
                     if (current.runState is RunState.Running) {
-                        val exitCode = extractExitCode(getTabOutput(tabId) ?: "") ?: 0
+                        val exitCode = extractExitCode(getTabOutput(tabId) ?: "", current.exitMarkerNonce) ?: 0
                         current.runState = RunState.Finished(exitCode)
                         outputChannels.remove(tabId)?.close()
                         bumpRevision()
@@ -487,7 +520,18 @@ class TerminalSessionManager @Inject constructor(
     }
 
     private fun addTab(tab: TerminalTab) {
-        _tabs.value = _tabs.value + tab
+        var accepted = false
+        _tabs.update { current ->
+            if (current.size >= MAX_TABS) current else {
+                accepted = true
+                current + tab
+            }
+        }
+        if (!accepted) {
+            outputChannels.remove(tab.id)?.close()
+            runCatching { tab.session.finishIfRunning() }
+            throw IllegalStateException("terminal tab limit reached")
+        }
         bumpRevision()
     }
 
@@ -504,7 +548,7 @@ class TerminalSessionManager @Inject constructor(
     }
 
     private fun setActive(ref: WorkspaceRef, id: String) {
-        _activeTabIds.value = _activeTabIds.value + (ref.stableKey to id)
+        _activeTabIds.update { it + (ref.stableKey to id) }
     }
 
     /** 创建标签时固定工作区：有执行上下文绑定时必须命中其工作区，否则退回前台工作区。 */
@@ -532,7 +576,7 @@ class TerminalSessionManager @Inject constructor(
     }
 
     private fun bumpRevision() {
-        _revision.value = _revision.value + 1
+        _revision.update { it + 1 }
     }
 
     /**

@@ -78,7 +78,7 @@ class AppControlModelActions @Inject constructor(
     suspend fun fetchModelConfig(args: Map<String, JsonElement>): ToolResult {
         val (provider, model) = providerAndModel(args)
             ?: return ToolResult.Error("fetch_model_config 需要 provider_id 与 model_id，且提供商须存在")
-        val (metadata, fromApi, fetchError) = resolveConfig(provider, model, autoFetch = true)
+        val (metadata, fromApi, fetchError) = resolveConfig(provider, model, autoFetch = true, persistApiMetadata = false)
         return ToolResult.Success(buildJsonObject {
             put("providerId", provider.id)
             put("modelId", model)
@@ -168,6 +168,10 @@ class AppControlModelActions @Inject constructor(
         )
         if (newModel != model) customMetadataStore.remove(provider.id, model)
         customMetadataStore.put(provider.id, newModel, metadata)
+        val savedUpdate = providerRepository.getProviderById(provider.id)
+        if (savedUpdate == null || newModel !in savedUpdate.models) {
+            return ToolResult.Error("模型更新后回读失败：$newModel")
+        }
         return ToolResult.Success(buildJsonObject {
             put("updated", true)
             put("providerId", provider.id)
@@ -203,6 +207,10 @@ class AppControlModelActions @Inject constructor(
             )
         )
         customMetadataStore.remove(provider.id, model)
+        val savedDelete = providerRepository.getProviderById(provider.id)
+        if (savedDelete != null && model in savedDelete.models) {
+            return ToolResult.Error("模型删除后回读仍存在：$model")
+        }
         return ToolResult.Success(buildJsonObject {
             put("deleted", true)
             put("providerId", provider.id)
@@ -218,7 +226,8 @@ class AppControlModelActions @Inject constructor(
     private suspend fun resolveConfig(
         provider: AIProviderConfig,
         model: String,
-        autoFetch: Boolean
+        autoFetch: Boolean,
+        persistApiMetadata: Boolean = true
     ): Triple<ModelMetadata, Boolean, String?> {
         val catalog = metadataSource.resolveAuto(provider.type, model)
         if (!autoFetch) return Triple(catalog, false, null)
@@ -234,7 +243,7 @@ class AppControlModelActions @Inject constructor(
         )
         val fetched = result.getOrNull()
             ?: return Triple(catalog, false, "向供应商拉取模型配置失败，已用目录配置填充")
-        if (fetched.apiMetadata.isNotEmpty()) {
+        if (persistApiMetadata && fetched.apiMetadata.isNotEmpty()) {
             customMetadataStore.putApiMetadataBatch(provider.id, fetched.apiMetadata)
         }
         val fromApi = fetched.apiMetadata[model]

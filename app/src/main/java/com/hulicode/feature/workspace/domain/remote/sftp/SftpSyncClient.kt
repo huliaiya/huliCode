@@ -89,7 +89,7 @@ class SftpSyncClient(
                         name = it.name,
                         isDirectory = it.attributes.type == FileMode.Type.DIRECTORY,
                         size = it.attributes.size,
-                        lastModified = it.attributes.mtime * 1000L // mtime is in seconds
+                        lastModified = it.attributes.mtime * 1000L, isSymlink = it.attributes.type == FileMode.Type.SYMLINK
                     )
                 }
             }
@@ -99,8 +99,16 @@ class SftpSyncClient(
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val sftp = sftpClient ?: throw IllegalStateException("SFTP Client is not connected")
-                File(localPath).parentFile?.mkdirs()
-                sftp.get(remotePath, localPath)
+                val target = File(localPath)
+                if (java.nio.file.Files.isSymbolicLink(target.toPath())) throw java.io.IOException("Refusing to overwrite symlink: $localPath")
+                val parent = target.parentFile ?: throw java.io.IOException("No parent: $localPath")
+                parent.mkdirs()
+                val tmp = File.createTempFile(".hulicode-", ".part", parent)
+                try {
+                    sftp.get(remotePath, tmp.absolutePath)
+                    if (target.exists() && !target.delete()) throw java.io.IOException("Cannot replace $localPath")
+                    if (!tmp.renameTo(target)) { tmp.copyTo(target, overwrite = false); tmp.delete() }
+                } catch (e: Exception) { tmp.delete(); throw e }
             }
         }
 
@@ -108,9 +116,9 @@ class SftpSyncClient(
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val sftp = sftpClient ?: throw IllegalStateException("SFTP Client is not connected")
-                if (File(localPath).exists()) {
-                    sftp.put(localPath, remotePath)
-                }
+                val local = File(localPath)
+                if (!local.isFile || java.nio.file.Files.isSymbolicLink(local.toPath())) throw java.io.FileNotFoundException("Local file missing or symlink: $localPath")
+                sftp.put(localPath, remotePath)
             }
         }
 
@@ -129,8 +137,15 @@ class SftpSyncClient(
                 val attrs = sftp.statExistence(remotePath)
                 if (attrs != null) {
                     if (attrs.type == FileMode.Type.DIRECTORY) {
-                        // 递归删除暂未实现
-                        sftp.rmdir(remotePath)
+                        fun rmTree(path: String) {
+                            for (child in sftp.ls(path)) {
+                                if (child.name == "." || child.name == "..") continue
+                                val cp = "$path/${child.name}"
+                                if (child.attributes.type == FileMode.Type.DIRECTORY) rmTree(cp) else sftp.rm(cp)
+                            }
+                            sftp.rmdir(path)
+                        }
+                        rmTree(remotePath)
                     } else {
                         sftp.rm(remotePath)
                     }

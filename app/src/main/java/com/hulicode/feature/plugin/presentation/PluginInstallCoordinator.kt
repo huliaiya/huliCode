@@ -88,7 +88,7 @@ class PluginInstallCoordinator @Inject constructor(
             val newIdentity = pluginSourceIdentity(
                 state.origin.kind, state.origin.sourceId, state.origin.indexUrl,
                 state.origin.repository, state.origin.official,
-                state.preview.manifest.repository
+                state.preview.manifest.repository, state.preview.archiveSha256
             )
             val sourceChanged = replacing &&
                 state.preview.installedSourceIdentity != newIdentity

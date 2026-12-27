@@ -125,7 +125,8 @@ class FtpServerManager @Inject constructor(
                 val addresses = networkInterface.inetAddresses
                 while (addresses.hasMoreElements()) {
                     val address = addresses.nextElement()
-                    if (address is Inet4Address && !address.isLoopbackAddress) {
+                    if (address is Inet4Address && !address.isLoopbackAddress && address.isSiteLocalAddress &&
+                        !networkInterface.name.startsWith("tun") && !networkInterface.name.startsWith("ppp")) {
                         return address.hostAddress ?: "127.0.0.1"
                     }
                 }
@@ -142,6 +143,7 @@ class FtpServerManager @Inject constructor(
     }
 
     suspend fun saveConfig(port: Int, username: String, password: String, isAnonymous: Boolean, autoStart: Boolean) = withContext(Dispatchers.IO) {
+        if (!isAnonymous && password.length < 8) { _errorMessage.value = context.getString(R.string.ftp_password_weak); return@withContext }
         val wasRunning = _isRunning.value
         if (wasRunning) {
             stopServerInternal()
@@ -201,7 +203,7 @@ class FtpServerManager @Inject constructor(
                 _isRunning.value = false
                 return false
             }
-            if (!_isAnonymous.value && (_username.value.isBlank() || _password.value.isBlank())) {
+            if (!_isAnonymous.value && (_username.value.isBlank() || _password.value.length < 8)) {
                 _errorMessage.value = context.getString(R.string.ftp_password_required)
                 _isRunning.value = false
                 return false
@@ -210,6 +212,7 @@ class FtpServerManager @Inject constructor(
             val serverFactory = FtpServerFactory()
             val listenerFactory = ListenerFactory()
             listenerFactory.port = _port.value
+            runCatching { listenerFactory.serverAddress = getLocalIpAddress() }
             serverFactory.addListener("default", listenerFactory.createListener())
 
             val userManager = FtpServerUserManager(
@@ -242,6 +245,6 @@ class FtpServerManager @Inject constructor(
             FileLogger.i(TAG, "内置 FTP 服务端已停止")
         } catch (e: Exception) {
             FileLogger.e(TAG, "停止内置 FTP 服务端出错: ${e.message}", e)
-        }
+        } finally { ftpServer = null; _isRunning.value = false }
     }
 }

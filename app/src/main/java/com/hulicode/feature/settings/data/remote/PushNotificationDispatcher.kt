@@ -48,8 +48,8 @@ class PushNotificationDispatcher @Inject constructor(
             title = context.getString(R.string.push_msg_completed_title),
             content = context.getString(
                 R.string.push_msg_completed_body,
-                sessionTitle.ifBlank { context.getString(R.string.chat_default_session_title) },
-                request.take(800)
+                com.hulicode.core.util.LogRedactor.redactInlineSecrets(sessionTitle).ifBlank { context.getString(R.string.chat_default_session_title) },
+                com.hulicode.core.util.LogRedactor.redactInlineSecrets(request.take(800))
             )
         )
     }
@@ -62,9 +62,9 @@ class PushNotificationDispatcher @Inject constructor(
             title = context.getString(R.string.push_msg_failed_title),
             content = context.getString(
                 R.string.push_msg_failed_body,
-                sessionTitle.ifBlank { context.getString(R.string.chat_default_session_title) },
-                request.take(600),
-                error.take(600)
+                com.hulicode.core.util.LogRedactor.redactInlineSecrets(sessionTitle).ifBlank { context.getString(R.string.chat_default_session_title) },
+                com.hulicode.core.util.LogRedactor.redactInlineSecrets(request.take(600)),
+                com.hulicode.core.util.LogRedactor.redactInlineSecrets(error.take(600))
             )
         )
     }
@@ -77,8 +77,8 @@ class PushNotificationDispatcher @Inject constructor(
             title = context.getString(R.string.push_msg_approval_title),
             content = context.getString(
                 R.string.push_msg_approval_body,
-                sessionTitle.ifBlank { context.getString(R.string.chat_default_session_title) },
-                label
+                com.hulicode.core.util.LogRedactor.redactInlineSecrets(sessionTitle).ifBlank { context.getString(R.string.chat_default_session_title) },
+                com.hulicode.core.util.LogRedactor.redactInlineSecrets(label)
             )
         )
     }
@@ -151,8 +151,13 @@ class PushNotificationDispatcher @Inject constructor(
 
     private suspend fun sendWebhook(config: PushNotificationConfig, title: String, content: String) {
         val url = config.webhookUrl.trim()
-        if (!url.startsWith("https://") && !url.startsWith("http://")) {
-            throw IOException("Webhook 地址需以 http:// 或 https:// 开头")
+        val uri = runCatching { java.net.URI(url) }.getOrNull()
+        val host = uri?.host?.lowercase().orEmpty()
+        val privateHost = host == "localhost" || host.startsWith("127.") || host.startsWith("192.168.") ||
+            host.startsWith("10.") || host.endsWith(".local")
+        if (uri == null || host.isBlank() || uri.userInfo != null ||
+            (uri.scheme != "https" && !(uri.scheme == "http" && privateHost))) {
+            throw IOException("Webhook 公网地址必须使用 https")
         }
         val text = "$title\n$content"
         val payload = when (config.webhookType) {

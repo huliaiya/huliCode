@@ -31,7 +31,7 @@ class FtpServerUserManager(
     init {
         val authorities = listOf<Authority>(
             WritePermission(),
-            ConcurrentLoginPermission(20, 20),
+            ConcurrentLoginPermission(5, 5),
             TransferRatePermission(0, 0)
         )
         if (username.isNotBlank() && username != ANONYMOUS && password.isNotBlank()) {
@@ -49,7 +49,8 @@ class FtpServerUserManager(
                 BaseUser().apply {
                     name = ANONYMOUS
                     homeDirectory = sharedPath
-                    this.authorities = authorities
+                    // Anonymous is read-only: no WritePermission.
+                    this.authorities = listOf(ConcurrentLoginPermission(5, 5), TransferRatePermission(0, 0))
                 }
             )
         }
@@ -69,16 +70,25 @@ class FtpServerUserManager(
 
     override fun doesExist(name: String): Boolean = users.containsKey(name)
 
+    private val failures = ConcurrentHashMap<String, Pair<Int, Long>>()
     override fun authenticate(authentication: Authentication): User {
+        val name = (authentication as? UsernamePasswordAuthentication)?.username ?: ANONYMOUS
+        val now = System.currentTimeMillis()
+        val rec = failures[name]
+        if (rec != null && rec.first >= 5 && now - rec.second < 60_000) throw AuthenticationFailedException()
         val user = when (authentication) {
             is UsernamePasswordAuthentication -> authentication.username?.let { users[it] }?.takeIf {
                 it.name != ANONYMOUS && !it.password.isNullOrBlank() &&
-                    it.password == authentication.password
+                    java.security.MessageDigest.isEqual(it.password.toByteArray(), (authentication.password ?: "").toByteArray())
             }
             is AnonymousAuthentication -> if (anonymousAllowed) users[ANONYMOUS] else null
             else -> null
         }
-        if (user == null || !user.enabled) throw AuthenticationFailedException()
+        if (user == null || !user.enabled) {
+            failures[name] = ((rec?.first ?: 0) + 1) to now
+            throw AuthenticationFailedException()
+        }
+        failures.remove(name)
         return BaseUser(user)
     }
 

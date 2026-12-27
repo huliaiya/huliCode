@@ -102,7 +102,7 @@ class FtpSyncClient : RemoteSyncClient {
                         name = it.name,
                         isDirectory = it.isDirectory,
                         size = it.size,
-                        lastModified = it.timestamp.timeInMillis
+                        lastModified = it.timestamp.timeInMillis, isSymlink = it.isSymbolicLink
                     )
                 }
             }
@@ -114,7 +114,9 @@ class FtpSyncClient : RemoteSyncClient {
                 val localFile = File(localPath)
                 localFile.parentFile?.mkdirs()
                 // 先下载到临时文件，成功后再替换目标：失败不会先截断/清空已有本地文件。
-                val tmp = File(localFile.parentFile, "${localFile.name}.hulicode-part")
+                if (java.nio.file.Files.isSymbolicLink(localFile.toPath())) throw IOException("Refusing to overwrite symlink: $localPath")
+                val parent = localFile.parentFile ?: throw IOException("No parent: $localPath"); parent.mkdirs()
+                val tmp = File.createTempFile(".hulicode-", ".part", parent)
                 try {
                     FileOutputStream(tmp).use { fos ->
                         val success = ftpClient.retrieveFile(remotePath, fos)
@@ -124,13 +126,8 @@ class FtpSyncClient : RemoteSyncClient {
                             throw IOException(detail)
                         }
                     }
-                    if (!tmp.renameTo(localFile)) {
-                        if (localFile.exists()) localFile.delete()
-                        if (!tmp.renameTo(localFile)) {
-                            tmp.copyTo(localFile, overwrite = true)
-                            tmp.delete()
-                        }
-                    }
+                    if (localFile.exists() && !localFile.delete()) throw IOException("Cannot replace $localPath")
+                    if (!tmp.renameTo(localFile)) { tmp.copyTo(localFile, overwrite = false); tmp.delete() }
                 } catch (e: Exception) {
                     tmp.delete()
                     throw e
@@ -142,7 +139,7 @@ class FtpSyncClient : RemoteSyncClient {
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val localFile = File(localPath)
-                if (!localFile.exists()) return@withLock
+                if (!localFile.isFile || java.nio.file.Files.isSymbolicLink(localFile.toPath())) throw java.io.FileNotFoundException("Local file missing or symlink: $localPath")
 
                 val remoteDir = remotePath.substringBeforeLast("/", "")
                 if (remoteDir.isNotEmpty() && remoteDir != remotePath) {
@@ -180,8 +177,9 @@ class FtpSyncClient : RemoteSyncClient {
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 // 先尝试当做文件删除，如果失败则当做目录删除
-                if (!ftpClient.deleteFile(remotePath)) {
-                    ftpClient.removeDirectory(remotePath)
+                if (!ftpClient.deleteFile(remotePath) && !ftpClient.removeDirectory(remotePath)) {
+                    val stillThere = runCatching { ftpClient.listFiles(remotePath)?.isNotEmpty() == true }.getOrDefault(true)
+                    if (stillThere) throw IOException("FTP delete failed: $remotePath reply=${ftpClient.replyCode}")
                 }
             }
         }

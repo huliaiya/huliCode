@@ -34,7 +34,11 @@ class HuliAccountProfileStore(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun load(): HuliAccountProfile? {
+    fun load(token: String? = null): HuliAccountProfile? {
+        if (token != null) {
+            val stored = prefs.getString(KEY_TOKEN_HASH, "").orEmpty()
+            if (stored.isNotEmpty() && stored != tokenHash(token)) return null
+        }
         val accountId = prefs.getString(KEY_ACCOUNT_ID, "").orEmpty()
         val email = prefs.getString(KEY_EMAIL, "").orEmpty()
         if (accountId.isBlank() && email.isBlank()) return null
@@ -73,7 +77,8 @@ class HuliAccountProfileStore(context: Context) {
         )
     }
 
-    fun save(account: HuliGatewayAccount, quota: HuliGatewayQuota?) {
+    fun save(account: HuliGatewayAccount, quota: HuliGatewayQuota?, token: String? = null) {
+        val sameAccount = prefs.getString(KEY_ACCOUNT_ID, "") == account.id && account.id.isNotBlank()
         prefs.edit()
             .putString(KEY_ACCOUNT_ID, account.id)
             .putString(KEY_DISPLAY_NAME, account.displayName)
@@ -86,6 +91,12 @@ class HuliAccountProfileStore(context: Context) {
             .putBoolean(KEY_GITHUB_BOUND, account.githubBound)
             .putBoolean(KEY_EMAIL_BOUND, account.emailBound)
             .apply {
+                if (token != null) putString(KEY_TOKEN_HASH, tokenHash(token))
+                if (quota == null && !sameAccount) {
+                    remove(KEY_QUOTA_LIMIT); remove(KEY_QUOTA_USED); remove(KEY_QUOTA_REMAINING)
+                    remove(KEY_QUOTA_RESET); remove(KEY_QUOTA_TOKEN_LIMIT)
+                    remove(KEY_QUOTA_TOKENS_USED); remove(KEY_QUOTA_TOKENS_REMAINING)
+                }
                 if (quota != null) {
                     putInt(KEY_QUOTA_LIMIT, quota.dailyLimit)
                     putInt(KEY_QUOTA_USED, quota.usedToday)
@@ -114,9 +125,9 @@ class HuliAccountProfileStore(context: Context) {
     /** 把用户选的图片复制进本机头像目录；过大或读不到时返回 false。 */
     fun saveLocalAvatar(profile: HuliAccountProfile, uri: Uri): Boolean {
         val target = localAvatarFile(profile)
-        val temp = File(avatarDir(), target.name + ".tmp")
+        avatarDir().mkdirs()
+        val temp = File.createTempFile("avatar-", ".tmp", avatarDir())
         return runCatching {
-            avatarDir().mkdirs()
             appContext.contentResolver.openInputStream(uri)?.use { input ->
                 temp.outputStream().use { output ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -131,8 +142,14 @@ class HuliAccountProfileStore(context: Context) {
                 }
             } ?: return false
             if (temp.length() == 0L) return false
-            if (target.exists()) target.delete()
-            temp.renameTo(target)
+            val head = temp.inputStream().use { it.readNBytes(12) }
+            val isImage = head.size >= 3 && ((head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte()) ||
+                (head.size >= 8 && head[0] == 0x89.toByte() && head[1] == 0x50.toByte()) ||
+                (head.size >= 6 && String(head, 0, 6, Charsets.US_ASCII).startsWith("GIF8")) ||
+                (head.size >= 12 && String(head, 0, 4, Charsets.US_ASCII) == "RIFF"))
+            if (!isImage) { temp.delete(); return false }
+            java.nio.file.Files.move(temp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            true
         }.getOrElse {
             temp.delete()
             false
@@ -149,6 +166,7 @@ class HuliAccountProfileStore(context: Context) {
         private const val AVATAR_DIR = "account-avatar"
         private const val MAX_AVATAR_BYTES = 8L * 1024 * 1024
         private const val KEY_ACCOUNT_ID = "account_id"
+        private const val KEY_TOKEN_HASH = "token_hash"
         private const val KEY_DISPLAY_NAME = "display_name"
         private const val KEY_EMAIL = "email"
         private const val KEY_AVATAR_URL = "avatar_url"
@@ -162,6 +180,9 @@ class HuliAccountProfileStore(context: Context) {
         private const val KEY_QUOTA_TOKEN_LIMIT = "quota_token_limit"
         private const val KEY_QUOTA_TOKENS_USED = "quota_tokens_used"
         private const val KEY_QUOTA_TOKENS_REMAINING = "quota_tokens_remaining"
+
+        fun tokenHash(token: String): String = MessageDigest.getInstance("SHA-256")
+            .digest(token.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
         /** 头像文件名：账号标识的哈希，不把邮箱明文写进文件名。 */
         fun avatarFileName(accountId: String, email: String): String {

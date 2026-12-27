@@ -39,6 +39,11 @@ internal suspend fun PluginManager.setPluginEnabled(
             saveRecords(next.map { it.record }, id.takeIf { target.record.hasThemes })
         }
     }
+    // 启用前复核内容指纹：启动后、启用前被篡改的文件不得带着授权运行；
+    // 状态异常或无指纹的旧记录同样拒绝启用（重装后恢复）。
+    if (target.status != PluginStatus.OK || !verifyContentFingerprint(target)) {
+        return@mutateRecords null
+    }
     // 启用确认：只授真实声明的能力。显式清单（capabilities 非空参数）以清单为准，
     // 高危未勾选即关；未传清单时保留同包已有授权（停用再启用不丢详情里开的高危开关），
     // 无已有授权时高危默认关。

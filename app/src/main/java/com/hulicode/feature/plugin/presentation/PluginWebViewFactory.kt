@@ -172,6 +172,8 @@ internal object PluginWebViewFactory {
         }
     }
 
+    private const val MAX_ASSET_BYTES = 64L * 1024 * 1024
+
     private fun forbidden(): WebResourceResponse = WebResourceResponse(
         "text/plain", "utf-8", 403, "Forbidden",
         mapOf("Cache-Control" to "no-store"),
@@ -191,15 +193,40 @@ internal object PluginWebViewFactory {
             val prefix = root.path + File.separator
             if (file != root && !file.path.startsWith(prefix)) return null
             if (!file.isFile) return null
+            val length = file.length()
+            if (length > MAX_ASSET_BYTES) return null
+            // 大文件流式返回，不整份读入内存；小文件走进程内缓存。
+            if (length > ResourceCache.MAX_BYTES) {
+                val stream = runCatching { java.io.FileInputStream(file) }.getOrNull()
+                    ?: return null
+                return WebResourceResponse(mimeOf(path), "utf-8", stream).apply {
+                    setResponseHeaders(
+                        buildMap {
+                            put("Cache-Control", "no-store")
+                            contentSecurityPolicyForMime(mimeOf(path))?.let {
+                                put("Content-Security-Policy", it)
+                            }
+                        }
+                    )
+                }
+            }
             val bytes = cachedBytes(file) ?: return null
             return webResource(mimeOf(path), bytes)
         }
 
         private fun cachedBytes(file: File): ByteArray? {
-            // 键含 canonical path + mtime + size：插件同版本覆盖文件会换键，不会读到旧字节。
-            val key = "plugin:${file.path}:${file.lastModified()}:${file.length()}"
+            // 键含 canonical path + inode + mtime 纳秒 + size：同 size 同毫秒
+            // 覆盖换内容也会换键，不会读到旧字节。
+            val attrs = runCatching {
+                java.nio.file.Files.readAttributes(
+                    file.toPath(),
+                    java.nio.file.attribute.BasicFileAttributes::class.java
+                )
+            }.getOrNull()
+            val key = "plugin:${file.path}:${attrs?.fileKey()}:${attrs?.lastModifiedTime()}:${file.length()}"
             ResourceCache.get(key)?.let { return it }
             val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
+            if (bytes.size > ResourceCache.MAX_BYTES) return null
             ResourceCache.put(key, bytes)
             return bytes
         }
@@ -278,7 +305,7 @@ internal object PluginWebViewFactory {
      */
     private object ResourceCache {
         private const val MAX_ENTRIES = 64
-        private const val MAX_BYTES = 8 * 1024 * 1024
+        const val MAX_BYTES = 8 * 1024 * 1024
 
         private class Entry(val bytes: ByteArray)
 

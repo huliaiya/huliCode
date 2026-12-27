@@ -10,7 +10,11 @@ import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
 import com.hulicode.feature.execution.domain.LinuxContainerEngine
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.feature.plugin.domain.PluginHostPaths
+import com.hulicode.feature.plugin.domain.PluginCapability
 import com.hulicode.feature.plugin.domain.PluginManager
+import com.hulicode.feature.plugin.domain.hasCapability
+import com.hulicode.feature.plugin.domain.verifyContentFingerprint
+import com.hulicode.feature.plugin.domain.verifyDependencyFingerprint
 import com.hulicode.feature.plugin.domain.PluginRuntime
 import com.hulicode.feature.execution.domain.ContainerSettings
 import com.hulicode.feature.plugin.overlay.PluginOverlayException
@@ -394,6 +398,27 @@ class PluginRuntimeManager @Inject constructor(
             entry.resident = runtime.resident
             return entry
         }
+        // 新进程启动前中央校验：运行时能力已获授，且包内容与依赖代码
+        // 指纹与宿主私有记录一致。已在跑的进程不受文件漂移影响到下次启动。
+        pluginManager.ensureLoaded()
+        val plugin = pluginManager.plugins.value.firstOrNull { it.id == pluginId && it.isActive }
+            ?: throw PluginProcessException("PLUGIN_INACTIVE", "[$pluginId] 插件已停用或卸载")
+        if (!plugin.hasCapability(PluginCapability.RUNTIME)) {
+            throw PluginProcessException(
+                "CAPABILITY_NOT_GRANTED",
+                "[$pluginId] 运行时能力未获授"
+            )
+        }
+        val verified = withContext(Dispatchers.IO) {
+            pluginManager.verifyContentFingerprint(plugin) &&
+                pluginManager.verifyDependencyFingerprint(plugin)
+        }
+        if (!verified) {
+            throw PluginProcessException(
+                "PLUGIN_CORRUPTED",
+                "[$pluginId] 插件文件或依赖与安装记录不一致，请重新安装或重新准备依赖"
+            )
+        }
         var createdEntry: Entry? = null
         val ipc = createIpcConfig(pluginId)
         val extraEnv = buildMap {
@@ -537,7 +562,7 @@ class PluginRuntimeManager @Inject constructor(
 
     internal fun createIpcConfig(pluginId: String): IpcConfig? {
         val ipcDir = File(installer.hulicodeDir, IPC_DIR).apply { mkdirs() }
-        val sockNameBytes = ByteArray(4).also { ipcRandom.nextBytes(it) }
+        val sockNameBytes = ByteArray(16).also { ipcRandom.nextBytes(it) }
         val sockName = sockNameBytes.joinToString("") { "%02x".format(it) } + ".sock"
         val hostSockFile = File(ipcDir, sockName)
         if (hostSockFile.absolutePath.toByteArray(Charsets.UTF_8).size > MAX_UNIX_SOCKET_PATH_BYTES) {
@@ -547,6 +572,8 @@ class PluginRuntimeManager @Inject constructor(
             )
             return null
         }
+        // 清掉同名预埋文件/链接，插件进程 bind 时不得顺着预埋链接落到别处。
+        runCatching { java.nio.file.Files.deleteIfExists(hostSockFile.toPath()) }
         val tokenBytes = ByteArray(IPC_TOKEN_BYTES).also { ipcRandom.nextBytes(it) }
         val token = tokenBytes.joinToString("") { "%02x".format(it) }
         return IpcConfig(
@@ -577,7 +604,7 @@ class PluginRuntimeManager @Inject constructor(
         const val ENV_GITHUB_MIRROR = "HULICODE_GITHUB_MIRROR"
         const val IPC_DIR = "ipc"
         const val MAX_UNIX_SOCKET_PATH_BYTES = 100
-        const val IPC_TOKEN_BYTES = 16
+        const val IPC_TOKEN_BYTES = 32
         val ipcRandom = SecureRandom()
     }
 }

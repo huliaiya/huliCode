@@ -73,7 +73,9 @@ data class PluginPreview(
     val installedRepository: String? = null,
     val installedOfficial: Boolean? = null,
     /** 被替换安装的来源身份；与新包来源身份不同表示换来源，旧 secrets/数据须先清。 */
-    val installedSourceIdentity: String? = null
+    val installedSourceIdentity: String? = null,
+    // 待装包摘要；本地包来源身份据此判定，同 ID 换包不清数据的前提是摘要一致。
+    val archiveSha256: String? = null
 )
 
 sealed interface PluginPreviewResult {

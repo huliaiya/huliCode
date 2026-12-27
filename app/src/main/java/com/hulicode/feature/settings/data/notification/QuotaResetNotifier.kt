@@ -107,6 +107,7 @@ object QuotaResetNotifier {
     const val CHANNEL_ID = "huli_quota_reset"
     const val EXTRA_OPEN_ACCOUNT_SETTINGS = "open_account_settings"
     private const val UNIQUE_WORK_NAME = "huli-quota-reset-notify"
+    private const val DUE_WORK_NAME = "huli-quota-reset-due"
     private const val NOTIFICATION_ID = 1004
     private const val KEY_RESET_AT_MS = "reset_at_ms"
     private const val TAG = "QuotaResetNotifier"
@@ -176,15 +177,15 @@ object QuotaResetNotifier {
         if (granted != wasGranted) store.setNotificationsGrantedSeen(granted)
         if (!store.isEnabled() || !granted) return
         val now = System.currentTimeMillis()
-        val needsCatchUp = !wasGranted ||
-            store.pendingMissedResetAtMs() > 0 ||
-            store.scheduledResetAtMs() in 1..now
-        if (needsCatchUp) onQuotaRefreshed(appContext, null)
+        // Always re-arm on resume when enabled: a future alarm may have been
+        // lost to exact-alarm revocation or force-stop with no local trace.
+        onQuotaRefreshed(appContext, null)
     }
 
     fun cancel(context: Context) {
         val appContext = context.applicationContext
         WorkManager.getInstance(appContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+        WorkManager.getInstance(appContext).cancelUniqueWork(DUE_WORK_NAME)
         cancelAlarm(appContext)
         QuotaResetNotificationStore(appContext).clearSchedule()
     }
@@ -245,11 +246,11 @@ object QuotaResetNotifier {
             return
         }
         val candidate2 = latest
-        if (notifyNow(context, store, candidate2)) {
-            store.setPendingMissedResetAtMs(0L)
-        } else {
-            store.setPendingMissedResetAtMs(candidate2)
-        }
+        // Do not notify unverified: route through Worker which rechecks the
+        // provider token and server 401 before sending.
+        store.setPendingMissedResetAtMs(candidate2)
+        store.setScheduledResetAtMs(candidate2)
+        enqueueDueCheck(context, candidate2)
     }
 
     internal fun applyPlan(
@@ -257,7 +258,8 @@ object QuotaResetNotifier {
         store: QuotaResetNotificationStore,
         plan: QuotaResetNotifyPolicy.Plan,
         nowMs: Long,
-        workPolicy: ExistingWorkPolicy
+        workPolicy: ExistingWorkPolicy,
+        verified: Boolean = false
     ) {
         when (plan.action) {
             QuotaResetNotifyPolicy.Action.DISABLED -> cancel(context)
@@ -267,6 +269,12 @@ object QuotaResetNotifier {
                 plan.scheduleAtMs?.let { schedule(context, store, it, nowMs, workPolicy) }
             QuotaResetNotifyPolicy.Action.NOTIFY_NOW -> {
                 val resetAtMs = plan.notifyResetAtMs ?: return
+                if (!verified) {
+                    store.setPendingMissedResetAtMs(resetAtMs)
+                    store.setScheduledResetAtMs(resetAtMs)
+                    enqueueDueCheck(context, resetAtMs)
+                    return
+                }
                 if (!notifyNow(context, store, resetAtMs)) {
                     store.setPendingMissedResetAtMs(resetAtMs)
                 }
@@ -280,7 +288,8 @@ object QuotaResetNotifier {
         store: QuotaResetNotificationStore,
         resetAtMs: Long,
         nowMs: Long,
-        workPolicy: ExistingWorkPolicy
+        workPolicy: ExistingWorkPolicy,
+        verified: Boolean = false
     ) {
         store.setScheduledResetAtMs(resetAtMs)
         if (scheduleExactAlarm(context, resetAtMs)) {
@@ -432,7 +441,7 @@ object QuotaResetNotifier {
             .setInputData(workDataOf(KEY_RESET_AT_MS to resetAtMs))
             .build()
         WorkManager.getInstance(context.applicationContext)
-            .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+            .enqueueUniqueWork(DUE_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
     }
 }
 
@@ -492,6 +501,12 @@ class QuotaResetWorker @AssistedInject constructor(
         val client = HuliGatewayClient()
         if (client.isConfigured) {
             val verified = runCatching { client.me(accountToken, forceRefresh = true) }
+            // Account may have switched while verifying: never clear or
+            // overwrite the new account based on the old token.
+            val currentToken = aiProviderDao.getAllProvidersOnce()
+                .firstOrNull { isHuliGatewayProviderIdentity(it.id, it.baseUrl) }
+                ?.let { KeystoreCipher.decryptString(it.apiKey) }
+            if (currentToken != accountToken) return Result.success()
             val error = verified.exceptionOrNull()
             if (error is HuliGatewayException && error.httpStatus == 401) {
                 HuliAccountProfileStore(context).clear()
@@ -499,11 +514,11 @@ class QuotaResetWorker @AssistedInject constructor(
                 return Result.success()
             }
             verified.getOrNull()?.let { me ->
-                HuliAccountProfileStore(context).save(me.account, me.quota)
+                HuliAccountProfileStore(context).save(me.account, me.quota, accountToken)
             }
         }
         // 已被更新的排程取代（刷新重排/开关重开）：旧任务不发、不再续排。
-        if (store.scheduledResetAtMs() != resetAtMs) return Result.success()
+        if (store.scheduledResetAtMs() != resetAtMs && store.pendingMissedResetAtMs() != resetAtMs) return Result.success()
         val now = System.currentTimeMillis()
         val plan = QuotaResetNotifyPolicy.plan(
             enabled = true,
@@ -512,7 +527,7 @@ class QuotaResetWorker @AssistedInject constructor(
             lastNotifiedResetAtMs = store.lastNotifiedResetAtMs()
         )
         QuotaResetNotifier.applyPlan(
-            context, store, plan, now, ExistingWorkPolicy.APPEND_OR_REPLACE
+            context, store, plan, now, ExistingWorkPolicy.APPEND_OR_REPLACE, verified = true
         )
         return Result.success()
     }

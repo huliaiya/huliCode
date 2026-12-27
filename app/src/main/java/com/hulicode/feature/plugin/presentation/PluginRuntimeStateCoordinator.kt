@@ -2,7 +2,9 @@ package com.hulicode.feature.plugin.presentation
 
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.editor.data.lsp.LanguageServerInstaller
+import com.hulicode.feature.plugin.domain.PluginCapability
 import com.hulicode.feature.plugin.domain.PluginManager
+import com.hulicode.feature.plugin.domain.hasCapability
 import com.hulicode.feature.plugin.runtime.PluginDependencyCoordinator
 import com.hulicode.feature.plugin.runtime.PluginDependencyUiState
 import com.hulicode.feature.plugin.runtime.PluginRuntimeManager
@@ -67,13 +69,17 @@ class PluginRuntimeStateCoordinator @Inject constructor(
 
     /** 准备依赖：在本地容器、插件安装目录执行；同一插件不并发启动两次。 */
     fun prepareDependencies(id: String) {
+        val plugin = manager.plugins.value.firstOrNull { it.id == id } ?: return
+        if (!plugin.hasCapability(PluginCapability.RUNTIME)) return
         dependencyCoordinator.start(id)
     }
 
     /** 语言服务器安装：命令来自清单，执行前由详情页展示；同一 server 不并发执行。 */
     fun installLanguageServer(pluginId: String, localId: String) {
-        val server = manager.plugins.value.firstOrNull { it.id == pluginId }
-            ?.content?.languageServers?.firstOrNull { it.localId == localId }
+        val plugin = manager.plugins.value.firstOrNull { it.id == pluginId } ?: return
+        // 安装命令在容器内执行：拒绝语言服务器能力后不得再从详情页触发。
+        if (!plugin.hasCapability(PluginCapability.LANGUAGE_SERVER)) return
+        val server = plugin.content.languageServers.firstOrNull { it.localId == localId }
             ?: return
         val title = server.name.resolve(Locale.getDefault().toLanguageTag())
         languageServerInstaller.start("$pluginId:$localId", pluginId, server.install, title)

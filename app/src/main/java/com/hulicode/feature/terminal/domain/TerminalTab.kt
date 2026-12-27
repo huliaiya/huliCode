@@ -30,6 +30,9 @@ class TerminalTab(
     /** 创建该标签的插件；用户交互标签与 AI 后台命令为 null。 */
     val ownerPluginId: String? = null,
     val client: com.termux.terminal.TerminalSessionClient? = null,
+    // 后台命令退出标记的随机 nonce；命令输出伪造的普通退出行不带它，
+    // 宿主只认带 nonce 的标记收尾。交互标签为 null。
+    val exitMarkerNonce: String? = null,
     runState: RunState
 ) {
     var title: String = title

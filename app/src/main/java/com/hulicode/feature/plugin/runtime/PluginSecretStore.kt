@@ -90,6 +90,9 @@ class PluginSecretStore internal constructor(
             writeMutex.withLock {
                 val file = fileFor(pluginId)
                 val values = load(file) ?: throw unreadable(file)
+                if (name !in values && values.size >= MAX_KEYS) {
+                    throw PluginHostException("TOO_LARGE", "too many secret keys")
+                }
                 values[name] = cipher.encrypt(value)
                 save(file, values)
             }
@@ -151,6 +154,7 @@ class PluginSecretStore internal constructor(
      */
     private fun load(file: File): MutableMap<String, String>? {
         if (!file.isFile) return mutableMapOf()
+        if (file.length() > MAX_FILE_BYTES) return null
         val parsed = try {
             JSON.decodeFromString<SecretFile>(file.readText(Charsets.UTF_8))
         } catch (e: Exception) {
@@ -170,9 +174,10 @@ class PluginSecretStore internal constructor(
     private fun save(file: File, values: Map<String, String>) {
         val dir = file.parentFile
             ?: throw PluginHostException("STORAGE_FAILED", "secret store directory is unavailable")
+        var tmp: File? = null
         try {
             dir.mkdirs()
-            val tmp = File(dir, "${file.name}.tmp-${java.util.UUID.randomUUID()}")
+            tmp = File(dir, "${file.name}.tmp-${java.util.UUID.randomUUID()}")
             tmp.outputStream().use { out ->
                 out.write(JSON.encodeToString(SecretFile(values = values)).toByteArray(Charsets.UTF_8))
                 out.fd.sync()
@@ -183,6 +188,7 @@ class PluginSecretStore internal constructor(
                 Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
         } catch (e: IOException) {
+            tmp?.delete()
             FileLogger.e(TAG, "写入插件密钥失败: ${file.name}", e)
             throw PluginHostException("STORAGE_FAILED", "无法写入密钥存储")
         }
@@ -192,6 +198,8 @@ class PluginSecretStore internal constructor(
         const val TAG = "PluginSecretStore"
         const val SECRETS_DIR = "plugin-secrets"
         const val MAX_VALUE_BYTES = 64 * 1024
+        const val MAX_KEYS = 256
+        const val MAX_FILE_BYTES = 32L * 1024 * 1024
         val KEY_PATTERN = Regex("^[A-Za-z0-9._-]{1,64}$")
         val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     }

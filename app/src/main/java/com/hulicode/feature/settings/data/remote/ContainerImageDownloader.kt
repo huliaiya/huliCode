@@ -48,6 +48,8 @@ class ContainerImageDownloader @Inject constructor(
         expectedSha256: String? = null,
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
     ): String = withContext(Dispatchers.IO) {
+        // 下载地址由目录钉扎，仍只接受 https，防调用方误传明文地址。
+        if (!url.startsWith("https://")) throw IOException("container image url must be https")
         val dir = File(context.filesDir, "rootfs_images").apply { mkdirs() }
         val dest = File(dir, fileName)
         val call = client.newCall(Request.Builder().url(url).build())
@@ -64,6 +66,13 @@ class ContainerImageDownloader @Inject constructor(
                         if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
                         val body = response.body ?: throw IOException("响应体为空")
                         val total = body.contentLength()
+                        if (total > MAX_DOWNLOAD_BYTES) {
+                            throw IOException("container image too large")
+                        }
+                        val usable = runCatching { dir.usableSpace }.getOrDefault(0L)
+                        if (total > 0 && usable in 1 until total + MIN_FREE_BYTES) {
+                            throw IOException("not enough free space for container image")
+                        }
                         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                         var read = 0L
                         // 边写盘边算摘要，不额外读一遍文件
@@ -73,9 +82,12 @@ class ContainerImageDownloader @Inject constructor(
                                 while (true) {
                                     val n = input.read(buffer)
                                     if (n < 0) break
+                                    read += n
+                                    if (read > MAX_DOWNLOAD_BYTES) {
+                                        throw IOException("container image too large")
+                                    }
                                     output.write(buffer, 0, n)
                                     digest.update(buffer, 0, n)
-                                    read += n
                                     onProgress(read, total)
                                 }
                             }
@@ -95,5 +107,10 @@ class ContainerImageDownloader @Inject constructor(
                 }
             })
         }
+    }
+
+    private companion object {
+        const val MAX_DOWNLOAD_BYTES = 4L * 1024 * 1024 * 1024
+        const val MIN_FREE_BYTES = 256L * 1024 * 1024
     }
 }

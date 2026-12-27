@@ -68,7 +68,7 @@ internal class RemoteSshWorkspaceAccess(
     /** 按 SSH 配置把凭证注入配置上传到工作区目录（凭据列表由 execution 侧的凭据来源提供）。 */
     suspend fun syncCredentials(workspacePath: String, checkCurrent: suspend () -> Unit) {
         val config = remoteSshConnection.config ?: return
-        val key = credentialInjectSettings.serverKey(config.host, config.port)
+        val key = credentialInjectSettings.serverKey(config.host, config.port, config.username)
         if (!credentialInjectSettings.isAutoInjectEnabled(key)) return
         checkCurrent()
         remoteSshConnection.uploadGitCredentialConfig(workspacePath)

@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -179,15 +180,32 @@ internal fun HuliGatewayAccountContent(
     var bindEmailCode by remember { mutableStateOf("") }
     var bindEmailCodeSent by remember { mutableStateOf(false) }
     var editingName by remember { mutableStateOf("") }
+    // 上次与服务端同步的名字 + 所属账号：缓存资料先到、网络 me 后到或额度刷新
+    // 返回服务端改名时，只在用户没改过（editingName 仍等于同步值）或切账号时回填，
+    // 不覆盖正在输入的名字。
+    var editingNameAccountId by remember { mutableStateOf<String?>(null) }
+    var syncedName by remember { mutableStateOf("") }
     LaunchedEffect(me?.account?.id, me?.account?.displayName) {
-        editingName = me?.account?.displayName.orEmpty()
+        val account = me?.account ?: return@LaunchedEffect
+        if (editingNameAccountId != account.id) {
+            editingNameAccountId = account.id
+            editingName = account.displayName
+            syncedName = account.displayName
+        } else if (editingName == syncedName) {
+            editingName = account.displayName
+            syncedName = account.displayName
+        }
     }
 
     fun showError(message: String?) {
-        errorText = context.getString(
-            R.string.huli_gateway_error,
-            message?.takeIf { it.isNotBlank() } ?: "unknown_error"
-        )
+        errorText = if (message == HuliGatewayClient.NETWORK_ERROR_CODE) {
+            context.getString(R.string.huli_gateway_network_error)
+        } else {
+            context.getString(
+                R.string.huli_gateway_error,
+                message?.takeIf { it.isNotBlank() } ?: "unknown_error"
+            )
+        }
     }
 
     fun clearBindPending() {
@@ -199,6 +217,8 @@ internal fun HuliGatewayAccountContent(
     fun showBindError(error: Exception) {
         val gatewayError = error as? HuliGatewayException
         errorText = when (gatewayError?.code) {
+            HuliGatewayClient.NETWORK_ERROR_CODE ->
+                context.getString(R.string.huli_gateway_network_error)
             "verified_email_mismatch", "verified_email_required" ->
                 context.getString(R.string.huli_gateway_bind_mismatch)
             "github_already_bound", "email_already_bound", "account_conflict" ->
@@ -235,8 +255,9 @@ internal fun HuliGatewayAccountContent(
         // 登录后强制刷新资料与额度，不吃旧缓存；先落资料再回调，
         // 设置页账号入口在 onLoginSuccess 里重读缓存即可显示最新状态。
         me = runCatching { client.me(session.token, forceRefresh = true) }
-            .getOrElse { HuliGatewayMe(session.account, null) }
-        profileStore.save(me!!.account, me!!.quota)
+            .getOrElse { e -> if (e is CancellationException) throw e; HuliGatewayMe(session.account, null) }
+        currentCoroutineContext().ensureActive()
+        profileStore.save(me!!.account, me!!.quota, currentToken)
         QuotaResetNotifier.onQuotaRefreshed(context, me!!.quota?.resetAt)
         avatarVersion++
         latestOnLoginSuccess(config)
@@ -290,8 +311,8 @@ internal fun HuliGatewayAccountContent(
         }
         val refreshed = runCatching { client.me(effectiveToken, forceRefresh = true) }
         currentCoroutineContext().ensureActive()
-        me = refreshed.getOrElse { HuliGatewayMe(result.account, me?.quota) }
-        profileStore.save(me!!.account, me!!.quota)
+        me = refreshed.getOrElse { HuliGatewayMe(result.account, null) }
+        profileStore.save(me!!.account, me!!.quota, effectiveToken)
         QuotaResetNotifier.onQuotaRefreshed(context, me!!.quota?.resetAt)
         val config = buildHuliGatewayProvider(
             existing = lastLoginConfig ?: latestExisting,
@@ -336,7 +357,7 @@ internal fun HuliGatewayAccountContent(
         bindPreview = preview
         // 默认保留当前账号（当前登录不变），用户可在预览里改选保留对方账号。
         keepAccountId = preview.keepOptions.firstOrNull { it.isCurrentAccount }?.accountId
-            ?: preview.currentAccount?.id
+            ?: preview.keepOptions.firstOrNull()?.accountId
         device = null
     }
 
@@ -655,7 +676,7 @@ internal fun HuliGatewayAccountContent(
                 // 请求期间已退出/切换账号：旧账号结果不得回填复活已登录态。
                 if (currentToken != token) return@launch
                 me = me?.copy(account = updated)
-                profileStore.save(updated, me?.quota)
+                profileStore.save(updated, me?.quota, token)
                 Toast.makeText(
                     context, R.string.huli_account_name_saved, Toast.LENGTH_SHORT
                 ).show()
@@ -679,7 +700,7 @@ internal fun HuliGatewayAccountContent(
                 val refreshed = client.me(token, forceRefresh = true)
                 if (currentToken != token) return@launch
                 me = refreshed
-                profileStore.save(me!!.account, me!!.quota)
+                profileStore.save(me!!.account, me!!.quota, currentToken)
         QuotaResetNotifier.onQuotaRefreshed(context, me!!.quota?.resetAt)
             } catch (e: CancellationException) {
                 throw e
@@ -757,12 +778,12 @@ internal fun HuliGatewayAccountContent(
             .onSuccess {
                 me = it
                 currentToken = token
-                profileStore.save(it.account, it.quota)
+                profileStore.save(it.account, it.quota, token)
                 QuotaResetNotifier.onQuotaRefreshed(context, it.quota?.resetAt)
             }
             .onFailure { error ->
                 val status = (error as? HuliGatewayException)?.httpStatus
-                val cached = profileStore.load()
+                val cached = profileStore.load(token)
                 if (status != 401 && cached != null) {
                     me = HuliGatewayMe(
                         account = HuliGatewayAccount(
@@ -779,6 +800,7 @@ internal fun HuliGatewayAccountContent(
                     currentToken = token
                 } else if (status == 401) {
                     profileStore.clear()
+                    QuotaResetNotifier.onLoggedOut(context)
                 }
                 showError(error.message)
             }
@@ -792,10 +814,13 @@ internal fun HuliGatewayAccountContent(
         }
     }
 
+    // 选图发起时锁定账号：回调时账号已切换则丢弃，避免头像存到另一个账号名下。
+    var pendingAvatarAccountId by remember { mutableStateOf<String?>(null) }
     val avatarPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri ->
-        val account = me?.account
+        val account = me?.account?.takeIf { it.id == pendingAvatarAccountId }
+        pendingAvatarAccountId = null
         if (uri != null && account != null) {
             val profile = HuliAccountProfile(
                 accountId = account.id,
@@ -935,15 +960,21 @@ internal fun HuliGatewayAccountContent(
                             email = account.email,
                             provider = account.provider
                         )
+                        // 本地头像存在性是文件 IO：IO 线程查一次并缓存，不在组合期主线程反复执行。
+                        val hasLocalAvatar by produceState(false, account.id, avatarVersion) {
+                            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                profileStore.hasLocalAvatar(avatarProfile)
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                             OutlinedButton(
-                                onClick = { avatarPicker.launch("image/*") },
+                                onClick = { pendingAvatarAccountId = account.id; avatarPicker.launch("image/*") },
                                 enabled = !busy,
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text(
                                     stringResource(
-                                        if (profileStore.hasLocalAvatar(avatarProfile)) {
+                                        if (hasLocalAvatar) {
                                             R.string.huli_account_avatar_change
                                         } else {
                                             R.string.huli_account_avatar_upload
@@ -951,7 +982,7 @@ internal fun HuliGatewayAccountContent(
                                     )
                                 )
                             }
-                            if (profileStore.hasLocalAvatar(avatarProfile)) {
+                            if (hasLocalAvatar) {
                                 TextButton(
                                     onClick = {
                                         profileStore.deleteLocalAvatar(avatarProfile)
@@ -982,6 +1013,8 @@ internal fun HuliGatewayAccountContent(
                     OutlinedButton(
                         onClick = { saveDisplayName() },
                         enabled = !busy &&
+                            editingName.trim().isNotEmpty() &&
+                            editingName.trim().length <= 40 &&
                             editingName.trim() != account.displayName.trim(),
                         modifier = Modifier.fillMaxWidth().height(44.dp),
                         shape = RoundedCornerShape(12.dp)
@@ -1119,12 +1152,12 @@ internal fun HuliGatewayAccountContent(
                         }
                     }
                     me!!.quota?.let { quota ->
-                        Text(
+                        if (quota.dailyLimit > 0) Text(
                             text = stringResource(
                                 R.string.huli_gateway_quota_line,
-                                quota.usedToday,
-                                quota.dailyLimit,
-                                quota.remaining
+                                java.text.NumberFormat.getIntegerInstance().format(quota.usedToday),
+                                java.text.NumberFormat.getIntegerInstance().format(quota.dailyLimit),
+                                java.text.NumberFormat.getIntegerInstance().format(quota.remaining)
                             ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1133,9 +1166,9 @@ internal fun HuliGatewayAccountContent(
                             Text(
                                 text = stringResource(
                                     R.string.huli_gateway_token_quota_line,
-                                    quota.tokensUsedToday,
-                                    quota.dailyTokenLimit,
-                                    quota.tokensRemaining
+                                    java.text.NumberFormat.getIntegerInstance().format(quota.tokensUsedToday),
+                                    java.text.NumberFormat.getIntegerInstance().format(quota.dailyTokenLimit),
+                                    java.text.NumberFormat.getIntegerInstance().format(quota.tokensRemaining)
                                 ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1506,7 +1539,10 @@ private fun BindPreviewPanel(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
-    if (preview.requiresKeepChoice && preview.keepOptions.isNotEmpty()) {
+    if (preview.hasEmailConflict || (preview.otherEmail.isNotBlank() &&
+            preview.currentEmail.isNotBlank() &&
+            !preview.otherEmail.equals(preview.currentEmail, ignoreCase = true)) ||
+        (preview.requiresKeepChoice && preview.keepOptions.isNotEmpty())) {
         Text(
             text = stringResource(
                 if (preview.hasEmailConflict) {
@@ -1552,7 +1588,8 @@ private fun BindPreviewPanel(
     Button(
         onClick = onConfirm,
         enabled = !busy &&
-            (!preview.requiresKeepChoice || keepAccountId != null),
+            (!preview.requiresKeepChoice ||
+                (preview.keepOptions.isNotEmpty() && keepAccountId in preview.keepOptions.map { it.accountId })),
         modifier = Modifier.fillMaxWidth().height(48.dp),
         shape = RoundedCornerShape(12.dp)
     ) {

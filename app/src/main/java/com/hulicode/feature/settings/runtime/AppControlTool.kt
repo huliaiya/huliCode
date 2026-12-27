@@ -211,6 +211,8 @@ class AppControlTool @Inject constructor(
             // 本地只读只有 READ_AGENT_CONFIG，权限引擎据此直接放行；
             // 混入 NETWORK_READ 会让全部只读查询都逐次弹窗。
             in AppControlActions.LOCAL_READ -> setOf(ToolCapability.READ_AGENT_CONFIG)
+            "fetch_model_config" ->
+                setOf(ToolCapability.MODIFY_AGENT_CONFIG, ToolCapability.NETWORK_READ)
             in AppControlActions.NETWORK_READ ->
                 setOf(ToolCapability.READ_AGENT_CONFIG, ToolCapability.NETWORK_READ)
             "install_plugin" -> setOf(ToolCapability.MODIFY_AGENT_CONFIG, ToolCapability.NETWORK_WRITE, ToolCapability.NETWORK_READ)
@@ -552,12 +554,13 @@ class AppControlTool @Inject constructor(
             "add_model", "update_model", "delete_model" -> {
                 val providerId = args.stringArg("provider_id").orEmpty()
                 val provider = providerRepository.getProviderById(providerId)
-                "⚠ 模型配置变更（${provider?.name ?: providerId} / ${args.stringArg("model_id").orEmpty()}" +
-                    (args.stringArg("new_model_id")?.let { " → $it" } ?: "") + "）\n" +
+                "⚠ 模型配置变更（${displaySafeValue(provider?.name ?: providerId, 80)} / ${displaySafeValue(args.stringArg("model_id").orEmpty(), 120)}" +
+                    (args.stringArg("new_model_id")?.let { " → ${displaySafeValue(it, 120)}" } ?: "") + "）\n" +
                     "端点：${displaySafeValue(provider?.baseUrl.orEmpty())}\n" +
                     "API Key：${if (provider?.hasUsableApiKey == true) "••••（已设置）" else "（未设置）"}" +
-                    (args.configObject()?.keys?.takeIf { it.isNotEmpty() }
-                        ?.let { "\n配置字段：${it.joinToString(", ")}" } ?: "\n配置：自动拉取填充")
+                    (args.configObject()?.takeIf { it.isNotEmpty() }
+                        ?.let { obj -> "\n配置：" + obj.entries.joinToString(", ") { (k, v) -> "$k=${displaySafeValue(v.toString(), 80)}" } }
+                        ?: "\n配置：自动拉取填充")
             }
             "set_provider_enabled" ->
                 if (args.boolArg("enabled") == true) {
@@ -880,7 +883,7 @@ class AppControlTool @Inject constructor(
             ?: return ToolResult.Error("缺少必需参数：action")
         return try {
             // 写操作串行（见 writeMutex）：同批/多会话并发不得读-改-写互相覆盖。
-            if (action in AppControlActions.READ_ONLY) {
+            if (action in AppControlActions.READ_ONLY && action != "fetch_model_config") {
                 dispatch(action, args)
             } else {
                 writeMutex.withLock { dispatch(action, args) }

@@ -12,7 +12,9 @@ import com.hulicode.feature.agent.domain.session.AgentRunStateStore
 import com.hulicode.feature.plugin.domain.PluginHookEvents
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.feature.plugin.domain.PluginHostPaths
+import com.hulicode.feature.plugin.domain.PluginCapability
 import com.hulicode.feature.plugin.domain.PluginManager
+import com.hulicode.feature.plugin.domain.hasCapability
 import com.hulicode.core.plugin.PluginEntryContext
 import com.hulicode.core.plugin.PluginPage
 import com.hulicode.feature.plugin.overlay.PluginOverlayException
@@ -171,6 +173,7 @@ class PluginWebBridge(
 
     @JavascriptInterface
     fun postMessage(payload: String) {
+        if (payload.length > MAX_BRIDGE_MESSAGE_CHARS) return
         val requestContext = environment.contextKey()
         scope.launch {
             val root = runCatching { Json.parseToJsonElement(payload) as? JsonObject }.getOrNull() ?: return@launch
@@ -288,6 +291,11 @@ class PluginWebBridge(
     ) {
         synchronized(eventLock) {
             if (closed) return
+            if (!immediate && script.length > MAX_QUEUED_SCRIPT_CHARS) return
+            while (queuedEvents.size >= MAX_QUEUED_EVENTS) {
+                val dropIndex = queuedEvents.indexOfFirst { !it.reply }
+                if (dropIndex >= 0) queuedEvents.removeAt(dropIndex) else queuedEvents.removeFirst()
+            }
             queuedEvents.addLast(QueuedEvent(script, contextKey, reply = immediate, canDeliver = canDeliver))
             if (immediate) {
                 mainHandler.removeCallbacks(eventFlush)
@@ -404,6 +412,7 @@ class PluginWebBridge(
             "fs.watch" -> {
                 val id = PluginHostPaths.requireString(params, "subscriptionId")
                 val path = PluginHostPaths.requireString(params, "path")
+                if (!hostPaths.isOwnDataPath(path)) requireCapability(PluginCapability.FILE_ACCESS)
                 val recursive = params["recursive"]?.let {
                     (it as? JsonPrimitive)?.booleanOrNull
                         ?: throw PluginHostException("PARAM_INVALID", "recursive must be a boolean")
@@ -440,6 +449,9 @@ class PluginWebBridge(
         pluginManager.ensureLoaded()
         val plugin = pluginManager.plugins.value.firstOrNull { it.id == page.pluginId && it.isActive }
             ?: throw PluginHostException("PLUGIN_INACTIVE", "plugin is not active: ${page.pluginId}")
+        if (!plugin.hasCapability(PluginCapability.RUNTIME)) {
+            throw PluginHostException("CAPABILITY_NOT_GRANTED", "capability not granted: runtime")
+        }
         val runtime = plugin.content.runtime
             ?: throw PluginHostException("RUNTIME_UNAVAILABLE", "plugin has no runtime")
         return try {
@@ -485,6 +497,17 @@ class PluginWebBridge(
         )
     }
 
+    private fun requireCapability(capability: PluginCapability) {
+        pluginManager.ensureLoaded()
+        val plugin = pluginManager.plugins.value.firstOrNull { it.id == page.pluginId && it.isActive }
+        if (plugin == null || !plugin.hasCapability(capability)) {
+            throw PluginHostException(
+                "CAPABILITY_NOT_GRANTED",
+                "capability not granted: " + capability.key
+            )
+        }
+    }
+
     private fun errorReply(code: String, message: String): JsonObject = buildJsonObject {
         put("ok", false)
         put("error", buildJsonObject {
@@ -527,6 +550,9 @@ class PluginWebBridge(
         const val MAX_EVENT_BATCH_CHARS = 64 * 1024
         const val UI_INVOKE_TIMEOUT_MS = 60_000L
         const val MAX_INVOKE_ARGS_CHARS = 256 * 1024
+        const val MAX_BRIDGE_MESSAGE_CHARS = 4 * 1024 * 1024
+        const val MAX_QUEUED_EVENTS = 256
+        const val MAX_QUEUED_SCRIPT_CHARS = 256 * 1024
         const val MAX_TERMINAL_TITLE_CHARS = 120
         const val DEFAULT_SHIZUKU_TIMEOUT_SECONDS = 120L
         val HANDLER_NAME = Regex("^[A-Za-z][A-Za-z0-9_.-]{0,63}$")

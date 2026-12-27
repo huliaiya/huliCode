@@ -130,7 +130,9 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
     ): ParcelFileDescriptor {
         val file = fileForDocId(documentId)
         val accessMode = ParcelFileDescriptor.parseMode(mode)
-        return ParcelFileDescriptor.open(file, accessMode)
+        val pfd = ParcelFileDescriptor.open(file, accessMode)
+        if (!isWithinExposedRoots(file)) { pfd.close(); throw FileNotFoundException("outside exposed roots") }
+        return pfd
     }
 
     override fun createDocument(
@@ -228,7 +230,8 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
     override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {
         val parent = runCatching { fileForDocId(parentDocumentId).canonicalPath }.getOrNull() ?: return false
         val child = runCatching { fileForDocId(documentId).canonicalPath }.getOrNull() ?: return false
-        return child != parent && child.startsWith("$parent/")
+        return child != parent && child.startsWith("$parent/") &&
+            isWithinExposedRoots(File(child))
     }
 
     private fun docIdForFile(file: File): String = file.absolutePath
@@ -258,8 +261,14 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
         // credential-env.sh（明文注入凭据）等即使拿到 SAF 根授权也读不到、
         // 列不出、删不掉。工作区 projects 下的用户文件不受影响。
         val configRoot = File(base, "hulicode").path
-        if (path.startsWith("$configRoot/") && isSensitiveConfigName(File(path).name)) {
-            return false
+        if (path.startsWith("$configRoot/")) {
+            val rel = path.removePrefix("$configRoot/")
+            val first = rel.substringBefore('/')
+            // Only user-editable config areas are exposed; memory, plugins,
+            // sync index and unknown config stay private.
+            if (first !in setOf("skills", "prompts-custom", "agents", "docs")) return false
+            if (isSensitiveConfigName(File(path).name)) return false
+            if (rel.split('/').any { it in setOf(".ssh", ".gnupg", "credentials-private") }) return false
         }
         return true
     }

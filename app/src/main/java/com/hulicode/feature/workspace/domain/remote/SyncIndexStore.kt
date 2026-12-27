@@ -28,7 +28,8 @@ class SyncIndexStore(private val dir: File) {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    private fun fileOf(mountId: String): File = File(dir, "$mountId.json")
+    private fun safeId(mountId: String): String = mountId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(128).ifBlank { "mount" }
+    private fun fileOf(mountId: String): File = File(dir, "${safeId(mountId)}.json")
 
     /** 读取索引；文件不存在或损坏时返回空（视为全部需要上传，保守）。 */
     fun load(mountId: String): Map<String, FileFingerprint> {
@@ -46,11 +47,12 @@ class SyncIndexStore(private val dir: File) {
         runCatching {
             dir.mkdirs()
             val payload = json.encodeToString(fingerprints)
-            val tmp = File(dir, "$mountId.json.tmp")
+            val tmp = File.createTempFile(safeId(mountId) + "-", ".tmp", dir)
             tmp.writeText(payload)
             val target = fileOf(mountId)
             if (!tmp.renameTo(target)) {
                 // rename 失败（罕见）回退直接写，避免丢索引
+                if (java.nio.file.Files.isSymbolicLink(target.toPath())) target.delete()
                 target.writeText(payload)
                 tmp.delete()
             }

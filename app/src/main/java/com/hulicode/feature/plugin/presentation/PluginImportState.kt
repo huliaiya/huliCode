@@ -42,7 +42,7 @@ internal fun installSourceChanged(preview: PluginPreview, origin: PluginInstallO
     if (preview.installedVersion == null) return false
     val newIdentity = com.hulicode.feature.plugin.domain.pluginSourceIdentity(
         origin.kind, origin.sourceId, origin.indexUrl, origin.repository,
-        origin.official, preview.manifest.repository
+        origin.official, preview.manifest.repository, preview.archiveSha256
     )
     return preview.installedSourceIdentity != newIdentity
 }

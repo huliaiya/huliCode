@@ -62,9 +62,11 @@ class SecretEncryptionMigrator @Inject constructor(
                 scriptParams = enc(p.scriptParams)
             )
         }
-        if (migrated != providers) {
-            aiProviderDao.insertAllProviders(migrated)
-            FileLogger.i(TAG, "已加密 ${providers.size} 个 provider 的敏感字段")
+        providers.zip(migrated).forEach { (orig, mig) ->
+            if (orig == mig) return@forEach
+            val current = aiProviderDao.getProviderById(orig.id) ?: return@forEach
+            // Only write if row unchanged since read; otherwise next run migrates new values.
+            if (current == orig) aiProviderDao.insertProvider(mig)
         }
     }
 
@@ -91,9 +93,10 @@ class SecretEncryptionMigrator @Inject constructor(
                 passphrase = c.passphrase?.let { enc(it) }
             )
         }
-        if (migrated != connections) {
-            remoteConnectionDao.insertAllConnections(migrated)
-            FileLogger.i(TAG, "已加密 ${connections.size} 个连接的敏感字段")
+        connections.zip(migrated).forEach { (orig, mig) ->
+            if (orig == mig) return@forEach
+            val current = remoteConnectionDao.getConnectionById(orig.id) ?: return@forEach
+            if (current == orig) remoteConnectionDao.insertConnection(mig)
         }
     }
 
@@ -104,7 +107,15 @@ class SecretEncryptionMigrator @Inject constructor(
             if (!file.isFile) return@forEach
             val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@forEach
             if (!KeystoreCipher.isEncryptedBytes(bytes)) {
-                runCatching { file.writeBytes(KeystoreCipher.encryptBytes(bytes)) }
+                runCatching {
+                    val tmp = File.createTempFile(file.name + "-", ".tmp", file.parentFile)
+                    try {
+                        tmp.writeBytes(KeystoreCipher.encryptBytes(bytes))
+                        java.nio.file.Files.move(tmp.toPath(), file.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                    } finally { tmp.delete() }
+                }
                     .onSuccess { count++ }
                     .onFailure { FileLogger.w(TAG, "加密私钥文件失败: ${file.name}", it) }
             }

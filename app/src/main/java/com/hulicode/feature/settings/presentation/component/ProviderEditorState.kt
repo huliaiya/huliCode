@@ -65,7 +65,7 @@ internal class ProviderEditorState(
             ?: presetPrefill?.type?.let { runCatching { ProviderType.valueOf(it) }.getOrNull() }
             ?: ProviderType.OPENAI
     )
-    val providerId: String = initialProvider?.id ?: System.currentTimeMillis().toString()
+    val providerId: String = initialProvider?.id ?: java.util.UUID.randomUUID().toString()
     val models = mutableStateListOf<String>().apply {
         val prefilledModels = when {
             initialProvider != null -> initialProvider.models
@@ -92,8 +92,8 @@ internal class ProviderEditorState(
         keyCooldownMinutes = keyCooldownMinutes,
         keySwitchStatusCodes = keySwitchStatusCodes.split(",").mapNotNull { it.trim().toIntOrNull() },
         maxConcurrentRequests = maxConcurrentRequests.toIntOrNull()
-            ?.coerceAtLeast(0)
-            ?: if (maxConcurrentRequests.isBlank()) DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS else Int.MAX_VALUE,
+            ?.coerceIn(0, 1024)
+            ?: DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS,
         baseUrl = baseUrl.ifBlank { defaultProviderBaseUrl(type) },
         useFullUrl = useFullUrl,
         isEnabled = isEnabled,
@@ -121,6 +121,10 @@ internal class ProviderEditorState(
      * 应用厂商档案：预填名称、OpenAI 协议、Base URL、推荐模型与品牌图标；用户可继续修改。
      */
     fun applyVendorProfile(profile: ProviderProfile) {
+        // Switching endpoint must not carry old secrets or sensitive config.
+        apiKey = ""; apiKeys.clear(); multiKeyEnabled = false
+        customHeaders.clear(); proxyEnabled = false; proxyHost = ""; proxyPort = 0
+        proxyUsername = ""; proxyPassword = ""; dashboardScriptPath = ""; scriptParams.clear()
         vendorProfileId = profile.id
         name = profile.displayName
         type = profile.type
@@ -131,6 +135,10 @@ internal class ProviderEditorState(
 
     /** 应用 Huli 公益站等官方预设；不自动清空已添加的模型（预设自带模型时覆盖）。 */
     fun applyOfficialPreset(preset: ProviderPreset) {
+        // Switching endpoint must not carry old secrets or sensitive config.
+        apiKey = ""; apiKeys.clear(); multiKeyEnabled = false
+        customHeaders.clear(); proxyEnabled = false; proxyHost = ""; proxyPort = 0
+        proxyUsername = ""; proxyPassword = ""; dashboardScriptPath = ""; scriptParams.clear()
         vendorProfileId = null
         name = preset.name
         baseUrl = preset.baseUrl
