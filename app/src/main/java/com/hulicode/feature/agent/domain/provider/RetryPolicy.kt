@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.domain.provider
 
+import com.hulicode.core.net.LocalPolicyException
 import com.hulicode.core.net.NetworkStatus
 import com.hulicode.core.util.FileLogger
 import kotlinx.coroutines.CancellationException
@@ -424,6 +425,19 @@ private val NON_RETRYABLE_LOCAL_SIZE_CODES = setOf(
  */
 fun isRetriableNetworkError(t: Throwable): Boolean {
     if (t is CancellationException) return false
+    // 本地策略确定性拒绝（公网明文、跨源重定向）与证书校验失败原样重试
+    // 必然同样失败，不进重试循环。
+    var cause: Throwable? = t
+    var depth = 0
+    while (cause != null && depth < MAX_CAUSE_DEPTH) {
+        if (cause is LocalPolicyException) return false
+        if (cause is java.security.cert.CertificateException) return false
+        if (cause is javax.net.ssl.SSLHandshakeException &&
+            cause.cause is java.security.cert.CertificateException
+        ) return false
+        cause = cause.cause
+        depth++
+    }
 
     if (t is StreamApiException) {
         // 上下文超限需要上层先压缩历史再重试；原样重发只会浪费 6 次退避和额度。
@@ -451,6 +465,39 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
 
     val message = t.message?.lowercase() ?: t.toString().lowercase()
     return TRANSIENT_MESSAGES.any { message.contains(it) }
+}
+
+/**
+ * 结构化确定性客户端错误：本地策略拒绝、证书校验失败、HTTP/流内 4xx
+ * （408/429 除外）。这类错误原样重发必然同样失败，无 Key 可切时快速失败，
+ * 不按用户重试次数反复烧额度。
+ */
+fun isDeterministicClientError(t: Throwable): Boolean {
+    var current: Throwable? = t
+    var depth = 0
+    while (current != null && depth < MAX_CAUSE_DEPTH) {
+        when (current) {
+            is LocalPolicyException -> return true
+            is java.security.cert.CertificateException -> return true
+            is HttpException -> {
+                val code = current.code()
+                if (code in 400..499 && code != 408 && code != 429) return true
+            }
+            is StreamApiException -> {
+                val status = current.code.streamStatusCode()
+                if (status != null && status in 400..499 && status != 408 && status != 429) {
+                    return true
+                }
+                val normalized = current.code.normalizedStreamCode()
+                if (normalized in NON_RETRYABLE_STREAM_CODES &&
+                    normalized !in RATE_LIMIT_STREAM_CODES
+                ) return true
+            }
+        }
+        current = current.cause
+        depth++
+    }
+    return false
 }
 
 /**
@@ -779,9 +826,19 @@ suspend fun <T> retryStaircase(
             if (!isRetriableConversationError(e)) throw e
             if (!isRetriableNetworkError(e)) {
                 if (onKeyFailure?.invoke(e, true) == true) {
-                    attempt = 0
+                    // Key 切换也是一次重发：计入用户设置的总次数，不重置计数
+                    // （此前 attempt=0 让多 Key 轮换可无限放大实际请求数）。
+                    val keyEffectiveMax = effectiveMaxRetries(
+                        e, maxRetries, gatewayStageRetries, alreadyUsedRetries
+                    )
+                    if (attempt >= keyEffectiveMax) throw e
+                    attempt++
                     continue
                 }
+                // 确定性错误（结构化 4xx、本地策略拒绝、证书失败）无 Key 可切时
+                // 直接抛错，不按用户次数反复重试；429 单 Key 仍走下方退避，
+                // 无结构化状态码的其余错误仍按用户次数重试（既有设计）。
+                if (isDeterministicClientError(e)) throw e
             }
             val effectiveMax = effectiveMaxRetries(e, maxRetries, gatewayStageRetries, alreadyUsedRetries)
             if (attempt >= effectiveMax) throw e
@@ -843,9 +900,15 @@ suspend fun streamWithStaircaseRetry(
             if (!isRetriableConversationError(e)) throw e
             if (!isRetriableNetworkError(e)) {
                 if (onKeyFailure?.invoke(e, !receivedContent) == true) {
-                    attempt = 0
+                    // Key 切换计入总次数，不重置（见 retryStaircase 同口径）。
+                    val keyEffectiveMax = effectiveMaxRetries(
+                        e, maxRetries, gatewayStageRetries, alreadyUsedRetries
+                    )
+                    if (attempt >= keyEffectiveMax) throw e
+                    attempt++
                     continue
                 }
+                if (!receivedContent && isDeterministicClientError(e)) throw e
             }
             // 已吐字后绝不重发：重发会让用户看到重复正文/思考、重复计费，
             // 且工具调用片段可能已展示。断流以错误收尾，交用户决定是否重发整轮。

@@ -101,7 +101,14 @@ internal fun convertToOpenAIMessages(
     val modelId = model.trim().lowercase().substringAfterLast('/')
     val isDeepSeek = modelId.startsWith("deepseek")
     val isOpenAIOfficial = isOpenAIOfficialModel(model)
-    val raw = messages.map { message ->
+    val raw = messages.filter { message ->
+        when (message) {
+            is AgentMessage.UserMessage -> message.content.isNotBlank() || message.images.isNotEmpty()
+            is AgentMessage.AssistantMessage ->
+                message.content.isNotBlank() || message.toolCalls.isNotEmpty() || message.reasoning.isNotBlank()
+            is AgentMessage.ToolResultMessage -> true
+        }
+    }.map { message ->
         when (message) {
             is AgentMessage.UserMessage -> OpenAIChatMessage(
                 role = "user",
@@ -181,9 +188,9 @@ internal fun convertToOpenAIMessages(
                     if (remaining.isEmpty()) break
                 }
             }
-            val keptCalls = if (remaining.isEmpty()) msg.tool_calls
-            else msg.tool_calls!!.filter { it.id !in remaining }
-            cleaned.add(if (keptCalls === msg.tool_calls) msg else msg.copy(tool_calls = keptCalls.ifEmpty { null }))
+            val keptCalls = msg.tool_calls!!.filter { it.id !in remaining }
+                .distinctBy { it.id }
+            cleaned.add(if (keptCalls == msg.tool_calls) msg else msg.copy(tool_calls = keptCalls.ifEmpty { null }))
             cleaned.addAll(matchedTools)
         } else if (msg.role == "tool") {
             consumed[i] = true // 孤立 tool 消息，跳过
@@ -207,13 +214,16 @@ private fun AgentMessage.UserMessage.toOpenAIUserContent(): Any {
     return parts
 }
 
-private fun AgentImage.toOpenAIImagePart(): Map<String, Any> = mapOf(
-    "type" to "image_url",
-    "image_url" to mapOf(
-        "url" to "data:$mimeType;base64,$base64Data",
-        "detail" to "auto"
+private fun AgentImage.toOpenAIImagePart(): Map<String, Any> {
+    val image = normalizedForRequest()
+    return mapOf(
+        "type" to "image_url",
+        "image_url" to mapOf(
+            "url" to "data:${image.mimeType};base64,${image.base64Data}",
+            "detail" to "auto"
+        )
     )
-)
+}
 
 /** `data:` URL（base64 内嵌）→ AgentImage；远程 URL / 非 base64 / 非法一律返回 null。 */
 private fun dataUrlToAgentImage(url: String): AgentImage? {

@@ -110,7 +110,8 @@ class ToolCallPipeline @Inject constructor(
             val key = authorizedKey(hook, toolCall.id)
             authorizedRecords.getOrPut(key) { mutableListOf() }
                 .add(AuthorizedRecord(toolCall.name, argsHash(toolCall), verdict))
-            while (authorizedRecords.size > 256) {
+            // 上限放大到 4096：256 时大批次待执行授权会被淘汰误杀（fail-closed 可用性问题）。
+            while (authorizedRecords.size > 4096) {
                 authorizedRecords.remove(authorizedRecords.keys.first())
             }
         }
@@ -302,8 +303,13 @@ class ToolCallPipeline @Inject constructor(
                     }
                 }
             }
-            // Same-path calls must remain serial; calls for different paths can still run concurrently.
-            val path = (toolCall.arguments["path"] as? JsonPrimitive)?.contentOrNull
+            // 同路径串行：路径先词法归一化（./、重复斜杠、.. 折叠、去尾斜杠），
+            // 别名写法指向同一文件也共用同一把锁，不并发写。
+            val rawPath = listOf("path", "file_path", "output_path", "filePath")
+                .firstNotNullOfOrNull {
+                    (toolCall.arguments[it] as? JsonPrimitive)?.contentOrNull
+                }
+            val path = rawPath?.let { normalizeLockPath(it) }
             if (path.isNullOrBlank()) run()
             else pathLocks.computeIfAbsent(path) { Mutex() }.withLock { run() }
         }
@@ -508,6 +514,34 @@ class ToolCallPipeline @Inject constructor(
         )
     }
 
+    /** 工具异常 message 回模型前脱敏+限长：异常文本可能内嵌凭据/请求头。 */
+    private fun sanitizeToolErrorMessage(e: Throwable): String =
+        com.hulicode.core.util.LogRedactor.redactInlineSecrets(e.message.orEmpty())
+            .take(500)
+
+    /** 路径锁键词法归一化：折叠 . 与 .. 段、重复斜杠，统一分隔符。 */
+    private fun normalizeLockPath(raw: String): String {
+        val unified = raw.trim().replace('\\', '/')
+        val prefix = when {
+            unified.startsWith("~/") -> "~/"
+            unified.startsWith("/") -> "/"
+            else -> ""
+        }
+        val parts = ArrayDeque<String>()
+        for (part in unified.removePrefix(prefix).split('/')) {
+            when (part) {
+                "", "." -> Unit
+                ".." -> if (parts.isNotEmpty() && parts.last() != "..") {
+                    parts.removeLast()
+                } else if (prefix.isEmpty()) {
+                    parts.addLast("..")
+                }
+                else -> parts.addLast(part)
+            }
+        }
+        return prefix + parts.joinToString("/")
+    }
+
     private suspend fun runToolSync(tool: AgentTool?, toolCall: ToolCall, context: AgentContext): ToolRunResult {
         val name = toolCall.name
         if (tool == null) {
@@ -517,7 +551,7 @@ class ToolCallPipeline @Inject constructor(
             // 工具实现在此被调用；工作流本身在主线程收集，故统一切到 IO——避免远程模式下工具里的
             // 同步文件/网络 IO 阻塞主线程。依赖主线程的工具（浏览器）在自身实现内已切回 Main。
             withContext(Dispatchers.IO) {
-                val result = tool.executeWithContext(toolCall.arguments, context)
+                val result = tool.executeWithContext(toolCall.arguments, context.copy(toolCallId = toolCall.id))
                 val attachments = if (name == "sendFile" || name == "generateImage") extractAttachments(result) else emptyList()
                 val images = if (result is ToolResult.Success) result.images else emptyList()
                 val transportResult = if (attachments.isNotEmpty()) stripAttachments(result) else result
@@ -527,7 +561,7 @@ class ToolCallPipeline @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            ToolRunResult(ToolResult.Error("工具执行失败: ${e.message}", "TOOL_EXECUTION_FAILED").toTransportString(), true)
+            ToolRunResult(ToolResult.Error("工具执行失败: ${sanitizeToolErrorMessage(e)}", "TOOL_EXECUTION_FAILED").toTransportString(), true)
         }
     }
 
@@ -590,7 +624,7 @@ class ToolCallPipeline @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            ToolRunResult(ToolResult.Error("工具执行失败: ${e.message}", "TOOL_EXECUTION_FAILED").toTransportString(), true)
+            ToolRunResult(ToolResult.Error("工具执行失败: ${sanitizeToolErrorMessage(e)}", "TOOL_EXECUTION_FAILED").toTransportString(), true)
         }
     }
 

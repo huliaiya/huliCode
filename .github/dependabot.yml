@@ -1,0 +1,16 @@
+# 依赖更新：action 已 pin SHA，靠 dependabot 提 PR 更新 pin；
+# Gradle/npm 依赖精确版本，靠 dependabot 跟进安全更新。
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /docs-site
+    schedule:
+      interval: weekly

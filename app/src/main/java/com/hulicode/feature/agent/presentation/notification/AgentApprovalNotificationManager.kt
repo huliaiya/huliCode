@@ -35,6 +35,22 @@ internal fun approvalShouldAlert(previousKeys: Set<String>, currentKeys: Set<Str
     currentKeys.any { it !in previousKeys }
 
 /**
+ * 审批通知文案清洗：保留命令多行换行，去掉控制/bidi/零宽字符，
+ * 防文件名或会话标题用视觉重排伪造审批内容。
+ */
+internal fun sanitizeApprovalNotificationText(raw: String): String = buildString(raw.length) {
+    for (ch in raw) {
+        when {
+            ch == '\n' || ch == '\t' -> append(ch)
+            ch.isISOControl() || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' ||
+                ch in '\u200B'..'\u200F' || ch == '\uFEFF' ||
+                ch == '\u2028' || ch == '\u2029' -> append(' ')
+            else -> append(ch)
+        }
+    }
+}
+
+/**
  * 授权审批通知：AI 在后台阻塞等待用户确认（工具授权 / askUserQuestion 提问 / 退出 PLAN 计划审批）时弹出。
  *
  * 每条审批一条独立通知（多条互不覆盖、各自带按钮）；仅在开关开启且用户没在前台看该会话时展示，
@@ -143,7 +159,7 @@ class AgentApprovalNotificationManager @Inject constructor(
 
     /** 每条审批的独立通知 ID：按 alertKey 派生，多条互不覆盖。 */
     private fun notificationIdFor(item: PendingApproval): Int =
-        0x140000 + ((item.alertKey.hashCode()) and 0x3FFFF)
+        0x200000 + ((item.alertKey.hashCode()) and 0xFFFFF)
 
     private suspend fun render() = renderMutex.withLock {
         // 锁内读最新状态：排队期间已解决/撤销时，旧渲染不会复活通知。
@@ -201,7 +217,7 @@ class AgentApprovalNotificationManager @Inject constructor(
         var anySent = false
         pending.forEach { item ->
             val id = notificationIdFor(item)
-            val body = buildString {
+            val body = sanitizeApprovalNotificationText(buildString {
                 append(item.sessionTitle).append(" · ").append(item.label)
                 if (item.summary.isNotBlank()) append("\n").append(item.summary)
                 if (item.details.isNotBlank()) {
@@ -210,7 +226,7 @@ class AgentApprovalNotificationManager @Inject constructor(
                 if (item.requiresInAppConfirmation) {
                     append("\n").append(context.getString(R.string.notification_approval_in_app_only))
                 }
-            }
+            })
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_info_details)
                 .setContentTitle(context.getString(R.string.notification_approval_title))
@@ -252,7 +268,7 @@ class AgentApprovalNotificationManager @Inject constructor(
                         // 单选提问选项直接挂按钮作答；多选/多问题/自定义输入点通知进 App。
                         item.questionOptions.take(3).forEachIndexed { index, label ->
                             builder.addAction(
-                                0, label,
+                                0, sanitizeApprovalNotificationText(label),
                                 actionIntent(ApprovalKind.QUESTION, index.toString(), requestId, 20 + index)
                             )
                         }

@@ -59,7 +59,10 @@ object ContextTokenEstimator {
     }
 
     fun estimate(message: AgentMessage, charsPerToken: Int = ModelContextPolicy.CHARS_PER_TOKEN): Int {
-        messageTokenCache[message]?.get(charsPerToken)?.let { return it }
+        // WeakHashMap 非线程安全：并发估算（子代理/压缩）必须加锁访问。
+        synchronized(messageTokenCache) {
+            messageTokenCache[message]?.get(charsPerToken)?.let { return it }
+        }
         val counter = CharCountingWriter()
         val images: Int
         when (message) {
@@ -73,7 +76,7 @@ object ContextTokenEstimator {
                 message.toolCalls.forEachIndexed { index, call ->
                     if (index > 0) counter.appendText(TOOL_CALL_SEPARATOR)
                     counter.appendText(call.name)
-                    gson.toJson(call.arguments, counter)
+                    counter.appendText(kotlinx.serialization.json.JsonObject(call.arguments).toString())
                 }
                 images = message.images.size
             }
@@ -85,7 +88,9 @@ object ContextTokenEstimator {
         }
         val total = (counter.tokenCount(charsPerToken).toLong() + images * 4_096L + 12)
             .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        messageTokenCache.getOrPut(message) { mutableMapOf() }[charsPerToken] = total
+        synchronized(messageTokenCache) {
+            messageTokenCache.getOrPut(message) { mutableMapOf() }[charsPerToken] = total
+        }
         return total
     }
 
@@ -140,7 +145,7 @@ object ContextTokenEstimator {
             append("assistant\n").append(message.content)
             if (message.reasoning.isNotEmpty()) append('\n').append(message.reasoning)
             message.toolCalls.forEach { call ->
-                append('\n').append(call.name).append(' ').append(gson.toJson(call.arguments))
+                append('\n').append(call.name).append(' ').append(kotlinx.serialization.json.JsonObject(call.arguments).toString())
             }
         }
         is AgentMessage.ToolResultMessage -> buildString {
@@ -177,7 +182,7 @@ object ContextTokenEstimator {
         val text = buildString {
             append(content)
             if (reasoning.isNotEmpty()) append('\n').append(reasoning)
-            toolCalls.forEach { call -> append('\n').append(call.name).append(' ').append(gson.toJson(call.arguments)) }
+            toolCalls.forEach { call -> append('\n').append(call.name).append(' ').append(kotlinx.serialization.json.JsonObject(call.arguments).toString()) }
         }
         return TokenTextEstimator.estimate(text, model)
     }

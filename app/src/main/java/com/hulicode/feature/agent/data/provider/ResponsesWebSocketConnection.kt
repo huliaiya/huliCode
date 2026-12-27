@@ -126,7 +126,14 @@ internal class ResponsesWebSocketConnection(
     }
 
     fun send(payload: Map<String, Any?>) {
-        if (!socket.send(gson.toJson(payload))) {
+        val text = gson.toJson(payload)
+        if (text.length > MAX_FRAME_CHARS) {
+            throw com.hulicode.feature.agent.domain.provider.StreamApiException(
+                code = "request_too_large",
+                message = "请求体过大（超过 ${MAX_FRAME_CHARS / 1024 / 1024}MB），请压缩上下文或减少图片后重试"
+            )
+        }
+        if (!socket.send(text)) {
             throw IOException("Responses WebSocket is not available for sending")
         }
     }

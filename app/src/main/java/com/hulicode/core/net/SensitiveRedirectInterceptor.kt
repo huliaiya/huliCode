@@ -49,21 +49,25 @@ internal fun redirectHeadersToStrip(
     val downgrade = originScheme.equals("https", ignoreCase = true) &&
         currentScheme.equals("http", ignoreCase = true)
     if (!crossHost && !downgrade) return emptySet()
-    return currentHeaderNames.map { it.lowercase() }.filter { name ->
-        when {
-            // 跨 host：原始请求带来的头除安全名单外全剥（覆盖未知自定义头）；
-            // 重定向链中途新加的头（如代理认证）只剥已知鉴权名。
-            crossHost && name in originHeaderNames -> name !in SAFE_REDIRECT_HEADERS
-            else -> isSensitiveHeaderName(name)
-        }
-    }.toSet()
+    // 跨源或 https 降级 http：除安全名单外全部剥掉（含未知自定义头与
+    // 挂载点之后注入的头、以及同 host 降级时原样明文发出的自定义头）。
+    return currentHeaderNames.map { it.lowercase() }
+        .filter { it !in SAFE_REDIRECT_HEADERS }
+        .toSet()
 }
 
 private val tagOriginInterceptor = Interceptor { chain ->
     val request = chain.request()
-    if (request.tag(RedirectOrigin::class.java) != null) {
+    val existing = request.tag(RedirectOrigin::class.java)
+    if (existing != null &&
+        existing.scheme.equals(request.url.scheme, ignoreCase = true) &&
+        existing.host.equals(request.url.host, ignoreCase = true) &&
+        existing.port == request.url.port
+    ) {
         chain.proceed(request)
     } else {
+        // 复用带旧 tag 的 Request 改道新 host 时按当前请求重新打标，
+        // 不按旧 origin 判定（旧 origin 会让新 host 误判为同源不剥头）。
         val origin = RedirectOrigin(
             scheme = request.url.scheme,
             host = request.url.host,
@@ -98,7 +102,7 @@ private val stripOnRedirectInterceptor = Interceptor { chain ->
     if (crossOriginOrDowngrade && request.body != null &&
         request.method !in setOf("GET", "HEAD")
     ) {
-        throw java.io.IOException(
+        throw LocalPolicyException(
             "跨源重定向已拦截：请求体不会转发到 ${request.url.host}:${request.url.port}，" +
                 "请把该地址直接设为服务地址后重试"
         )

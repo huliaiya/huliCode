@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
@@ -35,6 +36,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.RectangleShape
@@ -98,6 +100,9 @@ import com.hulicode.navigation.groupChatNavGraph
 import com.hulicode.navigation.pluginNavGraph
 import com.hulicode.navigation.settingsNavGraph
 import com.hulicode.navigation.toolsNavGraph
+import com.hulicode.feature.settings.domain.model.NavBarStyle
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
 
 /**
@@ -220,6 +225,9 @@ fun AppNavigation(
             onPersist = { status ->
                 onboardingRepository.markStatus(status)
             },
+            onPersistStep = { status, step ->
+                onboardingRepository.markProgress(status, step.name)
+            },
             scope = onboardingScope
         )
     }
@@ -231,7 +239,10 @@ fun AppNavigation(
             return@LaunchedEffect
         }
         val status = onboardingRepository.status()
-        onboardingCoordinator.initialize(status ?: OnboardingStatus.IN_PROGRESS)
+        val step = com.hulicode.feature.onboarding.domain.OnboardingStep.entries
+            .firstOrNull { it.name == onboardingRepository.step() }
+            ?: com.hulicode.feature.onboarding.domain.OnboardingStep.OPEN_SIDEBAR
+        onboardingCoordinator.initialize(status ?: OnboardingStatus.IN_PROGRESS, step)
         onboardingChecked = true
     }
 
@@ -575,8 +586,26 @@ fun AppNavigation(
 
     // 页面主体（NavHost）：大屏放进 Row 的右侧，窄窗放进 modal 抽屉容器里。
     val navBody: @Composable () -> Unit = {
-      Column(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.weight(1f)) {
+      // 液态玻璃：内容层录入 backdrop，底栏悬浮覆盖在内容上真折射背景
+      // （Kyant0/AndroidLiquidGlass 的 layerBackdrop + drawBackdrop 配对用法）；
+      // 其它风格保持布局流内贴边栏。对话页给内容留底距，输入框不被玻璃栏挡住，
+      // 首页/文件/设置内容可从玻璃栏下穿过被折射。
+      val showBottomBar = currentTab != null && !imeVisible && !onboardingUiState.active
+      val liquidGlass = showBottomBar && navBarStyle == NavBarStyle.LIQUID_GLASS
+      val pageBackground = MaterialTheme.colorScheme.background
+      val backdrop = rememberLayerBackdrop {
+          drawRect(pageBackground)
+          drawContent()
+      }
+      Box(modifier = Modifier.fillMaxSize()) {
+      Column(
+          modifier = Modifier.fillMaxSize()
+              .then(if (liquidGlass) Modifier.layerBackdrop(backdrop) else Modifier)
+      ) {
+        Box(
+            modifier = Modifier.weight(1f)
+                .padding(bottom = if (liquidGlass && currentTab == MainTab.CHAT) 84.dp else 0.dp)
+        ) {
         NavHost(
             navController = navController,
             startDestination = "home",
@@ -681,7 +710,7 @@ fun AppNavigation(
         }
         // 底部栏只在四栏主页面显示，键盘弹起时收起不挤输入框。
         // 引导期间隐藏底栏：首页/文件在引导期不可达，避免跳出引导流程。
-        if (currentTab != null && !imeVisible && !onboardingUiState.active) {
+        if (showBottomBar && !liquidGlass) {
             MainBottomBar(
                 current = currentTab,
                 chatRunning = isChatRunning(agentStates),
@@ -689,6 +718,18 @@ fun AppNavigation(
                 onSelect = selectTab
             )
         }
+      }
+      if (liquidGlass) {
+          Box(modifier = Modifier.align(Alignment.BottomCenter)) {
+              MainBottomBar(
+                  current = currentTab,
+                  chatRunning = isChatRunning(agentStates),
+                  style = navBarStyle,
+                  onSelect = selectTab,
+                  backdrop = backdrop
+              )
+          }
+      }
       }
     }
 

@@ -20,6 +20,10 @@ data class ChatCompletionRequest(
     val tool_choice: String? = null,
     val stream: Boolean = false,
     val stream_options: StreamOptions? = null,
+    // 输出上限二选一：OpenAI 官方新模型（gpt-5/o 系）只认 max_completion_tokens，
+    // 多数兼容服务只认 max_tokens；由 Adapter 按模型二选一，null 时 Gson 跳过。
+    val max_tokens: Int? = null,
+    val max_completion_tokens: Int? = null,
     val service_tier: String? = null,
     /** 缓存 shard 路由键（同会话请求路由到同一缓存分片）。仅第三方兼容服务支持，OpenAI 官方不接受该字段。 */
     val prompt_cache_key: String? = null
@@ -35,6 +39,8 @@ data class OpenAIChatMessage(
     val reasoning_content: String? = null,
     /** 部分第三方兼容服务（如 mimo）用顶层 reasoning 而非 reasoning_content 传思考内容。 */
     val reasoning: String? = null,
+    // 模型拒答说明走独立字段，不归入正文时整个回复为空白且无从解释。
+    val refusal: String? = null,
     /** 生图模型的响应扩展：部分兼容服务在 assistant message 里返回 `images` 数组（本项目用户中转站即此格式）。 */
     val images: List<OpenAIImagePart>? = null
 )
@@ -91,10 +97,16 @@ data class Choice(
 )
 
 data class Usage(
-    val prompt_tokens: Int,
-    val completion_tokens: Int,
-    val total_tokens: Int,
-    val prompt_tokens_details: PromptTokensDetails? = null
+    val prompt_tokens: Int = 0,
+    val completion_tokens: Int = 0,
+    val total_tokens: Int = 0,
+    val prompt_tokens_details: PromptTokensDetails? = null,
+    // 兼容服务别名：部分网关用 Responses 式 input_tokens/output_tokens，
+    // DeepSeek 用 prompt_cache_hit_tokens 报告缓存命中，顶层 cached_tokens 亦有出现。
+    val input_tokens: Int? = null,
+    val output_tokens: Int? = null,
+    val prompt_cache_hit_tokens: Int? = null,
+    val cached_tokens: Int? = null
 )
 
 /**

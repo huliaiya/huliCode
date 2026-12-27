@@ -47,7 +47,16 @@ private val CONTEXT_OVERFLOW_PATTERNS = listOf(
     "status code 413",
     "error 413",
     "413 payload",
-    "413 request"
+    "413 request",
+    "exceeds the maximum input",
+    "maximum input length",
+    "input is too large",
+    "prompt is too large",
+    "prompt too large",
+    "request payload size exceeds",
+    "payload size exceeds",
+    "too many tokens in the prompt",
+    "input length and max_tokens exceed"
 )
 
 /** 从错误文案中提取上下文限制 token 数，例如 `context limit (1048568 tokens)`。 */

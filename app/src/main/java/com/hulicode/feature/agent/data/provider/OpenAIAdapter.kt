@@ -117,8 +117,19 @@ class OpenAIAdapter @Inject constructor(
     /** 厂商档案的思考开关方言；NONE 表示不额外注入思考字段。 */
     var thinkingStyle: ProviderThinkingStyle = ProviderThinkingStyle.NONE
 
-    // OpenAI 系不发输出上限参数（用服务端默认），仅为接口完整性保留。
+    // 输出上限来自模型元数据：Chat 走 max_tokens / max_completion_tokens 二选一，
+    // Responses 走 max_output_tokens；为 null 时不发、用服务端默认。
     override var maxOutputTokens: Int? = null
+
+    private val outputClamp = OutputTokenClamp()
+
+    override fun clampOutputTokensForInput(predictedInputTokens: Int, contextTokens: Int, fallbackOutputTokens: Int) {
+        maxOutputTokens = outputClamp.clamp(maxOutputTokens, predictedInputTokens, contextTokens, fallbackOutputTokens)
+    }
+
+    override fun restoreOutputTokens() {
+        if (outputClamp.isClamped) maxOutputTokens = outputClamp.restore()
+    }
 
     /** 当前模型的思考能力，由工作流按元数据注入；null 时由 [ReasoningResolver] 按模型名兜底。 */
     override var reasoningCapability: ReasoningCapability? = null
@@ -135,12 +146,15 @@ class OpenAIAdapter @Inject constructor(
     override var temperature: Float? = null
 
     internal var responsesSocket: ResponsesWebSocketConnection? = null
+    // 已打开 socket 的身份（地址+模型+Key 条目）：配置变更后旧连接不可复用。
+    internal var responsesSocketKey: String? = null
     internal var previousResponseId: String? = null
     internal var submittedMessages: List<AgentMessage> = emptyList()
 
     override suspend fun close() {
         responsesSocket?.close()
         responsesSocket = null
+        responsesSocketKey = null
         previousResponseId = null
         submittedMessages = emptyList()
     }
@@ -237,9 +251,10 @@ class OpenAIAdapter @Inject constructor(
 
         val message = response.choices.firstOrNull()?.message
         val finishReason = response.choices.firstOrNull()?.finish_reason
-        val content = message?.content.asTextContent()
+        val refusal = message?.refusal?.takeIf { it.isNotBlank() }
+        val content = message?.content.asTextContent().ifEmpty { refusal.orEmpty() }
         val images = message?.images?.mapNotNull { it.toAgentImage() } ?: emptyList()
-        val toolCalls = message?.tool_calls?.map { convertToToolCall(it) } ?: emptyList()
+        val toolCalls = sanitizeToolCalls(message?.tool_calls?.map { convertToToolCall(it) } ?: emptyList())
         val reasoning = message?.reasoning_content?.takeIf { it.isNotEmpty() }
             ?: message?.reasoning?.takeIf { it.isNotEmpty() }
         val usage = response.usage
@@ -252,7 +267,7 @@ class OpenAIAdapter @Inject constructor(
             images.forEach { b.addImage(it.base64Data.length) }
         }
 
-        return AIResponse(content = content, toolCalls = toolCalls, stopReason = finishReason, reasoning = reasoning, inputTokens = usage?.prompt_tokens ?: 0, outputTokens = usage?.completion_tokens ?: 0, cachedInputTokens = usage?.prompt_tokens_details?.cached_tokens ?: 0, cacheCreationTokens = usage?.prompt_tokens_details?.cache_write_tokens ?: 0, images = images)
+        return AIResponse(content = content, toolCalls = toolCalls, stopReason = finishReason, stopDetail = refusal, reasoning = reasoning, inputTokens = usage?.prompt_tokens?.takeIf { it > 0 } ?: usage?.input_tokens ?: 0, outputTokens = usage?.completion_tokens?.takeIf { it > 0 } ?: usage?.output_tokens ?: 0, cachedInputTokens = usage?.prompt_tokens_details?.cached_tokens ?: usage?.prompt_cache_hit_tokens ?: usage?.cached_tokens ?: 0, cacheCreationTokens = usage?.prompt_tokens_details?.cache_write_tokens ?: 0, images = images, responseId = response.id.takeIf { it.isNotBlank() })
     }
 
     /**
@@ -305,7 +320,9 @@ class OpenAIAdapter @Inject constructor(
             stream = stream,
             stream_options = if (stream) StreamOptions(include_usage = true) else null,
             prompt_cache_key = if (chatCacheKeyEnabled) logSessionId else null,
-            service_tier = "fast".takeIf { fastMode }
+            service_tier = "fast".takeIf { fastMode },
+            max_tokens = maxOutputTokens?.takeIf { it > 0 && !isOpenAIOfficialModel(model) },
+            max_completion_tokens = maxOutputTokens?.takeIf { it > 0 && isOpenAIOfficialModel(model) }
         )
     }
 
@@ -404,6 +421,7 @@ class OpenAIAdapter @Inject constructor(
                 attemptOnce = { onContent ->
                     withFirstContentTimeout(firstByteTimeoutMs) { firstContent ->
             val textBuilder = StringBuilder()
+            val reasoningBuilder = StringBuilder()
             val budget = StreamBudget()
             // tool_call index -> 累积中的工具调用（保序）。
             val toolAccs = LinkedHashMap<Int, OpenAIToolAcc>()
@@ -458,10 +476,14 @@ class OpenAIAdapter @Inject constructor(
                         // 必须放行 CancellationException，否则会吞掉协程取消信号。
                         try {
                             obj.get("usage")?.takeIf { it.isJsonObject }?.asJsonObject?.let { u ->
-                                streamInputTokens = u.get("prompt_tokens").openAIPrimitiveInt() ?: streamInputTokens
-                                streamOutputTokens = u.get("completion_tokens").openAIPrimitiveInt() ?: streamOutputTokens
+                                streamInputTokens = u.get("prompt_tokens").openAIPrimitiveInt()?.takeIf { it > 0 }
+                                    ?: u.get("input_tokens").openAIPrimitiveInt() ?: streamInputTokens
+                                streamOutputTokens = u.get("completion_tokens").openAIPrimitiveInt()?.takeIf { it > 0 }
+                                    ?: u.get("output_tokens").openAIPrimitiveInt() ?: streamOutputTokens
                                 val details = u.get("prompt_tokens_details")?.takeIf { it.isJsonObject }?.asJsonObject
-                                streamCachedInputTokens = details?.get("cached_tokens").openAIPrimitiveInt() ?: streamCachedInputTokens
+                                streamCachedInputTokens = details?.get("cached_tokens").openAIPrimitiveInt()
+                                    ?: u.get("prompt_cache_hit_tokens").openAIPrimitiveInt()
+                                    ?: u.get("cached_tokens").openAIPrimitiveInt() ?: streamCachedInputTokens
                                 streamCacheCreationTokens = details?.get("cache_write_tokens").openAIPrimitiveInt() ?: streamCacheCreationTokens
                             }
                             val choice = obj.get("choices")?.takeIf { it.isJsonArray }?.asJsonArray
@@ -481,14 +503,16 @@ class OpenAIAdapter @Inject constructor(
                             if (remoteMessageId != null) send(AIStreamChunk.TextDelta("", remoteMessageId))
                             // 文字增量：content 可能是 parts 数组/对象形态，走宽松提取，
                             // 否则 asString 抛异常会让整行被跳过、连同同 chunk 的 tool_calls 一起丢。
-                            delta.get("content").openAIStreamText()?.let { c ->
-                                if (c.isNotEmpty()) {
-                                    budget.add(c)
-                                    textBuilder.append(c)
-                                    firstContent.receivedContent()
-                                    onContent()
-                                    send(AIStreamChunk.TextDelta(c))
-                                }
+                            // 正文与拒答增量同走 TextDelta：拒答只在 delta.refusal 里，
+                            // 不归入则整轮回复为空白、用户无从知道被拒原因。
+                            val textDelta = delta.get("content").openAIStreamText()?.takeIf { it.isNotEmpty() }
+                                ?: delta.get("refusal").openAIStreamText()?.takeIf { it.isNotEmpty() }
+                            textDelta?.let { c ->
+                                budget.add(c)
+                                textBuilder.append(c)
+                                firstContent.receivedContent()
+                                onContent()
+                                send(AIStreamChunk.TextDelta(c))
                             }
                             // 思考过程增量：标准 OpenAI 走 reasoning_content，部分第三方兼容服务
                             // （如 mimo）走顶层 reasoning 或 reasoning_details（reasoning.text 数组）。
@@ -501,6 +525,9 @@ class OpenAIAdapter @Inject constructor(
                                     ?.takeIf { it.isNotEmpty() }
                             if (!reasoningText.isNullOrEmpty()) {
                                 budget.add(reasoningText)
+                                // 思考必须累积进 Final：DeepSeek 思考模式要求下一轮原样回传
+                                // reasoning_content，此前流式只推 UI、Final 为 null，工具循环必 400。
+                                reasoningBuilder.append(reasoningText)
                                 firstContent.receivedContent()
                                 onContent()
                                 send(AIStreamChunk.ReasoningDelta(reasoningText))
@@ -596,10 +623,9 @@ class OpenAIAdapter @Inject constructor(
                 }
             }
 
-            val toolCalls = toolAccs.values
-                .filter { it.id.isNotEmpty() || it.name.isNotEmpty() }
-                .map { acc -> ToolCall(id = acc.id, name = acc.name, arguments = parseToolArguments(acc.args.toString())) }
-            send(AIStreamChunk.Final(AIResponse(content = textBuilder.toString(), toolCalls = toolCalls, stopReason = finishReason, inputTokens = streamInputTokens, outputTokens = streamOutputTokens, cachedInputTokens = streamCachedInputTokens, cacheCreationTokens = streamCacheCreationTokens, images = streamedImages)))
+            val toolCalls = sanitizeToolCalls(toolAccs.values
+                .map { acc -> ToolCall(id = acc.id, name = acc.name, arguments = parseToolArguments(acc.args.toString())) })
+            send(AIStreamChunk.Final(AIResponse(content = textBuilder.toString(), toolCalls = toolCalls, stopReason = finishReason, reasoning = reasoningBuilder.toString().takeIf { it.isNotEmpty() }, inputTokens = streamInputTokens, outputTokens = streamOutputTokens, cachedInputTokens = streamCachedInputTokens, cacheCreationTokens = streamCacheCreationTokens, images = streamedImages)))
                     }
             },
             onRetry = { attempt, max, error -> send(AIStreamChunk.Retrying(attempt, max, error)) }

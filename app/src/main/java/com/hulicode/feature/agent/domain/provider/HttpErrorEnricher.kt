@@ -93,21 +93,43 @@ internal fun extractHttpErrorDetail(raw: String?): String {
         val obj = parsed.asJsonObject
         val error = obj.get("error")
         val errorObj = error?.takeIf { it.isJsonObject }?.asJsonObject
-        val message = errorObj?.errorMessageText() ?: obj.errorMessageText() ?: firstText(
-            error?.takeIf { it.isJsonPrimitive }
-        )
-        val code = errorObj?.errorCodeText() ?: obj.errorCodeText()
+        // 嵌套形态：部分网关把真正的 error 再包一层（error.error.message）。
+        val nested = errorObj?.get("error")?.takeIf { it.isJsonObject }?.asJsonObject
+        val message = errorObj?.errorMessageText() ?: nested?.errorMessageText()
+            ?: obj.errorMessageText() ?: firstText(error?.takeIf { it.isJsonPrimitive })
+        val code = errorObj?.errorCodeText() ?: nested?.errorCodeText() ?: obj.errorCodeText()
+        val type = errorObj?.errorTypeText() ?: nested?.errorTypeText() ?: obj.errorTypeText()
+        val param = firstText(errorObj?.get("param"), nested?.get("param"), obj.get("param"))
+        val tags = mutableListOf<String>()
+        if (!code.isNullOrBlank() && message?.contains(code) != true) tags.add("code=$code")
+        if (!type.isNullOrBlank() && type != code && message?.contains(type) != true) tags.add("type=$type")
+        if (!param.isNullOrBlank()) tags.add("param=$param")
         val detail = when {
-            !message.isNullOrBlank() && !code.isNullOrBlank() && !message.contains(code) ->
-                "$message (code=$code)"
+            !message.isNullOrBlank() && tags.isNotEmpty() -> "$message (${tags.joinToString(", ")})"
             !message.isNullOrBlank() -> message
-            !code.isNullOrBlank() -> "code=$code"
+            tags.isNotEmpty() -> tags.joinToString(", ")
             else -> null
         }
-        if (!detail.isNullOrBlank()) return detail
+        if (!detail.isNullOrBlank()) return redactSecrets(detail).take(1000)
     }
-    return raw.trim().take(500)
+    return redactSecrets(raw.trim()).take(500)
 }
+
+// 错误体偶尔回显请求里的凭据（网关把 Authorization 原样带回），展示与日志前脱敏。
+private val SECRET_PATTERNS = listOf(
+    Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]{8,}"),
+    Regex("(?i)((?:api[_-]?key|x-api-key)\\s*[:=]\\s*)[^\\s,;\"']+"),
+    Regex("\\bsk-[A-Za-z0-9_-]{8,}"),
+    Regex("\\bAIza[A-Za-z0-9_-]{10,}")
+)
+
+internal fun redactSecrets(text: String): String =
+    SECRET_PATTERNS.fold(text) { acc, pattern ->
+        pattern.replace(acc) { match ->
+            val prefix = match.groupValues.getOrNull(1).orEmpty()
+            prefix + "***"
+        }
+    }
 
 internal fun JsonObject.errorMessageText(): String? = firstText(
     get("message"),

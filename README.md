@@ -51,7 +51,7 @@
 
 HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 Linux 开发环境装进手机：内置 Alpine Linux 容器与终端，AI Agent 能读写文件、执行 Shell 命令、运行构建工具，写代码、调试到构建都在手机本地完成；也可改用远程 SSH 服务器作为执行后端，把手机变成远程项目的移动工作站。
 
-上手无需任何准备：装上 App、在「设置 → AI 配置 → AI 供应商」配好模型即可直接开发，不用电脑，也不用自己搭建环境。HuliCode 不内置模型、不绑定供应商，支持 OpenAI / Anthropic / Gemini 三类协议与自定义供应商，模型、密钥与端点都由你自行配置。
+上手无需任何准备：装上 App、在「设置 → AI 配置 → AI 供应商」配好模型即可直接开发，不用电脑，也不用自己搭建环境。HuliCode 不内置模型、不绑定供应商，支持 OpenAI / Anthropic / Gemini 三类协议与自定义供应商；可用 GitHub / 邮箱登录 Huli公益站账号免填 Key（每日 500 次 / 500 万 token，北京时间午夜重置），也可自行配置模型、密钥与端点。
 
 ## 功能特性
 
@@ -71,8 +71,8 @@ HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 
 
 ### 模型与供应商
 
-- **模型无关** — 不内置模型、不绑定供应商，模型、密钥与端点自行配置
-- **协议兼容** — 兼容 OpenAI / Anthropic / Gemini 三类协议，内置 Huli公益站预设（加入 QQ 群 992913382 获取 Key，详见[免费供应商](https://huliaiya.github.io/huliCode/guide/free-providers)），也支持自定义供应商，模型列表与单价可自定义
+- **模型无关** — 不内置模型、不绑定供应商；公益站账号登录免 Key，或自行配置模型、密钥与端点
+- **协议兼容** — 兼容 OpenAI / Anthropic / Gemini 三类协议，内置 Huli公益站预设（GitHub / 邮箱登录账号免填 Key，每日 500 次 / 500 万 token，可绑定合并两个登录方式；也可加入 QQ 群 992913382 获取 Key 手动添加，详见[免费供应商](https://huliaiya.github.io/huliCode/guide/free-providers)），也支持自定义供应商，模型列表与单价可自定义
 - **多 Key 轮换** — 同一供应商可配多个 Key，按顺序或轮询自动轮换，思考强度可调
 
 ### 开发环境
@@ -127,6 +127,16 @@ HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 
 - **Bug 反馈**：到 [Issues](https://github.com/huliaiya/huliCode/issues) 提交，附上复现步骤、设备型号与系统版本，便于定位
 - **功能建议**：想加新功能或改进，欢迎先在 [Issues](https://github.com/huliaiya/huliCode/issues) 讨论
 - **贡献代码**：欢迎提交 [Pull Request](https://github.com/huliaiya/huliCode/pulls)
+
+## 从源码构建 / CI 自动构建
+
+需要 JDK 17 与 Android SDK（compileSdk 36）。克隆后在仓库根目录执行 `./gradlew :app:assembleDebug` 构建调试包，`./gradlew :app:testDebugUnitTest` 跑单元测试；正式发版由 GitHub Actions 双架构工作流（arm64 / x86_64 各一个）构建签名 APK 并发布 Release，签名密钥配置见 [.github/workflows/README.md](.github/workflows/README.md)。注意：发版工作流按既定策略跳过单元测试只打包，提交前请本地跑通测试与 `scripts/` 下的 check 脚本。
+
+## Known Limitations
+
+- 每个 Release 只挂 arm64 与 x86_64 两个 APK，没有 universal 通用包；下错架构无法安装。
+- Huli公益站为免费服务，额度、模型白名单与可用性可调整，不保证长期可用；账号暂无自助注销/解绑。
+- 插件系统为预览功能，启用插件即授予其声明式/运行时能力（含页面宿主桥的文件与配置操作），只安装可信插件。
 
 ## 致谢
 

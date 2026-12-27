@@ -111,6 +111,14 @@ object HostPrivateDir {
     /** 逐文件合并：目标已有同名文件时保留目标、丢弃旧文件；链接不跟随复制。 */
     private fun mergeDir(from: File, to: File) {
         if (Files.isSymbolicLink(to.toPath())) to.delete()
+        // 目标处是同名文件而旧侧是目录：把文件改名保留，不直接删（数据丢失边角）。
+        if (to.exists() && !to.isDirectory) {
+            val aside = uniqueAside(to)
+            if (!to.renameTo(aside)) {
+                FileLogger.w(TAG, "合并冲突且无法改名保留: ${to.name}")
+                return
+            }
+        }
         to.mkdirs()
         from.listFiles()?.forEach { child ->
             val dest = File(to, child.name)
@@ -119,14 +127,26 @@ object HostPrivateDir {
                 child.isDirectory -> mergeDir(child, dest)
                 child.isFile -> {
                     if (Files.isSymbolicLink(dest.toPath())) dest.delete()
-                    if (!dest.exists()) {
-                        SecureFileIo.writeAtomically(dest, child.readBytes())
-                        if (child.canExecute()) dest.setExecutable(true, false)
+                    // 目标处是同名目录：旧文件改名保留，不静默丢弃。
+                    val target = if (dest.isDirectory) uniqueAside(dest) else dest
+                    if (!target.exists()) {
+                        SecureFileIo.writeAtomically(target, child.readBytes())
+                        if (child.canExecute()) target.setExecutable(true, false)
                     }
                     child.delete()
                 }
             }
         }
+    }
+
+    private fun uniqueAside(file: File): File {
+        var candidate = File(file.parentFile, file.name + ".legacy")
+        var index = 1
+        while (candidate.exists() || Files.isSymbolicLink(candidate.toPath())) {
+            candidate = File(file.parentFile, file.name + ".legacy-" + index)
+            index++
+        }
+        return candidate
     }
 
     /**
@@ -168,11 +188,10 @@ object HostPrivateDir {
             dir.listFiles()?.forEach { child ->
                 when {
                     Files.isSymbolicLink(child.toPath()) -> {
+                        // canonical 解析中间链接组件：链式链接指向界外也删，
+                        // 词法 normalize 会被中间一跳链接骗过。
                         val target = runCatching {
-                            val raw = Files.readSymbolicLink(child.toPath())
-                            val resolved = if (raw.isAbsolute) raw
-                            else child.parentFile.toPath().resolve(raw)
-                            resolved.normalize()
+                            child.canonicalFile.toPath()
                         }.getOrNull()
                         if (target == null || !target.startsWith(rootPath)) {
                             if (child.delete()) removed++
@@ -199,6 +218,9 @@ object HostPrivateDir {
             boundDir.mkdirs()
             for (name in PRIVATE_SUBDIRS) {
                 val source = privateDir(boundDir, name)
+                // 迁移后新植入真源的越界链接在每次容器启动同步时扫删
+                // （指向真源内部的合法链接保留）。
+                sweepSymlinks(source)
                 mirrorDir(source, File(boundDir, name))
             }
             for (name in PRIVATE_FILES) {
@@ -245,13 +267,42 @@ object HostPrivateDir {
         if (Files.isSymbolicLink(dest.toPath()) || (dest.exists() && !dest.isFile)) {
             deleteRecursivelyNoFollow(dest)
         }
+        // 大 bin/lib 每启动全量 hash + 整文件读入内存开销大：大小+mtime
+        // 一致直接视为相同（镜像后把 dest mtime 对齐 source），否则才 hash；
+        // 复制走流式临时文件，不整文件进内存。
         val same = dest.isFile && dest.length() == source.length() &&
-            sha256(dest) == sha256(source)
+            (dest.lastModified() == source.lastModified() || sha256(dest) == sha256(source))
         if (!same) {
             dest.parentFile?.mkdirs()
-            SecureFileIo.writeAtomically(dest, source.readBytes())
+            copyStreamingAtomically(source, dest)
+        }
+        if (dest.lastModified() != source.lastModified()) {
+            runCatching { dest.setLastModified(source.lastModified()) }
         }
         if (source.canExecute() && !dest.canExecute()) dest.setExecutable(true, false)
+    }
+
+    private fun copyStreamingAtomically(source: File, dest: File) {
+        val parent = dest.absoluteFile.parentFile ?: error("目标文件缺少父目录: $dest")
+        parent.mkdirs()
+        val tmp = File.createTempFile(".hulicode-mirror-", ".tmp", parent)
+        try {
+            source.inputStream().use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+            }
+            try {
+                Files.move(
+                    tmp.toPath(), dest.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (e: java.nio.file.AtomicMoveNotSupportedException) {
+                if (Files.isSymbolicLink(dest.toPath()) || dest.exists()) dest.delete()
+                if (!tmp.renameTo(dest)) error("无法镜像文件: ${dest.name}")
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
     }
 
     private fun sha256(file: File): String {

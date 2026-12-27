@@ -82,7 +82,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
 import javax.inject.Inject
 import com.hulicode.R
 
@@ -248,6 +247,13 @@ class MainActivity : ComponentActivity() {
                 return appearanceReady
             }
         })
+        // 外观 flow 异常或永不发射时兜底放行首帧，不能永远停在启动窗口。
+        decor.postDelayed({
+            if (!appearanceReady) {
+                appearanceReady = true
+                decor.invalidate()
+            }
+        }, 3_000L)
         setContent {
             val systemDarkTheme = isSystemInDarkTheme()
             val configuration = LocalConfiguration.current
@@ -257,7 +263,7 @@ class MainActivity : ComponentActivity() {
             val screenHeight = with(density) { configuration.screenHeightDp.dp.roundToPx() }
             val prepared by produceState<PreparedAppearance?>(null, systemDarkTheme, widthDp) {
                 themePacks.appearanceFlow.catch { error ->
-                    if (error !is IOException) throw error
+                    if (error is kotlinx.coroutines.CancellationException) throw error
                     com.hulicode.core.util.FileLogger.w("MainActivity", "Cannot read appearance settings", error)
                     emit(AppearanceConfiguration.Default)
                 }.collectLatest { settings ->

@@ -282,6 +282,8 @@ object AgentModule {
             val name = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
             "hulicode/$name (Android)"
         }.getOrDefault("hulicode (Android)")
+        val keepAliveConfigured: MutableSet<Connection> =
+            java.util.Collections.newSetFromMap(java.util.WeakHashMap())
         // 流式 SSE 下读超时是「相邻数据块之间」的等待上限，设为 0（无限制），
         // 慢生成不会因块间隔超时被掐断；首字节前的卡死由上层 watchdog（RetryPolicy）兜底。
         return OkHttpClient.Builder()
@@ -292,7 +294,12 @@ object AgentModule {
                     maxRequestsPerHost = 16
                 }
             )
-            .connectTimeout(120, TimeUnit.SECONDS)
+            // 连接池显式放大：多子代理并发打同一主机时默认 5 条空闲连接会频繁重建 TLS。
+            .connectionPool(okhttp3.ConnectionPool(16, 5, TimeUnit.MINUTES))
+            // 显式 HTTP/2 优先：长流式请求多路复用同一连接，减少握手与 HOL 阻塞；
+            // 不支持 h2 的中转自动回落 HTTP/1.1。
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
             .writeTimeout(120, TimeUnit.SECONDS)
             .pingInterval(30, TimeUnit.SECONDS)
@@ -353,7 +360,12 @@ object AgentModule {
                         connectionId = Integer.toHexString(System.identityHashCode(connection))
                         protocol = connection.protocol().toString()
                         // 长连接在后台空闲时会被 NAT/路由器回收，缩短 keepalive 探测间隔以维持映射。
-                        connection.socket().applyTcpKeepAlive()
+                        // 同一连接被复用时不必重复 setsockopt。
+                        synchronized(keepAliveConfigured) {
+                            if (keepAliveConfigured.add(connection)) {
+                                connection.socket().applyTcpKeepAlive()
+                            }
+                        }
                     }
 
                     override fun callFailed(call: Call, ioe: IOException) {

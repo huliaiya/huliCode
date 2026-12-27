@@ -5,6 +5,12 @@ import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 
+/**
+ * 本地策略确定性拒绝（明文公网、跨源重定向带 body 等）：原样重试必然
+ * 同样失败，重试层据此类型直接抛错，不按用户次数反复重试烧时间。
+ */
+class LocalPolicyException(message: String) : IOException(message)
+
 // 明文 HTTP 策略：局域网/私有地址允许 http（自建模型服务、NAS、本地中继
 // 普遍只有 http，如 http://192.168.1.24:3000），公网地址只允许 https。
 //
@@ -106,7 +112,7 @@ private fun isPrivateIpv6(host: String): Boolean {
 private val cleartextPolicyInterceptor = Interceptor { chain ->
     val url = chain.request().url
     if (!isCleartextAllowed(url)) {
-        throw IOException(
+        throw LocalPolicyException(
             "公网地址不允许明文 HTTP，请改用 https://${url.host}；" +
                 "局域网/私有 IP（如 192.168.x.x）可用 http"
         )

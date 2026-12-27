@@ -12,8 +12,15 @@ plugins {
 }
 
 // 从本地 keystore.properties 读取 release 签名密钥（已 gitignore，不入库）。
-// 若文件不存在（如 CI 环境）则跳过，release 产出 unsigned 包。
+// 若文件不存在则 release 产出 unsigned 包（CI build job 正是如此，签名在
+// 独立 sign job 用 apksigner 完成）；本地正式打包传 -Papp.requireSigning=true
+// 时缺失直接报错，不静默产出 unsigned 包误发。
 val keystorePropertiesFile = file("keystore.properties")
+if (providers.gradleProperty("app.requireSigning").orNull == "true" &&
+    !keystorePropertiesFile.exists()
+) {
+    throw GradleException("app.requireSigning=true 但 app/keystore.properties 不存在，拒绝产出 unsigned 包")
+}
 val keystoreProperties = Properties()
 if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
@@ -274,7 +281,9 @@ android {
     lint {
         disable += "ExpiredTargetSdkVersion"
         checkReleaseBuilds = false
-        abortOnError = false
+        // CI lint 门禁（ci.yml lintUniversalDebug）靠 abortOnError 拦截；
+        // release 构建仍不跑 lint（checkReleaseBuilds=false + lintVital 禁用）。
+        abortOnError = true
     }
 
     // 单测环境不 mock android.jar：让 Log 等调用返回默认值而非抛 "not mocked"，
@@ -315,6 +324,10 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.compose.animation:animation")
+    // Kyant0/AndroidLiquidGlass 的 Backdrop 液态玻璃库（真背景折射）。
+    // 锁 1.0.0：该版以 Kotlin 2.2.21 / Compose 1.9.4 构建，与本项目工具链一致；
+    // 2.0.x 以 Kotlin 2.4 构建，metadata 与当前编译器不兼容，升工具链后再升。
+    implementation("io.github.kyant0:backdrop:1.0.0")
 
     // Vico 图表（Token 统计趋势图）
     implementation("com.patrykandpatrick.vico:compose-m3:2.4.4")

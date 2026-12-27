@@ -13,6 +13,7 @@ import com.hulicode.core.net.AppProxy
 import com.hulicode.core.ui.ThumbnailCache
 import com.hulicode.core.util.AILogger
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.LogRedactor
 import com.hulicode.core.ui.trimLatexBitmapMemoryCache
 import com.hulicode.feature.editor.domain.lsp.LspCoordinator
 import com.hulicode.feature.plugin.presentation.PluginWebViewCache
@@ -377,7 +378,14 @@ class AIEditorApp : Application(), Configuration.Provider {
             PermissionRulesInitStep(appScope),
             WorkspaceModeInitStep(appScope),
             CrashStateResetStep(appScope),
-        ).forEach { it.execute(this) }
+        ).forEach { step ->
+            // 单步同步抛错只记日志不拖垮整个启动（避免崩溃循环靠熔断兜底）。
+            try {
+                step.execute(this)
+            } catch (e: Exception) {
+                FileLogger.e(TAG, "初始化步骤失败: ${step.javaClass.simpleName}", e)
+            }
+        }
         // 语言切换由 MainActivity 的 attachBaseContext + recreate() 统一管理。
         // MainActivity 继承 ComponentActivity（非 AppCompatActivity），
         // AppCompatDelegate.setApplicationLocales 的自动 recreate 不生效，
@@ -521,7 +529,8 @@ class AIEditorApp : Application(), Configuration.Provider {
     private fun stackTraceOf(throwable: Throwable): String {
         val sw = java.io.StringWriter()
         throwable.printStackTrace(java.io.PrintWriter(sw))
-        val text = sw.toString()
+        // 异常 message 可能含带密钥的 URL/参数：进 Intent/剪贴板前先脱敏（与 FileLogger 同口径）。
+        val text = LogRedactor.redact(sw.toString())
         return if (text.length > MAX_CRASH_STACK_CHARS) {
             text.take(MAX_CRASH_STACK_CHARS) + "\n...[truncated]"
         } else {

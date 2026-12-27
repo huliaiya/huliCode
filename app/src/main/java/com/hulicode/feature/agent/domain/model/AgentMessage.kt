@@ -95,7 +95,9 @@ data class AgentContext(
     /** 非空时直接作为系统提示词，用于群聊等不经过子代理定义模板的独立角色。 */
     val systemPromptOverride: String? = null,
     /** 防循环恢复参数：主代理在循环打断重试时通过 [com.hulicode.feature.agent.domain.workflow.loop.LoopRetryPolicy.retryContext] 写入。 */
-    val loopGuard: LoopGuardRunOptions = LoopGuardRunOptions.DEFAULT
+    val loopGuard: LoopGuardRunOptions = LoopGuardRunOptions.DEFAULT,
+    /** 当前工具调用 id：管线执行工具时写入，供工具把审批快照与本次调用绑定。 */
+    val toolCallId: String? = null
 ) {
     /**
      * 工具授权判定用的有效模式：goal 自主循环激活期间按 AUTO 放行（保留灾难性安全防护），

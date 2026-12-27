@@ -66,10 +66,7 @@ internal fun OnboardingOverlayHost(
                     coordinator.nextStep()
                 }
                 OnboardingStep.SIMULATE_FETCH_DIALOG -> {
-                    val current = settingsViewModel.providers.value.firstOrNull()
-                    if (current != null && current.models.isEmpty()) {
-                        settingsViewModel.saveProvider(current.copy(models = listOf("deepseek-v4-flash")))
-                    }
+                    // 模拟步只走 UI 假状态，绝不往真实供应商配置写入假模型名。
                     if (!navController.popBackStack("chat", inclusive = false)) {
                         navController.navigate("chat") {
                             popUpTo("home") { saveState = true }
@@ -127,10 +124,7 @@ internal fun OnboardingOverlayHost(
                     coordinator.nextStep()
                 }
                 OnboardingStep.SIMULATE_FETCH_DIALOG -> {
-                    val current = settingsViewModel.providers.value.firstOrNull()
-                    if (current != null && current.models.isEmpty()) {
-                        settingsViewModel.saveProvider(current.copy(models = listOf("deepseek-v4-flash")))
-                    }
+                    // 模拟步只走 UI 假状态，绝不往真实供应商配置写入假模型名。
                     if (!navController.popBackStack("chat", inclusive = false)) {
                         navController.navigate("chat") {
                             popUpTo("home") { saveState = true }

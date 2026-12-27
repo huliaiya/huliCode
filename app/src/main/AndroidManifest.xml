@@ -22,6 +22,18 @@
          用户在系统设置关闭时代码回落 WorkManager，不强求。 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
+    <!-- OAuth 一键授权要挑支持 Custom Tab 的浏览器打开授权页：
+         声明可见性，targetSdk 提升后 queryIntentServices/resolveActivity 仍可用。 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
+
     <application
         android:name=".AIEditorApp"
         android:allowBackup="false"

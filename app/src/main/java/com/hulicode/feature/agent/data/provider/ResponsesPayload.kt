@@ -79,7 +79,7 @@ internal fun buildResponsesInput(
             is AgentMessage.AssistantMessage -> {
                 // 先把有结果的调用配好对：无结果的调用会被裁掉（如用户拒绝执行），若整轮
                 // 都被裁掉且没有正文，这轮不写任何 item，reasoning 也就无处可挂。
-                val paired = message.toolCalls.mapNotNull { call ->
+                val paired = message.toolCalls.distinctBy { it.id }.mapNotNull { call ->
                     val resultIndex = (i + 1 until messages.size).firstOrNull { j ->
                         !consumed[j] && (messages[j] as? AgentMessage.ToolResultMessage)?.id == call.id
                     } ?: return@mapNotNull null

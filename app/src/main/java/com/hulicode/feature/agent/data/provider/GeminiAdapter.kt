@@ -92,6 +92,16 @@ class GeminiAdapter @Inject constructor(
     // Gemini 发 generationConfig.maxOutputTokens（模型元数据的输出上限）；为 null 时不发该参数，用服务端默认。
     override var maxOutputTokens: Int? = null
 
+    private val outputClamp = OutputTokenClamp()
+
+    override fun clampOutputTokensForInput(predictedInputTokens: Int, contextTokens: Int, fallbackOutputTokens: Int) {
+        maxOutputTokens = outputClamp.clamp(maxOutputTokens, predictedInputTokens, contextTokens, fallbackOutputTokens)
+    }
+
+    override fun restoreOutputTokens() {
+        if (outputClamp.isClamped) maxOutputTokens = outputClamp.restore()
+    }
+
     /** 当前模型的思考能力，由工作流按元数据注入；null 时由 [ReasoningResolver] 按模型名兜底。 */
     override var reasoningCapability: ReasoningCapability? = null
 
@@ -128,10 +138,21 @@ class GeminiAdapter @Inject constructor(
     private fun resolveGenerateContentUrl(stream: Boolean): String {
         if (useFullUrl) return baseUrl
         val operation = if (stream) ":streamGenerateContent?alt=sse" else ":generateContent"
-        return if (baseUrl.trimEnd('/').endsWith(model)) {
+        val modelId = model.trim().removePrefix("models/")
+        return if (baseUrl.trimEnd('/').endsWith(modelId)) {
             baseUrl.trimEnd('/') + operation
         } else {
-            joinUrl(baseUrl, "v1beta/models/$model$operation")
+            joinUrl(baseUrl, "v1beta/models/${encodePathSegment(modelId)}$operation")
+        }
+    }
+
+    // 模型名进 URL 路径段：空格/中文等必须百分号编码，斜杠保留（命名空间式模型名）。
+    private fun encodePathSegment(raw: String): String = buildString {
+        for (byte in raw.toByteArray(Charsets.UTF_8)) {
+            val value = byte.toInt() and 0xFF
+            val c = value.toChar()
+            if (value < 128 && (c.isLetterOrDigit() || c in "-._~/")) append(c)
+            else append('%').append("%02X".format(value))
         }
     }
 
@@ -171,7 +192,7 @@ class GeminiAdapter @Inject constructor(
                 onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
             ) {
                 withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
-                    api.generateContent(url = resolveGenerateContentUrl(stream = false), apiKey = apiKey, extraHeaders = extraHeaders(), request = request)
+                    api.generateContent(url = resolveGenerateContentUrl(stream = false), apiKey = apiKey.ifBlank { null }, extraHeaders = extraHeaders(), request = request)
                 }
             }
         } catch (e: CancellationException) {
@@ -238,11 +259,12 @@ class GeminiAdapter @Inject constructor(
         }.exceptionOrNull()
 
         val usageMetadata = response.get("usageMetadata")?.takeIf { it.isJsonObject }?.asJsonObject
-        val inputTokens = usageMetadata?.get("promptTokenCount")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+        val inputTokens = (usageMetadata?.get("promptTokenCount").primitiveIntOrNull() ?: 0) +
+            (usageMetadata?.get("toolUsePromptTokenCount").primitiveIntOrNull() ?: 0)
         // candidatesTokenCount 不含思考 token，而思考按输出价计费，故两者相加才是真实输出量。
-        val outputTokens = (usageMetadata?.get("candidatesTokenCount")?.takeIf { !it.isJsonNull }?.asInt ?: 0) +
-            (usageMetadata?.get("thoughtsTokenCount")?.takeIf { !it.isJsonNull }?.asInt ?: 0)
-        val cachedInputTokens = usageMetadata?.get("cachedContentTokenCount")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+        val outputTokens = (usageMetadata?.get("candidatesTokenCount").primitiveIntOrNull() ?: 0) +
+            (usageMetadata?.get("thoughtsTokenCount").primitiveIntOrNull() ?: 0)
+        val cachedInputTokens = usageMetadata?.get("cachedContentTokenCount").primitiveIntOrNull() ?: 0
 
         // 响应结构损坏（解析过程抛异常）且没有可展示的正文/原因：返回明确的中止结果而非崩溃，
         // stopReason=failed 命中 isAborted，上层会展示错误文案。
@@ -257,7 +279,7 @@ class GeminiAdapter @Inject constructor(
         val aborted = parseFailure != null && finishReason == null
         return AIResponse(
             content = contentText,
-            toolCalls = toolCalls,
+            toolCalls = sanitizeToolCalls(toolCalls),
             stopReason = if (aborted) "failed" else finishReason,
             stopDetail = if (aborted) parseFailure?.message ?: "Gemini 响应解析失败" else null,
             reasoning = thinkingText.ifEmpty { null },
@@ -325,6 +347,7 @@ class GeminiAdapter @Inject constructor(
                 attemptOnce = { onContent ->
                     withFirstContentTimeout(firstByteTimeoutMs) { firstContent ->
                 val textBuilder = StringBuilder()
+                val reasoningBuilder = StringBuilder()
                 val budget = StreamBudget()
                 val toolCalls = mutableListOf<ToolCall>()
                 val images = mutableListOf<AgentImage>()
@@ -336,7 +359,7 @@ class GeminiAdapter @Inject constructor(
                 var streamOutputTokens = 0
                 var streamCachedInputTokens = 0
 
-                val body = firstContent.awaitBody(api.streamGenerateContent(url = resolveGenerateContentUrl(stream = true), apiKey = apiKey, extraHeaders = extraHeaders(), request = request, httpContext = httpContext))
+                val body = firstContent.awaitBody(api.streamGenerateContent(url = resolveGenerateContentUrl(stream = true), apiKey = apiKey.ifBlank { null }, extraHeaders = extraHeaders(), request = request, httpContext = httpContext))
 
                 body.use { rb ->
                     firstContent.attach { rb.close() }
@@ -392,14 +415,18 @@ class GeminiAdapter @Inject constructor(
                                 val usageMetadata = obj.get("usageMetadata")
                                     ?.takeIf { it.isJsonObject }?.asJsonObject
                                 usageMetadata?.let { um ->
-                                    streamInputTokens = um.get("promptTokenCount")?.takeIf { !it.isJsonNull }?.asInt ?: streamInputTokens
+                                    val promptTokens = um.get("promptTokenCount").primitiveIntOrNull()
+                                    if (promptTokens != null) {
+                                        streamInputTokens = promptTokens +
+                                            (um.get("toolUsePromptTokenCount").primitiveIntOrNull() ?: 0)
+                                    }
                                     // 思考 token 不在 candidatesTokenCount 里，但按输出价计费，两者相加才是真实输出量。
-                                    val candidateTokens = um.get("candidatesTokenCount")?.takeIf { !it.isJsonNull }?.asInt
-                                    val thoughtTokens = um.get("thoughtsTokenCount")?.takeIf { !it.isJsonNull }?.asInt
+                                    val candidateTokens = um.get("candidatesTokenCount").primitiveIntOrNull()
+                                    val thoughtTokens = um.get("thoughtsTokenCount").primitiveIntOrNull()
                                     if (candidateTokens != null || thoughtTokens != null) {
                                         streamOutputTokens = (candidateTokens ?: 0) + (thoughtTokens ?: 0)
                                     }
-                                    streamCachedInputTokens = um.get("cachedContentTokenCount")?.takeIf { !it.isJsonNull }?.asInt ?: streamCachedInputTokens
+                                    streamCachedInputTokens = um.get("cachedContentTokenCount").primitiveIntOrNull() ?: streamCachedInputTokens
                                 }
                                 if (currentFinishReason != null) {
                                     // finish/block 之后可能还有单独的 usageMetadata chunk：
@@ -436,7 +463,7 @@ class GeminiAdapter @Inject constructor(
                                             if (text.isNotEmpty()) {
                                                 budget.add(text)
                                                 if (isThought) {
-                                                    // 思考增量：仅 UI 实时展示，不计入正文、不计入正文（不落库，重试时可安全重新流出）
+                                                    reasoningBuilder.append(text)
                                                     firstContent.receivedContent()
                                                     onContent()
                                                     send(AIStreamChunk.ReasoningDelta(text))
@@ -503,7 +530,7 @@ class GeminiAdapter @Inject constructor(
                     }
                 }
 
-                send(AIStreamChunk.Final(AIResponse(content = textBuilder.toString(), toolCalls = toolCalls, stopReason = currentFinishReason, thinkingBlocksJson = snapshotOf(snapshotParts), inputTokens = streamInputTokens, outputTokens = streamOutputTokens, cachedInputTokens = streamCachedInputTokens, images = images)))
+                send(AIStreamChunk.Final(AIResponse(content = textBuilder.toString(), toolCalls = sanitizeToolCalls(toolCalls), stopReason = currentFinishReason, reasoning = reasoningBuilder.toString().takeIf { it.isNotEmpty() }, thinkingBlocksJson = snapshotOf(snapshotParts), inputTokens = streamInputTokens, outputTokens = streamOutputTokens, cachedInputTokens = streamCachedInputTokens, images = images)))
                     }
                 },
                 onRetry = { attempt, max, error -> send(AIStreamChunk.Retrying(attempt, max, error)) }
@@ -594,7 +621,7 @@ class GeminiAdapter @Inject constructor(
                 onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
             ) {
                 withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
-                    api.createInteraction(url = resolveInteractionsUrl(stream = false), apiKey = apiKey, extraHeaders = extraHeaders(), request = request)
+                    api.createInteraction(url = resolveInteractionsUrl(stream = false), apiKey = apiKey.ifBlank { null }, extraHeaders = extraHeaders(), request = request)
                 }
             }
         } catch (e: CancellationException) {
@@ -666,7 +693,7 @@ class GeminiAdapter @Inject constructor(
 
                     val body = firstContent.awaitBody(api.streamInteraction(
                         url = resolveInteractionsUrl(stream = true),
-                        apiKey = apiKey,
+                        apiKey = apiKey.ifBlank { null },
                         extraHeaders = extraHeaders(),
                         request = request,
                         httpContext = httpContext
@@ -777,13 +804,21 @@ class GeminiAdapter @Inject constructor(
             mapOf(
                 "name" to tool.name,
                 "description" to tool.description,
-                "parameters" to ToolSchemaCache.schema(tool)
+                "parameters" to sanitizeGeminiToolSchema(ToolSchemaCache.schema(tool))
             )
         }?.let { request["tools"] = listOf(mapOf("functionDeclarations" to it)) }
 
         val generationConfig = mutableMapOf<String, Any>()
-        buildThinkingConfig(reasoningEffort)?.let { generationConfig["thinkingConfig"] = it }
-        maxOutputTokens?.takeIf { it > 0 }?.let { generationConfig["maxOutputTokens"] = it }
+        val thinkingConfig = buildThinkingConfig(reasoningEffort)
+        thinkingConfig?.let { generationConfig["thinkingConfig"] = it }
+        generationConfig["candidateCount"] = 1
+        temperature?.let { generationConfig["temperature"] = it }
+        // maxOutputTokens 含思考 token：预算占满时正文会被截断，非 clamp 时给正文留量。
+        val thinkingBudget = (thinkingConfig?.get("thinkingBudget") as? Int) ?: 0
+        maxOutputTokens?.takeIf { it > 0 }?.let { limit ->
+            generationConfig["maxOutputTokens"] =
+                if (thinkingBudget > 0 && !outputClamp.isClamped) maxOf(limit, thinkingBudget + 4096) else limit
+        }
         if (supportsGeminiRepetitionPenalty(model)) {
             repetitionPenalty?.frequencyPenalty?.let { generationConfig["frequencyPenalty"] = it }
             repetitionPenalty?.presencePenalty?.let { generationConfig["presencePenalty"] = it }
@@ -1006,24 +1041,34 @@ class GeminiAdapter @Inject constructor(
 
     private fun convertToGeminiContents(messages: List<AgentMessage>): List<Map<String, Any>> {
         val result = mutableListOf<Map<String, Any>>()
-        // 防御性跟踪：上一个 assistant(即 model) 消息是否包含 functionCall
-        var lastModelHadFunctionCall = false
-        // 同一 model 轮次的多个工具结果必须并进同一个 user content：并行调用时 Gemini 与各家兼容
-        // 网关都按「一轮回传全部 functionResponse」配对，拆成多轮会被判成 tool 结果缺失（HTTP 400）。
-        var pendingToolResponseParts: MutableList<Map<String, Any>>? = null
-        val toolResultIds = messages.asSequence()
-            .filterIsInstance<AgentMessage.ToolResultMessage>()
-            .map { it.id }
-            .filter { it.isNotBlank() }
-            .toSet()
         // 工具结果缺 toolName 时按调用 ID 反查函数名；本地伪 ID 绝不能被当成函数名发出。
         val toolCallNamesById = messages.asSequence()
             .filterIsInstance<AgentMessage.AssistantMessage>()
             .flatMap { it.toolCalls.asSequence() }
             .associate { it.id to it.name }
 
-        for (message in messages) {
-            when (message) {
+        // 连续同角色合并 parts：Gemini 要求 user/model 交替，网关对此更严格。
+        fun addContent(role: String, parts: List<Any>) {
+            if (parts.isEmpty()) return
+            val previous = result.lastOrNull()
+            if (previous != null && previous["role"] == role) {
+                val previousParts: List<Any> = when (val prev = previous["parts"]) {
+                    is List<*> -> prev.filterNotNull()
+                    is com.google.gson.JsonArray -> prev.map { it as Any }
+                    else -> emptyList()
+                }
+                result[result.lastIndex] = mapOf("role" to role, "parts" to (previousParts + parts))
+            } else {
+                result.add(mapOf("role" to role, "parts" to parts))
+            }
+        }
+
+        // 配对吸附：functionCall 必须有对应 functionResponse、结果 id 必须对得上。
+        // 此前只看布尔标记：无结果的调用照样发出、错 id 的结果照样跟上，整请求 400。
+        val consumed = BooleanArray(messages.size)
+        for (i in messages.indices) {
+            if (consumed[i]) continue
+            when (val message = messages[i]) {
                 is AgentMessage.UserMessage -> {
                     val parts = mutableListOf<Map<String, Any>>()
                     if (message.content.isNotBlank()) {
@@ -1032,96 +1077,89 @@ class GeminiAdapter @Inject constructor(
                     message.images.forEach { image ->
                         parts.add(image.toGeminiInlineDataPart())
                     }
-                    result.add(
-                        mapOf(
-                            "role" to "user",
-                            "parts" to parts
-                        )
-                    )
-                    lastModelHadFunctionCall = false
-                    pendingToolResponseParts = null
+                    addContent("user", parts)
                 }
                 is AgentMessage.AssistantMessage -> {
-                    lastModelHadFunctionCall = message.toolCalls.isNotEmpty()
-                    pendingToolResponseParts = null
+                    val paired = message.toolCalls.distinctBy { it.id }.mapNotNull { call ->
+                        val resultIndex = (i + 1 until messages.size).firstOrNull { j ->
+                            !consumed[j] && (messages[j] as? AgentMessage.ToolResultMessage)?.id == call.id
+                        } ?: return@mapNotNull null
+                        consumed[resultIndex] = true
+                        call to (messages[resultIndex] as AgentMessage.ToolResultMessage)
+                    }
+                    val pairedCalls = paired.map { it.first }
                     // 上轮 model 输出存有原样快照时直接原样回传：thoughtSignature 是 part 级元数据，
                     // 重建 parts 会丢失签名，Gemini 3 系就接不上上一轮的推理上下文。
                     // 快照内若有调用已被历史配对裁掉，回放会发出无结果的 functionCall，必须降级重建。
-                    val pairedCalls = message.toolCalls.filter { it.id in toolResultIds }
                     val snapshot = decodeSnapshotParts(message.thinkingBlocksJson, pairedCalls)
                     if (snapshot != null) {
-                        result.add(mapOf("role" to "model", "parts" to snapshot))
-                        continue
-                    }
-                    val parts = mutableListOf<Map<String, Any>>()
-                    if (message.content.isNotEmpty()) {
-                        parts.add(mapOf("text" to message.content))
-                    }
-                    for (toolCall in message.toolCalls) {
-                        val functionCall = mutableMapOf<String, Any>(
-                            "name" to toolCall.name,
-                            "args" to toolCall.argumentsAsGsonJson()
-                        )
-                        // 只发服务端真实调用 ID；本地生成的伪 ID 与旧数据回退的工具名都不发，
-                        // 服务端按函数名/顺序配对 functionResponse。
-                        if (toolCall.id.isNotBlank() && toolCall.id != toolCall.name &&
-                            !toolCall.id.isGeminiLocalToolCallId()
-                        ) {
-                            functionCall["id"] = toolCall.id
+                        // 未与上一轮合并时保持 JsonArray 原形；合并时才展开成列表拼接。
+                        if (result.lastOrNull()?.get("role") == "model") {
+                            addContent("model", snapshot.map { it as Any })
+                        } else {
+                            result.add(mapOf("role" to "model", "parts" to snapshot))
                         }
-                        parts.add(mapOf("functionCall" to functionCall))
-                    }
-                    if (parts.isNotEmpty()) {
-                        result.add(
-                            mapOf(
-                                "role" to "model",
-                                "parts" to parts
+                    } else {
+                        val parts = mutableListOf<Map<String, Any>>()
+                        if (message.content.isNotEmpty()) {
+                            parts.add(mapOf("text" to message.content))
+                        }
+                        message.images.forEach { parts.add(it.toGeminiInlineDataPart()) }
+                        for (toolCall in pairedCalls) {
+                            val functionCall = mutableMapOf<String, Any>(
+                                "name" to toolCall.name,
+                                "args" to toolCall.argumentsAsGsonJson()
                             )
-                        )
+                            // 只发服务端真实调用 ID；本地生成的伪 ID 与旧数据回退的工具名都不发，
+                            // 服务端按函数名/顺序配对 functionResponse。
+                            if (toolCall.id.isNotBlank() && toolCall.id != toolCall.name &&
+                                !toolCall.id.isGeminiLocalToolCallId()
+                            ) {
+                                functionCall["id"] = toolCall.id
+                            }
+                            parts.add(mapOf("functionCall" to functionCall))
+                        }
+                        addContent("model", parts)
+                    }
+                    if (paired.isNotEmpty()) {
+                        // 同一 model 轮次的多个工具结果必须并进同一个 user content。
+                        val parts = mutableListOf<Map<String, Any>>()
+                        for ((call, resultMessage) in paired) {
+                            val modelText = resultMessage.modelResult
+                                ?: modelToolResultText(resultMessage.toolName, resultMessage.result)
+                                ?: resultMessage.result
+                            val functionName = resultMessage.toolName.ifBlank {
+                                toolCallNamesById[resultMessage.id] ?: call.name
+                            }
+                            val functionResponse = mutableMapOf<String, Any>(
+                                "name" to functionName,
+                                "response" to mapOf("result" to modelText)
+                            )
+                            if (resultMessage.id.isNotBlank() && resultMessage.id != functionName &&
+                                !resultMessage.id.isGeminiLocalToolCallId()
+                            ) {
+                                functionResponse["id"] = resultMessage.id
+                            }
+                            parts.add(mapOf("functionResponse" to functionResponse))
+                            resultMessage.images.forEach { image ->
+                                parts.add(image.toGeminiInlineDataPart())
+                            }
+                        }
+                        addContent("user", parts)
                     }
                 }
-                is AgentMessage.ToolResultMessage -> {
-                    // 防御性清理：跳过没有配对 functionCall 的孤立 functionResponse
-                    if (!lastModelHadFunctionCall) continue
-                    val parts = pendingToolResponseParts ?: mutableListOf<Map<String, Any>>().also {
-                        result.add(mapOf("role" to "user", "parts" to it))
-                        pendingToolResponseParts = it
-                    }
-                    // 文件类工具喂模型用精简投影文本，UI/持久化仍走完整 result。
-                    val modelText = message.modelResult
-                        ?: modelToolResultText(message.toolName, message.result)
-                        ?: message.result
-                    // name 发函数名，并行调用时只带服务端真实 id 回去配对；
-                    // 本地伪 ID 与旧数据回退的函数名都不发 id。
-                    val functionName = message.toolName.ifBlank {
-                        toolCallNamesById[message.id]
-                            ?: message.id.takeUnless { it.isGeminiLocalToolCallId() }
-                            ?: ""
-                    }
-                    val functionResponse = mutableMapOf<String, Any>(
-                        "name" to functionName,
-                        "response" to mapOf("result" to modelText)
-                    )
-                    if (message.id.isNotBlank() && message.id != functionName &&
-                        !message.id.isGeminiLocalToolCallId()
-                    ) {
-                        functionResponse["id"] = message.id
-                    }
-                    parts.add(mapOf("functionResponse" to functionResponse))
-                    message.images.forEach { image ->
-                        parts.add(image.toGeminiInlineDataPart())
-                    }
-                }
+                is AgentMessage.ToolResultMessage -> consumed[i] = true
             }
         }
         return result
     }
 
     private fun AgentImage.toGeminiInlineDataPart(): Map<String, Any> {
+        val image = normalizedForRequest()
         return mapOf(
             "inline_data" to mapOf(
-                "mime_type" to mimeType,
-                "data" to base64Data
+                "mime_type" to image.mimeType,
+                "data" to image.base64Data
             )
         )
     }

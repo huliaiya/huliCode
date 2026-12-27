@@ -115,7 +115,7 @@ internal fun parseResponsesOutput(output: JsonArray?): ResponsesOutput {
         toolCalls.forEach { b.add(it.arguments.toString()) }
     }
     return ResponsesOutput(
-        text.toString(), reasoning.toString(), toolCalls, images,
+        text.toString(), reasoning.toString(), sanitizeToolCalls(toolCalls), images,
         encodeThinkingSnapshots(thinkingSnapshots)
     )
 }
@@ -202,9 +202,20 @@ internal class ResponsesStreamAccumulator {
         var countedArgsLength = 0
     }
 
-    private val text = StringBuilder()
-    private val reasoning = StringBuilder()
+    // 正文/思考按 item 分段保存：一轮可有多个 message/reasoning item，
+    // 此前全局单 StringBuilder 在第二个 item 的 done 完整文本到达时
+    // 会把第一个 item 的正文整体替换掉。
+    private val textSegments = LinkedHashMap<String, StringBuilder>()
+    private val reasoningSegments = LinkedHashMap<String, StringBuilder>()
+    private var finalTextOverride: String? = null
+    private var finalReasoningOverride: String? = null
     private var finalReasoning: String? = null
+
+    private fun streamedText(): String =
+        finalTextOverride ?: textSegments.values.joinToString("") { it.toString() }
+
+    private fun streamedReasoning(): String =
+        finalReasoningOverride ?: reasoningSegments.values.joinToString("") { it.toString() }
     private val budget = StreamBudget()
     private val thinkingSnapshots = mutableListOf<JsonObject>()
     private var countedSignatureLength = 0
@@ -233,7 +244,7 @@ internal class ResponsesStreamAccumulator {
                 val delta = event.str("delta").orEmpty()
                 if (delta.isEmpty()) return null
                 budget.add(delta)
-                text.append(delta)
+                textSegments.getOrPut(event.segmentKey()) { StringBuilder() }.append(delta)
                 receivedContent = true
                 return ResponsesDelta.Text(delta)
             }
@@ -242,14 +253,25 @@ internal class ResponsesStreamAccumulator {
                 val delta = event.str("delta").orEmpty()
                 if (delta.isEmpty()) return null
                 budget.add(delta)
-                reasoning.append(delta)
+                reasoningSegments.getOrPut(event.segmentKey()) { StringBuilder() }.append(delta)
                 receivedContent = true
                 return ResponsesDelta.Reasoning(delta)
             }
 
             ResponsesEvent.OUTPUT_ITEM_ADDED, ResponsesEvent.OUTPUT_ITEM_DONE -> {
                 val item = event.obj("item") ?: return null
-                item.str("id")?.takeIf { it.isNotEmpty() }?.let { itemIdToKey[it] = event.callKey() }
+                item.str("id")?.takeIf { it.isNotEmpty() }?.let { itemId ->
+                    val key = event.callKey()
+                    val orphan = if (itemId != key) calls.remove(itemId) else null
+                    if (orphan != null) {
+                        val target = calls.getOrPut(key) { CallAcc() }
+                        if (target.callId.isEmpty()) target.callId = orphan.callId
+                        if (target.name.isEmpty()) target.name = orphan.name
+                        if (target.args.isEmpty()) target.args = orphan.args
+                        target.countedArgsLength = maxOf(target.countedArgsLength, orphan.countedArgsLength)
+                    }
+                    itemIdToKey[itemId] = key
+                }
                 when (item.str("type")) {
                     ResponsesItem.FUNCTION_CALL -> {
                         val acc = calls.getOrPut(event.callKey()) { CallAcc() }
@@ -296,11 +318,12 @@ internal class ResponsesStreamAccumulator {
                             }
                         }
                         if (doneText.isNotEmpty()) {
-                            val merged = mergeStreamedWithFinal(text.toString(), doneText.toString())
-                            if (merged.length > text.length) {
-                                budget.add(merged.substring(text.length))
-                                text.setLength(0)
-                                text.append(merged)
+                            val segment = textSegments.getOrPut(event.segmentKey()) { StringBuilder() }
+                            val merged = mergeStreamedWithFinal(segment.toString(), doneText.toString())
+                            if (merged.length > segment.length) {
+                                budget.add(merged.substring(segment.length))
+                                segment.setLength(0)
+                                segment.append(merged)
                                 receivedContent = true
                             }
                         }
@@ -374,12 +397,11 @@ internal class ResponsesStreamAccumulator {
     }
 
     fun toResponse(): AIResponse {
-        val streamed = calls.values
-            .filter { it.callId.isNotEmpty() || it.name.isNotEmpty() }
-            .map { ToolCall(id = it.callId, name = it.name, arguments = parseToolArguments(it.args.toString())) }
+        val streamed = sanitizeToolCalls(calls.values
+            .map { ToolCall(id = it.callId, name = it.name, arguments = parseToolArguments(it.args.toString())) })
         // 终止事件的完整调用与流式合并：同 id 时流式参数为空/残缺用完整者补齐，
         // 流式漏掉的调用追加进来——此前同 id 直接过滤会把完整参数丢掉。
-        val toolCalls = streamed.map { call ->
+        val toolCalls = sanitizeToolCalls(streamed.map { call ->
             val complete = finalCalls.firstOrNull { it.id.isNotEmpty() && it.id == call.id }
             when {
                 complete == null -> call
@@ -390,16 +412,16 @@ internal class ResponsesStreamAccumulator {
             }
         } + finalCalls.filter { call ->
             streamed.none { it.id == call.id && call.id.isNotEmpty() }
-        }
+        })
         val streamedImages = images.values.filter { it.base64Data.isNotEmpty() }
         val mergedImages = streamedImages + finalImages.filter { final ->
             streamedImages.none { it.base64Data == final.base64Data }
         }
         return AIResponse(
-            content = text.toString(),
+            content = streamedText(),
             toolCalls = toolCalls,
             stopReason = responsesStopReason(status, incompleteReason, toolCalls.isNotEmpty()),
-            reasoning = reasoning.toString().ifEmpty { finalReasoning.orEmpty() }.takeIf { it.isNotEmpty() },
+            reasoning = streamedReasoning().ifEmpty { finalReasoning.orEmpty() }.takeIf { it.isNotEmpty() },
             thinkingBlocksJson = encodeThinkingSnapshots(thinkingSnapshots),
             inputTokens = usage.inputTokens,
             outputTokens = usage.outputTokens,
@@ -420,28 +442,28 @@ internal class ResponsesStreamAccumulator {
 
         val parsed = parseResponsesOutput(response.arr("output"))
         // delta 丢帧时流式文本只是完整文本前缀：合并补齐尾部，而不是非空就放弃兜底。
-        val mergedText = mergeStreamedWithFinal(text.toString(), parsed.text)
-        if (mergedText != text.toString()) {
-            if (mergedText.length > text.length && mergedText.startsWith(text.toString())) {
-                budget.add(mergedText.substring(text.length))
+        val currentText = streamedText()
+        val mergedText = mergeStreamedWithFinal(currentText, parsed.text)
+        if (mergedText != currentText) {
+            if (mergedText.length > currentText.length && mergedText.startsWith(currentText)) {
+                budget.add(mergedText.substring(currentText.length))
             }
-            text.setLength(0)
-            text.append(mergedText)
+            finalTextOverride = mergedText
         }
         finalReasoning = parsed.reasoning.takeIf { it.isNotEmpty() }
         var backfilledReasoning: String? = null
         val fallbackReasoning = finalReasoning
         if (fallbackReasoning != null) {
-            val mergedReasoning = mergeStreamedWithFinal(reasoning.toString(), fallbackReasoning)
-            if (mergedReasoning != reasoning.toString()) {
-                val suffix = if (mergedReasoning.startsWith(reasoning.toString())) {
-                    mergedReasoning.substring(reasoning.length)
+            val currentReasoning = streamedReasoning()
+            val mergedReasoning = mergeStreamedWithFinal(currentReasoning, fallbackReasoning)
+            if (mergedReasoning != currentReasoning) {
+                val suffix = if (mergedReasoning.startsWith(currentReasoning)) {
+                    mergedReasoning.substring(currentReasoning.length)
                 } else {
                     mergedReasoning
                 }
                 budget.add(suffix)
-                reasoning.setLength(0)
-                reasoning.append(mergedReasoning)
+                finalReasoningOverride = mergedReasoning
                 backfilledReasoning = suffix
             }
         }
@@ -466,13 +488,17 @@ internal class ResponsesStreamAccumulator {
         str("output_index")
             ?: str("item_id")?.let { itemIdToKey[it] ?: it }
             ?: "0"
+
+    // 正文/思考分段键：优先 item_id，其次 output_index，都没有时共用一段。
+    private fun JsonObject.segmentKey(): String =
+        str("item_id") ?: obj("item")?.str("id") ?: str("output_index") ?: "0"
 }
 
 private fun JsonObject.str(name: String): String? =
     get(name)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString
 
 private fun JsonObject.int(name: String): Int =
-    get(name)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt ?: 0
+    get(name).primitiveIntOrNull() ?: 0
 
 // 下面两个取代 Gson 自带的 getAsJsonArray / getAsJsonObject：它们直接强转，遇到 null
 // （如 reasoning item 的 `content: null`、failed 事件里缺失的 `output`）会抛 ClassCastException。

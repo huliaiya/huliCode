@@ -15,7 +15,8 @@ fun AgreementGate(repository: AgreementRepository, content: @Composable (Boolean
     val mustReadAcknowledged by repository.mustReadAcknowledgedFlow
         .collectAsStateWithLifecycle(initialValue = null)
     val ready = accepted == true && mustReadAcknowledged == true
-    content(ready)
+    // 同意前不组合应用内容：避免弹窗之下后台初始化/网络照常跑。
+    if (ready) content(true)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     when {

@@ -50,8 +50,10 @@ class RemoteConnectionTool @Inject constructor(
         emptyList()
 
     /**
-     * 审批快照（argsKey → 快照）：审批展示什么，执行就复核什么；
+     * 审批快照（callId → 快照）：审批展示什么，执行就复核什么；
      * 审批后 host/user/workspace 被改则拒绝执行，要求重新审批。
+     * 以 callId 为键而非参数串：并发同参审批互不覆盖、互不消费，
+     * 被拒/超时残留的快照也不会被后续同参调用误消费（按 TTL 清理）。
      */
     private val approvalSnapshots =
         java.util.concurrent.ConcurrentHashMap<String, RemoteApprovalSnapshot>()
@@ -78,7 +80,7 @@ class RemoteConnectionTool @Inject constructor(
     override val capabilities = setOf(ToolCapability.READ_AGENT_CONFIG)
 
     override fun effectiveCapabilities(args: Map<String, JsonElement>): Set<ToolCapability> {
-        return when (args["action"]?.jsonPrimitive?.contentOrNull) {
+        return when (normalizeAction(args)) {
             "list", "status" -> setOf(ToolCapability.READ_AGENT_CONFIG)
             else -> setOf(ToolCapability.READ_AGENT_CONFIG, ToolCapability.EXECUTE_COMMANDS)
         }
@@ -111,7 +113,7 @@ class RemoteConnectionTool @Inject constructor(
         argsPreview: String
     ): PendingToolPermission {
         // 异步审批读实时配置做快照，展示与执行复核用同一份解析结果。
-        val action = args["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val action = normalizeAction(args)
         if (action == "use" || action == "use_local") {
             val profiles = runCatching {
                 containerSettings.customProfilesFlow.first() + listOf(ContainerProfile.BUILTIN_ALPINE)
@@ -126,7 +128,7 @@ class RemoteConnectionTool @Inject constructor(
                 connections = connections,
                 nowMs = System.currentTimeMillis()
             )
-            approvalSnapshots[argsKey(action, args)] = snapshot
+            storeSnapshot(callId, snapshot)
             return permissionRequest(callId, action, argsPreview, snapshot.details())
         }
         return permissionRequest(callId, action, argsPreview, "-")
@@ -137,7 +139,7 @@ class RemoteConnectionTool @Inject constructor(
         args: Map<String, JsonElement>,
         argsPreview: String
     ): PendingToolPermission {
-        val action = args["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val action = normalizeAction(args)
         val details = if (action == "use" || action == "use_local") {
             val snapshot = resolveRemoteApprovalSnapshot(
                 action = action,
@@ -147,7 +149,7 @@ class RemoteConnectionTool @Inject constructor(
                 connections = cachedConnections,
                 nowMs = System.currentTimeMillis()
             )
-            approvalSnapshots[argsKey(action, args)] = snapshot
+            storeSnapshot(callId, snapshot)
             snapshot.details()
         } else {
             "-"
@@ -180,11 +182,16 @@ class RemoteConnectionTool @Inject constructor(
         )
     }
 
-    private fun argsKey(action: String, args: Map<String, JsonElement>): String = listOf(
-        action,
-        args["profile_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
-        args["connection_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-    ).joinToString("|")
+    // action 单一规范化口径：审批构建、能力判定、强确认与执行必须一致，
+    // 否则 " use " / "USE" 会以 list 摘要骗批、执行时却真的切换远程机。
+    private fun normalizeAction(args: Map<String, JsonElement>): String =
+        args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+
+    private fun storeSnapshot(callId: String, snapshot: RemoteApprovalSnapshot) {
+        val now = System.currentTimeMillis()
+        approvalSnapshots.entries.removeIf { now - it.value.createdAtMs > APPROVAL_SNAPSHOT_TTL_MS }
+        approvalSnapshots[callId] = snapshot
+    }
 
     /**
      * 执行复核：有未过期审批快照时，实时解析结果必须与快照一致
@@ -193,9 +200,10 @@ class RemoteConnectionTool @Inject constructor(
      */
     private suspend fun verifyApprovalSnapshot(
         action: String,
-        args: Map<String, JsonElement>
+        args: Map<String, JsonElement>,
+        callId: String?
     ): String? {
-        val snapshot = approvalSnapshots.remove(argsKey(action, args)) ?: return null
+        val snapshot = callId?.let { approvalSnapshots.remove(it) } ?: return null
         if (System.currentTimeMillis() - snapshot.createdAtMs > APPROVAL_SNAPSHOT_TTL_MS) {
             return "远程切换审批已过期，请重新发起并确认目标 host/user/workspace"
         }
@@ -220,15 +228,26 @@ class RemoteConnectionTool @Inject constructor(
         }
     }
 
-    override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
-        val action = args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
-            ?: return ToolResult.Error("缺少必需参数：action")
+    override suspend fun execute(args: Map<String, JsonElement>): ToolResult =
+        executeInternal(args, callId = null)
+
+    override suspend fun executeWithContext(
+        args: Map<String, JsonElement>,
+        context: com.hulicode.feature.agent.domain.model.AgentContext
+    ): ToolResult = executeInternal(args, callId = context.toolCallId)
+
+    private suspend fun executeInternal(
+        args: Map<String, JsonElement>,
+        callId: String?
+    ): ToolResult {
+        val action = normalizeAction(args)
+        if (action.isEmpty()) return ToolResult.Error("缺少必需参数：action")
 
         return when (action) {
             "list" -> listConnections()
             "status" -> status()
             "use", "use_local" -> {
-                verifyApprovalSnapshot(action, args)?.let { return ToolResult.Error(it) }
+                verifyApprovalSnapshot(action, args, callId)?.let { return ToolResult.Error(it) }
                 if (action == "use") useRemote(args) else useLocal()
             }
             else -> ToolResult.Error("未知的 action：$action")

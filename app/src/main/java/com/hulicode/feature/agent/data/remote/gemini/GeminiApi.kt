@@ -5,6 +5,7 @@ import okhttp3.ResponseBody
 import retrofit2.http.Body
 import retrofit2.http.Header
 import retrofit2.http.HeaderMap
+import retrofit2.http.Headers
 import retrofit2.http.POST
 import retrofit2.http.Streaming
 import retrofit2.http.Tag
@@ -14,16 +15,17 @@ interface GeminiApi {
     @POST
     suspend fun generateContent(
         @Url url: String,
-        @Header("x-goog-api-key") apiKey: String,
+        @Header("x-goog-api-key") apiKey: String?,
         @HeaderMap extraHeaders: Map<String, String> = emptyMap(),
         @Body request: Any
     ): com.google.gson.JsonObject
 
     @Streaming
+    @Headers("Accept: text/event-stream")
     @POST
     fun streamGenerateContent(
         @Url url: String,
-        @Header("x-goog-api-key") apiKey: String,
+        @Header("x-goog-api-key") apiKey: String?,
         @HeaderMap extraHeaders: Map<String, String> = emptyMap(),
         @Body request: Any,
         @Tag httpContext: AgentHttpRequestContext? = null
@@ -33,7 +35,7 @@ interface GeminiApi {
     @POST
     suspend fun createInteraction(
         @Url url: String,
-        @Header("x-goog-api-key") apiKey: String,
+        @Header("x-goog-api-key") apiKey: String?,
         @HeaderMap extraHeaders: Map<String, String> = emptyMap(),
         @Body request: Any
     ): com.google.gson.JsonObject
@@ -43,10 +45,11 @@ interface GeminiApi {
      * 与 `?alt=sse` 切到 SSE，不再有 generateContent 那种独立的 `:streamGenerateContent`。
      */
     @Streaming
+    @Headers("Accept: text/event-stream")
     @POST
     fun streamInteraction(
         @Url url: String,
-        @Header("x-goog-api-key") apiKey: String,
+        @Header("x-goog-api-key") apiKey: String?,
         @HeaderMap extraHeaders: Map<String, String> = emptyMap(),
         @Body request: Any,
         @Tag httpContext: AgentHttpRequestContext? = null

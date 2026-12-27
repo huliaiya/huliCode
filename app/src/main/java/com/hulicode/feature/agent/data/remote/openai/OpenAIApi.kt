@@ -4,6 +4,7 @@ import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
 import okhttp3.ResponseBody
 import retrofit2.http.Body
 import retrofit2.http.HeaderMap
+import retrofit2.http.Headers
 import retrofit2.http.POST
 import retrofit2.http.Streaming
 import retrofit2.http.Tag
@@ -20,6 +21,7 @@ interface OpenAIApi {
 
     /** 流式（SSE）补全：返回原始响应体，由调用方逐行解析 event-stream。请求需带 stream=true。 */
     @Streaming
+    @Headers("Accept: text/event-stream")
     @POST
     fun streamChatCompletion(
         @Url url: String,
@@ -38,6 +40,7 @@ interface OpenAIApi {
     ): com.google.gson.JsonObject
 
     @Streaming
+    @Headers("Accept: text/event-stream")
     @POST
     fun streamResponses(
         @Url url: String,

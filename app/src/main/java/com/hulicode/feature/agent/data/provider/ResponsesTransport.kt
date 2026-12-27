@@ -73,6 +73,10 @@ private fun OpenAIAdapter.buildResponsesRequest(
     }
     if (stream) request["stream"] = true
     if (fastMode) request["service_tier"] = "fast"
+    // 与 Chat 路径对齐：温度与输出上限此前在 Responses 路径被静默丢弃，
+    // 元数据给的输出上限和上下文 clamp 在这条端点上完全不生效。
+    temperature?.let { request["temperature"] = it }
+    maxOutputTokens?.takeIf { it > 0 }?.let { request["max_output_tokens"] = it }
     // Responses 端点的思考字段：effort 走 reasoning.effort；厂商私有开关走 thinking / enable_thinking。
     val reasoningPlan = responsesReasoningPlan(reasoningEffort)
     when (val wire = reasoningPlan.wire) {
@@ -374,11 +378,20 @@ private fun OpenAIAdapter.webSocketRequest(): Request {
     }.build()
 }
 
+/**
+ * WS 路径共享重试预算：建连重试、断流重连、连接上限重连与 Key 切换
+ * 共用同一计数，总次数不超过用户设置（此前内外两层各拿一份预算，
+ * 实际尝试数是两层乘积）。
+ */
+private class WsRetryBudget {
+    var used: Int = 0
+}
+
 private suspend fun ProducerScope<AIStreamChunk>.openResponsesSocket(
     adapter: OpenAIAdapter,
-    triedKeys: MutableSet<String>
+    triedKeys: MutableSet<String>,
+    budget: WsRetryBudget
 ): ResponsesWebSocketConnection {
-    var attempt = 0
     while (true) {
         val connection = ResponsesWebSocketConnection(
             client = adapter.webSocketClient,
@@ -393,30 +406,33 @@ private suspend fun ProducerScope<AIStreamChunk>.openResponsesSocket(
         } catch (e: Exception) {
             connection.cancel()
             if (!isRetriableConversationError(e)) throw e
+            val effectiveMax = effectiveMaxRetries(
+                e, adapter.maxNetworkRetries, adapter.gatewayStageRetries, adapter.alreadyUsedRetries
+            )
             if (e is WebSocketHandshakeException) {
                 val switched = adapter.switchKeyOnFailure(e, triedKeys)
                 if (switched != null) {
+                    // Key 切换重连计入共享总次数。
+                    if (budget.used >= effectiveMax) throw e
+                    budget.used++
                     send(AIStreamChunk.KeySwitched(switched.newIndex, switched.total))
                     continue
                 }
             }
-            val effectiveMax = effectiveMaxRetries(
-                e, adapter.maxNetworkRetries, adapter.gatewayStageRetries, adapter.alreadyUsedRetries
-            )
-            if (attempt >= effectiveMax) throw e
+            if (budget.used >= effectiveMax) throw e
             send(
                 AIStreamChunk.Retrying(
-                    adapter.alreadyUsedRetries.coerceAtLeast(0) + attempt + 1,
+                    adapter.alreadyUsedRetries.coerceAtLeast(0) + budget.used + 1,
                     adapter.maxNetworkRetries.coerceAtLeast(0),
                     e.toRetryErrorInfo()
                 )
             )
             delay(
                 retryDelayMillis(
-                    adapter.alreadyUsedRetries.coerceAtLeast(0) + attempt, e, adapter.retryBackoff
+                    adapter.alreadyUsedRetries.coerceAtLeast(0) + budget.used, e, adapter.retryBackoff
                 )
             )
-            attempt++
+            budget.used++
         }
     }
 }
@@ -431,19 +447,26 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
 ) = with(adapter) {
     val seq = AILogger.logRequest(logSessionId, "OpenAI", model, "WS", responsesWebSocketUrl(), messages)
     val triedKeys = mutableSetOf(currentKeyId())
+    val wsBudget = WsRetryBudget()
     var contentReceived = false
     val watchdog = launchStreamIdleWatchdog(streamIdleTimeoutMs) { responsesSocket?.cancel() }
     try {
+        val socketKey = responsesWebSocketUrl() + "|" + model + "|" + currentKeyId()
+        if (responsesSocket != null && responsesSocketKey != socketKey) {
+            responsesSocket?.close()
+            responsesSocket = null
+            previousResponseId = null
+            submittedMessages = emptyList()
+        }
         var socket = responsesSocket?.takeIf { it.isOpen }
-            ?: openResponsesSocket(adapter, triedKeys).also { responsesSocket = it }
+            ?: openResponsesSocket(adapter, triedKeys, wsBudget).also { responsesSocket = it; responsesSocketKey = socketKey }
         var state = prepareResponsesSocketRequest(systemPrompt, messages, tools, reasoningEffort, fastMode)
         socket.send(state.request)
         var accumulator = ResponsesStreamAccumulator()
         var requestStartedAt = System.nanoTime()
         var keepaliveExtensions = 0
-        // WS 重连预算：连接上限/正常关闭(1000)中途断流共用同一计数与退避，
-        // 上限尊重用户 maxNetworkRetries 设置，不再无限重连、也不无视设置。
-        var wsReconnects = 0
+        // WS 重连与建连/Key 切换共用 wsBudget 同一计数与退避，
+        // 上限尊重用户 maxNetworkRetries 设置，总次数不被两层乘法放大。
         watchdog.touch()
         while (!accumulator.terminated) {
             coroutineContext.ensureActive()
@@ -465,22 +488,22 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
                 val effectiveMax = effectiveMaxRetries(
                     e, maxNetworkRetries, gatewayStageRetries, alreadyUsedRetries
                 )
-                if (wsReconnects >= effectiveMax) throw e
-                wsReconnects++
+                if (wsBudget.used >= effectiveMax) throw e
+                wsBudget.used++
                 send(
                     AIStreamChunk.Retrying(
-                        alreadyUsedRetries.coerceAtLeast(0) + wsReconnects,
+                        alreadyUsedRetries.coerceAtLeast(0) + wsBudget.used,
                         maxNetworkRetries.coerceAtLeast(0),
                         e.toRetryErrorInfo()
                     )
                 )
                 delay(
                     retryDelayMillis(
-                        alreadyUsedRetries.coerceAtLeast(0) + wsReconnects - 1, e, retryBackoff
+                        alreadyUsedRetries.coerceAtLeast(0) + wsBudget.used - 1, e, retryBackoff
                     )
                 )
                 responsesSocket?.cancel()
-                val replacement = openResponsesSocket(adapter, triedKeys).also { responsesSocket = it }
+                val replacement = openResponsesSocket(adapter, triedKeys, wsBudget).also { responsesSocket = it; responsesSocketKey = responsesWebSocketUrl() + "|" + model + "|" + currentKeyId() }
                 previousResponseId = null
                 submittedMessages = emptyList()
                 state = state.copy(
@@ -513,22 +536,22 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
                     val effectiveMax = effectiveMaxRetries(
                         e, maxNetworkRetries, gatewayStageRetries, alreadyUsedRetries
                     )
-                    if (wsReconnects >= effectiveMax) throw e
-                    wsReconnects++
+                    if (wsBudget.used >= effectiveMax) throw e
+                    wsBudget.used++
                     send(
                         AIStreamChunk.Retrying(
-                            alreadyUsedRetries.coerceAtLeast(0) + wsReconnects,
+                            alreadyUsedRetries.coerceAtLeast(0) + wsBudget.used,
                             maxNetworkRetries.coerceAtLeast(0),
                             e.toRetryErrorInfo()
                         )
                     )
                     delay(
                         retryDelayMillis(
-                            alreadyUsedRetries.coerceAtLeast(0) + wsReconnects - 1, e, retryBackoff
+                            alreadyUsedRetries.coerceAtLeast(0) + wsBudget.used - 1, e, retryBackoff
                         )
                     )
                     responsesSocket?.close()
-                    val replacement = openResponsesSocket(adapter, triedKeys).also { responsesSocket = it }
+                    val replacement = openResponsesSocket(adapter, triedKeys, wsBudget).also { responsesSocket = it; responsesSocketKey = responsesWebSocketUrl() + "|" + model + "|" + currentKeyId() }
                     previousResponseId = null
                     submittedMessages = emptyList()
                     state = state.copy(
@@ -552,9 +575,14 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
                 }
                 val switched = if (!contentReceived) switchKeyOnFailure(e, triedKeys) else null
                 if (switched != null) {
+                    val keyEffectiveMax = effectiveMaxRetries(
+                        e, maxNetworkRetries, gatewayStageRetries, alreadyUsedRetries
+                    )
+                    if (wsBudget.used >= keyEffectiveMax) throw e
+                    wsBudget.used++
                     send(AIStreamChunk.KeySwitched(switched.newIndex, switched.total))
                     responsesSocket?.close()
-                    val replacement = openResponsesSocket(adapter, triedKeys).also { responsesSocket = it }
+                    val replacement = openResponsesSocket(adapter, triedKeys, wsBudget).also { responsesSocket = it; responsesSocketKey = responsesWebSocketUrl() + "|" + model + "|" + currentKeyId() }
                     previousResponseId = null
                     submittedMessages = emptyList()
                     state = state.copy(
@@ -572,6 +600,11 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
                     continue
                 }
                 if (e.code == "previous_response_not_found" && state.previousResponseId != null && !contentReceived) {
+                    val resendEffectiveMax = effectiveMaxRetries(
+                        e, maxNetworkRetries, gatewayStageRetries, alreadyUsedRetries
+                    )
+                    if (wsBudget.used >= resendEffectiveMax) throw e
+                    wsBudget.used++
                     previousResponseId = null
                     submittedMessages = emptyList()
                     val fullRequest = state.request.toMutableMap().apply {
@@ -611,10 +644,16 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
         AILogger.logResponse(logSessionId, "OpenAI WebSocket", response, seq)
         send(AIStreamChunk.Final(response))
     } catch (e: CancellationException) {
+        responsesSocket?.cancel()
+        responsesSocket = null
+        responsesSocketKey = null
+        previousResponseId = null
+        submittedMessages = emptyList()
         throw e
     } catch (e: Exception) {
         responsesSocket?.cancel()
         responsesSocket = null
+        responsesSocketKey = null
         previousResponseId = null
         submittedMessages = emptyList()
         val enriched = e.enrichWithHttpErrorBody()

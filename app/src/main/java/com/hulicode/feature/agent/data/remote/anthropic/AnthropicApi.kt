@@ -5,6 +5,7 @@ import okhttp3.ResponseBody
 import retrofit2.http.Body
 import retrofit2.http.Header
 import retrofit2.http.HeaderMap
+import retrofit2.http.Headers
 import retrofit2.http.POST
 import retrofit2.http.Streaming
 import retrofit2.http.Tag
@@ -14,7 +15,7 @@ interface AnthropicApi {
     @POST
     suspend fun createMessage(
         @Url url: String,
-        @Header("x-api-key") apiKey: String,
+        @Header("x-api-key") apiKey: String?,
         @Header("anthropic-version") version: String = "2023-06-01",
         @HeaderMap extraHeaders: Map<String, String> = emptyMap(),
         @Body request: AnthropicMessageRequest
@@ -22,10 +23,11 @@ interface AnthropicApi {
 
     /** 流式（SSE）补全：返回原始响应体，由调用方逐行解析 event-stream。请求需带 stream=true。 */
     @Streaming
+    @Headers("Accept: text/event-stream")
     @POST
     fun streamMessage(
         @Url url: String,
-        @Header("x-api-key") apiKey: String,
+        @Header("x-api-key") apiKey: String?,
         @Header("anthropic-version") version: String = "2023-06-01",
         @HeaderMap extraHeaders: Map<String, String> = emptyMap(),
         @Body request: AnthropicMessageRequest,

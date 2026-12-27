@@ -33,10 +33,19 @@ fun Throwable.isKeySwitchFailure(statusCodes: Set<Int> = DEFAULT_KEY_SWITCH_STAT
         current = current.cause
         depth++
     }
-    val text = message?.lowercase() ?: return false
+    // 文案兜底沿 cause 链找：enrich 包装后顶层 message 可能只有状态码描述。
+    val texts = mutableListOf<String>()
+    var cursor: Throwable? = this
+    var hops = 0
+    while (cursor != null && hops < MAX_CAUSE_DEPTH) {
+        cursor.message?.lowercase()?.let { texts.add(it) }
+        cursor = cursor.cause
+        hops++
+    }
+    if (texts.isEmpty()) return false
     // HTTP 状态码的文本兜底同样受 [statusCodes] 约束，否则自定义码表无法真正收窄触发范围
-    if (statusCodes.any { text.contains("http $it") }) return true
-    return KEY_FAILURE_MESSAGES.any { text.contains(it) }
+    if (statusCodes.any { code -> texts.any { it.contains("http $code") } }) return true
+    return KEY_FAILURE_MESSAGES.any { needle -> texts.any { it.contains(needle) } }
 }
 
 private const val MAX_CAUSE_DEPTH = 5
@@ -82,5 +91,14 @@ private val KEY_FAILURE_MESSAGES = listOf(
     "permission_error",
     "permission_denied",
     "resource_exhausted",
-    "billing_error"
+    "billing_error",
+    "rate limit",
+    "rate_limit",
+    "too many requests",
+    "api key not valid",
+    "api_key_invalid",
+    "invalid x-api-key",
+    "credit balance",
+    "insufficient funds",
+    "quota"
 )

@@ -44,6 +44,9 @@ class ManageMcpTool @Inject constructor(
         const val MAX_MAP_ENTRIES = 64
         const val MAX_KEY_CHARS = 128
         const val MAX_DETAILS_CHARS = 8192
+        const val MAX_URL_CHARS = 2048
+        const val MAX_NAME_CHARS = 128
+        const val MAX_VALUE_CHARS = 4096
 
         /**
          * 审批展示转义：双引号包裹，控制字符 / bidi 覆盖 / 零宽 / 行分隔符
@@ -183,6 +186,90 @@ class ManageMcpTool @Inject constructor(
             requiresInAppConfirmation = action != "list"
         )
     }
+
+    override suspend fun buildPermissionRequestAsync(
+        callId: String,
+        args: Map<String, JsonElement>,
+        argsPreview: String
+    ): PendingToolPermission {
+        val base = buildPermissionRequest(callId, args, argsPreview)
+        val action = resolveAction(args)
+        if (action == "list" || action == "remove") return base
+        // 同名覆盖且端点未变时旧 env/headers/OAuth 会被保留：审批详情必须
+        // 明示将保留的键名，否则用户看不到继承的凭据面。
+        val retained = runCatching {
+            val scope = resolveScope(args)
+            val current = if (scope == McpScope.PROJECT) {
+                mcpConfigRepository.getProjectServers()
+            } else {
+                mcpConfigRepository.getGlobalServers()
+            }
+            proposedServers(action, args).flatMap { proposed ->
+                val existing = current.firstOrNull { it.name == proposed.name }
+                    ?: return@flatMap emptyList<String>()
+                if (endpointIdentity(existing) != endpointIdentity(proposed)) {
+                    return@flatMap listOf(
+                        "overwrite: endpoint changed, old env/headers/auth will NOT be inherited"
+                    )
+                }
+                buildList {
+                    if (proposed.env.isEmpty() && existing.env.isNotEmpty()) {
+                        add(
+                            "retained env keys (from existing entry): " +
+                                existing.env.keys.joinToString(", ") { quoteForApproval(it) }
+                        )
+                    }
+                    if (proposed.headers.isEmpty() && existing.headers.isNotEmpty()) {
+                        add(
+                            "retained header keys (from existing entry): " +
+                                existing.headers.keys.joinToString(", ") { quoteForApproval(it) }
+                        )
+                    }
+                    if (existing.auth != null) add("retained auth: oauth (from existing entry)")
+                }
+            }
+        }.getOrDefault(emptyList())
+        if (retained.isEmpty()) return base
+        val details = (base.detailsArgs.getOrNull(3).orEmpty() + "\n" + retained.joinToString("\n"))
+            .let { if (it.length > MAX_DETAILS_CHARS) it.take(MAX_DETAILS_CHARS) else it }
+        return base.copy(
+            detailsArgs = base.detailsArgs.toMutableList().also {
+                while (it.size < 4) it.add("-")
+                it[3] = details
+            }
+        )
+    }
+
+    /** 本次调用拟写入的 server 配置（审批展示与保留键提示共用同一解析）。 */
+    private fun proposedServers(action: String, args: Map<String, JsonElement>): List<McpServerConfig> =
+        when (action) {
+            "add_stdio", "add_http" -> {
+                val command = args["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val commandArgs = args["args"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                    ?: emptyList()
+                val url = args["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val remoteUrl = url.takeIf { isHttpUrl(it) } ?: extractRemoteUrl(command, commandArgs)
+                listOf(
+                    McpServerConfig(
+                        name = args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        url = remoteUrl,
+                        type = inferTransport(args, commandArgs),
+                        headers = parseStringMap(args["headers"]),
+                        command = command.takeIf { remoteUrl == null },
+                        args = if (remoteUrl == null) commandArgs else emptyList(),
+                        env = parseStringMap(args["env"]),
+                        enabled = false
+                    )
+                )
+            }
+            "import" -> runCatching {
+                McpImportParser.parseText(
+                    args["config"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                    defaultName = args["server_name"]?.jsonPrimitive?.contentOrNull
+                ).filter { McpServerConfig.isValidName(it.name) }
+            }.getOrDefault(emptyList())
+            else -> emptyList()
+        }
 
     override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
         val requested = args["action"]?.jsonPrimitive?.contentOrNull
@@ -354,6 +441,14 @@ class ManageMcpTool @Inject constructor(
 
     /** 写入前上限校验：与审批详情展示口径一致，超限不落盘。 */
     private fun validateServerLimits(server: McpServerConfig): String? = when {
+        server.name.length > MAX_NAME_CHARS -> "server_name 超过上限 $MAX_NAME_CHARS 字符，拒绝添加"
+        (server.url?.length ?: 0) > MAX_URL_CHARS -> "url 超过上限 $MAX_URL_CHARS 字符，拒绝添加"
+        (server.env.values + server.headers.values).any { it.length > MAX_VALUE_CHARS } ->
+            "env/headers 值超过上限 $MAX_VALUE_CHARS 字符，拒绝添加"
+        // 详情总长预算与展示截断同口径：审批看不到的尾部参数不许执行，
+        // 超限整体拒绝，而不是截断展示后照常写入（尾部盲批）。
+        approvalVisibleChars(server) > MAX_DETAILS_CHARS ->
+            "参数总长超过审批展示上限 $MAX_DETAILS_CHARS 字符，拒绝添加；请拆分或缩短 args/env"
         server.args.size > MAX_ARGS -> "args 超过上限 $MAX_ARGS 个，拒绝添加"
         server.args.any { it.length > MAX_ARG_CHARS } -> "单个 arg 超过上限 $MAX_ARG_CHARS 字符，拒绝添加"
         (server.command?.length ?: 0) > MAX_COMMAND_CHARS -> "command 超过上限 $MAX_COMMAND_CHARS 字符，拒绝添加"
@@ -364,13 +459,43 @@ class ManageMcpTool @Inject constructor(
         else -> null
     }
 
-    /** 端点身份：HTTP 用 scheme://host:port，stdio 用 command 原文。 */
+    /**
+     * 端点身份：stdio 含 command 与全部 args 哈希（npx pkg-a 与 npx pkg-b
+     * 是不同包，旧 env 不得继承）；HTTP 含 scheme/host/port 与 path 及
+     * query 哈希（同 host 不同 path 的多租户网关互不继承 headers/OAuth）。
+     */
     private fun endpointIdentity(server: McpServerConfig): String {
-        if (server.isStdio) return "stdio:${server.command.orEmpty().trim()}"
+        if (server.isStdio) {
+            val argsHash = sha256Hex(server.args.joinToString("\u0000"))
+            return "stdio:${server.command.orEmpty().trim()}#$argsHash"
+        }
         val uri = runCatching { java.net.URI(server.url.orEmpty().trim()) }.getOrNull()
             ?: return "http:${server.url.orEmpty().trim().lowercase()}"
         val port = if (uri.port > 0) uri.port else if (uri.scheme == "https") 443 else 80
-        return "http:${uri.scheme?.lowercase()}://${uri.host?.lowercase()}:$port"
+        val path = uri.rawPath.orEmpty().trimEnd('/').ifEmpty { "/" }
+        val queryHash = sha256Hex(uri.rawQuery.orEmpty())
+        return "http:${uri.scheme?.lowercase()}://${uri.host?.lowercase()}:$port$path#$queryHash"
+    }
+
+    private fun sha256Hex(value: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    /** 审批详情可见字符量估算（与 serverLines 展示字段同口径，含转义膨胀余量）。 */
+    private fun approvalVisibleChars(server: McpServerConfig): Int {
+        // 转义膨胀按最坏算：控制/bidi 字符展示为 6 字符的 unicode 转义。
+        fun escaped(value: String): Int = value.sumOf { ch ->
+            if (ch.isISOControl() || ch in '\u202A'..'\u202E' ||
+                ch in '\u2066'..'\u2069' || ch in '\u200B'..'\u200F'
+            ) 6 else 1
+        }
+        var total = escaped(server.name) + escaped(server.command.orEmpty()) +
+            escaped(server.url.orEmpty()) + 256
+        total += server.args.sumOf { escaped(it) + 3 }
+        total += server.env.keys.sumOf { escaped(it) + 3 }
+        total += server.headers.keys.sumOf { escaped(it) + 3 }
+        return total
     }
 
     private suspend fun addServer(scope: McpScope, scopeLabel: String, name: String, server: McpServerConfig) {
@@ -441,36 +566,12 @@ class ManageMcpTool @Inject constructor(
             }
         }
         val lines = when (action) {
-            "add_stdio", "add_http" -> {
-                val command = args["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val commandArgs = args["args"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }
-                    ?: emptyList()
-                val url = args["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val remoteUrl = url.takeIf { isHttpUrl(it) } ?: extractRemoteUrl(command, commandArgs)
-                serverLines(
-                    McpServerConfig(
-                        name = args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        url = remoteUrl,
-                        type = inferTransport(args, commandArgs),
-                        headers = parseStringMap(args["headers"]),
-                        command = command.takeIf { remoteUrl == null },
-                        args = if (remoteUrl == null) commandArgs else emptyList(),
-                        env = parseStringMap(args["env"]),
-                        enabled = false
-                    )
-                )
-            }
-            "import" -> {
-                val parsed = runCatching {
-                    McpImportParser.parseText(
-                        args["config"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
-                        defaultName = args["server_name"]?.jsonPrimitive?.contentOrNull
-                    ).filter { McpServerConfig.isValidName(it.name) }
-                }.getOrDefault(emptyList())
-                if (parsed.isEmpty()) {
+            "add_stdio", "add_http", "import" -> {
+                val proposed = proposedServers(action, args)
+                if (proposed.isEmpty()) {
                     listOf("config: (unparseable, import will fail)")
                 } else {
-                    parsed.flatMap { serverLines(it) }
+                    proposed.flatMap { serverLines(it) }
                 }
             }
             "remove" -> listOf(
@@ -480,7 +581,7 @@ class ManageMcpTool @Inject constructor(
         }
         val joined = lines.joinToString("\n").ifBlank { "-" }
         return if (joined.length > MAX_DETAILS_CHARS) {
-            joined.take(MAX_DETAILS_CHARS) + "\n…(details truncated, execution limits still apply)"
+            joined.take(MAX_DETAILS_CHARS) + "\n…(details over limit, execution will be rejected)"
         } else {
             joined
         }

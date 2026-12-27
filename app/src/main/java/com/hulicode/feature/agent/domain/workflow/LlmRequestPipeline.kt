@@ -345,6 +345,40 @@ class LlmRequestPipeline @Inject constructor(
             )
         }
 
+        // 首发前预压缩：901k 量级首发即撞网关首字节窗口，等 504 后再压
+        // 已经白等一轮网关超时。预测仍处极端区（见 preSlimLevel 3 级）时
+        // 先强制压缩到约四成再发；压缩结果落库，后续轮次不再重复撞。
+        if (GatewayTimeoutRecovery.preSlimLevel(predictedInput, inputBudget) >= 3) {
+            val preRecovery = runCompactor.recoverFromOverflow(
+                compactedMessages,
+                context,
+                compactionProvider,
+                provider,
+                effectiveSystemPrompt,
+                tools,
+                predictedInput,
+                roomSessionId,
+                sendEvent,
+                contextLimitHint = (predictedInput * 0.45).toInt()
+                    .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
+            )
+            if (preRecovery.compacted) {
+                compactedMessages = preRecovery.messages
+                currentState = currentState.copy(messages = preRecovery.messages)
+                currentBaselineUsage = 0
+                currentBaselineEstimate = 0
+                requestEstimate = withContext(Dispatchers.Default) {
+                    ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
+                }
+                FileLogger.w(
+                    TAG,
+                    "大上下文首发前预压缩: predictedInput=$predictedInput -> estimate=$requestEstimate, " +
+                        "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                )
+                predictedInput = requestEstimate
+            }
+        }
+
         val requestId = UUID.randomUUID().toString()
         pluginHookDispatcher.dispatchRequestStarted(
             sessionId = hook.sessionId,
@@ -417,9 +451,28 @@ class LlmRequestPipeline @Inject constructor(
             var retriesConsumed = 0
             var retryPrefixText = ""
             var attemptContext = context
-            var attemptMessages = messagesToSend
+            // 首发前预瘦身：大体量先裁旧工具输出（2 级再激进裁剪 + 降思考），
+            // 不等第一次 504。只改本次喂模型副本，不落库、不改会话历史。
+            val preSlim = GatewayTimeoutRecovery.preSlimLevel(predictedInput, inputBudget)
+            var attemptMessages = when {
+                preSlim >= 2 -> GatewayTimeoutRecovery.aggressiveTrim(messagesToSend).first
+                preSlim == 1 -> GatewayTimeoutRecovery.trimOldToolOutputs(messagesToSend).first
+                else -> messagesToSend
+            }
             var attemptPrompt = effectiveSystemPrompt
-            var attemptEffort = effectiveReasoningEffort
+            var attemptEffort = if (preSlim >= 2) {
+                GatewayTimeoutRecovery.lowerEffort(effectiveReasoningEffort, steps = 2, forceLowWhenUnknown = true)
+            } else {
+                effectiveReasoningEffort
+            }
+            if (preSlim > 0) {
+                FileLogger.w(
+                    TAG,
+                    "大上下文首发前预瘦身(level=$preSlim): predictedInput=$predictedInput, " +
+                        "inputBudget=$inputBudget, effort=$attemptEffort, model=${provider.model}, " +
+                        "sessionId=${hook.sessionId}, runId=${hook.runId}"
+                )
+            }
             // 确认循环后自动重试本轮：不清空会话历史与工具结果（attemptMessages 始终以
             // messagesToSend 为底），只截断复读、保留已生成有效内容并追加防循环指令续跑。
             while (true) {
@@ -429,13 +482,17 @@ class LlmRequestPipeline @Inject constructor(
                 frequencyPenalty = attemptContext.loopGuard.frequencyPenalty ?: basePenalty.frequencyPenalty,
                 presencePenalty = attemptContext.loopGuard.presencePenalty ?: basePenalty.presencePenalty
             )
-            provider.clampOutputTokensForInput(predictedInput, contextWindow, outputLimit)
+            val attemptPredicted = ContextTokenEstimator.estimate(attemptPrompt, attemptMessages, tools)
+            provider.clampOutputTokensForInput(attemptPredicted, contextWindow, outputLimit)
             // 大上下文且瘦身级别未用完时给重试层阶段预算：原样试满后抛回这里瘦身；
+            // 体量越大原样重发越少（300k+ 为 0，第一次 504 就换更小的包）。
             // 瘦身用完（或小上下文）不设阶段预算，按用户总次数的剩余次数继续重试。
             provider.gatewayStageRetries = if (
-                GatewayTimeoutRecovery.shouldRecover(predictedInput, gatewayRecoveriesUsed)
+                GatewayTimeoutRecovery.shouldRecover(attemptPredicted, gatewayRecoveriesUsed)
             ) {
-                GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE
+                GatewayTimeoutRecovery.identicalStageRetries(
+                    attemptPredicted, GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE
+                )
             } else {
                 null
             }
@@ -613,7 +670,7 @@ class LlmRequestPipeline @Inject constructor(
                 )
             } catch (gatewayError: Exception) {
                 // 大上下文网关错误（502/504）：本阶段原样重发预算用满后逐级瘦身再发——
-                // 先裁旧工具输出+降思考档，仍失败再强制压缩上下文+再降一档；两级用完后
+                // 裁旧工具输出 -> 激进裁剪 -> 强制压缩，每级降思考档；三级用完后
                 // 以瘦身后的请求继续用用户总次数的剩余次数重试（见上方阶段预算设置）。
                 // 已吐字不重发（防重复内容/计费）；小上下文不瘦身、由重试层按用户次数
                 // 原样重试；用户总次数已用完（或填 0）时不再瘦身重发。
@@ -625,43 +682,69 @@ class LlmRequestPipeline @Inject constructor(
                     throw gatewayError
                 }
                 gatewayRecoveriesUsed++
-                attemptEffort = GatewayTimeoutRecovery.lowerEffort(attemptEffort)
-                if (gatewayRecoveriesUsed == 1) {
-                    val (trimmed, trimmedChars) =
-                        GatewayTimeoutRecovery.trimOldToolOutputs(attemptMessages)
-                    attemptMessages = trimmed
-                    FileLogger.w(
-                        TAG,
-                        "大上下文网关瘦身重试(1/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
-                            "predictedInput=$predictedInput, trimmedToolChars=$trimmedChars, " +
-                            "effort=$attemptEffort, model=${provider.model}, " +
-                            "sessionId=${hook.sessionId}, runId=${hook.runId}"
-                    )
-                } else {
-                    val recovery = runCompactor.recoverFromOverflow(
-                        attemptMessages,
-                        context,
-                        compactionProvider,
-                        provider,
-                        attemptPrompt,
-                        tools,
-                        predictedInput,
-                        roomSessionId,
-                        sendEvent,
-                        contextLimitHint = (predictedInput * 0.55).toInt()
-                            .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS),
-                        // 临时恢复不落库、不改会话状态：这次网关故障不该永久压缩历史，
-                        // 只有本次重发的 attemptMessages 用瘦身结果。
-                        transient = true
-                    )
-                    if (!recovery.compacted) throw gatewayError
-                    attemptMessages = recovery.messages
-                    FileLogger.w(
-                        TAG,
-                        "大上下文网关压缩重试(2/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
-                            "predictedInput=$predictedInput, effort=$attemptEffort, " +
-                            "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
-                    )
+                when (gatewayRecoveriesUsed) {
+                    1 -> {
+                        attemptEffort = GatewayTimeoutRecovery.lowerEffort(attemptEffort)
+                        val (trimmed, trimmedChars) = GatewayTimeoutRecovery.trimOldToolOutputs(
+                            attemptMessages, keepRecent = 3, maxChars = 1_000
+                        )
+                        attemptMessages = trimmed
+                        FileLogger.w(
+                            TAG,
+                            "大上下文网关瘦身重试(1/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
+                                "predictedInput=$predictedInput, trimmedChars=$trimmedChars, " +
+                                "effort=$attemptEffort, model=${provider.model}, " +
+                                "sessionId=${hook.sessionId}, runId=${hook.runId}"
+                        )
+                    }
+                    2 -> {
+                        // 第二级直接压到 low（含未知档位）：网关窗口里思考时长
+                        // 与输入体量叠加，先保请求能过。
+                        attemptEffort = GatewayTimeoutRecovery.lowerEffort(
+                            attemptEffort, steps = 99, forceLowWhenUnknown = true
+                        )
+                        val (trimmed, trimmedChars) =
+                            GatewayTimeoutRecovery.aggressiveTrim(attemptMessages)
+                        attemptMessages = trimmed
+                        FileLogger.w(
+                            TAG,
+                            "大上下文网关激进瘦身重试(2/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
+                                "predictedInput=$predictedInput, trimmedChars=$trimmedChars, " +
+                                "effort=$attemptEffort, model=${provider.model}, " +
+                                "sessionId=${hook.sessionId}, runId=${hook.runId}"
+                        )
+                    }
+                    else -> {
+                        attemptEffort = GatewayTimeoutRecovery.lowerEffort(
+                            attemptEffort, steps = 99, forceLowWhenUnknown = true
+                        )
+                        val recovery = runCompactor.recoverFromOverflow(
+                            attemptMessages,
+                            context,
+                            compactionProvider,
+                            provider,
+                            attemptPrompt,
+                            tools,
+                            predictedInput,
+                            roomSessionId,
+                            sendEvent,
+                            // 压到约三成半：前两级瘦身仍 504 说明网关窗口远小于
+                            // 当前体量，温和压缩只会再撞一次。
+                            contextLimitHint = (predictedInput * 0.35).toInt()
+                                .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS),
+                            // 临时恢复不落库、不改会话状态：这次网关故障不该永久压缩历史，
+                            // 只有本次重发的 attemptMessages 用瘦身结果。
+                            transient = true
+                        )
+                        if (!recovery.compacted) throw gatewayError
+                        attemptMessages = recovery.messages
+                        FileLogger.w(
+                            TAG,
+                            "大上下文网关压缩重试(3/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
+                                "predictedInput=$predictedInput, effort=$attemptEffort, " +
+                                "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                        )
+                    }
                 }
                 // 瘦身重发本身也是一次重试，计入用户总次数并通知 UI 续数展示
                 // （第 retriesConsumed/userMaxRetries 次），不另开一份次数。

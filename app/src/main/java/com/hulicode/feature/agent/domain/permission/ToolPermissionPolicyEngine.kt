@@ -507,15 +507,44 @@ class ToolPermissionPolicyEngine @Inject constructor(
         if (!writeCapable) return false
         val pathKeys = listOf(
             "path", "paths", "file_path", "filePath", "output_path", "outputPath",
-            "file", "files", "destination", "dest", "target", "target_path"
+            "file", "files", "destination", "dest", "target", "target_path",
+            "filename", "file_name", "filepath", "uri", "url", "source", "src",
+            "input_path", "inputPath", "directory", "dir", "folder", "location"
         )
-        val candidates = pathKeys.flatMap { collectStrings(args[it]) }
-            .map { it.trim() }.filter { it.isNotEmpty() && it.length <= 512 }
-        return candidates.any { candidate ->
-            SYSTEM_WRITE_TARGET.containsMatchIn(candidate) ||
+        val keyed = pathKeys.flatMap { collectStrings(args[it]) }
+        // MCP/插件工具的参数名不可控：路径状字符串（无空白、含分隔符）全扫，
+        // 与 protectedPermissionFileWrite 同口径，防 filename/uri 等清单外键名漏检。
+        val external = if (toolName.startsWith("mcp__") || toolName.startsWith("plugin__")) {
+            args.values.flatMap { collectStrings(it) }
+                .filter { it.none { c -> c.isWhitespace() } && (it.contains('/') || it.contains('\\')) }
+        } else {
+            emptyList()
+        }
+        val candidates = (keyed + external).map { it.trim() }.filter { it.isNotEmpty() }
+        return candidates.any { raw ->
+            // 先折叠 /./ 与重复斜杠再判定：长填充路径此前被 512 字符过滤
+            // 直接丢弃，~/.ssh/././…/authorized_keys 可绕过敏感写判定。
+            // 折叠后仍超长的路径状参数按敏感处理（fail-closed），不丢弃。
+            val candidate = collapseDotSegments(raw)
+            candidate.length > 4096 ||
+                SYSTEM_WRITE_TARGET.containsMatchIn(candidate) ||
                 BuiltInSafeCommands.isOutsideOrSensitiveArg(candidate) ||
                 rulesRepo.canonicalOutsideOrSensitive(candidate)
         }
+    }
+
+    /** 折叠路径中的 . 段与重复斜杠（保留前导 ~/ 与绝对路径语义），供敏感判定。 */
+    private fun collapseDotSegments(raw: String): String {
+        val trimmed = raw.trim().trim('"', '\'')
+        if (!trimmed.contains('/')) return trimmed
+        val prefix = when {
+            trimmed.startsWith("~/") -> "~/"
+            trimmed.startsWith("/") -> "/"
+            else -> ""
+        }
+        val body = trimmed.removePrefix(prefix)
+        val parts = body.split('/').filter { it.isNotEmpty() && it != "." }
+        return prefix + parts.joinToString("/")
     }
 
     /**
@@ -1014,8 +1043,10 @@ class ToolPermissionPolicyEngine @Inject constructor(
             else -> if (!writeCapable) {
                 emptyList()
             } else {
+                // 不设长度上限：长填充路径（.hulicode/././…/permissions.json）
+                // 此前被 512 过滤丢弃而绕过；归一化判定本身会折叠 . 段。
                 args.values.flatMap { collectStrings(it) }
-                    .filter { it.length in 1..512 && it.none { c -> c.isWhitespace() } }
+                    .filter { it.isNotEmpty() && it.none { c -> c.isWhitespace() } }
             }
         }
         val raw = candidates.firstOrNull {

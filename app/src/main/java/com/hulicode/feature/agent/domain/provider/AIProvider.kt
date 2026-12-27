@@ -101,7 +101,11 @@ data class AIResponse(
             "BLOCKLIST",
             "SPII",
             "failed",
-            "budget_exceeded"
+            "budget_exceeded",
+            // OpenAI 内容过滤与 Gemini 的图片安全/复述拦截：正文残缺，不能当正常完成。
+            "content_filter",
+            "IMAGE_SAFETY",
+            "RECITATION"
         )
     }
 }

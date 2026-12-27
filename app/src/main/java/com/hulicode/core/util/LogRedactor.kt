@@ -50,6 +50,14 @@ object LogRedactor {
         // 裸高熵令牌（无键名无前缀）：大小写+数字混合的长串。git SHA 等
         // 纯小写 hex 不命中，普通标识符长度不足不命中。
         Regex("(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-]))(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])"),
+        // 引号包裹的带空格密码：password="my pass phrase"
+        Regex("(?i)((?:password|passwd|passphrase|secret|token)\\s*[:=]\\s*\")[^\"]+(\")"),
+        Regex("(?i)((?:password|passwd|passphrase|secret|token)\\s*[:=]\\s*')[^']+(')"),
+        // 通用 webhook 路径令牌：https://host/webhook/<token>、/hooks/<token>
+        Regex("(?i)(https?://[^\\s\"'/]+/(?:webhook|webhooks|hooks)/)[A-Za-z0-9._~+/=-]{8,}"),
+        // 纯小写 hex 不掩码：与 git SHA 不可区分，误伤日志可读性（已知残留）。
+        // 裸令牌放宽到 24+ 大小写数字混合
+        Regex("(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]{24,}(?![A-Za-z0-9_-]))(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{24,}(?![A-Za-z0-9_-])"),
         Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----")
     )
 

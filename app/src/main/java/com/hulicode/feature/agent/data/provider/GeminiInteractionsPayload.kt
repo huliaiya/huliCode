@@ -59,7 +59,7 @@ internal fun buildInteractionsInput(messages: List<AgentMessage>): List<Any> {
             )
 
             is AgentMessage.AssistantMessage -> {
-                val paired = message.toolCalls.mapNotNull { call ->
+                val paired = message.toolCalls.distinctBy { it.id }.mapNotNull { call ->
                     val resultIndex = (i + 1 until messages.size).firstOrNull { j ->
                         !consumed[j] && (messages[j] as? AgentMessage.ToolResultMessage)?.id == call.id
                     } ?: return@mapNotNull null
@@ -253,11 +253,14 @@ private val ECHOED_STEP_TYPES = setOf(InteractionStep.USER_INPUT, InteractionSte
 private fun textContent(text: String): Map<String, Any> =
     mapOf("type" to InteractionContent.TEXT, "text" to text)
 
-private fun AgentImage.toImageContent(): Map<String, Any> = mapOf(
-    "type" to InteractionContent.IMAGE,
-    "mime_type" to mimeType,
-    "data" to base64Data
-)
+private fun AgentImage.toImageContent(): Map<String, Any> {
+    val image = normalizedForRequest()
+    return mapOf(
+        "type" to InteractionContent.IMAGE,
+        "mime_type" to image.mimeType,
+        "data" to image.base64Data
+    )
+}
 
 private fun JsonObject.stepType(): String? =
     get("type")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString

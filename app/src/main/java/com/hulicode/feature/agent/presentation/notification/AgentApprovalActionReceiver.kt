@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.presentation.notification
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -42,6 +43,16 @@ class AgentApprovalActionReceiver : BroadcastReceiver() {
         val kind = intent.getStringExtra(EXTRA_KIND)?.let { value -> ApprovalKind.entries.find { it.name == value } } ?: return
         val choice = intent.getStringExtra(EXTRA_CHOICE) ?: return
         val requestId = intent.getStringExtra(EXTRA_REQUEST_ID) ?: return
+        // 锁屏下不许批准/作答（与凭证通知同口径）：持机者未解锁点通知按钮
+        // 不得放行工具执行；拒绝/调整放行。被拦时不撤通知，解锁后仍可处理。
+        val deviceLocked =
+            context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true
+        val isAllowChoice = when (kind) {
+            ApprovalKind.PERMISSION -> choice == PermissionChoice.ONCE.name
+            ApprovalKind.PLAN -> choice == PlanApprovalChoice.APPROVE.name
+            ApprovalKind.QUESTION -> true
+        }
+        if (deviceLocked && isAllowChoice) return
         // 先校验选择合法，再撤通知，避免无效广播把待审批通知误撤。
         val resolve: () -> Unit = when (kind) {
             ApprovalKind.PERMISSION -> {

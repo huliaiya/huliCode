@@ -61,9 +61,10 @@ internal data class InteractionsUsage(
 internal fun parseInteractionsUsage(usage: JsonObject?): InteractionsUsage {
     if (usage == null) return InteractionsUsage()
     return InteractionsUsage(
-        inputTokens = usage.int("total_input_tokens"),
-        outputTokens = usage.int("total_output_tokens") + usage.int("total_thought_tokens"),
-        cachedInputTokens = usage.int("total_cached_tokens")
+        inputTokens = usage.int("total_input_tokens").takeIf { it > 0 } ?: usage.int("input_tokens"),
+        outputTokens = (usage.int("total_output_tokens").takeIf { it > 0 } ?: usage.int("output_tokens")) +
+            usage.int("total_thought_tokens"),
+        cachedInputTokens = usage.int("total_cached_tokens").takeIf { it > 0 } ?: usage.int("cached_tokens")
     )
 }
 
@@ -130,7 +131,7 @@ internal fun parseInteractionSteps(steps: JsonArray?): InteractionsOutput {
     return InteractionsOutput(
         text = text.toString(),
         reasoning = reasoning.toString(),
-        toolCalls = toolCalls,
+        toolCalls = sanitizeToolCalls(toolCalls),
         images = images,
         stepsSnapshotJson = snapshot
     )
@@ -331,6 +332,15 @@ internal class GeminiInteractionsStreamAccumulator {
                         }
 
                     InteractionDelta.ARGUMENTS, InteractionDelta.ARGUMENTS_LEGACY -> {
+                        val argsObject = delta.obj("arguments")
+                        if (argsObject != null) {
+                            val complete = argsObject.toString()
+                            budget.addGrowth(acc.countedArgsLength, complete.length)
+                            acc.countedArgsLength = maxOf(acc.countedArgsLength, complete.length)
+                            acc.argsComplete = complete
+                            receivedContent = true
+                            return null
+                        }
                         val args = delta.str("arguments") ?: delta.str("partial_arguments").orEmpty()
                         if (args.isNotEmpty()) receivedContent = true
                         acc.argsDelta.append(args)
@@ -582,7 +592,7 @@ private fun JsonObject.toAgentImage(): AgentImage? {
 }
 
 private fun JsonObject.int(name: String): Int =
-    get(name)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt ?: 0
+    get(name).primitiveIntOrNull() ?: 0
 
 // 下面两个取代 Gson 自带的 getAsJsonArray / getAsJsonObject：它们直接强转，遇到 null
 // （如 thought step 缺失的 `summary`）会抛 ClassCastException。

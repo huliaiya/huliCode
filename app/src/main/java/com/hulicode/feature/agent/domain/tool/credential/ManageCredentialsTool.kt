@@ -34,7 +34,7 @@ class ManageCredentialsTool @Inject constructor(
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG, ToolCapability.USER_INTERACTION)
 
     override fun effectiveCapabilities(args: Map<String, JsonElement>): Set<ToolCapability> =
-        when (args["action"]?.jsonPrimitive?.contentOrNull) {
+        when (normalizeAction(args)) {
             "list" -> setOf(ToolCapability.READ_AGENT_CONFIG)
             else -> capabilities
         }
@@ -63,8 +63,11 @@ class ManageCredentialsTool @Inject constructor(
         args: Map<String, JsonElement>,
         argsPreview: String
     ): PendingToolPermission {
-        val action = args["action"]?.jsonPrimitive?.contentOrNull ?: "list"
-        val credName = args["name"]?.jsonPrimitive?.contentOrNull ?: args["credential_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val action = normalizeAction(args).ifBlank { "list" }
+        val credName = sanitizeForApproval(
+            args["name"]?.jsonPrimitive?.contentOrNull
+                ?: args["credential_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        )
         val summaryRes = when (action) {
             "add" -> com.hulicode.R.string.tool_confirm_credentials_summary_add
             "request_add" -> com.hulicode.R.string.tool_confirm_credentials_summary_request_add
@@ -72,8 +75,11 @@ class ManageCredentialsTool @Inject constructor(
             "revoke" -> com.hulicode.R.string.tool_confirm_credentials_summary_revoke
             else -> com.hulicode.R.string.tool_confirm_credentials_summary_list
         }
-        // argsPreview 已在管线层对 secret 脱敏；此处再构造一份不含明文的预览兜底。
-        val maskedPreview = JsonObject(args.filterKeys { it != "secret" } + ("secret" to JsonPrimitive("••••"))).toString()
+        // 预览只保留 action 与清洗后的名称：note/reason/server 等字段若被
+        // 模型塞入 secret 原文，原样透传会进审批预览与日志。
+        val maskedPreview = JsonObject(
+            mapOf("action" to JsonPrimitive(action), "name" to JsonPrimitive(credName))
+        ).toString()
         return PendingToolPermission(
             id = callId,
             toolName = name,
@@ -95,7 +101,7 @@ class ManageCredentialsTool @Inject constructor(
 
     private suspend fun executeInternal(args: Map<String, JsonElement>, sessionId: String): ToolResult {
         fun str(key: String) = args[key]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val action = str("action").ifBlank { return ToolResult.Error("缺少必需参数：action") }
+        val action = str("action").lowercase().ifBlank { return ToolResult.Error("缺少必需参数：action") }
         return try {
             when (action) {
                 "list" -> {
@@ -150,5 +156,18 @@ class ManageCredentialsTool @Inject constructor(
 
     private companion object {
         const val TAG = "ManageCredentialsTool"
+
+        // action 单一规范化口径：审批/能力判定与执行一致，防 " add" 以 list 摘要骗批。
+        fun normalizeAction(args: Map<String, JsonElement>): String =
+            args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+
+        /** 审批文案清洗：去控制/bidi/零宽字符并限长，防换行伪造字段。 */
+        fun sanitizeForApproval(value: String): String = value
+            .filterNot {
+                it.isISOControl() || it in '\u202A'..'\u202E' || it in '\u2066'..'\u2069' ||
+                    it in '\u200B'..'\u200F' || it == '\uFEFF' || it == '\u2028' || it == '\u2029'
+            }
+            .trim()
+            .take(64)
     }
 }

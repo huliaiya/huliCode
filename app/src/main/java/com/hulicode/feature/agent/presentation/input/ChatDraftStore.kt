@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.presentation.input
 
 import android.content.Context
+import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.feature.agent.domain.model.AgentAttachment
 import com.hulicode.feature.agent.presentation.component.PendingUploadAttachment
 import com.hulicode.feature.agent.presentation.component.toAgentAttachments
@@ -29,11 +30,31 @@ class ChatDraftStore @Inject constructor(
     @param:ApplicationContext private val context: Context
 ) {
     private val draftPrefs = context.getSharedPreferences("agent_input_drafts", Context.MODE_PRIVATE)
+
+    // 草稿可能含用户粘贴的密钥：落盘一律 Keystore 加密，旧明文读入后
+    // 立即回写密文迁移；加密失败时只留内存不落明文。
+    private fun encryptForPrefs(plain: String): String? =
+        runCatching { KeystoreCipher.encryptStringStrict(plain) }.getOrNull()
+
     private val _inputDrafts = MutableStateFlow<Map<String, String>>(
         draftPrefs.all.mapNotNull { (k, v) ->
-            (v as? String)?.takeIf { it.isNotEmpty() }?.let { k to it }
+            (v as? String)?.takeIf { it.isNotEmpty() }
+                ?.let { k to KeystoreCipher.decryptString(it) }
+                ?.takeIf { it.second.isNotEmpty() }
         }.toMap()
     )
+
+    init {
+        val editor = draftPrefs.edit()
+        var migrated = false
+        draftPrefs.all.forEach { (k, v) ->
+            val raw = v as? String ?: return@forEach
+            if (raw.isNotEmpty() && !KeystoreCipher.isEncryptedString(raw)) {
+                encryptForPrefs(raw)?.let { editor.putString(k, it); migrated = true }
+            }
+        }
+        if (migrated) editor.apply()
+    }
     val inputDrafts: StateFlow<Map<String, String>> = _inputDrafts.asStateFlow()
 
     private val attachmentDraftPrefs = context.getSharedPreferences("agent_input_attachment_drafts", Context.MODE_PRIVATE)
@@ -44,7 +65,9 @@ class ChatDraftStore @Inject constructor(
     /** 从磁盘恢复上次进程留下的附件草稿；应在后台调度器上调用一次。 */
     suspend fun restoreAttachmentDrafts() = withContext(Dispatchers.IO) {
         val restored = attachmentDraftPrefs.all.mapNotNull { (k, v) ->
-            val raw = (v as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val raw = (v as? String)?.takeIf { it.isNotBlank() }
+                ?.let { KeystoreCipher.decryptString(it) }
+                ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val list = runCatching {
                 attachmentDraftJson.decodeFromString<List<AgentAttachment>>(raw)
             }.getOrNull()?.map { it.toPendingAttachment() }
@@ -72,7 +95,8 @@ class ChatDraftStore @Inject constructor(
             editor.remove(sessionId)
         } else {
             _inputDrafts.value = _inputDrafts.value + (sessionId to text)
-            editor.putString(sessionId, text)
+            encryptForPrefs(text)?.let { editor.putString(sessionId, it) }
+                ?: editor.remove(sessionId)
         }
         editor.apply()
     }
@@ -97,7 +121,9 @@ class ChatDraftStore @Inject constructor(
             editor.remove(sessionId)
         } else {
             _attachmentDrafts.value = _attachmentDrafts.value + (sessionId to attachments)
-            editor.putString(sessionId, attachmentDraftJson.encodeToString(attachments.toAgentAttachments()))
+            encryptForPrefs(attachmentDraftJson.encodeToString(attachments.toAgentAttachments()))
+                ?.let { editor.putString(sessionId, it) }
+                ?: editor.remove(sessionId)
         }
         editor.apply()
     }
