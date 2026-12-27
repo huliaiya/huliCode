@@ -123,7 +123,10 @@ class TerminalViewModel @Inject constructor(
         data class Error(val message: String) : PrepareState
     }
 
-    private val _prepareState = MutableStateFlow<PrepareState>(PrepareState.Loading)
+    // 已有用户标签时直接 Ready：会话由管理器常驻持有，回到终端页不应先闪一帧「准备容器环境」。
+    private val _prepareState = MutableStateFlow<PrepareState>(
+        if (hasVisibleUserTab()) PrepareState.Ready else PrepareState.Loading
+    )
     val prepareState: StateFlow<PrepareState> = _prepareState.asStateFlow()
 
     /** 正在新建标签：SSH 模式下建立 shell channel 需等服务器响应，UI 据此显示等待动画并拦截重复点击。 */
@@ -164,6 +167,15 @@ class TerminalViewModel @Inject constructor(
             pluginMirrorOwner?.matches(backend) == true
         if (!supported || ref == null) return emptyList()
         return tabsFlowFor(backend).value.filter { it.workspaceRef == ref }
+    }
+
+    /** 当前工作区是否已有可直接展示的用户标签（插件标签不算，仍需走镜像同步）。 */
+    private fun hasVisibleUserTab(): Boolean {
+        val backend = currentBackend()
+        if (backend.id != ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID &&
+            backend.id != ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID
+        ) return false
+        return visibleTabs(backend, currentWorkspaceRef()).any { it.ownerPluginId == null }
     }
 
     private fun activeIdFor(backend: ExecutionBackend, ref: WorkspaceRef?): String? {
@@ -323,6 +335,11 @@ class TerminalViewModel @Inject constructor(
         val workspace = currentWorkspace()
         if (workspace == null || workspace.instanceId != backend.instanceId) {
             _prepareState.value = PrepareState.Loading
+            return
+        }
+        // 已有用户标签直接展示，不再切回 Loading 闪「准备容器环境」；ensureInitialTab 本也不会新建。
+        if (hasVisibleUserTab()) {
+            _prepareState.value = PrepareState.Ready
             return
         }
         val owner = activePluginOwner()

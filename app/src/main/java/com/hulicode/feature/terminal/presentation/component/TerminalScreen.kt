@@ -107,6 +107,12 @@ internal const val TERMINAL_COMPACT_HEIGHT_THRESHOLD_DP = 320f
 internal fun shouldCollapseTerminalChrome(screenHeightDp: Int, imeHeightDp: Float): Boolean =
     imeHeightDp > 0f && screenHeightDp - imeHeightDp < TERMINAL_COMPACT_HEIGHT_THRESHOLD_DP
 
+/** Loading 提示延迟显示：环境已就绪时打开终端通常几百毫秒内完成，先空白等待避免提示闪现。 */
+internal const val TERMINAL_LOADING_DELAY_MS = 400L
+
+internal fun shouldShowTerminalLoading(elapsedMs: Long): Boolean =
+    elapsedMs >= TERMINAL_LOADING_DELAY_MS
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TerminalScreen(
@@ -142,6 +148,17 @@ fun TerminalScreen(
         }
     }
     var showToolsSheet by remember { mutableStateOf(false) }
+    // Loading 超过延迟才显示提示，快速打开时不闪「准备容器环境」。
+    var showLoading by remember { mutableStateOf(false) }
+    val isLoading = prepareState is TerminalViewModel.PrepareState.Loading
+    LaunchedEffect(isLoading) {
+        if (isLoading) {
+            delay(TERMINAL_LOADING_DELAY_MS)
+            showLoading = true
+        } else {
+            showLoading = false
+        }
+    }
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val bgArgb = MaterialTheme.colorScheme.background.toArgb()
@@ -195,14 +212,18 @@ fun TerminalScreen(
                 .padding(bottom = rememberImeBottomInset())
         ) {
             when (val state = prepareState) {
-                is TerminalViewModel.PrepareState.Loading -> StatusView(
-                    loading = true,
-                    message = if (viewModel.isBuiltinRemoteSsh) {
-                        stringResource(R.string.terminal_connecting_remote)
-                    } else {
-                        containerInitMessage(context, containerInit)
-                    }
-                )
+                is TerminalViewModel.PrepareState.Loading -> if (showLoading) {
+                    StatusView(
+                        loading = true,
+                        message = if (viewModel.isBuiltinRemoteSsh) {
+                            stringResource(R.string.terminal_connecting_remote)
+                        } else {
+                            containerInitMessage(context, containerInit)
+                        }
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize())
+                }
 
                 is TerminalViewModel.PrepareState.Error -> StatusView(
                     loading = false,
@@ -564,8 +585,9 @@ private fun containerInitMessage(context: Context, state: ContainerInitState): S
         context.getString(R.string.terminal_installing_packages, state.line ?: "")
     is ContainerInitState.Failed ->
         context.getString(R.string.terminal_preparing_env_failed, state.reason)
+    // Idle/Ready 说明没有在解压/装包（多半环境早已就绪），只提示正在打开，不再误报首次解压。
     ContainerInitState.Idle, ContainerInitState.Ready ->
-        context.getString(R.string.terminal_preparing_env_first_run)
+        context.getString(R.string.terminal_opening)
 }
 
 /** Termius 风格的现代化极客辅助按键栏。 */

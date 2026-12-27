@@ -23,6 +23,13 @@ class TerminalChromeLayoutTest {
     }
 
     @Test
+    fun loadingHint_delayedToAvoidFlash() {
+        assertFalse(shouldShowTerminalLoading(0L))
+        assertFalse(shouldShowTerminalLoading(TERMINAL_LOADING_DELAY_MS - 1))
+        assertTrue(shouldShowTerminalLoading(TERMINAL_LOADING_DELAY_MS))
+    }
+
+    @Test
     fun threshold_isExclusive() {
         // 600 - 280 = 320，恰好等于阈值不收起；再高 1dp 就收起。
         assertFalse(shouldCollapseTerminalChrome(screenHeightDp = 600, imeHeightDp = 280f))
