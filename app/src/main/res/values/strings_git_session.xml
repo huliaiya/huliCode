@@ -123,7 +123,7 @@
     <string name="git_bind_failed_not_repo">绑定失败：%1$s 不是有效的 Git 工作树，未绑定</string>
     <string name="credential_oauth_title">%1$s 一键授权</string>
     <string name="credential_oauth_subtitle">在浏览器完成授权后自动保存凭据</string>
-    <string name="credential_oauth_setup_gitlab">尚未配置你自己的 GitLab OAuth 应用。先到 GitLab 注册应用（名称随意，Redirect URI 填 urn:ietf:wg:oauth:2.0:oob，勾选 api、read_user、read_repository、write_repository），把 Application ID 填到下面。GitLab 设备码授权不需要 client_secret。</string>
+    <string name="credential_oauth_setup_gitlab">已内置自有 GitLab OAuth 应用 hulicode 的 Application ID 为默认值（授权页显示的应用应为 hulicode，可改成你自己的）。GitLab 设备码授权不需要 client_secret。如改用自己的应用，到 GitLab 注册（Redirect URI 填 urn:ietf:wg:oauth:2.0:oob，勾选 api、read_user、read_repository、write_repository），把 Application ID 填到下面。</string>
     <string name="credential_oauth_setup_gitee">尚未配置你自己的 Gitee OAuth 应用。先到 Gitee 注册应用，勾选 projects、pull_requests、user_info 权限，回调地址原样填下方地址，再把 Client ID 与 Client Secret 填到下面（只加密保存在本机）。</string>
     <string name="credential_oauth_redirect_uri">回调地址：%1$s</string>
     <string name="credential_oauth_copy_redirect">复制回调地址</string>

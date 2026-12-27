@@ -9,14 +9,14 @@ import java.util.Base64
 /**
  * GitLab / Gitee 一键授权的纯逻辑：平台 OAuth 配置默认值、授权 URL 拼接、回调解析与 PKCE 工具。
  *
- * Gitee 内置自有 OAuth 应用 hulicode 的 client_id 作为默认值（公开标识，用户仍可在设置改成自己的）；
- * GitLab 默认留空，需用户注册自己的应用后填入。绝不把 client_secret 写进代码：GitLab 走设备码流
+ * GitLab / Gitee 内置自有 OAuth 应用 hulicode 的 client_id 作为默认值（公开标识，用户仍可在设置改成自己的）。
+ * 绝不把 client_secret 写进代码：GitLab 走设备码流
  * （无 secret）；Gitee 官方只支持授权码且换 token 必须带 client_secret，secret 只由用户在本机填写并加密保存。
  */
 object GitOAuth {
 
     /** 内置默认 client_id（留空 = 未配置，界面引导用户注册自己的应用后填入；已填的为自有应用，用户可改）。 */
-    const val DEFAULT_GITLAB_CLIENT_ID = ""
+    const val DEFAULT_GITLAB_CLIENT_ID = "42703f956f715756eb13731b39f04a409c4f72cb5512ec042f928e68b1709111"
     const val DEFAULT_GITEE_CLIENT_ID = "2cc0f688fa57ef3538c0f5633feaf7b0654f2af0f3d3c68f0df74891004ee20f"
 
     const val GITLAB_HOST = "gitlab.com"

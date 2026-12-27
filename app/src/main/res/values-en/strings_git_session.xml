@@ -123,7 +123,7 @@
     <string name="git_bind_failed_not_repo">Binding failed: %1$s is not a valid Git work tree; not bound</string>
     <string name="credential_oauth_title">%1$s one-tap authorization</string>
     <string name="credential_oauth_subtitle">Authorize in the browser and the credential is saved automatically</string>
-    <string name="credential_oauth_setup_gitlab">Your own GitLab OAuth application is not configured yet. Register one on GitLab (any name, Redirect URI urn:ietf:wg:oauth:2.0:oob, scopes api, read_user, read_repository, write_repository), then enter its Application ID below. GitLab device authorization needs no client secret.</string>
+    <string name="credential_oauth_setup_gitlab">The built-in hulicode GitLab OAuth application ID is used by default (the authorization page should show hulicode; you can switch to your own). GitLab device authorization needs no client secret. To use your own application, register one on GitLab (Redirect URI urn:ietf:wg:oauth:2.0:oob, scopes api, read_user, read_repository, write_repository) and enter its Application ID below.</string>
     <string name="credential_oauth_setup_gitee">Your own Gitee OAuth application is not configured yet. Register one on Gitee with projects, pull_requests and user_info, set the callback URL exactly as shown below, then enter its Client ID and Client Secret (encrypted on this device only).</string>
     <string name="credential_oauth_redirect_uri">Callback URL: %1$s</string>
     <string name="credential_oauth_copy_redirect">Copy callback URL</string>

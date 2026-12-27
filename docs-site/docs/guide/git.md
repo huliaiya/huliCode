@@ -40,7 +40,7 @@ AI 在会话里通过工具克隆仓库或在目录里执行 `git init` 后，Hu
 
 GitLab / Gitee 一键授权：
 
-- **GitLab**：需要先注册你自己的 OAuth 应用。到 GitLab 偏好设置 → Applications 注册应用，Redirect URI 填 `urn:ietf:wg:oauth:2.0:oob`，勾选 `api`、`read_user`、`read_repository`、`write_repository`。在 HuliCode 点 GitLab「一键授权」，把 Application ID 填进去保存，再按设备码在浏览器授权即可（不需要 client_secret）。令牌过期后点凭据的重新验证会自动刷新。
+- **GitLab**：已内置自有 OAuth 应用 hulicode 的 Application ID 为默认值（授权页显示的应用应为 hulicode，可在设置改成你自己的应用）。在 HuliCode 点 GitLab「一键授权」，按设备码在浏览器授权即可（不需要 client_secret）。令牌过期后点凭据的重新验证会自动刷新。如改用自己的 GitLab 应用，到 GitLab 偏好设置 → Applications 注册应用，Redirect URI 填 `urn:ietf:wg:oauth:2.0:oob`，勾选 `api`、`read_user`、`read_repository`、`write_repository`，再把 Application ID 填入。
 - **Gitee**：已内置自有 OAuth 应用 hulicode 的 Client ID 为默认值（授权页显示的应用应为 hulicode，可在设置改成你自己的应用）。在 HuliCode 点 Gitee「一键授权」，只需填 Client Secret（只加密保存在本机，不进代码），保存后在浏览器授权，会自动回到应用保存凭据；没自动回来时把浏览器地址栏的完整回调地址粘贴回应用也能完成。如改用自己的 Gitee 应用，到 Gitee 设置 → 第三方应用注册，勾选 `projects`、`pull_requests`、`user_info`，回调地址原样填 `http://127.0.0.1:53682/oauth/gitee/callback`，再把 Client ID 与 Client Secret 填入。
 
 - **通用凭证**：聊天页右上角「⋮」菜单新增「凭证」入口，进去只显示凭证页（不显示署名）；从 Git 页钥匙图标进入的「凭据与署名」保持署名/凭证双标签。凭证页上方是通用凭证区，可手动添加服务器登录、API 密钥等：名称、服务器地址、用户名（可选）、密码/密钥、备注与类型。通用凭证加密保存在本机，列表只显示掩码；备份时勾选「包含凭证」并设置口令才会随加密备份带走，不勾选不进备份，绝不明文进备份。AI 需要新凭证时先提问问清用途、服务器地址、是否需要用户名与类型，问完再弹窗并预填已知项、让你只填密钥（AI 看不到明文），使用前会弹窗请你批准，批准后密钥注入容器环境变量供命令引用；之后你手动修改或重命名凭证，注入会自动刷新到最新值，无需重新添加，命令重新 `source` 环境文件即可；用完 AI 可撤销注入。
