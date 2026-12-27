@@ -12,7 +12,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.invokeOnCancellation
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -176,9 +175,13 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             // 取消时关掉监听与当前连接：阻塞 accept/read 不响应协程取消，
             // 不关 socket 会让固定端口被占满整个超时（5 分钟），重启授权必失败。
             val currentSocket = java.util.concurrent.atomic.AtomicReference<java.net.Socket?>()
-            val cancelHandler = currentCoroutineContext()[Job]?.invokeOnCancellation {
-                runCatching { currentSocket.get()?.close() }
-                runCatching { server.close() }
+            // invokeOnCancellation/DisposableHandle.dispose 为 internal API，改用公开的
+            // invokeOnCompletion：仅取消时关 socket；正常完成时 server 已关，重复关无害。
+            currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) {
+                    runCatching { currentSocket.get()?.close() }
+                    runCatching { server.close() }
+                }
             }
             try {
                 server.use {
@@ -224,7 +227,6 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
                     throw IllegalStateException("callback_timeout")
                 }
             } finally {
-                cancelHandler?.dispose()
                 runCatching { server.close() }
             }
         }

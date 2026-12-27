@@ -13,9 +13,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 
+private val BACKEND_CAPABILITY_KEYS = setOf(
     "filesystem", "command", "terminal", "fileWatch", "portForward",
     "isRemoteEnvironment", "workspaceDiscovery", "projectConfigLocation"
 )
+private val BACKEND_HANDLER_KEYS = setOf(
     "fs", "exec", "execStream", "execHealth", "terminal",
     "workspaceList", "workspaceCreate", "workspaceDelete", "workspaceSelect"
 )

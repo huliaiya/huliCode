@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 
+private val SESSION_HANDLER_KEYS = setOf(
     "refresh", "readMessages", "createSession", "deleteSession", "renameSession", "pinSession",
     "watchMessages", "readAttachment"
 )

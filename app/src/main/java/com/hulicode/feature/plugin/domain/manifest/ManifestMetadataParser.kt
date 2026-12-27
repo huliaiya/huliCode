@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 
+private val MANIFEST_KEYS = setOf(
     // 仅给编辑器（JSON Schema）用，宿主不解析其内容。
     "\$schema",
     "manifestVersion", "id", "name", "version", "publisher", "repository",
