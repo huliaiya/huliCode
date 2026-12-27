@@ -104,7 +104,8 @@ internal fun WorkbenchPaneContent(
                 val credentialViewModel: CredentialViewModel = hiltViewModel()
                 CredentialScreen(
                     viewModel = credentialViewModel,
-                    onNavigateBack = onClose
+                    onNavigateBack = onClose,
+                    credentialsOnly = true
                 )
             }
             WorkbenchPaneKind.BROWSER -> {

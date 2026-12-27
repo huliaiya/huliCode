@@ -75,13 +75,16 @@ import compose.icons.feathericons.User
 
 /**
  * 凭据与署名独立页：底部悬浮 tab 切换「署名」与「凭据」两个标签页。
+ * [credentialsOnly] 为 true 时（聊天页三点菜单「凭证」入口）只显示凭证页，
+ * 不显示署名页与底部 tab；Git 页等其他入口保持双标签原样。
  * 顶栏「+」新增凭据，编辑/新增态用 [CredentialEditorSheet] 弹出。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CredentialScreen(
     viewModel: CredentialViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    credentialsOnly: Boolean = false
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -103,7 +106,7 @@ fun CredentialScreen(
     // 两个标签页的滚动状态提升到页面层，聚合出「是否正在滚动」用于底部 tab 栏滚动弱化。
     val identityScrollState = rememberScrollState()
     val credentialListState = rememberLazyListState()
-    val pagerState = rememberPagerState(initialPage = 0) { 2 }
+    val pagerState = rememberPagerState(initialPage = 0) { credentialPageCount(credentialsOnly) }
     val tabsScrolling by remember {
         derivedStateOf {
             identityScrollState.isScrollInProgress || credentialListState.isScrollInProgress
@@ -122,7 +125,7 @@ fun CredentialScreen(
         containerColor = settingsPageBackground(),
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.git_credentials_and_identity)) },
+                title = { Text(stringResource(if (credentialsOnly) R.string.git_tab_credentials else R.string.git_credentials_and_identity)) },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = settingsPageBackground(),
                     titleContentColor = MaterialTheme.colorScheme.onBackground
@@ -146,8 +149,8 @@ fun CredentialScreen(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize()
             ) { tab ->
-                when (tab) {
-                    0 -> Column(
+                when {
+                    !credentialsOnly && tab == 0 -> Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(identityScrollState)
@@ -180,10 +183,10 @@ fun CredentialScreen(
                             }
                         }
                     }
-                    1 -> LazyColumn(
+                    else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         state = credentialListState,
-                        contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = 70.dp),
+                        contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = if (credentialsOnly) Spacing.lg else 70.dp),
                         verticalArrangement = Arrangement.spacedBy(Spacing.md)
                     ) {
                         item(key = "generic-header") {
@@ -255,7 +258,7 @@ fun CredentialScreen(
                 }
             }
 
-            FloatingTabBar(
+            if (!credentialsOnly) FloatingTabBar(
                 pagerState = pagerState,
                 items = listOf(
                     FloatingTabItem(FeatherIcons.User, stringResource(R.string.git_tab_identity)),
@@ -516,3 +519,6 @@ private fun GenericCredentialItem(
         }
     }
 }
+
+/** 凭证页页数：仅凭证模式只有凭证一页，双标签模式署名+凭证两页。 */
+internal fun credentialPageCount(credentialsOnly: Boolean): Int = if (credentialsOnly) 1 else 2

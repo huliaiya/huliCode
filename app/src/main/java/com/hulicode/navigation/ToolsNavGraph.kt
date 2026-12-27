@@ -53,4 +53,13 @@ internal fun NavGraphBuilder.toolsNavGraph(
             onNavigateBack = { navController.popBackStack() }
         )
     }
+    // 聊天页三点菜单「凭证」入口：只显示凭证页，不显示署名。
+    composable("credentialsOnly") {
+        val credentialViewModel: CredentialViewModel = hiltViewModel()
+        CredentialScreen(
+            viewModel = credentialViewModel,
+            onNavigateBack = { navController.popBackStack() },
+            credentialsOnly = true
+        )
+    }
 }

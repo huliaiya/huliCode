@@ -387,7 +387,7 @@ fun AppNavigation(
             val route = when (target) {
                 WorkbenchPaneKind.TERMINAL -> "terminal"
                 WorkbenchPaneKind.GIT -> "git"
-                WorkbenchPaneKind.CREDENTIALS -> "credentials"
+                WorkbenchPaneKind.CREDENTIALS -> "credentialsOnly"
                 WorkbenchPaneKind.BROWSER -> "browser"
                 else -> "chat"
             }
