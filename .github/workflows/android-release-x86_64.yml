@@ -4,13 +4,17 @@ name: Android Release (x86_64)
 #   preview : 构建 x86solo（x86_64）签名 APK，仅上传 Actions Artifact，不建 tag、不发 Release。
 #             version 留空时按“最新有效 tag 的下一版本 + -rc.<HEAD 提交数>”生成，只取决于最新
 #             tag 与本次提交，故同一提交的双架构 preview 版本一致（与各自 run_number 无关）。
+#             手填必须 X.Y.Z-rc.N、不得与已有 tag 同名且 SemVer 大于最新 tag，否则报错
+#             （自动生成同样过此守卫）。
 #   release : version 必须手填 X.Y.Z 或 X.Y.Z-rc.N（可带 v 前缀），留空或格式不对直接报错；
 #             构建成功后推送 tag 并发布 GitHub Release（只挂 arm64 与 x86_64 两个 APK）。
 # 双架构发版协议（与 android-release-arm64.yml 完全对称）：
 #   1. tag 幂等：远端 tag 已存在时校验指向本次提交，一致则继续补传本架构 APK，不一致报错；
 #      push 被拒时复查远端，若对方架构刚建了同提交 tag 则继续。
 #   2. Release 先建 draft：先到者建 draft 并传自己的 APK，后到者用 gh release upload
-#      --clobber 补传（不改标题/正文）；两 APK 都挂齐（state=uploaded 且大小>0）才发布，
+#      --clobber 补传（不改标题/正文）；已发布 Release 重跑禁止 --clobber 覆盖已有资产：
+#      先比对 sha256 digest，相同跳过、不同报错，缺资产才不带 --clobber 补传。上传后校验
+#      远端 digest 与本地 APK 一致（远端无 digest 时下载回算），不一致拒绝发布。两 APK 都挂齐（state=uploaded 且大小>0）才发布，
 #      任一架构失败/重跑补传即可，不会出现只挂一个 APK 的已发布 Release。
 #   3. changelog 的 PREV_TAG 排除目标 tag，按 SemVer 取小于目标版本的最大有效 tag
 #      （同核心稳定版 > rc 版，rc 按序号数值比）。
@@ -32,8 +36,8 @@ on:
           - release
       version:
         description: >-
-          版本号，格式 X.Y.Z 或 X.Y.Z-rc.N（可带 v 前缀，如 1.14.1、v1.14.1-rc.1）。
-          release 必须手填，留空报错；preview 留空自动生成（同一提交双架构同版本）
+          版本号。release 格式 X.Y.Z 或 X.Y.Z-rc.N；preview 手填必须 X.Y.Z-rc.N、不得与已有 tag 同名且 SemVer 大于最新 tag（可带 v 前缀，如 1.14.1、v1.14.1-rc.1）。
+          release 必须手填，留空报错；preview 留空自动生成（同一提交双架构同版本，同样过守卫）
         required: false
         default: ''
         type: string
@@ -108,6 +112,27 @@ jobs:
             echo "preview 留空，自动版本：$VERSION_NAME（最新 tag：${LATEST_TAG:-无}）"
           fi
           TAG="v$VERSION_NAME"
+          if [ "$BUILD_TYPE" = "preview" ]; then
+            # preview 版本守卫：必须是 rc 形态、不得与已有 tag 同名、SemVer 必须大于最新 tag，
+            # 否则 preview 包会与已发布版本混淆或倒退。手填与自动生成都校验。
+            if ! printf '%s' "$VERSION_NAME" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.(0|[1-9][0-9]*)$'; then
+              echo "::error::preview 版本必须为 X.Y.Z-rc.N（当前：$VERSION_NAME）；稳定版 X.Y.Z 请用 release。"
+              exit 1
+            fi
+            if printf '%s\n' "$REMOTE_TAGS" | grep -Fxq "$TAG"; then
+              echo "::error::preview 版本 $TAG 与已有 tag 同名，拒绝构建以免与已发布版本混淆，请换一个 version。"
+              exit 1
+            fi
+            if [ -n "$LATEST_TAG" ]; then
+              # 小于目标版本的最大 tag 等于最新 tag，当且仅当目标版本 SemVer 大于最新 tag。
+              BELOW_TAG="$(printf '%s\n' "$REMOTE_TAGS" | semver_pick "$TAG" | sed -n '2p')"
+              if [ "$BELOW_TAG" != "$LATEST_TAG" ]; then
+                echo "::error::preview 版本 $VERSION_NAME 必须按 SemVer 大于最新 tag $LATEST_TAG。"
+                exit 1
+              fi
+            fi
+            echo "preview 版本守卫通过：$VERSION_NAME（最新 tag：${LATEST_TAG:-无}）"
+          fi
           PREV_TAG="$(printf '%s\n' "$REMOTE_TAGS" | semver_pick "$TAG" | sed -n '2p')"
           remote_tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '/\^\{\}$/{p=$1} !/\^\{\}$/{d=$1} END{print(p!=""?p:d)}'; }
           if [ "$BUILD_TYPE" = "release" ]; then
@@ -299,8 +324,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # 先建 draft、双 APK 挂齐才发布（与 arm64 对称）：Release 不存在时以 draft 创建
-      # （正文为 changelog，并发创建失败则复查对方是否刚建好）；已存在时只用
-      # gh release upload --clobber 补传本架构 APK，不改标题/正文。上传后检查
+      # （正文为 changelog，并发创建失败则复查对方是否刚建好）；已存在时补传：
+      # draft 阶段用 gh release upload --clobber 补传本架构 APK，不改标题/正文；已发布
+      # Release 重跑禁止 --clobber 覆盖已有资产（digest 相同跳过、不同报错）。上传后校验
+      # 远端 digest 与本地 APK 一致（无 digest 时下载回算），不一致拒绝发布，再检查
       # arm64 与 x86_64 两 APK 是否挂齐，挂齐且仍是 draft 才发布（rc 保持 prerelease）。
       - name: Create draft release / upload APK / publish when complete
         if: inputs.build_type == 'release'
@@ -312,6 +339,27 @@ jobs:
         run: |
           set -euo pipefail
           APK="hulicode-$TAG-x86_64.apk"
+          LOCAL_DIGEST="sha256:$(sha256sum "dist/$APK" | awk '{print $1}')"
+          echo "本地 APK digest：$LOCAL_DIGEST"
+          # 按 tag 取 Release JSON（列表接口含 draft，tags 接口取不到 draft）。
+          fetch_release() {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s -c --arg tag "$TAG" '(add // []) | map(select(.tag_name == $tag)) | first // empty'
+          }
+          # 本架构资产的远端 sha256 digest；资产不存在输出空；远端无 digest 时下载回算。
+          asset_digest() {
+            local json digest exists dir
+            json="$(fetch_release)"
+            [ -n "$json" ] || return 0
+            digest="$(printf '%s' "$json" | jq -r --arg n "$APK" '([.assets[] | select(.name == $n) | .digest // empty][0] // "")')"
+            if [ -n "$digest" ]; then printf '%s' "$digest"; return 0; fi
+            exists="$(printf '%s' "$json" | jq -r --arg n "$APK" '[.assets[] | select(.name == $n)] | length')"
+            [ "$exists" -gt 0 ] || return 0
+            dir="$(mktemp -d)"
+            gh release download "$TAG" --pattern "$APK" --dir "$dir" --clobber >&2
+            digest="sha256:$(sha256sum "$dir/$APK" | awk '{print $1}')"
+            rm -rf "$dir"
+            printf '%s' "$digest"
+          }
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG 已存在，只补传 $APK，不覆盖标题/正文。"
           else
@@ -335,8 +383,48 @@ jobs:
               echo "Release $TAG 已由对方架构创建，转入补传，不覆盖标题/正文。"
             fi
           fi
-          gh release upload "$TAG" "dist/$APK" --clobber
-          echo "已上传 $APK。"
+          RELEASE_JSON="$(fetch_release)"
+          if [ -z "$RELEASE_JSON" ]; then
+            echo "::error::无法读取 Release $TAG 的状态，拒绝上传。"
+            exit 1
+          fi
+          if [ "$(printf '%s' "$RELEASE_JSON" | jq -r '.draft')" = "true" ]; then
+            gh release upload "$TAG" "dist/$APK" --clobber
+          else
+            # 已发布 Release 重跑：禁止 --clobber 覆盖已有资产。digest 相同跳过、
+            # 不同报错；仅缺资产时才不带 --clobber 补传。
+            EXISTING_DIGEST="$(asset_digest)"
+            if [ -n "$EXISTING_DIGEST" ]; then
+              if [ "$EXISTING_DIGEST" = "$LOCAL_DIGEST" ]; then
+                echo "已发布 Release $TAG 已有同名资产且 digest 一致，跳过上传：$APK"
+              else
+                echo "::error::已发布 Release $TAG 已有同名资产 $APK 但 digest 不同（远端 $EXISTING_DIGEST，本地 $LOCAL_DIGEST），拒绝 --clobber 覆盖；如需换包请发新版本。"
+                exit 1
+              fi
+            else
+              echo "已发布 Release $TAG 缺本架构 APK，补传（不带 --clobber）。"
+              gh release upload "$TAG" "dist/$APK"
+            fi
+          fi
+          # 上传后校验：远端 digest 必须与本地 APK 一致（无 digest 时 asset_digest
+          # 已下载回算），不一致或远端找不到资产则拒绝发布（不执行下面转正式）。
+          REMOTE_DIGEST=""
+          for attempt in 1 2 3 4 5; do
+            REMOTE_DIGEST="$(asset_digest)"
+            [ -n "$REMOTE_DIGEST" ] && break
+            echo "远端资产尚未可见，等待重试 ($attempt/5)..."
+            sleep 3
+          done
+          if [ -z "$REMOTE_DIGEST" ]; then
+            echo "::error::上传后远端找不到资产 $APK，拒绝发布 $TAG。"
+            exit 1
+          fi
+          if [ "$REMOTE_DIGEST" != "$LOCAL_DIGEST" ]; then
+            echo "::error::远端资产 $APK digest $REMOTE_DIGEST 与本地 $LOCAL_DIGEST 不一致，拒绝发布 $TAG。"
+            exit 1
+          fi
+          echo "远端 digest 校验通过：$APK $REMOTE_DIGEST"
+          echo "本架构 APK 已就绪：$APK。"
           JSON="$(gh release view "$TAG" --json assets,isDraft)"
           READY="$(printf '%s' "$JSON" | jq --arg a "hulicode-$TAG-arm64.apk" --arg b "hulicode-$TAG-x86_64.apk" '[.assets[] | select(.state == "uploaded" and .size > 0 and (.name == $a or .name == $b)) | .name] | unique | length')"
           IS_DRAFT="$(printf '%s' "$JSON" | jq -r '.isDraft')"
