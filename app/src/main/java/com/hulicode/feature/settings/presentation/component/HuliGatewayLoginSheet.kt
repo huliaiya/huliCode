@@ -166,6 +166,8 @@ internal fun HuliGatewayAccountContent(
     // 是否已刷新（刚登录立刻退出时 latestExisting 可能还是旧值/null）。
     var lastLoginConfig by remember { mutableStateOf<AIProviderConfig?>(null) }
     var bindingGitHub by remember { mutableStateOf(false) }
+    // GitHub 已授权、正在换公益站令牌（网络失败自动重试期间保持等待态）。
+    var exchangingGitHub by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var codeSent by remember { mutableStateOf(false) }
@@ -413,6 +415,28 @@ internal fun HuliGatewayAccountContent(
         }
     }
 
+    /**
+     * GitHub 已授权后换公益站令牌：网络瞬时失败保留授权结果自动重试，
+     * 不让用户重新填授权码。网关换令牌要回源 GitHub，单次可能较慢，
+     * 客户端内部已多线路重试，这里再隔几秒整轮重试几轮。
+     */
+    suspend fun <T> retryGitHubExchange(block: suspend () -> T): T {
+        val delays = longArrayOf(3_000L, 8_000L, 15_000L, 30_000L)
+        var attempt = 0
+        while (true) {
+            try {
+                return block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!HuliGatewayClient.isRetryableGitHubExchangeError(e) ||
+                    attempt >= delays.size
+                ) throw e
+                delay(delays[attempt++])
+            }
+        }
+    }
+
     fun startGitHubLogin(bindToCurrent: Boolean = false) {
         if (busy) return
         // 绑定必须有当前账号令牌：预览/确认都带它作 Bearer，缺失时不发起设备码。
@@ -457,11 +481,14 @@ internal fun HuliGatewayAccountContent(
                                 // 绑定第一步：只预览不落绑，不再复用普通 GitHub 登录
                                 // 按邮箱合并；邮箱冲突在预览里由用户选。
                                 val preview = try {
-                                    client.previewBindGithub(
-                                        currentToken = bindToken,
-                                        githubToken = result.accessToken,
-                                        currentAccount = bindAccount
-                                    )
+                                    exchangingGitHub = true
+                                    retryGitHubExchange {
+                                        client.previewBindGithub(
+                                            currentToken = bindToken,
+                                            githubToken = result.accessToken,
+                                            currentAccount = bindAccount
+                                        )
+                                    }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -477,7 +504,10 @@ internal fun HuliGatewayAccountContent(
                                 handleBindPreview(preview, bindToken)
                             } else {
                                 // 普通 GitHub 登录不自动合并，只登录 GitHub 对应账号。
-                                val session = client.githubLogin(result.accessToken)
+                                exchangingGitHub = true
+                                val session = retryGitHubExchange {
+                                    client.githubLogin(result.accessToken)
+                                }
                                 currentCoroutineContext().ensureActive()
                                 if (generation != pollGeneration) return@launch
                                 finishLogin(session)
@@ -514,6 +544,7 @@ internal fun HuliGatewayAccountContent(
                 if (generation == pollGeneration) {
                     busy = false
                     bindingGitHub = false
+                    exchangingGitHub = false
                 }
             }
         }
@@ -526,6 +557,7 @@ internal fun HuliGatewayAccountContent(
         device = null
         busy = false
         bindingGitHub = false
+        exchangingGitHub = false
     }
 
     fun sendEmailCode() {
@@ -1318,7 +1350,13 @@ internal fun HuliGatewayAccountContent(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                         Text(
-                            text = stringResource(R.string.huli_gateway_waiting_github),
+                            text = stringResource(
+                                if (exchangingGitHub) {
+                                    R.string.huli_gateway_github_exchanging
+                                } else {
+                                    R.string.huli_gateway_waiting_github
+                                }
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

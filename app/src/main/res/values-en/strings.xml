@@ -636,6 +636,7 @@
     <string name="huli_gateway_open_browser">Open browser to authorize</string>
     <string name="huli_gateway_code_copied">Code copied</string>
     <string name="huli_gateway_waiting_github">Waiting for GitHub authorization…</string>
+    <string name="huli_gateway_github_exchanging">GitHub authorized. Signing in to the public station; network hiccups retry automatically…</string>
     <string name="huli_gateway_logging_in">Signing in…</string>
     <string name="huli_gateway_checking_login">Checking sign-in status…</string>
     <string name="huli_gateway_github_bound">GitHub linked</string>

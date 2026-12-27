@@ -635,6 +635,7 @@
     <string name="huli_gateway_open_browser">打开浏览器授权</string>
     <string name="huli_gateway_code_copied">验证码已复制</string>
     <string name="huli_gateway_waiting_github">等待 GitHub 授权中…</string>
+    <string name="huli_gateway_github_exchanging">GitHub 授权成功，正在登录公益站，网络波动会自动重试…</string>
     <string name="huli_gateway_logging_in">登录中…</string>
     <string name="huli_gateway_checking_login">正在确认登录状态…</string>
     <string name="huli_gateway_github_bound">已绑定 GitHub</string>

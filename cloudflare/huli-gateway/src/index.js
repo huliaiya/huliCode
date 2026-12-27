@@ -1974,10 +1974,14 @@ async function handleGithubAuth(request, env, ctx) {
     GITHUB_TOKEN_LIMIT_PER_HOUR, HOUR_MS, rateError,
   );
 
-  const user = await fetchGithubUser(env, githubToken);
+  // 用户信息与已验证邮箱并行回源 GitHub：串行时两次慢请求叠加，
+  // 容易超过客户端读超时，表现为填完授权码等一会报网络不稳定。
+  const [user, verifiedInfo] = await Promise.all([
+    fetchGithubUser(env, githubToken),
+    fetchGithubVerifiedEmailInfo(env, githubToken),
+  ]);
   const githubId = Number(user.id);
   // 邮箱只取 verified 的；user.email（公开资料）一律不用。
-  const verifiedInfo = await fetchGithubVerifiedEmailInfo(env, githubToken);
   const displayName = sanitizeDisplayName(user.name) || sanitizeDisplayName(user.login) || "huli 用户";
   const avatarUrl = sanitizeAvatarUrl(user.avatar_url);
   const now = Date.now();
@@ -2204,7 +2208,10 @@ async function handleBindGithub(request, env, ctx) {
     GITHUB_TOKEN_LIMIT_PER_HOUR, HOUR_MS, rateError,
   );
 
-  const user = await fetchGithubUser(env, githubToken);
+  const [user, verifiedInfo] = await Promise.all([
+    fetchGithubUser(env, githubToken),
+    fetchGithubVerifiedEmailInfo(env, githubToken),
+  ]);
   const githubId = Number(user.id);
 
   if (primary.github_id && Number(primary.github_id) === githubId) {
@@ -2219,7 +2226,6 @@ async function handleBindGithub(request, env, ctx) {
     );
   }
 
-  const verifiedInfo = await fetchGithubVerifiedEmailInfo(env, githubToken);
   const other = await env.DB.prepare(
     "SELECT * FROM accounts WHERE github_id = ?",
   )

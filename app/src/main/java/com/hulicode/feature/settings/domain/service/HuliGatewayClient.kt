@@ -261,10 +261,14 @@ class HuliGatewayClient(
     @Volatile
     private var githubRouteIndex: Int = 0
 
+    /** 最近一次成功连通 GitHub 的线路：换公益站令牌时优先走同一条已验证线路。 */
+    @Volatile
+    private var lastSuccessfulGitHubRouteIndex: Int? = null
+
     /** 用 GitHub access token 换公益站账号令牌。 */
     suspend fun githubLogin(githubToken: String): HuliGatewaySession {
         val body = JsonObject().apply { addProperty("github_token", githubToken) }
-        return parseSession(postJson("auth/github", body))
+        return parseSession(postJson("auth/github", body, readTimeoutSeconds = 60))
     }
 
     /**
@@ -280,7 +284,7 @@ class HuliGatewayClient(
         val body = JsonObject().apply { addProperty("github_token", githubToken) }
         return parseBindPreview(
             HuliBindKind.GITHUB,
-            postJson("auth/bind/github", body, currentToken),
+            postJson("auth/bind/github", body, currentToken, readTimeoutSeconds = 60),
             currentAccount
         ).also { invalidateMeCache(currentToken, it.completedResult?.token) }
     }
@@ -497,10 +501,11 @@ class HuliGatewayClient(
         body: JsonObject,
         token: String? = null,
         idempotent: Boolean = false,
-        retryOnlyIfNotSent: Boolean = false
+        retryOnlyIfNotSent: Boolean = false,
+        readTimeoutSeconds: Long = 20
     ): String =
         withContext(Dispatchers.IO) {
-            executeGateway(idempotent, retryOnlyIfNotSent) { base ->
+            executeGateway(idempotent, retryOnlyIfNotSent, readTimeoutSeconds) { base ->
                 Request.Builder()
                     .url("$base/$path")
                     .header("Accept", "application/json")
@@ -513,7 +518,7 @@ class HuliGatewayClient(
 
     private suspend fun getJson(path: String, token: String): String =
         withContext(Dispatchers.IO) {
-            executeGateway(idempotent = true, retryOnlyIfNotSent = false) { base ->
+            executeGateway(idempotent = true, retryOnlyIfNotSent = false, readTimeoutSeconds = 20) { base ->
                 Request.Builder()
                     .url("$base/$path")
                     .header("Accept", "application/json")
@@ -539,12 +544,18 @@ class HuliGatewayClient(
     private suspend fun executeGateway(
         idempotent: Boolean,
         retryOnlyIfNotSent: Boolean,
+        readTimeoutSeconds: Long,
         build: (String) -> Request
     ): String {
         val bases = gatewayBaseUrls(gatewayUrl)
-        val routes = listOf(
+        val allRoutes = listOf(
             Route.CONFIGURED, Route.CONFIGURED_IPV4, Route.DIRECT_IPV4, Route.DIRECT
         )
+        // GitHub 授权刚走通的线路大概率也能到网关：优先它，避免先在
+        // 已知不通的代理/直连线路上逐个超时，等很久才报网络不稳定。
+        val preferred = lastSuccessfulGitHubRouteIndex
+        val routes = if (preferred == null) allRoutes else
+            List(allRoutes.size) { allRoutes[(preferred + it) % allRoutes.size] }
         val maxAttempts = if (idempotent) MAX_NETWORK_ATTEMPTS else MAX_LOGIN_ATTEMPTS
         var attempt = 0
         var lastError: Exception? = null
@@ -554,7 +565,7 @@ class HuliGatewayClient(
             val route = routes[(attempt / bases.size) % routes.size]
             attempt++
             try {
-                return executeCancellable(clientFor(route).newCall(build(base))) { resp ->
+                return executeCancellable(clientFor(route, readTimeoutSeconds).newCall(build(base))) { resp ->
                     val text = readBounded(resp)
                     if (!resp.isSuccessful) throw parseGatewayError(text, resp.code)
                     parseGatewayErrorOrNull(text, resp.code)?.let { throw it }
@@ -647,6 +658,7 @@ class HuliGatewayClient(
                     body
                 }
                 githubRouteIndex = routeIndex
+                lastSuccessfulGitHubRouteIndex = routeIndex
                 return text
             } catch (e: java.io.IOException) {
                 githubRouteIndex = (routeIndex + 1) % routes.size
@@ -817,7 +829,20 @@ class HuliGatewayClient(
             Route.entries.associateWith { buildClient(it) }
         }
 
-        private fun clientFor(route: Route): OkHttpClient = CLIENTS.getValue(route)
+        private fun clientFor(route: Route, readTimeoutSeconds: Long = 20): OkHttpClient {
+            val base = CLIENTS.getValue(route)
+            return if (readTimeoutSeconds == 20L) base else base.newBuilder()
+                .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
+                .build()
+        }
+
+        /** GitHub 授权成功后换公益站令牌失败是否值得保留授权结果自动重试。 */
+        internal fun isRetryableGitHubExchangeError(e: Exception): Boolean {
+            val gateway = e as? HuliGatewayException ?: return false
+            return gateway.code == NETWORK_ERROR_CODE ||
+                gateway.code == "github_unavailable" ||
+                gateway.httpStatus in setOf(502, 503, 504)
+        }
 
         /**
          * 规范化网关地址：去首尾空白与结尾斜杠，并剥掉结尾的 v1 段

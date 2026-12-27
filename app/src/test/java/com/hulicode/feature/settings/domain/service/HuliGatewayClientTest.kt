@@ -723,6 +723,28 @@ class HuliGatewayClientTest {
         assertEquals(4, HuliGatewayClient.GITHUB_DEVICE_CODE_MAX_ATTEMPTS)
     }
 
+    @Test
+    fun githubExchangeRetryableErrors() {
+        assertTrue(
+            HuliGatewayClient.isRetryableGitHubExchangeError(
+                HuliGatewayException(
+                    HuliGatewayClient.NETWORK_ERROR_CODE,
+                    code = HuliGatewayClient.NETWORK_ERROR_CODE
+                )
+            )
+        )
+        assertTrue(
+            HuliGatewayClient.isRetryableGitHubExchangeError(
+                HuliGatewayException("busy", code = "github_unavailable", httpStatus = 502)
+            )
+        )
+        assertFalse(
+            HuliGatewayClient.isRetryableGitHubExchangeError(
+                HuliGatewayException("invalid", code = "invalid_github_token", httpStatus = 401)
+            )
+        )
+    }
+
     private fun provider(id: String, baseUrl: String): AIProviderConfig = AIProviderConfig(
         id = id,
         name = "provider-$id",
