@@ -77,7 +77,7 @@ internal suspend fun BackupManagerImpl.importFromStream(
 ): Result<RestoreStats> {
     // alreadyDecrypted 是 prepareImport 的溯源标记：输入已是解密后的明文 tar，
     // 不得再按「明文带凭证」误拒；与口令同时给出属调用错误，直接拒绝防绕过。
-    require(!alreadyDecrypted || password.isNullOrEmpty()) {
+    require(!alreadyDecrypted || (password == null || password.isEmpty())) {
         "alreadyDecrypted 与口令不能同时提供"
     }
     val pw = password?.takeIf { it.isNotEmpty() }
@@ -605,7 +605,7 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
     onProgress: (Int) -> Unit = {},
     alreadyDecrypted: Boolean = false
 ): Result<ImportPreview> {
-    require(!alreadyDecrypted || password.isNullOrEmpty()) {
+    require(!alreadyDecrypted || (password == null || password.isEmpty())) {
         "alreadyDecrypted 与口令不能同时提供"
     }
     val pw = password?.takeIf { it.isNotEmpty() }

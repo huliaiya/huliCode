@@ -94,9 +94,9 @@ class RepositoryCredentialToolPort @Inject constructor(
         if (!requestManager.requestUse(credential, purpose)) return null
         // 审批期间凭据可能被修改：注入前重读最新值。
         val latest = repository.findById(credential.id) ?: credential
-        val all = repository.getAll().first()
-        val envVar = envManager.effectiveEnvVarName(latest, all)
-        envManager.inject(latest, all)
+        val latestAll = repository.getAll().first()
+        val envVar = envManager.effectiveEnvVarName(latest, latestAll)
+        envManager.inject(latest, latestAll)
         FileLogger.i(TAG, "凭据已批准注入 name=${credential.name} env=$envVar")
         return CredentialToolPort.UseResult(
             credentialId = latest.id,

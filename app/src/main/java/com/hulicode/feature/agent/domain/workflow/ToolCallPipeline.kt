@@ -20,6 +20,7 @@ import com.hulicode.feature.agent.domain.session.ChatObservationEvents
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.StreamingAgentTool
 import com.hulicode.feature.agent.domain.tool.ToolCall
+import com.hulicode.feature.agent.domain.tool.ToolCapability
 import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
 import com.hulicode.feature.agent.domain.tool.ToolRegistry
 import com.hulicode.feature.agent.domain.tool.ToolResult

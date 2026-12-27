@@ -154,7 +154,7 @@ class AgentLiveNotificationManager @Inject constructor(
         scope.launch { render() }
     }
 
-    private suspend fun render(force: Boolean = false) = renderMutex.withLock {
+    private suspend fun render(force: Boolean = false): Unit = renderMutex.withLock {
         // 锁内读最新状态：排队期间已 dismiss/切换开关时，旧渲染不会复活通知。
         val running = sessions.value
         val manager = NotificationManagerCompat.from(context)

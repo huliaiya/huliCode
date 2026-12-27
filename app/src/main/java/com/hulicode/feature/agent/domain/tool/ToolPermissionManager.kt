@@ -20,7 +20,7 @@ class ToolPermissionManager private constructor(
     constructor(
         observationEvents: ChatObservationEvents,
         @ApplicationContext appContext: Context
-    ) : this(observationEvents, appContext)
+    ) : this(observationEvents, appContext as Context?)
 
     /** 单测用：无 Context 时不解析 titleRes 等本地化资源。 */
     constructor(observationEvents: ChatObservationEvents) : this(observationEvents, null)

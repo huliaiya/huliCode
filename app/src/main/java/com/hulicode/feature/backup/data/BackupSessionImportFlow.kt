@@ -66,7 +66,7 @@ internal suspend fun BackupManagerImpl.previewSessionImportFromStream(
     onProgress: (Int) -> Unit = {},
     alreadyDecrypted: Boolean = false
 ): Result<SessionImportPreview> {
-    require(!alreadyDecrypted || password.isNullOrEmpty()) {
+    require(!alreadyDecrypted || (password == null || password.isEmpty())) {
         "alreadyDecrypted 与口令不能同时提供"
     }
     val pw = password?.takeIf { it.isNotEmpty() }
@@ -101,7 +101,7 @@ internal suspend fun BackupManagerImpl.importSessionsFromStream(
     onProgress: (Int) -> Unit = {},
     alreadyDecrypted: Boolean = false
 ): Result<SessionImportResult> {
-    require(!alreadyDecrypted || password.isNullOrEmpty()) {
+    require(!alreadyDecrypted || (password == null || password.isEmpty())) {
         "alreadyDecrypted 与口令不能同时提供"
     }
     val pw = password?.takeIf { it.isNotEmpty() }

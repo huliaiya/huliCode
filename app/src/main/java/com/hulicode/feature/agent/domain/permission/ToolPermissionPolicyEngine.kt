@@ -213,11 +213,11 @@ class ToolPermissionPolicyEngine @Inject constructor(
 
         /** 输出重定向直写系统配置目录或 SSH 授权键文件。 */
         val REDIRECT_TO_SYSTEM_CONFIG =
-            Regex(""">>?\s*['"]?(?:/etc(?:/|\s|$)|/boot/|/usr/(?:local/)?(?:bin|sbin|lib)/|~/\.ssh/|\$HOME/\.ssh/|/root/\.ssh/)""")
+            Regex(""">>?\s*['"]?(?:/etc(?:/|\s|$)|/boot/|/usr/(?:local/)?(?:bin|sbin|lib)/|~/\.ssh/|\${'$'}HOME/\.ssh/|/root/\.ssh/)""")
 
         /** 写系统配置/SSH/块设备的目标路径（tee/cp/mv/install/ln/dd 的目标参数判定）。 */
         val SYSTEM_WRITE_TARGET =
-            Regex("""^(?:/etc(?:/|$)|/boot/|/usr/(?:local/)?(?:bin|sbin|lib)/|~/\.ssh/|\$HOME/\.ssh/|/root/\.ssh/|/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\d|mmcblk\d|block/))""")
+            Regex("""^(?:/etc(?:/|$)|/boot/|/usr/(?:local/)?(?:bin|sbin|lib)/|~/\.ssh/|\${'$'}HOME/\.ssh/|/root/\.ssh/|/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\d|mmcblk\d|block/))""")
     }
 
     enum class Verdict { ALLOW, DENY, ASK }

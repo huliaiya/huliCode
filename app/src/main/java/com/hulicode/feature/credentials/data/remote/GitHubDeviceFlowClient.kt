@@ -1,6 +1,7 @@
 package com.hulicode.feature.credentials.data.remote
 
 import com.hulicode.core.net.AppProxy
+import com.hulicode.feature.credentials.domain.GITHUB_APP_SLUG
 import com.hulicode.feature.credentials.domain.GitHubDeviceCode
 import com.hulicode.feature.credentials.domain.GitHubDeviceFlowPort
 import com.hulicode.feature.credentials.domain.GitHubTokenPollResult
