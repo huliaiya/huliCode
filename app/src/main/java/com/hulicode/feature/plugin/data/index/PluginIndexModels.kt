@@ -39,7 +39,13 @@ data class PluginIndexPlugin(
     val license: String? = null,
     val tags: List<String> = emptyList(),
     val version: String? = null,
-    @SerialName("min_plugin_api_version") val minPluginApiVersion: String? = null
+    @SerialName("min_plugin_api_version") val minPluginApiVersion: String? = null,
+    /**
+     * 索引钉扎的插件包 SHA-256（64 位小写十六进制，可带 `sha256:` 前缀）。
+     * 非空时下载包摘要必须与它一致；为空时仍须与 GitHub Release 资产的
+     * `digest` 一致（见 PluginIndexClient.download），镜像改包会被拒绝。
+     */
+    val sha256: String? = null
 )
 
 /**

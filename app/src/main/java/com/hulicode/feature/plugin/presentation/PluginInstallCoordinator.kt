@@ -81,9 +81,12 @@ class PluginInstallCoordinator @Inject constructor(
             when (val result = manager.install(state.preview.token, state.origin)) {
                 is PluginInstallResult.Installed -> {
                     pluginRuntimeManager.closePlugin(result.pluginId)
-                    grants.revokeChatDisplayIfGranted(result.pluginId)
-                    if (installSourceChanged(state.preview, state.origin)) {
-                        grants.revokeHighRisk(result.pluginId)
+                    if (state.preview.installedVersion != null) {
+                        // 同 ID 替换换包：旧包的全部授权（Shizuku/悬浮窗/备份/聊天显示）
+                        // 不绑摘要、不得被新包继承，一律撤销，启用状态已由安装层置为停用。
+                        grants.revokeAll(result.pluginId)
+                    } else {
+                        grants.revokeChatDisplayIfGranted(result.pluginId)
                     }
                     pluginHookDispatcher.dispatchPluginInstalled(
                         result.pluginId,

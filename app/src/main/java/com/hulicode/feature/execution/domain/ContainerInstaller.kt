@@ -40,6 +40,21 @@ class ContainerInstaller @Inject constructor(
          * 提取前先整目录删除：文档按功能分类，版本间调整分类会改变文件路径，只覆盖不清理会让
          * 上个版本的同名旧文件残留在别的路径下，AI 可能读到过期内容。
          */
+        /** 绑定目录 filesDir/hulicode（容器内 /root/.hulicode）。 */
+        private fun boundDir(context: Context): File = File(context.filesDir, "hulicode")
+
+        /**
+         * 迁出绑定的条目真源目录（host-private 下）：首次先迁入旧绑定数据，
+         * 内置 prompts/skills/agents/bin/lib 一律提取到这里，绑定目录只留
+         * 启动容器时同步的镜像副本，容器改副本不污染真源。
+         */
+        private fun privateEntryDir(context: Context, name: String): File =
+            com.hulicode.core.security.HostPrivateDir.privateDir(boundDir(context), name)
+                .apply { mkdirs() }
+
+        private fun privateEntryFile(context: Context, name: String): File =
+            com.hulicode.core.security.HostPrivateDir.privateFile(boundDir(context), name)
+
         fun extractDocs(context: Context) {
             if (docsExtractedSession) return
             val destDir = File(File(context.filesDir, "hulicode"), "docs")
@@ -60,7 +75,7 @@ class ContainerInstaller @Inject constructor(
          * 故用户重写的片段不会被升级覆盖。参见 agent 侧的 SystemPromptProvider。
          */
         fun extractPrompts(context: Context) {
-            val destDir = File(File(context.filesDir, "hulicode"), "prompts")
+            val destDir = privateEntryDir(context, "prompts")
             destDir.mkdirs()
             runCatching {
                 extractAssetsRecursive(context, "prompts", destDir)
@@ -92,7 +107,7 @@ class ContainerInstaller @Inject constructor(
          * 若文件已存在则不覆盖，以保留用户的修改与删除后的重建选择。
          */
         fun extractAgents(context: Context) {
-            val destDir = File(File(context.filesDir, "hulicode"), "agents")
+            val destDir = privateEntryDir(context, "agents")
             destDir.mkdirs()
             runCatching {
                 val entries = context.assets.list("agents") ?: return@runCatching
@@ -115,7 +130,7 @@ class ContainerInstaller @Inject constructor(
          * 立即对 AI 可见；其他内置技能与用户自建技能仍遵守「已存在不覆盖」，保留用户修改。
          */
         fun extractSkills(context: Context) {
-            val destRoot = File(File(context.filesDir, "hulicode"), "skills")
+            val destRoot = privateEntryDir(context, "skills")
             runCatching {
                 val entries = context.assets.list("skills") ?: return@runCatching
                 for (entry in entries) {
@@ -168,7 +183,7 @@ class ContainerInstaller @Inject constructor(
          * git 仍能裸跑报认证失败，不致命）。
          */
         fun extractCredentialHelper(context: Context) {
-            val dest = File(File(context.filesDir, "hulicode"), "git-credential-hulicode")
+            val dest = privateEntryFile(context, "git-credential-hulicode")
             runCatching {
                 dest.parentFile?.mkdirs()
                 context.assets.open("hulicode/git-credential-hulicode").use { input ->
@@ -193,7 +208,7 @@ class ContainerInstaller @Inject constructor(
          * 缺脚本时初始化菜单不会出现，用户可手动安装基础工具。
          */
         fun extractProvisionScript(context: Context) {
-            val dest = File(File(context.filesDir, "hulicode"), "provision.sh")
+            val dest = privateEntryFile(context, "provision.sh")
             runCatching {
                 dest.parentFile?.mkdirs()
                 context.assets.open("hulicode/provision.sh").use { input ->
@@ -217,8 +232,8 @@ class ContainerInstaller @Inject constructor(
          */
         fun extractEnvTool(context: Context) {
             runCatching {
-                extractDirOverwrite(context, "hulicode/bin", File(File(context.filesDir, "hulicode"), "bin"), executable = true)
-                extractDirOverwrite(context, "hulicode/lib", File(File(context.filesDir, "hulicode"), "lib"), executable = false)
+                extractDirOverwrite(context, "hulicode/bin", privateEntryDir(context, "bin"), executable = true)
+                extractDirOverwrite(context, "hulicode/lib", privateEntryDir(context, "lib"), executable = false)
             }.onFailure {
                 FileLogger.w(TAG, "提取环境工具失败: ${it.message}", it)
             }

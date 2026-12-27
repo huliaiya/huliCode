@@ -208,13 +208,13 @@ internal suspend fun BackupManagerImpl.captureRollbackSnapshot(journalDir: File)
     permissionRules = permissionRulesRepository.getGlobalRulesOnce(),
     modelParameters = customModelMetadataStore.all(),
     skillsFiles = captureConfigDir(
-        File(containerInstaller.hulicodeDir, SKILLS_DIR), File(journalDir, "config-skills")
+        com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, SKILLS_DIR), File(journalDir, "config-skills")
     ),
     promptFiles = captureConfigDir(
-        File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR), File(journalDir, "config-prompts")
+        com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR), File(journalDir, "config-prompts")
     ),
     agentFiles = captureConfigDir(
-        File(containerInstaller.hulicodeDir, AGENTS_DIR), File(journalDir, "config-agents")
+        com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, AGENTS_DIR), File(journalDir, "config-agents")
     ),
     memoryFiles = captureConfigDir(
         com.hulicode.core.security.HostPrivateDir.migrateDir(containerInstaller.hulicodeDir, MEMORY_DIR), File(journalDir, "config-memory")
@@ -380,13 +380,13 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
     }
     rollbackSection("技能/提示词/子代理文件") {
         sectionFailures += restoreConfigDir(
-            File(containerInstaller.hulicodeDir, SKILLS_DIR), snapshot.skillsFiles
+            com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, SKILLS_DIR), snapshot.skillsFiles
         )
         sectionFailures += restoreConfigDir(
-            File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR), snapshot.promptFiles
+            com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR), snapshot.promptFiles
         )
         sectionFailures += restoreConfigDir(
-            File(containerInstaller.hulicodeDir, AGENTS_DIR), snapshot.agentFiles
+            com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, AGENTS_DIR), snapshot.agentFiles
         )
         sectionFailures += restoreConfigDir(
             com.hulicode.core.security.HostPrivateDir.migrateDir(containerInstaller.hulicodeDir, MEMORY_DIR), snapshot.memoryFiles
@@ -1408,7 +1408,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     }
     restoreStage = context.getString(R.string.backup_restore_stage_skills)
     if (selected == null || RestoreCategory.SKILLS in selected) {
-        val skillsDir = File(containerInstaller.hulicodeDir, SKILLS_DIR)
+        val skillsDir = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, SKILLS_DIR)
         meta.skills.forEach { dto ->
             val target = safeRestoreTarget(skillsDir, dto.path.removePrefix("$SKILLS_DIR/")) ?: return@forEach
             runCatching { SecureFileIo.writeAtomically(target, dto.content) }
@@ -1416,12 +1416,12 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         meta.disabledSkills.forEach { name -> skillConfigRepository.setDisabled(name, true, SkillScope.GLOBAL) }    }
     restoreStage = context.getString(R.string.backup_restore_stage_prompts)
     if (selected == null || RestoreCategory.PROMPTS in selected) {
-        val promptsDir = File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR)
+        val promptsDir = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR)
         meta.promptFiles.forEach { dto ->
             val target = safeRestoreTarget(promptsDir, dto.path) ?: return@forEach
             runCatching { SecureFileIo.writeAtomically(target, dto.content) }
         }
-        val agentsDir = File(containerInstaller.hulicodeDir, AGENTS_DIR)
+        val agentsDir = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, AGENTS_DIR)
         meta.agentDefinitions.forEach { dto ->
             val target = safeRestoreTarget(agentsDir, dto.path.removePrefix("$AGENTS_DIR/")) ?: return@forEach
             runCatching { SecureFileIo.writeAtomically(target, dto.content) }

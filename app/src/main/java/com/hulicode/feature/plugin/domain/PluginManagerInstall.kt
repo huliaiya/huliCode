@@ -174,7 +174,9 @@ private fun PluginManager.discardAll() {
 
 /**
  * 安装暂存包。插件清单里的贡献随启用生效，安装不再逐项授权。
- * 新装插件默认停用；同 ID、同类型的更新保留启用状态。来源记录为本次安装的来源。
+ * 新装与同 ID 替换一律默认停用：换包不继承旧包的启用状态，使用者确认新包后
+ * 再手动启用；调用方同时撤销旧包的全部授权（见 PluginGrantsState.revokeAll）。
+ * 来源记录为本次安装的来源。
  */
 internal suspend fun PluginManager.commitStagedInstall(
     token: String,
@@ -214,8 +216,8 @@ private suspend fun PluginManager.commitInstall(token: String, pending: StagedPa
     val record = PluginRecord(
         id = manifest.id,
         version = manifest.version.toString(),
-        // 启用静态资源不代表同意让后续版本运行脚本。
-        enabled = existing?.record?.takeIf { it.hasThemes == hasThemes }?.enabled == true,
+        // 同 ID 替换不继承启用：新包未经使用者再次确认前不得运行（含主题包）。
+        enabled = false,
         installedAt = clock(),
         origin = origin.kind,
         archiveSha256 = pending.pkg.archiveSha256,

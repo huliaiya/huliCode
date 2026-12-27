@@ -41,6 +41,13 @@ class VisibleSessionTracker @Inject constructor() {
     fun consumePendingOpen() {
         _pendingOpenSessionId.value = null
     }
+
+    /** 额度重置通知点击要求打开账号设置（设置页顶部账号入口）。 */
+    private val _pendingOpenAccountSettings = MutableStateFlow(false)
+    val pendingOpenAccountSettings: StateFlow<Boolean> = _pendingOpenAccountSettings
+
+    fun requestOpenAccountSettings() { _pendingOpenAccountSettings.value = true }
+    fun consumePendingOpenAccountSettings() { _pendingOpenAccountSettings.value = false }
 }
 
 /** 通知点击直达会话的 Intent 约定。 */

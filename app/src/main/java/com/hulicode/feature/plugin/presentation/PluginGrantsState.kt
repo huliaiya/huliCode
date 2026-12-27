@@ -135,13 +135,13 @@ class PluginGrantsState @Inject constructor(
         }
     }
 
-    /** 安装来源变化后不沿用旧包拿到的高危授权，启用状态保持原样。 */
+    /** 安装来源变化后不沿用旧包拿到的高危授权。 */
     suspend fun revokeHighRisk(pluginId: String) {
         shizukuPermissionRepository.revoke(pluginId)
         overlayManager.revokePermissionAndClosePlugin(pluginId)
     }
 
-    /** 插件卸载后撤销它的全部授权。 */
+    /** 插件卸载或同 ID 替换换包后撤销它的全部授权（授权按 pluginId 存、不绑包摘要）。 */
     suspend fun revokeAll(pluginId: String) {
         revokeHighRisk(pluginId)
         backupPermissionRepository.revoke(pluginId)

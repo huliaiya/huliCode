@@ -102,8 +102,39 @@ data class PluginReleaseAsset(
     val version: String,
     val name: String,
     val url: String,
-    val size: Long
+    val size: Long,
+    /** GitHub API 返回的资产摘要（`sha256:<hex>`），经直连 api.github.com 取得，作为镜像下载的钉扎值。 */
+    val digest: String? = null,
+    /** 索引条目钉扎的包 SHA-256（裸 hex）；非空时与 [digest] 一并校验。 */
+    val indexSha256: String? = null
 )
+
+/** 归一化 SHA-256 摘要为裸小写 hex；格式非法返回 null。 */
+internal fun normalizeSha256Digest(raw: String?): String? {
+    val hex = raw?.trim()?.lowercase()?.removePrefix("sha256:")?.trim() ?: return null
+    return hex.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+}
+
+/**
+ * 校验下载包摘要：GitHub 资产 digest 与索引钉扎（若有）都必须与实际 SHA-256 一致。
+ * 任一钉扎缺失/格式非法/不一致都拒绝（fail-closed），镜像或索引单方被攻陷不能换包。
+ * 返回拒绝原因，null 表示通过。
+ */
+internal fun pluginPackageDigestRejectReason(
+    actualSha256: String,
+    assetDigest: String?,
+    indexSha256: String?
+): String? {
+    val pinned = normalizeSha256Digest(assetDigest)
+        ?: return "Release 资产缺少可校验的 sha256 digest，拒绝安装"
+    if (pinned != actualSha256.lowercase()) return "插件包 sha256 与 Release 资产 digest 不一致，拒绝安装"
+    if (indexSha256 != null) {
+        val indexPinned = normalizeSha256Digest(indexSha256)
+            ?: return "索引钉扎的 sha256 格式非法，拒绝安装"
+        if (indexPinned != actualSha256.lowercase()) return "插件包 sha256 与索引钉扎不一致，拒绝安装"
+    }
+    return null
+}
 
 data class DownloadedPluginPackage(
     val file: File,
@@ -310,11 +341,23 @@ class PluginIndexClient @Inject constructor(
         } ?: throw NoMatchingReleaseException("未找到插件资产: ${expectedName ?: "${plugin.id}_*.zip"}")
         val asset = matched.second
         val version = expectedName?.let { plugin.version!! } ?: assetVersion(plugin.id, asset.name)!!
+        // 索引钉扎与 GitHub 资产 digest 先互校：不一致说明索引或仓库有一方被改，直接拒绝，
+        // 不必等下载完才发现。两者都缺失时 download 仍会 fail-closed。
+        val assetDigest = normalizeSha256Digest(asset.digest)
+        val indexDigest = plugin.sha256?.let { normalizeSha256Digest(it) }
+        if (plugin.sha256 != null && indexDigest == null) {
+            throw PluginIndexException("索引钉扎的 sha256 格式非法，拒绝安装: ${plugin.id}")
+        }
+        if (assetDigest != null && indexDigest != null && assetDigest != indexDigest) {
+            throw PluginIndexException("索引钉扎 sha256 与 Release 资产 digest 不一致，拒绝安装: ${plugin.id}")
+        }
         PluginReleaseAsset(
             version = version,
             name = asset.name,
             url = asset.browserDownloadUrl,
-            size = asset.size
+            size = asset.size,
+            digest = asset.digest,
+            indexSha256 = plugin.sha256
         )
     }
 
@@ -347,7 +390,11 @@ class PluginIndexClient @Inject constructor(
                 client = downloadHttp
             )
         }
-        val file = File(context.cacheDir, "plugin-${sha256(bytes).take(16)}.zip")
+        val actualSha256 = sha256(bytes)
+        pluginPackageDigestRejectReason(actualSha256, asset.digest, asset.indexSha256)?.let { reason ->
+            throw PluginIndexException("$reason: ${asset.name}")
+        }
+        val file = File(context.cacheDir, "plugin-${actualSha256.take(16)}.zip")
         file.writeBytes(bytes)
         DownloadedPluginPackage(file, asset)
     }
@@ -697,7 +744,9 @@ class PluginIndexClient @Inject constructor(
         val name: String,
         @SerialName("browser_download_url") val browserDownloadUrl: String,
         val size: Long = 0,
-        @SerialName("download_count") val downloadCount: Int = 0
+        @SerialName("download_count") val downloadCount: Int = 0,
+        /** GitHub 为每个 Release 资产计算的摘要，形如 `sha256:<hex>`；旧资产可能缺失。 */
+        val digest: String? = null
     )
 
     @Serializable

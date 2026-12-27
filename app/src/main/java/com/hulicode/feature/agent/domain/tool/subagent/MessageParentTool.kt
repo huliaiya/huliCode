@@ -9,6 +9,7 @@ import com.hulicode.feature.agent.domain.subagent.SubAgentEventType
 import com.hulicode.feature.agent.domain.tool.AbstractContextualTool
 import com.hulicode.feature.agent.domain.tool.ParameterType
 import com.hulicode.feature.agent.domain.tool.ToolParameter
+import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -34,6 +35,7 @@ class MessageParentTool @Inject constructor(
     }
 
     override val name = "messageParent"
+    override val permissionPolicy = ToolPermissionPolicy.AUTO_APPROVE
 
     override val description = "向主会话发送消息（汇报进展、求助或需协调/决策的事项）；异步不阻塞，回复作为后续消息送达。"
 

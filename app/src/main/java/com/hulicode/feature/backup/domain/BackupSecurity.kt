@@ -263,6 +263,69 @@ object BackupSecurity {
      * Git/通用凭证、供应商 API Key、远程连接密码、私钥口令、代理密码、
      * MCP env/headers 值、推送 webhook/SMTP 密码。命中时明文导入直接拒绝。
      */
+    /**
+     * 明文备份（自动备份/无口令导出/单会话导出）聊天记录脱敏：正文与
+     * 思考里的内嵌令牌、toolArgs、toolCallsJson 里的敏感键
+     * （manageCredentials secret 等）一律掩码。聊天是明文备份最容易
+     * 绕过口令门带出密钥的通道（用户粘贴的密钥、工具参数），此前
+     * 明文扫描只扫 metadata 不扫聊天。加密备份不走这里，保留原文。
+     * thinkingBlocksJson/signature 为 provider 原样快照，明文导出时
+     * 整体丢弃（可能内嵌工具参数，且无签名回放价值）。
+     */
+    fun redactMessageForPlaintext(dto: AgentMessageDto): AgentMessageDto {
+        val redact = com.hulicode.core.util.LogRedactor::redactInlineSecrets
+        return dto.copy(
+            content = redact(dto.content),
+            toolCallsJson = dto.toolCallsJson?.let(::redactToolCallsJson),
+            toolArgs = dto.toolArgs?.let { raw ->
+                val toolName = dto.toolName
+                val parsed = runCatching {
+                    kotlinx.serialization.json.Json.parseToJsonElement(raw)
+                        as? kotlinx.serialization.json.JsonObject
+                }.getOrNull()
+                if (parsed != null && toolName != null) {
+                    com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+                        .redact(toolName, parsed).toString()
+                } else {
+                    redact(raw)
+                }
+            },
+            reasoning = dto.reasoning?.let(redact),
+            signature = null,
+            thinkingBlocksJson = null
+        )
+    }
+
+    /** 会话标题同样可能含用户粘贴的令牌，明文备份时脱敏。 */
+    fun redactSessionForPlaintext(dto: ChatSessionDto): ChatSessionDto =
+        dto.copy(title = com.hulicode.core.util.LogRedactor.redactInlineSecrets(dto.title))
+
+    /** 待办标题/描述明文备份时脱敏。 */
+    fun redactTodoForPlaintext(dto: TodoItemDto): TodoItemDto = dto.copy(
+        subject = com.hulicode.core.util.LogRedactor.redactInlineSecrets(dto.subject),
+        description = com.hulicode.core.util.LogRedactor.redactInlineSecrets(dto.description)
+    )
+
+    /** toolCallsJson（List<ToolCall>）逐条脱敏；解析失败时退回内嵌形态脱敏。 */
+    internal fun redactToolCallsJson(raw: String): String {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val calls = runCatching {
+            json.decodeFromString<List<com.hulicode.feature.agent.domain.tool.ToolCall>>(raw)
+        }.getOrNull() ?: return com.hulicode.core.util.LogRedactor.redactInlineSecrets(raw)
+        val redacted = calls.map { call ->
+            call.copy(
+                arguments = com.hulicode.feature.agent.domain.permission
+                    .SensitiveToolArguments.redactArguments(call.name, call.arguments)
+            )
+        }
+        return json.encodeToString(
+            kotlinx.serialization.builtins.ListSerializer(
+                com.hulicode.feature.agent.domain.tool.ToolCall.serializer()
+            ),
+            redacted
+        )
+    }
+
     fun plaintextSecretsPresent(meta: BackupMetadata): Boolean {
         if (meta.gitCredentials.any {
                 it.token.isNotBlank() || it.sshPrivateKey.isNotBlank() || it.oauthRefreshToken.isNotBlank()

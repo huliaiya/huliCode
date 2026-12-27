@@ -5,6 +5,7 @@ import com.hulicode.feature.agent.domain.skill.SkillRepository
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ParameterType
 import com.hulicode.feature.agent.domain.tool.ToolParameter
+import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.hulicode.feature.agent.domain.tool.ToolCapability
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import kotlinx.serialization.json.JsonElement
@@ -28,6 +29,7 @@ class LoadSkillTool @Inject constructor(
     }
 
     override val name = "loadSkill"
+    override val permissionPolicy = ToolPermissionPolicy.AUTO_APPROVE
     override val capabilities = setOf(ToolCapability.READ_AGENT_CONFIG)
     override val description =
         "加载指定技能的完整指令正文。当系统提示「可用技能」清单中的技能适用于当前任务时使用。"

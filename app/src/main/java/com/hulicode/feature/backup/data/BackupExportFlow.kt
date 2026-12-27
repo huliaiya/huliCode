@@ -164,7 +164,8 @@ internal suspend fun BackupManagerImpl.exportSessionToOutput(sessionId: String, 
                             createdAt = System.currentTimeMillis()
                         ))
                         writeJsonlFileEntry(tar, FILE_SESSIONS) { writer ->
-                            writer.writeLine(json.encodeToString(ChatSessionDto.serializer(), session.toDto()))
+                            // 单会话导出恒为明文：聊天脱敏后写出，密钥不随导出外带。
+                            writer.writeLine(json.encodeToString(ChatSessionDto.serializer(), BackupSecurity.redactSessionForPlaintext(session.toDto())))
                         }
                         writeJsonlFileEntry(tar, FILE_MESSAGES) { writer ->
                             var lastTs = 0L
@@ -172,7 +173,7 @@ internal suspend fun BackupManagerImpl.exportSessionToOutput(sessionId: String, 
                             while (true) {
                                 val batch = agentMessageDao.getPageBySessionAfter(sessionId, lastTs, lastId, PAGE_SIZE)
                                 if (batch.isEmpty()) break
-                                batch.forEach { writer.writeLine(json.encodeToString(AgentMessageDto.serializer(), it.toDto())) }
+                                batch.forEach { writer.writeLine(json.encodeToString(AgentMessageDto.serializer(), BackupSecurity.redactMessageForPlaintext(it.toDto()))) }
                                 lastTs = batch.last().timestamp
                                 lastId = batch.last().id
                             }
@@ -183,7 +184,7 @@ internal suspend fun BackupManagerImpl.exportSessionToOutput(sessionId: String, 
                             while (true) {
                                 val batch = todoItemDao.getBySessionPageAfter(sessionId, lastTs, lastId, PAGE_SIZE)
                                 if (batch.isEmpty()) break
-                                batch.forEach { writer.writeLine(json.encodeToString(TodoItemDto.serializer(), it.toDto())) }
+                                batch.forEach { writer.writeLine(json.encodeToString(TodoItemDto.serializer(), BackupSecurity.redactTodoForPlaintext(it.toDto()))) }
                                 lastTs = batch.last().createdAt
                                 lastId = batch.last().id
                             }
@@ -242,7 +243,10 @@ internal suspend fun BackupManagerImpl.writeTarGz(
                         while (true) {
                             val batch = chatSessionDao.getPageAfter(lastTs, lastId, PAGE_SIZE)
                             if (batch.isEmpty()) break
-                            batch.forEach { writer.writeLine(json.encodeToString(ChatSessionDto.serializer(), it.toDto())) }
+                            batch.forEach {
+                                val dto = it.toDto()
+                                writer.writeLine(json.encodeToString(ChatSessionDto.serializer(), if (plaintextExport) BackupSecurity.redactSessionForPlaintext(dto) else dto))
+                            }
                             lastTs = batch.last().updatedAt
                             lastId = batch.last().id
                         }
@@ -254,7 +258,10 @@ internal suspend fun BackupManagerImpl.writeTarGz(
                         while (true) {
                             val batch = agentMessageDao.getPageAfter(lastTs, lastId, PAGE_SIZE)
                             if (batch.isEmpty()) break
-                            batch.forEach { writer.writeLine(json.encodeToString(AgentMessageDto.serializer(), it.toDto())) }
+                            batch.forEach {
+                                val dto = it.toDto()
+                                writer.writeLine(json.encodeToString(AgentMessageDto.serializer(), if (plaintextExport) BackupSecurity.redactMessageForPlaintext(dto) else dto))
+                            }
                             lastTs = batch.last().timestamp
                             lastId = batch.last().id
                         }
@@ -266,7 +273,10 @@ internal suspend fun BackupManagerImpl.writeTarGz(
                         while (true) {
                             val batch = todoItemDao.getPageAfter(lastTs, lastId, PAGE_SIZE)
                             if (batch.isEmpty()) break
-                            batch.forEach { writer.writeLine(json.encodeToString(TodoItemDto.serializer(), it.toDto())) }
+                            batch.forEach {
+                                val dto = it.toDto()
+                                writer.writeLine(json.encodeToString(TodoItemDto.serializer(), if (plaintextExport) BackupSecurity.redactTodoForPlaintext(dto) else dto))
+                            }
                             lastTs = batch.last().createdAt
                             lastId = batch.last().id
                         }
@@ -488,21 +498,21 @@ internal class ConfigCollectBudget {
 internal suspend fun BackupManagerImpl.collectSkillFiles(
     budget: ConfigCollectBudget = ConfigCollectBudget()
 ): List<SkillFileDto> =
-    collectDirFiles(File(containerInstaller.hulicodeDir, SKILLS_DIR).absolutePath, budget)
+    collectDirFiles(com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, SKILLS_DIR).absolutePath, budget)
         .map { (rel, content) -> SkillFileDto(path = "$SKILLS_DIR/$rel", content = content) }
 
 /** 提示词自定义覆盖目录里的文件。 */
 internal suspend fun BackupManagerImpl.collectPromptFiles(
     budget: ConfigCollectBudget = ConfigCollectBudget()
 ): List<PromptFileDto> =
-    collectDirFiles(File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR).absolutePath, budget)
+    collectDirFiles(com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR).absolutePath, budget)
         .map { PromptFileDto(path = it.first, content = it.second) }
 
 /** 子代理（agents 目录）文件。 */
 internal suspend fun BackupManagerImpl.collectAgentDefinitionFiles(
     budget: ConfigCollectBudget = ConfigCollectBudget()
 ): List<SkillFileDto> =
-    collectDirFiles(File(containerInstaller.hulicodeDir, AGENTS_DIR).absolutePath, budget)
+    collectDirFiles(com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, AGENTS_DIR).absolutePath, budget)
         .map { SkillFileDto(path = "$AGENTS_DIR/$it.first", content = it.second) }
 
 /**

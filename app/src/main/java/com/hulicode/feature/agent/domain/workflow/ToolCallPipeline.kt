@@ -75,26 +75,51 @@ class ToolCallPipeline @Inject constructor(
     private val loopPreferences: ReasoningLoopPreferences = ReasoningLoopPreferences.Default
 ) {
     /**
-     * 已批准调用的引擎结论（callId → verdict），执行前复检的对照依据：
-     * 同批先全部授权再执行，先执行的调用可能新建符号链接改变后到调用的
-     * canonical 落点（授权 TOCTOU）。有界淘汰，整批取消时残留条目不会无限增长。
+     * 已批准调用的授权记录，执行前复检的对照依据：同批先全部授权再执行，
+     * 先执行的调用可能新建符号链接改变后到调用的 canonical 落点
+     * （授权 TOCTOU）。记录按 (sessionId, runId, callId) 绑定并保存
+     * 工具名 + 参数哈希：callId 由模型生成、跨会话/跨轮可重复甚至伪造，
+     * 只按 callId 对照会让别的会话的批准串到本会话，或同 id 不同参数
+     * 的调用冒用先前批准。同键多条按队列消费（模型重复 callId 时逐条
+     * 对照工具名+参数哈希）。有界淘汰，整批取消时残留不会无限增长。
      */
-    private val authorizedVerdicts =
-        LinkedHashMap<String, ToolPermissionPolicyEngine.Verdict>()
+    private data class AuthorizedRecord(
+        val toolName: String,
+        val argsHash: String,
+        val verdict: ToolPermissionPolicyEngine.Verdict
+    )
 
-    private fun recordAuthorizedVerdict(
-        callId: String,
-        verdict: ToolPermissionPolicyEngine.Verdict?
+    private val authorizedRecords =
+        LinkedHashMap<String, MutableList<AuthorizedRecord>>()
+
+    private fun authorizedKey(hook: RunHookContext, callId: String): String =
+        "${hook.sessionId.orEmpty()}|${hook.runId}|$callId"
+
+    private fun argsHash(toolCall: ToolCall): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val bytes = JsonObject(toolCall.arguments).toString().toByteArray(Charsets.UTF_8)
+        return digest.digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun recordAuthorized(
+        hook: RunHookContext,
+        toolCall: ToolCall,
+        verdict: ToolPermissionPolicyEngine.Verdict
     ) {
-        synchronized(authorizedVerdicts) {
-            if (verdict == null) {
-                authorizedVerdicts.remove(callId)
-            } else {
-                authorizedVerdicts[callId] = verdict
-                while (authorizedVerdicts.size > 256) {
-                    authorizedVerdicts.remove(authorizedVerdicts.keys.first())
-                }
+        synchronized(authorizedRecords) {
+            val key = authorizedKey(hook, toolCall.id)
+            authorizedRecords.getOrPut(key) { mutableListOf() }
+                .add(AuthorizedRecord(toolCall.name, argsHash(toolCall), verdict))
+            while (authorizedRecords.size > 256) {
+                authorizedRecords.remove(authorizedRecords.keys.first())
             }
+        }
+    }
+
+    /** 整批取消时清掉本批授权记录，残留批准不得被后续同 callId 调用冒用。 */
+    fun forgetAuthorized(hook: RunHookContext, callIds: Collection<String>) {
+        synchronized(authorizedRecords) {
+            callIds.forEach { authorizedRecords.remove(authorizedKey(hook, it)) }
         }
     }
 
@@ -185,9 +210,14 @@ class ToolCallPipeline @Inject constructor(
         }
 
         delegations.remove(finalCall.id)
-        recordAuthorizedVerdict(
-            finalCall.id, if (checkResult.approved) checkResult.verdict else null
-        )
+        if (checkResult.approved) {
+            // 无引擎结论的批准（planMode 退出待审查、未知工具占位）按 ASK
+            // 记录：执行前复检必须有记录可对照，缺记录一律拦截。
+            recordAuthorized(
+                hook, finalCall,
+                checkResult.verdict ?: ToolPermissionPolicyEngine.Verdict.ASK
+            )
+        }
         if (checkResult.approved) {
             hookDecision?.delegation?.let { delegations[finalCall.id] = it }
         }
@@ -260,7 +290,7 @@ class ToolCallPipeline @Inject constructor(
                 agentName = hook.agentName
             )
             val run: suspend () -> ToolRunResult = {
-                recheckBeforeExecute(toolCall, currentContext) ?: run {
+                recheckBeforeExecute(toolCall, currentContext, hook) ?: run {
                     val delegation = delegations[toolCall.id]
                     val tool = toolRegistry.getTool(toolCall.name)
                     if (delegation != null) {
@@ -299,12 +329,18 @@ class ToolCallPipeline @Inject constructor(
                 val reason = (toolCall.arguments["reason"] as? JsonPrimitive)?.content?.trim()
                     ?: toolCall.arguments["reason"]?.toString()?.replace("\"", "")?.trim()
                     ?: ""
-                sendEvent(AgentEvent.ModeChanged(newContext.mode, reason))
-
                 if (currentContext.mode == AgentMode.PLAN && newContext.mode != AgentMode.PLAN) {
+                    // 退出 PLAN 先审查、后落库/发事件：批准前数据库与 UI
+                    // 都停在 PLAN，新会话读不到未批准的提权模式。
                     val choice = planApprovalManager.awaitApproval(reason, currentContext.sessionId, newContext.mode)
                     if (choice == PlanApprovalChoice.APPROVE) {
+                        currentContext.sessionId?.let { sessionId ->
+                            (toolRegistry.getTool("planMode") as?
+                                com.hulicode.feature.agent.domain.tool.mode.PlanModeTool)
+                                ?.commitMode(sessionId, newContext.mode)
+                        }
                         currentContext = newContext
+                        sendEvent(AgentEvent.ModeChanged(newContext.mode, reason))
                         rawResult = appendPlanModeNotice(rawResult, modeTransitions.buildModeSwitchNotice(newContext.mode))
                     } else {
                         currentContext = currentContext.withMode(AgentMode.PLAN)
@@ -316,6 +352,7 @@ class ToolCallPipeline @Inject constructor(
                     }
                 } else {
                     currentContext = newContext
+                    sendEvent(AgentEvent.ModeChanged(newContext.mode, reason))
                     rawResult = appendPlanModeNotice(rawResult, modeTransitions.buildModeSwitchNotice(newContext.mode))
                 }
                 if (!isError && hook.sessionId != null) {
@@ -427,11 +464,32 @@ class ToolCallPipeline @Inject constructor(
      */
     private suspend fun recheckBeforeExecute(
         toolCall: ToolCall,
-        context: AgentContext
+        context: AgentContext,
+        hook: RunHookContext
     ): ToolRunResult? {
-        val prior = synchronized(authorizedVerdicts) {
-            authorizedVerdicts.remove(toolCall.id)
-        } ?: return null
+        // 无匹配授权记录（未走 authorize、跨会话/跨轮串用 callId、
+        // 同 id 参数被换）一律拦截，不再默认放行。
+        val hash = argsHash(toolCall)
+        val prior = synchronized(authorizedRecords) {
+            val key = authorizedKey(hook, toolCall.id)
+            val queue = authorizedRecords[key]
+            val index = queue?.indexOfFirst {
+                it.toolName == toolCall.name && it.argsHash == hash
+            } ?: -1
+            if (queue == null || index < 0) {
+                null
+            } else {
+                val record = queue.removeAt(index)
+                if (queue.isEmpty()) authorizedRecords.remove(key)
+                record.verdict
+            }
+        } ?: return ToolRunResult(
+            ToolResult.Error(
+                "执行前复检未通过：该调用没有与当前会话/轮次/参数匹配的授权记录，未执行；请重新发起并确认。",
+                PERMISSION_RECHECK_FAILED
+            ).toTransportString(),
+            true
+        )
         val tool = toolRegistry.getTool(toolCall.name) ?: return null
         val eval = policyEngine.evaluate(
             tool, toolCall.name, toolCall.arguments, context.permissionMode

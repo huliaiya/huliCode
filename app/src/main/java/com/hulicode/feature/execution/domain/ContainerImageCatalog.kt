@@ -172,6 +172,60 @@ internal fun parseContainerImageCatalog(raw: String?): ContainerImageCatalogData
 }
 
 /**
+ * 远程/磁盘缓存目录的钉扎校验：目录经 GitHub 镜像拉取，镜像被攻陷时
+ * 可同时改下载源与 checksum。故远程目录只接受：
+ * - 源 id 与发行版组合必须在内置目录中出现过，且前缀为 https、host 与
+ *   内置同源同发行版一致、无 userinfo/查询串（下载 host 不可被目录换掉）；
+ * - 条目 path 为相对路径（无 scheme、无 `..`），abiNames 为安全字符；
+ * - 除内置已知的无校验和条目（Debian 滚动 artifact，下载前另有风险
+ *   确认）外，每条必须带 arm64+x86_64 双架构 SHA-256（64 位 hex），
+ *   缺校验和的新条目直接丢弃，不给「无校验下载」留入口。
+ * 校验后无条目返回 null，调用方回退内置目录。
+ */
+internal fun sanitizeRemoteCatalog(
+    remote: ContainerImageCatalogData,
+    builtin: ContainerImageCatalogData
+): ContainerImageCatalogData? {
+    fun hostOf(url: String): String? =
+        runCatching { java.net.URI(url) }.getOrNull()
+            ?.takeIf { it.scheme == "https" && it.userInfo == null && it.query == null }
+            ?.host?.lowercase()
+    val sources = remote.sources.mapNotNull { (sourceId, source) ->
+        val builtinSource = builtin.sources[sourceId] ?: return@mapNotNull null
+        val distros = source.distros.filter { (distro, prefix) ->
+            if (prefix.isBlank()) return@filter false
+            val builtinPrefix = builtinSource.distros[distro]
+                ?.takeIf { it.isNotBlank() } ?: return@filter false
+            val host = hostOf(prefix) ?: return@filter false
+            host == hostOf(builtinPrefix)
+        }
+        if (distros.isEmpty()) null else sourceId to source.copy(distros = distros)
+    }.toMap()
+    if (sources.isEmpty()) return null
+    val builtinNoChecksumIds = builtin.images
+        .filter { it.sha256ByAbi.isEmpty() }
+        .map { it.id }
+        .toSet()
+    val shaPattern = Regex("^[0-9a-fA-F]{64}$")
+    val abiNamePattern = Regex("^[A-Za-z0-9._-]+$")
+    val images = remote.images.filter { entry ->
+        val pathOk = entry.path.isNotBlank() &&
+            !entry.path.startsWith("/") &&
+            !entry.path.contains("://") &&
+            entry.path.split('/').none { it == ".." || it.isBlank() }
+        val abiOk = entry.abiNames.isNotEmpty() &&
+            entry.abiNames.values.all { abiNamePattern.matches(it) }
+        val shaOk = entry.id in builtinNoChecksumIds ||
+            listOf("arm64", "x86_64").all { abi ->
+                entry.sha256ByAbi[abi]?.let { shaPattern.matches(it) } == true
+            }
+        pathOk && abiOk && shaOk
+    }
+    if (images.isEmpty()) return null
+    return ContainerImageCatalogData(sources = sources, images = images)
+}
+
+/**
  * 可下载镜像目录，三级来源：**内存 → 仓库磁盘缓存 → 内置 assets**（与 ProviderPresetLibrary 同构）。
  *
  * 内置 assets 是发版快照，版本号只会越来越旧；真实版本清单由 CI 每日同步到仓库 data 分支的
@@ -208,8 +262,10 @@ class ContainerImageCatalog @Inject constructor(
         if (!loaded) {
             val fromDisk = runCatching { newFetcher().readLocalCache(REMOTE_PATH) }
                 .getOrNull()
+            val builtin = parseContainerImageCatalog(readAsset())
             _catalog.value = parseContainerImageCatalog(fromDisk)
-                ?: parseContainerImageCatalog(readAsset())
+                ?.let { disk -> builtin?.let { sanitizeRemoteCatalog(disk, it) } }
+                ?: builtin
                 ?: ContainerImageCatalogData()
             loaded = true
         }
@@ -232,7 +288,9 @@ class ContainerImageCatalog @Inject constructor(
             is RepoDataFetcher.FetchResult.FallbackDiskCache -> result.content
             else -> null
         }
+        val builtin = parseContainerImageCatalog(readAsset())
         val parsed = parseContainerImageCatalog(content)
+            ?.let { remote -> builtin?.let { sanitizeRemoteCatalog(remote, it) } }
         if (parsed != null) {
             _catalog.value = parsed
             loaded = true

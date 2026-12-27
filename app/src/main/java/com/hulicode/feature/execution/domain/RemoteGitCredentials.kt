@@ -40,7 +40,7 @@ internal class RemoteGitCredentials(
                     // 上传 credential helper 脚本（本地由 ContainerInstaller 提取），配置为唯一 helper；
                     // 服务器上没有 App，用 HULICODE_CRED_NO_PROMPT 让未命中时直接空退出而非等待弹窗。
                     containerInstaller.extractCredentialHelper()
-                    val helperScript = java.io.File(containerInstaller.hulicodeDir, "git-credential-hulicode").readText()
+                    val helperScript = com.hulicode.core.security.HostPrivateDir.privateFile(containerInstaller.hulicodeDir, "git-credential-hulicode").readText()
                     check(helperScript.isNotBlank()) { "Git credential helper is empty" }
                     val remoteHelperScript = helperScript.replaceFirst(
                         "#!/bin/sh\n",

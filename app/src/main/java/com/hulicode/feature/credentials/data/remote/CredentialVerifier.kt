@@ -2,6 +2,7 @@ package com.hulicode.feature.credentials.data.remote
 
 import com.google.gson.JsonParser
 import com.hulicode.core.net.AppProxy
+import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.feature.credentials.domain.model.CredentialVerifyError
 import com.hulicode.feature.credentials.domain.model.CredentialVerifier
 import com.hulicode.feature.credentials.domain.model.CredentialVerifyResult
@@ -31,6 +32,7 @@ class CredentialVerifierImpl @Inject constructor() : CredentialVerifier {
         val CLIENT: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .proxyAuthenticator(AppProxy.okHttpAuthenticator)
+                .addSensitiveRedirectProtection()
                 .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                 .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
                 .build()

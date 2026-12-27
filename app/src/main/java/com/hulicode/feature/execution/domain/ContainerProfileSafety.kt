@@ -35,6 +35,21 @@ object ContainerProfileSafety {
     /** 会影响宿主 proot 进程本身的 env 前缀：LD_PRELOAD 等可把公共目录里的 .so 载入 App 进程。 */
     private val FORBIDDEN_ENV_PREFIXES = listOf("LD_", "DYLD_", "PROOT_", "GLIBC_", "MALLOC_")
 
+    /**
+     * 不得由 profile / MCP 等外部配置覆写的宿主 env 键：PATH/HOME 决定 proot 与
+     * 容器内命令的解析与家目录，SHELL/USER/LOGNAME/TMPDIR 同理只由宿主设定。
+     * 大小写不敏感比较（env 键在部分工具链里会被归一化）。
+     */
+    private val FORBIDDEN_ENV_KEYS = setOf("PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR")
+
+    /** 该 env 键是否被黑名单拦截（供 MCP 等入口在保存/连接前提示被丢弃的键）。 */
+    fun isForbiddenEnvKey(key: String): Boolean {
+        val upper = key.uppercase()
+        return upper in FORBIDDEN_ENV_KEYS ||
+            FORBIDDEN_ENV_PREFIXES.any { upper.startsWith(it) } ||
+            !ENV_KEY_REGEX.matches(key)
+    }
+
     private val SHELL_PATH_REGEX = Regex("^/(bin|usr/bin|usr/local/bin)/[A-Za-z0-9._+-]{1,64}$")
 
     fun isSafeProfileId(id: String): Boolean =
@@ -175,12 +190,10 @@ object ContainerProfileSafety {
         else -> false
     }
 
-    /** 过滤会劫持宿主进程的 env（LD_PRELOAD / PROOT_LOADER 等）与非法键名/控制字符。 */
+    /** 过滤会劫持宿主进程的 env（LD_*/PROOT_*/PATH/HOME 等）与非法键名/控制字符。 */
     fun sanitizeEnv(env: Map<String, String>): Map<String, String> =
-        env.filterKeys { key ->
-            ENV_KEY_REGEX.matches(key) &&
-                FORBIDDEN_ENV_PREFIXES.none { key.startsWith(it) }
-        }.filterValues { value -> value.none { it == '\u0000' } }
+        env.filterKeys { key -> !isForbiddenEnvKey(key) }
+            .filterValues { value -> value.none { it == '\u0000' } }
 
     /**
      * 还原不可信 profile 的整体净化；返回 null 表示整条丢弃

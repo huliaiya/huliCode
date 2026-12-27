@@ -172,6 +172,13 @@ private fun PluginPreviewSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            if (preview.installedVersion != null) {
+                Text(
+                    text = stringResource(R.string.plugins_install_replace_disabled),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
             if (installSourceChanged(preview, state.origin)) {
                 Text(
                     text = stringResource(R.string.plugins_install_source_changed),

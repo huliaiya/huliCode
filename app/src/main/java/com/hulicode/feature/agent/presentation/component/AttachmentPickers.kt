@@ -123,7 +123,7 @@ internal fun rememberAttachmentUploadState(
     }
 
     fun takePhoto() {
-        val photoFile = File(context.cacheDir, "camera_${System.currentTimeMillis()}.jpg")
+        val photoFile = File(File(context.cacheDir, "camera").apply { mkdirs() }, "camera_${System.currentTimeMillis()}.jpg")
         val uri = runCatching {
             androidx.core.content.FileProvider.getUriForFile(
                 context,

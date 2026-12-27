@@ -453,19 +453,19 @@ class LinuxContainerEngine @Inject constructor(
         "[命令执行超时：超过 ${timeoutMs}ms 已被强制终止]"
 
     /**
-     * 启动进程。rootfs/proot 安装就绪则用 PRoot 进入容器；
-     * 否则回退到 Android 原生 shell（rootfs 缺失时的兜底）。
+     * 启动进程。rootfs/proot 安装就绪才用 PRoot 进入容器；未就绪直接失败
+     * 并给出初始化引导，**不回退 Android 原生 shell**——原生 shell 在宿主
+     * 侧以 App uid 运行、无容器隔离，命令本应只在容器内执行时回退等于
+     * 把宿主文件系统直接交给命令（可读私有目录、改真源）。
      */
     private fun startContainerProcess(command: String, projectPath: String?): Process {
         val profile = currentProfile
-        val useProot = containerInstaller.isInstalledFor(profile)
-
-        val processBuilder = if (useProot) {
-            buildProcessBuilder(buildProotInvocation(command, projectPath))
-        } else {
-            FileLogger.w(TAG, "PRoot 未安装，回退到原生 shell")
-            buildNativeProcess(command, projectPath)
+        if (!containerInstaller.isInstalledFor(profile)) {
+            throw IllegalStateException(
+                notReadyHintFor(profile) ?: context.getString(R.string.container_not_ready_hint)
+            )
         }
+        val processBuilder = buildProcessBuilder(buildProotInvocation(command, projectPath))
 
         // Redirect stderr to stdout so we capture everything in one stream
         processBuilder.redirectErrorStream(true)
@@ -768,7 +768,8 @@ class LinuxContainerEngine @Inject constructor(
             argv.addAll(programArgs)
             return ProotInvocation(
                 argv,
-                buildSharedContainerEnv(profile) + safeEnv(profile) + extraEnv,
+                buildSharedContainerEnv(profile) + safeEnv(profile) +
+                    ContainerProfileSafety.sanitizeEnv(extraEnv),
                 cwd = containerInstaller.rootfsDirFor(profile).absolutePath
             )
         }
@@ -778,7 +779,8 @@ class LinuxContainerEngine @Inject constructor(
         argv.add("exec \"\$0\" \"\$@\"")
         argv.add(program)
         argv.addAll(programArgs)
-        return ProotInvocation(argv, buildContainerEnv(profile) + safeEnv(profile) + extraEnv)
+        return ProotInvocation(argv, buildContainerEnv(profile) + safeEnv(profile) +
+                    ContainerProfileSafety.sanitizeEnv(extraEnv))
     }
 
     /**
@@ -863,6 +865,9 @@ class LinuxContainerEngine @Inject constructor(
             argv.add("$projectPath:/root/workspace")
         }
         val hulicodeDir = containerInstaller.hulicodeDir.apply { mkdirs() }
+        // prompts/skills/agents/bin/helper 真源在宿主私有目录：启动前单向
+        // 镜像到绑定目录，容器对副本的篡改在此被覆盖/清除，不被宿主采信。
+        com.hulicode.core.security.HostPrivateDir.syncBoundCopies(hulicodeDir)
         argv.add("-b")
         argv.add("${hulicodeDir.absolutePath}:/root/.hulicode")
         for (b in safeBindings(profile)) {
@@ -917,6 +922,9 @@ class LinuxContainerEngine @Inject constructor(
         // 基础解释器 python3(3.12) 与 git 由进入终端时的初始化菜单（provision.sh）安装；
         // node 等其他运行时仍由 skill / 用户自行保证。proot 的 -b 要求源路径存在，故先确保目录已建。
         val hulicodeDir = containerInstaller.hulicodeDir.apply { mkdirs() }
+        // prompts/skills/agents/bin/helper 真源在宿主私有目录：启动前单向
+        // 镜像到绑定目录，容器对副本的篡改在此被覆盖/清除，不被宿主采信。
+        com.hulicode.core.security.HostPrivateDir.syncBoundCopies(hulicodeDir)
         argv.add("-b")
         argv.add("${hulicodeDir.absolutePath}:/root/.hulicode")
 
@@ -1027,12 +1035,4 @@ class LinuxContainerEngine @Inject constructor(
         return processBuilder
     }
 
-    private fun buildNativeProcess(command: String, projectPath: String?): ProcessBuilder {
-        // Fallback to Android's native shell
-        val processBuilder = ProcessBuilder("/system/bin/sh", "-c", command)
-        if (projectPath != null) {
-            processBuilder.directory(java.io.File(projectPath))
-        }
-        return processBuilder
-    }
 }

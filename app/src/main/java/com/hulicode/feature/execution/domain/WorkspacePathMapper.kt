@@ -126,6 +126,35 @@ class WorkspacePathMapper @Inject constructor(
     private fun hulicodeRoot(): File = containerInstaller.hulicodeDir
 
     /**
+     * `~/.hulicode` 下已迁出绑定的条目（prompts/skills/agents/bin/lib/
+     * helper/skills.json 等）：文件工具按容器路径访问时落到宿主私有真源，
+     * 而非容器可写的绑定镜像副本；容器 shell 里改副本不会被宿主采信。
+     * 首次访问先完成旧绑定数据的迁入。
+     */
+    private fun hulicodeEntryFile(relative: String): File {
+        val first = relative.substringBefore('/')
+        if (!com.hulicode.core.security.HostPrivateDir.isPrivateEntry(first)) {
+            return checkedFile(hulicodeRoot(), relative)
+        }
+        val bound = hulicodeRoot()
+        val privateRoot = com.hulicode.core.security.HostPrivateDir.fromBoundDir(bound)
+        // 真源尚不存在时先迁入旧绑定数据，避免文件工具先建空真源挡住迁移。
+        if (!File(privateRoot, first).exists()) {
+            if (first in com.hulicode.core.security.HostPrivateDir.PRIVATE_SUBDIRS) {
+                com.hulicode.core.security.HostPrivateDir.migrateDir(bound, first)
+            } else {
+                com.hulicode.core.security.HostPrivateDir.migrateFile(bound, first)
+            }
+        }
+        // 禁止 `..` 段：否则 ~/.hulicode/skills/../mcp.json 会落到私有
+        // 根下的其它真源文件（mcp.json/permissions/memory），越出条目范围。
+        if (relative.split('/').any { it == ".." }) {
+            throw IllegalArgumentException("路径越出挂载根：$relative")
+        }
+        return checkedFile(privateRoot, relative)
+    }
+
+    /**
      * 把 AI 提供的路径解析为宿主真实文件。兼容以下写法：
      * - 容器绝对路径 `~/workspace[/…]`（或展开后的 `$HOME/workspace[/…]`）→ 映射到宿主工作区；
      * - 容器绝对路径 `/root/.hulicode[/…]` → 映射到宿主 AI 配置目录（skill / mcp.json，独立于 rootfs）；
@@ -151,7 +180,7 @@ class WorkspacePathMapper @Inject constructor(
             p == wsRoot || p == "$wsRoot/" || p == CONTAINER_ROOT || p == "$CONTAINER_ROOT/" -> root
             p.startsWith("$wsRoot/") -> checkedFile(root, p.removePrefix("$wsRoot/"))
             p == HULICODE_ROOT || p == "$HULICODE_ROOT/" -> hulicodeRoot()
-            p.startsWith("$HULICODE_ROOT/") -> checkedFile(hulicodeRoot(), p.removePrefix("$HULICODE_ROOT/"))
+            p.startsWith("$HULICODE_ROOT/") -> hulicodeEntryFile(p.removePrefix("$HULICODE_ROOT/"))
             else -> mountedHostFile(p)
                 ?: if (p.startsWith("/")) checkedFile(rootfsRoot(), p.removePrefix("/")) else checkedFile(root, p)
         }
@@ -225,6 +254,8 @@ class WorkspacePathMapper @Inject constructor(
     fun toContainerPath(hostPath: String): String {
         val rootPath = hostRoot().absolutePath.replace('\\', '/')
         val hulicodePath = hulicodeRoot().absolutePath.replace('\\', '/')
+        val privatePath = com.hulicode.core.security.HostPrivateDir
+            .fromBoundDir(hulicodeRoot()).absolutePath.replace('\\', '/')
         val rootfsPath = rootfsRoot().absolutePath.replace('\\', '/')
         val abs = File(hostPath).absolutePath.replace('\\', '/')
         val raw = hostPath.trim().replace('\\', '/')
@@ -238,6 +269,11 @@ class WorkspacePathMapper @Inject constructor(
             abs.startsWith("$resolvedWs/") -> CONTAINER_ROOT + "/" + abs.removePrefix("$resolvedWs/")
             abs == hulicodePath -> HULICODE_ROOT
             abs.startsWith("$hulicodePath/") -> HULICODE_ROOT + "/" + abs.removePrefix("$hulicodePath/")
+            // 私有真源里的迁出条目还原为同一容器路径（不暴露宿主私有目录布局）。
+            abs.startsWith("$privatePath/") &&
+                com.hulicode.core.security.HostPrivateDir.isPrivateEntry(
+                    abs.removePrefix("$privatePath/").substringBefore('/')
+                ) -> HULICODE_ROOT + "/" + abs.removePrefix("$privatePath/")
             abs == rootfsPath -> "/"
             abs.startsWith("$rootfsPath/") -> "/" + abs.removePrefix("$rootfsPath/")
             else -> WorkspacePathMapper.localFolderContainerPathFor(abs) ?: mountedContainerPath(abs) ?: hostPath

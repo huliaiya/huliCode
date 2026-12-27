@@ -3,6 +3,7 @@ package com.hulicode.feature.credentials.data.remote
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.hulicode.core.net.AppProxy
+import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.feature.credentials.domain.GitLabDeviceCode
 import com.hulicode.feature.credentials.domain.GitOAuthPort
 import com.hulicode.feature.credentials.domain.OAuthPollResult
@@ -49,7 +50,7 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         /** 代换返回这些业务错误时不回退直连（回退也必然失败）。 */
         val PROXY_TERMINAL_ERRORS = setOf("invalid_grant", "invalid_code", "invalid_refresh_token")
         val SHARED_CLIENT: OkHttpClient by lazy {
-            OkHttpClient.Builder().proxyAuthenticator(AppProxy.okHttpAuthenticator)
+            OkHttpClient.Builder().proxyAuthenticator(AppProxy.okHttpAuthenticator).addSensitiveRedirectProtection()
                 .followRedirects(false).followSslRedirects(false).build()
         }
     }

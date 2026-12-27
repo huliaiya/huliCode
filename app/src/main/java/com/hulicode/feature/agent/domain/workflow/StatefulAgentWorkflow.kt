@@ -499,6 +499,7 @@ class StatefulAgentWorkflow @Inject constructor(
                         )
                     }
                     is AgentSideEffect.CancelToolBatch -> {
+                        toolPipeline.forgetAuthorized(hook, effect.toolCalls.map { it.id })
                         // 整批取消：已批准未执行的工具补发完成事件（内容为未执行），
                         // 让 ViewModel 清理 runningTool 并 REPLACE 掉「执行中」占位消息。
                         effect.toolCalls.forEach { toolCall ->

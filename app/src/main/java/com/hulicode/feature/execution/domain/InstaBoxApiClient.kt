@@ -7,6 +7,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import com.hulicode.core.net.addSensitiveRedirectProtection
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -87,6 +88,7 @@ class InstaBoxApiClient @Inject constructor(
     private val credentials: InstaBoxCredentialStore
 ) {
     private val http = OkHttpClient.Builder()
+        .addSensitiveRedirectProtection()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(50, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
