@@ -11,7 +11,10 @@ import com.hulicode.feature.onboarding.data.OnboardingRepository
 import com.hulicode.feature.onboarding.domain.OnboardingCoordinator
 import com.hulicode.feature.onboarding.domain.OnboardingStep
 import com.hulicode.feature.onboarding.domain.OnboardingUiState
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.feature.settings.presentation.SettingsViewModel
+import com.hulicode.feature.settings.presentation.component.HuliAccountScreen
 import com.hulicode.feature.settings.presentation.component.SettingsScreen
 import com.hulicode.feature.starprompt.domain.StarPromptCoordinator
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +90,7 @@ internal fun NavGraphBuilder.settingsNavGraph(
             },
             onShowStarPrompt = { starPromptCoordinator.showManual() },
             reselectSignal = reselectSignal,
+            onOpenAccount = { navController.navigate("account") { launchSingleTop = true } },
             onboardingStep = onboardingUiState.step.takeIf { onboardingUiState.active },
             onOnboardingModelAdded = {
                 if (onboardingUiState.active && onboardingUiState.step == OnboardingStep.SIMULATE_FETCH_DIALOG) {
@@ -99,6 +103,14 @@ internal fun NavGraphBuilder.settingsNavGraph(
                     onboardingCoordinator.goToStep(OnboardingStep.PROVIDER_FETCH_MODELS)
                 }
             }
+        )
+    }
+    composable("account") {
+        val providers by settingsViewModel.providers.collectAsStateWithLifecycle()
+        HuliAccountScreen(
+            providers = providers,
+            onSaveProvider = { settingsViewModel.saveProvider(it) },
+            onBack = { if (!navController.popBackStack()) navController.navigate("home") { launchSingleTop = true } }
         )
     }
 }

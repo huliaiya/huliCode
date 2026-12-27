@@ -10,16 +10,20 @@ import android.util.Patterns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -30,6 +34,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -64,6 +70,7 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.AppTextField
+import com.hulicode.core.ui.settingsPageBackground
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.settings.domain.service.HuliBindKind
 import com.hulicode.feature.settings.domain.service.HuliBindPreview
@@ -79,7 +86,11 @@ import com.hulicode.feature.settings.domain.service.HuliGitHubPollResult
 import com.hulicode.feature.settings.data.notification.QuotaResetNotifier
 import com.hulicode.feature.settings.data.repository.HuliAccountProfile
 import com.hulicode.feature.settings.data.repository.HuliAccountProfileStore
+import com.hulicode.feature.settings.domain.service.DEFAULT_HULI_GATEWAY_URL
 import com.hulicode.feature.settings.domain.service.buildHuliGatewayProvider
+import com.hulicode.feature.settings.domain.service.findHuliGatewayProvider
+import compose.icons.FeatherIcons
+import compose.icons.feathericons.ArrowLeft
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -102,11 +113,12 @@ import kotlinx.coroutines.launch
  */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-internal fun HuliGatewayLoginSheet(
+internal fun HuliGatewayAccountContent(
     existingProvider: AIProviderConfig?,
     onLoginSuccess: (AIProviderConfig) -> Unit,
     onLoggedOut: (AIProviderConfig?) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    asPage: Boolean = false
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
@@ -165,6 +177,10 @@ internal fun HuliGatewayLoginSheet(
     var bindEmail by remember { mutableStateOf("") }
     var bindEmailCode by remember { mutableStateOf("") }
     var bindEmailCodeSent by remember { mutableStateOf(false) }
+    var editingName by remember { mutableStateOf("") }
+    LaunchedEffect(me?.account?.id, me?.account?.displayName) {
+        editingName = me?.account?.displayName.orEmpty()
+    }
 
     fun showError(message: String?) {
         errorText = context.getString(
@@ -621,6 +637,35 @@ internal fun HuliGatewayLoginSheet(
         }
     }
 
+    fun saveDisplayName() {
+        val token = currentToken?.takeIf { it.isNotBlank() } ?: return
+        val name = editingName.trim()
+        if (name.isEmpty() || name.length > 40) {
+            errorText = context.getString(R.string.huli_account_name_invalid)
+            return
+        }
+        if (busy) return
+        busy = true
+        errorText = null
+        scope.launch {
+            try {
+                val updated = client.updateDisplayName(token, name)
+                currentCoroutineContext().ensureActive()
+                me = me?.copy(account = updated)
+                profileStore.save(updated, me?.quota)
+                Toast.makeText(
+                    context, R.string.huli_account_name_saved, Toast.LENGTH_SHORT
+                ).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showError(e.message)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     fun refreshQuota() {
         val token = currentToken ?: return
         if (busy) return
@@ -738,18 +783,19 @@ internal fun HuliGatewayLoginSheet(
         }
     }
 
-    AdaptiveModalBottomSheet(
-        onDismissRequest = {
-            cancelGitHubLogin()
-            onDismiss()
-        },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
+    val accountContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.9f)
+                .then(
+                    if (asPage) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        Modifier.heightIn(
+                            max = LocalConfiguration.current.screenHeightDp.dp * 0.9f
+                        )
+                    }
+                )
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg)
@@ -890,6 +936,22 @@ internal fun HuliGatewayLoginSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                    AppTextField(
+                        value = editingName,
+                        onValueChange = { editingName = it },
+                        label = stringResource(R.string.huli_account_name_label),
+                        placeholder = stringResource(R.string.huli_account_name_hint),
+                        enabled = !busy
+                    )
+                    OutlinedButton(
+                        onClick = { saveDisplayName() },
+                        enabled = !busy &&
+                            editingName.trim() != account.displayName.trim(),
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(stringResource(R.string.huli_account_name_save))
                     }
                     Text(
                         text = stringResource(
@@ -1281,6 +1343,78 @@ internal fun HuliGatewayLoginSheet(
             }
         }
     }
+
+    if (asPage) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(settingsPageBackground())
+                .statusBarsPadding()
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.sm)
+            ) {
+                IconButton(onClick = {
+                    cancelGitHubLogin()
+                    onDismiss()
+                }) {
+                    Icon(
+                        FeatherIcons.ArrowLeft,
+                        contentDescription = stringResource(R.string.common_back)
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.huli_account_page_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Box(modifier = Modifier.weight(1f)) { accountContent() }
+        }
+    } else {
+        AdaptiveModalBottomSheet(
+            onDismissRequest = {
+                cancelGitHubLogin()
+                onDismiss()
+            },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            accountContent()
+        }
+    }
+}
+
+/** 供应商添加/编辑流程里的登录弹层（账号入口已改为独立页面）。 */
+@Composable
+internal fun HuliGatewayLoginSheet(
+    existingProvider: AIProviderConfig?,
+    onLoginSuccess: (AIProviderConfig) -> Unit,
+    onLoggedOut: (AIProviderConfig?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    HuliGatewayAccountContent(existingProvider, onLoginSuccess, onLoggedOut, onDismiss)
+}
+
+/** 独立账号页面：选登录方式，登录后改头像/名字、绑账号、看额度、退出。 */
+@Composable
+internal fun HuliAccountScreen(
+    providers: List<AIProviderConfig>,
+    onSaveProvider: (AIProviderConfig) -> Unit,
+    onBack: () -> Unit
+) {
+    val gatewayProvider = remember(providers) {
+        findHuliGatewayProvider(providers, DEFAULT_HULI_GATEWAY_URL, HULI_PUBLIC_BASE_URL)
+    }
+    HuliGatewayAccountContent(
+        existingProvider = gatewayProvider,
+        onLoginSuccess = onSaveProvider,
+        onLoggedOut = { cleared -> cleared?.let { onSaveProvider(it) } },
+        onDismiss = onBack,
+        asPage = true
+    )
 }
 
 /** 绑定预览面板：当前/对方账号与今日用量、合并后用量、保留账号选择与确认/取消。 */

@@ -680,3 +680,25 @@ test("github token scope allowlist and audience check enforced when configured",
   assert.equal(res3.status, 200);
   assert.ok(res3.json.token);
 });
+
+test("profile update changes display name for token account only", async (t) => {
+  const h = makeHarness(t);
+  await h.seedAccount({ id: "acct", email: "acct@example.com", token: "huli_testtoken" });
+  const res = await h.call("POST", "/auth/profile", {
+    body: { display_name: "  新名字  " },
+    token: "huli_testtoken",
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.account.display_name, "新名字");
+  const me = await h.call("GET", "/auth/me", { token: "huli_testtoken" });
+  assert.equal(me.json.account.display_name, "新名字");
+  const bad = await h.call("POST", "/auth/profile", {
+    body: { display_name: "   " },
+    token: "huli_testtoken",
+  });
+  assert.equal(bad.status, 400);
+  const anon = await h.call("POST", "/auth/profile", {
+    body: { display_name: "x" },
+  });
+  assert.equal(anon.status, 401);
+});

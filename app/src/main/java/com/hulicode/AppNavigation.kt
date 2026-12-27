@@ -87,12 +87,8 @@ import com.hulicode.feature.plugin.presentation.currentLanguageTag
 import com.hulicode.feature.plugin.presentation.displayName
 import com.hulicode.feature.plugin.presentation.drawer.ProjectToolsViewModel
 import com.hulicode.feature.settings.data.notification.QuotaResetNotifier
-import com.hulicode.feature.settings.domain.service.DEFAULT_HULI_GATEWAY_URL
-import com.hulicode.feature.settings.domain.service.findHuliGatewayProvider
 import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.settings.presentation.UpdateCheckUiState
-import com.hulicode.feature.settings.presentation.component.HULI_PUBLIC_BASE_URL
-import com.hulicode.feature.settings.presentation.component.HuliGatewayLoginSheet
 import com.hulicode.feature.starprompt.domain.StarPromptCoordinator
 import com.hulicode.feature.workspace.presentation.WorkspaceViewModel
 import com.hulicode.feature.workspace.presentation.component.WorkspaceSidebarDialogHost
@@ -168,19 +164,13 @@ fun AppNavigation(
         }
         visibleSessionTracker.consumePendingOpen()
     }
-    // 额度重置通知点击直达账号弹层（看今日额度），不只跳设置页让用户再点入口。
-    var showAccountSheetFromNotification by remember { mutableStateOf(false) }
+    // 额度重置通知点击直达独立账号页面（看今日额度）。
     val pendingOpenAccountSettings by visibleSessionTracker.pendingOpenAccountSettings.collectAsStateWithLifecycle()
     LaunchedEffect(pendingOpenAccountSettings) {
         if (!pendingOpenAccountSettings) return@LaunchedEffect
-        if (currentRoute != "settings") {
-            navController.navigate("settings") {
-                popUpTo("home") { saveState = true }
-                launchSingleTop = true
-                restoreState = true
-            }
+        if (currentRoute != "account") {
+            navController.navigate("account") { launchSingleTop = true }
         }
-        showAccountSheetFromNotification = true
         visibleSessionTracker.consumePendingOpenAccountSettings()
     }
     val settingsViewModel: SettingsViewModel = hiltViewModel()
@@ -602,6 +592,9 @@ fun AppNavigation(
                     settingsViewModel = settingsViewModel,
                     workspaceGroups = workspaceGroups,
                     reselectSignal = homeReselectSignal,
+                    onOpenAccount = {
+                        navController.navigate("account") { launchSingleTop = true }
+                    },
                     onNewSession = {
                         agentViewModel.newSession()
                         selectTab(MainTab.CHAT)
@@ -857,21 +850,6 @@ fun AppNavigation(
         state = updateCheckState,
         showing = updateDialogShowing
     )
-
-    // 额度重置通知点击直达的账号弹层（额度/开关都在里面），覆盖当前页面之上。
-    val accountProviders by settingsViewModel.providers.collectAsStateWithLifecycle()
-    if (showAccountSheetFromNotification) {
-        HuliGatewayLoginSheet(
-            existingProvider = findHuliGatewayProvider(
-                providers = accountProviders,
-                gatewayUrl = DEFAULT_HULI_GATEWAY_URL,
-                legacyPublicBaseUrl = HULI_PUBLIC_BASE_URL
-            ),
-            onLoginSuccess = { config -> settingsViewModel.saveProvider(config) },
-            onLoggedOut = { cleared -> cleared?.let { settingsViewModel.saveProvider(it) } },
-            onDismiss = { showAccountSheetFromNotification = false }
-        )
-    }
 
     StarPromptDialogHost(
         starPromptCoordinator = starPromptCoordinator,

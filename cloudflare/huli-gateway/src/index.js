@@ -2943,6 +2943,30 @@ async function handleMe(request, env, ctx) {
   });
 }
 
+/** 修改显示名字：只改当前令牌所属账号，名字 1-40 字符。 */
+async function handleUpdateProfile(request, env, ctx) {
+  const { account } = await requireAccount(request, env, ctx);
+  const body = await readJsonBody(request);
+  const displayName =
+    typeof body.display_name === "string" ? body.display_name.trim() : "";
+  if (!displayName || [...displayName].length > 40) {
+    throw new ApiError(
+      400,
+      "名字不能为空，且不超过 40 个字符",
+      "invalid_request_error",
+      "invalid_display_name",
+    );
+  }
+  await env.DB.prepare(
+    "UPDATE accounts SET display_name = ?, updated_at = ? WHERE id = ?",
+  )
+    .bind(displayName, Date.now(), account.id)
+    .run();
+  return jsonResponse({
+    account: publicAccount({ ...account, display_name: displayName }),
+  });
+}
+
 async function handleLogout(request, env, ctx) {
   const { tokenId } = await requireAccount(request, env, ctx);
   await env.DB.prepare(
@@ -4002,6 +4026,7 @@ const ROUTES = new Map([
   ["/auth/email/request", ["POST"]],
   ["/auth/email/verify", ["POST"]],
   ["/auth/me", ["GET"]],
+  ["/auth/profile", ["POST"]],
   ["/auth/logout", ["POST"]],
   ["/v1/models", ["GET"]],
   ["/v1/chat/completions", ["POST"]],
@@ -4096,6 +4121,8 @@ async function handleRequest(request, env, ctx) {
       return handleEmailVerify(request, env, ctx);
     case "/auth/me":
       return handleMe(request, env, ctx);
+    case "/auth/profile":
+      return handleUpdateProfile(request, env, ctx);
     case "/auth/logout":
       return handleLogout(request, env, ctx);
     case "/v1/models":

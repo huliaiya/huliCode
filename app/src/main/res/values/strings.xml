@@ -707,6 +707,12 @@
     <string name="huli_account_avatar_saved">头像已保存到本机</string>
     <string name="huli_account_avatar_failed">头像保存失败，图片可能过大或无法读取</string>
     <string name="huli_account_avatar_local_desc">头像只保存在本机，不随备份迁移。</string>
+    <string name="huli_account_page_title">账号</string>
+    <string name="huli_account_name_label">名字</string>
+    <string name="huli_account_name_hint">输入显示名字</string>
+    <string name="huli_account_name_save">保存名字</string>
+    <string name="huli_account_name_saved">名字已保存</string>
+    <string name="huli_account_name_invalid">名字不能为空，且不超过 40 个字符</string>
     <string name="main_tab_home">首页</string>
     <string name="main_tab_chat">对话</string>
     <string name="main_tab_files">文件</string>

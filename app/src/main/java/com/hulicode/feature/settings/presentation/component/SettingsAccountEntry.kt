@@ -55,14 +55,15 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 设置页最顶部的账号入口：未登录显示「登录账号」，已登录显示头像 + 名称/邮箱 + 今日额度。
- * 点击打开公益站登录弹层（GitHub / 邮箱验证码，含退出登录）。
+ * 点击跳转独立账号页面（选登录方式、改头像/名字、额度、退出）；无跳转回调时回落登录弹层。
  * 登录态以公益站供应商里的账号令牌为准，展示资料走本机缓存并在进入设置页时刷新。
  */
 @Composable
 internal fun SettingsAccountEntry(
     providers: List<AIProviderConfig>,
     onSaveProvider: (AIProviderConfig) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenAccount: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val store = remember(context) { HuliAccountProfileStore(context) }
@@ -106,7 +107,7 @@ internal fun SettingsAccountEntry(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .clickable { showSheet = true }
+            .clickable { if (onOpenAccount != null) onOpenAccount() else showSheet = true }
             .padding(horizontal = Spacing.lg, vertical = Spacing.md),
         verticalAlignment = Alignment.CenterVertically
     ) {

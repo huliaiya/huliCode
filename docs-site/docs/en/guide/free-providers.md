@@ -8,7 +8,7 @@ Huli Public Station is HuliCode's free model service, built in as an AI vendor p
 
 Sign-in entries sit at the top of Settings, at the top of Home, and below the Huli Public Station card in the add-vendor sheet; all share the same state. Tap **Sign in** and choose either:
 
-- **GitHub**: enter the code shown in the sheet on the GitHub authorization page that opens in your browser; the flow continues automatically. Your GitHub avatar is shown by default.
+- **GitHub**: enter the code shown on the account page on the GitHub authorization page that opens in your browser; the flow continues automatically. Your GitHub avatar is shown by default.
 - **Email code**: enter your email, tap **Send code**, then enter the code from your inbox. You can upload a local avatar, which takes priority over the GitHub avatar and is stored only on this device.
 
 On success, available models are fetched and the Huli Public Station vendor is configured automatically — no manual key needed. Signing out clears the token on this device but keeps the vendor config; sign-in state, token and local avatar are never included in backups, so sign in again after restoring one. See [AI Vendors & Models](/en/guide/providers#huli-public-station-account-sign-in) for details.
@@ -16,8 +16,8 @@ On success, available models are fetched and the Huli Public Station vendor is c
 ### Daily quota and reset notifications
 
 - Daily quota: **500 requests / 5,000,000 tokens**; whichever runs out first limits further calls, resetting at midnight Beijing time (UTC+8 calendar day).
-- The account sheet shows used / limit / remaining for requests and tokens plus the reset time, and can be refreshed manually.
-- **Quota reset notifications** are off by default; when on, a local notification fires when the quota resets (midnight Beijing time, via an exact alarm with a background-task fallback), once per day. If midnight was missed, opening the account sheet, refreshing quota, or newly granting notification permission at any time that day delivers the most recent reset once (across multiple days, only the most recent one). Tapping the notification opens the account sheet with today's quota; signing out, a revoked token, or deleting the Huli provider stops further notifications.
+- The account sheet shows used / limit / remaining for requests and tokens plus the reset time, and can be refreshed manually on the account page (where you can also edit your avatar and name).
+- **Quota reset notifications** are off by default; when on, a local notification fires when the quota resets (midnight Beijing time, via an exact alarm with a background-task fallback), once per day. If midnight was missed, opening the account page, refreshing quota, or newly granting notification permission at any time that day delivers the most recent reset once (across multiple days, only the most recent one). Tapping the notification opens the account page with today's quota; signing out, a revoked token, or deleting the Huli provider stops further notifications.
 
 ### Linking and merging accounts
 

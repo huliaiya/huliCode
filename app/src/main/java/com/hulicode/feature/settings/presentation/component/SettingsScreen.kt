@@ -84,7 +84,8 @@ fun SettingsScreen(
     onboardingStep: OnboardingStep? = null,
     onOnboardingModelAdded: (() -> Unit)? = null,
     onOnboardingDismissFetchDialog: (() -> Unit)? = null,
-    reselectSignal: Int = 0
+    reselectSignal: Int = 0,
+    onOpenAccount: (() -> Unit)? = null
 ) {
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val logLevel by viewModel.logLevel.collectAsStateWithLifecycle()
@@ -440,6 +441,7 @@ fun SettingsScreen(
             pluginPages = pluginPages,
             providers = providers,
             onSaveProvider = { viewModel.saveProvider(it) },
+            onOpenAccount = onOpenAccount,
             onOpenPluginPage = { page ->
                 if (!ui.appearanceBusy) {
                     ui.activePluginPage = page

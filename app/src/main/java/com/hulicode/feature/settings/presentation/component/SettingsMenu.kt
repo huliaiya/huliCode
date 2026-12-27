@@ -92,6 +92,7 @@ internal fun SettingsMenu(
     onOpenPluginPage: (PluginPage) -> Unit,
     providers: List<AIProviderConfig> = emptyList(),
     onSaveProvider: (AIProviderConfig) -> Unit = {},
+    onOpenAccount: (() -> Unit)? = null,
     onOpen: (SettingsSection) -> Unit,
     onOpenFocused: (SettingsSection, String) -> Unit = { section, _ -> onOpen(section) }
 ) {
@@ -127,7 +128,8 @@ internal fun SettingsMenu(
         SettingsAccountEntry(
             providers = providers,
             onSaveProvider = onSaveProvider,
-            modifier = Modifier.padding(top = Spacing.sm)
+            modifier = Modifier.padding(top = Spacing.sm),
+            onOpenAccount = onOpenAccount
         )
         ModelSearchField(
             query = searchQuery,

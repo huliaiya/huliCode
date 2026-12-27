@@ -366,6 +366,14 @@ class HuliGatewayClient(
         return result
     }
 
+    /** 修改显示名字（服务端保存，换设备登录也生效）；成功后清 me 缓存。 */
+    suspend fun updateDisplayName(token: String, displayName: String): HuliGatewayAccount {
+        val body = JsonObject().apply { addProperty("display_name", displayName.trim()) }
+        val result = parseMe(postJson("auth/profile", body, token))
+        synchronized(ME_CACHE) { ME_CACHE.remove(token) }
+        return result.account
+    }
+
     /** 注销账号令牌（服务端失效）；本地清 apiKey 由调用方在成功或失败后都执行。 */
     suspend fun logout(token: String) {
         synchronized(ME_CACHE) { ME_CACHE.remove(token) }

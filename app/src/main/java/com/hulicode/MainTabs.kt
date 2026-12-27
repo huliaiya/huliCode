@@ -601,7 +601,8 @@ internal fun HomeScreen(
     workspaceGroups: List<WorkspaceSessionGroup>,
     onNewSession: () -> Unit,
     onOpenSession: (RecentSession) -> Unit,
-    reselectSignal: Int = 0
+    reselectSignal: Int = 0,
+    onOpenAccount: (() -> Unit)? = null
 ) {
     val providers by settingsViewModel.providers.collectAsStateWithLifecycle()
     val recent = remember(workspaceGroups) { selectRecentSessions(workspaceGroups) }
@@ -632,7 +633,8 @@ internal fun HomeScreen(
             item {
                 SettingsAccountEntry(
                     providers = providers,
-                    onSaveProvider = settingsViewModel::saveProvider
+                    onSaveProvider = settingsViewModel::saveProvider,
+                    onOpenAccount = onOpenAccount
                 )
             }
             item {
