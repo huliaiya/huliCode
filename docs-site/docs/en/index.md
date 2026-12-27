@@ -41,6 +41,10 @@ features:
     details: File snapshots are recorded automatically before the AI modifies code, so you can roll back with one tap in the conversation — restore code only, conversation only, or both.
   - title: MCP, Skills & Memory
     details: Connect local stdio and remote HTTP MCP servers to dynamically extend tools. Global and project-level skills plus long-term memory let the AI reuse experience across sessions.
+  - title: Credentials & One-tap OAuth
+    details: Dedicated credentials entry, encrypted generic credentials with ask-first AI prompts, one-tap GitHub/GitLab/Gitee authorization, and opt-in credential backup under passphrase encryption.
+  - title: Super Island & Fox Overlay
+    details: Dedicated settings page for Xiaomi, vivo/iQOO and OPPO/OnePlus system islands, plus an edge-docking fox floating window for other phones.
   - title: Git & Workspace Sync
     details: Built-in status, branch, commit, diff and tag management. SFTP / FTP sync support, plus a built-in FTP server for managing files from your computer.
 ---
