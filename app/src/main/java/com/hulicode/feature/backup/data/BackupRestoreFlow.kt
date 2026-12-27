@@ -699,7 +699,7 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
 }
 
 /**
- * 备份格式自洽校验。只做规模限量，不再按 includes*/strippedSecrets 自报标记拒绝：
+ * 备份格式自洽校验。只做规模限量，不再按 includes 星号标记与 strippedSecrets 自报标记拒绝：
  * 旧备份缺字段时 strippedSecrets 默认 true、includesCredentials 默认 false，
  * 加密且含凭证的合法备份会被误拒。明文带凭证/密钥的拦截由
  * [BackupSecurity.plaintextSecretsPresent] 按实际内容在导入/预览入口完成，

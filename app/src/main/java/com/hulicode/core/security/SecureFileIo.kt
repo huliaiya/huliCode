@@ -18,6 +18,13 @@ import java.nio.file.StandardCopyOption
  */
 object SecureFileIo {
 
+    // OsConstants 未公开 O_DIRECTORY、Os 未公开 openat（SDK 存根无此符号，
+    // 直接引用编译不过）。标志位取 Linux 通用值（arm64/x86_64 一致：
+    // O_DIRECTORY=0200000、O_NOFOLLOW=0400000 八进制），openat 走反射调用，
+    // 平台真没有该方法时回退 NIO（见 openNoFollowDirFd 的 Unsupported 分支）。
+    private const val O_DIRECTORY_LINUX = 0x10000
+    private const val O_NOFOLLOW_LINUX = 0x20000
+
     fun writeAtomically(file: File, content: String) =
         writeAtomically(file, content.toByteArray(Charsets.UTF_8))
 
@@ -127,16 +134,15 @@ object SecureFileIo {
         try {
             dirFd = android.system.Os.open(
                 base.absolutePath,
-                android.system.OsConstants.O_RDONLY or android.system.OsConstants.O_DIRECTORY or
-                    android.system.OsConstants.O_NOFOLLOW,
+                android.system.OsConstants.O_RDONLY or O_DIRECTORY_LINUX or O_NOFOLLOW_LINUX,
                 0
             )
             for ((index, part) in parts.withIndex()) {
                 val isLast = index == parts.lastIndex
                 val flags = android.system.OsConstants.O_RDONLY or
-                    android.system.OsConstants.O_NOFOLLOW or
-                    if (isLast) 0 else android.system.OsConstants.O_DIRECTORY
-                val next = android.system.Os.openat(dirFd, part, flags, 0)
+                    O_NOFOLLOW_LINUX or
+                    if (isLast) 0 else O_DIRECTORY_LINUX
+                val next = openAt(dirFd, part, flags)
                 android.system.Os.close(dirFd)
                 dirFd = next
             }
@@ -161,6 +167,31 @@ object SecureFileIo {
             // JVM 桩抛 RuntimeException("Stub!")：平台不支持，回退 NIO。
             runCatching { dirFd?.let { android.system.Os.close(it) } }
             return DirFdResult.Unsupported
+        }
+    }
+
+    /**
+     * 反射调用 `Os.openat`（SDK 存根未公开该方法，直接引用 unresolved）。
+     * 方法不存在抛 [NoSuchMethodException]，由调用方按 Unsupported 回退 NIO；
+     * 底层 [android.system.ErrnoException] 原样上抛，保留真拒绝语义。
+     */
+    private fun openAt(
+        dirFd: java.io.FileDescriptor?,
+        part: String,
+        flags: Int
+    ): java.io.FileDescriptor {
+        val fd = dirFd ?: error("dirfd 为空")
+        val method = android.system.Os::class.java.getMethod(
+            "openat",
+            java.io.FileDescriptor::class.java,
+            String::class.java,
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType
+        )
+        return try {
+            method.invoke(null, fd, part, flags, 0) as java.io.FileDescriptor
+        } catch (e: java.lang.reflect.InvocationTargetException) {
+            throw e.targetException ?: e
         }
     }
 
