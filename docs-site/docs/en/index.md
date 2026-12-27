@@ -44,7 +44,7 @@ features:
   - title: Credentials & One-tap OAuth
     details: Dedicated credentials entry, encrypted generic credentials with ask-first AI prompts, one-tap GitHub/GitLab/Gitee authorization, and opt-in credential backup under passphrase encryption.
   - title: Super Island & Fox Overlay
-    details: Dedicated settings page for Xiaomi, vivo/iQOO and OPPO/OnePlus system islands, plus an edge-docking fox floating window for other phones.
+    details: Entry under Settings → General → Super Island for Xiaomi, vivo/iQOO and OPPO/OnePlus system islands, plus an edge-docking fox floating window for other phones. See "Super Island & Fox Floating Window" in the guide.
   - title: Git & Workspace Sync
     details: Built-in status, branch, commit, diff and tag management. SFTP / FTP sync support, plus a built-in FTP server for managing files from your computer.
 ---

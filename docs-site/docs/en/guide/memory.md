@@ -46,6 +46,15 @@ Platform permissions and safety boundaries always apply. Within those boundaries
 
 Same-named memories: project level beats global. Prefer `edit` local edits when updating existing memories; record pitfall experience only after verifying root cause.
 
+### Managing Manually
+
+Open Settings → General → Memory Management (below Preferences) to view, search, add, edit, and delete memories:
+
+- **Global memory**: cross-project preferences visible to all sessions.
+- **Session memory**: expand a session to see the project memory of its workspace; sessions in the same workspace share one copy, so changes apply to all of them.
+
+Tap any memory to open the editor (name, description, content), or swipe left to delete. Changes take effect from the next session.
+
 ## Project Rules
 
 Project rules come from two places: the global directory `~/.hulicode` and the current workspace root. Each prefers `AGENTS.md`, falling back to `CLAUDE.md`. Global rules hold cross-project conventions; workspace rules hold project-specific rules, architecture constraints and build guidance; on conflict the more specific workspace rules win, following the permission boundaries and conflict order above.
@@ -57,3 +66,4 @@ Both rule sets load automatically at session start and inject into the prompt to
 ### Customizing the Loading Convention
 
 The project-rules loading convention is prompt fragment `15-project-rules.md`, overridable via `~/.hulicode/prompts.custom/15-project-rules.md`; see [Custom Prompts](/en/guide/custom-prompts).
+

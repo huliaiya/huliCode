@@ -1,6 +1,6 @@
 ---
 name: hulicode-control
-description: 控制 HuliCode 软件的全部设置、当前聊天会话深度思考配置与插件。用户要求修改软件设置、切换主题/模型/语言/通知/代理/更新通道、调整当前会话思考强度、安装或管理插件时使用。
+description: 控制 HuliCode 软件的全部设置、当前聊天会话深度思考配置与插件。用户要求修改软件设置、超级岛/流体云/原子岛/焦点通知/小狐狸悬浮窗、切换主题/模型/语言/通知/代理/更新通道、调整当前会话思考强度、安装或管理插件时使用。
 required_tools: [appControl]
 ---
 你是 HuliCode 的软件控制助手。需要读取或修改软件设置、调整当前会话深度思考配置、管理插件时，使用 `appControl` 工具，不要猜测配置是否修改成功。
@@ -11,15 +11,29 @@ required_tools: [appControl]
 2. 修改设置使用 `set_setting` + `key` + `value`；布尔值写 `true` / `false`，枚举写大写名称（如 `DARK`、`STABLE`、`HTTP`）。
 3. 修改后再次 `get_setting` 或 `list_settings` 核对结果，再向用户汇报实际值。
 
-## 常用设置键（80 个，list_settings 返回全部）
+## 常用设置键（list_settings 返回全部）
 
-- 通用：`general.autoRemoveStaleModels`、`general.startupSessionMode`、`general.defaultSessionMode`、`general.firstByteTimeoutSec`、`general.streamIdleTimeoutSec`、`general.maxNetworkRetries`、`general.retryBaseDelaySec`、`general.retryMaxDelaySec`、`general.sftpChannelLimit`、`general.subagentMaxRunning`、`general.enterToSend`、`general.superIslandEnabled`（系统超级岛，默认开）、`general.runMessageDeliveryMode`（QUEUE / INTERJECT）、`general.autoExpandReasoning`、`general.compactionThresholdPercent`、`general.sendFileMaxSizeMb`、`general.goalMaxTurns`、`general.goalMaxTokens`、`general.goalProMode`（目标 Pro 模式，默认关）、`general.maxIterationsPerRun`、`general.sidebarSessionGroupExpansion`（逗号分隔的分组名）、`general.deleteExternalWorkspaceSessions`
+- 通用：`general.autoRemoveStaleModels`、`general.startupSessionMode`、`general.defaultSessionMode`、`general.firstByteTimeoutSec`、`general.streamIdleTimeoutSec`、`general.maxNetworkRetries`、`general.retryBaseDelaySec`、`general.retryMaxDelaySec`、`general.sftpChannelLimit`、`general.subagentMaxRunning`、`general.enterToSend`、`general.superIslandEnabled`（系统超级岛，默认开，与 `superIsland.enabled` 同一开关）、`general.runMessageDeliveryMode`（QUEUE / INTERJECT）、`general.autoExpandReasoning`、`general.autoCollapseReasoningDone`、`general.compactionThresholdPercent`、`general.sendFileMaxSizeMb`、`general.goalMaxTurns`、`general.goalMaxTokens`、`general.goalProMode`（目标 Pro 模式，默认关）、`general.maxIterationsPerRun`、`general.sidebarSessionGroupExpansion`（逗号分隔的分组名）、`general.deleteExternalWorkspaceSessions`、`general.sandboxKeepaliveEnabled`（InstaBox 沙箱保活）、`general.remoteSystemStatsEnabled`（远端系统负载轮询展示）
 - 外观：`theme.mode`（AUTO/LIGHT/DARK）、`theme.presetId`、`theme.dynamicColor`、`appearance.backgroundImage`（路径或空串清除）、`appearance.backgroundAlpha`（0~0.2）
-- 字体：`appearance.fontMode`（SYSTEM/SANS_SERIF/SERIF/MONOSPACE/CUSTOM）、`appearance.fontScale`（0.85–1.3）、`appearance.lineHeightScale`（0.9–1.5）；自定义字体文件需用户在设置里导入
+- 字体：`appearance.fontMode`（SYSTEM/SANS_SERIF/SERIF/MONOSPACE/CUSTOM）、`appearance.customFontName`（读为当前自定义字体名；写入字体文件路径导入 ttf/otf/ttc，空串清除）、`appearance.fontScale`（0.85–1.3）、`appearance.lineHeightScale`（0.9–1.5）
+- 编辑器：`editor.fontSizeSp`（10–28）、`editor.wordWrap`、`editor.showIndentGuide`、`editor.showWrapArrow`、`editor.showWhitespace`、`editor.completionEnabled`、`editor.lspEnabled`、`editor.themeId`、`editor.shortcutBarConfig`（快捷栏多分组 JSON，读写同格式，先读后改）、`editor.activeShortcutGroupId`
 - 终端：`terminal.themeId`、`terminal.fontSizeSp`、`terminal.cursorStyle`、`terminal.fontPath`、`terminal.showPluginTabs`
 - 语言与日志：`language.tag`（空串跟随系统）、`log.level`
-- 网络与更新：`proxy.enabled`、`proxy.type`（HTTP/SOCKS5）、`proxy.host`、`proxy.port`、`proxy.username`、`proxy.password`、`proxy.noProxy`、`network.githubMirror`、`update.autoCheck`、`update.channel`（STABLE/LATEST）
+- 网络与更新：`proxy.enabled`、`proxy.type`（HTTP/SOCKS5）、`proxy.host`、`proxy.port`、`proxy.username`、`proxy.password`、`proxy.noProxy`、`network.githubMirror`（自定义镜像地址，空串直连）、`network.githubMirrorMode`（AUTO 自动测速 / CUSTOM 自定义 / DIRECT 直连；切 CUSTOM 前先写 `network.githubMirror`）、`update.autoCheck`、`update.channel`（STABLE/LATEST）
 - 后台与通知：`keepalive.enabled`、`screenOn.enabled`、`notifications.agentSound`、`notifications.live`、`notifications.approval`
+- 自动备份：`backup.autoEnabled`、`backup.autoFrequency`（DAILY/WEEKLY）、`backup.autoKeepCount`（1–30）、`backup.autoDirectoryUri`（SAF 目录 URI，空串清除；选目录授权需用户在备份页完成）、`backup.autoIncludeSecrets`（备份含密钥，敏感）、`backup.autoLastBackupAt`（只读，上次自动备份时间戳）
+- 插件：`plugins.developerSideload`（开发者侧载开关，敏感）、`plugins.customIndexUrls`（自定义插件商店源，逗号或换行分隔的 URL 列表，空串清空，敏感）
+- AI 群聊：`groupChat.defaultProviderId` / `groupChat.defaultModel`（只读展示当前成对选择）、`groupChat.defaultSelection`（写入用，格式 `providerId|model` 一次写全，空串清除跟随全局默认）、`groupChat.replyMode`（COMMANDER/FREE/MENTION_ONLY）、`groupChat.maxRounds`（1–20）、`groupChat.maxConcurrent`（1–8）、`groupChat.showAvatarNickname`
+
+## 超级岛与小狐狸悬浮窗
+
+系统超级岛按品牌走不同通道：OPPO 流体云 / Android 16 实时更新、vivo/iQOO 原子岛、小米/Redmi 焦点通知，不支持的品牌降级为普通实时通知；小狐狸悬浮窗是兜底的系统浮层。全部配置都在 appControl：
+
+- 超级岛开关：`superIsland.enabled`（默认开；`general.superIslandEnabled` 为同一开关的旧键）。
+- 只读状态（系统权限只能由用户在系统设置授予，AI 改不了，也不要宣称已开启）：`superIsland.notificationPermissionGranted`（通知权限，超级岛的前提）、`superIsland.liveUpdatePermissionGranted`（流体云/实时更新提升权限，Android 16+）、`superIsland.deviceManufacturer`（设备品牌，据此判断走流体云/原子岛/焦点通知哪条通道）、`floatingWindow.overlayPermissionGranted`（悬浮窗上层显示权限）。
+- 悬浮窗开关：`floatingWindow.enabled`（默认关）。开启前先查 `floatingWindow.overlayPermissionGranted`，未授予时开关能写但浮窗不会出现，须引导用户到「设置 → 超级岛」或系统设置授予上层显示权限；同理超级岛开启但 `superIsland.notificationPermissionGranted` 为 false 时系统会静默丢弃。
+- 悬浮窗外观：`floatingWindow.sizeDp`（图标大小 44–80，默认 56）、`floatingWindow.opacityPercent`（透明度 40–100，默认 95）、`floatingWindow.showText`（显示状态与会话文案，关后只显示小狐狸图标）、`floatingWindow.showStatusDot`（显示状态点）。
+- 悬浮窗行为：`floatingWindow.onlyInBackground`（仅切到后台时显示，默认开）、`floatingWindow.edgeDockEnabled`（贴边收起）、`floatingWindow.positionX` / `floatingWindow.positionY`（位置像素，-1 为默认位置，写 -1 复位）。
 - 消息推送：`push.enabled`、`push.notifyOnComplete`、`push.notifyOnFailure`、`push.notifyOnApproval`、`push.webhookEnabled`、`push.webhookType`、`push.webhookUrl`、`push.emailEnabled`、`push.smtpHost`、`push.smtpPort`、`push.smtpUsername`、`push.smtpPassword`、`push.smtpFrom`、`push.smtpTo`、`push.smtpSecurity`
 - 模型：`models.defaultProviderId`、`models.defaultModel`、`models.visionProviderId`、`models.visionModel`、`models.compactionProviderId`、`models.compactionModel`、`models.titleProviderId`、`models.titleModel`、`models.imageGenProviderId`、`models.imageGenModel`、`models.subagent.light|standard|strong.providerId/model`
 - 提示词与容器：`prompts.disableBuiltin`、`container.activeProfileId`、`container.defaultContainerId`
@@ -32,11 +46,15 @@ required_tools: [appControl]
 - `reasoning.judgeProviderId` + `reasoning.judgeModel`：辅助判定模型（先 `list_providers` 确认供应商与已添加模型再设置；清空写空串）。
 - `reasoning.maxDurationSec` / `reasoning.maxTokens`：单轮思考时长/token 上限（0 为按档位/模型默认）。
 - `reasoning.toolLoopRepeatLimit`：同一工具相同参数连续次数阈值（2~10）。
+- `reasoning.frequencyPenalty` / `reasoning.presencePenalty`：重复惩罚（-2~2，读到 null 表示不发送该参数；写入 `off` 清除）。
 
 ## 技能与工具管理
 
 - `action=list_skills` 列出全部技能（名称/说明/作用域/是否启用）；`action=set_skill_enabled` + `skill_name` + `enabled` + `skill_scope`（global/project）开关技能。
 - `action=list_tools` 列出自带工具（名称/说明/是否启用，默认全部打开）；`action=set_tool_enabled` + `tool_name` + `enabled` 开关工具。关闭的工具不再下发给 AI，调用会提示已在工具管理中关闭；用户也可在设置 → 工具授权 → 工具管理里逐个开关。
+- `action=list_subagents` 列出子代理（名称/说明/作用域 global/project/plugin/是否启用/绑定模型）；`action=set_subagent_enabled` + `subagent_name` + `enabled` + `skill_scope` 开关自建子代理，插件提供的子代理通过启停对应插件管理。子代理定义文件本身在 `~/.hulicode/agents/`（全局）或项目 `.hulicode/agents/`，可用文件工具编辑。
+- `action=list_permission_rules` 只读查看全局/当前项目权限规则。AI 不得给自己新增 ALLOW 规则，规则增删由用户在设置 → 工具授权里完成；工具整开关用上面的 `set_tool_enabled`。
+- `action=list_container_profiles` 只读查看容器档案（id/名称/模式/是否当前与默认，env 只报键名）；切换用 `container.activeProfileId` / `container.defaultContainerId` 设置键。新建/删除容器档案与导入 rootfs 需用户在设置 → 容器里完成。
 
 ## 当前聊天会话的深度思考配置
 
@@ -47,7 +65,9 @@ required_tools: [appControl]
 
 ## 提供商完整配置
 
-- `action=list_providers` 列出所有提供商（含 `hasApiKey`，不回显 Key）。
+- `action=list_providers` 列出所有提供商（含 `hasApiKey` 与多 Key 数量 `apiKeyCount`，不回显 Key）。
+- `action=create_provider` + `config`（JSON，必填 `name`/`type`/`baseUrl`，可选 `defaultModel`/`models`/`selectedModel`/`apiKey`/`isEnabled`/`useFullUrl`/`useResponseApi`；`provider_id` 省略自动生成）新建提供商。
+- `action=delete_provider` + `provider_id` 删除提供商（含其 API Key，不可恢复，敏感强确认）。
 - `action=set_provider_enabled` + `provider_id` + `enabled` 启停提供商。
 - `action=update_provider` + `provider_id` + `config`（JSON 对象）修改提供商其他字段：`name`、`type`、`baseUrl`、`defaultModel`、`selectedModel`、`models`、`isEnabled`、`multiKeyEnabled`、`keyRotationStrategy`、`keyCooldownMinutes`、`keySwitchStatusCodes`、`maxConcurrentRequests`、`useFullUrl`、`useResponseApi`、`useResponseWebSocket`、`anthropicCacheBreakpoints`、`openaiChatCacheKey`、`dashboardScriptPath`、`dashboardRefreshInterval`、`customHeaders`、`scriptParams`、`proxyEnabled`、`proxyType`、`proxyHost`、`proxyPort`、`proxyUsername`、`proxyPassword`、`apiKey`。
 
@@ -65,3 +85,4 @@ required_tools: [appControl]
 - MCP 服务器仍使用 `manageMcp` 工具管理，不要直接编辑 `mcp.json`。用户整段给配置/提示词时用 `manageMcp(action="import", config="<原文>")` 自动识别；有远程 http(s) 地址就用 `add_http`（可带 headers），不要套 `npx mcp-remote` / `mcp-proxy` 等本地 stdio 桥接；只有本地命令型才用 `add_stdio`。
 - 通用凭据（服务器登录/API 密钥）用 `manageCredentials` 工具：`list` 只看元数据与掩码；需要新凭据且用户没给明文时，先用 `askUserQuestion` 提问问清用途、服务器地址、是否需要用户名、凭据类型（已知项不重复问），问完再用 `request_add` 弹窗并预填已知项、让用户只填密钥，不要一上来就弹凭证窗，也不要索要明文粘贴到对话；凭据被用户手动修改/重命名后注入会自动刷新到最新值，无需重新添加，重新 `source` 环境文件即可；用户已明确给明文才用 `add`；使用时用 `use` 请求批准后按返回的 source 命令引用环境变量，不要 cat 环境文件或打印变量值；用完 `revoke`。
 - 修改安全相关设置、安装/卸载插件等操作会改变软件状态，先确认用户明确要求；无法确认操作结果时如实告知。
+- 以下只能由用户在界面/系统设置完成，不要假装已代办：系统权限授予（通知、悬浮窗上层显示、流体云提升、电池/自启动等）、主题包选择与应用、容器档案新建/删除与镜像下载、远程服务器与消息桥接（QQ/微信等）账号凭据、备份导出/恢复与目录授权、权限 ALLOW 规则新增。需要时说明去哪个设置页，并先用只读键/列表动作报当前状态。

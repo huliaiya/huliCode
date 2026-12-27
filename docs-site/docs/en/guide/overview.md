@@ -4,12 +4,16 @@ First time with HuliCode? Follow [Quick Start](/en/guide/quick-start) for your f
 
 When you cannot find an entry, check your app version under [About and Updates](/en/guide/about). "Since 1.12.0" means the feature arrived in 1.12.0.
 
+::: tip Where do I turn on the Super Island / fox floating window?
+Under "**Settings → General → Super Island**" in the app (in the General group). The switch and permission guides for Xiaomi focus notifications, vivo/iQOO Atomic Island and OPPO/OnePlus Fluid Cloud, plus every fox floating window option, are all on that page — see [Super Island & Fox Floating Window](/en/guide/super-island). For any other switch you cannot find, see the [Settings Overview](/en/guide/settings).
+:::
+
 ::: details Common features by version
 - **1.11.0**: [file tree and editor](/en/guide/files), [Git page](/en/guide/git), [large-screen layout](/en/guide/tablet), [terminal font settings](/en/guide/terminal#appearance-settings), [multi-key](/en/guide/providers), [subagents](/en/guide/subagent) and [network proxy](/en/guide/proxy).
 - **1.12.0**: [onboarding](/en/guide/quick-start), [built-in browser](/en/guide/browser), [Git clone and stash](/en/guide/git), [Shizuku tool](/en/guide/shizuku), [storage management](/en/guide/storage), plus [new prompt fragments](/en/guide/custom-prompts) and adjustable [AI file-send size cap](/en/guide/general).
 - **1.13.0**: [session goals](/en/guide/goal), [GitHub quick login](/en/guide/git#credentials-and-identity), [task folding in chat](/en/guide/chat#viewing-execution-and-changes).
 - **1.14.0**: [plugins](/en/guide/plugins) (preview) and the [chat right-side message navigator](/en/guide/chat#right-side-message-navigator).
-- **1.22.2**: [deep-thinking settings and auxiliary judging](/en/guide/general#deep-thinking-settings-and-anti-loop) (detection off by default), [goal Pro mode](/en/guide/goal#pro-mode), [tool management](/en/guide/permissions), [skill tag injection](/en/guide/skills#skill-tag-injection), [per-session Git repository binding and multi-platform credentials](/en/guide/git), queue-by-default sending while running, [credentials entry and one-tap authorization](/en/guide/credentials), [backup credential opt-in](/en/guide/backup), [super island entry and fox floating window](/en/guide/general), [project-level MCP trust](/en/guide/mcp).
+- **1.22.2**: [deep-thinking settings and auxiliary judging](/en/guide/general#deep-thinking-settings-and-anti-loop) (detection off by default), [goal Pro mode](/en/guide/goal#pro-mode), [tool management](/en/guide/permissions), [skill tag injection](/en/guide/skills#skill-tag-injection), [per-session Git repository binding and multi-platform credentials](/en/guide/git), queue-by-default sending while running, [credentials entry and one-tap authorization](/en/guide/credentials), [backup credential opt-in](/en/guide/backup), [super island entry and fox floating window](/en/guide/super-island), [project-level MCP trust](/en/guide/mcp).
 - **1.21.2 - 1.21.8**: [AI group chat](/en/guide/group-chat) and bridge group chat, group announcements/files and commander supervision, [app-control skill](/en/guide/skills#built-in-app-control-skill), [message push](/en/guide/push-notifications), and GitHub auto speed-test mirrors in [network proxy](/en/guide/proxy#github-download-acceleration-mirrors).
 :::
 
@@ -44,6 +48,8 @@ When you cannot find an entry, check your app version under [About and Updates](
 
 ## Adjusting Settings and Permissions
 
+- Start with the [Settings Overview](/en/guide/settings): one table mapping every entry in the six Settings-home groups to its documentation.
+- [Super Island & Fox Floating Window](/en/guide/super-island): entry under "Settings → General → Super Island", covering permission guides and whitelist notes for Xiaomi focus notifications, vivo Atomic Island and OPPO/OnePlus Fluid Cloud, plus every fox floating window option.
 - [Adjust conversation preferences](/en/guide/general), including the AI file-send size cap since 1.12.0. Also change [appearance and language](/en/guide/appearance) or [terminal appearance](/en/guide/terminal#appearance-settings).
 - [Manage AI tool switches and authorization](/en/guide/permissions), [credentials](/en/guide/credentials) and [the app's Android permissions](/en/guide/app-permissions).
 - [Set background running and notifications](/en/guide/background-run) for long tasks away from chat; or configure [external message push](/en/guide/push-notifications) to WeCom, Webhooks or email.

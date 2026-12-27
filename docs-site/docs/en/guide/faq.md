@@ -72,3 +72,7 @@ A wrong passphrase explicitly reports "Incorrect passphrase", not file corruptio
 ## Does update detection update directly?
 
 The update dialog shows current → new version with release notes, downloadable and installable; versions without notes say so explicitly. Preview (rc) and formal releases are separate; in-app update auto-selects the package by architecture. For manual downloads, phones take arm64, x86_64 emulators/tablets take x86_64; the wrong choice reports incompatibility — just switch APKs. See [Quick Start](/en/guide/quick-start#system-requirements).
+
+## Where do I turn on the Super Island / fox floating window? Why is nothing on the island?
+
+The entry is "Settings → General → Super Island" (in the General group); you can also search "super island / fluid cloud / fox" on the Settings home. The super island is on by default and only adapts Xiaomi focus notifications, vivo/iQOO Atomic Island and OPPO/OnePlus Fluid Cloud. If nothing reaches the island, first check notification permission and your brand's system switch; if both are on yet only an ordinary notification shows, the vendor whitelist most likely has not approved the app, or your brand is not adapted — enable the fox floating window on the same page as a fallback. Full details: [Super Island & Fox Floating Window](/en/guide/super-island).

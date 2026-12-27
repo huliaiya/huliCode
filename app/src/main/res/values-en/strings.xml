@@ -1188,6 +1188,37 @@
     <string name="chat_move_done_followed">Moved to \"%1$s\" and switched workspace</string>
     <string name="chat_move_done_partial">Moved %1$d sessions to \"%2$s\", skipped %3$d active</string>
 
+    <!-- Settings Memory Management -->
+    <string name="settings_memory_management">Memory Management</string>
+    <string name="memory_mgmt_search_hint">Search memory name, description, or content</string>
+    <string name="memory_mgmt_global_title">Global Memory</string>
+    <string name="memory_mgmt_global_desc">Personal preferences shared across projects, visible to all sessions</string>
+    <string name="memory_mgmt_sessions_title">Session Memory</string>
+    <string name="memory_mgmt_sessions_desc">Project memory is stored per session workspace; sessions in the same workspace share it</string>
+    <string name="memory_mgmt_add_global">Add global memory</string>
+    <string name="memory_mgmt_add_session">Add session memory</string>
+    <string name="memory_mgmt_empty_global">No global memory yet</string>
+    <string name="memory_mgmt_empty_session">No project memory for this session yet</string>
+    <string name="memory_mgmt_empty_search">No matching memory</string>
+    <string name="memory_mgmt_no_sessions">No sessions yet</string>
+    <string name="memory_mgmt_no_workspace">This session has no workspace, so project memory cannot be saved</string>
+    <string name="memory_mgmt_count">%1$d items</string>
+    <string name="memory_mgmt_field_name">Name</string>
+    <string name="memory_mgmt_field_name_hint">e.g. conventions (letters, digits, -, _)</string>
+    <string name="memory_mgmt_field_description">Description (one-line summary)</string>
+    <string name="memory_mgmt_field_content">Content (Markdown)</string>
+    <string name="memory_mgmt_new_title">New Memory</string>
+    <string name="memory_mgmt_edit_title">Edit Memory</string>
+    <string name="memory_mgmt_scope_session">Session memory · %1$s</string>
+    <string name="memory_mgmt_delete_title">Delete Memory</string>
+    <string name="memory_mgmt_delete_message">Delete memory \"%1$s\"? This cannot be undone.</string>
+    <string name="memory_mgmt_error_name_required">Name is required</string>
+    <string name="memory_mgmt_error_description_required">Description is required</string>
+    <string name="memory_mgmt_error_content_required">Content is required</string>
+    <string name="memory_mgmt_error_duplicate">A memory with this name already exists in this scope</string>
+    <string name="memory_mgmt_error_save_failed">Save failed, check the logs</string>
+    <string name="memory_mgmt_error_delete_failed">Delete failed, the memory may already be gone</string>
+
     <!-- Settings Session Management -->
     <string name="settings_session_management">Session Management</string>
     <string name="settings_session_detail">Session Messages</string>

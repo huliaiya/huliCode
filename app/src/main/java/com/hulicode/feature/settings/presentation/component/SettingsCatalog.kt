@@ -77,6 +77,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
 
     // 一级分区入口（含分组标题，保证按分组名也能搜到）
     section(R.string.settings_general, SettingsSection.General, "通用 偏好 设置 general")
+    section(R.string.settings_memory_management, SettingsSection.MemoryManagement, "记忆 全局 会话 项目 memory global session project")
     section(R.string.settings_super_island, SettingsSection.SuperIsland, "超级岛 流体云 悬浮窗 小狐狸 super island fluid cloud floating fox")
     section(R.string.settings_theme_title, SettingsSection.Appearance, "主题 外观 深色 动态颜色 字体 字号 行高 theme appearance font")
     section(R.string.settings_providers, SettingsSection.Providers, "供应商 api key provider model")
@@ -114,6 +115,8 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     items += SettingsSearchItem(title = stringResource(R.string.settings_rerun_onboarding), subtitle = stringResource(R.string.settings_category_help), keywords = "引导 onboarding", onClick = args.onRerunOnboarding)
 
     // 页内所有具体设置项（含说明文案，保证搜描述也能命中）
+    entry(R.string.memory_mgmt_global_title, R.string.memory_mgmt_global_desc, SettingsSection.MemoryManagement, "全局 记忆 global memory")
+    entry(R.string.memory_mgmt_sessions_title, R.string.memory_mgmt_sessions_desc, SettingsSection.MemoryManagement, "会话 项目 记忆 session project memory")
     entry(R.string.prompts_field_basic, null, SettingsSection.Prompts, "")
     entry(R.string.prompts_disable_builtin, R.string.prompts_disable_builtin_hint, SettingsSection.Prompts, "")
     entry(R.string.skills_summary, null, SettingsSection.Prompts, "")

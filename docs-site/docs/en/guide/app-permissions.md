@@ -28,7 +28,7 @@ Combined with "Background keepalive" and "Ignore battery optimization", this fur
 
 Shows whether this app may create system overlays. When not allowed, tapping jumps to this app's "Display over other apps" switch page in system settings.
 
-This is an app-level permission that plugin overlays depend on; after enabling, plugins still need separate overlay authorization in plugin details.
+This is an app-level permission that plugin overlays depend on; after enabling, plugins still need separate overlay authorization in plugin details. The fox floating window uses the same permission; its switch and options are under "Settings → General → Super Island" — see [Super Island & Fox Floating Window](/en/guide/super-island#fox-floating-window-all-options).
 
 ## Shizuku Authorization
 

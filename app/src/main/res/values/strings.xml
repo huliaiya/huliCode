@@ -1187,6 +1187,37 @@
     <string name="chat_move_done_followed">已移至「%1$s」并切换工作区</string>
     <string name="chat_move_done_partial">已移动 %1$d 个会话至「%2$s」，跳过 %3$d 个运行中的会话</string>
 
+    <!-- Settings Memory Management -->
+    <string name="settings_memory_management">记忆管理</string>
+    <string name="memory_mgmt_search_hint">搜索记忆名称、描述或正文</string>
+    <string name="memory_mgmt_global_title">全局记忆</string>
+    <string name="memory_mgmt_global_desc">跨项目通用的个人偏好，所有会话可见</string>
+    <string name="memory_mgmt_sessions_title">会话记忆</string>
+    <string name="memory_mgmt_sessions_desc">项目记忆按会话所在工作区存储，同一工作区的会话共享</string>
+    <string name="memory_mgmt_add_global">新增全局记忆</string>
+    <string name="memory_mgmt_add_session">新增会话记忆</string>
+    <string name="memory_mgmt_empty_global">暂无全局记忆</string>
+    <string name="memory_mgmt_empty_session">该会话暂无项目记忆</string>
+    <string name="memory_mgmt_empty_search">没有匹配的记忆</string>
+    <string name="memory_mgmt_no_sessions">暂无会话</string>
+    <string name="memory_mgmt_no_workspace">该会话未绑定工作区，无法保存项目记忆</string>
+    <string name="memory_mgmt_count">%1$d 条</string>
+    <string name="memory_mgmt_field_name">名称</string>
+    <string name="memory_mgmt_field_name_hint">如 conventions（字母、数字、-、_）</string>
+    <string name="memory_mgmt_field_description">描述（一句话摘要）</string>
+    <string name="memory_mgmt_field_content">正文（Markdown）</string>
+    <string name="memory_mgmt_new_title">新增记忆</string>
+    <string name="memory_mgmt_edit_title">编辑记忆</string>
+    <string name="memory_mgmt_scope_session">会话记忆 · %1$s</string>
+    <string name="memory_mgmt_delete_title">删除记忆</string>
+    <string name="memory_mgmt_delete_message">确定删除记忆「%1$s」吗？删除后无法恢复。</string>
+    <string name="memory_mgmt_error_name_required">名称不能为空</string>
+    <string name="memory_mgmt_error_description_required">描述不能为空</string>
+    <string name="memory_mgmt_error_content_required">正文不能为空</string>
+    <string name="memory_mgmt_error_duplicate">同一作用域已存在同名记忆</string>
+    <string name="memory_mgmt_error_save_failed">保存失败，请查看日志</string>
+    <string name="memory_mgmt_error_delete_failed">删除失败，记忆可能已被删除</string>
+
     <!-- Settings Session Management -->
     <string name="settings_session_management">会话管理</string>
     <string name="settings_session_detail">会话内容</string>

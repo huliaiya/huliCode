@@ -113,6 +113,8 @@ export default defineConfig({
             {
               text: 'Settings & Maintenance',
               items: [
+                { text: 'Settings Overview', link: '/en/guide/settings' },
+                { text: 'Super Island & Fox Floating Window', link: '/en/guide/super-island' },
                 { text: 'Preferences', link: '/en/guide/general' },
                 { text: 'Appearance & Language', link: '/en/guide/appearance' },
                 { text: 'Tool Authorization', link: '/en/guide/permissions' },
@@ -306,6 +308,8 @@ export default defineConfig({
         {
           text: '设置与维护',
           items: [
+            { text: '设置总览', link: '/guide/settings' },
+            { text: '超级岛与小狐狸悬浮窗', link: '/guide/super-island' },
             { text: '偏好设置', link: '/guide/general' },
             { text: '外观与语言', link: '/guide/appearance' },
             { text: '工具授权', link: '/guide/permissions' },

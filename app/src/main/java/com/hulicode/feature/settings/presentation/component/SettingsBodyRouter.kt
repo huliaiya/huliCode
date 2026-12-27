@@ -355,6 +355,11 @@ internal fun SettingsSectionContent(
                                             .hiltViewModel<com.hulicode.feature.settings.presentation.GroupChatSettingsContributionViewModel>()
                                             .contribution
                                             .Section()
+                                    SettingsSection.MemoryManagement ->
+                                        androidx.hilt.navigation.compose
+                                            .hiltViewModel<com.hulicode.feature.settings.presentation.MemoryManagementContributionViewModel>()
+                                            .contribution
+                                            .Section()
                                     SettingsSection.Push -> PushNotificationSection()
                                     SettingsSection.ProviderEditor,
                                     SettingsSection.SkillEditor,

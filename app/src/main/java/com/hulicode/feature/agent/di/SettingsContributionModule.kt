@@ -1,6 +1,8 @@
 package com.hulicode.feature.agent.di
 
+import com.hulicode.feature.agent.presentation.memorymgmt.MemoryManagementContributionImpl
 import com.hulicode.feature.agent.presentation.sessionmgmt.SessionManagementContributionImpl
+import com.hulicode.feature.settings.plugin.MemoryManagementContribution
 import com.hulicode.feature.settings.plugin.SessionManagementContribution
 import dagger.Binds
 import dagger.Module
@@ -14,4 +16,7 @@ abstract class SettingsContributionModule {
 
     @Binds
     abstract fun bindSessionManagementContribution(impl: SessionManagementContributionImpl): SessionManagementContribution
+
+    @Binds
+    abstract fun bindMemoryManagementContribution(impl: MemoryManagementContributionImpl): MemoryManagementContribution
 }

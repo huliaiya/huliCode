@@ -32,6 +32,8 @@ Shown only while the app is backgrounded; the conversation you are viewing is ne
 
 Whether the system promotes it to the status bar / lock screen (top "island" on some models) depends on system version: **Android 16 and above** (e.g. ColorOS 16) displays it as a live notification; lower versions show an ordinary notification.
 
+To put the status on the system super island (Xiaomi focus notifications / vivo Atomic Island / OPPO Fluid Cloud), the switch and permission guides are under "Settings → General → Super Island" — a separate switch from the live notification here: turning the super island off keeps only this ordinary live notification. See [Super Island & Fox Floating Window](/en/guide/super-island).
+
 ## Authorization Approval Notifications
 
 On by default. When the app is backgrounded (or foreground but not viewing that session) and the AI blocks waiting for your confirmation, a system notification pops, covering three cases: tool authorization requests (e.g. running commands, rewriting files), questions to you, and exiting plan mode awaiting plan approval. Multiple waiting sessions merge into one, listing each status ("Authorization needed", "Answer needed", "Plan approval pending"). Tap to return to the app; handling it or returning to foreground retracts automatically.

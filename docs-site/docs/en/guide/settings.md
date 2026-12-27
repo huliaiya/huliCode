@@ -1,0 +1,77 @@
+# Settings Overview
+
+Can't find a switch? Start here: the Settings home is arranged in six groups, and the tables below map every entry to its documentation. You can also use the **search box** at the top of the Settings home to search section names and individual options (e.g. "super island", "fluid cloud", "send while running", "push", "proxy", "container") — tapping a result jumps to that page and highlights the row; settings pages contributed by plugins appear in search too.
+
+## General
+
+| Entry | What it controls | Docs |
+| --- | --- | --- |
+| Preferences | Session on startup, default mode for new sessions, input and replies, context compaction, network timeouts and retries, deep-thinking anti-loop, send-while-running behavior | [Preferences](/en/guide/general) |
+| Memory Management | Global memory and per-workspace session (project) memory: search, add, edit, delete | [Memory & Project Rules](/en/guide/memory#managing-manually) |
+| Super Island | System island / Fluid Cloud switch and permission guides, all fox floating window options | [Super Island & Fox Floating Window](/en/guide/super-island) |
+| Appearance | Light/dark mode, color schemes, Monet dynamic color, theme packs, fonts | [Appearance & Language](/en/guide/appearance) |
+| Terminal settings (sheet) | Terminal color theme, font, font size, cursor style | [Terminal](/en/guide/terminal#appearance-settings) |
+| Background image (sheet) | Global background image and opacity | [Appearance & Language](/en/guide/appearance#custom-background-image) |
+| Language (sheet) | Follow the system or pick an interface language | [Appearance & Language](/en/guide/appearance#language) |
+
+## AI Configuration
+
+| Entry | What it controls | Docs |
+| --- | --- | --- |
+| AI Vendors | Add vendors and models, multi-key, reasoning effort | [AI Vendors & Models](/en/guide/providers) |
+| Default Models | Which model chat / compaction / titles / vision / image generation / subagent tiers use | [Default & Dedicated Models](/en/guide/default-models) |
+| MCP Servers | Add local stdio and remote HTTP MCP servers, project-level trust | [MCP Servers](/en/guide/mcp) |
+| Message Bridge | QQ, WeChat, Feishu, DingTalk, Telegram and other channels, sender allowlist | [Message Bridge](/en/guide/im-bridge) |
+| AI Group Chat | Group-chat default model, commander supervision, announcements and group files | [AI Group Chat](/en/guide/group-chat) |
+| Skills | Add, edit, enable/disable skills, skill tag injection | [Skills](/en/guide/skills) |
+| Subagents | Create and edit custom subagents | [Subagents](/en/guide/subagent) |
+| Subagent Settings | Runtime parameters such as parallelism limits and model tiers | [Subagents](/en/guide/subagent#managing-in-settings) |
+| Plugins | Store installs, local imports, enable/disable and per-item authorization (including theme packs) | [Plugins](/en/guide/plugins) |
+| Custom Prompts | Edit system prompt fragments, disable built-in prompts | [Custom Prompts](/en/guide/custom-prompts) |
+
+## Runtime Environment
+
+| Entry | What it controls | Docs |
+| --- | --- | --- |
+| Containers & Images | Local Linux container, download / import images, mount phone folders, InstaBox | [Containers & Images](/en/guide/container) |
+| Network Proxy | Proxy switch and type, GitHub download acceleration mirrors, per-vendor proxy | [Network Proxy](/en/guide/proxy) |
+| Remote Servers | SSH / SFTP / FTP servers and remote workspaces | [Remote SSH Mode](/en/guide/remote-ssh), [Workspace Sync](/en/guide/sync) |
+
+## Permissions & Background
+
+| Entry | What it controls | Docs |
+| --- | --- | --- |
+| Tool Authorization | Authorization rules, disabling safety interception, per-tool switches (tool management) | [Tool Authorization](/en/guide/permissions), [Tool Catalog](/en/guide/tools) |
+| App Permissions | Install unknown apps, storage, battery optimization, autostart, overlay, Shizuku, accessibility, Root | [App Permissions](/en/guide/app-permissions) |
+| Background Running | Keepalive, keep screen on, completion / live / approval notifications | [Background Running](/en/guide/background-run) |
+| Push Notifications | WeCom, DingTalk, Feishu, Webhook and SMTP email push | [Push Notifications](/en/guide/push-notifications) |
+
+## Data & Diagnostics
+
+| Entry | What it controls | Docs |
+| --- | --- | --- |
+| Session Management | View, move, batch-organize and delete sessions, session-package migration | [Session Management](/en/guide/session-management) |
+| Token Statistics | Usage and cost, trends, request logs | [Token Statistics & Cost](/en/guide/token-stats) |
+| Storage | Usage breakdown and reclaimable space | [Storage](/en/guide/storage) |
+| Backup & Restore | Export / import, session packages, network backup, optional credentials | [Backup & Restore](/en/guide/backup) |
+| Logs | In-app logs, crash reports and troubleshooting | [Logs & Troubleshooting](/en/guide/logs) |
+
+## Help & About
+
+| Entry | What it controls | Docs |
+| --- | --- | --- |
+| User Guide | Opens this documentation site | [Feature Overview](/en/guide/overview) |
+| Re-run Onboarding | Walk through the first-launch spotlight guide again | [Quick Start](/en/guide/quick-start) |
+| Sponsor | Sponsorship methods and monthly leaderboard | [Sponsor](/en/guide/sponsor) |
+| About & Updates | Version, update checks, update channel, download mirrors, user agreement and privacy policy | [About & Updates](/en/guide/about) |
+
+## Entries not on the Settings home
+
+- **Credentials**: not in Settings. Use "Credentials" in the chat page's top-right "⋮" menu, or the key icon "Credentials & Identity" at the top-right of the Git page; see [Credentials](/en/guide/credentials).
+- **Theme packs**: install and enable them under "Settings → AI Configuration → Plugins" first, then pick one under "Settings → General → Appearance → Theme Packs"; see [Appearance & Language](/en/guide/appearance#theme-packs).
+- **Download images**: reached from inside the "Containers & Images" page, not a separate row on the Settings home; see [Containers & Images](/en/guide/container#switching-distribution-downloading-images).
+- **Plugin settings pages**: plugins can add their own pages to the settings groups; the position is up to the plugin, and searching the plugin name finds it in settings search. To build one, see [Plugin Development](/en/advanced/plugin/).
+
+## Let the AI change settings for you
+
+Most options can be read and written by the AI through the built-in [app-control skill](/en/guide/skills#built-in-app-control-skill) (the `appControl` tool), including the Super Island switch, deep-thinking detection, goal Pro mode, and tool/skill toggles; secret-type settings are write-only and never echoed. Writes pop a confirmation every time and cannot be "Always allowed". System permissions (notifications, overlay, etc.) and the fox floating window options cannot be changed by the AI and still need manual action; see [Super Island & Fox Floating Window](/en/guide/super-island#let-the-ai-change-the-configuration).

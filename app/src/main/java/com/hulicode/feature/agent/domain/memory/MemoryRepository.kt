@@ -33,6 +33,13 @@ class MemoryRepository @Inject constructor(
             .map { it.value.last() }
     }
 
+    /** 仅全局记忆（不与项目级合并去重），供设置页「记忆管理」逐条查看/编辑。 */
+    fun listGlobalMemories(): List<Memory> = globalMemorySource.listMemories()
+
+    /** 仅指定工作区（会话 projectRoot）的项目级记忆；未绑定工作区返回空。 */
+    fun listProjectMemories(projectRoot: String?): List<Memory> =
+        if (projectRoot.isNullOrBlank()) emptyList() else projectSource(projectRoot).listMemories()
+
     /** 读取指定 memory 的完整指令正文；不存在 / 解析失败返回 null。 */
     fun loadContent(name: String, projectRoot: String?): String? {
         // 优先从项目级读取

@@ -4,12 +4,16 @@
 
 找不到某个入口时，先到[关于与更新](/guide/about)查看自己的 App 版本。「1.12.0 起」表示这个功能从 1.12.0 开始提供。
 
+::: tip 超级岛 / 小狐狸悬浮窗在哪开？
+在 App 的「**设置 → 通用设置 → 超级岛**」（「通用设置」分组里）。小米焦点通知、vivo/iQOO 原子岛、OPPO/一加流体云的开关与权限引导、小狐狸悬浮窗的全部配置都在这一页，详见[超级岛与小狐狸悬浮窗](/guide/super-island)。其他开关找不到时看[设置总览](/guide/settings)。
+:::
+
 ::: details 按版本查常用功能
 - **1.11.0**：[文件树和编辑器](/guide/files)、[Git 页面](/guide/git)、[大屏布局](/guide/tablet)、[终端字体设置](/guide/terminal#外观设置)、[多 Key](/guide/providers#多-key-模式)、[子代理](/guide/subagent)与[网络代理](/guide/proxy)。
 - **1.12.0**：[新手引导](/guide/quick-start)、[内置浏览器](/guide/browser)、[Git 克隆与储藏](/guide/git)、[Shizuku 工具](/guide/shizuku)、[存储管理](/guide/storage)，以及[新增提示词片段](/guide/custom-prompts)和调整 [AI 发文件大小上限](/guide/general)。
 - **1.13.0**：[会话目标](/guide/goal)、[GitHub 快速登录](/guide/git#凭据与署名)、[聊天中的任务折叠](/guide/chat#查看执行过程与改动)。
 - **1.14.0**：[插件](/guide/plugins)（预览）和[聊天右侧消息导航条](/guide/chat#右侧消息导航条)。
-- **1.22.2**：[深度思考设置与辅助判定](/guide/general#深度思考设置与防循环)（检测默认关闭）、[目标 Pro 模式](/guide/goal#pro-模式)、[工具管理](/guide/permissions)、[技能标签注入](/guide/skills#技能标签注入)、[Git 按会话绑定仓库与多平台凭证](/guide/git)、运行中发送默认排队、[凭证入口与一键授权](/guide/git#凭据与署名)、[备份勾选凭证](/guide/backup)、[超级岛入口与小狐狸悬浮窗](/guide/general)、[项目级 MCP 信任](/guide/mcp)。
+- **1.22.2**：[深度思考设置与辅助判定](/guide/general#深度思考设置与防循环)（检测默认关闭）、[目标 Pro 模式](/guide/goal#pro-模式)、[工具管理](/guide/permissions)、[技能标签注入](/guide/skills#技能标签注入)、[Git 按会话绑定仓库与多平台凭证](/guide/git)、运行中发送默认排队、[凭证入口与一键授权](/guide/git#凭据与署名)、[备份勾选凭证](/guide/backup)、[超级岛入口与小狐狸悬浮窗](/guide/super-island)、[项目级 MCP 信任](/guide/mcp)。
 - **1.21.2 - 1.21.8**：[AI 群聊](/guide/group-chat)与消息桥接群聊、群公告/群文件与指挥官监督、[软件控制技能](/guide/skills#内置软件控制技能)、[消息推送](/guide/push-notifications)，以及[网络代理](/guide/proxy#github-下载加速镜像)里的 GitHub 自动测速镜像。
 :::
 
@@ -43,6 +47,8 @@
 
 ## 调整设置与权限
 
+- 先看[设置总览](/guide/settings)：设置首页六个分组的每个入口对应哪篇文档，一表查清。
+- [超级岛与小狐狸悬浮窗](/guide/super-island)：入口在「设置 → 通用设置 → 超级岛」，含小米焦点通知、vivo 原子岛、OPPO/一加流体云的权限引导与白名单说明，以及小狐狸悬浮窗全部配置。
 - [调整对话偏好](/guide/general)，包括从 1.12.0 起提供的 AI 发送文件大小上限。也可以更换[外观与语言](/guide/appearance)或[终端外观](/guide/terminal#外观设置)。
 - [管理 AI 工具开关与授权](/guide/permissions)、[凭证](/guide/credentials)和[应用的 Android 权限](/guide/app-permissions)；全部内置工具见[工具清单](/guide/tools)。
 - [设置后台运行和通知](/guide/background-run)，便于离开聊天后继续长任务；也可以配置[外部消息推送](/guide/push-notifications)发送到企业微信、Webhook 或邮箱。

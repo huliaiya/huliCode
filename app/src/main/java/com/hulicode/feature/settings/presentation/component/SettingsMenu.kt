@@ -41,6 +41,7 @@ import compose.icons.feathericons.BookOpen
 import compose.icons.feathericons.Box
 import compose.icons.feathericons.Cloud
 import compose.icons.feathericons.Cpu
+import compose.icons.feathericons.Database
 import compose.icons.feathericons.FileText
 import compose.icons.feathericons.Globe
 import compose.icons.feathericons.HardDrive
@@ -172,6 +173,13 @@ internal fun SettingsMenu(
                 iconKey = "settings.general",
                 title = stringResource(SettingsSection.General.titleRes),
                 onClick = { onOpen(SettingsSection.General) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Database,
+                iconKey = "settings.memoryManagement",
+                title = stringResource(SettingsSection.MemoryManagement.titleRes),
+                onClick = { onOpen(SettingsSection.MemoryManagement) }
             )
             SettingsDivider()
             SettingsRow(
