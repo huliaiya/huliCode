@@ -34,10 +34,10 @@ class McpClientRegistrarTest {
             issuer = "https://github.com/login/oauth",
             metadata = metadata,
             redirectUri = "http://127.0.0.1:8765/callback",
-            preRegisteredClientId = "Iv23likIO5f2MvtjrHZq"
+            preRegisteredClientId = "Iv23lirqBv55N7kHJNZR"
         )
-        assertEquals("Iv23likIO5f2MvtjrHZq", second?.clientId)
-        assertEquals("Iv23likIO5f2MvtjrHZq", store.getClient("https://github.com/login/oauth")?.clientId)
+        assertEquals("Iv23lirqBv55N7kHJNZR", second?.clientId)
+        assertEquals("Iv23lirqBv55N7kHJNZR", store.getClient("https://github.com/login/oauth")?.clientId)
     }
 
     @Test
@@ -49,7 +49,7 @@ class McpClientRegistrarTest {
         store.putClient(
             OAuthClientRegistration(
                 issuer = "https://github.com/login/oauth",
-                clientId = "Iv23likIO5f2MvtjrHZq",
+                clientId = "Iv23lirqBv55N7kHJNZR",
                 clientSecret = null,
                 redirectUri = "http://127.0.0.1:8765/callback"
             )
@@ -61,6 +61,6 @@ class McpClientRegistrarTest {
             redirectUri = "http://127.0.0.1:8765/callback",
             preRegisteredClientId = null
         )
-        assertEquals("Iv23likIO5f2MvtjrHZq", resolved?.clientId)
+        assertEquals("Iv23lirqBv55N7kHJNZR", resolved?.clientId)
     }
 }

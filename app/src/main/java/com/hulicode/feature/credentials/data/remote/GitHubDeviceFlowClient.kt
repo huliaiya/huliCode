@@ -60,7 +60,7 @@ class GitHubDeviceFlowClient @Inject constructor() {
          * GitHub App 的 client_id（设备码流不需要 client_secret）。
          * 该 App 必须在设置里启用 Device Flow；权限由 App 注册的细粒度权限决定。
          */
-        const val GITHUB_APP_CLIENT_ID = "Iv23likIO5f2MvtjrHZq"
+        const val GITHUB_APP_CLIENT_ID = "Iv23lirqBv55N7kHJNZR"
 
         const val DEVICE_CODE_URL = "https://github.com/login/device/code"
         const val ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
