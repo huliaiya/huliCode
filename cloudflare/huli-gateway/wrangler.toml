@@ -11,7 +11,7 @@ UPSTREAM_BASE_URL = "https://aiapi.huliaiya.icu"
 MAIL_API_URL = "https://api.resend.com/emails"
 # 发件人可自定义二级域名，如 "huli <noreply@mail.huliaiya.icu>"；
 # 但该二级域名必须先在 Resend 单独添加并验证通过（根域名验证不覆盖二级域名），步骤见 README。
-MAIL_FROM = "noreply@huliaiya.icu"
+MAIL_FROM = "hulicode@hello.huliaiya.icu"
 # 每账号每日对话请求上限（北京时间自然日）。
 DAILY_REQUEST_LIMIT = "200"
 # 每账号每分钟请求上限（/v1 接口，内存计数）。

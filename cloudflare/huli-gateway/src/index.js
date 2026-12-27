@@ -134,8 +134,7 @@ function buildVerificationEmail(code) {
           <td style="background-color:#ea580c;background-image:linear-gradient(135deg,#f59e0b 0%,#f97316 45%,#ea580c 100%);padding:28px 36px;">
             <table role="presentation" cellpadding="0" cellspacing="0">
               <tr>
-                <td style="width:44px;height:44px;background-color:#ffffff;border-radius:12px;text-align:center;vertical-align:middle;font-size:24px;font-weight:800;color:#ea580c;line-height:44px;">h</td>
-                <td style="padding-left:14px;vertical-align:middle;">
+                <td style="vertical-align:middle;">
                   <div style="font-size:22px;font-weight:800;color:#ffffff;letter-spacing:0.5px;line-height:1.2;">huli</div>
                   <div style="font-size:12px;color:#ffedd5;line-height:1.4;">公益站账号</div>
                 </td>
