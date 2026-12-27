@@ -37,12 +37,20 @@ class OAuthAppConfigStore @Inject constructor(
         val secretEnc = prefs.getString("client_secret_enc_$platformId", null).orEmpty()
         val secret = if (secretEnc.isBlank()) "" else
             runCatching { KeystoreCipher.decryptString(secretEnc) }.getOrDefault("")
-        return OAuthAppConfig(platformId = platformId, clientId = clientId, clientSecret = secret)
+        val storedProxy = prefs.getString("proxy_url_$platformId", null)?.trim().orEmpty()
+        val proxyUrl = storedProxy.ifBlank {
+            if (platformId == "gitee") GitOAuth.DEFAULT_GITEE_PROXY_URL else ""
+        }
+        return OAuthAppConfig(
+            platformId = platformId, clientId = clientId,
+            clientSecret = secret, proxyUrl = proxyUrl
+        )
     }
 
     /** 保存配置；secret 加密失败时抛错，绝不明文落盘。 */
     fun save(config: OAuthAppConfig) {
         val editor = prefs.edit().putString("client_id_${config.platformId}", config.clientId.trim())
+            .putString("proxy_url_${config.platformId}", config.proxyUrl.trim())
         if (config.clientSecret.isBlank()) {
             editor.remove("client_secret_enc_${config.platformId}")
         } else {

@@ -16,7 +16,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
@@ -44,6 +46,8 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         const val MAX_CALLBACK_ATTEMPTS = 32
         const val CALLBACK_READ_TIMEOUT_MS = 5_000
         const val MAX_REQUEST_LINE_CHARS = 8_192
+        /** 代换返回这些业务错误时不回退直连（回退也必然失败）。 */
+        val PROXY_TERMINAL_ERRORS = setOf("invalid_grant", "invalid_code", "invalid_refresh_token")
         val SHARED_CLIENT: OkHttpClient by lazy {
             OkHttpClient.Builder().proxyAuthenticator(AppProxy.okHttpAuthenticator)
                 .followRedirects(false).followSslRedirects(false).build()
@@ -89,8 +93,29 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
 
     // ---------- Gitee 授权码 ----------
 
-    override suspend fun exchangeGiteeCode(clientId: String, clientSecret: String, code: String): OAuthTokens =
+    override suspend fun exchangeGiteeCode(
+        clientId: String, clientSecret: String, code: String, proxyUrl: String
+    ): OAuthTokens =
         withContext(Dispatchers.IO) {
+            // 代换优先：Worker 存内置应用 Secret，本机无需填 Secret。
+            // 代换不可用（网络/5xx/未配置）且本机有 Secret 时回退直连；
+            // invalid_grant 等业务错误不回退（授权码已消费/无效，直连同样失败）。
+            val proxy = GitOAuth.proxyEndpoint(proxyUrl, "/gitee/token")
+                ?.takeIf { clientId == GitOAuth.DEFAULT_GITEE_CLIENT_ID }
+            if (proxy != null) {
+                val viaProxy = runCatching {
+                    val obj = postJson(proxy, JsonObject().apply {
+                        addProperty("code", code)
+                        addProperty("redirect_uri", GitOAuth.GITEE_REDIRECT_URI)
+                    })
+                    obj.tokensOrNull() ?: throw IllegalStateException(obj.errorCode() ?: "unknown_error")
+                }
+                viaProxy.getOrNull()?.let { return@withContext it }
+                val err = viaProxy.exceptionOrNull()?.message.orEmpty()
+                if (clientSecret.isBlank() || err in PROXY_TERMINAL_ERRORS) {
+                    throw IllegalStateException(err.ifBlank { "proxy_unavailable" })
+                }
+            }
             val form = FormBody.Builder()
                 .add("grant_type", "authorization_code")
                 .add("code", code)
@@ -115,9 +140,31 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         clientId: String,
         clientSecret: String,
         refreshToken: String,
-        endpoint: String
+        endpoint: String,
+        proxyUrl: String
     ): OAuthTokens =
         withContext(Dispatchers.IO) {
+            if (platformId == "gitee" && clientId == GitOAuth.DEFAULT_GITEE_CLIENT_ID) {
+                val proxy = GitOAuth.proxyEndpoint(proxyUrl, "/gitee/refresh")
+                if (proxy != null) {
+                    val viaProxy = runCatching {
+                        val obj = postJson(proxy, JsonObject().apply {
+                            addProperty("refresh_token", refreshToken)
+                        })
+                        obj.tokensOrNull()
+                            ?: throw IllegalStateException(obj.errorCode() ?: "unknown_error")
+                    }
+                    viaProxy.getOrNull()?.let { tokens ->
+                        return@withContext if (tokens.refreshToken.isBlank()) {
+                            tokens.copy(refreshToken = refreshToken)
+                        } else tokens
+                    }
+                    val err = viaProxy.exceptionOrNull()?.message.orEmpty()
+                    if (clientSecret.isBlank() || err in PROXY_TERMINAL_ERRORS) {
+                        throw IllegalStateException(err.ifBlank { "proxy_unavailable" })
+                    }
+                }
+            }
             val builder = FormBody.Builder()
                 .add("grant_type", "refresh_token")
                 .add("refresh_token", refreshToken)
@@ -300,6 +347,20 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             .build()
         SHARED_CLIENT.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
+            return runCatching { JsonParser.parseString(body).asJsonObject }
+                .getOrElse { throw IllegalStateException("http_${resp.code}") }
+        }
+    }
+
+    private fun postJson(url: String, json: JsonObject): JsonObject {
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .post(json.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        SHARED_CLIENT.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (resp.code >= 500) throw IllegalStateException("proxy_http_${resp.code}")
             return runCatching { JsonParser.parseString(body).asJsonObject }
                 .getOrElse { throw IllegalStateException("http_${resp.code}") }
         }

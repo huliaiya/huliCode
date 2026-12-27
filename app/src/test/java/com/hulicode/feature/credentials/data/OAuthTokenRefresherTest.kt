@@ -67,7 +67,7 @@ class OAuthTokenRefresherTest {
         val repository = FakeRepository(expired).apply { failSaves = true }
         val gitOAuthClient = mockk<GitOAuthClient>()
         coEvery {
-            gitOAuthClient.refresh(any(), any(), any(), any(), any())
+            gitOAuthClient.refresh(any(), any(), any(), any(), any(), any())
         } returns OAuthTokens("new-access", "new-refresh", 3600)
         val store = mockk<OAuthAppConfigStore>()
         every { store.load(any()) } returns OAuthAppConfig("gitlab", "client-1", "")

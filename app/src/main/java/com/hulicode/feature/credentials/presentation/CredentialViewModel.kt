@@ -60,7 +60,10 @@ sealed interface QuickLoginUiState {
     data object Idle : QuickLoginUiState
     data class RequestingCode(val platformId: String = "github") : QuickLoginUiState
     /** 未配置自有 OAuth 应用（GitLab/Gitee）：界面引导注册并填 client_id（Gitee 另需 secret）。 */
-    data class NeedsConfig(val platformId: String, val clientId: String, val hasSecret: Boolean) : QuickLoginUiState
+    data class NeedsConfig(
+        val platformId: String, val clientId: String, val hasSecret: Boolean,
+        val proxyUrl: String = ""
+    ) : QuickLoginUiState
     data class Awaiting(val userCode: String, val verificationUri: String, val platformId: String = "github") : QuickLoginUiState
     /** Gitee 授权码：已打开浏览器等待回环回调，界面同时提供手动粘贴授权码兜底。 */
     data class AwaitingBrowser(val platformId: String, val authorizeUri: String) : QuickLoginUiState
@@ -691,7 +694,8 @@ class CredentialViewModel @Inject constructor(
             _quickLogin.value = QuickLoginUiState.NeedsConfig(
                 platformId = platformId,
                 clientId = config.clientId,
-                hasSecret = config.clientSecret.isNotBlank()
+                hasSecret = config.clientSecret.isNotBlank(),
+                proxyUrl = config.proxyUrl
             )
             return
         }
@@ -702,11 +706,15 @@ class CredentialViewModel @Inject constructor(
     }
 
     /** 保存用户填写的 OAuth 应用配置并立即发起授权。 */
-    fun saveOAuthConfigAndStart(platformId: String, clientId: String, clientSecret: String) {
+    fun saveOAuthConfigAndStart(
+        platformId: String, clientId: String, clientSecret: String, proxyUrl: String = ""
+    ) {
         val existing = oauthAppConfigStore.load(platformId)
         val secret = clientSecret.trim().ifBlank { existing.clientSecret }
         try {
-            oauthAppConfigStore.save(OAuthAppConfig(platformId, clientId.trim(), secret))
+            oauthAppConfigStore.save(
+                OAuthAppConfig(platformId, clientId.trim(), secret, proxyUrl.trim())
+            )
         } catch (e: Exception) {
             FileLogger.e(TAG, "保存 OAuth 应用配置失败", e)
             _quickLogin.value = QuickLoginUiState.Failed(
@@ -831,7 +839,9 @@ class CredentialViewModel @Inject constructor(
 
     private suspend fun exchangeGiteeCode(config: OAuthAppConfig, code: String, generation: Int) {
         try {
-            val tokens = gitOAuthClient.exchangeGiteeCode(config.clientId, config.clientSecret, code)
+            val tokens = gitOAuthClient.exchangeGiteeCode(
+                config.clientId, config.clientSecret, code, config.proxyUrl
+            )
             onOAuthTokens("gitee", config, tokens, generation)
         } catch (e: CancellationException) {
             throw e

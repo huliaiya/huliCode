@@ -28,6 +28,25 @@ class GitOAuthTest {
     }
 
     @Test
+    fun giteeProxy_readyWithoutSecretOnlyForBuiltinApp() {
+        val proxy = "https://hulicode-gitee-oauth.example.workers.dev"
+        assertTrue(GitOAuth.isValidProxyUrl(proxy))
+        assertFalse(GitOAuth.isValidProxyUrl("http://example.workers.dev"))
+        assertFalse(GitOAuth.isValidProxyUrl("https://user@example.workers.dev"))
+        assertFalse(GitOAuth.isValidProxyUrl("https://example.workers.dev/?x=1"))
+        assertEquals("$proxy/gitee/token", GitOAuth.proxyEndpoint("$proxy/", "/gitee/token"))
+        assertNull(GitOAuth.proxyEndpoint("http://example.workers.dev", "/gitee/token"))
+        // 内置应用 + 代换地址：无 Secret 也可授权；自有应用不能用代换。
+        assertTrue(
+            OAuthAppConfig("gitee", GitOAuth.DEFAULT_GITEE_CLIENT_ID, "", proxy).isReady
+        )
+        assertFalse(OAuthAppConfig("gitee", "my-id", "", proxy).isReady)
+        assertFalse(
+            OAuthAppConfig("gitee", GitOAuth.DEFAULT_GITEE_CLIENT_ID, "", "http://x.dev").isReady
+        )
+    }
+
+    @Test
     fun giteeAuthorizeUrl_containsClientRedirectScopeState() {
         val url = GitOAuth.giteeAuthorizeUrl("my id", "st ate")
         assertTrue(url.startsWith("https://gitee.com/oauth/authorize?"))

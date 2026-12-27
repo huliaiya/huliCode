@@ -108,7 +108,8 @@
     <string name="credential_oauth_title">%1$s 一键授权</string>
     <string name="credential_oauth_subtitle">在浏览器完成授权后自动保存凭据</string>
     <string name="credential_oauth_setup_gitlab">已内置自有 GitLab OAuth 应用 hulicode 的 Application ID 为默认值（授权页显示的应用应为 hulicode，可改成你自己的）。GitLab 设备码授权不需要 client_secret。如改用自己的应用，到 GitLab 注册（Redirect URI 填 urn:ietf:wg:oauth:2.0:oob，勾选 api、read_user、read_repository、write_repository），把 Application ID 填到下面。</string>
-    <string name="credential_oauth_setup_gitee">已内置 hulicode 的 Gitee Client ID（见下方，可改成你自己的应用）。只需填 Client Secret：到 Gitee 应用详情页复制后粘贴到下面（只加密保存在本机，填过一次后不再弹出）。如改用自己的应用，先到 Gitee 注册（勾选 projects、pull_requests、user_info，回调地址原样填下方地址），再改 Client ID 与 Secret。</string>
+    <string name="credential_oauth_setup_gitee">已内置 hulicode 的 Gitee Client ID（见下方，可改成你自己的应用）。填了代换地址（Cloudflare Worker）就不用填 Secret；没有代换时只需填 Client Secret：到 Gitee 应用详情页复制后粘贴到下面（只加密保存在本机，填过一次后不再弹出）。如改用自己的应用，先到 Gitee 注册（勾选 projects、pull_requests、user_info，回调地址原样填下方地址），再改 Client ID 与 Secret（自己的应用不能用代换）。</string>
+    <string name="credential_oauth_proxy_url">代换地址（可选，填了不用 Secret）</string>
     <string name="credential_oauth_redirect_uri">回调地址：%1$s</string>
     <string name="credential_oauth_copy_redirect">复制回调地址</string>
     <string name="credential_oauth_copied">已复制</string>

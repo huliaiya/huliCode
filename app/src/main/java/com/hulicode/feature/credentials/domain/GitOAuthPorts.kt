@@ -74,14 +74,17 @@ const val GITHUB_APP_INSTALL_URL = "https://github.com/apps/$GITHUB_APP_SLUG/ins
 interface GitOAuthPort {
     suspend fun requestGitLabDeviceCode(clientId: String): GitLabDeviceCode
     suspend fun pollGitLabToken(clientId: String, deviceCode: String): OAuthPollResult
-    suspend fun exchangeGiteeCode(clientId: String, clientSecret: String, code: String): OAuthTokens
+    suspend fun exchangeGiteeCode(
+        clientId: String, clientSecret: String, code: String, proxyUrl: String = ""
+    ): OAuthTokens
     /** [endpoint] 须先经 GitOAuth.refreshEndpoint 校验（官方或本机信任的自建实例）。 */
     suspend fun refresh(
         platformId: String,
         clientId: String,
         clientSecret: String,
         refreshToken: String,
-        endpoint: String
+        endpoint: String,
+        proxyUrl: String = ""
     ): OAuthTokens
 
     suspend fun fetchUsername(platformId: String, accessToken: String): String

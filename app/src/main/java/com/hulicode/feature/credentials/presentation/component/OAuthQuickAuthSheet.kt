@@ -57,7 +57,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun OAuthQuickAuthSheet(
     state: QuickLoginUiState,
-    onSaveConfig: (platformId: String, clientId: String, clientSecret: String) -> Unit,
+    onSaveConfig: (platformId: String, clientId: String, clientSecret: String, proxyUrl: String) -> Unit,
     onSubmitGiteeCode: (String) -> Unit,
     onCancel: () -> Unit,
     onRetry: (platformId: String) -> Unit,
@@ -118,6 +118,7 @@ internal fun OAuthQuickAuthSheet(
                 is QuickLoginUiState.NeedsConfig -> {
                     var clientId by remember(state) { mutableStateOf(state.clientId) }
                     var clientSecret by remember(state) { mutableStateOf("") }
+                    var proxyUrl by remember(state) { mutableStateOf(state.proxyUrl) }
                     Text(
                         text = stringResource(
                             if (platformId == "gitee") R.string.credential_oauth_setup_gitee
@@ -167,10 +168,21 @@ internal fun OAuthQuickAuthSheet(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+                    if (platformId == "gitee") {
+                        AppTextField(
+                            value = proxyUrl,
+                            onValueChange = { proxyUrl = it },
+                            label = stringResource(R.string.credential_oauth_proxy_url),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     Button(
-                        onClick = { onSaveConfig(platformId, clientId, clientSecret) },
+                        onClick = { onSaveConfig(platformId, clientId, clientSecret, proxyUrl) },
                         enabled = clientId.isNotBlank() &&
-                            (platformId != "gitee" || clientSecret.isNotBlank() || state.hasSecret),
+                            (platformId != "gitee" || clientSecret.isNotBlank() || state.hasSecret ||
+                                (clientId.trim() == GitOAuth.DEFAULT_GITEE_CLIENT_ID &&
+                                    GitOAuth.isValidProxyUrl(proxyUrl))),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(stringResource(R.string.credential_oauth_save_and_authorize)) }
                     OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {

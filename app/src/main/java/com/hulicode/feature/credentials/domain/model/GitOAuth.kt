@@ -21,6 +21,24 @@ object GitOAuth {
     const val DEFAULT_GITLAB_CLIENT_ID = "42703f956f715756eb13731b39f04a409c4f72cb5512ec042f928e68b1709111"
     const val DEFAULT_GITEE_CLIENT_ID = "2cc0f688fa57ef3538c0f5633feaf7b0654f2af0f3d3c68f0df74891004ee20f"
 
+    /**
+     * Gitee OAuth 代换 Worker 地址（cloudflare/gitee-oauth-proxy 部署后填入）。
+     * 代换可用时换 token 不需本机填 Secret；留空 = 未部署，走本机 Secret 流程。
+     */
+    const val DEFAULT_GITEE_PROXY_URL = ""
+
+    /** 代换地址是否可用：必须是 https、无 userinfo/query/fragment 的干净基址。 */
+    fun isValidProxyUrl(url: String): Boolean {
+        val parsed = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
+        return parsed.scheme.equals("https", ignoreCase = true) &&
+            !parsed.host.isNullOrBlank() && parsed.userInfo == null &&
+            parsed.query == null && parsed.fragment == null
+    }
+
+    /** 代换端点：基址去尾斜杠后拼路径；基址无效返回 null。 */
+    fun proxyEndpoint(baseUrl: String, path: String): String? =
+        if (isValidProxyUrl(baseUrl)) baseUrl.trim().trimEnd('/') + path else null
+
     const val GITLAB_HOST = "gitlab.com"
     const val GITEE_HOST = "gitee.com"
 
@@ -200,9 +218,17 @@ object GitOAuth {
 data class OAuthAppConfig(
     val platformId: String,
     val clientId: String = "",
-    val clientSecret: String = ""
+    val clientSecret: String = "",
+    /** Gitee 代换 Worker 基址；仅与内置默认 client_id 配套时有效。 */
+    val proxyUrl: String = ""
 ) {
-    /** 是否已配置到可发起授权：GitLab 只需 client_id，Gitee 还需 client_secret。 */
+    /** 代换是否可用：地址有效且用的是内置默认应用（Worker 里存的是该应用 Secret）。 */
+    val proxyUsable: Boolean
+        get() = platformId == "gitee" && clientId == GitOAuth.DEFAULT_GITEE_CLIENT_ID &&
+            GitOAuth.isValidProxyUrl(proxyUrl)
+
+    /** 是否可发起授权：GitLab 只需 client_id；Gitee 需 Secret 或可用代换。 */
     val isReady: Boolean
-        get() = clientId.isNotBlank() && (platformId != "gitee" || clientSecret.isNotBlank())
+        get() = clientId.isNotBlank() &&
+            (platformId != "gitee" || clientSecret.isNotBlank() || proxyUsable)
 }

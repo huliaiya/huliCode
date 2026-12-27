@@ -63,13 +63,17 @@ class OAuthTokenRefresher @Inject constructor(
             runCatching {
                 val tokens = when (latest.platformId) {
                     "github" -> gitHubClient.refreshAccessToken(latest.oauthRefreshToken)
-                    else -> gitOAuthClient.refresh(
-                        platformId = latest.platformId,
-                        clientId = latest.oauthClientId,
-                        clientSecret = oauthAppConfigStore.load(latest.platformId).clientSecret,
-                        refreshToken = latest.oauthRefreshToken,
-                        endpoint = endpoint
-                    )
+                    else -> {
+                        val appConfig = oauthAppConfigStore.load(latest.platformId)
+                        gitOAuthClient.refresh(
+                            platformId = latest.platformId,
+                            clientId = latest.oauthClientId,
+                            clientSecret = appConfig.clientSecret,
+                            refreshToken = latest.oauthRefreshToken,
+                            endpoint = endpoint,
+                            proxyUrl = appConfig.proxyUrl
+                        )
+                    }
                 }
                 val updated = latest.copy(
                     token = tokens.accessToken,

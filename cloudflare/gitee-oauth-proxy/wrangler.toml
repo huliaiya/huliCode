@@ -1,0 +1,9 @@
+name = "hulicode-gitee-oauth"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+# GITEE_CLIENT_ID 是公开标识，可放 vars；GITEE_CLIENT_SECRET 绝不写在这里，
+# 用 `wrangler secret put GITEE_CLIENT_SECRET` 加密存入。
+[vars]
+GITEE_CLIENT_ID = "2cc0f688fa57ef3538c0f5633feaf7b0654f2af0f3d3c68f0df74891004ee20f"
