@@ -152,6 +152,25 @@ class PluginsViewModel @Inject constructor(
         installCoordinator.setEnabled(id, enabled, viewModelScope)
     }
 
+    /** 启用确认清单的结果：enabled 与逐能力授权同一次落盘。 */
+    fun setEnabledWithCapabilities(
+        id: String,
+        capabilities: Set<com.hulicode.feature.plugin.domain.PluginCapability>
+    ) {
+        installCoordinator.setEnabled(id, true, viewModelScope, capabilities)
+    }
+
+    /** 详情页单独开关一项高危能力（默认关）。 */
+    fun setCapabilityGranted(
+        plugin: InstalledPlugin,
+        capability: com.hulicode.feature.plugin.domain.PluginCapability,
+        granted: Boolean
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            manager.setCapabilityGranted(plugin.id, capability, granted)
+        }
+    }
+
     fun uninstall(id: String) {
         installCoordinator.uninstall(id, viewModelScope)
     }

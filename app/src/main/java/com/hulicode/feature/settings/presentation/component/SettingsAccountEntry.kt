@@ -36,6 +36,7 @@ import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.decodeSampledBitmap
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.settings.data.notification.QuotaResetNotifier
 import com.hulicode.feature.settings.data.repository.HuliAccountProfile
 import com.hulicode.feature.settings.data.repository.HuliAccountProfileStore
 import com.hulicode.feature.settings.domain.service.DEFAULT_HULI_GATEWAY_URL
@@ -90,7 +91,11 @@ internal fun SettingsAccountEntry(
                 // 只有 401 是令牌失效；403 可能是额度/权限限制，误判会把已登录
                 // 账号显示成未登录。403 时保留缓存资料展示。
                 if (error is HuliGatewayException && error.httpStatus == 401) {
+                    // 令牌已被撤销/失效：清资料缓存并取消额度重置通知排程，
+                    // 不能午夜还按旧额度发通知（重新登录后按开关恢复）。
                     profile = null
+                    store.clear()
+                    QuotaResetNotifier.onLoggedOut(context)
                 }
             }
     }

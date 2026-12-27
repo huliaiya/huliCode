@@ -1,5 +1,6 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.feature.plugin.domain.hasCapability
 import com.hulicode.feature.execution.domain.ExecutionBackend
 import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
 import com.hulicode.feature.plugin.domain.PluginManager
@@ -25,7 +26,7 @@ class PluginExecutionBackendRegistrar @Inject constructor(
     ) {
         pluginManager.ensureLoaded()
         val plugin = pluginManager.plugins.value.firstOrNull { it.id == pluginId }
-        val definitions = plugin?.takeIf { it.isActive }?.content?.executionBackends.orEmpty()
+        val definitions = plugin?.takeIf { it.hasCapability(com.hulicode.feature.plugin.domain.PluginCapability.EXECUTION_BACKEND) }?.content?.executionBackends.orEmpty()
         val active = backendRegistry.currentBackend()
         val nextDefinition = definitions.firstOrNull { it.key == active.id }
         val currentDefinition = (backendRegistry.find(active.id) as? PluginExecutionBackendAdapter)?.definition

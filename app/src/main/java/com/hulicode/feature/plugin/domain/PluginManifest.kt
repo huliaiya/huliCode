@@ -460,7 +460,9 @@ enum class PluginErrorCode {
     CONTENT_INVALID,
     THEME_DEV_UNSUPPORTED,
     STORAGE_FAILED,
-    PREVIEW_EXPIRED
+    PREVIEW_EXPIRED,
+    /** 索引安装试图用更低版本替换已安装版本（防回滚到旧漏洞版）。 */
+    VERSION_ROLLBACK
 }
 
 data class PluginError(val code: PluginErrorCode, val detail: String = "")

@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.feature.plugin.domain.PluginCapability
+import com.hulicode.feature.plugin.domain.hasCapability
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.plugin.domain.InstalledPlugin
 import com.hulicode.feature.plugin.domain.PluginHook
@@ -81,7 +83,12 @@ internal class HookDispatchEngine(
         val byEventMode = HashMap<EventMode, MutableList<Pair<String, PluginHook>>>()
         val activeKeys = HashSet<HookKey>()
         plugins.filter { it.isActive }.forEach { plugin ->
-            plugin.content.hooks.forEach { hook ->
+            plugin.content.hooks.filter { hook ->
+                // transform/review 高危 hook 须单独授权；聊天显示走其独立授权。
+                hook.mode == PluginHookModes.OBSERVE ||
+                    hook.event == PluginHookEvents.CHAT_MESSAGE_DISPLAY ||
+                    plugin.hasCapability(PluginCapability.HOOK_TRANSFORM)
+            }.forEach { hook ->
                 activeKeys += HookKey(hook.key, hook.mode)
                 byEventMode.getOrPut(EventMode(hook.event, hook.mode)) { mutableListOf() }
                     .add(plugin.record.version to hook)

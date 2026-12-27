@@ -133,7 +133,7 @@ class PluginOverlayManager @Inject constructor(
             surfaceId.isNullOrBlank() -> declaration.surfaces.firstOrNull()
             else -> declaration.surfaces.firstOrNull { it.localId == surfaceId }
         } ?: throw PluginOverlayException("SURFACE_NOT_FOUND", "overlay surface not found: $surfaceId")
-        if (!permissionRepository.isGranted(pluginId)) {
+        if (!permissionRepository.isGranted(plugin)) {
             throw PluginOverlayException("OVERLAY_NOT_AUTHORIZED", "user did not grant overlay for this plugin")
         }
         if (!Settings.canDrawOverlays(context)) {
@@ -213,8 +213,9 @@ class PluginOverlayManager @Inject constructor(
     fun reloadPlugin(pluginId: String) {
         scope.launch {
             createMutex.withLock {
-                val granted = permissionRepository.isGranted(pluginId) && Settings.canDrawOverlays(context)
                 val plugin = pluginManager.plugins.value.firstOrNull { it.id == pluginId && it.isActive }
+                val granted = plugin != null && permissionRepository.isGranted(plugin) &&
+                    Settings.canDrawOverlays(context)
                 if (!granted || plugin == null) {
                     closePlugin(pluginId)
                     return@withLock
@@ -283,7 +284,8 @@ class PluginOverlayManager @Inject constructor(
     }
 
     suspend fun update(pluginId: String, overlayId: String, params: JsonObject): JsonObject = createMutex.withLock {
-        if (!permissionRepository.isGranted(pluginId)) {
+        val plugin = pluginManager.plugins.value.firstOrNull { it.id == pluginId && it.isActive }
+        if (plugin == null || !permissionRepository.isGranted(plugin)) {
             throw PluginOverlayException("OVERLAY_NOT_AUTHORIZED", "user did not grant overlay for this plugin")
         }
         if (!Settings.canDrawOverlays(context)) {

@@ -12,7 +12,9 @@ import com.hulicode.feature.plugin.domain.PluginManager
 import com.hulicode.feature.plugin.domain.PluginPreview
 import com.hulicode.feature.plugin.domain.PluginPreviewResult
 import com.hulicode.feature.plugin.overlay.PluginOverlayManager
+import com.hulicode.feature.plugin.domain.pluginSourceIdentity
 import com.hulicode.feature.plugin.runtime.PluginHookDispatcher
+import com.hulicode.feature.plugin.runtime.PluginSecretStore
 import com.hulicode.feature.plugin.runtime.PluginProviderRegistrar
 import com.hulicode.feature.plugin.runtime.PluginRuntimeManager
 import com.hulicode.feature.plugin.runtime.PluginTerminalRunner
@@ -45,6 +47,7 @@ class PluginInstallCoordinator @Inject constructor(
     private val pluginProviderRegistrar: PluginProviderRegistrar,
     private val tipManager: PluginTipManager,
     private val grants: PluginGrantsState,
+    private val secretStore: PluginSecretStore,
     private val devProjects: PluginDevProjectsCoordinator
 ) {
     private val _importState = MutableStateFlow<PluginImportState>(PluginImportState.Idle)
@@ -78,16 +81,38 @@ class PluginInstallCoordinator @Inject constructor(
         if (state.installing) return
         _importState.value = state.copy(installing = true, error = null)
         scope.launch(Dispatchers.IO) {
+            // 先清后落盘：同 ID 换包在新包落盘前撤销旧授权；换来源再清 secrets，
+            // 数据目录由安装层在 registry 落盘前清。安装失败时旧包保留但授权已清
+            // （fail-closed），绝不出现新包继承旧授权的崩溃窗口。
+            val replacing = state.preview.installedVersion != null
+            val newIdentity = pluginSourceIdentity(
+                state.origin.kind, state.origin.sourceId, state.origin.indexUrl,
+                state.origin.repository, state.origin.official,
+                state.preview.manifest.repository
+            )
+            val sourceChanged = replacing &&
+                state.preview.installedSourceIdentity != newIdentity
+            val preCleared = runCatching {
+                if (replacing) {
+                    pluginRuntimeManager.closePlugin(state.preview.manifest.id)
+                    grants.revokeAll(state.preview.manifest.id)
+                    if (sourceChanged) secretStore.clearForPlugin(state.preview.manifest.id)
+                } else {
+                    grants.revokeChatDisplayIfGranted(state.preview.manifest.id)
+                }
+            }.isSuccess
+            if (!preCleared) {
+                _importState.update { current ->
+                    (current as? PluginImportState.Preview)?.copy(
+                        installing = false,
+                        error = PluginError(PluginErrorCode.STORAGE_FAILED)
+                    ) ?: current
+                }
+                return@launch
+            }
             when (val result = manager.install(state.preview.token, state.origin)) {
                 is PluginInstallResult.Installed -> {
                     pluginRuntimeManager.closePlugin(result.pluginId)
-                    if (state.preview.installedVersion != null) {
-                        // 同 ID 替换换包：旧包的全部授权（Shizuku/悬浮窗/备份/聊天显示）
-                        // 不绑摘要、不得被新包继承，一律撤销，启用状态已由安装层置为停用。
-                        grants.revokeAll(result.pluginId)
-                    } else {
-                        grants.revokeChatDisplayIfGranted(result.pluginId)
-                    }
                     pluginHookDispatcher.dispatchPluginInstalled(
                         result.pluginId,
                         state.preview.installedVersion
@@ -176,10 +201,20 @@ class PluginInstallCoordinator @Inject constructor(
         }
     }
 
-    fun setEnabled(id: String, enabled: Boolean, scope: CoroutineScope) {
+    fun setEnabled(
+        id: String,
+        enabled: Boolean,
+        scope: CoroutineScope,
+        capabilities: Set<com.hulicode.feature.plugin.domain.PluginCapability>? = null
+    ) {
         scope.launch(Dispatchers.IO) {
             if (!enabled) pluginHookDispatcher.dispatchPluginDisabled(id)
-            if (manager.setEnabled(id, enabled)) {
+            val changed = if (enabled) {
+                manager.setEnabledWithCapabilities(id, capabilities)
+            } else {
+                manager.setEnabled(id, false)
+            }
+            if (changed) {
                 if (enabled) {
                     pluginHookDispatcher.dispatchPluginEnabled(id)
                 } else {
@@ -201,6 +236,7 @@ class PluginInstallCoordinator @Inject constructor(
             if (manager.plugins.value.none { it.id == id }) {
                 removeProviders(id)
                 grants.revokeAll(id)
+                runCatching { secretStore.clearForPlugin(id) }
             } else {
                 overlayManager.closePlugin(id)
             }

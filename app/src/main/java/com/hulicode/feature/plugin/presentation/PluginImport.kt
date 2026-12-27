@@ -294,5 +294,6 @@ internal fun pluginErrorMessage(error: PluginError): String {
         PluginErrorCode.THEME_DEV_UNSUPPORTED -> stringResource(R.string.plugin_theme_dev_unsupported)
         PluginErrorCode.STORAGE_FAILED -> stringResource(R.string.plugins_error_storage_failed)
         PluginErrorCode.PREVIEW_EXPIRED -> stringResource(R.string.plugins_error_preview_expired)
+        PluginErrorCode.VERSION_ROLLBACK -> stringResource(R.string.plugins_error_version_rollback, detail)
     }
 }

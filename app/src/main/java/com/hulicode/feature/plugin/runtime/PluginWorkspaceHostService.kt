@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.feature.plugin.domain.PluginCapability
+import com.hulicode.feature.plugin.domain.hasCapability
 import com.hulicode.feature.plugin.domain.PluginExecutionBackendDefinition
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.feature.plugin.domain.PluginHostPaths
@@ -59,8 +61,12 @@ class PluginWorkspaceHostService @Inject constructor(
 
     private fun requireOwnedBackend(pluginId: String, params: JsonObject): PluginExecutionBackendDefinition {
         pluginManager.ensureLoaded()
-        val plugin = pluginManager.plugins.value.firstOrNull { it.id == pluginId && it.isActive }
-            ?: throw PluginHostException("PLUGIN_INACTIVE", "plugin is not active: $pluginId")
+        val plugin = pluginManager.plugins.value.firstOrNull {
+            it.id == pluginId && it.hasCapability(PluginCapability.EXECUTION_BACKEND)
+        } ?: throw PluginHostException(
+            "EXECUTION_BACKEND_NOT_AUTHORIZED",
+            "plugin is not active or execution backend is not granted: $pluginId"
+        )
         val backendId = PluginHostPaths.requireString(params, "backendId").trim()
         if (backendId.isEmpty()) {
             throw PluginHostException("PARAM_INVALID", "backendId must not be empty")

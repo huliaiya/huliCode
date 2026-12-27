@@ -61,6 +61,8 @@ import com.hulicode.feature.editor.data.lsp.LanguageServerInstallState
 import com.hulicode.feature.plugin.data.PluginChatDisplayGrant
 import com.hulicode.feature.plugin.data.SOURCE_DEVELOPMENT
 import com.hulicode.feature.plugin.domain.InstalledPlugin
+import com.hulicode.feature.plugin.domain.PluginCapability
+import com.hulicode.feature.plugin.domain.declaredCapabilities
 import com.hulicode.feature.plugin.domain.PluginInstallOrigin
 import com.hulicode.core.plugin.PluginPage
 import com.hulicode.feature.plugin.domain.PluginStatus
@@ -101,7 +103,8 @@ internal fun PluginDetailSection(
     backupGranted: Boolean = false,
     onSetBackupGranted: (Boolean) -> Unit = {},
     chatDisplayGrants: Map<String, PluginChatDisplayGrant> = emptyMap(),
-    onSetChatDisplayGranted: (Boolean) -> Unit = {}
+    onSetChatDisplayGranted: (Boolean) -> Unit = {},
+    onSetCapabilityGranted: (PluginCapability, Boolean) -> Unit = { _, _ -> }
 ) {
     val languageTag = currentLanguageTag()
     val configPage = plugin.content.configPage
@@ -141,7 +144,8 @@ internal fun PluginDetailSection(
                 backupGranted = backupGranted,
                 onSetBackupGranted = onSetBackupGranted,
                 chatDisplayGrants = chatDisplayGrants,
-                onSetChatDisplayGranted = onSetChatDisplayGranted
+                onSetChatDisplayGranted = onSetChatDisplayGranted,
+                onSetCapabilityGranted = onSetCapabilityGranted
             )
         } else {
             // Tab 1: 插件自己的专属 WebView 配置页面
@@ -176,7 +180,8 @@ private fun PluginNativeConfigContent(
     backupGranted: Boolean = false,
     onSetBackupGranted: (Boolean) -> Unit = {},
     chatDisplayGrants: Map<String, PluginChatDisplayGrant> = emptyMap(),
-    onSetChatDisplayGranted: (Boolean) -> Unit = {}
+    onSetChatDisplayGranted: (Boolean) -> Unit = {},
+    onSetCapabilityGranted: (PluginCapability, Boolean) -> Unit = { _, _ -> }
 ) {
     val manifest = plugin.manifest
     val context = LocalContext.current
@@ -211,6 +216,21 @@ private fun PluginNativeConfigContent(
             languageTag = languageTag,
             onToggleEnabled = onToggleEnabled
         )
+
+        val highRiskCapabilities = declaredCapabilities(plugin.content).filter { it.highRisk }
+        if (highRiskCapabilities.isNotEmpty()) {
+            SettingsGroupHeader(text = stringResource(R.string.plugins_capability_section))
+            SettingsGroup {
+                highRiskCapabilities.forEachIndexed { index, capability ->
+                    if (index > 0) SettingsDivider()
+                    PluginCapabilityGrantRow(
+                        plugin = plugin,
+                        capability = capability,
+                        onSetGranted = onSetCapabilityGranted
+                    )
+                }
+            }
+        }
 
         if (plugin.content.shizuku != null || plugin.content.overlay != null ||
             plugin.content.backup != null || plugin.content.modelAccess != null ||

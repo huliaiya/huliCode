@@ -6,7 +6,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -115,6 +117,18 @@ private class PluginSettingsControllerImpl(
         val devProjects by viewModel.devProjects.collectAsStateWithLifecycle()
         val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
         val devRefreshing by viewModel.devRefreshing.collectAsStateWithLifecycle()
+        // 启用先过能力清单确认：高危能力逐项开关、默认关，确认后才真正启用。
+        var pendingEnable by remember { mutableStateOf<InstalledPlugin?>(null) }
+        pendingEnable?.let { plugin ->
+            PluginEnableCapabilityDialog(
+                plugin = plugin,
+                onDismiss = { pendingEnable = null },
+                onConfirm = { capabilities ->
+                    pendingEnable = null
+                    viewModel.setEnabledWithCapabilities(plugin.id, capabilities)
+                }
+            )
+        }
         PluginsSection(
             plugins = plugins,
             loaded = loaded,
@@ -137,13 +151,17 @@ private class PluginSettingsControllerImpl(
                 val installed = plugins.firstOrNull { it.id == project.pluginId }
                 when {
                     installed != null -> if (installed.status == PluginStatus.OK) {
-                        viewModel.setEnabled(installed.id, enabled)
+                        if (enabled) pendingEnable = installed
+                        else viewModel.setEnabled(installed.id, false)
                     }
                     enabled && project.error == null -> viewModel.installDevProject(project)
                 }
             },
             onOpenDetail = onOpenDetail,
-            onToggleEnabled = { plugin, enabled -> viewModel.setEnabled(plugin.id, enabled) },
+            onToggleEnabled = { plugin, enabled ->
+                if (enabled) pendingEnable = plugin
+                else viewModel.setEnabled(plugin.id, false)
+            },
             onShowStorePreview = viewModel::showPreview,
             onOpenStoreDetail = { item ->
                 openedStoreItem = item
@@ -163,9 +181,22 @@ private class PluginSettingsControllerImpl(
         val backupGrantedPluginIds by viewModel.backupGrantedPluginIds.collectAsStateWithLifecycle()
         val chatDisplayGrants by viewModel.chatDisplayGrants.collectAsStateWithLifecycle()
         val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
+        var pendingEnable by remember(plugin.id) { mutableStateOf(false) }
+        if (pendingEnable) {
+            PluginEnableCapabilityDialog(
+                plugin = plugin,
+                onDismiss = { pendingEnable = false },
+                onConfirm = { capabilities ->
+                    pendingEnable = false
+                    viewModel.setEnabledWithCapabilities(plugin.id, capabilities)
+                }
+            )
+        }
         PluginDetailSection(
             plugin = plugin,
-            onToggleEnabled = { viewModel.setEnabled(plugin.id, it) },
+            onToggleEnabled = {
+                if (it) pendingEnable = true else viewModel.setEnabled(plugin.id, false)
+            },
             bridgeFactory = { page, post, onClosePage ->
                 viewModel.createWebBridge(
                     page = page,
@@ -189,7 +220,10 @@ private class PluginSettingsControllerImpl(
             backupGranted = plugin.id in backupGrantedPluginIds,
             onSetBackupGranted = { viewModel.setBackupGranted(plugin, it) },
             chatDisplayGrants = chatDisplayGrants,
-            onSetChatDisplayGranted = { viewModel.setChatDisplayGranted(plugin, it) }
+            onSetChatDisplayGranted = { viewModel.setChatDisplayGranted(plugin, it) },
+            onSetCapabilityGranted = { capability, granted ->
+                viewModel.setCapabilityGranted(plugin, capability, granted)
+            }
         )
     }
 

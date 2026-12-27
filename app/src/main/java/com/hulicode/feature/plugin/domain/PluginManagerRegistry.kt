@@ -26,12 +26,57 @@ internal class LoadedRegistry(
     val failed: Boolean
 )
 
-internal suspend fun PluginManager.setPluginEnabled(id: String, enabled: Boolean): Boolean = mutateRecords { current ->
+internal suspend fun PluginManager.setPluginEnabled(
+    id: String,
+    enabled: Boolean,
+    capabilities: Set<PluginCapability>? = null
+): Boolean = mutateRecords { current ->
     val target = current.firstOrNull { it.id == id } ?: return@mutateRecords null
-    if (target.record.enabled == enabled) return@mutateRecords current
-    val updated = target.copy(record = target.record.copy(enabled = enabled))
+    if (!enabled) {
+        if (!target.record.enabled) return@mutateRecords current
+        val updated = target.copy(record = target.record.copy(enabled = false))
+        return@mutateRecords current.map { if (it.id == id) updated else it }.also { next ->
+            saveRecords(next.map { it.record }, id.takeIf { target.record.hasThemes })
+        }
+    }
+    // 启用确认：只授真实声明的能力。显式清单（capabilities 非空参数）以清单为准，
+    // 高危未勾选即关；未传清单时保留同包已有授权（停用再启用不丢详情里开的高危开关），
+    // 无已有授权时高危默认关。
+    val declared = declaredCapabilities(target.content).toSet()
+    val granted = (capabilities
+        ?: (declared.filterNot { it.highRisk }.toSet() + target.grantedCapabilities()))
+        .filter { it in declared }
+    val record = target.record.copy(
+        enabled = true,
+        grantedCapabilities = granted.map { it.key }.sorted(),
+        capabilityArchiveSha256 = target.record.archiveSha256,
+        capabilityInstallRevision = target.record.installRevision
+    )
+    if (record == target.record) return@mutateRecords current
+    val updated = target.copy(record = record)
     current.map { if (it.id == id) updated else it }.also { next ->
         saveRecords(next.map { it.record }, id.takeIf { target.record.hasThemes })
+    }
+}
+
+/** 单独开关一项能力；未声明的能力拒绝写入，授权始终绑定当前包摘要与代际。 */
+internal suspend fun PluginManager.setPluginCapabilityGranted(
+    id: String,
+    capability: PluginCapability,
+    granted: Boolean
+): Boolean = mutateRecords { current ->
+    val target = current.firstOrNull { it.id == id } ?: return@mutateRecords null
+    if (capability !in declaredCapabilities(target.content)) return@mutateRecords null
+    val next = target.grantedCapabilities().toMutableSet()
+    if (granted) next += capability else next -= capability
+    val record = target.record.copy(
+        grantedCapabilities = next.map { it.key }.sorted(),
+        capabilityArchiveSha256 = target.record.archiveSha256,
+        capabilityInstallRevision = target.record.installRevision
+    )
+    if (record == target.record) return@mutateRecords current
+    current.map { if (it.id == id) target.copy(record = record) else it }.also { list ->
+        saveRecords(list.map { it.record }, id.takeIf { target.record.hasThemes })
     }
 }
 

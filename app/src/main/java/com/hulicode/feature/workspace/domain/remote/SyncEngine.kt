@@ -108,15 +108,11 @@ class SyncEngine(
         return true
     }
 
-    /** 上传成功后记录指纹；仅当与旧记录同尺寸（原地改写）才补算哈希，避免典型上传都全量读盘。 */
     // 上传前抓取快照指纹：若上传期间文件又被修改，记录的是“已上传的那一版”，
     // 后续变更事件才能发现差异并重传（上传后再取指纹会把新指纹标成已同步导致永久漏传）。
-    private fun snapshotFingerprint(rel: String, file: File): FileFingerprint {
-        val size = file.length()
-        val stored = fingerprints[rel]
-        val sha = if (stored != null && stored.size == size) sha256Of(file) else null
-        return FileFingerprint(size, file.lastModified(), sha)
-    }
+    // 每次都算 hash：增量判定靠 hash 识别同尺寸同 mtime 的改写，首传不算则永远无从比对。
+    private fun snapshotFingerprint(rel: String, file: File): FileFingerprint =
+        FileFingerprint(file.length(), file.lastModified(), sha256Of(file))
 
     private fun saveIndex() {
         if (fingerprints.isNotEmpty()) indexStore.save(mount.id, HashMap(fingerprints))
@@ -227,7 +223,7 @@ class SyncEngine(
                     try {
                         syncClient.downloadFile(rPath, lFile.absolutePath)
                         fingerprints[relativeKey(lFile.absolutePath)] =
-                            FileFingerprint(lFile.length(), lFile.lastModified(), null)
+                            FileFingerprint(lFile.length(), lFile.lastModified(), sha256Of(lFile))
                         delay(FILE_SYNC_DELAY_MS)
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e

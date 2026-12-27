@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.feature.plugin.domain.PluginCapability
+import com.hulicode.feature.plugin.domain.hasCapability
 import com.hulicode.feature.plugin.domain.InstalledPlugin
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.feature.plugin.domain.PluginHostPaths
@@ -172,6 +174,12 @@ internal class PluginModelRegistry(
             throw PluginHostException(
                 "MODEL_ACCESS_NOT_DECLARED",
                 "plugin did not declare contributes.modelAccess"
+            )
+        }
+        if (!plugin.hasCapability(PluginCapability.MODEL_ACCESS)) {
+            throw PluginHostException(
+                "MODEL_ACCESS_NOT_AUTHORIZED",
+                "user did not grant model access for this plugin"
             )
         }
         val revision = plugin.installRevision()

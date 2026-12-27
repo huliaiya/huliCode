@@ -3,6 +3,8 @@ package com.hulicode.feature.settings.data.remote
 import com.hulicode.core.net.AppProxy
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.net.addCleartextPolicy
+import com.hulicode.core.util.UrlSafety
+import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -37,15 +39,35 @@ class ContainerImageVersionProbe @Inject constructor() {
     /** URL → 版本号（仅缓存成功结果）。 */
     private val cache = ConcurrentHashMap<String, String>()
 
-    /** 读取 [url] 指向的版本文件并返回规整后的版本号；任何异常或内容不像版本号都返回 null。 */
+    /**
+     * 读取 [url] 指向的版本文件并返回规整后的版本号；任何异常或内容不像版本号都返回 null。
+     * 重定向逐跳校验：只允许 https，且每跳经 [UrlSafety.pinnedClient] 做私网/rebinding
+     * 校验并钉住 DNS，禁止被重定向到内网/本机（此前 OkHttp 自动跟随且无校验）。
+     */
     suspend fun probe(url: String): String? = withContext(Dispatchers.IO) {
         cache[url]?.let { return@withContext it }
         val version = runCatching {
-            client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                // 版本文件只有十几字节；peekBody 限读，避免把异常的大响应体（如 HTML 错误页）整个读进来
-                normalizeImageVersion(response.peekBody(MAX_BODY_BYTES).string())
+            var current = url
+            var result: String? = null
+            repeat(MAX_REDIRECTS + 1) { hop ->
+                require(URI(current).scheme.equals("https", ignoreCase = true)) {
+                    "version probe requires https"
+                }
+                val pinned = UrlSafety.pinnedClient(client, current)
+                pinned.newCall(Request.Builder().url(current).build()).execute().use { response ->
+                    if (response.code in 300..399) {
+                        val location = response.header("Location")
+                            ?: throw IllegalStateException("redirect without Location")
+                        check(hop < MAX_REDIRECTS) { "too many redirects" }
+                        current = URI(current).resolve(location).toString()
+                    } else if (response.isSuccessful) {
+                        // 版本文件只有十几字节；peekBody 限读，避免把异常的大响应体整个读进来
+                        result = normalizeImageVersion(response.peekBody(MAX_BODY_BYTES).string())
+                    }
+                }
+                if (result != null) return@runCatching result
             }
+            result
         }.onFailure { FileLogger.d(TAG, "版本探测失败 url=$url: ${it.message}") }.getOrNull()
 
         if (version != null) cache[url] = version
@@ -55,6 +77,7 @@ class ContainerImageVersionProbe @Inject constructor() {
     companion object {
         private const val TAG = "ContainerImageVersionProbe"
         private const val MAX_BODY_BYTES = 64L
+        private const val MAX_REDIRECTS = 5
     }
 }
 

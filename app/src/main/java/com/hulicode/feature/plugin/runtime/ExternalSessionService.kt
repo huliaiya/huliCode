@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.feature.plugin.domain.PluginCapability
+import com.hulicode.feature.plugin.domain.hasCapability
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.feature.plugin.domain.PluginManager
@@ -69,7 +71,7 @@ class ExternalSessionService @Inject constructor(
         pluginManager.ensureLoaded()
         val languageTag = Locale.getDefault().toLanguageTag()
         val sources = pluginManager.plugins.value
-            .filter { it.isActive }
+            .filter { it.hasCapability(PluginCapability.EXTERNAL_SESSION) }
             .flatMap { plugin ->
                 val pluginName = plugin.manifest?.name?.resolve(languageTag)
                     ?.takeIf { it.isNotBlank() } ?: plugin.id

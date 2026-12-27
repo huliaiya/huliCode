@@ -7,6 +7,7 @@ import com.hulicode.feature.plugin.data.PluginChatDisplayGrant
 import com.hulicode.feature.plugin.data.PluginChatDisplayPermissionRepository
 import com.hulicode.feature.plugin.data.PluginOverlayPermissionRepository
 import com.hulicode.feature.plugin.data.PluginShizukuPermissionRepository
+import com.hulicode.feature.plugin.data.matches
 import com.hulicode.feature.plugin.domain.InstalledPlugin
 import com.hulicode.feature.plugin.domain.PluginManager
 import com.hulicode.feature.plugin.domain.declaresChatDisplayTransform
@@ -60,18 +61,23 @@ class PluginGrantsState @Inject constructor(
 
     /** 启动四类授权集合的收集。 */
     fun observe(scope: CoroutineScope) {
+        // 启动校验：授权与当前包摘要/代际不一致（换包残留、旧版无绑定）一律剪掉，
+        // 不等使用者打开详情才发现旧授权还在。插件列表未加载完时不剪（避免误删）。
         scope.launch {
             combine(manager.plugins, shizukuPermissionRepository.grants) { plugins, grants ->
+                pruneMismatched(plugins, grants) { shizukuPermissionRepository.revoke(it) }
                 grantedPluginIds(plugins, grants) { it.content.shizuku != null }
             }.collect { _shizukuGrantedPluginIds.value = it }
         }
         scope.launch {
             combine(manager.plugins, overlayPermissionRepository.grants) { plugins, grants ->
+                pruneMismatched(plugins, grants) { overlayManager.revokePermissionAndClosePlugin(it) }
                 grantedPluginIds(plugins, grants) { it.content.overlay != null }
             }.collect { _overlayGrantedPluginIds.value = it }
         }
         scope.launch {
             combine(manager.plugins, backupPermissionRepository.grants) { plugins, grants ->
+                pruneMismatched(plugins, grants) { backupPermissionRepository.revoke(it) }
                 grantedPluginIds(plugins, grants) { it.content.backup != null }
             }.collect { _backupGrantedPluginIds.value = it }
         }
@@ -85,7 +91,7 @@ class PluginGrantsState @Inject constructor(
         if (plugin.content.shizuku == null) return
         scope.launch(Dispatchers.IO) {
             if (granted) {
-                shizukuPermissionRepository.grant(plugin.id)
+                shizukuPermissionRepository.grant(plugin)
             } else {
                 shizukuPermissionRepository.revoke(plugin.id)
             }
@@ -97,7 +103,7 @@ class PluginGrantsState @Inject constructor(
         if (plugin.content.overlay == null) return
         scope.launch(Dispatchers.IO) {
             if (granted) {
-                overlayPermissionRepository.grant(plugin.id)
+                overlayPermissionRepository.grant(plugin)
             } else {
                 overlayManager.revokePermissionAndClosePlugin(plugin.id)
             }
@@ -109,7 +115,7 @@ class PluginGrantsState @Inject constructor(
         if (plugin.content.backup == null) return
         scope.launch(Dispatchers.IO) {
             if (granted) {
-                backupPermissionRepository.grant(plugin.id)
+                backupPermissionRepository.grant(plugin)
             } else {
                 backupPermissionRepository.revoke(plugin.id)
             }
@@ -141,7 +147,7 @@ class PluginGrantsState @Inject constructor(
         overlayManager.revokePermissionAndClosePlugin(pluginId)
     }
 
-    /** 插件卸载或同 ID 替换换包后撤销它的全部授权（授权按 pluginId 存、不绑包摘要）。 */
+    /** 插件卸载或同 ID 替换换包前撤销它的全部授权（先清后落盘；授权另绑包摘要兜底）。 */
     suspend fun revokeAll(pluginId: String) {
         revokeHighRisk(pluginId)
         backupPermissionRepository.revoke(pluginId)
@@ -153,7 +159,32 @@ class PluginGrantsState @Inject constructor(
         grants: Map<String, *>,
         declares: (InstalledPlugin) -> Boolean
     ): Set<String> = plugins
-        .filter { it.isActive && declares(it) && grants.containsKey(it.id) }
+        .filter { plugin ->
+            plugin.isActive && declares(plugin) && grantMatches(grants[plugin.id], plugin)
+        }
         .map { it.id }
         .toSet()
+
+    private fun grantMatches(grant: Any?, plugin: InstalledPlugin): Boolean = when (grant) {
+        is com.hulicode.feature.plugin.data.PluginShizukuGrant -> grant.matches(plugin)
+        is com.hulicode.feature.plugin.data.PluginOverlayGrant -> grant.matches(plugin)
+        is com.hulicode.feature.plugin.data.PluginBackupGrant -> grant.matches(plugin)
+        else -> false
+    }
+
+    /** 已加载的插件若授权摘要/代际不匹配则撤销；未安装插件的残留授权同样撤销。 */
+    private suspend fun pruneMismatched(
+        plugins: List<InstalledPlugin>,
+        grants: Map<String, *>,
+        revoke: suspend (String) -> Unit
+    ) {
+        if (!manager.isLoaded.value) return
+        val byId = plugins.associateBy { it.id }
+        grants.keys.forEach { pluginId ->
+            val plugin = byId[pluginId]
+            if (plugin == null || !grantMatches(grants[pluginId], plugin)) {
+                revoke(pluginId)
+            }
+        }
+    }
 }

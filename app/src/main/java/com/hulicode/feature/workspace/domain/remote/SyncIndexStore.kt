@@ -14,7 +14,7 @@ import java.io.File
 data class FileFingerprint(
     val size: Long,
     val mtimeMs: Long,
-    /** 内容 SHA-256（十六进制小写）；为空表示尚未计算（仅同尺寸改写时才补算，避免每次上传都全量读盘）。 */
+    /** 内容 SHA-256（十六进制小写）；每次成功同步都计算，增量判定靠它识别同尺寸同 mtime 改动。 */
     val sha256: String? = null
 )
 
@@ -78,7 +78,7 @@ object SyncDecision {
      * @param stored 上次成功同步的指纹；null 表示无记录
      * @param size 当前本地文件大小
      * @param mtime 当前本地文件修改时间（ms）
-     * @param currentSha 惰性计算当前文件 SHA-256 的函数；仅在「size 相同但 mtime 不同」时需要时调用
+     * @param currentSha 惰性计算当前文件 SHA-256 的函数；size 相同就需要时调用
      */
     fun decide(
         stored: FileFingerprint?,
@@ -88,10 +88,11 @@ object SyncDecision {
     ): Action {
         if (stored == null) return Action.UPLOAD
         if (stored.size != size) return Action.UPLOAD
-        // size+mtime 都一致：rsync quick-check 命中，跳过（不读文件内容）
-        if (stored.mtimeMs == mtime) return Action.SKIP_UNCHANGED
-        // size 相同、mtime 不同：可能是「改了又改回来」或同年份精度内的改动，用内容哈希兜底
+        // 旧索引无 hash：无法证明内容未变（同尺寸同 mtime 改动会被漏传），
+        // 重传一次确立 hash，之后增量判定才可信。
         val oldSha = stored.sha256 ?: return Action.UPLOAD
+        // size 相同一律比 hash：mtime 可被保留/回拨、精度可吞掉改动，
+        // 只靠 size+mtime 的 quick-check 会永久漏传同尺寸改写。
         val newSha = currentSha() ?: return Action.UPLOAD
         return if (oldSha == newSha) Action.SKIP_UNCHANGED else Action.UPLOAD
     }

@@ -12,17 +12,14 @@ import java.time.OffsetDateTime
  * - 开关默认关；关时不排程、不补发（调用方负责取消已有排程）。
  * - 同一个 reset_at 只发一次：以 reset_at 的 epoch 毫秒为去重键，
  *   已发过的同一时刻不再发（刷新/重排/Worker 重跑都查这把键）。
- * - 补发：reset_at 已过但未发、且距今不超过 [CATCH_UP_WINDOW_MS] 时补发一次
- *   （关机/休眠/通知权限未授予错过午夜，次日上午打开账号页或刷新额度时补上）；
- *   超过窗口视为太旧，不补发，直接排下一次。
+ * - 补发：只补最近一次重置（今晨午夜）。关机/休眠/通知权限未授予错过午夜后，
+ *   同日任意时刻打开账号页、刷新额度或刚授予通知权限都补发一次；跨多天也只补
+ *   最近一次，旧的被新一次取代、不逐日补。
  * - 排下一次：优先用服务端新给的 reset_at；Worker 在午夜触发后暂时按
  *   +24 小时排次日（北京时间无夏令时，午夜恒定间隔 24 小时），
  *   下次登录/刷新额度时以服务端 reset_at 为准重排覆盖。
  */
 object QuotaResetNotifyPolicy {
-
-    /** 补发窗口：错过重置时刻后 12 小时内仍补发，超过不补。 */
-    const val CATCH_UP_WINDOW_MS: Long = 12L * 60 * 60 * 1000
 
     /** 每日重置间隔（北京时间无夏令时）。 */
     const val DAY_MS: Long = 24L * 60 * 60 * 1000
@@ -37,10 +34,10 @@ object QuotaResetNotifyPolicy {
         /** reset_at 在未来：排程到该时刻。 */
         SCHEDULE,
 
-        /** reset_at 已到/刚过且未发过：在补发窗口内，立即发并排下一次。 */
+        /** 最近一次 reset_at 已到且未发过：立即补发并排下一次。 */
         NOTIFY_NOW,
 
-        /** 已发过同一 reset_at，或已过且超过补发窗口：不发，只排下一次。 */
+        /** 最近一次 reset_at 已发过：不发，只排下一次。 */
         SKIP_TO_NEXT
     }
 
@@ -96,6 +93,20 @@ object QuotaResetNotifyPolicy {
             Plan(Action.NOTIFY_NOW, notifyResetAtMs = latest, scheduleAtMs = next)
         }
     }
+
+    /** 通知正文形态：次数/token 哪组有正数上限就展示哪组，0 不展示（旧网关缺 token 字段时为 0）。 */
+    enum class BodyKind { BOTH, REQUESTS_ONLY, TOKENS_ONLY, GENERIC }
+
+    fun bodyKind(dailyLimit: Int, dailyTokenLimit: Long): BodyKind = when {
+        dailyLimit > 0 && dailyTokenLimit > 0 -> BodyKind.BOTH
+        dailyLimit > 0 -> BodyKind.REQUESTS_ONLY
+        dailyTokenLimit > 0 -> BodyKind.TOKENS_ONLY
+        else -> BodyKind.GENERIC
+    }
+
+    /** 千分位格式化（5000000 -> 5,000,000），locale 跟随系统语言。 */
+    fun formatCount(value: Long, locale: java.util.Locale = java.util.Locale.getDefault()): String =
+        java.text.NumberFormat.getIntegerInstance(locale).format(value)
 
     /** 从 [resetAtMs] 起按整日推进，得到第一个严格晚于 [nowMs] 的重置时刻。 */
     fun nextAfter(resetAtMs: Long, nowMs: Long): Long {

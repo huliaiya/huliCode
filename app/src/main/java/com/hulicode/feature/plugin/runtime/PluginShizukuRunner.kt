@@ -39,7 +39,7 @@ class PluginShizukuRunner @Inject constructor(
             ?: throw PluginShizukuException("PLUGIN_INACTIVE", "plugin is not active: $pluginId")
         plugin.content.shizuku
             ?: throw PluginShizukuException("SHIZUKU_NOT_DECLARED", "plugin did not declare shizuku")
-        if (!permissionRepository.isGranted(pluginId)) {
+        if (!permissionRepository.isGranted(plugin)) {
             throw PluginShizukuException("SHIZUKU_NOT_AUTHORIZED", "user did not grant shizuku for this plugin")
         }
     }

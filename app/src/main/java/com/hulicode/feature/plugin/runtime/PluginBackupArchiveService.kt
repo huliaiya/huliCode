@@ -2,6 +2,7 @@ package com.hulicode.feature.plugin.runtime
 
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.plugin.data.PluginBackupPermissionRepository
+import com.hulicode.feature.plugin.data.matches
 import com.hulicode.feature.plugin.domain.InstalledPlugin
 import com.hulicode.feature.plugin.domain.PluginHook
 import com.hulicode.feature.plugin.domain.PluginHookEvents
@@ -52,11 +53,11 @@ class PluginBackupArchiveService @Inject constructor(
         if (pluginIds.isEmpty()) return@withContext emptyList()
         try {
             pluginManager.ensureLoaded()
-            val granted = permissionRepository.grants.first().keys
+            val granted = permissionRepository.grants.first()
             val sections = mutableListOf<Section>()
             for (plugin in pluginManager.plugins.value) {
                 if (!plugin.isActive || plugin.content.backup == null ||
-                    plugin.id !in pluginIds || plugin.id !in granted
+                    plugin.id !in pluginIds || granted[plugin.id]?.matches(plugin) != true
                 ) {
                     continue
                 }
@@ -107,7 +108,7 @@ class PluginBackupArchiveService @Inject constructor(
             val plugin = pluginManager.plugins.value.firstOrNull {
                 it.id == pluginId && it.isActive && it.content.backup != null
             } ?: return@withContext null
-            if (!permissionRepository.isGranted(pluginId)) return@withContext null
+            if (!permissionRepository.isGranted(plugin)) return@withContext null
             val directory = stagingDir(plugin.id, IMPORT_DIR)
             fileAccess.deleteRecursively(directory)
             fileAccess.mkdirs(directory)
@@ -133,7 +134,7 @@ class PluginBackupArchiveService @Inject constructor(
         if (pluginIds.isEmpty()) return@withContext
         try {
             pluginManager.ensureLoaded()
-            val granted = permissionRepository.grants.first().keys
+            val granted = permissionRepository.grants.first()
             for (plugin in pluginManager.plugins.value) {
                 if (plugin.id !in pluginIds) continue
                 val directory = stagingDir(plugin.id, IMPORT_DIR)
@@ -144,7 +145,7 @@ class PluginBackupArchiveService @Inject constructor(
                     val hooks = plugin.content.hooks.filter {
                         it.event == PluginHookEvents.BACKUP_IMPORT_FINISHED && it.mode == PluginHookModes.OBSERVE
                     }
-                    if (plugin.isActive && plugin.content.backup != null && plugin.id in granted &&
+                    if (plugin.isActive && plugin.content.backup != null && granted[plugin.id]?.matches(plugin) == true &&
                         files.isNotEmpty() && hooks.isNotEmpty()
                     ) {
                         val payload = buildJsonObject {

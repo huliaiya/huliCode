@@ -115,6 +115,22 @@ class PluginSecretStore internal constructor(
         buildJsonObject { put("keys", JsonArray(keys.map { JsonPrimitive(it) })) }
     }
 
+    /**
+     * 清除某插件全部 secrets（同 ID 换来源安装前、卸载时调用）。
+     * 不要求插件处于启用状态；删除失败抛 [PluginHostException]，调用方应中止安装，
+     * 绝不让新来源包继承旧来源的密钥。
+     */
+    suspend fun clearForPlugin(pluginId: String) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val file = fileFor(pluginId)
+            if (file.exists() || Files.isSymbolicLink(file.toPath())) {
+                if (!file.delete()) {
+                    throw PluginHostException("STORAGE_FAILED", "无法清除插件密钥: $pluginId")
+                }
+            }
+        }
+    }
+
     private fun requireActive(pluginId: String) {
         pluginManager.ensureLoaded()
         pluginManager.plugins.value.firstOrNull { it.id == pluginId && it.isActive }

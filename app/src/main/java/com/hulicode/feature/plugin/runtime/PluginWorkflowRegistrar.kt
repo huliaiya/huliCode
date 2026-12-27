@@ -4,7 +4,9 @@ import com.hulicode.feature.agent.domain.workflow.AgentWorkflow
 import com.hulicode.feature.agent.domain.workflow.AgentWorkflowRegistry
 import com.hulicode.feature.agent.domain.workflow.WorkflowCapabilities
 import com.hulicode.feature.agent.domain.workflow.WorkflowDescriptor
+import com.hulicode.feature.plugin.domain.PluginCapability
 import com.hulicode.feature.plugin.domain.PluginManager
+import com.hulicode.feature.plugin.domain.hasCapability
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -27,7 +29,7 @@ class PluginWorkflowRegistrar @Inject constructor(
     suspend fun sync(pluginId: String) {
         pluginManager.ensureLoaded()
         val plugin = pluginManager.plugins.value.firstOrNull { it.id == pluginId }
-        val definitions = plugin?.takeIf { it.isActive }?.content?.workflows.orEmpty()
+        val definitions = plugin?.takeIf { it.hasCapability(PluginCapability.WORKFLOW) }?.content?.workflows.orEmpty()
         if (definitions.isEmpty()) {
             removeAll(pluginId)
             return

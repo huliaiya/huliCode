@@ -68,9 +68,13 @@ internal fun textMatchesQuery(text: String, query: String): Boolean {
     return q.isEmpty() || text.lowercase().contains(q)
 }
 internal const val HULI_PUBLIC_BASE_URL = "https://aiapi.huliaiya.icu"
-private const val HULI_PUBLIC_GET_KEY_URL = "https://qun.qq.com/universal-share/share?ac=1&authKey=Cpit7GJpN3qTc%2BtlfCdo2JkKJ5BJLeAjfzJCNLvL4s7DyuDNnohnh%2B853S6m9dlb&busi_data=eyJncm91cENvZGUiOiI5OTI5MTMzODIiLCJ0b2tlbiI6IlNKckV5a2JGZGdoTnpBZS81OTF1ZFR6eW11eDlVMEc2K1JSajZZOEV3bWEwR25RZ1l3MUJsY0E0VExaNCtUTlMiLCJ1aW4iOiIzODEyODA4NTI1In0%3D&data=3WVXpCJXb897kXAQbGDWxXOgx_RE68FxPpnq6W1PKDpv7PiJNUZoYXPTPVlx5j_wk3HaiqfZFO3j8wjFBcdrzg&svctype=4&tempid=h5_group_info"
 
-/** Huli 公益站预设：名称、Base URL 与获取 Key 地址以本版本为准，兼容旧缓存中的旧预设。 */
+/**
+ * Huli 公益站预设：名称与 Base URL 以本版本为准，兼容旧缓存中的旧预设；
+ * 获取 Key 地址（QQ 群分享链接）不在代码里硬编码，走 providers.json 的
+ * websiteUrl（远程配置可更新，群链接失效时改 data/providers.json 即可，
+ * 不用发版）。
+ */
 @Composable
 internal fun rememberHuliPublicPreset(): ProviderPreset? {
     val context = LocalContext.current
@@ -80,8 +84,7 @@ internal fun rememberHuliPublicPreset(): ProviderPreset? {
             .firstOrNull { it.id == HULI_PUBLIC_PRESET_ID }
             ?.copy(
                 name = huliPublicName,
-                baseUrl = HULI_PUBLIC_BASE_URL,
-                websiteUrl = HULI_PUBLIC_GET_KEY_URL
+                baseUrl = HULI_PUBLIC_BASE_URL
             )
     }
 }
@@ -205,7 +208,7 @@ internal fun ProviderPresetSheet(
                                         }
                                     }
                                 }
-                                if (!preset.websiteUrl.isNullOrBlank()) {
+                                if (!preset.websiteUrl.isNullOrBlank() && preset.websiteUrl.startsWith("https://")) {
                                     Surface(
                                         onClick = {
                                             runCatching { uriHandler.openUri(preset.websiteUrl) }

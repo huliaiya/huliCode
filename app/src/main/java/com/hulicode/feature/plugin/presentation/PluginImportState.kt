@@ -40,10 +40,9 @@ sealed interface PluginImportState {
  */
 internal fun installSourceChanged(preview: PluginPreview, origin: PluginInstallOrigin): Boolean {
     if (preview.installedVersion == null) return false
-    val installedFromIndex = preview.installedSourceId != null
-    val installFromIndex = origin.kind == PluginInstallOrigin.KIND_INDEX
-    return installedFromIndex != installFromIndex ||
-        preview.installedSourceId != origin.sourceId ||
-        preview.installedRepository != origin.repository ||
-        (preview.installedOfficial ?: false) != origin.official
+    val newIdentity = com.hulicode.feature.plugin.domain.pluginSourceIdentity(
+        origin.kind, origin.sourceId, origin.indexUrl, origin.repository,
+        origin.official, preview.manifest.repository
+    )
+    return preview.installedSourceIdentity != newIdentity
 }
