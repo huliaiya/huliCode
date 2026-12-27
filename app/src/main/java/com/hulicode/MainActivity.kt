@@ -295,6 +295,8 @@ class MainActivity : ComponentActivity() {
                 val controller = WindowCompat.getInsetsController(window, view)
                 controller.isAppearanceLightStatusBars = if (touchLockActive) false else !darkTheme
                 controller.isAppearanceLightNavigationBars = if (touchLockActive) false else !darkTheme
+                // 非防误触时确保系统栏可见，避免全屏/防误触退出后状态栏不恢复。
+                if (!touchLockActive) controller.show(WindowInsetsCompat.Type.systemBars())
             }
 
             var appliedTouchLock by remember { mutableStateOf(false) }
