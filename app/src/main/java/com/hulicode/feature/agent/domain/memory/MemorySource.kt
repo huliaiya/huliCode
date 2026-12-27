@@ -265,8 +265,8 @@ interface MemorySource {
             val cacheKey = store.root.absoluteFile.normalize().path
             if (useCache) {
                 cache[cacheKey]?.takeIf { it.fingerprint == print }?.let { cached ->
-                    if (!includeContent) return@withLock cached.summaries
-                    cached.full?.let { return@withLock it }
+                    if (!includeContent) return@withStoreLock cached.summaries
+                    cached.full?.let { return@withStoreLock it }
                 }
             }
             val parsed = files.mapNotNull {
@@ -316,14 +316,14 @@ interface MemorySource {
         /** 按名加载全文：先摘要定位首选文件，再单独全文解析该文件。 */
         fun loadFrom(store: MemoryStore, name: String): Memory? = withStoreLock(store) {
             val summary = scan(store, includeContent = false)
-                .firstOrNull { matchesName(it.name, name) } ?: return@withLock null
-            val file = summary.file ?: return@withLock summary
+                .firstOrNull { matchesName(it.name, name) } ?: return@withStoreLock null
+            val file = summary.file ?: return@withStoreLock summary
             val full = MemoryParser.parse(file, store.scope, store.root, includeContent = true)
-                ?: return@withLock null
+                ?: return@withStoreLock null
             // 摘要与全文之间文件被外部改名：身份对不上则以最新扫描为准重找一次。
             if (!matchesName(full.name, name)) {
                 invalidateCache(store)
-                return@withLock scan(store, includeContent = true, useCache = false)
+                return@withStoreLock scan(store, includeContent = true, useCache = false)
                     .firstOrNull { matchesName(it.name, name) }
             }
             full.copy(duplicateFileNames = summary.duplicateFileNames)
@@ -509,13 +509,13 @@ interface MemorySource {
             content: String,
             options: MemorySaveOptions = MemorySaveOptions()
         ): MemoryWriteResult = withStoreLock(store) {
-            ensureRoot(store)?.let { return@withLock it }
+            ensureRoot(store)?.let { return@withStoreLock it }
             val existing = scan(store, includeContent = true, useCache = false)
                 .firstOrNull { matchesName(it.name, name) }
-            validatePayload(name, description, content, existing)?.let { return@withLock it }
+            validatePayload(name, description, content, existing)?.let { return@withStoreLock it }
             if (existing != null) {
                 if (options.createOnly) {
-                    return@withLock MemoryWriteResult.Error(
+                    return@withStoreLock MemoryWriteResult.Error(
                         "DUPLICATE_NAME", "同名记忆「${existing.name}」已存在"
                     )
                 }
@@ -523,16 +523,16 @@ interface MemorySource {
                     existing.revision.isNotEmpty() &&
                     options.expectedRevision != existing.revision
                 ) {
-                    return@withLock conflictError(existing.name)
+                    return@withStoreLock conflictError(existing.name)
                 }
                 if (existing.issue != null &&
                     !(existing.issue == MemoryIssue.INVALID_FRONTMATTER &&
                         options.allowFrontmatterRepair)
                 ) {
-                    return@withLock issueError(existing)
+                    return@withStoreLock issueError(existing)
                 }
             } else if (options.expectedRevision != null) {
-                return@withLock MemoryWriteResult.NotFound(name)
+                return@withStoreLock MemoryWriteResult.NotFound(name)
             }
 
             val (regularDuplicates, blockedDuplicates) = if (existing != null) {
@@ -541,40 +541,40 @@ interface MemorySource {
                 emptyList<File>() to emptyList()
             }
             if (blockedDuplicates.isNotEmpty()) {
-                return@withLock blockedDuplicateError(blockedDuplicates)
+                return@withStoreLock blockedDuplicateError(blockedDuplicates)
             }
 
             val target = existing?.file ?: resolveMemoryFile(store.root, name)
             if (existing == null && Files.isSymbolicLink(target.toPath())) {
-                return@withLock MemoryWriteResult.Error(
+                return@withStoreLock MemoryWriteResult.Error(
                     "MEMORY_SYMLINK", "目标文件是符号链接，已拒绝跟随写入"
                 )
             }
             if (existing == null && target.exists()) {
                 // 规范文件名被另一条记忆（frontmatter 异名）占用：覆盖会静默毁掉它。
-                return@withLock MemoryWriteResult.Error(
+                return@withStoreLock MemoryWriteResult.Error(
                     "DUPLICATE_NAME", "目标文件 ${target.name} 已被其它记忆占用，已拒绝覆盖"
                 )
             }
             if (existing == null && entries(store).size >= MAX_FILES_PER_STORE) {
-                return@withLock MemoryWriteResult.Error(
+                return@withStoreLock MemoryWriteResult.Error(
                     "STORE_FULL", "记忆库文件数已达上限 $MAX_FILES_PER_STORE，请先清理后再新增"
                 )
             }
             val extra = options.extraFrontmatter ?: existing?.extraFrontmatter.orEmpty()
             val (text, formatError) = formattedOrError(name, description, content, extra)
-            if (formatError != null) return@withLock formatError
+            if (formatError != null) return@withStoreLock formatError
             if (existing != null && changedExternally(store, existing)) {
                 invalidateCache(store)
-                return@withLock conflictError(existing.name)
+                return@withStoreLock conflictError(existing.name)
             }
             if (!writeFile(store, target, text!!)) {
-                return@withLock MemoryWriteResult.Error("SAVE_FAILED", "保存记忆失败，请查看日志")
+                return@withStoreLock MemoryWriteResult.Error("SAVE_FAILED", "保存记忆失败，请查看日志")
             }
             invalidateCache(store)
             val cleanupFailed = regularDuplicates.filter { !deleteEntry(it) }
             if (cleanupFailed.isNotEmpty()) {
-                return@withLock MemoryWriteResult.Error(
+                return@withStoreLock MemoryWriteResult.Error(
                     "DUPLICATE_CLEANUP_FAILED",
                     "记忆已保存，但同名重复文件清理失败：${cleanupFailed.joinToString("、") { it.name }}",
                     changed = true
@@ -596,60 +596,60 @@ interface MemorySource {
             content: String,
             options: MemorySaveOptions = MemorySaveOptions()
         ): MemoryWriteResult = withStoreLock(store) {
-            ensureRoot(store)?.let { return@withLock it }
+            ensureRoot(store)?.let { return@withStoreLock it }
             val all = scan(store, includeContent = true, useCache = false)
             val existing = all.firstOrNull { matchesName(it.name, originalName) }
-                ?: return@withLock MemoryWriteResult.NotFound(originalName)
+                ?: return@withStoreLock MemoryWriteResult.NotFound(originalName)
             validatePayload(newName, description, content, existing = null)?.let {
-                return@withLock it
+                return@withStoreLock it
             }
             if (options.expectedRevision != null && existing.revision.isNotEmpty() &&
                 options.expectedRevision != existing.revision
             ) {
-                return@withLock conflictError(existing.name)
+                return@withStoreLock conflictError(existing.name)
             }
             if (existing.issue != null &&
                 !(existing.issue == MemoryIssue.INVALID_FRONTMATTER &&
                     options.allowFrontmatterRepair)
             ) {
-                return@withLock issueError(existing)
+                return@withStoreLock issueError(existing)
             }
             val targetExisting = all.firstOrNull {
                 matchesName(it.name, newName) && !matchesName(it.name, originalName)
             }
             if (targetExisting != null) {
-                return@withLock MemoryWriteResult.Error(
+                return@withStoreLock MemoryWriteResult.Error(
                     "DUPLICATE_NAME", "同名记忆「${targetExisting.name}」已存在"
                 )
             }
             val (regularDuplicates, blockedDuplicates) = duplicateFiles(store, existing)
             if (blockedDuplicates.isNotEmpty()) {
-                return@withLock blockedDuplicateError(blockedDuplicates)
+                return@withStoreLock blockedDuplicateError(blockedDuplicates)
             }
             val oldFile = existing.file
-                ?: return@withLock MemoryWriteResult.NotFound(originalName)
+                ?: return@withStoreLock MemoryWriteResult.NotFound(originalName)
             val newFile = resolveMemoryFile(store.root, newName)
             if (newFile.absoluteFile.normalize() == oldFile.absoluteFile.normalize()) {
                 // 手工文件名恰为新规范名：原地原子覆盖即可，无两步问题。
-                return@withLock saveTo(
+                return@withStoreLock saveTo(
                     store, newName, description, content,
                     options.copy(createOnly = false)
                 )
             }
             if (Files.isSymbolicLink(newFile.toPath()) || newFile.exists()) {
-                return@withLock MemoryWriteResult.Error(
+                return@withStoreLock MemoryWriteResult.Error(
                     "DUPLICATE_NAME", "目标文件 ${newFile.name} 已存在，已拒绝覆盖"
                 )
             }
             val extra = options.extraFrontmatter ?: existing.extraFrontmatter
             val (text, formatError) = formattedOrError(newName, description, content, extra)
-            if (formatError != null) return@withLock formatError
+            if (formatError != null) return@withStoreLock formatError
             if (changedExternally(store, existing)) {
                 invalidateCache(store)
-                return@withLock conflictError(existing.name)
+                return@withStoreLock conflictError(existing.name)
             }
             if (!writeFile(store, newFile, text!!)) {
-                return@withLock MemoryWriteResult.Error("SAVE_FAILED", "保存记忆失败，请查看日志")
+                return@withStoreLock MemoryWriteResult.Error("SAVE_FAILED", "保存记忆失败，请查看日志")
             }
             invalidateCache(store)
             val oldDeleted = deleteEntry(oldFile)
@@ -658,7 +658,7 @@ interface MemorySource {
                 // 回滚新文件，避免新旧两份并存；回滚也失败则如实报告已变更。
                 val rolledBack = deleteEntry(newFile)
                 invalidateCache(store)
-                return@withLock MemoryWriteResult.Error(
+                return@withStoreLock MemoryWriteResult.Error(
                     "RENAME_FAILED",
                     if (rolledBack) {
                         "改名失败：旧文件无法删除，已回滚新文件"
@@ -669,7 +669,7 @@ interface MemorySource {
                 )
             }
             if (duplicateCleanupFailed.isNotEmpty()) {
-                return@withLock MemoryWriteResult.Error(
+                return@withStoreLock MemoryWriteResult.Error(
                     "DUPLICATE_CLEANUP_FAILED",
                     "记忆已改名，但同名重复文件清理失败：" +
                         duplicateCleanupFailed.joinToString("、") { it.name },
@@ -690,55 +690,55 @@ interface MemorySource {
             expectedRevision: String? = null
         ): MemoryEditResult = withStoreLock(store) {
             ensureRoot(store)?.let {
-                return@withLock MemoryEditResult.Error(it.code, it.message)
+                return@withStoreLock MemoryEditResult.Error(it.code, it.message)
             }
             val memory = scan(store, includeContent = true, useCache = false)
                 .firstOrNull { matchesName(it.name, name) }
-                ?: return@withLock MemoryEditResult.NotFound(name)
+                ?: return@withStoreLock MemoryEditResult.NotFound(name)
             if (expectedRevision != null && memory.revision.isNotEmpty() &&
                 expectedRevision != memory.revision
             ) {
-                return@withLock MemoryEditResult.Error(
+                return@withStoreLock MemoryEditResult.Error(
                     "CONFLICT", "记忆「${memory.name}」已被其它操作修改，请重新读取后再编辑"
                 )
             }
             if (memory.issue != null) {
                 val error = issueError(memory)
-                return@withLock MemoryEditResult.Error(error.code, error.message)
+                return@withStoreLock MemoryEditResult.Error(error.code, error.message)
             }
             if (edits.isEmpty()) {
-                return@withLock MemoryEditResult.Error(
+                return@withStoreLock MemoryEditResult.Error(
                     "EMPTY_EDITS", "edits 不能为空，请至少提供一个 {old_string,new_string} 编辑"
                 )
             }
             val (regularDuplicates, blockedDuplicates) = duplicateFiles(store, memory)
             if (blockedDuplicates.isNotEmpty()) {
                 val error = blockedDuplicateError(blockedDuplicates)
-                return@withLock MemoryEditResult.Error(error.code, error.message)
+                return@withStoreLock MemoryEditResult.Error(error.code, error.message)
             }
 
             var content = memory.content
             edits.forEachIndexed { i, edit ->
                 if (edit.oldString.isEmpty()) {
-                    return@withLock MemoryEditResult.Error(
+                    return@withStoreLock MemoryEditResult.Error(
                         "EMPTY_OLD_STRING", "第 ${i + 1} 个编辑的 old_string 不能为空"
                     )
                 }
                 if (edit.oldString == edit.newString) {
-                    return@withLock MemoryEditResult.Error(
+                    return@withStoreLock MemoryEditResult.Error(
                         "NO_OP", "第 ${i + 1} 个编辑的 old_string 与 new_string 相同，无需修改"
                     )
                 }
                 val occurrences = content.split(edit.oldString).size - 1
                 if (occurrences == 0) {
-                    return@withLock MemoryEditResult.Error(
+                    return@withStoreLock MemoryEditResult.Error(
                         "NO_MATCH",
                         "第 ${i + 1} 个编辑未在记忆「${memory.name}」正文中找到 old_string，" +
                             "请确认内容与 read 返回的正文完全一致（含缩进/换行）"
                     )
                 }
                 if (occurrences > 1 && !edit.replaceAll) {
-                    return@withLock MemoryEditResult.Error(
+                    return@withStoreLock MemoryEditResult.Error(
                         "MULTIPLE_MATCHES",
                         "第 ${i + 1} 个编辑的 old_string 在正文中匹配到 $occurrences 处，" +
                             "请提供更长的唯一上下文，或对该编辑设置 replace_all=true"
@@ -751,7 +751,7 @@ interface MemorySource {
                 }
             }
             if (content.length > MemoryParser.MAX_CONTENT_CHARS) {
-                return@withLock MemoryEditResult.Error(
+                return@withStoreLock MemoryEditResult.Error(
                     "CONTENT_TOO_LARGE",
                     "编辑后正文过长（上限 ${MemoryParser.MAX_CONTENT_CHARS} 字符）"
                 )
@@ -759,22 +759,22 @@ interface MemorySource {
             val (text, formatError) =
                 formattedOrError(memory.name, memory.description, content, memory.extraFrontmatter)
             if (formatError != null) {
-                return@withLock MemoryEditResult.Error(formatError.code, formatError.message)
+                return@withStoreLock MemoryEditResult.Error(formatError.code, formatError.message)
             }
-            val file = memory.file ?: return@withLock MemoryEditResult.NotFound(name)
+            val file = memory.file ?: return@withStoreLock MemoryEditResult.NotFound(name)
             if (changedExternally(store, memory)) {
                 invalidateCache(store)
-                return@withLock MemoryEditResult.Error(
+                return@withStoreLock MemoryEditResult.Error(
                     "CONFLICT", "记忆「${memory.name}」已被其它操作修改，请重新读取后再编辑"
                 )
             }
             if (!writeFile(store, file, text!!)) {
-                return@withLock MemoryEditResult.Error("EDIT_WRITE_FAILED", "写入记忆文件失败，请查看日志")
+                return@withStoreLock MemoryEditResult.Error("EDIT_WRITE_FAILED", "写入记忆文件失败，请查看日志")
             }
             invalidateCache(store)
             val cleanupFailed = regularDuplicates.filter { !deleteEntry(it) }
             if (cleanupFailed.isNotEmpty()) {
-                return@withLock MemoryEditResult.Error(
+                return@withStoreLock MemoryEditResult.Error(
                     "DUPLICATE_CLEANUP_FAILED",
                     "记忆已编辑，但同名重复文件清理失败：" +
                         cleanupFailed.joinToString("、") { it.name }
@@ -793,24 +793,24 @@ interface MemorySource {
             expectedRevision: String? = null
         ): MemoryWriteResult = withStoreLock(store) {
             if (storeIssue(store) != null) {
-                return@withLock MemoryWriteResult.Error(
+                return@withStoreLock MemoryWriteResult.Error(
                     "STORE_UNAVAILABLE", "记忆库目录不可用，已拒绝删除"
                 )
             }
             val memory = scan(store, includeContent = true, useCache = false)
                 .firstOrNull { matchesName(it.name, name) }
-                ?: return@withLock MemoryWriteResult.NotFound(name)
+                ?: return@withStoreLock MemoryWriteResult.NotFound(name)
             if (expectedRevision != null && memory.revision.isNotEmpty() &&
                 expectedRevision != memory.revision
             ) {
-                return@withLock conflictError(memory.name)
+                return@withStoreLock conflictError(memory.name)
             }
             val targets = listOfNotNull(memory.file) +
                 memory.duplicateFileNames.map { File(store.root, it) }
             val failed = targets.filter { !deleteEntry(it) }
             invalidateCache(store)
             if (failed.isNotEmpty()) {
-                return@withLock MemoryWriteResult.Error(
+                return@withStoreLock MemoryWriteResult.Error(
                     "DELETE_FAILED",
                     "删除失败：${failed.joinToString("、") { it.name }}",
                     changed = failed.size < targets.size
@@ -826,24 +826,24 @@ interface MemorySource {
             expectedRevision: String? = null
         ): MemoryWriteResult = withStoreLock(store) {
             if (storeIssue(store) != null) {
-                return@withLock MemoryWriteResult.Error(
+                return@withStoreLock MemoryWriteResult.Error(
                     "STORE_UNAVAILABLE", "记忆库目录不可用，已拒绝删除"
                 )
             }
             val memory = scan(store, includeContent = true, useCache = false)
                 .firstOrNull { matchesName(it.name, name) }
-                ?: return@withLock MemoryWriteResult.NotFound(name)
+                ?: return@withStoreLock MemoryWriteResult.NotFound(name)
             if (expectedRevision != null && memory.revision.isNotEmpty() &&
                 expectedRevision != memory.revision
             ) {
-                return@withLock conflictError(memory.name)
+                return@withStoreLock conflictError(memory.name)
             }
-            if (memory.duplicateFileNames.isEmpty()) return@withLock MemoryWriteResult.Success
+            if (memory.duplicateFileNames.isEmpty()) return@withStoreLock MemoryWriteResult.Success
             val targets = memory.duplicateFileNames.map { File(store.root, it) }
             val failed = targets.filter { !deleteEntry(it) }
             invalidateCache(store)
             if (failed.isNotEmpty()) {
-                return@withLock MemoryWriteResult.Error(
+                return@withStoreLock MemoryWriteResult.Error(
                     "DELETE_FAILED",
                     "重复文件清理失败：${failed.joinToString("、") { it.name }}",
                     changed = failed.size < targets.size
