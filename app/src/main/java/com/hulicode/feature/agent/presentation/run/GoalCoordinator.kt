@@ -12,6 +12,7 @@ import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.execution.domain.BackendExecutionContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -43,6 +44,9 @@ internal class GoalCoordinator(
     /** Pro 模式每会话累计自动重试次数与待执行的重试任务（暂停/清除时取消，手动停止不被拉起）。 */
     private val goalProRetryCounts = ConcurrentHashMap<String, Int>()
     private val goalProRetryJobs = ConcurrentHashMap<String, Job>()
+
+    /** 重试 job 的登记/取消与保活持有同锁，避免取消与新建交错出无人登记的 job。 */
+    private val goalProRetryLock = Any()
     private val goalBudgetWarned = ConcurrentHashMap.newKeySet<String>()
 
     /** /goal：管理指定会话的持续目标。 */
@@ -223,40 +227,54 @@ internal class GoalCoordinator(
                 retryCount, (delayMs / 1000).toInt(), errorText.take(200)
             )
         )
-        cancelProRetry(sessionId)
         // 退避期间没有活跃会话，持有保活防退后台被冻结/回收导致重试永不触发；
         // 重试 job 结束（含取消）配对释放，新轮次已先 acquire，计数不归零。
-        holdKeepalive()
-        goalProRetryJobs[sessionId] = scope.launch {
-            try {
-            delay(delayMs)
-            // 退避期间用户暂停/清除/关 Pro/目标完成，都不再拉起。
-            if (!generalSettingsRepository.goalProMode()) return@launch
-            val current = sessionUseCase.getSessionById(sessionId) ?: return@launch
-            if (current.goalStatus != GoalStatus.ACTIVE || current.goal != goal) return@launch
-            if (hasQueuedRequests(sessionId)) return@launch
-            sessionUseCase.incrementGoalTurn(sessionId)
-            enqueueGoalTurn(
-                sessionId,
-                current.workspacePath,
-                buildGoalPrompt(goal, current.goalTurnCount + 1) +
-                    "\n【Pro 模式自动重试 · 第 $retryCount 次】上一轮因错误中断：${errorText.take(300)}\n" +
-                    GoalProPolicy.strategyHint(retryCount) +
-                    "保留全部上下文与已完成工作，不要从头开始。"
-            )
-            } finally {
-                releaseKeepalive()
+        // 释放挂 invokeOnCompletion 而非 job 体内 finally：job 在 body 首次
+        // 调度前被取消（暂停/清除/停全部紧随其后）时 body 根本不执行，
+        // finally 永不触发，保活计数就此泄漏；invokeOnCompletion 对
+        // 未启动即取消的 job 也保证恰好回调一次。
+        synchronized(goalProRetryLock) {
+            goalProRetryJobs.remove(sessionId)?.cancel()
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                delay(delayMs)
+                // 退避期间用户暂停/清除/关 Pro/目标完成，都不再拉起。
+                if (!generalSettingsRepository.goalProMode()) return@launch
+                val current = sessionUseCase.getSessionById(sessionId) ?: return@launch
+                if (current.goalStatus != GoalStatus.ACTIVE || current.goal != goal) return@launch
+                if (hasQueuedRequests(sessionId)) return@launch
+                sessionUseCase.incrementGoalTurn(sessionId)
+                enqueueGoalTurn(
+                    sessionId,
+                    current.workspacePath,
+                    buildGoalPrompt(goal, current.goalTurnCount + 1) +
+                        "\n【Pro 模式自动重试 · 第 $retryCount 次】上一轮因错误中断：${errorText.take(300)}\n" +
+                        GoalProPolicy.strategyHint(retryCount) +
+                        "保留全部上下文与已完成工作，不要从头开始。"
+                )
             }
+            try {
+                holdKeepalive()
+            } catch (e: Exception) {
+                job.cancel()
+                throw e
+            }
+            job.invokeOnCompletion { releaseKeepalive() }
+            goalProRetryJobs[sessionId] = job
+            job.start()
         }
     }
 
     fun cancelAllProRetries() {
-        goalProRetryJobs.values.forEach { it.cancel() }
-        goalProRetryJobs.clear()
+        synchronized(goalProRetryLock) {
+            goalProRetryJobs.values.forEach { it.cancel() }
+            goalProRetryJobs.clear()
+        }
     }
 
     private fun cancelProRetry(sessionId: String) {
-        goalProRetryJobs.remove(sessionId)?.cancel()
+        synchronized(goalProRetryLock) {
+            goalProRetryJobs.remove(sessionId)?.cancel()
+        }
     }
 
     private fun goalSummary(session: ChatSession): String {

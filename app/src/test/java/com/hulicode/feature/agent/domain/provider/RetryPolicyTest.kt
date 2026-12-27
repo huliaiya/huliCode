@@ -1036,4 +1036,45 @@ class RetryPolicyTest {
             assertEquals(3, attempts)
         }
     }
+
+    /** 裸 abort/aborted 不再算断流：只有明确的连接/流中断短语才可重试。 */
+    @Test
+    fun bareAbort_isNotTransientDisconnect() {
+        assertFalse(isRetriableNetworkError(IllegalStateException("abort")))
+        assertFalse(isRetriableNetworkError(IllegalStateException("aborted")))
+        assertEquals(RetryErrorKind.UNKNOWN, IllegalStateException("abort").toRetryErrorInfo().kind)
+        assertEquals(RetryErrorKind.NETWORK, IOException("abort").toRetryErrorInfo().kind)
+        // 明确短语仍可重试
+        assertTrue(isRetriableNetworkError(IllegalStateException("connection aborted")))
+        assertTrue(isRetriableNetworkError(IllegalStateException("request aborted")))
+    }
+
+    /** cause 链确定性错误优先否决外层瞬时/限流/余额包装。 */
+    @Test
+    fun deterministicCause_vetoesTransientAndSoftClassifications() {
+        val serverWrapper = StreamApiException("server_error", "m").apply {
+            initCause(httpError(401))
+        }
+        assertFalse(isRetriableNetworkError(serverWrapper))
+        assertTrue(isDeterministicClientError(serverWrapper))
+
+        val gatewayWrapper = IllegalStateException(
+            "wrapped",
+            StreamApiException("server_is_overloaded", "m").apply {
+                initCause(StreamApiException("invalid_request_error", "bad param"))
+            }
+        )
+        assertFalse(isRetriableNetworkError(gatewayWrapper))
+
+        // 限流文案 + 鉴权 cause：不按限流退避
+        assertFalse(isRateLimitError(IllegalStateException("rate limit", httpError(401))))
+        assertTrue(isDeterministicClientError(IllegalStateException("rate limit", httpError(401))))
+
+        // 余额包装 + 鉴权 cause：确定性快速失败，不按余额退避
+        val balanceWithAuthCause = StreamApiException("insufficient_balance", "m").apply {
+            initCause(StreamApiException("authentication_error", "bad key"))
+        }
+        assertFalse(balanceWithAuthCause.isBalanceOrQuotaError())
+        assertTrue(isDeterministicClientError(balanceWithAuthCause))
+    }
 }

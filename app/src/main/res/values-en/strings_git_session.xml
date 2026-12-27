@@ -80,7 +80,7 @@
     <string name="credential_test_forbidden">Insufficient token permissions. Make sure repository read/write scopes are granted</string>
     <string name="credential_test_network">Network error: cannot reach %1$s. Check network or host</string>
     <string name="credential_test_unknown">Connection test failed: %1$s</string>
-    <string name="credential_test_required">Run "Test connection" before saving</string>
+    <string name="credential_test_required">Run \"Test connection\" before saving</string>
     <string name="credential_auth_token">Token</string>
     <string name="credential_auth_ssh">SSH key</string>
     <string name="credential_auth_oauth">Quick authorization</string>

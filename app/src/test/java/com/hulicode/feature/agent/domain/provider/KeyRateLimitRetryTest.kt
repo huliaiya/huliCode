@@ -1,5 +1,9 @@
 package com.hulicode.feature.agent.domain.provider
 
+import com.hulicode.feature.agent.data.provider.KeyFailureTracker
+import com.hulicode.feature.agent.data.provider.classifyKeyFailure
+import com.hulicode.feature.agent.data.provider.keyFailureExhaustedMessage
+import com.hulicode.feature.agent.data.provider.summarizeKeyFailures
 import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.ReasoningCapability
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
@@ -87,21 +91,23 @@ class KeyRateLimitRetryTest {
         maxRestarts: Int
     ) {
         val keys = config.effectiveApiKeys
+        val failureTracker = KeyFailureTracker()
         provider.keySwitcher = { error, failedKeyId, triedKeyIds ->
             if (!error.isKeySwitchFailure(config.effectiveKeySwitchStatusCodes)) {
                 null
             } else {
+                val failures = failureTracker.record(
+                    triedKeyIds,
+                    failedKeyId,
+                    classifyKeyFailure(error)
+                )
                 val switched = rotator.reportFailure(config.id, scopeId, failedKeyId, triedKeyIds)
                 if (switched == null) {
-                    val balanceExhausted = error.isBalanceOrQuotaError()
-                    if (isRateLimitError(error) || balanceExhausted) {
+                    val summary = summarizeKeyFailures(failures, keys.size)
+                    if (summary.retryableExhausted) {
                         val restartEntry = rotator.beginRateLimitRetry(config.id, scopeId, maxRestarts)
                         throw KeysRateLimitedException(
-                            if (balanceExhausted) {
-                                "「${config.name}」的 ${keys.size} 个 Key 均余额不足"
-                            } else {
-                                "「${config.name}」的 ${keys.size} 个 Key 均限流"
-                            },
+                            keyFailureExhaustedMessage(config.name, summary),
                             error,
                             restart = restartEntry?.let { entry ->
                                 KeySwitchOutcome(
@@ -113,8 +119,10 @@ class KeyRateLimitRetryTest {
                             }
                         )
                     }
+                    failureTracker.forget(triedKeyIds)
                     throw AllKeysFailedException(
-                        "「${config.name}」的 ${keys.size} 个 Key 均失败：${error.message ?: error.javaClass.simpleName}",
+                        "「${config.name}」的 Key 均失败" +
+                            "（${summary.describe()}）：${error.message ?: error.javaClass.simpleName}",
                         error
                     )
                 }
@@ -364,6 +372,73 @@ class KeyRateLimitRetryTest {
         // key-a 限流切换到 key-b（计入总次数、无等待）→ key-b 限流耗尽退避 20ms 重开轮换 → 成功
         assertEquals(3, requests)
         assertEquals(20L, testScheduler.currentTime)
+    }
+
+    /**
+     * 混合失败（一把鉴权、一把余额不足）不能误判「全部余额不足」退避重开：
+     * 无论最后一把是什么类型，都快速失败并如实汇总类型。
+     */
+    @Test
+    fun mixedAuthAndBalanceFailures_failFast_notAllBalance() = runTest {
+        for (authFirst in listOf(true, false)) {
+            val rotator = ProviderKeyRotator()
+            val config = multiKeyConfig("key-a", "key-b")
+            val provider = newProvider(config)
+            installFactoryWiring(provider, rotator, config, scopeId = "session-1", maxRestarts = 3)
+            rotator.activeKey(config, "session-1")
+            val triedKeys = mutableSetOf(provider.currentKeyId())
+            var requests = 0
+            var thrown: Throwable? = null
+            try {
+                retryStaircase<Unit>(
+                    maxRetries = 3,
+                    backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 20L),
+                    onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null },
+                    jitterRandom = { 0.0 }
+                ) {
+                    requests++
+                    val first = requests == 1
+                    if (first == authFirst) throw httpError(401) else throw httpBalanceError()
+                }
+            } catch (e: Throwable) {
+                thrown = e
+            }
+            assertTrue(
+                "authFirst=$authFirst 期望 AllKeysFailedException，实际 ${thrown?.javaClass}",
+                thrown is AllKeysFailedException
+            )
+            assertTrue(thrown?.message.orEmpty().contains("余额不足 1"))
+            assertTrue(thrown?.message.orEmpty().contains("其他失败 1"))
+            assertEquals(2, requests)
+            assertEquals(0L, testScheduler.currentTime)
+        }
+    }
+
+    /** 余额 + 限流混合（无确定性失败）仍退避重开，但文案不说全部余额不足。 */
+    @Test
+    fun mixedBalanceAndRateLimit_backsOffAndRetries() = runTest {
+        val rotator = ProviderKeyRotator()
+        val config = multiKeyConfig("key-a", "key-b")
+        val provider = newProvider(config)
+        installFactoryWiring(provider, rotator, config, scopeId = "session-1", maxRestarts = 3)
+        rotator.activeKey(config, "session-1")
+        val triedKeys = mutableSetOf(provider.currentKeyId())
+        var requests = 0
+        val result = retryStaircase(
+            maxRetries = 3,
+            backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 20L),
+            onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null },
+            jitterRandom = { 0.0 }
+        ) {
+            requests++
+            when (requests) {
+                1 -> throw httpBalanceError()
+                2 -> throw httpError(429)
+                else -> "ok"
+            }
+        }
+        assertEquals("ok", result)
+        assertEquals(3, requests)
     }
 
     @Test

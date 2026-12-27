@@ -1,5 +1,7 @@
 package com.hulicode.feature.settings.data.remote
 
+import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -92,15 +94,152 @@ class ApkVerifierTest {
     }
 
     @Test
-    fun reusableApkMatchesAsset_higherOrUnknownTargetSkipsAssetCheck() {
+    fun reusableApkMatchesAsset_higherThanTargetIsNotReusable() {
         val sha = "a".repeat(64)
-        // 本地包比目标 tag 更新：资产的 size、sha256 是旧一版的，对不上也不能据此拒绝
-        assertTrue(
+        // 远端有目标 tag 时只复用同 tag：本地更高版本不越过目标硬装
+        assertFalse(
             reusableApkMatchesAsset("v1.22.2-rc.110", "v1.22.2-rc.103", 99L, "b".repeat(64), 100L, sha)
         )
-        // 断网时没有目标资产信息：靠包名、签名、版本自检兜底
+        assertFalse(
+            reusableApkMatchesAsset("v1.22.2-rc.99", "v1.22.2-rc.103", 100L, sha, 100L, sha)
+        )
+        // 断网时没有目标 tag：高于当前版本的本地包靠签名/兼容自检兜底放行
         assertTrue(reusableApkMatchesAsset("v1.22.2-rc.110", null, 99L, sha, 0L, null))
         assertTrue(reusableApkMatchesAsset("v1.22.2-rc.110", " ", 99L, sha, 100L, sha))
+    }
+
+    @Test
+    fun apkDeviceCompatibility_checksMinSdkAndAbi() {
+        // minSdk 高于本机、或未知（0）都拒绝
+        assertFalse(isApkDeviceCompatible(35, 34, setOf("arm64-v8a"), listOf("arm64-v8a")))
+        assertFalse(isApkDeviceCompatible(0, 34, emptySet(), listOf("arm64-v8a")))
+        assertTrue(isApkDeviceCompatible(26, 34, setOf("arm64-v8a"), listOf("arm64-v8a")))
+        // 单架构包串到错架构设备拒绝；通用包（双 ABI/无原生库）放行
+        assertFalse(isApkDeviceCompatible(26, 34, setOf("x86_64"), listOf("arm64-v8a")))
+        assertTrue(
+            isApkDeviceCompatible(26, 34, setOf("arm64-v8a", "x86_64"), listOf("x86_64"))
+        )
+        assertTrue(isApkDeviceCompatible(26, 34, emptySet(), listOf("arm64-v8a")))
+    }
+
+    @Test
+    fun apkNativeAbis_extractsOnlyLibSoEntries() {
+        assertEquals(
+            setOf("arm64-v8a", "x86_64"),
+            apkNativeAbis(
+                listOf(
+                    "lib/arm64-v8a/libproot.so",
+                    "lib/x86_64/libproot.so",
+                    "lib/arm64-v8a/",
+                    "assets/lib/arm64-v8a/libx.so",
+                    "lib/arm64-v8a/nested/liby.so",
+                    "classes.dex"
+                )
+            )
+        )
+    }
+
+    @Test
+    fun installFailureMarker_excludesSameShaOnly() {
+        val dir = Files.createTempDirectory("apk-marker").toFile()
+        try {
+            val apk = File(dir, "hulicode-v1.0.0.apk").apply { writeText("apk") }
+            val sha = "a".repeat(64)
+            assertFalse(isApkInstallFailed(apk, sha))
+            assertTrue(markApkInstallFailed(apk, sha))
+            assertTrue(isApkInstallFailed(apk, sha.uppercase()))
+            assertFalse(isApkInstallFailed(apk, "b".repeat(64)))
+            clearApkInstallFailure(apk)
+            assertFalse(isApkInstallFailed(apk, sha))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun replaceDownloadedApk_atomicSuccessReplacesAndClearsMarker() {
+        val dir = Files.createTempDirectory("apk-replace").toFile()
+        try {
+            val finalDest = File(dir, "hulicode-v1.0.0.apk").apply { writeText("old-package") }
+            val downloaded = File(dir, "downloaded.apk").apply { writeText("new-package") }
+            markApkInstallFailed(finalDest, "a".repeat(64))
+            assertTrue(
+                replaceDownloadedApkAtomically(
+                    downloaded,
+                    finalDest,
+                    sha256OfFile(downloaded)
+                )
+            )
+            assertEquals("new-package", finalDest.readText())
+            assertFalse(isApkInstallFailed(finalDest, "a".repeat(64)))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun replaceDownloadedApk_failureKeepsOldPackage() {
+        val dir = Files.createTempDirectory("apk-replace-fail").toFile()
+        try {
+            val finalDest = File(dir, "hulicode-v1.0.0.apk").apply { writeText("old-package") }
+            val downloaded = File(dir, "downloaded.apk").apply { writeText("new-package") }
+            // 原子移动失败、临时文件落位也失败：旧包必须恢复原样
+            val replaced = replaceDownloadedApkAtomically(
+                downloaded,
+                finalDest,
+                sha256OfFile(downloaded),
+                atomicMove = { _, _ -> false },
+                plainMove = { source, dest ->
+                    if (source.name.endsWith(".tmp")) false else source.renameTo(dest)
+                }
+            )
+            assertFalse(replaced)
+            assertEquals("old-package", finalDest.readText())
+
+            // 备份旧包都挪不走时更不能动旧包
+            val replaced2 = replaceDownloadedApkAtomically(
+                downloaded,
+                finalDest,
+                sha256OfFile(downloaded),
+                atomicMove = { _, _ -> false },
+                plainMove = { _, _ -> false }
+            )
+            assertFalse(replaced2)
+            assertEquals("old-package", finalDest.readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun replaceDownloadedApk_restoreViaCopyWhenRenameBackFails() {
+        val dir = Files.createTempDirectory("apk-replace-restore").toFile()
+        try {
+            val finalDest = File(dir, "hulicode-v1.0.0.apk").apply { writeText("old-package") }
+            val downloaded = File(dir, "downloaded.apk").apply { writeText("new-package") }
+            var backupRenameBackAttempted = false
+            val replaced = replaceDownloadedApkAtomically(
+                downloaded,
+                finalDest,
+                sha256OfFile(downloaded),
+                atomicMove = { _, _ -> false },
+                plainMove = { source, dest ->
+                    when {
+                        source.name.endsWith(".tmp") -> false
+                        source.name.endsWith(".bak") && !backupRenameBackAttempted -> {
+                            backupRenameBackAttempted = true
+                            false
+                        }
+                        else -> source.renameTo(dest)
+                    }
+                }
+            )
+            assertFalse(replaced)
+            assertTrue(backupRenameBackAttempted)
+            assertEquals("old-package", finalDest.readText())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

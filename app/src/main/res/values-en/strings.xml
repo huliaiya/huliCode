@@ -37,10 +37,10 @@
     <string name="tool_memory_saved">Saved memory “%1$s” (%2$s). Its summary will be available in later sessions; use read for the full text.</string>
     <string name="tool_subagent_message_delivered">Message delivered. A running subagent will receive it shortly; an idle subagent will resume to process it.</string>
     <string name="tool_subagent_plan_readonly_warning">PLAN mode is active: subagents inherit read-only permissions, so file edits and commands will be blocked. If implementation is needed, request to exit PLAN before delegating.</string>
-    <string name="tool_subagent_tier_pinned">This subagent pins its model (%1$s), so the requested "%2$s" tier was ignored.</string>
-    <string name="tool_subagent_tier_fallback">The requested "%1$s" tier is not configured or its provider is unavailable; using the "%2$s" tier (%3$s) instead.</string>
-    <string name="tool_subagent_tier_unavailable">The requested "%1$s" tier is not configured or its provider is unavailable; this subagent will inherit the current session model.</string>
-    <string name="tool_subagent_provider_unresolved">The provider "%1$s" in this subagent definition was not found (missing or name mismatch); the parent session provider will be combined with the definition model "%2$s", which may not be callable.</string>
+    <string name="tool_subagent_tier_pinned">This subagent pins its model (%1$s), so the requested \"%2$s\" tier was ignored.</string>
+    <string name="tool_subagent_tier_fallback">The requested \"%1$s\" tier is not configured or its provider is unavailable; using the \"%2$s\" tier (%3$s) instead.</string>
+    <string name="tool_subagent_tier_unavailable">The requested \"%1$s\" tier is not configured or its provider is unavailable; this subagent will inherit the current session model.</string>
+    <string name="tool_subagent_provider_unresolved">The provider \"%1$s\" in this subagent definition was not found (missing or name mismatch); the parent session provider will be combined with the definition model \"%2$s\", which may not be callable.</string>
     <!-- Subagent model tiers -->
     <string name="settings_subagent_settings">Subagent Settings</string>
     <string name="settings_subagent_tiers_header">Subagent model tiers</string>
@@ -270,7 +270,7 @@
     <string name="im_bridge_rename">Rename</string>
     <string name="im_bridge_delete">Delete</string>
     <string name="im_bridge_confirm_delete_title">Delete account</string>
-    <string name="im_bridge_confirm_delete_message">Delete "%1$s"? Its credentials and bindings will be removed too.</string>
+    <string name="im_bridge_confirm_delete_message">Delete \"%1$s\"? Its credentials and bindings will be removed too.</string>
     <string name="im_bridge_rename_title">Rename account</string>
     <string name="im_bridge_account_name">Account name</string>
     <string name="im_bridge_allowlist_title">Sender allowlist (owners)</string>
@@ -281,7 +281,7 @@
     <string name="im_bridge_qq_users_label">QQ owner openids (comma or newline separated)</string>
     <string name="im_bridge_channel_users_label">Other channel owners (one kind:id per line, e.g. telegram:123456)</string>
     <string name="im_bridge_allow_all_warning">Warning: anyone can chat and have the AI read and reply with current workspace content. Management commands stay owner-only.</string>
-    <string name="im_bridge_allowlist_hint">All channels default to deny: only owners can drive the agent. Management commands (approve, fetch files, switch mode) are owner-only; "allow all" does not grant management rights. Note: with this on, any non-owner can chat and have the AI read and summarize current workspace files back to them — do not enable it in workspaces with sensitive code or secrets. kind can be telegram/discord/slack/dingtalk/wecombot/matrix/feishu/weixin/whatsapp.</string>
+    <string name="im_bridge_allowlist_hint">All channels default to deny: only owners can drive the agent. Management commands (approve, fetch files, switch mode) are owner-only; \"allow all\" does not grant management rights. Note: with this on, any non-owner can chat and have the AI read and summarize current workspace files back to them — do not enable it in workspaces with sensitive code or secrets. kind can be telegram/discord/slack/dingtalk/wecombot/matrix/feishu/weixin/whatsapp.</string>
     <string name="im_bridge_reply_mode_qq">QQ reply mode</string>
     <string name="im_bridge_reply_mode_weixin">WeChat reply mode</string>
     <string name="im_bridge_reply_mode_complete">Complete reply</string>
@@ -1234,11 +1234,11 @@
     <string name="chat_unpin_session">Unpin</string>
     <string name="chat_delete_session">Delete Session</string>
     <string name="chat_delete_final_title">Confirm deletion again</string>
-    <string name="chat_delete_final_message">Permanently delete session "%1$s"? This cannot be undone.</string>
-    <string name="chat_delete_repo_final_message">Session "%1$s" owns a dedicated repository:\n%2$s\nDeleting the session will also delete all files in this repository. This cannot be undone.</string>
+    <string name="chat_delete_final_message">Permanently delete session \"%1$s\"? This cannot be undone.</string>
+    <string name="chat_delete_repo_final_message">Session \"%1$s\" owns a dedicated repository:\n%2$s\nDeleting the session will also delete all files in this repository. This cannot be undone.</string>
     <string name="chat_delete_batch_repo_final_message">%1$d of the selected sessions own dedicated repositories. Deleting the sessions will also delete all files in those repositories. This cannot be undone.</string>
     <string name="chat_delete_final_action">Delete permanently</string>
-    <string name="chat_delete_session_confirm">Delete "%1$s"? All messages in this session will be cleared and cannot be undone.</string>
+    <string name="chat_delete_session_confirm">Delete \"%1$s\"? All messages in this session will be cleared and cannot be undone.</string>
     <string name="chat_batch_select">Select Multiple</string>
     <string name="chat_batch_delete_title">Delete Selected Sessions</string>
     <string name="chat_batch_delete_confirm">Delete the selected %1$d sessions? All messages in these sessions will be cleared and cannot be undone.</string>
@@ -1377,14 +1377,14 @@
     <string name="file_browser_new_file">New file</string>
     <string name="file_browser_new_folder">New folder</string>
     <string name="file_browser_name_label">Name</string>
-    <string name="file_browser_delete_file_confirm">Delete file "%1$s"?</string>
-    <string name="file_browser_delete_folder_confirm">Delete folder "%1$s" and all of its contents?</string>
+    <string name="file_browser_delete_file_confirm">Delete file \"%1$s\"?</string>
+    <string name="file_browser_delete_folder_confirm">Delete folder \"%1$s\" and all of its contents?</string>
     <string name="file_browser_create_failed">Create failed: name may already exist or the folder is not writable</string>
     <string name="file_browser_rename_failed">Rename failed: the name may already exist</string>
     <string name="file_browser_delete_failed">Delete failed</string>
     <string name="file_browser_paste_here">Paste here</string>
     <string name="file_browser_paste_conflict_title">Same name already exists</string>
-    <string name="file_browser_paste_conflict_message">An item named "%1$s" already exists at the destination. Overwrite?</string>
+    <string name="file_browser_paste_conflict_message">An item named \"%1$s\" already exists at the destination. Overwrite?</string>
     <string name="common_overwrite">Overwrite</string>
     <string name="file_browser_clipboard_cut">Cut</string>
     <string name="file_browser_clipboard_copy">Copy</string>
@@ -1537,15 +1537,15 @@
     <string name="chat_queue_drag">Drag to reorder</string>
     <string name="chat_upload_file">Upload File</string>
     <string name="chat_upload_image">Upload Image</string>
-    <string name="chat_remove_attachment">Remove attachment</string>    <string name="chat_no_models_hint">No models available, add one in "AI Vendors"</string>
+    <string name="chat_remove_attachment">Remove attachment</string>    <string name="chat_no_models_hint">No models available, add one in \"AI Vendors\"</string>
     <string name="chat_stop">Stop</string>
     <string name="chat_send">Send</string>
     <string name="chat_perm_single_use_desc">Contains command substitution/pipes/redirects, cannot be remembered, single-use only</string>
-    <string name="chat_perm_always_tool_desc">"Always allow" will remember all calls of this tool for this project</string>
-    <string name="chat_perm_always_prefix">"Always allow" will remember for this project:</string>
+    <string name="chat_perm_always_tool_desc">\"Always allow\" will remember all calls of this tool for this project</string>
+    <string name="chat_perm_always_prefix">\"Always allow\" will remember for this project:</string>
     <string name="chat_perm_deny">Deny</string>
     <string name="chat_perm_always_allow">Always Allow</string>
-    <string name="chat_perm_session_label">Session "%1$s"</string>
+    <string name="chat_perm_session_label">Session \"%1$s\"</string>
     <string name="chat_plan_completed">Plan completed</string>
     <string name="chat_continue_feedback">Continue feedback</string>
     <string name="chat_approve_and_implement">Approve and implement</string>
@@ -1671,12 +1671,12 @@
     <string name="container_remote_ssh">Remote SSH</string>
     <string name="container_custom_image">Custom Image</string>
     <string name="container_delete_config">Delete Image Config</string>
-    <string name="container_delete_confirm">Delete "%1$s"? %2$s</string>
+    <string name="container_delete_confirm">Delete \"%1$s\"? %2$s</string>
     <string name="container_rootfs_will_be_cleared">Its rootfs directory will also be removed.</string>
     <string name="container_builtin_restorable">Built-in images can be restored from the empty list.</string>
     <string name="container_switch_image">Switch Container &amp; Images</string>
     <string name="container_switch_backend_title">Switch Execution Backend</string>
-    <string name="container_switch_confirm">After switching to "%1$s", the currently running AI sessions will be stopped and terminal tabs will be closed. Continue?</string>
+    <string name="container_switch_confirm">After switching to \"%1$s\", the currently running AI sessions will be stopped and terminal tabs will be closed. Continue?</string>
     <string name="container_plugin_backends">Plugin Execution Backends</string>
     <string name="container_plugin_backend_local">Local</string>
     <string name="container_experimental_tawcroot">Use tawcroot runtime (Experimental)</string>
@@ -1685,8 +1685,8 @@
     <string name="container_plugin_backend_subtitle">%1$s · Plugin %2$s</string>
     <string name="container_reset_title">Reset Container</string>
     <string name="container_resetting_title">Cleaning Container Data</string>
-    <string name="container_resetting_message">Deleting data for "%1$s"…\n%2$s items removed</string>
-    <string name="container_reset_confirm">This will delete the rootfs directory of "%1$s" (including installed tools and configs). It will be re-extracted and initialized on next use. Continue?</string>
+    <string name="container_resetting_message">Deleting data for \"%1$s\"…\n%2$s items removed</string>
+    <string name="container_reset_confirm">This will delete the rootfs directory of \"%1$s\" (including installed tools and configs). It will be re-extracted and initialized on next use. Continue?</string>
     <string name="container_builtin_badge">Built-in</string>
     <string name="container_custom_badge">Custom</string>
     <string name="container_ssh_badge">SSH</string>
@@ -1719,7 +1719,7 @@
     <string name="container_env_value">Variable value</string>
     <string name="container_no_env_vars">No custom environment variables</string>
     <string name="container_add_env_var">Add environment variable</string>
-    <string name="container_no_sftp_channel">No SSH / SFTP channel available. Please configure an SSH or SFTP connection in the "Connections &amp; Sync" page first.</string>
+    <string name="container_no_sftp_channel">No SSH / SFTP channel available. Please configure an SSH or SFTP connection in the \"Connections &amp; Sync\" page first.</string>
     <string name="container_select_ssh_channel">Select SSH Channel</string>
     <string name="container_ssh_channel">SSH Channel</string>
     <string name="container_remote_workspace_path">Remote Workspace Path</string>
@@ -1751,7 +1751,7 @@
     <string name="container_download_eol_fully_ends">Fully end-of-life: %1$s</string>
     <string name="container_download_size">Size: %1$s</string>
     <string name="container_download_delete_title">Delete downloaded image</string>
-    <string name="container_download_delete_confirm">Delete the downloaded file for "%1$s"? Imported containers will not be able to extract again.</string>
+    <string name="container_download_delete_confirm">Delete the downloaded file for \"%1$s\"? Imported containers will not be able to extract again.</string>
 
     <!-- Credential Editor -->
     <string name="credential_edit">Edit Credential</string>
@@ -2240,7 +2240,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="mcp_add_env_var">Add Environment Variable</string>
 
     <!-- Permissions Settings -->
-    <string name="perm_rules_short">Choosing "Always Allow" in chat creates remembered rules matched by command or path. Tap + to add a whole-tool deny rule; denied tools are never sent to the AI and cannot be called in any mode</string>
+    <string name="perm_rules_short">Choosing \"Always Allow\" in chat creates remembered rules matched by command or path. Tap + to add a whole-tool deny rule; denied tools are never sent to the AI and cannot be called in any mode</string>
     <string name="perm_current_project">Current project: %1$s</string>
     <string name="perm_current_project_none">Current project (not selected)</string>
     <string name="perm_no_project_rules">No rules for this project. Tap + to add one</string>
@@ -2484,7 +2484,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="remote_no_workspaces">No mounted directories yet</string>
     <string name="remote_no_workspaces_desc">Local changes auto-sync to the remote; remote files can be downloaded manually</string>
     <string name="remote_hint_title">Hint</string>
-    <string name="remote_add_channel_first">Please add a remote channel in "Connections" first.</string>
+    <string name="remote_add_channel_first">Please add a remote channel in \"Connections\" first.</string>
     <string name="remote_go_add">Go Add</string>
 
     <!-- Remote Server ViewModel -->
@@ -2551,7 +2551,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="terminal_title">Terminal</string>
     <string name="terminal_prepare_error_unknown">Unknown error</string>
     <string name="terminal_start_failed">Cannot start terminal:\n%1$s</string>
-    <string name="terminal_backend_unsupported">Terminal is not supported by execution backend "%1$s"</string>
+    <string name="terminal_backend_unsupported">Terminal is not supported by execution backend \"%1$s\"</string>
     <string name="terminal_connecting_remote">Connecting to remote terminal…</string>
     <string name="terminal_retry">Retry</string>
     <string name="terminal_no_open_tabs">No open terminal tabs</string>
@@ -2601,14 +2601,14 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="tool_changed_files_summary">+%1$d −%2$d · %3$d files</string>
 
     <!-- Vision Model -->
-    <string name="vision_no_models">No models available. Please add and configure a model in "AI Vendors" before selecting a vision model.</string>
+    <string name="vision_no_models">No models available. Please add and configure a model in \"AI Vendors\" before selecting a vision model.</string>
 
     <!-- Compaction Model -->
-    <string name="compaction_no_models">No models available. Please add and configure a model in "AI Vendors" before selecting a dedicated compaction model.</string>
-    <string name="title_no_models">No models available. Please add and configure a model in "AI Vendors" before selecting a dedicated title model.</string>
+    <string name="compaction_no_models">No models available. Please add and configure a model in \"AI Vendors\" before selecting a dedicated compaction model.</string>
+    <string name="title_no_models">No models available. Please add and configure a model in \"AI Vendors\" before selecting a dedicated title model.</string>
 
     <!-- Image Generation Model -->
-    <string name="image_gen_no_models">No models available. Please add and configure a model in "AI Vendors" (must support image output, e.g. gpt-image-1 / dall-e-3) before selecting an image generation model.</string>
+    <string name="image_gen_no_models">No models available. Please add and configure a model in \"AI Vendors\" (must support image output, e.g. gpt-image-1 / dall-e-3) before selecting an image generation model.</string>
 
     <!-- Web Search Result -->
     <string name="web_search_title">Web Search</string>
@@ -2629,30 +2629,30 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="workspace_new_internal">New Internal Workspace</string>
     <string name="workspace_empty_hint">No workspaces, tap %1$s to create one</string>
     <string name="workspace_delete">Delete Workspace</string>
-    <string name="workspace_delete_busy">Workspace "%1$s" still has running sessions, queued tasks, or open terminals. Stop the tasks and close the terminals before deleting it.</string>
-    <string name="workspace_delete_confirm">Delete "%1$s"? All files in this directory and this workspace\'s chats will be deleted and cannot be undone.</string>
+    <string name="workspace_delete_busy">Workspace \"%1$s\" still has running sessions, queued tasks, or open terminals. Stop the tasks and close the terminals before deleting it.</string>
+    <string name="workspace_delete_confirm">Delete \"%1$s\"? All files in this directory and this workspace\'s chats will be deleted and cannot be undone.</string>
     <string name="workspace_new_workspace">New Workspace</string>
     <string name="workspace_name_hint">e.g. my-project</string>
     <string name="workspace_name_exists">A workspace with this name already exists</string>
     <string name="workspace_remote_root_create_failed">Failed to create the remote workspace directory. Check the path and server permissions.</string>
     <string name="workspace_remote_default_create_failed">Failed to create the default remote workspace. Check server permissions and disk space.</string>
     <string name="workspace_add_external">Add External Workspace</string>
-    <string name="workspace_external_added">External workspace "%1$s" added</string>
+    <string name="workspace_external_added">External workspace \"%1$s\" added</string>
     <string name="workspace_external_warning_title">Add External Workspace</string>
     <string name="workspace_external_warning_message">AI directly reads and writes the real files in the selected directory. Public storage does not support symlinks, so npm, yarn, pnpm, and git operations involving symlinks may fail. Removing the workspace only removes the association and does not delete directory contents.</string>
     <string name="workspace_external_warning_dont_show_again">Don’t show again</string>
     <string name="workspace_external_warning_continue">Continue</string>
-    <string name="workspace_external_remove_confirm">Remove workspace "%1$s"? Only the link is removed; the directory and its files will not be deleted.</string>
-    <string name="workspace_external_remove_confirm_sessions">Remove workspace "%1$s"? Only the link is removed; the directory and its files are kept, but this workspace\'s chats will be deleted.</string>
-    <string name="workspace_external_unresolvable">Could not resolve the selected directory. Pick from the "Internal storage" or "SD card" root; other file providers are not supported</string>
+    <string name="workspace_external_remove_confirm">Remove workspace \"%1$s\"? Only the link is removed; the directory and its files will not be deleted.</string>
+    <string name="workspace_external_remove_confirm_sessions">Remove workspace \"%1$s\"? Only the link is removed; the directory and its files are kept, but this workspace\'s chats will be deleted.</string>
+    <string name="workspace_external_unresolvable">Could not resolve the selected directory. Pick from the \"Internal storage\" or \"SD card\" root; other file providers are not supported</string>
     <string name="workspace_external_invalid">The selection is not a valid directory</string>
-    <string name="workspace_external_unsupported_path">The directory path contains the unsupported character ":"</string>
+    <string name="workspace_external_unsupported_path">The directory path contains the unsupported character \":\"</string>
     <string name="workspace_external_unwritable">This directory is not writable. Grant storage permission in system settings and try again</string>
     <string name="workspace_external_exists">This directory is already a workspace</string>
     <string name="workspace_external_unavailable_hint">This directory is currently unavailable (may have been moved or deleted). You can remove the record</string>
     <string name="workspace_external_records_unreadable">Workspace records could not be read. The operation was cancelled to protect existing data</string>
-    <string name="workspace_unavailable_current">Workspace "%1$s" is currently unavailable (the directory may have been moved or deleted)</string>
-    <string name="workspace_unavailable_fallback">Workspace "%1$s" is unavailable; switched to "%2$s"</string>
+    <string name="workspace_unavailable_current">Workspace \"%1$s\" is currently unavailable (the directory may have been moved or deleted)</string>
+    <string name="workspace_unavailable_fallback">Workspace \"%1$s\" is unavailable; switched to \"%2$s\"</string>
 
     <!-- Helper Strings -->
     <string name="container_channel_deleted">Channel deleted</string>
@@ -2971,7 +2971,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="plugins_overlay_section">Overlay</string>
     <string name="plugins_model_access_section">Model access</string>
     <string name="plugins_model_access_desc">Can call your configured AI providers; requests count toward that provider&#8217;s usage</string>
-    <string name="plugins_overlay_system_missing">Enable "Display over other apps" in Settings → App permissions first.</string>
+    <string name="plugins_overlay_system_missing">Enable \"Display over other apps\" in Settings → App permissions first.</string>
     <string name="plugins_overlay_notification_title">Plugin overlays are running</string>
     <string name="plugins_overlay_notification_text">A plugin is displaying content above other apps</string>
     <string name="plugins_overlay_notification_close">Close all</string>
@@ -3184,7 +3184,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="generic_credential_request_title">AI requests a credential</string>
     <string name="generic_credential_request_reason">Reason: %1$s</string>
     <string name="generic_credential_use_title">AI requests credential use</string>
-    <string name="generic_credential_use_body">AI wants to use credential "%1$s" (%2$s). If approved, the secret is injected as a container environment variable; AI never sees the plaintext.</string>
+    <string name="generic_credential_use_body">AI wants to use credential \"%1$s\" (%2$s). If approved, the secret is injected as a container environment variable; AI never sees the plaintext.</string>
     <string name="generic_credential_use_purpose">Purpose: %1$s</string>
     <string name="generic_credential_approve">Approve injection</string>
     <string name="generic_credential_reject">Reject</string>
@@ -3344,7 +3344,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="tool_reason_destructive_command">Safety guard: high-risk destructive command detected (%1$s)</string>
     <string name="tool_permission_file_protected">Safety guard: tools and shell commands may not modify .hulicode/permissions.json (manage permission rules in Settings)</string>
     <string name="tool_permission_file_corrupt">The permission config file is corrupted, so tool execution was refused for safety. Fix or delete .hulicode/permissions.json (or the global permission file) and retry.</string>
-    <string name="tool_project_rules_untrusted">Project permission rules are not trusted yet (choosing "Always Allow" trusts this project\'s rules)</string>
+    <string name="tool_project_rules_untrusted">Project permission rules are not trusted yet (choosing \"Always Allow\" trusts this project\'s rules)</string>
     <string name="tool_sensitive_tool_auto_reason">%1$s is a sensitive credential/config/device tool and still needs per-call confirmation in AUTO mode</string>
     <string name="tool_memory_global_auto_reason">Global memory is a persistent cross-project instruction; deleting, overwriting, or editing it still needs per-call confirmation in AUTO mode</string>
     <string name="tool_dangerous_command_remember_disabled_reason">This command contains a dangerous program or environment assignment; it can only be allowed once, not remembered</string>
@@ -3582,15 +3582,15 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="provider_group_aggregator">Aggregators</string>
     <string name="provider_group_local">Local (no API Key)</string>
     <string name="provider_format_general">Common protocols</string>
-    <string name="agent_complete_notification_session_body">Session "%1$s" finished. Tap to view.</string>
+    <string name="agent_complete_notification_session_body">Session \"%1$s\" finished. Tap to view.</string>
     <string name="agent_failed_notification_title">Task interrupted</string>
-    <string name="agent_failed_notification_body">Session "%1$s" was interrupted: %2$s</string>
+    <string name="agent_failed_notification_body">Session \"%1$s\" was interrupted: %2$s</string>
     <string name="mcp_save_rejected">MCP config could not be parsed; save rejected, nothing changed</string>
     <string name="mcp_saved_not_connected">Saved without connecting: review it, then enable it manually (project servers also need Trust and connect)</string>
     <string name="tool_confirm_execute_title">Confirm tool execution</string>
     <string name="tool_confirm_execute_summary">AI requests to run %1$s</string>
     <string name="tool_confirm_mcp_title">Confirm MCP tool call</string>
-    <string name="tool_confirm_mcp_summary">AI requests to call MCP tool "%1$s" (server %2$s)</string>
+    <string name="tool_confirm_mcp_summary">AI requests to call MCP tool \"%1$s\" (server %2$s)</string>
     <string name="tool_confirm_mcp_details">MCP tool: %1$s\nServer: %2$s\nArguments: %3$s</string>
     <string name="tool_confirm_shizuku_title">Confirm Shizuku command</string>
     <string name="tool_confirm_shizuku_details">Runs on the Android system via Shizuku.\nTimeout: %1$s s</string>

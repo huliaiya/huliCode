@@ -30,12 +30,13 @@ class TerminalKeepaliveService : Service() {
     private val binder = LocalBinder()
 
     /**
-     * 已登记的保活 owner 集合（agent 运行 / 后台终端 / SSH 各一个）。
+     * 已登记的保活 owner（agent 运行 / 后台终端 / SSH 各一个）。
      * 幂等登记：同一 owner 重复 start 不重复计数，stop 只摘自己，
      * 避免计数泄漏导致服务永不停止、或一方结束误停另一方的保活。
+     * 带 generation 的 owner（agent 运行）另做过期启停过滤，见 [KeepaliveOwnerRegistry]。
      */
-    private val sessionOwners = mutableSetOf<String>()
-    private val sessionCount: Int get() = sessionOwners.size
+    private val sessionOwners = KeepaliveOwnerRegistry()
+    private val sessionCount: Int get() = sessionOwners.count
 
     /** 当前是否已成功进入前台。 */
     private var inForeground = false
@@ -75,7 +76,7 @@ class TerminalKeepaliveService : Service() {
                 persistent = true
                 ensureForeground()
                 FileLogger.i(TAG, "Restored persistent keepalive after restart")
-            } else if (!persistent && sessionOwners.isEmpty() && !explicitPersistentAction) {
+            } else if (!persistent && sessionOwners.isEmpty && !explicitPersistentAction) {
                 // START_STICKY 空重建且无人持有：先前 ensureForeground 只是占位满足
                 // 前台启动时限，确认无常驻需求后撤下，不留常驻通知。
                 stopForegroundAndSelf()
@@ -126,18 +127,28 @@ class TerminalKeepaliveService : Service() {
         }
         when (intent.action) {
             ACTION_START_SESSION -> {
-                sessionOwners.add(intent.getStringExtra(EXTRA_OWNER) ?: OWNER_LEGACY)
-                ensureForeground()
-                FileLogger.i(TAG, "Session started, owners=$sessionOwners")
+                val owner = intent.getStringExtra(EXTRA_OWNER) ?: OWNER_LEGACY
+                if (!sessionOwners.start(owner, intent.generationExtra())) {
+                    // 过期 generation 的 start（旧一轮的 intent 迟到/乱序）：
+                    // 不登记、更不能把已停的服务重新拉进前台。
+                    FileLogger.i(TAG, "Stale session start ignored, owner=$owner owners=${sessionOwners.snapshot()}")
+                    if (sessionOwners.isEmpty && !persistent) stopForegroundAndSelf() else ensureForeground()
+                } else {
+                    ensureForeground()
+                    FileLogger.i(TAG, "Session started, owners=${sessionOwners.snapshot()}")
+                }
             }
             ACTION_STOP_SESSION -> {
-                sessionOwners.remove(intent.getStringExtra(EXTRA_OWNER) ?: OWNER_LEGACY)
-                if (sessionOwners.isEmpty() && !persistent) {
+                val owner = intent.getStringExtra(EXTRA_OWNER) ?: OWNER_LEGACY
+                if (!sessionOwners.stop(owner, intent.generationExtra())) {
+                    FileLogger.i(TAG, "Stale session stop ignored, owner=$owner owners=${sessionOwners.snapshot()}")
+                }
+                if (sessionOwners.isEmpty && !persistent) {
                     stopForegroundAndSelf()
                     FileLogger.i(TAG, "All sessions ended, stopping service")
                 } else {
                     ensureForeground()
-                    FileLogger.i(TAG, "Session ended, owners=$sessionOwners, persistent=$persistent")
+                    FileLogger.i(TAG, "Session ended, owners=${sessionOwners.snapshot()}, persistent=$persistent")
                 }
             }
             ACTION_ENABLE_PERSISTENT -> {
@@ -149,7 +160,7 @@ class TerminalKeepaliveService : Service() {
             ACTION_DISABLE_PERSISTENT -> {
                 explicitPersistentAction = true
                 persistent = false
-                if (sessionOwners.isEmpty()) {
+                if (sessionOwners.isEmpty) {
                     stopForegroundAndSelf()
                     FileLogger.i(TAG, "Persistent keepalive disabled, no sessions, stopping service")
                 } else {
@@ -264,6 +275,7 @@ class TerminalKeepaliveService : Service() {
         const val ACTION_ENABLE_PERSISTENT = "com.hulicode.action.ENABLE_PERSISTENT"
         const val ACTION_DISABLE_PERSISTENT = "com.hulicode.action.DISABLE_PERSISTENT"
         private const val EXTRA_OWNER = "owner"
+        private const val EXTRA_GENERATION = "generation"
         private const val OWNER_LEGACY = "legacy"
         const val OWNER_TERMINAL = "terminal-background"
         const val OWNER_SSH = "ssh"
@@ -305,11 +317,16 @@ class TerminalKeepaliveService : Service() {
                 }
         }
 
-        /** 以 owner 幂等登记保活（不改变用户常驻开关）；返回是否投递成功。 */
-        fun startSession(context: Context, owner: String): Boolean {
+        /**
+         * 以 owner 幂等登记保活（不改变用户常驻开关）；返回是否投递成功。
+         * [generation] 非空时服务侧按 generation 过滤过期启停（intent 乱序兜底）：
+         * 同一 owner 的 start/stop 须用单调递增的 generation，stop 大于其 start。
+         */
+        fun startSession(context: Context, owner: String, generation: Long? = null): Boolean {
             val intent = Intent(context, TerminalKeepaliveService::class.java).apply {
                 action = ACTION_START_SESSION
                 putExtra(EXTRA_OWNER, owner)
+                generation?.let { putExtra(EXTRA_GENERATION, it) }
             }
             return runCatching {
                 ContextCompat.startForegroundService(context, intent)
@@ -325,11 +342,12 @@ class TerminalKeepaliveService : Service() {
         }
 
         /** 摘除 owner 的保活登记。服务未启动且未运行中时跳过，避免在后台拉起已停止服务。 */
-        fun stopSession(context: Context, owner: String) {
+        fun stopSession(context: Context, owner: String, generation: Long? = null) {
             if (!startRequested && !isRunning(context)) return
             val intent = Intent(context, TerminalKeepaliveService::class.java).apply {
                 action = ACTION_STOP_SESSION
                 putExtra(EXTRA_OWNER, owner)
+                generation?.let { putExtra(EXTRA_GENERATION, it) }
             }
             runCatching { context.startService(intent) }
                 .onFailure {
@@ -346,6 +364,9 @@ class TerminalKeepaliveService : Service() {
                 (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                     error is android.app.ForegroundServiceStartNotAllowedException)
 
+        private fun Intent.generationExtra(): Long? =
+            if (hasExtra(EXTRA_GENERATION)) getLongExtra(EXTRA_GENERATION, 0L) else null
+
         /** 判断保活服务当前是否在运行。WorkManager 兜底拉起前先探测，避免反复 startService。 */
         @Suppress("DEPRECATION")
         fun isRunning(context: Context): Boolean = runCatching {
@@ -354,5 +375,48 @@ class TerminalKeepaliveService : Service() {
             am.getRunningServices(Int.MAX_VALUE)
                 .any { it.service.packageName == context.packageName && it.service.className == serviceName }
         }.getOrDefault(false)
+    }
+}
+
+/**
+ * 保活 owner 登记表：幂等登记/摘除，带 generation 的 owner 过滤过期启停。
+ *
+ * RunKeepalive 的计数与 start/stop 调用已同锁串行，但 intent 投递到服务
+ * 仍可能乱序：旧一轮的 stop 迟到会摘掉新一轮的登记，旧 start 迟到会让
+ * 已停的服务复活。规则：记住每个 owner 见过的最大 generation（摘除后
+ * 保留墓碑），generation 更小的 start/stop 一律忽略；stop 的 generation
+ * 须大于其 start（RunKeepalive 归零时递增），看门狗同 generation 重启
+ * 仍可登记。无 generation 的 owner（终端/SSH）保持原幂等语义。
+ * 仅在服务主线程调用，无需加锁。
+ */
+internal class KeepaliveOwnerRegistry {
+    private val owners = mutableMapOf<String, Long?>()
+    private val highestGeneration = mutableMapOf<String, Long>()
+
+    val count: Int get() = owners.size
+    val isEmpty: Boolean get() = owners.isEmpty()
+
+    fun snapshot(): Set<String> = owners.keys.toSet()
+
+    /** 登记 owner；过期 generation 返回 false 且不登记。 */
+    fun start(owner: String, generation: Long?): Boolean {
+        if (generation != null) {
+            val highest = highestGeneration[owner]
+            if (highest != null && generation < highest) return false
+            highestGeneration[owner] = generation
+        }
+        owners[owner] = generation
+        return true
+    }
+
+    /** 摘除 owner；过期 generation 返回 false 且不摘除（新一轮登记不受旧 stop 影响）。 */
+    fun stop(owner: String, generation: Long?): Boolean {
+        if (generation != null) {
+            val highest = highestGeneration[owner]
+            if (highest != null && generation < highest) return false
+            highestGeneration[owner] = generation
+        }
+        owners.remove(owner)
+        return true
     }
 }

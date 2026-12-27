@@ -116,18 +116,13 @@ class ApkDownloader @Inject constructor(
             }
             result.getOrNull()?.let { sha256 ->
                 val finalDest = File(dir, safeName)
-                // 先把同名旧包挪到任务子目录里再落新包：落盘失败时把旧包挪回来，
-                // 不让一次失败的替换毁掉之前已下载好、还没装上的包。
-                val backup = File(taskDir, "previous-$safeName")
-                val hadPrevious = finalDest.exists() && finalDest.renameTo(backup)
-                val moved = dest.renameTo(finalDest) ||
-                    runCatching { dest.copyTo(finalDest, overwrite = true) }.isSuccess
-                if (moved) {
+                // 新包先落同目录临时文件并复核 sha，再原子 rename 替换同名旧包；
+                // 原子替换不可用时走备份/恢复。任一步失败都不删旧包——之前已下载好、
+                // 还没装上的包不能被一次失败的替换毁掉（见 replaceDownloadedApkAtomically）。
+                if (replaceDownloadedApkAtomically(dest, finalDest, sha256)) {
                     taskDir.deleteRecursively()
                     return@withContext ApkDownloadResult.Success(finalDest, sha256)
                 }
-                runCatching { finalDest.delete() }
-                if (hadPrevious) backup.renameTo(finalDest)
                 errors += context.getString(R.string.about_update_download_failed)
                 dest.delete()
                 // 落盘失败换下一个地址也无济于事，但保留旧包后继续走统一的失败出口
@@ -256,10 +251,11 @@ internal fun apkDownloadCandidates(url: String, mirrors: List<String>): List<Str
     add(url)
 }
 
-// 本地已下载包与远端资产的 size、sha256 是否相符（复用判定的一环，包名、签名、
-// 版本自检另由 ApkVerifier 把关）。只有候选版本与目标 tag 同版时资产的 size、sha256
-// 才对得上这个包，任一已知且不符即不可复用；候选比目标 tag 更新、或没有目标资产信息
-// （断网时）时无从比对，靠签名自检兜底，直接放行。资产没给 size 或 sha256 时跳过该项。
+// 本地已下载包与远端目标是否相符（复用判定的一环，包名、签名、版本自检另由
+// ApkVerifier 把关）。远端已给出目标 tag 时只复用同 tag 的包：本地更高版本可能
+// 来自另一个通道或已被远端撤下，不能越过目标 tag 硬装；同 tag 时资产的 size、
+// sha256 任一已知且不符即不可复用，资产没给则跳过该项。没有目标 tag（断网时）
+// 才放行高于当前版本的本地包，靠签名/兼容自检兜底。
 internal fun reusableApkMatchesAsset(
     candidateVersion: String,
     targetTag: String?,
@@ -269,7 +265,7 @@ internal fun reusableApkMatchesAsset(
     expectedSha256: String?
 ): Boolean {
     if (targetTag.isNullOrBlank()) return true
-    if (compareVersions(candidateVersion, targetTag) != 0) return true
+    if (compareVersions(candidateVersion, targetTag) != 0) return false
     if (expectedSize > 0 && fileSize != expectedSize) return false
     if (!expectedSha256.isNullOrBlank() &&
         !fileSha256.equals(expectedSha256, ignoreCase = true)
@@ -285,4 +281,152 @@ internal fun sanitizeApkFileName(fileName: String): String? {
     if (!base.endsWith(".apk", ignoreCase = true)) return null
     if (base.length > 128) return null
     return base.takeIf { name -> name.all { it.isLetterOrDigit() || it in "._-+" } && !name.startsWith(".") }
+}
+
+// ── 安装失败标记 ──
+// 包已确认装不上（自检不过、没有安装程序、安装前复检失败）时在同目录留一个
+// 带 sha256 的标记：复用判定命中同 sha 即排除，点重试会重新下载而不是拿同一
+// 个坏包反复装。重新下载成功替换后标记清除；sha 对不上（包已被换过）不排除。
+internal fun apkInstallFailureMarker(apk: File): File =
+    File(apk.parentFile, ".${apk.name}.install-failed")
+
+internal fun markApkInstallFailed(apk: File, sha256: String): Boolean = runCatching {
+    val marker = apkInstallFailureMarker(apk)
+    marker.parentFile?.mkdirs()
+    marker.writeText(sha256.trim().lowercase())
+    true
+}.getOrDefault(false)
+
+internal fun isApkInstallFailed(apk: File, sha256: String): Boolean {
+    val marker = apkInstallFailureMarker(apk)
+    if (!marker.isFile) return false
+    // sha 未知时保守排除：宁可重下，也不要再装一个已标记失败的包。
+    if (sha256.isBlank()) return true
+    val marked = runCatching { marker.readText().trim() }.getOrNull() ?: return true
+    return marked.isBlank() || marked.equals(sha256, ignoreCase = true)
+}
+
+internal fun clearApkInstallFailure(apk: File) {
+    runCatching { apkInstallFailureMarker(apk).delete() }
+}
+
+internal fun sha256OfFile(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            digest.update(buffer, 0, n)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+private fun atomicMoveFile(source: File, dest: File): Boolean = runCatching {
+    java.nio.file.Files.move(
+        source.toPath(),
+        dest.toPath(),
+        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING
+    )
+    true
+}.getOrDefault(false)
+
+private fun fileMatches(file: File, expectedSize: Long, expectedSha256: String?): Boolean =
+    file.isFile && file.length() == expectedSize &&
+        (expectedSha256.isNullOrBlank() ||
+            runCatching { sha256OfFile(file) }.getOrNull()
+                ?.equals(expectedSha256, ignoreCase = true) == true)
+
+/**
+ * 把下载好的 [downloaded] 替换到 [finalDest]，失败时绝不毁掉同名旧包。
+ *
+ * 先复制到同目录临时文件并复核大小/sha，再原子 rename 覆盖旧包（rename 本身
+ * 要么全成要么不动旧包）；原子移动不可用时退回备份舞步：旧包先挪到同目录
+ * 备份、临时文件落位，落位失败就把备份恢复回来（rename 不行再复制恢复），
+ * 恢复也失败时备份留在更新目录里不删，供人工/后续清理找回。替换成功后清除
+ * 该包的安装失败标记，让新包可以正常复用。
+ *
+ * [atomicMove]/[plainMove] 可注入以便单测各失败分支。
+ */
+internal fun replaceDownloadedApkAtomically(
+    downloaded: File,
+    finalDest: File,
+    expectedSha256: String? = null,
+    atomicMove: (File, File) -> Boolean = ::atomicMoveFile,
+    plainMove: (File, File) -> Boolean = { source, dest -> source.renameTo(dest) }
+): Boolean {
+    if (!downloaded.isFile || downloaded.length() <= 0L) return false
+    val dir = finalDest.parentFile ?: return false
+    if (!dir.exists() && !dir.mkdirs()) return false
+    val expectedSize = downloaded.length()
+    val temp = File(dir, ".${finalDest.name}.${java.util.UUID.randomUUID()}.tmp")
+    val copied = runCatching {
+        downloaded.inputStream().use { input ->
+            java.io.FileOutputStream(temp).use { output ->
+                input.copyTo(output)
+                output.channel.force(true)
+            }
+        }
+        true
+    }.getOrDefault(false)
+    if (!copied || !fileMatches(temp, expectedSize, expectedSha256)) {
+        runCatching { temp.delete() }
+        return false
+    }
+
+    if (runCatching { atomicMove(temp, finalDest) }.getOrDefault(false) &&
+        fileMatches(finalDest, expectedSize, expectedSha256)
+    ) {
+        runCatching { temp.delete() }
+        clearApkInstallFailure(finalDest)
+        return true
+    }
+    // 原子移动报失败但其实已落位（极少数实现抛错前已完成 rename）：复核通过即算成功。
+    if (!temp.exists() && fileMatches(finalDest, expectedSize, expectedSha256)) {
+        clearApkInstallFailure(finalDest)
+        return true
+    }
+    if (!temp.isFile) return false
+
+    // 备份舞步：旧包先挪开，临时文件落位；任一步失败都把旧包恢复回原位。
+    val backup = if (finalDest.exists()) {
+        File(dir, ".${finalDest.name}.${java.util.UUID.randomUUID()}.bak").also { candidate ->
+            if (!runCatching { plainMove(finalDest, candidate) }.getOrDefault(false)) {
+                runCatching { temp.delete() }
+                return false
+            }
+        }
+    } else {
+        null
+    }
+    if (runCatching { plainMove(temp, finalDest) }.getOrDefault(false) &&
+        fileMatches(finalDest, expectedSize, expectedSha256)
+    ) {
+        backup?.let { runCatching { it.delete() } }
+        clearApkInstallFailure(finalDest)
+        return true
+    }
+    // 落位失败：finalDest 处若有文件，只可能是本次半成品（旧包已挪到备份），删掉再恢复。
+    if (backup != null) {
+        runCatching { finalDest.delete() }
+        val restored = runCatching { plainMove(backup, finalDest) }.getOrDefault(false) ||
+            run {
+                val restoreTemp =
+                    File(dir, ".${finalDest.name}.${java.util.UUID.randomUUID()}.restore")
+                val ok = runCatching {
+                    backup.copyTo(restoreTemp, overwrite = true)
+                    plainMove(restoreTemp, finalDest)
+                }.getOrDefault(false)
+                if (!ok) runCatching { restoreTemp.delete() }
+                ok
+            }
+        if (restored) {
+            runCatching { backup.delete() }
+        }
+        // 恢复也失败时备份留在更新目录（不在任务子目录里），不随失败清理被删。
+    }
+    runCatching { temp.delete() }
+    return false
 }

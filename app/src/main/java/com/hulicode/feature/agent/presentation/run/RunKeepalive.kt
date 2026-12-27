@@ -45,7 +45,12 @@ class RunKeepalive @Inject constructor(
             if (holdCount > 1) return
             val gen = ++generation
             acquireWakeLockLocked()
-            TerminalKeepaliveService.startSession(context, OWNER)
+            // owner 登记/摘除与计数同锁且带 generation：release 归零的 stop
+            // 若在锁外发出，紧随的 acquire 可能先 start、旧 stop 后到，
+            // 把新一轮的 owner 摘掉（服务停了而计数为 1）；同锁串行化后
+            // start/stop 顺序与计数变化一致，generation 再兜底 intent 乱序，
+            // 服务侧忽略过期 generation 的启停。
+            TerminalKeepaliveService.startSession(context, OWNER, gen)
             startWatchdogLocked(gen)
         }
     }
@@ -55,15 +60,15 @@ class RunKeepalive @Inject constructor(
             if (holdCount == 0) return
             holdCount--
             if (holdCount > 0) return
-            generation++
+            val gen = ++generation
             watchdogJob?.cancel()
             watchdogJob = null
             if (wakeLock.isHeld) {
                 runCatching { wakeLock.release() }
                     .onFailure { FileLogger.e(TAG, "release wakeLock failed", it) }
             }
+            TerminalKeepaliveService.stopSession(context, OWNER, gen)
         }
-        TerminalKeepaliveService.stopSession(context, OWNER)
     }
 
     private fun acquireWakeLockLocked() {
@@ -85,13 +90,18 @@ class RunKeepalive @Inject constructor(
                 delay(WATCHDOG_INTERVAL_MS)
                 val stillHeld = synchronized(lock) { holdCount > 0 && gen == generation }
                 if (!stillHeld) break
-                if (!TerminalKeepaliveService.isRunning(context)) {
-                    FileLogger.i(TAG, "保活服务不在运行，尝试重新拉起")
-                    TerminalKeepaliveService.startSession(context, OWNER)
-                }
+                val serviceRunning = TerminalKeepaliveService.isRunning(context)
                 synchronized(lock) {
+                    // 复查与重启同锁：探测期间若已 release 归零（或新一轮已
+                    // acquire 换了 generation），不能再把 owner 登记回去，
+                    // 否则计数为 0 而服务常驻、或摘掉新一轮的登记。
+                    if (holdCount <= 0 || gen != generation) return@synchronized
+                    if (!serviceRunning) {
+                        FileLogger.i(TAG, "保活服务不在运行，尝试重新拉起")
+                        TerminalKeepaliveService.startSession(context, OWNER, gen)
+                    }
                     // 每周期续期而非等过期再补拿，避免超时点附近 CPU 睡眠空档。
-                    if (holdCount > 0 && gen == generation) acquireWakeLockLocked()
+                    acquireWakeLockLocked()
                 }
             }
         }

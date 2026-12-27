@@ -215,6 +215,22 @@ class ModelMetadataServiceTest {
     }
 
     @Test
+    fun relayChannelPrefix_thenSuffixStripping() {
+        // 渠道前缀剥离后继续剥已知后缀：能力档、预览后缀都应命中基础模型
+        assertEquals("zhipuai", matchedProvider("bai-glm-5.3-flash-high"))
+        assertEquals("zhipuai", matchedProvider("BAI-GLM-5.3-Flash-High"))
+        val meta = ModelMetadataService.findMetadata(
+            catalog,
+            ProviderType.OPENAI,
+            "bai-deepseek-v4.1-flash-1214-preview"
+        )
+        assertEquals("deepseek-v4.1-flash-1214", meta?.id)
+        assertEquals(1_000_000, meta?.contextTokens)
+        // vendor 前缀 + 渠道前缀 + 后缀叠加同样命中
+        assertEquals("zhipuai", matchedProvider("relay/bai-glm-5.3-flash-high"))
+    }
+
+    @Test
     fun unrelatedId_returnsNull() {
         assertNull(matchedProvider("glm5.3flash"))
     }

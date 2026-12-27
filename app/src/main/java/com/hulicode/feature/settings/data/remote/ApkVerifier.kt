@@ -31,12 +31,16 @@ sealed interface ApkVerifyResult {
 
     // 包内版本名与目标 Release tag 不一致：镜像回滚到旧版或串了别的版本，拒绝安装。
     data class VersionMismatch(val actual: String?, val expectedTag: String) : ApkVerifyResult
+
+    // 包要求的 minSdk 高于本机，或包内原生库没有本机支持的 ABI：装上也跑不了，拒绝复用/安装。
+    data class Incompatible(val minSdkVersion: Int, val nativeAbis: Set<String>) : ApkVerifyResult
 }
 
 /**
- * 更新包自检：**包名 → 签名 → tag 一致 → 版本** 四项都过才允许交给系统安装器。
+ * 更新包自检：**包名 → 签名 → tag 一致 → 设备兼容（minSdk/ABI）→ 版本** 都过才允许交给系统安装器。
  * tag 一致防镜像回滚：旧版包签名同样有效、版本也可能高于已装版（用户跳版时），
- * 只比「比已装新」挡不住镜像把 v2 的下载换成 v1.5 的包。
+ * 只比「比已装新」挡不住镜像把 v2 的下载换成 v1.5 的包。单架构包（arm64/x86_64）
+ * 串到错架构设备、或新版抬高 minSdk 时，签名与版本都可能全对，必须单独拦下。
  *
  * 签名一致是安全锚：更新包可能来自第三方镜像，sha256 摘要只证明「传输过程中没被改」，
  * 而签名一致才证明「这就是同一个开发者签的包」。签名不符时一律拒绝安装，引导用户改用
@@ -71,6 +75,19 @@ class ApkVerifier @Inject constructor(
             !versionNameMatchesTag(archive.versionName, expectedTag)
         ) {
             return ApkVerifyResult.VersionMismatch(archive.versionName, expectedTag)
+        }
+
+        val minSdkVersion = archive.applicationInfo?.minSdkVersion ?: 0
+        val nativeAbis = runCatching { apkNativeAbis(apk) }.getOrNull()
+            ?: return ApkVerifyResult.NotAnApk
+        if (!isApkDeviceCompatible(
+                minSdkVersion = minSdkVersion,
+                deviceSdk = android.os.Build.VERSION.SDK_INT,
+                nativeAbis = nativeAbis,
+                supportedAbis = android.os.Build.SUPPORTED_ABIS?.toList().orEmpty()
+            )
+        ) {
+            return ApkVerifyResult.Incompatible(minSdkVersion, nativeAbis)
         }
 
         val archiveCode = PackageInfoCompat.getLongVersionCode(archive)
@@ -134,6 +151,37 @@ internal fun isNewerInstall(
     if (archiveVersionName.isNullOrBlank() || installedVersionName.isNullOrBlank()) return false
     return compareVersions(archiveVersionName, installedVersionName) > 0
 }
+
+// 从 APK 条目名提取原生库 ABI：只认 lib/<abi>/*.so，目录条目与嵌套路径不算。
+internal fun apkNativeAbis(entryNames: Iterable<String>): Set<String> =
+    entryNames.mapNotNull { name ->
+        val parts = name.split('/')
+        if (parts.size == 3 && parts[0] == "lib" && parts[1].isNotBlank() &&
+            parts[2].endsWith(".so", ignoreCase = true)
+        ) {
+            parts[1]
+        } else {
+            null
+        }
+    }.toSet()
+
+private fun apkNativeAbis(apk: File): Set<String> =
+    java.util.zip.ZipFile(apk).use { zip ->
+        apkNativeAbis(zip.entries().toList().map { it.name })
+    }
+
+/**
+ * 更新包与本机是否兼容：minSdk 必须已知且不高于本机 SDK；包内带原生库时至少
+ * 一个 ABI 在本机支持列表里。无原生库的包视为通用包，不因 ABI 拒绝。
+ */
+internal fun isApkDeviceCompatible(
+    minSdkVersion: Int,
+    deviceSdk: Int,
+    nativeAbis: Set<String>,
+    supportedAbis: List<String>
+): Boolean =
+    minSdkVersion in 1..deviceSdk &&
+        (nativeAbis.isEmpty() || nativeAbis.any { it in supportedAbis })
 
 // 包内版本名与 Release tag 是否同一版本：tag 去 v 前缀后与版本名语义相等
 // （rc.113 与 rc113 等价，构建后缀 +hash 不计）。任一解析不出按不一致处理，

@@ -81,33 +81,38 @@ class ProviderInstanceFactory @Inject constructor(
         // Key 条目可选带自己的 Base URL（不同 Key 走不同中转），没填就回落到提供商主地址。
         provider.baseUrl = resolved.effectiveBaseUrl(activeEntry)
         // 只有真正的多 Key 才需要自动切换：单 Key 冷却后没有可切换目标，只会把用户锁死一段时间。
+        // 每把 Key 的失败类型按请求轮次记录：耗尽时看全部已试 Key 的类型汇总，
+        // 不能只看最后一把——一把鉴权失败、一把余额不足是混合失败，不能误判
+        // 「全部余额不足」去退避重开轮换。
+        val failureTracker = KeyFailureTracker()
         val keySwitcher: (suspend (Throwable, String, Set<String>) -> KeySwitchOutcome?)? =
             if (activeKeys.size > 1) {
                 { error, failedKeyId, triedKeyIds ->
                     if (!error.isKeySwitchFailure(resolved.effectiveKeySwitchStatusCodes)) {
                         null
                     } else {
+                        val failures = failureTracker.record(
+                            triedKeyIds,
+                            failedKeyId,
+                            classifyKeyFailure(error)
+                        )
                         val switched = keyRotator.reportFailure(resolved.id, scopeId, failedKeyId, triedKeyIds)
                         if (switched == null) {
-                            val balanceExhausted = error.isBalanceOrQuotaError()
-                            if (isRateLimitError(error) || balanceExhausted) {
-                                // 全部 Key 均限流或均余额不足：不是终态。携带重开的轮换起点抛出，
-                                // 由 switchKeyOnFailure 应用后交回 RetryPolicy 的退避预算——
-                                // Retry-After 优先，限流缺省指数退避、余额缺省至少 5 秒翻倍封顶
-                                // 60 秒，等待后从轮换起点重新轮起（余额可能恢复/额度可能刷新），
-                                // 重试轮数受 maxNetworkRetries 约束。普通 403 权限拒绝不在此列，
-                                // 仍走下方全部失败终错。
+                            val summary = summarizeKeyFailures(failures, activeKeys.size)
+                            if (summary.retryableExhausted) {
+                                // 已试 Key 均限流/余额不足（无鉴权等确定性失败）：不是终态。
+                                // 携带重开的轮换起点抛出，由 switchKeyOnFailure 应用后交回
+                                // RetryPolicy 的退避预算——Retry-After 优先，限流缺省指数退避、
+                                // 余额缺省至少 5 秒翻倍封顶 60 秒，等待后从轮换起点重新轮起
+                                // （余额可能恢复/额度可能刷新），重试轮数受 maxNetworkRetries
+                                // 约束。混合了鉴权/权限失败时走下方全部失败终错。
                                 val restartEntry = keyRotator.beginRateLimitRetry(
                                     resolved.id,
                                     scopeId,
                                     generalSettingsRepository.maxNetworkRetries()
                                 )
                                 throw KeysRateLimitedException(
-                                    if (balanceExhausted) {
-                                        "「${resolved.name}」的 ${activeKeys.size} 个 Key 均余额不足"
-                                    } else {
-                                        "「${resolved.name}」的 ${activeKeys.size} 个 Key 均限流"
-                                    },
+                                    keyFailureExhaustedMessage(resolved.name, summary),
                                     error,
                                     restart = restartEntry?.let { entry ->
                                         KeySwitchOutcome(
@@ -119,8 +124,10 @@ class ProviderInstanceFactory @Inject constructor(
                                     }
                                 )
                             }
+                            failureTracker.forget(triedKeyIds)
                             throw AllKeysFailedException(
-                                "「${resolved.name}」的 ${activeKeys.size} 个 Key 均失败：${error.message ?: error.javaClass.simpleName}",
+                                "「${resolved.name}」的 Key 均失败" +
+                                    "（${summary.describe()}）：${error.message ?: error.javaClass.simpleName}",
                                 error
                             )
                         }
@@ -166,3 +173,88 @@ class ProviderInstanceFactory @Inject constructor(
         return provider
     }
 }
+
+/** 单把 Key 的失败类型：余额/额度、限流、其它（鉴权/权限等确定性失败）。 */
+internal enum class KeyFailureKind { BALANCE, RATE_LIMIT, OTHER }
+
+/** 分类一次 Key 失败：余额优先于限流（429 insufficient_quota 两者都沾，按余额退避）。 */
+internal fun classifyKeyFailure(error: Throwable): KeyFailureKind = when {
+    error.isBalanceOrQuotaError() -> KeyFailureKind.BALANCE
+    isRateLimitError(error) -> KeyFailureKind.RATE_LIMIT
+    else -> KeyFailureKind.OTHER
+}
+
+/**
+ * 按请求轮次记录每把 Key 的失败类型。轮次以 triedKeyIds 集合的身份区分
+ * （同一请求重试/切换传的是同一个集合对象，新请求是新集合），弱引用持有，
+ * 请求结束后条目自动可回收；并发请求互不串扰。
+ */
+internal class KeyFailureTracker {
+    private class Round(
+        val triedKeyIds: java.lang.ref.WeakReference<Set<String>>,
+        val failures: MutableMap<String, KeyFailureKind> = mutableMapOf()
+    )
+
+    private val rounds = mutableListOf<Round>()
+
+    @Synchronized
+    fun record(
+        triedKeyIds: Set<String>,
+        failedKeyId: String,
+        kind: KeyFailureKind
+    ): Map<String, KeyFailureKind> {
+        rounds.removeAll { it.triedKeyIds.get() == null }
+        val round = rounds.firstOrNull { it.triedKeyIds.get() === triedKeyIds }
+            ?: Round(java.lang.ref.WeakReference(triedKeyIds)).also { rounds += it }
+        round.failures[failedKeyId] = kind
+        return round.failures.toMap()
+    }
+
+    @Synchronized
+    fun forget(triedKeyIds: Set<String>) {
+        rounds.removeAll { it.triedKeyIds.get() == null || it.triedKeyIds.get() === triedKeyIds }
+    }
+}
+
+/** 一轮多 Key 失败的类型汇总。 */
+internal data class KeyFailureSummary(
+    val totalKeys: Int,
+    val balance: Int,
+    val rateLimit: Int,
+    val other: Int
+) {
+    val recorded: Int get() = balance + rateLimit + other
+
+    /** 已试 Key 全是余额/限流（无确定性失败）：耗尽后可退避重开轮换。 */
+    val retryableExhausted: Boolean get() = recorded > 0 && other == 0
+
+    /** 全部 Key 都已试且全是余额不足：只有这时才能说「均余额不足」。 */
+    val allBalance: Boolean get() = recorded >= totalKeys && balance == recorded
+
+    /** 全部 Key 都已试且全是限流。 */
+    val allRateLimit: Boolean get() = recorded >= totalKeys && rateLimit == recorded
+
+    fun describe(): String =
+        "余额不足 $balance、限流 $rateLimit、其他失败 $other"
+}
+
+internal fun summarizeKeyFailures(
+    failures: Map<String, KeyFailureKind>,
+    totalKeys: Int
+): KeyFailureSummary = KeyFailureSummary(
+    totalKeys = totalKeys,
+    balance = failures.values.count { it == KeyFailureKind.BALANCE },
+    rateLimit = failures.values.count { it == KeyFailureKind.RATE_LIMIT },
+    other = failures.values.count { it == KeyFailureKind.OTHER }
+)
+
+/** 耗尽文案：只有全部 Key 都试过且类型一致时才说「均…」，混合/未试完如实描述。 */
+internal fun keyFailureExhaustedMessage(providerName: String, summary: KeyFailureSummary): String =
+    when {
+        summary.allBalance -> "「$providerName」的 ${summary.totalKeys} 个 Key 均余额不足"
+        summary.allRateLimit -> "「$providerName」的 ${summary.totalKeys} 个 Key 均限流"
+        summary.recorded >= summary.totalKeys ->
+            "「$providerName」的 ${summary.totalKeys} 个 Key 均余额不足或限流（${summary.describe()}）"
+        else ->
+            "「$providerName」的可用 Key 均余额不足或限流（${summary.describe()}，其余 Key 冷却中）"
+    }

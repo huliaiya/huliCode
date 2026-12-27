@@ -144,4 +144,72 @@ class KeyFailureClassifierTest {
         assertFalse(StreamApiException("permission_error", "m").isBalanceOrQuotaError())
         assertFalse(IllegalStateException("HTTP 403 forbidden").isBalanceOrQuotaError())
     }
+
+    /** 余额分类必须有状态码/明确流内码锚点，裸文案与错状态码不算。 */
+    @Test
+    fun balance_requiresStatusCodeOrExplicitStreamCode() {
+        // 裸余额文案、无明确流内码的流内文案都不算
+        assertFalse(IllegalStateException("Insufficient account balance").isBalanceOrQuotaError())
+        assertFalse(IllegalStateException("insufficient_balance").isBalanceOrQuotaError())
+        assertFalse(
+            StreamApiException("server_error", "Insufficient account balance")
+                .isBalanceOrQuotaError()
+        )
+        assertFalse(StreamApiException(null, "余额不足").isBalanceOrQuotaError())
+        // 错状态码上的余额文案不算（401 鉴权、500 服务端、400 普通文案）
+        assertFalse(
+            httpErrorWithBody(401, """{"error":{"message":"Insufficient balance"}}""")
+                .isBalanceOrQuotaError()
+        )
+        assertFalse(
+            httpErrorWithBody(500, """{"error":{"message":"Insufficient balance"}}""")
+                .isBalanceOrQuotaError()
+        )
+        assertFalse(
+            httpErrorWithBody(400, """{"error":{"message":"Insufficient balance"}}""")
+                .isBalanceOrQuotaError()
+        )
+        // 402/429 加余额证据、400 加明确余额码、流内数字码加余额文案都算
+        assertTrue(
+            httpErrorWithBody(402, """{"error":{"message":"Insufficient balance"}}""")
+                .isBalanceOrQuotaError()
+        )
+        assertTrue(
+            httpErrorWithBody(429, """{"error":{"code":"insufficient_quota"}}""")
+                .isBalanceOrQuotaError()
+        )
+        assertTrue(
+            httpErrorWithBody(400, """{"error":{"type":"billing_error","message":"credit balance too low"}}""")
+                .isBalanceOrQuotaError()
+        )
+        assertTrue(
+            StreamApiException("403", "Insufficient account balance").isBalanceOrQuotaError()
+        )
+        assertTrue(
+            IllegalStateException("HTTP 403: Insufficient account balance")
+                .isBalanceOrQuotaError()
+        )
+    }
+
+    /** cause 链里有确定性错误时优先否决余额与切 Key 软分类。 */
+    @Test
+    fun deterministicCause_vetoesBalanceAndKeySwitch() {
+        val balanceWrapper = StreamApiException("insufficient_balance", "m").apply {
+            initCause(httpErrorWithBody(400, """{"error":{"message":"invalid parameter"}}"""))
+        }
+        assertFalse(balanceWrapper.isBalanceOrQuotaError())
+        assertFalse(balanceWrapper.isKeySwitchFailure())
+
+        val authWithInvalidCause = IllegalStateException(
+            "HTTP 401 invalid api key",
+            StreamApiException("invalid_request_error", "bad param")
+        )
+        assertFalse(authWithInvalidCause.isKeySwitchFailure())
+
+        // 同状态原始节点（响应体被剥）不否决外层余额候选
+        assertTrue(
+            IllegalStateException("HTTP 403: Insufficient account balance", httpError(403))
+                .isBalanceOrQuotaError()
+        )
+    }
 }

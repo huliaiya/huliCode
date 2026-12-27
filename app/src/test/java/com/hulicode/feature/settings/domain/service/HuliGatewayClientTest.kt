@@ -264,6 +264,19 @@ class HuliGatewayClientTest {
                 legacyPublicBaseUrl = "https://aiapi.huliaiya.icu"
             )
         )
+        // 落库地址是自有域名入口时也要认出来（targets 含 custom URL）。
+        val custom = provider(
+            id = "1700000000001",
+            baseUrl = "https://gateway.huliaiya.icu/v1"
+        )
+        assertEquals(
+            custom,
+            findHuliGatewayProvider(
+                listOf(other, custom),
+                gatewayUrl = "https://gateway.example.com",
+                legacyPublicBaseUrl = "https://aiapi.huliaiya.icu"
+            )
+        )
     }
 
     @Test
@@ -624,7 +637,13 @@ class HuliGatewayClientTest {
         assertEquals(400L, HuliGatewayClient.retryDelayMs(1))
         assertEquals(3_500L, HuliGatewayClient.retryDelayMs(4))
         assertEquals(3_500L, HuliGatewayClient.retryDelayMs(9))
+        // 只认同邮箱 60 秒冷却专属 code；全局/IP/小时限流未发码，不算已发送。
         assertTrue(
+            HuliGatewayClient.isEmailCodeCooldown(
+                HuliGatewayException("已发送", code = "email_code_cooldown", httpStatus = 429)
+            )
+        )
+        assertFalse(
             HuliGatewayClient.isEmailCodeCooldown(
                 HuliGatewayException("频繁", code = "email_rate_limited", httpStatus = 429)
             )
@@ -649,6 +668,59 @@ class HuliGatewayClientTest {
                 HuliGatewayException("unauthorized", httpStatus = 401)
             )
         )
+    }
+
+    @Test
+    fun nonIdempotentRetryOnlyWhenDefinitelyNotSent() {
+        // 确定未发出：DNS / 连接被拒 / 连接超时 / TLS 握手失败，可换线重试。
+        assertTrue(
+            HuliGatewayClient.isDefinitelyNotSentError(
+                java.net.UnknownHostException("gateway.example.com")
+            )
+        )
+        assertTrue(
+            HuliGatewayClient.isDefinitelyNotSentError(
+                java.net.ConnectException("Connection refused")
+            )
+        )
+        assertTrue(
+            HuliGatewayClient.isDefinitelyNotSentError(
+                java.net.SocketTimeoutException("connect timed out")
+            )
+        )
+        assertTrue(
+            HuliGatewayClient.isDefinitelyNotSentError(
+                javax.net.ssl.SSLHandshakeException("handshake failure")
+            )
+        )
+        // 可能已发出并被处理：重置 / 读超时 / EOF，一律不重试非幂等请求。
+        assertFalse(
+            HuliGatewayClient.isDefinitelyNotSentError(
+                java.net.SocketException("Connection reset")
+            )
+        )
+        assertFalse(
+            HuliGatewayClient.isDefinitelyNotSentError(
+                java.net.SocketTimeoutException("Read timed out")
+            )
+        )
+        assertFalse(
+            HuliGatewayClient.isDefinitelyNotSentError(
+                java.io.EOFException("unexpected end of stream")
+            )
+        )
+        assertFalse(
+            HuliGatewayClient.isDefinitelyNotSentError(
+                com.hulicode.core.net.LocalPolicyException("blocked")
+            )
+        )
+    }
+
+    @Test
+    fun githubPollSingleRequestDeviceCodeLimitedRetry() {
+        // 轮询单次只发一个请求（外层按 interval 轮询），申请可有限重试。
+        assertEquals(1, HuliGatewayClient.GITHUB_POLL_MAX_ATTEMPTS)
+        assertEquals(4, HuliGatewayClient.GITHUB_DEVICE_CODE_MAX_ATTEMPTS)
     }
 
     private fun provider(id: String, baseUrl: String): AIProviderConfig = AIProviderConfig(

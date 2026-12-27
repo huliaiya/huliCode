@@ -56,6 +56,57 @@ class InterjectionQueueTest {
     }
 
     @Test
+    fun `停止丢弃水位过滤残留且停止后同毫秒新发照常认领`() {
+        val queue = InterjectionQueue()
+        queue.enqueue("s1", AgentInterjection(message = "停止前", enqueuedAtMs = 100L))
+        queue.discardUpToNow("s1")
+        // 任何收尾路径的 peek/claim/计数都看不到停止前残留，不会被复活。
+        assertEquals(0, queue.pendingCount("s1"))
+        assertTrue(queue.peek("s1").isEmpty())
+        assertTrue(queue.claim("s1").isEmpty())
+
+        // 停止后新发即便与停止前同一毫秒，seq 在水位之后，照常补发。
+        queue.enqueue("s1", AgentInterjection(message = "停止后", enqueuedAtMs = 100L))
+        assertEquals(listOf("停止后"), queue.claim("s1").map { it.message })
+    }
+
+    @Test
+    fun `已claim的停止前插话restore不复活`() {
+        val queue = InterjectionQueue()
+        queue.enqueue("s1", AgentInterjection(message = "补发中"))
+        val claimed = queue.claim("s1")
+        // 补发轮次启动前用户停止/回滚：水位越过已 claim 的 seq，
+        // 启动被拒后的 restore 不能把这批放回队列等下一次收尾复活。
+        queue.discardUpToNow("s1")
+        queue.restore("s1", claimed)
+        assertEquals(0, queue.pendingCount("s1"))
+
+        queue.enqueue("s1", AgentInterjection(message = "停止后新发"))
+        queue.restore("s1", claimed)
+        assertEquals(listOf("停止后新发"), queue.peek("s1").map { it.message })
+    }
+
+    @Test
+    fun `回滚clear与clearAll推进水位且之后新发不受影响`() {
+        val queue = InterjectionQueue()
+        queue.enqueue("s1", AgentInterjection(message = "回滚前"))
+        val claimedOther = run {
+            queue.enqueue("s2", AgentInterjection(message = "另一会话"))
+            queue.claim("s2")
+        }
+        queue.clear("s1")
+        assertTrue(queue.claim("s1").isEmpty())
+        queue.enqueue("s1", AgentInterjection(message = "回滚后"))
+        assertEquals(listOf("回滚后"), queue.claim("s1").map { it.message })
+
+        queue.clearAll()
+        queue.restore("s2", claimedOther)
+        assertEquals(0, queue.pendingCount("s2"))
+        queue.enqueue("s2", AgentInterjection(message = "全停后新发"))
+        assertEquals(listOf("全停后新发"), queue.peek("s2").map { it.message })
+    }
+
+    @Test
     fun `停止后只认领停止时刻之后新发的插话`() {
         val queue = InterjectionQueue()
         queue.enqueue("s1", AgentInterjection(message = "停止前", enqueuedAtMs = 100L))

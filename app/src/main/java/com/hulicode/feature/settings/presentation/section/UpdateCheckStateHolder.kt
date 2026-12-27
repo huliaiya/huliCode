@@ -13,7 +13,10 @@ import com.hulicode.feature.settings.data.remote.ApkVerifyResult
 import com.hulicode.feature.settings.data.remote.UpdateAsset
 import com.hulicode.feature.settings.data.remote.UpdateCheckResult
 import com.hulicode.feature.settings.data.remote.UpdateCheckService
+import com.hulicode.feature.settings.data.remote.isApkInstallFailed
+import com.hulicode.feature.settings.data.remote.markApkInstallFailed
 import com.hulicode.feature.settings.data.remote.reusableApkMatchesAsset
+import com.hulicode.feature.settings.data.remote.sha256OfFile
 import com.hulicode.feature.settings.data.repository.UpdateChannel
 import com.hulicode.feature.settings.data.repository.UpdateCheckSettingsRepository
 import com.hulicode.feature.settings.domain.service.StorageUsageScanner
@@ -30,6 +33,40 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
+
+/** 更新流程的操作类别：检查、下载、安装三者互斥，同一时刻只跑一个。 */
+internal enum class UpdateOperation { CHECK, DOWNLOAD, INSTALL }
+
+/**
+ * 检查/下载/安装互斥门。检查或下载在途时用户点下载/安装、自动检查撞上下载，
+ * 都不能并发改同一份更新状态；检查/下载顺势转入安装时用 [transition] 原子交接，
+ * 旧操作的收尾 [end] 不会误放行新操作。
+ */
+internal class UpdateOperationGate {
+    private var active: UpdateOperation? = null
+
+    @Synchronized
+    fun tryBegin(operation: UpdateOperation): Boolean {
+        if (active != null) return false
+        active = operation
+        return true
+    }
+
+    @Synchronized
+    fun transition(from: UpdateOperation, to: UpdateOperation): Boolean {
+        if (active != null && active != from) return false
+        active = to
+        return true
+    }
+
+    @Synchronized
+    fun end(operation: UpdateOperation) {
+        if (active == operation) active = null
+    }
+
+    @Synchronized
+    fun active(): UpdateOperation? = active
+}
 
 @ViewModelScoped
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -65,15 +102,18 @@ class UpdateCheckStateHolder @Inject constructor(
     private val _updateCheckChannel = MutableStateFlow(updateCheckSettingsRepository.channel)
     val updateCheckChannel: StateFlow<UpdateChannel> = _updateCheckChannel.asStateFlow()
 
-    /** 更新包下载协程；重试前先顶掉上一个，避免两路并发写同一状态。 */
+    /** 更新包下载协程引用；并发互斥由 [operationGate] 把关。 */
     private var apkDownloadJob: Job? = null
 
-    /** 静默安装协程：防止重复点击安装按钮并发执行 pm install。 */
+    /** 安装协程引用；并发互斥由 [operationGate] 把关。 */
     private var installJob: Job? = null
 
-    /** 检查更新协程：自动检查可能由启动和回前台重复触发，用同一任务去重。 */
+    /** 检查更新协程引用；并发互斥由 [operationGate] 把关。 */
     private var checkJob: Job? = null
     private var lastAutoCheckAtMs: Long = 0L
+
+    /** 检查/下载/安装互斥门：三者并发会互相覆盖更新状态，必须串行。 */
+    private val operationGate = UpdateOperationGate()
 
     // ── 检查更新 ──
 
@@ -82,8 +122,9 @@ class UpdateCheckStateHolder @Inject constructor(
      * 回到前台时最多每 10 分钟自动请求一次，省电模式下跳过；失败时静默（不弹错误窗），
      * 下次回前台继续按间隔重试。
      *
-     * 本地已有下载好但没装成的有效包时复用它、不重下：查到同 tag 或更高版本、或断网但
-     * 本地有高于当前版本的包，手动检查直接安装（无权限停就绪态），自动检查只提示就绪。
+     * 本地已有下载好但没装成的有效包时复用它、不重下：远端有目标 tag 时只复用同 tag
+     * 的包，断网时才复用高于当前版本的本地包；手动检查直接安装（无权限停就绪态），
+     * 自动检查只提示就绪。已标记安装失败的包不复用，点重试重新下载。
      */
     fun checkUpdate(manual: Boolean) {
         val current = _updateCheckState.value
@@ -99,6 +140,11 @@ class UpdateCheckStateHolder @Inject constructor(
         if (current is UpdateCheckUiState.ReadyToInstall) {
             if (manual) {
                 _updateCheckVisible.value = true
+                if (current.apk.isFile && isApkInstallFailed(current.apk, current.sha256)) {
+                    // 这个包已确认装不上：不再拿它反复装，重新下载同 tag 的包。
+                    startDownload(current.previous)
+                    return
+                }
                 val canInstallNow = ApkInstaller.canInstall(context) ||
                     updateApkInstaller.hasReadySilentInstaller()
                 if (current.apk.isFile && canInstallNow) {
@@ -115,13 +161,21 @@ class UpdateCheckStateHolder @Inject constructor(
             if (manual) _updateCheckVisible.value = true
             return
         }
-        // 自动检查正在后台静默进行时，手动点击只把当前检查的弹窗亮出来
-        if (checkJob?.isActive == true) {
-            if (manual) {
-                _updateCheckVisible.value = true
-                _updateCheckState.value = UpdateCheckUiState.Checking
+        // 已有操作在途（检查/下载/安装互斥）：手动点击只把弹窗亮出来，不并发跑第二路。
+        // 下载/安装的在途状态未必已写进 UI 状态（如刚点下载还在查本地包），以互斥门为准。
+        when (operationGate.active()) {
+            UpdateOperation.CHECK -> {
+                if (manual) {
+                    _updateCheckVisible.value = true
+                    _updateCheckState.value = UpdateCheckUiState.Checking
+                }
+                return
             }
-            return
+            UpdateOperation.DOWNLOAD, UpdateOperation.INSTALL -> {
+                if (manual) _updateCheckVisible.value = true
+                return
+            }
+            null -> Unit
         }
         if (!manual) {
             if (!updateCheckSettingsRepository.autoCheckEnabled) return
@@ -132,73 +186,95 @@ class UpdateCheckStateHolder @Inject constructor(
             if (now - lastAutoCheckAtMs < AUTO_CHECK_MIN_INTERVAL_MS) return
             lastAutoCheckAtMs = now
         }
+        if (!operationGate.tryBegin(UpdateOperation.CHECK)) {
+            if (manual) _updateCheckVisible.value = true
+            return
+        }
         checkJob = viewModelScope.launch {
-            // 更新装好后自动清理旧包：版本不高于当前版本的下载包已无用（系统安装器装完回 App 时在此清掉）。
-            runCatching { storageUsageScanner.cleanInstalledUpdatePackages(currentVersionName()) }
-            // 手动检查显示「检测中」反馈；自动检查全程无感，仅检测到新版本才弹窗
-            if (manual) {
-                _updateCheckVisible.value = true
-                _updateCheckState.value = UpdateCheckUiState.Checking
-            }
-            val result = updateCheckService.checkForUpdate(
-                currentVersion = currentVersionName(),
-                channel = updateCheckSettingsRepository.channel
-            )
-            // 自动检查途中用户手动点了「版本」行（状态被点成 Checking）也按手动处理
-            val effectiveManual = manual || _updateCheckState.value == UpdateCheckUiState.Checking
-            when (result) {
-                is UpdateCheckResult.UpToDate -> {
-                    // 远端明确说当前通道无新版时不拿本地包硬装：本地更高版本可能来自
-                    // 另一个通道（如切回稳定版后留下的 rc 包），装不装由通道决定。
-                    // 包继续保留，切回对应通道或断网时仍可复用，也可在存储空间里删除。
-                    _updateCheckState.value =
-                        if (effectiveManual) UpdateCheckUiState.UpToDate else UpdateCheckUiState.Idle
+            try {
+                // 更新装好后自动清理旧包：版本不高于当前版本的下载包已无用（系统安装器装完回 App 时在此清掉）。
+                runCatching { storageUsageScanner.cleanInstalledUpdatePackages(currentVersionName()) }
+                // 手动检查显示「检测中」反馈；自动检查全程无感，仅检测到新版本才弹窗
+                if (manual) {
+                    _updateCheckVisible.value = true
+                    _updateCheckState.value = UpdateCheckUiState.Checking
                 }
-                is UpdateCheckResult.NewVersion -> {
-                    val target = UpdateCheckUiState.NewVersion(
-                        latestTag = result.info.latestTag,
-                        changelog = result.info.changelog,
-                        notes = result.info.latestNotes,
-                        publishedAt = result.info.latestPublishedAt,
-                        asset = result.info.latestAsset
-                    )
-                    // 本地已有同 tag 或更高版本的有效包（之前下载但没装成）：直接复用不重下。
-                    // 手动检查直接安装（无权限停在就绪态）；自动检查只提示就绪，不自动装。
-                    val reusable = findReusableUpdate(target.latestTag, target.asset)
-                    if (reusable != null) {
-                        presentReady(readyFrom(target, reusable), installNow = effectiveManual)
-                    } else {
-                        _updateCheckVisible.value = true
-                        _updateCheckState.value = target
-                    }
-                }
-                is UpdateCheckResult.Error -> {
-                    // 检查网络失败但本地有高于当前版本的有效包：同样直接复用，
-                    // 手动检查直接装、自动检查只提示就绪；没有才报检查失败。
-                    val reusable = findReusableUpdate(
-                        minVersionTag = currentVersionName(),
-                        asset = null,
-                        requireAboveMin = true
-                    )
-                    if (reusable != null) {
-                        val target = UpdateCheckUiState.NewVersion(
-                            latestTag = reusable.versionTag,
-                            changelog = ""
-                        )
-                        presentReady(readyFrom(target, reusable), installNow = effectiveManual)
-                    } else {
+                val result = updateCheckService.checkForUpdate(
+                    currentVersion = currentVersionName(),
+                    channel = updateCheckSettingsRepository.channel
+                )
+                // 自动检查途中用户手动点了「版本」行（状态被点成 Checking）也按手动处理
+                val effectiveManual = manual || _updateCheckState.value == UpdateCheckUiState.Checking
+                when (result) {
+                    is UpdateCheckResult.UpToDate -> {
+                        // 远端明确说当前通道无新版时不拿本地包硬装：本地更高版本可能来自
+                        // 另一个通道（如切回稳定版后留下的 rc 包），装不装由通道决定。
+                        // 包继续保留，切回对应通道或断网时仍可复用，也可在存储空间里删除。
                         _updateCheckState.value =
-                            if (effectiveManual) UpdateCheckUiState.Error(result.message)
-                            else UpdateCheckUiState.Idle
+                            if (effectiveManual) UpdateCheckUiState.UpToDate else UpdateCheckUiState.Idle
+                    }
+                    is UpdateCheckResult.NewVersion -> {
+                        val target = UpdateCheckUiState.NewVersion(
+                            latestTag = result.info.latestTag,
+                            changelog = result.info.changelog,
+                            notes = result.info.latestNotes,
+                            publishedAt = result.info.latestPublishedAt,
+                            asset = result.info.latestAsset
+                        )
+                        // 本地已有同 tag 的有效包（之前下载但没装成）：直接复用不重下；
+                        // 本地更高版本不越过远端目标 tag 硬装。手动检查直接安装
+                        // （无权限停在就绪态）；自动检查只提示就绪，不自动装。
+                        val reusable = findReusableUpdate(
+                            minVersionTag = target.latestTag,
+                            asset = target.asset,
+                            exactVersionTag = target.latestTag
+                        )
+                        if (reusable != null) {
+                            presentReady(
+                                readyFrom(target, reusable),
+                                installNow = effectiveManual,
+                                fromOperation = UpdateOperation.CHECK
+                            )
+                        } else {
+                            _updateCheckVisible.value = true
+                            _updateCheckState.value = target
+                        }
+                    }
+                    is UpdateCheckResult.Error -> {
+                        // 检查网络失败但本地有高于当前版本的有效包：同样直接复用，
+                        // 手动检查直接装、自动检查只提示就绪；没有才报检查失败。
+                        val reusable = findReusableUpdate(
+                            minVersionTag = currentVersionName(),
+                            asset = null,
+                            requireAboveMin = true,
+                            exactVersionTag = null
+                        )
+                        if (reusable != null) {
+                            val target = UpdateCheckUiState.NewVersion(
+                                latestTag = reusable.versionTag,
+                                changelog = ""
+                            )
+                            presentReady(
+                                readyFrom(target, reusable),
+                                installNow = effectiveManual,
+                                fromOperation = UpdateOperation.CHECK
+                            )
+                        } else {
+                            _updateCheckState.value =
+                                if (effectiveManual) UpdateCheckUiState.Error(result.message)
+                                else UpdateCheckUiState.Idle
+                        }
                     }
                 }
+                // 无论结果如何，都刷新 ~/.hulicode/update-info.json 供 AI 读取
+                updateCheckSettingsRepository.writeUpdateInfo(
+                    currentVersion = currentVersionName(),
+                    channel = updateCheckSettingsRepository.channel,
+                    result = result
+                )
+            } finally {
+                operationGate.end(UpdateOperation.CHECK)
             }
-            // 无论结果如何，都刷新 ~/.hulicode/update-info.json 供 AI 读取
-            updateCheckSettingsRepository.writeUpdateInfo(
-                currentVersion = currentVersionName(),
-                channel = updateCheckSettingsRepository.channel,
-                result = result
-            )
         }
     }
 
@@ -213,15 +289,18 @@ class UpdateCheckStateHolder @Inject constructor(
     /**
      * 下载并安装（更新弹窗主按钮）。
      *
-     * 按当前状态分派：已就绪 → 直接拉起安装器（用户可能刚授完权回来）；检测到新版本或
-     * 下载/安装失败 → 先复用本地同 tag 或更高版本的有效包，没有才下载。下载走「镜像 → 直连」
-     * 两跳，下完先做包名/签名/versionCode 自检，全过才交给系统安装器。
+     * 按当前状态分派：已就绪 → 直接拉起安装器（用户可能刚授完权回来），但已标记
+     * 安装失败的包改为重新下载；检测到新版本或下载/安装失败 → 先复用本地同 tag
+     * 的有效包，没有才下载。下载走「镜像 → 直连」两跳，下完先做包名/签名/兼容/
+     * versionCode 自检，全过才交给系统安装器。
      */
     fun downloadAndInstall() {
         if (!inAppInstallSupported) return
         when (val current = _updateCheckState.value) {
             is UpdateCheckUiState.ReadyToInstall -> {
-                if (current.apk.isFile) {
+                if (current.apk.isFile && isApkInstallFailed(current.apk, current.sha256)) {
+                    startDownload(current.previous)
+                } else if (current.apk.isFile) {
                     startInstall(current)
                 } else {
                     // 就绪的包已被用户在存储空间里删掉（或被系统清缓存）：重新走检查，
@@ -237,71 +316,91 @@ class UpdateCheckStateHolder @Inject constructor(
     }
 
     private fun startDownload(target: UpdateCheckUiState.NewVersion) {
-        if (apkDownloadJob?.isActive == true) return
         _updateCheckVisible.value = true
+        // 检查/安装在途时不并发下载：状态会被两路互相覆盖，等当前操作结束再点。
+        if (!operationGate.tryBegin(UpdateOperation.DOWNLOAD)) return
         apkDownloadJob = viewModelScope.launch {
-            // 先看本地有没有同 tag 或更高版本的有效包（下载过但没装成、或安装失败后重试）：
-            // 有就直接装，不重下。这一步在资产判空之前，断网复用来的目标没有资产信息也能重试。
-            val reusable = findReusableUpdate(target.latestTag, target.asset)
-            if (reusable != null) {
-                presentReady(readyFrom(target, reusable), installNow = true)
-                return@launch
-            }
-            val asset = target.asset
-            if (asset == null) {
-                // Release 没挂 APK 资产（或资产命名不认识），本地也没有可用包：只能引导去浏览器下载
-                _updateCheckState.value = UpdateCheckUiState.DownloadFailed(
-                    previous = target,
-                    message = context.getString(R.string.about_update_verify_not_apk)
+            try {
+                // 先看本地有没有同 tag 的有效包（下载过但没装成）：有就直接装，不重下；
+                // 已标记安装失败的包会被排除，走到下面重新下载。这一步在资产判空之前，
+                // 断网复用来的目标没有资产信息也能重试（其 tag 即本地包版本，仍是同 tag）。
+                val reusable = findReusableUpdate(
+                    minVersionTag = target.latestTag,
+                    asset = target.asset,
+                    exactVersionTag = target.latestTag
                 )
-                return@launch
-            }
-            _updateCheckState.value = UpdateCheckUiState.Downloading(
-                latestTag = target.latestTag,
-                percent = 0,
-                downloaded = 0,
-                total = asset.size
-            )
-            val result = apkDownloader.download(
-                url = asset.url,
-                fileName = "hulicode-${target.latestTag}.apk",
-                expectedSize = asset.size,
-                expectedSha256 = asset.sha256
-            ) { downloaded, total ->
+                if (reusable != null) {
+                    presentReady(
+                        readyFrom(target, reusable),
+                        installNow = true,
+                        fromOperation = UpdateOperation.DOWNLOAD
+                    )
+                    return@launch
+                }
+                val asset = target.asset
+                if (asset == null) {
+                    // Release 没挂 APK 资产（或资产命名不认识），本地也没有可用包：只能引导去浏览器下载
+                    _updateCheckState.value = UpdateCheckUiState.DownloadFailed(
+                        previous = target,
+                        message = context.getString(R.string.about_update_verify_not_apk)
+                    )
+                    return@launch
+                }
                 _updateCheckState.value = UpdateCheckUiState.Downloading(
                     latestTag = target.latestTag,
-                    percent = if (total > 0) ((downloaded * 100) / total).toInt().coerceIn(0, 100) else 0,
-                    downloaded = downloaded,
-                    total = total
+                    percent = 0,
+                    downloaded = 0,
+                    total = asset.size
                 )
-            }
-            when (result) {
-                is ApkDownloadResult.Success -> {
-                    val verify = apkVerifier.verify(result.file, expectedTag = target.latestTag)
-                    if (verify is ApkVerifyResult.Ok) {
-                        // 已授权就直接拉起安装器；未授权则停在「就绪」态，授权后回来再点一次即可。
-                        // 包已落盘保留，没装成之前下次检查会直接复用它。
-                        presentReady(
-                            readyFrom(
-                                target,
-                                ReusableUpdate(result.file, target.latestTag, result.sha256)
-                            ),
-                            installNow = true
-                        )
-                    } else {
+                val result = apkDownloader.download(
+                    url = asset.url,
+                    fileName = "hulicode-${target.latestTag}.apk",
+                    expectedSize = asset.size,
+                    expectedSha256 = asset.sha256
+                ) { downloaded, total ->
+                    _updateCheckState.value = UpdateCheckUiState.Downloading(
+                        latestTag = target.latestTag,
+                        percent = if (total > 0) ((downloaded * 100) / total).toInt().coerceIn(0, 100) else 0,
+                        downloaded = downloaded,
+                        total = total
+                    )
+                }
+                when (result) {
+                    is ApkDownloadResult.Success -> {
+                        val verify = runCatching {
+                            apkVerifier.verify(result.file, expectedTag = target.latestTag)
+                        }.getOrDefault(ApkVerifyResult.NotAnApk)
+                        if (verify is ApkVerifyResult.Ok) {
+                            // 已授权就直接拉起安装器；未授权则停在「就绪」态，授权后回来再点一次即可。
+                            // 包已落盘保留，没装成之前下次检查会直接复用它。
+                            presentReady(
+                                readyFrom(
+                                    target,
+                                    ReusableUpdate(result.file, target.latestTag, result.sha256)
+                                ),
+                                installNow = true,
+                                fromOperation = UpdateOperation.DOWNLOAD
+                            )
+                        } else {
+                            // 自检不过的包标记排除：点重试重新下载，不拿它反复装。
+                            markApkInstallFailed(result.file, result.sha256)
+                            _updateCheckState.value = UpdateCheckUiState.DownloadFailed(
+                                previous = target,
+                                message = verifyFailureMessage(verify),
+                                showMirrorHint = verify !is ApkVerifyResult.NotNewer &&
+                                    verify !is ApkVerifyResult.Incompatible
+                            )
+                        }
+                    }
+                    is ApkDownloadResult.Failure -> {
                         _updateCheckState.value = UpdateCheckUiState.DownloadFailed(
                             previous = target,
-                            message = verifyFailureMessage(verify),
-                            showMirrorHint = verify !is ApkVerifyResult.NotNewer
+                            message = result.message
                         )
                     }
                 }
-                is ApkDownloadResult.Failure -> {
-                    _updateCheckState.value = UpdateCheckUiState.DownloadFailed(
-                        previous = target,
-                        message = result.message
-                    )
-                }
+            } finally {
+                operationGate.end(UpdateOperation.DOWNLOAD)
             }
         }
     }
@@ -309,14 +408,17 @@ class UpdateCheckStateHolder @Inject constructor(
     // 本地可复用的更新包：文件、文件名里的版本、实测 sha256（安装前复检比对用）。
     private data class ReusableUpdate(val file: File, val versionTag: String, val sha256: String)
 
-    // 在本地已下载包里找可直接安装的：版本不低于 minVersionTag（requireAboveMin 时须严格更高），
-    // 从高到低逐个验。有效指包名、签名、包内版本与文件名版本一致、且高于已装版本（ApkVerifier
-    // 全项自检）；与目标 tag 同版时还要对上资产的 size 与 sha256（若有）。任一不过就看下一个
-    // 候选，全不过返回 null 走正常下载。无效包不删，留给用户在存储空间里自行清理。
+    // 在本地已下载包里找可直接安装的：[exactVersionTag] 非空（远端已给出目标 tag）
+    // 时只认同 tag 的包，本地更高版本不越过目标硬装；为空（断网）时认高于
+    // minVersionTag 的包。有效指包名、签名、包内版本与文件名版本一致、minSdk/ABI
+    // 兼容本机、且高于已装版本（ApkVerifier 全项自检），同 tag 时还要对上资产的
+    // size 与 sha256（若有），且未被标记安装失败。任一不过就看下一个候选，
+    // 全不过返回 null 走正常下载。无效包不删，留给用户在存储空间里自行清理。
     private suspend fun findReusableUpdate(
         minVersionTag: String,
         asset: UpdateAsset?,
-        requireAboveMin: Boolean = false
+        requireAboveMin: Boolean = false,
+        exactVersionTag: String? = minVersionTag
     ): ReusableUpdate? {
         if (!inAppInstallSupported) return null
         return withContext(Dispatchers.IO) {
@@ -325,6 +427,11 @@ class UpdateCheckStateHolder @Inject constructor(
                 minVersionTag
             )
             for ((file, versionTag) in candidates) {
+                if (exactVersionTag != null &&
+                    compareVersions(versionTag, exactVersionTag) != 0
+                ) {
+                    continue
+                }
                 if (requireAboveMin && compareVersions(versionTag, minVersionTag) <= 0) continue
                 if (!file.isFile || file.length() <= 0L) continue
                 // 同版且资产给了 size 时先比大小，不符直接跳过，省一次整包哈希
@@ -334,13 +441,15 @@ class UpdateCheckStateHolder @Inject constructor(
                 ) {
                     continue
                 }
-                if (apkVerifier.verify(file, expectedTag = versionTag) !is ApkVerifyResult.Ok) {
-                    continue
-                }
-                val sha256 = runCatching { sha256Of(file) }.getOrNull() ?: continue
+                val verify = runCatching { apkVerifier.verify(file, expectedTag = versionTag) }
+                    .getOrNull()
+                if (verify !is ApkVerifyResult.Ok) continue
+                val sha256 = runCatching { sha256OfFile(file) }.getOrNull() ?: continue
+                // 已标记安装失败的同 sha 包排除复用，允许重新下载。
+                if (isApkInstallFailed(file, sha256)) continue
                 if (!reusableApkMatchesAsset(
                         candidateVersion = versionTag,
-                        targetTag = minVersionTag,
+                        targetTag = exactVersionTag,
                         fileSize = file.length(),
                         fileSha256 = sha256,
                         expectedSize = asset?.size ?: 0L,
@@ -355,9 +464,9 @@ class UpdateCheckStateHolder @Inject constructor(
         }
     }
 
-    // 由目标版本信息与本地包拼就绪态。本地包比目标 tag 更新时 previous 的版本必须换成本地包
-    // 的版本、且去掉资产信息：安装前复检按 previous 的 tag 验包，拿远端 tag 验本地更高版本
-    // 会误判版本不符并删包；资产的 size、sha256 与下载地址也只对远端那一版成立。
+    // 由目标版本信息与本地包拼就绪态。远端目标下本地包与目标同 tag，previous 原样保留；
+    // 断网复用时 target 已按本地包版本构造。版本不一致时 previous 换成本地包版本并去掉
+    // 资产信息：安装前复检按 previous 的 tag 验包，资产信息也只对远端那一版成立。
     private fun readyFrom(
         target: UpdateCheckUiState.NewVersion,
         reusable: ReusableUpdate
@@ -378,32 +487,64 @@ class UpdateCheckStateHolder @Inject constructor(
 
     // 亮出就绪弹窗；installNow 且已授权（或有静默安装器）才直接安装，
     // 无权限停在就绪态等用户授权后点「安装」，自动检查传 installNow=false 只提示。
-    private fun presentReady(ready: UpdateCheckUiState.ReadyToInstall, installNow: Boolean) {
+    // [fromOperation] 为当前检查/下载操作，安装经互斥门原子交接，不与它们并发。
+    private fun presentReady(
+        ready: UpdateCheckUiState.ReadyToInstall,
+        installNow: Boolean,
+        fromOperation: UpdateOperation? = null
+    ) {
         _updateCheckVisible.value = true
         _updateCheckState.value = ready
-        if (installNow && !ready.needPermission) startInstall(ready)
+        if (installNow && !ready.needPermission) startInstall(ready, fromOperation)
     }
 
     /**
      * 安装更新：优先 Root / Shizuku 静默安装，不可用或失败时回退系统安装器。
      * 未授权「安装未知应用」时先引导去设置页，授权后回到 App 再点一次即装（安装包已落盘，不重下）。
      */
-    private fun startInstall(ready: UpdateCheckUiState.ReadyToInstall) {
-        if (installJob?.isActive == true) return
-        installJob = viewModelScope.launch { performInstall(ready) }
+    private fun startInstall(
+        ready: UpdateCheckUiState.ReadyToInstall,
+        fromOperation: UpdateOperation? = null
+    ) {
+        val acquired = if (fromOperation != null) {
+            operationGate.transition(fromOperation, UpdateOperation.INSTALL)
+        } else {
+            operationGate.tryBegin(UpdateOperation.INSTALL)
+        }
+        if (!acquired) {
+            _updateCheckVisible.value = true
+            return
+        }
+        installJob = viewModelScope.launch {
+            try {
+                performInstall(ready)
+            } finally {
+                operationGate.end(UpdateOperation.INSTALL)
+            }
+        }
     }
 
     private suspend fun performInstall(ready: UpdateCheckUiState.ReadyToInstall) {
         _updateCheckVisible.value = true
         // 安装前复检：ready.apk 落在 cacheDir，等待授权期间可能被其它
         // 进程/容器换包。重算 SHA-256 与下载时实测值比对，并重跑包名/
-        // 签名/版本自检，任一不符删包并要求重新下载，绝不装未复检的包。
-        val recheckOk = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            ready.apk.isFile &&
-                (ready.sha256.isBlank() || sha256Of(ready.apk) == ready.sha256) &&
-                apkVerifier.verify(ready.apk, expectedTag = ready.previous.latestTag) is ApkVerifyResult.Ok
-        }
+        // 签名/兼容/版本自检，任一不符（含读文件/sha 计算抛错）都标记排除、
+        // 删包并要求重新下载，绝不装未复检的包，也不能让复检异常打崩流程。
+        val (recheckOk, actualSha256) =
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    if (!ready.apk.isFile) return@runCatching false to ready.sha256
+                    val actual = sha256OfFile(ready.apk)
+                    val ok = (ready.sha256.isBlank() || actual == ready.sha256) &&
+                        apkVerifier.verify(
+                            ready.apk,
+                            expectedTag = ready.previous.latestTag
+                        ) is ApkVerifyResult.Ok
+                    ok to actual
+                }.getOrDefault(false to ready.sha256)
+            }
         if (!recheckOk) {
+            markApkInstallFailed(ready.apk, actualSha256)
             runCatching { ready.apk.delete() }
             _updateCheckState.value = UpdateCheckUiState.DownloadFailed(
                 previous = ready.previous,
@@ -442,26 +583,16 @@ class UpdateCheckStateHolder @Inject constructor(
                 }
             }
             ApkInstaller.Result.NO_HANDLER -> {
-                // 没装成但包本身有效：保留，点重试会直接复用本地包再装、不重下
+                // 安装明确没走通：标记排除这个包，点重试重新下载而不是反复装同一个包。
+                // （静默安装失败在 UpdateApkInstaller 内被吞成 Unavailable、系统安装器
+                // STARTED 后用户取消与安装失败也无法区分，这两类不在可行标记范围内。）
+                markApkInstallFailed(ready.apk, ready.sha256)
                 _updateCheckState.value = UpdateCheckUiState.DownloadFailed(
                     previous = ready.previous,
                     message = context.getString(R.string.about_update_install_failed)
                 )
             }
         }
-    }
-
-    private fun sha256Of(file: java.io.File): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val n = input.read(buffer)
-                if (n < 0) break
-                digest.update(buffer, 0, n)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun verifyFailureMessage(result: ApkVerifyResult): String = when (result) {
@@ -471,6 +602,8 @@ class UpdateCheckStateHolder @Inject constructor(
         is ApkVerifyResult.SignatureMismatch -> context.getString(R.string.about_update_verify_signature)
         is ApkVerifyResult.NotNewer -> context.getString(R.string.about_update_verify_not_newer)
         is ApkVerifyResult.VersionMismatch -> context.getString(R.string.about_update_verify_version_mismatch)
+        // minSdk/ABI 与本机不兼容：与包名不符同属「包与当前应用/本机不匹配」。
+        is ApkVerifyResult.Incompatible -> context.getString(R.string.about_update_verify_package)
     }
 
     /** 关闭更新弹窗：只收起界面，下载中的任务继续跑（状态保留，重开可见）。 */

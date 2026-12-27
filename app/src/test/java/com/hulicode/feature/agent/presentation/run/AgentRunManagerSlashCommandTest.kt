@@ -20,7 +20,9 @@ import com.hulicode.feature.agent.domain.model.GoalStatus
 import com.hulicode.feature.agent.domain.model.CallSummary
 import com.hulicode.feature.agent.domain.permission.PermissionRulesRepository
 import com.hulicode.feature.agent.domain.notification.AgentNotificationCenter
+import com.hulicode.feature.agent.domain.notification.AgentInterjection
 import com.hulicode.feature.agent.domain.notification.InterjectionQueue
+import com.hulicode.feature.agent.presentation.AgentUIState
 import com.hulicode.feature.agent.domain.prompt.SystemPromptProvider
 import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
 import com.hulicode.feature.agent.domain.repository.LlmCallRecordRepository
@@ -65,6 +67,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -114,6 +117,7 @@ class AgentRunManagerSlashCommandTest {
 
     private val foregroundWorkspace = MutableStateFlow<Workspace?>(null)
     private val workspaceRepository = mockk<WorkspaceRepository>()
+    private val interjectionQueue = InterjectionQueue()
     private lateinit var slashCommandRegistry: SlashCommandRegistry
     private lateinit var manager: AgentRunManager
 
@@ -207,7 +211,7 @@ class AgentRunManagerSlashCommandTest {
             generalSettingsRepository = generalSettingsRepository,
             subAgentEventBus = subAgentEventBus,
             agentNotificationCenter = agentNotificationCenter,
-            interjectionQueue = InterjectionQueue(),
+            interjectionQueue = interjectionQueue,
             observationEvents = mockk(relaxed = true),
             runNotifier = mockk(relaxed = true),
             runKeepalive = mockk(relaxed = true),
@@ -775,6 +779,145 @@ class AgentRunManagerSlashCommandTest {
         assertEquals(2, started.get())
         assertEquals(1, maxRunning.get())
         assertFalse(manager.cancellingSessions.value.contains(sessionId))
+    }
+
+    @Test
+    fun stop_discardsPreStopInterjectionAndFlushesPostStopOnly() {
+        val requests = CopyOnWriteArrayList<String>()
+        val firstStarted = CompletableDeferred<Unit>()
+        val cancelling = CompletableDeferred<Unit>()
+        val cancelGate = CompletableDeferred<Unit>()
+        every { agentWorkflow.executeEvents(any(), any(), any()) } answers {
+            val request = invocation.args[0] as String
+            requests.add(request)
+            flow {
+                when (request) {
+                    "first" -> {
+                        firstStarted.complete(Unit)
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            withContext(NonCancellable) {
+                                cancelling.complete(Unit)
+                                cancelGate.await()
+                            }
+                        }
+                    }
+                    // 补发轮次以失败收尾：失败收尾也不能把停止前残留复活。
+                    "post-stop" -> emit(AgentEvent.Failed("boom"))
+                    else -> emit(AgentEvent.Completed)
+                }
+            }
+        }
+        manager.enqueueAgentRequest(request = "first", projectRoot = workspace, targetSessionId = sessionId)
+        waitFor("首轮进入执行") { firstStarted.isCompleted }
+        manager.interjectAgentRequest(request = "pre-stop", targetSessionId = sessionId)
+        assertEquals(1, interjectionQueue.pendingCount(sessionId))
+
+        manager.stopAgentSession(sessionId)
+        // 停止前插话就地丢弃，不等取消收尾。
+        assertEquals(0, interjectionQueue.pendingCount(sessionId))
+        waitFor("首轮进入取消收尾") { cancelling.isCompleted }
+        // 取消真空期新发的插话照常保留，旧轮收尾时补发。
+        manager.interjectAgentRequest(request = "post-stop", targetSessionId = sessionId)
+        assertEquals(1, interjectionQueue.pendingCount(sessionId))
+        cancelGate.complete(Unit)
+
+        waitFor("停止后插话被补发") { "post-stop" in requests }
+        waitFor("补发轮次结束") { !manager.isSessionRunning(sessionId) }
+        Thread.sleep(300)
+        assertEquals(listOf("first", "post-stop"), requests.toList())
+        assertEquals(0, interjectionQueue.pendingCount(sessionId))
+    }
+
+    @Test
+    fun rewind_clearsPendingInterjectionsInsteadOfFlushingThemAfter() {
+        val requests = CopyOnWriteArrayList<String>()
+        val firstStarted = CompletableDeferred<Unit>()
+        every { agentWorkflow.executeEvents(any(), any(), any()) } answers {
+            val request = invocation.args[0] as String
+            requests.add(request)
+            flow {
+                if (request == "first") {
+                    firstStarted.complete(Unit)
+                    awaitCancellation()
+                } else {
+                    emit(AgentEvent.Completed)
+                }
+            }
+        }
+        manager.enqueueAgentRequest(request = "first", projectRoot = workspace, targetSessionId = sessionId)
+        waitFor("首轮进入执行") { firstStarted.isCompleted }
+        manager.interjectAgentRequest(request = "pre-rewind", targetSessionId = sessionId)
+        assertEquals(1, interjectionQueue.pendingCount(sessionId))
+
+        runBlocking { assertTrue(manager.withSessionRewind(sessionId) { }) }
+        Thread.sleep(300)
+        // 回滚前插话已被清掉，回滚收尾没有把它补发成新一轮。
+        assertEquals(listOf("first"), requests.toList())
+        assertEquals(0, interjectionQueue.pendingCount(sessionId))
+
+        manager.enqueueAgentRequest(request = "after-rewind", projectRoot = workspace, targetSessionId = sessionId)
+        waitFor("回滚后新请求执行") { "after-rewind" in requests }
+        assertEquals(listOf("first", "after-rewind"), requests.toList())
+    }
+
+    @Test
+    fun interjectionFlushRejectedBeforeStart_restoresClaimedItemsForLaterFlush() {
+        interjectionQueue.enqueue(
+            sessionId,
+            AgentInterjection(message = "flush-me", dbId = "flush-1")
+        )
+        // 工作区不可用：命令收尾补发 claim 后，启动在解析运行上下文时被拒。
+        coEvery { workspaceRepository.resolveLegacyRunWorkspace(workspace) } returns null
+        manager.enqueueAgentRequest(request = "/goal", projectRoot = workspace, targetSessionId = sessionId)
+        waitFor("启动被拒进入错误态") {
+            manager.agentStates.value[sessionId] is AgentUIState.Error
+        }
+        Thread.sleep(300)
+        // 已 claim 的插话被原序放回，没有被吞，也没有启动任何一轮。
+        assertEquals(1, interjectionQueue.pendingCount(sessionId))
+        coVerify(exactly = 0) { agentWorkflow.executeEvents(any(), any(), any()) }
+
+        // 工作区恢复后，下一次命令收尾补发把放回的插话真正启动。
+        coEvery { workspaceRepository.resolveLegacyRunWorkspace(workspace) } returns Workspace(
+            name = "workspace",
+            path = workspace,
+            id = "workspace-id",
+            backendId = backend.id,
+            instanceId = backend.instanceId
+        )
+        manager.enqueueAgentRequest(request = "/goal", projectRoot = workspace, targetSessionId = sessionId)
+        coVerify(timeout = 2000) { agentWorkflow.executeEvents("flush-me", any(), any()) }
+        waitFor("补发后队列清空") { interjectionQueue.pendingCount(sessionId) == 0 }
+    }
+
+    @Test
+    fun cancelCompaction_discardsInterjectionInsertedDuringCommand() {
+        val compactionStarted = CompletableDeferred<Unit>()
+        coEvery {
+            agentWorkflow.compactSession(
+                any<com.hulicode.feature.agent.domain.model.AgentContext>(),
+                any<suspend (com.hulicode.feature.agent.domain.workflow.AgentEvent) -> Unit>()
+            )
+        } coAnswers {
+            compactionStarted.complete(Unit)
+            awaitCancellation()
+        }
+        manager.enqueueAgentRequest(request = "/compress", projectRoot = workspace, targetSessionId = sessionId)
+        waitFor("压缩命令进入执行") { compactionStarted.isCompleted }
+        manager.interjectAgentRequest(request = "during-command", targetSessionId = sessionId)
+        assertEquals(1, interjectionQueue.pendingCount(sessionId))
+
+        manager.cancelCompaction(sessionId)
+        assertEquals(0, interjectionQueue.pendingCount(sessionId))
+        waitFor("命令占用释放") { sessionId !in manager.runningCommandSessions.value }
+
+        // 下一次命令收尾补发时，取消前残留不能复活成新一轮。
+        manager.enqueueAgentRequest(request = "/goal", projectRoot = workspace, targetSessionId = sessionId)
+        Thread.sleep(500)
+        coVerify(exactly = 0) { agentWorkflow.executeEvents(any(), any(), any()) }
+        assertEquals(0, interjectionQueue.pendingCount(sessionId))
     }
 
     /** 轮询等待条件成立（最多 [timeoutMs]），避免固定 sleep 造成的偶发失败。 */

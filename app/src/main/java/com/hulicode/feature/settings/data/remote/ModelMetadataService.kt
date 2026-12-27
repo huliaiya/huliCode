@@ -325,10 +325,22 @@ class ModelMetadataService @Inject constructor(
             // 原名与已知后缀都匹配不到时，再剥一层短前缀；只接受剥后以已知模型家族开头
             // 且能精确命中的候选，避免把未知模型误认成目录里的其他模型。匹配不到会回退
             // 128k 默认窗口，导致 1M 窗口的模型在约 274k 时就被误判超限并提前压缩。
-            for (name in names) {
-                val candidate = relayPrefixStrippedCandidate(name) ?: continue
+            val relayCandidates = names.mapNotNull { relayPrefixStrippedCandidate(it) }.distinct()
+            for (candidate in relayCandidates) {
                 lookup(catalog.byProvider, preferred, listOf(candidate))?.let { return it }
                 lookup(catalog.lowerByProvider, preferred, listOf(candidate.lowercase()))?.let { return it }
+            }
+            // 前缀剥离后继续后缀剥离：bai-glm-5.3-flash-high、bai-deepseek-…-1214-preview
+            // 这类渠道前缀 + 能力/预览后缀叠加的写法，剥完前缀还要再剥已知后缀才命中。
+            // 精确命中优先于后缀命中，故单独一轮。
+            for (candidate in relayCandidates) {
+                lookup(catalog.byProvider, preferred, strippedCandidates(candidate).drop(1))
+                    ?.let { return it }
+                lookup(
+                    catalog.lowerByProvider,
+                    preferred,
+                    strippedCandidates(candidate.lowercase()).drop(1)
+                )?.let { return it }
             }
             for (name in names) {
                 val lastDash = name.lastIndexOf('-')

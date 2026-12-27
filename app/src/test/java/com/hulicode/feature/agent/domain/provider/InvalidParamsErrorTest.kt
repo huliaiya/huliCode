@@ -42,4 +42,36 @@ class InvalidParamsErrorTest {
                 .isRecoverableInvalidParamsError()
         )
     }
+
+    @Test
+    fun requires400AndEmptyOrMissingParam() {
+        val wrapperBody = { paramField: String ->
+            """{"code":11133,"msg":"Invalid request parameters",""" +
+                """"extError":{"code":"400102","type":"invalid_request_error"$paramField},""" +
+                """"displayMsg":{"en":"The model cannot handle this request. Please retry"}}"""
+        }
+        // param 缺失同样可恢复
+        assertTrue(httpErrorWithBody(400, wrapperBody("")).isRecoverableInvalidParamsError())
+        assertTrue(
+            httpErrorWithBody(400, wrapperBody(""","param":null"""))
+                .isRecoverableInvalidParamsError()
+        )
+        // param 指出具体参数：确定性参数错，哪怕带包装码/请重试也不降参
+        assertFalse(
+            httpErrorWithBody(400, wrapperBody(""","param":"temperature"""))
+                .isRecoverableInvalidParamsError()
+        )
+        // 状态码不是 400：同样的包装文案也不算
+        assertFalse(
+            httpErrorWithBody(500, wrapperBody(",\"param\":\"\""))
+                .isRecoverableInvalidParamsError()
+        )
+        assertFalse(httpErrorWithBody(401, wrapperBody("")).isRecoverableInvalidParamsError())
+        // 无状态码锚点的裸文案不算
+        assertFalse(
+            IllegalStateException(
+                "Invalid request parameters, server_error, please retry"
+            ).isRecoverableInvalidParamsError()
+        )
+    }
 }

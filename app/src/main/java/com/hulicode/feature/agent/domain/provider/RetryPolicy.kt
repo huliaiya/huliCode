@@ -298,7 +298,6 @@ private val TRANSIENT_MESSAGES = listOf(
     "stream aborted",
     "stream interrupted",
     "request aborted",
-    "abort",
     "load failed",
     "network connection was lost",
     "network request failed",
@@ -390,26 +389,8 @@ internal fun String?.streamStatusCode(): Int? =
 // 「能切 Key 的流内错误」必然先触发切 Key 回调，而不是被判可重试后同 Key 反复重试。
 // 服务端瞬时别名 overloaded_error / api_error（Anthropic 529/500）、unavailable /
 // deadline_exceeded（Gemini 503/504）不在此列：同 Key 退避重试即可，换 Key 无益。
-private val NON_RETRYABLE_STREAM_CODES = setOf(
-    "cyber_policy",
-    "invalid_request_error",
-    "invalid_request",
-    "invalidparameter",
-    "invalid_parameter",
-    "invalid_argument",
-    "bad_request",
-    "badrequest",
-    "context_window_exceeded",
-    "context_length_exceeded",
-    "input_length_error",
-    "invalid_image_request",
-    // Anthropic not_found_error（404）/ OpenAI model_not_found：模型不存在，换 Key 也无益
-    "not_found_error",
-    "not_found",
-    "model_not_found",
-    "request_too_large",
-    "response_too_large"
-) + KEY_FAILURE_STREAM_CODES
+private val NON_RETRYABLE_STREAM_CODES =
+    NON_KEY_DETERMINISTIC_STREAM_CODES + KEY_FAILURE_STREAM_CODES
 
 /**
  * 对话请求重试判定：会话被拦截、请求取消或触发本地体积保护时停止重试。
@@ -447,9 +428,11 @@ private val NON_RETRYABLE_LOCAL_SIZE_CODES = setOf(
  * 文案里偶然出现断流词、cause 却是 401 时，仍应先走切 Key 而非同 Key 重试。
  */
 fun isRetriableNetworkError(t: Throwable): Boolean {
-    // 第一遍沿 cause 链：确定性拒绝直接否决，结构化错误直接定性。
+    // 第一遍沿 cause 链全扫描：确定性拒绝直接否决（哪怕外层是 503/server_error
+    // 这类瞬时包装），结构化瞬时错误先记下、扫完整条链确认无否决才定性。
     // 本地策略确定性拒绝（公网明文、跨源重定向）与证书校验失败原样重试
     // 必然同样失败，不进重试循环；取消与非流式本地超时（可能已计费）同理。
+    var structuredRetriable = false
     var cause: Throwable? = t
     var depth = 0
     while (cause != null && depth < MAX_CAUSE_DEPTH) {
@@ -465,19 +448,37 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
             if (isContextOverflowError(cause)) return false
             // 数字码按 HTTP 状态码同等判定（与下方 HttpException 分支一致）：408/5xx 可重试，
             // 其余 4xx（含 401/403/404/429）不可重试、先走多 Key 切换。
-            cause.code.streamStatusCode()?.let { status -> return status == 408 || status >= 500 }
-            val code = cause.code.normalizedStreamCode()
-            return code == null || code !in NON_RETRYABLE_STREAM_CODES
+            val status = cause.code.streamStatusCode()
+            if (status != null) {
+                if (status == 408 || status >= 500) structuredRetriable = true else return false
+            } else {
+                val code = cause.code.normalizedStreamCode()
+                if (code != null && code in NON_RETRYABLE_STREAM_CODES) return false
+                structuredRetriable = true
+            }
         }
         // HTTP 状态码感知：408/5xx 视为瞬时故障可重试；429 与余额类 403 归多 Key 切换；
         // 1xx 或非 2xx-5xx 的非标准状态码（如代理网关返回 120）也按链路异常重试。
         if (cause is HttpException) {
             val code = cause.code()
-            return code == 408 || code >= 500 || isNonStandardHttpStatus(code)
+            if (code == 408 || code >= 500 || isNonStandardHttpStatus(code)) {
+                structuredRetriable = true
+            } else {
+                return false
+            }
+        }
+        if (cause is EnrichedHttpException) {
+            val code = cause.statusCode
+            if (code == 408 || code >= 500 || isNonStandardHttpStatus(code)) {
+                structuredRetriable = true
+            } else {
+                return false
+            }
         }
         cause = cause.cause
         depth++
     }
+    if (structuredRetriable) return true
 
     // 第二遍沿 cause 链：原生网络异常类型或瞬时断流文案命中即视为可重试。
     cause = t
@@ -507,13 +508,48 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
  * 全部 Key 余额不足或单 Key 时应按用户重试次数退避重试，不在此快速失败。
  */
 fun isDeterministicClientError(t: Throwable): Boolean {
-    if (t.isBalanceOrQuotaError()) return false
+    // 先扫硬否决：本地策略/证书、鉴权与参数类流内码、402/403/400 之外的 4xx。
+    // cause 链里只要有这类确定性错误，哪怕外层是余额包装也快速失败。
     var current: Throwable? = t
     var depth = 0
+    while (current != null && depth < MAX_CAUSE_DEPTH) {
+        val hardVeto = when (current) {
+            is LocalPolicyException -> true
+            is java.security.cert.CertificateException -> true
+            is StreamApiException -> {
+                val code = current.code.normalizedStreamCode()
+                val status = current.code.streamStatusCode()
+                code in AUTH_PERMISSION_STREAM_CODES ||
+                    code in NON_KEY_DETERMINISTIC_STREAM_CODES ||
+                    (status != null && status in 400..499 && status != 408 &&
+                        status != 429 && status != 402 && status != 403 && status != 400)
+            }
+            is EnrichedHttpException -> current.statusCode in 400..499 &&
+                current.statusCode != 408 && current.statusCode != 429 &&
+                current.statusCode != 402 && current.statusCode != 403 &&
+                current.statusCode != 400
+            is HttpException -> current.code() in 400..499 &&
+                current.code() != 408 && current.code() != 429 &&
+                current.code() != 402 && current.code() != 403 &&
+                current.code() != 400
+            else -> false
+        }
+        if (hardVeto) return true
+        current = current.cause
+        depth++
+    }
+    // 余额/额度类例外：判定本身已做确定性否决，能走到这里的余额错误按退避重试。
+    if (t.isBalanceOrQuotaError()) return false
+    current = t
+    depth = 0
     while (current != null && depth < MAX_CAUSE_DEPTH) {
         when (current) {
             is LocalPolicyException -> return true
             is java.security.cert.CertificateException -> return true
+            is EnrichedHttpException -> {
+                val code = current.statusCode
+                if (code in 400..499 && code != 408 && code != 429) return true
+            }
             is HttpException -> {
                 val code = current.code()
                 if (code in 400..499 && code != 408 && code != 429) return true
@@ -565,10 +601,37 @@ private const val MAX_CAUSE_DEPTH = 5
  * Key（单 Key）且尚未吐字时，退避重试才是正确处理——429 是瞬时限流，常带 Retry-After。
  */
 fun isRateLimitError(t: Throwable): Boolean {
+    // cause 链里有确定性错误（鉴权/参数/不存在等）时优先否决限流软分类：
+    // 外层 rate limit 文案不能把 401/400 带成退避重试。
     var current: Throwable? = t
     var depth = 0
     while (current != null && depth < MAX_CAUSE_DEPTH) {
+        val veto = when (current) {
+            is StreamApiException -> {
+                val code = current.code.normalizedStreamCode()
+                val status = current.code.streamStatusCode()
+                code in AUTH_PERMISSION_STREAM_CODES ||
+                    code in NON_KEY_DETERMINISTIC_STREAM_CODES ||
+                    (status != null && status in 400..499 && status != 408 &&
+                        status != 429 && status != 402 && status != 403)
+            }
+            is EnrichedHttpException -> current.statusCode in 400..499 &&
+                current.statusCode != 408 && current.statusCode != 429 &&
+                current.statusCode != 402 && current.statusCode != 403
+            is HttpException -> current.code() in 400..499 &&
+                current.code() != 408 && current.code() != 429 &&
+                current.code() != 402 && current.code() != 403
+            else -> false
+        }
+        if (veto) return false
+        current = current.cause
+        depth++
+    }
+    current = t
+    depth = 0
+    while (current != null && depth < MAX_CAUSE_DEPTH) {
         when (current) {
+            is EnrichedHttpException -> if (current.statusCode == 429) return true
             is HttpException -> if (current.code() == 429) return true
             is StreamApiException -> if (current.code.normalizedStreamCode() in RATE_LIMIT_STREAM_CODES ||
                 current.code.streamStatusCode() == 429
@@ -704,7 +767,6 @@ private val RESET_MESSAGES = listOf(
     "stream aborted",
     "stream interrupted",
     "request aborted",
-    "abort",
     "eof"
 )
 

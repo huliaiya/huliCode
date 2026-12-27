@@ -7,7 +7,12 @@ import com.hulicode.core.net.LocalPolicyException
 import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
@@ -248,6 +253,14 @@ class HuliGatewayClient(
     var lastSuccessfulBaseUrl: String? = null
         private set
 
+    /**
+     * GitHub 设备码请求下一次先试的线路下标：成功记住该线路，失败推进
+     * 到下一条。轮询单次只发一个请求（见 [pollGitHubDeviceToken]），
+     * 靠外层轮询间隔 + 这里推进线路实现换线，而不是一次轮询内连发。
+     */
+    @Volatile
+    private var githubRouteIndex: Int = 0
+
     /** 用 GitHub access token 换公益站账号令牌。 */
     suspend fun githubLogin(githubToken: String): HuliGatewaySession {
         val body = JsonObject().apply { addProperty("github_token", githubToken) }
@@ -343,8 +356,11 @@ class HuliGatewayClient(
             throw HuliGatewayException("invalid_keep_account")
         }
         val body = buildBindConfirmBody(bindId, keepAccountId)
-        return parseBindResult(postJson("auth/bind/confirm", body, currentToken))
-            .also { invalidateMeCache(currentToken, it.token) }
+        // 非幂等：合并成功但响应丢失时无差别重试只会撞 409 且丢新令牌，
+        // 只重试确定未发出（DNS/连接/握手失败）的错误，见 postJson。
+        return parseBindResult(
+            postJson("auth/bind/confirm", body, currentToken, retryOnlyIfNotSent = true)
+        ).also { invalidateMeCache(currentToken, it.token) }
     }
 
     /** 取消待确认绑定：未确认不合并，取消后该单不可再确认。 */
@@ -364,8 +380,9 @@ class HuliGatewayClient(
     /** 发送邮箱验证码；网关未配置邮件服务时抛带服务端 message 的 [HuliGatewayException]。 */
     suspend fun requestEmailCode(email: String) {
         val body = JsonObject().apply { addProperty("email", email.trim()) }
-        // 发码请求响应丢失后自动重试会撞上 60 秒冷却：说明验证码其实已发出，
-        // 按发送成功处理让用户直接填码，而不是报频繁/网络失败。
+        // 发码请求响应丢失后自动重试会撞上 60 秒冷却（email_code_cooldown）：
+        // 说明验证码其实已发出，按发送成功处理让用户直接填码。全局/IP/
+        // 小时限流是 email_rate_limited，本次并未发码，必须如实报错。
         val text = try {
             postJson("auth/email/request", body)
         } catch (e: HuliGatewayException) {
@@ -388,7 +405,11 @@ class HuliGatewayClient(
             addProperty("email", email.trim())
             addProperty("code", code.trim())
         }
-        return parseSession(postJson("auth/email/verify", body))
+        // 非幂等：验证码一次性消费，成功但响应丢失时重试同一码只会报
+        // 验证码无效/尝试过多，只重试确定未发出的错误，见 postJson。
+        return parseSession(
+            postJson("auth/email/verify", body, retryOnlyIfNotSent = true)
+        )
     }
 
     /**
@@ -441,10 +462,18 @@ class HuliGatewayClient(
             .header("User-Agent", "hulicode-android")
             .post(form)
             .build()
-        executeText(req, retryTransient = true).let { parseGitHubDeviceCode(it) }
+        // 申请设备码可有限重试换线路（每条线路至多一次）。
+        executeText(req, maxAttempts = GITHUB_DEVICE_CODE_MAX_ATTEMPTS)
+            .let { parseGitHubDeviceCode(it) }
     }
 
-    /** 轮询 GitHub 设备码授权状态；成功时返回 GitHub access token。 */
+    /**
+     * 轮询 GitHub 设备码授权状态；成功时返回 GitHub access token。
+     * 单次只发一个请求：重试节奏由调用方外层轮询按 interval 控制，
+     * 一次轮询内连发会撞 GitHub slow_down/限流，成功响应丢失时重发
+     * 还可能重复兑换。网络失败抛异常，调用方等下一轮再 poll，
+     * 下一轮自动换一条线路（见 githubRouteIndex）。
+     */
     suspend fun pollGitHubDeviceToken(deviceCode: String): HuliGitHubPollResult =
         withContext(Dispatchers.IO) {
             val form = FormBody.Builder()
@@ -458,17 +487,20 @@ class HuliGatewayClient(
             .header("User-Agent", "hulicode-android")
                 .post(form)
                 .build()
-            parseGitHubPollResult(executeText(req, retryTransient = true))
+            parseGitHubPollResult(
+                executeText(req, maxAttempts = GITHUB_POLL_MAX_ATTEMPTS)
+            )
         }
 
     private suspend fun postJson(
         path: String,
         body: JsonObject,
         token: String? = null,
-        idempotent: Boolean = false
+        idempotent: Boolean = false,
+        retryOnlyIfNotSent: Boolean = false
     ): String =
         withContext(Dispatchers.IO) {
-            executeGateway(idempotent) { base ->
+            executeGateway(idempotent, retryOnlyIfNotSent) { base ->
                 Request.Builder()
                     .url("$base/$path")
                     .header("Accept", "application/json")
@@ -481,7 +513,7 @@ class HuliGatewayClient(
 
     private suspend fun getJson(path: String, token: String): String =
         withContext(Dispatchers.IO) {
-            executeGateway(idempotent = true) { base ->
+            executeGateway(idempotent = true, retryOnlyIfNotSent = false) { base ->
                 Request.Builder()
                     .url("$base/$path")
                     .header("Accept", "application/json")
@@ -496,8 +528,19 @@ class HuliGatewayClient(
      * 故自有域名与 workers.dev 两入口轮换；每入口依次试配置代理、配置代理
      * 仅 IPv4（移动 IPv6 路由坏时常见重置）、直连仅 IPv4、直连。
      * 业务错误（4xx/邮件失败等）不换线，只有瞬时网络错误与 502/503/504 换线重试。
+     *
+     * [retryOnlyIfNotSent] 用于非幂等请求（confirmBind / verifyEmail）：
+     * 只在确定请求未发出时才换入口/线路重试（DNS、连接、TLS 握手失败，
+     * 见 [isDefinitelyNotSentError]）；已收到 HTTP 响应（含 502/503/504）、
+     * 连接重置/读超时等「可能已处理」的情况一律不重试，避免合并已完成
+     * 却报 409、验证码已消费却报无效。协程取消会 cancel 在途 OkHttp
+     * call，重试等待走可取消的 delay，不再 Thread.sleep 硬等。
      */
-    private fun executeGateway(idempotent: Boolean, build: (String) -> Request): String {
+    private suspend fun executeGateway(
+        idempotent: Boolean,
+        retryOnlyIfNotSent: Boolean,
+        build: (String) -> Request
+    ): String {
         val bases = gatewayBaseUrls(gatewayUrl)
         val routes = listOf(
             Route.CONFIGURED, Route.CONFIGURED_IPV4, Route.DIRECT_IPV4, Route.DIRECT
@@ -506,11 +549,12 @@ class HuliGatewayClient(
         var attempt = 0
         var lastError: Exception? = null
         while (attempt < maxAttempts) {
+            currentCoroutineContext().ensureActive()
             val base = bases[attempt % bases.size]
             val route = routes[(attempt / bases.size) % routes.size]
             attempt++
             try {
-                return clientFor(route).newCall(build(base)).execute().use { resp ->
+                return executeCancellable(clientFor(route).newCall(build(base))) { resp ->
                     val text = readBounded(resp)
                     if (!resp.isSuccessful) throw parseGatewayError(text, resp.code)
                     parseGatewayErrorOrNull(text, resp.code)?.let { throw it }
@@ -519,17 +563,53 @@ class HuliGatewayClient(
                 }
             } catch (e: HuliGatewayException) {
                 lastError = e
-                if (!isRetryableGatewayStatus(e) || attempt >= maxAttempts) throw e
-                Thread.sleep(retryDelayMs(attempt))
+                // 非幂等严格模式：服务端/CDN 已响应，请求可能已处理，不重试。
+                if (retryOnlyIfNotSent || !isRetryableGatewayStatus(e) ||
+                    attempt >= maxAttempts
+                ) throw e
+                delay(retryDelayMs(attempt))
             } catch (e: java.io.IOException) {
                 lastError = e
-                if (!isTransientNetworkError(e) || attempt >= maxAttempts) throw networkError(e)
+                val retryable = if (retryOnlyIfNotSent) {
+                    isDefinitelyNotSentError(e)
+                } else {
+                    isTransientNetworkError(e)
+                }
+                if (!retryable || attempt >= maxAttempts) throw networkError(e)
                 runCatching { clientFor(route).connectionPool.evictAll() }
-                Thread.sleep(retryDelayMs(attempt))
+                delay(retryDelayMs(attempt))
             }
         }
         throw (lastError as? HuliGatewayException)
             ?: networkError(lastError as? java.io.IOException ?: java.io.IOException("gateway_network_error"))
+    }
+
+    /**
+     * 执行 OkHttp call 并消费响应，协程取消时 cancel 在途 call
+     * （含读响应体阶段），把 cancel 引起的 IOException 还原为
+     * [CancellationException]，不误报网络错误、也不触发重试。
+     */
+    private suspend fun <T> executeCancellable(
+        call: okhttp3.Call,
+        block: (okhttp3.Response) -> T
+    ): T {
+        val job = currentCoroutineContext()[Job]
+        val handle = job?.invokeOnCancellation { call.cancel() }
+        try {
+            val result = call.execute().use(block)
+            currentCoroutineContext().ensureActive()
+            return result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (job?.isCancelled == true) {
+                throw CancellationException("gateway request cancelled")
+                    .apply { initCause(e) }
+            }
+            throw e
+        } finally {
+            handle?.dispose()
+        }
     }
 
     private fun readBounded(resp: okhttp3.Response): String {
@@ -539,32 +619,45 @@ class HuliGatewayClient(
         return String(bytes, Charsets.UTF_8)
     }
 
-    /** GitHub 设备码请求同样多线路兜底（github.com 直连常被重置）。 */
-    private fun executeText(req: Request, retryTransient: Boolean = false): String {
+    /**
+     * GitHub 设备码请求多线路兜底（github.com 直连常被重置）。
+     * [maxAttempts] 由调用方定：申请设备码有限重试换线路，轮询为 1
+     * （单次只发一个请求，节奏归外层轮询）。成功记住线路、失败推进
+     * 到下一条，单次轮询失败后下一轮自动换线。
+     */
+    private suspend fun executeText(req: Request, maxAttempts: Int): String {
         val routes = listOf(
             Route.CONFIGURED, Route.CONFIGURED_IPV4, Route.DIRECT_IPV4, Route.DIRECT
         )
         var attempt = 0
-        while (true) {
-            val route = routes[attempt % routes.size]
+        while (attempt < maxAttempts) {
+            currentCoroutineContext().ensureActive()
+            val routeIndex = githubRouteIndex % routes.size
+            val route = routes[routeIndex]
             attempt++
             try {
-                return clientFor(route).newCall(req).execute().use { resp ->
-                    val text = readBounded(resp)
-                    // GitHub 5xx/429/限流 403 常返回 HTML：当瞬时错误换线路重试，
-                    // 不能把 HTML 喂给 JSON 解析后直接判登录失败。
-                    if (isRetryableGitHubHttpStatus(resp.code, text)) {
+                val text = executeCancellable(clientFor(route).newCall(req)) { resp ->
+                    val body = readBounded(resp)
+                    // GitHub 5xx/429/限流 403 常返回 HTML：当瞬时错误处理，
+                    // 不能把 HTML 喂给 JSON 解析后直接判登录失败。申请时
+                    // 换线路重试；轮询时抛给外层等下一轮（不连发）。
+                    if (isRetryableGitHubHttpStatus(resp.code, body)) {
                         throw java.io.IOException("github_http_${resp.code} connection reset")
                     }
-                    text
+                    body
                 }
+                githubRouteIndex = routeIndex
+                return text
             } catch (e: java.io.IOException) {
-                if (!retryTransient || !isTransientNetworkError(e)) throw networkError(e)
-                if (attempt >= MAX_LOGIN_ATTEMPTS) throw networkError(e)
+                githubRouteIndex = (routeIndex + 1) % routes.size
+                if (!isTransientNetworkError(e) || attempt >= maxAttempts) {
+                    throw networkError(e)
+                }
                 runCatching { clientFor(route).connectionPool.evictAll() }
-                Thread.sleep(retryDelayMs(attempt))
+                delay(retryDelayMs(attempt))
             }
         }
+        throw networkError(java.io.IOException("gateway_network_error"))
     }
 
     private fun networkError(cause: java.io.IOException): HuliGatewayException =
@@ -591,6 +684,12 @@ class HuliGatewayClient(
         const val NETWORK_ERROR_CODE = "gateway_network_error"
         private const val MAX_NETWORK_ATTEMPTS = 8
         private const val MAX_LOGIN_ATTEMPTS = 8
+
+        /** GitHub 轮询单次只发一个请求，重试节奏归外层轮询 interval。 */
+        internal const val GITHUB_POLL_MAX_ATTEMPTS = 1
+
+        /** 申请 GitHub 设备码有限重试：四条线路各至多试一次。 */
+        internal const val GITHUB_DEVICE_CODE_MAX_ATTEMPTS = 4
         private val NETWORK_RETRY_DELAYS_MS = longArrayOf(400L, 1_000L, 2_000L, 3_500L)
 
         internal fun retryDelayMs(failedAttempt: Int): Long =
@@ -600,9 +699,38 @@ class HuliGatewayClient(
         internal fun isRetryableGatewayStatus(e: HuliGatewayException): Boolean =
             e.httpStatus in setOf(502, 503, 504) && e.code != "mail_send_failed"
 
-        /** 发码冷却：验证码已在 60 秒内发出，按发送成功处理。 */
+        /**
+         * 发码冷却：同邮箱 60 秒内刚发过码，按发送成功处理。
+         * 只认服务端专属 code email_code_cooldown；全局/IP/小时限流是
+         * email_rate_limited，本次并未发码，认它会误报已发送。
+         */
         internal fun isEmailCodeCooldown(e: HuliGatewayException): Boolean =
-            e.code == "email_rate_limited"
+            e.code == "email_code_cooldown"
+
+        /**
+         * 确定请求未发出的网络错误：DNS 解析失败、连接被拒/无路由、
+         * 连接超时、TLS 握手失败——都发生在 HTTP 请求写出之前，换入口/
+         * 线路重试不会重复执行非幂等操作。连接重置、流中断、读超时、
+         * EOF 等「可能已发出并被处理」一律不算；本地策略与证书错误
+         * 换线也无用，同样不重试。
+         */
+        internal fun isDefinitelyNotSentError(e: java.io.IOException): Boolean {
+            if (e is LocalPolicyException) return false
+            var current: Throwable? = e
+            while (current != null) {
+                if (current is java.security.cert.CertificateException) return false
+                if (current is java.net.UnknownHostException ||
+                    current is java.net.ConnectException ||
+                    current is java.net.NoRouteToHostException ||
+                    current is javax.net.ssl.SSLHandshakeException
+                ) return true
+                if (current is java.net.SocketTimeoutException &&
+                    current.message?.lowercase()?.contains("connect") == true
+                ) return true
+                current = current.cause
+            }
+            return false
+        }
 
         /** 瞬时网络错误判定：连接重置/超时/DNS/流中断可重试，本地策略与证书错误不可。 */
         internal fun isTransientNetworkError(e: java.io.IOException): Boolean {
@@ -1115,8 +1243,14 @@ fun findHuliGatewayProvider(
     providers.firstOrNull {
         it.id.trim().equals(HULI_GATEWAY_PROVIDER_ID, ignoreCase = true)
     }?.let { return it }
-    val targets = listOf(gatewayUrl, HULI_GATEWAY_FALLBACK_URL, legacyPublicBaseUrl)
-        .mapNotNull { HuliGatewayClient.gatewayHost(it) }
+    // 自有域名与 workers.dev 同为网关入口：落库地址是自有域名时也要
+    // 认出来，否则会误判未登录/新建重复供应商。
+    val targets = listOf(
+        gatewayUrl,
+        HULI_GATEWAY_FALLBACK_URL,
+        HULI_GATEWAY_CUSTOM_URL,
+        legacyPublicBaseUrl
+    ).mapNotNull { HuliGatewayClient.gatewayHost(it) }
         .toSet()
     if (targets.isEmpty()) return null
     return providers.firstOrNull {

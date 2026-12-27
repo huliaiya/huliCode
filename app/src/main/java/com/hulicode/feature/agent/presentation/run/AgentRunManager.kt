@@ -522,9 +522,11 @@ class AgentRunManager @Inject constructor(
      * 由本轮输入携带，避免同一条消息在上下文出现两遍。
      * 返回是否实际启动了运行；忙时不认领，交给占用方收尾时再补发。
      */
-    private fun flushPendingInterjections(sessionId: String, onlyAfterMs: Long? = null): Boolean {
+    private fun flushPendingInterjections(sessionId: String): Boolean {
         if (isSessionBusy(sessionId)) return false
-        val items = interjectionQueue.claim(sessionId, onlyAfterMs)
+        // claim 只认领丢弃水位之后的插话：停止前残留已被水位过滤，
+        // 命令/回滚/失败等任何收尾路径补发都不会把它复活。
+        val items = interjectionQueue.claim(sessionId)
         if (items.isEmpty()) return false
         FileLogger.d(TAG, "flushPendingInterjections: sid=$sessionId items=${items.size}")
         val job = executeAgentRequestStream(
@@ -535,7 +537,11 @@ class AgentRunManager @Inject constructor(
             targetSessionId = sessionId,
             persistUserMessage = false,
             isInterjectionFlush = true,
-            excludeHistoryMessageIds = items.map { it.dbId }.filter { it.isNotBlank() }.toSet()
+            excludeHistoryMessageIds = items.map { it.dbId }.filter { it.isNotBlank() }.toSet(),
+            // claim 后启动被拒（运行上下文不可用/启动前取消）时原序放回，
+            // 否则这批插话已从队列移除、又没进任何一轮，等于被吞。
+            // 停止/回滚后水位已越过这批 seq，restore 会自行过滤，不复活。
+            onRejectedBeforeStart = { interjectionQueue.restore(sessionId, items) }
         )
         if (job == null) {
             interjectionQueue.restore(sessionId, items)
@@ -578,6 +584,7 @@ class AgentRunManager @Inject constructor(
         stream.setCommandRunning(sessionId, true)
         commandJobs[sessionId] = job
         trackLocalJob(sessionId, job)
+        stoppedAtMs.remove(sessionId)
         // 命令/压缩同样保活：登记时同步 acquire，job 结束配对 release。
         runKeepalive.acquire()
         job.invokeOnCompletion { runKeepalive.release() }
@@ -608,6 +615,10 @@ class AgentRunManager @Inject constructor(
             if (sessionId in rewindingSessions.value) return false
             rewindingSessions.update { it + sessionId }
             requestQueue.clear(sessionId)
+            // 回滚清插话队列并推进水位：回滚前插入的、以及已被 claim 的补发轮次
+            // 被取消后 restore 回来的，都不能在回滚收尾被补发复活；
+            // 回滚期间新插入的 seq 在水位之后，收尾照常补发。
+            interjectionQueue.clear(sessionId)
             localJobs[sessionId].orEmpty().toList()
         }
         try {
@@ -713,6 +724,9 @@ class AgentRunManager @Inject constructor(
     fun cancelCompaction(sessionId: String) {
         val command = commandJobs[sessionId]
         if (command != null && command.isActive) {
+            // 与点停止一致：命令占用期间插入的插话随取消丢弃，
+            // 不留到下一次命令/运行收尾被补发复活。
+            interjectionQueue.discardUpToNow(sessionId)
             command.cancel()
             return
         }
@@ -845,7 +859,6 @@ class AgentRunManager @Inject constructor(
         if (sessionId in rewindingSessions.value) return
         val job = sessionJobs[sessionId] ?: return
         if (!job.isActive) return
-        stoppedAtMs[sessionId] = System.currentTimeMillis()
         val isExternal = sessionId in externalSessionIds
         if (!isExternal && subAgentEventBus.release(sessionId)) {
             scope.launch {
@@ -911,6 +924,10 @@ class AgentRunManager @Inject constructor(
                 return
             }
             if (settlement != null) trackLocalJob(sessionId, settlement)
+            stoppedAtMs[sessionId] = System.currentTimeMillis()
+            // 停止前插入的插话就地丢弃并推进水位：取消收尾只补发停止后新发的，
+            // 残留也不会被之后的命令/失败收尾或下一轮 peek 复活。
+            interjectionQueue.discardUpToNow(sessionId)
             // 先登记「取消中」再取消 job：job 结束回调里会把它清掉，顺序反了会漏掉这段真空期。
             _cancellingSessions.update { it + sessionId }
             job.cancel()
@@ -1156,7 +1173,8 @@ class AgentRunManager @Inject constructor(
         notificationSeqs: List<Long> = emptyList(),
         loopGuard: LoopGuardRunOptions = LoopGuardRunOptions.DEFAULT,
         isInterjectionFlush: Boolean = false,
-        excludeHistoryMessageIds: Set<String> = emptySet()
+        excludeHistoryMessageIds: Set<String> = emptySet(),
+        onRejectedBeforeStart: (() -> Unit)? = null
     ): Job? {
         val sessionId = targetSessionId ?: return null
         // 会话忙时保持原有「入队」语义，等占用方结束后再解析固定的工作区上下文。
@@ -1187,8 +1205,22 @@ class AgentRunManager @Inject constructor(
         val runToken = Any()
         val job = scope.launch(start = CoroutineStart.LAZY) {
         val ownerJob = coroutineContext[Job]
-        val runContext = runContextResolver.resolve(sessionId)
+        var rejectedNotified = false
+        fun notifyRejectedBeforeStart() {
+            if (rejectedNotified) return
+            rejectedNotified = true
+            onRejectedBeforeStart?.invoke()
+        }
+        val runContext = try {
+            runContextResolver.resolve(sessionId)
+        } catch (e: CancellationException) {
+            // 启动前被取消（还没进轮次 try/finally）：先通知调用方回收
+            // 已 claim 的插话再抛；停止/回滚场景 restore 会被水位过滤。
+            notifyRejectedBeforeStart()
+            throw e
+        }
         if (runContext == null) {
+            notifyRejectedBeforeStart()
             rejectRun(sessionId)
             notifyParentSubAgent(
                 sessionId,
@@ -1361,10 +1393,12 @@ class AgentRunManager @Inject constructor(
             }
             if (canContinue) {
                 // 插话兜底：本轮没有下一次模型请求可注入时（最终回复后入队、
-                // 报错结束、迭代上限等）补发一轮；用户点停止的只补发停止后新发的，
-                // 停止前插入的不复活已停运行。补发成功则目标续跑/队列交给补发轮收尾。
-                val interjectionFlushed = if (runStatus == "cancelled") {
-                    flushPendingInterjections(sessionId, onlyAfterMs = stoppedAtMs[sessionId] ?: Long.MAX_VALUE)
+                // 报错结束、迭代上限等）补发一轮。停止前插入的已在点停止时被
+                // 丢弃水位过滤，这里只会补发停止后新发的；非用户停止的取消
+                // （stoppedAtMs 已在新轮登记时清除）不补发，避免复活被取消的运行。
+                // 补发成功则目标续跑/队列交给补发轮收尾。
+                val interjectionFlushed = if (runStatus == "cancelled" && stoppedAtMs[sessionId] == null) {
+                    false
                 } else {
                     flushPendingInterjections(sessionId)
                 }
@@ -1398,6 +1432,9 @@ class AgentRunManager @Inject constructor(
             }
             sessionJobs[sessionId] = job
             trackLocalJob(sessionId, job)
+            // 新轮登记即清掉上一次停止标记：本轮若被非用户路径取消，
+            // 收尾不能凭旧标记补发插话复活。
+            stoppedAtMs.remove(sessionId)
             _rewindContextUsages.update { it - sessionId }
             stream.startRun(sessionId, runToken)
             // 登记时同步保活（不等 job 体内异步解析），结束配对释放；

@@ -18,6 +18,9 @@ import retrofit2.HttpException
  */
 fun Throwable.isKeySwitchFailure(statusCodes: Set<Int> = DEFAULT_KEY_SWITCH_STATUS_CODES): Boolean {
     if (isConversationBlocked(this)) return false
+    // cause 链里有确定性非 Key 错误（参数错、模型不存在等）时优先否决：
+    // 换 Key 也修不好，不能被外层余额/鉴权文案带偏去轮换。
+    if (hasNonKeyDeterministicVeto(statusCodes)) return false
     var current: Throwable? = this
     var depth = 0
     while (current != null && depth < MAX_CAUSE_DEPTH) {
@@ -58,8 +61,13 @@ private const val MAX_CAUSE_DEPTH = 5
  * 这类错误与普通 403 权限拒绝不同：多 Key 时先切 Key，全部 Key 都余额不足或
  * 单 Key 时也不快速失败——余额可能恢复、公益站额度可能刷新，应按用户配置的
  * 重试次数退避重试（见 RetryPolicy 的余额退避与 ProviderInstanceFactory 的
- * 耗尽重开轮换）。故判定必须看错误码与文案，不能只看状态码：裸 403/402
- * 无余额证据时返回 false，仍按权限/计费确定性错误处理。
+ * 耗尽重开轮换）。
+ *
+ * 判定必须有结构化锚点，不能只看文案：要么是明确的流内余额码，要么是
+ * 402/403/429 状态码（结构化状态或 message 里的 `HTTP <code>`）加余额证据；
+ * 400 只认明确余额码 token（如 Anthropic credit balance 的 `billing_error`），
+ * 裸余额文案、500/401 上的余额文案都不算。cause 链里有确定性错误
+ * （参数错、鉴权/权限码、模型不存在等）时优先否决，不被外层余额文案带偏。
  *
  * 原始 [HttpException] 的 message 只有状态码描述，余额证据在响应体里，
  * 须读错误体（[extractRawErrorBody] 有缓存，之后 enrich 仍能复用原文）；
@@ -68,24 +76,151 @@ private const val MAX_CAUSE_DEPTH = 5
  */
 fun Throwable.isBalanceOrQuotaError(): Boolean {
     if (isConversationBlocked(this)) return false
+    var candidate = false
+    val candidateStatuses = mutableSetOf<Int>()
+    var hardVeto = false
+    // 400 平文节点先记下：若候选本身就是 400 明确余额码，它多半是同一错误的
+    // 原始节点，不否决；候选来自别处时 400 参数错优先否决。
+    var plain400Veto = false
+
+    fun noteStatusCandidate(status: Int, texts: List<String>) {
+        val lowerTexts = texts.map { it.lowercase() }
+        val hasEvidence = lowerTexts.any { text -> BALANCE_MESSAGES.any { text.contains(it) } }
+        val hasExplicitCode = lowerTexts.any { text ->
+            BALANCE_STREAM_CODES.any { text.contains(it) }
+        }
+        when {
+            status in BALANCE_HTTP_STATUS_CODES && hasEvidence -> {
+                candidate = true
+                candidateStatuses += status
+            }
+            status == 400 && hasExplicitCode -> {
+                candidate = true
+                candidateStatuses += status
+            }
+            status == 400 -> plain400Veto = true
+            // 402/403 无余额证据是普通计费/权限拒绝：不单独否决同链的余额候选
+            // （可能是同一错误被剥掉响应体的原始节点），但也没有候选时自然为 false。
+            status in 400..499 && status != 408 && status != 429 &&
+                status !in BALANCE_HTTP_STATUS_CODES -> hardVeto = true
+        }
+    }
+
     var current: Throwable? = this
     var depth = 0
     while (current != null && depth < MAX_CAUSE_DEPTH) {
-        val texts = mutableListOf<String>()
         when (current) {
             is StreamApiException -> {
-                if (current.code.normalizedStreamCode() in BALANCE_STREAM_CODES) return true
-                current.code?.let { texts.add(it) }
+                val code = current.code.normalizedStreamCode()
+                val numericStatus = current.code.streamStatusCode()
+                when {
+                    code in BALANCE_STREAM_CODES -> candidate = true
+                    numericStatus != null -> noteStatusCandidate(
+                        numericStatus,
+                        listOfNotNull(current.code, current.message)
+                    )
+                    code in AUTH_PERMISSION_STREAM_CODES ||
+                        code in NON_KEY_DETERMINISTIC_STREAM_CODES -> hardVeto = true
+                    // 未知流内码只有余额文案不算：必须有明确流内码或状态码锚点。
+                    else -> Unit
+                }
             }
-            is EnrichedHttpException -> current.upstreamErrorBody?.let { texts.add(it) }
-            is HttpException -> current.extractRawErrorBody()?.let { texts.add(it) }
+            is EnrichedHttpException -> noteStatusCandidate(
+                current.statusCode,
+                listOfNotNull(current.upstreamErrorBody, current.message)
+            )
+            is HttpException -> noteStatusCandidate(
+                current.code(),
+                listOfNotNull(current.extractRawErrorBody(), current.message)
+            )
+            else -> {
+                val message = current.message?.lowercase().orEmpty()
+                if (message.isNotEmpty()) {
+                    // 类型已被上层剥掉时，只认 message 里明写的 HTTP 状态码加余额证据；
+                    // 文案里的 type token（如 billing 的 invalid_request_error）不作否决。
+                    HTTP_STATUS_IN_MESSAGE.findAll(message).forEach { match ->
+                        match.groupValues[1].toIntOrNull()?.let { status ->
+                            noteStatusCandidate(status, listOf(message))
+                        }
+                    }
+                }
+            }
         }
-        current.message?.let { texts.add(it) }
-        if (texts.any { text ->
-                val lower = text.lowercase()
-                BALANCE_MESSAGES.any { lower.contains(it) }
+        current = current.cause
+        depth++
+    }
+    if (hardVeto) return false
+    if (plain400Veto && 400 !in candidateStatuses) return false
+    return candidate
+}
+
+/** 余额/额度可出现的 HTTP 状态码：402 计费、403 余额不足、429 额度耗尽。 */
+private val BALANCE_HTTP_STATUS_CODES = setOf(402, 403, 429)
+
+private val HTTP_STATUS_IN_MESSAGE = Regex("""\bhttp\s*(\d{3})\b""")
+
+/** 鉴权/权限流内码：确定性错误，换 Key 前先否决余额/限流等软分类。 */
+internal val AUTH_PERMISSION_STREAM_CODES = setOf(
+    "invalid_api_key",
+    "authentication_error",
+    "permission_error",
+    "permission_denied",
+    "unauthenticated",
+    "unauthorized",
+    "forbidden"
+)
+
+/**
+ * 确定性非 Key 流内码：参数错、上下文超限、模型不存在、体积超限。
+ * 这类错误换 Key、退避重发都修不好，在 cause 链里出现即优先否决软分类。
+ */
+internal val NON_KEY_DETERMINISTIC_STREAM_CODES = setOf(
+    "cyber_policy",
+    "invalid_request_error",
+    "invalid_request",
+    "invalidparameter",
+    "invalid_parameter",
+    "invalid_argument",
+    "bad_request",
+    "badrequest",
+    "context_window_exceeded",
+    "context_length_exceeded",
+    "input_length_error",
+    "invalid_image_request",
+    "not_found_error",
+    "not_found",
+    "model_not_found",
+    "request_too_large",
+    "response_too_large"
+)
+
+/**
+ * cause 链里是否有确定性非 Key 错误：流内参数/不存在等码，或不在
+ * [statusCodes] 切换码表内的 4xx 状态（408/429 除外）。有则换 Key 无益。
+ */
+internal fun Throwable.hasNonKeyDeterministicVeto(
+    statusCodes: Set<Int> = DEFAULT_KEY_SWITCH_STATUS_CODES
+): Boolean {
+    var current: Throwable? = this
+    var depth = 0
+    while (current != null && depth < MAX_CAUSE_DEPTH) {
+        val veto = when (current) {
+            is StreamApiException -> {
+                val numericStatus = current.code.streamStatusCode()
+                current.code.normalizedStreamCode() in NON_KEY_DETERMINISTIC_STREAM_CODES ||
+                    (numericStatus != null && numericStatus in 400..499 &&
+                        numericStatus != 408 && numericStatus != 429 &&
+                        numericStatus !in statusCodes)
             }
-        ) return true
+            is EnrichedHttpException -> current.statusCode in 400..499 &&
+                current.statusCode != 408 && current.statusCode != 429 &&
+                current.statusCode !in statusCodes
+            is HttpException -> current.code() in 400..499 &&
+                current.code() != 408 && current.code() != 429 &&
+                current.code() !in statusCodes
+            else -> false
+        }
+        if (veto) return true
         current = current.cause
         depth++
     }
