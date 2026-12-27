@@ -125,4 +125,15 @@ class FloatingWindowPolicyTest {
         assertEquals("正在思考", shortCriticalText("正在思考"))
         assertTrue(shortCriticalText("调用 MCP 工具 · bt-panel · list_sites").length <= 12)
     }
+
+    @Test
+    fun collapsedDragKeepsPositionWithoutExpanding() {
+        // 右贴边：展开 x=880(宽200) -> 收起 x=1020(宽60)，与贴边一致。
+        assertEquals(1020, floatingWindowCollapsedX(880, 200, 60, 1080))
+        // 左贴边：展开 x=0 -> 收起 x=0。
+        assertEquals(0, floatingWindowCollapsedX(0, 200, 60, 1080))
+        // 收起拖到中间：停在松手处，不拽回边缘。
+        assertEquals(400, floatingWindowCollapsedX(400, 200, 60, 1080))
+        assertEquals(640, floatingWindowCollapsedX(500, 200, 60, 1080))
+    }
 }

@@ -60,7 +60,7 @@ Once enabled, these options appear (defaults in parentheses):
 | Floating window size (56 dp) | Fox icon size, 44–80 |
 | Floating window opacity (95%) | 40–100; lower is more transparent |
 | Only in background (on) | Show only after leaving the app; hides automatically when you return. Turn off to also show in the foreground |
-| Edge dock (off) | When on: dragging all the way to the left/right screen edge and releasing docks immediately; releasing mid-screen auto-collapses to the nearest edge after a few seconds. Docked, the fox shows in full (never half-clipped); tapping the docked fox pops it expanded (still hugging the edge), tapping again jumps to the session |
+| Edge dock (off) | When on: dragging all the way to the left/right screen edge and releasing docks immediately; releasing mid-screen auto-collapses to the nearest edge after a few seconds. Docked, the fox shows in full (never half-clipped); long-pressing/dragging the docked fox does not expand it — it drags as the small fox and docks or stays mid-screen on release; only a tap pops it expanded (still hugging the edge), tapping again jumps to the session |
 | Show text (on) | Show status and session name; when off, only the fox icon is shown |
 | Show status dot (on) | Colored dot for thinking / tool call / waiting approval / compacting / done / error |
 

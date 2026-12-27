@@ -9,10 +9,10 @@ import org.junit.Test
 class CredentialApprovalNotificationTest {
 
     @Test
-    fun shouldNotify_onlyBackgroundAndEnabled() {
+    fun shouldNotify_foregroundAndBackgroundWhenEnabled() {
         assertTrue(credentialShouldNotify(inForeground = false, approvalEnabled = true))
-        // 前台全局弹窗可见，不发通知打扰。
-        assertFalse(credentialShouldNotify(inForeground = true, approvalEnabled = true))
+        // 前台也弹 heads-up 带允许/拒绝按钮，不必回软件找弹窗。
+        assertTrue(credentialShouldNotify(inForeground = true, approvalEnabled = true))
         assertFalse(credentialShouldNotify(inForeground = false, approvalEnabled = false))
     }
 

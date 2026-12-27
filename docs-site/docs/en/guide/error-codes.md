@@ -14,7 +14,7 @@ On "Retrying", wait for that retry to finish first. Default max 6 retries, adjus
 | Server error (5xx) | Wait for service recovery. If persistent, check the vendor's service status. |
 | Context exceeds usable input budget / model context window configured too small | Verify total context, input and output windows in [model configuration](/en/guide/providers); total window at least 1024 tokens, input and output no larger than total. Or compact context first / reduce tools/MCP. |
 
-**504 gateway timeout**: model tests are extremely short streaming requests; passing does not mean long-context calls will not time out. 504 means upstream did not respond within the gateway limit; the app auto-retries with backoff. If recurring, lower reasoning tier, compact context, reduce tools/MCP, or switch model/vendor.
+**504 gateway timeout**: model tests are extremely short streaming requests; passing does not mean long-context calls will not time out. 504 means upstream did not respond within the gateway limit. Identical resends are capped at 2; with large context the app slim-retries in stages — trimming old tool output and lowering the thinking level first, then force-compacting context — instead of resending the same large request repeatedly. If it still fails, switch model/vendor or start a new session.
 
 **Connection timeout, disconnect or parse failure**: check network and [proxy](/en/guide/proxy) first, then the Base URL domain and port. For certificate or secure-connection errors, verify the address scheme and the service's certificate config.
 

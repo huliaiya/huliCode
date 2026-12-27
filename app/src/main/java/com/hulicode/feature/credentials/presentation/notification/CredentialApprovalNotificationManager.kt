@@ -36,9 +36,12 @@ import javax.inject.Singleton
 internal fun credentialNotificationId(requestKey: String): Int =
     30000 + ((requestKey.hashCode()) and 0x3FFFF)
 
-/** 前台全局弹窗可见时不发通知；后台（或弹窗不在眼前）才发。 */
+/**
+ * 前后台都发：后台靠通知知道有审批，前台也弹 heads-up 带允许/拒绝按钮，
+ * 不必切回软件找弹窗（用户反馈执行命令时只能在软件里允许）。同一请求只提醒一次。
+ */
 internal fun credentialShouldNotify(inForeground: Boolean, approvalEnabled: Boolean): Boolean =
-    approvalEnabled && !inForeground
+    approvalEnabled
 
 /**
  * 凭证类审批的后台通知：容器请求 Git 凭证（批准/填写）、AI 请求添加/使用通用凭证。
@@ -62,7 +65,11 @@ class CredentialApprovalNotificationManager @Inject constructor(
         val key: String,
         val sessionId: String?,
         val title: String,
-        val body: String
+        val body: String,
+        /** 通知按钮种类与请求 id；[canAllow] 为 false 时只挂拒绝（需进 App 填密钥）。 */
+        val actionKind: String,
+        val requestId: String,
+        val canAllow: Boolean
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -117,7 +124,11 @@ class CredentialApprovalNotificationManager @Inject constructor(
                     if (req.savedUsername != null) R.string.git_credential_approve_title
                     else R.string.notification_credential_git_fill_title
                 ),
-                body = withSessionTitle(sessionId, body)
+                body = withSessionTitle(sessionId, body),
+                actionKind = CredentialApprovalActionReceiver.KIND_GIT,
+                requestId = req.requestId,
+                // 已保存凭据可直接批准；填写新凭据必须进 App 输入，只挂拒绝。
+                canAllow = req.savedUsername != null
             )
         }
         genericRequestManager.addRequest.value?.let { req ->
@@ -128,7 +139,11 @@ class CredentialApprovalNotificationManager @Inject constructor(
                 key = "generic-add:${req.requestId}",
                 sessionId = sessionId,
                 title = context.getString(R.string.generic_credential_request_title),
-                body = withSessionTitle(sessionId, detail)
+                body = withSessionTitle(sessionId, detail),
+                actionKind = CredentialApprovalActionReceiver.KIND_GENERIC_ADD,
+                requestId = req.requestId,
+                // 添加凭证要用户填密钥，通知只挂拒绝。
+                canAllow = false
             )
         }
         genericRequestManager.useRequest.value?.let { req ->
@@ -139,7 +154,10 @@ class CredentialApprovalNotificationManager @Inject constructor(
                 key = "generic-use:${req.requestId}",
                 sessionId = sessionId,
                 title = context.getString(R.string.generic_credential_use_title),
-                body = withSessionTitle(sessionId, detail)
+                body = withSessionTitle(sessionId, detail),
+                actionKind = CredentialApprovalActionReceiver.KIND_GENERIC_USE,
+                requestId = req.requestId,
+                canAllow = true
             )
         }
         return items
@@ -190,7 +208,7 @@ class CredentialApprovalNotificationManager @Inject constructor(
         items.forEach { item ->
             val id = credentialNotificationId(item.key)
             val isNew = item.key !in posted
-            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_info_details)
                 .setContentTitle(item.title)
                 .setContentText(item.body)
@@ -205,8 +223,17 @@ class CredentialApprovalNotificationManager @Inject constructor(
                 // 锁屏只显示脱敏公开版本，主机/账号/用途不外露。
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setPublicVersion(publicVersion)
-                .build()
-            runCatching { manager.notify(id, notification) }
+            builder.addAction(
+                0, context.getString(R.string.notification_approval_action_reject),
+                actionIntent(item, allow = false, notificationId = id)
+            )
+            if (item.canAllow) {
+                builder.addAction(
+                    0, context.getString(R.string.notification_approval_action_allow),
+                    actionIntent(item, allow = true, notificationId = id)
+                )
+            }
+            runCatching { manager.notify(id, builder.build()) }
                 .onSuccess { posted[item.key] = id }
                 .onFailure { FileLogger.w(TAG, "凭证审批通知发送失败", it) }
         }
@@ -224,6 +251,24 @@ class CredentialApprovalNotificationManager @Inject constructor(
                 render()
             }
         }
+    }
+
+    /** 允许/拒绝按钮：data 含种类+请求 id+选择，避免 PendingIntent 等价判断串话。 */
+    private fun actionIntent(item: Item, allow: Boolean, notificationId: Int): PendingIntent {
+        val intent = Intent(context, CredentialApprovalActionReceiver::class.java).apply {
+            action = CredentialApprovalActionReceiver.ACTION
+            data = Uri.Builder().scheme("hulicode").authority("credential-approval")
+                .appendPath(item.actionKind).appendPath(item.requestId)
+                .appendPath(if (allow) "allow" else "reject").build()
+            putExtra(CredentialApprovalActionReceiver.EXTRA_KIND, item.actionKind)
+            putExtra(CredentialApprovalActionReceiver.EXTRA_REQUEST_ID, item.requestId)
+            putExtra(CredentialApprovalActionReceiver.EXTRA_ALLOW, allow)
+            putExtra(CredentialApprovalActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        return PendingIntent.getBroadcast(
+            context, notificationId + if (allow) 1 else 0, intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
     }
 
     /** 点击直达会话：extra 键与通知会话 Intent 约定一致，MainActivity 消费后打开该会话。 */

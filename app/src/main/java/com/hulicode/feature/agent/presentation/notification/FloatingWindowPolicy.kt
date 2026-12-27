@@ -107,3 +107,22 @@ internal fun floatingWindowDockSide(
     x + viewWidth >= screenWidth - edgeThresholdPx -> true
     else -> null
 }
+
+/**
+ * 收起态窗口 x：由展开态坐标换算（右半屏右对齐、左半屏左对齐）。
+ * 贴边时与 [floatingWindowDockedX] 一致；收起态拖到中间松手则停在松手处，
+ * 不被渲染拽回边缘。拖动不展开、点击才展开靠此换算保持位置连续。
+ */
+internal fun floatingWindowCollapsedX(
+    expandedX: Int,
+    expandedWidthPx: Int,
+    dockedWidthPx: Int,
+    screenWidth: Int
+): Int {
+    val raw = if (expandedX + expandedWidthPx / 2 >= screenWidth / 2) {
+        expandedX + expandedWidthPx - dockedWidthPx
+    } else {
+        expandedX
+    }
+    return raw.coerceIn(0, (screenWidth - dockedWidthPx).coerceAtLeast(0))
+}

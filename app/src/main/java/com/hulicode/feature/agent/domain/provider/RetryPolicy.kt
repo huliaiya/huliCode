@@ -38,6 +38,21 @@ private const val TAG = "RetryPolicy"
 const val MAX_NETWORK_RETRIES = 6
 
 /**
+ * 504 网关超时原样重发的上限：大上下文请求首字节前超时后，原样重发同一大包
+ * 只会反复撞同一拥堵窗口（用户把重试次数设到 1000 时就是 1/1000 无限重发）。
+ * 超过此数把错误抛给上层，由工作流裁剪工具输出/压缩上下文/降思考档后再发。
+ */
+const val MAX_GATEWAY_TIMEOUT_RETRIES = 2
+
+/** 本次失败实际允许的重试上限：504 封顶，其余错误尊重用户配置。 */
+internal fun effectiveMaxRetries(error: Throwable, configuredMaxRetries: Int): Int =
+    if (isGatewayTimeoutError(error)) {
+        min(configuredMaxRetries, MAX_GATEWAY_TIMEOUT_RETRIES)
+    } else {
+        configuredMaxRetries
+    }
+
+/**
  * 网络重试的指数退避参数：首次重试等 [baseDelayMs]，之后每次翻倍，单次不超过 [maxDelayMs]。
  * 由用户在「偏好设置 → 网络」配置；服务端 `Retry-After` 指定的等待同样以 [maxDelayMs] 为上限（不低于 60 秒）。
  */
@@ -598,7 +613,7 @@ fun extractRetryAfterMillis(t: Throwable): Long? {
 }
 
 /** 网关超时类失败：HTTP 504，或流内 `DEADLINE_EXCEEDED` / 数字码 `"504"`。 */
-private fun isGatewayTimeoutError(error: Throwable): Boolean = when (error) {
+internal fun isGatewayTimeoutError(error: Throwable): Boolean = when (error) {
     is HttpException -> error.code() == 504
     is StreamApiException ->
         error.code.normalizedStreamCode() == "deadline_exceeded" || error.code.streamStatusCode() == 504
@@ -690,10 +705,11 @@ suspend fun <T> retryStaircase(
                     continue
                 }
             }
-            if (attempt >= maxRetries) throw e
+            val effectiveMax = effectiveMaxRetries(e, maxRetries)
+            if (attempt >= effectiveMax) throw e
             val wait = retryDelayMillis(attempt, e, backoff, jitterRandom)
-            FileLogger.w(TAG, "网络请求失败，第 ${attempt + 1}/$maxRetries 次重试（等待 ${wait}ms）: ${e.describeForRetryLog()}")
-            onRetry?.invoke(attempt + 1, maxRetries, e.toRetryErrorInfo())
+            FileLogger.w(TAG, "网络请求失败，第 ${attempt + 1}/$effectiveMax 次重试（等待 ${wait}ms）: ${e.describeForRetryLog()}")
+            onRetry?.invoke(attempt + 1, effectiveMax, e.toRetryErrorInfo())
             awaitNetworkIfOffline()
             attempt++
             if (wait > 0) delay(wait)
@@ -745,10 +761,11 @@ suspend fun streamWithStaircaseRetry(
             // 已吐字后绝不重发：重发会让用户看到重复正文/思考、重复计费，
             // 且工具调用片段可能已展示。断流以错误收尾，交用户决定是否重发整轮。
             if (receivedContent) throw e
-            if (attempt >= maxRetries) throw e
+            val effectiveMax = effectiveMaxRetries(e, maxRetries)
+            if (attempt >= effectiveMax) throw e
             val wait = retryDelayMillis(attempt, e, backoff, jitterRandom)
-            FileLogger.w(TAG, "流式请求失败，第 ${attempt + 1}/$maxRetries 次重试（等待 ${wait}ms）: ${e.describeForRetryLog()}")
-            onRetry?.invoke(attempt + 1, maxRetries, e.toRetryErrorInfo())
+            FileLogger.w(TAG, "流式请求失败，第 ${attempt + 1}/$effectiveMax 次重试（等待 ${wait}ms）: ${e.describeForRetryLog()}")
+            onRetry?.invoke(attempt + 1, effectiveMax, e.toRetryErrorInfo())
             awaitNetworkIfOffline()
             attempt++
             if (wait > 0) delay(wait)

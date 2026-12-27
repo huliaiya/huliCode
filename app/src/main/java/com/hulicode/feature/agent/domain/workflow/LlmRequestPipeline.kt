@@ -23,6 +23,7 @@ import com.hulicode.feature.agent.domain.provider.isConversationBlocked
 import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowError
 import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowText
 import com.hulicode.feature.agent.domain.provider.isContextOverflowError
+import com.hulicode.feature.agent.domain.provider.isGatewayTimeoutError
 import com.hulicode.feature.agent.domain.provider.clampedFrom
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
 import com.hulicode.feature.agent.domain.preferences.ReasoningLoopPreferences
@@ -406,6 +407,7 @@ class LlmRequestPipeline @Inject constructor(
                 )
             }
             var autoRetriesUsed = 0
+            var gatewayRecoveriesUsed = 0
             var retryPrefixText = ""
             var attemptContext = context
             var attemptMessages = messagesToSend
@@ -585,6 +587,58 @@ class LlmRequestPipeline @Inject constructor(
                     ),
                     snapshotRecoveryTried = snapshotRecoveryTriedState
                 )
+            }
+            } catch (gatewayError: Exception) {
+                // 大上下文 504：原样重发已在重试层封顶，这里逐级瘦身再发——
+                // 先裁旧工具输出+降思考档，仍 504 再强制压缩上下文+再降一档。
+                // 已吐字不重发（防重复内容/计费），小上下文 504 按瞬时拥堵直接报错。
+                if (gatewayError is CancellationException || !isGatewayTimeoutError(gatewayError) ||
+                    stream.text.isNotEmpty() || stream.reasoning.isNotEmpty() ||
+                    !GatewayTimeoutRecovery.shouldRecover(predictedInput, gatewayRecoveriesUsed)
+                ) {
+                    throw gatewayError
+                }
+                gatewayRecoveriesUsed++
+                attemptEffort = GatewayTimeoutRecovery.lowerEffort(attemptEffort)
+                if (gatewayRecoveriesUsed == 1) {
+                    val (trimmed, trimmedChars) =
+                        GatewayTimeoutRecovery.trimOldToolOutputs(attemptMessages)
+                    attemptMessages = trimmed
+                    FileLogger.w(
+                        TAG,
+                        "大上下文 504 瘦身重试(1/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
+                            "predictedInput=$predictedInput, trimmedToolChars=$trimmedChars, " +
+                            "effort=$attemptEffort, model=${provider.model}, " +
+                            "sessionId=${hook.sessionId}, runId=${hook.runId}"
+                    )
+                } else {
+                    val recovery = runCompactor.recoverFromOverflow(
+                        attemptMessages,
+                        context,
+                        compactionProvider,
+                        provider,
+                        attemptPrompt,
+                        tools,
+                        predictedInput,
+                        roomSessionId,
+                        sendEvent,
+                        contextLimitHint = (predictedInput * 0.55).toInt()
+                            .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
+                    )
+                    if (!recovery.compacted) throw gatewayError
+                    attemptMessages = recovery.messages
+                    compactedMessages = recovery.messages
+                    currentState = currentState.copy(messages = recovery.messages)
+                    currentBaselineUsage = 0
+                    currentBaselineEstimate = 0
+                    FileLogger.w(
+                        TAG,
+                        "大上下文 504 压缩重试(2/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
+                            "predictedInput=$predictedInput, effort=$attemptEffort, " +
+                            "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                    )
+                }
+                continue
             }
             }
             runCatching { judgeProvider?.close() }

@@ -259,8 +259,8 @@ class AgentFloatingWindowManager @Inject constructor(
         expandedX = clampedX
         expandedY = clampedY
         val x = if (collapsed) {
-            // 贴边整窗完整在屏内，完整显示小狐狸，不负偏移裁切。
-            floatingWindowDockedX(dockRight, widthPx, screenWidth)
+            // 贴边整窗完整在屏内，完整显示小狐狸；收起态拖到中间停在松手处。
+            floatingWindowCollapsedX(expandedX, expandedWidthPx, widthPx, screenWidth)
         } else expandedX
         val y = expandedY
         val existing = view
@@ -365,22 +365,10 @@ class AgentFloatingWindowManager @Inject constructor(
             }
         }
         fox.onDragStart = {
+            // 贴边小狐狸长按/拖动不展开：保持收起尺寸拖动，松手贴边；
+            // 只有点击（未超拖动阈值）才展开。展开态拖动同样保持展开。
             dragging = true
             collapseJob?.cancel()
-            if (collapsed) {
-                collapsed = false
-                // 先按展开尺寸重排，拖动坐标以展开位置为基准。
-                val density = context.resources.displayMetrics.density
-                lp.width = (floatingWindowExpandedWidthDp(settings) * density).toInt()
-                lp.x = expandedX
-                lp.y = expandedY
-                content.value?.let {
-                    fox.setContent(it, sizePx, settings.showText, settings.showStatusDot, false, dockRight)
-                }
-                context.getSystemService(WindowManager::class.java)?.let { wm ->
-                    runCatching { wm.updateViewLayout(fox, lp) }
-                }
-            }
         }
         fox.onDragEnd = { x, y ->
             dragging = false
@@ -391,9 +379,21 @@ class AgentFloatingWindowManager @Inject constructor(
                 collapsed = false
                 render(settings, content.value, foreground.value)
             } else {
-            expandedX = x
-            expandedY = y
             val (screenWidth, _) = screenSize()
+            // 收起态拖动：x 是小狐狸窗口坐标，换算回展开态基准（右贴边时展开窗更宽）。
+            expandedX = if (collapsed) {
+                val density0 = context.resources.displayMetrics.density
+                val expandedWidthPx0 =
+                    (floatingWindowExpandedWidthDp(settings) * density0).toInt()
+                if (x + lp.width / 2 >= screenWidth / 2) {
+                    (x + lp.width - expandedWidthPx0).coerceAtLeast(0)
+                } else {
+                    x
+                }
+            } else {
+                x
+            }
+            expandedY = y
             val density = context.resources.displayMetrics.density
             val side = floatingWindowDockSide(
                 x = x,
@@ -407,15 +407,22 @@ class AgentFloatingWindowManager @Inject constructor(
                     // 展开态位置与边缘齐平，点击展开时不跳回 12dp 内侧。
                     val dockSide = side!!
                     dockRight = dockSide
-                    expandedX = floatingWindowDockedExpandedX(dockSide, lp.width, screenWidth)
+                    val expandedWidthPx =
+                        (floatingWindowExpandedWidthDp(settings) * density).toInt()
+                    expandedX = floatingWindowDockedExpandedX(dockSide, expandedWidthPx, screenWidth)
                     collapseJob?.cancel()
                     collapsed = true
                     render(settings, content.value, foreground.value)
                 }
                 FloatingDragEndAction.SCHEDULE_DOCK -> {
-                    // 拖到中间松手：拖动开始时贴边计时已被取消，必须重新排，
-                    // 否则状态不变时没有渲染再排计时，窗口永远停在中间不贴边。
-                    scheduleCollapse(settings)
+                    if (collapsed) {
+                        // 收起态拖到中间松手：保持小狐狸停在松手位置，不展开也不贴边计时。
+                        render(settings, content.value, foreground.value)
+                    } else {
+                        // 展开态拖到中间松手：拖动开始时贴边计时已被取消，必须重新排，
+                        // 否则状态不变时没有渲染再排计时，窗口永远停在中间不贴边。
+                        scheduleCollapse(settings)
+                    }
                 }
                 FloatingDragEndAction.STAY -> Unit
             }

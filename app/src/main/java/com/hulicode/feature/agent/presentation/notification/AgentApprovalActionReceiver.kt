@@ -7,6 +7,9 @@ import com.hulicode.feature.agent.domain.permission.PermissionChoice
 import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalChoice
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalManager
+import com.hulicode.feature.agent.domain.tool.question.AskUserQuestionManager
+import com.hulicode.feature.agent.domain.tool.question.SingleAnswer
+import com.hulicode.feature.agent.domain.tool.question.UserQuestionAnswer
 import com.hulicode.feature.agent.presentation.notification.AgentApprovalNotificationManager.ApprovalKind
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -30,6 +33,9 @@ class AgentApprovalActionReceiver : BroadcastReceiver() {
     @Inject
     lateinit var approvalNotificationManager: AgentApprovalNotificationManager
 
+    @Inject
+    lateinit var askUserQuestionManager: AskUserQuestionManager
+
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
         val kind = intent.getStringExtra(EXTRA_KIND)?.let { value -> ApprovalKind.entries.find { it.name == value } } ?: return
@@ -47,7 +53,19 @@ class AgentApprovalActionReceiver : BroadcastReceiver() {
                 val planChoice = PlanApprovalChoice.entries.find { it.name == choice } ?: return
                 ({ planApprovalManager.resolve(requestId, planChoice) })
             }
-            ApprovalKind.QUESTION -> return
+            ApprovalKind.QUESTION -> {
+                // choice 为选项下标；按当前待决问题校验，过期通知不作答。
+                val index = choice.toIntOrNull() ?: return
+                val pending = askUserQuestionManager.pendingQuestion.value
+                    ?.takeIf { it.id == requestId } ?: return
+                val question = pending.questions.singleOrNull() ?: return
+                if (question.multiSelect) return
+                val label = question.options.getOrNull(index)?.label ?: return
+                ({ askUserQuestionManager.resolve(
+                    requestId,
+                    UserQuestionAnswer(listOf(SingleAnswer(question.question, listOf(label))))
+                ) })
+            }
         }
         // 先从管理器列表移除被点的这一条再回传：回传触发的列表更新只会
         // 包含剩余审批，在途旧渲染也不会把已点击的通知复活；其余待审批

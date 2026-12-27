@@ -70,7 +70,8 @@ class RunNotifier @Inject constructor(
         val requestId: String?,
         val summary: String = "",
         val details: String = "",
-        val requiresInAppConfirmation: Boolean = false
+        val requiresInAppConfirmation: Boolean = false,
+        val questionOptions: List<String> = emptyList()
     )
 
     /** 审批文案进通知前脱敏：命令/参数里可能内嵌明文令牌。 */
@@ -166,7 +167,11 @@ class RunNotifier @Inject constructor(
                                 sid, ApprovalKind.QUESTION, question.id,
                                 summary = redactApprovalText(
                                     question.questions.joinToString("；") { it.question }
-                                )
+                                ),
+                                // 单问题单选且选项 ≤3：通知按钮直接作答。
+                                questionOptions = question.questions.singleOrNull()
+                                    ?.takeIf { !it.multiSelect && it.options.size in 1..3 }
+                                    ?.options?.map { it.label } ?: emptyList()
                             )
                         )
                     }
@@ -198,7 +203,8 @@ class RunNotifier @Inject constructor(
                         requestId = entry.requestId,
                         summary = entry.summary,
                         details = entry.details,
-                        requiresInAppConfirmation = entry.requiresInAppConfirmation
+                        requiresInAppConfirmation = entry.requiresInAppConfirmation,
+                        questionOptions = entry.questionOptions
                     )
                 }
                 agentApprovalNotificationManager.update(pending)

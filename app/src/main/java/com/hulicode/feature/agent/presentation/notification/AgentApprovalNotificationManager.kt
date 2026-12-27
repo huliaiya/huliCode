@@ -65,7 +65,9 @@ class AgentApprovalNotificationManager @Inject constructor(
         val summary: String = "",
         val details: String = "",
         /** 强确认：不挂「允许」按钮，只能点开 App 看详情后批准（拒绝仍可）。 */
-        val requiresInAppConfirmation: Boolean = false
+        val requiresInAppConfirmation: Boolean = false,
+        /** 单选提问的选项标签（≤3 个时挂成通知按钮直接作答）；多选/多问题为空。 */
+        val questionOptions: List<String> = emptyList()
     ) {
         /** 提醒去重键：同一请求重复渲染只提醒一次，新请求必提醒。 */
         val alertKey: String get() = "$sessionId:$kind:${requestId.orEmpty()}"
@@ -146,13 +148,10 @@ class AgentApprovalNotificationManager @Inject constructor(
     private suspend fun render() = renderMutex.withLock {
         // 锁内读最新状态：排队期间已解决/撤销时，旧渲染不会复活通知。
         val manager = NotificationManagerCompat.from(context)
-        // 前台正在看的会话不弹，其余会话的审批照常逐条弹（此前全看才抑制，
-        // 看着 A 会话时 B 会话审批会被聚合通知带出来又看不清归属）。
-        val pending = if (inForeground()) {
-            approvals.value.filterNot { visibleSessionTracker.isVisible(it.sessionId) }
-        } else {
-            approvals.value
-        }
+        // 前后台都弹 heads-up 带按钮：用户反馈执行命令时只能在软件里允许，
+        // 希望像系统通知一样直接点拒绝/允许。同一请求只提醒一次（alertedKeys），
+        // 处理完逐条撤销，不重复打扰。
+        val pending = approvals.value
         if (pending.isEmpty() || !settings.approvalNotificationEnabled.first()) {
             refreshJob?.cancel()
             refreshJob = null
@@ -246,7 +245,15 @@ class AgentApprovalNotificationManager @Inject constructor(
                         builder.addAction(0, context.getString(R.string.notification_approval_action_approve_plan), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.APPROVE.name, requestId, 13))
                         builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.REFINE.name, requestId, 14))
                     }
-                    ApprovalKind.QUESTION -> Unit
+                    ApprovalKind.QUESTION -> {
+                        // 单选提问选项直接挂按钮作答；多选/多问题/自定义输入点通知进 App。
+                        item.questionOptions.take(3).forEachIndexed { index, label ->
+                            builder.addAction(
+                                0, label,
+                                actionIntent(ApprovalKind.QUESTION, index.toString(), requestId, 20 + index)
+                            )
+                        }
+                    }
                 }
             }
             val sent = runCatching { manager.notify(id, builder.build()) }
