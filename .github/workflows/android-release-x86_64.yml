@@ -9,10 +9,10 @@ name: Android Release (x86_64)
 #   release : version 必须手填 X.Y.Z 或 X.Y.Z-rc.N（可带 v 前缀），留空或格式不对直接报错；
 #             构建成功后推送 tag 并发布 GitHub Release（只挂 arm64 与 x86_64 两个 APK）。
 # 双架构发版协议（与 android-release-arm64.yml 完全对称）：
-#   1. tag 幂等：远端 tag 已存在时校验指向本次提交，一致则继续补传本架构 APK，不一致报错；
+#   1. tag 幂等：远端 tag 指向本次提交则继续补传；指向别处但 Release 仍为 draft 时也允许同版补传缺失架构（不移动 tag、不覆盖已有 APK），Release 不存在/已发布则报错；
 #      push 被拒时复查远端，若对方架构刚建了同提交 tag 则继续。
 #   2. Release 先建 draft（状态经 releases 列表接口按 tag 读取，新建后可见有延迟故重试）：先到者建 draft 并传自己的 APK，后到者用 gh release upload
-#      --clobber 补传（不改标题/正文）；已发布 Release 重跑禁止 --clobber 覆盖已有资产：
+#      补传缺失 APK（不改标题/正文）；draft 与已发布均禁止 --clobber 覆盖已有资产：
 #      先比对 sha256 digest，相同跳过、不同报错，缺资产才不带 --clobber 补传。上传后校验
 #      远端 digest 与本地 APK 一致（远端无 digest 时下载回算），不一致拒绝发布。两 APK 都挂齐（state=uploaded 且大小>0）才发布，
 #      任一架构失败/重跑补传即可，不会出现只挂一个 APK 的已发布 Release。
@@ -65,6 +65,7 @@ jobs:
         env:
           BUILD_TYPE: ${{ inputs.build_type }}
           INPUT_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           HEAD_SHA="$(git rev-parse HEAD)"
@@ -138,11 +139,11 @@ jobs:
           if [ "$BUILD_TYPE" = "release" ]; then
             # 幂等预检：tag 已存在（对方架构已建/补跑）必须指向本次提交，否则版本号已被占用。
             EXISTING="$(remote_tag_commit "$TAG")"
-            if [ -n "$EXISTING" ] && [ "$EXISTING" != "$HEAD_SHA" ]; then
-              echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，请换一个 version。"
+            RELEASE_DRAFT=false; if [ -n "$EXISTING" ] && [ "$EXISTING" != "$HEAD_SHA" ]; then RELEASE_JSON=""; for attempt in 1 2 3; do RELEASE_JSON="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s -c --arg tag "$TAG" '(add // []) | map(select(.tag_name == $tag)) | first // empty' || true)"; [ -n "$RELEASE_JSON" ] && break; sleep 5; done; if [ "$(printf '%s' "$RELEASE_JSON" | jq -r '.draft // false')" = "true" ]; then RELEASE_DRAFT=true; echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），但 Release 仍为 draft，允许同版补传缺失架构：不移动 tag、不覆盖已有 APK。"; fi; fi; if [ -n "$EXISTING" ] && [ "$EXISTING" != "$HEAD_SHA" ] && [ "$RELEASE_DRAFT" != "true" ]; then
+              if [ "${RELEASE_DRAFT:-}" = "false" ]; then if [ "${RELEASE_DRAFT:-}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
               exit 1
             fi
-            [ -z "$EXISTING" ] || echo "tag $TAG 已存在且指向本次提交，继续构建并补传 x86_64 APK。"
+            [ -z "$EXISTING" ] || echo "tag $TAG 已存在，继续构建并补传 x86_64 APK（不移动 tag）。"
           fi
           # versionCode（提交数）单调性：不得小于最新 tag 处的提交数，否则覆盖安装会被拒。
           # 补传时最新 tag 即目标 tag 且指向本次提交，两边相等，可通过。
@@ -257,7 +258,7 @@ jobs:
               echo "tag $TAG 已存在且指向本次提交，跳过打 tag，继续补传。"
               exit 0
             fi
-            echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，请换一个 version。"
+            if [ "${RELEASE_DRAFT:-}" = "false" ]; then if [ "${RELEASE_DRAFT:-}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
             exit 1
           fi
           git config user.name "github-actions[bot]"
@@ -282,7 +283,7 @@ jobs:
             exit 0
           fi
           if [ -n "$EXISTING" ]; then
-            echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，请换一个 version。"
+            if [ "${RELEASE_DRAFT:-}" = "false" ]; then if [ "${RELEASE_DRAFT:-}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
           else
             echo "::error::推送 tag $TAG 失败，且远端仍无此 tag（见上方 push 输出）。"
           fi
@@ -389,7 +390,7 @@ jobs:
             exit 1
           fi
           if [ "$(printf '%s' "$RELEASE_JSON" | jq -r '.draft')" = "true" ]; then
-            gh release upload "$TAG" "dist/$APK" --clobber
+            EXISTING_DIGEST="$(asset_digest)"; if [ -n "$EXISTING_DIGEST" ]; then if [ "$EXISTING_DIGEST" = "$LOCAL_DIGEST" ]; then echo "draft Release $TAG 已有同名资产且 digest 一致，跳过上传，不覆盖已有 APK：$APK"; else echo "::error::draft Release $TAG 已有同名资产 $APK 但 digest 不同（远端 $EXISTING_DIGEST，本地 $LOCAL_DIGEST），拒绝覆盖已有 APK。"; exit 1; fi; else echo "draft Release $TAG 缺本架构 APK，补传（不带 --clobber）。"; gh release upload "$TAG" "dist/$APK"; fi
           else
             # 已发布 Release 重跑：禁止 --clobber 覆盖已有资产。digest 相同跳过、
             # 不同报错；仅缺资产时才不带 --clobber 补传。
