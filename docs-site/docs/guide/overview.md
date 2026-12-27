@@ -44,7 +44,7 @@
 ## 调整设置与权限
 
 - [调整对话偏好](/guide/general)，包括从 1.12.0 起提供的 AI 发送文件大小上限。也可以更换[外观与语言](/guide/appearance)或[终端外观](/guide/terminal#外观设置)。
-- [管理 AI 工具开关与授权](/guide/permissions)和[应用的 Android 权限](/guide/app-permissions)。
+- [管理 AI 工具开关与授权](/guide/permissions)、[凭证](/guide/credentials)和[应用的 Android 权限](/guide/app-permissions)；全部内置工具见[工具清单](/guide/tools)。
 - [设置后台运行和通知](/guide/background-run)，便于离开聊天后继续长任务；也可以配置[外部消息推送](/guide/push-notifications)发送到企业微信、Webhook 或邮箱。
 
 ## 整理数据与排查问题

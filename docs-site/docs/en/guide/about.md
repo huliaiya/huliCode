@@ -1,0 +1,61 @@
+# About and Updates
+
+"Settings → About" shows app information and is the update-check entry.
+
+## Version and Checking for Updates
+
+The top card shows the app icon, name and a one-line intro; the "Version" row below shows the current version number.
+
+**Tap the version row to check manually**: it queries the GitHub release list for higher versions (filtered by your update channel). With a new version, a dialog shows "New version found" listing **all changelogs from your current version to the latest**; "Download and install" downloads the package matching your device architecture in-app (via acceleration mirrors by default), and after verification preferentially installs silently via Root or Shizuku (Root first when authorized), falling back to the system installer when unavailable or failed — first fallback needs you to allow the app to "Install unknown apps"; after granting, return and tap "Install" again; the package is already downloaded, no re-download.
+
+Closing the dialog during download does not interrupt it; tap the "Version" row again to return to progress. Download failures explain why in the dialog; tap "Retry", or use "Browser download" to get the package from the Release page yourself.
+
+Already latest prompts "Already the latest version"; network failure prompts "Check failed" with error info.
+
+If it reports **package signature differs from the current app**, that package is not signed by the current app (e.g. installed from another channel); handle manually via "Browser download" — in-app update will not overwrite-install.
+
+## Automatic Update Checks
+
+On by default. Opening the app to the home page checks asynchronously in the background, **at most once per 12 hours** (no repeat within 12 hours of the last check, failures count too). New versions auto-pop the update dialog; network failures are silent.
+
+Turning it off stops auto-checks, but manually tapping the version row still checks.
+
+## Update Channels
+
+Default "Stable":
+
+- **Stable**: formal releases only, RC previews filtered out.
+- **Latest**: includes RC previews, versions like `1.22.2-rc.93`.
+
+Switch to Latest to try new features; stay on Stable for stability.
+
+Either channel downloads that dialog version's own package: detecting an RC preview on the Latest channel gets that RC's package, never falling back to an old stable; "Browser download" also goes straight to that version's tag Release page.
+
+## Download Mirror Sources
+
+Update packages download via acceleration mirrors by default, configured centrally on the [Network Proxy](/en/guide/proxy#github-download-acceleration-mirrors) page: auto speed-test of free nodes at each launch by default, or custom mirrors / direct GitHub; the plugin store and repository data share this config. When one mirror fails (e.g. new assets not yet synced returning 404), the app auto-rotates other mirrors, finally direct as backstop; only total failure pops an explanation.
+
+## Other Entries
+
+- **GitHub repository**: opens the source repository in the system browser.
+- **Support HuliCode**: manually opens the GitHub Star support dialog (preview it any time or go star again).
+- **Open-source license**: this project uses GPL-3.0; tap to open the full LICENSE file.
+- **User Agreement**: opens the [User Agreement](/en/terms) in the system browser — usage rules, AI and operation risks, third-party costs and open-source rights.
+- **Privacy Policy**: opens the [Privacy Policy](/en/privacy) in the system browser — data storage, network transmission, logs and backup handling.
+
+## First-launch Confirmation
+
+On first launch, an agreement confirmation dialog overlays the main UI with blue "User Agreement" and "Privacy Policy" links. Tapping either opens the full text in the system browser; read, return, then decide. The main UI stays visible while confirmation state loads; first-run onboarding and auto update checks start after agreement.
+
+- **Disagree**: exits the app.
+- **Agree**: continue using; confirmation is remembered and never re-prompted on later launches.
+
+To re-read, enter "Settings → About" any time and tap "User Agreement" or "Privacy Policy".
+
+## GitHub Star Support Reminder
+
+After 3 cumulative hours of foreground use, the app pops an open-source support prompt once, while the AI is idle and you are on the chat main UI:
+
+- **Go star on GitHub**: opens the project repository home in the system browser; never auto-pops again.
+- **Next time for sure**: postpones the reminder, delay cycle **3 days → 7 days → 14 days** (then every 14 days).
+- **Never remind**: permanently disables the prompt; visit the project home any time via "Settings → About → GitHub repository".

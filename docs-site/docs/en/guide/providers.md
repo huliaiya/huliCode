@@ -119,7 +119,7 @@ For OpenAI providers, the same sheet also has a manual **Fast** switch. It is in
 - For models that always think, the sheet says so and marks the level that will actually be sent.
 - When the levels can't be detected (relay renamed the model, or a custom model), every level is listed with a "may not take effect" hint.
 
-The choice is remembered and carried over when a new session uses this model. For the per-family support matrix and how to verify a setting really took effect, see [Reasoning modes](/advanced/reasoning-modes).
+The choice is remembered and carried over when a new session uses this model. For the per-family support matrix and how to verify a setting really took effect, see [Reasoning modes](/en/advanced/reasoning-modes).
 
 **Test**: every model row has a "Test" button that sends one real request to verify connectivity, with the result shown below the row.
 

@@ -1,0 +1,71 @@
+# Appearance and Language
+
+Tap "Appearance theme" on the "Settings" home to enter the standalone appearance settings page. "Background image" and "Language" remain adjustable in the bottom sheet on the settings home.
+
+## Appearance Theme
+
+The appearance page groups by "Light/dark mode", "Color scheme" and "Personalization". Light/dark, dynamic color and built-in schemes apply and save immediately on selection; stay on the page to compare continuously. "Personalization" opens the "Theme packs" page.
+
+### Light/Dark Mode
+
+One of three: follow system, always dark, always light.
+
+### Color Schemes
+
+Four presets, each tuned for light and dark:
+
+- **Default blue**: cool gray page background and white cards in light mode; blue mainly for selected states and primary actions.
+- **Coffee**: warm terracotta + off-white paper feel.
+- **Graphite**: neutral cool gray, minimal color interference.
+- **Forest**: low-saturation green.
+
+The swatch outer ring is the theme's page background, the inner ring its primary color; previews follow the current light/dark mode.
+
+Git lane colors, log-level colors and diff add/remove red/green are functional markers that do not change with theme, keeping meanings consistent across themes. Editor syntax highlighting and terminal colors are separate settings: editor schemes are chosen in editor settings, and theme packs can provide them too.
+
+### Monet Color
+
+When enabled, extracts colors from the system wallpaper, replacing the currently selected app scheme; built-in schemes become unselectable. Off by default.
+
+Requires Android 12+; on older devices the switch is unavailable with an explanatory description. Wallpaper palettes are system-generated and vary greatly by vendor; turn it off if the result disappoints.
+
+## Theme Packs
+
+Install and enable a theme pack under "Settings → Plugins", then open "Settings → Appearance theme → Theme packs". Enabling does not auto-change appearance. Theme resources live on the phone; no network, SSH connection or container initialization needed.
+
+- **Change the whole set**: tap the first row's dropdown and pick a theme pack. Items it provides apply immediately; unprovided items stay as-is. When all five items use one theme, the first row shows the plugin name; mixed use shows "Custom".
+- **Change single items**: tap the dropdown for "App colors", "Icons", "Terminal colors", "Editor colors" or "Background image" and pick a supported built-in scheme or theme pack for that item. Switching app colors alone does not change icons; if icons still come from a theme pack, their shape/color overrides keep applying. To restore, choose "Built-in icons" on the "Icons" row; for editor colors choose "Built-in (editor settings)". Missing icons still use built-ins; brand and warning icons stay original. Disabling or uninstalling affects only items using that pack.
+- **Restore defaults**: tap the reset button at the top right; confirming restores default blue, built-in icons, terminal following the app, editor following editor settings, no background image, and turns dynamic color off. Light/dark mode, installed theme packs and saved personal backgrounds are not deleted. Re-select a personal background from the background dropdown when needed.
+
+"Current appearance preview" at the page bottom shows the active app palette, common home icons, terminal palette and editor palette (when a theme pack provides them). A visible background image also shows a thumbnail for checking mixes.
+
+With a theme-pack background, opacity is also adjustable under "Background image" on the settings home; this does not change the chat bottom bar's translucency.
+
+## Custom Background Image
+
+Set one global background image:
+
+- **Choose image**: pick from the system gallery as the app-wide background, overlaid on all page content (watermark effect, no touch interception). The terminal page stays pure black without background.
+- **Opacity**: the slider shows 0%–100%, mapped to an effective 0%–20% (100% on the slider equals 20% opacity) so text stays readable. Default 15%, live while dragging.
+- **Remove background**: restores the default solid background.
+
+The background file lives in the app's private directory and is **not exported with backups**; switching devices requires re-setting it.
+
+## Language
+
+Follow the system language, or specify a supported language directly.
+
+## Terminal Appearance
+
+Terminal color theme, font, size and cursor style are a separate settings set; see [Terminal](/en/guide/terminal#appearance-settings).
+
+## Font Settings
+
+Settings → Appearance → Fonts:
+
+- **Follow system** (default): system default font.
+- **Built-in fonts**: sans-serif, serif, monospace.
+- **Custom font**: import a ttf / otf / ttc font file (max 30 MB), stored in the app's private directory, effective globally (chat, settings, etc.). Deleting the custom font restores follow-system.
+- **Font size / line height**: sliders adjust global font size (85%–130%) and line height (90%–150%) with live preview.
+
+Backups save font mode, size and line-height settings; the custom font file itself does not enter backups and needs re-import after restore.

@@ -1,0 +1,87 @@
+# Backup and Restore
+
+"Settings → Backup & restore" exports app configuration, chat history, credentials and workspace files as an encrypted archive, and restores from backups. Export and import show progress bars with percentages; export advances through metadata, workspace files, chat/todos, plugins and encryption stages, import through preview/decrypt, session messages, workspace files and metadata restore.
+
+## Export
+
+Check the export scope at the page top: AI vendors, connections & sync, chat history, MCP servers, authorization rules, app settings, workspace files, include secrets, include credentials. Check states are remembered for next time.
+
+If plugins declaring backup data are installed (e.g. "Backup Assistant"), a plugin-data switch appears at the scope's end. When on, plugins write extra data — memory, skills, MCP config, subagents, etc. — into the backup package on export, restored from the same package on import. The plugin-data switch requires "Backup & restore events" authorization in plugin details first; unauthorized it cannot turn on. The switch affects export only; import restores per plugin sections actually present in the package.
+
+**Workspace files are off by default**; enable manually when needed. It packages all local-mode internal workspace files including `.git` directories, so repository history and unpushed commits restore fully. External workspaces added via "Add external workspace" are original directories on your device and are not packaged. Exclusions are each workspace's own `.gitignore` plus sync's default ignore list (`node_modules`, `build`, `dist`, etc.); symlinks are not backed up.
+
+::: tip Prefer Git for code backup
+Git repositories already preserve code and history fully; this export suits an extra fallback rather than primary code backup.
+:::
+
+Tapping "Export backup" pops a passphrase dialog (entered twice to confirm against typos; show/hide toggle available):
+
+- **With passphrase**: AES-GCM encryption; the backup file header self-describes format version, KDF parameters (salt and iterations), nonce and plaintext checksum. Passphrase at least 8 characters (importing old backups is exempt).
+- **Empty**: outputs a plaintext tar.gz; but with "Include secrets", "Include credentials" or plugin data checked, empty is disallowed (plugin data is plugin-defined and may contain secrets that cannot be stripped item-wise) — the dialog blocks directly without creating an empty file first.
+
+Exported packages contain credentials like API keys, saved via the system file picker to your chosen location. After writing, the backup is immediately test-decrypted locally; failed verification errors and rewrites on the spot, never exporting a file it cannot open itself. Repository bindings also enter the backup with chat sessions.
+
+"Include secrets" is off by default: off, the backup excludes API keys, SSH passwords and proxy passwords, and strips MCP environment variable/header values, launch arguments (`--key`, `--header "Authorization: …"`, etc.) and tokens in addresses (including account/password and query/fragment tokens in vendor API addresses), plus container config environment variable values (keys kept for refilling). Checked, a backup passphrase of at least 8 characters is required, and those secrets encrypt with the passphrase alongside the backup content.
+
+"Include credentials" is unchecked by default: checked, a passphrase of at least 8 characters is required, and generic credentials (server logins, API keys, etc.) plus Git credentials (tokens and SSH private keys) encrypt with the passphrase into the backup, never in plaintext; unchecked, credentials stay out. Import preview shows credential counts (generic / Git separately); "Include credentials" is separately checkable among restore categories, with overwrite-or-merge-keep conflict handling. Git credentials exported by old versions via "Include secrets" still import normally.
+
+::: danger Remember the encryption passphrase
+Encrypted backups cannot be decrypted or recovered if the passphrase is lost; there is no backdoor or recovery path.
+:::
+
+## Import
+
+Restoring from a backup file **merges**, never clearing existing data. Enter the corresponding passphrase; unencrypted backups leave it empty. Under merge, MCP servers and authorization rules only append entries missing locally; existing local config and decisions are never overwritten by the backup. Before restoring credentials, approved container environment injections of generic credentials are revoked; after restore, re-approval is needed before re-injection, so new secrets never enter the container unapproved.
+
+App settings are judged by the backup's actual content (not just in-package self-reported markers): when it actually carries theme, default/title/image models, language, push, proxy, container, execution mode, etc., preview lists an "App settings" category, restored only when checked; with proxy, push webhooks, container config or AUTO permission mode it is a high-risk category unchecked by default. Backups without app settings (including standalone chat-history exports) keep current app settings on import, never overwritten by defaults. Restoring app settings from a secrets-excluded backup keeps local values for stripped secrets — proxy passwords, SMTP passwords, webhook URLs, container environment variables — when targets match.
+
+Encrypted backups fully decrypt and verify per header parameters before preview; confirming restore reuses the verification without re-decrypting. On "Incorrect passphrase", re-enter it in the dialog and retry without re-selecting the file; errors distinguish **wrong passphrase**, **corrupted file (checksum mismatch)**, **version too new** and **not a HuliCode backup file**, with next steps. Decryption failure produces no half-restored state; existing config is unaffected. Larger backups need enough internal app storage for the temporary archive; temp files clean up on completion, cancellation or failure.
+
+If the backup contains workspace files, a "Restore workspaces" picker pops first listing each backup workspace (name and file count) to check which to restore; then restore-category preview checks data categories to restore.
+
+Preview follows the package's actual content (not just self-reported markers). MCP servers, authorization rules, credentials, plugins, remote connections, workspace files, skills and prompts are **high-risk categories unchecked by default** (may execute commands, loosen permissions or overwrite files); manually checking then tapping restore first pops a warning requiring second confirmation. Restored MCP servers are all disabled by default; enable manually in settings before they run. Plaintext (unencrypted) backups actually containing credentials or secrets are rejected outright on import; exports without "Include secrets" strip MCP environment/header values, launch arguments and address tokens, and container environment values. Vendors with custom API addresses are likewise high-risk unchecked by default; on restore, if the API address is a different origin from local, locally kept API keys are cleared rather than sent to the new address. Symlinks in skill/prompt directories are not followed into backups, and restore never follows links to overwrite other files.
+
+::: warning Restoring workspaces overwrites directly
+Checked workspaces overwrite files in same-named local workspaces irreversibly. With no same-named local workspace, one is auto-created then written, so device switches or reinstalls lose no data. Remote-mode workspaces (files on the server) do not participate in restore.
+:::
+
+After import, a summary lists restored counts: vendors, credentials, remote connections, remote mounts, chat sessions, chat messages, todos, MCP servers, global authorization rules, workspace files.
+
+Chat sessions return to their backup-time workspaces: same-named local workspaces restore directly there; without one, an empty workspace is auto-created and sessions attached (same logic as "Restore workspaces" auto-creation), so sessions from different workspaces never pile into one place after device switches or reinstalls.
+
+## Sessions-only Export (Session Packages)
+
+The export page also offers "Export all sessions": only chat sessions, messages and todos, without settings, credentials, plugins or workspace files, optionally passphrase-encrypted. Suits migrating conversation records to another device or container without other data.
+
+"Import session package" imports the package's sessions into the **current workspace**:
+
+- A confirmation dialog before import lists the target and package data volume; group chats and plugin external sessions do not migrate.
+- Import is idempotent: re-importing a session package exported from the same container skips already-imported sessions as a group (first import wins), creating no duplicates.
+- Without an available workspace or initialized execution environment, import is impossible; switching workspace or execution instance during import aborts it, requiring restart.
+- Sessions' AUTO (auto-approve) permission mode downgrades to normal mode after import; re-enable in-session when needed.
+
+## Network Backup
+
+Beyond local file export, upload backups straight to the cloud or pull them back to restore. The backup page bottom has "Local backup / Network backup" tabs: local manages export scope and export/import, network manages backup targets. On "Network backup", tap "+" at the top right to add **backup targets**, two kinds:
+
+- **WebDAV**: server address (with path, e.g. `https://dav.jianguoyun.com/dav`), remote directory, username and password. Addresses must use `https` (loopback excepted), avoiding plaintext password and backup transmission.
+- **Object storage (S3)**: service address, region, bucket, Access Key / Secret Key, optional Session Token and object prefix, path-style addressing toggleable. Compatible with AWS S3, Cloudflare R2, Alibaba OSS, Tencent COS, MinIO and other S3-compatible services. Public addresses must use `https`; `http` only for LAN/loopback addresses (e.g. LAN MinIO).
+
+Each target can "Test connection" to verify config. Once configured:
+
+- **Upload to cloud**: exports the currently checked backup and uploads to the selected target; a passphrase of at least 8 characters must encrypt it first — plaintext upload unsupported.
+- **Restore from cloud**: lists backups on the selected target (newest first); pick one to download and restore, same flow as local file import (passphrase verification and workspace selection included).
+
+Each target card bottom has "Upload" and "Restore" buttons; tap the card to edit, swipe left to delete.
+
+Remote file names look like `hulicode-backup-<timestamp>.tar.gz`. Passwords and keys in backup targets are encrypted by the system keystore (Android Keystore), independent of the backup's own encryption passphrase.
+
+::: warning Cloud backups also contain credentials
+Upload forces passphrase encryption; but a lost passphrase is equally unrecoverable — keep it safe. Plaintext backups uploaded by old versions containing credentials or secrets are rejected on restore.
+:::
+
+## Additional Notes
+
+The backup passphrase applies only to the exported backup file itself. Passphrases use identical UTF-8 encoding and Unicode normalization on export and import ends; Chinese, symbol-bearing or long passphrases round-trip normally. Old encrypted backups (including the earlier salt + IV single GCM format) still import, with compatibility paths when parameters are missing, explained in error messages.
+
+Sensitive config stored internally — API keys, connection passwords, SSH private keys — is separately encrypted by the system keystore (Android Keystore), independent of the backup passphrase; migrate via backup import when switching devices — directly copying the app data directory fails decryption from key mismatch.

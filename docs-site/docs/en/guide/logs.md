@@ -1,0 +1,48 @@
+# Logs and Troubleshooting
+
+When the app misbehaves, logs are the most direct clue. View them in-app under "Settings → Data & diagnostics → Logs".
+
+## Viewing Logs In-app
+
+It opens at today's log by default; the page offers:
+
+- **Log level**: the top settings row shows the current level; tap to choose from the bottom panel (Verbose / Debug / Info / Warn / Error / None). Set `Debug` when hitting bugs, keep `Info` daily. Release builds default to `Info`, filtering debug noise.
+- **Switch file**: tap the "Log file" row for a date list from the bottom, today selected by default.
+- **Search and copy**: keywords filter in real time; one-tap copy of current filtered results at the top right.
+- **Color levels**: Verbose gray, Debug blue, Info green, Warn orange, Error red.
+- **Single-line copy**: tap any line to copy that full log entry (time, level, source); long-press for a menu to choose copy scope — this entry, this entry plus stack, or message content only.
+- **Live scrolling**: on by default, auto-refreshing every 3 seconds following the latest; turning it off stops refresh and keeps your manual browsing position.
+
+To avoid large-log jank, in-app shows only the last portion of the current file under filters; view the full file in the filesystem.
+
+## Where Log Files Live
+
+```
+/storage/emulated/0/Android/data/com.hulicode/files/logs/
+```
+
+No root needed; open with the phone's built-in file manager.
+
+Workspace project files and AI configuration live in the app's private directory, invisible to ordinary file managers; see [File Browsing and Code Editing](/en/guide/files#where-workspace-files-live-on-the-phone) for access.
+
+## Filtering by MCP Name
+
+For MCP connection problems, go to "Settings → MCP servers", edit a server and tap the log button at the top right; it jumps to the logs page auto-filtered by that server's name (filter badge at the page top, one-tap clear). The list page's top-right log button shows all logs.
+
+## Crash Handling
+
+On uncaught exceptions the app **does not crash-exit directly**; it shows a full-screen crash error page:
+
+- The page shows version, device, time and full stack at crash.
+- "Copy error info" copies the complete crash report (stack and log file path) to paste to developers, no need to inspect logs yourself.
+- Choose "Restart app" back to the main UI, or "Exit app" to quit fully.
+
+Crash logs also land in the `logs/` directory above.
+
+Beyond uncaught exceptions, exits that never reach the error page — native crashes, ANR (not responding), system OOM kills, signal kills — are likewise auto-recorded to `logs/` on next app open, for diagnosing "crashed without an error page".
+
+## Long Tasks Interrupted in Background
+
+If long AI tasks (builds, deep code review) or time-consuming terminal commands get killed when backgrounded, enable **background keepalive**, **ignore battery optimization** and **autostart management** under "Settings → Permissions & background → App permissions"; see [App Permissions](/en/guide/app-permissions).
+
+If only the chat UI was recycled by the system while the process lives, AI tasks do not interrupt; reopening returns to the original session and reattaches to in-progress output.

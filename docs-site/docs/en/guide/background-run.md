@@ -1,0 +1,92 @@
+# Background Running
+
+"Settings → Permissions & background → Background running" centrally manages the app's background behavior and reminders.
+
+## Background Keepalive
+
+When on, a foreground notification shows, preventing the process being terminated when the app backgrounds. Even with no terminal sessions and the AI idle, the process stays alive; after system recycling and rebuild it auto-restores this resident state. Tap the notification to return to the app home.
+
+Enable before long tasks like builds.
+
+::: tip Auto-keepalive while the AI executes
+Even with this switch off, when the AI starts executing it auto-lights the same resident notification and keeps the CPU awake (avoiding reply interruption and stuck tools after screen-off), retracting automatically when all sessions' tasks end. Manually enabling means "resident even when idle": keep it on if background commands you run yourself in the terminal must not be interrupted. With the switch on, AI task completion does not turn it off.
+:::
+
+## Keep Screen On
+
+When on, the screen does not auto-sleep while the app stays foreground, suiting continuous observation of AI tasks or terminal output. Switching to another app or home auto-disables it, without affecting system auto-lock settings or needing extra authorization.
+
+Long use drains more battery; better plugged in.
+
+## Agent Completion Notifications
+
+On by default. With the app in background, AI completing a round or interrupting abnormally (errors, loop-judging interrupts, retry exhaustion, etc.) pops a system notification naming the session and result; tap to go straight to that session. Multiple sessions each get their own notification, never overwriting.
+
+No pop while viewing that session in foreground; viewing another session still reminds. Needs system notification permission; without it, enabling the switch under "Settings → Permissions & background → Background running" guides authorization.
+
+## Live Notifications
+
+When on, while the AI works in the background a live progress notification shows what it is doing ("Thinking", "Searching the web", "Running a command", etc.). Multiple simultaneous sessions merge into one, listing each session's status line by line. Returning to foreground or all tasks ending retracts it automatically.
+
+Shown only while the app is backgrounded; the conversation you are viewing is never disturbed.
+
+Whether the system promotes it to the status bar / lock screen (top "island" on some models) depends on system version: **Android 16 and above** (e.g. ColorOS 16) displays it as a live notification; lower versions show an ordinary notification.
+
+## Authorization Approval Notifications
+
+On by default. When the app is backgrounded (or foreground but not viewing that session) and the AI blocks waiting for your confirmation, a system notification pops, covering three cases: tool authorization requests (e.g. running commands, rewriting files), questions to you, and exiting plan mode awaiting plan approval. Multiple waiting sessions merge into one, listing each status ("Authorization needed", "Answer needed", "Plan approval pending"). Tap to return to the app; handling it or returning to foreground retracts automatically.
+
+With only **one** pending item, the notification carries buttons directly: tool authorization shows "Deny" / "Allow" ("Allow" passes this once only, no remembered rule), plan approval shows "Approve" / "Deny" — one tap completes approval without returning to the app. With multiple pending sessions, or a pending question, only content shows; tap to handle in-app. Buttons target only the notification's corresponding approval request; once cancelled or handled, old buttons never approve later requests.
+
+No pop while viewing that session in foreground, avoiding disturbing the conversation you watch; viewing another session still reminds.
+
+Note the system settings also have an "Authorization approval" notification channel layer: if the channel is separately disabled or silenced, approval notifications will not pop. Then a guide row "Approval notification channel off or silent" appears below the approval switch on the "Background running" page; tap to open/un-silence the channel in system settings, and pending approvals re-pop.
+
+::: tip Android 13 and above
+First enabling switches needing notification permission (background keepalive, agent completion, live, authorization approval) first requests the "Notifications" permission. If the system cannot pop the prompt (permission previously turned off or denied), a dialog appears; tap "Go to settings" to enable manually. Switches do not take effect before permission is granted.
+:::
+
+## External Message Push
+
+Beyond system notifications, configure WeCom, DingTalk, Feishu, generic Webhook or email push under "Settings → Permissions & background → Message push", supporting task completion, failure and approval-waiting events; see [Message Push](/en/guide/push-notifications).
+
+System permissions (install unknown apps, storage, battery optimization, autostart, Shizuku) are in [App Permissions](/en/guide/app-permissions).
+
+## AI Keeps Executing After Backgrounding
+
+Backgrounding the app, even if the system recycles the chat UI under memory pressure, does not interrupt running AI tasks; reopening auto-returns to the original session and reattaches to in-progress replies and tool progress.
+
+If the whole process is killed by the system (e.g. swiping the app away in recents), tasks do interrupt; follow the next section to reduce the odds.
+
+## Network Drops After Backgrounding
+
+After backgrounding for a while, AI conversation may interrupt with "Network connection lost". This is Android's normal power-saving restriction on background apps: when not foreground, the system **freezes** the process; while frozen it can neither receive nor send data, and established connections are cut. This is unrelated to screen on/off.
+
+**Note**: changing the system power policy to "Unrestricted" usually does not fix this — it only lifts "low power / app standby" limits, not process freezing; and with the screen on the system never enters low power anyway, so changing it shows no effect.
+
+Set up in this order; most cases improve markedly:
+
+1. **Enable "Background keepalive" above**, keeping the resident notification (do not dismiss it).
+2. **Lock this app in the recents screen** (per-model steps below); do not swipe it away — swiping often equals force-stop.
+3. **Set this app to "Unrestricted / Not optimized" in system settings, and allow autostart**.
+
+### Common Brand Settings Paths
+
+Background and power-saving entries differ by brand; search system settings top for "autostart", "background", "power saving" if not found.
+
+| Brand | Key path |
+| --- | --- |
+| Huawei / Honor | App launch management → turn off auto-manage → in "Manual management" enable "Allow autostart", "Allow secondary launch", "Allow background activity"; pull down the recents card to lock |
+| Xiaomi / Redmi | Power & battery → settings top right → App smart power saving → select this app → Unrestricted; App settings → Authorization management → Autostart; long-press recents card to lock |
+| OPPO / OnePlus / realme | Apps → App management → this app → Battery usage → Allow background activity; Apps → Autostart; Battery → More settings → Optimize battery use → Don't optimize; lock recents card |
+| vivo / iQOO | Apps & permissions → Permission management → All permissions → Autostart; Battery → Background power management → Allow high background power; lock recents card |
+| Samsung | Battery and device care → Battery → Background usage limits → add this app to "Never sleeping"; Apps → this app → Battery → Unrestricted |
+| Stock Android etc. | Battery → Battery optimization → this app → Don't optimize; if it also drops with screen off, Wi-Fi → Advanced → Keep Wi-Fi on during sleep → Always |
+
+Brand paths change across system versions; your phone's actual UI wins.
+
+### A Few More Possible Causes
+
+- Some systems **separately restrict background networking** beyond power policies; confirm this app is not banned from background network.
+- Two or three days after boot, background management tightens; rebooting the phone often improves things markedly.
+- **Long AI replies interrupting in background is expected**: when the model outputs nothing for long, intermediate gateways may cut idle connections, which the app cannot fully prevent; returning to foreground auto-retries.

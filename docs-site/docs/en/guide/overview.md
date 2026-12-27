@@ -1,74 +1,61 @@
 # Feature Overview
 
-This page is a quick index of the user manual, mapping the main UI workflows and settings entries to their documentation.
+First time with HuliCode? Follow [Quick Start](/en/guide/quick-start) for your first conversation, or watch the [Video Tutorials](/en/guide/video-tutorials). Already set up — find tutorials below by what you want to do.
 
-::: tip Version notes
-Entries marked with a version (e.g. "since 1.11.0") were introduced in that version.
+When you cannot find an entry, check your app version under [About and Updates](/en/guide/about). "Since 1.12.0" means the feature arrived in 1.12.0.
+
+::: details Common features by version
+- **1.11.0**: [file tree and editor](/en/guide/files), [Git page](/en/guide/git), [large-screen layout](/en/guide/tablet), [terminal font settings](/en/guide/terminal#appearance-settings), [multi-key](/en/guide/providers), [subagents](/en/guide/subagent) and [network proxy](/en/guide/proxy).
+- **1.12.0**: [onboarding](/en/guide/quick-start), [built-in browser](/en/guide/browser), [Git clone and stash](/en/guide/git), [Shizuku tool](/en/guide/shizuku), [storage management](/en/guide/storage), plus [new prompt fragments](/en/guide/custom-prompts) and adjustable [AI file-send size cap](/en/guide/general).
+- **1.13.0**: [session goals](/en/guide/goal), [GitHub quick login](/en/guide/git#credentials-and-identity), [task folding in chat](/en/guide/chat#viewing-execution-and-changes).
+- **1.14.0**: [plugins](/en/guide/plugins) (preview) and the [chat right-side message navigator](/en/guide/chat#right-side-message-navigator).
+- **1.22.2**: [deep-thinking settings and auxiliary judging](/en/guide/general#deep-thinking-settings-and-anti-loop) (detection off by default), [goal Pro mode](/en/guide/goal#pro-mode), [tool management](/en/guide/permissions), [skill tag injection](/en/guide/skills#skill-tag-injection), [per-session Git repository binding and multi-platform credentials](/en/guide/git), queue-by-default sending while running, [credentials entry and one-tap authorization](/en/guide/credentials), [backup credential opt-in](/en/guide/backup), [super island entry and fox floating window](/en/guide/general), [project-level MCP trust](/en/guide/mcp).
+- **1.21.2 - 1.21.8**: [AI group chat](/en/guide/group-chat) and bridge group chat, group announcements/files and commander supervision, [app-control skill](/en/guide/skills#built-in-app-control-skill), [message push](/en/guide/push-notifications), and GitHub auto speed-test mirrors in [network proxy](/en/guide/proxy#github-download-acceleration-mirrors).
 :::
 
-## Core Workflows & Main UI
+## Using AI in Projects
 
-| Feature | Description |
-| --- | --- |
-| Chat & workspace | Title bar, sidebar, toolbar, message queue, workspace switching |
-| Modes (three modes) | Permission control and use cases for Build / Plan / Auto |
-| Checkpoints & undo | Automatic snapshot before AI edits, one-tap safe rollback |
-| Terminal | Multi-tab sessions, auxiliary key bar, color and font settings |
-| File browsing & code editing | Open a file from the sidebar to edit it on the main screen. Use the editor menu button to browse more files or Back to chat to hide the editor without closing any tabs. Each tab keeps its unsaved edits, cursor, scroll position, and undo history while you switch. On wide screens, the editor sits beside chat. |
-| Git version management | Visual status management, branch switching, commit history, revert and delete (since 1.11.0) |
-| Tablet & large screen | Responsive split panes, persistent sidebar, side-by-side workbench (since 1.11.0) |
+- [Chat, switch workspaces and view changes](/en/guide/chat): from sending a task to reading tool results.
+- [Choose a run mode](/en/guide/modes): see the plan first, or let the AI act. [Session goals](/en/guide/goal) suit long tasks with clear acceptance criteria (since 1.13.0).
+- [Browse and edit files](/en/guide/files) or [stage, commit and switch branches with Git](/en/guide/git) (both since 1.11.0). To redo a round, see [Checkpoints and Undo](/en/guide/checkpoint).
+- [Run terminal commands](/en/guide/terminal) or [preview web pages in the built-in browser](/en/guide/browser) (browser since 1.12.0). On tablets, [view chat and tools side by side](/en/guide/tablet) (since 1.11.0).
+- See the [tool catalog](/en/guide/tools) for every built-in tool.
 
-## Settings
+## Connecting Models and Viewing Usage
 
-### AI Configuration & Extensions
+- [Add vendors and models](/en/guide/providers), or configure multiple keys for one vendor (since 1.11.0). No API key yet? Join the HuliCode QQ group (992913382) for the [free vendor Huli Public Station](/en/guide/free-providers).
+- [Set default and dedicated models](/en/guide/default-models) for chat, vision, image generation and summarization separately.
+- [View token usage and cost](/en/guide/token-stats). To adjust model reasoning effort, check [which tiers models support](/en/advanced/reasoning-modes).
 
-| Entry | Description |
-| --- | --- |
-| [AI Vendors](/en/guide/providers) | Connect model services, manage model lists, multi-key mode (since 1.11.0), thinking effort |
-| Default & dedicated models | Default model for new sessions, plus dedicated models for image recognition, image generation and title summarization |
-| MCP servers | Connect external tools, global and project-level configuration |
-| Skills | On-demand specialist extension packs |
-| Subagents | Spawn independent sessions to run tasks in parallel; create, edit, enable and disable in settings, with custom models and tool sets (since 1.11.0) |
-| Custom prompts | Override and customize AI system prompt fragments |
-| Memory & project rules | Cross-session long-term memory, plus AGENTS.md / CLAUDE.md project rules |
+## Where Code Runs
 
-### Runtime
+- Locally on the phone: start with [Containers and Images](/en/guide/container).
+- On your own server: configure [Remote SSH](/en/guide/remote-ssh); for transferring projects see [Workspace Sync](/en/guide/sync).
+- When requests need a proxy, configure [Network Proxy](/en/guide/proxy) (since 1.11.0).
 
-| Entry | Description |
-| --- | --- |
-| Container & images | Local Linux container, custom images, mounting phone directories, remote SSH backend |
-| Network proxy | Global proxy and vendor-level proxy (since 1.11.0) |
-| Connection & sync | SFTP / FTP channels, workspace sync, built-in FTP server |
+## Extending What AI Can Do
 
-### Tools & Permissions
+- [Install plugins](/en/guide/plugins) (since 1.14.0, preview) or [connect MCP servers](/en/guide/mcp) to add external tools.
+- [Configure the message bridge](/en/guide/im-bridge) to drive HuliCode sessions and transfer files from QQ, WeChat, Feishu, DingTalk, Telegram and more.
+- [Use AI group chat](/en/guide/group-chat) for multiple agents collaborating under commander supervision with shared announcements and files.
+- [Reuse workflows with skills](/en/guide/skills), or [parallelize with subagents](/en/guide/subagent) (since 1.11.0).
+- [Save memory and project rules](/en/guide/memory). To adjust the AI's system instructions, use [Custom Prompts](/en/guide/custom-prompts) (new fragments supported since 1.12.0).
+- For debug commands on the Android host, configure the [Shizuku tool](/en/guide/shizuku) (since 1.12.0); phone UI control is under [App Permissions](/en/guide/app-permissions#accessibility-service).
 
-| Entry | Description |
-| --- | --- |
-| Tool authorization | Rules for which tools the AI may call |
-| System permissions | Keep-alive, screen always on, notifications, storage, battery optimization |
-| Logs | View runtime logs, crash reports, access the app private directory |
+## Adjusting Settings and Permissions
 
-### Appearance & Language
+- [Adjust conversation preferences](/en/guide/general), including the AI file-send size cap since 1.12.0. Also change [appearance and language](/en/guide/appearance) or [terminal appearance](/en/guide/terminal#appearance-settings).
+- [Manage AI tool switches and authorization](/en/guide/permissions), [credentials](/en/guide/credentials) and [the app's Android permissions](/en/guide/app-permissions).
+- [Set background running and notifications](/en/guide/background-run) for long tasks away from chat; or configure [external message push](/en/guide/push-notifications) to WeCom, Webhooks or email.
 
-| Entry | Description |
-| --- | --- |
-| Theme, wallpaper, language | Light/dark theme, preset colors, Monet color extraction, wallpaper, multi-language |
+## Organizing Data and Troubleshooting
 
-### System
-
-| Entry | Description |
-| --- | --- |
-| Token stats | Usage, cost estimation, call details |
-| Storage | Per-category usage of chats, containers, workspaces, and cleanup of temporary data |
-| Backup & restore | Encrypted export/import of configuration and workspaces |
-| About | Version info and update checks; separate User Agreement and Privacy Policy entries open in the system browser |
-| [User Agreement](/en/terms) | Usage rules, AI and operational risks, third-party fees, and open-source rights |
-| [Privacy Policy](/en/privacy) | Data storage, network transfers, logs, backups, and deletion |
+- [Organize chat sessions](/en/guide/session-management), [clean storage](/en/guide/storage) (since 1.12.0) or [back up and restore](/en/guide/backup).
+- On errors, check [Common Error Messages](/en/guide/error-codes) first; to report, [copy logs or crash reports](/en/guide/logs).
+- [View version and updates](/en/guide/about), [sponsor the project](/en/guide/sponsor), or read the [User Agreement](/en/terms) and [Privacy Policy](/en/privacy).
 
 ## Advanced Tutorials
 
-| Topic | Description |
-| --- | --- |
-| Building Android apps in the container | Set up JDK and Android SDK, build an APK from source |
-| Installing Playwright browser automation | Install Chromium inside the container and connect Playwright MCP so the AI can operate web pages |
-| Custom dashboard cards | Draw balance or usage cards above the input box with scripts |
+- Compiling apps: [Android](/en/advanced/build-android-app), [Flutter debug](/en/advanced/build-flutter-app), [Flutter release](/en/advanced/build-flutter-release).
+- Debugging devices and web pages: [adb wireless debugging](/en/advanced/adb-wireless-debug) and [Playwright browser automation](/en/advanced/playwright-mcp).
+- Developing extensions yourself: [custom dashboard cards](/en/advanced/dashboard-cards) and [plugin development](/en/advanced/plugin/).

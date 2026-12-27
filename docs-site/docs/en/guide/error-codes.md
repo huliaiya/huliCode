@@ -1,0 +1,77 @@
+# Common Error Messages
+
+First check whether the error is in a **chat bubble** or a **tool card**. Chat-bubble errors usually come from model requests; for tool-card errors, expand the card to see which step failed.
+
+## Chat Request Failures
+
+On "Retrying", wait for that retry to finish first. Default max 6 retries, adjustable in [Preferences](/en/guide/general); except cancellation, context over-limit, thinking signature errors and local request/response size protection, conversation error codes auto-retry per the configured count. After repeated failure, follow the bubble's hint:
+
+| Prompt seen | First action |
+| --- | --- |
+| Auth failed (401) or insufficient permission (403) | Check the API key under "Settings → AI configuration → AI vendors"; then confirm in the vendor console that the key has model permission and the account has balance. |
+| Endpoint not found (404) | Verify Base URL and API path against vendor docs. |
+| Too many requests (429) | Retry later; if recurring, check limits or quota in the vendor console. |
+| Server error (5xx) | Wait for service recovery. If persistent, check the vendor's service status. |
+| Context exceeds usable input budget / model context window configured too small | Verify total context, input and output windows in [model configuration](/en/guide/providers); total window at least 1024 tokens, input and output no larger than total. Or compact context first / reduce tools/MCP. |
+
+**504 gateway timeout**: model tests are extremely short streaming requests; passing does not mean long-context calls will not time out. 504 means upstream did not respond within the gateway limit; the app auto-retries with backoff. If recurring, lower reasoning tier, compact context, reduce tools/MCP, or switch model/vendor.
+
+**Connection timeout, disconnect or parse failure**: check network and [proxy](/en/guide/proxy) first, then the Base URL domain and port. For certificate or secure-connection errors, verify the address scheme and the service's certificate config.
+
+With [multi-key mode](/en/guide/providers), key auth failure, insufficient permission or rate limiting may switch to another key. Key switching cannot fix timeouts, network disconnects or server faults. Auth/permission/rate-limit errors returned mid-stream also trigger key switching; safety interception ends the round directly without blind retry. When responses truncate, incompletely generated tool calls do not execute and the app auto-continues writing.
+
+## AI Says a File Was Not Changed
+
+Open that tool call to see which file it names. If the file was already modified (`STALE_FILE`), the original text is not found (`NO_MATCH`), or the match is not unique (`MULTIPLE_MATCHES`), have the AI re-read the file and edit locally at the current position. That write was rejected without overwriting the original.
+
+For `FILE_NOT_FOUND`, verify the path before deciding to create; for `FILE_EXISTS`, have the AI read the existing file and modify it instead of overwriting directly.
+
+If errors recur, check whether another session, terminal or editor is modifying the same file. Pause one side, or assign different files to the two sessions. For conflicts when saving in the editor yourself, check the diff per [Saving and Concurrency](/en/guide/files#saving-and-concurrency).
+
+## Undo Says Files Were Skipped
+
+[Checkpoints and Undo](/en/guide/checkpoint) preserves concurrent changes it cannot safely overwrite. To restore skipped files, verify them with the editor or Git first. Rolling back files created this round deletes them; if another session already added content, back up before deciding.
+
+## Distinguishing Balance, Quota and Rate Limits
+
+| Keywords | Meaning | Handling |
+| --- | --- | --- |
+| `insufficient_quota`, `insufficient balance`, `quota_exceeded` | Insufficient balance or quota exhausted; retrying will not recover | Top up / check quota in the vendor console, or switch vendor/key; free quotas often reset daily — wait for reset |
+| `rate_limit_exceeded`, `rate_limit_error`, 429 | Too many requests in a short time | Wait before sending again; if recurring, lower concurrency, switch model, or check vendor limits. Honor `Retry-After` when present |
+| 401 / auth failed | Key invalid, expired or mistyped | Re-copy the key (watch surrounding spaces); confirm it belongs to the current vendor |
+| 403 / insufficient permission | Key lacks that model's permission, or region/account restricted | Enable model permission in the vendor console, or switch to a permitted model |
+
+## Deep Thinking Repetition, Interruption or Misjudgment
+
+- Repetition-thinking detection is **off by default**. Once enabled ("Settings → General → Deep Thinking"), local rules screen suspected snippets first: with detection method "Local suspicion + auxiliary model confirmation", snippets go to the auxiliary model to judge; judged normal continues the original stream, confirmed loops auto-retry the round (max 2), retaining full context without clearing the conversation.
+- Normal conversation misjudged and interrupted: check the trigger rule and auxiliary model reply in the "Judging log" first; switch to a stronger auxiliary model, raise duration/token caps, or just disable detection.
+- Thinking repeating one sentence for long: enable detection with an auxiliary model chosen; without one it falls back to local judging and auto-retries.
+- Snippets heavy in quote lines, identifiers/paths do not participate in judging; exact periodic repetition of one unit detects earlier. Repeated tool calls never interrupt.
+- Search `LoopJudge` on the logs page for each suspicion, judging request and result (keys never logged).
+
+## Context Compaction Failure
+
+The compaction status bar shows stage, percentage, processed/total tokens, speed and estimated remaining; expand for chunk details, or cancel (context undamaged). On failure check the failure card's reason first: usually the compaction model is unavailable, rate-limited or timed out. Handling: switch to an available model and retry, retry later, or reduce tools/MCP then compact; the degradation ladder and local fallback summary try automatically, erroring only if all fail. Returning from background re-reconciles status, never pretending to still compact.
+
+## Git Credential and Push Failures
+
+- Credential list shows "Verification failed": token expired/insufficient permission; regenerate the token (check repository read/write permission) and update under "Credentials & Identity", then test connection.
+- Push rejected (non-fast-forward): the remote has new commits; pull/rebase before pushing, never force-push over others' commits.
+- Repository crossed to another session: Git repositories bind per session; switching sessions switches the Git page; unbound shows the empty state; clone/init auto-binds; unbinding removes only the relationship, not files.
+- Empty identity: fill global user.name/user.email under "Credentials & Identity", or set a per-repository identity for the current repository only.
+
+## Container, SSH and Build Failures
+
+- Container won't connect/start: check container status and logs, confirm the image finished pulling and storage suffices; for InstaBox free tier idling 30 minutes paused with cooldown `409 machine_cooldown`, wait as prompted instead of retrying frequently.
+- SSH connection failure: verify host, port, username and key/password; confirm the server firewall allows it; the stop button still works with a dead connection, and reconnecting continues the session.
+- Build failure: expand build logs for the first error (compile errors are usually file:line); have the AI fix per the log and rerun; do not look only at the last line.
+
+## Update Detection and Installation
+
+- No new version detected: confirm network/proxy reaches GitHub; preview (rc) builds need the preview channel allowed in update settings (per in-app options).
+- Update dialog shows only a version number without notes: versions without release notes say so explicitly, never filling with the version number; tap "Browser download" to fetch the APK manually.
+- Installation failure: verify architecture (phones arm64; x86_64 emulators/some tablets/Chromebooks x86_64; wrong choice reports incompatibility/package parse failure); back up before uninstall-reinstall; signature mismatch requires uninstalling the old version first (data clears — export a backup first).
+
+## Reporting Problems
+
+Note the exact error text, time, and which step failed, then copy relevant logs per [Logs and Troubleshooting](/en/guide/logs). Check and mask secrets and other sensitive info before sending.

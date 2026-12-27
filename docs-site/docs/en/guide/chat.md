@@ -1,0 +1,118 @@
+# Chat Interface Tour
+
+Start from sending a task: pick the right workspace and model first, then watch what the AI does. While a task runs you can also add requirements or look at other sessions.
+
+## Starting a Conversation
+
+1. Tap the menu at the top left to open the sidebar and switch to your project under "Sessions". Tap the "+" next to a workspace to start a new session. For older versions see [Workspace management](#workspace-management).
+2. Choose the model and [run mode](/en/guide/modes) below the input box. The title bar shows the current session name and model. To discuss a plan without changing code, switch to PLAN.
+3. Type your task and send. If you are not sure how to start, try "Read the project README and tell me where to start it and run tests".
+
+The title bar can create a new session and open [Git](/en/guide/git) or the [terminal](/en/guide/terminal); the menu also returns to open editors. To temporarily lock the screen against accidental touches, enable "Touch guard" in the menu; long-press the center button for 3 seconds to exit.
+
+::: details Choosing a model and viewing connection status
+The model panel expands, collapses and searches by vendor; the current model is highlighted. When choosing a model, use the `Image` and `Tools` tags to confirm image and tool-call support.
+
+In remote SSH mode, connection status and the session's cumulative usage appear below the chat title bar, `↑` for input and `↓` for output. The "Browser" entry at the bottom of the sidebar is available since 1.12.0.
+:::
+
+### Referencing Files or Adding Attachments
+
+- **Show the AI a project file**: type `@` in the input box and search by file name or path. Selecting inserts `@relative-path`; the AI reads it as needed.
+- **Upload files or images**: tap the file or image button below the input box. The gallery supports multi-select; after upload a preview card appears, and before sending you can tap the thumbnail to check or remove the attachment. Sending images requires a model with image input; originals are capped at 40 MB, a downscaled copy goes to the model, and the original stays in the workspace.
+
+If `@` cannot find a file, check that it is in the current workspace and not ignored by `.gitignore`. Local mode needs the container initialized first; remote mode needs `rg` installed on the server.
+
+## Viewing Execution and Changes
+
+- **Review the round** (since 1.13.0): tap the "Running" or "Completed" fold bar. After a task ends usually only the final answer remains; plain-text replies with no tools or thinking have no fold bar.
+- **Inspect an operation**: tap "N tool calls", then an item to see the command and result. File changes show a line-numbered diff, which you can copy. When a background task or subagent finishes/fails, the tool card shows the result and the AI continues; subagent failures are handled by the main conversation, which decides whether to retry.
+- **View thinking**: tap the thinking row. You can turn off "Auto-expand thinking" in [Preferences](/en/guide/general). Long content scrolls in its own area; long-press to select and copy. Code blocks in thinking, replies and compaction summaries are syntax-highlighted; dangerous commands such as `rm -rf`, `sudo`, `mkfs`, `dd`, `chmod 777`, `git reset --hard` are marked red, as are commands in tool instructions and authorization prompts.
+
+If the AI asks a question above the input box, pick an option or fill in "Other", then tap "Confirm"; to explain further in chat, tap "Add details". With many questions, scroll inside the panel or tap the title to collapse it.
+
+::: details Copying messages, rollback and long replies
+Next to messages you sent you can copy, roll back, or open more actions. If you dislike a change, go back via [Checkpoints and Undo](/en/guide/checkpoint). AI reply actions only appear under the last reply of the latest normally-finished round.
+
+Tool and thinking cards can be expanded or collapsed any time; manual choices are kept. In old conversations, scrolling to the top loads earlier history.
+:::
+
+### Usage and Duration Under Replies
+
+`↑` and `↓` are the round's total input and output tokens. The clock shows how long from sending to the end of the round, including waiting for authorization and tool execution.
+
+**Cache hit rate and round duration are recorded since 1.11.0**; old messages may lack them. Cache hit rate is the share of input reusing the server-side cache; it is hidden when there is no hit or the vendor returns no data. Output rate (t/s) is the app's estimate of model output speed, hidden when timing is incomplete. For cumulative usage or cost, open [Token Statistics](/en/guide/token-stats).
+
+## Message Queue
+
+While the AI is running, type a new message and tap the orange send button. It queues and sends automatically when the current round ends. The queue above the input box can be drag-reordered, edited, or removed.
+
+- To add a requirement urgently, tap the lightning button next to the message, "Insert to AI now". If the AI is calling tools, the message can be received this round; if it is only outputting text, it queues for the next round.
+- To skip the current reply, clear the input box and tap "Stop". Queued messages still send next.
+
+The queue does not survive switching execution environment or the app process being killed. Unsent drafts are saved per session; long drafts can be edited via the expand button at the top right of the input box.
+
+## Workspace Management
+
+The workspace decides where the AI reads/writes files and runs commands. In the sidebar "Sessions" tab, tap the "+" next to the search box and choose by project location:
+
+- **Project directory already on the phone**: tap "Add external workspace" and pick from internal storage or SD card. The AI modifies the real files in that directory directly.
+- **New project on the phone**: tap "New internal workspace"; the app creates an independent directory in its own space.
+- **Develop on a remote server**: after connecting [remote SSH](/en/guide/remote-ssh), create the project directory on the server via "New workspace".
+
+Opening any session in the target workspace switches to it; merely expanding a group does not switch. The sidebar "Files" then shows that workspace. Switching workspaces within the same container or SSH connection does not interrupt AI tasks or terminals already running in other projects.
+
+Long-press a workspace name to drag-reorder groups. Tap "⋯" on a group header to rename or delete the workspace; renaming only changes the display name, not the directory.
+
+::: tip Entry point in 1.12.0–1.14.0 release builds
+Tap the button below the chat input showing the current workspace name to switch or manage workspaces in the popup panel. In those versions switching workspace may stop running sessions and terminals; read the confirmation prompt first.
+:::
+
+::: warning Read the confirmation before deleting a workspace
+Deleting an internal or remote workspace also deletes its project directory. Removing an external workspace only unlinks it, keeping the directory; whether chat history is deleted too is decided in [Preferences](/en/guide/general).
+:::
+
+### Finding Previous Conversations
+
+Type keywords from the body in the sidebar search box and tap a result to jump to that message; search excludes tool output. Long-press a session to pin, rename, export, or enter batch selection (select all and batch delete). If a session row shows a subagent count, tap the arrow to expand (since 1.11.0). For organizing sessions across workspaces, see [Session Management](/en/guide/session-management).
+
+Sidebar sessions are grouped by Pinned, Today, Yesterday, Last 7 days, Last 30 days and earlier (by month); only Pinned and Today expand by default. Adjust the default expanded groups in [Preferences](/en/guide/general) under "Sidebar default expanded groups"; tapping a group title still expands/collapses temporarily.
+
+### Right-side Message Navigator
+
+Since 1.14.0, after sending at least three messages you can jump with the bars at the right edge of chat: short-tap to jump to that user message; long-press and slide to preview earlier or later messages, release to jump — no need to scroll through full history.
+
+## Slash Commands
+
+Type `/` in the input box, pick a command and send. Enabled [skills](/en/guide/skills) also appear in the menu.
+
+After sending a selected skill, a capsule tag for it shows on the message; the skill body no longer appears in full in the bubble but is injected as the skill part of this round's context. Tap the capsule to view the skill description (skills without a description say so); tap the "×" on the capsule to remove it so later conversation no longer carries it. Re-selecting an enabled skill is only a reminder and does not inject twice.
+
+- `/init`: generate or update [project rules](/en/guide/memory) from the current project. You can add a focus, e.g. `/init focus on testing and release flow`.
+- `/compress`: manually compress the current conversation context.
+- `/usage`: view global usage and estimated cost.
+- `/goal`: set or manage the [session goal](/en/guide/goal).
+
+## Context Usage and Compaction
+
+The ring around the send button shows how much of the model's input space the current conversation occupies, not cumulative usage. The usage area above the input box also breaks context composition into "System / Skills / Conversation" segments with token counts and shares. When space runs low, earlier conversation is condensed into a summary and recent messages are kept; the auto-compaction threshold can be changed in [Preferences](/en/guide/general).
+
+Switching to a model with a smaller context window auto-compacts before sending; no manual cleanup needed. Summaries keep, in a fixed structure, the current goal, verified results, key decisions, file paths and errors, unfinished items and next steps. If the compaction model call fails, history is very long, or the current model's window is tiny, it falls back to a local extractive summary (marked "local fallback summary" at the start; details may be less complete than a model summary). The local summary prioritizes recent requirements and todos so the conversation can continue.
+
+If it still reports over-limit after compaction, the system prompt and tool definitions themselves probably exceed that model's window: switch to a model with a larger window, or disable unused tools and MCP servers to free space; also verify the context window in the [model configuration](/en/guide/providers).
+
+## Viewing Images and Files
+
+Tap an image or attachment thumbnail in chat for full-screen view. Pinch to zoom, or double-tap to toggle between original and enlarged; GIFs preview only the first frame. Tapping other file names opens them with the corresponding app; opening an APK may require granting install permission first.
+
+Files the AI sends appear separately at the step that sent them and stay visible after tools fold. If a file was moved or deleted, ask the AI to resend from the new location.
+
+::: details Send count and size limits
+At most 10 files at once, each 100 MB by default. If any file is missing or over the limit, the whole batch is not sent. Since 1.12.0, adjust the per-file size limit in "Preferences → Tools".
+
+When you do not need to resend a file already in the project, open it via the [file tree or code links](/en/guide/files).
+:::
+
+## Per-session Repositories
+
+In newer versions, each new local session gets its own repository directory under `.hulicode-session-repos/<session ID>` in its workspace; AI file tools, command execution and the Git page all follow that session repository. Deleting a session also deletes its dedicated repository; deletion requires a second confirmation and explicitly warns that repository files will be deleted too. Old sessions keep using the shared workspace root and are not split automatically.

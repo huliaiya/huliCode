@@ -47,6 +47,7 @@ export default defineConfig({
       themeConfig: {
         nav: [
           { text: 'Guide', link: '/en/guide/quick-start', activeMatch: '/en/guide/' },
+          { text: 'Advanced Tutorials', link: '/en/advanced/build-android-app', activeMatch: '/en/advanced/' },
           { text: 'Download', link: 'https://github.com/huliaiya/huliCode/releases/latest' },
           { text: 'User Agreement', link: '/en/terms' },
           { text: 'Privacy', link: '/en/privacy' }
@@ -59,15 +60,135 @@ export default defineConfig({
                 { text: 'Must Read', link: '/en/guide/must-read' },
                 { text: 'Quick Start', link: '/en/guide/quick-start' },
                 { text: 'Feature Overview', link: '/en/guide/overview' },
+                { text: 'Video Tutorials', link: '/en/guide/video-tutorials' },
                 { text: 'Free Vendors', link: '/en/guide/free-providers' }
+              ]
+            },
+            {
+              text: 'Core Workflow',
+              items: [
+                { text: 'Chat Interface Tour', link: '/en/guide/chat' },
+                { text: 'Three Modes (Build / Plan / Auto)', link: '/en/guide/modes' },
+                { text: 'Session Goals', link: '/en/guide/goal' },
+                { text: 'Checkpoints & Undo', link: '/en/guide/checkpoint' },
+                { text: 'Terminal', link: '/en/guide/terminal' },
+                { text: 'Built-in Browser', link: '/en/guide/browser' },
+                { text: 'File Browsing & Code Editing', link: '/en/guide/files' },
+                { text: 'Git Version Control', link: '/en/guide/git' },
+                { text: 'Tool Catalog', link: '/en/guide/tools' },
+                { text: 'Tablet & Large-screen Adaptation', link: '/en/guide/tablet' }
               ]
             },
             {
               text: 'Models & Usage',
               items: [
                 { text: 'AI Vendors & Models', link: '/en/guide/providers' },
+                { text: 'Default & Dedicated Models', link: '/en/guide/default-models' },
+                { text: 'Token Statistics & Cost', link: '/en/guide/token-stats' }
+              ]
+            },
+            {
+              text: 'Execution Environment',
+              items: [
+                { text: 'Container & Images', link: '/en/guide/container' },
+                { text: 'Remote SSH Mode', link: '/en/guide/remote-ssh' },
+                { text: 'Workspace Sync', link: '/en/guide/sync' },
+                { text: 'Network Proxy', link: '/en/guide/proxy' }
+              ]
+            },
+            {
+              text: 'Extensions',
+              items: [
+                { text: 'MCP Servers', link: '/en/guide/mcp' },
+                { text: 'Skills', link: '/en/guide/skills' },
+                { text: 'Subagents', link: '/en/guide/subagent' },
+                { text: 'Plugins', link: '/en/guide/plugins' },
+                { text: 'Message Bridge', link: '/en/guide/im-bridge' },
+                { text: 'AI Group Chat', link: '/en/guide/group-chat' },
+                { text: 'Shizuku Tool', link: '/en/guide/shizuku' },
+                { text: 'Custom Prompts', link: '/en/guide/custom-prompts' },
+                { text: 'Memory & Project Rules', link: '/en/guide/memory' }
+              ]
+            },
+            {
+              text: 'Settings & Maintenance',
+              items: [
+                { text: 'Preferences', link: '/en/guide/general' },
+                { text: 'Appearance & Language', link: '/en/guide/appearance' },
+                { text: 'Tool Authorization', link: '/en/guide/permissions' },
+                { text: 'App Permissions', link: '/en/guide/app-permissions' },
+                { text: 'Credentials', link: '/en/guide/credentials' },
+                { text: 'Background Running', link: '/en/guide/background-run' },
+                { text: 'Push Notifications', link: '/en/guide/push-notifications' },
+                { text: 'Logs & Troubleshooting', link: '/en/guide/logs' },
+                { text: 'Common Error Messages', link: '/en/guide/error-codes' },
+                { text: 'Storage', link: '/en/guide/storage' },
+                { text: 'Session Management', link: '/en/guide/session-management' },
+                { text: 'Backup & Restore', link: '/en/guide/backup' },
                 { text: 'FAQ', link: '/en/guide/faq' },
-                { text: 'Changelog', link: '/en/guide/changelog' }
+                { text: 'Changelog', link: '/en/guide/changelog' },
+                { text: 'Sponsor', link: '/en/guide/sponsor' },
+                { text: 'About & Updates', link: '/en/guide/about' },
+                { text: 'User Agreement', link: '/en/terms' },
+                { text: 'Privacy Policy', link: '/en/privacy' }
+              ]
+            }
+          ],
+          '/en/advanced/': [
+            {
+              text: 'Environment Setup',
+              items: [
+                { text: 'Build Android Apps in the Container', link: '/en/advanced/build-android-app' },
+                { text: 'Build Flutter Apps in the Container', link: '/en/advanced/build-flutter-app' },
+                { text: 'Build Flutter Release APKs in the Container', link: '/en/advanced/build-flutter-release' },
+                { text: 'Install Playwright Browser Automation', link: '/en/advanced/playwright-mcp' }
+              ]
+            },
+            {
+              text: 'Device Debugging',
+              items: [
+                { text: 'Debug Other Devices with adb over Wi-Fi', link: '/en/advanced/adb-wireless-debug' }
+              ]
+            },
+            {
+              text: 'Models & Reasoning',
+              items: [
+                { text: 'Reasoning Effort & Disabling Reasoning', link: '/en/advanced/reasoning-modes' }
+              ]
+            },
+            {
+              text: 'Extension Development',
+              items: [
+                { text: 'Custom Panel', link: '/en/advanced/dashboard-cards' },
+                {
+                  text: 'Plugin Development',
+                  collapsed: false,
+                  items: [
+                    {
+                      text: 'Getting Started & Delivery',
+                      items: [
+                        { text: 'Development Overview', link: '/en/advanced/plugin/' },
+                        { text: 'Quick Start', link: '/en/advanced/plugin/quick-start' },
+                        { text: 'TypeScript + Vue Development and Build', link: '/en/advanced/plugin/source-build' },
+                        { text: 'Packaging, Import and Troubleshooting', link: '/en/advanced/plugin/packaging' }
+                      ]
+                    },
+                    {
+                      text: 'Capability Reference',
+                      items: [
+                        { text: 'plugin.json Manifest Reference', link: '/en/advanced/plugin/manifest' },
+                        { text: 'AI Tools and Plugin Runtime', link: '/en/advanced/plugin/tools-runtime' },
+                        { text: 'Plugin Pages and Host APIs', link: '/en/advanced/plugin/ui-pages' },
+                        { text: 'Page Styles, Components and Events', link: '/en/advanced/plugin/ui-components' },
+                        { text: 'Skills, Subagents and MCP', link: '/en/advanced/plugin/skills-agents-mcp' },
+                        { text: 'Model Handles and Streaming Calls', link: '/en/advanced/plugin/model-handles' },
+                        { text: 'Lifecycle Hooks', link: '/en/advanced/plugin/hooks' },
+                        { text: 'System Overlay', link: '/en/advanced/plugin/overlay' },
+                        { text: 'Shizuku and Plugin Providers', link: '/en/advanced/plugin/shizuku-providers' }
+                      ]
+                    }
+                  ]
+                }
               ]
             }
           ]
@@ -147,6 +268,7 @@ export default defineConfig({
             { text: '内置浏览器', link: '/guide/browser' },
             { text: '文件浏览与代码编辑', link: '/guide/files' },
             { text: 'Git 版本管理', link: '/guide/git' },
+            { text: '工具清单', link: '/guide/tools' },
             { text: '平板与大屏适配', link: '/guide/tablet' }
           ]
         },
@@ -188,6 +310,7 @@ export default defineConfig({
             { text: '外观与语言', link: '/guide/appearance' },
             { text: '工具授权', link: '/guide/permissions' },
             { text: '软件权限', link: '/guide/app-permissions' },
+            { text: '凭证管理', link: '/guide/credentials' },
             { text: '后台运行', link: '/guide/background-run' },
             { text: '消息推送', link: '/guide/push-notifications' },
             { text: '日志与故障排查', link: '/guide/logs' },

@@ -1,0 +1,28 @@
+# Credential Management
+
+Credentials come in two kinds: Git platform credentials (for clone/push) and generic credentials (server logins, API keys, etc.). Entries: "Credentials" in the chat page top-right "⋮" menu (credentials page only), or the key icon at the Git page top right for "Credentials & Identity" (identity/credentials tabs). Git-side details: [Git Version Management](/en/guide/git#credentials-and-identity).
+
+## Git Platform Credentials
+
+- Add grouped by platform: GitHub, Gitee, GitLab, GitCode, Bitbucket, Coding, self-hosted Gitea/Forgejo, and generic (any domain). GitHub/GitLab one-tap device-code authorization, Gitee one-tap authorization-code flow, other platforms get official "Create token" entries with steps; manual tokens remain.
+- Generate new SSH key pairs or import existing private keys; "Test connection" before saving validates token validity, permissions and network, distinguishing token errors, insufficient permissions and network failures.
+- Multiple accounts per platform; clone/push matches platform and account by remote address, asking you to choose on multiple matches, never mixing tokens across platforms. Tokens show only trailing masks, stored encrypted, never in logs/screenshots/plaintext export.
+- Credentials live in the app's private directory, not the container filesystem; Git inside the container requests a single credential from the app by domain, prompting your approval on match (same domain auto-passes for 10 minutes after approval). Under remote SSH, "Auto-inject credentials" syncs only the current repository platform's credential (0600), cleaned up on unbind or switch-off.
+
+## Generic Credentials
+
+The generic credentials area at the top of the credentials page adds manually: name, server address, username (optional), password/key, note and type. Stored encrypted on-device, listed masked only.
+
+When the AI needs a new credential:
+
+1. It first asks about purpose, server address, whether a username is needed, and type.
+2. Then a form pops up prefilled with known items; you fill only the secret — **the AI never sees plaintext**.
+3. Before use it asks your approval; once approved the secret injects into container environment variables for commands to reference.
+4. If you edit/rename the credential manually, injection auto-refreshes to the latest value; commands just re-`source` the env file.
+5. The approved env file auto-expires and deletes after 2 hours; re-approval is needed after expiry. The AI can revoke injection early when done.
+
+`manageCredentials` writes confirm per call, cannot be remembered, and never silently pass under AUTO; approval prompts show old/new values of sensitive changes (secrets masked).
+
+## Credentials in Backups
+
+Excluded from backups by default. Only with "Include credentials" checked and a passphrase of at least 8 characters do generic credentials and Git credentials (tokens and SSH private keys) travel with the encrypted backup, never in plaintext. Import preview shows credential counts with separate restore selection. See [Backup and Restore](/en/guide/backup).
