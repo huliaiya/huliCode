@@ -18,6 +18,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import okhttp3.MediaType.Companion.toMediaType
+import com.hulicode.core.net.addSensitiveRedirectProtection
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -38,6 +39,7 @@ class WebSearchTool @Inject constructor() : AgentTool() {
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .proxyAuthenticator(com.hulicode.core.net.AppProxy.okHttpAuthenticator)
+                .addSensitiveRedirectProtection()
                 .build()
         }
     }

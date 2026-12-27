@@ -2,6 +2,7 @@ package com.hulicode.feature.agent.domain.permission
 
 import android.content.Context
 import com.hulicode.core.security.HostPrivateDir
+import com.hulicode.core.security.TrustFileHmac
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.workspace.watch.FileChangeBatch
 import com.hulicode.feature.workspace.watch.FileChangeHub
@@ -457,8 +458,12 @@ class PermissionRulesRepository @Inject constructor(
         val trusted = withContext(Dispatchers.IO) {
             if (!file.isFile) return@withContext emptyMap()
             // 信任记录损坏按未信任处理（fail-closed），不猜测。
-            runCatching { JSON.decodeFromString<TrustFile>(file.readText()).trusted }
-                .getOrDefault(emptyMap())
+            // 无签名（含迁移进来的旧信任）/验签失败一律作废，按未信任处理。
+            runCatching {
+                val payload = TrustFileHmac.unwrap(file.readText())
+                    ?: return@runCatching emptyMap()
+                JSON.decodeFromString<TrustFile>(payload).trusted
+            }.getOrDefault(emptyMap())
         }
         if (stamp != null && stamp == stampOf(file)) {
             trustStampCache[file.absolutePath] = stamp to trusted
@@ -519,8 +524,15 @@ class PermissionRulesRepository @Inject constructor(
         withContext(Dispatchers.IO) {
             val parent = trustFile.parentFile
             if (parent != null && !parent.isDirectory) parent.mkdirs()
-            val tmp = File(parent, "${trustFile.name}.tmp")
-            tmp.writeText(JSON.encodeToString(TrustFile.serializer(), TrustFile(updated)))
+            // 信任记录 HMAC 签名后落盘；签名不可用时不写无签名文件（fail-closed）。
+            val payload = JSON.encodeToString(TrustFile.serializer(), TrustFile(updated))
+            val signed = TrustFileHmac.wrap(payload)
+            if (signed == null) {
+                FileLogger.w(TAG, "权限信任记录签名失败，未落盘")
+                return@withContext
+            }
+            val tmp = File(parent, "${trustFile.name}.tmp-${java.util.UUID.randomUUID()}")
+            tmp.writeText(signed)
             try {
                 Files.move(tmp.toPath(), trustFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (e: Exception) {

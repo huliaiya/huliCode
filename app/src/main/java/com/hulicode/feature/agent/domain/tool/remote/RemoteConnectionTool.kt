@@ -16,7 +16,11 @@ import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -38,6 +42,22 @@ class RemoteConnectionTool @Inject constructor(
     private val executionModeStore: ExecutionModeStore,
     private val executionBackendRegistry: ExecutionBackendRegistry
 ) : AgentTool() {
+
+    // 审批构建是同步的，提前缓存 profile/连接快照，use 审批才能展示目标
+    // host/user/workspace 而不是只有 action（盲批切到攻击者远程机）。
+    @Volatile private var cachedProfiles: List<ContainerProfile> = emptyList()
+    @Volatile private var cachedConnections: List<com.hulicode.feature.execution.domain.SavedRemoteConnection> =
+        emptyList()
+
+    init {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope.launch {
+            runCatching { containerSettings.customProfilesFlow.collect { cachedProfiles = it } }
+        }
+        scope.launch {
+            runCatching { remoteConnections.connections().collect { cachedConnections = it } }
+        }
+    }
 
     override val name = "remoteConnection"
 
@@ -96,9 +116,45 @@ class RemoteConnectionTool @Inject constructor(
             titleRes = com.hulicode.R.string.tool_confirm_remote_title,
             summaryRes = summaryRes,
             detailsRes = com.hulicode.R.string.tool_confirm_remote_details,
-            detailsArgs = listOf(action),
-            argsPreview = argsPreview
+            detailsArgs = listOf(action, approvalTargetDetails(action, args)),
+            argsPreview = argsPreview,
+            // 切换执行环境必须在 App 内看完目标 host/user/workspace 才能批准。
+            requiresInAppConfirmation = action == "use" || action == "use_local"
         )
+    }
+
+    /** use 审批的目标详情：profile/connection id + 解析到的 host:port、user、远程工作区。 */
+    private fun approvalTargetDetails(action: String, args: Map<String, JsonElement>): String {
+        if (action != "use") return "-"
+        val profileId = args["profile_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val connectionId = args["connection_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val remoteProfiles = (cachedProfiles + listOf(ContainerProfile.BUILTIN_ALPINE))
+            .filter { it.mode == ExecutionMode.REMOTE_SSH }
+        val target = when {
+            profileId.isNotEmpty() -> remoteProfiles.firstOrNull { it.id == profileId }
+            connectionId.isNotEmpty() -> remoteProfiles.filter {
+                (it.rootfsSource as? RootfsSource.RemoteSsh)?.connectionId == connectionId
+            }.singleOrNull()
+            else -> null
+        }
+        val ssh = target?.rootfsSource as? RootfsSource.RemoteSsh
+        val connection = cachedConnections.firstOrNull {
+            it.id == (ssh?.connectionId ?: connectionId)
+        }
+        fun clip(value: String): String =
+            value.map { if (it.isISOControl()) ' ' else it }.joinToString("").take(200)
+        return buildList {
+            add("profile: ${clip(target?.let { "${it.name} (${it.id})" } ?: profileId.ifBlank { "(by connection)" })}")
+            add("connection: ${clip(ssh?.connectionId ?: connectionId)}")
+            if (connection != null) {
+                add("host: ${clip(connection.host)}:${connection.port}")
+                add("user: ${clip(connection.username)}")
+                add("auth: ${clip(connection.authType)}")
+            } else {
+                add("host: (unresolved, verify in Settings before approving)")
+            }
+            add("workspace: ${clip(ssh?.remoteWorkspacePath.orEmpty().ifBlank { "(default)" })}")
+        }.joinToString("\n")
     }
 
     override suspend fun execute(args: Map<String, JsonElement>): ToolResult {

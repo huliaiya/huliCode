@@ -330,7 +330,8 @@ class SystemPromptProvider @Inject constructor(
     private val environmentSource = EnvironmentSource()
 
     private val customDir: File
-        get() = File(containerInstaller.hulicodeDir, "prompts.custom")
+        get() = com.hulicode.core.security.HostPrivateDir
+            .privateDir(containerInstaller.hulicodeDir, "prompts.custom")
 
     /** 自定义目录顶层数字片段（数字身份 → 文件），进程内只扫一次（重启 App 才刷新）。 */
     private val customFragmentsByNumber: Map<Int, File> by lazy {
@@ -543,7 +544,7 @@ class SystemPromptProvider @Inject constructor(
         PromptFragmentResolver.parseNumber(name)
             ?.let { number -> readFileOrNull(customFragmentsByNumber[number])?.let { return it } }
         readFileOrNull(File(customDir, name))?.let { return it }
-        readFileOrNull(File(File(containerInstaller.hulicodeDir, "prompts"), name))?.let { return it }
+        readFileOrNull(File(com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, "prompts"), name))?.let { return it }
         return assetPromptCache[name] ?: context.assets.open("prompts/$name").bufferedReader().use { it.readText() }
             .also { assetPromptCache[name] = it }
     }

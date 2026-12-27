@@ -2,6 +2,7 @@ package com.hulicode.feature.agent.domain.mcp
 
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ContainerProfile
+import com.hulicode.feature.execution.domain.ContainerProfileSafety
 import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
 import com.hulicode.feature.execution.domain.LinuxContainerEngine
 import com.hulicode.feature.agent.domain.mcp.auth.McpOAuthException
@@ -294,7 +295,14 @@ class McpManager @Inject constructor(
                         program = cfg.command!!,
                         programArgs = cfg.args,
                         projectPath = projectPath,
-                        extraEnv = cfg.env,
+                        // MCP env 进宿主 proot 前清洗：LD_*/PROOT_*/PATH/HOME 等黑名单键丢弃，
+                        // 否则被信任的项目级 MCP 可劫持 proot loader 在宿主侧执行。
+                        extraEnv = ContainerProfileSafety.sanitizeEnv(cfg.env).also { safe ->
+                            val dropped = cfg.env.keys - safe.keys
+                            if (dropped.isNotEmpty()) {
+                                FileLogger.w(TAG, "[${cfg.name}] 已丢弃黑名单 env 键: ${dropped.joinToString()}")
+                            }
+                        },
                         runtimeProfile = runtimeProfile
                     )
                 }

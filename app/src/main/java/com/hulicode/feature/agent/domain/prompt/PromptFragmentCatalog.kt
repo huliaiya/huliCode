@@ -59,8 +59,13 @@ class PromptFragmentCatalog @Inject constructor(
     private val projectHuliCodeRoot: ProjectHuliCodeRoot
 ) {
 
-    private val globalDir: File get() = File(containerInstaller.hulicodeDir, CUSTOM_DIR)
-    private val localDir: File get() = File(containerInstaller.hulicodeDir, LOCAL_DIR)
+    // 全局/本地提示词真源在宿主私有目录（容器绑定侧只是镜像副本）。
+    private val globalDir: File
+        get() = com.hulicode.core.security.HostPrivateDir
+            .privateDir(containerInstaller.hulicodeDir, CUSTOM_DIR)
+    private val localDir: File
+        get() = com.hulicode.core.security.HostPrivateDir
+            .privateDir(containerInstaller.hulicodeDir, LOCAL_DIR)
 
     /** 某工作区对应的项目层目录；无工作区返回 null。 */
     private fun projectDir(projectRoot: String?): File? =

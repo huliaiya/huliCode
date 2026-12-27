@@ -127,15 +127,20 @@ object FileLogger {
 
     fun w(tag: String, message: String, throwable: Throwable? = null) {
         if (!shouldLog(LogLevel.WARN)) return
-        Log.w(tag, LogRedactor.redact(message), throwable)
+        // throwable 不原样传给 logcat：异常消息里常带令牌/URL 凭据，
+        // 先脱敏堆栈文本再拼进消息（落盘路径 write() 同样脱敏）。
+        Log.w(tag, LogRedactor.redact(message + throwableSuffix(throwable)))
         write("WARN", tag, message, throwable)
     }
 
     fun e(tag: String, message: String, throwable: Throwable? = null) {
         if (!shouldLog(LogLevel.ERROR)) return
-        Log.e(tag, LogRedactor.redact(message), throwable)
+        Log.e(tag, LogRedactor.redact(message + throwableSuffix(throwable)))
         write("ERROR", tag, message, throwable)
     }
+
+    private fun throwableSuffix(throwable: Throwable?): String =
+        if (throwable == null) "" else "\n" + stackTraceToString(throwable)
 
     /** 日志目录（未初始化时为 null）。供崩溃 tombstone 等附属文件与主日志放在一起。 */
     fun logDirectory(): File? = logDir

@@ -46,6 +46,10 @@ object LogRedactor {
         Regex("(?i)(sshpass\\s+-p\\s*)[^\\s\"',}]+"),
         Regex("(?i)((?:curl|wget)\\s+(?:-u|--user)\\s+)[^\\s\"',}]+:[^\\s\"',}]+"),
         Regex("\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{5,}\\b"),
+        Regex("\\bhuli_[A-Za-z0-9_-]{16,}\\b"),
+        // 裸高熵令牌（无键名无前缀）：大小写+数字混合的长串。git SHA 等
+        // 纯小写 hex 不命中，普通标识符长度不足不命中。
+        Regex("(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-]))(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])"),
         Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----")
     )
 

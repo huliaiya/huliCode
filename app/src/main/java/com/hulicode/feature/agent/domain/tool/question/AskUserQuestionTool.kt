@@ -5,6 +5,7 @@ import com.hulicode.feature.agent.domain.model.AgentContext
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ParameterType
 import com.hulicode.feature.agent.domain.tool.ToolParameter
+import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.hulicode.feature.agent.domain.tool.ToolCapability
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import kotlinx.serialization.json.JsonElement
@@ -38,6 +39,7 @@ class AskUserQuestionTool @Inject constructor(
     }
 
     override val name = "askUserQuestion"
+    override val permissionPolicy = ToolPermissionPolicy.AUTO_APPROVE
     override val capabilities = setOf(ToolCapability.USER_INTERACTION)
 
     override val description =

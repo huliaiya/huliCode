@@ -98,14 +98,33 @@ class PlanModeTool @Inject constructor(
             modeBeforePlan = session.modeBeforePlan
         }
 
-        // 保存到数据库。UI 层通过 flow 监听，会自动更新外观与后续流程的上下文。
-        chatSessionRepository.upsert(session.copy(mode = effectiveMode, modeBeforePlan = modeBeforePlan))
+        // 进入 PLAN（降权）立即落库；退出 PLAN（提权）**不在此落库**：
+        // 计划审查面板批准前若先持久化目标模式，窗口期内新开会话/新一轮
+        // 会读到已提权模式，等于绕过审查。退出由 ToolCallPipeline 在
+        // 用户批准后调用 commitMode 落库；驳回则数据库始终停在 PLAN。
+        if (entering) {
+            chatSessionRepository.upsert(session.copy(mode = effectiveMode, modeBeforePlan = modeBeforePlan))
+        }
 
         return ToolResult.Success(
             JsonPrimitive(
                 if (entering) appContext.getString(R.string.plan_mode_entered)
                 else appContext.getString(R.string.plan_mode_exited, effectiveMode.name)
             )
+        )
+    }
+
+    /**
+     * 计划审查批准后由管线调用：把退出 PLAN 的目标模式落库。
+     * 会话已删/目标与当前记录不一致时不写（fail-closed，仍停在 PLAN）。
+     */
+    suspend fun commitMode(sessionId: String, targetMode: AgentMode) {
+        val session = chatSessionRepository.getById(sessionId) ?: return
+        if (session.mode != AgentMode.PLAN) return
+        val expected = session.modeBeforePlan ?: AgentMode.BUILD
+        if (targetMode != expected) return
+        chatSessionRepository.upsert(
+            session.copy(mode = targetMode, modeBeforePlan = session.modeBeforePlan)
         )
     }
 

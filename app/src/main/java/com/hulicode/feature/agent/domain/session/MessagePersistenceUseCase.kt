@@ -395,7 +395,7 @@ class MessagePersistenceUseCase @Inject constructor(
                 toolCallsJson = if (toolCalls.isNotEmpty()) encodeBoundedToolCalls(toolCalls) else null,
                 toolCallId = toolCallId,
                 toolName = toolName,
-                toolArgs = toolArgs?.let { capBytes(it, MAX_TOOL_ARGS_BYTES) },
+                toolArgs = toolArgs?.let { capBytes(redactToolArgs(toolName, it), MAX_TOOL_ARGS_BYTES) },
                 isError = isError,
                 reasoning = reasoning?.let { sanitizeContent(it) },
                 // 签名与 JSON 快照不允许截断：截断出的签名必然失效，截断出的 JSON 无法回放。
@@ -426,7 +426,30 @@ class MessagePersistenceUseCase @Inject constructor(
      * 截断字符串会得到非法 JSON，导致下一轮解码失败、整轮工具交互静默消失。
      * 降级顺序：超长参数替换为占位 → 全部参数置空 → 二分裁剪条数。
      */
+    /** toolArgs（argsPreview）落库前再脱敏一遍，防调用方漏脱敏把 secret 写进 DB。 */
+    private fun redactToolArgs(toolName: String?, raw: String): String {
+        val parsed = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+        return if (parsed != null && toolName != null) {
+            com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+                .redact(toolName, parsed).toString()
+        } else {
+            com.hulicode.core.util.LogRedactor.redactInlineSecrets(raw)
+        }
+    }
+
     private fun encodeBoundedToolCalls(toolCalls: List<ToolCall>): String {
+        // 落库前脱敏：manageCredentials secret 等明文不进聊天 DB，
+        // 历史回放给模型的也是掩码（凭据已存入凭据库，靠 id/名称引用）。
+        val redactedCalls = toolCalls.map { call ->
+            call.copy(
+                arguments = com.hulicode.feature.agent.domain.permission
+                    .SensitiveToolArguments.redactArguments(call.name, call.arguments)
+            )
+        }
+        return encodeBoundedToolCallsRedacted(redactedCalls)
+    }
+
+    private fun encodeBoundedToolCallsRedacted(toolCalls: List<ToolCall>): String {
         val full = json.encodeToString(toolCalls)
         if (full.toByteArray(Charsets.UTF_8).size <= MAX_SNAPSHOT_BYTES) return full
         val slim = toolCalls.map { call ->

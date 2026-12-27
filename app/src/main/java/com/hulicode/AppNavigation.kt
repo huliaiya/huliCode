@@ -163,6 +163,18 @@ fun AppNavigation(
         }
         visibleSessionTracker.consumePendingOpen()
     }
+    val pendingOpenAccountSettings by visibleSessionTracker.pendingOpenAccountSettings.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingOpenAccountSettings) {
+        if (!pendingOpenAccountSettings) return@LaunchedEffect
+        if (currentRoute != "settings") {
+            navController.navigate("settings") {
+                popUpTo("home") { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+        visibleSessionTracker.consumePendingOpenAccountSettings()
+    }
     val settingsViewModel: SettingsViewModel = hiltViewModel()
     val workspaceViewModel: WorkspaceViewModel = hiltViewModel()
     val projectToolsViewModel: ProjectToolsViewModel = hiltViewModel()

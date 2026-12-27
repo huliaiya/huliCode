@@ -86,6 +86,16 @@ object SensitiveToolArguments {
     fun redact(toolName: String, arguments: JsonObject): JsonObject =
         JsonObject(arguments.mapValues { (key, value) -> redactEntry(toolName, arguments, key, value) })
 
+    /**
+     * 落库/回放用参数脱敏：manageCredentials 的 secret 等敏感键一律掩码，
+     * 明文只在当轮内存里存在，不进聊天 DB、不随历史每轮回放模型、
+     * 不进明文备份。执行路径用原始参数，不受此影响。
+     */
+    fun redactArguments(
+        toolName: String,
+        arguments: Map<String, JsonElement>
+    ): Map<String, JsonElement> = redact(toolName, JsonObject(arguments))
+
     fun redactElement(toolName: String, value: JsonElement): JsonElement = when (value) {
         is JsonObject -> JsonObject(value.mapValues { (k, v) ->
             when {

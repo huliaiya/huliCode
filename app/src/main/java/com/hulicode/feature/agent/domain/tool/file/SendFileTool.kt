@@ -5,6 +5,7 @@ import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ParameterType
 import com.hulicode.feature.agent.domain.tool.ToolCapability
 import com.hulicode.feature.agent.domain.tool.ToolParameter
+import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
@@ -35,6 +36,7 @@ class SendFileTool @Inject constructor(
     private val generalSettingsRepository: AgentRuntimeSettings
 ) : AgentTool() {
     override val name = "sendFile"
+    override val permissionPolicy = ToolPermissionPolicy.AUTO_APPROVE
 
     /**
      * 单个文件大小上限可在偏好设置调整（默认 100MB）。工具定义（[description] / [parameters]）由模型侧

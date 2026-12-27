@@ -146,7 +146,14 @@ abstract class AgentTool {
     abstract val name: String
     abstract val description: String
     abstract val parameters: Map<String, ToolParameter>
-    open val permissionPolicy: ToolPermissionPolicy = ToolPermissionPolicy.AUTO_APPROVE
+    /**
+     * 默认 ASK（fail-closed）：新工具/外部工具忘记声明策略时走权限引擎
+     * 逐次确认（可记忆），而不是默认自动批准。确属安全只读的工具
+     * （readFile/list/search/viewImage/sendFile/loadSkill 等）须显式
+     * 声明 AUTO_APPROVE；webfetch/websearch 等联网读不再默认放行，
+     * BUILD 下确认一次可记忆，AUTO 模式仍由引擎直接放行。
+     */
+    open val permissionPolicy: ToolPermissionPolicy = ToolPermissionPolicy.ASK
     open val capabilities: Set<ToolCapability> = emptySet()
 
     open fun effectiveCapabilities(args: Map<String, JsonElement>): Set<ToolCapability> {

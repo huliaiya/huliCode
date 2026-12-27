@@ -42,8 +42,9 @@ class AgentDefinitionConfigRepository @Inject constructor(
     private val fileChangeHub: FileChangeHub,
     private val fileAccess: FileAccessProvider
 ) {
-    /** 本地全局配置文件，仅用于宿主文件变更监听。 */
-    private fun globalFile(): File = File(containerInstaller.hulicodeDir, CONFIG_FILE)
+    /** 本地全局配置文件真源（宿主私有目录），仅用于宿主文件变更监听。 */
+    private fun globalFile(): File =
+        com.hulicode.core.security.HostPrivateDir.privateFile(containerInstaller.hulicodeDir, CONFIG_FILE)
 
     private fun projectFile(): File = File(projectHuliCodeRoot.current(), CONFIG_FILE)
 
@@ -71,7 +72,7 @@ class AgentDefinitionConfigRepository @Inject constructor(
         val path = change.hostPath
         if (path == globalFile().absolutePath) return true
         if (path == projectFile().absolutePath) return true
-        val globalAgents = File(containerInstaller.hulicodeDir, AGENTS_DIR).absolutePath
+        val globalAgents = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, AGENTS_DIR).absolutePath
         if (path == globalAgents || path.startsWith("$globalAgents/")) return true
         val projectAgents = File(projectHuliCodeRoot.current(), AGENTS_DIR).absolutePath
         return path == projectAgents || path.startsWith("$projectAgents/")

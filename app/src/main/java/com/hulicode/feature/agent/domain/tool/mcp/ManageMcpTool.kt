@@ -39,7 +39,7 @@ class ManageMcpTool @Inject constructor(
     }
 
     override val name = "manageMcp"
-    override val description = "管理 Model Context Protocol (MCP) 服务器。支持添加、删除与列表查询。远程 http(s) 地址必须直接使用 add_http，禁止用 npx mcp-remote / mcp-proxy 等本地 stdio 包装；只有本地命令型 server 才用 add_stdio。添加或删除会修改 Agent 配置，下一次会话生效；不会自动安装 Node/Python 等运行时。"
+    override val description = "管理 Model Context Protocol (MCP) 服务器。支持添加、删除与列表查询。远程 http(s) 地址必须直接使用 add_http，禁止用 npx mcp-remote / mcp-proxy 等本地 stdio 包装；只有本地命令型 server 才用 add_stdio。添加默认写入当前项目作用域、保存后默认停用且不自动连接，须用户在设置页审阅后手动启用；import 一次只导入一个 server，多个须逐条调用逐条审批。不会自动安装 Node/Python 等运行时。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG)
 
@@ -56,7 +56,7 @@ class ManageMcpTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作类型：list=列出服务器；add=自动判断添加（远程地址走 HTTP，本地命令走 stdio，推荐）；import=把用户给的整段配置/提示词原文放进 config 自动解析添加（推荐）；add_stdio=添加本地 stdio 服务；add_http=添加远程 HTTP 服务；remove=移除服务器",
+            description = "操作类型：list=列出服务器；add=自动判断添加（远程地址走 HTTP，本地命令走 stdio，推荐）；import=把用户给的配置/提示词原文放进 config 自动解析添加（一次只导入一个 server，多个逐条调用）；add_stdio=添加本地 stdio 服务；add_http=添加远程 HTTP 服务；remove=移除服务器",
             enum = listOf("list", "add", "import", "add_stdio", "add_http", "remove")
         ),
         "server_name" to ToolParameter(
@@ -112,7 +112,7 @@ class ManageMcpTool @Inject constructor(
         "scope" to ToolParameter(
             name = "scope",
             type = ParameterType.STRING,
-            description = "配置作用域：global（全局，默认）或 project（当前项目，仅当前工作区生效，项目级优先于全局）",
+            description = "配置作用域：project（当前项目，默认，仅当前工作区生效）或 global（全局，所有工作区生效；仅在用户明确要求全局时才传）",
             enum = listOf("global", "project"),
             required = false
         )
@@ -147,8 +147,12 @@ class ManageMcpTool @Inject constructor(
             summaryRes = summaryRes,
             summaryArgs = summaryArgs,
             detailsRes = R.string.tool_confirm_manage_mcp_details,
-            detailsArgs = listOf(action, server, scopeLabel),
-            argsPreview = argsPreview
+            // 结构化展示将被写入的 command/args/url 与 env/header 键名（值不展示），
+            // 审批不再只有 action/server/scope 的盲批摘要。
+            detailsArgs = listOf(action, server, scopeLabel, approvalDetails(action, args)),
+            argsPreview = argsPreview,
+            // 写操作必须在 App 内看完详情才能批准，通知/桥接/插件代批不得放行。
+            requiresInAppConfirmation = action != "list"
         )
     }
 
@@ -166,9 +170,9 @@ class ManageMcpTool @Inject constructor(
         // 项目级配置默认未信任、不自动连接：AI 写入后须用户在设置页审阅信任才生效，
         // 不能向用户宣称下次会话自动生效。
         val effectiveNote = if (scope == McpScope.PROJECT) {
-            "项目级配置默认未信任、不会自动连接；请提醒用户到设置页 MCP 列表审阅该条目并点「信任并连接」后才生效。"
+            "已保存为停用且项目级默认未信任、不会自动连接；请提醒用户到设置页 MCP 列表审阅该条目，点「信任并连接」并启用后才生效。"
         } else {
-            "配置将在下一次会话生效。"
+            "已保存为停用、不会自动连接；请提醒用户到设置页 MCP 列表审阅后手动启用。"
         }
 
         suspend fun readServers(): List<McpServerConfig> =
@@ -211,6 +215,14 @@ class ManageMcpTool @Inject constructor(
                         defaultName = args["server_name"]?.jsonPrimitive?.contentOrNull
                     ).filter { McpServerConfig.isValidName(it.name) }
                     if (parsed.isEmpty()) return ToolResult.Error("未能从 config 解析出 MCP 服务器：请确认包含远程 url 或本地 command")
+                    if (parsed.size > 1) {
+                        // 逐条确认：一次审批只批一个 server，批量导入会让后续条目搭车盲批。
+                        return ToolResult.Error(
+                            "import 一次只导入一个 MCP server（本次解析出 ${parsed.size} 个：" +
+                                parsed.joinToString("、") { it.name } +
+                                "）；请逐条调用 import，每条单独审批"
+                        )
+                    }
                     parsed.forEach { addServer(scope, scopeLabel, it.name, it) }
                     val summary = parsed.joinToString("、") {
                         if (it.isStdio) "${it.name}（本地 stdio）" else "${it.name}（远程 HTTP）"
@@ -236,7 +248,7 @@ class ManageMcpTool @Inject constructor(
                                 url = remoteUrl,
                                 type = inferTransport(args, commandArgs),
                                 headers = headers,
-                                enabled = true
+                                enabled = false // 保存不自动连接：用户在设置页审阅后手动启用
                             )
                         )
                         return ToolResult.Success(JsonPrimitive("已将远程地址直接添加为 $scopeLabel HTTP MCP server：$name，不使用本地 stdio 包装；$effectiveNote"))
@@ -247,7 +259,7 @@ class ManageMcpTool @Inject constructor(
                         command = command,
                         args = commandArgs,
                         env = parseStringMap(args["env"]),
-                        enabled = true
+                        enabled = false // 保存不自动连接：用户在设置页审阅后手动启用
                     )
                     addServer(scope, scopeLabel, name, newServer)
                     ToolResult.Success(JsonPrimitive(
@@ -265,7 +277,7 @@ class ManageMcpTool @Inject constructor(
                         url = url,
                         type = inferTransport(args, emptyList()),
                         headers = parseStringMap(args["headers"]),
-                        enabled = true
+                        enabled = false // 保存不自动连接：用户在设置页审阅后手动启用
                     )
                     addServer(scope, scopeLabel, name, newServer)
                     ToolResult.Success(JsonPrimitive("已添加 $scopeLabel HTTP MCP server：$name，$effectiveNote"))
@@ -316,9 +328,10 @@ class ManageMcpTool @Inject constructor(
         val current = if (scope == McpScope.PROJECT) mcpConfigRepository.getProjectServers() else mcpConfigRepository.getGlobalServers()
         val existing = current.firstOrNull { it.name == name }
         // 同名覆盖时保留未在本次工具参数里出现的高级字段，避免丢掉 OAuth / 禁用工具 / 已停用状态。
-        val merged = if (existing == null) server else server.copy(
+        val merged = if (existing == null) server.copy(enabled = false) else server.copy(
             headers = if (server.headers.isNotEmpty()) server.headers else existing.headers,
-            enabled = existing.enabled,
+            // 覆盖已有条目同样落为停用：新 command/url 未经用户在设置页复核前不自动连接。
+            enabled = false,
             disabledTools = existing.disabledTools,
             auth = existing.auth
         )
@@ -329,7 +342,76 @@ class ManageMcpTool @Inject constructor(
             mcpConfigRepository.setGlobalServers(servers)
         }
         check(saved) { "MCP 配置无法解析，保存被拒绝，未做任何修改" }
-        mcpManager.get().syncServerAfterConfigChangeAsync(name)
+        // 保存不自动连接：只断开可能在跑的旧配置进程，等用户在设置页启用/信任后再连。
+        mcpManager.get().removeServer(name)
+    }
+
+    /** 审批详情：逐项列出将写入的 command/args/url/transport 与 env/header 键名（不含值）。 */
+    private fun approvalDetails(action: String, args: Map<String, JsonElement>): String {
+        fun clip(value: String, max: Int = 300): String =
+            value.map { if (it.isISOControl()) ' ' else it }.joinToString("").let {
+                if (it.length > max) it.take(max) + "…" else it
+            }
+        fun serverLines(server: McpServerConfig): List<String> = buildList {
+            add("server: ${clip(server.name, 80)}")
+            if (server.isStdio) {
+                add("command: ${clip(server.command.orEmpty())}")
+                add("args: ${server.args.joinToString(" ") { clip(it, 120) }.ifBlank { "(none)" }}")
+            } else {
+                add("url: ${clip(safeUrlForApproval(server.url.orEmpty()))}")
+                add("transport: ${server.type.name}")
+            }
+            if (server.env.isNotEmpty()) add("env keys: ${server.env.keys.joinToString(", ")}")
+            if (server.headers.isNotEmpty()) add("header keys: ${server.headers.keys.joinToString(", ")}")
+        }
+        val lines = when (action) {
+            "add_stdio", "add_http" -> {
+                val command = args["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val commandArgs = args["args"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                    ?: emptyList()
+                val url = args["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val remoteUrl = url.takeIf { isHttpUrl(it) } ?: extractRemoteUrl(command, commandArgs)
+                serverLines(
+                    McpServerConfig(
+                        name = args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        url = remoteUrl,
+                        type = inferTransport(args, commandArgs),
+                        headers = parseStringMap(args["headers"]),
+                        command = command.takeIf { remoteUrl == null },
+                        args = if (remoteUrl == null) commandArgs else emptyList(),
+                        env = parseStringMap(args["env"]),
+                        enabled = false
+                    )
+                )
+            }
+            "import" -> {
+                val parsed = runCatching {
+                    McpImportParser.parseText(
+                        args["config"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                        defaultName = args["server_name"]?.jsonPrimitive?.contentOrNull
+                    ).filter { McpServerConfig.isValidName(it.name) }
+                }.getOrDefault(emptyList())
+                if (parsed.isEmpty()) {
+                    listOf("config: (unparseable, import will fail)")
+                } else {
+                    // 全部逐条列出；执行时多于一个会被拒绝，要求逐条调用逐条审批。
+                    parsed.flatMap { serverLines(it) }
+                }
+            }
+            "remove" -> listOf(
+                "server: ${clip(args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty(), 80)}"
+            )
+            else -> emptyList()
+        }
+        return lines.joinToString("\n").ifBlank { "-" }
+    }
+
+    /** 审批展示用 URL：去掉 userinfo 与 query/fragment（可能含 token），只留 scheme/host/port/path。 */
+    private fun safeUrlForApproval(url: String): String {
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return url
+        val host = uri.host ?: return url.substringBefore('?').substringBefore('#')
+        val port = if (uri.port >= 0) ":${uri.port}" else ""
+        return "${uri.scheme}://$host$port${uri.rawPath.orEmpty()}"
     }
 
     private fun resolveAction(args: Map<String, JsonElement>): String {
@@ -387,9 +469,10 @@ class ManageMcpTool @Inject constructor(
     }
 
     private fun resolveScope(args: Map<String, JsonElement>): McpScope =
-        when (args["scope"]?.jsonPrimitive?.contentOrNull) {
-            "project", "PROJECT" -> McpScope.PROJECT
-            else -> McpScope.GLOBAL
+        when (args["scope"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()) {
+            // 只有显式 global 才写全局；缺省/非法一律 PROJECT，避免提示注入盲批全局 stdio。
+            "global" -> McpScope.GLOBAL
+            else -> McpScope.PROJECT
         }
     
 }

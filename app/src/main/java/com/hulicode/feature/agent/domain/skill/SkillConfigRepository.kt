@@ -43,8 +43,9 @@ class SkillConfigRepository @Inject constructor(
     private val fileChangeHub: FileChangeHub,
     private val fileAccess: FileAccessProvider
 ) {
-    /** 本地全局配置文件，仅用于宿主文件变更监听。 */
-    private fun globalFile(): File = File(containerInstaller.hulicodeDir, CONFIG_FILE)
+    /** 本地全局配置文件真源（宿主私有目录），仅用于宿主文件变更监听。 */
+    private fun globalFile(): File =
+        com.hulicode.core.security.HostPrivateDir.privateFile(containerInstaller.hulicodeDir, CONFIG_FILE)
 
     /** 当前工作区的项目级配置文件：`workspacePath/.hulicode/skills.json`。 */
     private fun projectFile(): File = File(projectHuliCodeRoot.current(), CONFIG_FILE)
@@ -110,7 +111,7 @@ class SkillConfigRepository @Inject constructor(
         val path = change.hostPath
         if (path == globalFile().absolutePath) return true
         if (path == projectFile().absolutePath) return true
-        val globalSkills = File(containerInstaller.hulicodeDir, SKILLS_DIR).absolutePath
+        val globalSkills = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, SKILLS_DIR).absolutePath
         if (path == globalSkills || path.startsWith("$globalSkills/")) return true
         val projectSkills = File(projectHuliCodeRoot.current(), SKILLS_DIR).absolutePath
         return path == projectSkills || path.startsWith("$projectSkills/")

@@ -2,6 +2,7 @@ package com.hulicode.feature.agent.domain.mcp
 
 import com.hulicode.core.security.HostPrivateDir
 import com.hulicode.core.security.KeystoreCipher
+import com.hulicode.core.security.TrustFileHmac
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.workspace.watch.FileChangeHub
 import com.hulicode.feature.execution.domain.ContainerInstaller
@@ -373,10 +374,10 @@ class McpConfigRepository @Inject constructor(
                 .entries.toList().takeLast(MAX_TRUSTED_WORKSPACES)
                 .associate { it.key to it.value }
             withContext(Dispatchers.IO) {
-                writeFile(
-                    trustFile,
-                    TRUST_JSON.encodeToString(TrustFile.serializer(), TrustFile(updated))
-                )
+                // 信任记录 HMAC 签名后落盘；签名不可用时不写无签名文件（fail-closed）。
+                val payload = TRUST_JSON.encodeToString(TrustFile.serializer(), TrustFile(updated))
+                TrustFileHmac.wrap(payload)?.let { writeFile(trustFile, it) }
+                    ?: FileLogger.w(TAG, "MCP 信任记录签名失败，未落盘")
             }
         }
     }
@@ -385,7 +386,10 @@ class McpConfigRepository @Inject constructor(
         val file = trustFile
         if (!file.isFile || file.length() > MAX_TRUST_FILE_BYTES) return@withContext emptyMap()
         runCatching {
-            TRUST_JSON.decodeFromString(TrustFile.serializer(), file.readText()).trusted
+            // 无签名（含迁移进来的旧信任）/验签失败一律作废，按未信任处理。
+            val payload = TrustFileHmac.unwrap(file.readText())
+                ?: return@withContext emptyMap()
+            TRUST_JSON.decodeFromString(TrustFile.serializer(), payload).trusted
         }.getOrElse {
             FileLogger.w(TAG, "读取 MCP 信任记录失败，项目级 server 按未信任处理: ${it.message}")
             emptyMap()

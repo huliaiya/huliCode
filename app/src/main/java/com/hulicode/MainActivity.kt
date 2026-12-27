@@ -156,6 +156,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         visibleSessionTracker.requestOpen(intent.getStringExtra(NotificationSessionIntent.EXTRA_SESSION_ID))
+        if (intent.getBooleanExtra(com.hulicode.feature.settings.data.notification.QuotaResetNotifier.EXTRA_OPEN_ACCOUNT_SETTINGS, false)) visibleSessionTracker.requestOpenAccountSettings()
     }
 
     override fun attachBaseContext(newBase: android.content.Context) {
@@ -185,6 +186,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         visibleSessionTracker.requestOpen(intent?.getStringExtra(NotificationSessionIntent.EXTRA_SESSION_ID))
+        if (intent?.getBooleanExtra(com.hulicode.feature.settings.data.notification.QuotaResetNotifier.EXTRA_OPEN_ACCOUNT_SETTINGS, false) == true) visibleSessionTracker.requestOpenAccountSettings()
 
         touchLockActiveFlow.value = savedInstanceState?.getBoolean(KEY_TOUCH_LOCK_ACTIVE) ?: false
         if (savedInstanceState?.containsKey(KEY_SAVED_BRIGHTNESS) == true) {

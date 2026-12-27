@@ -52,9 +52,20 @@ data class AgentMessageRecord(
     val ttfbMillis: Int? = null,
     val generationWindowMillis: Int? = null
 ) {
-    /** 落库的 tool_calls 快照解码结果；快照缺失或损坏（被截断）时为空列表。 */
+    /**
+     * 落库的 tool_calls 快照解码结果；快照缺失或损坏（被截断）时为空列表。
+     * 解码后统一脱敏：旧版本落库的 manageCredentials secret 等明文
+     * 不再随历史回放给模型（新落库已在写入侧脱敏，此处兜底存量）。
+     */
     val toolCalls: List<ToolCall>
-        get() = toolCallsJson?.let { runCatching { json.decodeFromString<List<ToolCall>>(it) }.getOrNull() }.orEmpty()
+        get() = toolCallsJson?.let {
+            runCatching { json.decodeFromString<List<ToolCall>>(it) }.getOrNull()
+        }.orEmpty().map { call ->
+            call.copy(
+                arguments = com.hulicode.feature.agent.domain.permission
+                    .SensitiveToolArguments.redactArguments(call.name, call.arguments)
+            )
+        }
 
     /** 落库的附件元数据解码结果；缺失或损坏时为空列表。 */
     val attachments: List<AgentAttachment>

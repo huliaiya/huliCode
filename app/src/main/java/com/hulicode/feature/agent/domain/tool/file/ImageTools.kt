@@ -19,6 +19,7 @@ import com.hulicode.feature.agent.domain.tool.AbstractContextualTool
 import com.hulicode.feature.agent.domain.tool.ParameterType
 import com.hulicode.feature.agent.domain.tool.ToolCapability
 import com.hulicode.feature.agent.domain.tool.ToolParameter
+import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.feature.agent.domain.workflow.ContextTokenEstimator
 import com.hulicode.feature.agent.domain.workflow.LlmCallStats
@@ -59,6 +60,7 @@ class ViewImageTool @Inject constructor(
     @param:ApplicationContext private val appContext: Context
 ) : AbstractContextualTool() {
     override val name = "viewImage"
+    override val permissionPolicy = ToolPermissionPolicy.AUTO_APPROVE
     override val description = "查看当前执行环境中的图片。聊天模型支持视觉时直接附加图片；否则调用识图模型，返回分析内容与 vision_id。仅在收到 vision_id 后使用 id 继续追问。"
     override val capabilities = setOf(ToolCapability.READ_WORKSPACE)
     override val parameters = mapOf(
