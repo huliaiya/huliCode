@@ -68,65 +68,65 @@ internal const val MAX_SUBAGENT_MAX_RUNNING = 100
 class GeneralSettingsRepository @Inject constructor(
     @param:ApplicationContext private val context: Context
 ) : AgentRuntimeSettings, WorkspaceRemovalSettings, SessionModeMemory {
-    private companion object {
-        val AUTO_REMOVE_STALE_MODELS_KEY = booleanPreferencesKey("auto_remove_stale_models")
-        val STARTUP_SESSION_MODE_KEY = stringPreferencesKey("startup_session_mode")
-        val DEFAULT_SESSION_MODE_KEY = stringPreferencesKey("default_session_mode")
-        val LAST_SESSION_MODE_KEY = stringPreferencesKey("last_session_mode")
-        val FIRST_BYTE_TIMEOUT_SEC_KEY = intPreferencesKey("first_byte_timeout_sec")
-        val STREAM_IDLE_TIMEOUT_SEC_KEY = intPreferencesKey("stream_idle_timeout_sec")
-        val MAX_NETWORK_RETRIES_KEY = intPreferencesKey("max_network_retries")
-        val RETRY_BASE_DELAY_SEC_KEY = intPreferencesKey("retry_base_delay_sec")
-        val RETRY_MAX_DELAY_SEC_KEY = intPreferencesKey("retry_max_delay_sec")
-        val SFTP_CHANNEL_LIMIT_KEY = intPreferencesKey("sftp_channel_limit")
-        val SANDBOX_KEEPALIVE_ENABLED_KEY = booleanPreferencesKey("sandbox_keepalive_enabled")
-        val REMOTE_SYSTEM_STATS_ENABLED_KEY = booleanPreferencesKey("remote_system_stats_enabled")
-        val SUBAGENT_MAX_RUNNING_KEY = intPreferencesKey("subagent_max_running")
-        val ENTER_TO_SEND_KEY = booleanPreferencesKey("enter_to_send")
-        val SUPER_ISLAND_ENABLED_KEY = booleanPreferencesKey("super_island_enabled")
-        val FLOATING_WINDOW_ENABLED_KEY = booleanPreferencesKey("floating_window_enabled")
-        val FLOATING_WINDOW_SIZE_DP_KEY = intPreferencesKey("floating_window_size_dp")
-        val FLOATING_WINDOW_OPACITY_KEY = intPreferencesKey("floating_window_opacity_percent")
-        val FLOATING_WINDOW_ONLY_BACKGROUND_KEY = booleanPreferencesKey("floating_window_only_background")
-        val FLOATING_WINDOW_EDGE_DOCK_KEY = booleanPreferencesKey("floating_window_edge_dock")
-        val FLOATING_WINDOW_SHOW_TEXT_KEY = booleanPreferencesKey("floating_window_show_text")
-        val FLOATING_WINDOW_SHOW_STATUS_DOT_KEY = booleanPreferencesKey("floating_window_show_status_dot")
-        val FLOATING_WINDOW_X_KEY = intPreferencesKey("floating_window_x")
-        val FLOATING_WINDOW_Y_KEY = intPreferencesKey("floating_window_y")
-        val RUN_MESSAGE_DELIVERY_MODE_KEY = stringPreferencesKey("run_message_delivery_mode")
-        val AUTO_EXPAND_REASONING_KEY = booleanPreferencesKey("auto_expand_reasoning")
-        val AUTO_COLLAPSE_REASONING_DONE_KEY = booleanPreferencesKey("auto_collapse_reasoning_done")
-        val SIDEBAR_SESSION_GROUP_EXPANSION_KEY = stringSetPreferencesKey("sidebar_session_group_expansion")
-        val COMPACTION_THRESHOLD_PERCENT_KEY = intPreferencesKey("compaction_threshold_percent")
-        val SENDFILE_MAX_SIZE_MB_KEY = intPreferencesKey("sendfile_max_size_mb")
-        val GOAL_MAX_TURNS_KEY = intPreferencesKey("goal_max_turns")
-        val GOAL_MAX_TOKENS_KEY = intPreferencesKey("goal_max_tokens")
-        val GOAL_PRO_MODE_KEY = booleanPreferencesKey("goal_pro_mode")
-        val MAX_ITERATIONS_PER_RUN_KEY = intPreferencesKey("max_iterations_per_run")
-        val DELETE_EXTERNAL_WORKSPACE_SESSIONS_KEY = booleanPreferencesKey("delete_external_workspace_sessions")
+    companion object {
+        private val AUTO_REMOVE_STALE_MODELS_KEY = booleanPreferencesKey("auto_remove_stale_models")
+        private val STARTUP_SESSION_MODE_KEY = stringPreferencesKey("startup_session_mode")
+        private val DEFAULT_SESSION_MODE_KEY = stringPreferencesKey("default_session_mode")
+        private val LAST_SESSION_MODE_KEY = stringPreferencesKey("last_session_mode")
+        private val FIRST_BYTE_TIMEOUT_SEC_KEY = intPreferencesKey("first_byte_timeout_sec")
+        private val STREAM_IDLE_TIMEOUT_SEC_KEY = intPreferencesKey("stream_idle_timeout_sec")
+        private val MAX_NETWORK_RETRIES_KEY = intPreferencesKey("max_network_retries")
+        private val RETRY_BASE_DELAY_SEC_KEY = intPreferencesKey("retry_base_delay_sec")
+        private val RETRY_MAX_DELAY_SEC_KEY = intPreferencesKey("retry_max_delay_sec")
+        private val SFTP_CHANNEL_LIMIT_KEY = intPreferencesKey("sftp_channel_limit")
+        private val SANDBOX_KEEPALIVE_ENABLED_KEY = booleanPreferencesKey("sandbox_keepalive_enabled")
+        private val REMOTE_SYSTEM_STATS_ENABLED_KEY = booleanPreferencesKey("remote_system_stats_enabled")
+        private val SUBAGENT_MAX_RUNNING_KEY = intPreferencesKey("subagent_max_running")
+        private val ENTER_TO_SEND_KEY = booleanPreferencesKey("enter_to_send")
+        private val SUPER_ISLAND_ENABLED_KEY = booleanPreferencesKey("super_island_enabled")
+        private val FLOATING_WINDOW_ENABLED_KEY = booleanPreferencesKey("floating_window_enabled")
+        private val FLOATING_WINDOW_SIZE_DP_KEY = intPreferencesKey("floating_window_size_dp")
+        private val FLOATING_WINDOW_OPACITY_KEY = intPreferencesKey("floating_window_opacity_percent")
+        private val FLOATING_WINDOW_ONLY_BACKGROUND_KEY = booleanPreferencesKey("floating_window_only_background")
+        private val FLOATING_WINDOW_EDGE_DOCK_KEY = booleanPreferencesKey("floating_window_edge_dock")
+        private val FLOATING_WINDOW_SHOW_TEXT_KEY = booleanPreferencesKey("floating_window_show_text")
+        private val FLOATING_WINDOW_SHOW_STATUS_DOT_KEY = booleanPreferencesKey("floating_window_show_status_dot")
+        private val FLOATING_WINDOW_X_KEY = intPreferencesKey("floating_window_x")
+        private val FLOATING_WINDOW_Y_KEY = intPreferencesKey("floating_window_y")
+        private val RUN_MESSAGE_DELIVERY_MODE_KEY = stringPreferencesKey("run_message_delivery_mode")
+        private val AUTO_EXPAND_REASONING_KEY = booleanPreferencesKey("auto_expand_reasoning")
+        private val AUTO_COLLAPSE_REASONING_DONE_KEY = booleanPreferencesKey("auto_collapse_reasoning_done")
+        private val SIDEBAR_SESSION_GROUP_EXPANSION_KEY = stringSetPreferencesKey("sidebar_session_group_expansion")
+        private val COMPACTION_THRESHOLD_PERCENT_KEY = intPreferencesKey("compaction_threshold_percent")
+        private val SENDFILE_MAX_SIZE_MB_KEY = intPreferencesKey("sendfile_max_size_mb")
+        private val GOAL_MAX_TURNS_KEY = intPreferencesKey("goal_max_turns")
+        private val GOAL_MAX_TOKENS_KEY = intPreferencesKey("goal_max_tokens")
+        private val GOAL_PRO_MODE_KEY = booleanPreferencesKey("goal_pro_mode")
+        private val MAX_ITERATIONS_PER_RUN_KEY = intPreferencesKey("max_iterations_per_run")
+        private val DELETE_EXTERNAL_WORKSPACE_SESSIONS_KEY = booleanPreferencesKey("delete_external_workspace_sessions")
         /** 「提示词」页使用说明公告已展示内容的哈希；无值或与当前内容哈希不一致时重新弹出。 */
-        val PROMPTS_ANNOUNCEMENT_SHOWN_HASH_KEY = stringPreferencesKey("prompts_announcement_shown_hash")
+        private val PROMPTS_ANNOUNCEMENT_SHOWN_HASH_KEY = stringPreferencesKey("prompts_announcement_shown_hash")
 
         /** 首字超时默认 5 分钟，与原硬编码值一致。 */
-        const val DEFAULT_FIRST_BYTE_TIMEOUT_SEC = 300
+        private const val DEFAULT_FIRST_BYTE_TIMEOUT_SEC = 300
 
         /** 数据块间隔超时默认 5 分钟：服务端静默时能自行断开并重试，避免本轮永久停在「执行中」。 */
-        const val DEFAULT_STREAM_IDLE_TIMEOUT_SEC = 300
+        private const val DEFAULT_STREAM_IDLE_TIMEOUT_SEC = 300
 
         /** 网络重试次数默认 6，与原硬编码值一致。 */
-        const val DEFAULT_MAX_NETWORK_RETRIES = 6
+        private const val DEFAULT_MAX_NETWORK_RETRIES = 6
 
         /** 自动压缩阈值默认 85%。 */
-        const val DEFAULT_COMPACTION_THRESHOLD_PERCENT = 85
+        private const val DEFAULT_COMPACTION_THRESHOLD_PERCENT = 85
 
         /** sendFile 单个文件大小上限默认 100MB，与原硬编码值一致。 */
-        const val DEFAULT_SENDFILE_MAX_SIZE_MB = 100
+        private const val DEFAULT_SENDFILE_MAX_SIZE_MB = 100
 
         /** goal 自主循环最大续跑轮数默认 50。 */
-        const val DEFAULT_GOAL_MAX_TURNS = 50
+        private const val DEFAULT_GOAL_MAX_TURNS = 50
 
         /** goal 自主循环 token 预算默认 500k（按输入+输出累计）。 */
-        const val DEFAULT_GOAL_MAX_TOKENS = 500_000
+        private const val DEFAULT_GOAL_MAX_TOKENS = 500_000
 
         /** goal 预算硬上限：此前只有下限，AI 经 appControl 可写 Int.MAX 变相取消预算。 */
         const val MAX_GOAL_MAX_TURNS = 1_000

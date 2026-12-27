@@ -34,11 +34,11 @@ data class UpstreamFormatOption(
     val id: String,
     val label: String,
     val description: String,
-    /** 本地化描述资源；非空时优先于 [description]（厂商项的 description 是 baseUrl）。 */
-    val descriptionRes: Int? = null,
     val type: ProviderType,
     val baseUrl: String,
-    val profileId: String? = null
+    val profileId: String? = null,
+    /** 本地化描述资源；非空时优先于 [description]（厂商项的 description 是 baseUrl）。放末尾避免位置参数错位。 */
+    val descriptionRes: Int? = null
 )
 
 /** 通用协议、国内厂商与国外厂商的格式清单，按分组展示。 */
