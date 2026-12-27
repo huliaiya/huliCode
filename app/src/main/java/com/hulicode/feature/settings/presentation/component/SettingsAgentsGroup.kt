@@ -60,7 +60,8 @@ internal fun SettingsAgentsGroupBody(
                     onDelete = { name, scope -> viewModel.deleteMcpServer(name, scope) },
                     onBatchDelete = { targets -> viewModel.deleteMcpServers(targets) },
                     onBatchSetEnabled = { targets, enabled -> viewModel.setMcpServersEnabled(targets, enabled) },
-                    onBatchReconnect = { names -> viewModel.reconnectMcpServers(names) }
+                    onBatchReconnect = { names -> viewModel.reconnectMcpServers(names) },
+                    onTrust = { name -> viewModel.trustMcpServer(name) }
                 )
                 SettingsSection.Skills -> SkillsSection(
                     projectName = currentProjectName,

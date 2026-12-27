@@ -36,7 +36,8 @@ data class McpServerStatus(
     val toolCount: Int = 0,
     val error: String? = null
 ) {
-    enum class State { CONNECTING, CONNECTED, NEEDS_AUTH, FAILED, DISABLED }
+    /** UNTRUSTED：项目级配置尚未经用户信任确认，未连接（不执行其 command / 不连其端点）。 */
+    enum class State { CONNECTING, CONNECTED, NEEDS_AUTH, FAILED, DISABLED, UNTRUSTED }
 }
 
 // reloadMutex 串行化重连，避免设置页连点导致并发注册/反注册竞态。
@@ -59,11 +60,29 @@ class McpManager @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val reloadMutex = Mutex()
 
+    /**
+     * OAuth 调用侧互斥（按 server 名）：prepare（可能刷新令牌）/ authorize / logout
+     * 并发跑会互相覆盖令牌与授权会话。不同 server 互不阻塞；cancel 不进锁，
+     * 否则授权进行中无法取消。
+     */
+    private val oauthMutexes = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+    private fun oauthMutex(name: String): Mutex = oauthMutexes.getOrPut(name) { Mutex() }
+
+    /** 生效 server + 来源与信任状态：项目级未信任的只展示、不连接。 */
+    private data class EffectiveServer(
+        val cfg: McpServerConfig,
+        val scope: McpScope?,
+        val trusted: Boolean
+    ) {
+        val name: String get() = cfg.name
+        val connectable: Boolean get() = cfg.enabled && trusted
+    }
+
     /** 一次 reload 的完整依赖；自动触发时据此判断是否需要真正重建连接。 */
     private data class ReloadTarget(
         val workspacePath: String,
         val backendInstanceId: String,
-        val servers: List<McpServerConfig>
+        val servers: List<EffectiveServer>
     )
 
     /** 最近一次完整执行过的 reload 目标；只在 reloadMutex 内读写。 */
@@ -178,7 +197,9 @@ class McpManager @Inject constructor(
             servers = servers
         )
         val settled = _statuses.value.all {
-            it.state == McpServerStatus.State.CONNECTED || it.state == McpServerStatus.State.DISABLED
+            it.state == McpServerStatus.State.CONNECTED ||
+                it.state == McpServerStatus.State.DISABLED ||
+                it.state == McpServerStatus.State.UNTRUSTED
         }
         if (!force && settled && target == lastReloadTarget) {
             FileLogger.d(TAG, "MCP 配置未变化，跳过重载")
@@ -197,27 +218,38 @@ class McpManager @Inject constructor(
             return
         }
 
-        // 先把所有 server 置为「连接中/禁用」，UI 立即有反馈。
-        _statuses.value = servers.map { cfg ->
-            McpServerStatus(
-                name = cfg.name,
-                state = if (cfg.enabled) McpServerStatus.State.CONNECTING else McpServerStatus.State.DISABLED
+        // 先把所有 server 置为「连接中/禁用/未信任」，UI 立即有反馈。
+        _statuses.value = servers.map { server ->
+            McpServerStatus(name = server.name, state = idleState(server))
+        }
+        val untrusted = servers.filter { it.cfg.enabled && !it.trusted }
+        if (untrusted.isNotEmpty()) {
+            FileLogger.i(
+                TAG,
+                "项目级 MCP 未信任、未自动连接: ${untrusted.joinToString { it.name }}（设置页确认后连接）"
             )
         }
 
-        // 并行连接所有启用的 server；各自独立失败。
+        // 并行连接所有启用且已信任的 server；各自独立失败。未信任的项目级绝不自动连接。
         val results = withContext(Dispatchers.IO) {
-            servers.filter { it.enabled }.map { cfg ->
-                async { connectOne(cfg) }
+            servers.filter { it.connectable }.map { server ->
+                async { connectOne(server.cfg) }
             }.awaitAll()
         }
 
-        // 合并禁用项与连接结果，保持原始顺序。
+        // 合并禁用/未信任项与连接结果，保持原始顺序。
         val byName = results.associateBy { it.name }
-        _statuses.value = servers.map { cfg ->
-            byName[cfg.name] ?: McpServerStatus(cfg.name, McpServerStatus.State.DISABLED)
+        _statuses.value = servers.map { server ->
+            byName[server.name] ?: McpServerStatus(server.name, idleState(server))
         }
         lastReloadTarget = target
+    }
+
+    /** 未连接时的展示状态：禁用优先，其次未信任。 */
+    private fun idleState(server: EffectiveServer): McpServerStatus.State = when {
+        !server.cfg.enabled -> McpServerStatus.State.DISABLED
+        !server.trusted -> McpServerStatus.State.UNTRUSTED
+        else -> McpServerStatus.State.CONNECTING
     }
 
     private suspend fun connectOne(cfg: McpServerConfig): McpServerStatus {
@@ -233,7 +265,8 @@ class McpManager @Inject constructor(
             }
             FileLogger.i(TAG, "[${cfg.name}] 开始连接（$transportLabel）")
             if (!cfg.isStdio && cfg.auth != null) {
-                oauthManager.prepare(cfg)
+                // 与 authorize/logout 同锁：并发刷新令牌会互相覆盖。
+                oauthMutex(cfg.name).withLock { oauthManager.prepare(cfg) }
             }
             val projectPath = workspaceRepository.currentPath()
             val backendInstanceId = executionModeHolder.currentBackend().instanceId
@@ -340,19 +373,41 @@ class McpManager @Inject constructor(
      * 仅重连单个 server（保存/启用开关/编辑刷新用），其他 server 的连接与已注册工具不受影响。
      * 配置中不存在该 name 时静默返回。
      */
-    suspend fun reloadServer(name: String) = reloadMutex.withLock {
-        val cfg = effectiveServers().firstOrNull { it.name == name } ?: return@withLock
+    /**
+     * [userInitiated] 为 true 表示用户在设置页亲自保存/启用/重连该 server，
+     * 即对当前项目级配置的明确确认，记为已信任；AI 工具改配置等自动路径传 false，
+     * 未信任的项目级 server 只落 UNTRUSTED 状态、不连接。
+     */
+    suspend fun reloadServer(name: String, userInitiated: Boolean = false) = reloadMutex.withLock {
+        var server = effectiveServers().firstOrNull { it.name == name } ?: return@withLock
+        if (userInitiated && server.cfg.enabled && server.scope == McpScope.PROJECT && !server.trusted) {
+            configRepository.trustProjectServers(workspaceRepository.currentPath(), listOf(server.cfg))
+            server = server.copy(trusted = true)
+        }
         teardownServer(name)
         if (_statuses.value.none { it.name == name }) {
-            _statuses.value = _statuses.value + McpServerStatus(name, McpServerStatus.State.CONNECTING)
+            _statuses.value = _statuses.value + McpServerStatus(name, idleState(server))
         }
-        if (!cfg.enabled) {
+        if (!server.connectable) {
             _statuses.value = _statuses.value.map {
-                if (it.name == name) McpServerStatus(name, McpServerStatus.State.DISABLED) else it
+                if (it.name == name) McpServerStatus(name, idleState(server)) else it
             }
             return@withLock
         }
-        reconnectOne(cfg)
+        reconnectOne(server.cfg)
+    }
+
+    /** 用户在设置页审阅后信任某个项目级 server 并立即连接。 */
+    suspend fun trustProjectServer(name: String) = reloadServer(name, userInitiated = true)
+
+    /** 用户亲自导入到项目级的 server 批量记为已信任（不连带信任仓库原有的其它条目）。 */
+    suspend fun trustProjectServers(names: Collection<String>) {
+        val targets = effectiveServers()
+            .filter { it.scope == McpScope.PROJECT && it.name in names }
+            .map { it.cfg }
+        if (targets.isNotEmpty()) {
+            configRepository.trustProjectServers(workspaceRepository.currentPath(), targets)
+        }
     }
 
     /**
@@ -361,17 +416,24 @@ class McpManager @Inject constructor(
      */
     suspend fun reconnectUnconnected() = reloadMutex.withLock {
         val all = effectiveServers()
-        // 已删除/已禁用的 server 若还挂着连接与工具，一并断开清理状态。
-        val keepNames = all.filter { it.enabled }.map { it.name }.toSet()
+        // 已删除/已禁用/已变为未信任（配置被改）的 server 若还挂着连接与工具，一并断开。
+        val keepNames = all.filter { it.connectable }.map { it.name }.toSet()
         val stale = synchronized(activeClients) { activeClients.keys.filter { it !in keepNames } }
         stale.forEach { name ->
             teardownServer(name)
-            _statuses.value = _statuses.value.filterNot { it.name == name }
+            val server = all.firstOrNull { it.name == name }
+            _statuses.value = if (server == null) {
+                _statuses.value.filterNot { it.name == name }
+            } else {
+                _statuses.value.map {
+                    if (it.name == name) McpServerStatus(name, idleState(server)) else it
+                }
+            }
         }
-        for (cfg in all.filter { it.enabled }) {
-            val connected = synchronized(activeClients) { activeClients.containsKey(cfg.name) }
+        for (server in all.filter { it.connectable }) {
+            val connected = synchronized(activeClients) { activeClients.containsKey(server.name) }
             if (connected) continue
-            reconnectOne(cfg)
+            reconnectOne(server.cfg)
         }
     }
 
@@ -423,12 +485,12 @@ class McpManager @Inject constructor(
      * 旧进程钉在旧容器的 rootfs 上，必须 teardown 后才能用新容器拉起；单个 server 失败不影响其它。
      */
     private suspend fun reloadStdioServers() = reloadMutex.withLock {
-        val servers = effectiveServers().filter { it.enabled && it.isStdio }
+        val servers = effectiveServers().filter { it.connectable && it.cfg.isStdio }
         if (servers.isEmpty()) return@withLock
         FileLogger.i(TAG, "容器配置变化，重建 ${servers.size} 个 stdio MCP server")
-        for (cfg in servers) {
-            teardownServer(cfg.name)
-            reconnectOne(cfg)
+        for (server in servers) {
+            teardownServer(server.name)
+            reconnectOne(server.cfg)
         }
     }
 
@@ -448,12 +510,21 @@ class McpManager @Inject constructor(
         _statuses.value = _statuses.value.filterNot { it.name in names }
     }
 
-    /** 触发某个 server 的 OAuth 授权；成功后重连使其工具可用。 */
+    /**
+     * 触发某个 server 的 OAuth 授权；成功后重连使其工具可用。
+     * 授权是用户在设置页的明确操作：项目级 server 先记为已信任再走授权。
+     * 与 prepare/logout 同锁串行，避免并发授权/刷新互相覆盖令牌。
+     */
     suspend fun authorize(name: String): Result<Unit> {
-        val cfg = effectiveServers().firstOrNull { it.name == name }
+        val server = effectiveServers().firstOrNull { it.name == name }
             ?: return Result.failure(McpOAuthException("未找到 MCP server: $name"))
         return try {
-            oauthManager.authorize(cfg)
+            if (server.scope == McpScope.PROJECT && !server.trusted) {
+                configRepository.trustProjectServers(
+                    workspaceRepository.currentPath(), listOf(server.cfg)
+                )
+            }
+            oauthMutex(name).withLock { oauthManager.authorize(server.cfg) }
             reloadServer(name)
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -465,8 +536,8 @@ class McpManager @Inject constructor(
 
     /** 退出登录：清除该 server 的令牌并重连（将再次变为需要授权）。 */
     suspend fun logout(name: String) {
-        val cfg = effectiveServers().firstOrNull { it.name == name } ?: return
-        oauthManager.logout(cfg)
+        val server = effectiveServers().firstOrNull { it.name == name } ?: return
+        oauthMutex(name).withLock { oauthManager.logout(server.cfg) }
         reloadServer(name)
     }
 
@@ -475,9 +546,26 @@ class McpManager @Inject constructor(
         oauthManager.cancel(name)
     }
 
-    /** 用户配置 + 生效插件贡献；同名时用户配置优先，插件 server 使用 `plugin__` 命名空间。 */
-    private suspend fun effectiveServers(): List<McpServerConfig> {
-        val userServers = configRepository.getEffectiveServers()
+    /**
+     * 用户配置 + 生效插件贡献；同名时用户配置优先，插件 server 使用 `plugin__` 命名空间。
+     * 全局配置与插件贡献是用户自己填写/安装的，默认可信；项目级配置随仓库走，
+     * 须命中信任记录（工作区路径 + 配置指纹）才可连接，打开不可信仓库不自动执行。
+     */
+    private suspend fun effectiveServers(): List<EffectiveServer> {
+        val entries = configRepository.getEffectiveEntries()
+        val trusted = if (entries.any { it.scope == McpScope.PROJECT }) {
+            configRepository.trustedProjectFingerprints(workspaceRepository.currentPath())
+        } else {
+            emptySet()
+        }
+        val userServers = entries.map { entry ->
+            EffectiveServer(
+                cfg = entry.server,
+                scope = entry.scope,
+                trusted = entry.scope != McpScope.PROJECT ||
+                    McpProjectTrust.isTrusted(entry.server, trusted)
+            )
+        }
         val userNames = userServers.map { it.name }.toSet()
         val pluginServers = pluginContributions.activeServerConfigs()
         val conflicts = pluginServers.filter { it.name in userNames }
@@ -485,7 +573,8 @@ class McpManager @Inject constructor(
             FileLogger.w(TAG, "插件 MCP server 与用户配置同名，跳过插件项: ${conflicts.joinToString { it.name }}")
         }
         // 同名配置只保留首个：重复连接会互相覆盖 activeClients 并泄漏旧连接。
-        return (userServers + pluginServers.filter { it.name !in userNames })
+        return (userServers + pluginServers.filter { it.name !in userNames }
+            .map { EffectiveServer(it, scope = null, trusted = true) })
             .distinctBy { it.name }
     }
 

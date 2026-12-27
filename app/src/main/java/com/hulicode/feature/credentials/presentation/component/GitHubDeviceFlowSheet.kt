@@ -58,7 +58,7 @@ import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
-import com.hulicode.feature.credentials.data.remote.GITHUB_APP_INSTALL_URL
+import com.hulicode.feature.credentials.domain.GITHUB_APP_INSTALL_URL
 import com.hulicode.feature.credentials.presentation.QuickLoginUiState
 import com.hulicode.core.ui.settingsPageBackground
 import compose.icons.FeatherIcons

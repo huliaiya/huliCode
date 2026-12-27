@@ -27,6 +27,14 @@ class ToolPermissionManager @Inject constructor(private val observationEvents: C
     private val _awaitingSessionIds = MutableStateFlow<Set<String>>(emptySet())
     val awaitingSessionIds: StateFlow<Set<String>> = _awaitingSessionIds.asStateFlow()
 
+    /**
+     * 通知用：全部待决聊天授权请求（插入序）。不能只用 awaitingSessionIds
+     * 按会话聚合——同会话第二个授权到来/第一个解决后会话集合不变，
+     * StateFlow 不再发射，第二个授权永远进不了通知、按钮还指向已解决的第一个。
+     */
+    private val _pendingRequests = MutableStateFlow<List<PendingToolPermission>>(emptyList())
+    val pendingRequests: StateFlow<List<PendingToolPermission>> = _pendingRequests.asStateFlow()
+
     /** 挂起等待用户在弹窗中的选择（拒绝/本次/始终）。不同会话可并行挂起，互不阻塞。 */
     suspend fun awaitApproval(request: PendingToolPermission): PermissionChoice {
         val decision = CompletableDeferred<PermissionChoice>()
@@ -82,6 +90,7 @@ class ToolPermissionManager @Inject constructor(private val observationEvents: C
             .map { it.request }
             .filter { it.origin != PendingToolPermission.ORIGIN_PLUGIN }
         _pendingRequest.value = chatRequests.firstOrNull()
+        _pendingRequests.value = chatRequests
         _awaitingSessionIds.value = chatRequests.mapNotNull { it.sessionId.ifBlank { null } }.toSet()
     }
 

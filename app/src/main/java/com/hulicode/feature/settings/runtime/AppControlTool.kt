@@ -641,7 +641,8 @@ class AppControlTool @Inject constructor(
         put("push.notifyOnApproval", push.notifyOnApproval)
         put("push.webhookEnabled", push.webhookEnabled)
         put("push.webhookType", push.webhookType.name)
-        put("push.webhookUrl", push.webhookUrl)
+        // webhook URL 路径段常即令牌（钉钉/飞书/Telegram bot），与密码同级掩码，不回显明文。
+        put("push.webhookUrl", if (push.webhookUrl.isBlank()) "" else "******")
         put("push.emailEnabled", push.emailEnabled)
         put("push.smtpHost", push.smtpHost)
         put("push.smtpPort", push.smtpPort)

@@ -160,9 +160,9 @@ TypeScript SDK 负责消息收发；使用其他语言或自行接入协议时�
 | `host.chat.getRunState` | `{sessionId}` | `{sessionId, run}` |
 | `host.chat.waitForRun` | `{sessionId, timeoutMs?}` | `{timedOut, run}`；默认 120 秒，范围 1–600 秒 |
 | `host.chat.listApprovals` | `{sessionId}` | `{tool, question, plan}` |
-| `host.chat.resolveToolApproval` | `{sessionId, requestId, choice}` | `once` / `always` / `reject` |
+| `host.chat.resolveToolApproval` | `{sessionId, requestId, choice}` | `once` / `reject`；强制逐次确认（`rememberablePatterns` 为空）、AUTO/goal 会话与 `always` 持久授权只能由用户在 App 内确认，插件回传返回 `APPROVAL_FORBIDDEN` |
 | `host.chat.resolveQuestion` | `{sessionId, requestId, answers}` | 回答 `AskUserQuestion` |
-| `host.chat.resolvePlanApproval` | `{sessionId, requestId, choice}` | `approve` / `refine` |
+| `host.chat.resolvePlanApproval` | `{sessionId, requestId, choice}` | 仅 `refine`；`approve` 只能由用户在 App 内确认 |
 
 会话范围、消息格式、运行状态与审批行为见[页面会话接口](/advanced/plugin/ui-pages#会话与消息)。进程侧可用 `host.chat.waitForRun` 或 `agent.run.finished` Hook 等待结果；`sendMessage` 仅表示入队，不等待 AI 完成。`sendMessage` / `stop` / `openSession` / `deleteSession` 需要聊天页存活，否则返回 `CHAT_UI_UNAVAILABLE`。
 

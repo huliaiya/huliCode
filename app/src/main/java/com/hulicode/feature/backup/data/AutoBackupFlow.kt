@@ -50,7 +50,10 @@ internal suspend fun BackupManagerImpl.runAutoBackupToDirectory(
                 ?: error("无法在目录内创建备份文件")
             FileLogger.i(TAG, "自动备份开始：$fileName")
             val output: OutputStream = context.contentResolver.openOutputStream(target.uri)
-                ?: error("无法写入备份文件")
+                ?: run {
+                    runCatching { target.delete() }
+                    error("无法写入备份文件")
+                }
             try {
                 export(
                     password = null,
@@ -72,9 +75,14 @@ internal suspend fun BackupManagerImpl.runAutoBackupToDirectory(
                     pluginIds = emptySet(),
                     onProgress = onProgress
                 )
-            } finally {
-                output.close()
+            } catch (e: Throwable) {
+                // 导出失败删掉半成品文件：残留的坏备份会被当成最新一份保留、
+                // 还可能把好的旧备份挤出保留份数。
+                runCatching { output.close() }
+                runCatching { target.delete() }
+                throw e
             }
+            output.close()
             pruneAutoBackups(tree, settings.keepCount)
             val record = AutoBackupRecord(fileName = fileName, createdAt = now, encrypted = false)
             FileLogger.i(TAG, "自动备份完成：$fileName")
@@ -92,7 +100,8 @@ private fun BackupManagerImpl.pruneAutoBackups(tree: DocumentFile, keepCount: In
         val backups = tree.listFiles()
             .filter { it.name?.startsWith(AUTO_BACKUP_NAME_PREFIX) == true && it.name?.endsWith(AUTO_BACKUP_NAME_SUFFIX) == true }
             .sortedByDescending { it.lastModified() }
-        backups.drop(keepCount.coerceAtLeast(0)).forEach { backup ->
+        // keepCount 至少 1：0/负数不得把全部（含刚写完的）自动备份删光。
+        backups.drop(keepCount.coerceIn(1, 30)).forEach { backup ->
             runCatching { backup.delete() }
                 .onFailure { FileLogger.w(TAG, "删除旧自动备份失败：${backup.name}", it) }
         }

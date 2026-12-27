@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,9 +82,11 @@ internal fun McpSection(
     onDelete: (String, McpScope) -> Unit,
     onBatchDelete: (List<Pair<String, McpScope>>) -> Unit,
     onBatchSetEnabled: (List<Pair<String, McpScope>>, Boolean) -> Unit,
-    onBatchReconnect: (List<String>) -> Unit
+    onBatchReconnect: (List<String>) -> Unit,
+    onTrust: (String) -> Unit = {}
 ) {
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var trustCandidate by remember { mutableStateOf<McpServerEntry?>(null) }
 
     if (entries.isEmpty()) {
         LaunchedEffect(selection.isActive) {
@@ -183,7 +187,16 @@ internal fun McpSection(
                             server = entry.server,
                             scope = entry.scope,
                             status = statusByName[entry.server.name],
-                            onClick = { onEdit(entry) },
+                            onClick = {
+                                // 未信任的项目级条目先审阅确认，不直接进编辑器保存放行。
+                                if (statusByName[entry.server.name]?.state ==
+                                    McpServerStatus.State.UNTRUSTED
+                                ) {
+                                    trustCandidate = entry
+                                } else {
+                                    onEdit(entry)
+                                }
+                            },
                             onDelete = { onDelete(entry.server.name, entry.scope) },
                             selectionMode = selection.isActive,
                             selected = selection.isSelected(mcpSelectionKey(entry.server.name, entry.scope)),
@@ -233,6 +246,39 @@ internal fun McpSection(
         }
     }
 
+    trustCandidate?.let { entry ->
+        val server = entry.server
+        val detail = if (server.isStdio) {
+            (listOf(server.command.orEmpty()) + server.args).joinToString(" ")
+        } else {
+            server.url.orEmpty()
+        }
+        AlertDialog(
+            onDismissRequest = { trustCandidate = null },
+            title = { Text(stringResource(R.string.mcp_trust_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (server.isStdio) R.string.mcp_trust_message_stdio
+                        else R.string.mcp_trust_message_http,
+                        detail
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    trustCandidate = null
+                    onTrust(server.name)
+                }) { Text(stringResource(R.string.mcp_trust_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { trustCandidate = null }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
+    }
+
     if (showBatchDeleteConfirm) {
         val targets = selection.selectedKeys.mapNotNull { keyToTarget[it] }
         BatchDeleteConfirmDialog(
@@ -277,6 +323,7 @@ internal fun McpServerRow(
             McpServerStatus.State.NEEDS_AUTH -> stringResource(R.string.mcp_needs_auth)
             McpServerStatus.State.FAILED -> stringResource(R.string.mcp_connection_failed)
             McpServerStatus.State.DISABLED -> stringResource(R.string.mcp_disabled)
+            McpServerStatus.State.UNTRUSTED -> stringResource(R.string.mcp_untrusted)
         }
     }
 
@@ -287,7 +334,8 @@ internal fun McpServerRow(
             MaterialTheme.colorScheme.tertiary
         status.state == McpServerStatus.State.CONNECTING ->
             MaterialTheme.colorScheme.primary
-        status.state == McpServerStatus.State.NEEDS_AUTH ->
+        status.state == McpServerStatus.State.NEEDS_AUTH ||
+            status.state == McpServerStatus.State.UNTRUSTED ->
             MaterialTheme.colorScheme.primary
         else ->
             MaterialTheme.colorScheme.error

@@ -300,9 +300,34 @@ class BrowserTool @Inject constructor(
                     val customPath = args["path"]?.jsonPrimitive?.contentOrNull?.trim()
                     val savePath = if (!customPath.isNullOrEmpty()) customPath else "$DEFAULT_SCREENSHOT_DIR/screenshot_${timestamp}_$resolvedTabId.jpg"
                     if (!customPath.isNullOrEmpty()) {
-                        val normalized = savePath.replace('\\', '/')
-                        val insideWorkspace = normalized.startsWith("~/workspace/") || !normalized.startsWith("/")
-                        if (!insideWorkspace || normalized.split('/').any { it == ".." }) {
+                        // 只允许工作区相对路径或 ~/workspace、/root/workspace 前缀：
+                        // 此前 `~/.ssh/authorized_keys` 因不以 / 开头被误判为工作区内，
+                        // 截图可覆盖家目录任意文件。canonical 解析再挡符号链接逃逸，
+                        // 敏感文件名（.env/permissions.json/密钥）一律拒绝覆盖。
+                        val normalized = savePath.replace('\\', '/').trim()
+                        val lexicalOk = when {
+                            normalized.startsWith("~/workspace/") -> true
+                            normalized.startsWith("/root/workspace/") -> true
+                            normalized.startsWith("/") || normalized.startsWith("~") ||
+                                normalized.contains('$') -> false
+                            else -> true
+                        }
+                        val baseName = normalized.substringAfterLast('/').lowercase()
+                        val sensitiveName = baseName == ".env" || baseName.startsWith(".env.") ||
+                            baseName == "permissions.json" || baseName.startsWith("id_rsa") ||
+                            baseName.startsWith("id_ed25519") || baseName == "authorized_keys" ||
+                            baseName.endsWith(".pem") || baseName.endsWith(".key") ||
+                            baseName.contains("credential")
+                        val canonicalOk = lexicalOk && !sensitiveName && runCatching {
+                            val backend = fileAccess.backendFor(savePath)
+                            val resolved = backend.resolvePath(savePath).replace('\\', '/')
+                            val workspaceRoot = backend.resolvePath("~/workspace").replace('\\', '/')
+                                .trimEnd('/')
+                            resolved.startsWith("$workspaceRoot/")
+                        }.getOrDefault(false)
+                        if (!lexicalOk || sensitiveName || !canonicalOk ||
+                            normalized.split('/').any { it == ".." }
+                        ) {
                             return ToolResult.Error("Screenshot path must stay inside the workspace: $savePath", "SCREENSHOT_PATH_DENIED")
                         }
                     }

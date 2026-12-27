@@ -7,6 +7,7 @@ import com.hulicode.feature.credentials.data.CredentialEnvFileManager
 import com.hulicode.feature.credentials.data.CredentialPrivateDir
 import com.hulicode.feature.credentials.data.GenericCredentialRequestManager
 import com.hulicode.feature.credentials.data.repository.FileGenericCredentialRepository
+import com.hulicode.feature.credentials.domain.CredentialInjectionRevoker
 import com.hulicode.feature.credentials.domain.model.GenericCredential
 import com.hulicode.feature.credentials.domain.model.GenericCredentialType
 import com.hulicode.feature.credentials.domain.repository.GenericCredentialRepository
@@ -31,7 +32,7 @@ class RepositoryCredentialToolPort @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val repository: GenericCredentialRepository,
     private val requestManager: GenericCredentialRequestManager
-) : CredentialToolPort {
+) : CredentialToolPort, CredentialInjectionRevoker {
 
     // env 文件在容器绑定目录（批准后才写）；注入状态在宿主私有目录带 HMAC，容器不可伪造。
     private val envManager = CredentialEnvFileManager(
@@ -107,6 +108,8 @@ class RepositoryCredentialToolPort @Inject constructor(
 
     override suspend fun revokeUse(): Boolean = envManager.revoke()
 
+    override suspend fun revokeCredentialInjection(): Boolean = envManager.revoke()
+
     private companion object {
         const val TAG = "CredentialToolPort"
     }
@@ -125,4 +128,10 @@ object GenericCredentialsModule {
     @Provides
     @Singleton
     fun provideCredentialToolPort(impl: RepositoryCredentialToolPort): CredentialToolPort = impl
+
+    @Provides
+    @Singleton
+    fun provideCredentialInjectionRevoker(
+        impl: RepositoryCredentialToolPort
+    ): CredentialInjectionRevoker = impl
 }

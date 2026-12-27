@@ -105,7 +105,7 @@ internal fun buildResponsesInput(
                         )
                     } else {
                         // OpenAI 官方/通用 Responses 规范：只在有合法 encrypted_content 时回传密文 item
-                        decodeResponsesEncryptedReasoning(message.thinkingBlocksJson)?.let { items.add(it) }
+                        items.addAll(decodeResponsesEncryptedReasoning(message.thinkingBlocksJson))
                     }
                 }
                 if (message.content.isNotBlank()) {
@@ -185,35 +185,36 @@ internal fun buildResponsesContinuationInput(messages: List<AgentMessage>): List
     }
 
 /**
- * 从快照 JSON 中反序列化出 OpenAI 官方 Responses 规范的加密 reasoning item。
+ * 从快照 JSON 中反序列化出 OpenAI 官方 Responses 规范的加密 reasoning item 列表。
+ * 快照可能是单对象（存量数据）或数组（多个 reasoning item）。
  * 严格按照 OpenCode / OpenAI 防御规则：只有当包含非空字符串 `encrypted_content` 时才被允许回传；
- * 否则返回 null，绝不发送残缺的 reasoning item 导致服务端抛出 400 错误。
+ * 残缺 item 直接跳过，绝不发送导致服务端抛出 400 错误。
  */
-internal fun decodeResponsesEncryptedReasoning(thinkingBlocksJson: String?): Map<String, Any?>? {
-    if (thinkingBlocksJson.isNullOrBlank()) return null
-    return runCatching {
-        val obj = JsonParser.parseString(thinkingBlocksJson).asJsonObject
-        val type = obj.get("type")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
-        if (type != ResponsesItem.REASONING) return null
-        val encryptedContent = obj.get("encrypted_content")
-            ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
-        if (encryptedContent.isNullOrBlank()) return null
-        val summaryArr = obj.get("summary")?.takeIf { it.isJsonArray }?.asJsonArray
-        val summaryList = summaryArr?.mapNotNull { el ->
-            if (el.isJsonObject) {
-                val o = el.asJsonObject
-                val map = mutableMapOf<String, Any>()
-                o.get("type")?.takeIf { !it.isJsonNull }?.asString?.let { map["type"] = it }
-                o.get("text")?.takeIf { !it.isJsonNull }?.asString?.let { map["text"] = it }
-                map.takeIf { it.isNotEmpty() }
-            } else null
-        } ?: emptyList()
-        mapOf(
-            "type" to ResponsesItem.REASONING,
-            "summary" to summaryList,
-            "encrypted_content" to encryptedContent
-        )
-    }.getOrNull()
+internal fun decodeResponsesEncryptedReasoning(thinkingBlocksJson: String?): List<Map<String, Any?>> {
+    return decodeThinkingSnapshots(thinkingBlocksJson).mapNotNull { obj ->
+        runCatching {
+            val type = obj.get("type")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+            if (type != ResponsesItem.REASONING) return@mapNotNull null
+            val encryptedContent = obj.get("encrypted_content")
+                ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+            if (encryptedContent.isNullOrBlank()) return@mapNotNull null
+            val summaryArr = obj.get("summary")?.takeIf { it.isJsonArray }?.asJsonArray
+            val summaryList = summaryArr?.mapNotNull { el ->
+                if (el.isJsonObject) {
+                    val o = el.asJsonObject
+                    val map = mutableMapOf<String, Any>()
+                    o.get("type")?.takeIf { !it.isJsonNull }?.asString?.let { map["type"] = it }
+                    o.get("text")?.takeIf { !it.isJsonNull }?.asString?.let { map["text"] = it }
+                    map.takeIf { it.isNotEmpty() }
+                } else null
+            } ?: emptyList()
+            mapOf(
+                "type" to ResponsesItem.REASONING,
+                "summary" to summaryList,
+                "encrypted_content" to encryptedContent
+            )
+        }.getOrNull()
+    }
 }
 
 /** 用户消息内容：纯文本直接给字符串，带图时拆成 input_text / input_image part 列表。 */

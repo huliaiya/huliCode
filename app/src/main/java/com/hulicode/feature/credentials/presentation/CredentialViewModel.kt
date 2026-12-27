@@ -9,14 +9,14 @@ import com.hulicode.feature.execution.domain.RemoteSshConnection
 import com.hulicode.feature.agent.domain.session.ActiveSessionStore
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.credentials.data.CredentialInjectSettingsRepository
-import com.hulicode.feature.credentials.data.remote.GitHubDeviceFlowClient
-import com.hulicode.feature.credentials.data.remote.GitHubTokenPollResult
+import com.hulicode.feature.credentials.domain.GitHubDeviceFlowPort
+import com.hulicode.feature.credentials.domain.GitHubTokenPollResult
 import com.hulicode.feature.credentials.data.OAuthAppConfigStore
 import com.hulicode.feature.credentials.data.OAuthTokenRefresher
 import kotlinx.coroutines.flow.first
-import com.hulicode.feature.credentials.data.remote.GitOAuthClient
-import com.hulicode.feature.credentials.data.remote.OAuthPollResult
-import com.hulicode.feature.credentials.data.remote.OAuthTokens
+import com.hulicode.feature.credentials.domain.GitOAuthPort
+import com.hulicode.feature.credentials.domain.OAuthPollResult
+import com.hulicode.feature.credentials.domain.OAuthTokens
 import com.hulicode.feature.credentials.domain.model.GitOAuth
 import com.hulicode.feature.credentials.domain.model.OAuthAppConfig
 import com.hulicode.feature.credentials.domain.model.CredentialVerifier
@@ -94,8 +94,8 @@ class CredentialViewModel @Inject constructor(
     private val injectSettings: CredentialInjectSettingsRepository,
     private val remoteSshConnection: RemoteSshConnection,
     private val workspaceRepository: WorkspaceRepository,
-    private val gitHubDeviceFlow: GitHubDeviceFlowClient,
-    private val gitOAuthClient: GitOAuthClient,
+    private val gitHubDeviceFlow: GitHubDeviceFlowPort,
+    private val gitOAuthClient: GitOAuthPort,
     private val oauthAppConfigStore: OAuthAppConfigStore,
     private val oauthRefresher: OAuthTokenRefresher,
     private val credentialVerifier: CredentialVerifier,

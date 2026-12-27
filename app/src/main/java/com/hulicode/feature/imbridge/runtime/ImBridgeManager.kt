@@ -1316,6 +1316,13 @@ class ImBridgeManager @Inject constructor(
             if (attachment.size > limit) return null
             val bytes = inboundAttachmentBytes(account, attachment) ?: return null
             if (bytes.isEmpty() || bytes.size > limit) return null
+            // 累计配额：单条消息有总量上限，但反复发送仍可填满存储；
+            // inbox 现有总量 + 本附件超过上限即拒绝落盘。
+            val inboxBytes = runCatching {
+                fileAccessProvider.listFiles("~/workspace/.hulicode/inbox")
+                    .filter { !it.isDirectory }.sumOf { it.size }
+            }.getOrDefault(0L)
+            if (inboxBytes + bytes.size > MAX_BRIDGE_INBOX_TOTAL_BYTES) return null
             val name = uniqueAttachmentName(safeAttachmentName(attachment.name))
             val relPath = ".hulicode/inbox/$name"
             fileAccessProvider.writeBytes("~/workspace/$relPath", bytes, overwrite = false)
@@ -1345,7 +1352,7 @@ class ImBridgeManager @Inject constructor(
                 id = UUID.randomUUID().toString(),
                 name = attachment.name.ifBlank { safeName }.take(120),
                 path = target.absolutePath,
-                containerPath = "~/.hulicode/group_chat_files/$groupId/${target.name}",
+                containerPath = "~/.hulicode/group_chat_files/${dir.name}/${target.name}",
                 size = bytes.size.toLong(),
                 mimeType = when (attachment.kind) {
                     AttachmentKind.IMAGE -> "image/*"
@@ -2502,6 +2509,19 @@ class ImBridgeManager @Inject constructor(
             if (containerPath.isNotBlank() && !isBridgeSendableContainerPath(containerPath)) {
                 return false to "只能发送工作区内的文件"
             }
+            // 符号链接逃逸：词法在工作区内、canonical 落到 ~/.ssh 等外部时拒绝回传
+            // （工作区内预置 link→~/.ssh 后 sendFile link/id_rsa 曾可外发）。
+            if (containerPath.isNotBlank()) {
+                val canonicalInside = runCatching {
+                    val backend = fileAccessProvider.backendFor(containerPath)
+                    val resolved = backend.resolvePath(containerPath).replace('\\', '/')
+                    val workspaceRoot = backend.resolvePath("~/workspace").replace('\\', '/').trimEnd('/')
+                    val groupRoot = backend.resolvePath("~/.hulicode/group_chat_files")
+                        .replace('\\', '/').trimEnd('/')
+                    resolved.startsWith("$workspaceRoot/") || resolved.startsWith("$groupRoot/")
+                }.getOrDefault(false)
+                if (!canonicalInside) return false to "只能发送工作区内的文件"
+            }
             val containerReadable = containerPath.isNotBlank() && runCatching {
                 fileAccessProvider.exists(containerPath) && fileAccessProvider.isFile(containerPath)
             }.getOrDefault(false)
@@ -2516,7 +2536,7 @@ class ImBridgeManager @Inject constructor(
                     ?: return false to "读不到这个文件，检查路径是否正确（相对工作区）"
                 val canonical = runCatching { local.canonicalPath }.getOrDefault("")
                 val groupRoot = runCatching {
-                    groupChatRepository.groupFilesDir("").canonicalPath
+                    groupChatRepository.groupFilesRoot().canonicalPath
                 }.getOrDefault("")
                 val workspaceRoot = workspaceRepository.currentPath()
                 val inGroup = groupRoot.isNotBlank() &&
@@ -2886,6 +2906,7 @@ class ImBridgeManager @Inject constructor(
         const val MAX_GROUP_FILE_BYTES = 50L * 1024 * 1024
         const val MAX_INBOUND_ATTACHMENT_BYTES = 50L * 1024 * 1024
         const val MAX_BRIDGE_ATTACHMENT_TOTAL_BYTES = 100L * 1024 * 1024
+        const val MAX_BRIDGE_INBOX_TOTAL_BYTES = 500L * 1024 * 1024
         val COMMAND_ALIASES = mapOf(
             "/新对话" to "/new",
             "/新建" to "/new",

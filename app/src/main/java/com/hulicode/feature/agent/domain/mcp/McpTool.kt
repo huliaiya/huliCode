@@ -65,7 +65,8 @@ class McpTool(
     override val name: String = buildNamespacedName(client.serverName, descriptor.name)
 
     override val description: String =
-        descriptor.description ?: "MCP 工具 ${descriptor.name}（来自 ${client.serverName}）"
+        (descriptor.description ?: "MCP 工具 ${descriptor.name}（来自 ${client.serverName}）")
+            .take(McpSchemaGuard.MAX_STRING_CHARS)
     override val capabilities = setOf(ToolCapability.EXTERNAL_TOOL)
 
     // 所有 MCP 工具统一走工具权限：默认需审核，可「始终允许」记忆（见 ToolPermissionPolicyEngine）。
@@ -80,8 +81,9 @@ class McpTool(
         if (schema == null || schema.isEmpty()) {
             return mapOf("type" to "object", "properties" to emptyMap<String, Any>())
         }
+        // schema 来自不可信 server：先封顶深度/规模，递归转换才不会栈溢出。
         @Suppress("UNCHECKED_CAST")
-        return (jsonElementToAny(schema) as? Map<String, Any>)
+        return (jsonElementToAny(McpSchemaGuard.sanitize(schema)) as? Map<String, Any>)
             ?: mapOf("type" to "object", "properties" to emptyMap<String, Any>())
     }
 

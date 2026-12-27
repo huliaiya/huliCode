@@ -13,12 +13,18 @@ import kotlinx.coroutines.flow.StateFlow
 /** 用户当前正在看的会话；前台看该会话时不弹它的结果/审批通知。 */
 @Singleton
 class VisibleSessionTracker @Inject constructor() {
-    @Volatile
-    var sessionId: String? = null
-        private set
+    /**
+     * 可见会话流：审批通知被「正在看该会话」抑制后，用户切到别的
+     * 会话必须靠它触发重渲染补弹——此前只是普通变量，切会话不触发
+     * 任何渲染，审批通知再也弹不出来。
+     */
+    private val _visibleSessionId = MutableStateFlow<String?>(null)
+    val visibleSessionId: StateFlow<String?> = _visibleSessionId
+
+    val sessionId: String? get() = _visibleSessionId.value
 
     fun update(sessionId: String?) {
-        this.sessionId = sessionId
+        _visibleSessionId.value = sessionId
     }
 
     fun isVisible(sessionId: String?): Boolean =

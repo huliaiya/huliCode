@@ -165,7 +165,11 @@ class LlmRequestPipeline @Inject constructor(
         snapshotRecoveryTried: Boolean = false,
         sendEvent: suspend (AgentEvent) -> Unit
     ): LlmCallResult {
-        val compactionProvider = modelResolver.compactionProvider(context.sessionId) ?: provider
+        // 压缩会临时改 provider 的 maxOutputTokens/maxNetworkRetries（见 ContextCompactor）：
+        // 无专用压缩模型时也装配独立实例，绝不与主对话共享同一实例，
+        // 否则并发轮次/子代理会读到被压缩收紧的输出上限与重试数。
+        val compactionProvider = modelResolver.compactionProvider(context.sessionId)
+            ?: modelResolver.effectiveProvider(context)
         val roomSessionId = when (val turn = context.turn) {
             null -> context.sessionId
             else -> (turn.sessionRef as? SessionRef.Room)?.opaqueId

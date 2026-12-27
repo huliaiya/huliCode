@@ -83,6 +83,18 @@ internal class StreamAccumulator(
                 markTtfb()
                 durationElapsed = SystemClock.elapsedRealtime() - requestStartElapsed
                 finalResponse = chunk.response
+                // delta 丢帧时累积文本只是完整内容的前缀：用 Final 补齐尾部，
+                // 否则 UI 展示/落库的文本比模型实际产出少一截。
+                mergeFinal(text, chunk.response.content)?.let {
+                    text.setLength(0)
+                    text.append(it)
+                    textDirty = true
+                }
+                mergeFinal(reasoning, chunk.response.reasoning.orEmpty())?.let {
+                    reasoning.setLength(0)
+                    reasoning.append(it)
+                    reasoningDirty = true
+                }
             }
             is AIStreamChunk.ToolCallDeclared -> {
                 // 工具名先于参数到达：立刻告诉 UI「模型准备调什么」，
@@ -120,6 +132,19 @@ internal class StreamAccumulator(
         val ttfb = ttfbElapsed ?: return null
         val duration = totalDurationMillis ?: return null
         return (duration - ttfb.toInt()).takeIf { it > 0 }
+    }
+
+    /** 累积与 Final 完整文本合并；无变化返回 null。分叉时以 Final 为准。 */
+    private fun mergeFinal(accumulated: StringBuilder, final: String): String? {
+        val current = accumulated.toString()
+        val merged = when {
+            final.isEmpty() || current == final -> current
+            current.isEmpty() -> final
+            final.startsWith(current) -> final
+            current.startsWith(final) -> current
+            else -> final
+        }
+        return merged.takeIf { it != current }
     }
 
     private fun markTtfb() {

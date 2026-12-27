@@ -98,6 +98,11 @@ class AgentApprovalNotificationManager @Inject constructor(
         scope.launch {
             approvals.collect { render() }
         }
+        // 切会话触发重渲染：正在看的会话审批被抑制时切走要立即补弹，
+        // 切回来要立即撤销（生命周期/审批列表此时都不会变化）。
+        scope.launch {
+            visibleSessionTracker.visibleSessionId.collect { render() }
+        }
     }
 
     /** 推入当前等待审批的会话列表；空列表等价于撤销。 */

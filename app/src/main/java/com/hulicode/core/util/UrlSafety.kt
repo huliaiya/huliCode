@@ -63,6 +63,10 @@ object UrlSafety {
      * 连接不可能被二次解析带去内网；其它主机名（仅代理服务器会出现，用户
      * 自行配置的代理可为内网地址）走系统解析。
      * 校验不通过抛 [IOException]（原因同 [rejectReason]）。
+     *
+     * 代理残留：[base] 带用户配置的代理时，目标主机名由代理端解析，本地
+     * DNS 钉住不覆盖代理侧解析结果；校验仍按本地解析拒绝私网目标，代理
+     * 本身是用户显式配置的信任点（常见 127.0.0.1 本地代理），不做拦截。
      */
     fun pinnedClient(base: OkHttpClient, url: String): OkHttpClient {
         val (reason, validated) = validate(url)
@@ -131,6 +135,36 @@ object UrlSafety {
             if (b0 == 0x20 && b1 == 0x02) {
                 return isBlocked(InetAddress.getByAddress(byteArrayOf(b[2], b[3], b[4], b[5])))
             }
+            // NAT64 64:ff9b::/96 与本地用 64:ff9b:1::/48：末 32 位内嵌 IPv4，
+            // [64:ff9b::127.0.0.1] 可借 NAT64 网关打到本机/内网。
+            if (b0 == 0x00 && b1 == 0x64 && (b[2].toInt() and 0xFF) == 0xFF &&
+                (b[3].toInt() and 0xFF) == 0x9B
+            ) {
+                return isBlocked(InetAddress.getByAddress(byteArrayOf(b[12], b[13], b[14], b[15])))
+            }
+            // Teredo 2001:0000::/32：bytes 4-7 为服务器 IPv4，末 32 位为客户端
+            // IPv4 与 0xFFFFFFFF 异或。任一内嵌私网即拒绝。
+            if (b0 == 0x20 && b1 == 0x01 && b[2].toInt() == 0 && b[3].toInt() == 0) {
+                val server = InetAddress.getByAddress(byteArrayOf(b[4], b[5], b[6], b[7]))
+                val client = InetAddress.getByAddress(
+                    byteArrayOf(
+                        (b[12].toInt() xor 0xFF).toByte(), (b[13].toInt() xor 0xFF).toByte(),
+                        (b[14].toInt() xor 0xFF).toByte(), (b[15].toInt() xor 0xFF).toByte()
+                    )
+                )
+                return isBlocked(server) || isBlocked(client)
+            }
+            // IPv4-compatible ::a.b.c.d（已弃用）：前 96 位为零时按内嵌 IPv4 判定。
+            if (b.take(12).all { it.toInt() == 0 }) {
+                return isBlocked(InetAddress.getByAddress(byteArrayOf(b[12], b[13], b[14], b[15])))
+            }
+            // ORCHID/ORCHIDv2 2001:10::/28、2001:20::/28 与 SRv6 SID 5f00::/16：
+            // 非全球可达的特殊用途段，一律拒绝。
+            if (b0 == 0x20 && b1 == 0x01 && b[2].toInt() == 0 &&
+                ((b[3].toInt() and 0xF0) == 0x10 || (b[3].toInt() and 0xF0) == 0x20 ||
+                    b[3].toInt() == 0x02)
+            ) return true
+            if (b0 == 0x5F && b1 == 0x00) return true
         }
         return false
     }

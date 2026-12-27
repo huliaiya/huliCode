@@ -159,8 +159,13 @@ class DingTalkChannel(
         val sender = data.optString("senderStaffId")
         val userId = "dingtalk:$conversationId:$sender"
         val webhook = data.optString("sessionWebhook").orEmpty()
-        if (isValidSessionWebhook(webhook)) {
-            if (webhooksByTarget.size > 256) webhooksByTarget.clear()
+        // 未授权发送者也能触发映射写入：满额时只拒绝新增、绝不整表 clear，
+        // 否则陌生人刷 257 条即可清掉所有者映射使回复通道 DoS。
+        // 已有对端刷新自己的 webhook 不受满额影响。
+        if (webhook.length <= 2048 && conversationId.length <= 256 && sender.length <= 256 &&
+            isValidSessionWebhook(webhook) &&
+            (webhooksByTarget.containsKey(userId) || webhooksByTarget.size < 256)
+        ) {
             webhooksByTarget[userId] = webhook
         }
         return IncomingMessage(

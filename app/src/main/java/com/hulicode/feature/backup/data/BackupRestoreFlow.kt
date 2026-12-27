@@ -108,6 +108,15 @@ internal suspend fun BackupManagerImpl.importFromStream(
             )
             var snapshot: RollbackSnapshot? = null
             try {
+                // 还原凭证前先撤销通用凭证的容器 env 注入：批准是针对旧值，
+                // 不撤销则仓储变更自动刷新会把还原的新密钥直接写进绑定目录。
+                // 还原失败回滚后同样保持撤销，用户重新批准 use 才再注入。
+                if (selected == null || RestoreCategory.CREDENTIALS in selected) {
+                    runCatching { credentialInjectionRevoker.revokeCredentialInjection() }
+                        .onFailure {
+                            FileLogger.w(TAG, "还原前撤销凭证注入失败: ${it.message}")
+                        }
+                }
                 snapshot = captureRollbackSnapshot(journal.dir)
                 openTar(file.inputStream(), null).use { source ->
                     restoreFromTar(source.tar, selected, conflictPolicy, selectedWorkspaces, onProgress, journal)
@@ -296,14 +305,23 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
     journal: RestoreJournal? = null
 ): String {
     // 只记录真正退回成功的段：任一步失败都如实列入报告，不高报「已回滚」。
+    // 每段独立执行：一段失败绝不中断其余段，否则凭证/MCP/设置等残留状态
+    // 会留在还原后的半成品里继续生效。
     val report = RollbackReport()
-    var section = "供应商"
     var sectionFailures = 0
-    fun finishSection(name: String) {
-        report.record(name, sectionFailures == 0)
+    suspend fun rollbackSection(name: String, block: suspend () -> Unit) {
         sectionFailures = 0
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            sectionFailures++
+            FileLogger.e(TAG, "回滚段失败：$name", e)
+        }
+        report.record(name, sectionFailures == 0)
     }
-    runCatching {
+    rollbackSection("供应商") {
         // 先删还原新增的供应商/连接/挂载，再写回快照（覆盖过的恢复原值）；
         // 只删快照 id 会把恶意备份新增的供应商留在库里继续外发。
         val providerSnapshotIds = snapshot.providers.map { it.id }.toSet()
@@ -311,8 +329,8 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
             .map { it.id }.filter { it !in providerSnapshotIds }
         if (addedProviders.isNotEmpty()) aiProviderDao.deleteProviders(addedProviders)
         aiProviderDao.insertAllProviders(snapshot.providers)
-        finishSection("供应商")
-        section = "远程连接"
+    }
+    rollbackSection("远程连接") {
         val connectionSnapshotIds = snapshot.remoteConnections.map { it.id }.toSet()
         remoteConnectionDao.getAllConnectionsOnce()
             .filter { it.id !in connectionSnapshotIds }
@@ -329,15 +347,17 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
                     .onFailure { sectionFailures++ }
             }
         remoteConnectionDao.insertAllMounts(snapshot.remoteMounts)
-        finishSection("远程连接")
-        section = "MCP"
-        mcpConfigRepository.setGlobalServers(snapshot.mcpServers)
+    }
+    rollbackSection("MCP") {
+        check(mcpConfigRepository.setGlobalServers(snapshot.mcpServers)) {
+            "MCP 配置无法解析，回滚写入被拒绝"
+        }
         mcpManager.reload()
-        finishSection("MCP")
-        section = "授权规则"
+    }
+    rollbackSection("授权规则") {
         permissionRulesRepository.setGlobalRules(snapshot.permissionRules)
-        finishSection("授权规则")
-        section = "模型参数"
+    }
+    rollbackSection("模型参数") {
         // 模型参数：删还原新增的键，再写回快照。
         customModelMetadataStore.all().keys
             .filter { it !in snapshot.modelParameters.keys }
@@ -348,10 +368,12 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
             }
         snapshot.modelParameters.forEach { (key, metadata) ->
             val parts = key.split(":", limit = 2)
-            customModelMetadataStore.put(parts[0], parts.getOrNull(1) ?: "", metadata)
+            runCatching {
+                customModelMetadataStore.put(parts[0], parts.getOrNull(1) ?: "", metadata)
+            }.onFailure { sectionFailures++ }
         }
-        finishSection("模型参数")
-        section = "技能/提示词/子代理文件"
+    }
+    rollbackSection("技能/提示词/子代理文件") {
         sectionFailures += restoreConfigDir(
             File(containerInstaller.hulicodeDir, SKILLS_DIR), snapshot.skillsFiles
         )
@@ -361,8 +383,8 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
         sectionFailures += restoreConfigDir(
             File(containerInstaller.hulicodeDir, AGENTS_DIR), snapshot.agentFiles
         )
-        finishSection("技能/提示词/子代理文件")
-        section = "凭证"
+    }
+    rollbackSection("凭证") {
         // 凭证回滚：删掉还原新增的、写回快照原有（覆盖过的恢复原值）。
         val gitSnapshotIds = snapshot.gitCredentials.map { it.id }.toSet()
         credentialRepository.getAll().first()
@@ -384,14 +406,17 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
         snapshot.genericCredentials.forEach {
             runCatching { genericCredentialRepository.save(it) }.onFailure { sectionFailures++ }
         }
-        finishSection("凭证")
-        section = "应用设置"
-        snapshot.appSettingsMeta?.let { meta ->
-            runCatching { restoreMeta(meta, selected = setOf(RestoreCategory.APP_SETTINGS)) }
-                .onFailure { sectionFailures++ }
-            finishSection("应用设置")
+        // 回滚写回的通用凭证不得借旧注入自动进容器 env（还原前已撤销，
+        // 这里再兜底撤销一次，防回滚期间有新批准注入）。
+        runCatching { credentialInjectionRevoker.revokeCredentialInjection() }
+            .onFailure { sectionFailures++ }
+    }
+    snapshot.appSettingsMeta?.let { meta ->
+        rollbackSection("应用设置") {
+            restoreMeta(meta, selected = setOf(RestoreCategory.APP_SETTINGS))
         }
-        section = "技能禁用/插件启停"
+    }
+    rollbackSection("技能禁用/插件启停") {
         // 禁用技能名单回滚：还原新增的禁用解除、快照原有的恢复禁用。
         val currentDisabled = skillConfigRepository.disabledNames()
         (currentDisabled - snapshot.disabledSkills).forEach {
@@ -409,10 +434,6 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
                     .onFailure { sectionFailures++ }
             }
         }
-        finishSection("技能禁用/插件启停")
-    }.onFailure {
-        FileLogger.e(TAG, "回滚段失败：$section", it)
-        report.record(section, false)
     }
     // 日志回滚独立执行：前段任一步失败也不能阻断聊天/工作区退回。
     runCatching {
@@ -1085,12 +1106,30 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     val importMcp = selected == null || RestoreCategory.MCP_SERVERS in selected
     if (importMcp && meta.mcpServers.isNotEmpty()) {
         // 还原的 MCP 一律禁用：stdio command 不得因还原备份被 reload 自动执行，用户手动启用。
-        mcpConfigRepository.setGlobalServers(BackupSecurity.disableRestoredMcpServers(meta.mcpServers))
+        // MERGE 时只追加本地没有的 server，本地已有配置不被冲掉。
+        val servers = if (conflictPolicy == ConflictPolicy.MERGE) {
+            BackupSecurity.mergeRestoredMcpServers(
+                mcpConfigRepository.getGlobalServers(), meta.mcpServers
+            )
+        } else {
+            BackupSecurity.disableRestoredMcpServers(meta.mcpServers)
+        }
+        check(mcpConfigRepository.setGlobalServers(servers)) {
+            "MCP 配置无法解析，还原写入被拒绝"
+        }
         mcpManager.reload()
     }
     val importRules = selected == null || RestoreCategory.PERMISSION_RULES in selected
     if (importRules && meta.globalPermissionRules.isNotEmpty()) {
-        permissionRulesRepository.setGlobalRules(meta.globalPermissionRules)
+        // MERGE 时本地规则保留、只追加不重复的，本地决定不被备份 ALLOW 覆盖。
+        val rules = if (conflictPolicy == ConflictPolicy.MERGE) {
+            BackupSecurity.mergeRestoredPermissionRules(
+                permissionRulesRepository.getGlobalRulesOnce(), meta.globalPermissionRules
+            )
+        } else {
+            meta.globalPermissionRules
+        }
+        permissionRulesRepository.setGlobalRules(rules)
     }
     // 应用设置以实际内容为准（不信 includesAppSettings 自报）：标记为假但塞了
     // 代理/AUTO 等字段时类别已在预览暴露、用户勾选后才到这里；标记为假且全是
@@ -1098,35 +1137,73 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     if ((selected == null || RestoreCategory.APP_SETTINGS in selected) &&
         BackupSecurity.hasAppSettings(meta)
     ) {
+        // 全量设置备份（includesAppSettings=true）才按备份值全覆盖（含默认值）；
+        // 只是部分字段非默认触发类别时，只应用实际携带的非默认字段，
+        // 其余字段的默认值不得把本地设置冲回默认。
+        val full = meta.includesAppSettings
         meta.themeMode?.let { themeSettingsRepository.restore(it) }
-        themeSettingsRepository.restoreColors(meta.themePresetId, meta.dynamicColorEnabled)
-        fontSettingsRepository.restore(
-            com.hulicode.feature.settings.domain.model.FontSettings(
-                mode = runCatching {
-                    com.hulicode.feature.settings.domain.model.FontMode.valueOf(meta.fontMode ?: "")
-                }.getOrDefault(com.hulicode.feature.settings.domain.model.FontMode.SYSTEM),
-                fontScale = meta.fontScale,
-                lineHeightScale = meta.fontLineHeightScale
+        if (full || meta.themePresetId != null || meta.dynamicColorEnabled) {
+            themeSettingsRepository.restoreColors(meta.themePresetId, meta.dynamicColorEnabled)
+        }
+        if (full || meta.fontMode != null || meta.fontScale != 1f ||
+            meta.fontLineHeightScale != 1f
+        ) {
+            fontSettingsRepository.restore(
+                com.hulicode.feature.settings.domain.model.FontSettings(
+                    mode = runCatching {
+                        com.hulicode.feature.settings.domain.model.FontMode.valueOf(meta.fontMode ?: "")
+                    }.getOrDefault(com.hulicode.feature.settings.domain.model.FontMode.SYSTEM),
+                    fontScale = meta.fontScale,
+                    lineHeightScale = meta.fontLineHeightScale
+                )
             )
-        )
-        keepaliveSettingsRepository.restore(meta.keepaliveEnabled)
-        liveNotificationSettingsRepository.restore(meta.liveNotificationEnabled)
-        approvalNotificationSettingsRepository.restore(meta.approvalNotificationEnabled)
-        screenOnSettingsRepository.restore(meta.screenOnEnabled)
-        agentSoundSettingsRepository.restore(meta.agentSoundEnabled)
-        generalSettingsRepository.restoreAutoRemoveStaleModels(meta.autoRemoveStaleModels)
-        generalSettingsRepository.restoreStartupSessionMode(meta.startupSessionMode)
-        generalSettingsRepository.restoreDefaultSessionMode(meta.defaultSessionMode)
-        generalSettingsRepository.restoreFirstByteTimeoutSec(meta.firstByteTimeoutSec)
-        generalSettingsRepository.restoreStreamIdleTimeoutSec(meta.streamIdleTimeoutSec)
-        generalSettingsRepository.restoreMaxNetworkRetries(meta.maxNetworkRetries)
-        generalSettingsRepository.restoreRetryBaseDelaySec(meta.retryBaseDelaySec)
-        generalSettingsRepository.restoreRetryMaxDelaySec(meta.retryMaxDelaySec)
-        generalSettingsRepository.restoreEnterToSend(meta.enterToSend)
-        generalSettingsRepository.restoreCompactionThresholdPercent(meta.compactionThresholdPercent)
-        generalSettingsRepository.restoreSendFileMaxSizeMb(meta.sendFileMaxSizeMb)
-        generalSettingsRepository.restoreDeleteExternalWorkspaceSessions(meta.deleteExternalWorkspaceSessions)
-        logSettingsRepository.restore(meta.logLevel)
+        }
+        if (full || meta.keepaliveEnabled) keepaliveSettingsRepository.restore(meta.keepaliveEnabled)
+        if (full || meta.liveNotificationEnabled) {
+            liveNotificationSettingsRepository.restore(meta.liveNotificationEnabled)
+        }
+        if (full || meta.approvalNotificationEnabled) {
+            approvalNotificationSettingsRepository.restore(meta.approvalNotificationEnabled)
+        }
+        if (full || meta.screenOnEnabled) screenOnSettingsRepository.restore(meta.screenOnEnabled)
+        if (full || meta.agentSoundEnabled) agentSoundSettingsRepository.restore(meta.agentSoundEnabled)
+        if (full || !meta.autoRemoveStaleModels) {
+            generalSettingsRepository.restoreAutoRemoveStaleModels(meta.autoRemoveStaleModels)
+        }
+        if (full || meta.startupSessionMode != null) {
+            generalSettingsRepository.restoreStartupSessionMode(meta.startupSessionMode)
+        }
+        if (full || meta.defaultSessionMode != null) {
+            generalSettingsRepository.restoreDefaultSessionMode(meta.defaultSessionMode)
+        }
+        if (full || meta.firstByteTimeoutSec != 300) {
+            generalSettingsRepository.restoreFirstByteTimeoutSec(meta.firstByteTimeoutSec)
+        }
+        if (full || meta.streamIdleTimeoutSec != 300) {
+            generalSettingsRepository.restoreStreamIdleTimeoutSec(meta.streamIdleTimeoutSec)
+        }
+        if (full || meta.maxNetworkRetries != 6) {
+            generalSettingsRepository.restoreMaxNetworkRetries(meta.maxNetworkRetries)
+        }
+        if (full || meta.retryBaseDelaySec != 1) {
+            generalSettingsRepository.restoreRetryBaseDelaySec(meta.retryBaseDelaySec)
+        }
+        if (full || meta.retryMaxDelaySec != 10) {
+            generalSettingsRepository.restoreRetryMaxDelaySec(meta.retryMaxDelaySec)
+        }
+        if (full || meta.enterToSend) generalSettingsRepository.restoreEnterToSend(meta.enterToSend)
+        if (full || meta.compactionThresholdPercent != 90) {
+            generalSettingsRepository.restoreCompactionThresholdPercent(meta.compactionThresholdPercent)
+        }
+        if (full || meta.sendFileMaxSizeMb != 100) {
+            generalSettingsRepository.restoreSendFileMaxSizeMb(meta.sendFileMaxSizeMb)
+        }
+        if (full || meta.deleteExternalWorkspaceSessions) {
+            generalSettingsRepository.restoreDeleteExternalWorkspaceSessions(
+                meta.deleteExternalWorkspaceSessions
+            )
+        }
+        if (full || meta.logLevel != null) logSettingsRepository.restore(meta.logLevel)
         if (meta.visionProviderId.isNotBlank() || meta.visionModel.isNotBlank()) {
             visionModelSettingsRepository.setVisionModel(meta.visionProviderId, meta.visionModel)
         }
@@ -1148,7 +1225,9 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         if (meta.languageTag != null || meta.includesAppSettings) {
             languageSettingsRepository.restore(meta.languageTag)
         }
-        toolSafetySettingsRepository.setDisableSafetyInterception(meta.disableSafetyInterception)
+        if (full || meta.disableSafetyInterception) {
+            toolSafetySettingsRepository.setDisableSafetyInterception(meta.disableSafetyInterception)
+        }
         meta.backgroundAlpha?.let { backgroundSettingsRepository.setBackgroundAlpha(it) }
         meta.pushNotification?.let { dto ->
             val existing = pushNotificationSettingsRepository.snapshot()
@@ -1191,13 +1270,23 @@ internal suspend fun BackupManagerImpl.restoreMeta(
                 }.getOrDefault(existing.smtpSecurity)
             )
         }
-        updateCheckSettingsRepository.autoCheckEnabled = meta.updateAutoCheckEnabled
-        runCatching {
-            com.hulicode.feature.settings.data.repository.UpdateChannel.valueOf(meta.updateChannel)
-        }.getOrNull()?.let { updateCheckSettingsRepository.channel = it }
-        generalSettingsRepository.setSftpChannelLimit(meta.sftpChannelLimit)
-        generalSettingsRepository.setSandboxKeepaliveEnabled(meta.sandboxKeepaliveEnabled)
-        generalSettingsRepository.setRemoteSystemStatsEnabled(meta.remoteSystemStatsEnabled)
+        if (full || !meta.updateAutoCheckEnabled) {
+            updateCheckSettingsRepository.autoCheckEnabled = meta.updateAutoCheckEnabled
+        }
+        if (full || meta.updateChannel != "STABLE") {
+            runCatching {
+                com.hulicode.feature.settings.data.repository.UpdateChannel.valueOf(meta.updateChannel)
+            }.getOrNull()?.let { updateCheckSettingsRepository.channel = it }
+        }
+        if (full || meta.sftpChannelLimit != 3) {
+            generalSettingsRepository.setSftpChannelLimit(meta.sftpChannelLimit)
+        }
+        if (full || !meta.sandboxKeepaliveEnabled) {
+            generalSettingsRepository.setSandboxKeepaliveEnabled(meta.sandboxKeepaliveEnabled)
+        }
+        if (full || !meta.remoteSystemStatsEnabled) {
+            generalSettingsRepository.setRemoteSystemStatsEnabled(meta.remoteSystemStatsEnabled)
+        }
         meta.containerConfig?.let { config ->
             val existingProfiles = containerSettings.customProfilesFlow.first()
                 .associateBy { it.id }

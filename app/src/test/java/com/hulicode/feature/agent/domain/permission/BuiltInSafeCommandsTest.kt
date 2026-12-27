@@ -15,7 +15,7 @@ class BuiltInSafeCommandsTest {
         assertTrue(safe("ls -la"))
         assertTrue(safe("pwd"))
         assertTrue(safe("cat README.md"))
-        assertTrue(safe("grep -rn foo src/"))
+        assertTrue(safe("grep -n foo src/Main.kt"))
         assertTrue(safe("rg pattern"))
         assertTrue(safe("wc -l file.txt"))
         assertTrue(safe("stat ."))
@@ -76,6 +76,22 @@ class BuiltInSafeCommandsTest {
         assertFalse(safe("node -e code"))
         assertFalse(safe("python script.py"))
         assertFalse(safe("dd if=/dev/zero of=x"))
+    }
+
+    @Test
+    fun hiddenRecursiveAndGlobSensitiveReads_areNotSafe() {
+        // 第四轮 P1-4：隐藏文件搜索、递归 grep、通配敏感名不得自动放行。
+        assertFalse(safe("rg --hidden secret"))
+        assertFalse(safe("rg --no-ignore secret"))
+        assertFalse(safe("rg -uu secret"))
+        assertFalse(safe("grep -r ."))
+        assertFalse(safe("grep -R token src/"))
+        assertFalse(safe("grep --recursive token ."))
+        assertFalse(safe("cat .en*"))
+        assertFalse(safe("cat .s*/id_*"))
+        assertFalse(safe("cat *"))
+        assertTrue(safe("cat *.md"))
+        assertTrue(safe("rg pattern src/"))
     }
 
     @Test

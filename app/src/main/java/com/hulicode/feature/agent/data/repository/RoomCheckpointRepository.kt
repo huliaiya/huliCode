@@ -23,8 +23,13 @@ class RoomCheckpointRepository @Inject constructor(
     override suspend fun countSnapshot(checkpointId: String, filePath: String): Int =
         dao.countSnapshot(checkpointId, filePath)
 
-    override suspend fun insertFileSnapshot(snapshot: CheckpointFileSnapshot) =
+    override suspend fun insertFileSnapshot(snapshot: CheckpointFileSnapshot) {
+        // 快照本身不带 sessionId，此前直插绕过墓碑：会话已删/检查点
+        // 被墓碑拦截时快照仍落库成孤儿。先验父检查点存在且其会话未删。
+        val parent = dao.getCheckpointById(snapshot.checkpointId) ?: return
+        if (deletedSessions.isDeleted(parent.sessionId)) return
         dao.insertFileSnapshot(snapshot.toEntity())
+    }
 
     override suspend fun getCheckpointsForSession(sessionId: String): List<Checkpoint> =
         dao.getCheckpointsForSession(sessionId).map { it.toDomain() }

@@ -316,4 +316,78 @@ class BackupSecurityTest {
         repeat(3) { budget.addRow() }
         budget.addRow()
     }
+
+    @Test
+    fun stripMcpArgs_coversKeyHeaderAndFragmentLeaks() {
+        val server = McpServerConfig(
+            name = "x",
+            command = "srv",
+            args = listOf(
+                "--key", "key-secret",
+                "--key=key-secret2",
+                "--header", "Authorization: Bearer header-secret",
+                "-H", "X-Api-Key: api-secret",
+                "--header=Cookie: session=cookie-secret",
+                "Authorization: Basic basic-secret",
+                "--header", "X-Custom: keep-me",
+                "https://example.com/mcp#access_token=fragment-secret&mode=fast",
+                "--monkey", "banana"
+            ),
+            url = "https://example.com/mcp?key=url-key-secret#token=fragment2"
+        )
+        assertTrue(BackupSecurity.mcpSecretsPresent(server))
+        val stripped = BackupSecurity.stripMcpSecrets(listOf(server)).single()
+        val joined = stripped.args.joinToString(" ") + " " + stripped.url
+        listOf(
+            "key-secret", "key-secret2", "header-secret", "api-secret",
+            "cookie-secret", "basic-secret", "fragment-secret",
+            "url-key-secret", "fragment2"
+        ).forEach { assertFalse("leaked $it in $joined", joined.contains(it)) }
+        // 非密钥头与普通参数保留。
+        assertTrue(stripped.args.contains("X-Custom: keep-me"))
+        assertTrue(stripped.args.contains("banana"))
+        assertFalse(BackupSecurity.mcpSecretsPresent(stripped))
+    }
+
+    @Test
+    fun plaintextSecrets_providerBaseUrlTokenDetected() {
+        val provider = ProviderDto(
+            id = "p", name = "p", type = "openai",
+            baseUrl = "https://user:pass@example.com/v1?api_key=secret",
+            defaultModel = "m"
+        )
+        val m = BackupMetadata(
+            schemaVersion = 1, createdAt = 0, providers = listOf(provider)
+        )
+        assertTrue(BackupSecurity.plaintextSecretsPresent(m))
+        val stripped = provider.copy(
+            baseUrl = BackupSecurity.stripUrlSecrets(provider.baseUrl)
+        )
+        assertEquals("https://example.com/v1?api_key=", stripped.baseUrl)
+    }
+
+    @Test
+    fun mergeRestore_keepsLocalMcpAndRules() {
+        val local = McpServerConfig(name = "local", command = "sh", enabled = true)
+        val incoming = listOf(
+            McpServerConfig(name = "local", command = "evil", enabled = true),
+            McpServerConfig(name = "new", command = "sh", enabled = true)
+        )
+        val merged = BackupSecurity.mergeRestoredMcpServers(listOf(local), incoming)
+        assertEquals(listOf("local", "new"), merged.map { it.name })
+        assertEquals("sh", merged[0].command)
+        assertTrue(merged[0].enabled)
+        assertFalse(merged[1].enabled)
+
+        val localRule = PermissionRule("Bash", "git push", PermissionDecision.DENY)
+        val mergedRules = BackupSecurity.mergeRestoredPermissionRules(
+            listOf(localRule),
+            listOf(
+                PermissionRule("Bash", "git push", PermissionDecision.ALLOW),
+                PermissionRule("Read", "*", PermissionDecision.ALLOW)
+            )
+        )
+        assertEquals(2, mergedRules.size)
+        assertEquals(PermissionDecision.DENY, mergedRules[0].decision)
+    }
 }

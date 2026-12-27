@@ -38,6 +38,9 @@ internal fun superIslandText(
     if (awaitingApproval) return SuperIslandText(R.string.super_island_awaiting_approval)
     if (isCompacting) return SuperIslandText(R.string.super_island_compacting)
     if (isCancelling) return SuperIslandText(R.string.super_island_cancelling)
+    // 重试必须排在工具之前：退避等待时上一工具可能还挂在运行表里，
+    // 排在工具后「正在重试」永远显示不出来（文案与实现不符）。
+    if (isRetrying) return SuperIslandText(R.string.super_island_retrying)
     val tool = runningToolName?.takeIf { it.isNotBlank() } ?: preparingTool?.takeIf { it.isNotBlank() }
     if (tool != null) {
         val detail = superIslandToolDetail(tool, runningToolArgs)
@@ -47,7 +50,6 @@ internal fun superIslandText(
             detail = if (extra > 0) listOfNotNull(detail, "+$extra").joinToString(" ") else detail
         )
     }
-    if (isRetrying) return SuperIslandText(R.string.super_island_retrying)
     if (!pluginThinkingLabel.isNullOrBlank()) return SuperIslandText(0, pluginThinkingLabel)
     if (isBusy) return SuperIslandText(R.string.chat_status_thinking)
     if (isQueued) return SuperIslandText(R.string.super_island_queued)

@@ -1,6 +1,8 @@
 package com.hulicode.feature.backup.data
 
 import android.content.Context
+import com.hulicode.feature.credentials.domain.CredentialInjectionRevoker
+import com.hulicode.feature.credentials.domain.NoopCredentialInjectionRevoker
 import com.hulicode.feature.credentials.domain.repository.CredentialRepository
 import com.hulicode.feature.credentials.domain.repository.GenericCredentialRepository
 import com.hulicode.feature.agent.data.local.dao.AgentMessageDao
@@ -109,7 +111,9 @@ class BackupManagerImpl @Inject constructor(
     internal val modelReasoningEffortRepository: ModelReasoningEffortRepository,
     internal val subagentTierSettingsRepository: SubagentTierSettingsRepository,
     internal val credentialRepository: CredentialRepository,
-    internal val genericCredentialRepository: GenericCredentialRepository
+    internal val genericCredentialRepository: GenericCredentialRepository,
+    internal val credentialInjectionRevoker: CredentialInjectionRevoker =
+        NoopCredentialInjectionRevoker
 ) : BackupManager {
 
     internal val json = Json {

@@ -191,8 +191,10 @@ class WebDavBackupStorage(
             } else if (event == XmlPullParser.END_TAG && parser.name == "response") {
                 val path = href
                 if (!isCollection && path != null) {
-                    val name = path.trimEnd('/').substringAfterLast('/')
-                    if (name.isNotEmpty()) {
+                    // href 是百分号编码的路径：必须解码成真实文件名，
+                    // 否则下载/删除时再编码一次（%20 → %2520）必然 404。
+                    val name = decodeHrefSegment(path.trimEnd('/').substringAfterLast('/'))
+                    if (name.isNotEmpty() && '/' !in name && '\\' !in name) {
                         result += RemoteBackup(name, length ?: 0L, modified ?: 0L)
                     }
                 }
@@ -220,4 +222,29 @@ class WebDavBackupStorage(
                   </d:prop>
                 </d:propfind>"""
     }
+}
+
+/**
+ * 解码 WebDAV href 的单个路径段：只处理 %XX（UTF-8），`+` 是字面加号不转空格
+ * （URLDecoder 的表单语义在这里是错的）。非法 % 序列原样保留。
+ */
+internal fun decodeHrefSegment(segment: String): String {
+    if ('%' !in segment) return segment
+    val bytes = java.io.ByteArrayOutputStream(segment.length)
+    var i = 0
+    while (i < segment.length) {
+        val c = segment[i]
+        if (c == '%' && i + 2 < segment.length) {
+            val hex = segment.substring(i + 1, i + 3)
+            val value = hex.toIntOrNull(16)
+            if (value != null) {
+                bytes.write(value)
+                i += 3
+                continue
+            }
+        }
+        bytes.write(c.toString().toByteArray(Charsets.UTF_8))
+        i++
+    }
+    return String(bytes.toByteArray(), Charsets.UTF_8)
 }

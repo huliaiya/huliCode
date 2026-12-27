@@ -29,6 +29,45 @@ import javax.inject.Singleton
 /** 网络类失败重试前的退避时长：跨过 libcore 解析失败缓存的有效期，否则重试必然复现同一失败。 */
 private const val NETWORK_RETRY_BACKOFF_MS = 3_000L
 
+/** 模型列表响应上限：baseUrl 用户可自定义，异常上游整包读入会撑爆堆（此前 body.string() 无界）。 */
+internal const val MAX_MODELS_BODY_BYTES = 16L * 1024 * 1024
+
+/** 模型测试响应只作调试展示，读前缀即可。 */
+internal const val MAX_TEST_BODY_BYTES = 1024L * 1024
+
+/** 模型条目上限与单个 id 长度上限，防海量条目撑爆列表与元数据表。 */
+internal const val MAX_MODELS = 4096
+internal const val MAX_MODEL_ID_CHARS = 512
+
+/** 调试信息里保留的响应体前缀长度，避免整包常驻 UI 状态。 */
+private const val MAX_DEBUG_BODY_CHARS = 64 * 1024
+
+/**
+ * 有界读响应体：超过 [maxBytes] 抛错（[failOnOverflow]=true，模型列表解析需要完整包）；
+ * 否则只保留前缀并排空剩余（测试响应只作展示，截断不影响成功判定）。
+ */
+internal fun readBodyBounded(
+    body: okhttp3.ResponseBody?,
+    maxBytes: Long,
+    failOnOverflow: Boolean
+): String {
+    val source = body?.source() ?: return ""
+    val buffer = okio.Buffer()
+    while (true) {
+        val read = source.read(buffer, 8192)
+        if (read == -1L) break
+        if (buffer.size > maxBytes) {
+            if (failOnOverflow) {
+                throw IllegalStateException("响应体超过 ${maxBytes / 1024 / 1024}MB 上限，已中断")
+            }
+            // 保留前缀、丢弃其余并停止读取（关闭响应由调用方 use 负责）。
+            val prefix = buffer.readUtf8(maxBytes)
+            return prefix
+        }
+    }
+    return buffer.readUtf8()
+}
+
 /** 拉取模型列表的结果，包含解析出的模型列表、API 返回的上下文窗口元数据及调试信息。 */
 data class FetchModelsResult(
     val models: List<String>,
@@ -85,7 +124,7 @@ class ModelApiService @Inject constructor(
 
             client.newCall(request).execute().use { response ->
                 val latency = (System.nanoTime() - start) / 1_000_000
-                val body = response.body?.string().orEmpty()
+                val body = readBodyBounded(response.body, MAX_MODELS_BODY_BYTES, failOnOverflow = true)
                 val respHeadersMap = response.headers.names().associateWith { response.header(it).orEmpty() }
 
                 if (!response.isSuccessful) {
@@ -98,8 +137,8 @@ class ModelApiService @Inject constructor(
                         requestBody = "",
                         responseCode = response.code,
                         responseHeaders = respHeadersMap,
-                        responseBody = body,
-                        errorDetail = body
+                        responseBody = body.take(MAX_DEBUG_BODY_CHARS),
+                        errorDetail = body.take(MAX_DEBUG_BODY_CHARS)
                     )
                     throw FetchModelsException("HTTP ${response.code}: ${body.take(200)}", debug)
                 }
@@ -116,12 +155,15 @@ class ModelApiService @Inject constructor(
                         requestBody = "",
                         responseCode = response.code,
                         responseHeaders = respHeadersMap,
-                        responseBody = body,
+                        responseBody = body.take(MAX_DEBUG_BODY_CHARS),
                         errorDetail = context.getString(R.string.provider_fetch_missing_fields_detail, body)
                     )
                     throw FetchModelsException(context.getString(R.string.provider_fetch_missing_fields), debug)
                 }
 
+                if (data.size > MAX_MODELS) {
+                    throw FetchModelsException("模型列表条目超过 $MAX_MODELS 上限", null)
+                }
                 val apiMetadata = buildApiMetadata(data, type)
                 val modelList = data.mapNotNull { entry ->
                         val obj = entry.jsonObject
@@ -134,7 +176,8 @@ class ModelApiService @Inject constructor(
                         id
                     }
                     .map { if (type == ProviderType.GEMINI) it.removePrefix("models/") else it }
-                    .filter { it.isNotBlank() }
+                    .filter { it.isNotBlank() && it.length <= MAX_MODEL_ID_CHARS }
+                    .distinct()
                     .sorted()
 
                 val debug = ModelTestResult(
@@ -146,7 +189,7 @@ class ModelApiService @Inject constructor(
                     requestBody = "",
                     responseCode = response.code,
                     responseHeaders = respHeadersMap,
-                    responseBody = body
+                    responseBody = body.take(MAX_DEBUG_BODY_CHARS)
                 )
                 FetchModelsResult(modelList, debug, apiMetadata)
             }
@@ -290,7 +333,7 @@ class ModelApiService @Inject constructor(
 
             client.newCall(request).execute().use { response ->
                 val latency = (System.nanoTime() - start) / 1_000_000
-                val body = response.body?.string().orEmpty()
+                val body = readBodyBounded(response.body, MAX_TEST_BODY_BYTES, failOnOverflow = false)
                 val respHeadersMap = response.headers.names().associateWith { response.header(it).orEmpty() }
 
                 if (response.isSuccessful) {
@@ -303,7 +346,7 @@ class ModelApiService @Inject constructor(
                         requestBody = payload,
                         responseCode = response.code,
                         responseHeaders = respHeadersMap,
-                        responseBody = body
+                        responseBody = body.take(MAX_DEBUG_BODY_CHARS)
                     ))
                 } else {
                     // 智谱 Coding Plan 目录模型（/v1/models 返回的 slug）对开放 API 无权限：
@@ -324,8 +367,8 @@ class ModelApiService @Inject constructor(
                         requestBody = payload,
                         responseCode = response.code,
                         responseHeaders = respHeadersMap,
-                        responseBody = body,
-                        errorDetail = body
+                        responseBody = body.take(MAX_DEBUG_BODY_CHARS),
+                        errorDetail = body.take(MAX_DEBUG_BODY_CHARS)
                     ))
                 }
             }

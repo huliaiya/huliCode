@@ -156,12 +156,24 @@ class ManageMcpTool @Inject constructor(
         val action = resolveAction(args)
         val scope = resolveScope(args)
         val scopeLabel = appContext.getString(if (scope == McpScope.PROJECT) R.string.mcp_scope_project else R.string.mcp_scope_global)
+        // 项目级配置默认未信任、不自动连接：AI 写入后须用户在设置页审阅信任才生效，
+        // 不能向用户宣称下次会话自动生效。
+        val effectiveNote = if (scope == McpScope.PROJECT) {
+            "项目级配置默认未信任、不会自动连接；请提醒用户到设置页 MCP 列表审阅该条目并点「信任并连接」后才生效。"
+        } else {
+            "配置将在下一次会话生效。"
+        }
 
         suspend fun readServers(): List<McpServerConfig> =
             if (scope == McpScope.PROJECT) mcpConfigRepository.getProjectServers() else mcpConfigRepository.getGlobalServers()
 
         suspend fun writeServers(servers: List<McpServerConfig>) {
-            if (scope == McpScope.PROJECT) mcpConfigRepository.setProjectServers(servers) else mcpConfigRepository.setGlobalServers(servers)
+            val saved = if (scope == McpScope.PROJECT) {
+                mcpConfigRepository.setProjectServers(servers)
+            } else {
+                mcpConfigRepository.setGlobalServers(servers)
+            }
+            check(saved) { "MCP 配置无法解析，保存被拒绝，未做任何修改" }
         }
 
         return try {
@@ -196,7 +208,7 @@ class ManageMcpTool @Inject constructor(
                     val summary = parsed.joinToString("、") {
                         if (it.isStdio) "${it.name}（本地 stdio）" else "${it.name}（远程 HTTP）"
                     }
-                    ToolResult.Success(JsonPrimitive("已导入 $scopeLabel MCP server：$summary；配置将在下一次会话生效。"))
+                    ToolResult.Success(JsonPrimitive("已导入 $scopeLabel MCP server：$summary；$effectiveNote"))
                 }
                 "add_stdio" -> {
                     val name = args["server_name"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("add_stdio 缺少必需参数：server_name")
@@ -220,7 +232,7 @@ class ManageMcpTool @Inject constructor(
                                 enabled = true
                             )
                         )
-                        return ToolResult.Success(JsonPrimitive("已将远程地址直接添加为 $scopeLabel HTTP MCP server：$name，不使用本地 stdio 包装；配置将在下一次会话生效。"))
+                        return ToolResult.Success(JsonPrimitive("已将远程地址直接添加为 $scopeLabel HTTP MCP server：$name，不使用本地 stdio 包装；$effectiveNote"))
                     }
                     if (command.isEmpty()) return ToolResult.Error("add_stdio 缺少必需参数：command")
                     val newServer = McpServerConfig(
@@ -231,7 +243,10 @@ class ManageMcpTool @Inject constructor(
                         enabled = true
                     )
                     addServer(scope, scopeLabel, name, newServer)
-                    ToolResult.Success(JsonPrimitive(appContext.getString(R.string.tool_mcp_stdio_added, scopeLabel, name)))
+                    ToolResult.Success(JsonPrimitive(
+                        appContext.getString(R.string.tool_mcp_stdio_added, scopeLabel, name) +
+                            if (scope == McpScope.PROJECT) " $effectiveNote" else ""
+                    ))
                 }
                 "add_http" -> {
                     val name = args["server_name"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("add_http 缺少必需参数：server_name")
@@ -246,7 +261,7 @@ class ManageMcpTool @Inject constructor(
                         enabled = true
                     )
                     addServer(scope, scopeLabel, name, newServer)
-                    ToolResult.Success(JsonPrimitive("已添加 $scopeLabel HTTP MCP server：$name，配置将在下一次会话生效。"))
+                    ToolResult.Success(JsonPrimitive("已添加 $scopeLabel HTTP MCP server：$name，$effectiveNote"))
                 }
                 else -> ToolResult.Error("未知的 action：$action")
             }
@@ -301,8 +316,12 @@ class ManageMcpTool @Inject constructor(
             auth = existing.auth
         )
         val servers = current.filterNot { it.name == name } + merged
-        if (scope == McpScope.PROJECT) mcpConfigRepository.setProjectServers(servers)
-        else mcpConfigRepository.setGlobalServers(servers)
+        val saved = if (scope == McpScope.PROJECT) {
+            mcpConfigRepository.setProjectServers(servers)
+        } else {
+            mcpConfigRepository.setGlobalServers(servers)
+        }
+        check(saved) { "MCP 配置无法解析，保存被拒绝，未做任何修改" }
         mcpManager.get().syncServerAfterConfigChangeAsync(name)
     }
 

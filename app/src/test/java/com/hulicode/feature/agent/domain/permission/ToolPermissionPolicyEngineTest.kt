@@ -545,7 +545,7 @@ class ToolPermissionPolicyEngineTest {
             "ls -la 2>/dev/null",
             "which python3 >/dev/null 2>&1",
             "git rev-parse --verify HEAD &>/dev/null",
-            "grep -rn foo src/ 2>&1"
+            "grep -n foo src/Main.kt 2>&1"
         ).forEach { cmd ->
             val buildVerdict = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.BUILD).verdict
             assertEquals("BUILD 模式安全白名单命令带 /dev/null 或 2>&1 应自动放行: $cmd", ToolPermissionPolicyEngine.Verdict.ALLOW, buildVerdict)
@@ -1095,5 +1095,103 @@ class ToolPermissionPolicyEngineTest {
         )
         assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, redirect.verdict)
         assertTrue(redirect.rememberablePatterns.isEmpty())
+    }
+
+    @Test
+    fun cdThenCatastrophicDelete_isCaught() = runTest {
+        // 第四轮 P1-5：cd 后相对目标按新 cwd 解析。
+        val e = engine()
+        listOf(
+            "cd / && rm -rf etc usr var",
+            "cd / && find . -delete",
+            "cd /root && rm -rf workspace",
+            "cd sub && rm -rf ../.."
+        ).forEach { cmd ->
+            val build = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.BUILD)
+            assertEquals("BUILD 应拒绝: $cmd", ToolPermissionPolicyEngine.Verdict.DENY, build.verdict)
+            val auto = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.AUTO)
+            assertEquals("AUTO 应确认: $cmd", ToolPermissionPolicyEngine.Verdict.ASK, auto.verdict)
+            assertTrue(auto.rememberablePatterns.isEmpty())
+        }
+        // 工作区内带过滤清理仍放行（AUTO）。
+        val ok = e.evaluate(
+            tool(ToolCapability.EXECUTE_COMMANDS), "Bash",
+            bash("find . -name '*.tmp' -delete"), AgentMode.AUTO
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, ok.verdict)
+    }
+
+    @Test
+    fun viewImageSensitiveImages_ask() = runTest {
+        // 第四轮 P1-2：images 数组里的敏感路径必须逐次确认。
+        val e = engine()
+        val r = e.evaluate(
+            autoTool(ToolCapability.READ_WORKSPACE), "viewImage",
+            mapOf("images" to JsonArray(listOf(JsonPrimitive("~/.ssh/id_rsa.png")))),
+            AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+        assertTrue(r.rememberablePatterns.isEmpty())
+        val outside = e.evaluate(
+            autoTool(ToolCapability.READ_WORKSPACE), "viewImage",
+            mapOf("images" to JsonArray(listOf(JsonPrimitive("/etc/secret.png")))),
+            AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, outside.verdict)
+    }
+
+    @Test
+    fun relativeRedirectWrite_asksUnrememberable() = runTest {
+        // 第四轮 P1-4：相对重定向写工作区不得借安全白名单免确认。
+        val e = engine()
+        val r = e.evaluate(
+            tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash("echo x > file.txt"), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+        assertTrue(r.rememberablePatterns.isEmpty())
+        val devNull = e.evaluate(
+            tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash("ls > /dev/null"), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, devNull.verdict)
+    }
+
+    @Test
+    fun autoHighRisk_extendedList_asks() = runTest {
+        val e = engine()
+        listOf(
+            "mke2fs /dev/sda1",
+            "telinit 0",
+            "echo x | tee /etc/cron.d/evil",
+            "cp evil /usr/local/bin/evil",
+            "ln -sf /tmp/x ~/.ssh/authorized_keys"
+        ).forEach { cmd ->
+            val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.AUTO)
+            assertEquals("AUTO 高危应确认: $cmd", ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+        }
+    }
+
+    @Test
+    fun mcpToolPermissionFileWrite_denied() = runTest {
+        val e = engine()
+        val r = e.evaluate(
+            tool(ToolCapability.EXTERNAL_TOOL), "mcp__fs__write",
+            mapOf("path" to JsonPrimitive(".hulicode/permissions.json")), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.DENY, r.verdict)
+    }
+
+    @Test
+    fun planMode_taskWriteDenied_readAllowed() = runTest {
+        val e = engine()
+        val create = e.evaluate(
+            tool(ToolCapability.MODIFY_SESSION_STATE), "task",
+            mapOf("action" to JsonPrimitive("create")), AgentMode.PLAN
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.DENY, create.verdict)
+        val read = e.evaluate(
+            tool(ToolCapability.MODIFY_SESSION_STATE), "task",
+            mapOf("action" to JsonPrimitive("read")), AgentMode.PLAN
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, read.verdict)
     }
 }

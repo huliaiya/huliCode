@@ -180,7 +180,9 @@ class TurnContextFactory @Inject constructor(
                 providerId = session?.providerId,
                 model = session?.model,
                 workflowState = session?.workflowState,
-                permissionMode = if (goalActive) AgentMode.AUTO else mode,
+                // PLAN 优先于 goal-AUTO：用户显式只读模式不被自主循环升权。
+                permissionMode = if (mode == AgentMode.PLAN) AgentMode.PLAN
+                else if (goalActive) AgentMode.AUTO else mode,
                 persistence = persistence,
                 rawUserRequest = request,
                 attachments = inputAttachments.map { it.toTurnAttachment() }

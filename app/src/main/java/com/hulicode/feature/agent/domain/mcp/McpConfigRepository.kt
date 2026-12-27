@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
@@ -65,11 +66,21 @@ class McpConfigRepository @Inject constructor(
     private companion object {
         const val TAG = "McpConfigRepository"
         const val CONFIG_FILE = "mcp.json"
+        const val MAX_CONFIG_FILE_BYTES = 4L * 1024 * 1024
         const val DEFAULT_JSON = """{"mcpServers":{}}"""
         /** 项目级配置目录名，容器内即 `~/workspace/.hulicode`。 */
         const val HULICODE_DIR_NAME = ".hulicode"
+        /** 项目级 MCP 信任记录（工作区路径 → 已信任配置指纹），存全局目录、不随仓库走。 */
+        const val TRUST_FILE = "mcp-project-trust.json"
+        const val MAX_TRUST_FILE_BYTES = 1024L * 1024
+        const val MAX_TRUSTED_WORKSPACES = 128
+        const val MAX_TRUSTED_PER_WORKSPACE = 256
         val PRETTY_JSON = Json { prettyPrint = true }
+        val TRUST_JSON = Json { ignoreUnknownKeys = true }
     }
+
+    @Serializable
+    private data class TrustFile(val trusted: Map<String, List<String>> = emptyMap())
 
     /** 全局配置文件：`filesDir/hulicode/mcp.json`。 */
     private val globalFile: File
@@ -151,6 +162,11 @@ class McpConfigRepository @Inject constructor(
         // 只读加载：文件不存在时返回默认配置，不主动创建目录/文件，
         // 避免在 projectsRoot 下误建 .hulicode 目录被工作区扫描器当成工作区。
         if (file.isFile) {
+            // 项目级配置来自仓库：超大文件不能整包读进内存撑爆堆，按不可解析处理。
+            if (file.length() > MAX_CONFIG_FILE_BYTES) {
+                FileLogger.w(TAG, "${file.name} 超过 ${MAX_CONFIG_FILE_BYTES / 1024}KB 上限，已忽略")
+                return@withContext DEFAULT_JSON
+            }
             return@withContext runCatching { file.readText() }.getOrElse {
                 FileLogger.w(TAG, "读取 ${file.name} 失败，回退默认配置: ${it.message}")
                 DEFAULT_JSON
@@ -195,32 +211,39 @@ class McpConfigRepository @Inject constructor(
         return parse(getProjectState(path).value ?: DEFAULT_JSON)
     }
 
-    suspend fun setGlobalServers(servers: List<McpServerConfig>) {
+    /**
+     * 全量写入全局 MCP 配置；返回是否真的落盘。现有配置无法解析时拒绝写入
+     * 并返回 false——调用方必须据此报错，不得静默报保存成功。
+     */
+    suspend fun setGlobalServers(servers: List<McpServerConfig>): Boolean {
         ensureGlobalLoaded()
         if (!isWritable(globalState.value)) {
             FileLogger.w(TAG, "全局 MCP 配置无法解析，已拒绝写入以免覆盖磁盘上的其他 server")
-            return
+            return false
         }
         val json = serialize(servers)
         mutex.withLock {
             withContext(Dispatchers.IO) { writeFile(globalFile, json) }
             globalState.value = json
         }
+        return true
     }
 
-    suspend fun setProjectServers(servers: List<McpServerConfig>) {
+    /** 全量写入项目级 MCP 配置；语义同 [setGlobalServers]。 */
+    suspend fun setProjectServers(servers: List<McpServerConfig>): Boolean {
         val path = workspaceRepository.currentPath()
         ensureProjectLoaded(path)
         val state = getProjectState(path)
         if (!isWritable(state.value)) {
             FileLogger.w(TAG, "项目 MCP 配置无法解析，已拒绝写入以免覆盖磁盘上的其他 server")
-            return
+            return false
         }
         val json = serialize(servers)
         mutex.withLock {
             withContext(Dispatchers.IO) { writeFile(projectFileForPath(path), json) }
             state.value = json
         }
+        return true
     }
 
     /**
@@ -243,6 +266,53 @@ class McpConfigRepository @Inject constructor(
             parse(globalState.value ?: DEFAULT_JSON),
             parse(getProjectState(path).value ?: DEFAULT_JSON)
         )
+    }
+
+    // ── 项目级 MCP 信任 ──
+    // 项目配置随仓库走，打开不可信仓库不得自动执行其中 stdio command / 连接其 HTTP 端点。
+    // 信任记录存全局目录（不随仓库走，仓库无法伪造自己的信任），按工作区路径 + 配置指纹
+    // （见 McpProjectTrust）记录；配置改动指纹即失效。读取失败一律 fail closed（视为未信任）。
+
+    private val trustFile: File
+        get() = File(containerInstaller.hulicodeDir, TRUST_FILE)
+
+    /** [workspacePath] 下已信任的项目级 MCP 配置指纹集合。 */
+    suspend fun trustedProjectFingerprints(workspacePath: String): Set<String> =
+        readTrustFile()[workspacePath]?.toSet().orEmpty()
+
+    /** 把 [servers] 在 [workspacePath] 下记为已信任（用户在设置页确认/亲自保存时调用）。 */
+    suspend fun trustProjectServers(workspacePath: String, servers: List<McpServerConfig>) {
+        if (servers.isEmpty()) return
+        mutex.withLock {
+            val current = readTrustFile()
+            val merged = (current[workspacePath].orEmpty() +
+                servers.map { McpProjectTrust.fingerprint(it) })
+                .distinct().takeLast(MAX_TRUSTED_PER_WORKSPACE)
+            val updated = (current + (workspacePath to merged))
+                .entries.toList().takeLast(MAX_TRUSTED_WORKSPACES)
+                .associate { it.key to it.value }
+            withContext(Dispatchers.IO) {
+                val file = trustFile
+                file.parentFile?.mkdirs()
+                val tmp = File(file.parentFile, "${file.name}.tmp")
+                tmp.writeText(TRUST_JSON.encodeToString(TrustFile.serializer(), TrustFile(updated)))
+                if (!tmp.renameTo(file)) {
+                    file.writeText(tmp.readText())
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    private suspend fun readTrustFile(): Map<String, List<String>> = withContext(Dispatchers.IO) {
+        val file = trustFile
+        if (!file.isFile || file.length() > MAX_TRUST_FILE_BYTES) return@withContext emptyMap()
+        runCatching {
+            TRUST_JSON.decodeFromString(TrustFile.serializer(), file.readText()).trusted
+        }.getOrElse {
+            FileLogger.w(TAG, "读取 MCP 信任记录失败，项目级 server 按未信任处理: ${it.message}")
+            emptyMap()
+        }
     }
 
     fun serialize(servers: List<McpServerConfig>): String {

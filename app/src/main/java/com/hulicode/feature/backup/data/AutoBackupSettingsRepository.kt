@@ -30,7 +30,8 @@ class AutoBackupSettingsRepository @Inject constructor(
             frequency = prefs[KEY_FREQUENCY]
                 ?.let { name -> AutoBackupFrequency.entries.firstOrNull { it.name == name } }
                 ?: AutoBackupFrequency.DAILY,
-            keepCount = prefs[KEY_KEEP] ?: 7,
+            // 读侧也钳制：存量/损坏的 0 或负数会让清理把刚写的备份一并删掉。
+            keepCount = (prefs[KEY_KEEP] ?: 7).coerceIn(1, 30),
             directoryUri = prefs[KEY_DIRECTORY],
             includeSecrets = prefs[KEY_INCLUDE_SECRETS] ?: false,
             lastBackupAt = prefs[KEY_LAST_AT] ?: 0L

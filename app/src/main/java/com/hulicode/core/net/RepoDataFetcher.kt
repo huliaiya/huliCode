@@ -59,7 +59,7 @@ class RepoDataFetcher(
         val etagFile = getEtagFile(cleanPath)
 
         val now = System.currentTimeMillis()
-        val cachedContent = if (cacheFile.isFile) runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull() else null
+        val cachedContent = readCacheBounded(cacheFile)
         val isCacheFresh = cachedContent != null && (now - cacheFile.lastModified() < maxAgeMs)
 
         // 1. 本地缓存仍在有效期内，直接返回
@@ -93,7 +93,9 @@ class RepoDataFetcher(
                         }
 
                         response.isSuccessful -> {
-                            val body = response.body?.string().orEmpty()
+                            // 镜像/CDN 不可信：有界读取，超大响应按节点失败降级，
+                            // 不能整包读入撑爆堆（模型目录等数据文件正常远小于上限）。
+                            val body = readBodyBounded(response.body)
                             if (body.trimStart().startsWith("<")) {
                                 // 镜像对不存在的文件可能返回 HTML 错误页却给 200，不能当成有效数据落盘
                                 lastError = IOException("HTML response from $url")
@@ -170,7 +172,25 @@ class RepoDataFetcher(
      */
     fun readLocalCache(pathInRepo: String): String? {
         val file = getCacheFile(pathInRepo.trim().removePrefix("/"))
-        return if (file.isFile) runCatching { file.readText(Charsets.UTF_8) }.getOrNull() else null
+        return readCacheBounded(file)
+    }
+
+    private fun readCacheBounded(file: File): String? {
+        if (!file.isFile || file.length() > MAX_BODY_BYTES) return null
+        return runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+    }
+
+    private fun readBodyBounded(body: okhttp3.ResponseBody?): String {
+        val source = body?.source() ?: return ""
+        val buffer = okio.Buffer()
+        while (true) {
+            val read = source.read(buffer, 8192)
+            if (read == -1L) break
+            if (buffer.size > MAX_BODY_BYTES) {
+                throw IOException("响应体超过 ${MAX_BODY_BYTES / 1024 / 1024}MB 上限")
+            }
+        }
+        return buffer.readUtf8()
     }
 
     fun clearCache(pathInRepo: String? = null) {
@@ -202,6 +222,9 @@ class RepoDataFetcher(
         const val DEFAULT_OWNER = "huliaiya"
         const val DEFAULT_REPO = "huliCode"
         const val DEFAULT_BRANCH = "main"
+
+        /** 单个数据文件上限（模型目录约 5MB，32MB 足够且防异常镜像撑爆堆）。 */
+        const val MAX_BODY_BYTES = 32L * 1024 * 1024
 
         /** 默认缓存 12 小时 */
         const val DEFAULT_CACHE_MAX_AGE_MS = 12 * 60 * 60 * 1000L

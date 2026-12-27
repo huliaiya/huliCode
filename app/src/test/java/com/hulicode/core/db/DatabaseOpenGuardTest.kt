@@ -151,6 +151,67 @@ class DatabaseOpenGuardTest {
     }
 
     @Test
+    fun classify_unknownException_isTransientNotQuarantined() {
+        // 未知异常没有确定性损坏信号：绝不能误判隔离把好数据变空库。
+        assertEquals(
+            DatabaseOpenGuard.OpenFailure.TRANSIENT,
+            DatabaseOpenGuard.classify(NullPointerException("boom"))
+        )
+        assertEquals(
+            DatabaseOpenGuard.OpenFailure.TRANSIENT,
+            DatabaseOpenGuard.classify(RuntimeException("something unexpected"))
+        )
+    }
+
+    @Test
+    fun backup_unknownVersion_stillBacksUp_andFailureReturnsFalse() {
+        val dir = Files.createTempDirectory("db-guard").toFile()
+        try {
+            val db = File(dir, "app.db").apply { writeText("main") }
+            // 旧版本读不出来（0）也不能跳过备份。
+            assertTrue(DatabaseOpenGuard.backupBeforeVersionChange(db, 0, 72))
+            assertTrue(
+                DatabaseOpenGuard.isBackupComplete(File(dir, "app.db.bak-unknown-to-v72"))
+            )
+            // 备份目标被占成非空目录时备不成：返回 false 供调用方阻断迁移。
+            val blocked = File(dir, "app.db.bak-v70-to-v72").apply { mkdirs() }
+            File(blocked, "occupant").writeText("x")
+            assertFalse(DatabaseOpenGuard.backupBeforeVersionChange(db, 70, 72))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun quarantine_prunesToThreeByNameTimestamp_notMtime() {
+        val dir = Files.createTempDirectory("db-guard").toFile()
+        try {
+            // 4 份旧隔离，mtime 与时间戳新旧故意反着：按 mtime 排序会删错。
+            listOf(100L, 200L, 300L, 400L).forEach { ts ->
+                File(dir, "app.db.corrupt-$ts").apply {
+                    writeText("old-$ts")
+                    setLastModified(10_000L - ts)
+                }
+                File(dir, "app.db.corrupt-$ts-wal").writeText("wal-$ts")
+            }
+            val db = File(dir, "app.db").apply { writeText("current") }
+            File(dir, "app.db-wal").writeText("wal")
+            val quarantined = DatabaseOpenGuard.quarantine(db, timestampMs = 500L)
+            assertEquals("current", quarantined?.readText())
+            // 只留最近 3 份（含刚隔离的），最旧两份连 wal 一起删。
+            assertFalse(File(dir, "app.db.corrupt-100").exists())
+            assertFalse(File(dir, "app.db.corrupt-100-wal").exists())
+            assertFalse(File(dir, "app.db.corrupt-200").exists())
+            assertTrue(File(dir, "app.db.corrupt-300").exists())
+            assertTrue(File(dir, "app.db.corrupt-400").exists())
+            assertTrue(File(dir, "app.db.corrupt-500").exists())
+            assertEquals("wal", File(dir, "app.db.corrupt-500-wal").readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun quarantine_missingFile_returnsNull() {
         val dir = Files.createTempDirectory("db-guard").toFile()
         try {

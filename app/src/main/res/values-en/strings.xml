@@ -174,7 +174,7 @@
     <string name="chat_upload_video">Upload Video</string>
     <string name="settings_super_island">Super Island</string>
     <string name="settings_super_island_system_group">System island / Fluid Cloud</string>
-    <string name="settings_super_island_desc">Use the phone\'s built-in island for thinking, file reads/writes/edits with file names, search, commands, sub-agents, MCP and plugin tools, compaction, approval, retries and more: Xiaomi focus notifications, OPPO/OnePlus Fluid Cloud and vivo Atomic Island only; other brands show a plain live notification (the fox floating window can be enabled). On by default; needs notification permission, and some brands also need focus/atomic notifications allowed in system settings</string>
+    <string name="settings_super_island_desc">Use the phone\'s built-in island for thinking, file reads/writes/edits with file names, search, commands, sub-agents, MCP and plugin tools, compaction, approval, retries, stopping and more: Xiaomi focus notifications, OPPO/OnePlus Fluid Cloud and vivo Atomic Island only; other brands show a plain live notification (the fox floating window can be enabled). On by default; needs notification permission, and some brands also need focus/atomic notifications allowed in system settings</string>
     <string name="settings_live_update_permission">Fluid Cloud / Live Updates permission</string>
     <string name="settings_live_update_permission_desc">OPPO Fluid Cloud and other system islands need permission to post live update notifications; tap to open system settings, and make sure notifications are allowed</string>
     <string name="settings_live_update_permission_granted">Live update notifications are allowed; if Fluid Cloud still does not show, check notification permission and allow this app in system Fluid Cloud settings</string>
@@ -1638,10 +1638,6 @@
     <string name="credential_add_manual_title">Configure Manually</string>
     <string name="credential_add_manual_subtitle">For GitLab, Gitee, self-hosted servers or personal access tokens</string>
     <string name="credential_add_recommend">Recommended</string>
-    <string name="credential_quick_login">Quick login</string>
-    <string name="credential_quick_login_desc">Sign in via GitHub device code</string>
-    <string name="credential_quick_login_title">Quick login</string>
-    <string name="credential_quick_login_github_desc">Sign in with your GitHub account</string>
     <string name="credential_device_title">GitHub Sign-in</string>
     <string name="credential_device_subtitle">Securely authorize access permissions via GitHub device flow</string>
     <string name="credential_device_requesting">Requesting device code…</string>
@@ -1922,6 +1918,19 @@
     <string name="mcp_connecting">Connecting…</string>
     <string name="mcp_connection_failed">Connection failed</string>
     <string name="mcp_needs_auth">Sign-in required</string>
+    <string name="mcp_untrusted">Trust required</string>
+    <string name="mcp_trust_title">Trust this project MCP server?</string>
+    <string name="mcp_trust_message_stdio">This server comes from the current project's .hulicode/mcp.json and has not been trusted, so it was not run automatically. Trusting it will execute:
+
+%1$s
+
+Trust is revoked automatically if the configuration changes. Continue only if you trust this project.</string>
+    <string name="mcp_trust_message_http">This server comes from the current project's .hulicode/mcp.json and has not been trusted, so it was not connected automatically. Trusting it will connect to:
+
+%1$s
+
+Trust is revoked automatically if the configuration changes. Continue only if you trust this project.</string>
+    <string name="mcp_trust_confirm">Trust and connect</string>
     <string name="mcp_auth_enable">OAuth authentication</string>
     <string name="mcp_auth_desc">For remote MCP servers that require browser sign-in</string>
     <string name="mcp_auth_client_id">client_id (optional)</string>
@@ -3321,6 +3330,7 @@
     <string name="group_chat_send_failed">Failed to send group message</string>
     <string name="group_chat_stopped">Stopped this group response</string>
     <string name="group_chat_you">Me</string>
+    <string name="group_chat_recovered_group_name">Recovered group</string>
     <string name="group_chat_system">System</string>
     <string name="group_chat_delete_group_confirm">Delete group “%1$s” and all messages?</string>
     <string name="group_chat_delete_agent">Delete Agent</string>
@@ -3458,6 +3468,7 @@
     <string name="backup_data_credentials">Include credentials</string>
     <string name="backup_data_credentials_hint">Generic and Git credentials; encrypted backups only, off by default</string>
     <string name="backup_credentials_require_password">A backup password is required when including credentials</string>
+    <string name="backup_plugin_data_require_password">A backup password is required when including plugin data (it may contain secrets)</string>
     <string name="backup_restore_preview_credentials">%1$d credentials (%2$d generic · %3$d Git)</string>
     <string name="backup_restore_preview_title">Restore preview</string>
     <string name="backup_restore_preview_info">Created: %1$s\nApp version: %2$s\n%3$d providers · %4$d models · %5$d sessions</string>
@@ -3492,4 +3503,5 @@
     <string name="agent_complete_notification_session_body">Session "%1$s" finished. Tap to view.</string>
     <string name="agent_failed_notification_title">Task interrupted</string>
     <string name="agent_failed_notification_body">Session "%1$s" was interrupted: %2$s</string>
+    <string name="mcp_save_rejected">MCP config could not be parsed; save rejected, nothing changed</string>
 </resources>

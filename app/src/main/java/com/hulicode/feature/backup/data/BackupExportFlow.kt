@@ -79,6 +79,11 @@ internal suspend fun BackupManagerImpl.exportToOutput(
         if (pw == null && options.includeCredentials) {
             throw IllegalArgumentException(context.getString(R.string.backup_credentials_require_password))
         }
+        // 插件数据区段内容由插件自定、可能含令牌/密钥，宿主无法逐项剥离：
+        // 明文导出一律拒绝带插件区段，必须设口令加密。
+        if (pw == null && pluginIds.isNotEmpty()) {
+            throw IllegalArgumentException(context.getString(R.string.backup_plugin_data_require_password))
+        }
         if (pw != null && !BackupSecurity.isValidExportPassword(pw)) {
             throw IllegalArgumentException(
                 context.getString(
@@ -349,7 +354,7 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
         skills = skillFiles,
         promptFiles = promptFiles,
         plugins = if (options.plugins) {
-            collectPluginConfigs().take(BackupSecurity.MAX_METADATA_ITEMS)
+            collectPluginConfigs(includeSecrets).take(BackupSecurity.MAX_METADATA_ITEMS)
         } else emptyList(),
         defaultProviderId = if (options.appSettings) defaultModelSettingsRepository.getDefaultProviderId() else "",
         defaultModel = if (options.appSettings) defaultModelSettingsRepository.getDefaultModel() else "",
@@ -489,7 +494,9 @@ internal suspend fun BackupManagerImpl.collectAgentDefinitionFiles(
         .map { SkillFileDto(path = "$AGENTS_DIR/$it.first", content = it.second) }
 
 /** 插件安装记录（不含插件包本身）。 */
-internal suspend fun BackupManagerImpl.collectPluginConfigs(): List<PluginConfigDto> {
+internal suspend fun BackupManagerImpl.collectPluginConfigs(
+    includeSecrets: Boolean = false
+): List<PluginConfigDto> {
     pluginManager.ensureLoaded()
     return pluginManager.plugins.value.map { plugin ->
         PluginConfigDto(
@@ -502,8 +509,13 @@ internal suspend fun BackupManagerImpl.collectPluginConfigs(): List<PluginConfig
             manifestSha256 = plugin.record.manifestSha256,
             sourceId = plugin.record.sourceId,
             sourceName = plugin.record.sourceName,
-            indexUrl = plugin.record.indexUrl,
-            repository = plugin.record.repository,
+            // 来源 URL 可能带 userinfo/查询令牌：未含密钥时剥离。
+            indexUrl = plugin.record.indexUrl?.let {
+                if (includeSecrets) it else BackupSecurity.stripUrlSecrets(it)
+            },
+            repository = plugin.record.repository?.let {
+                if (includeSecrets) it else BackupSecurity.stripUrlSecrets(it)
+            },
             official = plugin.record.official,
             dependenciesReady = plugin.record.dependenciesReady,
             dependenciesHash = plugin.record.dependenciesHash,

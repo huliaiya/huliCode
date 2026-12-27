@@ -37,7 +37,7 @@ import javax.inject.Singleton
  *
  * 竞态/超时：请求按队列逐个弹窗（并发 git 操作不互相覆盖）；每个请求带唯一
  * requestId，respond/cancel 只对队列中存在的 id 生效且只结算一次（在途计数不重复减）；
- * 弹窗请求 10 分钟未处理自动回 cancel，避免 helper 与 watchdog 无限挂起。
+ * 弹窗请求 5 分钟未处理自动回 cancel，避免 helper 与 watchdog 无限挂起。
  * host 与 requestId 都做白名单校验，防伪造请求文件拼路径/拼凭据行。
  *
  * 在途计数：收到请求 [LinuxContainerEngine.incPromptInFlight]、结算后 dec，
@@ -62,8 +62,11 @@ class CredentialRequestBridge @Inject constructor(
         const val SEEN_CAP = 512
         /** 待弹窗队列上限：容器可批量伪造请求文件刷弹窗，超限直接回 cancel。 */
         const val MAX_PENDING = 4
-        /** 弹窗等待上限：超时自动取消该请求。 */
-        const val PROMPT_TIMEOUT_MS = 10 * 60 * 1000L
+        /**
+         * 弹窗等待上限：超时自动取消该请求。与 helper 轮询上限对齐（约 5 分半），
+         * 避免 git 操作挂 25 分钟才失败、队列被伪造请求长期占满。
+         */
+        const val PROMPT_TIMEOUT_MS = 5 * 60 * 1000L
         /** 用户批准后同 host+端口+账号的自动放行窗口。 */
         const val APPROVAL_WINDOW_MS = 10 * 60 * 1000L
         val REQUEST_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
@@ -152,10 +155,28 @@ class CredentialRequestBridge @Inject constructor(
         if (!REQUEST_ID_REGEX.matches(requestId)) return
         val fresh = seenMutex.withLock { seen.addCapped(requestId) }
         if (!fresh) return
+        // 非法请求也立即回 cancel 并删请求文件：此前直接 return，helper 会
+        // 轮询满上限（约 25 分钟）才失败，请求文件残留还会被兜底轮询反复扫到。
+        fun rejectInvalid() {
+            val dir = hulicodeDir ?: File(context.filesDir, "hulicode")
+            writeRespAtomically(dir, requestId, "cancel=1\n")
+            runCatching { file.delete() }
+        }
         // 请求文件是符号链接时拒绝：跟随读取会把宿主私有文件内容当请求解析。
-        if (java.nio.file.Files.isSymbolicLink(file.toPath())) return
-        if (!file.exists() || file.length() == 0L || file.length() > 4096) return
-        val text = runCatching { file.readText() }.getOrNull() ?: return
+        if (java.nio.file.Files.isSymbolicLink(file.toPath())) {
+            runCatching { file.delete() }
+            return
+        }
+        if (!file.exists() || file.length() == 0L || file.length() > 4096) {
+            rejectInvalid()
+            return
+        }
+        val text = runCatching { file.readText() }.getOrNull() ?: run {
+            rejectInvalid()
+            return
+        }
+        // 请求内容已读入内存/队列：删请求文件，防 seen 淘汰后旧请求被重放占队列。
+        runCatching { file.delete() }
         val fields = text.lineSequence()
             .mapNotNull { line ->
                 val idx = line.indexOf('=')
@@ -167,12 +188,24 @@ class CredentialRequestBridge @Inject constructor(
         val hostField = fields["host"]?.lowercase().orEmpty()
         val host = hostField.substringBefore(':')
         val port = hostField.substringAfter(':', "").takeIf { it.isNotEmpty() }?.toIntOrNull()
-        if (hostField.contains(':') && (port == null || port !in 1..65535)) return
-        if (!HOST_REGEX.matches(host)) return
+        if (hostField.contains(':') && (port == null || port !in 1..65535)) {
+            rejectInvalid()
+            return
+        }
+        if (!HOST_REGEX.matches(host)) {
+            rejectInvalid()
+            return
+        }
         val isLoopback = host == "localhost" || host == "127.0.0.1"
-        if (protocol != "https" && !(protocol == "http" && isLoopback)) return
+        if (protocol != "https" && !(protocol == "http" && isLoopback)) {
+            rejectInvalid()
+            return
+        }
         val username = fields["username"].orEmpty()
-        if (username.isNotEmpty() && !USERNAME_REGEX.matches(username)) return
+        if (username.isNotEmpty() && !USERNAME_REGEX.matches(username)) {
+            rejectInvalid()
+            return
+        }
         containerEngine.incPromptInFlight()
         FileLogger.i(TAG, "收到凭据请求 host=$host id=$requestId")
 

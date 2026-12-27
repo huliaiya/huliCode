@@ -54,27 +54,43 @@ class StreamableHttpTransport(
 
     private val idCounter = AtomicLong(0)
 
-    @Volatile
-    private var sessionId: String? = null
-    @Volatile
-    private var sessionExpired = false
+    /**
+     * 会话状态快照（代次 + session id + 协议版本 + 失效标记）整体原子替换：
+     * 并发请求各自钉住发起时的代次，旧代次的响应/错误不能覆盖或失效
+     * 已重连的新会话（此前三个 @Volatile 字段分开读写会拼出混合代次）。
+     */
+    private data class SessionState(
+        val generation: Long = 0,
+        val sessionId: String? = null,
+        val protocolVersion: String? = null,
+        val expired: Boolean = false
+    )
+
+    private val session = java.util.concurrent.atomic.AtomicReference(SessionState())
 
     @Volatile
     private var closed = false
 
-    override fun needsReconnect(): Boolean = !closed && sessionExpired
+    override fun needsReconnect(): Boolean = !closed && session.get().expired
 
     /** 会话失效标记：下一次调用前由 McpClient 重新 initialize。 */
-    override fun invalidate() {
+    override fun invalidate() = invalidate(session.get().generation)
+
+    /** 只失效 [gen] 代次；已重连到新代次时旧请求的错误不能误杀新会话。 */
+    private fun invalidate(gen: Long) {
         if (closed) return
-        sessionId = null
-        protocolVersion = null
-        sessionExpired = true
+        session.updateAndGet { current ->
+            if (current.generation != gen) current
+            else SessionState(generation = gen + 1, expired = true)
+        }
     }
 
-    /** initialize 协商出的协议版本；后续请求按 spec 带上 `MCP-Protocol-Version` 头。 */
-    @Volatile
-    private var protocolVersion: String? = null
+    /** 仅当仍是 [gen] 代次时更新会话字段；代次已变则丢弃旧响应带来的状态。 */
+    private fun updateSession(gen: Long, transform: (SessionState) -> SessionState) {
+        session.updateAndGet { current ->
+            if (current.generation != gen) current else transform(current)
+        }
+    }
 
     override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse =
         withContext(Dispatchers.IO) {
@@ -84,13 +100,18 @@ class StreamableHttpTransport(
             val bodyJson = json.encodeToString(JsonRpcRequest.serializer(), payload)
             FileLogger.d(TAG, "→ [$method] id=$id")
 
-            val httpReq = buildRequest(bodyJson)
+            val snapshot = session.get()
+            val gen = snapshot.generation
+            val httpReq = buildRequest(bodyJson, snapshot)
             val call = timedClient(if (method == "tools/call") TOOL_CALL_TIMEOUT_MS else REQUEST_TIMEOUT_MS).newCall(httpReq)
             val handle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
             try {
             call.execute().use { resp ->
-                // 会话 id 在首个响应（initialize）里下发，记下供后续请求复用。
-                resp.header("Mcp-Session-Id")?.let { if (it.isNotBlank()) sessionId = it }
+                // 会话 id 在首个响应（initialize）里下发，记下供后续请求复用；
+                // 只写回本请求所属代次，旧响应不能覆盖新会话的 id。
+                resp.header("Mcp-Session-Id")?.takeIf { it.isNotBlank() }?.let { newId ->
+                    updateSession(gen) { it.copy(sessionId = newId) }
+                }
 
                 if (resp.code == 401) {
                     throw McpAuthRequiredException(WwwAuthenticateParser.parse(resp.header("WWW-Authenticate")))
@@ -100,9 +121,9 @@ class StreamableHttpTransport(
                     // session id 的回法。带过 session id 且非 initialize 时清会话，
                     // 下次调用重新握手，不再对着死会话反复报错。
                     if ((resp.code == 404 || resp.code == 410 || resp.code == 400) &&
-                        sessionId != null && method != "initialize"
+                        snapshot.sessionId != null && method != "initialize"
                     ) {
-                        invalidate()
+                        invalidate(gen)
                     }
                     val detail = runCatching { readBodyLimited(resp.body, method, 64 * 1024).trim().take(300) }.getOrNull().orEmpty()
                     val suffix = if (detail.isNotEmpty()) " - $detail" else ""
@@ -125,13 +146,18 @@ class StreamableHttpTransport(
                 }
 
                 val response = parseAndValidate(rawJson, id, method)
-                if (method == "initialize") sessionExpired = false
                 if (method == "initialize") {
-                    protocolVersion = response.result?.get("protocolVersion")
+                    val negotiated = response.result?.get("protocolVersion")
                         ?.let { (it as? JsonPrimitive)?.contentOrNull }
                         ?.takeIf { it.isNotBlank() }
                         ?: resp.header("MCP-Protocol-Version")?.takeIf { it.isNotBlank() }
-                        ?: protocolVersion
+                    // initialize 期间若已被失效（代次变化），不能把旧握手结果复活成当前会话。
+                    updateSession(gen) {
+                        it.copy(
+                            expired = false,
+                            protocolVersion = negotiated ?: it.protocolVersion
+                        )
+                    }
                 }
                 response
             }
@@ -143,7 +169,7 @@ class StreamableHttpTransport(
                     throw kotlinx.coroutines.CancellationException("已取消").apply { initCause(e) }
                 }
                 // 连接层失败后服务端会话多半已失效：标记重连，下次先 initialize。
-                if (method != "initialize") invalidate()
+                if (method != "initialize") invalidate(gen)
                 throw e
             } finally {
                 handle?.dispose()
@@ -154,7 +180,7 @@ class StreamableHttpTransport(
         val payload = JsonRpcNotification(method = method, params = params)
         val bodyJson = json.encodeToString(JsonRpcNotification.serializer(), payload)
         FileLogger.d(TAG, "→ notify [$method]")
-        val call = timedClient(NOTIFY_TIMEOUT_MS).newCall(buildRequest(bodyJson))
+        val call = timedClient(NOTIFY_TIMEOUT_MS).newCall(buildRequest(bodyJson, session.get()))
         val handle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
         try {
         call.execute().use { resp ->
@@ -178,9 +204,7 @@ class StreamableHttpTransport(
 
     override fun close() {
         closed = true
-        sessionId = null
-        protocolVersion = null
-        sessionExpired = false
+        session.updateAndGet { SessionState(generation = it.generation + 1) }
     }
 
     private fun timedClient(timeoutMs: Long): OkHttpClient = client.newBuilder()
@@ -202,13 +226,14 @@ class StreamableHttpTransport(
         return buffer.readUtf8()
     }
 
-    private fun buildRequest(bodyJson: String): Request {
+    private fun buildRequest(bodyJson: String, snapshot: SessionState): Request {
         val headers = Headers.Builder().apply {
             add("Content-Type", "application/json")
             // 同时接受两种响应，让 server 自行决定单条 JSON 还是 SSE。
             add("Accept", "application/json, text/event-stream")
-            sessionId?.let { add("Mcp-Session-Id", it) }
-            protocolVersion?.takeIf { it.isNotBlank() }?.let { add("MCP-Protocol-Version", it) }
+            snapshot.sessionId?.let { add("Mcp-Session-Id", it) }
+            snapshot.protocolVersion?.takeIf { it.isNotBlank() }
+                ?.let { add("MCP-Protocol-Version", it) }
             // 用户显式配了 Authorization 时优先，不覆盖。
             val hasExplicitAuth = extraHeaders.keys.any { it.equals("Authorization", ignoreCase = true) }
             if (!hasExplicitAuth) {

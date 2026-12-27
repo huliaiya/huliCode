@@ -63,6 +63,12 @@ object BuiltInSafeCommands {
     /** history 的写参数：-c 清空、-w/-a 写文件、-r/-n 读文件、-s 注入历史。 */
     private val HISTORY_WRITE_FLAGS = setOf("-c", "-w", "-a", "-r", "-n", "-p", "-s", "-d")
 
+    /** 搜索读隐藏/被忽略文件的开关（rg/ack/grep 通用形态）。 */
+    private val SEARCH_HIDDEN_FLAGS = setOf(
+        "--hidden", "--no-ignore", "--no-ignore-vcs", "--no-ignore-parent",
+        "--no-ignore-global", "--no-ignore-dot", "--unrestricted", "--all"
+    )
+
     /** 敏感路径片段：命中即不自动放行（改走弹窗），防 `cat ~/.ssh/id_rsa`、`grep -r . ~/.hulicode`。 */
     private val SENSITIVE_PATH_FRAGMENTS = listOf(
         ".ssh", ".gnupg", ".aws", ".hulicode", ".env", "id_rsa", "id_ed25519",
@@ -81,6 +87,29 @@ object BuiltInSafeCommands {
         }
         if (program == "ack" && segmentTokens.any { t ->
                 ACK_DANGEROUS_PREFIXES.any { p -> t == p || t.startsWith("$p=") }
+            }
+        ) {
+            return false
+        }
+        // 搜索读隐藏/被忽略文件：rg --hidden/--no-ignore/-uu、ack --all 会把 .env 等
+        // 隐藏文件内容读出来，目标路径在工作区内也必须弹窗（与 search 工具同一判定）。
+        if (program in setOf("rg", "ack", "grep", "egrep", "fgrep", "zgrep") &&
+            segmentTokens.drop(1).any { t ->
+                t in SEARCH_HIDDEN_FLAGS || SEARCH_HIDDEN_FLAGS.any { f -> t.startsWith("$f=") } ||
+                    (program == "rg" && t.startsWith("-") && !t.startsWith("--") && t.length > 1 &&
+                        t.drop(1).all { it == 'u' }) ||
+                    (program == "ack" && (t == "--all" || t == "-a"))
+            }
+        ) {
+            return false
+        }
+        // grep -r/-R 递归读目录：`grep -r .` 会连 .env、.hulicode 一起读，
+        // 递归形态一律不自动放行（显式文件参数的 grep 仍安全）。
+        if (program in setOf("grep", "egrep", "fgrep", "zgrep") &&
+            segmentTokens.drop(1).any { t ->
+                t == "--recursive" || t == "--dereference-recursive" ||
+                    (t.startsWith("-") && !t.startsWith("--") && t.length > 1 &&
+                        t.drop(1).any { it == 'r' || it == 'R' })
             }
         ) {
             return false
@@ -123,7 +152,17 @@ object BuiltInSafeCommands {
             t
         }
         val lower = pathPart.lowercase()
-        if (SENSITIVE_PATH_FRAGMENTS.any { lower.contains(it) }) {
+        // 通配形态：`cat .en*`、`cat .s*/id_*`、`cat */.env` 词法不含完整敏感片段，
+        // 但展开后能命中敏感文件/目录。任一段 glob 能匹配敏感名即按敏感处理。
+        if (pathPart.any { it == '*' || it == '?' || it == '[' } &&
+            globCanMatchSensitive(pathPart)
+        ) {
+            return true
+        }
+        // brace 展开形态 `cat .{env,txt}`、`cat {a,.ssh}/x`：去掉花括号/逗号后
+        // 再查敏感片段，避免拼接绕过。
+        val braceStripped = lower.replace("{", "").replace("}", "").replace(",", "")
+        if (SENSITIVE_PATH_FRAGMENTS.any { lower.contains(it) || braceStripped.contains(it) }) {
             // .env.example 等模板文件放行，避免误伤常见只读查看。
             if (!lower.endsWith(".env.example") && !lower.endsWith(".env.sample")) return true
         }
@@ -139,6 +178,49 @@ object BuiltInSafeCommands {
             normalized == ".." || normalized.startsWith("../") -> true
             else -> false
         }
+    }
+
+    /** glob 路径任一段能否匹配敏感文件/目录名（`.en*`→`.env`、`.s*`→`.ssh`）。 */
+    private fun globCanMatchSensitive(path: String): Boolean {
+        val candidates = listOf(
+            ".env", ".env.local", ".ssh", ".gnupg", ".aws", ".hulicode",
+            "id_rsa", "id_ed25519", "credentials", "permissions.json", ".netrc",
+            "keystore", "authorized_keys"
+        )
+        // 末段通配也可能展开为任意文件（含敏感名）：`cat *`、`cat .*`、`cat .e*`
+        // 由候选匹配覆盖；纯 `*` 能匹配 .env 以外的敏感名（如 credentials）。
+        return path.replace('\\', '/').split('/').any { segment ->
+            segment.isNotEmpty() && segment != "." && segment != ".." &&
+                candidates.any { globSegmentMatches(segment.lowercase(), it) }
+        }
+    }
+
+    private fun globSegmentMatches(pattern: String, value: String): Boolean {
+        if (pattern == value) return true
+        if (!pattern.any { it == '*' || it == '?' || it == '[' }) return false
+        val regex = StringBuilder("^")
+        var i = 0
+        while (i < pattern.length) {
+            when (val c = pattern[i]) {
+                '*' -> regex.append(".*")
+                '?' -> regex.append(".")
+                '[' -> {
+                    val end = pattern.indexOf(']', i + 1)
+                    if (end > i + 1) {
+                        var cls = pattern.substring(i + 1, end)
+                        if (cls.startsWith("!")) cls = "^" + cls.drop(1)
+                        regex.append("[").append(cls.replace("\\", "\\\\")).append("]")
+                        i = end
+                    } else {
+                        regex.append("\\[")
+                    }
+                }
+                else -> regex.append(Regex.escape(c.toString()))
+            }
+            i++
+        }
+        regex.append("$")
+        return runCatching { Regex(regex.toString()).matches(value) }.getOrDefault(false)
     }
 
     /** 词法折叠 `.`/`..`（不访问文件系统）；相对路径越出起点保留前导 `..`。 */

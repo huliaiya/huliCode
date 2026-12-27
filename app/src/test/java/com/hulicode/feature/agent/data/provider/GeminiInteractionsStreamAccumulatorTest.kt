@@ -357,4 +357,21 @@ class GeminiInteractionsStreamAccumulatorTest {
         assertEquals("image/jpeg", response.images[0].mimeType)
         assertEquals("MTIz", response.images[0].base64Data)
     }
+
+    @Test
+    fun dropped_delta_tail_and_missing_tool_call_backfilled_from_terminal_steps() {
+        val acc = GeminiInteractionsStreamAccumulator()
+        feed(
+            acc,
+            "{'event_type':'step.start','index':0,'step':{'type':'model_output'}}",
+            "{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'hello '}}",
+            "{'event_type':'interaction.completed','interaction':{'status':'requires_action','steps':" +
+                "[{'type':'model_output','content':[{'type':'text','text':'hello world'}]}," +
+                "{'type':'function_call','id':'fc1','name':'readFile','arguments':{'path':'a.txt'}}]}}"
+        )
+        val response = acc.toResponse()
+        assertEquals("hello world", response.content)
+        assertEquals(1, response.toolCalls.size)
+        assertEquals("readFile", response.toolCalls.single().name)
+    }
 }

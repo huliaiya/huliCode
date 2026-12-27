@@ -128,30 +128,42 @@ class S3BackupStorage(
 
     override suspend fun list(): Result<List<RemoteBackup>> = withContext(Dispatchers.IO) {
         runCatching {
-            val (url, query) = listUrl(listPrefix(), maxKeys = null)
-            val request = Request.Builder()
-                .url(url)
-                .apply { signHeaders("GET", url, query, S3SigV4.emptyPayloadHash()).forEach { (k, v) -> header(k, v) } }
-                .get()
-                .build()
-            val body = client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) error("读取远端备份列表失败：HTTP ${response.code}")
-                response.body?.byteStream()?.use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buffer = ByteArray(64 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        total += n
-                        if (total > 8L * 1024 * 1024) error("远端备份列表过大")
-                        out.write(buffer, 0, n)
-                    }
-                    out.toByteArray()
-                } ?: ByteArray(0)
+            // ListObjectsV2 单页上限 1000：按 IsTruncated/NextContinuationToken
+            // 分页拉完，否则备份多于一页时旧备份在列表里消失、清理也漏删。
+            val all = mutableListOf<RemoteBackup>()
+            var continuationToken: String? = null
+            var pages = 0
+            while (true) {
+                if (++pages > MAX_LIST_PAGES) error("远端备份列表页数过多")
+                val (url, query) = listUrl(listPrefix(), maxKeys = null, continuationToken)
+                val request = Request.Builder()
+                    .url(url)
+                    .apply { signHeaders("GET", url, query, S3SigV4.emptyPayloadHash()).forEach { (k, v) -> header(k, v) } }
+                    .get()
+                    .build()
+                val body = client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) error("读取远端备份列表失败：HTTP ${response.code}")
+                    response.body?.byteStream()?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            total += n
+                            if (total > 8L * 1024 * 1024) error("远端备份列表过大")
+                            out.write(buffer, 0, n)
+                        }
+                        out.toByteArray()
+                    } ?: ByteArray(0)
+                }
+                val page = parseListResult(body)
+                all += page.items
+                if (!page.isTruncated) break
+                continuationToken = page.nextContinuationToken?.takeIf { it.isNotEmpty() }
+                    ?: error("远端备份列表分页标记缺失")
             }
-            parseListResult(body)
-                .filter { it.name.endsWith(SUFFIX) }
+            all.filter { it.name.endsWith(SUFFIX) }
                 .sortedByDescending { it.lastModified }
         }
     }
@@ -203,11 +215,18 @@ class S3BackupStorage(
     }
 
     /** 构造 ListObjectsV2 请求 URL：canonical query 与最终 URL 用同一份编码串。 */
-    private fun listUrl(prefix: String, maxKeys: Int?): Pair<HttpUrl, String> {
+    private fun listUrl(
+        prefix: String,
+        maxKeys: Int?,
+        continuationToken: String? = null
+    ): Pair<HttpUrl, String> {
         val params = buildList {
             add("list-type" to "2")
             if (prefix.isNotEmpty()) add("prefix" to prefix)
             if (maxKeys != null) add("max-keys" to maxKeys.toString())
+            if (!continuationToken.isNullOrEmpty()) {
+                add("continuation-token" to continuationToken)
+            }
         }.sortedBy { it.first }
 
         val canonicalQuery = params.joinToString("&") {
@@ -217,7 +236,13 @@ class S3BackupStorage(
         return url to canonicalQuery
     }
 
-    private fun parseListResult(xml: ByteArray): List<RemoteBackup> {
+    private data class ListPage(
+        val items: List<RemoteBackup>,
+        val isTruncated: Boolean,
+        val nextContinuationToken: String?
+    )
+
+    private fun parseListResult(xml: ByteArray): ListPage {
         val parser = android.util.Xml.newPullParser()
         parser.setInput(xml.inputStream(), null)
 
@@ -225,6 +250,8 @@ class S3BackupStorage(
         var key: String? = null
         var size = 0L
         var modified = 0L
+        var isTruncated = false
+        var nextToken: String? = null
 
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
@@ -235,17 +262,25 @@ class S3BackupStorage(
                 event == XmlPullParser.START_TAG && parser.name == "Key" -> key = parser.nextText()
                 event == XmlPullParser.START_TAG && parser.name == "Size" -> size = parser.nextText().trim().toLongOrNull() ?: 0L
                 event == XmlPullParser.START_TAG && parser.name == "LastModified" -> modified = parseIso(parser.nextText())
+                event == XmlPullParser.START_TAG && parser.name == "IsTruncated" ->
+                    isTruncated = parser.nextText().trim().equals("true", ignoreCase = true)
+                event == XmlPullParser.START_TAG && parser.name == "NextContinuationToken" ->
+                    nextToken = parser.nextText()
                 event == XmlPullParser.END_TAG && parser.name == "Contents" -> {
                     val fullKey = key
                     if (fullKey != null) {
                         val name = fullKey.removePrefix(listPrefix())
-                        if (name.isNotEmpty()) result += RemoteBackup(name, size, modified)
+                        // 只认单段文件名：前缀下子目录里的对象不是本应用的备份，
+                        // 列出来下载/删除时会因对象名校验失败。
+                        if (name.isNotEmpty() && '/' !in name) {
+                            result += RemoteBackup(name, size, modified)
+                        }
                     }
                 }
             }
             event = parser.next()
         }
-        return result
+        return ListPage(result, isTruncated, nextToken)
     }
 
     private fun parseIso(value: String): Long = runCatching {
@@ -253,6 +288,7 @@ class S3BackupStorage(
     }.getOrDefault(0L)
 
     private companion object {
+        const val MAX_LIST_PAGES = 100
         val BUCKET_REGEX = Regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
         const val SUFFIX = ".tar.gz"
         const val OCTET_STREAM_VALUE = "application/octet-stream"

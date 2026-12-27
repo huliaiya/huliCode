@@ -72,9 +72,12 @@ class FileCredentialRepository @Inject constructor(
     private val metaReadable: Boolean
 
     /**
-     * 解密失败字段的原始密文（host|username → 各字段密文）：写回时原样保留，
+     * 解密失败字段的原始密文（host|username → 各字段密文）：内存保留、写回时原样保留，
      * 否则任一写操作（保存/删除/验证标记/设默认）都会把解不出的私钥/refresh
-     * 覆盖成空串，密钥恢复后也找不回来。
+     * 覆盖成空串，密钥恢复后也找不回来。备份还原用新明文覆盖、随后还原失败
+     * 回滚写回旧快照（明文为空、secretUnreadable=true）时，靠这份内存保留把
+     * 原始密文写回去；覆盖期间密文不落盘（只写新明文的加密值）。
+     * 仅当凭据以 secretUnreadable=false 且字段为空保存（明确清空）时才丢弃。
      */
     private var rawSecretEnc: Map<String, RawSecretEnc> = emptyMap()
 
@@ -110,14 +113,17 @@ class FileCredentialRepository @Inject constructor(
         _credentials.value = merge(parsed ?: emptyList(), meta)
     }
 
-    /** 任一真源文件启动时不可读则拒绝写回。 */
-    private fun writeBlocked(action: String): Boolean {
-        if (readable && metaReadable) return false
+    /**
+     * 任一真源文件启动时不可读则拒绝写回并抛错：静默返回会让调用方
+     * （设置页/备份还原/一键授权）误报保存成功。
+     */
+    private fun checkWritable(action: String) {
+        if (readable && metaReadable) return
         FileLogger.w(
             TAG,
             "凭据文件启动时无法读取（credentials=$readable meta=$metaReadable），已拒绝$action 以免覆盖磁盘内容"
         )
-        return true
+        throw IllegalStateException("凭据文件无法读取，已拒绝$action 以免覆盖磁盘内容")
     }
 
     override fun getAll(): Flow<List<GitCredential>> = _credentials
@@ -151,7 +157,7 @@ class FileCredentialRepository @Inject constructor(
             "invalid credential username"
         }
         require(credential.token.none { it == '\n' || it == '\r' }) { "invalid credential token" }
-        if (writeBlocked("保存")) return@withLock
+        checkWritable("保存")
         val detectedPlatform = GitPlatform.detect(host)?.id
         val platform = credential.platformId.takeIf { it.isNotBlank() && it != GitPlatform.GENERIC.id }
             ?: detectedPlatform
@@ -168,11 +174,29 @@ class FileCredentialRepository @Inject constructor(
             ?: existing.indexOfFirst {
                 it.host == host && it.username == clean.username && it.platformId == platform
             }
-        // 被替换凭据有解不出的密钥且本次没补齐明文时，保留不可读标记与原始密文。
+        // 被替换凭据有解不出的密钥且本次没补齐对应明文时，保留不可读标记与原始密文；
+        // 本次传入本身带不可读标记（如回滚写回旧快照）时同样保留——被替换的
+        // 还原新凭据是可读的，不能因此把旧快照的标记清掉、进而抹掉原始密文。
         val replaced = replaceIndex.takeIf { it >= 0 }?.let { existing[it] }
-        val stillUnreadable = replaced?.secretUnreadable == true &&
-            (clean.token.isBlank() || clean.sshPrivateKey.isBlank() ||
-                clean.oauthRefreshToken.isBlank())
+        val replacedKey = replaced?.let { "${it.host.lowercase()}|${it.username}" }
+        val cleanKey = "$host|${clean.username}"
+        // 改 username/host 覆盖时原始密文跟随迁移到新键，否则按旧键保留等于丢失。
+        if (replacedKey != null && replacedKey != cleanKey) {
+            rawSecretEnc[replacedKey]?.let { raw ->
+                rawSecretEnc = rawSecretEnc + (cleanKey to raw)
+            }
+        }
+        val raw = rawSecretEnc[cleanKey]
+        val missingRawField = if (raw != null) {
+            (raw.tokenEnc.isNotBlank() && clean.token.isBlank()) ||
+                (raw.sshPrivateKeyEnc.isNotBlank() && clean.sshPrivateKey.isBlank()) ||
+                (raw.oauthRefreshTokenEnc.isNotBlank() && clean.oauthRefreshToken.isBlank())
+        } else {
+            clean.token.isBlank() || clean.sshPrivateKey.isBlank() ||
+                clean.oauthRefreshToken.isBlank()
+        }
+        val stillUnreadable = (clean.secretUnreadable && missingRawField) ||
+            (replaced?.secretUnreadable == true && missingRawField)
         val toSave = clean.copy(secretUnreadable = stillUnreadable)
         val updated = if (replaceIndex >= 0) {
             existing.toMutableList().also { it[replaceIndex] = toSave }
@@ -185,7 +209,7 @@ class FileCredentialRepository @Inject constructor(
     }
 
     override suspend fun delete(id: String) = mutex.withLock {
-        if (writeBlocked("删除")) return@withLock
+        checkWritable("删除")
         val updated = _credentials.value.filterNot { it.id == id }
         writeAll(updated)
         _credentials.value = updated
@@ -193,7 +217,7 @@ class FileCredentialRepository @Inject constructor(
     }
 
     override suspend fun markVerified(id: String, ok: Boolean, message: String?) = mutex.withLock {
-        if (writeBlocked("标记验证状态")) return@withLock
+        checkWritable("标记验证状态")
         val updated = _credentials.value.map {
             if (it.id == id) it.copy(
                 lastVerifiedAt = System.currentTimeMillis(),
@@ -207,7 +231,7 @@ class FileCredentialRepository @Inject constructor(
     }
 
     override suspend fun setDefault(id: String) = mutex.withLock {
-        if (writeBlocked("设默认")) return@withLock
+        checkWritable("设默认")
         val target = _credentials.value.firstOrNull { it.id == id } ?: return@withLock
         val sameHostOthers = _credentials.value.filter { it.id != id && it.host == target.host }
         val rebuilt = ArrayList<GitCredential>()
@@ -444,40 +468,40 @@ class FileCredentialRepository @Inject constructor(
 
     private fun writeMeta(list: List<GitCredential>) {
         val array = JsonArray()
-        // 写成功后更新原始密文映射：已补齐明文的字段清掉、已删除凭据的条目清掉。
-        val nextRaw = mutableMapOf<String, RawSecretEnc>()
+        // 原始密文内存保留：不在本次列表里的键也保留（回滚先删还原新增、
+        // 再写回旧快照时仍能恢复）；只在明确清空（不可读标记为假且字段为空）时丢弃。
+        val nextRaw = rawSecretEnc.toMutableMap()
         list.forEach { cred ->
             val key = "${cred.host.lowercase()}|${cred.username}"
             val raw = rawSecretEnc[key]
-            // 明文为空但有解密失败的原始密文时原样写回，绝不抹私钥/refresh。
-            val tokenEnc = if (cred.token.isBlank()) {
-                raw?.tokenEnc.orEmpty()
-            } else {
-                encryptField(cred.token, strict = true)
+            // 明文为空且带不可读标记时原样写回原始密文，绝不抹私钥/refresh；
+            // 明文为空且标记为假是明确清空，写空并丢弃保留的密文。
+            fun encField(plain: String, rawEnc: String?): String = when {
+                plain.isNotBlank() -> encryptField(plain, strict = true)
+                cred.secretUnreadable -> rawEnc.orEmpty()
+                else -> ""
             }
-            val sshPrivateKeyEnc = if (cred.sshPrivateKey.isBlank()) {
-                raw?.sshPrivateKeyEnc.orEmpty()
-            } else {
-                encryptField(cred.sshPrivateKey, strict = true)
-            }
-            val oauthRefreshTokenEnc = if (cred.oauthRefreshToken.isBlank()) {
-                raw?.oauthRefreshTokenEnc.orEmpty()
-            } else {
-                encryptField(cred.oauthRefreshToken, strict = true)
+            val tokenEnc = encField(cred.token, raw?.tokenEnc)
+            val sshPrivateKeyEnc = encField(cred.sshPrivateKey, raw?.sshPrivateKeyEnc)
+            val oauthRefreshTokenEnc = encField(cred.oauthRefreshToken, raw?.oauthRefreshTokenEnc)
+            // 新明文覆盖期间原始密文只留在内存（不落盘），供失败回滚恢复；
+            // 明确清空的字段则连内存保留一并丢弃。
+            fun keptField(plain: String, rawEnc: String?): String = when {
+                plain.isNotBlank() -> rawEnc.orEmpty()
+                cred.secretUnreadable -> rawEnc.orEmpty()
+                else -> ""
             }
             val kept = RawSecretEnc(
-                tokenEnc = if (cred.token.isBlank()) tokenEnc else "",
-                sshPrivateKeyEnc = if (cred.sshPrivateKey.isBlank()) sshPrivateKeyEnc else "",
-                oauthRefreshTokenEnc = if (cred.oauthRefreshToken.isBlank()) {
-                    oauthRefreshTokenEnc
-                } else {
-                    ""
-                }
+                tokenEnc = keptField(cred.token, raw?.tokenEnc),
+                sshPrivateKeyEnc = keptField(cred.sshPrivateKey, raw?.sshPrivateKeyEnc),
+                oauthRefreshTokenEnc = keptField(cred.oauthRefreshToken, raw?.oauthRefreshTokenEnc)
             )
             if (kept.tokenEnc.isNotBlank() || kept.sshPrivateKeyEnc.isNotBlank() ||
                 kept.oauthRefreshTokenEnc.isNotBlank()
             ) {
                 nextRaw[key] = kept
+            } else {
+                nextRaw.remove(key)
             }
             val obj = JsonObject()
             obj.addProperty("id", cred.id)

@@ -149,4 +149,30 @@ class CredentialEnvFileManagerTest {
         CredentialEnvFileManager(dir, nowMs = { now }).refresh(listOf(cred()))
         assertFalse(File(dir, "credential-env.sh").exists())
     }
+
+    @Test
+    fun newInject_doesNotReviveOrExtendOtherInject() {
+        val dir = tmp.newFolder()
+        var now = 1_000_000L
+        val first = cred()
+        val second = GenericCredential(id = "id2", name = "api", secret = "api-key")
+        val all = listOf(first, second)
+        val manager = CredentialEnvFileManager(dir, nowMs = { now })
+        manager.inject(first, all)
+        // 第一条即将过期时注入第二条：第一条仍按自己的时刻过期。
+        now += CredentialEnvFileManager.INJECT_TTL_MS - 1_000
+        manager.inject(second, all)
+        assertTrue(envText(dir).contains("old-secret"))
+        now += 2_000
+        manager.refresh(all)
+        val text = envText(dir)
+        assertFalse(text.contains("old-secret"))
+        assertTrue(text.contains("api-key"))
+        // 第一条已过期后再注入第三条，也不能把它复活。
+        val third = GenericCredential(id = "id3", name = "third", secret = "third-secret")
+        manager.inject(third, all + third)
+        val after = envText(dir)
+        assertFalse(after.contains("old-secret"))
+        assertTrue(after.contains("third-secret"))
+    }
 }

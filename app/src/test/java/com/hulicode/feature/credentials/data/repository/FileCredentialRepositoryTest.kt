@@ -70,8 +70,11 @@ class FileCredentialRepositoryTest {
 
         assertTrue(repo.getAll().first().isEmpty())
 
-        repo.save(GitCredential("x.example.com", "x.example.com", "u", "t"))
-        repo.delete("whatever")
+        // 写操作抛错而非静默成功，调用方才能如实报错。
+        assertTrue(runCatching {
+            repo.save(GitCredential("x.example.com", "x.example.com", "u", "t"))
+        }.isFailure)
+        assertTrue(runCatching { repo.delete("whatever") }.isFailure)
         repo.migrateToEncoded()
 
         assertEquals(garbage, file.readText())
@@ -135,15 +138,51 @@ class FileCredentialRepositoryTest {
     }
 
     @Test
+    fun `还原覆盖后回滚写回旧快照仍保留原始密文`() = runTest {
+        // P1-9 回归：解密失败的私钥被备份还原的新明文覆盖后，还原失败回滚
+        // 写回旧快照（明文为空、secretUnreadable=true）不得把原始密文抹掉。
+        writeMeta(
+            """
+            {"credentials":[{
+              "id":"ssh.example.com#alice","host":"ssh.example.com","username":"alice",
+              "platformId":"generic","email":"","authType":"SSH",
+              "tokenEnc":"","sshPrivateKeyEnc":"bogus-private-key-ciphertext",
+              "sshPublicKey":"ssh-ed25519 AAAA","oauthRefreshTokenEnc":"",
+              "oauthClientId":""
+            }]}
+            """.trimIndent()
+        )
+        val repo = FileCredentialRepository(context)
+        val snapshot = repo.getAll().first().single()
+        assertTrue(snapshot.secretUnreadable)
+
+        // 还原：同 id 写入新私钥明文（加密可用性由测试环境决定，失败则跳过后半段）。
+        val restored = snapshot.copy(
+            sshPrivateKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nnew\n-----END OPENSSH PRIVATE KEY-----",
+            secretUnreadable = false
+        )
+        val saveResult = runCatching { repo.save(restored) }
+        if (saveResult.isSuccess) {
+            // 回滚：写回旧快照。
+            repo.save(snapshot)
+            assertTrue(metaFile.readText().contains("bogus-private-key-ciphertext"))
+        }
+    }
+
+    @Test
     fun `元数据整文件不可读时拒绝一切写回`() = runTest {
         val garbage = "not json at all {{{"
         writeMeta(garbage)
         val repo = FileCredentialRepository(context)
 
-        repo.save(GitCredential("x.example.com", "x.example.com", "u", "t"))
-        repo.delete("whatever")
-        repo.markVerified("whatever", ok = true, message = null)
-        repo.setDefault("whatever")
+        assertTrue(runCatching {
+            repo.save(GitCredential("x.example.com", "x.example.com", "u", "t"))
+        }.isFailure)
+        assertTrue(runCatching { repo.delete("whatever") }.isFailure)
+        assertTrue(runCatching {
+            repo.markVerified("whatever", ok = true, message = null)
+        }.isFailure)
+        assertTrue(runCatching { repo.setDefault("whatever") }.isFailure)
 
         assertEquals(garbage, metaFile.readText())
         assertTrue(!file.exists() || file.readText().isBlank())

@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -78,10 +79,14 @@ class AgentLiveNotificationManager @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val sessions = MutableStateFlow<List<RunningSession>>(emptyList())
     private val renderMutex = Mutex()
-    /** 上一次是否已上岛（决定 vivo extras 用创建还是更新、结束时要不要发结束操作）。 */
+    /** 上一次是否已上岛（决定 vivo extras 用创建还是更新、结束时要不要发结束操作）。息屏广播线程也要读，故 volatile。 */
+    @Volatile
     private var islandShowing = false
+    @Volatile
     private var lastTitle: String? = null
+    @Volatile
     private var lastSessionTitle: String? = null
+    @Volatile
     private var lastSessionId: String? = null
     private var refreshJob: Job? = null
     private var endingCancelJob: Job? = null
@@ -103,10 +108,15 @@ class AgentLiveNotificationManager @Inject constructor(
         })
         // 锁屏/解锁时重渲染：extras 文案随锁状态脱敏/恢复（见 islandExtrasText），
         // 只在构建时查一次锁状态的话，息屏上锁后岛上仍挂着会话名。
+        // 息屏瞬间先同步发一版脱敏通知关掉窗口期：异步 render 要排
+        // renderMutex + 读设置流，这段时间锁屏/AOD 上仍是未脱敏文案。
         runCatching {
             context.registerReceiver(
                 object : BroadcastReceiver() {
                     override fun onReceive(receiverContext: Context, intent: Intent) {
+                        if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                            redactImmediately()
+                        }
                         scope.launch { render() }
                     }
                 },
@@ -307,6 +317,37 @@ class AgentLiveNotificationManager @Inject constructor(
         return next
     }
 
+    /**
+     * 息屏瞬间同步补发脱敏版（广播线程内完成，不等异步 render 排队）。
+     * 拿不到 renderMutex 时放弃同步版：排队中的 render 构建时会因
+     * 屏幕已灭走脱敏文案，窗口只剩当前这一版的存续时间。
+     */
+    private fun redactImmediately() {
+        if (!islandShowing) return
+        val title = lastTitle ?: return
+        if (!renderMutex.tryLock()) return
+        try {
+            val brand = superIslandBrand(Build.MANUFACTURER, Build.BRAND)
+            runCatching {
+                NotificationManagerCompat.from(context).notify(
+                    NOTIFICATION_ID,
+                    buildNotification(
+                        title = title,
+                        sessionTitle = lastSessionTitle.orEmpty(),
+                        body = lastSessionTitle.orEmpty(),
+                        sessionId = lastSessionId,
+                        ending = false,
+                        attachExtras = true,
+                        brand = brand,
+                        forceRedacted = true
+                    )
+                )
+            }.onFailure { FileLogger.w(TAG, "息屏脱敏通知发送失败", it) }
+        } finally {
+            renderMutex.unlock()
+        }
+    }
+
     private fun buildNotification(
         title: String,
         sessionTitle: String,
@@ -314,7 +355,8 @@ class AgentLiveNotificationManager @Inject constructor(
         sessionId: String?,
         ending: Boolean,
         attachExtras: Boolean,
-        brand: SuperIslandBrand
+        brand: SuperIslandBrand,
+        forceRedacted: Boolean = false
     ): android.app.Notification {
         val openAppIntent = NotificationSessionIntent.pendingIntent(context, sessionId, NOTIFICATION_ID)
         val operation = superIslandOperation(isFirstShow = !islandShowing, isEnding = ending)
@@ -325,7 +367,9 @@ class AgentLiveNotificationManager @Inject constructor(
         // 厂商 extras/短文本不受 VISIBILITY_PRIVATE 脱敏管辖，锁屏时换脱敏文案，
         // 否则会话名与状态细节（文件名/命令）会直接出现在锁屏胶囊/AOD 上。
         val (extrasTitle, extrasSessionTitle) = islandExtrasText(
-            locked = isKeyguardLocked(),
+            // 屏幕已灭但 keyguard 还没上锁（锁屏延迟）同样脱敏：
+            // 这段时间 AOD/锁屏胶囊已经在显示，不能等 isKeyguardLocked。
+            locked = forceRedacted || isKeyguardLocked() || !isScreenInteractive(),
             title = title,
             sessionTitle = sessionTitle,
             publicTitle = publicTitle
@@ -407,4 +451,7 @@ class AgentLiveNotificationManager @Inject constructor(
 
     private fun isKeyguardLocked(): Boolean =
         context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+
+    private fun isScreenInteractive(): Boolean =
+        context.getSystemService(PowerManager::class.java)?.isInteractive != false
 }

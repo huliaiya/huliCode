@@ -182,6 +182,7 @@ class BackupRoundTripTest {
         coEvery { remoteConnectionDao.getAllConnectionsOnce() } returns emptyList()
         coEvery { remoteConnectionDao.getAllMountsOnce() } returns emptyList()
         coEvery { mcpConfigRepository.getGlobalServers() } returns emptyList()
+        coEvery { mcpConfigRepository.setGlobalServers(any()) } returns true
         coEvery { permissionRulesRepository.getGlobalRulesOnce() } returns emptyList()
         coEvery { customModelMetadataStore.all() } returns emptyMap()
 

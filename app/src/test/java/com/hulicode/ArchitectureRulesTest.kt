@@ -30,7 +30,7 @@ class ArchitectureRulesTest {
     // 棘轮：只拦新增，存量随修复逐步下调
     private val PRESENTATION_TO_DATA_BASELINE = mapOf(
         "agent" to 1,
-        "credentials" to 3,
+        "credentials" to 0,
         "editor" to 0,
         "git" to 1,
         "plugin" to 2,
@@ -54,7 +54,7 @@ class ArchitectureRulesTest {
     // 棘轮：只拦新增，存量随修复逐步下调
     private val FEATURE_TO_OTHER_PRESENTATION_BASELINE = mapOf(
         "agent" to 15,
-        "credentials" to 2,
+        "credentials" to 0,
         "settings" to 14,
     )
 

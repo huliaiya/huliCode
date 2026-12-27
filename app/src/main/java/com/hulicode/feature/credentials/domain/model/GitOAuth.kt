@@ -131,6 +131,57 @@ object GitOAuth {
         return host.trim().lowercase() == expected
     }
 
+    private val HOST_REGEX = Regex(
+        "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+    )
+
+    /**
+     * refresh token 的发送端点；null 表示不允许刷新。
+     *
+     * 官方 host 走官方端点。自建 GitLab 实例（host 非 gitlab.com）走该 host
+     * 自己的 `/oauth/token`，但必须同时满足：凭据的 client_id 是用户在本机
+     * OAuth 应用配置里填的自有应用（[locallyConfiguredClientId]，不随备份迁移），
+     * 且不是内置默认 client_id。否则恶意备份把官方 refresh token 配上第三方
+     * host 时，刷新会把 token 发到第三方；有本机配置作信任锚才能区分
+     * 「用户自己的自建实例」与「备份塞入的第三方 host」。
+     */
+    fun refreshEndpoint(
+        platformId: String,
+        host: String,
+        port: Int?,
+        clientId: String,
+        locallyConfiguredClientId: String
+    ): String? {
+        val normalizedHost = host.trim().lowercase()
+        if (port != null && port !in 1..65535) return null
+        return when (platformId) {
+            "github" -> if (normalizedHost == "github.com" && (port == null || port == 443)) {
+                "https://github.com/login/oauth/access_token"
+            } else {
+                null
+            }
+            "gitee" -> if (normalizedHost == GITEE_HOST && (port == null || port == 443)) {
+                "https://$GITEE_HOST/oauth/token"
+            } else {
+                null
+            }
+            "gitlab" -> when {
+                normalizedHost == GITLAB_HOST && (port == null || port == 443) ->
+                    "https://$GITLAB_HOST/oauth/token"
+                !HOST_REGEX.matches(normalizedHost) -> null
+                clientId.isBlank() || clientId == DEFAULT_GITLAB_CLIENT_ID -> null
+                locallyConfiguredClientId.isBlank() ||
+                    locallyConfiguredClientId == DEFAULT_GITLAB_CLIENT_ID ||
+                    clientId != locallyConfiguredClientId -> null
+                else -> {
+                    val portPart = if (port == null || port == 443) "" else ":$port"
+                    "https://$normalizedHost$portPart/oauth/token"
+                }
+            }
+            else -> null
+        }
+    }
+
     /** state 常量时间比较，防时序侧信道（回环回调校验用）。 */
     fun stateMatches(expected: String, actual: String?): Boolean =
         actual != null && MessageDigest.isEqual(

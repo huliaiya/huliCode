@@ -102,10 +102,19 @@ data class AgentContext(
      * 与用户可见的 [mode] 解耦——goal 不改变会话显示的模式，只改变授权强度。
      */
     val permissionMode: AgentMode
-        get() = turn?.permissionMode ?: if (goalStatus == GoalStatus.ACTIVE) AgentMode.AUTO else mode
+        get() = turn?.permissionMode ?: when {
+            // PLAN 是用户显式只读门：goal 激活不得把 PLAN 会话升为 AUTO。
+            mode == AgentMode.PLAN -> AgentMode.PLAN
+            goalStatus == GoalStatus.ACTIVE -> AgentMode.AUTO
+            else -> mode
+        }
 
     fun withMode(mode: AgentMode, modeBeforePlan: AgentMode? = this.modeBeforePlan): AgentContext {
-        val nextPermissionMode = if (goalStatus == GoalStatus.ACTIVE) AgentMode.AUTO else mode
+        val nextPermissionMode = when {
+            mode == AgentMode.PLAN -> AgentMode.PLAN
+            goalStatus == GoalStatus.ACTIVE -> AgentMode.AUTO
+            else -> mode
+        }
         return copy(
             mode = mode,
             modeBeforePlan = modeBeforePlan,

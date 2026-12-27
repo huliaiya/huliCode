@@ -179,7 +179,11 @@ class PluginChatService @Inject constructor(
         val session = requireSession(sessionId, workspace)
         // AUTO 会话免确认执行全部工具：插件不得往 AUTO 会话发消息借其权限
         // （创建 AUTO 会话已被拒，存量 AUTO 会话同样不可由插件驱动）。
-        if (session.mode == AgentMode.AUTO) {
+        // goal 激活的会话授权强度同样是 AUTO（permissionMode），一并拦截，
+        // 否则插件往 goal 会话发消息即可借 AUTO 自批高危操作。
+        if (session.mode == AgentMode.AUTO ||
+            session.goalStatus == com.hulicode.feature.agent.domain.model.GoalStatus.ACTIVE
+        ) {
             throw PluginHostException("MODE_UNSUPPORTED", "auto mode sessions cannot be driven by plugins")
         }
         val text = PluginHostPaths.requireString(params, "text")
@@ -333,13 +337,19 @@ class PluginChatService @Inject constructor(
             ?.takeIf { it.id == requestId }
             ?: throw PluginHostException("APPROVAL_NOT_FOUND", "tool approval not found: $requestId")
         val rawChoice = PluginHostPaths.requireString(params, "choice").trim().lowercase()
-        // 敏感工具与 AUTO 会话的高危确认只能由用户本人在 App 内批准：
-        // 插件回传审批等于自批（它刚往会话发了消息，又自己放行工具）。
+        // 强制逐次确认只能由用户本人在 App 内批准：插件回传审批等于自批
+        // （它刚往会话发了消息，又自己放行工具）。rememberablePatterns 为空即
+        // 引擎的强制确认信号（敏感读、灾难 rm 提权、task del、browser 高危动作、
+        // PhoneControl/Shizuku/Root、敏感工具、AUTO 高危、不可静态判定命令等）。
+        // AUTO/goal-AUTO 会话的全部审批、以及「始终允许」的持久授权同样不可由插件回传。
         if (rawChoice != "reject" && rawChoice != "deny" &&
-            (session.mode == AgentMode.AUTO ||
+            (rawChoice == "always" ||
+                session.mode == AgentMode.AUTO ||
+                session.goalStatus == com.hulicode.feature.agent.domain.model.GoalStatus.ACTIVE ||
+                pending.rememberablePatterns.isEmpty() ||
                 com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
                     .isImmutable(pending.toolName) ||
-                pending.toolName in setOf("ImBridgeSend", "remoteConnection", "browser"))
+                pending.toolName in setOf("ImBridgeSend", "remoteConnection", "browser", "task"))
         ) {
             throw PluginHostException(
                 "APPROVAL_FORBIDDEN",
@@ -348,12 +358,6 @@ class PluginChatService @Inject constructor(
         }
         val choice = when (rawChoice) {
             "once", "allow" -> PermissionChoice.ONCE
-            "always" -> {
-                if (pending.rememberablePatterns.isEmpty()) {
-                    throw PluginHostException("NOT_REMEMBERABLE", "this approval cannot be remembered")
-                }
-                PermissionChoice.ALWAYS
-            }
             "reject", "deny" -> PermissionChoice.REJECT
             else -> throw paramInvalid("unknown approval choice")
         }
@@ -396,8 +400,13 @@ class PluginChatService @Inject constructor(
         val requestId = PluginHostPaths.requireString(params, "requestId").trim()
         planApprovalManager.pendingForSession(session.id)?.takeIf { it.id == requestId }
             ?: throw PluginHostException("APPROVAL_NOT_FOUND", "plan approval not found: $requestId")
+        // 批准计划会退出 PLAN 进入执行模式（可能恢复 AUTO）：只能由用户在 App 内
+        // 确认，插件只可回传 refine/reject，避免自批计划绕过 PLAN 门。
         val choice = when (PluginHostPaths.requireString(params, "choice").trim().lowercase()) {
-            "approve" -> PlanApprovalChoice.APPROVE
+            "approve" -> throw PluginHostException(
+                "APPROVAL_FORBIDDEN",
+                "plan approval must be confirmed by the user in the app"
+            )
             "refine", "reject" -> PlanApprovalChoice.REFINE
             else -> throw paramInvalid("unknown plan approval choice")
         }
@@ -406,12 +415,14 @@ class PluginChatService @Inject constructor(
     }
 
     private fun toolApprovalJson(pending: PendingToolPermission): JsonObject = buildJsonObject {
+        // summary/details/argsPreview 可能内嵌命令原文与凭据：脱敏后再给插件。
+        val redact = com.hulicode.feature.agent.domain.permission.SensitiveToolArguments::redactInlineSecrets
         put("id", pending.id)
         put("toolName", pending.toolName)
-        put("title", pending.title)
-        put("summary", pending.summary)
-        put("details", capText(pending.details, MAX_APPROVAL_DETAIL_CHARS))
-        put("argsPreview", capText(pending.argsPreview, MAX_APPROVAL_DETAIL_CHARS))
+        put("title", redact(pending.title))
+        put("summary", redact(pending.summary))
+        put("details", capText(redact(pending.details), MAX_APPROVAL_DETAIL_CHARS))
+        put("argsPreview", capText(redact(pending.argsPreview), MAX_APPROVAL_DETAIL_CHARS))
         put("sessionId", pending.sessionId)
         put("rememberablePatterns", JsonArray(pending.rememberablePatterns.map { JsonPrimitive(it) }))
         pending.rememberDisabledReason?.let { put("rememberDisabledReason", it) }

@@ -25,6 +25,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 
 /**
  * 群聊数据仓库：智能体/群聊/设置落在 state.json，消息按群拆到
@@ -48,6 +51,11 @@ class GroupChatRepository @Inject constructor(
         /** 每群保留消息上限：无上限会让 JSONL 与内存快照无界增长。 */
         const val MAX_MESSAGES_PER_GROUP = 1_000
         const val MAX_MESSAGE_CHARS = 64 * 1024
+        /** state.json 读取上限：超限视为损坏且不覆盖原文件，防无界读爆内存。 */
+        const val MAX_STATE_BYTES = 64L * 1024 * 1024
+        /** 单群 JSONL 只读尾部这么多字节（保留上限 1000 条，足够覆盖）。 */
+        const val MAX_MESSAGE_FILE_TAIL_BYTES = 32L * 1024 * 1024
+        const val MAX_MESSAGE_LINE_CHARS = 1024 * 1024
     }
 
     private val json = Json {
@@ -59,6 +67,14 @@ class GroupChatRepository @Inject constructor(
     /** 磁盘数据解析失败时为 true：首次写入前先把原文件备份，绝不直接覆盖丢历史。 */
     @Volatile
     private var loadCorrupted = false
+
+    /**
+     * state.json 损坏且逐条抢救也救不回任何群/智能体时为 true：
+     * 内存里是默认快照，任何落盘都会把原群覆盖成孤儿（P1-13），
+     * 故彻底禁止写入、原文件原样保留待人工恢复。
+     */
+    @Volatile
+    private var loadUnrecoverable = false
     private val mutex = Mutex()
     private val file = File(File(context.filesDir, DIR_NAME), FILE_NAME)
     private val messagesDir = File(File(context.filesDir, DIR_NAME), MESSAGES_DIR_NAME)
@@ -72,15 +88,8 @@ class GroupChatRepository @Inject constructor(
     /** 已删除群墓碑：删群后迟到的 saveGroup/公告/文件写入不得把群复活。 */
     private val deletedGroupIds = mutableSetOf<String>()
 
-    private fun messageFile(groupId: String): File {
-        // 清洗+截断会让不同 groupId 撞同一文件（a/b 与 a_b、超长 id 前缀相同），
-        // 追加 id 摘要后缀保证一群一文件。
-        val safe = groupId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64)
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(groupId.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }.take(12)
-        return File(messagesDir, "$safe-$digest.jsonl")
-    }
+    private fun messageFile(groupId: String): File =
+        File(messagesDir, "${safeGroupDirName(groupId)}.jsonl")
 
     private val _snapshot = MutableStateFlow(GroupChatSnapshot())
     val snapshot: StateFlow<GroupChatSnapshot> = _snapshot.asStateFlow()
@@ -240,15 +249,39 @@ class GroupChatRepository @Inject constructor(
         _snapshot.value = next
         persistLocked(next)
         runCatching {
-            val root = groupFilesDir(groupId).canonicalFile
-            val file = File(target.path).canonicalFile
-            if (file.path.startsWith(root.path + File.separator)) file.delete()
+            // 只删本群目录（新清洗名 + 旧原始名）内的文件：state 里的
+            // path 可被篡改/恢复包污染，指向目录外一律不删。
+            val roots = listOfNotNull(groupFilesDir(groupId), legacyGroupFilesDir(groupId))
+            if (roots.any { isPathUnderRoot(target.path, it) }) {
+                File(target.path).canonicalFile.delete()
+            }
         }
         updated
     }
 
+    fun groupFilesRoot(): File =
+        File(File(context.filesDir, "hulicode"), FILES_DIR_NAME)
+
+    /**
+     * 群文件目录：安全单段 id（UUID 等）保持原始目录名，已存文件的
+     * 绝对路径/containerPath 不失效；含穿越字符的 id 清洗+摘要，
+     * 原始 id 直接拼路径时 `../../x` 能穿越到任意目录，删群
+     * deleteRecursively 更会递归删掉目录外文件。
+     */
     fun groupFilesDir(groupId: String): File =
-        File(File(File(context.filesDir, "hulicode"), FILES_DIR_NAME), groupId)
+        File(groupFilesRoot(), groupFilesDirName(groupId))
+
+    /** 旧版原始名目录；groupId 不是单段安全名（穿越嫌疑）时返回 null，绝不碰。 */
+    private fun legacyGroupFilesDir(groupId: String): File? {
+        if (groupId.isBlank() || groupId == "." || groupId == ".." ||
+            groupId.contains('/') || groupId.contains('\\')
+        ) {
+            return null
+        }
+        val root = groupFilesRoot().canonicalFile
+        val legacy = File(root, groupId).canonicalFile
+        return legacy.takeIf { it.parentFile == root }
+    }
 
     suspend fun deleteGroup(id: String) = ensureLoadedAndLock {
         val current = _snapshot.value
@@ -273,6 +306,8 @@ class GroupChatRepository @Inject constructor(
             dirtyMessageGroups.remove(id)
         }
         runCatching { groupFilesDir(id).deleteRecursively() }
+        // 旧原始名目录迁移失败时可能还留着，一并清（穿越嫌疑的 id 返回 null 不碰）。
+        runCatching { legacyGroupFilesDir(id)?.deleteRecursively() }
     }
 
     suspend fun saveSettings(settings: GroupChatSettings): GroupChatSettings = ensureLoadedAndLock {
@@ -307,6 +342,10 @@ class GroupChatRepository @Inject constructor(
     }
 
     suspend fun appendMessage(message: GroupChatMessage) = ensureLoadedAndLock {
+        if (loadUnrecoverable) {
+            FileLogger.e(TAG, "群聊数据损坏且不可恢复，拒绝写入消息以免覆盖原数据")
+            return@ensureLoadedAndLock
+        }
         val current = _snapshot.value
         if (current.groups.none { it.id == message.groupId }) return@ensureLoadedAndLock
         val capped = message.copy(
@@ -335,6 +374,7 @@ class GroupChatRepository @Inject constructor(
 
     /** 更新一条已存在消息的内容（用于进群自我介绍的模型生成结果回填）。不存在则忽略。 */
     suspend fun updateMessageContent(messageId: String, content: String) = ensureLoadedAndLock {
+        if (loadUnrecoverable) return@ensureLoadedAndLock
         val current = _snapshot.value
         var foundGroup: String? = null
         val messages = current.messages.mapValues { (groupId, list) ->
@@ -374,19 +414,48 @@ class GroupChatRepository @Inject constructor(
             )
         }
         var corrupted = false
-        // 解析失败时保留磁盘原文件：回退的内置快照一旦被 persistLocked 覆盖写回，
-        // 用户的群、成员与历史消息会全部丢失。改为回退显示但绝不落盘，等下次成功读取自愈。
-        val parsed = runCatching {
-            json.decodeFromString(GroupChatSnapshot.serializer(), file.readText())
-        }.getOrElse {
-            FileLogger.e(TAG, "读取群聊数据失败，本次使用内置初始数据且不覆盖磁盘文件", it)
+        // 解析失败绝不能回退默认快照后任由首次写入覆盖原文件：原群会
+        // 变成孤儿、消息文件再也挂不回去（P1-13）。先逐条抢救（坏的
+        // 一条不拖垮整包），抢救出的群继续走下方合并并恢复孤儿消息群；
+        // 彻底救不回才回退默认快照显示，并置 loadUnrecoverable 禁止
+        // 一切落盘，原文件原样保留。读取有上限，超限同样按不可恢复处理。
+        val text = readTextBounded(file, MAX_STATE_BYTES)
+        val parsed = if (text == null) {
+            corrupted = true
+            loadCorrupted = true
+            loadUnrecoverable = true
+            FileLogger.e(TAG, "群聊数据文件过大或读取失败，禁止写入以免覆盖原数据")
             GroupChatSnapshot(
                 agents = builtins,
                 groups = listOf(GroupChatBuiltins.defaultGroup(context)),
                 messages = emptyMap()
-            ).also { corrupted = true; loadCorrupted = true }
+            )
+        } else {
+            runCatching {
+                json.decodeFromString(GroupChatSnapshot.serializer(), text)
+            }.getOrElse { error ->
+                corrupted = true
+                loadCorrupted = true
+                val salvaged = salvageGroupChatSnapshot(json, text)
+                if (salvaged != null) {
+                    FileLogger.e(
+                        TAG,
+                        "群聊数据解析失败，已逐条抢救 agents=${salvaged.agents.size} groups=${salvaged.groups.size}",
+                        error
+                    )
+                    salvaged
+                } else {
+                    loadUnrecoverable = true
+                    FileLogger.e(TAG, "群聊数据解析失败且无法抢救，禁止写入以免覆盖原数据", error)
+                    GroupChatSnapshot(
+                        agents = builtins,
+                        groups = listOf(GroupChatBuiltins.defaultGroup(context)),
+                        messages = emptyMap()
+                    )
+                }
+            }
         }
-        if (corrupted) return@withContext parsed
+        if (loadUnrecoverable) return@withContext parsed
         // 新版本新增的内置智能体补进已有数据；用户对已有内置智能体的改名/改设定保持不变。
         val existingIds = parsed.agents.mapTo(HashSet()) { it.id }
         val missingBuiltins = builtins.filterNot { it.id in existingIds }
@@ -400,7 +469,7 @@ class GroupChatRepository @Inject constructor(
             }
             if (legacy) agent.copy(avatar = "") else agent
         }
-        val normalizedGroups = parsed.groups.map { group ->
+        var normalizedGroups = parsed.groups.map { group ->
             if (group.avatar == "👥") group.copy(avatar = "") else group
         }
         // 内嵌消息与 JSONL 按 id 合并（JSONL 后写胜出）：此前 JSONL 文件
@@ -422,6 +491,43 @@ class GroupChatRepository @Inject constructor(
             ) {
                 mergedMessages[groupId] = list
                 legacyMessagesPending = true
+            }
+        }
+        if (corrupted) {
+            // 抢救路径下 groups 可能缺了几条：扫描消息文件，把挂不回
+            // 任何群的历史消息恢复成占位群，而不是让它们成孤儿被下一次
+            // 写入彻底埋掉。正常路径不扫（删群残留文件不应复活已删群）。
+            val knownIds = normalizedGroups.mapTo(HashSet()) { it.id }
+            val knownFileNames = knownIds.mapTo(HashSet()) { messageFile(it).name }
+            messagesDir.listFiles { f -> f.isFile && f.name.endsWith(".jsonl") }
+                ?.filter { it.name !in knownFileNames }
+                ?.forEach { f ->
+                    parseMessageLines(f).groupBy { it.groupId }.forEach { (groupId, list) ->
+                        if (groupId.isNotBlank() && groupId !in knownIds &&
+                            mergedMessages[groupId] == null
+                        ) {
+                            mergedMessages[groupId] =
+                                dedupeMessagesById(list).takeLast(MAX_MESSAGES_PER_GROUP)
+                        }
+                    }
+                }
+            val memberIds = normalizedAgents.map { it.id }
+            val recovered = mergedMessages.keys
+                .filter { it !in knownIds }
+                .map { groupId ->
+                    val list = mergedMessages[groupId].orEmpty()
+                    GroupChat(
+                        id = groupId,
+                        name = context.getString(R.string.group_chat_recovered_group_name),
+                        commanderId = memberIds.firstOrNull().orEmpty(),
+                        memberIds = memberIds,
+                        createdAt = list.minOfOrNull { it.timestamp } ?: 0L,
+                        updatedAt = list.maxOfOrNull { it.timestamp } ?: 0L
+                    )
+                }
+            if (recovered.isNotEmpty()) {
+                FileLogger.w(TAG, "群聊数据恢复：为孤儿消息重建 ${recovered.size} 个占位群")
+                normalizedGroups = normalizedGroups + recovered
             }
         }
         // 旧版本本地用户消息发送者叫「你」，统一成新文案「我」；旧默认智能体消息头像同步迁移。
@@ -469,34 +575,102 @@ class GroupChatRepository @Inject constructor(
     private fun readMessageFile(groupId: String): List<GroupChatMessage>? {
         val f = messageFile(groupId)
         if (!f.isFile) {
-            // 旧版文件名（无摘要后缀）迁移：改名到新名再读，避免升级丢历史；
+            // 旧版文件名迁移：无摘要后缀版、以及清洗未 trim 点的上一版
+            // （.hidden 之类 id）。改名到新名再读，避免升级丢历史；
             // 改名失败则直接读旧文件（下次整群重写会落到新名）。
-            val legacy = File(
-                messagesDir,
-                groupId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) + ".jsonl"
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(groupId.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }.take(12)
+            val cleaned = groupId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val legacyNames = listOf(
+                cleaned.take(80) + ".jsonl",
+                cleaned.take(64) + "-" + digest + ".jsonl"
             )
-            if (legacy.isFile && legacy.path != f.path) {
+            val legacy = legacyNames
+                .map { File(messagesDir, it) }
+                .firstOrNull { it.isFile && it.path != f.path }
+            if (legacy != null) {
                 runCatching {
                     messagesDir.mkdirs()
                     if (!legacy.renameTo(f)) legacy.copyTo(f, overwrite = false)
                 }
             }
+            if (!f.isFile && legacy != null) {
+                val parsedLines = parseMessageLines(legacy) { lineCount ->
+                    messageFileLines[groupId] = lineCount
+                }
+                return dedupeMessagesById(parsedLines).takeLast(MAX_MESSAGES_PER_GROUP)
+            }
         }
-        val target = if (f.isFile) f else File(
-            messagesDir,
-            groupId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) + ".jsonl"
-        )
-        if (!target.isFile) return null
-        val f2 = target
-        val lines = runCatching { f2.readLines() }.getOrNull() ?: return null
-        messageFileLines[groupId] = lines.count { it.isNotBlank() }
-        val parsedLines = lines.mapNotNull { line ->
-            if (line.isBlank()) null
-            else runCatching {
-                json.decodeFromString(GroupChatMessage.serializer(), line)
-            }.getOrNull()
+        if (!f.isFile) return null
+        val target = f
+        val parsedLines = parseMessageLines(target) { lineCount ->
+            messageFileLines[groupId] = lineCount
         }
         return dedupeMessagesById(parsedLines).takeLast(MAX_MESSAGES_PER_GROUP)
+    }
+
+    /**
+     * 解析 JSONL 消息文件（有界）：只读尾部 [MAX_MESSAGE_FILE_TAIL_BYTES]，
+     * 超长单行跳过，坏行跳过。文件被写爆/篡改成几百 MB 时不会无界读爆内存；
+     * 保留上限只有 1000 条，尾部窗口足够。截断时行数按上限计，触发压缩重写。
+     */
+    private fun parseMessageLines(
+        target: File,
+        onLineCount: (Int) -> Unit = {}
+    ): List<GroupChatMessage> {
+        val length = runCatching { target.length() }.getOrDefault(0L)
+        val truncated = length > MAX_MESSAGE_FILE_TAIL_BYTES
+        val text = runCatching {
+            java.io.FileInputStream(target).use { input ->
+                if (truncated) {
+                    var remaining = length - MAX_MESSAGE_FILE_TAIL_BYTES
+                    while (remaining > 0) {
+                        val skipped = input.skip(remaining)
+                        if (skipped <= 0) break
+                        remaining -= skipped
+                    }
+                }
+                readBytesBounded(input, MAX_MESSAGE_FILE_TAIL_BYTES)
+                    ?.toString(Charsets.UTF_8)
+            }
+        }.getOrNull() ?: return emptyList()
+        val lines = text.split('\n')
+        // 截断读到的第一行大概率是半行，丢弃。
+        val usable = if (truncated && lines.isNotEmpty()) lines.drop(1) else lines
+        onLineCount(
+            if (truncated) MAX_MESSAGES_PER_GROUP * MESSAGE_FILE_COMPACT_FACTOR + 1
+            else usable.count { it.isNotBlank() }
+        )
+        return usable.mapNotNull { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.length > MAX_MESSAGE_LINE_CHARS) null
+            else runCatching {
+                json.decodeFromString(GroupChatMessage.serializer(), trimmed)
+            }.getOrNull()
+        }
+    }
+
+    /** 有界读文本：超限/失败返回 null，绝不无界 readText。 */
+    private fun readTextBounded(target: File, maxBytes: Long): String? =
+        runCatching {
+            java.io.FileInputStream(target).use { input ->
+                readBytesBounded(input, maxBytes)?.toString(Charsets.UTF_8)
+            }
+        }.getOrNull()
+
+    private fun readBytesBounded(input: java.io.InputStream, maxBytes: Long): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
     }
 
     /** 原子写文本：临时文件 fsync 后 rename，失败保留原文件不半写覆盖。 */
@@ -568,12 +742,25 @@ class GroupChatRepository @Inject constructor(
         snapshot: GroupChatSnapshot,
         preserveEmbeddedMessages: Boolean = false
     ): Boolean {
+        if (loadUnrecoverable) {
+            // 默认快照落盘会把原群覆盖成孤儿（P1-13）：宁可本次修改不
+            // 落盘、重启回退，也不动原文件。
+            stateDirty = true
+            FileLogger.e(TAG, "群聊数据损坏且不可恢复，拒绝落盘以免覆盖原数据")
+            return false
+        }
         if (stateDirty) FileLogger.i(TAG, "重试此前失败的群聊状态落盘")
-        // 先补写此前失败的群消息文件（用当前内存快照为准）。
-        if (dirtyMessageGroups.isNotEmpty()) {
-            dirtyMessageGroups.toList().forEach { groupId ->
-                persistMessagesLocked(groupId, snapshot.messages[groupId].orEmpty())
-            }
+        // 先补写此前失败的群消息文件（用当前内存快照为准）。快照里已
+        // 不存在的群（删群进行中）绝不能补写：snapshot.messages 查不到
+        // 会被当成空列表把消息文件截断，state 再落盘失败回滚时历史已
+        // 永久丢失（P1-11）。这类脏标记保留，删群成功后由 deleteGroup
+        // 清理、失败回滚后下次写入按恢复的快照补写。
+        dirtyGroupsToRetry(
+            dirty = dirtyMessageGroups,
+            groupIds = snapshot.groups.mapTo(HashSet()) { it.id },
+            messageGroupIds = snapshot.messages.keys
+        ).forEach { groupId ->
+            persistMessagesLocked(groupId, snapshot.messages[groupId].orEmpty())
         }
         return withContext(Dispatchers.IO) {
             runCatching {
@@ -623,4 +810,96 @@ internal fun dedupeMessagesById(messages: List<GroupChatMessage>): List<GroupCha
     val byId = LinkedHashMap<String, GroupChatMessage>()
     messages.forEach { byId[it.id] = it }
     return byId.values.toList()
+}
+
+/**
+ * groupId → 安全目录/文件名：清洗非法字符并截断，追加 id 摘要后缀。
+ * 清洗+截断 alone 会让不同 id 撞名（a/b 与 a_b、超长前缀相同），
+ * 原始 id 直接拼路径则可穿越（../../x）。摘要保证一群一名且不穿越。
+ */
+/**
+ * 群文件目录名：安全单段 id 原样用（兼容已存绝对路径），其余清洗+摘要。
+ * 安全 = 字母数字开头、只含字母数字/._-、无连续点、长度有限。
+ */
+internal fun groupFilesDirName(groupId: String): String =
+    if (groupId.length in 1..128 &&
+        groupId.first().isLetterOrDigit() &&
+        groupId.all { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' } &&
+        !groupId.contains("..")
+    ) {
+        groupId
+    } else {
+        safeGroupDirName(groupId)
+    }
+
+internal fun safeGroupDirName(groupId: String): String {
+    val safe = groupId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64)
+        .replace(Regex("\\.{2,}"), "_").trim('.').ifBlank { "group" }
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(groupId.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }.take(12)
+    return "$safe-$digest"
+}
+
+/** [path] 的规范路径是否严格位于 [root] 之内（防 ../ 穿越与符号链接外跳）。 */
+internal fun isPathUnderRoot(path: String, root: File): Boolean = runCatching {
+    val rootPath = root.canonicalFile.path
+    val filePath = File(path).canonicalFile.path
+    filePath.startsWith(rootPath + File.separator)
+}.getOrDefault(false)
+
+/**
+ * 脏消息群中本次可安全补写的子集：群仍在快照 groups 或 messages 里
+ * 才补写。已不在快照的群（删群进行中）补写会把消息文件截断成空，
+ * state 落盘失败回滚后历史永久丢失（P1-11），必须跳过并保留脏标记。
+ */
+internal fun dirtyGroupsToRetry(
+    dirty: Set<String>,
+    groupIds: Set<String>,
+    messageGroupIds: Set<String>
+): List<String> = dirty.filter { it in groupIds || it in messageGroupIds }
+
+/**
+ * state.json 整包解析失败时逐条抢救：agents/groups/messages 逐元素
+ * 解码，坏元素跳过，好元素保留；settings/userProfile 单独解码。
+ * 一条都救不回返回 null（调用方禁止落盘覆盖原文件）。
+ */
+internal fun salvageGroupChatSnapshot(json: Json, text: String): GroupChatSnapshot? {
+    val root = runCatching {
+        json.parseToJsonElement(text) as? JsonObject
+    }.getOrNull() ?: return null
+    fun <T> decodeArray(key: String, decode: (kotlinx.serialization.json.JsonElement) -> T): List<T> =
+        (root[key] as? JsonArray)?.mapNotNull { element ->
+            runCatching { decode(element) }.getOrNull()
+        }.orEmpty()
+    val agents = decodeArray("agents") {
+        json.decodeFromJsonElement(GroupAgentProfile.serializer(), it)
+    }
+    val groups = decodeArray("groups") {
+        json.decodeFromJsonElement(GroupChat.serializer(), it)
+    }
+    val messages = (root["messages"] as? JsonObject)?.entries?.mapNotNull { (groupId, element) ->
+        val list = (element as? JsonArray)?.mapNotNull { item ->
+            runCatching {
+                json.decodeFromJsonElement(GroupChatMessage.serializer(), item)
+            }.getOrNull()
+        }.orEmpty()
+        if (list.isEmpty()) null else groupId to list
+    }?.toMap().orEmpty()
+    if (agents.isEmpty() && groups.isEmpty() && messages.isEmpty()) return null
+    return GroupChatSnapshot(
+        agents = agents,
+        groups = groups,
+        messages = messages,
+        userProfile = root["userProfile"]?.let {
+            runCatching {
+                json.decodeFromJsonElement(GroupChatUserProfile.serializer(), it)
+            }.getOrNull()
+        } ?: GroupChatUserProfile(),
+        settings = root["settings"]?.let {
+            runCatching {
+                json.decodeFromJsonElement(GroupChatSettings.serializer(), it)
+            }.getOrNull()
+        } ?: GroupChatSettings()
+    )
 }

@@ -19,7 +19,30 @@ object SecureFileIo {
     fun writeAtomically(file: File, content: String) =
         writeAtomically(file, content.toByteArray(Charsets.UTF_8))
 
+    /**
+     * 带可信根的原子写：[base] 到目标父目录之间任一已存在组件是符号链接即拒绝，
+     * 防容器预埋目录链接把凭据写到宿主其它位置。
+     */
+    fun writeAtomically(file: File, bytes: ByteArray, base: File) {
+        val parent = file.absoluteFile.parentFile ?: error("目标文件缺少父目录: $file")
+        if (hasSymlinkComponent(base.absoluteFile, parent)) {
+            error("目标父目录包含符号链接，已拒绝写入: ${file.name}")
+        }
+        writeAtomicallyInternal(file, bytes)
+    }
+
     fun writeAtomically(file: File, bytes: ByteArray) {
+        // 无可信根时至少查父目录本身：预埋的 credentials/.hulicode 目录链接
+        // 在此层级；更上层可能是 App 私有目录或用户链接的工作区，不查以免误伤。
+        // 需要全链校验的调用方用带 base 的重载。
+        val parent = file.absoluteFile.parentFile ?: error("目标文件缺少父目录: $file")
+        if (Files.isSymbolicLink(parent.toPath())) {
+            error("目标父目录包含符号链接，已拒绝写入: ${file.name}")
+        }
+        writeAtomicallyInternal(file, bytes)
+    }
+
+    private fun writeAtomicallyInternal(file: File, bytes: ByteArray) {
         val parent = file.absoluteFile.parentFile ?: error("目标文件缺少父目录: $file")
         parent.mkdirs()
         val tmp = File.createTempFile(".hulicode-", ".tmp", parent)

@@ -174,7 +174,7 @@
     <string name="chat_upload_video">上传视频</string>
     <string name="settings_super_island">超级岛</string>
     <string name="settings_super_island_system_group">系统超级岛 / 流体云</string>
-    <string name="settings_super_island_desc">调用手机自带超级岛显示思考、读/写/编辑文件（带文件名）、搜索、命令、子代理、MCP 与插件工具、压缩、审批、重试等状态：只适配小米焦点通知、OPPO/一加流体云、vivo 原子岛，其他品牌显示普通实时通知（可开小狐狸悬浮窗）。默认开启；需开启通知权限，部分品牌还需在系统设置允许焦点通知/原子岛</string>
+    <string name="settings_super_island_desc">调用手机自带超级岛显示思考、读/写/编辑文件（带文件名）、搜索、命令、子代理、MCP 与插件工具、压缩、审批、重试、正在停止等状态：只适配小米焦点通知、OPPO/一加流体云、vivo 原子岛，其他品牌显示普通实时通知（可开小狐狸悬浮窗）。默认开启；需开启通知权限，部分品牌还需在系统设置允许焦点通知/原子岛</string>
     <string name="settings_live_update_permission">流体云/实时更新权限</string>
     <string name="settings_live_update_permission_desc">OPPO 流体云等系统岛需要允许本应用发送实时更新通知，点这里去系统设置开启；同时确认通知权限已开</string>
     <string name="settings_live_update_permission_granted">已允许实时更新通知；若流体云仍不显示，请确认通知权限已开并在系统流体云设置里允许本应用</string>
@@ -1637,10 +1637,6 @@
     <string name="credential_add_manual_title">手动配置凭据</string>
     <string name="credential_add_manual_subtitle">适用于 GitLab、Gitee、自建服务器或个人访问令牌</string>
     <string name="credential_add_recommend">推荐</string>
-    <string name="credential_quick_login">快速登录</string>
-    <string name="credential_quick_login_desc">通过 GitHub 设备码授权登录</string>
-    <string name="credential_quick_login_title">快速登录</string>
-    <string name="credential_quick_login_github_desc">使用 GitHub 账号授权登录</string>
     <string name="credential_device_title">GitHub 授权登录</string>
     <string name="credential_device_subtitle">通过 GitHub 官方设备流安全授权访问权限</string>
     <string name="credential_device_requesting">正在请求设备码…</string>
@@ -1921,6 +1917,19 @@
     <string name="mcp_connecting">连接中…</string>
     <string name="mcp_connection_failed">连接失败</string>
     <string name="mcp_needs_auth">需要登录</string>
+    <string name="mcp_untrusted">待信任</string>
+    <string name="mcp_trust_title">信任项目级 MCP 服务器？</string>
+    <string name="mcp_trust_message_stdio">该服务器来自当前项目的 .hulicode/mcp.json，尚未信任，未自动运行。信任后将执行以下命令：
+
+%1$s
+
+配置被修改后信任自动失效，需重新确认。只在你信任该项目时继续。</string>
+    <string name="mcp_trust_message_http">该服务器来自当前项目的 .hulicode/mcp.json，尚未信任，未自动连接。信任后将连接以下端点：
+
+%1$s
+
+配置被修改后信任自动失效，需重新确认。只在你信任该项目时继续。</string>
+    <string name="mcp_trust_confirm">信任并连接</string>
     <string name="mcp_auth_enable">OAuth 认证</string>
     <string name="mcp_auth_desc">用于需要浏览器登录授权的远程 MCP 服务</string>
     <string name="mcp_auth_client_id">client_id（可选）</string>
@@ -3318,6 +3327,7 @@
     <string name="group_chat_send_failed">发送群聊消息失败</string>
     <string name="group_chat_stopped">已停止本次群聊响应</string>
     <string name="group_chat_you">我</string>
+    <string name="group_chat_recovered_group_name">恢复的群聊</string>
     <string name="group_chat_system">系统</string>
     <string name="group_chat_delete_group_confirm">删除群聊「%1$s」及全部消息？</string>
     <string name="group_chat_delete_agent">删除智能体</string>
@@ -3455,6 +3465,7 @@
     <string name="backup_data_credentials">包含凭证</string>
     <string name="backup_data_credentials_hint">通用凭证与 Git 凭据；仅加密备份可包含，默认不勾选</string>
     <string name="backup_credentials_require_password">包含凭证时必须设置备份口令</string>
+    <string name="backup_plugin_data_require_password">包含插件数据时必须设置备份口令（插件数据可能含密钥）</string>
     <string name="backup_restore_preview_credentials">凭证 %1$d 条（通用 %2$d · Git %3$d）</string>
     <string name="backup_restore_preview_title">还原预览</string>
     <string name="backup_restore_preview_info">备份时间：%1$s\n应用版本：%2$s\n供应商 %3$d 个 · 模型 %4$d 个 · 会话 %5$d 个</string>
@@ -3489,4 +3500,5 @@
     <string name="agent_complete_notification_session_body">会话「%1$s」已完成，点击查看结果</string>
     <string name="agent_failed_notification_title">任务中断</string>
     <string name="agent_failed_notification_body">会话「%1$s」异常中断：%2$s</string>
+    <string name="mcp_save_rejected">MCP 配置无法解析，保存被拒绝，未做任何修改</string>
 </resources>

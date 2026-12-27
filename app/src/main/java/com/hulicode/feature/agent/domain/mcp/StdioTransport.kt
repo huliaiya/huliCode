@@ -88,8 +88,14 @@ class StdioTransport(
     /** 连接代次：invalidate/close 后递增，队列里旧代次的未写任务直接跳过。 */
     private val generation = AtomicLong(0)
 
-    /** 已发出、等待响应的请求：id → 待完成的响应。 */
-    private val pending = ConcurrentHashMap<Long, CompletableDeferred<JsonRpcResponse>>()
+    /** 在途请求：所属连接代次 + 待完成的响应。旧代次收尾只能失败自己那代的请求。 */
+    private class Pending(val generation: Long, val deferred: CompletableDeferred<JsonRpcResponse>)
+
+    /** 已发出、等待响应的请求：id → 在途请求。 */
+    private val pending = ConcurrentHashMap<Long, Pending>()
+
+    private val stderrThrottle = McpLogThrottle()
+    private val stdoutThrottle = McpLogThrottle()
 
     @Volatile private var process: Process? = null
     @Volatile private var writer: BufferedWriter? = null
@@ -100,15 +106,15 @@ class StdioTransport(
     override fun needsReconnect(): Boolean = !closed && startedOnce && process == null
 
     override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse {
-        ensureStarted()
+        val (gen, w) = ensureStarted()
         val id = idCounter.incrementAndGet()
         val payload = JsonRpcRequest(id = id, method = method, params = params)
         val deferred = CompletableDeferred<JsonRpcResponse>()
-        pending[id] = deferred
+        pending[id] = Pending(gen, deferred)
         FileLogger.d(TAG, "→ [$serverName] $method id=$id")
 
         try {
-            writeLine(json.encodeToString(JsonRpcRequest.serializer(), payload))
+            writeLine(json.encodeToString(JsonRpcRequest.serializer(), payload), gen, w)
         } catch (e: CancellationException) {
             pending.remove(id)
             throw e
@@ -117,7 +123,8 @@ class StdioTransport(
             throw e
         } catch (e: Exception) {
             pending.remove(id)
-            if (!closed) invalidate()
+            // 只失效本请求所属代次：旧代次写失败不能销毁已重连的新进程。
+            if (!closed) invalidate(gen)
             throw McpException(message = "[$serverName] 写入 stdin 失败: ${e.message}", cause = e)
         }
 
@@ -131,8 +138,9 @@ class StdioTransport(
         if (response == null) {
             pending.remove(id)
             // 超时即半开嫌疑：进程活着但不再应答时 needsReconnect 恒 false，
-            // 后续每次调用都要再等满超时。销毁进程标记失效，下次调用重连。
-            invalidate()
+            // 后续每次调用都要再等满超时。销毁本代次进程标记失效，下次调用重连；
+            // 若期间已重连到新代次，旧请求的超时不能误杀新进程。
+            invalidate(gen)
             throw McpException(message = "[$serverName] 请求 $method 超时（${timeoutMs}ms）")
         }
         response.error?.let {
@@ -142,11 +150,11 @@ class StdioTransport(
     }
 
     override suspend fun notify(method: String, params: JsonObject?) {
-        ensureStarted()
+        val (gen, w) = ensureStarted()
         val payload = JsonRpcNotification(method = method, params = params)
         FileLogger.d(TAG, "→ notify [$serverName] $method")
         try {
-            writeLine(json.encodeToString(JsonRpcNotification.serializer(), payload))
+            writeLine(json.encodeToString(JsonRpcNotification.serializer(), payload), gen, w)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -164,8 +172,8 @@ class StdioTransport(
             closed = true
             p = process; w = writer
             process = null; writer = null
+            generation.incrementAndGet()
         }
-        generation.incrementAndGet()
         FileLogger.i(TAG, "[$serverName] 关闭 stdio 传输")
         scope.cancel()
         writeExecutor.shutdown()
@@ -175,47 +183,82 @@ class StdioTransport(
     }
 
     /** 半开/写阻塞/超时后销毁当前进程并复位，下一次调用重新拉起+握手。 */
-    override fun invalidate() {
+    override fun invalidate() = invalidate(generation.get())
+
+    /**
+     * 只失效 [gen] 代次：当前已是更新代次（已重连）时直接跳过，
+     * 旧代次的超时/写失败/读循环收尾不能误杀新进程与新在途请求。
+     */
+    private fun invalidate(gen: Long) {
         val p: Process?
         val w: BufferedWriter?
         synchronized(stateLock) {
-            if (closed) return
+            if (closed || generation.get() != gen) return
             p = process; w = writer
             process = null; writer = null
+            generation.incrementAndGet()
         }
-        generation.incrementAndGet()
         if (p != null) FileLogger.w(TAG, "[$serverName] 连接失效，销毁子进程等待重连")
         runCatching { w?.close() }
         // destroy 能唤醒阻塞在 stdin 管道上的写入线程，避免写队列被永久占住。
         runCatching { p?.destroy() }
-        failAllPending("连接已失效")
+        failAllPending("连接已失效", gen)
     }
 
-    /** 惰性启动子进程并挂上 stdout 读循环 / stderr 排空。串行化避免并发重复启动。 */
-    private suspend fun ensureStarted() = startMutex.withLock {
-        if (process != null) return@withLock
-        if (closed) throw McpException(message = "[$serverName] transport 已关闭")
-
-        FileLogger.i(TAG, "[$serverName] 启动 stdio server: $program ${programArgs.joinToString(" ")}")
-        val p = try {
-            engine.startStdioProcess(program, programArgs, projectPath, extraEnv, runtimeProfile)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            throw McpException(message = "[$serverName] 启动子进程失败: ${e.message}", cause = e)
-        }
-        synchronized(stateLock) {
-            if (closed) {
-                // 启动期间被 close：刚拉起的进程不能泄漏成孤儿。
-                runCatching { p.destroy() }
-                throw McpException(message = "[$serverName] transport 已关闭")
+    /**
+     * 惰性启动子进程并挂上 stdout 读循环 / stderr 排空。串行化避免并发重复启动。
+     * 返回当前代次与该代次的 writer，调用方据此把请求钉在这一代上。
+     * 启动期间被 invalidate（代次变化）时刚拉起的进程直接销毁并重试，
+     * 不能把已失效代次的进程登记成当前连接复活。
+     */
+    private suspend fun ensureStarted(): Pair<Long, BufferedWriter> = startMutex.withLock {
+        var attempts = 0
+        while (true) {
+            synchronized(stateLock) {
+                val w = writer
+                if (process != null && w != null) return@withLock generation.get() to w
             }
-            process = p
-            writer = p.outputStream.bufferedWriter()
-            startedOnce = true
+            if (closed) throw McpException(message = "[$serverName] transport 已关闭")
+            if (++attempts > 3) throw McpException(message = "[$serverName] transport 反复失效，启动中止")
+            val startGen = generation.get()
+            FileLogger.i(TAG, "[$serverName] 启动 stdio server: $program ${programArgs.joinToString(" ")}")
+            val p = try {
+                engine.startStdioProcess(program, programArgs, projectPath, extraEnv, runtimeProfile)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw McpException(message = "[$serverName] 启动子进程失败: ${e.message}", cause = e)
+            }
+            var registeredWriter: BufferedWriter? = null
+            val registered = synchronized(stateLock) {
+                when {
+                    closed -> {
+                        runCatching { p.destroy() }
+                        throw McpException(message = "[$serverName] transport 已关闭")
+                    }
+                    generation.get() != startGen || process != null -> {
+                        // 启动期间已失效/已有更新的进程登记：本进程不能泄漏也不能覆盖。
+                        runCatching { p.destroy() }
+                        false
+                    }
+                    else -> {
+                        process = p
+                        registeredWriter = p.outputStream.bufferedWriter()
+                        writer = registeredWriter
+                        startedOnce = true
+                        true
+                    }
+                }
+            }
+            if (registered) {
+                scope.launch { readLoop(p, startGen) }
+                scope.launch { drainStderr(p) }
+                return@withLock startGen to registeredWriter!!
+            }
+            // 代次已变：回到循环顶部用最新状态重试。
         }
-        scope.launch { readLoop(p) }
-        scope.launch { drainStderr(p) }
+        @Suppress("UNREACHABLE_CODE")
+        throw McpException(message = "[$serverName] transport 启动失败")
     }
 
     /**
@@ -224,9 +267,7 @@ class StdioTransport(
      * 由队列线程写完才轮到下一条，永不交错。写阻塞超时后销毁进程
      * （[invalidate]）让队列线程抛错退出，否则一条写阻塞拖死全部后续调用。
      */
-    private suspend fun writeLine(line: String) {
-        val w = writer ?: throw McpException(message = "[$serverName] transport 未启动")
-        val gen = generation.get()
+    private suspend fun writeLine(line: String, gen: Long, w: BufferedWriter) {
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         val done = CompletableDeferred<Unit>()
         try {
@@ -261,19 +302,22 @@ class StdioTransport(
         }
         if (written == null) {
             cancelled.set(true)
-            invalidate()
+            invalidate(gen)
             throw McpException(message = "[$serverName] 写入 stdin 超时（${WRITE_TIMEOUT_MS}ms），连接已失效")
         }
     }
 
     /** 逐行读 stdout，把每条响应按 id 路由到对应 pending；非响应（带 method 或不可解析）忽略。 */
-    private fun readLoop(p: Process) {
+    private fun readLoop(p: Process, gen: Long) {
         val reader = BoundedLineReader(p.inputStream.bufferedReader(), MAX_LINE_CHARS)
         try {
             while (true) {
                 val streamLine = reader.readLine() ?: break
                 if (streamLine.truncated) {
-                    FileLogger.w(TAG, "[$serverName] 跳过超长 stdout 行（>${MAX_LINE_CHARS} 字符）")
+                    val suppressed = stdoutThrottle.tryAcquire()
+                    if (suppressed >= 0) {
+                        FileLogger.w(TAG, "[$serverName] 跳过超长 stdout 行（>${MAX_LINE_CHARS} 字符）${suppressedNote(suppressed)}")
+                    }
                     continue
                 }
                 val line = streamLine.text
@@ -281,9 +325,12 @@ class StdioTransport(
 
                 val obj = runCatching { json.parseToJsonElement(line) as? JsonObject }.getOrNull()
                 if (obj == null) {
-                    // 提到 INFO 且不截断：规范要求 stdout 只走协议，非 JSON 输出多为 server 启动横幅或 npx 交互提示，
-                    // 是排查启动失败的关键线索；若只在 DEBUG 记录，release 包（minLevel=INFO）会看不到。
-                    FileLogger.i(TAG, "[$serverName] 跳过非 JSON 行: $line")
+                    // 提到 INFO 便于排查启动横幅/npx 提示，但截断 + 限流：
+                    // 非 JSON 行由 server 控制内容与速率，全量逐行落盘会被洪泛刷爆。
+                    val suppressed = stdoutThrottle.tryAcquire()
+                    if (suppressed >= 0) {
+                        FileLogger.i(TAG, "[$serverName] 跳过非 JSON 行: ${line.take(500)}${suppressedNote(suppressed)}")
+                    }
                     continue
                 }
                 // 带 method 的是 server→client 的请求/通知（如 sampling/roots），当前不支持，忽略。
@@ -297,11 +344,14 @@ class StdioTransport(
                     FileLogger.d(TAG, "[$serverName] 跳过无 id 响应")
                     continue
                 }
-                val deferred = pending.remove(resp.id)
-                if (deferred == null) {
-                    FileLogger.w(TAG, "[$serverName] 收到无匹配请求的响应 id=${resp.id}")
+                val entry = pending.remove(resp.id)
+                if (entry == null) {
+                    val suppressed = stdoutThrottle.tryAcquire()
+                    if (suppressed >= 0) {
+                        FileLogger.w(TAG, "[$serverName] 收到无匹配请求的响应 id=${resp.id}${suppressedNote(suppressed)}")
+                    }
                 } else {
-                    deferred.complete(resp)
+                    entry.deferred.complete(resp)
                 }
             }
         } catch (e: Exception) {
@@ -320,8 +370,11 @@ class StdioTransport(
                 } else false
             }
             runCatching { p.destroy() }
-            // 旧进程读循环收尾不能误杀重连后新进程的在途请求。
-            if (wasCurrent) failAllPending("server stdout 已关闭")
+            // 旧进程读循环收尾不能误杀重连后新进程的在途请求：只失败本代次的。
+            if (wasCurrent) {
+                synchronized(stateLock) { generation.incrementAndGet() }
+                failAllPending("server stdout 已关闭", gen)
+            }
         }
     }
 
@@ -346,15 +399,31 @@ class StdioTransport(
         runCatching {
             while (true) {
                 val line = reader.readLine()?.text ?: break
-                if (line.isNotBlank()) FileLogger.i(TAG, "[$serverName] stderr: ${line.take(500)}")
+                if (line.isBlank()) continue
+                // stderr 速率由 server 控制：限流落盘，抑制条数汇总带出。
+                val suppressed = stderrThrottle.tryAcquire()
+                if (suppressed >= 0) {
+                    FileLogger.i(TAG, "[$serverName] stderr: ${line.take(500)}${suppressedNote(suppressed)}")
+                }
             }
         }
     }
 
-    /** 让所有在途请求以异常收尾（进程退出 / 关闭时调用），避免调用方永久挂起。 */
-    private fun failAllPending(reason: String) {
-        pending.keys.toList().forEach { id ->
-            pending.remove(id)?.completeExceptionally(McpException(message = "[$serverName] $reason"))
+    private fun suppressedNote(suppressed: Long): String =
+        if (suppressed > 0) "（另抑制 $suppressed 条同类日志）" else ""
+
+    /**
+     * 让在途请求以异常收尾（进程退出 / 关闭时调用），避免调用方永久挂起。
+     * [gen] 非 null 时只失败该代次的请求，旧代次收尾不误杀新代次。
+     */
+    private fun failAllPending(reason: String, gen: Long? = null) {
+        pending.entries.toList().forEach { (id, entry) ->
+            if (gen != null && entry.generation != gen) return@forEach
+            if (pending.remove(id, entry)) {
+                entry.deferred.completeExceptionally(
+                    McpException(message = "[$serverName] $reason")
+                )
+            }
         }
     }
 }

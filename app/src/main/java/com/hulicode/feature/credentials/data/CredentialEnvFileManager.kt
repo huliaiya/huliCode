@@ -23,8 +23,9 @@ import javax.crypto.spec.SecretKeySpec
  * 仓储任何变更都按最新值重写环境文件；重命名后旧变量名保留为别名指向新值；
  * 删除的凭据自动移除注入。两条凭据变量名碰撞时后到者加 id 摘要后缀区分。
  *
- * 明文驻留上限：批准注入只在 [INJECT_TTL_MS] 内有效，过期后 refresh/init
- * 自动删除 env 文件与状态，需重新批准 use——批准一次不等于永久明文驻留绑定目录。
+ * 明文驻留上限：每条批准注入只在各自的 [INJECT_TTL_MS] 内有效（逐条计时），
+ * 过期后 refresh/init 自动移除该条，需重新批准 use——批准一次不等于永久明文
+ * 驻留绑定目录，新注入一条也不会复活/延长其他已过期或将过期的注入。
  */
 class CredentialEnvFileManager(
     private val envDir: File,
@@ -44,27 +45,42 @@ class CredentialEnvFileManager(
     }
 
     /** id -> 该凭据历次环境变量名（当前名 + 重命名前的旧名别名）。 */
-    private var injected: MutableMap<String, MutableSet<String>> = loadState()
-    private var expiresAtMs: Long = loadExpiry()
+    private var injected: MutableMap<String, MutableSet<String>> = mutableMapOf()
+
+    /** id -> 该条注入的过期时刻（逐条计时，新注入不延长其他条目）。 */
+    private var expiresAtById: MutableMap<String, Long> = mutableMapOf()
 
     init {
-        // 启动即清理过期注入的明文 env 文件，不等下一次 refresh。
-        if (injected.isNotEmpty() && isExpired()) {
-            injected.clear()
-            envFile.delete()
-            stateFile.delete()
-        } else if (injected.isEmpty()) {
+        val (loadedInjected, loadedExpiry) = loadState()
+        injected = loadedInjected
+        expiresAtById = loadedExpiry
+        // 启动即清理过期注入的明文，不等下一次 refresh。
+        val removedExpired = purgeExpired()
+        if (injected.isEmpty()) {
             // 无有效注入记录时绑定目录里的 env 文件一律删除（旧版/伪造/过期残留）。
             envFile.delete()
+            if (removedExpired) stateFile.delete()
         }
     }
 
-    private fun isExpired(): Boolean = expiresAtMs <= nowMs()
+    /** 移除已过期条目，返回是否有移除。 */
+    private fun purgeExpired(): Boolean {
+        val now = nowMs()
+        val expired = injected.keys.filter { (expiresAtById[it] ?: 0L) <= now }
+        expired.forEach {
+            injected.remove(it)
+            expiresAtById.remove(it)
+        }
+        return expired.isNotEmpty()
+    }
 
     @Synchronized
     fun inject(credential: GenericCredential, all: List<GenericCredential>) {
+        // 先清过期条目：新注入绝不能复活已过期的旧注入。
+        purgeExpired()
         injected.getOrPut(credential.id) { mutableSetOf() } += effectiveEnvVarName(credential, all)
-        expiresAtMs = nowMs() + INJECT_TTL_MS
+        // 只给本条计时，不延长其他条目的驻留期限。
+        expiresAtById[credential.id] = nowMs() + INJECT_TTL_MS
         refreshLocked(all)
     }
 
@@ -78,7 +94,7 @@ class CredentialEnvFileManager(
     fun revoke(): Boolean {
         val existed = envFile.exists() || injected.isNotEmpty()
         injected.clear()
-        expiresAtMs = 0L
+        expiresAtById.clear()
         envFile.delete()
         stateFile.delete()
         return existed
@@ -110,14 +126,11 @@ class CredentialEnvFileManager(
     }
 
     private fun refreshLocked(all: List<GenericCredential>) {
-        if (injected.isNotEmpty() && isExpired()) {
-            injected.clear()
-            envFile.delete()
-            stateFile.delete()
-            return
-        }
+        // 逐条过期：只移除到期条目，其余未到期注入继续有效。
+        purgeExpired()
         val byId = all.associateBy { it.id }
         injected.keys.retainAll(byId.keys)
+        expiresAtById.keys.retainAll(injected.keys)
         if (injected.isEmpty()) {
             envFile.delete()
             stateFile.delete()
@@ -149,46 +162,69 @@ class CredentialEnvFileManager(
         saveState()
     }
 
-    private fun loadState(): MutableMap<String, MutableSet<String>> {
-        if (!stateFile.isFile) return mutableMapOf()
+    /**
+     * 读取注入状态：v4 为逐条过期（entries[id] = {aliases, expiresAt}）；
+     * v3 为全局过期，迁移时把全局时刻原样套到每条（不延长）。
+     * 只认带 HMAC 的格式；旧版无签名/无过期 state 不接管。
+     */
+    private fun loadState(): Pair<MutableMap<String, MutableSet<String>>, MutableMap<String, Long>> {
+        val empty = mutableMapOf<String, MutableSet<String>>() to mutableMapOf<String, Long>()
+        if (!stateFile.isFile) return empty
         return runCatching {
             val root = JsonParser.parseString(stateFile.readText()).asJsonObject
-            // 只认带 HMAC 的 v3 格式（含过期时刻）；旧版无签名/无过期 state 不接管。
-            if (root.get("v")?.asInt != 3) return@runCatching mutableMapOf()
-            val entries = root.getAsJsonObject("entries") ?: return@runCatching mutableMapOf()
-            val expiresAt = root.get("expiresAt")?.asLong ?: return@runCatching mutableMapOf()
+            val version = root.get("v")?.asInt
+            val entries = root.getAsJsonObject("entries") ?: return@runCatching empty
             val mac = root.get("hmac")?.asString.orEmpty()
-            if (!MessageDigest.isEqual(mac.toByteArray(Charsets.UTF_8), hmacHex("$expiresAt|${entries}").toByteArray(Charsets.UTF_8))) {
-                return@runCatching mutableMapOf()
+            val injected = mutableMapOf<String, MutableSet<String>>()
+            val expiry = mutableMapOf<String, Long>()
+            when (version) {
+                4 -> {
+                    if (!MessageDigest.isEqual(
+                            mac.toByteArray(Charsets.UTF_8),
+                            hmacHex("v4|$entries").toByteArray(Charsets.UTF_8)
+                        )
+                    ) return@runCatching empty
+                    entries.entrySet().forEach { (id, value) ->
+                        val obj = value.asJsonObject
+                        val expiresAt = obj.get("expiresAt")?.asLong ?: return@forEach
+                        injected[id] = obj.getAsJsonArray("aliases").map { it.asString }
+                            .filter { isValidEnvVarName(it) }
+                            .toMutableSet()
+                        expiry[id] = expiresAt
+                    }
+                }
+                3 -> {
+                    val expiresAt = root.get("expiresAt")?.asLong ?: return@runCatching empty
+                    if (!MessageDigest.isEqual(
+                            mac.toByteArray(Charsets.UTF_8),
+                            hmacHex("$expiresAt|${entries}").toByteArray(Charsets.UTF_8)
+                        )
+                    ) return@runCatching empty
+                    entries.entrySet().forEach { (id, value) ->
+                        injected[id] = value.asJsonArray.map { it.asString }
+                            .filter { isValidEnvVarName(it) }
+                            .toMutableSet()
+                        expiry[id] = expiresAt
+                    }
+                }
+                else -> return@runCatching empty
             }
-            val map = mutableMapOf<String, MutableSet<String>>()
-            entries.entrySet().forEach { (id, value) ->
-                map[id] = value.asJsonArray.map { it.asString }
-                    .filter { isValidEnvVarName(it) }
-                    .toMutableSet()
-            }
-            map
-        }.getOrDefault(mutableMapOf())
-    }
-
-    private fun loadExpiry(): Long {
-        if (!stateFile.isFile) return 0L
-        return runCatching {
-            val root = JsonParser.parseString(stateFile.readText()).asJsonObject
-            if (root.get("v")?.asInt != 3) 0L else root.get("expiresAt")?.asLong ?: 0L
-        }.getOrDefault(0L)
+            injected to expiry
+        }.getOrDefault(empty)
     }
 
     private fun saveState() {
         val entries = JsonObject()
         injected.forEach { (id, aliases) ->
-            entries.add(id, JsonArray().apply { aliases.sorted().forEach { add(it) } })
+            entries.add(id, JsonObject().apply {
+                add("aliases", JsonArray().apply { aliases.sorted().forEach { add(it) } })
+                addProperty("expiresAt", expiresAtById[id] ?: 0L)
+            })
         }
         val root = JsonObject().apply {
-            addProperty("v", 3)
+            addProperty("v", 4)
             add("entries", entries)
-            addProperty("expiresAt", expiresAtMs)
-            addProperty("hmac", hmacHex("$expiresAtMs|${entries}"))
+            addProperty("hmac", hmacHex("v4|$entries"))
         }
         writeAtomically(stateFile, root.toString())
     }

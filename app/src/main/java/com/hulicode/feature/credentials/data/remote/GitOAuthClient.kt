@@ -3,6 +3,10 @@ package com.hulicode.feature.credentials.data.remote
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.hulicode.core.net.AppProxy
+import com.hulicode.feature.credentials.domain.GitLabDeviceCode
+import com.hulicode.feature.credentials.domain.GitOAuthPort
+import com.hulicode.feature.credentials.domain.OAuthPollResult
+import com.hulicode.feature.credentials.domain.OAuthTokens
 import com.hulicode.feature.credentials.domain.model.GitOAuth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -22,32 +26,6 @@ import java.net.URLDecoder
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** OAuth 令牌结果（access + refresh + 过期秒数）。 */
-data class OAuthTokens(
-    val accessToken: String,
-    val refreshToken: String = "",
-    val expiresInSeconds: Long? = null
-)
-
-/** GitLab 设备码申请结果。 */
-data class GitLabDeviceCode(
-    val deviceCode: String,
-    val userCode: String,
-    val verificationUri: String,
-    val expiresInSeconds: Int,
-    val intervalSeconds: Int
-)
-
-/** 设备码轮询结果（GitLab 与 GitHub 同为 RFC 8628 语义）。 */
-sealed interface OAuthPollResult {
-    data class Success(val tokens: OAuthTokens) : OAuthPollResult
-    data object Pending : OAuthPollResult
-    data object SlowDown : OAuthPollResult
-    data object Expired : OAuthPollResult
-    data object Denied : OAuthPollResult
-    data class Error(val code: String) : OAuthPollResult
-}
-
 /**
  * GitLab / Gitee 一键授权客户端。
  *
@@ -59,7 +37,7 @@ sealed interface OAuthPollResult {
  * 与其它网络组件一致，OkHttpClient 挂 [AppProxy.okHttpAuthenticator] 随全局代理走。
  */
 @Singleton
-class GitOAuthClient @Inject constructor() {
+class GitOAuthClient @Inject constructor() : GitOAuthPort {
 
     private companion object {
         const val DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
@@ -74,7 +52,7 @@ class GitOAuthClient @Inject constructor() {
 
     // ---------- GitLab 设备码 ----------
 
-    suspend fun requestGitLabDeviceCode(clientId: String): GitLabDeviceCode = withContext(Dispatchers.IO) {
+    override suspend fun requestGitLabDeviceCode(clientId: String): GitLabDeviceCode = withContext(Dispatchers.IO) {
         val form = FormBody.Builder()
             .add("client_id", clientId)
             .add("scope", GitOAuth.GITLAB_SCOPE)
@@ -92,7 +70,7 @@ class GitOAuthClient @Inject constructor() {
         )
     }
 
-    suspend fun pollGitLabToken(clientId: String, deviceCode: String): OAuthPollResult = withContext(Dispatchers.IO) {
+    override suspend fun pollGitLabToken(clientId: String, deviceCode: String): OAuthPollResult = withContext(Dispatchers.IO) {
         val form = FormBody.Builder()
             .add("client_id", clientId)
             .add("device_code", deviceCode)
@@ -111,7 +89,7 @@ class GitOAuthClient @Inject constructor() {
 
     // ---------- Gitee 授权码 ----------
 
-    suspend fun exchangeGiteeCode(clientId: String, clientSecret: String, code: String): OAuthTokens =
+    override suspend fun exchangeGiteeCode(clientId: String, clientSecret: String, code: String): OAuthTokens =
         withContext(Dispatchers.IO) {
             val form = FormBody.Builder()
                 .add("grant_type", "authorization_code")
@@ -126,8 +104,19 @@ class GitOAuthClient @Inject constructor() {
 
     // ---------- 刷新 ----------
 
-    /** 用 refresh token 换新 access token；GitLab 无需 secret，Gitee 需带 secret。 */
-    suspend fun refresh(platformId: String, clientId: String, clientSecret: String, refreshToken: String): OAuthTokens =
+    /**
+     * 用 refresh token 换新 access token；GitLab 无需 secret，Gitee 需带 secret。
+     * [endpoint] 必须由 [GitOAuth.refreshEndpoint] 校验后传入（官方 host 或
+     * 本机配置信任的自建 GitLab 实例），本方法不再自行拼官方地址，
+     * 避免自建实例的 refresh token 被发到 gitlab.com（或反之）。
+     */
+    override suspend fun refresh(
+        platformId: String,
+        clientId: String,
+        clientSecret: String,
+        refreshToken: String,
+        endpoint: String
+    ): OAuthTokens =
         withContext(Dispatchers.IO) {
             val builder = FormBody.Builder()
                 .add("grant_type", "refresh_token")
@@ -136,11 +125,12 @@ class GitOAuthClient @Inject constructor() {
             val url = when (platformId) {
                 "gitee" -> {
                     builder.add("client_secret", clientSecret)
-                    "https://gitee.com/oauth/token"
+                    endpoint
                 }
-                "gitlab" -> "https://gitlab.com/oauth/token"
+                "gitlab" -> endpoint
                 else -> throw IllegalStateException("unsupported_oauth_platform")
             }
+            require(url.startsWith("https://")) { "oauth_refresh_endpoint_not_https" }
             val obj = postForm(url, builder.build())
             val tokens = obj.tokensOrNull() ?: throw IllegalStateException(obj.errorCode() ?: "unknown_error")
             // 服务端未轮换 refresh token 时保留旧的。
@@ -149,7 +139,7 @@ class GitOAuthClient @Inject constructor() {
 
     // ---------- 用户信息 ----------
 
-    suspend fun fetchUsername(platformId: String, accessToken: String): String = withContext(Dispatchers.IO) {
+    override suspend fun fetchUsername(platformId: String, accessToken: String): String = withContext(Dispatchers.IO) {
         val req = when (platformId) {
             "gitee" -> Request.Builder()
                 .url("https://gitee.com/api/v5/user?access_token=$accessToken")
@@ -176,7 +166,7 @@ class GitOAuthClient @Inject constructor() {
      * 在 127.0.0.1 固定端口等一次 Gitee 回调，校验 state 后返回授权码。
      * 端口被占/超时/拒绝授权时抛错，界面另有手动粘贴授权码兜底。
      */
-    suspend fun awaitGiteeCallback(expectedState: String, timeoutMs: Long = 5 * 60 * 1000L): String =
+    override suspend fun awaitGiteeCallback(expectedState: String, timeoutMs: Long): String =
         withContext(Dispatchers.IO) {
             val deadline = System.currentTimeMillis() + timeoutMs
             val server = ServerSocket()

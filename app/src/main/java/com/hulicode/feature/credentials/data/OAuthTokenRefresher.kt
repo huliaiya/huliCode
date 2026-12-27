@@ -37,14 +37,15 @@ class OAuthTokenRefresher @Inject constructor(
     /** token 未过期或无 refresh 信息时原样返回；过期则刷新、保存并返回新凭据。 */
     suspend fun refreshIfExpired(credential: GitCredential): GitCredential {
         // 平台与 host 不匹配（如备份塞入的 gitlab 平台 + 第三方 host）绝不刷新，
-        // 否则官方新 token 会被回填给第三方 host。
-        if (!GitOAuth.isExpectedHost(credential.platformId, credential.host)) return credential
+        // 否则官方新 token 会被回填给第三方 host。自建 GitLab 实例凭本机
+        // OAuth 应用配置作信任锚放行，端点走该实例自己的 /oauth/token。
+        if (refreshEndpointFor(credential) == null) return credential
         if (!isExpired(credential)) return credential
         val lock = locks.getOrPut(credential.id) { Mutex() }
         return lock.withLock {
             // 锁内重读：并发调用可能已刷新过。
             val latest = repository.findById(credential.id) ?: credential
-            if (!GitOAuth.isExpectedHost(latest.platformId, latest.host)) return@withLock latest
+            val endpoint = refreshEndpointFor(latest) ?: return@withLock latest
             if (!isExpired(latest)) return@withLock latest
             runCatching {
                 val tokens = when (latest.platformId) {
@@ -53,7 +54,8 @@ class OAuthTokenRefresher @Inject constructor(
                         platformId = latest.platformId,
                         clientId = latest.oauthClientId,
                         clientSecret = oauthAppConfigStore.load(latest.platformId).clientSecret,
-                        refreshToken = latest.oauthRefreshToken
+                        refreshToken = latest.oauthRefreshToken,
+                        endpoint = endpoint
                     )
                 }
                 val updated = latest.copy(
@@ -69,6 +71,15 @@ class OAuthTokenRefresher @Inject constructor(
             }.getOrDefault(latest)
         }
     }
+
+    private fun refreshEndpointFor(credential: GitCredential): String? =
+        GitOAuth.refreshEndpoint(
+            platformId = credential.platformId,
+            host = credential.host,
+            port = credential.port,
+            clientId = credential.oauthClientId,
+            locallyConfiguredClientId = oauthAppConfigStore.load(credential.platformId).clientId
+        )
 
     private fun isExpired(credential: GitCredential): Boolean {
         val expiresAt = credential.oauthExpiresAt ?: return false

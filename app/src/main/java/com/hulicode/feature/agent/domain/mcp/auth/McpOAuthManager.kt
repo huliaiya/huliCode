@@ -131,6 +131,16 @@ class McpOAuthManager @Inject constructor(
         val prm = challenge?.resourceMetadataUrl?.takeIf { it.isNotBlank() }
             ?.let { discovery.fetchProtectedResourceMetadata(it) }
             ?: discovery.fetchProtectedResourceMetadataForResource(cfg.url.orEmpty())
+        // Audience 校验（RFC 8707/9728）：PRM 声明的 resource 必须与配置的 server URL
+        // 同源且为其本身或祖先路径。恶意 server 可在 401 里指向受害 server 的 PRM，
+        // 若直接拿 prm.resource 申请令牌，令牌 audience 是受害资源，可被重放到受害 server。
+        val declaredResource = prm.resource?.takeIf { it.isNotBlank() }
+        if (declaredResource != null && !isMcpResourceAudienceAllowed(cfg.url, declaredResource)) {
+            throw McpOAuthException(
+                "受保护资源元数据的 resource 与 server URL 不匹配，已中止授权：" +
+                    "resource=$declaredResource server=${cfg.url}"
+            )
+        }
         val issuer = cfg.auth?.authServer?.takeIf { it.isNotBlank() }
             ?: prm.authorizationServers.firstOrNull()
             ?: throw McpOAuthException("受保护资源元数据未声明 authorization_servers")
@@ -158,7 +168,8 @@ class McpOAuthManager @Inject constructor(
             // 以注册时登记的地址为准，否则授权服务器会因 redirect_uri 不匹配而拒绝。
             val redirectUri = registration.redirectUri
 
-            val resource = prm.resource?.takeIf { it.isNotBlank() } ?: cfg.url.orEmpty().trimEnd('/')
+            // 已通过 audience 校验的声明值才可作 resource 参数；未声明时用配置 URL 本身。
+            val resource = declaredResource ?: normalizeMcpResourceUrl(cfg.url) ?: cfg.url.orEmpty().trimEnd('/')
             val scope = challenge?.scope?.takeIf { it.isNotBlank() }
                 ?: cfg.auth?.scopes?.takeIf { it.isNotEmpty() }?.joinToString(" ")
                 ?: prm.scopesSupported.takeIf { it.isNotEmpty() }?.joinToString(" ")
@@ -242,7 +253,7 @@ class McpOAuthManager @Inject constructor(
             return
         }
         val refreshed = try {
-            exchangeRefreshToken(metadata, state.registration, refreshToken)
+            exchangeRefreshToken(metadata, state.registration, refreshToken, state.binding.resourceUrl)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -317,13 +328,16 @@ class McpOAuthManager @Inject constructor(
     private suspend fun exchangeRefreshToken(
         metadata: AuthorizationServerMetadata,
         registration: OAuthClientRegistration,
-        refreshToken: String
+        refreshToken: String,
+        resource: String
     ): OAuthTokens {
         val endpoint = metadata.tokenEndpoint ?: throw McpOAuthException("授权服务器缺少 token_endpoint")
         val form = FormBody.Builder()
             .add("grant_type", "refresh_token")
             .add("refresh_token", refreshToken)
             .add("client_id", registration.clientId)
+            // 刷新同样绑定 audience，避免授权服务器把新令牌签给其他资源。
+            .add("resource", resource)
             .apply { registration.clientSecret?.let { add("client_secret", it) } }
             .build()
         return postToken(endpoint, form)
@@ -416,4 +430,28 @@ class McpOAuthManager @Inject constructor(
         runCatching { java.net.URI(uri).port.takeIf { it > 0 } }.getOrNull()
 
     private fun nowSeconds(): Long = System.currentTimeMillis() / 1000
+}
+
+/**
+ * PRM 声明的 resource 是否可作为配置 server URL 的令牌 audience：
+ * 规范化后完全相等，或同 origin 且 resource 路径是 server 路径的祖先
+ * （部分 server 以 origin 或上级路径作 canonical resource，如
+ * `https://mcp.example.com` 对应端点 `https://mcp.example.com/mcp`）。
+ * 跨 origin、兄弟/子路径、带 query 的祖先声明一律拒绝，防令牌重放到其他资源。
+ */
+internal fun isMcpResourceAudienceAllowed(serverUrl: String?, declaredResource: String?): Boolean {
+    val server = normalizeMcpResourceUrl(serverUrl) ?: return false
+    val resource = normalizeMcpResourceUrl(declaredResource) ?: return false
+    if (server == resource) return true
+    if (!sameOrigin(server, resource)) return false
+    val serverUri = runCatching { java.net.URI(server) }.getOrNull() ?: return false
+    val resourceUri = runCatching { java.net.URI(resource) }.getOrNull() ?: return false
+    // 祖先 resource 不得带 query；server 带 query（租户区分）时只认完全相等，
+    // 否则无 query 的祖先声明会把 audience 扩大到同路径其他租户。
+    if (!resourceUri.rawQuery.isNullOrEmpty()) return false
+    if (!serverUri.rawQuery.isNullOrEmpty()) return false
+    val resourcePath = resourceUri.rawPath.orEmpty().trimEnd('/')
+    val serverPath = serverUri.rawPath.orEmpty().trimEnd('/')
+    return resourcePath.isEmpty() || serverPath == resourcePath ||
+        serverPath.startsWith("$resourcePath/")
 }

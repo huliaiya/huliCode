@@ -46,7 +46,7 @@ internal fun parseResponsesOutput(output: JsonArray?): ResponsesOutput {
     val reasoning = StringBuilder()
     val toolCalls = mutableListOf<ToolCall>()
     val images = mutableListOf<AgentImage>()
-    var thinkingBlocksSnapshot: String? = null
+    val thinkingSnapshots = mutableListOf<JsonObject>()
     var signatureChars = 0
     output.forEach { element ->
         // 上游字段类型偶有出入，单个 item 解析失败不应废掉整个响应
@@ -94,14 +94,14 @@ internal fun parseResponsesOutput(output: JsonArray?): ResponsesOutput {
                         }
                     }
                     val encContent = item.str("encrypted_content")?.takeIf { it.isNotEmpty() }
-                    if (encContent != null) signatureChars += encContent.length
-                    if (encContent != null && thinkingBlocksSnapshot == null) {
-                        val snapshot = JsonObject().apply {
+                    if (encContent != null) {
+                        signatureChars += encContent.length
+                        // 多个 reasoning item 的加密快照都要保留，只留首个会丢后续推理上下文。
+                        thinkingSnapshots.add(JsonObject().apply {
                             addProperty("type", ResponsesItem.REASONING)
                             addProperty("encrypted_content", encContent)
                             item.arr("summary")?.let { add("summary", it) } ?: add("summary", JsonArray())
-                        }
-                        thinkingBlocksSnapshot = snapshot.toString()
+                        })
                     }
                 }
             }
@@ -114,7 +114,10 @@ internal fun parseResponsesOutput(output: JsonArray?): ResponsesOutput {
         b.addSignature(signatureChars)
         toolCalls.forEach { b.add(it.arguments.toString()) }
     }
-    return ResponsesOutput(text.toString(), reasoning.toString(), toolCalls, images, thinkingBlocksSnapshot)
+    return ResponsesOutput(
+        text.toString(), reasoning.toString(), toolCalls, images,
+        encodeThinkingSnapshots(thinkingSnapshots)
+    )
 }
 
 /** image_generation_call 的 `output_format` → MIME；缺省为官方默认 png。 */
@@ -122,6 +125,26 @@ private fun mimeForImageFormat(format: String?): String = when (format?.lowercas
     "jpeg" -> "image/jpeg"
     "webp" -> "image/webp"
     else -> "image/png"
+}
+
+/** 单个快照保持对象形态（兼容存量数据），多个才编码为数组。 */
+internal fun encodeThinkingSnapshots(snapshots: List<JsonObject>): String? = when (snapshots.size) {
+    0 -> null
+    1 -> snapshots.first().toString()
+    else -> JsonArray().apply { snapshots.forEach { add(it) } }.toString()
+}
+
+/**
+ * 流式累积与终止事件完整文本的合并：delta 丢帧时流式只是完整文本的前缀，
+ * 此前「非空就不补」会把尾部永久丢掉。完整文本为前缀关系时取完整者；
+ * 两者分叉时以终止事件的权威完整文本为准（不拼接，避免重复）。
+ */
+internal fun mergeStreamedWithFinal(streamed: String, final: String): String = when {
+    final.isEmpty() -> streamed
+    streamed.isEmpty() -> final
+    final.startsWith(streamed) -> final
+    streamed.startsWith(final) -> streamed
+    else -> final
 }
 
 internal fun parseResponsesUsage(usage: JsonObject?): ResponsesUsage {
@@ -183,8 +206,10 @@ internal class ResponsesStreamAccumulator {
     private val reasoning = StringBuilder()
     private var finalReasoning: String? = null
     private val budget = StreamBudget()
-    private var thinkingBlocksSnapshotJson: String? = null
+    private val thinkingSnapshots = mutableListOf<JsonObject>()
     private var countedSignatureLength = 0
+    /** item_id → output_index 归组键：args delta 可能只带 item_id，不映射会拆成两个调用丢参数。 */
+    private val itemIdToKey = mutableMapOf<String, String>()
     private val calls = LinkedHashMap<String, CallAcc>()
     /** 流中 output_item.done 里到达的图片，按 item id 去重。 */
     private val images = LinkedHashMap<String, AgentImage>()
@@ -224,6 +249,7 @@ internal class ResponsesStreamAccumulator {
 
             ResponsesEvent.OUTPUT_ITEM_ADDED, ResponsesEvent.OUTPUT_ITEM_DONE -> {
                 val item = event.obj("item") ?: return null
+                item.str("id")?.takeIf { it.isNotEmpty() }?.let { itemIdToKey[it] = event.callKey() }
                 when (item.str("type")) {
                     ResponsesItem.FUNCTION_CALL -> {
                         val acc = calls.getOrPut(event.callKey()) { CallAcc() }
@@ -250,10 +276,33 @@ internal class ResponsesStreamAccumulator {
                                 addProperty("encrypted_content", encContent)
                                 item.arr("summary")?.let { add("summary", it) } ?: add("summary", JsonArray())
                             }
-                            budget.addSignatureGrowth(countedSignatureLength, encContent.length)
-                            countedSignatureLength = maxOf(countedSignatureLength, encContent.length)
-                            thinkingBlocksSnapshotJson = snapshot.toString()
+                            // added/done 同一 item 会重复带同一快照：按密文去重，不同 item 全保留。
+                            if (thinkingSnapshots.none { it.str("encrypted_content") == encContent }) {
+                                budget.addSignature(encContent.length)
+                                countedSignatureLength += encContent.length
+                                thinkingSnapshots.add(snapshot)
+                            }
                             receivedContent = true
+                        }
+                    }
+                    ResponsesItem.MESSAGE -> {
+                        // output_item.done 带完整正文：delta 丢帧时靠它补齐尾部。
+                        val doneText = StringBuilder()
+                        item.arr("content")?.forEach { partEl ->
+                            val part = partEl.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                            when (part.str("type")) {
+                                ResponsesPart.OUTPUT_TEXT -> doneText.append(part.str("text").orEmpty())
+                                ResponsesPart.REFUSAL -> doneText.append(part.str("refusal").orEmpty())
+                            }
+                        }
+                        if (doneText.isNotEmpty()) {
+                            val merged = mergeStreamedWithFinal(text.toString(), doneText.toString())
+                            if (merged.length > text.length) {
+                                budget.add(merged.substring(text.length))
+                                text.setLength(0)
+                                text.append(merged)
+                                receivedContent = true
+                            }
                         }
                     }
                     ResponsesItem.IMAGE_GENERATION_CALL -> {
@@ -328,20 +377,35 @@ internal class ResponsesStreamAccumulator {
         val streamed = calls.values
             .filter { it.callId.isNotEmpty() || it.name.isNotEmpty() }
             .map { ToolCall(id = it.callId, name = it.name, arguments = parseToolArguments(it.args.toString())) }
-        val toolCalls = streamed + finalCalls.filter { call ->
+        // 终止事件的完整调用与流式合并：同 id 时流式参数为空/残缺用完整者补齐，
+        // 流式漏掉的调用追加进来——此前同 id 直接过滤会把完整参数丢掉。
+        val toolCalls = streamed.map { call ->
+            val complete = finalCalls.firstOrNull { it.id.isNotEmpty() && it.id == call.id }
+            when {
+                complete == null -> call
+                call.arguments.isEmpty() && complete.arguments.isNotEmpty() ->
+                    call.copy(name = call.name.ifEmpty { complete.name }, arguments = complete.arguments)
+                call.name.isEmpty() -> call.copy(name = complete.name)
+                else -> call
+            }
+        } + finalCalls.filter { call ->
             streamed.none { it.id == call.id && call.id.isNotEmpty() }
+        }
+        val streamedImages = images.values.filter { it.base64Data.isNotEmpty() }
+        val mergedImages = streamedImages + finalImages.filter { final ->
+            streamedImages.none { it.base64Data == final.base64Data }
         }
         return AIResponse(
             content = text.toString(),
             toolCalls = toolCalls,
             stopReason = responsesStopReason(status, incompleteReason, toolCalls.isNotEmpty()),
             reasoning = reasoning.toString().ifEmpty { finalReasoning.orEmpty() }.takeIf { it.isNotEmpty() },
-            thinkingBlocksJson = thinkingBlocksSnapshotJson,
+            thinkingBlocksJson = encodeThinkingSnapshots(thinkingSnapshots),
             inputTokens = usage.inputTokens,
             outputTokens = usage.outputTokens,
             cachedInputTokens = usage.cachedInputTokens,
             cacheCreationTokens = usage.cacheCreationTokens,
-            images = images.values.filter { it.base64Data.isNotEmpty() }.ifEmpty { finalImages },
+            images = mergedImages,
             responseId = responseId
         )
     }
@@ -355,19 +419,41 @@ internal class ResponsesStreamAccumulator {
         usage = parseResponsesUsage(response.obj("usage"))
 
         val parsed = parseResponsesOutput(response.arr("output"))
-        if (text.isEmpty()) { budget.add(parsed.text); text.append(parsed.text) }
+        // delta 丢帧时流式文本只是完整文本前缀：合并补齐尾部，而不是非空就放弃兜底。
+        val mergedText = mergeStreamedWithFinal(text.toString(), parsed.text)
+        if (mergedText != text.toString()) {
+            if (mergedText.length > text.length && mergedText.startsWith(text.toString())) {
+                budget.add(mergedText.substring(text.length))
+            }
+            text.setLength(0)
+            text.append(mergedText)
+        }
         finalReasoning = parsed.reasoning.takeIf { it.isNotEmpty() }
         var backfilledReasoning: String? = null
         val fallbackReasoning = finalReasoning
-        if (reasoning.isEmpty() && fallbackReasoning != null) {
-            budget.add(fallbackReasoning)
-            reasoning.append(fallbackReasoning)
-            backfilledReasoning = fallbackReasoning
+        if (fallbackReasoning != null) {
+            val mergedReasoning = mergeStreamedWithFinal(reasoning.toString(), fallbackReasoning)
+            if (mergedReasoning != reasoning.toString()) {
+                val suffix = if (mergedReasoning.startsWith(reasoning.toString())) {
+                    mergedReasoning.substring(reasoning.length)
+                } else {
+                    mergedReasoning
+                }
+                budget.add(suffix)
+                reasoning.setLength(0)
+                reasoning.append(mergedReasoning)
+                backfilledReasoning = suffix
+            }
         }
-        if (thinkingBlocksSnapshotJson == null) {
-            budget.addSignatureGrowth(countedSignatureLength, parsed.thinkingBlocksJson?.length ?: 0)
-            countedSignatureLength = maxOf(countedSignatureLength, parsed.thinkingBlocksJson?.length ?: 0)
-            thinkingBlocksSnapshotJson = parsed.thinkingBlocksJson
+        if (thinkingSnapshots.isEmpty() && parsed.thinkingBlocksJson != null) {
+            // 终止事件兜底快照（对象或数组形态）整体接管，签名预算按密文长度计。
+            val snapshots = decodeThinkingSnapshots(parsed.thinkingBlocksJson)
+            snapshots.forEach { snapshot ->
+                val enc = snapshot.str("encrypted_content").orEmpty()
+                budget.addSignature(enc.length)
+                countedSignatureLength += enc.length
+                thinkingSnapshots.add(snapshot)
+            }
         }
         finalCalls.clear()
         finalCalls.addAll(parsed.toolCalls)
@@ -377,7 +463,9 @@ internal class ResponsesStreamAccumulator {
     }
 
     private fun JsonObject.callKey(): String =
-        str("output_index") ?: str("item_id") ?: "0"
+        str("output_index")
+            ?: str("item_id")?.let { itemIdToKey[it] ?: it }
+            ?: "0"
 }
 
 private fun JsonObject.str(name: String): String? =
@@ -393,3 +481,17 @@ private fun JsonObject.arr(name: String): JsonArray? =
 
 private fun JsonObject.obj(name: String): JsonObject? =
     get(name)?.takeIf { it.isJsonObject }?.asJsonObject
+
+/** 快照 JSON（单对象或数组）→ 快照对象列表；解析失败返回空。 */
+internal fun decodeThinkingSnapshots(json: String?): List<JsonObject> {
+    if (json.isNullOrBlank()) return emptyList()
+    return runCatching {
+        val element = com.google.gson.JsonParser.parseString(json)
+        when {
+            element.isJsonObject -> listOf(element.asJsonObject)
+            element.isJsonArray -> element.asJsonArray
+                .filter { it.isJsonObject }.map { it.asJsonObject }
+            else -> emptyList()
+        }
+    }.getOrDefault(emptyList())
+}

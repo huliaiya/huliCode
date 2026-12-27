@@ -29,7 +29,7 @@ object SensitiveToolArguments {
     fun isImmutable(toolName: String): Boolean = toolName in IMMUTABLE_TOOLS
 
     private val SENSITIVE_KEY = Regex(
-        "(?i)(secret|password|passwd|pwd|passphrase|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?key|access[_-]?key|auth|bearer|jwt|otp|signing|webhook|dsn|connection[_-]?string|client[_-]?id|refresh)"
+        "(?i)(secret|password|passwd|pwd|passphrase|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?key|access[_-]?key|auth|bearer|jwt|otp|totp|signing|webhook|dsn|connection[_-]?string|client[_-]?id|refresh|mnemonic|seed[_-]?phrase|one[_-]?time[_-]?code|cvv|cvc|ssn|social[_-]?security|iban|card[_-]?number|database[_-]?url|db[_-]?url|redis[_-]?url|amqp[_-]?url|mongodb[_-]?uri|smtp[_-]?pass|encryption[_-]?key|master[_-]?key|salt[_-]?key)"
     )
 
     /** 整表掩码的字段：env/headers 的值任意命名都可能装令牌（如 {"FOO":"sk-..."}、
@@ -60,6 +60,14 @@ object SensitiveToolArguments {
         Regex("\\bgithub_pat_[A-Za-z0-9_]{8,}\\b"),
         Regex("\\bxox[baprs]-[A-Za-z0-9-]{8,}\\b"),
         Regex("\\bAKIA[A-Z0-9]{16}\\b"),
+        Regex("\\bglpat-[A-Za-z0-9_-]{8,}\\b"),
+        Regex("\\bAIza[0-9A-Za-z_-]{20,}\\b"),
+        Regex("\\bhf_[A-Za-z0-9]{8,}\\b"),
+        Regex("\\bnpm_[A-Za-z0-9]{8,}\\b"),
+        Regex("\\bpypi-[A-Za-z0-9_-]{8,}\\b"),
+        // sshpass -p xxx / mysql -pxxx / curl -u user:pass 形态。
+        Regex("(?i)(sshpass\\s+-p\\s*)[^\\s\"',}]+"),
+        Regex("(?i)((?:curl|wget)\\s+(?:-u|--user)\\s+)[^\\s\"',}]+:[^\\s\"',}]+"),
         Regex("\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{5,}\\b"),
         Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----")
     )

@@ -129,14 +129,13 @@ class PluginToolService @Inject constructor(
             // AUTO_APPROVE 不绕过 ASK：引擎对敏感读（工作区外/敏感路径）给强制 ASK，
             // 插件读任意文件必须经审批呈现，不能凭工具默认策略直通。
             val needsApproval = eval.verdict == ToolPermissionPolicyEngine.Verdict.ASK
-            // 强制逐次确认的敏感读（不可记忆 ASK）不能交给插件自批：直接拒绝，
-            // 需要读工作区外/敏感文件时由用户在聊天页亲自发起。
-            if (needsApproval && eval.rememberablePatterns.isEmpty() &&
-                name in setOf("readFile", "list", "search", "glob", "sendFile", "viewImage")
-            ) {
+            // 强制逐次确认（不可记忆 ASK：敏感读、灾难 rm 提权、不可静态判定命令、
+            // 递归删除等）不能交给插件自批：直接拒绝，由用户在聊天页亲自发起。
+            // Shizuku 例外——它另有清单声明 + 用户逐插件授权作为真实边界。
+            if (needsApproval && eval.rememberablePatterns.isEmpty() && name != SHIZUKU_TOOL) {
                 throw PluginHostException(
                     "TOOL_DENIED",
-                    "sensitive read requires user confirmation in chat: $name"
+                    "this call requires user confirmation in chat: $name"
                 )
             }
             if (needsApproval) {
@@ -185,10 +184,20 @@ class PluginToolService @Inject constructor(
         if (sessionId != baseSessionId && !sessionId.startsWith("$baseSessionId:")) {
             throw PluginHostException("APPROVAL_NOT_FOUND", "tool approval not found: $requestId")
         }
-        permissionManager.pendingForSession(sessionId)
+        val pending = permissionManager.pendingForSession(sessionId)
             ?.takeIf { it.id == requestId && it.origin == PendingToolPermission.ORIGIN_PLUGIN }
             ?: throw PluginHostException("APPROVAL_NOT_FOUND", "tool approval not found: $requestId")
-        val choice = when (PluginHostPaths.requireString(params, "choice").trim().lowercase()) {
+        val rawChoice = PluginHostPaths.requireString(params, "choice").trim().lowercase()
+        // 纵深防御：强制逐次确认（不可记忆）不得由插件回传批准（Shizuku 授权例外）。
+        if (rawChoice != "reject" && pending.rememberablePatterns.isEmpty() &&
+            pending.toolName != SHIZUKU_TOOL
+        ) {
+            throw PluginHostException(
+                "APPROVAL_FORBIDDEN",
+                "sensitive approvals must be confirmed by the user in the app"
+            )
+        }
+        val choice = when (rawChoice) {
             "once" -> PermissionChoice.ONCE
             "always" -> PermissionChoice.ALWAYS
             "reject" -> PermissionChoice.REJECT
@@ -451,12 +460,13 @@ class PluginToolService @Inject constructor(
     }
 
     private fun approvalJson(pending: PendingToolPermission): JsonObject = buildJsonObject {
+        val redact = com.hulicode.feature.agent.domain.permission.SensitiveToolArguments::redactInlineSecrets
         put("id", pending.id)
         put("toolName", pending.toolName)
-        put("title", pending.title)
-        put("summary", pending.summary)
-        put("details", pending.details.take(MAX_APPROVAL_DETAIL_CHARS))
-        put("argsPreview", pending.argsPreview.take(MAX_APPROVAL_DETAIL_CHARS))
+        put("title", redact(pending.title))
+        put("summary", redact(pending.summary))
+        put("details", redact(pending.details).take(MAX_APPROVAL_DETAIL_CHARS))
+        put("argsPreview", redact(pending.argsPreview).take(MAX_APPROVAL_DETAIL_CHARS))
         put("sessionId", pending.sessionId)
         put("rememberablePatterns", JsonArray(pending.rememberablePatterns.map { JsonPrimitive(it) }))
         pending.rememberDisabledReason?.let { put("rememberDisabledReason", it) }

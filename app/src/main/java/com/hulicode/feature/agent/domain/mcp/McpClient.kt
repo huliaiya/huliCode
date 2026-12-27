@@ -34,6 +34,12 @@ class McpClient(
         const val PROTOCOL_VERSION = "2025-06-18"
         /** tools/call 结果文本上限：异常 server 返回超大 content 不能撑爆上下文/内存。 */
         const val MAX_RESULT_CHARS = 512 * 1024
+        /** tools/list 分页上限：异常 server 无限翻页/海量工具不能拖死握手与注册表。 */
+        const val MAX_TOOL_PAGES = 50
+        const val MAX_TOOLS = 512
+        const val MAX_CURSOR_CHARS = 4096
+        const val MAX_TOOL_NAME_CHARS = 256
+        const val MAX_TOOL_DESCRIPTION_CHARS = 8192
     }
 
     @Volatile
@@ -119,14 +125,51 @@ class McpClient(
     private suspend fun refreshToolsLocked(): Int {
         FileLogger.i(TAG, "[$serverName] 拉取工具列表 tools/list")
         val t0 = System.currentTimeMillis()
-        val response = transport.request("tools/list")
-        val result = response.result ?: throw McpException(message = "[$serverName] tools/list 无 result")
         val previous = tools
-        tools = runCatching {
-            json.decodeFromJsonElement(McpToolsListResult.serializer(), result).tools
-        }.getOrElse {
-            throw McpException(message = "[$serverName] 解析工具列表失败: ${it.message}", cause = it)
+        // tools/list 分页：按 nextCursor 逐页拉完（只取第一页会漏掉后续工具）。
+        // 页数/总数/cursor 长度都有上限，重复 cursor 视为服务端异常直接报错，
+        // 避免无限翻页拖死握手；同名工具保留首个。
+        val collected = LinkedHashMap<String, McpToolDescriptor>()
+        val seenCursors = mutableSetOf<String>()
+        var cursor: String? = null
+        var pages = 0
+        while (true) {
+            pages++
+            if (pages > MAX_TOOL_PAGES) {
+                throw McpException(message = "[$serverName] tools/list 分页超过 $MAX_TOOL_PAGES 页，已中止")
+            }
+            val params = cursor?.let { buildJsonObject { put("cursor", it) } }
+            val response = transport.request("tools/list", params)
+            val result = response.result
+                ?: throw McpException(message = "[$serverName] tools/list 无 result")
+            val page = runCatching {
+                json.decodeFromJsonElement(McpToolsListResult.serializer(), result)
+            }.getOrElse {
+                throw McpException(message = "[$serverName] 解析工具列表失败: ${it.message}", cause = it)
+            }
+            for (descriptor in page.tools) {
+                if (descriptor.name.isBlank() || descriptor.name.length > MAX_TOOL_NAME_CHARS) continue
+                collected.putIfAbsent(
+                    descriptor.name,
+                    descriptor.copy(
+                        description = descriptor.description?.take(MAX_TOOL_DESCRIPTION_CHARS),
+                        inputSchema = descriptor.inputSchema?.let { McpSchemaGuard.sanitize(it) }
+                    )
+                )
+                if (collected.size > MAX_TOOLS) {
+                    throw McpException(message = "[$serverName] tools/list 工具数超过 $MAX_TOOLS 上限，已中止")
+                }
+            }
+            val next = page.nextCursor?.takeIf { it.isNotBlank() } ?: break
+            if (next.length > MAX_CURSOR_CHARS) {
+                throw McpException(message = "[$serverName] tools/list nextCursor 过长，已中止")
+            }
+            if (!seenCursors.add(next)) {
+                throw McpException(message = "[$serverName] tools/list nextCursor 重复（分页环），已中止")
+            }
+            cursor = next
         }
+        tools = collected.values.toList()
         // 重连后工具表可能增删/改 schema：通知上层重注册，不能只换 client.tools
         // 而让 ToolRegistry 里留着旧工具（新工具不可用、已删工具仍可调用）。
         if (tools != previous) {
@@ -162,23 +205,29 @@ class McpClient(
         val result = response.result ?: throw McpException(message = "[$serverName] tools/call 无 result")
 
         val isError = (result["isError"] as? JsonPrimitive)?.contentOrNull == "true"
-        val text = flattenContent(result["content"]).take(MAX_RESULT_CHARS)
-        return McpCallResult(text, isError)
+        return McpCallResult(flattenContent(result["content"]), isError)
     }
 
-    /** 把 content 数组里的块转成纯文本：text 块取 text；其它块给类型占位。 */
+    /**
+     * 把 content 数组里的块转成纯文本：text 块取 text；其它块给类型占位。
+     * 构建过程即封顶（不先全量拼接再截断）：异常 server 返回海量块/超长文本
+     * 不能在截断前就把内存撑爆。
+     */
     private fun flattenContent(content: kotlinx.serialization.json.JsonElement?): String {
         val array = content as? JsonArray ?: return ""
         val sb = StringBuilder()
         for (block in array) {
+            if (sb.length >= MAX_RESULT_CHARS) break
             val obj = block as? JsonObject ?: continue
-            when ((obj["type"] as? JsonPrimitive)?.contentOrNull) {
-                "text" -> sb.append((obj["text"] as? JsonPrimitive)?.contentOrNull.orEmpty())
-                "image" -> sb.append("[image content]")
-                "resource" -> sb.append("[resource content]")
-                else -> obj["text"]?.let { sb.append((it as? JsonPrimitive)?.contentOrNull.orEmpty()) }
+            val piece = when ((obj["type"] as? JsonPrimitive)?.contentOrNull) {
+                "text" -> (obj["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                "image" -> "[image content]"
+                "resource" -> "[resource content]"
+                else -> (obj["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             }
-            sb.append("\n")
+            val room = MAX_RESULT_CHARS - sb.length
+            sb.append(piece.take(room))
+            if (sb.length < MAX_RESULT_CHARS) sb.append("\n")
         }
         return sb.toString().trimEnd()
     }

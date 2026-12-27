@@ -72,8 +72,16 @@ class HttpSseTransport(
     private val startMutex = Mutex()
     private val idCounter = AtomicLong(0)
 
-    /** 已发出、等待响应的请求：id → 待完成的响应。 */
-    private val pending = ConcurrentHashMap<Long, CompletableDeferred<JsonRpcResponse>>()
+    /** 在途请求：所属事件流代次 + 待完成的响应，旧流收尾只失败自己那代。 */
+    private class Pending(val generation: Long, val deferred: CompletableDeferred<JsonRpcResponse>)
+
+    /** 已发出、等待响应的请求：id → 在途请求。 */
+    private val pending = ConcurrentHashMap<Long, Pending>()
+
+    /** 事件流代次：invalidate/close/流结束递增，旧流的事件一律丢弃。 */
+    private val generation = AtomicLong(0)
+    private val stateLock = Any()
+    private val logThrottle = McpLogThrottle()
 
     @Volatile private var eventStreamCall: Call? = null
     @Volatile private var postUrl: String? = null
@@ -85,14 +93,15 @@ class HttpSseTransport(
     override fun needsReconnect(): Boolean = !closed && startedOnce && postUrl == null
 
     override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse {
+        val (gen, endpointUrl) = ensureEndpoint()
         val id = idCounter.incrementAndGet()
         val payload = JsonRpcRequest(id = id, method = method, params = params)
         val deferred = CompletableDeferred<JsonRpcResponse>()
-        pending[id] = deferred
+        pending[id] = Pending(gen, deferred)
         FileLogger.d(TAG, "→ [$method] id=$id")
 
         try {
-            post(json.encodeToString(JsonRpcRequest.serializer(), payload), ensureEndpoint(), method)
+            post(json.encodeToString(JsonRpcRequest.serializer(), payload), endpointUrl, method)
         } catch (e: kotlinx.coroutines.CancellationException) {
             pending.remove(id)
             throw e
@@ -100,7 +109,8 @@ class HttpSseTransport(
             pending.remove(id)
             // POST 失败说明 endpoint 已失效（会话过期/流已死）：失效后下次重连，
             // 不再对着死 endpoint 反复 POST。鉴权失败除外，重连也解决不了。
-            if (e !is McpAuthRequiredException) invalidate()
+            // 只失效本请求所属代次，旧请求失败不能误杀已重建的新流。
+            if (e !is McpAuthRequiredException) invalidate(gen)
             throw e
         }
 
@@ -114,8 +124,8 @@ class HttpSseTransport(
         if (response == null) {
             pending.remove(id)
             // 半开事件流（NAT 静默断开、无 EOF）postUrl 仍非空会让每次调用
-            // 都等满超时；超时即失效整条流，下次调用重建+重新握手。
-            invalidate()
+            // 都等满超时；超时即失效本代次整条流，下次调用重建+重新握手。
+            invalidate(gen)
             throw McpException(message = "$method 等待 SSE 响应超时（${timeoutMs}ms）")
         }
         response.error?.let {
@@ -128,7 +138,7 @@ class HttpSseTransport(
         val payload = JsonRpcNotification(method = method, params = params)
         FileLogger.d(TAG, "→ notify [$method]")
         try {
-            post(json.encodeToString(JsonRpcNotification.serializer(), payload), ensureEndpoint(), method)
+            post(json.encodeToString(JsonRpcNotification.serializer(), payload), ensureEndpoint().second, method)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -137,22 +147,37 @@ class HttpSseTransport(
     }
 
     /** 失效当前事件流：取消长连接并清 endpoint，下一次调用重新建流+握手。 */
-    override fun invalidate() {
-        if (closed) return
-        val call = eventStreamCall
-        eventStreamCall = null
-        postUrl = null
+    override fun invalidate() = invalidate(generation.get())
+
+    /** 只失效 [gen] 代次；已重建新流时旧代次的失败不能误杀新流。 */
+    private fun invalidate(gen: Long) {
+        val call: Call?
+        synchronized(stateLock) {
+            if (closed || generation.get() != gen) return
+            generation.incrementAndGet()
+            call = eventStreamCall
+            eventStreamCall = null
+            postUrl = null
+            startDeferred = null
+        }
         runCatching { call?.cancel() }
-        failAllPending("SSE 连接已失效")
+        failAllPending("SSE 连接已失效", gen)
     }
 
     override fun close() {
-        if (closed) return
-        closed = true
+        val call: Call?
+        synchronized(stateLock) {
+            if (closed) return
+            closed = true
+            generation.incrementAndGet()
+            call = eventStreamCall
+            eventStreamCall = null
+            postUrl = null
+            startDeferred?.cancel()
+            startDeferred = null
+        }
         FileLogger.i(TAG, "关闭 SSE 传输")
-        runCatching { eventStreamCall?.cancel() }
-        startDeferred?.cancel()
-        startDeferred = null
+        runCatching { call?.cancel() }
         failAllPending("SSE 连接已关闭")
         scope.cancel()
     }
@@ -160,29 +185,32 @@ class HttpSseTransport(
     /**
      * 惰性建立事件流并等待 endpoint 事件；成功后缓存 postUrl，后续请求直接复用。
      * 用 [startMutex] 串行化，避免并发请求重复建立连接。
+     * 返回所属代次与 endpoint，调用方把请求钉在这一代上。
      */
-    private suspend fun ensureEndpoint(): String = startMutex.withLock {
-        postUrl?.let { return@withLock it }
+    private suspend fun ensureEndpoint(): Pair<Long, String> = startMutex.withLock {
+        synchronized(stateLock) {
+            postUrl?.let { return@withLock generation.get() to it }
+        }
         if (closed) throw McpException(message = "SSE 传输已关闭")
         // 上一条事件流已死：清掉旧错误重新建连，而不是永久抛旧异常。
         startError = null
         startedOnce = true
 
+        val gen = generation.get()
         val deferred = CompletableDeferred<String>()
-        startDeferred = deferred
-        openEventStream()
+        synchronized(stateLock) { startDeferred = deferred }
+        openEventStream(gen, deferred)
 
         val url = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { deferred.await() }
         if (url == null) {
-            val error = McpException(message = "SSE 连接超时：未收到 endpoint 事件")
-            runCatching { eventStreamCall?.cancel() }
-            postUrl = null
-            throw error
+            // 只失效本代次：等待期间若已重建新流，不能把新流一并取消。
+            invalidate(gen)
+            throw McpException(message = "SSE 连接超时：未收到 endpoint 事件")
         }
-        url
+        gen to url
     }
 
-    private fun openEventStream() {
+    private fun openEventStream(gen: Long, deferred: CompletableDeferred<String>) {
         scope.launch {
             var myCall: Call? = null
             try {
@@ -193,7 +221,17 @@ class HttpSseTransport(
                     .build()
                 val call = client.newCall(request)
                 myCall = call
-                eventStreamCall = call
+                val registered = synchronized(stateLock) {
+                    if (closed || generation.get() != gen) false
+                    else {
+                        eventStreamCall = call
+                        true
+                    }
+                }
+                if (!registered) {
+                    runCatching { call.cancel() }
+                    return@launch
+                }
                 call.execute().use { resp ->
                     if (resp.code == 401) {
                         throw McpAuthRequiredException(WwwAuthenticateParser.parse(resp.header("WWW-Authenticate")))
@@ -204,35 +242,46 @@ class HttpSseTransport(
                     val reader = resp.body?.charStream()?.let { BoundedLineReader(it, MAX_MCP_LINE_CHARS) }
                         ?: throw McpException(message = "SSE 响应体为空")
                     FileLogger.i(TAG, "SSE 事件流已建立: $endpoint")
-                    while (!closed) {
+                    while (!closed && generation.get() == gen) {
                         val event = readSseEvent(reader) ?: break
-                        handleEvent(event)
+                        handleEvent(event, gen)
                     }
                 }
-                if (!closed && eventStreamCall === myCall) {
-                    // 复位可重连：清 postUrl，下次调用重新建流 + 重新握手。
-                    // 仅当登记的仍是本流时复位，避免旧流收尾误清新流状态，
-                    // 也避免旧流收尾误杀新流的在途请求。
-                    postUrl = null
-                    eventStreamCall = null
-                    failAllPending("server 关闭了 SSE 事件流")
+                // 复位可重连：仅当仍是本代次时清状态并失败本代次在途请求，
+                // 旧流收尾不能误清新流状态、误杀新流请求。
+                val wasCurrent = synchronized(stateLock) {
+                    if (!closed && generation.get() == gen && eventStreamCall === myCall) {
+                        generation.incrementAndGet()
+                        postUrl = null
+                        eventStreamCall = null
+                        if (startDeferred === deferred) startDeferred = null
+                        true
+                    } else false
                 }
+                if (wasCurrent) failAllPending("server 关闭了 SSE 事件流", gen)
             } catch (e: Exception) {
                 if (closed) return@launch
-                FileLogger.w(TAG, "SSE 事件流异常结束: ${e.message}")
-                val wasCurrent = eventStreamCall === myCall
+                val wasCurrent = synchronized(stateLock) {
+                    if (generation.get() == gen && (eventStreamCall === myCall || eventStreamCall == null)) {
+                        generation.incrementAndGet()
+                        postUrl = null
+                        eventStreamCall = null
+                        if (startDeferred === deferred) startDeferred = null
+                        true
+                    } else false
+                }
                 if (wasCurrent) {
-                    postUrl = null
-                    eventStreamCall = null
-                    startDeferred?.completeExceptionally(e)
-                    startDeferred = null
-                    failAllPending("SSE 事件流中断: ${e.message}")
+                    FileLogger.w(TAG, "SSE 事件流异常结束: ${e.message}")
+                    deferred.completeExceptionally(e)
+                    failAllPending("SSE 事件流中断: ${e.message}", gen)
                 }
             }
         }
     }
 
-    private fun handleEvent(event: SseEvent) {
+    private fun handleEvent(event: SseEvent, gen: Long) {
+        // 旧代次事件流的迟到事件不能写 postUrl、不能路由到新代次请求。
+        if (generation.get() != gen) return
         val data = event.data.trim()
         if (data.isEmpty()) return
 
@@ -248,28 +297,37 @@ class HttpSseTransport(
             if (resolved.scheme != base.scheme || resolved.host != base.host || resolved.port != base.port) {
                 throw McpException(message = "SSE endpoint 事件跨源被拒绝: $resolved")
             }
-            postUrl = resolved.toString()
-            FileLogger.i(TAG, "收到 SSE endpoint: $postUrl")
-            startDeferred?.complete(postUrl!!)
-            startDeferred = null
+            val deferred = synchronized(stateLock) {
+                if (generation.get() != gen) return
+                postUrl = resolved.toString()
+                val d = startDeferred
+                startDeferred = null
+                d
+            }
+            FileLogger.i(TAG, "收到 SSE endpoint: ${resolved}")
+            deferred?.complete(resolved.toString())
             return
         }
 
         val obj = runCatching { json.parseToJsonElement(data) as? JsonObject }.getOrNull() ?: return
         // 带 method 的是 server→client 的请求/通知（如 sampling/roots），当前不支持，忽略。
         if (obj.containsKey("method")) {
-            FileLogger.d(TAG, "忽略 server 主动消息: ${obj["method"]}")
+            if (logThrottle.tryAcquire() >= 0) {
+                FileLogger.d(TAG, "忽略 server 主动消息: ${obj["method"]}")
+            }
             return
         }
         val response = runCatching {
             json.decodeFromJsonElement(JsonRpcResponse.serializer(), obj)
         }.getOrNull()
         val id = response?.id ?: return
-        val deferred = pending.remove(id)
-        if (deferred == null) {
-            FileLogger.w(TAG, "收到无匹配请求的响应 id=$id")
+        val entry = pending.remove(id)
+        if (entry == null) {
+            if (logThrottle.tryAcquire() >= 0) {
+                FileLogger.w(TAG, "收到无匹配请求的响应 id=$id")
+            }
         } else {
-            deferred.complete(response)
+            entry.deferred.complete(response)
         }
     }
 
@@ -315,10 +373,16 @@ class HttpSseTransport(
         extraHeaders.forEach { (k, v) -> add(k, v) }
     }.build()
 
-    /** 让所有在途请求以异常收尾（事件流断开 / 关闭时调用），避免调用方永久挂起。 */
-    private fun failAllPending(reason: String) {
-        pending.keys.toList().forEach { id ->
-            pending.remove(id)?.completeExceptionally(McpException(message = reason))
+    /**
+     * 让在途请求以异常收尾（事件流断开 / 关闭时调用），避免调用方永久挂起。
+     * [gen] 非 null 时只失败该代次的请求。
+     */
+    private fun failAllPending(reason: String, gen: Long? = null) {
+        pending.entries.toList().forEach { (id, entry) ->
+            if (gen != null && entry.generation != gen) return@forEach
+            if (pending.remove(id, entry)) {
+                entry.deferred.completeExceptionally(McpException(message = reason))
+            }
         }
     }
 }

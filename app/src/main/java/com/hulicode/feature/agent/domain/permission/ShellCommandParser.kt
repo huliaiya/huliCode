@@ -49,7 +49,10 @@ object ShellCommandParser {
         val segments: List<List<String>>,
         val analyzable: Boolean,
         val blockers: List<String> = emptyList(),
-        val hasUnsafeOutputRedirect: Boolean = false
+        val hasUnsafeOutputRedirect: Boolean = false,
+        /** 输出重定向写工作区内文件（相对目标或 ~/workspace、/root/workspace 前缀）：
+         *  这是写操作，不得借内置安全白名单/记忆规则免确认（与 writeFile 的 ASK 对齐）。 */
+        val hasWorkspaceOutputRedirect: Boolean = false
     )
 
     private const val NONE = 0
@@ -125,6 +128,7 @@ object ShellCommandParser {
             if (reason !in blockers) blockers.add(reason)
         }
         var hasUnsafeOutputRedirect = false
+        var hasWorkspaceOutputRedirect = false
         var quote = NONE
         // 命令替换 `$(...)` 嵌套栈：保存外层引号与内层括号深度，既正确配对嵌套引号，也不把配对括号误记为子 shell。
         val substStack = ArrayDeque<SubstFrame>()
@@ -202,6 +206,9 @@ object ShellCommandParser {
                     else -> depth++
                 }
             }
+            // 相对目标落在 cwd（工作区）内：是真实写文件，标记后由引擎改走逐次确认，
+            // 不得借 echo/cat 等安全白名单或记忆规则免确认写工作区。
+            hasWorkspaceOutputRedirect = true
         }
 
         fun finishSubRedirect() {
@@ -316,6 +323,7 @@ object ShellCommandParser {
                 val sub = analyze(inner.toString())
                 sub.blockers.forEach { block(it) }
                 if (sub.hasUnsafeOutputRedirect) hasUnsafeOutputRedirect = true
+                if (sub.hasWorkspaceOutputRedirect) hasWorkspaceOutputRedirect = true
             }
             i = j
         }
@@ -682,7 +690,7 @@ object ShellCommandParser {
         finishSubRedirect()
         if (quote != NONE) block(BLOCK_UNCLOSED_QUOTE) // 未闭合引号：不可信
         flushSegment()
-        return Analysis(segments, blockers.isEmpty(), blockers, hasUnsafeOutputRedirect)
+        return Analysis(segments, blockers.isEmpty(), blockers, hasUnsafeOutputRedirect, hasWorkspaceOutputRedirect)
     }
 
     /** 段首是否存在环境赋值前缀（`FOO=bar cmd`）：这类段的自动放行易被环境变量注入绕过，内置白名单与记忆规则不直接套用。 */
@@ -743,16 +751,32 @@ object ShellCommandParser {
                     if (codeIndex >= 0 && codeIndex + 1 < stripped.size) {
                         visitCode(stripped[codeIndex + 1], depth)
                     }
+                    // 附着形态：python3 -c'code'、node --eval=code、perl -ecode。
+                    for (token in stripped.drop(1)) {
+                        when {
+                            token.startsWith("--eval=") -> visitCode(token.removePrefix("--eval="), depth)
+                            token.length > 2 && (token.startsWith("-c") || token.startsWith("-e")) &&
+                                !token.startsWith("--") -> visitCode(token.drop(2), depth)
+                        }
+                    }
                 }
                 prog in setOf("awk", "gawk", "mawk", "sed") ->
                     stripped.drop(1).forEach { visitCode(it, depth) }
+                prog == "tar" -> {
+                    val idx = stripped.indexOfFirst { it == "--to-command" || it.startsWith("--to-command=") }
+                    if (idx >= 0) {
+                        val code = stripped[idx].substringAfter('=', "")
+                            .ifEmpty { stripped.getOrNull(idx + 1).orEmpty() }
+                        if (code.isNotEmpty()) visitCode(code, depth)
+                    }
+                }
                 prog == "xargs" || prog == "parallel" || prog == "watch" -> {
                     innerCommandAfterFlags(stripped)?.let { visit(it, depth + 1) }
                 }
                 prog == "find" -> {
                     var i = 1
                     while (i < stripped.size) {
-                        if (stripped[i] == "-exec" || stripped[i] == "-execdir") {
+                        if (stripped[i] in setOf("-exec", "-execdir", "-ok", "-okdir")) {
                             val inner = stripped.drop(i + 1).takeWhile { it != ";" && it != "+" }
                             if (inner.isNotEmpty()) visit(inner, depth + 1)
                             i += 1 + inner.size

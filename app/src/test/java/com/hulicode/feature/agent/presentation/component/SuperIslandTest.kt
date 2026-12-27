@@ -98,6 +98,24 @@ class SuperIslandTest {
     }
 
     @Test
+    fun cancellingAndRetryingShowOverStaleTool() {
+        // 停止/重试时上一工具可能还挂在运行表里，文案必须盖过工具名，
+        // 否则设置里宣称的「正在停止/正在重试」永远显示不出来。
+        val cancelling = superIslandText(
+            isBusy = true, runningToolName = "bash", runningToolArgs = null,
+            preparingTool = null, pluginThinkingLabel = null, isCompacting = false,
+            awaitingApproval = false, isCancelling = true
+        )
+        assertEquals(R.string.super_island_cancelling, cancelling?.labelRes)
+        val retrying = superIslandText(
+            isBusy = true, runningToolName = "bash", runningToolArgs = null,
+            preparingTool = null, pluginThinkingLabel = null, isCompacting = false,
+            awaitingApproval = false, isCancelling = false, isRetrying = true
+        )
+        assertEquals(R.string.super_island_retrying, retrying?.labelRes)
+    }
+
+    @Test
     fun retryQueuedAndTerminalStates() {
         fun state(retry: Boolean = false, queued: Boolean = false, failed: Boolean = false, done: Boolean = false) =
             superIslandText(

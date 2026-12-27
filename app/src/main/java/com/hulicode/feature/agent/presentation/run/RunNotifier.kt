@@ -69,15 +69,19 @@ class RunNotifier @Inject constructor(
         val tools: Map<String, Map<String, RunningToolOutput>>,
         val preparing: Map<String, String>,
         val compacting: Map<String, Boolean>,
-        val approvals: Set<String>
+        val approvals: Set<String>,
+        val cancelling: Set<String>,
+        val retrying: Set<String>
     ) {
-        /** 岛文案投影：运行会话集合 + 工具名/参数 + 准备/压缩/审批，排除流式内容与工具输出。 */
+        /** 岛文案投影：运行会话集合 + 工具名/参数 + 准备/压缩/审批/停止/重试，排除流式内容与工具输出。 */
         fun projection(): List<Any?> = listOf(
             states.filterValues { it is AgentUIState.Loading || it is AgentUIState.Streaming }.keys,
             tools.mapValues { (_, byId) -> byId.values.map { it.toolName to it.toolArgs } },
             preparing,
             compacting,
-            approvals
+            approvals,
+            cancelling,
+            retrying
         )
     }
 
@@ -120,21 +124,18 @@ class RunNotifier @Inject constructor(
         scope.launch {
             val pushedApprovalKeys = mutableSetOf<String>()
             combine(
-                toolPermissionManager.awaitingSessionIds,
+                toolPermissionManager.pendingRequests,
                 askUserQuestionManager.pendingQuestion,
                 planApprovalManager.pendingApprovals
-            ) { awaiting, question, plans ->
+            ) { permissionRequests, question, plans ->
                 // 按条目而非按会话聚合：同一会话同时有权限+提问+计划、
-                // 或多个会话各自等计划审批时，旧的 sessionId 键 map
-                // putIfAbsent 会把后面的审批整条吞掉。
+                // 同会话多个授权、或多个会话各自等计划审批时，按会话
+                // 聚合会把后面的审批整条吞掉（会话集合不变时连发射都没有）。
                 buildList {
-                    awaiting.forEach { sid ->
-                        add(
-                            Triple(
-                                sid, ApprovalKind.PERMISSION,
-                                toolPermissionManager.pendingForSession(sid)?.id
-                            )
-                        )
+                    permissionRequests.forEach { request ->
+                        request.sessionId.takeIf { it.isNotBlank() }?.let { sid ->
+                            add(Triple(sid, ApprovalKind.PERMISSION, request.id))
+                        }
                     }
                     question?.sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
                         add(Triple(sid, ApprovalKind.QUESTION, question.id))
@@ -182,7 +183,9 @@ class RunNotifier @Inject constructor(
         agentStates: StateFlow<Map<String, AgentUIState>>,
         runningTools: StateFlow<Map<String, Map<String, RunningToolOutput>>>,
         preparingTools: StateFlow<Map<String, String>>,
-        compactingSessions: StateFlow<Map<String, Boolean>>
+        compactingSessions: StateFlow<Map<String, Boolean>>,
+        cancellingSessions: StateFlow<Set<String>>,
+        retryingSessions: Flow<Set<String>>
     ) {
         scope.launch {
             // 先投影去重再采样：流式 token 高频变更 agentStates，此前
@@ -190,17 +193,28 @@ class RunNotifier @Inject constructor(
             // 超级岛整轮不出现/状态冻结（debounce 饿死）。投影只保留
             // 岛文案相关字段，内容增量不触发；sample 保证持续变化时
             // 也每 500ms 发射最新状态。
+            // 审批/停止/重试三组会话标记先合并，避免 combine 超过五路。
+            // 停止与重试必须接真实状态：此前写死 false，设置文案宣称的
+            // 「正在停止/正在重试」在岛上永远显示不出来。
+            val flags = combine(
+                approvalSessionIds(),
+                cancellingSessions,
+                retryingSessions
+            ) { approvals, cancelling, retrying -> Triple(approvals, cancelling, retrying) }
             combine(
                 agentStates,
                 runningTools,
                 preparingTools,
                 compactingSessions,
-                approvalSessionIds()
-            ) { states, tools, preparing, compacting, approvals ->
-                RunningSnapshot(states, tools, preparing, compacting, approvals)
+                flags
+            ) { states, tools, preparing, compacting, flagTriple ->
+                RunningSnapshot(
+                    states, tools, preparing, compacting,
+                    flagTriple.first, flagTriple.second, flagTriple.third
+                )
             }.distinctUntilChanged { old, new -> old.projection() == new.projection() }
                 .sample(500)
-                .map { (states, tools, preparing, compacting, approvals) ->
+                .map { (states, tools, preparing, compacting, approvals, cancelling, retrying) ->
                 states.filterValues { it is AgentUIState.Loading || it is AgentUIState.Streaming }
                     .keys
                     .associateWith { sid ->
@@ -215,8 +229,9 @@ class RunNotifier @Inject constructor(
                             pluginThinkingLabel = null,
                             isCompacting = compacting[sid] == true,
                             awaitingApproval = sid in approvals,
-                            isCancelling = false,
-                            runningToolCount = tools[sid]?.size ?: 0
+                            isCancelling = sid in cancelling,
+                            runningToolCount = tools[sid]?.size ?: 0,
+                            isRetrying = sid in retrying
                         )
                         val label = when {
                             islandText == null -> context.getString(R.string.chat_status_thinking)

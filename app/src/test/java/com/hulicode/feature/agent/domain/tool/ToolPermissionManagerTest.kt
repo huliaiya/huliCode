@@ -146,6 +146,27 @@ class ToolPermissionManagerTest {
     }
 
     @Test
+    fun sameSessionTwoRequests_bothInPendingRequests_secondSurvivesFirstResolve() = runTest {
+        val mgr = ToolPermissionManager(PluginObservationEvents { null })
+        val first = async { mgr.awaitApproval(req("id1", "s1")) }
+        val second = async { mgr.awaitApproval(req("id2", "s1")) }
+        runCurrent()
+        // 同会话两个授权都必须逐条可见，通知才能给第二个也提醒。
+        assertEquals(listOf("id1", "id2"), mgr.pendingRequests.value.map { it.id })
+
+        mgr.resolve("id1", PermissionChoice.ONCE)
+        runCurrent()
+        assertEquals(PermissionChoice.ONCE, first.await())
+        // 第一个解决后会话集合不变，但 pendingRequests 必须发射第二个。
+        assertEquals(listOf("id2"), mgr.pendingRequests.value.map { it.id })
+        assertEquals(setOf("s1"), mgr.awaitingSessionIds.value)
+
+        mgr.resolve("id2", PermissionChoice.REJECT)
+        assertEquals(PermissionChoice.REJECT, second.await())
+        assertTrue(mgr.pendingRequests.value.isEmpty())
+    }
+
+    @Test
     fun resolveUnknownId_isNoop() = runBlocking {
         val mgr = ToolPermissionManager(PluginObservationEvents { null })
         val d1 = async { mgr.awaitApproval(req("id1", "s1")) }

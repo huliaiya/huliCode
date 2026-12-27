@@ -30,7 +30,20 @@ class DeletedSessionRegistry @Inject constructor() {
         }
     }
 
-    fun isDeleted(id: String?): Boolean = id != null && deletedAt.containsKey(id)
+    /**
+     * 是否仍在墓碑期内。TTL 必须在这里生效：此前只在超限时清理，
+     * 墓碑实际永久有效——备份还原同 id 会话后写入被永久封死。
+     * 过期墓碑顺手移除。
+     */
+    fun isDeleted(id: String?, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (id == null) return false
+        val at = deletedAt[id] ?: return false
+        if (nowMs - at >= TTL_MS) {
+            deletedAt.remove(id, at)
+            return false
+        }
+        return true
+    }
 
     /** 删除未真正完成（会话行仍在）时撤销墓碑，避免误伤活会话。 */
     fun clear(ids: Collection<String>) {

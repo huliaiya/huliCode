@@ -248,6 +248,9 @@ class ContextCompactor @Inject constructor(
         )
         val originalOutputLimit = aiProvider.maxOutputTokens
         val summaryRetries = aiProvider.maxNetworkRetries
+        // 是否真的改过 provider 的可变状态：finally 只恢复自己改过的，
+        // 提前返回/本地兜底路径不回写，避免覆盖并发调用方刚写入的新值。
+        var providerMutated = false
         val fallbackProvider = windowProvider?.takeIf { it !== aiProvider }
         val markerTimestamp = if (sessionId != null) messagePersistenceUseCase.nextTimestamp() else null
         val summaryTimestamp = if (sessionId != null) messagePersistenceUseCase.nextTimestamp() else null
@@ -358,6 +361,7 @@ class ContextCompactor @Inject constructor(
                     )
                     aiProvider.maxOutputTokens = outputLimit
                     aiProvider.maxNetworkRetries = minOf(summaryRetries, SUMMARY_MAX_RETRIES)
+                    providerMutated = true
                     // 摘要请求也要能容纳在聊天主模型的预算里，避免专用压缩模型窗口更大时
                     // 生成一份主模型放不下的摘要，最终白跑一轮。
                     val summaryBudget = minOf(
@@ -548,8 +552,10 @@ class ContextCompactor @Inject constructor(
             onEvent(AgentEvent.CompactionFailed(reason))
             return unchanged
         } finally {
-            aiProvider.maxOutputTokens = originalOutputLimit
-            aiProvider.maxNetworkRetries = summaryRetries
+            if (providerMutated) {
+                aiProvider.maxOutputTokens = originalOutputLimit
+                aiProvider.maxNetworkRetries = summaryRetries
+            }
             withContext(NonCancellable) { onEvent(AgentEvent.CompactionFinished) }
         }
     }

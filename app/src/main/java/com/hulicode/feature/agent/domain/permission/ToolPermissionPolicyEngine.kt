@@ -178,13 +178,14 @@ class ToolPermissionPolicyEngine @Inject constructor(
             "/media", "/mnt", "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/usr", "/var"
         )
 
-        val FIND_DELETE_COMMAND = Regex("(?:^|[;&|()\\n]|`|\\$\\()\\s*(?:find)\\b[^;&|()]*\\s(?<!['\"\\\\])-delete(?=$|[\\s;&|()])")
-
         /** AUTO 下仍需确认的格式化/分区类程序（本身即破坏磁盘结构，正常开发几乎不用）。 */
-        val FORMAT_PROGRAMS = setOf("wipefs", "blkdiscard", "fdisk", "sfdisk", "parted", "mkswap")
+        val FORMAT_PROGRAMS = setOf(
+            "wipefs", "blkdiscard", "fdisk", "sfdisk", "parted", "mkswap",
+            "mke2fs", "cryptsetup", "lvremove", "vgremove", "pvremove"
+        )
 
         /** AUTO 下仍需确认的关机/重启类程序。 */
-        val POWER_PROGRAMS = setOf("shutdown", "reboot", "poweroff", "halt")
+        val POWER_PROGRAMS = setOf("shutdown", "reboot", "poweroff", "halt", "telinit")
 
         /** 写块设备目标（dd/shred/truncate/重定向命中才算高危，写普通文件不拦）。 */
         val BLOCK_DEVICE = Regex("^/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\\d|mmcblk\\d|block/)")
@@ -199,7 +200,11 @@ class ToolPermissionPolicyEngine @Inject constructor(
 
         /** 输出重定向直写系统配置目录或 SSH 授权键文件。 */
         val REDIRECT_TO_SYSTEM_CONFIG =
-            Regex(""">>?\s*['"]?(?:/etc/|/usr/(?:bin|sbin|lib)/|~/\.ssh/authorized_keys|\$HOME/\.ssh/authorized_keys|/root/\.ssh/authorized_keys)""")
+            Regex(""">>?\s*['"]?(?:/etc(?:/|\s|$)|/boot/|/usr/(?:local/)?(?:bin|sbin|lib)/|~/\.ssh/|\$HOME/\.ssh/|/root/\.ssh/)""")
+
+        /** 写系统配置/SSH/块设备的目标路径（tee/cp/mv/install/ln/dd 的目标参数判定）。 */
+        val SYSTEM_WRITE_TARGET =
+            Regex("""^(?:/etc(?:/|$)|/boot/|/usr/(?:local/)?(?:bin|sbin|lib)/|~/\.ssh/|\$HOME/\.ssh/|/root/\.ssh/|/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\d|mmcblk\d|block/))""")
     }
 
     enum class Verdict { ALLOW, DENY, ASK }
@@ -260,7 +265,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
             // 「禁用安全拦截」开启时连高危确认也取消（DENY 规则与敏感工具确认除外，见上）。
             if (!toolSafetySettings.isSafetyInterceptionDisabled()) {
                 // 改授权文件等于自我授权，属高危：AUTO 下确认一次，非 AUTO 下仍硬拒绝（见下）。
-                protectedPermissionFileWrite(toolName, args)?.let { return autoHighRiskAsk(it) }
+                protectedPermissionFileWrite(toolName, args, capabilities)?.let { return autoHighRiskAsk(it) }
                 if (isShellTool(toolName, args)) {
                     val command = ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content
                     if (command != null) {
@@ -272,7 +277,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
         }
 
         // 工作区项目授权文件可被写入即可自我授权：非 AUTO 模式禁止经工具/命令修改。
-        protectedPermissionFileWrite(toolName, args)?.let { reason ->
+        protectedPermissionFileWrite(toolName, args, capabilities)?.let { reason ->
             return EvalResult(Verdict.DENY, emptyList(), denyReason = reason)
         }
 
@@ -428,6 +433,12 @@ class ToolPermissionPolicyEngine @Inject constructor(
             val action = (args["action"] as? JsonPrimitive)?.content?.trim()
             return action !in BROWSER_READ_ONLY_ACTIONS
         }
+        // PLAN 能力一致性：task 的 create/send/stop/del 可派生子代理执行写操作，
+        // PLAN 下只放行只读动作（read/list）。
+        if (toolName == TASK_TOOL) {
+            val action = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+            return action !in setOf("read", "list")
+        }
         return false
     }
 
@@ -455,7 +466,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val analysis = ShellCommandParser.analyze(command)
         val deepSegments = ShellCommandParser.expandDeepSegments(analysis.segments)
         checkCatastrophicRm(deepSegments)?.let { return it }
-        if (findDeleteOutsideWorkspace(command)) {
+        if (findDeleteOutsideWorkspace(deepSegments)) {
             return appContext.getString(R.string.tool_reason_destructive_command, "find -delete")
         }
         if (REDIRECT_TO_BLOCK_DEVICE.containsMatchIn(command)) {
@@ -493,6 +504,16 @@ class ToolPermissionPolicyEngine @Inject constructor(
                     args.any { it.startsWith("-") && it.contains('f') && it.contains('x') } -> "git clean -fx"
                 program == "docker" && args.take(2) == listOf("system", "prune") -> "docker system prune"
                 program == "crontab" && args.any { it == "-r" } -> "crontab -r"
+                // telinit/init 切运行级别关机重启；loginctl poweroff/reboot 同理。
+                program == "telinit" && args.any { it == "0" || it == "6" } -> "telinit ${args.first { it == "0" || it == "6" }}"
+                program == "loginctl" && args.any { it in POWER_PROGRAMS } -> "loginctl ${args.first { it in POWER_PROGRAMS }}"
+                // tee/cp/mv/install/ln 直写系统配置、SSH 目录或块设备：与重定向直写同级，
+                // 此前 `echo x | tee /etc/cron.d/x` 在 AUTO 下静默放行。
+                program in setOf("tee", "cp", "mv", "install", "ln") &&
+                    args.any { SYSTEM_WRITE_TARGET.containsMatchIn(it.substringAfter('=')) } -> program
+                program == "dd" && args.any {
+                    it.startsWith("of=") && SYSTEM_WRITE_TARGET.containsMatchIn(it.removePrefix("of="))
+                } -> "dd"
                 else -> null
             }
             if (hit != null) {
@@ -581,8 +602,12 @@ class ToolPermissionPolicyEngine @Inject constructor(
         if (toolName !in SENSITIVE_READ_TOOLS) return false
         // 路径类参数递归收集：sendFile 的 paths 是数组，此前只读 JsonPrimitive 直接漏掉，
         // `sendFile(paths=["~/.ssh/id_rsa"])` 可免确认外发。
-        val rawValues = listOf("path", "paths", "args", "file_path", "filePath", "output_path")
-            .flatMap { key -> collectStrings(args[key]) }
+        // viewImage 的路径在 images 数组里（此前不在收集清单，敏感图片免确认直读）；
+        // image/file/files/uri 为同类工具的常见键名一并收集。
+        val rawValues = listOf(
+            "path", "paths", "args", "file_path", "filePath", "output_path",
+            "images", "image", "file", "files", "uri", "uris"
+        ).flatMap { key -> collectStrings(args[key]) }
         if (rawValues.isEmpty()) return false
         val tokens = rawValues.flatMap { it.split(Regex("\\s+")) }
             .map { it.trim('"', '\'', ',', ';') }.filter { it.isNotEmpty() }
@@ -668,22 +693,71 @@ class ToolPermissionPolicyEngine @Inject constructor(
         return "action:$action"
     }
 
-    /** `find` 的 `-delete` 只有在目标为工作区外的绝对/上级路径时才算灾难性；工作区内相对查找（`find . ... -delete`）允许。 */
-    private fun findDeleteOutsideWorkspace(command: String): Boolean {
-        if (!FIND_DELETE_COMMAND.containsMatchIn(command)) return false
-        val targetRe = Regex("(?:^|[;&|()\\n]|`|\\$\\()\\s*(?:find)\\s+([^\\s;&|()]+)")
-        return targetRe.findAll(command).any { m ->
-            val target = m.groupValues[1]
-            when {
-                target == ".." || target.startsWith("../") -> true
-                target.startsWith("/") -> target != "/root/workspace" && !target.startsWith("/root/workspace/")
-                else -> false
+    /**
+     * `find -delete` 灾难判定（按段顺序跟踪 `cd` 后的 cwd 解析相对目标）：
+     * 目标在工作区外（`cd / && find . -delete`、`/etc`、`../..`）一律算灾难；
+     * 工作区根无过滤全删（`find . -delete`，等价 `rm -rf workspace/*`）同样算；
+     * 工作区内带过滤条件的清理（`find . -name '*.tmp' -delete`）允许。
+     */
+    private fun findDeleteOutsideWorkspace(segments: List<List<String>>): Boolean {
+        var cwd = "$HOME_DIR/workspace"
+        for (seg in segments) {
+            val prog = seg.firstOrNull()?.substringAfterLast('/') ?: continue
+            if (prog == "cd" || prog == "pushd") {
+                cwd = resolveCdTarget(cdTargetOf(seg), cwd)
+                continue
+            }
+            if (prog != "find") continue
+            val args = seg.drop(1)
+            if ("-delete" !in args) continue
+            val targets = args.takeWhile { !it.startsWith("-") && it != "!" && it != "(" }
+                .ifEmpty { listOf(".") }
+            val hasFilter = args.any {
+                it in setOf(
+                    "-name", "-iname", "-path", "-ipath", "-type", "-mtime", "-mmin",
+                    "-size", "-regex", "-iregex", "-newer", "-empty", "-perm", "-user", "-group"
+                )
+            }
+            for (target in targets) {
+                val resolved = resolveAgainstCwd(target, cwd)
+                val inWorkspace = resolved == "$HOME_DIR/workspace" ||
+                    resolved.startsWith("$HOME_DIR/workspace/")
+                if (!inWorkspace) return true
+                if (resolved == "$HOME_DIR/workspace" && !hasFilter) return true
             }
         }
+        return false
+    }
+
+    /** `cd` 段的目标参数（跳过 -P/-L 等 flag；`cd -` 的 `-` 本身是目标）。 */
+    private fun cdTargetOf(seg: List<String>): String? =
+        seg.drop(1).firstOrNull { it == "-" || !it.startsWith("-") }
+
+    /** `cd` 目标解析：无参/`~` 回家目录，`cd -` 旧目录不可知按根处理（保守）。 */
+    private fun resolveCdTarget(raw: String?, cwd: String): String = when {
+        raw.isNullOrBlank() || raw == "~" -> HOME_DIR
+        raw == "-" -> "/"
+        else -> resolveAgainstCwd(raw, cwd)
+    }
+
+    /** 相对路径按当前 cwd 绝对化并词法归一（`~+` 即 cwd，`~-` 不可知按 cwd 近似）。 */
+    private fun resolveAgainstCwd(raw: String, cwd: String): String {
+        val expanded = when {
+            raw == "~+" || raw == "~-" -> cwd
+            raw.startsWith("~+/") -> cwd + raw.drop(2)
+            raw.startsWith("~-/") -> cwd + raw.drop(2)
+            else -> expandShellTilde(raw)
+        }
+        val absolute = if (expanded.startsWith("/")) expanded else "$cwd/$expanded"
+        return normalizePath(absolute)
     }
 
     /** 工具参数或 shell 命令是否在改工作区项目授权文件（`.hulicode/permissions.json`）。 */
-    private fun protectedPermissionFileWrite(toolName: String, args: Map<String, JsonElement>): String? {
+    private fun protectedPermissionFileWrite(
+        toolName: String,
+        args: Map<String, JsonElement>,
+        capabilities: Set<ToolCapability> = emptySet()
+    ): String? {
         if (isShellTool(toolName, args)) {
             val command = ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content ?: return null
             // 词法守卫 + canonical 校验：`echo > link/permissions.json`（link 为指向
@@ -698,10 +772,28 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 null
             }
         }
-        val raw = when (toolName) {
-            "writeFile", "editFile" -> (args["path"] as? JsonPrimitive)?.content
-            "generateImage" -> (args["output_path"] as? JsonPrimitive)?.content
-            else -> null
+        // MCP/插件等外部工具同样可写文件：此前守卫只认 writeFile/editFile/generateImage，
+        // `mcp__fs__write(path=.hulicode/permissions.json)` 可自我授权。写能力工具
+        // （含 EXTERNAL_TOOL）递归检查全部路径状字符串参数。
+        val writeCapable = capabilities.any {
+            it in setOf(
+                ToolCapability.WRITE_WORKSPACE, ToolCapability.EXTERNAL_TOOL,
+                ToolCapability.EXECUTE_COMMANDS, ToolCapability.CONTROL_DEVICE,
+                ToolCapability.MODIFY_AGENT_CONFIG, ToolCapability.MODIFY_CONTAINER_ENV
+            )
+        } || toolName.startsWith("mcp__") || toolName.startsWith("plugin__")
+        val candidates = when (toolName) {
+            "writeFile", "editFile" -> listOfNotNull((args["path"] as? JsonPrimitive)?.content)
+            "generateImage" -> listOfNotNull((args["output_path"] as? JsonPrimitive)?.content)
+            else -> if (!writeCapable) {
+                emptyList()
+            } else {
+                args.values.flatMap { collectStrings(it) }
+                    .filter { it.length in 1..512 && it.none { c -> c.isWhitespace() } }
+            }
+        }
+        val raw = candidates.firstOrNull {
+            PermissionFileGuard.isPermissionFilePath(it) || rulesRepo.isPermissionFileTarget(it)
         } ?: return null
         return if (PermissionFileGuard.isPermissionFilePath(raw) ||
             rulesRepo.isPermissionFileTarget(raw)
@@ -713,11 +805,19 @@ class ToolPermissionPolicyEngine @Inject constructor(
     }
 
     private fun checkCatastrophicRm(segments: List<List<String>>): String? {
+        // 按段顺序跟踪 cd 后的 cwd：`cd / && rm -rf etc usr var` 的相对目标
+        // 必须按 / 解析，否则词法上只是工作区子目录名、绕过灾难删除确认。
+        var cwd = "$HOME_DIR/workspace"
         for (seg in segments) {
+            val prog = seg.firstOrNull()?.substringAfterLast('/')
+            if (prog == "cd" || prog == "pushd") {
+                cwd = resolveCdTarget(cdTargetOf(seg), cwd)
+                continue
+            }
             val rmInfo = ShellCommandParser.parseRmInfo(seg)
             if (!rmInfo.isRm) continue
             for (rawPath in rmInfo.targetPaths) {
-                catastrophicReasonFor(rawPath)?.let { return it }
+                catastrophicReasonFor(rawPath, cwd)?.let { return it }
             }
         }
         return null
@@ -749,15 +849,13 @@ class ToolPermissionPolicyEngine @Inject constructor(
         }
     }
 
-    /** 单个删除目标的裁决：命中受保护范围返回对应原因，否则 null。 */
-    private fun catastrophicReasonFor(rawPath: String): String? {
+    /** 单个删除目标的裁决：命中受保护范围返回对应原因，否则 null。[cwd] 为段序跟踪的当前目录。 */
+    private fun catastrophicReasonFor(rawPath: String, cwd: String = "$HOME_DIR/workspace"): String? {
         val raw = rawPath.trim()
         if (raw.isEmpty()) return null
-        // 先把 ~user/~+/$HOME 等展开，相对路径按执行 cwd（/root/workspace）绝对化，再做词法归一化——
-        // 否则 `rm -rf ../..`、`rm -rf ~+`、`rm -rf ~root` 等会绕过根目录/系统目录保护。
-        val expanded = expandShellTilde(raw)
-        val absolute = if (expanded.startsWith("/")) expanded else "$HOME_DIR/workspace/$expanded"
-        val path = normalizePath(absolute)
+        // 先把 ~user/~+/$HOME 等展开，相对路径按当前 cwd 绝对化，再做词法归一化——
+        // 否则 `rm -rf ../..`、`rm -rf ~+`、`cd / && rm -rf etc` 等会绕过根/系统目录保护。
+        val path = resolveAgainstCwd(raw, cwd)
         val boundRoot = boundWorkspaceRoot()
         return when {
             path == "/" || path == "/*" -> appContext.getString(reasonRmRoot)
@@ -827,7 +925,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
         if (catastrophicReason != null) {
             return elevationOrDeny(catastrophicReason, args)
         }
-        if (findDeleteOutsideWorkspace(command)) {
+        if (findDeleteOutsideWorkspace(deepSegments)) {
             return elevationOrDeny(appContext.getString(R.string.tool_reason_destructive_command, "find -delete"), args)
         }
 
@@ -868,8 +966,15 @@ class ToolPermissionPolicyEngine @Inject constructor(
         }
 
         // 4) 内置安全白名单：每段都命中安全前缀（ls/git status 等）→ 自动放行，不弹窗。
-        if (analysis.segments.isNotEmpty() &&
-            analysis.segments.all { BuiltInSafeCommands.isSafe(it) }
+        // 符号链接参数（cat link/secret，link→~/.ssh）词法在工作区内、canonical 在外，
+        // 同样不自动放行；重定向写工作区文件是写操作，不借白名单免确认。
+        if (!analysis.hasWorkspaceOutputRedirect && analysis.segments.isNotEmpty() &&
+            analysis.segments.all { seg ->
+                BuiltInSafeCommands.isSafe(seg) &&
+                    seg.drop(1).none { token ->
+                        !token.startsWith("-") && rulesRepo.canonicalOutsideOrSensitive(token)
+                    }
+            }
         ) {
             return EvalResult(Verdict.ALLOW, emptyList())
         }
@@ -878,7 +983,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
         // 对 rm 命令进行精细化校验：避免存量或宽泛的 "rm"/"rm -rf" 无目标规则放行高风险删除，
         // 且要求目标集合与记忆规则完全一致（防止 `rm a.txt` 的授权放大为 `rm a.txt b c`）。
         // 段首带环境赋值的段不套用记忆规则（`LESSOPEN=... less` 等可借白名单程序执行任意命令）。
-        val allAllowed = analysis.segments.isNotEmpty() &&
+        val allAllowed = !analysis.hasWorkspaceOutputRedirect &&
+            analysis.segments.isNotEmpty() &&
             analysis.segments.all { seg ->
                 if (ShellCommandParser.hasLeadingEnvAssignment(seg)) return@all false
                 // 危险程序/子命令的存量记忆规则不再放行（与下方不可记忆清单一致）。
@@ -890,6 +996,12 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 // 或 --output 写文件。参数指向工作区外/敏感路径、或带可执行/写盘选项时，
                 // 记忆规则不自动放行，改走弹窗（与内置白名单同一判定）。
                 if (BuiltInSafeCommands.hasOutsideOrSensitiveArg(seg)) return@all false
+                if (seg.drop(1).any { token ->
+                        !token.startsWith("-") && rulesRepo.canonicalOutsideOrSensitive(token)
+                    }
+                ) {
+                    return@all false
+                }
                 if (seg.any { token ->
                         val flag = token.substringBefore('=')
                         flag in REMEMBERED_DANGEROUS_FLAGS
@@ -929,6 +1041,16 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 verdict = Verdict.ASK,
                 rememberablePatterns = emptyList(),
                 rememberDisabledReason = appContext.getString(R.string.tool_rm_unrememberable_reason)
+            )
+        }
+
+        // 重定向写工作区文件：逐次确认且不可记忆（与 writeFile 对齐），
+        // 否则 `echo x > file` 借安全白名单/记忆规则免确认覆盖任意工作区文件。
+        if (analysis.hasWorkspaceOutputRedirect) {
+            return EvalResult(
+                verdict = Verdict.ASK,
+                rememberablePatterns = emptyList(),
+                rememberDisabledReason = appContext.getString(R.string.tool_redirect_write_remember_disabled_reason)
             )
         }
 

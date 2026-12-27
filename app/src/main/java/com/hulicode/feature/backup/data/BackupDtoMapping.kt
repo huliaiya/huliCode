@@ -92,7 +92,8 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false) = ProviderD
     name = name,
     type = type,
     apiKey = if (includeSecrets) KeystoreCipher.decryptStringStrict(apiKey) else "",
-    baseUrl = baseUrl,
+    // 未含密钥时 baseUrl 的 userinfo/查询/片段令牌一并剥离，明文/自动备份不带令牌。
+    baseUrl = if (includeSecrets) baseUrl else BackupSecurity.stripUrlSecrets(baseUrl),
     defaultModel = defaultModel,
     models = models,
     selectedModel = selectedModel,

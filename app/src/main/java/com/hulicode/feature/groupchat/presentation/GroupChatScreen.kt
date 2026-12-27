@@ -61,6 +61,7 @@ import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.MarkdownContent
 import com.hulicode.core.ui.MarkdownRenderCache
+import com.hulicode.feature.groupchat.data.isPathUnderRoot
 import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupChat
 import com.hulicode.feature.groupchat.domain.GroupChatFile
@@ -713,6 +714,13 @@ private fun GroupChatConversation(
 
 private fun openGroupFile(context: Context, file: GroupChatFile) {
     val local = File(file.path)
+    // path 来自 state.json，可被恢复包/篡改污染：只打开群文件根目录内
+    // 的文件，目录外路径一律拒绝分享给其它应用（防任意文件外发）。
+    val groupFilesRoot = File(File(context.filesDir, "hulicode"), "group_chat_files")
+    if (!isPathUnderRoot(file.path, groupFilesRoot)) {
+        Toast.makeText(context, context.getString(R.string.chat_open_file_unshareable), Toast.LENGTH_SHORT).show()
+        return
+    }
     if (!local.isFile) {
         Toast.makeText(context, context.getString(R.string.chat_open_file_missing), Toast.LENGTH_SHORT).show()
         return

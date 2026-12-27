@@ -343,8 +343,58 @@ internal class GeminiInteractionsStreamAccumulator {
                 }
             }
 
-            eventType == InteractionEvent.STEP_STOP ->
+            eventType == InteractionEvent.STEP_STOP -> {
                 event.obj("usage")?.let { usage = parseInteractionsUsage(it) }
+                // step.stop 可能带完整 step 载荷：delta 丢帧时靠它补齐，
+                // 只补缺失字段，不覆盖已累积的增量。
+                event.obj("step")?.let { step ->
+                    val acc = steps.getOrPut(event.int("index")) { StepAcc() }
+                    if (acc.type == null) acc.type = step.str("type")
+                    if (acc.raw == null) acc.raw = step
+                    step.str("id")?.takeIf { it.isNotBlank() && acc.id.isEmpty() }?.let { acc.id = it }
+                    step.str("name")?.takeIf { it.isNotBlank() && acc.name.isEmpty() }?.let {
+                        acc.name = it
+                        receivedContent = true
+                    }
+                    step.str("signature")?.takeIf { acc.signature == null }?.let {
+                        budget.addSignatureGrowth(acc.countedSignatureLength, it.length)
+                        acc.countedSignatureLength = maxOf(acc.countedSignatureLength, it.length)
+                        acc.signature = it
+                        receivedContent = true
+                    }
+                    step.obj("arguments")?.takeIf { acc.argsComplete == null }?.let {
+                        val complete = it.toString()
+                        budget.addGrowth(acc.countedArgsLength, complete.length)
+                        acc.countedArgsLength = maxOf(acc.countedArgsLength, complete.length)
+                        acc.argsComplete = complete
+                        receivedContent = true
+                    }
+                    if (acc.text.isEmpty()) {
+                        step.arr("content")?.forEach { block ->
+                            val content = block.takeIf { it.isJsonObject }?.asJsonObject
+                                ?: return@forEach
+                            if (content.str("type") == InteractionContent.TEXT) {
+                                val text = content.str("text").orEmpty()
+                                budget.add(text)
+                                acc.text.append(text)
+                                if (text.isNotEmpty()) receivedContent = true
+                            }
+                        }
+                    }
+                    if (acc.summary.isEmpty()) {
+                        step.arr("summary")?.forEach { block ->
+                            val content = block.takeIf { it.isJsonObject }?.asJsonObject
+                                ?: return@forEach
+                            if (content.str("type") == InteractionContent.TEXT) {
+                                val text = content.str("text").orEmpty()
+                                budget.add(text)
+                                acc.summary.append(text)
+                                if (text.isNotEmpty()) receivedContent = true
+                            }
+                        }
+                    }
+                }
+            }
 
             // 传输层 / 平台错误：先置终止位，避免调用方继续读流尾误报断流。
             eventType == InteractionEvent.ERROR -> {
@@ -386,15 +436,38 @@ internal class GeminiInteractionsStreamAccumulator {
 
     fun toResponse(): AIResponse {
         val streamed = buildStreamedOutput()
-        val toolCalls = streamed.toolCalls.ifEmpty { finalOutput?.toolCalls.orEmpty() }
-        // 流式下图片整块到达（含 step.start 的完整载荷），不产生流式增量；终止事件里还有兜底解析。
-        val images = streamed.images.ifEmpty { finalOutput?.images.orEmpty() }
+        val final = finalOutput
+        // 流式与终止事件完整产出合并而非二选一：delta 丢帧时流式只是前缀，
+        // 此前「非空就不补」会丢尾部文本、后续工具调用与图片。
+        val toolCalls = if (final == null) {
+            streamed.toolCalls
+        } else {
+            streamed.toolCalls.map { call ->
+                val complete = final.toolCalls.firstOrNull { it.id == call.id }
+                if (complete != null && call.arguments.isEmpty() && complete.arguments.isNotEmpty()) {
+                    call.copy(arguments = complete.arguments)
+                } else {
+                    call
+                }
+            } + final.toolCalls.filter { complete ->
+                streamed.toolCalls.none { streamedCall ->
+                    streamedCall.id == complete.id ||
+                        (streamedCall.id.isGeminiLocalToolCallId() &&
+                            streamedCall.name == complete.name &&
+                            streamedCall.arguments == complete.arguments)
+                }
+            }
+        }
+        val images = streamed.images + final?.images.orEmpty().filter { finalImage ->
+            streamed.images.none { it.base64Data == finalImage.base64Data }
+        }
         return AIResponse(
-            content = streamed.text.ifEmpty { finalOutput?.text.orEmpty() },
+            content = mergeStreamedWithFinal(streamed.text, final?.text.orEmpty()),
             toolCalls = toolCalls,
             stopReason = interactionStopReason(status),
             stopDetail = statusDetail,
-            reasoning = streamed.reasoning.ifEmpty { finalOutput?.reasoning.orEmpty() }.takeIf { it.isNotEmpty() },
+            reasoning = mergeStreamedWithFinal(streamed.reasoning, final?.reasoning.orEmpty())
+                .takeIf { it.isNotEmpty() },
             thinkingBlocksJson = streamed.stepsSnapshotJson ?: finalOutput?.stepsSnapshotJson,
             inputTokens = usage.inputTokens,
             outputTokens = usage.outputTokens,

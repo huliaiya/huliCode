@@ -2,6 +2,7 @@ package com.hulicode.feature.backup.domain
 
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
 import com.hulicode.feature.agent.domain.permission.PermissionDecision
+import com.hulicode.feature.agent.domain.permission.PermissionRule
 
 /**
  * 备份还原安全纯逻辑：tar 清单扫描结果、类别推导、高危判定、明文密钥检测、远端地址校验。
@@ -258,7 +259,15 @@ object BackupSecurity {
         ) return true
         if (meta.genericCredentials.any { it.secret.isNotBlank() }) return true
         if (meta.providers.any {
-                it.apiKey.isNotBlank() || !it.apiKeys.isNullOrBlank() || !it.scriptParams.isNullOrBlank()
+                it.apiKey.isNotBlank() || !it.apiKeys.isNullOrBlank() || !it.scriptParams.isNullOrBlank() ||
+                    // baseUrl 的 userinfo/查询/片段令牌同样是密钥，明文备份不得携带。
+                    stripUrlSecrets(it.baseUrl) != it.baseUrl
+            }
+        ) return true
+        if (meta.plugins.any { plugin ->
+                listOf(plugin.indexUrl, plugin.repository).any {
+                    !it.isNullOrBlank() && stripUrlSecrets(it) != it
+                }
             }
         ) return true
         if (meta.remoteConnections.any { it.authData.isNotBlank() || !it.passphrase.isNullOrBlank() }) return true
@@ -276,8 +285,28 @@ object BackupSecurity {
 
     /** 密钥类键名（MCP args 的 --token=… / TOKEN=…、URL 查询参数等）。 */
     private val SECRET_KEY_REGEX = Regex(
-        "(?i)(token|secret|pass(word|wd)?|pwd|api[-_]?key|access[-_]?key|auth|credential|private[-_]?key)"
+        "(?i)(token|secret|pass(word|wd)?|pwd|api[-_]?key|access[-_]?key|auth|credential|private[-_]?key|cookie|session)"
     )
+
+    /**
+     * 键名是否密钥类：除 [SECRET_KEY_REGEX] 外，裸 `key` / `keys` 分段也算
+     * （`--key 值` 是常见漏口），但按分段匹配避免误伤 monkey/keyboard 等普通词。
+     */
+    internal fun isSecretKeyName(rawKey: String): Boolean {
+        val key = rawKey.trim().trimStart('-')
+        if (key.isEmpty()) return false
+        if (SECRET_KEY_REGEX.containsMatchIn(key)) return true
+        val segments = key.split(Regex("[-_./]")).filter { it.isNotEmpty() }
+        return segments.any { it.equals("key", true) || it.equals("keys", true) }
+    }
+
+    /** HTTP 头名是否携带密钥（Authorization/Cookie/X-Api-Key 等）。 */
+    private fun isSecretHeaderName(name: String): Boolean {
+        val normalized = name.trim().lowercase()
+        return normalized == "authorization" || normalized == "cookie" ||
+            normalized == "set-cookie" || normalized == "x-auth-token" ||
+            isSecretKeyName(normalized)
+    }
 
     /** MCP 配置是否实际携带密钥：env/headers 值、args 中的令牌、url 的 userinfo/查询令牌。 */
     fun mcpSecretsPresent(server: McpServerConfig): Boolean =
@@ -301,32 +330,50 @@ object BackupSecurity {
             )
         }
 
-    /** 剥离 args 中的密钥值；普通参数原样保留。 */
+    /**
+     * 剥离 args 中的密钥值；普通参数原样保留。覆盖形态：
+     * `--token 值` / `--key 值` / `--token=值` / `TOKEN=值`、
+     * `--header "Authorization: Bearer …"` / `-H "X-Api-Key: …"` / 裸头行、
+     * 任意位置的 `Bearer …` / `Basic …`、URL 的 userinfo/查询/片段令牌。
+     */
     fun stripMcpArgs(args: List<String>): List<String> {
         val result = ArrayList<String>(args.size)
         var stripNext = false
+        var stripNextHeader = false
         for (arg in args) {
             when {
                 stripNext -> {
                     result += ""
                     stripNext = false
                 }
-                arg.matches(Regex("(?i)bearer\\s+\\S+")) -> result += "Bearer "
+                stripNextHeader -> {
+                    result += stripHeaderValue(arg)
+                    stripNextHeader = false
+                }
                 else -> {
                     val eq = arg.indexOf('=')
-                    val key = if (eq > 0) arg.substring(0, eq).trimStart('-') else null
+                    val key = if (eq > 0) arg.substring(0, eq) else null
+                    val flag = arg.trimStart('-')
                     when {
-                        // --token=值 / TOKEN=值：保留键名，清空值。
-                        key != null && SECRET_KEY_REGEX.containsMatchIn(key) &&
+                        // --header=Authorization: Bearer … / --header="X-Api-Key: …"
+                        key != null && (key.trimStart('-').equals("header", true) ||
+                            key.equals("-H", true)) ->
+                            result += arg.substring(0, eq + 1) + stripHeaderValue(arg.substring(eq + 1))
+                        // --token=值 / --key=值 / TOKEN=值：保留键名，清空值。
+                        key != null && isSecretKeyName(key) &&
                             arg.substring(eq + 1).isNotEmpty() ->
                             result += arg.substring(0, eq + 1)
-                        // --token 值：下一项是密钥值。
-                        eq < 0 && arg.startsWith("-") &&
-                            SECRET_KEY_REGEX.containsMatchIn(arg.trimStart('-')) -> {
+                        // --header 值 / -H 值：下一项是头行，按头名决定是否剥值。
+                        eq < 0 && (flag.equals("header", true) || arg == "-H") -> {
+                            result += arg
+                            stripNextHeader = true
+                        }
+                        // --token 值 / --key 值：下一项是密钥值。
+                        eq < 0 && arg.startsWith("-") && isSecretKeyName(flag) -> {
                             result += arg
                             stripNext = true
                         }
-                        else -> result += stripUrlSecrets(arg)
+                        else -> result += stripInlineSecrets(arg)
                     }
                 }
             }
@@ -334,17 +381,68 @@ object BackupSecurity {
         return result
     }
 
-    /** 剥离 URL 的 userinfo 与密钥类查询参数值；非 URL 字符串原样返回。 */
+    /** 剥离单个参数内嵌的密钥：裸 HTTP 头行、Bearer/Basic 令牌、URL 密钥。 */
+    private fun stripInlineSecrets(arg: String): String {
+        // 裸头行 `Authorization: Bearer …` / `X-Api-Key: …`（无 --header 前缀）。
+        val header = Regex("^([A-Za-z][A-Za-z0-9-]{0,63})\\s*:\\s*(\\S.*)$").matchEntire(arg)
+        if (header != null && isSecretHeaderName(header.groupValues[1]) &&
+            !arg.contains("://")
+        ) {
+            return "${header.groupValues[1]}: "
+        }
+        var result = arg.replace(Regex("(?i)\\b(bearer|basic)\\s+\\S+")) { match ->
+            val scheme = match.groupValues[1].lowercase()
+                .replaceFirstChar { it.uppercase() }
+            "$scheme "
+        }
+        result = stripUrlSecrets(result)
+        return result
+    }
+
+    /** `--header` 的值：密钥类头只保留头名；非密钥头仍剥内嵌 Bearer/URL 令牌。 */
+    private fun stripHeaderValue(value: String): String {
+        val colon = value.indexOf(':')
+        if (colon > 0 && isSecretHeaderName(value.substring(0, colon))) {
+            return value.substring(0, colon + 1) + " "
+        }
+        return stripInlineSecrets(value)
+    }
+
+    /**
+     * 剥离 URL 的 userinfo、密钥类查询参数与片段参数值；非 URL 字符串原样返回。
+     * 片段既可能是 `#access_token=…&…` 参数串，也可能是裸令牌——含 `=` 的按
+     * 参数逐个剥，密钥类键名开头的整段清空；普通锚点（`#section`）保留。
+     */
     fun stripUrlSecrets(value: String): String {
         if (!value.contains("://")) return value
         var result = value.replace(Regex("^(\\w[\\w+.-]*://)[^/@\\s]+@"), "$1")
         result = result.replace(Regex("([?&][^=&#\\s]+)=([^&#\\s]*)")) { match ->
             val key = match.groupValues[1].substring(1)
-            if (SECRET_KEY_REGEX.containsMatchIn(key) && match.groupValues[2].isNotEmpty()) {
+            if (isSecretKeyName(key) && match.groupValues[2].isNotEmpty()) {
                 "${match.groupValues[1]}="
             } else {
                 match.value
             }
+        }
+        val hash = result.indexOf('#')
+        if (hash >= 0 && hash < result.length - 1) {
+            val fragment = result.substring(hash + 1)
+            val strippedFragment = when {
+                fragment.contains('=') -> fragment.split('&').joinToString("&") { part ->
+                    val eq = part.indexOf('=')
+                    if (eq > 0 && isSecretKeyName(part.substring(0, eq)) &&
+                        part.substring(eq + 1).isNotEmpty()
+                    ) {
+                        part.substring(0, eq + 1)
+                    } else {
+                        part
+                    }
+                }
+                // 裸片段以密钥类词开头（如 #token-abc123）整段清空。
+                isSecretKeyName(fragment.substringBefore('-').substringBefore('_')) -> ""
+                else -> fragment
+            }
+            result = result.substring(0, hash + 1) + strippedFragment
         }
         return result
     }
@@ -363,6 +461,34 @@ object BackupSecurity {
     /** 还原的 MCP 一律禁用：stdio command 不得因还原备份被自动执行，用户手动启用。 */
     fun disableRestoredMcpServers(servers: List<McpServerConfig>): List<McpServerConfig> =
         servers.map { it.copy(enabled = false) }
+
+    /**
+     * MERGE 还原 MCP：本地已有同名 server 保留原配置，只追加备份里新增的
+     * （且一律禁用）。此前 MERGE 也全量替换，会把本地 server 全部冲掉。
+     */
+    fun mergeRestoredMcpServers(
+        existing: List<McpServerConfig>,
+        incoming: List<McpServerConfig>
+    ): List<McpServerConfig> {
+        val existingNames = existing.map { it.name }.toSet()
+        return existing + disableRestoredMcpServers(
+            incoming.filter { it.name !in existingNames }
+        ).distinctBy { it.name }
+    }
+
+    /**
+     * MERGE 还原授权规则：本地规则保留，只追加备份里不重复的规则
+     * （同 tool+pattern 已有本地决定时以本地为准，不被备份 ALLOW 覆盖）。
+     */
+    fun mergeRestoredPermissionRules(
+        existing: List<PermissionRule>,
+        incoming: List<PermissionRule>
+    ): List<PermissionRule> {
+        val existingKeys = existing.map { it.toolName to it.pattern }.toSet()
+        return existing + incoming
+            .filter { (it.toolName to it.pattern) !in existingKeys }
+            .distinctBy { it.toolName to it.pattern }
+    }
 
     /** 备份中 ALLOW 授权规则数（预览提示用）。 */
     fun allowRuleCount(meta: BackupMetadata): Int =

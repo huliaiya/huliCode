@@ -40,7 +40,6 @@ object DatabaseOpenGuard {
         // 只会每启动崩一轮；反之取消/内存不足绝不能触发隔离丢数据。
         var current: Throwable? = t
         var depth = 0
-        var sawTransient = false
         while (current != null && depth < 6) {
             val name = current.javaClass.name
             val message = current.message?.lowercase().orEmpty()
@@ -56,21 +55,15 @@ object DatabaseOpenGuard {
             ) {
                 return OpenFailure.DETERMINISTIC
             }
-            if (name.contains("SQLiteFullException") ||
-                name.contains("SQLiteDatabaseLockedException") ||
-                name.contains("SQLiteTableLockedException") ||
-                name.contains("SQLiteCantOpenDatabaseException") ||
-                name.contains("SQLiteDiskIOException") ||
-                name.contains("SQLiteReadOnlyDatabaseException") ||
-                current is java.io.IOException ||
-                TRANSIENT_MESSAGES.any { message.contains(it) }
-            ) {
-                sawTransient = true
-            }
+            // 瞬时信号（磁盘满/锁/IO/只读等）与未知异常结论一致，不单独
+            // 短路：继续扫因果链，内层若有确定性损坏信号仍按确定性处理。
             current = current.cause
             depth++
         }
-        return if (sawTransient) OpenFailure.TRANSIENT else OpenFailure.DETERMINISTIC
+        // 未知异常默认瞬时：没有确定性损坏信号时隔离重建等于拿好数据给
+        // 代码 bug/环境问题陪葬（空库覆盖可用数据）。宁可上抛崩一轮、
+        // 保留原库等修复/环境恢复，也不误判隔离。
+        return OpenFailure.TRANSIENT
     }
 
     private val DETERMINISTIC_MESSAGES = listOf(
@@ -98,12 +91,18 @@ object DatabaseOpenGuard {
      * 都不会留下「看起来完整」的半成品，下次启动会重备。
      * 调用方应先对库做 wal_checkpoint，使 -wal 内容并入主文件，减小
      * 主文件/-wal 两份拷贝之间的不一致窗口。
+     *
+     * 返回 false 表示「需要备份但没备成」：调用方必须阻断迁移，不得
+     * 跳过备份直接升级（迁移失败时无备份可回退）。fromVersion <= 0
+     * 表示旧版本读不出来（可能已损坏/被锁），同样先按 unknown 备份
+     * 一份再说，绝不因为读不到版本就跳过备份。
      */
-    fun backupBeforeVersionChange(dbFile: File, fromVersion: Int, toVersion: Int) {
-        if (!dbFile.isFile || fromVersion == toVersion || fromVersion <= 0) return
-        val backup = File(dbFile.parentFile, "${dbFile.name}.bak-v$fromVersion-to-v$toVersion")
-        if (isBackupComplete(backup)) return
-        runCatching {
+    fun backupBeforeVersionChange(dbFile: File, fromVersion: Int, toVersion: Int): Boolean {
+        if (!dbFile.isFile || fromVersion == toVersion) return true
+        val fromLabel = if (fromVersion > 0) "v$fromVersion" else "unknown"
+        val backup = File(dbFile.parentFile, "${dbFile.name}.bak-$fromLabel-to-v$toVersion")
+        if (isBackupComplete(backup)) return true
+        return runCatching {
             val suffixes = SIDECARS.filter { File(dbFile.path + it).isFile }
             val temps = suffixes.map { suffix ->
                 val source = File(dbFile.path + suffix)
@@ -126,8 +125,12 @@ object DatabaseOpenGuard {
                 out.fd.sync()
             }
             moveAtomically(markerTemp, completeMarker(backup))
-            FileLogger.i(TAG, "数据库版本 $fromVersion → $toVersion，已备份到 ${backup.name}")
-        }.onFailure { FileLogger.w(TAG, "数据库升级前备份失败", it) }
+            FileLogger.i(TAG, "数据库版本 $fromLabel → v$toVersion，已备份到 ${backup.name}")
+            true
+        }.getOrElse {
+            FileLogger.w(TAG, "数据库升级前备份失败，阻断迁移以免无备份升级", it)
+            false
+        }
     }
 
     private fun copyAndSync(source: File, target: File) {
@@ -168,11 +171,21 @@ object DatabaseOpenGuard {
         while (quarantined.exists() || File(quarantined.path + "-wal").exists()) {
             quarantined = File(dbFile.parentFile, "${dbFile.name}.corrupt-$timestampMs-${seq++}")
         }
+        // -shm 先删（可重建）：删不掉就什么都不动直接放弃，避免主文件/
+        // -wal 已移走后才发现 -shm 残留、被迫在半隔离状态下回滚。
+        if (shm.exists() && !runCatching { shm.delete() }.getOrDefault(false) && shm.exists()) {
+            FileLogger.w(TAG, "旧 -shm 未能删除，放弃隔离、原库保持原样: ${shm.name}")
+            return null
+        }
         // 先移 sidecar、后移主文件：任何一步失败都返回 null 阻止重建——
         // 旧 -wal/-journal 若留在原路径，会与重建的新库配对回放旧事务，
         // 把已隔离的坏数据「复活」进新库甚至再次损坏。主文件缺失但
         // -wal 还在（上次隔离/删除只移走主文件）同样必须先移走 -wal。
+        // 部分失败必须回滚已移走的文件：-wal 已隔离、主文件移不动时若
+        // 直接返回，下次启动主文件配不上 -wal，未 checkpoint 的事务
+        // 永久丢失（P1-12）。
         var movedMain: File? = null
+        val moved = mutableListOf<Pair<File, File>>() // 原路径 to 隔离路径
         for (suffix in listOf("-wal", "-journal", "")) {
             val source = File(dbFile.path + suffix)
             if (!source.exists()) continue
@@ -183,30 +196,50 @@ object DatabaseOpenGuard {
                     source.delete()
                 }.getOrDefault(false)
             if (!ok || source.exists()) {
-                FileLogger.w(TAG, "隔离数据库文件失败，阻止在旧 sidecar 上重建: ${source.name}")
+                FileLogger.w(TAG, "隔离数据库文件失败，回滚已移走文件并阻止重建: ${source.name}")
+                // 拷贝兜底半成品（源还在、目标是副本）先清掉，再逆序移回。
+                if (source.exists() && target.exists()) runCatching { target.delete() }
+                rollbackQuarantine(moved)
                 return null
             }
+            moved += source to target
             if (suffix.isEmpty()) movedMain = target
         }
-        if (shm.exists() && !runCatching { shm.delete() }.getOrDefault(false) && shm.exists()) {
-            FileLogger.w(TAG, "隔离后旧 -shm 未能删除，阻止重建: ${shm.name}")
-            return null
-        }
         FileLogger.e(TAG, "数据库打开/迁移失败，原库已隔离到 ${quarantined.name}，将以空库重建")
-        pruneQuarantined(dbFile)
+        pruneQuarantined(dbFile, keep = quarantined)
         // 主文件本就缺失时返回隔离基名（非 null）：sidecar 已移走，可安全重建。
         return movedMain ?: quarantined
     }
 
-    /** 隔离文件只留最近 [MAX_QUARANTINED] 份，避免崩循环把存储写满。 */
-    private fun pruneQuarantined(dbFile: File) {
+    /** 隔离部分失败时把已移走文件逆序移回原路径，恢复主文件/-wal 配对。 */
+    private fun rollbackQuarantine(moved: List<Pair<File, File>>) {
+        moved.asReversed().forEach { (source, target) ->
+            if (!target.exists() || source.exists()) return@forEach
+            val ok = runCatching { target.renameTo(source) }.getOrDefault(false) ||
+                runCatching {
+                    copyAndSync(target, source)
+                    target.delete()
+                }.getOrDefault(false)
+            if (!ok || !source.exists()) {
+                FileLogger.e(TAG, "隔离回滚失败，文件留在隔离名下待人工恢复: ${target.name}")
+            }
+        }
+    }
+
+    /**
+     * 隔离文件只留最近 [MAX_QUARANTINED] 份（含刚隔离的 [keep]），
+     * 超限删最旧，避免崩循环把存储写满。新旧按文件名里的时间戳判，
+     * 不能用 lastModified：rename 保留原库 mtime，刚隔离的库 mtime
+     * 可能比旧隔离份还旧，按 mtime 排序会把刚隔离的这份删掉。
+     */
+    private fun pruneQuarantined(dbFile: File, keep: File) {
         runCatching {
             val dir = dbFile.parentFile ?: return
             val mains = dir.listFiles { f ->
                 f.name.startsWith(dbFile.name + ".corrupt-") &&
                     !f.name.endsWith("-wal") && !f.name.endsWith("-shm") &&
                     !f.name.endsWith("-journal")
-            }?.sortedByDescending { it.lastModified() } ?: return
+            }?.sortedByDescending { quarantineOrderKey(dbFile.name, it.name) } ?: return
             // 孤儿 sidecar（主文件已被人工删除/上次清理只删了一半）一并清掉，
             // 否则永远占空间且可能被误认成某份隔离库的 wal。
             dir.listFiles { f ->
@@ -216,13 +249,29 @@ object DatabaseOpenGuard {
                 val main = File(
                     sidecar.path.removeSuffix("-wal").removeSuffix("-shm").removeSuffix("-journal")
                 )
-                if (!main.exists()) runCatching { sidecar.delete() }
+                // 刚隔离的 wal-only 份主文件本就不存在，不能当孤儿删掉。
+                if (!main.exists() && main.name != keep.name) {
+                    runCatching { sidecar.delete() }
+                }
             }
-            mains.drop(MAX_QUARANTINED).forEach { old ->
+            // keep 永远保留（哪怕时钟回拨让它的时间戳看起来最旧），
+            // 其余按时间戳新到旧保留到总数 MAX_QUARANTINED，剩下的删。
+            val others = mains.filter { it.name != keep.name }
+            others.drop((MAX_QUARANTINED - 1).coerceAtLeast(0)).forEach { old ->
                 SIDECARS.forEach { suffix -> runCatching { File(old.path + suffix).delete() } }
                 runCatching { File(old.path + "-shm").delete() }
             }
         }
+    }
+
+    /** 隔离文件名排序键：`<db>.corrupt-<ts>[-<seq>]`，ts 大者新、同 ts seq 大者新。 */
+    internal fun quarantineOrderKey(dbName: String, fileName: String): Long {
+        val rest = fileName.removePrefix("$dbName.corrupt-")
+        val parts = rest.split("-")
+        val ts = parts.getOrNull(0)?.toLongOrNull() ?: return Long.MIN_VALUE
+        val seq = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+        // ts 为毫秒时间戳（约 1.7e12），左移留 seq 空间不溢出。
+        return ts * 1000 + seq.coerceIn(0, 999)
     }
 
     /**

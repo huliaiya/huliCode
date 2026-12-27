@@ -98,4 +98,38 @@ class GitOAuthTest {
         assertFalse(GitOAuth.isExpectedHost("github", "gitlab.com"))
         assertFalse(GitOAuth.isExpectedHost("unknown", "github.com"))
     }
+
+    @Test
+    fun refreshEndpoint_selfHostedGitLabNeedsLocallyConfiguredClient() {
+        // 官方 host 走官方端点。
+        assertEquals(
+            "https://gitlab.com/oauth/token",
+            GitOAuth.refreshEndpoint(
+                "gitlab", "gitlab.com", null,
+                GitOAuth.DEFAULT_GITLAB_CLIENT_ID, GitOAuth.DEFAULT_GITLAB_CLIENT_ID
+            )
+        )
+        // 自建实例 + 本机配置的自有 client_id：走实例自己的端点（含自定义端口）。
+        assertEquals(
+            "https://git.example.com:8443/oauth/token",
+            GitOAuth.refreshEndpoint("gitlab", "git.example.com", 8443, "my-client", "my-client")
+        )
+        // 备份塞入的第三方 host：本机没配这个 client_id，拒绝发送 refresh token。
+        assertNull(
+            GitOAuth.refreshEndpoint(
+                "gitlab", "evil.example", null, "attacker-client",
+                GitOAuth.DEFAULT_GITLAB_CLIENT_ID
+            )
+        )
+        // 默认 client_id 配自建 host 拒绝（默认应用只属于 gitlab.com）。
+        assertNull(
+            GitOAuth.refreshEndpoint(
+                "gitlab", "git.example.com", null,
+                GitOAuth.DEFAULT_GITLAB_CLIENT_ID, GitOAuth.DEFAULT_GITLAB_CLIENT_ID
+            )
+        )
+        // GitHub/Gitee 非官方 host 拒绝。
+        assertNull(GitOAuth.refreshEndpoint("github", "evil.example", null, "c", "c"))
+        assertNull(GitOAuth.refreshEndpoint("gitee", "evil.example", null, "c", "c"))
+    }
 }

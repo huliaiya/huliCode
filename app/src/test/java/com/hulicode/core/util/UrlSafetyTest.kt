@@ -25,7 +25,12 @@ class UrlSafetyTest {
             "http://printer.local/",
             "https://user:pass@8.8.8.8/",
             "file:///etc/passwd",
-            "gopher://8.8.8.8/"
+            "gopher://8.8.8.8/",
+            // NAT64 / Teredo / IPv4-compatible 内嵌私网地址
+            "http://[64:ff9b::127.0.0.1]/",
+            "http://[64:ff9b::a00:1]/",
+            "http://[2001:0:7f00:1::]/",
+            "http://[::127.0.0.1]/"
         )
         blocked.forEach { assertNotNull(it, UrlSafety.rejectReason(it)) }
     }

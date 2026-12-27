@@ -545,4 +545,49 @@ class ResponsesStreamAccumulatorTest {
         acc.accept(itemEvent(ResponsesEvent.OUTPUT_ITEM_DONE, 0, functionCallItem("call_1", "bigTool", chunk)))
         assertEquals(1, acc.toResponse().toolCalls.size)
     }
+
+    @Test
+    fun dropped_delta_tail_is_backfilled_from_terminal_event() {
+        val acc = ResponsesStreamAccumulator()
+        acc.accept(event("{'type':'response.output_text.delta','delta':'hello '}"))
+        val output = JsonArray().apply {
+            add(JsonObject().apply {
+                addProperty("type", "message")
+                add("content", JsonArray().apply {
+                    add(JsonObject().apply {
+                        addProperty("type", "output_text")
+                        addProperty("text", "hello world")
+                    })
+                })
+            })
+            add(functionCallItem("call_1", "readFile", "{\"path\":\"a.txt\"}"))
+            add(functionCallItem("call_2", "listFiles", "{}"))
+        }
+        // 流式只收到 call_1 的声明（参数丢帧），终止事件带完整参数与 call_2。
+        acc.accept(itemEvent(ResponsesEvent.OUTPUT_ITEM_ADDED, 1, functionCallItem("call_1", "readFile")))
+        acc.accept(terminalEvent(ResponsesEvent.COMPLETED, "completed", output))
+        val response = acc.toResponse()
+        assertEquals("hello world", response.content)
+        assertEquals(2, response.toolCalls.size)
+        assertEquals(
+            "a.txt",
+            (response.toolCalls.first { it.id == "call_1" }.arguments["path"] as JsonPrimitive).content
+        )
+    }
+
+    @Test
+    fun multiple_reasoning_snapshots_are_all_kept() {
+        val output = JsonArray().apply {
+            listOf("enc-1", "enc-2").forEach { enc ->
+                add(JsonObject().apply {
+                    addProperty("type", "reasoning")
+                    addProperty("encrypted_content", enc)
+                    add("summary", JsonArray())
+                })
+            }
+        }
+        val parsed = parseResponsesOutput(output)
+        val decoded = decodeResponsesEncryptedReasoning(parsed.thinkingBlocksJson)
+        assertEquals(listOf("enc-1", "enc-2"), decoded.map { it["encrypted_content"] })
+    }
 }

@@ -15,6 +15,19 @@ class VisibleSessionTrackerTest {
         assertFalse(tracker.isVisible(null))
     }
 
+    @Test fun visibleSessionIdFlowTracksSwitches() {
+        // 切会话必须能触发审批通知重渲染补弹：可见会话要走 StateFlow。
+        val tracker = VisibleSessionTracker()
+        assertEquals(null, tracker.visibleSessionId.value)
+        tracker.update("a")
+        assertEquals("a", tracker.visibleSessionId.value)
+        tracker.update("b")
+        assertEquals("b", tracker.visibleSessionId.value)
+        assertEquals("b", tracker.sessionId)
+        tracker.update(null)
+        assertEquals(null, tracker.visibleSessionId.value)
+    }
+
     @Test fun pendingOpenConsumed() {
         val tracker = VisibleSessionTracker()
         tracker.requestOpen("s1")

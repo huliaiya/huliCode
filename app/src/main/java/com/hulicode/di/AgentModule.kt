@@ -142,9 +142,16 @@ object AgentModule {
                     }
                 }.onFailure { FileLogger.w("AgentModule", "升级前 wal_checkpoint 失败，按现文件备份", it) }
             }
-            DatabaseOpenGuard.backupBeforeVersionChange(
-                dbFile, currentVersion, AgentDatabase.SCHEMA_VERSION
-            )
+            // 备份没备成绝不继续迁移：无备份升级一旦迁移失败数据无从回退。
+            // 版本读不出来（currentVersion=0）同样先备份，不跳过。
+            if (!DatabaseOpenGuard.backupBeforeVersionChange(
+                    dbFile, currentVersion, AgentDatabase.SCHEMA_VERSION
+                )
+            ) {
+                throw IllegalStateException(
+                    "数据库升级前备份失败，已阻断打开以免无备份迁移（原库未动）"
+                )
+            }
         }
         // 强制打开以在此处触发迁移。瞬时错误（磁盘满/锁/IO）绝不隔离重建：
         // 有限重试后上抛，原库完好保留，下次启动环境恢复即可自愈；只有确定性

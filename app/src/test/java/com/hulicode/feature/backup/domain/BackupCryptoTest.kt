@@ -335,6 +335,24 @@ class BackupCryptoTest {
         assertArrayEquals(plain, decrypt(legacy, legacyPassword))
     }
 
+    /** 旧版格式大文件：流式解密跨多个缓冲块仍正确（此前 JCE 全量缓冲会 OOM）。 */
+    @Test
+    fun decryptStream_legacyFormat_largePayload() {
+        val plain = ByteArray(3 * 1024 * 1024 + 123) { (it % 251).toByte() }
+        val legacyPassword = "legacy-pw".toCharArray()
+        val salt = ByteArray(BackupCrypto.SALT_LEN) { it.toByte() }
+        val iv = ByteArray(BackupCrypto.IV_LEN) { (it + 1).toByte() }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.ENCRYPT_MODE,
+            BackupCrypto.deriveKey(legacyPassword, salt),
+            GCMParameterSpec(128, iv)
+        )
+        val legacy = salt + iv + cipher.doFinal(plain)
+
+        assertArrayEquals(plain, decrypt(legacy, legacyPassword))
+    }
+
     @Test
     fun decryptStream_legacyFormat_wrongPassword_throwsAmbiguousWrongPassword() {
         val salt = ByteArray(BackupCrypto.SALT_LEN) { it.toByte() }

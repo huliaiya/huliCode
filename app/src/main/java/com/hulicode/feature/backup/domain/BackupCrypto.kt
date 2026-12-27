@@ -353,24 +353,54 @@ object BackupCrypto {
         output.flush()
     }
 
-    /** 旧格式：salt + IV + 单次 AES-GCM。仅用于兼容旧版导出的加密备份。 */
+    /**
+     * 旧格式：salt + IV + 单次 AES-GCM。仅用于兼容旧版导出的加密备份。
+     *
+     * 不能走 JCE `Cipher.update`：Android 的 AES/GCM 把全部输入攒在内部缓冲、
+     * doFinal 一次性产出，大备份直接 OOM。改用 BouncyCastle 的 GCMBlockCipher
+     * 真流式解密，内存峰值与文件大小无关；tag 在 doFinal 校验，失败抛错，
+     * 调用方丢弃已写的临时文件。
+     */
     private fun decryptLegacy(input: InputStream, output: OutputStream, password: CharArray, header: ByteArray) {
         val salt = ByteArray(SALT_LEN)
         val fromHeader = minOf(header.size, SALT_LEN)
         System.arraycopy(header, 0, salt, 0, fromHeader)
         if (fromHeader < SALT_LEN) readIntoOrCorrupt(input, salt, fromHeader, SALT_LEN - fromHeader)
         val iv = readBytesOrCorrupt(input, IV_LEN)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, deriveKey(password, salt), GCMParameterSpec(GCM_TAG_BITS, iv))
+        val key = deriveKey(password, salt)
+        val cipher = org.bouncycastle.crypto.modes.GCMBlockCipher.newInstance(
+            org.bouncycastle.crypto.engines.AESEngine.newInstance()
+        )
+        cipher.init(
+            false,
+            org.bouncycastle.crypto.params.AEADParameters(
+                org.bouncycastle.crypto.params.KeyParameter(key.encoded),
+                GCM_TAG_BITS,
+                iv
+            )
+        )
         val buffer = ByteArray(64 * 1024)
-        while (true) {
-            val n = input.read(buffer)
-            if (n < 0) break
-            if (n > 0) output.write(cipher.update(buffer, 0, n))
-        }
+        var total = 0L
         try {
-            output.write(cipher.doFinal())
-        } catch (e: GeneralSecurityException) {
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                if (n == 0) continue
+                total += n
+                if (total > BackupSecurity.MAX_PREPARED_BYTES + TAG_BYTES) {
+                    throw BackupCorruptedException()
+                }
+                val out = ByteArray(cipher.getOutputSize(n))
+                val written = cipher.processBytes(buffer, 0, n, out, 0)
+                if (written > 0) output.write(out, 0, written)
+            }
+            val tail = ByteArray(cipher.getOutputSize(0))
+            val written = cipher.doFinal(tail, 0)
+            if (written > 0) output.write(tail, 0, written)
+        } catch (e: BackupCorruptedException) {
+            throw e
+        } catch (e: Exception) {
+            // BC 的 InvalidCipherTextException 等：旧格式无法区分口令错误与损坏。
             throw BackupWrongPasswordException(legacyAmbiguous = true, cause = e)
         }
         output.flush()

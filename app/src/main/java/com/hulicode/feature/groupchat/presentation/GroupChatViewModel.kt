@@ -275,9 +275,21 @@ class GroupChatViewModel @Inject constructor(
         val safeName = displayName.replace(Regex("[\\/:*?\"<>|]"), "_").take(80).ifBlank { "file" }
         val dir = repository.groupFilesDir(groupId).apply { mkdirs() }
         val target = File(dir, "${UUID.randomUUID().toString().take(8)}_$safeName")
+        // 有界拷贝：超限立即停，不先把几 GB 写满磁盘再靠事后检查删除。
         val copied = runCatching {
             resolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
+                target.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_GROUP_FILE_BYTES) return@use -1L
+                        output.write(buffer, 0, read)
+                    }
+                    total
+                }
             } ?: return@runCatching -1L
         }.getOrDefault(-1L)
         if (copied <= 0L || copied > MAX_GROUP_FILE_BYTES) {
@@ -288,7 +300,8 @@ class GroupChatViewModel @Inject constructor(
             id = UUID.randomUUID().toString(),
             name = displayName.take(120),
             path = target.absolutePath,
-            containerPath = "~/.hulicode/group_chat_files/$groupId/${target.name}",
+            // 目录名已清洗+摘要（防 groupId 穿越），containerPath 必须与实际目录一致。
+            containerPath = "~/.hulicode/group_chat_files/${dir.name}/${target.name}",
             size = copied,
             mimeType = resolver.getType(uri).orEmpty(),
             uploadedBy = uploader,
