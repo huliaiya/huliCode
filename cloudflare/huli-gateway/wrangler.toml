@@ -22,3 +22,4 @@ binding = "DB"
 database_name = "huli-gateway"
 # 部署前替换为 wrangler d1 create huli-gateway 输出的 database_id。
 database_id = "ba68ae86-e59f-4c37-91f6-8867cdbb3bfa"
+# Workers Builds deploy trigger
