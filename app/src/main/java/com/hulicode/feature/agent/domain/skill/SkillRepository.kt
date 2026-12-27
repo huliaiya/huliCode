@@ -35,6 +35,16 @@ class SkillRepository @Inject constructor(
     fun listAllSkills(): List<SkillEntry> =
         listOwnSkills() + pluginSkillSource.listAllSkills().map { SkillEntry(it, SkillScope.PLUGIN) }
 
+    /**
+     * 未合并的全部条目：同名技能在全局/项目/插件各保留一条。
+     * 按作用域开关时必须用它定位，否则合并后只剩项目级，
+     * 全局同名技能永远开关不了、回执还会假报成功。
+     */
+    fun listAllSkillsByScope(): List<SkillEntry> =
+        globalDirectorySkillSource.listSkills().map { SkillEntry(it, SkillScope.GLOBAL) } +
+            projectDirectorySkillSource.listSkills().map { SkillEntry(it, SkillScope.PROJECT) } +
+            pluginSkillSource.listAllSkills().map { SkillEntry(it, SkillScope.PLUGIN) }
+
     /** 启用的技能列表（注入系统提示词用），禁用技能被过滤；插件技能排在用户技能之后。 */
     fun listSkills(): List<Skill> {
         val disabled = skillConfigRepository.disabledNames()
@@ -44,6 +54,9 @@ class SkillRepository @Inject constructor(
 
     /** 当前被禁用的技能名集合（小写归一化）。批量判断取一次即可，避免逐个重读配置文件。 */
     fun disabledNames(): Set<String> = skillConfigRepository.disabledNames()
+
+    /** 指定作用域自身的禁用名单（小写），同名跨作用域时逐条判定用。 */
+    fun disabledNames(scope: SkillScope): Set<String> = skillConfigRepository.disabledNames(scope)
 
     /** 读取指定 skill 的完整指令正文；不存在 / 解析失败 / 已被禁用时返回 null。 */
     fun loadInstructions(name: String): String? {

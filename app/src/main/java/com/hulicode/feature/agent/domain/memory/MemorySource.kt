@@ -107,12 +107,71 @@ interface MemorySource {
             storedName.equals(query, ignoreCase = true) || storedName.equals(sanitizeName(query), ignoreCase = true)
 
         /**
-         * 解析 memory 名对应的磁盘文件，并校验解析后的 canonical 路径仍落在 [root] 之内，
-         * 杜绝 sanitize 漏网导致的越界写入。
+         * 解析 memory 名对应的磁盘文件。sanitize 后只含合法文件名字符、
+         * 不含路径分隔符，拼出的路径必然落在 [root] 之内。
          */
         fun resolveMemoryFile(root: File, name: String): File {
             val safe = sanitizeName(name)
             return File(root, "$safe.md")
+        }
+
+        /**
+         * 统一的记忆文件口径（全局/项目共用，管理页与 AI 工具看到同一份）：
+         * 目录下扩展名为 .md（大小写不敏感）的普通文件即一条记忆，名称以
+         * frontmatter 为准、缺省用文件名；同名（sanitize 后）多文件只保留一条，
+         * 优先规范文件名 `<sanitize(name)>.md`，其余按文件名序取第一，
+         * 避免管理页列出两条、AI 却只读到其中一条。
+         */
+        fun listFrom(root: File, scope: MemoryScope): List<Memory> {
+            if (!root.isDirectory) return emptyList()
+            val files = root.listFiles { file ->
+                file.isFile && file.extension.equals("md", ignoreCase = true)
+            } ?: return emptyList()
+            return files.mapNotNull { MemoryParser.parse(it, scope) }
+                .groupBy { sanitizeName(it.name).lowercase() }
+                .map { (_, group) ->
+                    group.firstOrNull { memory ->
+                        memory.file?.name.equals(
+                            "${sanitizeName(memory.name)}.md", ignoreCase = true
+                        )
+                    } ?: group.minBy { it.file?.name?.lowercase().orEmpty() }
+                }
+                .sortedBy { it.name.lowercase() }
+        }
+
+        /**
+         * 保存到已有同名记忆的实际文件（手工建的任意文件名也原地更新，
+         * 不再另建 `<name>.md` 形成同名双文件）；不存在才建规范文件名。
+         */
+        fun saveTo(root: File, scope: MemoryScope, name: String, description: String, content: String): Boolean {
+            return try {
+                if (!root.exists()) root.mkdirs()
+                val existing = listFrom(root, scope)
+                    .firstOrNull { matchesName(it.name, name) }?.file
+                val file = existing ?: resolveMemoryFile(root, name)
+                file.writeText(MemoryParser.format(sanitizeName(name), description, content))
+                true
+            } catch (e: Exception) {
+                FileLogger.e("MemorySource", "Failed to save memory: $name", e)
+                false
+            }
+        }
+
+        /** 删除全部同名文件（含手工复制出的重复文件），删净才算成功。 */
+        fun deleteFrom(root: File, scope: MemoryScope, name: String): Boolean {
+            if (!root.isDirectory) return false
+            val files = root.listFiles { file ->
+                file.isFile && file.extension.equals("md", ignoreCase = true)
+            } ?: return false
+            val targets = files.filter { file ->
+                MemoryParser.parse(file, scope)?.let { matchesName(it.name, name) } == true
+            }
+            if (targets.isEmpty()) {
+                // 解析失败的文件按规范文件名兜底，仍可删掉坏文件。
+                val canonical = resolveMemoryFile(root, name)
+                return canonical.isFile && canonical.delete()
+            }
+            return targets.all { it.delete() }
         }
     }
 }

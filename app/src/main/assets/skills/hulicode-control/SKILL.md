@@ -21,8 +21,8 @@ required_tools: [appControl]
 - 语言与日志：`language.tag`（空串跟随系统）、`log.level`
 - 网络与更新：`proxy.enabled`、`proxy.type`（HTTP/SOCKS5）、`proxy.host`、`proxy.port`、`proxy.username`、`proxy.password`、`proxy.noProxy`、`network.githubMirror`（自定义镜像地址，空串直连）、`network.githubMirrorMode`（AUTO 自动测速 / CUSTOM 自定义 / DIRECT 直连；切 CUSTOM 前先写 `network.githubMirror`）、`update.autoCheck`、`update.channel`（STABLE/LATEST）
 - 后台与通知：`keepalive.enabled`、`screenOn.enabled`、`notifications.agentSound`、`notifications.live`、`notifications.approval`
-- 自动备份：`backup.autoEnabled`、`backup.autoFrequency`（DAILY/WEEKLY）、`backup.autoKeepCount`（1–30）、`backup.autoDirectoryUri`（SAF 目录 URI，空串清除；选目录授权需用户在备份页完成）、`backup.autoIncludeSecrets`（备份含密钥，敏感）、`backup.autoLastBackupAt`（只读，上次自动备份时间戳）
-- 插件：`plugins.developerSideload`（开发者侧载开关，敏感）、`plugins.customIndexUrls`（自定义插件商店源，逗号或换行分隔的 URL 列表，空串清空，敏感）
+- 自动备份：`backup.autoEnabled`、`backup.autoFrequency`（DAILY/WEEKLY）、`backup.autoKeepCount`（1–30）、`backup.autoDirectoryUri`（SAF 目录 URI，空串清除；选目录授权需用户在备份页完成）、`backup.autoLastBackupAt`（只读，上次自动备份时间戳）。自动备份固定剥离密钥（无口令可加密），没有含密钥开关；含密钥备份只能在备份页手动导出并设口令。
+- 插件：`plugins.developerSideload`（开发者侧载开关，敏感）、`plugins.customIndexUrls`（自定义插件商店源，写入逗号或换行分隔的完整 URL 列表、空串清空，敏感；读取只回脱敏形式，脱敏值不能原样写回）
 - AI 群聊：`groupChat.defaultProviderId` / `groupChat.defaultModel`（只读展示当前成对选择）、`groupChat.defaultSelection`（写入用，格式 `providerId|model` 一次写全，空串清除跟随全局默认）、`groupChat.replyMode`（COMMANDER/FREE/MENTION_ONLY）、`groupChat.maxRounds`（1–20）、`groupChat.maxConcurrent`（1–8）、`groupChat.showAvatarNickname`
 
 ## 超级岛与小狐狸悬浮窗
@@ -33,7 +33,7 @@ required_tools: [appControl]
 - 只读状态（系统权限只能由用户在系统设置授予，AI 改不了，也不要宣称已开启）：`superIsland.notificationPermissionGranted`（通知权限，超级岛的前提）、`superIsland.liveUpdatePermissionGranted`（流体云/实时更新提升权限，Android 16+）、`superIsland.deviceManufacturer`（设备品牌，据此判断走流体云/原子岛/焦点通知哪条通道）、`floatingWindow.overlayPermissionGranted`（悬浮窗上层显示权限）。
 - 悬浮窗开关：`floatingWindow.enabled`（默认关）。开启前先查 `floatingWindow.overlayPermissionGranted`，未授予时开关能写但浮窗不会出现，须引导用户到「设置 → 超级岛」或系统设置授予上层显示权限；同理超级岛开启但 `superIsland.notificationPermissionGranted` 为 false 时系统会静默丢弃。
 - 悬浮窗外观：`floatingWindow.sizeDp`（图标大小 44–80，默认 56）、`floatingWindow.opacityPercent`（透明度 40–100，默认 95）、`floatingWindow.showText`（显示状态与会话文案，关后只显示小狐狸图标）、`floatingWindow.showStatusDot`（显示状态点）。
-- 悬浮窗行为：`floatingWindow.onlyInBackground`（仅切到后台时显示，默认开）、`floatingWindow.edgeDockEnabled`（贴边收起）、`floatingWindow.positionX` / `floatingWindow.positionY`（位置像素，-1 为默认位置，写 -1 复位）。
+- 悬浮窗行为：`floatingWindow.onlyInBackground`（仅切到后台时显示，默认开）、`floatingWindow.edgeDockEnabled`（贴边收起）、`floatingWindow.positionX` / `floatingWindow.positionY`（位置像素，-1 为默认位置，写 -1 复位；写入后已显示的悬浮窗实时移动）。
 - 消息推送：`push.enabled`、`push.notifyOnComplete`、`push.notifyOnFailure`、`push.notifyOnApproval`、`push.webhookEnabled`、`push.webhookType`、`push.webhookUrl`、`push.emailEnabled`、`push.smtpHost`、`push.smtpPort`、`push.smtpUsername`、`push.smtpPassword`、`push.smtpFrom`、`push.smtpTo`、`push.smtpSecurity`
 - 模型：`models.defaultProviderId`、`models.defaultModel`、`models.visionProviderId`、`models.visionModel`、`models.compactionProviderId`、`models.compactionModel`、`models.titleProviderId`、`models.titleModel`、`models.imageGenProviderId`、`models.imageGenModel`、`models.subagent.light|standard|strong.providerId/model`
 - 提示词与容器：`prompts.disableBuiltin`、`container.activeProfileId`、`container.defaultContainerId`
@@ -50,11 +50,11 @@ required_tools: [appControl]
 
 ## 技能与工具管理
 
-- `action=list_skills` 列出全部技能（名称/说明/作用域/是否启用）；`action=set_skill_enabled` + `skill_name` + `enabled` + `skill_scope`（global/project）开关技能。
-- `action=list_tools` 列出自带工具（名称/说明/是否启用，默认全部打开）；`action=set_tool_enabled` + `tool_name` + `enabled` 开关工具。关闭的工具不再下发给 AI，调用会提示已在工具管理中关闭；用户也可在设置 → 工具授权 → 工具管理里逐个开关。
-- `action=list_subagents` 列出子代理（名称/说明/作用域 global/project/plugin/是否启用/绑定模型）；`action=set_subagent_enabled` + `subagent_name` + `enabled` + `skill_scope` 开关自建子代理，插件提供的子代理通过启停对应插件管理。子代理定义文件本身在 `~/.hulicode/agents/`（全局）或项目 `.hulicode/agents/`，可用文件工具编辑。
+- `action=list_skills` 列出全部技能（同名跨作用域各一条，含 `disabledInScope` 与 `shadowed`）；`action=set_skill_enabled` + `skill_name` + `enabled` + `skill_scope`（global/project）开关技能。回执 `enabled` 为实际生效状态，另一作用域仍禁用时会带 `note`。
+- `action=list_tools` 列出自带工具（名称/说明/当前项目实际是否启用，含全局/项目禁用标记，默认全部打开）；`action=set_tool_enabled` + `tool_name` + `enabled` + `skill_scope` 开关工具。关闭的工具不再下发给 AI，调用会提示已在工具管理中关闭；用户也可在设置 → 工具授权 → 工具管理里逐个开关。
+- `action=list_subagents` 列出子代理（同名跨作用域各一条，含 `disabledInScope`/`shadowed`/绑定模型）；`action=set_subagent_enabled` + `subagent_name` + `enabled` + `skill_scope` 开关自建子代理，插件提供的子代理通过启停对应插件管理。回执 `enabled` 为实际生效状态。子代理定义文件本身在 `~/.hulicode/agents/`（全局）或项目 `.hulicode/agents/`，可用文件工具编辑。
 - `action=list_permission_rules` 只读查看全局/当前项目权限规则。AI 不得给自己新增 ALLOW 规则，规则增删由用户在设置 → 工具授权里完成；工具整开关用上面的 `set_tool_enabled`。
-- `action=list_container_profiles` 只读查看容器档案（id/名称/模式/是否当前与默认，env 只报键名）；切换用 `container.activeProfileId` / `container.defaultContainerId` 设置键。新建/删除容器档案与导入 rootfs 需用户在设置 → 容器里完成。
+- `action=list_container_profiles` 只读查看容器档案（id/名称/模式/是否当前与默认，env 只报键名，绑定/参数只报数量与脱敏摘要）；切换用 `container.activeProfileId` / `container.defaultContainerId` 设置键。新建/删除容器档案与导入 rootfs 需用户在设置 → 容器里完成。
 
 ## 当前聊天会话的深度思考配置
 
@@ -66,8 +66,8 @@ required_tools: [appControl]
 ## 提供商完整配置
 
 - `action=list_providers` 列出所有提供商（含 `hasApiKey` 与多 Key 数量 `apiKeyCount`，不回显 Key）。
-- `action=create_provider` + `config`（JSON，必填 `name`/`type`/`baseUrl`，可选 `defaultModel`/`models`/`selectedModel`/`apiKey`/`isEnabled`/`useFullUrl`/`useResponseApi`；`provider_id` 省略自动生成）新建提供商。
-- `action=delete_provider` + `provider_id` 删除提供商（含其 API Key，不可恢复，敏感强确认）。
+- `action=create_provider` + `config`（JSON 字符串或对象，必填 `name`/`type`/`baseUrl` 且 baseUrl 须 http(s)，可选 `defaultModel`/`models`/`selectedModel`/`apiKey`/`isEnabled`/`useFullUrl`/`useResponseApi`；未知字段会被拒绝，`provider_id` 省略自动生成）新建提供商。
+- `action=delete_provider` + `provider_id` 删除提供商（含其 API Key，不可恢复，敏感强确认）；指向它的默认/专用模型、子代理档位、辅助判定与群聊默认模型引用会一并清除，审批与回执都会列出。
 - `action=set_provider_enabled` + `provider_id` + `enabled` 启停提供商。
 - `action=update_provider` + `provider_id` + `config`（JSON 对象）修改提供商其他字段：`name`、`type`、`baseUrl`、`defaultModel`、`selectedModel`、`models`、`isEnabled`、`multiKeyEnabled`、`keyRotationStrategy`、`keyCooldownMinutes`、`keySwitchStatusCodes`、`maxConcurrentRequests`、`useFullUrl`、`useResponseApi`、`useResponseWebSocket`、`anthropicCacheBreakpoints`、`openaiChatCacheKey`、`dashboardScriptPath`、`dashboardRefreshInterval`、`customHeaders`、`scriptParams`、`proxyEnabled`、`proxyType`、`proxyHost`、`proxyPort`、`proxyUsername`、`proxyPassword`、`apiKey`。
 

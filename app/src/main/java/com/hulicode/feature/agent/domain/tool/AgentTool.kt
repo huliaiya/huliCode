@@ -58,6 +58,25 @@ enum class ToolPermissionPolicy {
     AUTO_APPROVE, ASK
 }
 
+/**
+ * appControl 只读 action 的单一事实源：工具的能力判定、审批展示与权限引擎的
+ * AUTO 白名单共用同一份清单，新增只读 action 只改这里，避免各处清单漂移
+ * （漏登记会让只读查询在 AUTO 下也被当敏感写逐次确认）。
+ */
+object AppControlActions {
+    /** 纯本地只读：能力只有 READ_AGENT_CONFIG，引擎直接放行。 */
+    val LOCAL_READ = setOf(
+        "list_settings", "get_setting", "get_session_reasoning",
+        "list_plugins", "list_providers", "list_skills", "list_tools",
+        "list_subagents", "list_permission_rules", "list_container_profiles"
+    )
+
+    /** 联网只读（插件商店索引）：AUTO 下放行，非 AUTO 仍按网络读确认。 */
+    val NETWORK_READ = setOf("search_plugins")
+
+    val READ_ONLY: Set<String> = LOCAL_READ + NETWORK_READ
+}
+
 enum class ToolCapability {
     READ_WORKSPACE,
     WRITE_WORKSPACE,

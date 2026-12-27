@@ -78,6 +78,9 @@ class AgentFloatingWindowManager @Inject constructor(
     private var dockRight = true
     private var expandedX = -1
     private var expandedY = -1
+    /** 上次见到的持久化位置；与新设置不同即外部写入（appControl/设置页），须采纳。 */
+    private var lastPersistedX = Int.MIN_VALUE
+    private var lastPersistedY = Int.MIN_VALUE
     private var lastScreenWidth = 0
     private var lastScreenHeight = 0
 
@@ -211,9 +214,20 @@ class AgentFloatingWindowManager @Inject constructor(
         } else expandedWidthPx
         val heightPx = sizePx
         val margin = (12 * density).toInt()
-        if (expandedX < 0) {
+        // 外部写入的新位置（appControl set_setting 等）实时采纳：此前只在
+        // expandedX<0 时读一次设置，AI 改 positionX/Y 后窗口纹丝不动。
+        // 自身拖动/贴边的保存回声与 expanded 相同，采纳为无操作；
+        // 旋转迁移只改 expanded、不改持久化值，不会被旧值拽回。
+        if (!dragging && (s.positionX != lastPersistedX || s.positionY != lastPersistedY)) {
+            lastPersistedX = s.positionX
+            lastPersistedY = s.positionY
             expandedX = if (s.positionX >= 0) s.positionX else screenWidth - expandedWidthPx - margin
             expandedY = if (s.positionY >= 0) s.positionY else (screenHeight * 0.35f).toInt()
+            dockRight = expandedX + expandedWidthPx / 2 >= screenWidth / 2
+        }
+        if (expandedX < 0) {
+            expandedX = screenWidth - expandedWidthPx - margin
+            expandedY = (screenHeight * 0.35f).toInt()
             dockRight = expandedX + expandedWidthPx / 2 >= screenWidth / 2
         }
         // 钳制不留内边距：贴边展开态要能与屏幕边缘齐平，不跳回 12dp 内侧。

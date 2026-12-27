@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.domain.memory
 
 import com.hulicode.feature.execution.domain.ContainerInstaller
+import com.hulicode.feature.execution.domain.ExecutionBackend
 import com.hulicode.feature.execution.domain.ProjectHuliCodeRoot
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -11,34 +12,42 @@ class MemoryRepository @Inject constructor(
     private val containerInstaller: ContainerInstaller,
     private val projectHuliCodeRoot: ProjectHuliCodeRoot
 ) {
-    /** 按当前会话 projectRoot 创建项目级数据源（存储位置按当前/绑定后端决定）。 */
-    private fun projectSource(projectRoot: String) =
-        ProjectMemorySource(projectRoot, containerInstaller, projectHuliCodeRoot)
+    /**
+     * 按 projectRoot 创建项目级数据源。[backend] 非空时按该后端实例解析
+     * 存储位置（管理页传会话绑定后端）；为空时按运行期绑定/当前后端。
+     */
+    private fun projectSource(projectRoot: String, backend: ExecutionBackend? = null) =
+        ProjectMemorySource(projectRoot, containerInstaller, projectHuliCodeRoot, backend)
 
     /** 扫描并聚合全局和项目级的 memory。同名 memory 项目级优先。 */
     fun listMemories(projectRoot: String?): List<Memory> {
         val allMemories = mutableListOf<Memory>()
-        
+
         // 1. 加载全局记忆
         allMemories.addAll(globalMemorySource.listMemories())
-        
+
         // 2. 加载项目记忆（如果有）
         if (!projectRoot.isNullOrBlank()) {
             allMemories.addAll(projectSource(projectRoot).listMemories())
         }
-        
-        // 去重：按 name 小写分组，保留最后加入的（即项目级优先覆盖全局级）
+
+        // 去重：按 sanitize 后名称分组，保留最后加入的（即项目级优先覆盖全局级）
         return allMemories
-            .groupBy { it.name.lowercase() }
+            .groupBy { MemorySource.sanitizeName(it.name).lowercase() }
             .map { it.value.last() }
     }
 
     /** 仅全局记忆（不与项目级合并去重），供设置页「记忆管理」逐条查看/编辑。 */
     fun listGlobalMemories(): List<Memory> = globalMemorySource.listMemories()
 
-    /** 仅指定工作区（会话 projectRoot）的项目级记忆；未绑定工作区返回空。 */
-    fun listProjectMemories(projectRoot: String?): List<Memory> =
-        if (projectRoot.isNullOrBlank()) emptyList() else projectSource(projectRoot).listMemories()
+    /**
+     * 仅指定工作区（会话有效 projectRoot，含工作树）的项目级记忆；
+     * 未绑定工作区返回空。[backend] 为会话绑定的后端实例，管理页必传，
+     * 否则前台切到另一后端时同路径会串到另一台服务器的记忆目录。
+     */
+    fun listProjectMemories(projectRoot: String?, backend: ExecutionBackend? = null): List<Memory> =
+        if (projectRoot.isNullOrBlank()) emptyList()
+        else projectSource(projectRoot, backend).listMemories()
 
     /** 读取指定 memory 的完整指令正文；不存在 / 解析失败返回 null。 */
     fun loadContent(name: String, projectRoot: String?): String? {
@@ -51,12 +60,19 @@ class MemoryRepository @Inject constructor(
         return globalMemorySource.loadContent(name)
     }
 
-    fun saveMemory(name: String, description: String, content: String, scope: MemoryScope, projectRoot: String?): Boolean {
+    fun saveMemory(
+        name: String,
+        description: String,
+        content: String,
+        scope: MemoryScope,
+        projectRoot: String?,
+        backend: ExecutionBackend? = null
+    ): Boolean {
         return when (scope) {
             MemoryScope.GLOBAL -> globalMemorySource.saveMemory(name, description, content)
             MemoryScope.PROJECT -> {
                 if (projectRoot.isNullOrBlank()) false
-                else projectSource(projectRoot).saveMemory(name, description, content)
+                else projectSource(projectRoot, backend).saveMemory(name, description, content)
             }
         }
     }
@@ -71,12 +87,17 @@ class MemoryRepository @Inject constructor(
         }
     }
 
-    fun deleteMemory(name: String, scope: MemoryScope, projectRoot: String?): Boolean {
+    fun deleteMemory(
+        name: String,
+        scope: MemoryScope,
+        projectRoot: String?,
+        backend: ExecutionBackend? = null
+    ): Boolean {
         return when (scope) {
             MemoryScope.GLOBAL -> globalMemorySource.deleteMemory(name)
             MemoryScope.PROJECT -> {
                 if (projectRoot.isNullOrBlank()) false
-                else projectSource(projectRoot).deleteMemory(name)
+                else projectSource(projectRoot, backend).deleteMemory(name)
             }
         }
     }

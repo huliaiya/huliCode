@@ -162,7 +162,9 @@ class ReasoningLoopSettingsRepository @Inject constructor(
     )
 
     private fun encodePenalty(penalty: Float?): Int =
-        penalty?.let { (it * 100f).roundToInt().coerceIn(-200, 200) } ?: PENALTY_DISABLED
+        // NaN/Infinity 不是合法惩罚值：按未设置处理，roundToInt 对 NaN 会抛异常。
+        penalty?.takeIf { it.isFinite() }
+            ?.let { (it * 100f).roundToInt().coerceIn(-200, 200) } ?: PENALTY_DISABLED
 
     private fun decodePenalty(raw: Int): Float? =
         if (raw == PENALTY_DISABLED) null else raw / 100f

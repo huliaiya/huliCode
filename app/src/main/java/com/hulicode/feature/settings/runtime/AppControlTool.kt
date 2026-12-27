@@ -39,6 +39,7 @@ import com.hulicode.feature.plugin.data.PluginDevSettingsRepository
 import com.hulicode.feature.agent.domain.repository.AIProviderRepository
 import com.hulicode.feature.agent.domain.subagent.SubagentModelTier
 import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.AppControlActions
 import com.hulicode.feature.agent.domain.tool.ToolRegistry
 import com.hulicode.feature.agent.domain.permission.PermissionDecision
 import com.hulicode.feature.agent.domain.permission.PermissionRule
@@ -180,8 +181,10 @@ class AppControlTool @Inject constructor(
         // 与 execute 一致地规范化 action（trim+小写）：否则 " Set_Setting " 的能力判定
         // 与审批展示会和实际执行不一致。
         return when (args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()) {
-            "list_settings", "get_setting", "get_session_reasoning", "list_plugins", "list_providers", "search_plugins", "list_skills", "list_tools",
-            "list_subagents", "list_permission_rules", "list_container_profiles" ->
+            // 本地只读只有 READ_AGENT_CONFIG，权限引擎据此直接放行；
+            // 混入 NETWORK_READ 会让全部只读查询都逐次弹窗。
+            in AppControlActions.LOCAL_READ -> setOf(ToolCapability.READ_AGENT_CONFIG)
+            in AppControlActions.NETWORK_READ ->
                 setOf(ToolCapability.READ_AGENT_CONFIG, ToolCapability.NETWORK_READ)
             "install_plugin" -> setOf(ToolCapability.MODIFY_AGENT_CONFIG, ToolCapability.NETWORK_WRITE, ToolCapability.NETWORK_READ)
             else -> setOf(ToolCapability.MODIFY_AGENT_CONFIG)
@@ -192,7 +195,7 @@ class AppControlTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取当前会话思考强度；set_session_reasoning=调整当前会话思考强度；update_provider=修改提供商配置（不含 API Key）；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_providers=列出模型提供商；set_provider_enabled=启停提供商",
+            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取会话思考强度；set_session_reasoning=调整会话思考强度；list_providers=列出模型提供商；create_provider=新建提供商；update_provider=修改提供商配置；delete_provider=删除提供商；set_provider_enabled=启停提供商；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_skills=列出技能；set_skill_enabled=开关技能；list_tools=列出工具；set_tool_enabled=开关工具；list_subagents=列出子代理；set_subagent_enabled=开关子代理；list_permission_rules=只读查看权限规则；list_container_profiles=只读查看容器档案",
             enum = listOf(
                 "list_settings", "get_setting", "set_setting",
                 "get_session_reasoning", "set_session_reasoning", "update_provider",
@@ -215,7 +218,7 @@ class AppControlTool @Inject constructor(
         "value" to ToolParameter(
             name = "value",
             type = ParameterType.STRING,
-            description = "设置值（set_setting 用）；布尔值写 true/false，枚举写名称",
+            description = "设置值（set_setting 用，一律传字符串）：布尔值写 true/false，枚举写大写名称，数字写十进制字符串；密钥类传新值、空串清除，掩码占位 ****** 会被拒绝",
             required = false
         ),
         "plugin_id" to ToolParameter(
@@ -257,7 +260,7 @@ class AppControlTool @Inject constructor(
         "skill_scope" to ToolParameter(
             name = "skill_scope",
             type = ParameterType.STRING,
-            description = "作用域（set_skill_enabled / set_tool_enabled / set_subagent_enabled 用）：global=全局，project=当前工作区",
+            description = "作用域（set_skill_enabled / set_tool_enabled / set_subagent_enabled 用，参数名沿用 skill_scope）：global=全局，project=当前工作区；同名技能/子代理跨作用域时必须传对作用域，省略按 global",
             enum = listOf("global", "project"),
             required = false
         ),
@@ -288,7 +291,7 @@ class AppControlTool @Inject constructor(
         "config" to ToolParameter(
             name = "config",
             type = ParameterType.STRING,
-            description = "提供商配置 JSON 对象（update_provider / create_provider 用，如 {\"name\":\"...\",\"type\":\"OPENAI\",\"baseUrl\":\"...\",\"defaultModel\":\"...\"}；apiKey 可传新 Key，不回显）",
+            description = "提供商配置 JSON 字符串（update_provider / create_provider 用，如 \"{\\\"name\\\":\\\"...\\\",\\\"type\\\":\\\"OPENAI\\\",\\\"baseUrl\\\":\\\"https://...\\\",\\\"defaultModel\\\":\\\"...\\\"}\"；直接传 JSON 对象也可。create 必填 name/type/baseUrl；apiKey 可传新 Key，不回显，掩码占位会被拒绝；未知字段会被拒绝）",
             required = false
         ),
         "session_id" to ToolParameter(
@@ -340,8 +343,7 @@ class AppControlTool @Inject constructor(
             }
             "update_provider" -> {
                 val id = args.stringArg("provider_id") ?: return null
-                val obj = runCatching { Json.parseToJsonElement(args.stringArg("config").orEmpty()).jsonObject }
-                    .getOrNull() ?: return null
+                val obj = args.configObject() ?: return null
                 val sensitiveFields = obj.keys.filter { it in SENSITIVE_PROVIDER_FIELDS }
                 if (sensitiveFields.isEmpty()) return null
                 val provider = providerRepository.getProviderById(id)
@@ -402,19 +404,25 @@ class AppControlTool @Inject constructor(
                     null
                 }
             "create_provider" -> {
-                val obj = runCatching { Json.parseToJsonElement(args.stringArg("config").orEmpty()).jsonObject }
-                    .getOrNull() ?: return null
+                val obj = args.configObject() ?: return null
                 val baseUrl = obj["baseUrl"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val hasKey = !obj["apiKey"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+                val models = (obj["models"] as? JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
                 "⚠ 新建模型提供商\n名称：${obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()}\n" +
+                    "ID：${args.stringArg("provider_id") ?: obj["id"]?.jsonPrimitive?.contentOrNull ?: "（自动生成）"}\n" +
                     "类型：${obj["type"]?.jsonPrimitive?.contentOrNull.orEmpty()}\n" +
                     "端点：${displaySafeValue(baseUrl)}\nAPI Key：${if (hasKey) "••••（新密钥）" else "（未设置）"}\n" +
-                    "后续请求（含对话内容）可能发往该端点。"
+                    "启用：${obj["isEnabled"]?.jsonPrimitive?.contentOrNull ?: "true"}" +
+                    (if (models.isEmpty()) "" else "\n模型：${models.joinToString(", ")}") +
+                    "\n后续请求（含对话内容）可能发往该端点。"
             }
             "delete_provider" -> {
                 val id = args.stringArg("provider_id") ?: return null
                 val provider = providerRepository.getProviderById(id)
-                "⚠ 删除模型提供商 ${provider?.name ?: id}（含其 API Key 与模型列表，不可恢复）"
+                val refs = providerReferenceLabels(id)
+                "⚠ 删除模型提供商 ${provider?.name ?: id}（含其 API Key 与模型列表，不可恢复）" +
+                    if (refs.isEmpty()) "" else "\n将一并清除引用：${refs.joinToString("、")}"
             }
             else -> null
         }
@@ -470,9 +478,7 @@ class AppControlTool @Inject constructor(
                 "调整会话思考强度 ${args["effort"]?.jsonPrimitive?.contentOrNull.orEmpty()}" + if (sid != null) "（会话 $sid）" else ""
             }
             "update_provider" -> {
-                val changed = runCatching {
-                    Json.parseToJsonElement(args.stringArg("config").orEmpty()).jsonObject.keys
-                }.getOrNull().orEmpty()
+                val changed = args.configObject()?.keys.orEmpty()
                 "修改提供商配置 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}" +
                     (if (changed.isEmpty()) "" else "（字段：${changed.joinToString(", ")}）")
             }
@@ -485,9 +491,7 @@ class AppControlTool @Inject constructor(
             "set_subagent_enabled" -> "${if (args.boolArg("enabled") == true) "开启" else "关闭"}子代理 ${args["subagent_name"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
             "create_provider" -> "新建模型提供商"
             "delete_provider" -> "删除模型提供商 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
-            "list_settings", "get_setting", "get_session_reasoning", "list_plugins",
-            "search_plugins", "list_providers", "list_skills", "list_tools",
-            "list_subagents", "list_permission_rules", "list_container_profiles" -> "读取/查询应用信息"
+            in AppControlActions.READ_ONLY -> "读取/查询应用信息"
             else -> "未知操作：$action"
         }
         return PendingToolPermission(
@@ -544,20 +548,30 @@ class AppControlTool @Inject constructor(
     }
 
     private suspend fun listSkills(): ToolResult {
-        val disabled = skillRepository.get().disabledNames()
-        val entries = skillRepository.get().listAllSkills()
+        val repo = skillRepository.get()
+        val disabled = repo.disabledNames()
+        // 未合并清单：同名跨作用域各一条，shadowed 表示被更高优先级作用域盖住。
+        val entries = repo.listAllSkillsByScope()
+        val priority = mapOf(SkillScope.PROJECT to 0, SkillScope.GLOBAL to 1, SkillScope.PLUGIN to 2)
+        val winners = entries.groupBy { it.skill.name.lowercase() }
+            .mapValues { (_, group) -> group.minBy { priority[it.scope] ?: 3 }.scope }
         return ToolResult.Success(
             buildJsonObject {
                 put(
                     "skills",
                     buildJsonArray {
                         entries.forEach { entry ->
+                            val key = entry.skill.name.lowercase()
                             add(
                                 buildJsonObject {
                                     put("name", entry.skill.name)
                                     put("description", entry.skill.description)
                                     put("scope", entry.scope.name.lowercase())
-                                    put("enabled", entry.skill.name.lowercase() !in disabled)
+                                    // enabled 为实际生效口径（任一作用域禁用即禁用）；
+                                    // disabledInScope 为本作用域名单内状态。
+                                    put("enabled", key !in disabled)
+                                    put("disabledInScope", key in repo.disabledNames(entry.scope))
+                                    put("shadowed", winners[key] != entry.scope)
                                 }
                             )
                         }
@@ -576,28 +590,44 @@ class AppControlTool @Inject constructor(
             "project" -> SkillScope.PROJECT
             else -> SkillScope.GLOBAL
         }
-        val entry = skillRepository.get().listAllSkills().firstOrNull {
+        val repo = skillRepository.get()
+        val sameName = repo.listAllSkillsByScope().filter {
             it.skill.name.equals(name, ignoreCase = true)
-        } ?: return ToolResult.Error("未找到技能：$name")
-        if (entry.scope != scope) {
-            return ToolResult.Error("技能 $name 不属于 ${scope.name.lowercase()} 作用域（实际为 ${entry.scope.name.lowercase()}）")
         }
-        skillRepository.get().setSkillDisabled(entry.skill.name, !enabled, scope)
-        skillRepository.get().refreshDirectoryCache()
+        if (sameName.isEmpty()) return ToolResult.Error("未找到技能：$name")
+        val entry = sameName.firstOrNull { it.scope == scope }
+            ?: return ToolResult.Error(
+                "技能 $name 不在 ${scope.name.lowercase()} 作用域（现有作用域：" +
+                    sameName.joinToString(", ") { it.scope.name.lowercase() } + "）"
+            )
+        repo.setSkillDisabled(entry.skill.name, !enabled, scope)
+        repo.refreshDirectoryCache()
+        // 回执报实际生效状态：另一作用域仍禁用时，启用本作用域并不等于已启用。
+        val effectiveEnabled = entry.skill.name.lowercase() !in repo.disabledNames()
         return ToolResult.Success(
             buildJsonObject {
                 put("skillName", entry.skill.name)
                 put("scope", scope.name.lowercase())
-                put("enabled", enabled)
+                put("enabled", effectiveEnabled)
+                if (enabled && !effectiveEnabled) {
+                    put("note", "已在本作用域启用，但另一作用域仍禁用该技能，需一并启用才生效")
+                }
             }
         )
     }
 
-    private suspend fun listTools(): ToolResult {
-        val tools = toolRegistry.get().getAvailableTools().filter { isUserToggleableTool(it.name) }
-        val disabled = permissionRulesRepository.get().globalRulesFlow.first()
+    private suspend fun disabledToolNames(): Pair<Set<String>, Set<String>> {
+        fun wholeToolDenies(rules: List<PermissionRule>) = rules
             .filter { it.decision == PermissionDecision.DENY && it.pattern == PermissionRule.WHOLE_TOOL }
             .mapTo(HashSet()) { it.toolName }
+        val repo = permissionRulesRepository.get()
+        return wholeToolDenies(repo.globalRulesFlow.first()) to
+            wholeToolDenies(repo.currentProjectRulesFlow.first())
+    }
+
+    private suspend fun listTools(): ToolResult {
+        val tools = toolRegistry.get().getAvailableTools().filter { isUserToggleableTool(it.name) }
+        val (globalDisabled, projectDisabled) = disabledToolNames()
         return ToolResult.Success(
             buildJsonObject {
                 put(
@@ -608,7 +638,10 @@ class AppControlTool @Inject constructor(
                                 buildJsonObject {
                                     put("name", tool.name)
                                     put("description", tool.description)
-                                    put("enabled", tool.name !in disabled)
+                                    // 当前项目实际生效口径：全局或项目任一整工具 DENY 即关闭。
+                                    put("enabled", tool.name !in globalDisabled && tool.name !in projectDisabled)
+                                    put("disabledGlobally", tool.name in globalDisabled)
+                                    put("disabledInProject", tool.name in projectDisabled)
                                 }
                             )
                         }
@@ -628,13 +661,16 @@ class AppControlTool @Inject constructor(
         }
         if (!isUserToggleableTool(name)) return ToolResult.Error("工具 $name 不支持开关")
         val rule = PermissionRule(name, PermissionRule.WHOLE_TOOL, PermissionDecision.DENY)
-        when (args.stringArg("skill_scope")?.trim()?.lowercase()) {
-            "project" -> if (enabled) {
-                permissionRulesRepository.get().currentProjectNameFlow.first()?.let {
-                    permissionRulesRepository.get().removeProjectRule(it, rule)
+        val scopeName = args.stringArg("skill_scope")?.trim()?.lowercase()
+        when (scopeName) {
+            "project" -> {
+                val projectName = permissionRulesRepository.get().currentProjectNameFlow.first()
+                    ?: return ToolResult.Error("当前未选择工作区，无法按 project 作用域开关工具")
+                if (enabled) {
+                    permissionRulesRepository.get().removeProjectRule(projectName, rule)
+                } else {
+                    permissionRulesRepository.get().add(PermissionScope.PROJECT, rule)
                 }
-            } else {
-                permissionRulesRepository.get().add(PermissionScope.PROJECT, rule)
             }
             else -> if (enabled) {
                 permissionRulesRepository.get().removeGlobalRule(rule)
@@ -642,10 +678,16 @@ class AppControlTool @Inject constructor(
                 permissionRulesRepository.get().add(PermissionScope.GLOBAL, rule)
             }
         }
+        val (globalDisabled, projectDisabled) = disabledToolNames()
+        val effectiveEnabled = name !in globalDisabled && name !in projectDisabled
         return ToolResult.Success(
             buildJsonObject {
                 put("toolName", name)
-                put("enabled", enabled)
+                put("scope", if (scopeName == "project") "project" else "global")
+                put("enabled", effectiveEnabled)
+                if (enabled && !effectiveEnabled) {
+                    put("note", "已在本作用域开启，但另一作用域仍有整工具 DENY，需一并移除才生效")
+                }
             }
         )
     }
@@ -808,11 +850,14 @@ class AppControlTool @Inject constructor(
         put("backup.autoFrequency", autoBackup.frequency.name)
         put("backup.autoKeepCount", autoBackup.keepCount)
         put("backup.autoDirectoryUri", autoBackup.directoryUri)
-        put("backup.autoIncludeSecrets", autoBackup.includeSecrets)
+        // 自动备份固定剥离密钥（无口令可加密），不提供 autoIncludeSecrets 死开关。
         put("backup.autoLastBackupAt", autoBackup.lastBackupAt)
         put("plugins.developerSideload", pluginDevSettings.enabled.first())
+        // 自定义源 URL 可能带令牌查询串/userinfo：只回脱敏形式（scheme://host/path?…），
+        // 明文永不进工具结果；写入时传完整新列表，脱敏占位会被拒绝（见 setSetting）。
         put("plugins.customIndexUrls",
-            pluginIndexSourceRepository.customIndexUrls.first().joinToString(","))
+            pluginIndexSourceRepository.customIndexUrls.first()
+                .joinToString(",") { displaySafeValue(it, 500) })
         groupChatRepository.ensureLoaded()
         val groupChat = groupChatRepository.snapshot.value.settings
         put("groupChat.defaultProviderId", groupChat.defaultProviderId)
@@ -838,6 +883,26 @@ class AppControlTool @Inject constructor(
             ?: return ToolResult.Error("set_setting 缺少 value")
         fun bool(): Boolean = parseBool(value) ?: throw IllegalArgumentException("需要布尔值 true/false：$value")
         fun int(): Int = value.toIntOrNull() ?: throw IllegalArgumentException("需要整数：$value")
+        fun finiteFloat(): Float = value.toFloatOrNull()?.takeIf { it.isFinite() }
+            ?: throw IllegalArgumentException("需要有限数字：$value")
+        // 掩码占位写回防护：把 list_settings 读到的 ****** / 脱敏 URL 原样写回
+        // 会把真密钥/真地址覆盖成占位符，一律拒绝（清空请写空串）。
+        if (isMaskedSettingKey(key) &&
+            (value == "******" || value.contains("••••") || value.contains("?…"))
+        ) {
+            throw IllegalArgumentException("$key 读到的是掩码/脱敏值，不能原样写回；传新值或空串清除")
+        }
+        // 引用型键先验存在性：写不存在的 provider/container id 只会留悬空引用还报成功。
+        suspend fun requireProviderId(id: String) {
+            if (id.isNotBlank() && providerRepository.getProviderById(id) == null) {
+                throw IllegalArgumentException("提供商不存在：$id（先 list_providers 确认）")
+            }
+        }
+        suspend fun requireContainerProfileId(id: String) {
+            if (containerSettings.customProfilesFlow.first().none { it.id == id }) {
+                throw IllegalArgumentException("容器档案不存在：$id（先 list_container_profiles 确认）")
+            }
+        }
         when (key) {
             "general.autoremovestalemodels" -> generalSettings.setAutoRemoveStaleModels(bool())
             "general.startupsessionmode" -> generalSettings.setStartupSessionMode(enumValue<StartupSessionMode>(value))
@@ -860,12 +925,18 @@ class AppControlTool @Inject constructor(
             "floatingwindow.showtext" -> generalSettings.setFloatingWindowShowText(bool())
             "floatingwindow.showstatusdot" -> generalSettings.setFloatingWindowShowStatusDot(bool())
             "floatingwindow.positionx" -> {
+                val x = int().also {
+                    require(it >= -1) { "floatingWindow.positionX 需 >= -1（-1 为默认位置）" }
+                }
                 val current = generalSettings.floatingWindowSettingsFlow.first()
-                generalSettings.saveFloatingWindowPosition(int(), current.positionY)
+                generalSettings.saveFloatingWindowPosition(x, current.positionY)
             }
             "floatingwindow.positiony" -> {
+                val y = int().also {
+                    require(it >= -1) { "floatingWindow.positionY 需 >= -1（-1 为默认位置）" }
+                }
                 val current = generalSettings.floatingWindowSettingsFlow.first()
-                generalSettings.saveFloatingWindowPosition(current.positionX, int())
+                generalSettings.saveFloatingWindowPosition(current.positionX, y)
             }
             "general.sandboxkeepaliveenabled" -> generalSettings.setSandboxKeepaliveEnabled(bool())
             "general.remotesystemstatsenabled" -> generalSettings.setRemoteSystemStatsEnabled(bool())
@@ -886,7 +957,10 @@ class AppControlTool @Inject constructor(
             "general.maxiterationsperrun" -> generalSettings.setMaxIterationsPerRun(int())
             "reasoning.detectionenabled" -> reasoningLoopSettings.setDetectionEnabled(bool())
             "reasoning.detectionmode" -> reasoningLoopSettings.setDetectionMode(enumValue<LoopDetectionMode>(value))
-            "reasoning.judgeproviderid" -> reasoningLoopSettings.setJudgeModel(value, reasoningLoopSettings.judgeModelFlow.first())
+            "reasoning.judgeproviderid" -> {
+                requireProviderId(value)
+                reasoningLoopSettings.setJudgeModel(value, reasoningLoopSettings.judgeModelFlow.first())
+            }
             "reasoning.judgemodel" -> reasoningLoopSettings.setJudgeModel(reasoningLoopSettings.judgeProviderIdFlow.first(), value)
             "reasoning.maxdurationsec" -> reasoningLoopSettings.setMaxReasoningDurationSec(int())
             "reasoning.maxtokens" -> reasoningLoopSettings.setMaxReasoningTokens(int())
@@ -901,8 +975,14 @@ class AppControlTool @Inject constructor(
                 generalSettings.setSidebarSessionGroupExpansion(groups)
             }
             "prompts.disablebuiltin" -> promptFragmentCatalog.setBuiltinDisabled(bool())
-            "container.activeprofileid" -> containerSettings.setActiveProfile(value)
-            "container.defaultcontainerid" -> containerSettings.setDefaultContainerId(value)
+            "container.activeprofileid" -> {
+                requireContainerProfileId(value)
+                containerSettings.setActiveProfile(value)
+            }
+            "container.defaultcontainerid" -> {
+                requireContainerProfileId(value)
+                containerSettings.setDefaultContainerId(value)
+            }
 
             "keepalive.enabled" -> keepaliveSettings.setEnabled(bool())
             "screenon.enabled" -> screenOnSettings.setEnabled(bool())
@@ -919,7 +999,9 @@ class AppControlTool @Inject constructor(
             "push.webhookurl" -> pushNotificationSettings.setWebhookUrl(value)
             "push.emailenabled" -> pushNotificationSettings.setEmailEnabled(bool())
             "push.smtphost" -> pushNotificationSettings.setSmtpHost(value)
-            "push.smtpport" -> pushNotificationSettings.setSmtpPort(int())
+            "push.smtpport" -> pushNotificationSettings.setSmtpPort(
+                int().also { require(it in 1..65535) { "push.smtpPort 需在 1..65535" } }
+            )
             "push.smtpusername" -> pushNotificationSettings.setSmtpUsername(value)
             "push.smtppassword" -> pushNotificationSettings.setSmtpPassword(value)
             "push.smtpfrom" -> pushNotificationSettings.setSmtpFrom(value)
@@ -927,7 +1009,17 @@ class AppControlTool @Inject constructor(
             "push.smtpsecurity" -> pushNotificationSettings.setSmtpSecurity(enumValue<PushEmailSecurity>(value))
 
             "theme.mode" -> themeSettings.setThemeMode(enumValue<AppThemeMode>(value))
-            "theme.presetid" -> if (value.isBlank()) themeSettings.setThemePresetId("") else themeSettings.setThemePresetId(value)
+            "theme.presetid" -> {
+                if (value.isNotBlank() &&
+                    com.hulicode.core.theme.AppThemePreset.ALL_PRESETS.none { it.id == value }
+                ) {
+                    throw IllegalArgumentException(
+                        "未知主题预设：$value，可选：" +
+                            com.hulicode.core.theme.AppThemePreset.ALL_PRESETS.joinToString("/") { it.id }
+                    )
+                }
+                themeSettings.setThemePresetId(value)
+            }
             "theme.dynamiccolor" -> themeSettings.setDynamicColorEnabled(bool())
             "appearance.fontmode" -> fontSettings.setMode(enumValue<FontMode>(value))
             // 读到的是字体名；写入传字体文件路径导入（ttf/otf/ttc），空串清除自定义字体。
@@ -940,8 +1032,8 @@ class AppControlTool @Inject constructor(
                     fontSettings.importCustomFont(Uri.fromFile(file))
                 }
             }
-            "appearance.fontscale" -> fontSettings.setFontScale(value.toFloatOrNull() ?: throw IllegalArgumentException("需要数字"))
-            "appearance.lineheightscale" -> fontSettings.setLineHeightScale(value.toFloatOrNull() ?: throw IllegalArgumentException("需要数字"))
+            "appearance.fontscale" -> fontSettings.setFontScale(finiteFloat())
+            "appearance.lineheightscale" -> fontSettings.setLineHeightScale(finiteFloat())
             "appearance.backgroundimage" -> {
                 if (value.isBlank()) {
                     backgroundSettings.clearBackground()
@@ -951,14 +1043,24 @@ class AppControlTool @Inject constructor(
                     backgroundSettings.setBackgroundImage(Uri.fromFile(file))
                 }
             }
-            "appearance.backgroundalpha" -> backgroundSettings.setBackgroundAlpha(value.toFloatOrNull() ?: throw IllegalArgumentException("需要 0~0.2 的数字"))
+            "appearance.backgroundalpha" -> backgroundSettings.setBackgroundAlpha(
+                finiteFloat().also { require(it in 0f..0.2f) { "appearance.backgroundAlpha 需在 0~0.2" } }
+            )
             "terminal.themeid" -> terminalSettings.setThemeId(value)
             "terminal.fontsizesp" -> terminalSettings.setFontSizeSp(int())
             "terminal.cursorstyle" -> terminalSettings.setCursorStyle(int())
             "terminal.fontpath" -> terminalSettings.setFontPath(value)
             "terminal.showplugintabs" -> terminalSettings.setShowPluginTabs(bool())
 
-            "language.tag" -> languageSettings.setLanguage(value.takeIf { it.isNotBlank() })
+            "language.tag" -> {
+                if (value.isNotBlank()) {
+                    val locale = Locale.forLanguageTag(value)
+                    require(locale.language.isNotBlank() && locale.language != "und") {
+                        "language.tag 不是合法 BCP-47 语言标签：$value"
+                    }
+                }
+                languageSettings.setLanguage(value.takeIf { it.isNotBlank() })
+            }
             "log.level" -> logSettings.setLevel(enumValue<LogLevel>(value))
             "network.githubmirror" -> githubMirrorSettings.setMirror(value)
             "network.githubmirrormode" -> when (enumValue<GitHubMirrorMode>(value)) {
@@ -977,7 +1079,9 @@ class AppControlTool @Inject constructor(
             "proxy.enabled" -> proxySettings.setEnabled(bool())
             "proxy.type" -> proxySettings.setType(enumValue<ProxyType>(value))
             "proxy.host" -> proxySettings.setHost(value)
-            "proxy.port" -> proxySettings.setPort(int())
+            "proxy.port" -> proxySettings.setPort(
+                int().also { require(it in 0..65535) { "proxy.port 需在 0..65535" } }
+            )
             "proxy.username" -> proxySettings.setUsername(value)
             "proxy.password" -> proxySettings.setPassword(value)
             "proxy.noproxy" -> proxySettings.setNoProxy(value)
@@ -990,15 +1094,15 @@ class AppControlTool @Inject constructor(
             "sync.usegitignore" -> syncSettings.setUseGitIgnore(bool())
             "sync.maxsyncbatchsize" -> syncSettings.setMaxSyncBatchSize(int())
 
-            "models.defaultproviderid" -> defaultModelSettings.setDefaultModel(value, defaultModelSettings.getDefaultModel())
+            "models.defaultproviderid" -> { requireProviderId(value); defaultModelSettings.setDefaultModel(value, defaultModelSettings.getDefaultModel()) }
             "models.defaultmodel" -> defaultModelSettings.setDefaultModel(defaultModelSettings.getDefaultProviderId(), value)
-            "models.visionproviderid" -> visionModelSettings.setVisionModel(value, visionModelSettings.getVisionModel())
+            "models.visionproviderid" -> { requireProviderId(value); visionModelSettings.setVisionModel(value, visionModelSettings.getVisionModel()) }
             "models.visionmodel" -> visionModelSettings.setVisionModel(visionModelSettings.getVisionProviderId(), value)
-            "models.compactionproviderid" -> compactionModelSettings.setCompactionModel(value, compactionModelSettings.getCompactionModel())
+            "models.compactionproviderid" -> { requireProviderId(value); compactionModelSettings.setCompactionModel(value, compactionModelSettings.getCompactionModel()) }
             "models.compactionmodel" -> compactionModelSettings.setCompactionModel(compactionModelSettings.getCompactionProviderId(), value)
-            "models.titleproviderid" -> titleModelSettings.setTitleModel(value, titleModelSettings.getTitleModel())
+            "models.titleproviderid" -> { requireProviderId(value); titleModelSettings.setTitleModel(value, titleModelSettings.getTitleModel()) }
             "models.titlemodel" -> titleModelSettings.setTitleModel(titleModelSettings.getTitleProviderId(), value)
-            "models.imagegenproviderid" -> imageGenModelSettings.setImageGenModel(value, imageGenModelSettings.getImageGenModel())
+            "models.imagegenproviderid" -> { requireProviderId(value); imageGenModelSettings.setImageGenModel(value, imageGenModelSettings.getImageGenModel()) }
             "models.imagegenmodel" -> imageGenModelSettings.setImageGenModel(imageGenModelSettings.getImageGenProviderId(), value)
 
             "editor.fontsizesp" -> editorSettings.setFontSize(int())
@@ -1020,11 +1124,23 @@ class AppControlTool @Inject constructor(
             "backup.autofrequency" -> saveAutoBackup { it.copy(frequency = enumValue<AutoBackupFrequency>(value)) }
             "backup.autokeepcount" -> saveAutoBackup { it.copy(keepCount = int()) }
             "backup.autodirectoryuri" -> saveAutoBackup { it.copy(directoryUri = value.takeIf { v -> v.isNotBlank() }) }
-            "backup.autoincludesecrets" -> saveAutoBackup { it.copy(includeSecrets = bool()) }
+            "backup.autoincludesecrets" ->
+                throw IllegalArgumentException(
+                    "自动备份固定剥离密钥（无口令可加密），不支持 backup.autoIncludeSecrets；" +
+                        "含密钥备份请在备份页手动导出并设置口令"
+                )
 
             "plugins.developersideload" -> pluginDevSettings.setEnabled(bool())
             "plugins.customindexurls" -> {
                 val lines = value.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+                // 仓储会静默丢弃无效/重复行：先逐行校验，写错不得假装已保存。
+                lines.forEach { line ->
+                    val uri = runCatching { java.net.URI(line) }.getOrNull()
+                    require(
+                        uri != null && (uri.scheme == "http" || uri.scheme == "https") &&
+                            !uri.host.isNullOrBlank()
+                    ) { "plugins.customIndexUrls 不是合法 http(s) 地址：${displaySafeValue(line)}" }
+                }
                 pluginIndexSourceRepository.setCustomSources(lines).getOrThrow()
             }
 
@@ -1036,6 +1152,7 @@ class AppControlTool @Inject constructor(
                     if (parts.size != 2 || parts.any { it.isEmpty() }) {
                         throw IllegalArgumentException("groupChat.defaultSelection 格式为 providerId|model，清空写空串")
                     }
+                    requireProviderId(parts[0])
                     groupChatRepository.updateSettings {
                         it.copy(defaultProviderId = parts[0], defaultModel = parts[1])
                     }
@@ -1060,7 +1177,7 @@ class AppControlTool @Inject constructor(
                         ?: return ToolResult.Error("未知子代理档位：${tierPart[0]}")
                     val current = subagentTierSettings.snapshot()[tier] ?: return ToolResult.Error("读取子代理档位失败")
                     when (tierPart[1]) {
-                        "providerid" -> subagentTierSettings.setSelection(tier, value, current.model)
+                        "providerid" -> { requireProviderId(value); subagentTierSettings.setSelection(tier, value, current.model) }
                         "model" -> subagentTierSettings.setSelection(tier, current.providerId, value)
                         else -> return ToolResult.Error("未知设置键：$key")
                     }
@@ -1069,39 +1186,40 @@ class AppControlTool @Inject constructor(
                 }
             }
         }
-        val safeMessage = if (isMaskedSettingKey(key)) {
-            "已修改 $key"
-        } else {
-            "已设置 $key = ${displaySafeValue(value, 200)}"
+        // 回读实际生效值再报成功：仓储钳制/归一化（字号、保留份数、群聊上限等）
+        // 会让实际值不同于请求值，只报请求值是假成功。
+        val canonicalKey = when (key) {
+            "general.firstbytetimesec" -> "general.firstbytetimeoutsec"
+            "general.streamidletimesec" -> "general.streamidletimeoutsec"
+            "general.superislandenabled" -> "superisland.enabled"
+            else -> key
+        }
+        val actual = settingsSnapshot()[canonicalKey]
+        val safeMessage = when {
+            isMaskedSettingKey(key) -> "已修改 $key"
+            actual == null -> "已设置 $key = ${displaySafeValue(value, 200)}"
+            else -> {
+                val actualRaw = (actual as? JsonPrimitive)?.contentOrNull ?: actual.toString()
+                "已设置 $key，当前值 = ${displaySafeValue(actualRaw, 200)}"
+            }
         }
         return ToolResult.Success(JsonPrimitive(safeMessage))
     }
 
-    /** 与超级岛设置页同一判定：应用级通知开且实时通知渠道未被单独关掉。 */
-    private fun notificationsGranted(): Boolean {
-        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = context.getSystemService(NotificationManager::class.java)
-                ?.getNotificationChannel("agent_live_v2")
-            if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
-                return false
-            }
-        }
-        return true
-    }
+    /** 与超级岛设置页共用同一判定（core.util.SuperIslandPermissions）。 */
+    private fun notificationsGranted(): Boolean =
+        com.hulicode.core.util.SuperIslandPermissions.notificationsGranted(context)
 
-    /** OPPO 流体云 / Android 16 实时更新的提升通知权限（低版本恒 false）。 */
     private fun canPostPromotedNotifications(): Boolean =
-        Build.VERSION.SDK_INT >= 36 && runCatching {
-            context.getSystemService(NotificationManager::class.java)
-                ?.canPostPromotedNotifications() ?: false
-        }.getOrDefault(false)
+        com.hulicode.core.util.SuperIslandPermissions.canPostPromotedNotifications(context)
 
-    /** 重复惩罚：off/none/空 表示不发送该参数，其余为 -2..2 的数字（仓储再夹紧）。 */
+    /** 重复惩罚：off/none/空 表示不发送该参数，其余须为 -2..2 的有限数字。 */
     private fun parsePenalty(value: String): Float? = when (value.trim().lowercase()) {
         "", "off", "none", "null", "关闭" -> null
         else -> value.toFloatOrNull()
-            ?: throw IllegalArgumentException("需要 -2..2 的数字或 off：$value")
+            // "NaN"/"Infinity" 能被 toFloatOrNull 解析，必须显式拒绝。
+            ?.takeIf { it.isFinite() && it in -2f..2f }
+            ?: throw IllegalArgumentException("需要 -2..2 的有限数字或 off：$value")
     }
 
     /** 自动备份改配置后与备份页一致地同步调度/取消周期任务。 */
@@ -1119,19 +1237,33 @@ class AppControlTool @Inject constructor(
     }
 
     private fun listSubagents(): ToolResult {
-        val disabled = agentDefinitionRepository.get().disabledNames()
+        val repo = agentDefinitionRepository.get()
+        val disabled = repo.disabledNames()
+        // 未合并清单：同名跨作用域各一条，shadowed 表示被更高优先级作用域盖住
+        // （派发时项目级优先于全局、自建优先于插件）。
+        val entries = repo.listAllByScope()
+        val priority = mapOf(
+            AgentDefinitionScope.PROJECT to 0,
+            AgentDefinitionScope.GLOBAL to 1,
+            AgentDefinitionScope.PLUGIN to 2
+        )
+        val winners = entries.groupBy { it.definition.name.lowercase() }
+            .mapValues { (_, group) -> group.minBy { priority[it.scope] ?: 3 }.scope }
         return ToolResult.Success(
             buildJsonObject {
                 put(
                     "subagents",
                     buildJsonArray {
-                        agentDefinitionRepository.get().listAll().forEach { entry ->
+                        entries.forEach { entry ->
+                            val key = entry.definition.name.lowercase()
                             add(
                                 buildJsonObject {
                                     put("name", entry.definition.name)
                                     put("description", entry.definition.description)
                                     put("scope", entry.scope.name.lowercase())
-                                    put("enabled", entry.definition.name.lowercase() !in disabled)
+                                    put("enabled", key !in disabled)
+                                    put("disabledInScope", key in repo.disabledNames(entry.scope))
+                                    put("shadowed", winners[key] != entry.scope)
                                     put("providerId", entry.definition.providerId)
                                     put("model", entry.definition.model)
                                 }
@@ -1152,23 +1284,31 @@ class AppControlTool @Inject constructor(
             "project" -> AgentDefinitionScope.PROJECT
             else -> AgentDefinitionScope.GLOBAL
         }
-        val entry = agentDefinitionRepository.get().listAll().firstOrNull {
+        val repo = agentDefinitionRepository.get()
+        val sameName = repo.listAllByScope().filter {
             it.definition.name.equals(name, ignoreCase = true)
-        } ?: return ToolResult.Error("未找到子代理：$name")
-        if (entry.scope == AgentDefinitionScope.PLUGIN) {
-            return ToolResult.Error("子代理 $name 由插件提供，请通过启停对应插件管理")
         }
-        if (entry.scope != scope) {
-            return ToolResult.Error(
-                "子代理 $name 不属于 ${scope.name.lowercase()} 作用域（实际为 ${entry.scope.name.lowercase()}）"
+        if (sameName.isEmpty()) return ToolResult.Error("未找到子代理：$name")
+        val entry = sameName.firstOrNull { it.scope == scope }
+            ?: return ToolResult.Error(
+                if (sameName.all { it.scope == AgentDefinitionScope.PLUGIN }) {
+                    "子代理 $name 由插件提供，请通过启停对应插件管理"
+                } else {
+                    "子代理 $name 不在 ${scope.name.lowercase()} 作用域（现有作用域：" +
+                        sameName.joinToString(", ") { it.scope.name.lowercase() } + "）"
+                }
             )
-        }
-        agentDefinitionRepository.get().setDisabled(entry.definition.name, !enabled, scope)
+        repo.setDisabled(entry.definition.name, !enabled, scope)
+        // 回执报实际生效状态：另一作用域仍禁用时，启用本作用域并不等于已启用。
+        val effectiveEnabled = entry.definition.name.lowercase() !in repo.disabledNames()
         return ToolResult.Success(
             buildJsonObject {
                 put("subagentName", entry.definition.name)
                 put("scope", scope.name.lowercase())
-                put("enabled", enabled)
+                put("enabled", effectiveEnabled)
+                if (enabled && !effectiveEnabled) {
+                    put("note", "已在本作用域启用，但另一作用域仍禁用该子代理，需一并启用才生效")
+                }
             }
         )
     }
@@ -1198,7 +1338,11 @@ class AppControlTool @Inject constructor(
         )
     }
 
-    /** 容器档案只读查看：env 只报键名（值可能含密钥），切换用 container.activeProfileId 等键。 */
+    /**
+     * 容器档案只读查看：env 只报键名；extraBindings/extraArgs 原文可能含
+     * 宿主路径与内嵌令牌（如 --env TOKEN=…），只报数量与脱敏摘要。
+     * 切换用 container.activeProfileId 等键。
+     */
     private suspend fun listContainerProfiles(): ToolResult {
         val activeId = containerSettings.activeProfileIdFlow.first()
         val defaultId = containerSettings.defaultContainerIdFlow.first()
@@ -1226,8 +1370,20 @@ class AppControlTool @Inject constructor(
                                             is RootfsSource.RemoteSsh -> "remote_ssh"
                                         }
                                     )
-                                    put("extraBindings", JsonArray(profile.extraBindings.map { JsonPrimitive(it) }))
-                                    put("extraArgs", JsonArray(profile.extraArgs.map { JsonPrimitive(it) }))
+                                    put("extraBindingCount", profile.extraBindings.size)
+                                    put(
+                                        "extraBindings",
+                                        JsonArray(profile.extraBindings.map {
+                                            JsonPrimitive(displaySafeValue(it, 120))
+                                        })
+                                    )
+                                    put("extraArgCount", profile.extraArgs.size)
+                                    put(
+                                        "extraArgs",
+                                        JsonArray(profile.extraArgs.map {
+                                            JsonPrimitive(displaySafeValue(it, 120))
+                                        })
+                                    )
                                     put("envKeys", JsonArray(profile.env.keys.map { JsonPrimitive(it) }))
                                 }
                             )
@@ -1238,44 +1394,131 @@ class AppControlTool @Inject constructor(
         )
     }
 
+    /** 指向某提供商的设置引用（删除时一并清除，审批时先列给用户看）。 */
+    private suspend fun providerReferenceLabels(id: String): List<String> {
+        val labels = mutableListOf<String>()
+        if (defaultModelSettings.getDefaultProviderId() == id) labels += "默认模型"
+        if (visionModelSettings.getVisionProviderId() == id) labels += "识图模型"
+        if (compactionModelSettings.getCompactionProviderId() == id) labels += "压缩模型"
+        if (titleModelSettings.getTitleProviderId() == id) labels += "标题模型"
+        if (imageGenModelSettings.getImageGenProviderId() == id) labels += "生图模型"
+        subagentTierSettings.snapshot()
+            .filterValues { it.providerId == id }
+            .keys.forEach { labels += "子代理档位 ${it.apiValue}" }
+        if (reasoningLoopSettings.judgeProviderIdFlow.first() == id) labels += "深度思考辅助判定模型"
+        groupChatRepository.ensureLoaded()
+        if (groupChatRepository.snapshot.value.settings.defaultProviderId == id) {
+            labels += "AI 群聊默认模型"
+        }
+        return labels
+    }
+
+    private suspend fun clearProviderReferences(id: String) {
+        if (defaultModelSettings.getDefaultProviderId() == id) defaultModelSettings.clear()
+        if (visionModelSettings.getVisionProviderId() == id) visionModelSettings.clear()
+        if (compactionModelSettings.getCompactionProviderId() == id) compactionModelSettings.clear()
+        if (titleModelSettings.getTitleProviderId() == id) titleModelSettings.clear()
+        if (imageGenModelSettings.getImageGenProviderId() == id) imageGenModelSettings.clear()
+        subagentTierSettings.clearTiersUsingProvider(id)
+        if (reasoningLoopSettings.judgeProviderIdFlow.first() == id) {
+            reasoningLoopSettings.clearJudgeModel()
+        }
+        groupChatRepository.ensureLoaded()
+        if (groupChatRepository.snapshot.value.settings.defaultProviderId == id) {
+            groupChatRepository.updateSettings {
+                it.copy(defaultProviderId = null, defaultModel = null)
+            }
+        }
+        // 会话绑定的 providerId 不在此遍历清理，读取时校验回退（与设置页删模型同口径）。
+    }
+
     private suspend fun createProvider(args: Map<String, JsonElement>): ToolResult {
-        val configJson = args.stringArg("config")
-            ?: return ToolResult.Error("create_provider 缺少 config")
-        val obj = runCatching { Json.parseToJsonElement(configJson).jsonObject }
-            .getOrNull() ?: return ToolResult.Error("config 不是合法 JSON 对象")
-        fun string(key: String): String? = obj[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val obj = args.configObject()
+            ?: return ToolResult.Error("create_provider 缺少合法 config（JSON 字符串或对象）")
+        val allowedKeys = setOf(
+            "id", "name", "type", "baseUrl", "defaultModel", "models",
+            "selectedModel", "apiKey", "isEnabled", "useFullUrl", "useResponseApi"
+        )
+        val unknown = obj.keys - allowedKeys
+        if (unknown.isNotEmpty()) {
+            return ToolResult.Error("create_provider 不支持字段：${unknown.joinToString(", ")}")
+        }
+        fun string(key: String): String? =
+            (obj[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        fun bool(key: String, default: Boolean): Boolean? {
+            val raw = obj[key] ?: return default
+            return (raw as? JsonPrimitive)?.contentOrNull?.let(::parseBool)
+        }
         val name = string("name") ?: return ToolResult.Error("create_provider 需要 config.name")
-        val type = string("type")?.let { enumValue<ProviderType>(it) }
-            ?: return ToolResult.Error("create_provider 需要 config.type（如 OPENAI/ANTHROPIC/GEMINI）")
+        if (name.length > 80) return ToolResult.Error("create_provider config.name 过长（<=80）")
+        val type = string("type")?.let {
+            runCatching { enumValue<ProviderType>(it) }.getOrNull()
+        } ?: return ToolResult.Error("create_provider 需要合法 config.type（OPENAI/ANTHROPIC/GEMINI）")
         val baseUrl = string("baseUrl") ?: return ToolResult.Error("create_provider 需要 config.baseUrl")
+        val baseUri = runCatching { java.net.URI(baseUrl) }.getOrNull()
+        if (baseUri == null || (baseUri.scheme != "http" && baseUri.scheme != "https") ||
+            baseUri.host.isNullOrBlank()
+        ) {
+            return ToolResult.Error("create_provider config.baseUrl 必须是 http(s) 地址：${displaySafeValue(baseUrl)}")
+        }
+        val apiKey = string("apiKey").orEmpty()
+        if (apiKey == "******" || apiKey.contains("••••")) {
+            return ToolResult.Error("apiKey 是掩码占位，不能写回；传真实新 Key 或省略")
+        }
         val defaultModel = string("defaultModel").orEmpty()
         val id = args.stringArg("provider_id") ?: string("id")
             ?: "custom-" + java.util.UUID.randomUUID().toString().take(8)
+        if (!id.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}"))) {
+            return ToolResult.Error("提供商 ID 不合法（字母/数字/._-，<=64）：$id")
+        }
         if (providerRepository.getProviderById(id) != null) {
             return ToolResult.Error("提供商 ID 已存在：$id（改现有配置用 update_provider）")
         }
-        val models = (obj["models"] as? JsonArray)
-            ?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+        val modelsRaw = obj["models"]
+        val models = when {
+            modelsRaw == null -> emptyList()
+            modelsRaw is JsonArray -> {
+                val parsed = modelsRaw.map {
+                    (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { m -> m.isNotBlank() }
+                        ?: return ToolResult.Error("create_provider config.models 元素必须是非空字符串")
+                }
+                parsed.distinct()
+            }
+            else -> return ToolResult.Error("create_provider config.models 必须是字符串数组")
+        }
+        val isEnabled = bool("isEnabled", true)
+            ?: return ToolResult.Error("create_provider config.isEnabled 必须是布尔值")
+        val useFullUrl = bool("useFullUrl", false)
+            ?: return ToolResult.Error("create_provider config.useFullUrl 必须是布尔值")
+        val useResponseApi = bool("useResponseApi", false)
+            ?: return ToolResult.Error("create_provider config.useResponseApi 必须是布尔值")
+        val selectedModel = string("selectedModel") ?: defaultModel
+        // 默认/选中模型不在列表里时补进列表，避免建出选不中的提供商。
+        val allModels = (models + listOf(defaultModel, selectedModel))
+            .filter { it.isNotBlank() }.distinct()
         val provider = AIProviderConfig(
             id = id,
             name = name,
             type = type,
-            apiKey = string("apiKey").orEmpty(),
+            apiKey = apiKey,
             baseUrl = baseUrl,
             defaultModel = defaultModel,
-            models = models,
-            selectedModel = string("selectedModel") ?: defaultModel,
-            isEnabled = obj["isEnabled"]?.jsonPrimitive?.contentOrNull?.let(::parseBool) ?: true,
-            useFullUrl = obj["useFullUrl"]?.jsonPrimitive?.contentOrNull?.let(::parseBool) ?: false,
-            useResponseApi = obj["useResponseApi"]?.jsonPrimitive?.contentOrNull?.let(::parseBool) ?: false
+            models = allModels,
+            selectedModel = selectedModel,
+            isEnabled = isEnabled,
+            useFullUrl = useFullUrl,
+            useResponseApi = useResponseApi
         )
         providerRepository.saveProvider(provider)
+        val saved = providerRepository.getProviderById(id)
+            ?: return ToolResult.Error("提供商保存后回读失败：$id")
         return ToolResult.Success(
             buildJsonObject {
                 put("created", true)
-                put("providerId", provider.id)
-                put("name", provider.name)
-                put("hasApiKey", provider.hasUsableApiKey)
+                put("providerId", saved.id)
+                put("name", saved.name)
+                put("enabled", saved.isEnabled)
+                put("hasApiKey", saved.hasUsableApiKey)
             }
         )
     }
@@ -1285,8 +1528,20 @@ class AppControlTool @Inject constructor(
             ?: return ToolResult.Error("delete_provider 缺少 provider_id")
         val provider = providerRepository.getProviderById(id)
             ?: return ToolResult.Error("未找到提供商：$id")
+        val clearedRefs = providerReferenceLabels(id)
         providerRepository.deleteProvider(id)
-        return ToolResult.Success(JsonPrimitive("已删除提供商：${provider.name}"))
+        if (providerRepository.getProviderById(id) != null) {
+            return ToolResult.Error("删除提供商失败（回读仍存在）：$id")
+        }
+        clearProviderReferences(id)
+        return ToolResult.Success(
+            buildJsonObject {
+                put("deleted", true)
+                put("providerId", id)
+                put("name", provider.name)
+                put("clearedReferences", JsonArray(clearedRefs.map { JsonPrimitive(it) }))
+            }
+        )
     }
 
     private suspend fun pluginsJson(): JsonArray {
@@ -1519,26 +1774,69 @@ class AppControlTool @Inject constructor(
     private suspend fun updateProvider(args: Map<String, JsonElement>): ToolResult {
         val id = args.stringArg("provider_id")
             ?: return ToolResult.Error("update_provider 缺少 provider_id")
-        val configJson = args.stringArg("config")
-            ?: return ToolResult.Error("update_provider 缺少 config")
-        val obj = runCatching { Json.parseToJsonElement(configJson).jsonObject }
-            .getOrNull() ?: return ToolResult.Error("config 不是合法 JSON 对象")
+        val obj = args.configObject()
+            ?: return ToolResult.Error("update_provider 缺少合法 config（JSON 字符串或对象）")
+        val allowedKeys = setOf(
+            "name", "type", "baseUrl", "defaultModel", "selectedModel", "models",
+            "isEnabled", "multiKeyEnabled", "keyRotationStrategy", "keyCooldownMinutes",
+            "keySwitchStatusCodes", "maxConcurrentRequests", "useFullUrl", "useResponseApi",
+            "useResponseWebSocket", "anthropicCacheBreakpoints", "openaiChatCacheKey",
+            "dashboardScriptPath", "dashboardRefreshInterval", "customHeaders", "scriptParams",
+            "proxyEnabled", "proxyType", "proxyHost", "proxyPort", "proxyUsername",
+            "proxyPassword", "apiKey"
+        )
+        val unknown = obj.keys - allowedKeys
+        if (unknown.isNotEmpty()) {
+            return ToolResult.Error("update_provider 不支持字段：${unknown.joinToString(", ")}")
+        }
         val provider = providerRepository.getProviderById(id)
             ?: return ToolResult.Error("未找到提供商：$id")
-        fun bool(key: String): Boolean? = obj[key]?.jsonPrimitive?.contentOrNull?.let(::parseBool)
-        fun int(key: String): Int? = obj[key]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
-        fun string(key: String): String? = obj[key]?.jsonPrimitive?.contentOrNull
-        fun strings(key: String): List<String>? {
-            val array = obj[key] as? JsonArray ?: return null
-            val out = array.mapNotNull { it.jsonPrimitive.contentOrNull }
-            // 数组存在但无一是字符串：按非法类型报错，避免静默清空原模型列表。
-            if (out.isEmpty() && array.isNotEmpty()) {
-                throw IllegalArgumentException("$key 数组元素必须都是字符串")
+        // 类型不对一律报错，不静默保留旧值还报成功。
+        fun bool(key: String): Boolean? {
+            val raw = obj[key] ?: return null
+            return (raw as? JsonPrimitive)?.contentOrNull?.let(::parseBool)
+                ?: throw IllegalArgumentException("$key 必须是布尔值")
+        }
+        fun int(key: String): Int? {
+            val raw = obj[key] ?: return null
+            return (raw as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                ?: throw IllegalArgumentException("$key 必须是整数")
+        }
+        fun string(key: String): String? {
+            val raw = obj[key] ?: return null
+            val value = (raw as? JsonPrimitive)?.contentOrNull
+                ?: throw IllegalArgumentException("$key 必须是字符串")
+            if ((key == "apiKey" || key == "proxyPassword") &&
+                (value == "******" || value.contains("••••"))
+            ) {
+                throw IllegalArgumentException("$key 是掩码占位，不能写回；传真实新值或省略该字段")
             }
-            return out
+            return value
+        }
+        string("baseUrl")?.takeIf { it.isNotBlank() }?.let { baseUrl ->
+            val uri = runCatching { java.net.URI(baseUrl.trim()) }.getOrNull()
+            if (uri == null || (uri.scheme != "http" && uri.scheme != "https") ||
+                uri.host.isNullOrBlank()
+            ) {
+                return ToolResult.Error("baseUrl 必须是 http(s) 地址：${displaySafeValue(baseUrl)}")
+            }
+        }
+        if (string("name")?.isBlank() == true) {
+            return ToolResult.Error("name 不能为空")
+        }
+        fun strings(key: String): List<String>? {
+            val raw = obj[key] ?: return null
+            val array = raw as? JsonArray
+                ?: throw IllegalArgumentException("$key 必须是字符串数组")
+            return array.map {
+                (it as? JsonPrimitive)?.contentOrNull
+                    ?: throw IllegalArgumentException("$key 数组元素必须都是字符串")
+            }
         }
         fun stringMap(key: String): Map<String, String>? {
-            val map = obj[key] as? JsonObject ?: return null
+            val raw = obj[key] ?: return null
+            val map = raw as? JsonObject
+                ?: throw IllegalArgumentException("$key 必须是字符串键值对象")
             // 值必须是字符串标量；嵌套对象/数组一律报错，不静默保留旧值。
             return map.mapValues { (k, v) ->
                 v.jsonPrimitive.contentOrNull ?: throw IllegalArgumentException("$key.$k 的值必须是字符串")
@@ -1629,6 +1927,14 @@ class AppControlTool @Inject constructor(
     private fun Map<String, JsonElement>.stringArg(key: String): String? =
         (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
+    /** config 既接受 JSON 字符串，也接受模型直接传的 JSON 对象。 */
+    private fun Map<String, JsonElement>.configObject(): JsonObject? = when (val raw = this["config"]) {
+        is JsonObject -> raw
+        is JsonPrimitive -> raw.contentOrNull?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
+        else -> null
+    }
+
     private fun Map<String, JsonElement>.boolArg(key: String): Boolean? =
         (this[key] as? JsonPrimitive)?.booleanOrNull ?: (this[key] as? JsonPrimitive)?.contentOrNull?.let(::parseBool)
 
@@ -1678,18 +1984,18 @@ class AppControlTool @Inject constructor(
                 SENSITIVE_SETTING_PREFIXES.any { keyLowercase.startsWith(it) } ||
                 (keyLowercase.startsWith("models.subagent.") && keyLowercase.endsWith(".providerid"))
 
-        fun isSecretSettingKey(keyLowercase: String): Boolean =
-            keyLowercase.contains("password") || keyLowercase.contains("secret") ||
-                keyLowercase.contains("token") || keyLowercase.contains("apikey") ||
-                keyLowercase.contains("api_key") || keyLowercase.contains("credential") ||
-                keyLowercase.contains("auth") || keyLowercase.contains("cookie") ||
-                keyLowercase.contains("webhook")
+        /** 真正承载密钥/令牌的键（精确清单）：子串匹配会把普通开关也打码，审批里看不见改什么。 */
+        val MASKED_SETTING_KEYS = setOf(
+            "proxy.password",
+            "push.webhookurl",
+            "push.smtppassword",
+            // 插件源 URL 可能带令牌查询串/userinfo，快照与审批都只给脱敏形式。
+            "plugins.customindexurls"
+        )
 
-        /** 审批/回执不回显明文的键：密钥类、推送端点，以及可能带令牌查询串的插件源列表。 */
+        /** 审批/回执不回显明文的键。 */
         fun isMaskedSettingKey(keyLowercase: String): Boolean =
-            keyLowercase != "backup.autoincludesecrets" &&
-                (isSecretSettingKey(keyLowercase) || keyLowercase.startsWith("push.") ||
-                    keyLowercase == "plugins.customindexurls")
+            keyLowercase in MASKED_SETTING_KEYS
 
         val SENSITIVE_PROVIDER_FIELDS = setOf(
             "baseUrl", "apiKey", "proxyEnabled", "proxyType", "proxyHost", "proxyPort",

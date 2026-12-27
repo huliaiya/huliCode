@@ -68,9 +68,7 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
     val visibleSessions = state.sessions.filter { session ->
         !searching ||
             MemoryManagementLogic.sessionMatches(session, query) ||
-            MemoryManagementLogic.filter(
-                state.projectMemoriesByWorkspace[session.workspacePath].orEmpty(), query
-            ).isNotEmpty()
+            MemoryManagementLogic.filter(state.memoriesFor(session), query).isNotEmpty()
     }
 
     Column(
@@ -148,7 +146,7 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
             SettingsGroup {
                 visibleSessions.forEachIndexed { index, session ->
                     if (index > 0) SettingsDivider()
-                    val memories = state.projectMemoriesByWorkspace[session.workspacePath].orEmpty()
+                    val memories = state.memoriesFor(session)
                     val filtered = if (MemoryManagementLogic.sessionMatches(session, query)) {
                         memories
                     } else {
@@ -168,17 +166,16 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
                         }
                     )
                     if (expanded) {
-                        val target = MemoryTarget(
-                            scope = MemoryScope.PROJECT,
-                            projectRoot = session.workspacePath,
-                            sessionTitle = session.title
-                        )
-                        if (filtered.isEmpty()) {
+                        // 目标带后端实例与有效 projectRoot（工作树优先）；
+                        // 绑定后端不可用时 target 为 null，只提示不串读。
+                        val target = state.targetFor(session)
+                        if (filtered.isEmpty() || target == null) {
                             SettingsDivider()
                             EmptyRow(
                                 text = stringResource(
                                     when {
                                         session.workspacePath.isBlank() -> R.string.memory_mgmt_no_workspace
+                                        target == null -> R.string.memory_mgmt_backend_unavailable
                                         searching -> R.string.memory_mgmt_empty_search
                                         else -> R.string.memory_mgmt_empty_session
                                     }
@@ -194,7 +191,7 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
                                 )
                             }
                         }
-                        if (!searching && session.workspacePath.isNotBlank()) {
+                        if (!searching && target != null) {
                             SettingsDivider()
                             SettingsRow(
                                 icon = FeatherIcons.Plus,

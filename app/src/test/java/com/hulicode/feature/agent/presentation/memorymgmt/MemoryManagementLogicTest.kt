@@ -69,6 +69,35 @@ class MemoryManagementLogicTest {
     }
 
     @Test
+    fun storeKey_separatesBackendsAndWorktrees() {
+        val base = session("1", workspacePath = "/home/u/ws")
+        val worktree = base.copy(repoPath = "/home/u/ws/.hulicode/repos/1")
+        // 同路径不同后端实例是两个记忆库，不得串店。
+        assertEquals(
+            MemoryStoreKey("ssh:a", "/home/u/ws"),
+            MemoryManagementLogic.storeKey(base, "ssh:a") { true }
+        )
+        assertEquals(
+            MemoryStoreKey("ssh:b", "/home/u/ws"),
+            MemoryManagementLogic.storeKey(base, "ssh:b") { true }
+        )
+        // 专属工作树可用时用工作树，与运行时 projectRoot 同口径。
+        assertEquals(
+            "/home/u/ws/.hulicode/repos/1",
+            MemoryManagementLogic.effectiveProjectRoot(worktree) { true }
+        )
+        // 工作树已删（本地不可用）回退工作区根；工作树越出工作区同样回退。
+        assertEquals("/home/u/ws", MemoryManagementLogic.effectiveProjectRoot(worktree) { false })
+        assertEquals(
+            "/home/u/ws",
+            MemoryManagementLogic.effectiveProjectRoot(base.copy(repoPath = "/etc/x")) { true }
+        )
+        // 后端解析不到 / 无工作区：无库身份，界面显示不可用而非串读。
+        assertNull(MemoryManagementLogic.storeKey(base, null) { true })
+        assertNull(MemoryManagementLogic.storeKey(session("2", workspacePath = ""), "ssh:a") { true })
+    }
+
+    @Test
     fun validate_requiresAllFields() {
         assertEquals(
             MemoryDraftError.NAME_REQUIRED,

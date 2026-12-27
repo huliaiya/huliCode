@@ -2,15 +2,20 @@ package com.hulicode.feature.settings.runtime
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * appControl 覆盖守护：快照（list_settings 可读）键、set_setting 可写键、
- * 自带技能文档（hulicode-control/SKILL.md）与 action 枚举四方对账。
+ * 自带技能文档（hulicode-control/SKILL.md）与 action 枚举四方对账，
+ * 外加只读 action 白名单与掩码口径的防漂移检查。
  *
- * 新增设置键时必须同时补快照、写入分支与技能文档，否则本测试失败；
- * 只读状态键（系统权限等）与旧拼写兼容别名在下方显式登记。
+ * 解析口径刻意收紧，避免假覆盖：
+ * - 写入键只认 setSetting 的 when 分支标签（行首引号键 + `->`/`,`），
+ *   错误文案里提到的键名不算已实现；
+ * - 技能文档只认反引号内的完整 token，散文里顺带提及不算已记录；
+ * - 只读键必须同时出现在快照与只读抛错分支，且不得算作可写。
  */
 class AppControlCoverageTest {
 
@@ -20,13 +25,18 @@ class AppControlCoverageTest {
         "superisland.liveupdatepermissiongranted",
         "superisland.devicemanufacturer",
         "floatingwindow.overlaypermissiongranted",
-        "backup.autolastbackupat"
+        "backup.autolastbackupat",
+        // 群聊默认模型成对生效：单键只读展示，写入走 groupChat.defaultSelection。
+        "groupchat.defaultproviderid",
+        "groupchat.defaultmodel"
     )
 
-    /** 旧拼写兼容别名：只有写入分支、快照用规范键。 */
-    private val legacyWriteAliases = setOf(
+    /** 只有写入分支、快照用规范键或已下线的键：旧拼写别名 + 明确拒绝的死设置。 */
+    private val writeOnlyKeys = setOf(
         "general.firstbytetimesec",
-        "general.streamidletimesec"
+        "general.streamidletimesec",
+        // 自动备份固定剥离密钥，该键只保留拒绝分支给出说明，不得回到快照。
+        "backup.autoincludesecrets"
     )
 
     private fun readRepoFile(relativeFromApp: String): String {
@@ -38,13 +48,21 @@ class AppControlCoverageTest {
     }
 
     private val toolSource: String by lazy {
-        readRepoFile(
-            "src/main/java/com/hulicode/feature/settings/runtime/AppControlTool.kt"
-        )
+        readRepoFile("src/main/java/com/hulicode/feature/settings/runtime/AppControlTool.kt")
     }
 
     private val skillDoc: String by lazy {
         readRepoFile("src/main/assets/skills/hulicode-control/SKILL.md")
+    }
+
+    private val agentToolSource: String by lazy {
+        readRepoFile("src/main/java/com/hulicode/feature/agent/domain/tool/AgentTool.kt")
+    }
+
+    private val engineSource: String by lazy {
+        readRepoFile(
+            "src/main/java/com/hulicode/feature/agent/domain/permission/ToolPermissionPolicyEngine.kt"
+        )
     }
 
     /** 快照键（原文大小写）：put("a.b", ...) 与 result["a.b"] 两种写法。 */
@@ -52,6 +70,7 @@ class AppControlCoverageTest {
         val snapshotRegion = toolSource
             .substringAfter("private suspend fun settingsSnapshot()")
             .substringBefore("private suspend fun setSetting(")
+        assertTrue("快照区段定位失败", snapshotRegion.isNotBlank())
         val putKeys = Regex("""put(?:NullableFloat)?\("([A-Za-z]+\.[A-Za-z0-9.]+)"""")
             .findAll(snapshotRegion).map { it.groupValues[1] }
         val resultKeys = Regex("""result\["([a-z]+\.[a-z0-9.]+)"]""")
@@ -59,35 +78,69 @@ class AppControlCoverageTest {
         return (putKeys + resultKeys).toSet()
     }
 
-    /** set_setting 写入分支键（小写，含只读键的抛错分支与旧别名）。 */
-    private fun setterKeys(): Set<String> {
+    /**
+     * set_setting 的 when 分支标签键（小写）：只认行首的 `"a.b" ->` / `"a.b",`，
+     * 函数体里其它位置出现的键名字符串（错误文案、比较）不算实现。
+     */
+    private fun setterBranchKeys(): Set<String> {
         val setterRegion = toolSource
             .substringAfter("private suspend fun setSetting(")
             .substringBefore("private fun notificationsGranted()")
-        return Regex(""""([a-z]+\.[a-z0-9.]+)"""")
-            .findAll(setterRegion).map { it.groupValues[1] }.toSet()
+        assertTrue("setSetting 区段定位失败", setterRegion.isNotBlank())
+        return setterRegion.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("\"") }
+            .flatMap { line ->
+                Regex(""""([a-z]+\.[a-z0-9.]+)"""").findAll(line).map { it.groupValues[1] }
+            }
+            .filter { key ->
+                // 分支标签行必须带 -> 或以逗号续接多标签；纯字符串行不算。
+                setterRegion.lineSequence().any { raw ->
+                    val line = raw.trim()
+                    line.startsWith("\"") && "\"$key\"" in line &&
+                        (line.contains("->") || line.endsWith(","))
+                }
+            }
+            .toSet()
     }
+
+    /** 技能文档反引号内的完整 token 集合。 */
+    private fun skillDocTokens(): Set<String> =
+        Regex("""`([^`]+)`""").findAll(skillDoc).map { it.groupValues[1].trim() }.toSet()
 
     @Test
     fun snapshotKeys_allWritableOrDeclaredReadOnly() {
         val snapshot = snapshotKeysRaw().map { it.lowercase() }.toSet()
-        val setters = setterKeys()
+        val setters = setterBranchKeys()
         // 子代理档位键在快照里是模板 models.subagent.${tier}.providerId/model，
-        // 写入侧走 else 动态解析，单独核对模板存在。
+        // 写入侧走 else 动态解析，单独核对模板与解析入口存在。
         assertTrue(toolSource.contains("models.subagent.\${tier.apiValue}.providerId"))
         assertTrue(toolSource.contains("models.subagent.\${tier.apiValue}.model"))
+        assertTrue(toolSource.contains("key.startsWith(\"models.subagent.\")"))
         val missingSetter = snapshot - setters - readOnlyKeys
         assertEquals("快照有但 set_setting 写不了的键（补写入分支或登记只读）", emptySet<String>(), missingSetter)
-        // "models.subagent." 是写入侧动态解析档位键的前缀字面量，不是完整键。
-        val orphanSetter = setters - snapshot - legacyWriteAliases - readOnlyKeys - "models.subagent."
-        assertEquals("set_setting 有但快照读不到的键（补快照或登记旧别名）", emptySet<String>(), orphanSetter)
+        val orphanSetter = setters - snapshot - writeOnlyKeys - readOnlyKeys
+        assertEquals("set_setting 有分支但快照读不到的键（补快照或登记别名/拒绝键）", emptySet<String>(), orphanSetter)
+        // 只读键必须真在快照里、且有抛错分支，不能只登记不实现。
+        assertEquals("登记的只读键不在快照中", emptySet<String>(), readOnlyKeys - snapshot)
+        assertEquals("登记的只读键没有写入抛错分支", emptySet<String>(), readOnlyKeys - setters)
+        // 死设置不得回到快照冒充可写。
+        assertFalse("backup.autoIncludeSecrets 不得出现在快照", "backup.autoincludesecrets" in snapshot)
     }
 
     @Test
     fun snapshotKeys_allDocumentedInSkill() {
-        val undocumented = snapshotKeysRaw().filter { key -> key !in skillDoc }
-        assertEquals("技能文档未列出的设置键", emptyList<String>(), undocumented)
-        assertTrue("技能文档应说明子代理档位键", "models.subagent." in skillDoc)
+        val tokens = skillDocTokens()
+        val undocumented = snapshotKeysRaw().filter { key -> key !in tokens }
+        assertEquals("技能文档未以完整键名记录的设置键", emptyList<String>(), undocumented)
+        assertTrue(
+            "技能文档应说明子代理档位键",
+            tokens.any { it.startsWith("models.subagent.") }
+        )
+        assertFalse(
+            "技能文档不得再宣传已下线的 backup.autoIncludeSecrets",
+            "backup.autoIncludeSecrets" in tokens
+        )
     }
 
     @Test
@@ -109,31 +162,103 @@ class AppControlCoverageTest {
             "floatingwindow.overlaypermissiongranted"
         )
         assertEquals(emptySet<String>(), expected - snapshot)
-        // 除只读权限状态外都必须可写。
-        assertEquals(emptySet<String>(), (expected - readOnlyKeys) - setterKeys())
+        assertEquals(emptySet<String>(), (expected - readOnlyKeys) - setterBranchKeys())
+    }
+
+    private fun actionEnum(): Set<String> {
+        val enumRegion = toolSource
+            .substringAfter("\"action\" to ToolParameter(")
+            .substringAfter("enum = listOf(")
+            .substringBefore(")\n        ),")
+        assertTrue("action 枚举区段定位失败", enumRegion.isNotBlank())
+        return Regex(""""([a-z_]+)"""").findAll(enumRegion).map { it.groupValues[1] }.toSet()
     }
 
     @Test
     fun actionEnum_matchesExecuteDispatch() {
-        val enumRegion = toolSource
-            .substringAfter("enum = listOf(")
-            .substringBefore(")\n        ),")
-        val enumActions = Regex(""""([a-z_]+)"""")
-            .findAll(enumRegion).map { it.groupValues[1] }.toSet()
+        val enumActions = actionEnum()
         val executeRegion = toolSource
             .substringAfter("override suspend fun execute(")
             .substringBefore("private suspend fun listSkills()")
         val dispatched = Regex(""""([a-z_]+)" ->""")
             .findAll(executeRegion).map { it.groupValues[1] }.toSet()
         assertEquals("action 枚举与 execute 分发不一致", enumActions, dispatched)
-        // 技能文档应提到每个 action，AI 才知道能调用。
-        val undocumented = enumActions.filter { it !in skillDoc }
+        // 技能文档应以 action=<name> 或完整 token 提到每个 action，AI 才知道能调用。
+        val tokens = skillDocTokens()
+        val undocumented = enumActions.filter { action ->
+            action !in tokens && tokens.none { it.startsWith("action=$action") }
+        }
         assertEquals("技能文档未提到的 action", emptyList<String>(), undocumented)
     }
 
     @Test
+    fun readOnlyActions_singleSourceOfTruth() {
+        fun parseSet(name: String): Set<String> {
+            val region = agentToolSource
+                .substringAfter("val $name = setOf(")
+                .substringBefore(")")
+            assertTrue("$name 区段定位失败", region.isNotBlank())
+            return Regex(""""([a-z_]+)"""").findAll(region).map { it.groupValues[1] }.toSet()
+        }
+        val localRead = parseSet("LOCAL_READ")
+        val networkRead = parseSet("NETWORK_READ")
+        assertTrue("本地/联网只读清单不得重叠", localRead.intersect(networkRead).isEmpty())
+        assertEquals(
+            "只读 action 必须是枚举子集",
+            emptySet<String>(),
+            (localRead + networkRead) - actionEnum()
+        )
+        // 工具能力判定与权限引擎 AUTO 白名单必须共用同一份清单。
+        assertTrue(toolSource.contains("in AppControlActions.LOCAL_READ"))
+        assertTrue(toolSource.contains("in AppControlActions.NETWORK_READ"))
+        assertTrue(engineSource.contains("\"appControl\" to AppControlActions.READ_ONLY"))
+        // 本地只读不得混入 NETWORK_READ，否则引擎的精确能力放行永不命中。
+        val capabilitiesRegion = toolSource
+            .substringAfter("override fun effectiveCapabilities")
+            .substringBefore("override val parameters")
+        val localBranch = capabilitiesRegion
+            .substringAfter("in AppControlActions.LOCAL_READ")
+            .substringBefore("in AppControlActions.NETWORK_READ")
+        assertFalse("本地只读分支混入了 NETWORK_READ", "NETWORK_READ" in localBranch)
+    }
+
+    @Test
+    fun maskedKeys_exactListAndSnapshotRedacted() {
+        val maskedRegion = toolSource
+            .substringAfter("val MASKED_SETTING_KEYS = setOf(")
+            .substringBefore(")")
+        val masked = Regex(""""([a-z]+\.[a-z]+)"""")
+            .findAll(maskedRegion).map { it.groupValues[1] }.toSet()
+        assertEquals(
+            setOf("proxy.password", "push.webhookurl", "push.smtppassword", "plugins.customindexurls"),
+            masked
+        )
+        // 快照里的插件源必须脱敏回读，不得明文 joinToString。
+        val snapshotRegion = toolSource
+            .substringAfter("private suspend fun settingsSnapshot()")
+            .substringBefore("private suspend fun setSetting(")
+        val customIndexLine = snapshotRegion.lineSequence()
+            .firstOrNull { it.contains("customIndexUrls.first()") }
+            ?: error("快照缺少 plugins.customIndexUrls")
+        val following = snapshotRegion.substringAfter("customIndexUrls.first()").take(200)
+        assertTrue(
+            "plugins.customIndexUrls 快照未脱敏：$customIndexLine",
+            "displaySafeValue" in following
+        )
+        // 掩码占位写回必须被拒绝。
+        assertTrue(toolSource.contains("掩码/脱敏值，不能原样写回"))
+    }
+
+    @Test
+    fun penaltyParsing_rejectsNonFinite() {
+        val region = toolSource
+            .substringAfter("private fun parsePenalty")
+            .substringBefore("private suspend fun saveAutoBackup")
+        assertTrue("parsePenalty 必须拒绝 NaN/Infinity", "isFinite()" in region)
+    }
+
+    @Test
     fun sensitiveSurfaces_requireStrongConfirmation() {
-        // 敏感前缀/键必须留在强确认清单里：备份（含密钥）、插件源、悬浮窗开启等。
         listOf(
             "\"backup.\"", "\"plugins.\"",
             "\"floatingwindow.enabled\"", "\"superisland.enabled\"",

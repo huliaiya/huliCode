@@ -19,7 +19,7 @@ import javax.inject.Singleton
 
 private val Context.autoBackupDataStore: DataStore<Preferences> by preferencesDataStore("auto_backup_prefs")
 
-/** 自动备份配置持久化（开关、周期、保留份数、目标目录、是否含密钥）。 */
+/** 自动备份配置持久化（开关、周期、保留份数、目标目录；固定剥离密钥，无含密钥开关）。 */
 @Singleton
 class AutoBackupSettingsRepository @Inject constructor(
     @param:ApplicationContext private val context: Context
@@ -33,7 +33,6 @@ class AutoBackupSettingsRepository @Inject constructor(
             // 读侧也钳制：存量/损坏的 0 或负数会让清理把刚写的备份一并删掉。
             keepCount = (prefs[KEY_KEEP] ?: 7).coerceIn(1, 30),
             directoryUri = prefs[KEY_DIRECTORY],
-            includeSecrets = prefs[KEY_INCLUDE_SECRETS] ?: false,
             lastBackupAt = prefs[KEY_LAST_AT] ?: 0L
         )
     }
@@ -44,7 +43,8 @@ class AutoBackupSettingsRepository @Inject constructor(
             prefs[KEY_FREQUENCY] = settings.frequency.name
             prefs[KEY_KEEP] = settings.keepCount.coerceIn(1, 30)
             settings.directoryUri?.let { prefs[KEY_DIRECTORY] = it } ?: prefs.remove(KEY_DIRECTORY)
-            prefs[KEY_INCLUDE_SECRETS] = settings.includeSecrets
+            // 清掉旧版本写入的死键，避免误以为自动备份含密钥。
+            prefs.remove(KEY_INCLUDE_SECRETS)
             prefs[KEY_LAST_AT] = settings.lastBackupAt
         }
     }

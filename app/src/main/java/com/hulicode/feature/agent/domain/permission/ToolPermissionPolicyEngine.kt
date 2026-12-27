@@ -7,6 +7,7 @@ import com.hulicode.feature.execution.domain.BackendExecutionContext
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.hulicode.feature.agent.domain.preferences.ToolSafetyPreferences
 import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.AppControlActions
 import com.hulicode.feature.agent.domain.tool.ToolCapability
 import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import kotlinx.serialization.json.JsonArray
@@ -70,10 +71,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val SENSITIVE_READ_ACTIONS = mapOf(
             "manageCredentials" to setOf("list"),
             "manageMcp" to setOf("list"),
-            "appControl" to setOf(
-                "list_settings", "get_setting", "get_session_reasoning",
-                "list_plugins", "list_providers", "search_plugins", "list_skills", "list_tools"
-            )
+            // 与工具侧共用单一事实源，新增只读 action 不会在 AUTO 白名单漏登记。
+            "appControl" to AppControlActions.READ_ONLY
         )
 
         /** 永不记忆「始终允许」的程序：本身可写盘/联网/提权/杀进程，记前缀等于长期放行。 */

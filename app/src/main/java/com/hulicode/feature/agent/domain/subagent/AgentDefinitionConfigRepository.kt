@@ -81,6 +81,13 @@ class AgentDefinitionConfigRepository @Inject constructor(
     fun disabledNames(): Set<String> =
         (readGlobalDisabled() + readDisabled(projectFile())).map { it.lowercase() }.toSet()
 
+    /** 指定作用域自身的禁用名单（小写）；同名定义分作用域展示/回执时用，避免并集口径串扰。 */
+    fun disabledNames(scope: AgentDefinitionScope): Set<String> = when (scope) {
+        AgentDefinitionScope.GLOBAL -> readGlobalDisabled()
+        AgentDefinitionScope.PROJECT -> readDisabled(projectFile())
+        AgentDefinitionScope.PLUGIN -> emptySet()
+    }.map { it.lowercase() }.toSet()
+
     /** 在指定作用域的配置中启用/禁用某个子代理。 */
     fun setDisabled(name: String, disabled: Boolean, scope: AgentDefinitionScope) {
         val names = (if (scope == AgentDefinitionScope.GLOBAL) readGlobalDisabled() else readDisabled(projectFile()))

@@ -267,7 +267,8 @@ data class AutoBackupSettings(
     val keepCount: Int = 7,
     /** 目标目录（SAF tree uri 字符串）；null 表示未选择。 */
     val directoryUri: String? = null,
-    val includeSecrets: Boolean = false,
+    // 自动备份无法交互输入口令，固定剥离密钥导出，故无 includeSecrets 开关；
+    // 含密钥备份只能手动导出并设口令。存量 prefs 里的旧键直接忽略。
     val lastBackupAt: Long = 0
 )
 

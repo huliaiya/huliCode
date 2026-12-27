@@ -1194,7 +1194,9 @@
     <string name="memory_mgmt_global_title">Global Memory</string>
     <string name="memory_mgmt_global_desc">Personal preferences shared across projects, visible to all sessions</string>
     <string name="memory_mgmt_sessions_title">Session Memory</string>
-    <string name="memory_mgmt_sessions_desc">Project memory is stored per session workspace; sessions in the same workspace share it</string>
+    <string name="memory_mgmt_sessions_desc">Project memory is stored per bound backend and workspace (session worktree first); sessions sharing a store share it</string>
+    <string name="memory_mgmt_backend_unavailable">The backend bound to this session is unavailable (server changed or plugin backend removed), so its project memory cannot be shown</string>
+    <string name="memory_mgmt_error_backend_unavailable">The backend bound to this session is unavailable, so its project memory cannot be saved or deleted</string>
     <string name="memory_mgmt_add_global">Add global memory</string>
     <string name="memory_mgmt_add_session">Add session memory</string>
     <string name="memory_mgmt_empty_global">No global memory yet</string>

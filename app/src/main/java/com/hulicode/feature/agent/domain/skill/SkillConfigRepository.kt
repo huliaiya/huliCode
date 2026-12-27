@@ -56,11 +56,18 @@ class SkillConfigRepository @Inject constructor(
         return (global + project).map { it.lowercase() }.toSet()
     }
 
+    /** 指定作用域自身的禁用名单（小写）；同名技能分作用域展示/回执时用。 */
+    fun disabledNames(scope: SkillScope): Set<String> = when (scope) {
+        SkillScope.GLOBAL -> readGlobalDisabled()
+        SkillScope.PROJECT -> readDisabled(projectFile())
+        SkillScope.PLUGIN -> emptySet()
+    }.map { it.lowercase() }.toSet()
+
     /** 在指定作用域的配置中启用/禁用某个技能。 */
     fun setDisabled(name: String, disabled: Boolean, scope: SkillScope) {
         val names = (if (scope == SkillScope.GLOBAL) readGlobalDisabled() else readDisabled(projectFile()))
             .toMutableSet()
-        if (disabled) names.add(name) else names.remove(name)
+        if (disabled) names.add(name) else names.removeAll { it.equals(name, ignoreCase = true) }
         if (scope == SkillScope.GLOBAL) {
             fileAccess.writeFile(GLOBAL_CONFIG_PATH, serializeDisabled(names))
         } else {

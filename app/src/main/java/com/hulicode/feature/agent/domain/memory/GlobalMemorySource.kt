@@ -1,6 +1,5 @@
 package com.hulicode.feature.agent.domain.memory
 
-import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ContainerInstaller
 import java.io.File
 import javax.inject.Inject
@@ -15,34 +14,15 @@ class GlobalMemorySource @Inject constructor(
         File(containerInstaller.hulicodeDir, "memory").also { it.mkdirs() }
     }
 
-    override fun listMemories(): List<Memory> {
-        if (!memoryRoot.exists()) return emptyList()
-        val files = memoryRoot.listFiles { file -> file.isFile && file.extension == "md" } ?: return emptyList()
-        
-        return files.mapNotNull { file -> MemoryParser.parse(file, MemoryScope.GLOBAL) }
-            .sortedBy { it.name.lowercase() }
-    }
+    override fun listMemories(): List<Memory> =
+        MemorySource.listFrom(memoryRoot, MemoryScope.GLOBAL)
 
-    override fun loadContent(name: String): String? {
-        return listMemories()
-            .firstOrNull { MemorySource.matchesName(it.name, name) }
-            ?.content
-    }
+    override fun loadContent(name: String): String? =
+        listMemories().firstOrNull { MemorySource.matchesName(it.name, name) }?.content
 
-    override fun saveMemory(name: String, description: String, content: String): Boolean {
-        return try {
-            if (!memoryRoot.exists()) memoryRoot.mkdirs()
-            val file = MemorySource.resolveMemoryFile(memoryRoot, name)
-            file.writeText(MemoryParser.format(MemorySource.sanitizeName(name), description, content))
-            true
-        } catch (e: Exception) {
-            FileLogger.e("GlobalMemorySource", "Failed to save memory: $name", e)
-            false
-        }
-    }
+    override fun saveMemory(name: String, description: String, content: String): Boolean =
+        MemorySource.saveTo(memoryRoot, MemoryScope.GLOBAL, name, description, content)
 
-    override fun deleteMemory(name: String): Boolean {
-        val file = MemorySource.resolveMemoryFile(memoryRoot, name)
-        return if (file.exists()) file.delete() else false
-    }
+    override fun deleteMemory(name: String): Boolean =
+        MemorySource.deleteFrom(memoryRoot, MemoryScope.GLOBAL, name)
 }

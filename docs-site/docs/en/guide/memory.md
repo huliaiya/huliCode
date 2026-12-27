@@ -51,7 +51,7 @@ Same-named memories: project level beats global. Prefer `edit` local edits when 
 Open Settings → General → Memory Management (below Preferences) to view, search, add, edit, and delete memories:
 
 - **Global memory**: cross-project preferences visible to all sessions.
-- **Session memory**: expand a session to see the project memory of its workspace; sessions in the same workspace share one copy, so changes apply to all of them.
+- **Session memory**: expand a session to see its project memory, stored per bound backend and workspace (the session worktree wins when present); sessions on the same backend and workspace/worktree share one copy, and same-named paths on different servers never mix. If a session's bound backend is unavailable (e.g. the server changed), the page says so instead of showing another backend's memory.
 
 Tap any memory to open the editor (name, description, content), or swipe left to delete. Changes take effect from the next session.
 

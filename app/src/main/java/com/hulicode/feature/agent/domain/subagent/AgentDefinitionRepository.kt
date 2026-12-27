@@ -48,6 +48,16 @@ class AgentDefinitionRepository @Inject constructor(
     fun listAll(): List<AgentDefinitionEntry> =
         listOwn() + pluginSource.listAllDefinitions().map { AgentDefinitionEntry(it, AgentDefinitionScope.PLUGIN) }
 
+    /**
+     * 未合并的全部条目：同名子代理在全局/项目/插件各保留一条。
+     * 按作用域开关时必须用它定位，否则合并后只剩项目级，
+     * 全局同名子代理永远开关不了、回执还会假报成功。
+     */
+    fun listAllByScope(): List<AgentDefinitionEntry> =
+        globalSource.listDefinitions().map { AgentDefinitionEntry(it, AgentDefinitionScope.GLOBAL) } +
+            projectSource.listDefinitions().map { AgentDefinitionEntry(it, AgentDefinitionScope.PROJECT) } +
+            pluginSource.listAllDefinitions().map { AgentDefinitionEntry(it, AgentDefinitionScope.PLUGIN) }
+
     /** 已启用的定义（注入主代理的可派发清单用），其后追加生效中的插件子代理。 */
     fun listEnabled(): List<AgentDefinitionEntry> {
         val disabled = configRepository.disabledNames()
@@ -82,6 +92,10 @@ class AgentDefinitionRepository @Inject constructor(
 
     /** 当前被禁用的子代理名集合（小写归一化）。批量判断取一次即可，避免逐个重读配置文件。 */
     fun disabledNames(): Set<String> = configRepository.disabledNames()
+
+    /** 指定作用域自身的禁用名单（小写），同名跨作用域时逐条判定用。 */
+    fun disabledNames(scope: AgentDefinitionScope): Set<String> =
+        configRepository.disabledNames(scope)
 
     /** 该子代理是否在任一作用域中被禁用。 */
     fun isDisabled(name: String): Boolean = name.lowercase() in configRepository.disabledNames()

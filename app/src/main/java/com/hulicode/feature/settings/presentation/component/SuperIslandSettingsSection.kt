@@ -333,24 +333,12 @@ internal fun SuperIslandSettingsSection(
     }
 }
 
-/** 通知是否真能发：应用级开关开且实时通知渠道没被单独关掉。 */
-private fun notificationsOk(context: Context): Boolean {
-    if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val channel = context.getSystemService(NotificationManager::class.java)
-            ?.getNotificationChannel("agent_live_v2")
-        if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
-            return false
-        }
-    }
-    return true
-}
+/** 与 appControl 共用同一判定（core.util.SuperIslandPermissions）。 */
+private fun notificationsOk(context: Context): Boolean =
+    com.hulicode.core.util.SuperIslandPermissions.notificationsGranted(context)
 
 private fun canPostPromoted(context: Context): Boolean =
-    Build.VERSION.SDK_INT >= 36 && runCatching {
-        context.getSystemService(NotificationManager::class.java)
-            ?.canPostPromotedNotifications() ?: false
-    }.getOrDefault(false)
+    com.hulicode.core.util.SuperIslandPermissions.canPostPromotedNotifications(context)
 
 private fun openAppNotificationSettings(context: Context) {
     runCatching {
