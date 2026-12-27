@@ -23,9 +23,9 @@ wrangler secret put GITEE_CLIENT_SECRET   # 粘贴 Gitee 应用详情页的 Clie
 wrangler deploy
 ```
 
-部署后得到地址如 `https://hulicode-gitee-oauth.<你的子域>.workers.dev`，
-把它填进 App 代码常量 `GitOAuth.DEFAULT_GITEE_PROXY_URL`（或在 App 的
-Gitee 一键授权配置里手动填「代换地址」）。填好后 Gitee 一键授权不用再填 Secret；
+已部署地址 `https://hulicode-gitee-oauth.huli-1ec.workers.dev` 已填进 App 代码常量
+`GitOAuth.DEFAULT_GITEE_PROXY_URL`（也可在 App 的 Gitee 一键授权配置里改「代换地址」）。
+Gitee 一键授权不用再填 Secret；
 代换不可用时 App 自动回退本机 Secret 流程。
 
 注意：`wrangler.toml` 里的 `GITEE_CLIENT_ID` 必须与 Secret 对应同一个 Gitee 应用，

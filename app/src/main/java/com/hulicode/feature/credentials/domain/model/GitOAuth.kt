@@ -22,10 +22,10 @@ object GitOAuth {
     const val DEFAULT_GITEE_CLIENT_ID = "2cc0f688fa57ef3538c0f5633feaf7b0654f2af0f3d3c68f0df74891004ee20f"
 
     /**
-     * Gitee OAuth 代换 Worker 地址（cloudflare/gitee-oauth-proxy 部署后填入）。
-     * 代换可用时换 token 不需本机填 Secret；留空 = 未部署，走本机 Secret 流程。
+     * Gitee OAuth 代换 Worker 地址（cloudflare/gitee-oauth-proxy，已部署）。
+     * 代换可用时换 token 不需本机填 Secret；不可用时回退本机 Secret 流程。
      */
-    const val DEFAULT_GITEE_PROXY_URL = ""
+    const val DEFAULT_GITEE_PROXY_URL = "https://hulicode-gitee-oauth.huli-1ec.workers.dev"
 
     /** 代换地址是否可用：必须是 https、无 userinfo/query/fragment 的干净基址。 */
     fun isValidProxyUrl(url: String): Boolean {
