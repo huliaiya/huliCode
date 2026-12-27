@@ -39,6 +39,7 @@ If errors recur, check whether another session, terminal or editor is modifying 
 | `insufficient_quota`, `insufficient balance`, `INSUFFICIENT_BALANCE`, `quota_exceeded` | Insufficient balance or quota exhausted (may arrive as HTTP 403); multi-key switches keys first, and when all keys are out of balance or with a single key it retries with backoff for the configured count (continuing automatically once balance/quota recovers) | Top up / check quota in the vendor console, or switch vendor/key; free quotas often reset daily — wait for reset |
 | `rate_limit_exceeded`, `rate_limit_error`, 429 | Too many requests in a short time | Wait before sending again; if recurring, lower concurrency, switch model, or check vendor limits. Honor `Retry-After` when present |
 | 401 / auth failed | Key invalid, expired or mistyped | Re-copy the key (watch surrounding spaces); confirm it belongs to the current vendor |
+| HTTP 400 `code=11133` / `Invalid request parameters` (with `server_error`) | Upstream wraps a server fault as a parameter error | The app retries automatically with progressively safer parameters (trimmed tool output, no penalty params, lower reasoning, transient compaction) |
 | 403 / insufficient permission | Key lacks that model's permission, or region/account restricted | Enable model permission in the vendor console, or switch to a permitted model |
 
 ## Deep Thinking Repetition, Interruption or Misjudgment

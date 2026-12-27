@@ -25,7 +25,10 @@ import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowError
 import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowText
 import com.hulicode.feature.agent.domain.provider.isContextOverflowError
 import com.hulicode.feature.agent.domain.provider.isGatewayTimeoutError
+import com.hulicode.feature.agent.domain.provider.isRecoverableInvalidParamsError
 import com.hulicode.feature.agent.domain.provider.toRetryErrorInfo
+import com.hulicode.feature.agent.domain.provider.RetryErrorInfo
+import com.hulicode.feature.agent.domain.provider.RetryErrorKind
 import com.hulicode.feature.agent.domain.provider.clampedFrom
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
 import com.hulicode.feature.agent.domain.preferences.ReasoningLoopPreferences
@@ -444,6 +447,10 @@ class LlmRequestPipeline @Inject constructor(
             }
             var autoRetriesUsed = 0
             var gatewayRecoveriesUsed = 0
+            // 上游 400 invalid params（code 11133 等 server_error 包装）降参恢复级数，
+            // 与网关瘦身共用三级动作但独立计数、不限体量。
+            var invalidParamsRecoveriesUsed = 0
+            var disableRepetitionPenalty = false
             // 用户设置的重试总次数（不含首次请求）：瘦身阶段只决定何时换更小的请求，
             // 不覆盖总次数——两级瘦身后继续用剩余次数重试，填 1000 就是 1000。
             val userMaxRetries = provider.maxNetworkRetries.coerceAtLeast(0)
@@ -478,10 +485,15 @@ class LlmRequestPipeline @Inject constructor(
             while (true) {
             val loopGuard = ReasoningLoopGuard(loopGuardConfig, callStartElapsed)
             val basePenalty = provider.repetitionPenalty ?: RepetitionPenalty.DEFAULT
-            provider.repetitionPenalty = basePenalty.copy(
-                frequencyPenalty = attemptContext.loopGuard.frequencyPenalty ?: basePenalty.frequencyPenalty,
-                presencePenalty = attemptContext.loopGuard.presencePenalty ?: basePenalty.presencePenalty
-            )
+            provider.repetitionPenalty = if (disableRepetitionPenalty) {
+                // 降参恢复：惩罚参数是上游最常拒收的可选参数之一，整组不下发。
+                RepetitionPenalty.DISABLED
+            } else {
+                basePenalty.copy(
+                    frequencyPenalty = attemptContext.loopGuard.frequencyPenalty ?: basePenalty.frequencyPenalty,
+                    presencePenalty = attemptContext.loopGuard.presencePenalty ?: basePenalty.presencePenalty
+                )
+            }
             val attemptPredicted = ContextTokenEstimator.estimate(attemptPrompt, attemptMessages, tools)
             provider.clampOutputTokensForInput(attemptPredicted, contextWindow, outputLimit)
             // 大上下文且瘦身级别未用完时给重试层阶段预算：原样试满后抛回这里瘦身；
@@ -669,6 +681,70 @@ class LlmRequestPipeline @Inject constructor(
                     snapshotRecoveryTried = snapshotRecoveryTriedState
                 )
             } catch (gatewayError: Exception) {
+                // 上游 400 invalid params（11133/400102 的 server_error 包装）：不原样
+                // 重发，逐级降参再发（裁工具输出+关惩罚参数 -> 激进裁剪剥快照 ->
+                // 临时压缩），不限体量；已吐字/次数用完不重发。
+                val invalidParams = gatewayError !is CancellationException &&
+                    gatewayError.isRecoverableInvalidParamsError()
+                if (invalidParams) {
+                    if (stream.text.isNotEmpty() || stream.reasoning.isNotEmpty() ||
+                        retriesConsumed >= userMaxRetries ||
+                        invalidParamsRecoveriesUsed >= GatewayTimeoutRecovery.MAX_RECOVERIES
+                    ) {
+                        throw gatewayError
+                    }
+                    invalidParamsRecoveriesUsed++
+                    disableRepetitionPenalty = true
+                    when (invalidParamsRecoveriesUsed) {
+                        1 -> {
+                            attemptEffort = GatewayTimeoutRecovery.lowerEffort(attemptEffort)
+                            attemptMessages = GatewayTimeoutRecovery.trimOldToolOutputs(
+                                attemptMessages, keepRecent = 3, maxChars = 1_000
+                            ).first
+                        }
+                        2 -> {
+                            attemptEffort = GatewayTimeoutRecovery.lowerEffort(
+                                attemptEffort, steps = 99, forceLowWhenUnknown = true
+                            )
+                            attemptMessages =
+                                GatewayTimeoutRecovery.aggressiveTrim(attemptMessages).first
+                        }
+                        else -> {
+                            attemptEffort = GatewayTimeoutRecovery.lowerEffort(
+                                attemptEffort, steps = 99, forceLowWhenUnknown = true
+                            )
+                            val recovery = runCompactor.recoverFromOverflow(
+                                attemptMessages, context, compactionProvider, provider,
+                                attemptPrompt, tools, predictedInput, roomSessionId, sendEvent,
+                                contextLimitHint = (predictedInput * 0.35).toInt()
+                                    .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS),
+                                transient = true
+                            )
+                            attemptMessages = if (recovery.compacted) {
+                                recovery.messages
+                            } else {
+                                // 压不动（小上下文）就全量剥思考快照/图片再发，只改副本不落库。
+                                GatewayTimeoutRecovery.aggressiveTrim(
+                                    attemptMessages, keepRecentMessages = 0
+                                ).first
+                            }
+                        }
+                    }
+                    retriesConsumed++
+                    FileLogger.w(
+                        TAG,
+                        "上游400 invalid params降参重试($invalidParamsRecoveriesUsed/" +
+                            "${GatewayTimeoutRecovery.MAX_RECOVERIES}): effort=$attemptEffort, " +
+                            "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                    )
+                    stream.onChunk(
+                        AIStreamChunk.Retrying(
+                            retriesConsumed, userMaxRetries,
+                            RetryErrorInfo(RetryErrorKind.SERVER_ERROR, 400)
+                        )
+                    )
+                    continue
+                }
                 // 大上下文网关错误（502/504）：本阶段原样重发预算用满后逐级瘦身再发——
                 // 裁旧工具输出 -> 激进裁剪 -> 强制压缩，每级降思考档；三级用完后
                 // 以瘦身后的请求继续用用户总次数的剩余次数重试（见上方阶段预算设置）。
