@@ -54,7 +54,7 @@ internal fun credentialShouldNotify(inForeground: Boolean, approvalEnabled: Bool
  * 后果只是少弹或多弹一条，不影响审批本身。
  */
 internal fun credentialVisiblyForeground(processStarted: Boolean, processImportance: Int): Boolean =
-    processStarted && processImportance <= ActivityManager.IMPORTANCE_FOREGROUND
+    processStarted && processImportance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
 
 /**
  * 通知文案清洗：通用凭证的名称/服务器/账号/用途由 AI 填写，可含换行、

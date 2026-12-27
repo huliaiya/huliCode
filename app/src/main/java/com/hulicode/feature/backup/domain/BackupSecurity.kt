@@ -614,7 +614,7 @@ object BackupSecurity {
 
     /**
      * 指向工作区外的 git 指针文件：`.git` gitdir 指针、`.git/commondir`、
-     * `.git/worktrees/*/gitdir`、对象库 alternates（可让 git 读外部对象库）。
+     * `.git/worktrees/<name>/gitdir`、对象库 alternates（可让 git 读外部对象库）。
      * 导出不带、还原不写。
      */
     fun isGitDirPointerPath(parts: List<String>): Boolean {

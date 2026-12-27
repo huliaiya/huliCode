@@ -23,7 +23,7 @@ class CredentialApprovalNotificationTest {
         assertTrue(
             credentialVisiblyForeground(
                 processStarted = true,
-                processImportance = ActivityManager.IMPORTANCE_FOREGROUND
+                processImportance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
             )
         )
         // 分屏未聚焦/被遮挡：进程仍 STARTED 但 importance 只有 VISIBLE，
@@ -31,14 +31,14 @@ class CredentialApprovalNotificationTest {
         assertFalse(
             credentialVisiblyForeground(
                 processStarted = true,
-                processImportance = ActivityManager.IMPORTANCE_VISIBLE
+                processImportance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
             )
         )
         // 后台进程即使 importance 异常偏高也不算前台。
         assertFalse(
             credentialVisiblyForeground(
                 processStarted = false,
-                processImportance = ActivityManager.IMPORTANCE_FOREGROUND
+                processImportance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
             )
         )
     }
