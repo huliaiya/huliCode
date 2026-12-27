@@ -91,7 +91,7 @@ class ManageCredentialsTool @Inject constructor(
     override suspend fun executeWithContext(
         args: Map<String, JsonElement>,
         context: com.hulicode.feature.agent.domain.model.AgentContext
-    ): ToolResult = executeInternal(args, sessionId = context.sessionId)
+    ): ToolResult = executeInternal(args, sessionId = context.sessionId.orEmpty())
 
     private suspend fun executeInternal(args: Map<String, JsonElement>, sessionId: String): ToolResult {
         fun str(key: String) = args[key]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()

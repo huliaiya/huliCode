@@ -107,7 +107,7 @@ internal suspend fun BackupManagerImpl.exportToOutput(
                 val digest = MessageDigest.getInstance("SHA-256")
                 FileOutputStream(plainTemp).use { file ->
                     val digestOut = DigestOutputStream(file, digest)
-                    writeTarGz(digestOut, options, sections) { progress -> onProgress(progress * 75 / 100) }
+                    writeTarGz(digestOut, options, sections, onProgress = { progress -> onProgress(progress * 75 / 100) })
                     digestOut.flush()
                 }
                 val totalBytes = plainTemp.length()

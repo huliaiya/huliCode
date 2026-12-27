@@ -190,7 +190,7 @@ object ContainerProfileSafety {
         else -> false
     }
 
-    /** 过滤会劫持宿主进程的 env（LD_*/PROOT_*/PATH/HOME 等）与非法键名/控制字符。 */
+    /** 过滤会劫持宿主进程的 env（LD_、PROOT_ 前缀及 PATH/HOME 等）与非法键名/控制字符。 */
     fun sanitizeEnv(env: Map<String, String>): Map<String, String> =
         env.filterKeys { key -> !isForbiddenEnvKey(key) }
             .filterValues { value -> value.none { it == '\u0000' } }

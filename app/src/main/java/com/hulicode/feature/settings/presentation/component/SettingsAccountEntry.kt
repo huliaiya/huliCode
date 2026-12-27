@@ -280,7 +280,7 @@ internal fun AccountAvatar(
                             }
                             out.toByteArray()
                         }
-                        decodeSampledBitmap(bytes, 256)
+                        bytes?.let { decodeSampledBitmap(it, 256) }
                     }
                 }.getOrNull()
             } ?: if (store.hasLocalAvatar(profile)) {
