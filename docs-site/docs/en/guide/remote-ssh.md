@@ -143,3 +143,5 @@ The toggle is "InstaBox sandbox keepalive" under "Settings → General → Prefe
 If the connection drops unexpectedly during command execution, the app auto-reconnects: commands not yet sent to the server resend automatically, already-sent side-effect-free read-only commands may rerun once, and write commands never repeat; after reconnecting you can continue without manual reconnection.
 
 The InstaBox SSH token is stored encrypted with the system Keystore in the connection credentials (legacy records that kept the token as a plaintext username are migrated and encrypted at startup); backups without secrets do not carry the token.
+
+Remote server stats collection is on by default and can be turned off via general.remoteSystemStatsEnabled.

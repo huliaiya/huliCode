@@ -142,3 +142,5 @@ InstaBox token 使用 SSH `none` 认证，token 本身作为 SSH 用户名；tok
 执行命令期间连接意外断开时，App 会自动重连：尚未发到服务器的命令会自动重发，已发出且无副作用的只读命令可能重跑一次，写类命令不会重复执行；重连成功后即可继续操作，无需手动重连。
 
 InstaBox SSH token 经系统 Keystore 加密保存在连接凭据中（旧版本把 token 当用户名明文保存的记录会在启动时自动归位加密）；未含密钥的备份不会带走 token。
+
+远程服务器状态采集（负载/内存/CPU）默认开启，可让 AI 经 general.remoteSystemStatsEnabled 关闭。

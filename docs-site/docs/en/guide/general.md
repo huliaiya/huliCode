@@ -76,3 +76,8 @@ In the "Deep thinking" group under "Settings → General → Preferences" you ca
 ## Settings Search
 
 The settings home top search box searches section names and common options (e.g. "send while running", "push", "proxy", "container", "InstaBox"); tapping a result enters that settings page directly.
+
+## Tool-repeat threshold note
+
+- The Tool repeat threshold in Preferences is a retained setting; the current version does not detect or interrupt repeated tool calls, so changing it has no runtime effect.
+- Remote server stats collection can be turned off (general.remoteSystemStatsEnabled, on by default) via AI appControl.

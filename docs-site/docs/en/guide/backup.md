@@ -106,3 +106,9 @@ Sensitive config stored internally — API keys, connection passwords, SSH priva
 Before a plaintext export or auto-backup, the actual content is scanned: provider proxy passwords, custom headers, InstaBox tokens, and tokens embedded in memory/skill/prompt/subagent files cause plaintext export to be refused — set a password to encrypt instead; plaintext import is scanned and refused the same way. Restoring a backup without secrets keeps your existing provider proxy password and custom headers (when the endpoint origin matches) instead of clearing them. Plaintext/decrypted backup temp files are overwritten before deletion, and temp packages or restore journals left behind by a killed process are cleaned up before the next import/export.
 
 > Plaintext exports, auto backups, and single-session exports redact chat history: tokens embedded in message/thinking/todo text and sensitive tool-argument keys (such as credential secrets) are masked, and provider thinking snapshots are omitted; encrypted backups keep the original text. After restoring a plaintext backup, masked credential arguments in history are expected — the credentials themselves remain in the credential store, referenced by name/id.
+
+## Model parameters and auto-backup notes
+
+- Backup categories include Model Parameters (custom windows, pricing, capabilities, reasoning tiers; on by default), counted in the import summary.
+- Auto-backup also includes memories and model parameters; unencrypted auto-backups store memory content on disk.
+- Auto-cleanup identifies files by the hulicode-backup- prefix and .tar.gz suffix; do not mix manual/network backups with that prefix in the same folder.

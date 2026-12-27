@@ -138,3 +138,5 @@ Send complex MCP configuration to the AI as a whole; its native `manageMcp` tool
 - **stdio disconnects after switching containers**: normal; it auto-reconnects with the new container; HTTP servers are unaffected.
 - **Connection drops midway**: after a stdio subprocess exits or an SSE stream breaks, the next call auto-reconnects and handshakes first; the in-flight call is not auto-resent (avoiding duplicate tool execution) — retry after failure. Handshake and tool-listing timeout is 2 minutes, single tool calls up to 30 minutes, so long tasks are not killed by mistake; stopping generation cancels in-flight MCP requests immediately.
 - **Half-open connection**: if the server process lives but stops responding, or writes stall, that call times out and the connection is marked invalid; the next call auto-reconnects and re-handshakes. If the tool list changed after reconnecting it re-registers automatically, and settings status/tool counts update — no more false "Connected".
+
+Only MCP tools are supported; sampling, roots, prompts and resources are not.

@@ -87,3 +87,8 @@ Directories added via "Add external workspace" stay at their original phone path
 ::: details Other access methods
 You can also run `cd ~/.hulicode` in the local terminal to view configuration, or ask the AI to open the files. Rooted devices can view `/data/data/com.hulicode/files/` directly (some systems use `/data/user/0/com.hulicode/files/`), where local projects are in `projects/`, configuration in `hulicode/`, and the container system in `rootfs/`. Debug builds use a separate `com.hulicode.debug` directory.
 :::
+
+## Entry and file operations
+
+- Entry: the Files tab in the bottom bar, or the file tree in the chat sidebar; both share the same tree.
+- Upload files/folders and add local folders are supported; editor tabs support close others/left/right/all, and unsaved drafts are restored.

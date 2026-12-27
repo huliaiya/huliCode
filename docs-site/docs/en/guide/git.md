@@ -120,3 +120,9 @@ In commit details you can branch or tag from that commit, or reset the current b
 - **Remote auth failed**: check the repository address and access credential. With a remote SSH workspace, also see [whether credentials are synced](/en/guide/remote-ssh).
 - **Repository busy**: wait for the other Git operation to finish. If output is too large, narrow the scope and view again.
 - **Repository changed after switching sessions**: this is expected per-session binding; if the current session has no bound repository, the Git page shows the empty state — select or initialize manually.
+
+## One-tap authorization scope
+
+- GitHub/GitLab/Gitee one-tap authorization and token refresh work only on official hosts; self-hosted GitLab needs your own app client ID.
+- Gitee scopes: projects pull_requests user_info.
+- Tokens from all three one-tap flows auto-refresh (refresh tokens stored encrypted).

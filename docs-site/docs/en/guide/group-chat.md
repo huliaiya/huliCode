@@ -71,3 +71,5 @@ Manage centrally under "Settings → AI Group Chat":
 - Queued group announcements keep only the latest; a full queue never drops it. Stop only stops the member-reply round; queued announcements still save and take effect.
 - Queued sends while running cap at 20 per group; beyond that you are prompted to wait for the current round.
 - Each group keeps the latest 1000 messages with per-message length caps, avoiding unbounded history slowing opening.
+
+Entry: tap Chat in the bottom bar, then open AI Group Chat from the sidebar.

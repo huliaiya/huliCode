@@ -65,3 +65,5 @@ Under "**Settings → General → Super Island**" in the app (in the General gro
 - Compiling apps: [Android](/en/advanced/build-android-app), [Flutter debug](/en/advanced/build-flutter-app), [Flutter release](/en/advanced/build-flutter-release).
 - Debugging devices and web pages: [adb wireless debugging](/en/advanced/adb-wireless-debug) and [Playwright browser automation](/en/advanced/playwright-mcp).
 - Developing extensions yourself: [custom dashboard cards](/en/advanced/dashboard-cards) and [plugin development](/en/advanced/plugin/).
+
+Recent additions: four-tab bottom navigation and Home, Huli Public Site accounts (GitHub/email sign-in, binding/merge, 500 requests / 5M tokens daily), Liquid Glass/MIUI navigation styles, status-bar insets.

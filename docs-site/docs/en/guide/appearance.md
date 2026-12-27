@@ -77,3 +77,9 @@ Settings → Appearance → Fonts:
 - **Font size / line height**: sliders adjust global font size (85%–130%) and line height (90%–150%) with live preview.
 
 Backups save font mode, size and line-height settings; the custom font file itself does not enter backups and needs re-import after restore.
+
+## Sections and language notes
+
+- Appearance order: Light/Dark, Color scheme, Navigation bar style, Fonts, Personalization (theme packs).
+- UI languages: Chinese and English only.
+- Home includes a New Chat button and recent chats (up to 10).

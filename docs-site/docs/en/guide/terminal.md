@@ -45,3 +45,5 @@ Tap the gear icon at the top right of the terminal page (or go to "Settings → 
 - **Font size**: adjustable from 5 to 22, with a live preview at the top of the panel. You can also pinch in the terminal area to resize; text reflows with the size and stays within the terminal area. It saves automatically when you lift your fingers and shares the same size as the settings panel. Pinching does not trigger scrolling or taps; slide with one finger again after lifting to scroll.
 - **Font** (**since 1.11.0**): defaults to JetBrains Mono (no-ligature version), where `0`/`O` and `1`/`l` are clearly distinct. You can switch to the system monospace font, or tap "Import" to pick a `ttf` / `otf` / `ttc` font file from your phone; imported fonts appear in the list, tap the × on a font chip to delete it, and deleting the font in use falls back to system monospace. Chinese characters are always filled in by the system font. The font only affects the terminal, not the AI chat area.
 - **Cursor style**: block, underline, or bar.
+
+Appearance settings include Show plugin runs, controlling plugin run tabs in the terminal.

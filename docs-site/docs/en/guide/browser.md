@@ -46,3 +46,5 @@ The in-page developer tools (floating button) work in release builds; remote deb
 ## When Operations Time Out
 
 Open the browser panel first and check whether the page is displayed or waiting for login or a page dialog. If the page has not loaded, check the network and [proxy](/en/guide/proxy). Once resolved, ask the AI to reopen the page in the current workspace. After switching workspaces you cannot continue operating the original tabs.
+
+Entry: tap Chat in the bottom bar, then open the browser from the chat page.

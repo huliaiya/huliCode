@@ -198,3 +198,5 @@ Remote SSH containers under "Containers & images" can bind an InstaBox cloud mac
 Environment variable values in custom container profiles are encrypted at rest with the system Keystore (legacy plaintext is re-encrypted at startup); backups without secrets strip env values.
 
 > When the container is not ready (rootfs not initialized), commands fail with a hint to initialize from the terminal page instead of falling back to the Android native shell. Remote image-catalog updates are accepted only for download hosts already known to the built-in catalog, and every entry except the rolling Debian images must carry SHA-256 checksums for both architectures; Debian upstream provides no checksum, so downloading it asks for explicit risk confirmation. Prompts, skills, subagent definitions, `bin` tools, and the git credential helper live in the host-private directory; the container sees mirror copies synced at start.
+
+New containers default to proot flags --link2symlink and --kill-on-exit.

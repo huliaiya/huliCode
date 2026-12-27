@@ -116,3 +116,9 @@ When you do not need to resend a file already in the project, open it via the [f
 ## Per-session Repositories
 
 In newer versions, each new local session gets its own repository directory under `.hulicode-session-repos/<session ID>` in its workspace; AI file tools, command execution and the Git page all follow that session repository. Deleting a session also deletes its dedicated repository; deletion requires a second confirmation and explicitly warns that repository files will be deleted too. Old sessions keep using the shared workspace root and are not split automatically.
+
+## Attachments and reasoning effort
+
+- The attachment sheet offers Files, Photos, Video and Camera.
+- The lightning button in chat adjusts reasoning effort (see Providers).
+- Entry: tap Chat in the bottom bar first; the sidebar opens inside the chat page.

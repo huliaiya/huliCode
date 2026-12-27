@@ -25,7 +25,7 @@ Turning it off stops auto-checks, but manually tapping the version row still che
 Default "Stable":
 
 - **Stable**: formal releases only, RC previews filtered out.
-- **Latest**: includes RC previews, versions like `1.22.2-rc.93`.
+- **Latest**: includes RC previews, versions like `1.22.2-rc.114`.
 
 Switch to Latest to try new features; stay on Stable for stability.
 
@@ -59,3 +59,8 @@ After 3 cumulative hours of foreground use, the app pops an open-source support 
 - **Go star on GitHub**: opens the project repository home in the system browser; never auto-pops again.
 - **Next time for sure**: postpones the reminder, delay cycle **3 days → 7 days → 14 days** (then every 14 days).
 - **Never remind**: permanently disables the prompt; visit the project home any time via "Settings → About → GitHub repository".
+
+## Update fallback notes
+
+- If the GitHub API is unavailable or rate-limited, updates fall back to the Releases Atom feed; Atom entries have no size/sha256, so downloads go direct and rely on package name, signature and version checks.
+- During the dual-architecture publishing window, a version is not offered until your architecture APK is present.

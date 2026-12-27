@@ -9,7 +9,7 @@ HuliCode 不自带模型。需要先接一个供应商，给它添加模型，�
 - 国内：DeepSeek、智谱 GLM、豆包（火山方舟）、通义千问（DashScope）、Kimi、MiniMax（大陆主站）、硅基流动、阶跃星辰、百川智能。
 - 国外：OpenAI、Anthropic、Gemini、xAI、Mistral、Cohere、Groq、NVIDIA NIM、Cloudflare Workers AI、Together、Fireworks。
 - 本地：Ollama（默认 `http://localhost:11434/v1/`）、LM Studio（默认 `http://localhost:1234/v1`），Key 可为空。
-- 聚合/中转：OpenRouter。「Huli公益站」不属于分组，固定排在面板最上方（保留「点击获取 Key」「签到领额度」标签）。
+- 聚合/中转：OpenRouter。「Huli公益站」不属于分组，固定排在面板最上方（保留「点击获取 Key」「固定日额度」标签）。
 零一万物开放平台已于 2026-09-03 停服，不再作为可用预设；已保存的供应商配置不会被自动改写。点「Huli公益站」右侧的「点击获取 Key」会打开 HuliCode QQ 群入群链接，在群内获取 Key（详见[免费供应商](/guide/free-providers)）。选预设会自动填好名称、上游格式（OpenAI）、Base URL 和推荐模型，并按厂商适配思考参数格式；之后仍可手动修改任意字段。
 3. 进入编辑页，补全四项：
    - **名称**：只用于列表识别，可以任意起；列表会按名称自动匹配品牌图标。
@@ -132,3 +132,11 @@ App 默认禁止明文 HTTP（本机 `localhost`/`127.0.0.1` 例外）。你在 
 选择会记住，下次新会话使用该模型时沿用。OpenAI 供应商还能在同一弹层打开 **Fast**：主聊天请求会使用 Fast 服务档位，与思考强度独立，可能产生额外费用。默认关闭，选择按会话保存；不支持的兼容服务可能忽略或拒绝请求，Chat Completions 与 Responses 请求都会携带该参数。
 
 各模型系列支持哪些档位、能不能关闭思考，以及「选了没生效」怎么判断，见[模型思考模式参考](/advanced/reasoning-modes)。
+
+## 缓存与多 Key 说明
+
+- Anthropic 缓存断点默认开启；第三方兼容网关严格校验未知字段时请关闭。
+- OpenAI Chat prompt_cache_key 缓存键默认关闭。
+- 多 Key：命中配置的状态码即立即切换下一个 Key，无失败阈值。拉取模型与连通性测试无会话上下文，使用第一条可用 Key 的地址。
+- 模型管理：拉取后自动移除服务端已不存在的模型（可在偏好设置关闭）；总上下文/输入窗口/输出窗口独立设置，总上下文至少 1024 token；支持多选、批量测试、批量删除。
+- 公益站为固定日额度（500 次 / 500 万 token），无需签到。

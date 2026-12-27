@@ -75,3 +75,9 @@ Can't find a switch? Start here: the Settings home is arranged in six groups, an
 ## Let the AI change settings for you
 
 Most options can be read and written by the AI through the built-in [app-control skill](/en/guide/skills#built-in-app-control-skill) (the `appControl` tool), including the Super Island switch and all fox floating window options (toggle, size, opacity, edge docking, position), deep-thinking detection, goal Pro mode, and tool/skill toggles; secret-type settings are write-only and never echoed. Writes pop a confirmation every time and cannot be "Always allowed". Only system permissions (notifications, overlay, live-update promotion, etc.) cannot be granted by the AI and still need manual action; see [Super Island & Fox Floating Window](/en/guide/super-island#let-the-ai-change-the-configuration).
+
+## Account entry and overview notes
+
+- Below the Settings search box is the account entry: Sign in when signed out, avatar and today quota when signed in (see Providers).
+- Appearance includes navigation bar style (Default / iOS Liquid Glass / MIUI); Preferences include Goal Pro, run/token budgets, SFTP channel limit, InstaBox keepalive, sidebar defaults, sendFile limit, auto-remove invalid models, etc.
+- Settings search covers sections and most options; a few items are found inside their section.

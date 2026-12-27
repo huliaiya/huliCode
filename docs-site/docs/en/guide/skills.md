@@ -109,3 +109,5 @@ Key counts follow what `list_settings` actually returns: it is a readable snapsh
 - **Same-named skill in project and global — which is used**: project level wins.
 
 > In local mode, global skills, subagent definitions, custom prompts, and `skills.json`/`agents.json` live in the app's host-private directory (never bound into the container). Paths such as `/root/.hulicode/skills/` inside the container are mirror copies synced at container start, so skill scripts still run; editing those directories directly in the container shell no longer takes effect (the source of truth overwrites them at next container start) — use the app UI or file tools (`~/.hulicode/...` paths) instead. Data left in the bound directory by older versions is migrated automatically on first launch.
+
+Hand-written skill frontmatter supports required_tools (not exposed in the editor, preserved as-is).

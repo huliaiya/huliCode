@@ -30,3 +30,11 @@ You can also join the HuliCode QQ group (group number: 992913382) to get an API 
 ::: tip
 Available models follow the account sheet's fetched list and QQ group announcements. Do not share your API key with others.
 :::
+
+## Huli Public Site limits
+
+- Account tokens last 30 days by default; only 1 active token is kept, so signing in on another device signs out the previous one.
+- Default limits: 20 requests/minute, 3 concurrent requests, output clamped to 16384 tokens; models are allowlisted and unpriced capabilities (audio output, web search) are rejected.
+- Email codes are valid 10 minutes, 60-second cooldown, max 3 sends/hour per email, max 5 attempts per code; disposable email domains are rejected.
+- A site-wide daily budget can block requests even if your quota remains. Requests are pre-charged then settled by usage; overage may roll to the next day. 429 consumes a request; timeouts/5xx/disconnects may consume a request plus input estimate; only clear 4xx errors are fully refunded.
+- Sign-in entries: Home top, Settings top, and the Add Provider panel.

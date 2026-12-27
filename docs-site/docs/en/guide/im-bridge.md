@@ -123,3 +123,9 @@ Under "Settings → AI configuration → Message bridge":
 - **WeCom / WhatsApp cannot send commands**: both are outbound-only channels and inherently cannot drive sessions inbound; for push failures check CorpID/Secret/AgentID and send target, or WhatsApp Phone Number ID, Access Token and template config (templates required outside the window).
 
 Bridge owners are judged by full sender ID (Matrix: full `@user:server`; other users on the same server are never mistaken for owners). Bridge auto-approval applies only to ordinary read-only calls; Shizuku/Root/credential/high-risk strong confirmations and forced confirmation for reading outside the workspace/sensitive paths can never be blindly approved via bridge or notification — approve in the app (bridge/notification may reject). Plan approval notifications carry the full plan text; overlong plans or plans restoring AUTO likewise require in-app confirmation. Note: with "allow chats from all sources" on, any non-owner can chat and have the AI read and summarize current workspace files back to them — do not enable it in workspaces with sensitive code or secrets. Files returned via bridge are limited to inside the workspace and the group file directory. With "allow chats from all sources" enabled, non-owners still cannot borrow the owner's AUTO permission: when the fixed session is in AUTO, will return to AUTO after plan exit, or has an active goal, non-owner messages are refused. `/use` and `/bind` indices refer to the most recent `/list` output.
+
+## Attachment and command notes
+
+- Max 10 attachments per message; 50 MiB per inbound attachment/group file; 100 MiB per message; 500 MiB workspace inbox total.
+- Chinese command aliases are supported for new/stop/approve/adjust/mode/get-file.
+- Bridge auto-approval hard-capped tools: readFile, list, search, glob only.

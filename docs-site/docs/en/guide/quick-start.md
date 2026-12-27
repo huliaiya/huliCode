@@ -68,3 +68,9 @@ Type in the input box and hit send. The mode button on the left of the input box
 - Image recognition, image generation and title summarization can each have a dedicated model (see Default & Dedicated Models in the full documentation).
 - The AI records a snapshot before modifying code, so you can roll back safely with one tap (see Checkpoints & Undo in the full documentation).
 - Before long-running tasks like compilation, enable background keep-alive in the system permissions to prevent the system from killing the process when switching away.
+
+## Current navigation and no-key path
+
+- The app opens on Home; the bottom bar is Home / Chat / Files / Settings.
+- Without your own key, sign in to Huli Public Site at the top of Home (GitHub or email code); provider and models are added automatically.
+- Home has a New Chat button and recent chats (up to 10).

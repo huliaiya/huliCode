@@ -87,3 +87,8 @@
 ::: details 其他访问方式
 也可在本地终端运行 `cd ~/.hulicode` 查看配置，或请 AI 打开相应文件。已 root 的设备可以直接查看 `/data/data/com.hulicode/files/`（部分系统是 `/data/user/0/com.hulicode/files/`），其中本地项目在 `projects/`，配置在 `hulicode/`，容器系统在 `rootfs/`。调试包用的是独立的 `com.hulicode.debug` 目录。
 :::
+
+## 入口与文件操作补充
+
+- 入口：底部文件栏，或对话页侧栏文件树，两处共用同一文件树。
+- 支持上传文件、上传文件夹、添加本地文件夹；编辑器标签支持关闭其他/左侧/右侧/全部，未保存草稿可恢复。
