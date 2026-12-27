@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.net.AppProxy
+import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.feature.plugin.domain.PluginHostPaths
 import com.hulicode.feature.plugin.domain.PluginManager
@@ -57,6 +59,8 @@ class PluginHttpService @Inject constructor(
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        .proxyAuthenticator(AppProxy.okHttpAuthenticator)
+        .addSensitiveRedirectProtection()
         .build()
 
     suspend fun request(pluginId: String, params: JsonObject): JsonElement {

@@ -5,6 +5,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import androidx.core.content.pm.PackageInfoCompat
 import com.hulicode.core.util.compareVersions
+import com.hulicode.core.util.parseVersionTag
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.security.MessageDigest
@@ -27,10 +28,15 @@ sealed interface ApkVerifyResult {
 
     /** 版本不高于已装 App（versionCode 更低，或 versionCode 相同且版本名不更高）。 */
     data class NotNewer(val versionCode: Long) : ApkVerifyResult
+
+    // 包内版本名与目标 Release tag 不一致：镜像回滚到旧版或串了别的版本，拒绝安装。
+    data class VersionMismatch(val actual: String?, val expectedTag: String) : ApkVerifyResult
 }
 
 /**
- * 更新包自检：**包名 → 签名 → 版本** 三项都过才允许交给系统安装器。
+ * 更新包自检：**包名 → 签名 → tag 一致 → 版本** 四项都过才允许交给系统安装器。
+ * tag 一致防镜像回滚：旧版包签名同样有效、版本也可能高于已装版（用户跳版时），
+ * 只比「比已装新」挡不住镜像把 v2 的下载换成 v1.5 的包。
  *
  * 签名一致是安全锚：更新包可能来自第三方镜像，sha256 摘要只证明「传输过程中没被改」，
  * 而签名一致才证明「这就是同一个开发者签的包」。签名不符时一律拒绝安装，引导用户改用
@@ -40,7 +46,7 @@ sealed interface ApkVerifyResult {
 class ApkVerifier @Inject constructor(
     @param:ApplicationContext private val context: Context
 ) {
-    fun verify(apk: File): ApkVerifyResult {
+    fun verify(apk: File, expectedTag: String? = null): ApkVerifyResult {
         val pm = context.packageManager
         val archive = pm.getPackageArchiveInfo(apk.absolutePath, signingFlags())
             ?: return ApkVerifyResult.NotAnApk
@@ -59,6 +65,12 @@ class ApkVerifier @Inject constructor(
         val archiveSigners = signerDigests(archive, installedSide = false)
         if (archiveSigners.isEmpty() || !installedSigners.containsAll(archiveSigners)) {
             return ApkVerifyResult.SignatureMismatch
+        }
+
+        if (!expectedTag.isNullOrBlank() &&
+            !versionNameMatchesTag(archive.versionName, expectedTag)
+        ) {
+            return ApkVerifyResult.VersionMismatch(archive.versionName, expectedTag)
         }
 
         val archiveCode = PackageInfoCompat.getLongVersionCode(archive)
@@ -121,4 +133,14 @@ internal fun isNewerInstall(
     if (archiveCode < installedCode) return false
     if (archiveVersionName.isNullOrBlank() || installedVersionName.isNullOrBlank()) return false
     return compareVersions(archiveVersionName, installedVersionName) > 0
+}
+
+// 包内版本名与 Release tag 是否同一版本：tag 去 v 前缀后与版本名语义相等
+// （rc.113 与 rc113 等价，构建后缀 +hash 不计）。任一解析不出按不一致处理，
+// 宁可拒绝安装也不装来路版本不明的包。
+internal fun versionNameMatchesTag(versionName: String?, tag: String): Boolean {
+    val expected = parseVersionTag(tag) ?: return false
+    val actual = versionName?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val actualVersion = parseVersionTag(actual) ?: return false
+    return compareVersions(actualVersion, expected) == 0
 }

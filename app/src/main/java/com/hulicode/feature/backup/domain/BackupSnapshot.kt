@@ -510,7 +510,17 @@ data class ProviderDto(
     /** 最大并发请求数；null 表示旧备份无此字段，导入时回退为 0（不限）。 */
     val maxConcurrentRequests: Int? = null,
     /** 厂商档案 id；null 表示旧备份无此字段或未使用档案。 */
-    val vendorProfileId: String? = null
+    val vendorProfileId: String? = null,
+    /** 自定义请求头（JSON 编码）；null 表示旧备份无此字段或导出时剥离，还原时保留本地已有值。 */
+    val customHeaders: String? = null,
+    /** 提供商级代理；null 表示旧备份无此字段，还原时保留本地已有代理配置。 */
+    val proxyEnabled: Boolean? = null,
+    val proxyType: String? = null,
+    val proxyHost: String? = null,
+    val proxyPort: Int? = null,
+    val proxyUsername: String? = null,
+    /** 代理密码；仅包含密钥的加密备份携带，剥离时为 null，还原保留本地密码（同代理身份时）。 */
+    val proxyPassword: String? = null
 )
 
 @Serializable

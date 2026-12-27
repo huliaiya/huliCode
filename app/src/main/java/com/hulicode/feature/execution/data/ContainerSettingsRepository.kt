@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.hulicode.core.datastore.preferencesCorruptionHandler
+import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.feature.execution.domain.ContainerProfile
 import com.hulicode.feature.execution.domain.ContainerSettings
 import com.hulicode.feature.execution.domain.DownloadedImageRecord
@@ -67,7 +68,8 @@ class ContainerSettingsRepository @Inject constructor(
 
     /** 用户自定义 profile 列表（不含内置）。解析失败回退空列表供展示，不写回。 */
     override val customProfilesFlow: Flow<List<ContainerProfile>> = context.containerDataStore.data.map { prefs ->
-        prefs[CUSTOM_PROFILES_KEY]?.let { decodeContainerProfiles(it) } ?: emptyList()
+        prefs[CUSTOM_PROFILES_KEY]?.let { decodeContainerProfiles(it) }
+            ?.map { decryptProfileEnv(it) } ?: emptyList()
     }
 
     /**
@@ -76,7 +78,7 @@ class ContainerSettingsRepository @Inject constructor(
      */
     private fun readProfilesOrNull(prefs: MutablePreferences): List<ContainerProfile>? {
         val raw = prefs[CUSTOM_PROFILES_KEY] ?: return emptyList()
-        return decodeContainerProfiles(raw)
+        return decodeContainerProfiles(raw)?.map { decryptProfileEnv(it) }
     }
 
     private fun readDownloadedImagesOrNull(prefs: MutablePreferences): List<DownloadedImageRecord>? {
@@ -139,8 +141,7 @@ class ContainerSettingsRepository @Inject constructor(
             val current = readProfilesOrNull(prefs) ?: return@edit
             prefs[INITIALIZED_KEY] = true
             if (current.none { it.id == ContainerProfile.BUILTIN_ID }) {
-                prefs[CUSTOM_PROFILES_KEY] = json.encodeToString(
-                    profileSerializer, listOf(ContainerProfile.BUILTIN_ALPINE) + current
+                prefs[CUSTOM_PROFILES_KEY] = encodeProfiles(listOf(ContainerProfile.BUILTIN_ALPINE) + current
                 )
             }
         }
@@ -156,8 +157,7 @@ class ContainerSettingsRepository @Inject constructor(
             if (prefs[ORDER_MIGRATED_KEY] == true) return@edit
             val current = readProfilesOrNull(prefs) ?: return@edit
             prefs[ORDER_MIGRATED_KEY] = true
-            prefs[CUSTOM_PROFILES_KEY] = json.encodeToString(
-                profileSerializer, current.sortedByDescending { it.createdAt }
+            prefs[CUSTOM_PROFILES_KEY] = encodeProfiles(current.sortedByDescending { it.createdAt }
             )
         }
     }
@@ -171,7 +171,7 @@ class ContainerSettingsRepository @Inject constructor(
             val current = readProfilesOrNull(prefs) ?: return@edit
             val byId = current.associateBy { it.id }
             val ordered = orderedIds.mapNotNull { byId[it] } + current.filterNot { it.id in orderedIds }
-            prefs[CUSTOM_PROFILES_KEY] = json.encodeToString(profileSerializer, ordered)
+            prefs[CUSTOM_PROFILES_KEY] = encodeProfiles(ordered)
         }
     }
 
@@ -227,7 +227,7 @@ class ContainerSettingsRepository @Inject constructor(
             } else {
                 listOf(final) + current
             }
-            prefs[CUSTOM_PROFILES_KEY] = json.encodeToString(profileSerializer, merged)
+            prefs[CUSTOM_PROFILES_KEY] = encodeProfiles(merged)
         }
     }
 
@@ -235,7 +235,46 @@ class ContainerSettingsRepository @Inject constructor(
         context.containerDataStore.edit { prefs ->
             val current = readProfilesOrNull(prefs) ?: return@edit
             prefs[CUSTOM_PROFILES_KEY] =
-                json.encodeToString(profileSerializer, current.filterNot { it.id == id })
+                encodeProfiles(current.filterNot { it.id == id })
         }
     }
+
+    override suspend fun migratePlaintextEnv() {
+        context.containerDataStore.edit { prefs ->
+            val raw = prefs[CUSTOM_PROFILES_KEY] ?: return@edit
+            val profiles = decodeContainerProfiles(raw) ?: return@edit
+            val hasPlain = profiles.any { profile ->
+                profile.env.values.any { it.isNotEmpty() && !KeystoreCipher.isEncryptedString(it) }
+            }
+            if (hasPlain) {
+                prefs[CUSTOM_PROFILES_KEY] =
+                    encodeProfiles(profiles.map { decryptProfileEnv(it) })
+            }
+        }
+    }
+
+    /**
+     * 容器 profile 的 env 值可能装令牌：落盘前逐值 Keystore 严格加密，
+     * 读取时解密；旧明文兼容读入，下次写回即加密。加密不可用抛错，
+     * 拒绝明文落盘（调用方 edit 事务随之失败，不静默存明文）。
+     */
+    private fun encodeProfiles(profiles: List<ContainerProfile>): String =
+        json.encodeToString(
+            profileSerializer,
+            profiles.map { profile ->
+                profile.copy(env = profile.env.mapValues { (_, value) ->
+                    if (KeystoreCipher.isEncryptedString(value)) value
+                    else KeystoreCipher.encryptStringStrict(value)
+                })
+            }
+        )
+
+    private fun decryptProfileEnv(profile: ContainerProfile): ContainerProfile =
+        profile.copy(env = profile.env.mapValues { (_, value) ->
+            if (KeystoreCipher.isEncryptedString(value)) {
+                runCatching { KeystoreCipher.decryptStringStrict(value) }.getOrDefault("")
+            } else {
+                value
+            }
+        })
 }

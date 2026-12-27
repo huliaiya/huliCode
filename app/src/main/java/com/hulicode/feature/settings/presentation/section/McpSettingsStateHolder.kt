@@ -77,7 +77,8 @@ class McpSettingsStateHolder @Inject constructor(
         originalName: String?,
         initialScope: McpScope?,
         config: McpServerConfig,
-        scope: McpScope
+        scope: McpScope,
+        explicitTrust: Boolean = true
     ) {
         // 作用域迁移：仅当保存作用域与原来不同时，从原作用域移除旧条目，
         // 避免残留条目在合并时（项目优先）继续覆盖新作用域的配置。
@@ -101,8 +102,9 @@ class McpSettingsStateHolder @Inject constructor(
             if (originalName != null && originalName != config.name) {
                 mcpManager.removeServer(originalName)
             }
-            // 用户亲自在编辑器保存自己填写/审阅的配置 = 显式确认，可记信任。
-            mcpManager.reloadServer(config.name, explicitTrust = true)
+            // 用户亲自在编辑器保存自己填写/审阅的配置 = 显式确认，可记信任；
+            // 保存后立即授权的路径传 false，信任延后到授权成功（取消不残留）。
+            mcpManager.reloadServer(config.name, explicitTrust = explicitTrust)
         } finally {
             _mcpReloading.value = false
         }
@@ -117,7 +119,7 @@ class McpSettingsStateHolder @Inject constructor(
     ) {
         if (_mcpAuthState.value.inProgress) return
         viewModelScope.launch {
-            saveMcpServerInternal(originalName, initialScope, config, scope)
+            saveMcpServerInternal(originalName, initialScope, config, scope, explicitTrust = false)
             _mcpAuthState.value = McpAuthUiState(serverName = config.name, inProgress = true)
             val result = mcpManager.authorize(config.name)
             _mcpAuthState.value = when {

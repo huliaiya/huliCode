@@ -86,8 +86,9 @@ internal fun SettingsAccountEntry(
                 profile = store.load()
             }
             .onFailure { error ->
-                // 令牌已失效：回落未登录展示，点进去可重新登录。
-                if (error is HuliGatewayException && error.httpStatus in listOf(401, 403)) {
+                // 只有 401 是令牌失效；403 可能是额度/权限限制，误判会把已登录
+                // 账号显示成未登录。403 时保留缓存资料展示。
+                if (error is HuliGatewayException && error.httpStatus == 401) {
                     profile = null
                 }
             }
@@ -154,6 +155,25 @@ internal fun SettingsAccountEntry(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (loggedIn) {
+                Text(
+                    text = stringResource(
+                        if (profile!!.githubBound) {
+                            R.string.huli_gateway_github_bound
+                        } else {
+                            R.string.huli_gateway_github_unbound
+                        }
+                    ) + " · " + stringResource(
+                        if (profile!!.emailBound) {
+                            R.string.huli_gateway_email_bound
+                        } else {
+                            R.string.huli_gateway_email_unbound
+                        }
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             if (loggedIn && profile!!.email.isNotBlank() &&
                 profile!!.email != profile!!.label && profile!!.quota != null
             ) {
@@ -177,6 +197,9 @@ internal fun SettingsAccountEntry(
             existingProvider = gatewayProvider,
             onLoginSuccess = { config ->
                 onSaveProvider(config)
+                // 登录与绑定确认都先落资料再回调：绑定后令牌可能不变
+                // （LaunchedEffect(token) 不会重跑），靠这里重读缓存刷新
+                // 绑定状态与合并后额度。
                 profile = store.load()
                 avatarVersion++
             },
@@ -211,7 +234,8 @@ internal fun AccountAvatar(
     }
     LaunchedEffect(profile.accountId, profile.email, profile.avatarUrl, version) {
         bitmap = withContext(Dispatchers.IO) {
-            val local = if (!profile.isGitHub && store.hasLocalAvatar(profile)) {
+            // 本地上传头像优先于 GitHub 头像（绑定后仍显示用户自己上传的）。
+            val local = if (store.hasLocalAvatar(profile)) {
                 decodeSampledBitmap(store.localAvatarFile(profile).absolutePath, 256)
             } else {
                 null
@@ -221,9 +245,24 @@ internal fun AccountAvatar(
                     val request = Request.Builder().url(url).build()
                     AVATAR_CLIENT.newCall(request).execute().use { response ->
                         if (!response.isSuccessful) return@use null
-                        val bytes = response.body?.bytes() ?: return@use null
-                        if (bytes.size > MAX_REMOTE_AVATAR_BYTES) null
-                        else decodeSampledBitmap(bytes, 256)
+                        val body = response.body ?: return@use null
+                        // 先看声明长度，再流式读取并在超限时中止：
+                        // body.bytes() 会把超大响应整份读进内存才发现超限。
+                        if (body.contentLength() > MAX_REMOTE_AVATAR_BYTES) return@use null
+                        val bytes = body.byteStream().use { input ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(8192)
+                            var total = 0
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                total += read
+                                if (total > MAX_REMOTE_AVATAR_BYTES) return@use null
+                                out.write(buffer, 0, read)
+                            }
+                            out.toByteArray()
+                        }
+                        decodeSampledBitmap(bytes, 256)
                     }
                 }.getOrNull()
             } ?: if (store.hasLocalAvatar(profile)) {

@@ -12,6 +12,8 @@ import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -41,8 +43,22 @@ object SmtpMailClient {
         require(port in 1..65535) { "SMTP 端口无效" }
         require(from.isNotBlank()) { "发件人不能为空" }
         require(recipients.isNotEmpty()) { "收件人不能为空" }
+        // 地址与主题进邮件头：拒绝 CR/LF，防 SMTP 头注入拼出额外收件人或伪造头。
+        require(listOf(host, from).none { it.contains('\r') || it.contains('\n') }) { "SMTP 地址格式无效" }
+        require(recipients.none { it.contains('\r') || it.contains('\n') || it.contains('<') || it.contains('>') }) {
+            "收件人格式无效"
+        }
+        require(!from.contains('<') && !from.contains('>')) { "发件人格式无效" }
 
         val security = config.security.uppercase(Locale.US)
+        require(security in setOf("SSL", "STARTTLS", "NONE", "")) { "SMTP 加密方式无效" }
+        // 明文通道带密码等于把凭据裸发到网络：仅允许本机/局域网字面地址的本地中继，
+        // 公网服务器必须走 SSL 或 STARTTLS。主机名不做 DNS 解析判定，避免解析结果被操纵绕过。
+        if ((security == "NONE" || security.isEmpty()) && config.username.isNotBlank() &&
+            !isLocalOrPrivateHost(host)
+        ) {
+            throw IOException("SMTP 明文连接不允许发送密码，请改用 SSL 或 STARTTLS")
+        }
         val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
         var socket: Socket? = null
         try {
@@ -50,6 +66,7 @@ object SmtpMailClient {
                 (sslFactory.createSocket() as SSLSocket).apply {
                     connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
                     soTimeout = READ_TIMEOUT_MS
+                    applyTlsParameters(host)
                     startHandshake()
                 }
             } else {
@@ -67,6 +84,7 @@ object SmtpMailClient {
                 val sslSocket = sslFactory
                     .createSocket(initial, host, port, true) as SSLSocket
                 sslSocket.soTimeout = READ_TIMEOUT_MS
+                sslSocket.applyTlsParameters(host)
                 sslSocket.startHandshake()
                 socket = sslSocket
                 session.replaceSocket(sslSocket)
@@ -86,6 +104,15 @@ object SmtpMailClient {
         } finally {
             runCatching { socket?.close() }
         }
+    }
+
+    // SSLSocket 默认只校验证书链、不校验主机名：不设 endpointIdentificationAlgorithm 时，
+    // 任意有效证书（哪怕是别的域名的）都能冒充 SMTP 服务器截获 AUTH 密码。
+    // 设为 HTTPS 走与浏览器一致的主机名校验，并带 SNI 让共用 IP 的服务器选对证书。
+    private fun SSLSocket.applyTlsParameters(host: String) {
+        sslParameters = smtpSslParameters(host, sslParameters)
+        enabledProtocols = enabledProtocols.filter { it in setOf("TLSv1.2", "TLSv1.3") }
+            .ifEmpty { enabledProtocols.toList() }.toTypedArray()
     }
 
     private fun buildMessage(
@@ -161,4 +188,34 @@ object SmtpMailClient {
             return result.toString()
         }
     }
+}
+
+// 主机名校验参数：endpointIdentificationAlgorithm 必须为 HTTPS，SNI 仅对域名设置
+// （IP 字面量不是合法 SNI，证书的 IP SAN 由主机名校验本身比对）。
+internal fun smtpSslParameters(host: String, base: SSLParameters = SSLParameters()): SSLParameters =
+    base.apply {
+        endpointIdentificationAlgorithm = "HTTPS"
+        if (!isIpLiteral(host)) {
+            serverNames = listOf(SNIHostName(host))
+        }
+    }
+
+internal fun isIpLiteral(host: String): Boolean {
+    val h = host.trim().removePrefix("[").removeSuffix("]")
+    if (h.contains(':')) return h.all { it.isDigit() || it in "abcdefABCDEF:." }
+    val parts = h.split('.')
+    return parts.size == 4 && parts.all { it.isNotEmpty() && it.length <= 3 && it.all(Char::isDigit) }
+}
+
+// 本机/局域网字面地址判定（明文 SMTP 本地中继例外）：localhost、回环、私网、链路本地。
+internal fun isLocalOrPrivateHost(host: String): Boolean {
+    val h = host.trim().lowercase(Locale.US).removePrefix("[").removeSuffix("]")
+    if (h == "localhost") return true
+    if (h.contains(':') && (h == "::1" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd"))) return true
+    val parts = h.split('.').mapNotNull { it.toIntOrNull() }
+    if (parts.size != 4 || parts.any { it !in 0..255 }) return false
+    return parts[0] == 127 || parts[0] == 10 ||
+        (parts[0] == 172 && parts[1] in 16..31) ||
+        (parts[0] == 192 && parts[1] == 168) ||
+        (parts[0] == 169 && parts[1] == 254)
 }

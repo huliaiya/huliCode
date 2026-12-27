@@ -271,6 +271,7 @@ object BackupSecurity {
         if (meta.genericCredentials.any { it.secret.isNotBlank() }) return true
         if (meta.providers.any {
                 it.apiKey.isNotBlank() || !it.apiKeys.isNullOrBlank() || !it.scriptParams.isNullOrBlank() ||
+                    !it.customHeaders.isNullOrBlank() || !it.proxyPassword.isNullOrBlank() ||
                     // baseUrl 的 userinfo/查询/片段令牌同样是密钥，明文备份不得携带。
                     stripUrlSecrets(it.baseUrl) != it.baseUrl
             }
@@ -281,7 +282,21 @@ object BackupSecurity {
                 }
             }
         ) return true
-        if (meta.remoteConnections.any { it.authData.isNotBlank() || !it.passphrase.isNullOrBlank() }) return true
+        if (meta.remoteConnections.any {
+                it.authData.isNotBlank() || !it.passphrase.isNullOrBlank() ||
+                    it.username.startsWith("ibssh_")
+            }
+        ) return true
+        // 配置文件内容（记忆/技能/提示词/子代理定义）里内嵌的令牌同样算密钥：
+        // 明文备份不得携带，须设口令加密。工作区代码文件不在此列（用户代码
+        // 自行负责，且导出界面已提示明文风险）。
+        val configContents = meta.memoryFiles.map { it.content } +
+            meta.skills.map { it.content } + meta.promptFiles.map { it.content } +
+            meta.agentDefinitions.map { it.content }
+        if (configContents.any { content ->
+                com.hulicode.core.util.LogRedactor.redactInlineSecrets(content) != content
+            }
+        ) return true
         if (!meta.proxyConfig?.password.isNullOrBlank()) return true
         if (meta.mcpServers.any { mcpSecretsPresent(it) }) return true
         if (meta.containerConfig?.customProfiles.orEmpty().any { profile ->

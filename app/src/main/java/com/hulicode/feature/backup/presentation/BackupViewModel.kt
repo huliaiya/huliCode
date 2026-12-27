@@ -175,9 +175,15 @@ class BackupViewModel @Inject constructor(
             runCatching {
                 val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
                 context.cacheDir.listFiles { f ->
-                    f.isFile && f.name.startsWith("backup") && f.name.endsWith(".tmp") &&
-                        f.lastModified() < cutoff
-                }?.forEach { it.delete() }
+                    f.lastModified() < cutoff && (
+                        (f.name.startsWith("backup") && f.name.endsWith(".tmp")) ||
+                            (f.name.startsWith("netbackup") && f.name.endsWith(".tar.gz")) ||
+                            (f.name.startsWith("netrestore") && f.name.endsWith(".tar.gz")) ||
+                            f.name.startsWith("restore-journal-")
+                        )
+                }?.forEach { stale ->
+                    if (stale.isDirectory) stale.deleteRecursively() else stale.delete()
+                }
             }
         }
     }

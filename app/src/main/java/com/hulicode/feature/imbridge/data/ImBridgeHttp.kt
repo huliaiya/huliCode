@@ -1,6 +1,7 @@
 package com.hulicode.feature.imbridge.data
 
 import com.hulicode.core.net.AppProxy
+import com.hulicode.core.net.addSensitiveRedirectProtection
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -17,6 +18,7 @@ internal fun buildImBridgeClient(): OkHttpClient =
         .readTimeout(40, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .proxyAuthenticator(AppProxy.okHttpAuthenticator)
+        .addSensitiveRedirectProtection()
         .build()
 
 internal suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->

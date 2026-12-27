@@ -14,7 +14,9 @@ data class HuliAccountProfile(
     val email: String = "",
     val avatarUrl: String = "",
     val provider: String = "",
-    val quota: HuliGatewayQuota? = null
+    val quota: HuliGatewayQuota? = null,
+    val githubBound: Boolean = provider.equals("github", ignoreCase = true),
+    val emailBound: Boolean = provider.equals("email", ignoreCase = true) || email.isNotBlank()
 ) {
     val label: String get() = displayName.ifBlank { email.ifBlank { accountId } }
     val isGitHub: Boolean get() = provider.equals("github", ignoreCase = true)
@@ -42,6 +44,15 @@ class HuliAccountProfileStore(context: Context) {
             email = email,
             avatarUrl = prefs.getString(KEY_AVATAR_URL, "").orEmpty(),
             provider = prefs.getString(KEY_PROVIDER, "").orEmpty(),
+            githubBound = prefs.getBoolean(
+                KEY_GITHUB_BOUND,
+                prefs.getString(KEY_PROVIDER, "").equals("github", ignoreCase = true)
+            ),
+            emailBound = prefs.getBoolean(
+                KEY_EMAIL_BOUND,
+                prefs.getString(KEY_PROVIDER, "").equals("email", ignoreCase = true) ||
+                    email.isNotBlank()
+            ),
             quota = if (dailyLimit >= 0) {
                 HuliGatewayQuota(
                     dailyLimit = dailyLimit,
@@ -62,6 +73,8 @@ class HuliAccountProfileStore(context: Context) {
             .putString(KEY_EMAIL, account.email)
             .putString(KEY_AVATAR_URL, account.avatarUrl)
             .putString(KEY_PROVIDER, account.provider)
+            .putBoolean(KEY_GITHUB_BOUND, account.githubBound)
+            .putBoolean(KEY_EMAIL_BOUND, account.emailBound)
             .apply {
                 if (quota != null) {
                     putInt(KEY_QUOTA_LIMIT, quota.dailyLimit)
@@ -127,6 +140,8 @@ class HuliAccountProfileStore(context: Context) {
         private const val KEY_EMAIL = "email"
         private const val KEY_AVATAR_URL = "avatar_url"
         private const val KEY_PROVIDER = "provider"
+        private const val KEY_GITHUB_BOUND = "github_bound"
+        private const val KEY_EMAIL_BOUND = "email_bound"
         private const val KEY_QUOTA_LIMIT = "quota_limit"
         private const val KEY_QUOTA_USED = "quota_used"
         private const val KEY_QUOTA_REMAINING = "quota_remaining"

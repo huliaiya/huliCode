@@ -10,11 +10,10 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
 /**
- * 凭证审批通知按钮接收器：通知栏直接允许/拒绝，不必回 App 点弹窗。
+ * 凭证审批通知按钮接收器：通知只挂拒绝，允许一律回 App 内看详情确认。
  *
- * - Git 已保存凭据批准：允许=放行回填，拒绝=取消请求。
- * - 通用凭证使用：允许=注入，拒绝=不注入。
- * - 通用凭证添加/Git 填写新凭据需用户输入密钥，通知只挂拒绝（允许必须进 App 填）。
+ * 凭证属强确认：通知详情可能被截断，通知栏点「允许」是盲批，故不挂允许按钮；
+ * 此处再兜底，旧通知的允许广播也不得放行（只撤通知，不回传批准）。
  * 按请求 id 回传，过期请求不影响其它待决审批；点击后立即撤销该条通知。
  */
 @AndroidEntryPoint
@@ -32,11 +31,15 @@ class CredentialApprovalActionReceiver : BroadcastReceiver() {
         val requestId = intent.getStringExtra(EXTRA_REQUEST_ID) ?: return
         val allow = intent.getBooleanExtra(EXTRA_ALLOW, false)
         val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
-        when (kind) {
-            KIND_GIT -> if (allow) bridge.approve(requestId) else bridge.cancel(requestId)
-            KIND_GENERIC_USE -> genericRequestManager.resolveUse(requestId, allow)
-            KIND_GENERIC_ADD -> if (!allow) genericRequestManager.resolveAdd(requestId, null)
-            else -> return
+        if (!allow) {
+            when (kind) {
+                KIND_GIT -> bridge.cancel(requestId)
+                KIND_GENERIC_USE -> genericRequestManager.resolveUse(requestId, false)
+                KIND_GENERIC_ADD -> genericRequestManager.resolveAdd(requestId, null)
+                else -> return
+            }
+        } else if (kind !in setOf(KIND_GIT, KIND_GENERIC_USE, KIND_GENERIC_ADD)) {
+            return
         }
         if (notificationId >= 0) {
             NotificationManagerCompat.from(context).cancel(notificationId)

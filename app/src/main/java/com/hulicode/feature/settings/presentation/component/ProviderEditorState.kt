@@ -152,6 +152,7 @@ internal class ProviderEditorState(
         baseUrl = config.baseUrl
         apiKey = config.apiKey
         multiKeyEnabled = false
+        apiKeys.clear()
         useFullUrl = false
         models.clear()
         models.addAll(config.models)

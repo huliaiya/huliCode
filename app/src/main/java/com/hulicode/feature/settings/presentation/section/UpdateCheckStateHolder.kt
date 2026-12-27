@@ -207,7 +207,7 @@ class UpdateCheckStateHolder @Inject constructor(
             }
             when (result) {
                 is ApkDownloadResult.Success -> {
-                    val verify = apkVerifier.verify(result.file)
+                    val verify = apkVerifier.verify(result.file, expectedTag = target.latestTag)
                     if (verify is ApkVerifyResult.Ok) {
                         val ready = UpdateCheckUiState.ReadyToInstall(
                             previous = target,
@@ -290,6 +290,7 @@ class UpdateCheckStateHolder @Inject constructor(
         is ApkVerifyResult.PackageMismatch -> context.getString(R.string.about_update_verify_package)
         is ApkVerifyResult.SignatureMismatch -> context.getString(R.string.about_update_verify_signature)
         is ApkVerifyResult.NotNewer -> context.getString(R.string.about_update_verify_not_newer)
+        is ApkVerifyResult.VersionMismatch -> context.getString(R.string.about_update_verify_version_mismatch)
     }
 
     /** 关闭更新弹窗：只收起界面，下载中的任务继续跑（状态保留，重开可见）。 */

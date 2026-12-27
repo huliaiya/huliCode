@@ -69,8 +69,11 @@ class ProviderProxyRegistry @Inject constructor(
     }
 
     /** 按代理服务器地址（而非目标 host）查找：SOCKS5 握手认证时按连接所用的代理匹配凭据。 */
-    override fun findByProxyHost(proxyHost: String): ProviderProxyEntry? =
-        byHost.values.flatten().firstOrNull { it.host.equals(proxyHost, ignoreCase = true) && it.username.isNotBlank() }
+    override fun findByProxyHost(proxyHost: String, proxyPort: Int): ProviderProxyEntry? =
+        byHost.values.flatten().firstOrNull {
+            it.host.equals(proxyHost, ignoreCase = true) && it.username.isNotBlank() &&
+                (proxyPort <= 0 || it.port == proxyPort)
+        }
 
     private fun AIProviderConfig.toEntry(basePath: String) = ProviderProxyEntry(
         providerId = id,

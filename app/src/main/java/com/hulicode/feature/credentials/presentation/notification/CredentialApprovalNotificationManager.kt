@@ -127,8 +127,9 @@ class CredentialApprovalNotificationManager @Inject constructor(
                 body = withSessionTitle(sessionId, body),
                 actionKind = CredentialApprovalActionReceiver.KIND_GIT,
                 requestId = req.requestId,
-                // 已保存凭据可直接批准；填写新凭据必须进 App 输入，只挂拒绝。
-                canAllow = req.savedUsername != null
+                // 凭证强确认不得经通知盲批：已保存凭据也只挂拒绝，允许须进 App
+                // 看清主机/账号后确认（通知详情可能被截断）。
+                canAllow = false
             )
         }
         genericRequestManager.addRequest.value?.let { req ->
@@ -157,7 +158,8 @@ class CredentialApprovalNotificationManager @Inject constructor(
                 body = withSessionTitle(sessionId, detail),
                 actionKind = CredentialApprovalActionReceiver.KIND_GENERIC_USE,
                 requestId = req.requestId,
-                canAllow = true
+                // 同上：凭证使用强确认只挂拒绝，允许须进 App 确认。
+                canAllow = false
             )
         }
         return items
@@ -208,11 +210,16 @@ class CredentialApprovalNotificationManager @Inject constructor(
         items.forEach { item ->
             val id = credentialNotificationId(item.key)
             val isNew = item.key !in posted
+            val bodyWithHint = if (item.canAllow) {
+                item.body
+            } else {
+                item.body + "\n" + context.getString(R.string.notification_approval_in_app_only)
+            }
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_info_details)
                 .setContentTitle(item.title)
-                .setContentText(item.body)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(item.body))
+                .setContentText(bodyWithHint)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(bodyWithHint))
                 .setContentIntent(openSessionIntent(item.sessionId, id))
                 .setAutoCancel(true)
                 .setGroup(GROUP)

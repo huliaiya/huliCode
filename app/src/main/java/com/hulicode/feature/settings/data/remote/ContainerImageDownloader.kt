@@ -3,6 +3,7 @@ package com.hulicode.feature.settings.data.remote
 import android.content.Context
 import android.net.Uri
 import com.hulicode.R
+import com.hulicode.core.net.addSensitiveRedirectProtection
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.IOException
@@ -32,6 +33,8 @@ class ContainerImageDownloader @Inject constructor(
     private val client by lazy {
         OkHttpClient.Builder()
             .proxyAuthenticator(com.hulicode.core.net.AppProxy.okHttpAuthenticator)
+            .addSensitiveRedirectProtection()
+            .followSslRedirects(false)
             .build()
     }
 

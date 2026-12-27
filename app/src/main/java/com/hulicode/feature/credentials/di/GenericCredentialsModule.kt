@@ -34,10 +34,15 @@ class RepositoryCredentialToolPort @Inject constructor(
     private val requestManager: GenericCredentialRequestManager
 ) : CredentialToolPort, CredentialInjectionRevoker {
 
+    // 最新凭据快照：env 到期定时清理时重写剩余未过期注入用。
+    @Volatile
+    private var latestCredentials: List<GenericCredential> = emptyList()
+
     // env 文件在容器绑定目录（批准后才写）；注入状态在宿主私有目录带 HMAC，容器不可伪造。
     private val envManager = CredentialEnvFileManager(
         envDir = File(context.filesDir, "hulicode"),
-        stateDir = CredentialPrivateDir.dir(context)
+        stateDir = CredentialPrivateDir.dir(context),
+        credentialsProvider = { latestCredentials }
     )
 
     init {
@@ -45,6 +50,7 @@ class RepositoryCredentialToolPort @Inject constructor(
         // 无需重新添加再批准；use 时也始终读仓储最新值。
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             repository.getAll().collect { all ->
+                latestCredentials = all
                 runCatching { envManager.refresh(all) }
                     .onFailure { FileLogger.w(TAG, "刷新凭据注入环境文件失败: ${it.message}") }
             }

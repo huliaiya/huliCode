@@ -56,7 +56,7 @@ class PushNotificationSettingsRepository @Inject constructor(
             webhookType = prefs[KEY_WEBHOOK_TYPE]
                 ?.let { runCatching { PushWebhookType.valueOf(it) }.getOrNull() }
                 ?: PushWebhookType.WECOM,
-            webhookUrl = prefs[KEY_WEBHOOK_URL].orEmpty(),
+            webhookUrl = KeystoreCipher.decryptString(prefs[KEY_WEBHOOK_URL].orEmpty()),
             emailEnabled = prefs[KEY_EMAIL_ENABLED] ?: false,
             smtpHost = prefs[KEY_SMTP_HOST].orEmpty(),
             smtpPort = prefs[KEY_SMTP_PORT] ?: 465,
@@ -72,13 +72,36 @@ class PushNotificationSettingsRepository @Inject constructor(
 
     suspend fun snapshot(): PushNotificationConfig = config.first()
 
+    /** 把存量明文 webhook URL / SMTP 密码加密回写（幂等，启动迁移用）。 */
+    suspend fun migratePlaintextSecrets() {
+        val prefs = context.pushNotificationDataStore.data.first()
+        val webhook = prefs[KEY_WEBHOOK_URL].orEmpty()
+        val smtp = prefs[KEY_SMTP_PASSWORD].orEmpty()
+        if ((webhook.isBlank() || KeystoreCipher.isEncryptedString(webhook)) &&
+            (smtp.isBlank() || KeystoreCipher.isEncryptedString(smtp))
+        ) {
+            return
+        }
+        updatePrefs {
+            if (webhook.isNotBlank() && !KeystoreCipher.isEncryptedString(webhook)) {
+                it[KEY_WEBHOOK_URL] = KeystoreCipher.encryptStringStrict(webhook)
+            }
+            if (smtp.isNotBlank() && !KeystoreCipher.isEncryptedString(smtp)) {
+                it[KEY_SMTP_PASSWORD] = KeystoreCipher.encryptStringStrict(smtp)
+            }
+        }
+    }
+
     suspend fun setEnabled(enabled: Boolean) = updatePrefs { it[KEY_ENABLED] = enabled }
     suspend fun setNotifyOnComplete(enabled: Boolean) = updatePrefs { it[KEY_ON_COMPLETE] = enabled }
     suspend fun setNotifyOnFailure(enabled: Boolean) = updatePrefs { it[KEY_ON_FAILURE] = enabled }
     suspend fun setNotifyOnApproval(enabled: Boolean) = updatePrefs { it[KEY_ON_APPROVAL] = enabled }
     suspend fun setWebhookEnabled(enabled: Boolean) = updatePrefs { it[KEY_WEBHOOK_ENABLED] = enabled }
     suspend fun setWebhookType(type: PushWebhookType) = updatePrefs { it[KEY_WEBHOOK_TYPE] = type.name }
-    suspend fun setWebhookUrl(url: String) = updatePrefs { it[KEY_WEBHOOK_URL] = url.trim() }
+    suspend fun setWebhookUrl(url: String) = updatePrefs {
+        // webhook URL 路径段本身常就是令牌，加密落盘（旧明文读时兼容）。
+        it[KEY_WEBHOOK_URL] = KeystoreCipher.encryptStringStrict(url.trim())
+    }
     suspend fun setEmailEnabled(enabled: Boolean) = updatePrefs { it[KEY_EMAIL_ENABLED] = enabled }
     suspend fun setSmtpHost(host: String) = updatePrefs { it[KEY_SMTP_HOST] = host.trim() }
     suspend fun setSmtpPort(port: Int) = updatePrefs { it[KEY_SMTP_PORT] = port }

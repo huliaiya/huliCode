@@ -21,28 +21,20 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.net.URLDecoder
-import java.net.URLEncoder
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * git 凭据仓储（真源拆成两份文件）：
+ * git 凭据仓储：真源只有宿主私有目录的加密元数据文件
+ * filesDir/credentials-private/git-credentials-meta.json（平台、端口、邮箱、
+ * 鉴权方式、最近验证状态，以及经 KeystoreCipher 加密的令牌、SSH 私钥与
+ * OAuth refresh）。不绑定进容器：容器内 git 经 helper 文件 IPC 按 host
+ * 向 App 索取单条凭据。
  *
- * - `filesDir/credentials-private/git-credentials`：git-credential-store 标准格式（`https://user:token@host`），
- *   采用「base64 后整体反转」混淆（同旧版）。位于宿主私有目录、**不绑定进容器**：
- *   容器内 git 经 helper 文件 IPC 按 host 索取单条凭据，读不到全部令牌文件。
- *   旧版绑定目录 `filesDir/hulicode/` 下的同名文件启动时自动迁入并删除旧文件。
- * - `filesDir/credentials-private/git-credentials-meta.json`：平台、端口、邮箱、鉴权方式、最近验证状态，以及
- *   **经 [KeystoreCipher] 加密的令牌（tokenEnc）与 SSH 私钥（sshPrivateKeyEnc）**；SSH 凭据只存在于这份
- *   加密元数据里，不写进 git-credentials。
- *
- * 同一主机可保存多个账号（按 username 区分），顺序即默认优先级；[setDefault] 会把指定账号调到该主机最前。
- *
- * 两份文件不是双真源：meta 是唯一提交点，git-credentials 是由 meta 派生的
- * 兼容文件。写操作先落 meta（提交），再重写派生文件；派生文件写失败或
- * 进程在两步之间被杀，重启时以 meta 为准并重写派生文件自愈——删除的凭据
- * 不会因派生文件残留而复活，保存成功的凭据也不会因派生文件滞后而丢失。
- * 仅当 meta 不存在（旧版本数据）时才以 git-credentials 为真源读入。
+ * 旧版 base64 反转混淆的 git-credentials 派生文件已删除：启动时若仍存在
+ * （私有目录或旧绑定目录），先把其中令牌并入加密元数据，落盘成功后删除
+ * 派生文件，不再重写。同一主机可保存多个账号（按 username 区分），
+ * 顺序即默认优先级；setDefault 把指定账号调到该主机最前。
  */
 @Singleton
 class FileCredentialRepository @Inject constructor(
@@ -72,6 +64,15 @@ class FileCredentialRepository @Inject constructor(
 
     private val credentialsFile: File by lazy { CredentialPrivateDir.migrateFromLegacy(context, CREDENTIALS_NAME) }
     private val metaFile: File by lazy { CredentialPrivateDir.migrateFromLegacy(context, META_NAME) }
+
+    private fun legacyCredentialsFile(): File =
+        File(CredentialPrivateDir.legacyDir(context), CREDENTIALS_NAME)
+
+    /** 删除派生文件本体与旧绑定目录残留（符号链接只删链接）。 */
+    private fun deleteDerivedFiles() {
+        runCatching { credentialsFile.delete() }
+        runCatching { legacyCredentialsFile().delete() }
+    }
 
     private val mutex = Mutex()
 
@@ -125,11 +126,21 @@ class FileCredentialRepository @Inject constructor(
         // 从派生文件回填（旧版 token 只在派生文件里的兼容）。
         val metaAuthoritative = metaOk && metaFile.isFile && metaFile.length() > 0
         _credentials.value = merge(parsed ?: emptyList(), meta, metaAuthoritative)
-        if (metaAuthoritative) {
-            // 启动自愈：上次写操作若在 meta 提交后、派生文件重写前被杀，
-            // 这里把派生文件重写为与 meta 一致。失败不阻塞启动，下次写再修。
-            runCatching { writeCredentialsFile(_credentials.value) }
-                .onFailure { FileLogger.w(TAG, "启动时重写 git-credentials 派生文件失败: ${it.message}") }
+        // 删除 base64 派生文件：先把合并结果（已含派生文件里的令牌）写入
+        // 加密元数据，成功后才删派生文件；任一真源不可读时保留派生文件
+        // 下次启动重试，绝不先删后写丢令牌。
+        if (credentialsFile.exists() || legacyCredentialsFile().exists()) {
+            if (readable && metaReadable) {
+                runCatching {
+                    writeMeta(_credentials.value)
+                    deleteDerivedFiles()
+                    FileLogger.i(TAG, "git token base64 派生文件已删除，令牌只存加密元数据")
+                }.onFailure {
+                    FileLogger.w(TAG, "删除 git-credentials 派生文件前写入元数据失败，保留下次重试: ${it.message}")
+                }
+            } else {
+                FileLogger.w(TAG, "凭据文件不可读，暂保留 git-credentials 派生文件待下次迁移")
+            }
         }
     }
 
@@ -473,35 +484,15 @@ class FileCredentialRepository @Inject constructor(
         val encrypted = runCatching { KeystoreCipher.encryptStringStrict(value) }
         if (encrypted.isSuccess) return encrypted.getOrThrow()
         if (strict) throw IllegalStateException("无法加密敏感凭据", encrypted.exceptionOrNull())
-        FileLogger.w(TAG, "令牌元数据加密不可用，仅写入混淆凭据文件: ${encrypted.exceptionOrNull()?.message}")
+        FileLogger.w(TAG, "令牌元数据加密不可用: ${encrypted.exceptionOrNull()?.message}")
         return ""
     }
 
     private fun writeAll(list: List<GitCredential>) {
-        // meta 是唯一提交点：先写 meta，失败直接抛给调用方（不吞），
-        // 磁盘状态保持旧值。meta 落盘后即已提交，派生文件重写失败只记
-        // 日志不抛错——重启自愈/下次写会重写，调用方看到的成功与磁盘
-        // 真源一致，不会出现「报失败但重启后凭据已变」的双真源分叉。
+        // 加密元数据是唯一真源与提交点；派生文件若被旧版本/外部重建，
+        // 写后顺手删除，不再维护第二份 base64 令牌副本。
         writeMeta(list)
-        runCatching { writeCredentialsFile(list) }
-            .onFailure {
-                FileLogger.w(TAG, "git-credentials 派生文件重写失败（meta 已提交，重启自愈）: ${it.message}")
-            }
-    }
-
-    /** 按 git-credentials 格式写文件（先写 .tmp 再 rename，避免 helper 读到半截文件）。 */
-    private fun writeCredentialsFile(list: List<GitCredential>) {
-        val sb = StringBuilder()
-        list.filter { it.authType != GitCredentialAuthType.SSH && it.token.isNotBlank() }
-            .sortedBy { it.host }
-            .forEach { c ->
-                val hostPart = if (c.port != null && c.port != 443 && c.port != 80) "${c.host}:${c.port}" else c.host
-                sb.append("https://")
-                    .append(enc(c.username)).append(':').append(enc(c.token))
-                    .append('@').append(hostPart)
-                    .append('\n')
-            }
-        SecureFileIo.writeAtomically(credentialsFile, encode(sb.toString()))
+        deleteDerivedFiles()
     }
 
     private fun writeMeta(list: List<GitCredential>) {
@@ -570,30 +561,20 @@ class FileCredentialRepository @Inject constructor(
         rawSecretEnc = nextRaw
     }
 
-    private fun enc(part: String): String = URLEncoder.encode(part, "UTF-8")
-
-    /** 编码：base64 后整体反转，使文件不是可直接回显的明文（属混淆，非加密）。 */
-    private fun encode(plain: String): String =
-        Base64.encodeToString(plain.toByteArray(Charsets.UTF_8), Base64.NO_WRAP).reversed()
-
+    /** 解码旧派生文件内容（base64 后整体反转）；仅供启动迁移导入，之后即删文件。 */
     private fun tryDecode(text: String): String? = runCatching {
         val raw = text.trim()
         if (raw.isEmpty()) return@runCatching null
         val decoded = String(Base64.decode(raw.reversed(), Base64.DEFAULT), Charsets.UTF_8)
-        if (encode(decoded) != raw) return@runCatching null
+        val reEncoded = Base64.encodeToString(
+            decoded.toByteArray(Charsets.UTF_8), Base64.NO_WRAP
+        ).reversed()
+        if (reEncoded != raw) return@runCatching null
         decoded
     }.getOrNull()
 
-    /** 把旧版明文凭据文件迁移为编码格式（幂等）。 */
-    suspend fun migrateToEncoded() = mutex.withLock {
-        if (!credentialsFile.isFile) return@withLock
-        if (!readable) {
-            FileLogger.w(TAG, "git-credentials 启动时无法读取，跳过明文迁移")
-            return@withLock
-        }
-        val raw = runCatching { credentialsFile.readText() }.getOrNull() ?: return@withLock
-        if (tryDecode(raw) != null) return@withLock
-        writeCredentialsFile(_credentials.value)
-        FileLogger.i(TAG, "已将明文 git 凭据迁移为编码格式")
+    /** 启动清理：派生文件残留（旧版本重建/迁移中断）直接删除，令牌真源在加密元数据。 */
+    suspend fun purgeDerivedFile() = mutex.withLock {
+        if (readable && metaReadable) deleteDerivedFiles()
     }
 }

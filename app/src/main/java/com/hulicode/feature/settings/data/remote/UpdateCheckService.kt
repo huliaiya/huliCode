@@ -7,6 +7,7 @@ import com.hulicode.core.net.AppProxy
 import com.hulicode.core.net.GitHubApi
 import com.hulicode.core.net.GitHubMirrorLookup
 import com.hulicode.core.net.GitHubRateLimitException
+import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.net.applyGitHubMirror
 import com.hulicode.core.util.compareVersions
 import com.hulicode.core.util.hasPrereleaseSuffix
@@ -88,6 +89,8 @@ class UpdateCheckService @Inject constructor(
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .proxyAuthenticator(AppProxy.okHttpAuthenticator)
+            .addSensitiveRedirectProtection()
+            .followSslRedirects(false)
             .build()
     }
 
@@ -197,7 +200,10 @@ class UpdateCheckService @Inject constructor(
         val request = Request.Builder().url(url).header("User-Agent", "hulicode-android").get().build()
         httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            val body = response.body?.string().orEmpty()
+            // Atom 源限长读取：镜像返回无限流时不把整份读进内存。
+            if (response.body == null) throw IOException("Empty Atom feed")
+            val body = response.peekBody(MAX_ATOM_BYTES + 1).string()
+            if (body.length > MAX_ATOM_BYTES) throw IOException("Atom feed too large")
             if (!body.contains("<feed")) throw IOException("Not an Atom feed")
             return body
         }
@@ -306,14 +312,18 @@ class UpdateCheckService @Inject constructor(
             val asset = runCatching { el.asJsonObject }.getOrNull() ?: return@mapNotNull null
             val name = asset.get("name")?.asString ?: return@mapNotNull null
             val url = asset.get("browser_download_url")?.asString ?: return@mapNotNull null
+            // 更新包地址只认 https；digest 只认 64 位十六进制，格式不对按无摘要处理
+            // （下载侧无摘要时只直连，不走镜像）。
+            if (!url.startsWith("https://", ignoreCase = true)) return@mapNotNull null
             UpdateAsset(
                 name = name,
                 url = url,
-                size = asset.get("size")?.asLong ?: 0L,
+                size = (asset.get("size")?.asLong ?: 0L).coerceAtLeast(0L),
                 sha256 = asset.get("digest")?.asString
                     ?.takeIf { it.startsWith(SHA256_PREFIX, ignoreCase = true) }
                     ?.substring(SHA256_PREFIX.length)
-                    ?.takeIf { it.isNotBlank() }
+                    ?.trim()
+                    ?.takeIf { digest -> digest.length == 64 && digest.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } }
             )
         } ?: emptyList()
 
@@ -322,6 +332,7 @@ class UpdateCheckService @Inject constructor(
         const val RELEASES_ATOM_URL = "https://github.com/huliaiya/huliCode/releases.atom"
         const val RELEASES_DOWNLOAD_BASE = "https://github.com/huliaiya/huliCode/releases/download"
         const val SHA256_PREFIX = "sha256:"
+        const val MAX_ATOM_BYTES = 2L * 1024 * 1024
         val ENTRY_REGEX = Regex("<entry>(.*?)</entry>", RegexOption.DOT_MATCHES_ALL)
         val TAG_HREF_REGEX = Regex("releases/tag/([^\"<\\s]+)")
         val TAG_ID_REGEX = Regex("Repository/\\d+/([^<\\s]+)")

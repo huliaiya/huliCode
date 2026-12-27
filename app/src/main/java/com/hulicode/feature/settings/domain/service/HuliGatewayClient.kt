@@ -32,11 +32,13 @@ const val HULI_LEGACY_PUBLIC_BASE_URL = "https://aiapi.huliaiya.icu"
  * 这类配置的 apiKey 是账号令牌：备份导出一律剥离、导入一律清空，需重新登录。
  */
 fun isHuliGatewayProviderIdentity(id: String, baseUrl: String): Boolean {
-    if (id == HULI_GATEWAY_PROVIDER_ID) return true
-    val normalized = HuliGatewayClient.normalizeGatewayUrl(baseUrl)
-    return normalized.isNotEmpty() && normalized in setOf(
-        HuliGatewayClient.normalizeGatewayUrl(DEFAULT_HULI_GATEWAY_URL),
-        HuliGatewayClient.normalizeGatewayUrl(HULI_LEGACY_PUBLIC_BASE_URL)
+    if (id.trim().equals(HULI_GATEWAY_PROVIDER_ID, ignoreCase = true)) return true
+    // 按主机名判定，URL 变体（大小写/默认端口/http/尾点/任意路径/userinfo）
+    // 不能绕过备份剥离：令牌只要指向公益站主机就按账号令牌对待。
+    val host = HuliGatewayClient.gatewayHost(baseUrl) ?: return false
+    return host in setOfNotNull(
+        HuliGatewayClient.gatewayHost(DEFAULT_HULI_GATEWAY_URL),
+        HuliGatewayClient.gatewayHost(HULI_LEGACY_PUBLIC_BASE_URL)
     )
 }
 
@@ -46,7 +48,13 @@ data class HuliGatewayAccount(
     val displayName: String,
     val email: String,
     val avatarUrl: String,
-    val provider: String
+    val provider: String,
+    // 是否已绑定 GitHub：服务端 github_bound/github_id 优先，旧响应按 provider 推断。
+    val githubBound: Boolean = provider.equals("github", ignoreCase = true),
+    // 是否已绑定邮箱（可用邮箱验证码登录本账号）：服务端 email_bound 优先；
+    // 旧响应无此字段时按 provider=email 或已有邮箱推断。GitHub 账号若服务端
+    // 明确 email_bound=false，即使带 GitHub 已验证邮箱也会显示「绑定邮箱」入口。
+    val emailBound: Boolean = provider.equals("email", ignoreCase = true) || email.isNotBlank()
 )
 
 /** 今日额度（quota 字段）。resetAt 为服务端给出的重置时间文本，原样展示。 */
@@ -61,13 +69,90 @@ data class HuliGatewayQuota(
 data class HuliGatewaySession(
     val token: String,
     val expiresAt: String,
-    val account: HuliGatewayAccount
+    val account: HuliGatewayAccount,
+    // 普通 GitHub 登录未自动合并的提示：已验证邮箱已有邮箱账号时网关带
+    // bind_hint {type,email,suggested_action,message}，引导走绑定两步确认。
+    val bindHintEmail: String = "",
+    val bindHintMessage: String = ""
 )
 
 /** 已登录态查询结果：账号 + 今日额度（quota 可能缺失）。 */
 data class HuliGatewayMe(
     val account: HuliGatewayAccount,
     val quota: HuliGatewayQuota?
+)
+
+/** 双向绑定的方向：邮箱账号绑 GitHub，或 GitHub 账号绑邮箱。 */
+enum class HuliBindKind { GITHUB, EMAIL }
+
+/**
+ * 合并保留方向选项（网关 preview.keep_options）：有对方既有账号时用户必须选
+ * 保留哪个账号（keep_account_id），邮箱冲突时保留账号的邮箱即合并后登录邮箱。
+ * [newTokenIssued] 表示保留对方账号时当前令牌随被合并账号撤销、确认响应带新令牌。
+ * 不合并、保持两账号独立由 UI 取消（auth/bind/cancel）完成。
+ */
+data class HuliBindKeepOption(
+    val accountId: String,
+    val isCurrentAccount: Boolean,
+    val resultingEmail: String = "",
+    val newTokenIssued: Boolean = false
+)
+
+/** 绑定预览里单个账号的用量；字段缺失为 null，UI 只展示服务端给出的项。 */
+data class HuliBindUsage(
+    val todayRequests: Long? = null,
+    val todayTokens: Long? = null,
+    val totalRequests: Long? = null,
+    val totalTokens: Long? = null
+) {
+    val isEmpty: Boolean
+        get() = todayRequests == null && todayTokens == null &&
+            totalRequests == null && totalTokens == null
+}
+
+/**
+ * 绑定两步确认的第一步预览：当前账号 / 对方既有账号 / 合并后今日用量、
+ * 邮箱冲突与保留方向选项。用户看过预览并选定保留账号后才发 confirm
+ * （带 [bindId] + keep_account_id）。[completedResult] 非空表示发起接口
+ * 直接返回最终结果（已绑同一账号幂等成功，或旧网关一步绑定响应），无需确认。
+ */
+data class HuliBindPreview(
+    val kind: HuliBindKind,
+    val bindId: String? = null,
+    val currentAccount: HuliGatewayAccount? = null,
+    val otherAccount: HuliGatewayAccount? = null,
+    val currentUsage: HuliBindUsage? = null,
+    val otherUsage: HuliBindUsage? = null,
+    val mergedUsage: HuliBindUsage? = null,
+    val willMerge: Boolean = false,
+    val alreadyBound: Boolean = false,
+    val emailConflict: Boolean = false,
+    val requiresKeepChoice: Boolean = false,
+    val keepOptions: List<HuliBindKeepOption> = emptyList(),
+    val currentEmail: String = "",
+    val otherEmail: String = "",
+    val expiresAt: String = "",
+    val completedResult: HuliGatewayBindResult? = null
+) {
+    /** 两边邮箱不一致时 UI 提示邮箱冲突，保留账号的选择决定合并后登录邮箱。 */
+    val hasEmailConflict: Boolean
+        get() = emailConflict ||
+            (currentEmail.isNotBlank() && otherEmail.isNotBlank() &&
+                !currentEmail.equals(otherEmail, ignoreCase = true))
+}
+
+/**
+ * 绑定确认结果：[account] 为绑定后的主账号（含 github_bound / email_bound）。
+ * [merged] 表示对方既有账号已并入主账号（用量相加、其令牌已撤销）；
+ * [alreadyBound] 表示此前已绑同一对方账号（幂等成功）。
+ * [token] 仅保留对方账号时下发（当前令牌已随被合并账号撤销，须替换保存）；
+ * 不下发时调用方保留当前令牌、不得覆盖。
+ */
+data class HuliGatewayBindResult(
+    val account: HuliGatewayAccount,
+    val merged: Boolean,
+    val alreadyBound: Boolean,
+    val token: String? = null
 )
 
 /** GitHub 设备码申请结果：userCode 展示给用户，verificationUri 在浏览器打开输入。 */
@@ -101,8 +186,20 @@ class HuliGatewayException(
  * Huli 公益站网关客户端：GitHub 设备码 / 邮箱验证码登录换账号令牌，再拉模型组装供应商。
  *
  * 网关契约（错误统一为 error 对象，含 message / type / code）：
- * - POST auth/github、auth/email/verify 返回 token + account
- * - POST auth/email/request 发送邮箱验证码（邮件未配置时 501）
+ * - POST auth/github、auth/email/verify 返回 token + account；普通登录不自动合并账号，
+ *   合并只发生在已登录账号主动发起的双向绑定里。
+ * - 双向绑定两步确认（均带 Bearer 当前账号令牌）：
+ *   POST auth/bind/github {"github_token"} / POST auth/bind/email {"email","code"}
+ *   只建待确认单并返回 {bind_id, expires_at, preview}（两账号今日用量、合并后
+ *   封顶用量、email_conflict、keep_options），不绑定不合并；已绑同一对方时
+ *   直接返回 already_bound。用户确认后 POST auth/bind/confirm
+ *   {"bind_id","keep_account_id"} 才合并（有对方账号时 keep_account_id 必填，
+ *   邮箱冲突由保留账号决定合并后邮箱），用量相加封顶、被合并账号令牌撤销；
+ *   保留当前账号时响应无 token、当前令牌继续有效，保留对方账号时响应带新
+ *   token 须替换保存。取消走 POST auth/bind/cancel {"bind_id"}。
+ *   容错旧响应：发起接口若直接返回 merged/already_bound 最终结果，按已完成处理。
+ * - POST auth/bind/email/request 带 Bearer 向目标邮箱发绑邮箱验证码；
+ *   POST auth/email/request 发送登录邮箱验证码（邮件未配置时 501）。
  * - GET auth/me、POST auth/logout、GET v1/models 均带 Bearer 账号令牌
  *
  * 放在 domain/service：presentation 只依赖本类，不触碰 data 层实现细节。
@@ -124,6 +221,97 @@ class HuliGatewayClient(
         return parseSession(postJson("auth/github", body))
     }
 
+    /**
+     * 绑定 GitHub 第一步：带当前账号令牌 + GitHub access token 调
+     * auth/bind/github，网关只建待确认单并返回合并预览，不绑定不合并。
+     * 已绑同一 GitHub 时直接返回已完成结果（completedResult）。
+     */
+    suspend fun previewBindGithub(
+        currentToken: String,
+        githubToken: String,
+        currentAccount: HuliGatewayAccount? = null
+    ): HuliBindPreview {
+        val body = JsonObject().apply { addProperty("github_token", githubToken) }
+        return parseBindPreview(
+            HuliBindKind.GITHUB,
+            postJson("auth/bind/github", body, currentToken),
+            currentAccount
+        ).also { invalidateMeCache(currentToken, it.completedResult?.token) }
+    }
+
+    /**
+     * 绑邮箱发码：带当前账号令牌调 auth/bind/email/request。
+     * 目标邮箱就是当前账号邮箱时网关直接返回 already_bound，此时返回已完成结果；
+     * 正常发码返回 null，之后用验证码走 [previewBindEmail]。
+     */
+    suspend fun requestBindEmailCode(
+        currentToken: String,
+        email: String
+    ): HuliGatewayBindResult? {
+        val body = JsonObject().apply { addProperty("email", email.trim()) }
+        val text = postJson("auth/bind/email/request", body, currentToken)
+        val obj = runCatching {
+            com.google.gson.JsonParser.parseString(text).asJsonObject
+        }.getOrNull() ?: return null
+        val alreadyBound = runCatching { obj.get("already_bound")?.asBoolean }
+            .getOrNull() == true
+        return if (alreadyBound) parseBindResult(text) else null
+    }
+
+    /**
+     * 绑定邮箱第一步（GitHub 账号绑邮箱）：带当前账号令牌 + 邮箱验证码调
+     * auth/bind/email，只建待确认单并返回合并预览，不绑定不合并。
+     */
+    suspend fun previewBindEmail(
+        currentToken: String,
+        email: String,
+        code: String,
+        currentAccount: HuliGatewayAccount? = null
+    ): HuliBindPreview {
+        val body = JsonObject().apply {
+            addProperty("email", email.trim())
+            addProperty("code", code.trim())
+        }
+        return parseBindPreview(
+            HuliBindKind.EMAIL,
+            postJson("auth/bind/email", body, currentToken),
+            currentAccount
+        ).also { invalidateMeCache(currentToken, it.completedResult?.token) }
+    }
+
+    /**
+     * 绑定第二步确认：用户看过预览并选定保留账号后调 auth/bind/confirm。
+     * 有对方既有账号时 [keepAccountId] 必填（邮箱冲突由保留账号决定合并后邮箱）；
+     * 保留对方账号时响应带新 token 须替换保存，无 token 时保留当前令牌。
+     * 成功后清 me 缓存，资料/额度须重新拉取。
+     */
+    suspend fun confirmBind(
+        currentToken: String,
+        preview: HuliBindPreview,
+        keepAccountId: String?
+    ): HuliGatewayBindResult {
+        preview.completedResult?.let { return it }
+        val bindId = preview.bindId?.takeIf { it.isNotBlank() }
+            ?: throw HuliGatewayException("gateway_invalid_response")
+        val body = buildBindConfirmBody(bindId, keepAccountId)
+        return parseBindResult(postJson("auth/bind/confirm", body, currentToken))
+            .also { invalidateMeCache(currentToken, it.token) }
+    }
+
+    /** 取消待确认绑定：未确认不合并，取消后该单不可再确认。 */
+    suspend fun cancelBind(currentToken: String, preview: HuliBindPreview) {
+        val bindId = preview.bindId?.takeIf { it.isNotBlank() } ?: return
+        val body = JsonObject().apply { addProperty("bind_id", bindId) }
+        postJson("auth/bind/cancel", body, currentToken)
+    }
+
+    private fun invalidateMeCache(currentToken: String, newToken: String?) {
+        synchronized(ME_CACHE) {
+            ME_CACHE.remove(currentToken)
+            newToken?.let { ME_CACHE.remove(it) }
+        }
+    }
+
     /** 发送邮箱验证码；网关未配置邮件服务时抛带服务端 message 的 [HuliGatewayException]。 */
     suspend fun requestEmailCode(email: String) {
         val body = JsonObject().apply { addProperty("email", email.trim()) }
@@ -139,11 +327,27 @@ class HuliGatewayClient(
         return parseSession(postJson("auth/email/verify", body))
     }
 
-    /** 查询已登录账号与今日额度；令牌失效时抛异常，UI 据此回落到未登录态。 */
-    suspend fun me(token: String): HuliGatewayMe = parseMe(getJson("auth/me", token))
+    /**
+     * 查询已登录账号与今日额度；令牌失效时抛异常，UI 据此回落到未登录态。
+     * 首页与设置页账号入口、登录弹层都会查 me，60 秒内同令牌复用缓存，
+     * 避免切 tab/开弹层重复请求；手动刷新额度传 [forceRefresh]。
+     */
+    suspend fun me(token: String, forceRefresh: Boolean = false): HuliGatewayMe {
+        if (!forceRefresh) {
+            synchronized(ME_CACHE) {
+                ME_CACHE[token]?.takeIf {
+                    System.currentTimeMillis() - it.first < ME_CACHE_TTL_MS
+                }?.let { return it.second }
+            }
+        }
+        val result = parseMe(getJson("auth/me", token))
+        synchronized(ME_CACHE) { ME_CACHE[token] = System.currentTimeMillis() to result }
+        return result
+    }
 
     /** 注销账号令牌（服务端失效）；本地清 apiKey 由调用方在成功或失败后都执行。 */
     suspend fun logout(token: String) {
+        synchronized(ME_CACHE) { ME_CACHE.remove(token) }
         postJson("auth/logout", JsonObject(), token)
     }
 
@@ -234,6 +438,23 @@ class HuliGatewayClient(
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
+        private const val ME_CACHE_TTL_MS = 60_000L
+        private val ME_CACHE = mutableMapOf<String, Pair<Long, HuliGatewayMe>>()
+
+        /** 提取 URL 主机名并规范化（小写、去尾点、IDN 转 ASCII）；解析不出返回 null。 */
+        fun gatewayHost(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val withScheme = if (trimmed.contains("://")) trimmed else "https://$trimmed"
+            val host = runCatching { URI(withScheme).host }.getOrNull()
+                ?: withScheme.substringAfter("://").substringBefore('/')
+                    .substringAfterLast('@').substringBefore(':')
+                    .takeIf { it.isNotBlank() }
+                ?: return null
+            val ascii = runCatching { java.net.IDN.toASCII(host) }.getOrDefault(host)
+            return ascii.lowercase().trimEnd('.').takeIf { it.isNotBlank() }
+        }
+
         private val SHARED_CLIENT: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .proxyAuthenticator(AppProxy.okHttpAuthenticator)
@@ -273,10 +494,13 @@ class HuliGatewayClient(
             val obj = parseObject(body)
             val token = obj.stringOrEmpty("token")
             if (token.isBlank()) throw HuliGatewayException("gateway_login_no_token")
+            val hint = obj.getAsJsonObject("bind_hint")
             return HuliGatewaySession(
                 token = token,
                 expiresAt = obj.stringOrEmpty("expires_at"),
-                account = parseAccount(obj.getAsJsonObject("account"))
+                account = parseAccount(obj.getAsJsonObject("account")),
+                bindHintEmail = hint?.stringOrEmpty("email").orEmpty(),
+                bindHintMessage = hint?.stringOrEmpty("message").orEmpty()
             )
         }
 
@@ -296,6 +520,125 @@ class HuliGatewayClient(
                 }
             )
         }
+
+        /**
+         * 解析绑定发起响应。网关形态：{bind_id, expires_at, preview:{kind,
+         * initiator:{account,usage_today}, other:{account,usage_today}|null,
+         * target, email_conflict, requires_keep_choice, merged_usage_today,
+         * keep_options:[{account_id,role,resulting_email,new_token_issued}]}}。
+         * 容错旧响应：无 preview 且带 merged/already_bound + account 时识别为
+         * [HuliBindPreview.completedResult]（已绑幂等或旧一步绑定），无需确认。
+         */
+        fun parseBindPreview(
+            kind: HuliBindKind,
+            body: String,
+            currentAccount: HuliGatewayAccount? = null
+        ): HuliBindPreview {
+            val root = parseObject(body)
+            val previewObj = root.getAsJsonObject("preview")
+            if (previewObj == null) {
+                val result = parseBindResult(body)
+                return HuliBindPreview(
+                    kind = kind,
+                    currentAccount = result.account,
+                    alreadyBound = result.alreadyBound,
+                    willMerge = result.merged,
+                    currentEmail = result.account.email,
+                    completedResult = result
+                )
+            }
+            val initiatorObj = previewObj.getAsJsonObject("initiator")
+            val otherObj = previewObj.getAsJsonObject("other")
+            val current = initiatorObj?.getAsJsonObject("account")
+                ?.let { parseAccount(it) }
+                ?: root.getAsJsonObject("account")?.let { parseAccount(it) }
+                ?: currentAccount
+            val other = otherObj?.getAsJsonObject("account")?.let { parseAccount(it) }
+            val targetObj = previewObj.getAsJsonObject("target")
+            val otherEmail = other?.email?.takeIf { it.isNotBlank() }
+                ?: targetObj?.stringOrEmpty("verified_email")?.takeIf { it.isNotBlank() }
+                ?: targetObj?.stringOrEmpty("email").orEmpty()
+            val keepOptions = previewObj.getAsJsonArray("keep_options")
+                ?.mapNotNull { element ->
+                    val obj = runCatching { element.asJsonObject }.getOrNull()
+                        ?: return@mapNotNull null
+                    val accountId = obj.stringOrEmpty("account_id")
+                    if (accountId.isBlank()) return@mapNotNull null
+                    HuliBindKeepOption(
+                        accountId = accountId,
+                        isCurrentAccount = obj.stringOrEmpty("role") == "initiator" ||
+                            accountId == current?.id,
+                        resultingEmail = obj.stringOrEmpty("resulting_email"),
+                        newTokenIssued = obj.boolOrNull("new_token_issued") ?: false
+                    )
+                }.orEmpty()
+            return HuliBindPreview(
+                kind = kind,
+                bindId = root.stringOrEmpty("bind_id").takeIf { it.isNotBlank() },
+                currentAccount = current,
+                otherAccount = other,
+                currentUsage = initiatorObj?.getAsJsonObject("usage_today")
+                    ?.let { parseBindUsage(it) }?.takeIf { !it.isEmpty },
+                otherUsage = otherObj?.getAsJsonObject("usage_today")
+                    ?.let { parseBindUsage(it) }?.takeIf { !it.isEmpty },
+                mergedUsage = previewObj.getAsJsonObject("merged_usage_today")
+                    ?.let { parseBindUsage(it) }?.takeIf { !it.isEmpty },
+                willMerge = other != null,
+                alreadyBound = root.boolOrNull("already_bound") ?: false,
+                emailConflict = previewObj.boolOrNull("email_conflict") ?: false,
+                requiresKeepChoice = previewObj.boolOrNull("requires_keep_choice")
+                    ?: (other != null),
+                keepOptions = keepOptions,
+                currentEmail = current?.email.orEmpty(),
+                otherEmail = otherEmail,
+                expiresAt = root.stringOrEmpty("expires_at")
+            )
+        }
+
+        /**
+         * 解析绑定确认 / 已绑幂等 / 旧一步绑定响应：
+         * {ok, merged, already_bound, account, token?}。token 仅保留对方账号时
+         * 下发，缺失时调用方保留当前令牌，见 [effectiveBindToken]。
+         */
+        fun parseBindResult(body: String): HuliGatewayBindResult {
+            val root = parseObject(body)
+            val accountObj = root.getAsJsonObject("account")
+                ?: throw HuliGatewayException("gateway_invalid_response")
+            return HuliGatewayBindResult(
+                account = parseAccount(accountObj),
+                merged = root.boolOrNull("merged") ?: false,
+                alreadyBound = root.boolOrNull("already_bound") ?: false,
+                token = root.stringOrEmpty("token").takeIf { it.isNotBlank() }
+            )
+        }
+
+        /** 绑定后生效的令牌：服务端下发新令牌才换，否则保留当前令牌不覆盖。 */
+        fun effectiveBindToken(result: HuliGatewayBindResult, currentToken: String): String =
+            result.token?.takeIf { it.isNotBlank() } ?: currentToken
+
+        /** 组装 auth/bind/confirm 请求体：bind_id + 用户选定的保留账号。 */
+        fun buildBindConfirmBody(bindId: String, keepAccountId: String?): JsonObject =
+            JsonObject().apply {
+                addProperty("bind_id", bindId)
+                keepAccountId?.takeIf { it.isNotBlank() }
+                    ?.let { addProperty("keep_account_id", it) }
+            }
+
+        private fun parseBindUsage(obj: JsonObject): HuliBindUsage = HuliBindUsage(
+            // 网关 usage_today 为 {count, tokens}，均为今日用量。
+            todayRequests = obj.longOrNull(
+                "count", "used_today", "today_requests", "requests_today"
+            ),
+            todayTokens = obj.longOrNull(
+                "tokens", "tokens_today", "today_tokens", "used_tokens_today"
+            ),
+            totalRequests = obj.longOrNull(
+                "total_requests", "requests_total", "request_count"
+            ),
+            totalTokens = obj.longOrNull(
+                "total_tokens", "tokens_total", "token_count"
+            )
+        )
 
         /** 解析 OpenAI 风格模型列表，取 data 数组中每项 id，去空白去重保序。 */
         fun parseModelIds(body: String): List<String> {
@@ -381,12 +724,25 @@ class HuliGatewayClient(
 
         private fun parseAccount(obj: JsonObject?): HuliGatewayAccount {
             if (obj == null) return HuliGatewayAccount("", "", "", "", "")
+            val provider = obj.stringOrEmpty("provider")
+            val boundElement = obj.get("github_bound")
+            val githubBound = when {
+                boundElement != null && !boundElement.isJsonNull ->
+                    runCatching { boundElement.asBoolean }.getOrDefault(false)
+                obj.get("github_id")?.let { !it.isJsonNull } == true -> true
+                else -> provider.equals("github", ignoreCase = true)
+            }
+            val email = obj.stringOrEmpty("email")
+            val emailBound = obj.boolOrNull("email_bound")
+                ?: (provider.equals("email", ignoreCase = true) || email.isNotBlank())
             return HuliGatewayAccount(
                 id = obj.stringOrEmpty("id"),
                 displayName = obj.stringOrEmpty("display_name"),
-                email = obj.stringOrEmpty("email"),
+                email = email,
                 avatarUrl = obj.stringOrEmpty("avatar_url"),
-                provider = obj.stringOrEmpty("provider")
+                provider = provider,
+                githubBound = githubBound,
+                emailBound = emailBound
             )
         }
 
@@ -401,6 +757,22 @@ class HuliGatewayClient(
             if (element.isJsonNull) return 0
             return runCatching { element.asInt }.getOrDefault(0)
         }
+
+        private fun JsonObject.boolOrNull(key: String): Boolean? {
+            val element = get(key) ?: return null
+            if (element.isJsonNull) return null
+            return runCatching { element.asBoolean }.getOrNull()
+        }
+
+        private fun JsonObject.longOrNull(vararg keys: String): Long? =
+            keys.firstNotNullOfOrNull { key ->
+                val element = get(key)
+                if (element == null || element.isJsonNull) {
+                    null
+                } else {
+                    runCatching { element.asLong }.getOrNull()
+                }
+            }
     }
 }
 
@@ -413,14 +785,15 @@ fun findHuliGatewayProvider(
     gatewayUrl: String,
     legacyPublicBaseUrl: String
 ): AIProviderConfig? {
-    providers.firstOrNull { it.id == HULI_GATEWAY_PROVIDER_ID }?.let { return it }
+    providers.firstOrNull {
+        it.id.trim().equals(HULI_GATEWAY_PROVIDER_ID, ignoreCase = true)
+    }?.let { return it }
     val targets = listOf(gatewayUrl, legacyPublicBaseUrl)
-        .map { HuliGatewayClient.normalizeGatewayUrl(it) }
-        .filter { it.isNotEmpty() }
+        .mapNotNull { HuliGatewayClient.gatewayHost(it) }
         .toSet()
     if (targets.isEmpty()) return null
     return providers.firstOrNull {
-        HuliGatewayClient.normalizeGatewayUrl(it.baseUrl) in targets
+        HuliGatewayClient.gatewayHost(it.baseUrl) in targets
     }
 }
 
@@ -455,6 +828,8 @@ fun buildHuliGatewayProvider(
         vendorProfileId = null,
         apiKey = token,
         multiKeyEnabled = false,
+        // 账号令牌只放 apiKey：多 Key 列表清空，退出/备份不残留旧令牌副本。
+        apiKeys = emptyList(),
         baseUrl = HuliGatewayClient.normalizeGatewayUrl(gatewayUrl),
         models = models,
         defaultModel = firstModel ?: base.defaultModel,

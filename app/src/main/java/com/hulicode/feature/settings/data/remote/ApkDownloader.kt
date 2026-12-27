@@ -5,6 +5,7 @@ import com.hulicode.R
 import com.hulicode.core.net.AppProxy
 import com.hulicode.core.net.FREE_GITHUB_MIRRORS
 import com.hulicode.core.net.GitHubMirrorLookup
+import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.net.applyGitHubMirror
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -53,6 +54,9 @@ class ApkDownloader @Inject constructor(
             .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .proxyAuthenticator(AppProxy.okHttpAuthenticator)
+            .addSensitiveRedirectProtection()
+            // 更新包只走 https：禁止 https 降级 http 的重定向，防镜像/中间人换包。
+            .followSslRedirects(false)
             .build()
     }
 
@@ -69,22 +73,33 @@ class ApkDownloader @Inject constructor(
         expectedSha256: String?,
         onProgress: (downloaded: Long, total: Long) -> Unit
     ): ApkDownloadResult = withContext(Dispatchers.IO) {
+        // 文件名只取末段并限定字符：tag 来自远端 JSON，含 ../ 时不能写出 update 目录。
+        val safeName = sanitizeApkFileName(fileName)
+            ?: return@withContext ApkDownloadResult.Failure(
+                context.getString(R.string.about_update_download_failed)
+            )
+        if (!url.startsWith("https://", ignoreCase = true)) {
+            return@withContext ApkDownloadResult.Failure(
+                context.getString(R.string.about_update_download_failed)
+            )
+        }
         val dir = File(context.cacheDir, UPDATE_DIR).apply { mkdirs() }
         // 清掉历史版本的包，别在 cacheDir 里堆积（每个约 15MB）
-        dir.listFiles()?.forEach { if (it.name != fileName) it.delete() }
-        val dest = File(dir, fileName)
+        dir.listFiles()?.forEach { if (it.name != safeName) it.delete() }
+        val dest = File(dir, safeName)
 
-        // 配置镜像优先，其余免费镜像轮换，最后直连兜底；404 多半是单个镜像没同步到新资产。
-        val mirrors = buildList {
-            add(mirrorLookup.mirror.first())
-            addAll(FREE_GITHUB_MIRRORS)
-        }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val candidates = buildList {
-            mirrors.forEach { mirror ->
-                applyGitHubMirror(url, mirror).takeIf { it != url && it !in this }?.let(::add)
-            }
-            add(url)
+        // 有 sha256 摘要时才允许走镜像（镜像换包会被摘要拦下，失败回退直连）；
+        // 无摘要时镜像返回旧版/异版签名包只能靠版本自检兜底，风险不值得，
+        // 故只直连 GitHub。配置镜像优先，其余免费镜像轮换，最后直连兜底。
+        val mirrors = if (expectedSha256.isNullOrBlank()) {
+            emptyList()
+        } else {
+            buildList {
+                add(mirrorLookup.mirror.first())
+                addAll(FREE_GITHUB_MIRRORS)
+            }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         }
+        val candidates = apkDownloadCandidates(url, mirrors)
 
         val errors = mutableListOf<String>()
         for (candidate in candidates) {
@@ -125,6 +140,15 @@ class ApkDownloader @Inject constructor(
                 try {
                     if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
                     val body = response.body ?: throw IOException(context.getString(R.string.update_error_empty_body))
+                    // 流式上限：已知大小时以它为界，未知（Atom 回退）时用绝对上限，
+                    // 边下边判，超限立即断开，防异常镜像用无限流填满磁盘。
+                    val cap = apkDownloadCapBytes(expectedSize)
+                    if (body.contentLength() > cap) {
+                        throw IOException(context.getString(R.string.update_error_size_mismatch, body.contentLength(), cap))
+                    }
+                    if (expectedSize > 0 && dest.parentFile?.usableSpace?.let { it in 1 until cap } == true) {
+                        throw IOException(context.getString(R.string.about_update_download_failed))
+                    }
                     // 镜像可能不给 Content-Length，退回 API 报的大小用于进度显示
                     val total = body.contentLength().takeIf { it > 0 } ?: expectedSize
                     val digest = MessageDigest.getInstance("SHA-256")
@@ -136,9 +160,14 @@ class ApkDownloader @Inject constructor(
                             while (true) {
                                 val n = input.read(buffer)
                                 if (n < 0) break
+                                read += n
+                                if (read > cap) {
+                                    throw IOException(
+                                        context.getString(R.string.update_error_size_mismatch, read, cap)
+                                    )
+                                }
                                 output.write(buffer, 0, n)
                                 digest.update(buffer, 0, n)
-                                read += n
                                 // 节流：大文件逐块回调会把进度状态刷成重组风暴
                                 val now = System.currentTimeMillis()
                                 if (now - lastNotify >= PROGRESS_INTERVAL_MS) {
@@ -172,4 +201,27 @@ class ApkDownloader @Inject constructor(
         const val READ_TIMEOUT_SECONDS = 30L
         const val PROGRESS_INTERVAL_MS = 100L
     }
+}
+
+// 更新包绝对上限：当前包约 20MB，256MB 足够多年增长，又能挡住无限流填盘。
+internal const val MAX_APK_BYTES: Long = 256L * 1024 * 1024
+
+// 本次下载的流式上限：API 报了大小就以它为界（多一字节即异常），没报用绝对上限。
+internal fun apkDownloadCapBytes(expectedSize: Long): Long =
+    if (expectedSize > 0) minOf(expectedSize, MAX_APK_BYTES) else MAX_APK_BYTES
+
+// 候选地址：镜像改写在前、直连兜底；调用方在无摘要时传空镜像表即只直连。
+internal fun apkDownloadCandidates(url: String, mirrors: List<String>): List<String> = buildList {
+    mirrors.forEach { mirror ->
+        applyGitHubMirror(url, mirror).takeIf { it != url && it !in this }?.let(::add)
+    }
+    add(url)
+}
+
+// 文件名清洗：只留末段、限定安全字符且必须以 .apk 结尾，非法返回 null。
+internal fun sanitizeApkFileName(fileName: String): String? {
+    val base = fileName.substringAfterLast('/').substringAfterLast('\\').trim()
+    if (!base.endsWith(".apk", ignoreCase = true)) return null
+    if (base.length > 128) return null
+    return base.takeIf { name -> name.all { it.isLetterOrDigit() || it in "._-+" } && !name.startsWith(".") }
 }

@@ -21,4 +21,6 @@ interface ContainerSettings {
     suspend fun removeDownloadedImage(entryId: String)
     suspend fun upsertCustomProfile(profile: ContainerProfile)
     suspend fun deleteCustomProfile(id: String)
+    /** 把存量明文 env 值加密回写（幂等，启动迁移用）。 */
+    suspend fun migratePlaintextEnv()
 }

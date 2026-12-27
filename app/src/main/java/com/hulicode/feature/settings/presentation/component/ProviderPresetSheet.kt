@@ -53,6 +53,20 @@ import compose.icons.FeatherIcons
 import compose.icons.feathericons.ExternalLink
 
 internal const val HULI_PUBLIC_PRESET_ID = "hulicode"
+
+// 预设搜索匹配：名称/地址/类型/标签/徽标任一包含查询词（公益站与自定义入口同样受筛）。
+internal fun presetMatchesQuery(preset: ProviderPreset, query: String): Boolean {
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) return true
+    val fields = listOf(preset.name, preset.baseUrl, preset.type, preset.badge.orEmpty()) +
+        preset.tags + preset.models
+    return fields.any { it.lowercase().contains(q) }
+}
+
+internal fun textMatchesQuery(text: String, query: String): Boolean {
+    val q = query.trim().lowercase()
+    return q.isEmpty() || text.lowercase().contains(q)
+}
 internal const val HULI_PUBLIC_BASE_URL = "https://aiapi.huliaiya.icu"
 private const val HULI_PUBLIC_GET_KEY_URL = "https://qun.qq.com/universal-share/share?ac=1&authKey=Cpit7GJpN3qTc%2BtlfCdo2JkKJ5BJLeAjfzJCNLvL4s7DyuDNnohnh%2B853S6m9dlb&busi_data=eyJncm91cENvZGUiOiI5OTI5MTMzODIiLCJ0b2tlbiI6IlNKckV5a2JGZGdoTnpBZS81OTF1ZFR6eW11eDlVMEc2K1JSajZZOEV3bWEwR25RZ1l3MUJsY0E0VExaNCtUTlMiLCJ1aW4iOiIzODEyODA4NTI1In0%3D&data=3WVXpCJXb897kXAQbGDWxXOgx_RE68FxPpnq6W1PKDpv7PiJNUZoYXPTPVlx5j_wk3HaiqfZFO3j8wjFBcdrzg&svctype=4&tempid=h5_group_info"
 
@@ -129,8 +143,8 @@ internal fun ProviderPresetSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Huli 公益站（排在自定义供应商之前，列表最上方）
-                huliPublicPreset?.let { preset ->
+                // Huli 公益站（排在自定义供应商之前，列表最上方；搜索时同样受筛）
+                huliPublicPreset?.takeIf { presetMatchesQuery(it, query) }?.let { preset ->
                     PresetEntryCard(onClick = { onSelectOfficial(preset) }) {
                         Column {
                             Row(
@@ -246,7 +260,8 @@ internal fun ProviderPresetSheet(
                     }
                 }
 
-                // 自定义供应商
+                // 自定义供应商（搜索时按名称受筛）
+                if (textMatchesQuery(stringResource(R.string.provider_custom), query)) {
                 PresetEntryCard(onClick = onSelectCustom) {
                     Row(
                         modifier = Modifier.padding(horizontal = Spacing.md, vertical = 10.dp),
@@ -272,6 +287,7 @@ internal fun ProviderPresetSheet(
                             )
                         }
                     }
+                }
                 }
 
                 val groups = listOf(

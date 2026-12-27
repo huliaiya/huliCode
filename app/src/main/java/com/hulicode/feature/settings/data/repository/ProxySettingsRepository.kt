@@ -5,6 +5,7 @@ import androidx.core.content.edit
 import com.hulicode.core.net.DEFAULT_NO_PROXY
 import com.hulicode.core.net.ProxyConfig
 import com.hulicode.core.net.ProxyType
+import com.hulicode.core.security.KeystoreCipher
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,7 +16,8 @@ import javax.inject.Singleton
 /**
  * 全局代理设置。用 SharedPreferences 存储（而非 DataStore）：
  * 需要支持 Application.attachBaseContext 阶段的同步读取（见 [AppProxy]），
- * 那里没有任何注入、也等不了异步首帧。
+ * 那里没有任何注入、也等不了异步首帧。代理密码经 Keystore 加密落盘，
+ * 旧明文读时兼容、由 SecretEncryptionMigrator 启动回写加密。
  */
 @Singleton
 class ProxySettingsRepository @Inject constructor(
@@ -25,6 +27,14 @@ class ProxySettingsRepository @Inject constructor(
 
     private val _config = MutableStateFlow(readConfig(prefs))
     val config: StateFlow<ProxyConfig> = _config.asStateFlow()
+
+    /** 把存量明文代理密码加密回写（幂等，启动迁移用）。 */
+    fun migratePlaintextPassword() {
+        val stored = prefs.getString(KEY_PASSWORD, "") ?: ""
+        if (stored.isNotBlank() && !KeystoreCipher.isEncryptedString(stored)) {
+            prefs.edit { putString(KEY_PASSWORD, KeystoreCipher.encryptStringStrict(stored)) }
+        }
+    }
 
     fun setEnabled(enabled: Boolean) = update { it.copy(enabled = enabled) }
     fun setType(type: ProxyType) = update { it.copy(type = type) }
@@ -42,7 +52,7 @@ class ProxySettingsRepository @Inject constructor(
             putString(KEY_HOST, next.host)
             putInt(KEY_PORT, next.port)
             putString(KEY_USERNAME, next.username)
-            putString(KEY_PASSWORD, next.password)
+            putString(KEY_PASSWORD, KeystoreCipher.encryptStringStrict(next.password))
             putString(KEY_NO_PROXY, next.noProxy)
         }
         _config.value = next
@@ -72,7 +82,7 @@ class ProxySettingsRepository @Inject constructor(
             host = prefs.getString(KEY_HOST, "") ?: "",
             port = prefs.getInt(KEY_PORT, 0),
             username = prefs.getString(KEY_USERNAME, "") ?: "",
-            password = prefs.getString(KEY_PASSWORD, "") ?: "",
+            password = KeystoreCipher.decryptString(prefs.getString(KEY_PASSWORD, "") ?: ""),
             // 旧版本默认值（无内网网段）迁移为新默认列表，让输入框直接显示完整绕过地址。
             noProxy = (prefs.getString(KEY_NO_PROXY, null) ?: "")
                 .takeUnless { it.isBlank() || it == LEGACY_DEFAULT_NO_PROXY }

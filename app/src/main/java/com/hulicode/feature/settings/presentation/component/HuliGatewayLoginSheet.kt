@@ -1,10 +1,16 @@
 package com.hulicode.feature.settings.presentation.component
 
+import android.Manifest
 import android.content.ClipData
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import android.util.Patterns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +32,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -49,22 +56,35 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
+import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.settings.domain.service.HuliBindKind
+import com.hulicode.feature.settings.domain.service.HuliBindPreview
+import com.hulicode.feature.settings.domain.service.HuliBindUsage
+import com.hulicode.feature.settings.domain.service.HuliGatewayAccount
+import com.hulicode.feature.settings.domain.service.HuliGatewayBindResult
 import com.hulicode.feature.settings.domain.service.HuliGatewayClient
+import com.hulicode.feature.settings.domain.service.HuliGatewayException
 import com.hulicode.feature.settings.domain.service.HuliGatewayMe
 import com.hulicode.feature.settings.domain.service.HuliGatewaySession
 import com.hulicode.feature.settings.domain.service.HuliGitHubDeviceCode
 import com.hulicode.feature.settings.domain.service.HuliGitHubPollResult
+import com.hulicode.feature.settings.data.notification.QuotaResetNotifier
 import com.hulicode.feature.settings.data.repository.HuliAccountProfile
 import com.hulicode.feature.settings.data.repository.HuliAccountProfileStore
 import com.hulicode.feature.settings.domain.service.buildHuliGatewayProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -74,6 +94,9 @@ import kotlinx.coroutines.launch
  * - 打开时若已有公益站供应商带令牌，先调 auth/me 显示已登录态与今日额度；令牌失效回落未登录态。
  * - [onLoginSuccess] 交回组装好的供应商配置：添加流程直接 saveProvider 落库，
  *   编辑页则回填表单字段、随编辑页自动保存。
+ * - 双向绑定两步确认：已登录账号可绑 GitHub、GitHub 账号可绑邮箱；先预览
+ *   两账号用量（邮箱冲突时用户选保留哪个邮箱），确认后才合并。普通 GitHub /
+ *   邮箱登录不自动合并。绑定响应无新令牌时保留当前令牌，并刷新资料与额度。
  * - 退出登录调网关 logout 后经 [onLoggedOut] 交回清掉 apiKey 的配置（保留配置与模型，
  *   不删除供应商）；服务端注销失败也清本地令牌，避免本机留着已想退出的凭据。
  */
@@ -91,6 +114,25 @@ internal fun HuliGatewayLoginSheet(
     val scope = rememberCoroutineScope()
     val client = remember { HuliGatewayClient() }
     val profileStore = remember(context) { HuliAccountProfileStore(context) }
+    // 额度重置通知开关（默认关）：状态存本机，开启时按当前 reset_at 排程。
+    var quotaResetNotifyEnabled by remember {
+        mutableStateOf(QuotaResetNotifier.isEnabled(context))
+    }
+    var notificationsGranted by remember {
+        mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
+    }
+    LifecycleResumeEffect(Unit) {
+        notificationsGranted =
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        quotaResetNotifyEnabled = QuotaResetNotifier.isEnabled(context)
+        onPauseOrDispose { }
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        notificationsGranted =
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
     var avatarVersion by remember { mutableStateOf(0) }
     val publicName = stringResource(R.string.provider_huli_public_name)
     val latestExisting by rememberUpdatedState(existingProvider)
@@ -104,9 +146,25 @@ internal fun HuliGatewayLoginSheet(
     var errorText by remember { mutableStateOf<String?>(null) }
     var device by remember { mutableStateOf<HuliGitHubDeviceCode?>(null) }
     var pollJob by remember { mutableStateOf<Job?>(null) }
+    // 轮询代次：取消后立刻重开时，旧任务的 finally/回调不得清掉新任务状态。
+    var pollGeneration by remember { mutableStateOf(0) }
+    // 刚登录成功落库的配置：退出时以它为准清令牌，不依赖父级 providers
+    // 是否已刷新（刚登录立刻退出时 latestExisting 可能还是旧值/null）。
+    var lastLoginConfig by remember { mutableStateOf<AIProviderConfig?>(null) }
+    var bindingGitHub by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var codeSent by remember { mutableStateOf(false) }
+    // 双向绑定两步确认：待确认单预览 + 用户选定的保留账号（keep_account_id）。
+    // 对方凭据只在发起请求时用一次，预览后靠 bind_id 确认，不在本机留存。
+    var bindPreview by remember { mutableStateOf<HuliBindPreview?>(null) }
+    var keepAccountId by remember { mutableStateOf<String?>(null) }
+    // 普通 GitHub 登录 bind_hint：已验证邮箱已有邮箱账号、未自动合并时的提示邮箱。
+    var bindHintEmail by remember { mutableStateOf("") }
+    var showBindEmailForm by remember { mutableStateOf(false) }
+    var bindEmail by remember { mutableStateOf("") }
+    var bindEmailCode by remember { mutableStateOf("") }
+    var bindEmailCodeSent by remember { mutableStateOf(false) }
 
     fun showError(message: String?) {
         errorText = context.getString(
@@ -115,9 +173,33 @@ internal fun HuliGatewayLoginSheet(
         )
     }
 
+    fun clearBindPending() {
+        bindPreview = null
+        keepAccountId = null
+    }
+
+    // 绑定错误映射：邮箱不一致 / 已绑其他账号给双语提示，其余透传服务端 message。
+    fun showBindError(error: Exception) {
+        val gatewayError = error as? HuliGatewayException
+        errorText = when (gatewayError?.code) {
+            "verified_email_mismatch", "verified_email_required" ->
+                context.getString(R.string.huli_gateway_bind_mismatch)
+            "github_already_bound", "email_already_bound", "account_conflict" ->
+                context.getString(R.string.huli_gateway_bind_already_bound_other)
+            "bind_expired", "bind_cancelled", "bind_not_found", "bind_conflict",
+            "bind_already_confirmed", "keep_account_required", "invalid_keep_account" ->
+                context.getString(R.string.huli_gateway_bind_expired_or_changed)
+            else -> null
+        }
+        if (errorText == null) showError(error.message)
+    }
+
     // 登录成功收尾：拉模型组装供应商并交回调用方，再查一次 me 展示账号与额度。
+    // 普通登录不自动合并账号，合并只走下面的双向绑定两步确认。
     suspend fun finishLogin(session: HuliGatewaySession) {
         val modelsResult = runCatching { client.fetchModelIds(session.token) }
+        // 取消后不得再落库令牌（runCatching 会吞掉取消异常）。
+        currentCoroutineContext().ensureActive()
         val models = modelsResult.getOrElse { latestExisting?.models.orEmpty() }
         val config = buildHuliGatewayProvider(
             existing = latestExisting,
@@ -126,15 +208,21 @@ internal fun HuliGatewayLoginSheet(
             token = session.token,
             modelIds = models
         )
-        latestOnLoginSuccess(config)
+        lastLoginConfig = config
         currentToken = session.token
         device = null
         codeSent = false
         code = ""
-        me = runCatching { client.me(session.token) }
+        bindHintEmail = session.bindHintEmail
+        clearBindPending()
+        // 登录后强制刷新资料与额度，不吃旧缓存；先落资料再回调，
+        // 设置页账号入口在 onLoginSuccess 里重读缓存即可显示最新状态。
+        me = runCatching { client.me(session.token, forceRefresh = true) }
             .getOrElse { HuliGatewayMe(session.account, null) }
         profileStore.save(me!!.account, me!!.quota)
+        QuotaResetNotifier.onQuotaRefreshed(context, me!!.quota?.resetAt)
         avatarVersion++
+        latestOnLoginSuccess(config)
         modelsResult.exceptionOrNull()?.let { showError(it.message) }
         Toast.makeText(
             context,
@@ -147,14 +235,167 @@ internal fun HuliGatewayLoginSheet(
         ).show()
     }
 
-    fun startGitHubLogin() {
+    /**
+     * 绑定确认成功收尾：响应无新 token 时保留当前令牌不覆盖；
+     * 强制刷新资料与额度（合并后用量已相加），先落资料再回调，
+     * 令牌不变时设置页入口也能靠回调重读缓存刷新绑定状态与额度。
+     */
+    suspend fun finishBind(
+        kind: HuliBindKind,
+        result: HuliGatewayBindResult,
+        fallbackToken: String
+    ) {
+        val effectiveToken = HuliGatewayClient.effectiveBindToken(result, fallbackToken)
+        // 保留对方账号时账号 id 变化：本机头像按账号隔离，合并前先把当前账号的
+        // 本地头像迁到保留账号（保留账号已有本地头像时不覆盖）。
+        val previousAccount = me?.account
+        if (previousAccount != null && previousAccount.id.isNotBlank() &&
+            previousAccount.id != result.account.id
+        ) {
+            runCatching {
+                val from = profileStore.localAvatarFile(
+                    HuliAccountProfile(
+                        accountId = previousAccount.id,
+                        email = previousAccount.email
+                    )
+                )
+                val to = profileStore.localAvatarFile(
+                    HuliAccountProfile(
+                        accountId = result.account.id,
+                        email = result.account.email
+                    )
+                )
+                if (from.isFile && from.length() > 0 && !to.exists()) {
+                    to.parentFile?.mkdirs()
+                    from.copyTo(to)
+                }
+            }
+        }
+        val refreshed = runCatching { client.me(effectiveToken, forceRefresh = true) }
+        currentCoroutineContext().ensureActive()
+        me = refreshed.getOrElse { HuliGatewayMe(result.account, me?.quota) }
+        profileStore.save(me!!.account, me!!.quota)
+        QuotaResetNotifier.onQuotaRefreshed(context, me!!.quota?.resetAt)
+        val config = buildHuliGatewayProvider(
+            existing = lastLoginConfig ?: latestExisting,
+            publicName = publicName,
+            gatewayUrl = client.gatewayUrl,
+            token = effectiveToken,
+            modelIds = (lastLoginConfig ?: latestExisting)?.models.orEmpty()
+        )
+        lastLoginConfig = config
+        currentToken = effectiveToken
+        device = null
+        bindHintEmail = ""
+        showBindEmailForm = false
+        bindEmailCode = ""
+        bindEmailCodeSent = false
+        clearBindPending()
+        avatarVersion++
+        latestOnLoginSuccess(config)
+        Toast.makeText(
+            context,
+            context.getString(
+                if (kind == HuliBindKind.GITHUB) {
+                    R.string.huli_gateway_bind_success
+                } else {
+                    R.string.huli_gateway_bind_email_success
+                }
+            ),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    /** 预览到手：已完成（旧式幂等响应）直接收尾，否则展示预览等用户确认。 */
+    suspend fun handleBindPreview(
+        preview: HuliBindPreview,
+        fallbackToken: String
+    ) {
+        val completed = preview.completedResult
+        if (completed != null) {
+            finishBind(preview.kind, completed, fallbackToken)
+            return
+        }
+        bindPreview = preview
+        // 默认保留当前账号（当前登录不变），用户可在预览里改选保留对方账号。
+        keepAccountId = preview.keepOptions.firstOrNull { it.isCurrentAccount }?.accountId
+            ?: preview.currentAccount?.id
+        device = null
+    }
+
+    /** 第二步确认：带 bind_id + 用户选定的保留账号调 auth/bind/confirm。 */
+    fun confirmBind() {
+        val preview = bindPreview ?: return
+        val token = currentToken?.takeIf { it.isNotBlank() } ?: run {
+            errorText = context.getString(R.string.huli_gateway_bind_requires_login)
+            return
+        }
         if (busy) return
         busy = true
         errorText = null
+        val keepId = keepAccountId
+        scope.launch {
+            try {
+                val result = client.confirmBind(token, preview, keepId)
+                currentCoroutineContext().ensureActive()
+                finishBind(preview.kind, result, token)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 待确认单已过期/取消/完成时预览作废，需重新发起（验证码已消费，一并清掉）；
+                // 其它失败保留预览，用户可改选或重试。当前账号保持不变。
+                val code = (e as? HuliGatewayException)?.code
+                if (code in setOf(
+                        "bind_expired", "bind_cancelled", "bind_not_found",
+                        "bind_already_confirmed", "bind_conflict"
+                    )
+                ) {
+                    clearBindPending()
+                    bindEmailCode = ""
+                    bindEmailCodeSent = false
+                }
+                showBindError(e)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** 取消绑定：调 auth/bind/cancel 作废待确认单，两账号保持独立。 */
+    fun cancelBindPreview() {
+        val preview = bindPreview
+        val token = currentToken?.takeIf { it.isNotBlank() }
+        clearBindPending()
+        // 绑邮箱验证码在预览时已消费，取消后重新绑定需重新发码。
+        bindEmailCode = ""
+        bindEmailCodeSent = false
+        errorText = null
+        if (preview != null && token != null) {
+            scope.launch { runCatching { client.cancelBind(token, preview) } }
+        }
+    }
+
+    fun startGitHubLogin(bindToCurrent: Boolean = false) {
+        if (busy) return
+        // 绑定必须有当前账号令牌：预览/确认都带它作 Bearer，缺失时不发起设备码。
+        val bindToken = if (bindToCurrent) {
+            currentToken?.takeIf { it.isNotBlank() } ?: run {
+                errorText = context.getString(R.string.huli_gateway_bind_requires_login)
+                return
+            }
+        } else {
+            null
+        }
+        val bindAccount = me?.account
+        busy = true
+        bindingGitHub = bindToCurrent
+        errorText = null
         pollJob?.cancel()
+        val generation = ++pollGeneration
         pollJob = scope.launch {
             try {
                 val deviceCode = client.requestGitHubDeviceCode()
+                if (generation != pollGeneration) return@launch
                 device = deviceCode
                 runCatching { uriHandler.openUri(deviceCode.verificationUri) }
                 var intervalSeconds = deviceCode.intervalSeconds.coerceAtLeast(1)
@@ -162,15 +403,47 @@ internal fun HuliGatewayLoginSheet(
                 while (System.currentTimeMillis() < deadline) {
                     delay(intervalSeconds * 1000L)
                     // 用户去浏览器授权时可能切后台或瞬时断网：异常视为瞬时不可用，继续轮询到过期。
-                    val result = runCatching {
+                    val result = try {
                         client.pollGitHubDeviceToken(deviceCode.deviceCode)
-                    }.getOrNull()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (generation != pollGeneration) return@launch
                     when (result) {
                         null, HuliGitHubPollResult.Pending -> Unit
                         HuliGitHubPollResult.SlowDown -> intervalSeconds += 5
                         is HuliGitHubPollResult.Success -> {
-                            val session = client.githubLogin(result.accessToken)
-                            finishLogin(session)
+                            if (bindToCurrent && bindToken != null) {
+                                // 绑定第一步：只预览不落绑，不再复用普通 GitHub 登录
+                                // 按邮箱合并；邮箱冲突在预览里由用户选。
+                                val preview = try {
+                                    client.previewBindGithub(
+                                        currentToken = bindToken,
+                                        githubToken = result.accessToken,
+                                        currentAccount = bindAccount
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    if (generation == pollGeneration) {
+                                        device = null
+                                        clearBindPending()
+                                        showBindError(e)
+                                    }
+                                    return@launch
+                                }
+                                currentCoroutineContext().ensureActive()
+                                if (generation != pollGeneration) return@launch
+                                handleBindPreview(preview, bindToken)
+                            } else {
+                                // 普通 GitHub 登录不自动合并，只登录 GitHub 对应账号。
+                                val session = client.githubLogin(result.accessToken)
+                                currentCoroutineContext().ensureActive()
+                                if (generation != pollGeneration) return@launch
+                                finishLogin(session)
+                            }
                             return@launch
                         }
                         HuliGitHubPollResult.Expired -> {
@@ -195,19 +468,26 @@ internal fun HuliGatewayLoginSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                device = null
-                showError(e.message)
+                if (generation == pollGeneration) {
+                    device = null
+                    showError(e.message)
+                }
             } finally {
-                busy = false
+                if (generation == pollGeneration) {
+                    busy = false
+                    bindingGitHub = false
+                }
             }
         }
     }
 
     fun cancelGitHubLogin() {
+        pollGeneration++
         pollJob?.cancel()
         pollJob = null
         device = null
         busy = false
+        bindingGitHub = false
     }
 
     fun sendEmailCode() {
@@ -261,6 +541,86 @@ internal fun HuliGatewayLoginSheet(
         }
     }
 
+    /** 绑邮箱发送验证码：走 auth/bind/email/request（带当前令牌，先做冲突预检）。 */
+    fun sendBindEmailCode() {
+        if (busy) return
+        val token = currentToken?.takeIf { it.isNotBlank() } ?: run {
+            errorText = context.getString(R.string.huli_gateway_bind_requires_login)
+            return
+        }
+        val target = bindEmail.trim()
+        if (!Patterns.EMAIL_ADDRESS.matcher(target).matches()) {
+            errorText = context.getString(R.string.huli_gateway_email_invalid)
+            return
+        }
+        busy = true
+        errorText = null
+        scope.launch {
+            try {
+                val alreadyBound = client.requestBindEmailCode(token, target)
+                currentCoroutineContext().ensureActive()
+                if (alreadyBound != null) {
+                    // 目标邮箱就是当前账号邮箱：已绑定，直接刷新资料额度收尾。
+                    finishBind(HuliBindKind.EMAIL, alreadyBound, token)
+                } else {
+                    bindEmailCodeSent = true
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.huli_gateway_code_sent, target),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showBindError(e)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** 绑邮箱第一步：邮箱 + 验证码预览合并用量，确认后才落绑。 */
+    fun previewBindEmail() {
+        if (busy) return
+        val token = currentToken?.takeIf { it.isNotBlank() } ?: run {
+            errorText = context.getString(R.string.huli_gateway_bind_requires_login)
+            return
+        }
+        val target = bindEmail.trim()
+        if (!Patterns.EMAIL_ADDRESS.matcher(target).matches()) {
+            errorText = context.getString(R.string.huli_gateway_email_invalid)
+            return
+        }
+        if (bindEmailCode.isBlank()) {
+            errorText = context.getString(R.string.huli_gateway_code_required)
+            return
+        }
+        busy = true
+        errorText = null
+        val targetCode = bindEmailCode.trim()
+        val currentAccount = me?.account
+        scope.launch {
+            try {
+                val preview = client.previewBindEmail(
+                    currentToken = token,
+                    email = target,
+                    code = targetCode,
+                    currentAccount = currentAccount
+                )
+                currentCoroutineContext().ensureActive()
+                handleBindPreview(preview, token)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                clearBindPending()
+                showBindError(e)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     fun refreshQuota() {
         val token = currentToken ?: return
         if (busy) return
@@ -268,8 +628,9 @@ internal fun HuliGatewayLoginSheet(
         errorText = null
         scope.launch {
             try {
-                me = client.me(token)
+                me = client.me(token, forceRefresh = true)
                 profileStore.save(me!!.account, me!!.quota)
+        QuotaResetNotifier.onQuotaRefreshed(context, me!!.quota?.resetAt)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -291,14 +652,26 @@ internal fun HuliGatewayLoginSheet(
                     // 服务端注销失败也继续清本地令牌：用户已明确要退出。
                     runCatching { client.logout(token) }
                 }
-                val cleared = latestExisting?.copy(apiKey = "", multiKeyEnabled = false)
+                // apiKeys 一并清空：多 Key 列表里可能残留令牌副本。
+                val cleared = (lastLoginConfig ?: latestExisting)?.copy(
+                    apiKey = "",
+                    multiKeyEnabled = false,
+                    apiKeys = emptyList()
+                )
+                lastLoginConfig = null
                 profileStore.clear()
+                QuotaResetNotifier.onLoggedOut(context)
                 latestOnLoggedOut(cleared)
                 me = null
                 currentToken = null
                 device = null
                 codeSent = false
                 code = ""
+                clearBindPending()
+                bindHintEmail = ""
+                showBindEmailForm = false
+                bindEmailCode = ""
+                bindEmailCodeSent = false
                 Toast.makeText(
                     context,
                     R.string.huli_gateway_logged_out,
@@ -326,13 +699,17 @@ internal fun HuliGatewayLoginSheet(
                 me = it
                 currentToken = token
                 profileStore.save(it.account, it.quota)
+                QuotaResetNotifier.onQuotaRefreshed(context, it.quota?.resetAt)
             }
             .onFailure { showError(it.message) }
         checking = false
     }
 
     DisposableEffect(Unit) {
-        onDispose { pollJob?.cancel() }
+        onDispose {
+            pollGeneration++
+            pollJob?.cancel()
+        }
     }
 
     val avatarPicker = rememberLauncherForActivityResult(
@@ -362,7 +739,10 @@ internal fun HuliGatewayLoginSheet(
     }
 
     AdaptiveModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            cancelGitHubLogin()
+            onDismiss()
+        },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surface
     ) {
@@ -420,7 +800,7 @@ internal fun HuliGatewayLoginSheet(
                     }
                 }
 
-                me != null -> {
+                me != null && device == null -> {
                     val account = me!!.account
                     val accountLabel = account.displayName.ifBlank {
                         account.email.ifBlank { account.id }
@@ -441,7 +821,9 @@ internal fun HuliGatewayLoginSheet(
                                 displayName = account.displayName,
                                 email = account.email,
                                 avatarUrl = account.avatarUrl,
-                                provider = account.provider
+                                provider = account.provider,
+                                githubBound = account.githubBound,
+                                emailBound = account.emailBound
                             ),
                             store = profileStore,
                             version = avatarVersion,
@@ -465,8 +847,8 @@ internal fun HuliGatewayLoginSheet(
                             }
                         }
                     }
-                    if (!account.provider.equals("github", ignoreCase = true)) {
-                        // 邮箱登录没有远程头像：可上传本地头像（只存本机，不进备份）。
+                    run {
+                        // 本地上传头像优先于 GitHub 头像显示（只存本机，不进备份）。
                         val avatarProfile = HuliAccountProfile(
                             accountId = account.id,
                             email = account.email,
@@ -509,6 +891,136 @@ internal fun HuliGatewayLoginSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Text(
+                        text = stringResource(
+                            if (account.githubBound) {
+                                R.string.huli_gateway_github_bound
+                            } else {
+                                R.string.huli_gateway_github_unbound
+                            }
+                        ) + " · " + stringResource(
+                            if (account.emailBound) {
+                                R.string.huli_gateway_email_bound
+                            } else {
+                                R.string.huli_gateway_email_unbound
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val preview = bindPreview
+                    if (preview != null) {
+                        // 两步确认第二步：预览合并用量，邮箱冲突时用户选保留哪个邮箱。
+                        BindPreviewPanel(
+                            preview = preview,
+                            keepAccountId = keepAccountId,
+                            onKeepAccountChange = { keepAccountId = it },
+                            busy = busy,
+                            onConfirm = { confirmBind() },
+                            onCancel = { cancelBindPreview() }
+                        )
+                    } else {
+                        if (!account.githubBound) {
+                            Text(
+                                text = stringResource(R.string.huli_gateway_bind_github_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = { startGitHubLogin(bindToCurrent = true) },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth().height(44.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(stringResource(R.string.huli_gateway_bind_github))
+                            }
+                        }
+                        if (!account.emailBound) {
+                            if (bindHintEmail.isNotBlank()) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.huli_gateway_bind_hint,
+                                        bindHintEmail
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.huli_gateway_bind_email_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (!showBindEmailForm) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showBindEmailForm = true
+                                        if (bindEmail.isBlank()) {
+                                            bindEmail = bindHintEmail.ifBlank { account.email }
+                                        }
+                                    },
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text(stringResource(R.string.huli_gateway_bind_email))
+                                }
+                            } else {
+                                AppTextField(
+                                    value = bindEmail,
+                                    onValueChange = { bindEmail = it },
+                                    label = stringResource(R.string.huli_gateway_email_label),
+                                    placeholder = stringResource(R.string.huli_gateway_email_hint),
+                                    enabled = !busy,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Email
+                                    )
+                                )
+                                OutlinedButton(
+                                    onClick = { sendBindEmailCode() },
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text(
+                                        stringResource(
+                                            if (bindEmailCodeSent) {
+                                                R.string.huli_gateway_resend_code
+                                            } else {
+                                                R.string.huli_gateway_send_code
+                                            }
+                                        )
+                                    )
+                                }
+                                if (bindEmailCodeSent) {
+                                    AppTextField(
+                                        value = bindEmailCode,
+                                        onValueChange = { bindEmailCode = it },
+                                        label = stringResource(R.string.huli_gateway_code_label),
+                                        placeholder = stringResource(
+                                            R.string.huli_gateway_code_hint
+                                        ),
+                                        enabled = !busy,
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Number
+                                        )
+                                    )
+                                    Button(
+                                        onClick = { previewBindEmail() },
+                                        enabled = !busy,
+                                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text(
+                                            stringResource(
+                                                R.string.huli_gateway_bind_email_preview
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     me!!.quota?.let { quota ->
                         Text(
                             text = stringResource(
@@ -538,6 +1050,65 @@ internal fun HuliGatewayLoginSheet(
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(stringResource(R.string.huli_gateway_refresh_quota))
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.huli_quota_reset_notify_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.huli_quota_reset_notify_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        AppSwitch(
+                            checked = quotaResetNotifyEnabled,
+                            onCheckedChange = { enabled ->
+                                quotaResetNotifyEnabled = enabled
+                                QuotaResetNotifier.setEnabled(
+                                    context, enabled, me?.quota?.resetAt
+                                )
+                                // 开启但没通知权限时通知会被系统静默丢弃：主动申请，
+                                // 仍未授予则下方常驻引导行（与超级岛开关同一套处理）。
+                                if (enabled && !notificationsGranted &&
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(
+                                        context, Manifest.permission.POST_NOTIFICATIONS
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notificationPermissionLauncher.launch(
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    )
+                                }
+                            }
+                        )
+                    }
+                    if (quotaResetNotifyEnabled && !notificationsGranted) {
+                        Text(
+                            text = stringResource(
+                                R.string.huli_quota_reset_notify_permission_desc
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.clickable {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                            .putExtra(
+                                                Settings.EXTRA_APP_PACKAGE,
+                                                context.packageName
+                                            )
+                                    )
+                                }
+                            }
+                        )
                     }
                     Text(
                         text = stringResource(R.string.huli_gateway_logout_desc),
@@ -698,4 +1269,212 @@ internal fun HuliGatewayLoginSheet(
             }
         }
     }
+}
+
+/** 绑定预览面板：当前/对方账号与今日用量、合并后用量、保留账号选择与确认/取消。 */
+@Composable
+private fun BindPreviewPanel(
+    preview: HuliBindPreview,
+    keepAccountId: String?,
+    onKeepAccountChange: (String) -> Unit,
+    busy: Boolean,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit
+) {
+    HorizontalDivider()
+    Text(
+        text = stringResource(R.string.huli_gateway_bind_preview_title),
+        style = MaterialTheme.typography.bodyLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface
+    )
+    BindPreviewAccountLine(
+        title = stringResource(R.string.huli_gateway_bind_preview_current),
+        account = preview.currentAccount,
+        email = preview.currentEmail,
+        usage = preview.currentUsage
+    )
+    if (preview.otherAccount != null || preview.otherUsage != null ||
+        preview.otherEmail.isNotBlank()
+    ) {
+        BindPreviewAccountLine(
+            title = stringResource(R.string.huli_gateway_bind_preview_other),
+            account = preview.otherAccount,
+            email = preview.otherEmail,
+            usage = preview.otherUsage
+        )
+    } else {
+        Text(
+            text = stringResource(R.string.huli_gateway_bind_preview_no_other),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    preview.mergedUsage?.let { merged ->
+        Text(
+            text = stringResource(R.string.huli_gateway_bind_preview_merged) +
+                "：" + bindUsageText(merged),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+    Text(
+        text = stringResource(R.string.huli_gateway_bind_preview_merge_note),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (preview.requiresKeepChoice && preview.keepOptions.isNotEmpty()) {
+        Text(
+            text = stringResource(
+                if (preview.hasEmailConflict) {
+                    R.string.huli_gateway_bind_conflict_title
+                } else {
+                    R.string.huli_gateway_bind_keep_choice_title
+                }
+            ),
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = stringResource(
+                if (preview.hasEmailConflict) {
+                    R.string.huli_gateway_bind_conflict_desc
+                } else {
+                    R.string.huli_gateway_bind_keep_choice_desc
+                }
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        preview.keepOptions.forEach { option ->
+            val emailLabel = option.resultingEmail.ifBlank {
+                stringResource(R.string.huli_gateway_bind_choice_no_email)
+            }
+            BindChoiceRow(
+                selected = keepAccountId == option.accountId,
+                label = stringResource(
+                    if (option.isCurrentAccount) {
+                        R.string.huli_gateway_bind_choice_keep_current
+                    } else {
+                        R.string.huli_gateway_bind_choice_use_other
+                    },
+                    emailLabel
+                ),
+                enabled = !busy,
+                onClick = { onKeepAccountChange(option.accountId) }
+            )
+        }
+    }
+    Button(
+        onClick = onConfirm,
+        enabled = !busy &&
+            (!preview.requiresKeepChoice || keepAccountId != null),
+        modifier = Modifier.fillMaxWidth().height(48.dp),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                color = MaterialTheme.colorScheme.onPrimary
+            )
+            Spacer(Modifier.width(Spacing.sm))
+        }
+        Text(
+            stringResource(
+                if (preview.willMerge) {
+                    R.string.huli_gateway_bind_confirm_merge
+                } else {
+                    R.string.huli_gateway_bind_confirm
+                }
+            )
+        )
+    }
+    OutlinedButton(
+        onClick = onCancel,
+        enabled = !busy,
+        modifier = Modifier.fillMaxWidth().height(44.dp),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Text(stringResource(R.string.huli_gateway_bind_cancel_keep_separate))
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun BindPreviewAccountLine(
+    title: String,
+    account: HuliGatewayAccount?,
+    email: String,
+    usage: HuliBindUsage?
+) {
+    val label = account?.displayName?.ifBlank { account.email.ifBlank { account.id } }
+        .orEmpty()
+        .ifBlank { email }
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        Text(
+            text = if (label.isBlank()) title else "$title：$label",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        if (email.isNotBlank() && email != label) {
+            Text(
+                text = email,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text(
+            text = bindUsageText(usage),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun BindChoiceRow(
+    selected: Boolean,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(selected = selected, onClick = onClick, enabled = enabled)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+/** 用量一行文案：只拼服务端给出的项，全缺失时显示「用量未知」。 */
+@Composable
+private fun bindUsageText(usage: HuliBindUsage?): String {
+    if (usage == null || usage.isEmpty) {
+        return stringResource(R.string.huli_gateway_bind_usage_unknown)
+    }
+    val parts = mutableListOf<String>()
+    usage.todayRequests?.let {
+        parts += stringResource(R.string.huli_gateway_bind_usage_today_requests, it)
+    }
+    usage.todayTokens?.let {
+        parts += stringResource(R.string.huli_gateway_bind_usage_today_tokens, it)
+    }
+    usage.totalRequests?.let {
+        parts += stringResource(R.string.huli_gateway_bind_usage_total_requests, it)
+    }
+    usage.totalTokens?.let {
+        parts += stringResource(R.string.huli_gateway_bind_usage_total_tokens, it)
+    }
+    return parts.joinToString(" · ")
 }

@@ -6,6 +6,7 @@ import androidx.core.content.FileProvider
 import com.hulicode.core.util.AILogger
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.LogLevel
+import com.hulicode.core.util.LogRedactor
 import com.hulicode.core.util.TombstoneParser
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -525,14 +526,20 @@ internal object LogViewerHelper {
         return sb.toString().takeIf { it.isNotBlank() }
     }
 
-    /** 把单个日志文件复制到 `cacheDir/shared-logs/` 并生成系统分享 Intent。 */
+    /**
+     * 把单个日志文件脱敏后写到 cacheDir/shared-logs 并生成系统分享 Intent。
+     * 分享前一律逐行过统一脱敏：存量日志（旧版本落盘）可能含令牌，
+     * 不能因为落盘时已脱敏就原样外发。
+     */
     fun buildShareSingleFileIntent(context: Context, file: File, isCrashPb: Boolean): Intent {
         val shareDir = prepareShareDir(context)
         val outFile = if (isCrashPb) {
             val txtName = file.name.removeSuffix(".pb") + ".txt"
-            File(shareDir, txtName).apply { writeText(readCrashTraceText(file), Charsets.UTF_8) }
+            File(shareDir, txtName).apply {
+                writeText(LogRedactor.redact(readCrashTraceText(file)), Charsets.UTF_8)
+            }
         } else {
-            File(shareDir, file.name).apply { file.copyTo(this, overwrite = true) }
+            File(shareDir, file.name).apply { writeRedactedCopy(file, this) }
         }
         return createShareIntent(context, outFile, "text/plain", outFile.name)
     }
@@ -551,13 +558,17 @@ internal object LogViewerHelper {
             appLogs.forEach { writeZipEntry(zos, "app/${it.name}", it) }
             aiLogs.forEach { writeZipEntry(zos, "ai/${it.name}", it) }
             crashLogs.forEach { file ->
-                writeZipEntry(zos, "crash/${file.name}", file)
+                // .pb 是原生崩溃转储，可能含进程内存里的令牌：只分享脱敏后的解析文本，
+                // 原始二进制不进分享包；普通文本追踪逐行脱敏后写入。
+                if (!file.name.endsWith(".pb", ignoreCase = true)) {
+                    writeZipEntry(zos, "crash/${file.name}", file)
+                }
                 if (file.name.endsWith(".pb", ignoreCase = true)) {
                     val parsed = runCatching { readCrashTraceText(file) }.getOrNull()
                     if (!parsed.isNullOrBlank()) {
                         val txtEntry = ZipEntry("crash/${file.name.removeSuffix(".pb")}.txt")
                         zos.putNextEntry(txtEntry)
-                        zos.write(parsed.toByteArray(Charsets.UTF_8))
+                        zos.write(LogRedactor.redact(parsed).toByteArray(Charsets.UTF_8))
                         zos.closeEntry()
                     }
                 }
@@ -575,12 +586,27 @@ internal object LogViewerHelper {
         return dir
     }
 
+    /** 分享用脱敏副本：逐行脱敏，避免整文件驻留内存。 */
+    private fun writeRedactedCopy(source: File, target: File) {
+        BufferedReader(InputStreamReader(FileInputStream(source), Charsets.UTF_8)).use { reader ->
+            target.bufferedWriter(Charsets.UTF_8).use { writer ->
+                reader.forEachLine { line ->
+                    writer.write(LogRedactor.redact(line))
+                    writer.newLine()
+                }
+            }
+        }
+    }
+
     private fun writeZipEntry(zos: ZipOutputStream, entryName: String, file: File) {
         if (!file.exists() || !file.isFile) return
         runCatching {
             zos.putNextEntry(ZipEntry(entryName))
-            BufferedInputStream(FileInputStream(file)).use { input ->
-                input.copyTo(zos)
+            BufferedReader(InputStreamReader(FileInputStream(file), Charsets.UTF_8)).use { reader ->
+                reader.forEachLine { line ->
+                    zos.write(LogRedactor.redact(line).toByteArray(Charsets.UTF_8))
+                    zos.write("\n".toByteArray(Charsets.UTF_8))
+                }
             }
             zos.closeEntry()
         }

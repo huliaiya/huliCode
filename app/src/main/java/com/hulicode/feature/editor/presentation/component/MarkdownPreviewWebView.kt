@@ -26,6 +26,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.editor.presentation.MarkdownPreviewViewModel
+import java.io.ByteArrayInputStream
 import kotlin.coroutines.CoroutineContext
 
 /**
@@ -60,6 +61,10 @@ internal fun MarkdownPreviewWebView(
             // 页面只经 assetLoader 取资源，不暴露本地文件系统
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            settings.allowFileAccessFromFileURLs = false
+            settings.allowUniversalAccessFromFileURLs = false
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.safeBrowsingEnabled = true
             settings.domStorageEnabled = false
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
@@ -72,8 +77,22 @@ internal fun MarkdownPreviewWebView(
                     request: WebResourceRequest
                 ): WebResourceResponse? {
                     val response = assetLoader.shouldInterceptRequest(request.url)
-                    FileLogger.v(TAG, "预览资源请求: ${request.url} -> ${if (response == null) "走网络" else "已拦截"}")
-                    return response
+                    if (response != null) return response
+                    // 未被 assetLoader 应答的请求：预览页在 appassets 同源下运行，
+                    // 远程脚本/样式/iframe/fetch 一旦放行就能读 /local/ 工作区文件。
+                    // 只放行 https 图片/媒体（README 徽章图），其余一律 403；
+                    // Sec-Fetch-Dest 缺失时无法区分脚本与图片，按拒绝处理。
+                    val dest = request.requestHeaders.entries
+                        .firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }?.value
+                    val allowed = request.url.scheme.equals("https", ignoreCase = true) &&
+                        dest?.lowercase() in setOf("image", "video", "audio")
+                    if (allowed) return null
+                    FileLogger.v(TAG, "预览远程子资源已拦截: ${request.url} dest=$dest")
+                    return WebResourceResponse(
+                        "text/plain", "utf-8", 403, "Forbidden",
+                        mapOf("Cache-Control" to "no-store"),
+                        ByteArrayInputStream(ByteArray(0))
+                    )
                 }
 
                 override fun shouldOverrideUrlLoading(

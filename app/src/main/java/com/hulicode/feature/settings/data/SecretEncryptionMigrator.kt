@@ -3,7 +3,10 @@ package com.hulicode.feature.settings.data
 import android.content.Context
 import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.execution.domain.ContainerSettings
 import com.hulicode.feature.settings.data.local.dao.AIProviderDao
+import com.hulicode.feature.settings.data.repository.ProxySettingsRepository
+import com.hulicode.feature.settings.data.repository.PushNotificationSettingsRepository
 import com.hulicode.feature.workspace.data.local.dao.RemoteConnectionDao
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -14,7 +17,8 @@ import javax.inject.Singleton
 
 /**
  * 一次性把历史明文的敏感字段加密回写：提供商 API Key（及代理密码、自定义请求头、脚本参数）、
- * 远程连接的密码/passphrase、SSH 私钥文件。这些字段此前为明文存储，改 Keystore 加密后需补齐存量数据。
+ * 远程连接的密码/passphrase/InstaBox token、SSH 私钥文件、全局代理密码、
+ * 推送 webhook URL、容器 profile env 值。改 Keystore 加密后需补齐存量数据。
  *
  * 幂等：已加密的字段跳过，可重复调用。
  */
@@ -22,7 +26,10 @@ import javax.inject.Singleton
 class SecretEncryptionMigrator @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val aiProviderDao: AIProviderDao,
-    private val remoteConnectionDao: RemoteConnectionDao
+    private val remoteConnectionDao: RemoteConnectionDao,
+    private val proxySettingsRepository: ProxySettingsRepository,
+    private val pushNotificationSettingsRepository: PushNotificationSettingsRepository,
+    private val containerSettings: ContainerSettings
 ) {
     private companion object {
         const val TAG = "SecretEncryptionMigrator"
@@ -32,6 +39,12 @@ class SecretEncryptionMigrator @Inject constructor(
         runCatching { migrateProviders() }.onFailure { FileLogger.w(TAG, "迁移 provider 敏感字段失败", it) }
         runCatching { migrateConnections() }.onFailure { FileLogger.w(TAG, "迁移连接敏感字段失败", it) }
         runCatching { migrateSshKeys() }.onFailure { FileLogger.w(TAG, "迁移 SSH 私钥文件失败", it) }
+        runCatching { proxySettingsRepository.migratePlaintextPassword() }
+            .onFailure { FileLogger.w(TAG, "迁移代理密码失败", it) }
+        runCatching { pushNotificationSettingsRepository.migratePlaintextSecrets() }
+            .onFailure { FileLogger.w(TAG, "迁移推送 webhook 失败", it) }
+        runCatching { containerSettings.migratePlaintextEnv() }
+            .onFailure { FileLogger.w(TAG, "迁移容器 env 失败", it) }
     }
 
     /** 已加密则原样返回，未加密则加密（幂等）。 */
@@ -58,8 +71,23 @@ class SecretEncryptionMigrator @Inject constructor(
     private suspend fun migrateConnections() {
         val connections = remoteConnectionDao.getAllConnectionsOnce()
         val migrated = connections.map { c ->
+            // InstaBox token 有两种存法：authType=NONE 时 token 在 authData；
+            // 更旧版本把 ibssh_ token 直接当 username 明文存。两者都收敛为
+            // authData 加密、username 只留占位名，不再明文驻留 Room。
+            val usernameIsToken = c.username.startsWith("ibssh_")
+            val tokenPlain = when {
+                usernameIsToken && c.authData.isBlank() -> c.username
+                c.authType.equals("NONE", ignoreCase = true) -> c.authData
+                else -> null
+            }
             c.copy(
-                authData = if (c.authType.equals("PASSWORD", ignoreCase = true)) enc(c.authData) else c.authData,
+                username = if (usernameIsToken) "instabox" else c.username,
+                authType = if (usernameIsToken) "NONE" else c.authType,
+                authData = when {
+                    tokenPlain != null -> enc(tokenPlain)
+                    c.authType.equals("PASSWORD", ignoreCase = true) -> enc(c.authData)
+                    else -> c.authData
+                },
                 passphrase = c.passphrase?.let { enc(it) }
             )
         }

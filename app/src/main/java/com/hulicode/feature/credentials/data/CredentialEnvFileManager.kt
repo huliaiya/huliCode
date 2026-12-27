@@ -30,8 +30,18 @@ import javax.crypto.spec.SecretKeySpec
 class CredentialEnvFileManager(
     private val envDir: File,
     private val stateDir: File = envDir,
-    private val nowMs: () -> Long = { System.currentTimeMillis() }
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    /**
+     * 到期清理时取最新凭据全量（重写剩余未过期注入用）；为空时到期只删
+     * env 文件与状态（宁可全清，不让明文超期驻留）。生产由 DI 层注入
+     * 仓储快照，单测可不传。
+     */
+    private val credentialsProvider: (() -> List<GenericCredential>)? = null
 ) {
+    private val expiryExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "credential-env-expiry").apply { isDaemon = true }
+    }
+    private var expiryFuture: java.util.concurrent.ScheduledFuture<*>? = null
 
     private val envFile: File get() = File(envDir, "credential-env.sh")
     private val stateFile: File get() = File(stateDir, "credential-env-state.json")
@@ -61,6 +71,41 @@ class CredentialEnvFileManager(
             envFile.delete()
             if (removedExpired) stateFile.delete()
         }
+        scheduleExpiryCleanup()
+    }
+
+    /**
+     * 按最近一条注入的过期时刻排定时清理：App 持续运行期间到期也自动
+     * 移除明文，不等下一次 inject/refresh/重启。每次状态变更后重排。
+     */
+    @Synchronized
+    private fun scheduleExpiryCleanup() {
+        expiryFuture?.cancel(false)
+        expiryFuture = null
+        val nextExpiry = expiresAtById.values.minOrNull() ?: return
+        val delayMs = (nextExpiry - nowMs()).coerceAtLeast(0L)
+        expiryFuture = expiryExecutor.schedule({
+            synchronized(this) {
+                val removed = purgeExpired()
+                if (removed) {
+                    val all = runCatching { credentialsProvider?.invoke() }.getOrNull()
+                    if (all != null) {
+                        refreshLocked(all)
+                    } else if (injected.isEmpty()) {
+                        envFile.delete()
+                        stateFile.delete()
+                    } else {
+                        // 取不到最新凭据又仍有未过期注入：整文件删除，
+                        // 剩余注入需重新批准，绝不让过期明文继续驻留。
+                        injected.clear()
+                        expiresAtById.clear()
+                        envFile.delete()
+                        stateFile.delete()
+                    }
+                }
+                scheduleExpiryCleanup()
+            }
+        }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
     /** 移除已过期条目，返回是否有移除。 */
@@ -97,6 +142,7 @@ class CredentialEnvFileManager(
         expiresAtById.clear()
         envFile.delete()
         stateFile.delete()
+        scheduleExpiryCleanup()
         return existed
     }
 
@@ -134,6 +180,7 @@ class CredentialEnvFileManager(
         if (injected.isEmpty()) {
             envFile.delete()
             stateFile.delete()
+            scheduleExpiryCleanup()
             return
         }
         // 当前变量名入别名集：重命名后新旧名都导出最新值。
@@ -160,6 +207,7 @@ class CredentialEnvFileManager(
             byId[id]?.let { it to aliases }
         }))
         saveState()
+        scheduleExpiryCleanup()
     }
 
     /**

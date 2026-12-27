@@ -3,6 +3,7 @@ package com.hulicode.feature.settings.data.remote
 import android.content.Context
 import com.hulicode.R
 import com.hulicode.core.net.AppProxy
+import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.notification.AgentPushNotifier
 import com.hulicode.feature.settings.data.repository.PushNotificationConfig
@@ -35,6 +36,7 @@ class PushNotificationDispatcher @Inject constructor(
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
             .proxyAuthenticator(AppProxy.okHttpAuthenticator)
+            .addSensitiveRedirectProtection()
             .build()
     }
 

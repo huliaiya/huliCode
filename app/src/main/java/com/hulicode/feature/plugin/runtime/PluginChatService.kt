@@ -182,6 +182,9 @@ class PluginChatService @Inject constructor(
         // goal 激活的会话授权强度同样是 AUTO（permissionMode），一并拦截，
         // 否则插件往 goal 会话发消息即可借 AUTO 自批高危操作。
         if (session.mode == AgentMode.AUTO ||
+            // PLAN 退出后恢复 AUTO 的会话同理：插件驱动它出计划、再借用户批准
+            // 恢复 AUTO 执行，等于绕过 AUTO 会话禁令。
+            (session.mode == AgentMode.PLAN && session.modeBeforePlan == AgentMode.AUTO) ||
             session.goalStatus == com.hulicode.feature.agent.domain.model.GoalStatus.ACTIVE
         ) {
             throw PluginHostException("MODE_UNSUPPORTED", "auto mode sessions cannot be driven by plugins")
@@ -346,6 +349,7 @@ class PluginChatService @Inject constructor(
             (rawChoice == "always" ||
                 pending.requiresInAppConfirmation ||
                 session.mode == AgentMode.AUTO ||
+                (session.mode == AgentMode.PLAN && session.modeBeforePlan == AgentMode.AUTO) ||
                 session.goalStatus == com.hulicode.feature.agent.domain.model.GoalStatus.ACTIVE ||
                 pending.rememberablePatterns.isEmpty() ||
                 // 可记忆不等于插件可自批：只有低危白名单工具可由插件回传放行，

@@ -26,6 +26,7 @@ import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalChoice
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalManager
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalRequest
+import com.hulicode.feature.agent.domain.tool.mode.requiresInAppConfirmation
 import com.hulicode.feature.agent.domain.tool.question.AnswerCommandParser
 import com.hulicode.feature.agent.domain.tool.question.AskUserQuestionManager
 import com.hulicode.feature.agent.domain.tool.question.PendingUserQuestion
@@ -2377,6 +2378,14 @@ class ImBridgeManager @Inject constructor(
                     sendPlain(account, message, "现在没有待批准的计划。")
                     return true
                 }
+                // 强确认计划（全文超桥接展示上限/批准后恢复 AUTO）桥接不得批准。
+                if (name == "/approve" && pending.requiresInAppConfirmation()) {
+                    sendPlain(
+                        account, message,
+                        "这份计划须在 App 内查看完整内容后确认，桥接不能批准；可回复 /refine 继续调整。"
+                    )
+                    return true
+                }
                 val choice = if (name == "/approve") PlanApprovalChoice.APPROVE else PlanApprovalChoice.REFINE
                 planApprovalManager.resolve(pending.id, choice)
                 sendPlain(account, message, if (choice == PlanApprovalChoice.APPROVE) "已批准计划，开始执行。" else "已要求继续调整计划。")
@@ -2398,7 +2407,7 @@ class ImBridgeManager @Inject constructor(
                 }
                 val allow = name == "/allow"
                 // 强确认详情在桥接里看不全：/allow 不得放行，只能回 App 确认（/deny 不受限）。
-                if (allow && pending.requiresInAppConfirmation) {
+                if (allow && (pending.requiresInAppConfirmation || pending.details.length > 1500)) {
                     sendPlain(
                         account, message,
                         "这是敏感变更，详情须在 App 内查看后确认，桥接不能批准：${redactBridgeText(pending.summary)}"
@@ -2738,8 +2747,8 @@ class ImBridgeManager @Inject constructor(
             }
             add("")
             add("工具：${pending.toolName}")
-            if (pending.requiresInAppConfirmation) {
-                add("⚠ 敏感变更：须在 App 内查看详情后确认，桥接回复 /allow 不会放行；可回复 /deny 拒绝。")
+            if (pending.requiresInAppConfirmation || pending.details.length > 1500) {
+                add("⚠ 敏感变更或详情过长：须在 App 内查看完整详情后确认，桥接回复 /allow 不会放行；可回复 /deny 拒绝。")
             } else {
                 add("回复 /allow 允许本次，/deny 拒绝。")
             }
@@ -2774,9 +2783,15 @@ class ImBridgeManager @Inject constructor(
         if (plan == null) return
         val key = "plan:${plan.id}"
         if (!notified.add(key)) return
-        val reason = plan.reason.trim().ifEmpty { "（没有提供说明）" }
-        val body = if (reason.length > 1200) reason.take(1200) + "…" else reason
-        val text = listOf("AI 提交了一个执行计划，等待你批准：", "", body, "", "回复 /approve 批准执行，或 /refine 让它继续调整。").joinToString("\n")
+        val reason = redactBridgeText(plan.reason.trim()).ifEmpty { "（没有提供说明）" }
+        // 计划完整内容一并外发；超上限或恢复 AUTO 时明示须回 App，桥接 /approve 不放行。
+        val body = if (reason.length > 1200) reason.take(1200) + "…（完整内容请在 App 内查看）" else reason
+        val tail = if (plan.requiresInAppConfirmation()) {
+            "⚠ 须在 App 内查看完整计划后确认，桥接回复 /approve 不会放行；可回复 /refine 继续调整。"
+        } else {
+            "回复 /approve 批准执行，或 /refine 让它继续调整。"
+        }
+        val text = listOf("AI 提交了一个执行计划，等待你批准：", "", body, "", tail).joinToString("\n")
         if (!sendToSessionPeer(plan.sessionId.orEmpty(), text)) notified.remove(key)
     }
 

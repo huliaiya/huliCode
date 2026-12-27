@@ -147,7 +147,17 @@ class MarkdownPreviewViewModel @Inject constructor(
                     ByteArrayInputStream(html.toByteArray(Charsets.UTF_8))
                 )
             }
-            return WebResourceResponse(mimeOf(containerPath), null, ByteArrayInputStream(bytes))
+            // 本地资源（尤其 SVG）被当主框架打开时不得以 appassets 同源执行脚本读工作区：
+            // sandbox CSP + nosniff 封死，作图片嵌入时不受影响。
+            return WebResourceResponse(
+                mimeOf(containerPath), null, 200, "OK",
+                mapOf(
+                    "Cache-Control" to "no-store",
+                    "X-Content-Type-Options" to "nosniff",
+                    "Content-Security-Policy" to "default-src 'none'; sandbox"
+                ),
+                ByteArrayInputStream(bytes)
+            )
         }
     }
 

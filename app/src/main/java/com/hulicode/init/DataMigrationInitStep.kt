@@ -15,9 +15,9 @@ class DataMigrationInitStep(private val appScope: CoroutineScope) : AppInitStep 
         appScope.launch {
             app.secretEncryptionMigrator.migrateIfNeeded()
         }
-        // 启动即把旧版明文的 git 凭据文件迁移为编码格式。
+        // 启动即清理 git token base64 派生文件残留（令牌只存加密元数据）。
         appScope.launch {
-            app.fileCredentialRepository.migrateToEncoded()
+            app.fileCredentialRepository.purgeDerivedFile()
         }
         // 启动即把旧的两处 GitHub 镜像设置合并为偏好设置里的唯一配置，并在自动模式下测速选最快节点。
         appScope.launch {

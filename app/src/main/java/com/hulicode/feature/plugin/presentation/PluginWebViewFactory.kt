@@ -80,6 +80,10 @@ internal object PluginWebViewFactory {
             settings.javaScriptEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            settings.allowFileAccessFromFileURLs = false
+            settings.allowUniversalAccessFromFileURLs = false
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.safeBrowsingEnabled = true
             settings.domStorageEnabled = false
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = false
@@ -100,7 +104,22 @@ internal object PluginWebViewFactory {
                 override fun shouldInterceptRequest(
                     view: WebView,
                     request: WebResourceRequest
-                ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+                ): WebResourceResponse? {
+                    assetLoader.shouldInterceptRequest(request.url)?.let { return it }
+                    // 远程子资源收紧：插件页在 appassets 同源下运行，远程脚本/样式/
+                    // iframe/worker 一律拦截（CSP 之外的第二道），http 明文全拦；
+                    // https 图片/媒体与 fetch/XHR（dest=empty）保留插件联网能力。
+                    val dest = request.requestHeaders.entries
+                        .firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }?.value?.lowercase()
+                    val allowed = request.url.scheme.equals("https", ignoreCase = true) &&
+                        dest in setOf("image", "video", "audio", "empty")
+                    if (allowed) return null
+                    return WebResourceResponse(
+                        "text/plain", "utf-8", 403, "Forbidden",
+                        mapOf("Cache-Control" to "no-store"),
+                        ByteArrayInputStream(ByteArray(0))
+                    )
+                }
 
                 override fun shouldOverrideUrlLoading(
                     view: WebView,
@@ -277,11 +296,11 @@ internal object PluginWebViewFactory {
 internal const val HTML_CONTENT_SECURITY_POLICY: String =
     "default-src 'self' appassets.androidplatform.net data: blob:; " +
         "script-src 'self' appassets.androidplatform.net 'unsafe-inline' 'unsafe-eval'; " +
-        "style-src 'self' appassets.androidplatform.net 'unsafe-inline' https: data:; " +
+        "style-src 'self' appassets.androidplatform.net 'unsafe-inline' data:; " +
         "img-src 'self' appassets.androidplatform.net data: blob: https:; " +
-        "font-src 'self' appassets.androidplatform.net data: https:; " +
+        "font-src 'self' appassets.androidplatform.net data:; " +
         "media-src 'self' appassets.androidplatform.net data: blob: https:; " +
-        "connect-src 'self' appassets.androidplatform.net http: https:; " +
+        "connect-src 'self' appassets.androidplatform.net https: wss:; " +
         "frame-src 'none'; " +
         "object-src 'none'; " +
         "base-uri 'none'; " +

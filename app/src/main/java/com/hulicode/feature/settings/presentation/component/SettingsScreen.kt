@@ -83,7 +83,8 @@ fun SettingsScreen(
     onShowStarPrompt: () -> Unit = {},
     onboardingStep: OnboardingStep? = null,
     onOnboardingModelAdded: (() -> Unit)? = null,
-    onOnboardingDismissFetchDialog: (() -> Unit)? = null
+    onOnboardingDismissFetchDialog: (() -> Unit)? = null,
+    reselectSignal: Int = 0
 ) {
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val logLevel by viewModel.logLevel.collectAsStateWithLifecycle()
@@ -204,6 +205,14 @@ fun SettingsScreen(
     val appearanceScope = rememberCoroutineScope()
     val ui = remember(context, appearanceScope) {
         SettingsUiState(context, appearanceScope, resetAppearanceState)
+    }
+    // 底部栏重选「设置」回菜单根（信号变化才触发，初次进入不重置）。
+    var lastReselectSignal by remember { mutableStateOf(reselectSignal) }
+    LaunchedEffect(reselectSignal) {
+        if (reselectSignal != lastReselectSignal) {
+            lastReselectSignal = reselectSignal
+            ui.section = SettingsSection.Menu
+        }
     }
     LaunchedEffect(onboardingStep) {
         when (onboardingStep) {

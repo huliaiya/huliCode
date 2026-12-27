@@ -869,6 +869,13 @@ private fun AllowListDialog(
                     )
                     AppSwitch(checked = allowAll, onCheckedChange = { allowAll = it })
                 }
+                if (allowAll) {
+                    Text(
+                        text = stringResource(R.string.im_bridge_allow_all_warning),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 AppTextField(
                     value = users,
                     onValueChange = { users = it },
