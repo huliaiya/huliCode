@@ -604,7 +604,13 @@ fun AppNavigation(
       // 其它风格保持布局流内贴边栏。液态玻璃是悬浮覆盖层，四栏页面统一按
       // 栏高 + 系统导航条留底距，否则首页/文件/设置最后一项会被栏挡住点不到。
       val showBottomBar = currentTab != null && !imeVisible && !onboardingUiState.active
-      val liquidGlass = showBottomBar && navBarStyle == NavBarStyle.LIQUID_GLASS
+      // backdrop 录入层只跟导航栏风格走，键盘弹起时不摘：摘掉全屏 layerBackdrop 与
+      // 玻璃栏卸载、视口留距跳变挤在键盘动画同一帧，暂停结算/列表重建再撞上来时
+      // 容易触发 backdrop 的 RenderThread 崩溃（表现为点输入框弹键盘瞬间闪退）。
+      // 键盘期间只隐藏玻璃栏本体并收回留距，录入层保持挂载，键盘收起直接复用。
+      val liquidGlassBackdrop = currentTab != null && !onboardingUiState.active &&
+          navBarStyle == NavBarStyle.LIQUID_GLASS
+      val liquidGlass = showBottomBar && liquidGlassBackdrop
       val density = LocalDensity.current
       val navigationBarInset = with(density) {
           WindowInsets.navigationBars.getBottom(density).toDp()
@@ -617,7 +623,7 @@ fun AppNavigation(
       Box(modifier = Modifier.fillMaxSize()) {
       Column(
           modifier = Modifier.fillMaxSize()
-              .then(if (liquidGlass) Modifier.layerBackdrop(backdrop) else Modifier)
+              .then(if (liquidGlassBackdrop) Modifier.layerBackdrop(backdrop) else Modifier)
       ) {
         Box(
             modifier = Modifier.weight(1f)

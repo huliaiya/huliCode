@@ -42,6 +42,9 @@ private const val AUTO_SCROLL_TOLERANCE_PX = 2
 /** AI 收工后继续逐帧校准的时长（ms）：md 异步解析仍可能改高度，不能一停就收手。 */
 private const val CALIBRATE_TAIL_MS = 1_200L
 
+/** 键盘弹起后暂停贴底校准的时长（ms）：覆盖 IME 动画与悬浮层高度逐帧变化的窗口。 */
+private const val IME_CALIBRATE_PAUSE_MS = 400L
+
 /**
  * 聊天列表的贴底跟随状态：跟随开关、手势/嵌套滚动识别、到底判定与锚点校准。
  *
@@ -239,6 +242,7 @@ internal fun ChatScrollFollowEffect(
     chatItems: List<ChatRenderItem>,
     messagesState: ChatMessagesState,
     viewModel: AIAgentViewModel,
+    imeVisible: Boolean = false,
 ) {
     val listState = state.listState
 
@@ -282,10 +286,22 @@ internal fun ChatScrollFollowEffect(
 
     // 只在「跟随中且内容可能还在动」时逐帧校准。原来是无条件 while(true)，followBottom
     // 为 false 也只 continue、帧回调照旧注册，等于让主线程全程每帧醒一次（空闲也在耗电）。
+    val latestImeVisible = rememberUpdatedState(imeVisible)
     LaunchedEffect(listState, messagesReady) {
         if (!messagesReady) return@LaunchedEffect
-        snapshotFlow { state.followBottom && (state.isBusy.value || listState.isScrollInProgress) }
-            .collectLatest { active ->
+        // 键盘动画期间悬浮层高度逐帧变化、列表 bottom padding 跟着逐帧变，此时再逐帧
+        // scrollToItem 校准只会与 IME 动画抢布局（暂停后立刻点输入框最容易撞上），
+        // 先暂停校准，键盘落定后 collectLatest 会按最新状态恢复。
+        snapshotFlow {
+            Triple(
+                state.followBottom && (state.isBusy.value || listState.isScrollInProgress),
+                latestImeVisible.value,
+                state.isBusy.value,
+            )
+        }
+            .collectLatest { (active, ime, _) ->
+                // 只避开键盘动画那几百毫秒，落定后照常校准（键盘开着流式输出仍要跟随）。
+                if (ime) delay(IME_CALIBRATE_PAUSE_MS)
                 if (active) {
                     while (true) {
                         withFrameNanos { }

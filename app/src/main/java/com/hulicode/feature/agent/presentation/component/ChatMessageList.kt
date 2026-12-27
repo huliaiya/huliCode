@@ -273,7 +273,7 @@ internal fun rememberStreamingTail(
     viewModel: AIAgentViewModel,
     state: ChatPanelState,
     renderedMessages: List<AgentUIMessage>,
-    chatItemCount: Int
+    chatItems: List<ChatRenderItem>
 ): StreamingTailState {
     var retainedAssistants by remember(state.session.sessionId) {
         mutableStateOf<List<StreamingAssistantMessage>>(emptyList())
@@ -293,6 +293,15 @@ internal fun rememberStreamingTail(
         )
     }
     SideEffect { retainedAssistants = streamingAssistants }
+    // 防御纵深：流式尾巴的 item key 与落库消息同名（messageId / messageId#reasoning），
+    // 暂停结算、异步列表换版等帧序下若落库项已进 chatItems 而尾巴还没撤，LazyColumn
+    // 会因 duplicate key 直接崩。按实际渲染 key 再过滤一遍，落库项已在就不再画尾巴。
+    val renderedKeys = remember(chatItems) { chatItems.mapTo(HashSet()) { it.key } }
+    val visibleAssistants = remember(streamingAssistants, renderedKeys) {
+        streamingAssistants.filter {
+            it.messageId !in renderedKeys && "${it.messageId}#reasoning" !in renderedKeys
+        }
+    }
     LaunchedEffect(
         state.run.streamingAssistant,
         renderedMessages,
@@ -308,12 +317,12 @@ internal fun rememberStreamingTail(
             viewModel.acknowledgeRenderedAssistant(assistant.sessionId, assistant.messageId)
         }
     }
-    val lastStreamingAssistant = streamingAssistants.lastOrNull()
+    val lastStreamingAssistant = visibleAssistants.lastOrNull()
     val displayStreamingText = lastStreamingAssistant?.content
     val displayStreamingReasoning = lastStreamingAssistant?.reasoning
-    val showStreaming = streamingAssistants.any { it.content.hasVisibleContent() }
-    val showReasoning = streamingAssistants.any { it.reasoning.hasVisibleContent() }
-    val renderedItemCount = chatItemCount + 1 + streamingAssistants.sumOf {
+    val showStreaming = visibleAssistants.any { it.content.hasVisibleContent() }
+    val showReasoning = visibleAssistants.any { it.reasoning.hasVisibleContent() }
+    val renderedItemCount = chatItems.size + 1 + visibleAssistants.sumOf {
         (if (it.content.hasVisibleContent()) 1 else 0) +
             (if (it.reasoning.hasVisibleContent()) 1 else 0)
     }
@@ -333,7 +342,7 @@ internal fun rememberStreamingTail(
         sessionKey = lastStreamingAssistant?.messageId,
     ).text
     return StreamingTailState(
-        assistants = streamingAssistants,
+        assistants = visibleAssistants,
         last = lastStreamingAssistant,
         typewriterRenderText = typewriter.text,
         typewriterReasoningText = typewriterReasoningText,

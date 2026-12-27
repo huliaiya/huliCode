@@ -111,7 +111,7 @@ fun AIChatPanel(
         viewModel = viewModel,
         state = state,
         renderedMessages = items.renderedMessages,
-        chatItemCount = items.chatItems.size
+        chatItems = items.chatItems
     )
     // 等待模型或工具执行时的状态文案：
     // 1. 若当前有正在执行的工具（runningTool）或模型正在准备的工具（preparingTool，工具名先到参数还在流式），
@@ -150,6 +150,8 @@ fun AIChatPanel(
         renderedItemCount = streaming.renderedItemCount,
     )
     val latestIsAtBottom = rememberUpdatedState(scrollFollow.isAtBottom.value)
+    // 键盘弹出时收起面板，避免输入框被挤压；同时暂停贴底校准（见 ChatScrollFollowEffect）。
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     ChatScrollFollowEffect(
         state = scrollFollow,
         latestIsAtBottom = latestIsAtBottom,
@@ -160,6 +162,7 @@ fun AIChatPanel(
         chatItems = items.chatItems,
         messagesState = state.session.messages,
         viewModel = viewModel,
+        imeVisible = imeVisible,
     )
 
     ChatLoadMoreEffect(
@@ -214,10 +217,6 @@ fun AIChatPanel(
         chatItems = items.chatItems,
         listState = listState
     )
-
-    // 键盘弹出时收起面板，避免输入框被挤压
-    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
-    val imeVisible = imeBottomPx > 0
 
     // 余额/待办面板展开状态：展开时叠加面板联动折叠，避免输入框被双重顶开
     var dashboardExpanded by rememberSaveable { mutableStateOf(false) }
