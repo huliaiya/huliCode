@@ -40,7 +40,7 @@ On by default. When the AI blocks waiting for your confirmation, a high-priority
 
 Notifications carry buttons directly: tool authorization shows "Deny" / "Allow" ("Allow" passes this once only, no remembered rule), plan approval shows "Approve" / "Deny", saved Git credential approval and generic credential use show "Deny" / "Allow", and single-question single-choice options (up to 3) become answer buttons — one tap completes it without returning to the app. Adding/filling a new credential needs secret input, so its notification only carries "Deny"; allow requires tapping into the app. Multi-choice/multi-question prompts are handled in-app via the tap. Buttons target only the notification's corresponding approval request; once cancelled or handled, old buttons never approve later requests.
 
-No pop while viewing that session in foreground, avoiding disturbing the conversation you watch; viewing another session still reminds.
+No pop while viewing that session in foreground, avoiding disturbing the conversation you watch; viewing another session still reminds. Credential approvals already show a global dialog in foreground, so no duplicate notification is posted; it appears when you switch to background and retracts on return.
 
 Note the system settings also have an "Authorization approval" notification channel layer: if the channel is separately disabled or silenced, approval notifications will not pop. Then a guide row "Approval notification channel off or silent" appears below the approval switch on the "Background running" page; tap to open/un-silence the channel in system settings, and pending approvals re-pop.
 

@@ -37,11 +37,11 @@ internal fun credentialNotificationId(requestKey: String): Int =
     30000 + ((requestKey.hashCode()) and 0x3FFFF)
 
 /**
- * 前后台都发：后台靠通知知道有审批，前台也弹 heads-up 带允许/拒绝按钮，
- * 不必切回软件找弹窗（用户反馈执行命令时只能在软件里允许）。同一请求只提醒一次。
+ * 只在后台发：前台已有全局审批弹窗，再弹 heads-up 是重复打扰（截图反馈
+ * 弹窗与通知同时出现）；切后台时待处理请求由 onStop 补发，回前台撤销。
  */
 internal fun credentialShouldNotify(inForeground: Boolean, approvalEnabled: Boolean): Boolean =
-    approvalEnabled
+    approvalEnabled && !inForeground
 
 /**
  * 凭证类审批的后台通知：容器请求 Git 凭证（批准/填写）、AI 请求添加/使用通用凭证。
@@ -127,9 +127,9 @@ class CredentialApprovalNotificationManager @Inject constructor(
                 body = withSessionTitle(sessionId, body),
                 actionKind = CredentialApprovalActionReceiver.KIND_GIT,
                 requestId = req.requestId,
-                // 凭证强确认不得经通知盲批：已保存凭据也只挂拒绝，允许须进 App
-                // 看清主机/账号后确认（通知详情可能被截断）。
-                canAllow = false
+                // 已保存凭据通知正文带主机+账号，可直接批准/拒绝；
+                // 未保存需填写新凭据，只挂拒绝，点通知进 App 填写。
+                canAllow = req.savedUsername != null
             )
         }
         genericRequestManager.addRequest.value?.let { req ->
@@ -158,8 +158,8 @@ class CredentialApprovalNotificationManager @Inject constructor(
                 body = withSessionTitle(sessionId, detail),
                 actionKind = CredentialApprovalActionReceiver.KIND_GENERIC_USE,
                 requestId = req.requestId,
-                // 同上：凭证使用强确认只挂拒绝，允许须进 App 确认。
-                canAllow = false
+                // 使用已保存通用凭证：通知带名称/服务器/用途，可直接批准/拒绝。
+                canAllow = true
             )
         }
         return items
