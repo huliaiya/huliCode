@@ -73,7 +73,7 @@ jobs:
             echo '::error::release 必须手填 version（格式 X.Y.Z 或 X.Y.Z-rc.N），不能留空自动生成。'
             exit 1
           fi
-          REMOTE_TAGS="$(git ls-remote --tags origin 'refs/tags/v*' | awk '{print $2}' | sed 's#^refs/tags/##;s#\^{}$//' | sort -u)"
+          REMOTE_TAGS="$(git ls-remote --tags origin 'refs/tags/v*' | awk '{print $2}' | sed 's#^refs/tags/##;s#\^{}$##' | sort -u)"
           # 按 SemVer 排序有效 tag vX.Y.Z[-rc.N]，输出两行：最新 tag；给定目标 tag 时
           # 排除目标 tag、且小于目标版本的最大 tag（即 changelog 的 PREV_TAG）。
           semver_pick() { TARGET_TAG="${1:-}" python3 -c '
