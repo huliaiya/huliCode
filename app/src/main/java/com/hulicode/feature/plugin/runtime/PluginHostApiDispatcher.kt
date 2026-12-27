@@ -3,7 +3,10 @@ package com.hulicode.feature.plugin.runtime
 import com.hulicode.feature.execution.domain.CommandEngine
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.feature.plugin.domain.PluginHostPaths
+import com.hulicode.feature.plugin.domain.PluginCapability
 import com.hulicode.feature.plugin.domain.PluginManager
+import com.hulicode.feature.plugin.domain.declaredCapabilities
+import com.hulicode.feature.plugin.domain.hasCapability
 import com.hulicode.feature.plugin.overlay.PluginOverlayException
 import com.hulicode.feature.plugin.overlay.PluginOverlayManager
 import com.hulicode.core.workspace.FileAccessProvider
@@ -97,13 +100,31 @@ class PluginHostApiDispatcher @Inject constructor(
         val name = method.removePrefix("host.")
         // 能力分级（中央门禁，各服务自身的 ensureActive/授权校验仍保留）：
         // 1) 停用/卸载后常驻进程与缓存页面不得再调任何宿主 API；
-        // 2) OVERLAY 只给最低档；3) PAGE（WebView JS）不得自批审批、不得写
-        //    provider API key——这两类只允许插件进程（其代码本就在容器内执行）
-        //    或使用者在 App 内操作。启用插件的其余能力面（bash/fs/chat/model/
-        //    tools.execute 等）仍是全信任，逐能力授权 UI 未落地，属已知残留。
+        // 2) 按方法映射逐能力授权 fail-closed：高危能力（模型/外部会话/
+        //    工作流/MCP/代审核）未在启用确认或详情里单独获授一律拒绝，
+        //    启用本身不再等于全信任；bash/终端/Shizuku 要求清单真实声明
+        //    运行时能力，纯声明式（主题/技能/UI）插件页面不得调用；
+        // 3) OVERLAY 只给最低档；4) PAGE（WebView JS）不得自批审批、不得写
+        //    provider API key。
         pluginManager.ensureLoaded()
-        if (pluginManager.plugins.value.none { it.id == pluginId && it.isActive }) {
-            throw PluginHostException("PLUGIN_INACTIVE", "plugin is not active: $pluginId")
+        val plugin = pluginManager.plugins.value
+            .firstOrNull { it.id == pluginId && it.isActive }
+            ?: throw PluginHostException("PLUGIN_INACTIVE", "plugin is not active: $pluginId")
+        requiredCapability(name)?.let { capability ->
+            if (!plugin.hasCapability(capability)) {
+                throw PluginHostException(
+                    "CAPABILITY_NOT_GRANTED",
+                    "capability not granted: ${capability.key} for $method"
+                )
+            }
+        }
+        if (name in RUNTIME_METHODS &&
+            PluginCapability.RUNTIME !in declaredCapabilities(plugin.content)
+        ) {
+            throw PluginHostException(
+                "CAPABILITY_NOT_GRANTED",
+                "runtime capability not declared for $method"
+            )
         }
         if (origin == PluginHostApiOrigin.OVERLAY &&
             name !in setOf("app.isForeground", "permissions.request", "permissions.cancel")
@@ -393,7 +414,27 @@ class PluginHostApiDispatcher @Inject constructor(
         put("truncated", truncated)
     }
 
+    /** 方法 → 必需能力（中央门禁单一事实源；未列出的方法为启用即用的低危面）。 */
+    private fun requiredCapability(name: String): PluginCapability? = when {
+        name.startsWith("model.") -> PluginCapability.MODEL_ACCESS
+        name.startsWith("sessions.") -> PluginCapability.EXTERNAL_SESSION
+        name.startsWith("workflows.") -> PluginCapability.WORKFLOW
+        name == "mcp.status" -> PluginCapability.MCP
+        // 代决审批属 review 能力：未获授 hook_transform 的插件进程也不能自批。
+        name in setOf(
+            "chat.resolveToolApproval", "chat.resolveQuestion",
+            "chat.resolvePlanApproval", "tools.resolve"
+        ) -> PluginCapability.HOOK_TRANSFORM
+        else -> null
+    }
+
     private companion object {
+        /** 要求清单声明运行时能力的方法（命令执行面）。 */
+        val RUNTIME_METHODS = setOf(
+            "bash", "shizuku.exec",
+            "terminal.run", "terminal.poll", "terminal.stop",
+            "terminal.close", "terminal.write", "terminal.list"
+        )
         /** 页面 JS 不可调用的最高危方法：自批工具/计划/问题审批、代决工具审批、写 provider key。 */
         val PAGE_FORBIDDEN_METHODS = setOf(
             "chat.resolveToolApproval",

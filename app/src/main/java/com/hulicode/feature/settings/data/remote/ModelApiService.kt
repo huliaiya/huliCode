@@ -14,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -211,38 +212,9 @@ class ModelApiService @Inject constructor(
         }
     }
 
-    /** 从 API 响应的模型列表中提取上下文窗口元数据（OpenRouter 等返回 context_length / max_output_tokens）。 */
-    private fun buildApiMetadata(data: JsonArray, type: ProviderType): Map<String, ModelMetadata> {
-        val result = linkedMapOf<String, ModelMetadata>()
-        for (element in data) {
-            val obj = element.jsonObject
-            val id = if (type == ProviderType.GEMINI) {
-                obj["name"]?.jsonPrimitive?.contentOrNull?.removePrefix("models/")
-            } else {
-                obj["id"]?.jsonPrimitive?.contentOrNull
-                    ?: obj["slug"]?.jsonPrimitive?.contentOrNull
-            } ?: continue
-            if (id.isBlank()) continue
-            // 只取接口明确给出的字段：缺失时保持 null，由 ModelContextPolicy 兜底，
-            // 不编造 128k/64k 覆盖 models.dev 目录的准确窗口，否则压缩阈值会与真实窗口错配。
-            val contextTokens = obj["context_length"]?.jsonPrimitive?.content?.toIntOrNull()?.takeIf { it > 0 }
-                ?: obj["context_window"]?.jsonPrimitive?.content?.toIntOrNull()?.takeIf { it > 0 }
-            val outputTokens = obj["max_output_tokens"]?.jsonPrimitive?.content?.toIntOrNull()?.takeIf { it > 0 }
-            val inputTokens = obj["max_input_tokens"]?.jsonPrimitive?.content?.toIntOrNull()?.takeIf { it > 0 }
-            if (contextTokens == null && outputTokens == null && inputTokens == null) continue
-            result[id] = ModelMetadata(
-                id = id,
-                providerId = type.name.lowercase(),
-                displayName = id,
-                contextTokens = contextTokens ?: 0,
-                inputTokens = inputTokens,
-                outputTokens = outputTokens,
-                supportsTools = true,
-                source = ModelMetadata.Source.INFERRED
-            )
-        }
-        return result
-    }
+    /** 从 API 响应的模型列表中提取模型配置（窗口/能力/思考档位/价格），供添加模型自动填充。 */
+    private fun buildApiMetadata(data: JsonArray, type: ProviderType): Map<String, ModelMetadata> =
+        parseApiModelMetadata(data, type)
 
     /** 发送一条极短请求验证 Key + 模型 + 端点是否可用，返回耗时。 */
     suspend fun testModel(
@@ -431,4 +403,161 @@ class ModelApiService @Inject constructor(
 
     /** 转成安全的 JSON 字符串字面量（含引号、正确转义）。 */
     private fun String.jsonStr(): String = JsonPrimitive(this).toString()
+}
+
+/**
+ * 解析供应商 /models 条目里的模型配置：上下文/输入/输出窗口、图片/工具/
+ * 推理能力、思考档位与价格。兼容 OpenRouter（architecture/pricing/
+ * supported_parameters/top_provider）、Gemini（inputTokenLimit 等）与
+ * 通用 capabilities/supports_* 写法。只取接口明确给出的字段，缺失保持
+ * null/false，由 models.dev 目录兜底，不编造窗口。
+ */
+internal fun parseApiModelMetadata(data: JsonArray, type: ProviderType): Map<String, ModelMetadata> {
+    fun JsonObject.intOf(vararg keys: String): Int? {
+        for (key in keys) {
+            val raw = (this[key] as? JsonPrimitive)?.contentOrNull ?: continue
+            raw.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
+            raw.toDoubleOrNull()?.takeIf { it > 0 }?.let { return it.toInt() }
+        }
+        return null
+    }
+    fun JsonObject.doubleOf(vararg keys: String): Double? {
+        for (key in keys) {
+            val raw = (this[key] as? JsonPrimitive)?.contentOrNull ?: continue
+            raw.toDoubleOrNull()?.takeIf { it >= 0 }?.let { return it }
+        }
+        return null
+    }
+    fun JsonObject.boolOf(vararg keys: String): Boolean {
+        for (key in keys) {
+            val prim = this[key] as? JsonPrimitive ?: continue
+            if (prim.contentOrNull?.lowercase() in setOf("true", "1", "yes")) return true
+        }
+        return false
+    }
+    fun JsonObject.stringList(key: String): List<String> =
+        (this[key] as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { v -> v.isNotEmpty() }
+        }.orEmpty()
+    fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+
+    val result = linkedMapOf<String, ModelMetadata>()
+    for (element in data) {
+        val obj = element as? JsonObject ?: continue
+        val id = if (type == ProviderType.GEMINI) {
+            obj["name"]?.jsonPrimitive?.contentOrNull?.removePrefix("models/")
+        } else {
+            obj["id"]?.jsonPrimitive?.contentOrNull
+                ?: obj["slug"]?.jsonPrimitive?.contentOrNull
+        } ?: continue
+        if (id.isBlank() || id.length > MAX_MODEL_ID_CHARS) continue
+
+        val architecture = obj.obj("architecture")
+        val topProvider = obj.obj("top_provider")
+        val capabilities = obj.obj("capabilities")
+        val pricing = obj.obj("pricing")
+        val reasoningObj = obj.obj("reasoning")
+
+        val contextTokens = obj.intOf("context_length", "context_window", "contextLength", "max_context_tokens")
+            ?: topProvider?.intOf("context_length", "context_window")
+            ?: obj.intOf("inputTokenLimit")?.let { input ->
+                obj.intOf("outputTokenLimit")?.let { output -> input + output } ?: input
+            }
+        val inputTokens = obj.intOf("max_input_tokens", "inputTokenLimit", "max_prompt_tokens")
+        val outputTokens = obj.intOf(
+            "max_output_tokens", "max_completion_tokens", "outputTokenLimit", "max_tokens"
+        ) ?: topProvider?.intOf("max_completion_tokens", "max_output_tokens")
+
+        val inputModalities = architecture?.stringList("input_modalities").orEmpty() +
+            obj.stringList("input_modalities")
+        val outputModalities = architecture?.stringList("output_modalities").orEmpty() +
+            obj.stringList("output_modalities")
+        val modality = (architecture?.get("modality") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val supportedParams = obj.stringList("supported_parameters").map { it.lowercase() }.toSet()
+
+        val supportsVision = inputModalities.any { it.equals("image", true) } ||
+            modality.substringBefore("->").contains("image", ignoreCase = true) ||
+            obj.boolOf("supports_vision", "vision", "supports_image_input") ||
+            capabilities?.boolOf("vision", "image_input", "supports_vision") == true
+        val supportsImageOutput = outputModalities.any { it.equals("image", true) } ||
+            modality.substringAfter("->", "").contains("image", ignoreCase = true) ||
+            obj.boolOf("supports_image_output", "image_output") ||
+            capabilities?.boolOf("image_output", "supports_image_output") == true
+        val supportsTools = supportedParams.any { it in setOf("tools", "tool_choice", "function_calling") } ||
+            obj.boolOf("supports_tools", "supports_tool_calling", "tool_calling", "function_calling") ||
+            capabilities?.boolOf("tools", "tool_calling", "function_calling", "supports_tools") == true
+        val reasoningLevels = (
+            reasoningObj?.stringList("efforts").orEmpty() +
+                reasoningObj?.stringList("levels").orEmpty() +
+                reasoningObj?.stringList("supported_efforts").orEmpty() +
+                obj.stringList("reasoning_efforts") +
+                obj.stringList("reasoning_levels")
+            ).map { it.lowercase() }.distinct().takeIf { it.isNotEmpty() }
+        val supportsReasoning = reasoningLevels != null ||
+            supportedParams.any { it in setOf("reasoning", "include_reasoning", "thinking") } ||
+            obj.boolOf("supports_reasoning", "reasoning", "supports_thinking", "thinking") ||
+            capabilities?.boolOf("reasoning", "thinking", "supports_reasoning") == true
+        val supportsTemperature = "temperature" in supportedParams ||
+            obj.boolOf("supports_temperature", "temperature")
+
+        // OpenRouter pricing 为每 token 单价（字符串），换算 USD/1M；通用 *_per_m 字段已是每百万价。
+        fun pricePerM(perToken: Double?, perM: Double?): Double? =
+            perM ?: perToken?.let { it * 1_000_000.0 }
+        val inputCost = pricePerM(
+            pricing?.doubleOf("prompt", "input"),
+            obj.doubleOf("input_cost_usd_per_m", "input_price_per_m")
+        )
+        val outputCost = pricePerM(
+            pricing?.doubleOf("completion", "output"),
+            obj.doubleOf("output_cost_usd_per_m", "output_price_per_m")
+        )
+        val cacheReadCost = pricePerM(
+            pricing?.doubleOf("input_cache_read", "cache_read"),
+            obj.doubleOf("cache_read_cost_usd_per_m")
+        )
+        val cacheWriteCost = pricePerM(
+            pricing?.doubleOf("input_cache_write", "cache_write"),
+            obj.doubleOf("cache_write_cost_usd_per_m")
+        )
+
+        val displayName = (obj["display_name"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["displayName"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { type != ProviderType.GEMINI }
+            ?: id
+        val isEmbedding = id.contains("embedding", ignoreCase = true) ||
+            modality.contains("embedding", ignoreCase = true)
+
+        val hasAny = contextTokens != null || inputTokens != null || outputTokens != null ||
+            supportsVision || supportsImageOutput || supportsTools || supportsReasoning ||
+            inputCost != null || outputCost != null || displayName != id
+        if (!hasAny) continue
+        result[id] = ModelMetadata(
+            id = id,
+            providerId = type.name.lowercase(),
+            displayName = displayName,
+            contextTokens = contextTokens ?: 0,
+            inputTokens = inputTokens,
+            outputTokens = outputTokens,
+            supportsTools = supportsTools,
+            supportsVision = supportsVision,
+            supportsReasoning = supportsReasoning,
+            supportsCustomTemperature = supportsTemperature,
+            modelType = if (isEmbedding) ModelMetadata.ModelType.EMBEDDING else ModelMetadata.ModelType.CHAT,
+            supportsImageOutput = supportsImageOutput,
+            source = ModelMetadata.Source.INFERRED,
+            reasoningLevels = reasoningLevels,
+            reasoningCanDisable = reasoningObj?.boolOf("can_disable", "toggle", "optional") == true ||
+                (reasoningLevels?.contains("none") == true),
+            reasoningBudgetMin = reasoningObj?.intOf("budget_min", "min_budget_tokens"),
+            reasoningBudgetMax = reasoningObj?.intOf("budget_max", "max_budget_tokens"),
+            reasoningDefaultLevel = (reasoningObj?.get("default_effort") as? JsonPrimitive)
+                ?.contentOrNull?.lowercase()
+                ?: (reasoningObj?.get("default_level") as? JsonPrimitive)?.contentOrNull?.lowercase(),
+            inputCostUsdPerM = inputCost,
+            outputCostUsdPerM = outputCost,
+            cacheReadCostUsdPerM = cacheReadCost,
+            cacheWriteCostUsdPerM = cacheWriteCost
+        )
+    }
+    return result
 }

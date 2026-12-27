@@ -81,7 +81,7 @@ class ModelMetadataService @Inject constructor(
         if (providerId.isBlank()) return auto
         // 优先级：用户手动自定义 > /v1/models 接口解析 > models.dev 目录/内置默认。
         val fromApi = customModelMetadataStore.getApiMetadata(providerId, modelId)
-        val merged = if (fromApi != null) mergeModelMetadata(modelId, auto, fromApi) else auto
+        val merged = if (fromApi != null) mergeModelMetadata(modelId, auto, fromApi, capabilityOr = true) else auto
         val custom = customModelMetadataStore.get(providerId, modelId)
         return mergeModelMetadata(modelId, merged, custom)
     }

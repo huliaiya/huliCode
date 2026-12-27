@@ -176,7 +176,8 @@ class AppControlTool @Inject constructor(
     private val pluginDevSettings: PluginDevSettingsRepository,
     private val groupChatRepository: GroupChatRepository,
     private val agentDefinitionRepository: dagger.Lazy<AgentDefinitionRepository>,
-    private val pluginGrants: dagger.Lazy<PluginGrantsState>
+    private val pluginGrants: dagger.Lazy<PluginGrantsState>,
+    private val modelActions: AppControlModelActions
 ) : AgentTool() {
 
     override val name = "appControl"
@@ -221,7 +222,7 @@ class AppControlTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取会话思考强度；set_session_reasoning=调整会话思考强度；list_providers=列出模型提供商；create_provider=新建提供商；update_provider=修改提供商配置；delete_provider=删除提供商；set_provider_enabled=启停提供商；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_skills=列出技能；set_skill_enabled=开关技能；list_tools=列出工具；set_tool_enabled=开关工具；list_subagents=列出子代理；set_subagent_enabled=开关子代理；list_permission_rules=只读查看权限规则；list_container_profiles=只读查看容器档案",
+            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取会话思考强度；set_session_reasoning=调整会话思考强度；list_providers=列出模型提供商；create_provider=新建提供商；update_provider=修改提供商配置；delete_provider=删除提供商；set_provider_enabled=启停提供商；list_models=列出供应商模型及配置；fetch_model_config=拉取模型配置预览自动填充；add_model=添加模型（自动拉取配置填充）；update_model=修改/重命名模型配置；delete_model=删除模型；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_skills=列出技能；set_skill_enabled=开关技能；list_tools=列出工具；set_tool_enabled=开关工具；list_subagents=列出子代理；set_subagent_enabled=开关子代理；list_permission_rules=只读查看权限规则；list_container_profiles=只读查看容器档案",
             enum = listOf(
                 "list_settings", "get_setting", "set_setting",
                 "get_session_reasoning", "set_session_reasoning", "update_provider",
@@ -232,7 +233,9 @@ class AppControlTool @Inject constructor(
                 "list_tools", "set_tool_enabled",
                 "list_subagents", "set_subagent_enabled",
                 "list_permission_rules", "list_container_profiles",
-                "create_provider", "delete_provider"
+                "create_provider", "delete_provider",
+                "list_models", "fetch_model_config", "add_model",
+                "update_model", "delete_model"
             )
         ),
         "key" to ToolParameter(
@@ -317,7 +320,25 @@ class AppControlTool @Inject constructor(
         "config" to ToolParameter(
             name = "config",
             type = ParameterType.STRING,
-            description = "提供商配置 JSON 字符串（update_provider / create_provider 用，如 \"{\\\"name\\\":\\\"...\\\",\\\"type\\\":\\\"OPENAI\\\",\\\"baseUrl\\\":\\\"https://...\\\",\\\"defaultModel\\\":\\\"...\\\"}\"；直接传 JSON 对象也可。create 必填 name/type/baseUrl；apiKey 可传新 Key，不回显，掩码占位会被拒绝；未知字段会被拒绝）",
+            description = "配置 JSON 字符串（update_provider / create_provider 用供应商字段；add_model / update_model 用模型字段 displayName/contextTokens/inputTokens/outputTokens/supportsVision/supportsTools/supportsReasoning/supportsImageOutput/reasoningLevels/reasoningCanDisable/inputCostUsdPerM/outputCostUsdPerM/setAsDefault/setAsSelected 等，省略则自动填充；如 \"{\\\"name\\\":\\\"...\\\",\\\"type\\\":\\\"OPENAI\\\",\\\"baseUrl\\\":\\\"https://...\\\",\\\"defaultModel\\\":\\\"...\\\"}\"；直接传 JSON 对象也可。create 必填 name/type/baseUrl；apiKey 可传新 Key，不回显，掩码占位会被拒绝；未知字段会被拒绝）",
+            required = false
+        ),
+        "model_id" to ToolParameter(
+            name = "model_id",
+            type = ParameterType.STRING,
+            description = "模型 ID（list_models 可省略；fetch_model_config / add_model / update_model / delete_model 必填，须同时传 provider_id）",
+            required = false
+        ),
+        "new_model_id" to ToolParameter(
+            name = "new_model_id",
+            type = ParameterType.STRING,
+            description = "重命名后的模型 ID（update_model 用，省略则不改名）",
+            required = false
+        ),
+        "auto_fetch" to ToolParameter(
+            name = "auto_fetch",
+            type = ParameterType.BOOLEAN,
+            description = "add_model/update_model 是否先向供应商拉取模型配置自动填充（add 默认 true，update 默认 false）；config 显式字段优先",
             required = false
         ),
         "session_id" to ToolParameter(
@@ -528,6 +549,16 @@ class AppControlTool @Inject constructor(
                 } else {
                     null
                 }
+            "add_model", "update_model", "delete_model" -> {
+                val providerId = args.stringArg("provider_id").orEmpty()
+                val provider = providerRepository.getProviderById(providerId)
+                "⚠ 模型配置变更（${provider?.name ?: providerId} / ${args.stringArg("model_id").orEmpty()}" +
+                    (args.stringArg("new_model_id")?.let { " → $it" } ?: "") + "）\n" +
+                    "端点：${displaySafeValue(provider?.baseUrl.orEmpty())}\n" +
+                    "API Key：${if (provider?.hasUsableApiKey == true) "••••（已设置）" else "（未设置）"}" +
+                    (args.configObject()?.keys?.takeIf { it.isNotEmpty() }
+                        ?.let { "\n配置字段：${it.joinToString(", ")}" } ?: "\n配置：自动拉取填充")
+            }
             "set_provider_enabled" ->
                 if (args.boolArg("enabled") == true) {
                     val id = args.stringArg("provider_id").orEmpty()
@@ -826,6 +857,9 @@ class AppControlTool @Inject constructor(
             "set_tool_enabled" -> "${if (args.boolArg("enabled") == true) "开启" else "关闭"}工具 ${args["tool_name"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
             "set_skill_enabled" -> "${if (args.boolArg("enabled") == true) "开启" else "关闭"}技能 ${args["skill_name"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
             "set_subagent_enabled" -> "${if (args.boolArg("enabled") == true) "开启" else "关闭"}子代理 ${args["subagent_name"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "add_model" -> "添加模型 ${args["model_id"]?.jsonPrimitive?.contentOrNull.orEmpty()} 到提供商 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}（自动拉取配置填充）"
+            "update_model" -> "修改模型 ${args["model_id"]?.jsonPrimitive?.contentOrNull.orEmpty()} 配置（提供商 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}）"
+            "delete_model" -> "删除模型 ${args["model_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}（提供商 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}）"
             "create_provider" -> "新建模型提供商"
             "delete_provider" -> "删除模型提供商 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
             in AppControlActions.READ_ONLY -> "读取/查询应用信息"
@@ -889,6 +923,11 @@ class AppControlTool @Inject constructor(
                 "list_container_profiles" -> listContainerProfiles()
                 "create_provider" -> createProvider(args)
                 "delete_provider" -> deleteProvider(args)
+                "list_models" -> modelActions.listModels(args)
+                "fetch_model_config" -> modelActions.fetchModelConfig(args)
+                "add_model" -> modelActions.addModel(args)
+                "update_model" -> modelActions.updateModel(args)
+                "delete_model" -> modelActions.deleteModel(args)
                 else -> ToolResult.Error("未知 action：$action")
             }
     }

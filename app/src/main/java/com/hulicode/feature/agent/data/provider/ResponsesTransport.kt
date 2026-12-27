@@ -441,16 +441,62 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
         var accumulator = ResponsesStreamAccumulator()
         var requestStartedAt = System.nanoTime()
         var keepaliveExtensions = 0
+        // WS 重连预算：连接上限/正常关闭(1000)中途断流共用同一计数与退避，
+        // 上限尊重用户 maxNetworkRetries 设置，不再无限重连、也不无视设置。
+        var wsReconnects = 0
         watchdog.touch()
         while (!accumulator.terminated) {
             coroutineContext.ensureActive()
-            val event = if (!contentReceived && firstByteTimeoutMs > 0) {
-                val elapsed = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestStartedAt)
-                val remaining = firstByteTimeoutMs - elapsed
-                if (remaining <= 0) throw java.net.SocketTimeoutException("Responses WebSocket first-content timeout")
-                socket.nextEvent(remaining)
-            } else {
-                socket.nextEvent(0L)
+            val event = try {
+                if (!contentReceived && firstByteTimeoutMs > 0) {
+                    val elapsed = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestStartedAt)
+                    val remaining = firstByteTimeoutMs - elapsed
+                    if (remaining <= 0) throw java.net.SocketTimeoutException("Responses WebSocket first-content timeout")
+                    socket.nextEvent(remaining)
+                } else {
+                    socket.nextEvent(0L)
+                }
+            } catch (e: IOException) {
+                // 服务端正常关闭(1000)/连接被关且尚未收到内容：按重试设置
+                // 计数退避后重连重发（全量 input，不带 previous_response_id）。
+                val closedEarly = e.message?.contains("Responses WebSocket closed") == true ||
+                    e.message?.contains("event channel is closed") == true
+                if (!closedEarly || contentReceived || accumulator.terminated) throw e
+                val effectiveMax = effectiveMaxRetries(
+                    e, maxNetworkRetries, gatewayStageRetries, alreadyUsedRetries
+                )
+                if (wsReconnects >= effectiveMax) throw e
+                wsReconnects++
+                send(
+                    AIStreamChunk.Retrying(
+                        alreadyUsedRetries.coerceAtLeast(0) + wsReconnects,
+                        maxNetworkRetries.coerceAtLeast(0),
+                        e.toRetryErrorInfo()
+                    )
+                )
+                delay(
+                    retryDelayMillis(
+                        alreadyUsedRetries.coerceAtLeast(0) + wsReconnects - 1, e, retryBackoff
+                    )
+                )
+                responsesSocket?.cancel()
+                val replacement = openResponsesSocket(adapter, triedKeys).also { responsesSocket = it }
+                previousResponseId = null
+                submittedMessages = emptyList()
+                state = state.copy(
+                    request = state.request.toMutableMap().apply {
+                        remove("previous_response_id")
+                        remove("instructions")
+                        put("input", state.fullInput)
+                    },
+                    previousResponseId = null
+                )
+                accumulator = ResponsesStreamAccumulator()
+                requestStartedAt = System.nanoTime()
+                keepaliveExtensions = 0
+                replacement.send(state.request)
+                socket = replacement
+                continue
             }
             watchdog.touch()
             // 服务端事件（含 created/in_progress 等非内容事件）证明连接活着：
@@ -464,6 +510,23 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
             } catch (e: StreamApiException) {
                 if (isConversationBlocked(e)) throw e
                 if (e.code == "websocket_connection_limit_reached" && !contentReceived) {
+                    val effectiveMax = effectiveMaxRetries(
+                        e, maxNetworkRetries, gatewayStageRetries, alreadyUsedRetries
+                    )
+                    if (wsReconnects >= effectiveMax) throw e
+                    wsReconnects++
+                    send(
+                        AIStreamChunk.Retrying(
+                            alreadyUsedRetries.coerceAtLeast(0) + wsReconnects,
+                            maxNetworkRetries.coerceAtLeast(0),
+                            e.toRetryErrorInfo()
+                        )
+                    )
+                    delay(
+                        retryDelayMillis(
+                            alreadyUsedRetries.coerceAtLeast(0) + wsReconnects - 1, e, retryBackoff
+                        )
+                    )
                     responsesSocket?.close()
                     val replacement = openResponsesSocket(adapter, triedKeys).also { responsesSocket = it }
                     previousResponseId = null

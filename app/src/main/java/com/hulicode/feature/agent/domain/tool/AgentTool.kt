@@ -68,11 +68,11 @@ object AppControlActions {
     val LOCAL_READ = setOf(
         "list_settings", "get_setting", "get_session_reasoning",
         "list_plugins", "list_providers", "list_skills", "list_tools",
-        "list_subagents", "list_permission_rules", "list_container_profiles"
+        "list_subagents", "list_permission_rules", "list_container_profiles", "list_models"
     )
 
     /** 联网只读（插件商店索引）：AUTO 下放行，非 AUTO 仍按网络读确认。 */
-    val NETWORK_READ = setOf("search_plugins")
+    val NETWORK_READ = setOf("search_plugins", "fetch_model_config")
 
     val READ_ONLY: Set<String> = LOCAL_READ + NETWORK_READ
 }

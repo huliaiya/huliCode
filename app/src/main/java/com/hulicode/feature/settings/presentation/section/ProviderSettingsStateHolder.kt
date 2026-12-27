@@ -18,6 +18,7 @@ import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.ModelTestResult
 import com.hulicode.feature.agent.domain.provider.model.ProviderDashboardState
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.feature.agent.domain.provider.model.mergeModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.modelMetadataKey
 import com.hulicode.feature.agent.domain.repository.AIProviderRepository
 import com.hulicode.feature.settings.domain.service.ProviderDashboardRunner
@@ -200,13 +201,55 @@ class ProviderSettingsStateHolder @Inject constructor(
         }
     }
 
-    suspend fun resolveAutoModelMetadata(type: ProviderType, modelId: String, providerId: String? = null): ModelMetadata {
+    /** 添加模型自动填充的供应商 /models 拉取缓存（5 分钟，同端点+Key 指纹）。 */
+    @Volatile
+    private var apiMetadataCache: Triple<String, Long, Map<String, ModelMetadata>>? = null
+
+    /**
+     * 添加/编辑模型自动填充：先查已拉取缓存，再向供应商 /models 拉取
+     * 该模型配置（窗口/能力/思考档位/价格，5 分钟缓存防逐字输入反复
+     * 请求），与 models.dev 目录合并（接口字段优先、能力取并集）；
+     * 拉取失败静默回退目录结果，不阻断手动填写。
+     */
+    suspend fun resolveAutoModelMetadata(
+        type: ProviderType,
+        modelId: String,
+        providerId: String? = null,
+        provider: AIProviderConfig? = null
+    ): ModelMetadata {
         val key = providerId?.takeIf { it.isNotBlank() }?.let { modelMetadataKey(it, modelId) }
         if (key != null) {
             val cached = _modelMetadata.value[key]
             if (cached != null && cached.contextTokens > 0) return cached
         }
-        return modelMetadataService.resolveAuto(type, modelId)
+        val catalog = modelMetadataService.resolveAuto(type, modelId)
+        val config = provider ?: return catalog
+        if (config.baseUrl.isBlank() || !config.hasUsableApiKey) return catalog
+        val fingerprint = listOf(
+            config.id, config.type.name, config.effectiveBaseUrl(),
+            config.firstUsableApiKey.hashCode().toString(), config.useFullUrl.toString()
+        ).joinToString("|")
+        val now = System.currentTimeMillis()
+        val apiMetadata = apiMetadataCache
+            ?.takeIf { it.first == fingerprint && now - it.second < 5 * 60_000L }
+            ?.third
+            ?: runCatching {
+                modelApiService.fetchModels(
+                    config.effectiveBaseUrl(), config.firstUsableApiKey,
+                    config.type, config.useFullUrl, config.customHeaders
+                ).getOrNull()?.apiMetadata.orEmpty()
+            }.getOrDefault(emptyMap()).also { fetched ->
+                apiMetadataCache = Triple(fingerprint, now, fetched)
+                if (fetched.isNotEmpty() && config.id.isNotBlank()) {
+                    customModelMetadataStore.putApiMetadataBatch(config.id, fetched)
+                }
+            }
+        val fromApi = apiMetadata[modelId] ?: return catalog
+        val merged = mergeModelMetadata(modelId, catalog, fromApi, capabilityOr = true)
+        if (key != null) {
+            _modelMetadata.update { it + (key to merged) }
+        }
+        return merged
     }
 
     fun resolveModelMetadata(providerId: String, type: ProviderType, modelIds: List<String>) {

@@ -66,7 +66,9 @@ fun modelMetadataKey(providerId: String, model: String): String = "$providerId:$
 fun mergeModelMetadata(
     model: String,
     base: ModelMetadata?,
-    custom: ModelMetadata?
+    custom: ModelMetadata?,
+    /** 接口自动填充层：能力布尔只做 OR（接口没声明不等于不支持，不能擦掉目录识别结果）；用户手动层传 false 以显式关闭为准。 */
+    capabilityOr: Boolean = false
 ): ModelMetadata {
     val a = base?.copy(id = model) ?: ModelMetadata(
         id = model,
@@ -77,11 +79,17 @@ fun mergeModelMetadata(
     )
     val c = custom ?: return a
     return a.copy(
+        displayName = c.displayName.takeIf { it.isNotBlank() && it != model } ?: a.displayName,
         modelType = c.modelType,
-        supportsVision = c.supportsVision,
-        supportsImageOutput = c.supportsImageOutput,
-        supportsTools = c.supportsTools,
-        supportsReasoning = c.supportsReasoning,
+        supportsVision = if (capabilityOr) a.supportsVision || c.supportsVision else c.supportsVision,
+        supportsImageOutput = if (capabilityOr) a.supportsImageOutput || c.supportsImageOutput else c.supportsImageOutput,
+        supportsTools = if (capabilityOr) a.supportsTools || c.supportsTools else c.supportsTools,
+        supportsReasoning = if (capabilityOr) a.supportsReasoning || c.supportsReasoning else c.supportsReasoning,
+        supportsCustomTemperature = if (capabilityOr) {
+            a.supportsCustomTemperature || c.supportsCustomTemperature
+        } else {
+            c.supportsCustomTemperature || a.supportsCustomTemperature
+        },
         contextTokens = c.contextTokens.takeIf { it > 0 } ?: a.contextTokens,
         inputTokens = c.inputTokens ?: a.inputTokens,
         outputTokens = c.outputTokens ?: a.outputTokens,
