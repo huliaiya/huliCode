@@ -222,6 +222,14 @@ class GroupChatRunManager @Inject constructor(
             }.also { refreshQueueCountsLocked() }
         }
         jobs.forEach { it.cancel() }
+        synchronized(queueLock) {
+            if (groupId == null) {
+                joinIntroJobs.values.forEach { it.cancel() }
+                joinIntroJobs.clear()
+            } else {
+                joinIntroJobs.remove(groupId)?.cancel()
+            }
+        }
         droppedAnnouncements.forEach { announcement ->
             scope.launch {
                 runCatching {
@@ -240,10 +248,12 @@ class GroupChatRunManager @Inject constructor(
 
     /** 进群自我介绍：占位消息先行，模型生成回填；应用级 scope 上执行，离开界面不中断。 */
     private val joinIntroMutex = Mutex()
+    /** 进群介绍任务按群登记，删群/停止时一并取消，不再游离于 groupJobs 之外。 */
+    private val joinIntroJobs = mutableMapOf<String, Job>()
 
     fun generateJoinIntro(group: GroupChat, agent: GroupAgentProfile) {
         if (!agent.enabled) return
-        scope.launch {
+        val job = scope.launch {
           joinIntroMutex.withLock {
             // 一次性占位：模型生成期间 UI 先显示正在介绍，避免进群后长时间无消息。
             val placeholder = GroupChatMessage(
@@ -264,6 +274,22 @@ class GroupChatRunManager @Inject constructor(
             repository.updateMessageContent(placeholder.id, content)
           }
         }
+        synchronized(queueLock) { joinIntroJobs[group.id] = job }
+        job.invokeOnCompletion {
+            synchronized(queueLock) {
+                if (joinIntroJobs[group.id] == job) joinIntroJobs.remove(group.id)
+            }
+        }
+    }
+
+    /**
+     * 删群：先停该群运行/排队/进群介绍，再删数据。只停不删或只删不停
+     * 都会让在途轮次在删后继续跑、迟到消息被丢弃且回调仍通知桥接。
+     */
+    suspend fun deleteGroup(groupId: String) {
+        stop(groupId)
+        synchronized(queueLock) { joinIntroJobs.remove(groupId) }?.cancel()
+        repository.deleteGroup(groupId)
     }
 
     /** 运行期状态编排：busy 互斥、流式状态收集、异常转提示；成功路径不打扰用户。 */

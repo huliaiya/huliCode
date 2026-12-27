@@ -168,7 +168,9 @@ class ManageMcpTool @Inject constructor(
             when (action) {
                 "list" -> {
                     val servers = readServers()
-                    ToolResult.Success(JsonPrimitive(mcpConfigRepository.serialize(servers)))
+                    // list 是只读自动放行，结果进模型上下文：绝不回显 headers/env/
+                    // url 凭据/args 里的密钥，只给结构摘要（键名保留、值掩码）。
+                    ToolResult.Success(JsonPrimitive(redactedServerSummary(servers)))
                 }
                 "remove" -> {
                     val name = args["server_name"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("remove 缺少必需参数：server_name")
@@ -248,10 +250,41 @@ class ManageMcpTool @Inject constructor(
                 }
                 else -> ToolResult.Error("未知的 action：$action")
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             FileLogger.e(TAG, "manage_mcp 执行失败: ${e.message}", e)
             ToolResult.Error("管理 MCP 失败：${e.message}")
         }
+    }
+
+    /** list 的脱敏摘要：名称/形态/启用状态 + 主机名/命令名 + env/headers 键名。 */
+    private fun redactedServerSummary(servers: List<McpServerConfig>): String {
+        if (servers.isEmpty()) return "[]"
+        val items = servers.map { server ->
+            buildString {
+                append("- ").append(server.name)
+                append(if (server.isStdio) "（本地 stdio" else "（远程 HTTP")
+                append(if (server.enabled) "，已启用）" else "，已停用）")
+                if (server.isStdio) {
+                    append(" command=").append(server.command.orEmpty().substringAfterLast('/'))
+                    if (server.args.isNotEmpty()) append(" args=${server.args.size} 个（已隐藏）")
+                } else {
+                    val host = runCatching {
+                        java.net.URI(server.url.orEmpty()).host
+                    }.getOrNull().orEmpty()
+                    if (host.isNotBlank()) append(" host=").append(host)
+                }
+                if (server.headers.isNotEmpty()) {
+                    append(" headers=[").append(server.headers.keys.joinToString(", ")).append("]（值已隐藏）")
+                }
+                if (server.env.isNotEmpty()) {
+                    append(" env=[").append(server.env.keys.joinToString(", ")).append("]（值已隐藏）")
+                }
+                if (server.auth != null) append(" auth=oauth")
+            }
+        }
+        return items.joinToString("\n")
     }
 
     private fun invalidNameMessage(name: String): String =

@@ -823,6 +823,11 @@ class ImBridgeManager @Inject constructor(
             onMessage = { message -> launchInbound(account.id, message) },
             onCredentialExpired = {
                 scope.launch { onWeixinCredentialExpired(account.id) }
+            },
+            // 附件下载前授权：按当前配置实时判定，未授权发送者的附件不下载。
+            isSenderAllowed = { userId ->
+                val current = config.accounts.firstOrNull { it.id == account.id } ?: account
+                BridgeSenderPolicy.isAllowed(current, config.allowList, userId)
             }
         )
         weixinChannels[account.id] = channel
@@ -1214,11 +1219,18 @@ class ImBridgeManager @Inject constructor(
         // 全通道默认拒绝：只有所有者（ownerId/白名单）或用户显式 allowAll 才处理。
         // 此前仅 QQ 有白名单，其他通道任何人都能驱动 Agent、自批工具、取文件、切 AUTO。
         if (!BridgeSenderPolicy.isAllowed(account, config.allowList, message.userId)) {
-            updateRuntime(accountId) { it.copy(lastSenderId = message.userId, lastMessageAt = System.currentTimeMillis()) }
+            // 未授权发送者绝不写入 lastSenderId：固定会话的审批摘要曾按 lastSender
+            // 外发，陌生人发一条消息即可污染接收者、截获审批内容。
+            updateRuntime(accountId) { it.copy(lastMessageAt = System.currentTimeMillis()) }
             return
         }
-        updateRuntime(accountId) {
-            it.copy(lastSenderId = message.userId, lastMessageAt = System.currentTimeMillis())
+        // lastSenderId 只记所有者：allowAll 下的非所有者同样不得成为审批接收者。
+        if (BridgeSenderPolicy.isOwner(account, config.allowList, message.userId)) {
+            updateRuntime(accountId) {
+                it.copy(lastSenderId = message.userId, lastMessageAt = System.currentTimeMillis())
+            }
+        } else {
+            updateRuntime(accountId) { it.copy(lastMessageAt = System.currentTimeMillis()) }
         }
         val peerId = makePeerId(account.kind, account.id, message.userId)
         var promptText = message.text
@@ -1230,14 +1242,21 @@ class ImBridgeManager @Inject constructor(
                 ?.let { target -> loadGroup(groupIdFromTarget(target)) }
             val saved = mutableListOf<Triple<String, AttachmentKind, String>>()
             val uploadedGroupFiles = mutableListOf<GroupChatFile>()
+            // 单条消息附件总量配额：此前 10 个 × 50MB 可一次落盘 500MB，反复发送填满存储。
+            var remainingQuota = MAX_BRIDGE_ATTACHMENT_TOTAL_BYTES
             for (attachment in message.attachments.take(MAX_BRIDGE_ATTACHMENTS)) {
+                if (remainingQuota <= 0) break
+                if (attachment.size > remainingQuota) continue
                 val savedItem = if (uploadTargetGroup != null) {
-                    saveGroupAttachment(account, uploadTargetGroup.id, attachment, senderLabel)?.let { file ->
+                    saveGroupAttachment(account, uploadTargetGroup.id, attachment, senderLabel, remainingQuota)?.let { file ->
                         uploadedGroupFiles += file
+                        remainingQuota -= file.size
                         Triple(file.containerPath, attachment.kind, attachment.name.ifBlank { file.name })
                     }
                 } else {
-                    saveAttachment(account, attachment)
+                    saveAttachment(account, attachment, remainingQuota)?.also { (_, size) ->
+                        remainingQuota -= size
+                    }?.first
                 }
                 if (savedItem != null) saved += savedItem
             }
@@ -1289,16 +1308,18 @@ class ImBridgeManager @Inject constructor(
 
     private suspend fun saveAttachment(
         account: ChannelAccount,
-        attachment: com.hulicode.feature.imbridge.domain.InboundAttachment
-    ): Triple<String, AttachmentKind, String>? {
+        attachment: com.hulicode.feature.imbridge.domain.InboundAttachment,
+        remainingQuota: Long = MAX_INBOUND_ATTACHMENT_BYTES
+    ): Pair<Triple<String, AttachmentKind, String>, Long>? {
         return try {
-            if (attachment.size > MAX_INBOUND_ATTACHMENT_BYTES) return null
+            val limit = minOf(MAX_INBOUND_ATTACHMENT_BYTES, remainingQuota)
+            if (attachment.size > limit) return null
             val bytes = inboundAttachmentBytes(account, attachment) ?: return null
-            if (bytes.isEmpty() || bytes.size > MAX_INBOUND_ATTACHMENT_BYTES) return null
+            if (bytes.isEmpty() || bytes.size > limit) return null
             val name = uniqueAttachmentName(safeAttachmentName(attachment.name))
             val relPath = ".hulicode/inbox/$name"
             fileAccessProvider.writeBytes("~/workspace/$relPath", bytes, overwrite = false)
-            Triple(relPath, attachment.kind, attachment.name)
+            Triple(relPath, attachment.kind, attachment.name) to bytes.size.toLong()
         } catch (_: Exception) {
             null
         }
@@ -1308,12 +1329,14 @@ class ImBridgeManager @Inject constructor(
         account: ChannelAccount,
         groupId: String,
         attachment: com.hulicode.feature.imbridge.domain.InboundAttachment,
-        uploader: String
+        uploader: String,
+        remainingQuota: Long = MAX_GROUP_FILE_BYTES
     ): GroupChatFile? {
         return try {
-            if (attachment.size > MAX_GROUP_FILE_BYTES) return null
+            val limit = minOf(MAX_GROUP_FILE_BYTES, remainingQuota)
+            if (attachment.size > limit) return null
             val bytes = inboundAttachmentBytes(account, attachment) ?: return null
-            if (bytes.isEmpty() || bytes.size > MAX_GROUP_FILE_BYTES) return null
+            if (bytes.isEmpty() || bytes.size > limit) return null
             val safeName = safeAttachmentName(attachment.name)
             val dir = groupChatRepository.groupFilesDir(groupId).apply { mkdirs() }
             val target = File(dir, "${UUID.randomUUID().toString().take(8)}_$safeName")
@@ -2668,6 +2691,12 @@ class ImBridgeManager @Inject constructor(
         if (!sendToSessionPeer(plan.sessionId.orEmpty(), text)) notified.remove(key)
     }
 
+    /**
+     * 会话的审批/提问接收者：只认所有者对端。固定会话可被多个通道/发送者共用，
+     * 此前按 cursor 取最近绑定（或 lastSenderId），非所有者发一条消息即可让审批
+     * 摘要投递到自己手里（多通道误投 + 摘要外发）。无所有者对端时不外发，
+     * 交回 App 内确认。
+     */
     private suspend fun resolvePeerBySession(sessionId: String): Pair<ChannelAccount, String>? {
         if (sessionId.isBlank()) return null
         val bindings = store.loadBindings().values
@@ -2680,11 +2709,16 @@ class ImBridgeManager @Inject constructor(
             } else {
                 config.accounts.firstOrNull { it.kind == parsed.kind }
             } ?: continue
+            if (!BridgeSenderPolicy.isOwner(account, config.allowList, parsed.userId)) continue
             return account to parsed.userId
         }
         val fixed = config.accounts.firstOrNull { it.sessionId == sessionId } ?: return null
         val lastSender = runtimeOf(fixed.id).lastSenderId
-        if (lastSender.isNotBlank()) return fixed to lastSender
+        if (lastSender.isNotBlank() &&
+            BridgeSenderPolicy.isOwner(fixed, config.allowList, lastSender)
+        ) {
+            return fixed to lastSender
+        }
         return null
     }
 
@@ -2790,6 +2824,9 @@ class ImBridgeManager @Inject constructor(
                     ChannelKind.WHATSAPP -> whatsappChannels[account.id]?.isConnected() == true
                 }
                 if (!connected) continue
+                // 缺省对端只认所有者：最近活跃绑定可能是 allowAll 下的非所有者，
+                // 汇报内容不得误投到陌生人。
+                if (!BridgeSenderPolicy.isOwner(account, config.allowList, parsed.userId)) continue
                 found = account to parsed.userId
                 break
             }
@@ -2848,6 +2885,7 @@ class ImBridgeManager @Inject constructor(
         const val GROUP_TARGET_PREFIX = "group:"
         const val MAX_GROUP_FILE_BYTES = 50L * 1024 * 1024
         const val MAX_INBOUND_ATTACHMENT_BYTES = 50L * 1024 * 1024
+        const val MAX_BRIDGE_ATTACHMENT_TOTAL_BYTES = 100L * 1024 * 1024
         val COMMAND_ALIASES = mapOf(
             "/新对话" to "/new",
             "/新建" to "/new",

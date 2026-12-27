@@ -254,7 +254,7 @@ class GenerateImageTool @Inject constructor(
                 .coerceAtLeast(requestedN - persisted.agentImages.size)
             return buildImageResult(
                 persisted.agentImages, persisted.savedDisplayPaths, persisted.filesList, model, requestedN,
-                outputPath, failedCount, failureReason = result.failureReason
+                outputPath, failedCount, failureReason = result.failureReason, usage = result.usage
             )
         }
         return if (result.failureReason != null) {

@@ -32,7 +32,9 @@ import javax.inject.Singleton
 /**
  * 通用 MCP OAuth 客户端：为任意远程 MCP server 完成「发现 → 注册 → PKCE 授权 → 换令牌 → 刷新」。
  *
- * 令牌按授权服务器 issuer 持久化（[McpTokenStore]），内存另存 server 名到会话的映射，供请求头同步取用。
+ * 令牌按 (issuer, resource URL, client_id) 绑定持久化（[McpTokenStore]），
+ * 内存会话同样携带绑定：同名 server 改 URL / 改 client_id / 改授权服务器后
+ * 旧令牌一律不再发送，需重新授权。
  * 授权交互走 loopback 回调 + 系统浏览器，符合规范对 redirect URI 的约束。
  */
 @Singleton
@@ -54,53 +56,77 @@ class McpOAuthManager @Inject constructor(
     }
 
     private data class AuthSession(
-        val issuer: String,
+        val binding: McpServerAuthBinding,
         val registration: OAuthClientRegistration,
         val tokens: OAuthTokens
-    )
+    ) {
+        val issuer: String get() = binding.issuer
+    }
 
     private val sessions = ConcurrentHashMap<String, AuthSession>()
 
     /** 正在进行授权、等待回调的 server 对应的回调服务器，供取消时主动关闭。 */
     private val activeServers = ConcurrentHashMap<String, McpLoopbackServer>()
 
-    /** 供传输层同步取用的当前 access token；无有效会话时返回 null。 */
-    fun cachedToken(serverName: String): String? = sessions[serverName]?.tokens?.accessToken
+    /**
+     * 供传输层同步取用的当前 access token；会话绑定与当前配置 URL 不一致
+     * （同名 server 改了地址）时返回 null，旧令牌绝不发往新地址。
+     */
+    fun cachedToken(serverName: String, url: String?): String? {
+        val session = sessions[serverName] ?: return null
+        val normalized = normalizeMcpResourceUrl(url) ?: return null
+        if (session.binding.resourceUrl != normalized) return null
+        return session.tokens.accessToken
+    }
 
-    fun isAuthorized(serverName: String): Boolean = sessions.containsKey(serverName)
+    fun isAuthorized(serverName: String, url: String? = null): Boolean =
+        if (url == null) sessions.containsKey(serverName) else cachedToken(serverName, url) != null
 
     /** 取消正在进行的授权：关闭其回调服务器，等待回调的协程会以 [McpOAuthCancelledException] 结束。 */
     fun cancel(serverName: String) {
         activeServers.remove(serverName)?.close()
     }
 
+    /** 配置与绑定的授权服务器 / client_id 是否仍一致；不一致说明配置已改，旧令牌不得再用。 */
+    private fun bindingMatchesConfig(cfg: McpServerConfig, binding: McpServerAuthBinding): Boolean {
+        val normalized = normalizeMcpResourceUrl(cfg.url) ?: return false
+        if (binding.resourceUrl != normalized) return false
+        val declared = cfg.auth?.authServer?.takeIf { it.isNotBlank() }
+        if (declared != null && !McpOAuthDiscovery.issuerMatches(declared, binding.issuer)) return false
+        val declaredClient = cfg.auth?.clientId?.trim()?.takeIf { it.isNotBlank() }
+        if (declaredClient != null && declaredClient != binding.clientId) return false
+        return true
+    }
+
     /**
      * 连接前准备：恢复已有会话并在令牌过期时刷新。失败不抛出——拿不到令牌就让连接按 401 处理，
-     * 由 UI 引导用户重新授权。
+     * 由 UI 引导用户重新授权。绑定与当前配置不一致（改 URL 等）时不恢复旧令牌。
      */
     suspend fun prepare(cfg: McpServerConfig) {
-        if (cfg.auth == null) return
-        val existing = sessions[cfg.name]
-        if (existing != null) {
-            refreshIfNeeded(cfg, existing)
-            return
-        }
-        val issuer = tokenStore.getIssuerForServer(cfg.name) ?: return
-        // 配置里声明的授权服务器已变更时，旧 issuer 的令牌不得再发给新配置。
-        val declared = cfg.auth?.authServer?.takeIf { it.isNotBlank() }
-        if (declared != null && !McpOAuthDiscovery.issuerMatches(declared, issuer)) {
+        if (cfg.auth == null) {
             sessions.remove(cfg.name)
             return
         }
-        val registration = tokenStore.getClient(issuer) ?: return
-        val tokens = tokenStore.getTokens(issuer) ?: return
-        val state = AuthSession(issuer, registration, tokens)
+        val existing = sessions[cfg.name]
+        if (existing != null && bindingMatchesConfig(cfg, existing.binding)) {
+            refreshIfNeeded(cfg, existing)
+            return
+        }
+        if (existing != null) sessions.remove(cfg.name)
+        val binding = tokenStore.getBinding(cfg.name) ?: return
+        if (!bindingMatchesConfig(cfg, binding)) return
+        val registration = tokenStore.getClient(binding.issuer, binding.clientId) ?: return
+        val tokens = tokenStore.getTokens(binding) ?: return
+        val state = AuthSession(binding, registration, tokens)
         sessions[cfg.name] = state
         refreshIfNeeded(cfg, state)
     }
 
     /** 完整授权流程。成功返回令牌并写入存储与内存会话。 */
     suspend fun authorize(cfg: McpServerConfig): OAuthTokens {
+        if (normalizeMcpResourceUrl(cfg.url) == null) {
+            throw McpOAuthException("server url 非法，无法绑定授权：${cfg.url}")
+        }
         val challenge = probeChallenge(cfg)
         val prm = challenge?.resourceMetadataUrl?.takeIf { it.isNotBlank() }
             ?.let { discovery.fetchProtectedResourceMetadata(it) }
@@ -116,9 +142,14 @@ class McpOAuthManager @Inject constructor(
                 }
             }
 
-        val existing = tokenStore.getClient(issuer)
+        val existingBinding = tokenStore.getBinding(cfg.name)
+            ?.takeIf { it.issuer == issuer && bindingMatchesConfig(cfg, it) }
+        val existing = existingBinding?.let { tokenStore.getClient(it.issuer, it.clientId) }
+            ?: cfg.auth?.clientId?.trim()?.takeIf { it.isNotBlank() }
+                ?.let { tokenStore.getClient(issuer, it) }
+            ?: tokenStore.getAnyDynamicClient(issuer)
         val preferredPort = existing?.let { portFromRedirectUri(it.redirectUri) } ?: CALLBACK_PORT
-        val server = bindLoopbackServer(preferredPort, issuer, metadata)
+        val server = bindLoopbackServer(preferredPort, existing, metadata)
         activeServers[cfg.name] = server
         try {
             val requestedRedirectUri = "http://127.0.0.1:${server.boundPort}$CALLBACK_PATH"
@@ -138,6 +169,12 @@ class McpOAuthManager @Inject constructor(
 
             return coroutineScope {
                 val callbackDeferred = async(Dispatchers.IO) { server.awaitCallback(CALLBACK_TIMEOUT_MS, state) }
+                // 调用方取消时阻塞的 accept 不会自行醒来：关回调服务器打断等待，
+                // 否则 coroutineScope 要等满回调超时才返回（取消被吞）。
+                val cancelHandle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { cause ->
+                    if (cause is kotlinx.coroutines.CancellationException) server.close()
+                }
+                try {
                 openBrowser(authUrl)
                 val callback = callbackDeferred.await()
 
@@ -156,11 +193,20 @@ class McpOAuthManager @Inject constructor(
                 val code = callback.code ?: throw McpOAuthException("授权回调缺少 code")
 
                 val tokens = exchangeCode(metadata, registration, code, redirectUri, verifier, resource)
-                tokenStore.putTokens(issuer, tokens)
-                tokenStore.putServerIssuer(cfg.name, issuer)
-                sessions[cfg.name] = AuthSession(issuer, registration, tokens)
+                val binding = McpServerAuthBinding(
+                    issuer = issuer,
+                    resourceUrl = normalizeMcpResourceUrl(cfg.url) ?: cfg.url.orEmpty(),
+                    clientId = registration.clientId,
+                    tokenEndpoint = metadata.tokenEndpoint
+                )
+                tokenStore.putTokens(binding, tokens)
+                tokenStore.putBinding(cfg.name, binding)
+                sessions[cfg.name] = AuthSession(binding, registration, tokens)
                 FileLogger.i(TAG, "[${cfg.name}] OAuth 授权成功 issuer=$issuer")
                 tokens
+                } finally {
+                    cancelHandle?.dispose()
+                }
             }
         } finally {
             activeServers.remove(cfg.name)
@@ -168,26 +214,47 @@ class McpOAuthManager @Inject constructor(
         }
     }
 
+    /** 退出登录：只清本 server 的绑定，不连带同 issuer 的其他 server。 */
     suspend fun logout(cfg: McpServerConfig) {
-        val issuer = sessions[cfg.name]?.issuer ?: tokenStore.getIssuerForServer(cfg.name)
-        if (issuer != null) tokenStore.clear(issuer)
-        tokenStore.clearServerIssuer(cfg.name)
+        tokenStore.clearBinding(cfg.name)
         sessions.remove(cfg.name)
     }
 
     private suspend fun refreshIfNeeded(cfg: McpServerConfig, state: AuthSession) {
         if (!state.tokens.isExpired(nowSeconds())) return
         val refreshToken = state.tokens.refreshToken ?: return
-        val metadata = runCatching { discovery.fetchAuthorizationServerMetadata(state.issuer) }
-            .getOrElse { FileLogger.w(TAG, "[${cfg.name}] 刷新令牌前获取元数据失败：${it.message}"); return }
-        val refreshed = runCatching { exchangeRefreshToken(metadata, state.registration, refreshToken) }
-            .getOrElse { FileLogger.w(TAG, "[${cfg.name}] 刷新令牌失败：${it.message}"); return }
+        val metadata = try {
+            discovery.fetchAuthorizationServerMetadata(state.issuer)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.w(TAG, "[${cfg.name}] 刷新令牌前获取元数据失败：${e.message}")
+            return
+        }
+        // 令牌端点钉住校验：刷新时元数据把 token_endpoint 换到其他 origin 时
+        // 拒绝发送 refresh_token/client_secret，需用户重新授权重新钉住。
+        val pinned = state.binding.tokenEndpoint
+        if (pinned.isNullOrBlank() || !sameOrigin(pinned, metadata.tokenEndpoint)) {
+            FileLogger.w(
+                TAG,
+                "[${cfg.name}] 刷新令牌端点与授权时不一致（钉住=$pinned，元数据=${metadata.tokenEndpoint}），已拒绝刷新"
+            )
+            return
+        }
+        val refreshed = try {
+            exchangeRefreshToken(metadata, state.registration, refreshToken)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.w(TAG, "[${cfg.name}] 刷新令牌失败：${e.message}")
+            return
+        }
         // RFC 6749 §6：刷新响应可能省略 refresh_token（表示继续使用旧值），不能把旧 refresh token 清空。
         val merged = refreshed.copy(
             refreshToken = refreshed.refreshToken ?: state.tokens.refreshToken,
             scope = refreshed.scope ?: state.tokens.scope
         )
-        tokenStore.putTokens(state.issuer, merged)
+        tokenStore.putTokens(state.binding, merged)
         sessions[cfg.name] = state.copy(tokens = merged)
     }
 
@@ -329,7 +396,7 @@ class McpOAuthManager @Inject constructor(
      */
     private suspend fun bindLoopbackServer(
         preferredPort: Int,
-        issuer: String,
+        existing: OAuthClientRegistration?,
         metadata: AuthorizationServerMetadata
     ): McpLoopbackServer {
         return try {
@@ -339,7 +406,8 @@ class McpOAuthManager @Inject constructor(
                 throw McpOAuthException("回调端口 $preferredPort 被占用且客户端不支持重新注册，请释放端口后重试", e)
             }
             FileLogger.w(TAG, "回调端口 $preferredPort 不可用，改用随机端口重新注册：${e.message}")
-            tokenStore.clearClient(issuer)
+            // 只清这一份注册，不连带同 issuer 的其他 client_id。
+            if (existing != null) tokenStore.clearClient(existing.issuer, existing.clientId)
             McpLoopbackServer(0, CALLBACK_PATH).bind()
         }
     }

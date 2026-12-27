@@ -13,8 +13,8 @@ import javax.inject.Singleton
  * 用户自有 OAuth 应用配置的本地保存（GitLab / Gitee 一键授权用）。
  *
  * client_id 是公开标识，明文存 SharedPreferences；client_secret（仅 Gitee 需要）经
- * [KeystoreCipher] 加密后保存，绝不写进代码仓库。未填写时回退到代码内默认常量（当前为空），
- * 界面据此引导用户先注册自己的应用再填入。
+ * [KeystoreCipher] 加密后保存，绝不写进代码仓库。未填写时回退到代码内默认常量
+ * （GitLab/Gitee 均有内置自有应用 hulicode，Gitee 另需填该应用 Secret），界面据此引导注册后填入。
  */
 @Singleton
 class OAuthAppConfigStore @Inject constructor(
@@ -23,13 +23,17 @@ class OAuthAppConfigStore @Inject constructor(
     private companion object {
         const val TAG = "OAuthAppConfigStore"
         const val PREFS = "oauth_app_config_prefs"
+
     }
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun load(platformId: String): OAuthAppConfig {
-        val clientId = prefs.getString("client_id_$platformId", null)?.trim().orEmpty()
-            .ifBlank { GitOAuth.defaultClientId(platformId) }
+        val stored = prefs.getString("client_id_$platformId", null)?.trim().orEmpty()
+        val clientId = when {
+            stored.isNotBlank() -> stored
+            else -> GitOAuth.defaultClientId(platformId)
+        }
         val secretEnc = prefs.getString("client_secret_enc_$platformId", null).orEmpty()
         val secret = if (secretEnc.isBlank()) "" else
             runCatching { KeystoreCipher.decryptString(secretEnc) }.getOrDefault("")

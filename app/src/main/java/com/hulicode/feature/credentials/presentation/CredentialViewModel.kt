@@ -33,6 +33,7 @@ import com.hulicode.feature.git.domain.model.GitRemoteUrlParser
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -215,6 +216,22 @@ class CredentialViewModel @Inject constructor(
 
     /** 设备码轮询协程；取消或重开时替换。 */
     private var pollJob: Job? = null
+
+    /**
+     * 快速登录代次：每次发起/取消都递增。阻塞网络调用不响应取消，
+     * 旧协程返回后靠代次守卫丢弃结果，避免取消后状态「复活」成成功/失败。
+     */
+    private var quickLoginGeneration: Int = 0
+
+    private fun nextQuickLoginGeneration(): Int {
+        pollJob?.cancel()
+        pollJob = null
+        return ++quickLoginGeneration
+    }
+
+    private fun setQuickLogin(generation: Int, state: QuickLoginUiState) {
+        if (generation == quickLoginGeneration) _quickLogin.value = state
+    }
 
     /** 自动注入开关的注入/撤销串行化：连点时后一次操作等前一次完成，避免并发 SFTP 互相打架。 */
     private val autoInjectMutex = Mutex()
@@ -495,17 +512,22 @@ class CredentialViewModel @Inject constructor(
 
     /** 发起 GitHub 快速登录：申请设备码后进入等待授权态并开始轮询。 */
     fun startGitHubLogin() {
-        pollJob?.cancel()
+        val generation = nextQuickLoginGeneration()
         _quickLogin.value = QuickLoginUiState.RequestingCode()
         pollJob = viewModelScope.launch {
             val device = try {
                 gitHubDeviceFlow.requestDeviceCode()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 FileLogger.e(TAG, "申请 GitHub 设备码失败", e)
-                _quickLogin.value = QuickLoginUiState.Failed(mapDeviceCodeError(e.message))
+                setQuickLogin(generation, QuickLoginUiState.Failed(mapDeviceCodeError(e.message)))
                 return@launch
             }
-            _quickLogin.value = QuickLoginUiState.Awaiting(device.userCode, device.verificationUri)
+            setQuickLogin(
+                generation,
+                QuickLoginUiState.Awaiting(device.userCode, device.verificationUri)
+            )
 
             var interval = device.intervalSeconds.coerceAtLeast(1)
             val deadline = System.currentTimeMillis() + device.expiresInSeconds * 1000L
@@ -517,39 +539,57 @@ class CredentialViewModel @Inject constructor(
                 when (result) {
                     null -> Unit
                     is GitHubTokenPollResult.Success -> {
-                        onGitHubToken(result)
+                        onGitHubToken(result, generation)
                         return@launch
                     }
                     GitHubTokenPollResult.Pending -> Unit
                     GitHubTokenPollResult.SlowDown -> interval += SLOW_DOWN_STEP_SECONDS
                     GitHubTokenPollResult.Expired -> {
-                        _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_device_expired))
+                        setQuickLogin(
+                            generation,
+                            QuickLoginUiState.Failed(
+                                context.getString(R.string.credential_device_expired)
+                            )
+                        )
                         return@launch
                     }
                     GitHubTokenPollResult.Denied -> {
-                        _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_device_denied))
+                        setQuickLogin(
+                            generation,
+                            QuickLoginUiState.Failed(
+                                context.getString(R.string.credential_device_denied)
+                            )
+                        )
                         return@launch
                     }
                     is GitHubTokenPollResult.Error -> {
                         // 仅明确的协议错误才终止；未知错误（含服务端 5xx）按瞬时错误继续轮询。
                         if (result.code in TERMINAL_POLL_ERRORS) {
-                            _quickLogin.value = QuickLoginUiState.Failed(result.code)
+                            setQuickLogin(generation, QuickLoginUiState.Failed(result.code))
                             return@launch
                         }
                     }
                 }
             }
-            _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_device_expired))
+            setQuickLogin(
+                generation,
+                QuickLoginUiState.Failed(context.getString(R.string.credential_device_expired))
+            )
         }
     }
 
     /** 拿到 access token 后拉取用户名并写入 github.com 凭据（refresh/过期一并保存供自动刷新）。 */
-    private suspend fun onGitHubToken(result: GitHubTokenPollResult.Success) {
+    private suspend fun onGitHubToken(result: GitHubTokenPollResult.Success, generation: Int) {
         val accessToken = result.accessToken
         val login = fetchLoginWithRetry(accessToken)
         if (login == null) {
             FileLogger.e(TAG, "GitHub 登录后拉取用户名失败")
-            _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_device_unknown_error))
+            setQuickLogin(
+                generation,
+                QuickLoginUiState.Failed(
+                    context.getString(R.string.credential_device_unknown_error)
+                )
+            )
             return
         }
         val replacedPat = hasExistingManualToken(GITHUB_HOST, login)
@@ -569,16 +609,26 @@ class CredentialViewModel @Inject constructor(
                     oauthExpiresAt = GitOAuth.expiresAt(now, result.expiresInSeconds)
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             FileLogger.e(TAG, "GitHub 登录后写入凭据失败", e)
-            _quickLogin.value = QuickLoginUiState.Failed(e.message ?: context.getString(R.string.credential_device_unknown_error))
+            setQuickLogin(
+                generation,
+                QuickLoginUiState.Failed(
+                    e.message ?: context.getString(R.string.credential_device_unknown_error)
+                )
+            )
             return
         }
         // 仅授权未安装时令牌无仓库访问权：检测失败时按已安装处理，避免误报打扰。
         val installed = runCatching { gitHubDeviceFlow.isAppInstalled(accessToken) }.getOrDefault(true)
         runCatching { syncInjectionIfEnabled() }
-        _quickLogin.value = QuickLoginUiState.Success(
-            login, needsInstall = !installed, replacedExistingToken = replacedPat
+        setQuickLogin(
+            generation,
+            QuickLoginUiState.Success(
+                login, needsInstall = !installed, replacedExistingToken = replacedPat
+            )
         )
     }
 
@@ -591,10 +641,10 @@ class CredentialViewModel @Inject constructor(
         return null
     }
 
-    /** 取消快速登录：停止轮询并复位状态。 */
+    /** 取消快速登录：递增代次使在途结果失效，停止轮询/回环等待并复位状态。 */
     fun cancelQuickLogin() {
-        pollJob?.cancel()
-        pollJob = null
+        nextQuickLoginGeneration()
+        giteeState = null
         _quickLogin.value = QuickLoginUiState.Idle
     }
 
@@ -613,6 +663,7 @@ class CredentialViewModel @Inject constructor(
     fun startOAuthLogin(platformId: String) {
         val config = oauthAppConfigStore.load(platformId)
         if (!config.isReady) {
+            nextQuickLoginGeneration()
             _quickLogin.value = QuickLoginUiState.NeedsConfig(
                 platformId = platformId,
                 clientId = config.clientId,
@@ -643,17 +694,25 @@ class CredentialViewModel @Inject constructor(
     }
 
     private fun startGitLabLogin(config: OAuthAppConfig) {
-        pollJob?.cancel()
+        val generation = nextQuickLoginGeneration()
         _quickLogin.value = QuickLoginUiState.RequestingCode("gitlab")
         pollJob = viewModelScope.launch {
             val device = try {
                 gitOAuthClient.requestGitLabDeviceCode(config.clientId)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 FileLogger.e(TAG, "申请 GitLab 设备码失败", e)
-                _quickLogin.value = QuickLoginUiState.Failed(mapOAuthError(e.message), "gitlab")
+                setQuickLogin(
+                    generation,
+                    QuickLoginUiState.Failed(mapOAuthError(e.message), "gitlab")
+                )
                 return@launch
             }
-            _quickLogin.value = QuickLoginUiState.Awaiting(device.userCode, device.verificationUri, "gitlab")
+            setQuickLogin(
+                generation,
+                QuickLoginUiState.Awaiting(device.userCode, device.verificationUri, "gitlab")
+            )
             var interval = device.intervalSeconds.coerceAtLeast(1)
             val deadline = System.currentTimeMillis() + device.expiresInSeconds * 1000L
             while (System.currentTimeMillis() < deadline) {
@@ -662,45 +721,65 @@ class CredentialViewModel @Inject constructor(
                 when (result) {
                     null -> Unit
                     is OAuthPollResult.Success -> {
-                        onOAuthTokens("gitlab", config, result.tokens)
+                        onOAuthTokens("gitlab", config, result.tokens, generation)
                         return@launch
                     }
                     OAuthPollResult.Pending -> Unit
                     OAuthPollResult.SlowDown -> interval += SLOW_DOWN_STEP_SECONDS
                     OAuthPollResult.Expired -> {
-                        _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_device_expired), "gitlab")
+                        setQuickLogin(
+                            generation,
+                            QuickLoginUiState.Failed(
+                                context.getString(R.string.credential_device_expired), "gitlab"
+                            )
+                        )
                         return@launch
                     }
                     OAuthPollResult.Denied -> {
-                        _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_device_denied), "gitlab")
+                        setQuickLogin(
+                            generation,
+                            QuickLoginUiState.Failed(
+                                context.getString(R.string.credential_device_denied), "gitlab"
+                            )
+                        )
                         return@launch
                     }
                     is OAuthPollResult.Error -> {
                         if (result.code in TERMINAL_POLL_ERRORS || result.code == "invalid_client") {
-                            _quickLogin.value = QuickLoginUiState.Failed(mapOAuthError(result.code), "gitlab")
+                            setQuickLogin(
+                                generation,
+                                QuickLoginUiState.Failed(mapOAuthError(result.code), "gitlab")
+                            )
                             return@launch
                         }
                     }
                 }
             }
-            _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_device_expired), "gitlab")
+            setQuickLogin(
+                generation,
+                QuickLoginUiState.Failed(
+                    context.getString(R.string.credential_device_expired), "gitlab"
+                )
+            )
         }
     }
 
     private fun startGiteeLogin(config: OAuthAppConfig) {
-        pollJob?.cancel()
+        val generation = nextQuickLoginGeneration()
         val state = GitOAuth.randomToken()
         giteeState = state
         _quickLogin.value = QuickLoginUiState.AwaitingBrowser("gitee", GitOAuth.giteeAuthorizeUrl(config.clientId, state))
         pollJob = viewModelScope.launch {
             val code = try {
                 gitOAuthClient.awaitGiteeCallback(state)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // 回环端口被占/超时不判死：保持等待态，用户可手动粘贴授权码完成。
                 FileLogger.w(TAG, "Gitee 回环回调未完成，转手动粘贴: ${e.message}")
                 return@launch
             }
-            exchangeGiteeCode(config, code)
+            exchangeGiteeCode(config, code, generation)
         }
     }
 
@@ -719,26 +798,43 @@ class CredentialViewModel @Inject constructor(
             _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_oauth_state_mismatch), "gitee")
             return
         }
-        pollJob?.cancel()
+        val generation = nextQuickLoginGeneration()
         _quickLogin.value = QuickLoginUiState.RequestingCode("gitee")
-        pollJob = viewModelScope.launch { exchangeGiteeCode(oauthAppConfigStore.load("gitee"), code) }
+        pollJob = viewModelScope.launch {
+            exchangeGiteeCode(oauthAppConfigStore.load("gitee"), code, generation)
+        }
     }
 
-    private suspend fun exchangeGiteeCode(config: OAuthAppConfig, code: String) {
+    private suspend fun exchangeGiteeCode(config: OAuthAppConfig, code: String, generation: Int) {
         try {
             val tokens = gitOAuthClient.exchangeGiteeCode(config.clientId, config.clientSecret, code)
-            onOAuthTokens("gitee", config, tokens)
+            onOAuthTokens("gitee", config, tokens, generation)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             FileLogger.e(TAG, "Gitee 授权码换 token 失败", e)
-            _quickLogin.value = QuickLoginUiState.Failed(mapOAuthError(e.message), "gitee")
+            setQuickLogin(
+                generation,
+                QuickLoginUiState.Failed(mapOAuthError(e.message), "gitee")
+            )
         }
     }
 
     /** 拿到令牌后拉用户名、验证并保存凭据（refresh token 与过期时刻一并加密保存）。 */
-    private suspend fun onOAuthTokens(platformId: String, config: OAuthAppConfig, tokens: OAuthTokens) {
+    private suspend fun onOAuthTokens(
+        platformId: String,
+        config: OAuthAppConfig,
+        tokens: OAuthTokens,
+        generation: Int
+    ) {
         val username = runCatching { gitOAuthClient.fetchUsername(platformId, tokens.accessToken) }.getOrNull()
         if (username.isNullOrBlank()) {
-            _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_device_unknown_error), platformId)
+            setQuickLogin(
+                generation,
+                QuickLoginUiState.Failed(
+                    context.getString(R.string.credential_device_unknown_error), platformId
+                )
+            )
             return
         }
         val host = if (platformId == "gitee") GitOAuth.GITEE_HOST else GitOAuth.GITLAB_HOST
@@ -755,8 +851,13 @@ class CredentialViewModel @Inject constructor(
         )
         val verify = credentialVerifier.verify(credential)
         if (!verify.ok) {
-            _quickLogin.value = QuickLoginUiState.Failed(
-                verify.message ?: context.getString(R.string.credential_device_unknown_error), platformId
+            setQuickLogin(
+                generation,
+                QuickLoginUiState.Failed(
+                    verify.message
+                        ?: context.getString(R.string.credential_device_unknown_error),
+                    platformId
+                )
             )
             return
         }
@@ -765,17 +866,26 @@ class CredentialViewModel @Inject constructor(
             credentialRepository.save(
                 credential.copy(lastVerifiedAt = System.currentTimeMillis(), lastVerifiedOk = true)
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             FileLogger.e(TAG, "一键授权后写入凭据失败", e)
-            _quickLogin.value = QuickLoginUiState.Failed(
-                e.message ?: context.getString(R.string.credential_device_unknown_error), platformId
+            setQuickLogin(
+                generation,
+                QuickLoginUiState.Failed(
+                    e.message ?: context.getString(R.string.credential_device_unknown_error),
+                    platformId
+                )
             )
             return
         }
         runCatching { syncInjectionIfEnabled() }
-        _quickLogin.value = QuickLoginUiState.Success(
-            username, needsInstall = false, platformId = platformId,
-            replacedExistingToken = replacedPat
+        setQuickLogin(
+            generation,
+            QuickLoginUiState.Success(
+                username, needsInstall = false, platformId = platformId,
+                replacedExistingToken = replacedPat
+            )
         )
     }
 

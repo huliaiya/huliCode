@@ -116,13 +116,23 @@ internal fun parseInteractionSteps(steps: JsonArray?): InteractionsOutput {
             }
         }
     }
-    StreamBudget().also { b -> images.forEach { b.addImage(it.base64Data.length) } }
+    val snapshot = snapshotInteractionSteps(steps)
+    StreamBudget().also { b ->
+        b.add(text.toString()); b.add(reasoning.toString())
+        toolCalls.forEach { b.add(it.arguments.toString()) }
+        // 只计签名本身：快照可能含图片 base64/正文，已在各自预算内，不双计误杀。
+        steps?.forEach { element ->
+            val step = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+            b.addSignature(step.str("signature"))
+        }
+        images.forEach { b.addImage(it.base64Data.length) }
+    }
     return InteractionsOutput(
         text = text.toString(),
         reasoning = reasoning.toString(),
         toolCalls = toolCalls,
         images = images,
-        stepsSnapshotJson = snapshotInteractionSteps(steps)
+        stepsSnapshotJson = snapshot
     )
 }
 
@@ -188,6 +198,13 @@ internal class GeminiInteractionsStreamAccumulator {
         /** `step.start` 的原始 step 对象：服务端工具等我们不解析的 step 原样留着回放。 */
         var raw: JsonObject? = null
 
+        /** 已计入预算的参数长度（完整值与 delta 取大者，只计增量防双计）。 */
+        var countedArgsLength = 0
+        var argsDeltaLength = 0
+        var countedSignatureLength = 0
+        var countedImageCount = 0
+        var countedImageChars = 0
+
         /** step.start 缺失时按已收到的增量反推类型。 */
         fun effectiveType(): String? = type ?: when {
             text.isNotEmpty() -> InteractionStep.MODEL_OUTPUT
@@ -236,9 +253,21 @@ internal class GeminiInteractionsStreamAccumulator {
                 step.str("name")?.takeIf { it.isNotBlank() }?.let { name ->
                     if (acc.name.isBlank()) declaredName = name
                     acc.name = name
+                    receivedContent = true
                 }
-                step.str("signature")?.let { budget.addSignature(it); acc.signature = it }
-                step.obj("arguments")?.let { budget.add(it.toString()); acc.argsComplete = it.toString() }
+                step.str("signature")?.let {
+                    budget.addSignatureGrowth(acc.countedSignatureLength, it.length)
+                    acc.countedSignatureLength = maxOf(acc.countedSignatureLength, it.length)
+                    acc.signature = it
+                    receivedContent = true
+                }
+                step.obj("arguments")?.let {
+                    val complete = it.toString()
+                    budget.addGrowth(acc.countedArgsLength, complete.length)
+                    acc.countedArgsLength = maxOf(acc.countedArgsLength, complete.length)
+                    acc.argsComplete = complete
+                    receivedContent = true
+                }
                 // 兜底：部分实现直接在 step.start 的 content 里带完整正文（随后没有 delta），
                 // 此时文本增量拿不到正文。仅在尚未累积到时提取，避免与 delta 双写。
                 if (acc.text.isEmpty()) {
@@ -252,11 +281,20 @@ internal class GeminiInteractionsStreamAccumulator {
                         }
                     }
                 }
-                step.arr("content")?.forEach { block ->
-                    val content = block.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
-                    if (content.str("type") == InteractionContent.IMAGE && content.toAgentImage() != null) {
-                        receivedContent = true
+                val startImages = step.arr("content")?.mapNotNull { block ->
+                    val content = block.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                    if (content.str("type") == InteractionContent.IMAGE) content.toAgentImage() else null
+                }.orEmpty()
+                if (startImages.isNotEmpty()) {
+                    receivedContent = true
+                    // step.start 重复到达时同一批图片不重复计张数/字符，只计新增部分。
+                    val totalChars = startImages.sumOf { it.base64Data.length }
+                    repeat((startImages.size - acc.countedImageCount).coerceAtLeast(0)) {
+                        budget.addImage(0)
                     }
+                    budget.addImageGrowth(acc.countedImageChars, totalChars)
+                    acc.countedImageCount = maxOf(acc.countedImageCount, startImages.size)
+                    acc.countedImageChars = maxOf(acc.countedImageChars, totalChars)
                 }
                 declaredName?.let { return InteractionsDelta.ToolCallDeclared(it) }
             }
@@ -268,6 +306,7 @@ internal class GeminiInteractionsStreamAccumulator {
                     InteractionDelta.TEXT -> {
                         val text = delta.str("text").orEmpty()
                         if (text.isEmpty()) return null
+                        receivedContent = true
                         budget.add(text)
                         acc.text.append(text)
                         return InteractionsDelta.Text(text)
@@ -277,18 +316,29 @@ internal class GeminiInteractionsStreamAccumulator {
                     InteractionDelta.THOUGHT_SUMMARY, InteractionDelta.THOUGHT -> {
                         val text = delta.obj("content")?.str("text") ?: delta.str("text").orEmpty()
                         if (text.isEmpty()) return null
+                        receivedContent = true
                         budget.add(text)
                         acc.summary.append(text)
                         return InteractionsDelta.Reasoning(text)
                     }
 
                     InteractionDelta.THOUGHT_SIGNATURE ->
-                        delta.str("signature")?.let { budget.addSignature(it); acc.signature = it }
+                        delta.str("signature")?.let {
+                            budget.addSignatureGrowth(acc.countedSignatureLength, it.length)
+                            acc.countedSignatureLength = maxOf(acc.countedSignatureLength, it.length)
+                            acc.signature = it
+                            receivedContent = true
+                        }
 
                     InteractionDelta.ARGUMENTS, InteractionDelta.ARGUMENTS_LEGACY -> {
                         val args = delta.str("arguments") ?: delta.str("partial_arguments").orEmpty()
-                        budget.add(args)
+                        if (args.isNotEmpty()) receivedContent = true
                         acc.argsDelta.append(args)
+                        acc.argsDeltaLength += args.length
+                        // step.start 已给完整入参时 delta 是同一份内容的逐片版：
+                        // 已计长度取两者大者，只补超出部分，不双计。
+                        budget.addGrowth(acc.countedArgsLength, acc.argsDeltaLength)
+                        acc.countedArgsLength = maxOf(acc.countedArgsLength, acc.argsDeltaLength)
                     }
                 }
             }

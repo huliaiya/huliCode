@@ -123,6 +123,8 @@ class McpOAuthDiscovery @Inject constructor(
                     }.getOrElse {
                         throw McpOAuthException("解析受保护资源元数据失败（$candidate）：${it.message}", it)
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     lastError = e
                 }
@@ -142,6 +144,8 @@ class McpOAuthDiscovery @Inject constructor(
                         continue
                     }
                     return@withContext metadata
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     lastError = e
                 }

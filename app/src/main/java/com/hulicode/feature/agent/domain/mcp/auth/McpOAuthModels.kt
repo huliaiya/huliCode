@@ -43,8 +43,60 @@ data class OAuthClientRegistration(
     val issuer: String,
     val clientId: String,
     val clientSecret: String? = null,
-    val redirectUri: String
+    val redirectUri: String,
+    /** 是否经动态客户端注册获得；只有动态注册的客户端可被同 issuer 的其他 server 复用。 */
+    val dynamic: Boolean = false
 )
+
+/**
+ * 一个 MCP server 的授权绑定：令牌只对这组 (issuer, resource URL, client_id) 有效。
+ * [tokenEndpoint] 是授权时钉住的令牌端点，刷新时元数据若把端点换到其他 origin
+ * 一律拒绝发送 refresh_token（防元数据被改后凭据外发）。
+ */
+data class McpServerAuthBinding(
+    val issuer: String,
+    val resourceUrl: String,
+    val clientId: String,
+    val tokenEndpoint: String? = null
+)
+
+/**
+ * 规范化 MCP resource URL 供绑定比对：scheme/host 小写、去掉默认端口与 fragment、
+ * 路径去掉尾随斜杠；路径与 query 原样保留（同 host 不同租户路径是不同资源）。
+ * 非 http/https 或无 host 返回 null。
+ */
+internal fun normalizeMcpResourceUrl(url: String?): String? {
+    if (url.isNullOrBlank()) return null
+    val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    val host = uri.host?.lowercase() ?: return null
+    if (uri.userInfo != null) return null
+    val port = uri.port.takeIf {
+        it > 0 && !(scheme == "https" && it == 443) && !(scheme == "http" && it == 80)
+    }
+    return buildString {
+        append(scheme).append("://")
+        if (host.contains(':')) append('[').append(host).append(']') else append(host)
+        if (port != null) append(':').append(port)
+        append(uri.rawPath.orEmpty().trimEnd('/'))
+        uri.rawQuery?.let { append('?').append(it) }
+    }
+}
+
+/** 两个 URL 是否同 origin（scheme/host/有效端口一致），供令牌端点钉住校验。 */
+internal fun sameOrigin(a: String?, b: String?): Boolean {
+    fun origin(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        val port = if (uri.port > 0) uri.port else if (scheme == "https") 443 else 80
+        return "$scheme://$host:$port"
+    }
+    val oa = origin(a) ?: return false
+    return oa == origin(b)
+}
 
 /** 一次授权换取的令牌。 */
 data class OAuthTokens(

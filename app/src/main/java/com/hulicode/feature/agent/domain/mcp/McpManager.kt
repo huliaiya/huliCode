@@ -265,13 +265,13 @@ class McpManager @Inject constructor(
                     endpoint = cfg.url.orEmpty(),
                     client = okHttpClient,
                     extraHeaders = cfg.headers,
-                    authorizationProvider = { oauthManager.cachedToken(cfg.name) }
+                    authorizationProvider = { oauthManager.cachedToken(cfg.name, cfg.url) }
                 )
                 else -> StreamableHttpTransport(
                     endpoint = cfg.url.orEmpty(),
                     client = okHttpClient,
                     extraHeaders = cfg.headers,
-                    authorizationProvider = { oauthManager.cachedToken(cfg.name) }
+                    authorizationProvider = { oauthManager.cachedToken(cfg.name, cfg.url) }
                 )
             }
             closeTransport = transport
@@ -386,7 +386,13 @@ class McpManager @Inject constructor(
     /** AI 管理工具修改配置后异步对齐单个 server：仍存在则重连，已删除则断开并移除状态。 */
     fun syncServerAfterConfigChangeAsync(name: String) {
         scope.launch {
-            val exists = runCatching { effectiveServers().any { it.name == name } }.getOrDefault(false)
+            val exists = try {
+                effectiveServers().any { it.name == name }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
             if (exists) reloadServer(name) else removeServer(name)
         }
     }
@@ -446,9 +452,14 @@ class McpManager @Inject constructor(
     suspend fun authorize(name: String): Result<Unit> {
         val cfg = effectiveServers().firstOrNull { it.name == name }
             ?: return Result.failure(McpOAuthException("未找到 MCP server: $name"))
-        return runCatching {
+        return try {
             oauthManager.authorize(cfg)
             reloadServer(name)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 

@@ -35,7 +35,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -70,7 +70,16 @@ class RunNotifier @Inject constructor(
         val preparing: Map<String, String>,
         val compacting: Map<String, Boolean>,
         val approvals: Set<String>
-    )
+    ) {
+        /** 岛文案投影：运行会话集合 + 工具名/参数 + 准备/压缩/审批，排除流式内容与工具输出。 */
+        fun projection(): List<Any?> = listOf(
+            states.filterValues { it is AgentUIState.Loading || it is AgentUIState.Streaming }.keys,
+            tools.mapValues { (_, byId) -> byId.values.map { it.toolName to it.toolArgs } },
+            preparing,
+            compacting,
+            approvals
+        )
+    }
 
     /** 会话标题短时缓存，避免每次状态刷新都查库；子代理会话缓存为 null 标题。多协程并发读写用并发容器。 */
     private val titleCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, Long>>()
@@ -113,36 +122,43 @@ class RunNotifier @Inject constructor(
             combine(
                 toolPermissionManager.awaitingSessionIds,
                 askUserQuestionManager.pendingQuestion,
-                planApprovalManager.pendingApproval,
-                toolPermissionManager.pendingRequest
-            ) { awaiting, question, plan, permission ->
-                val labels = LinkedHashMap<String, Triple<Int, ApprovalKind, String?>>()
-                awaiting.forEach {
-                    labels[it] = Triple(
-                        R.string.notification_approval_label_permission,
-                        ApprovalKind.PERMISSION,
-                        permission?.takeIf { request -> request.sessionId == it }?.id
-                    )
+                planApprovalManager.pendingApprovals
+            ) { awaiting, question, plans ->
+                // 按条目而非按会话聚合：同一会话同时有权限+提问+计划、
+                // 或多个会话各自等计划审批时，旧的 sessionId 键 map
+                // putIfAbsent 会把后面的审批整条吞掉。
+                buildList {
+                    awaiting.forEach { sid ->
+                        add(
+                            Triple(
+                                sid, ApprovalKind.PERMISSION,
+                                toolPermissionManager.pendingForSession(sid)?.id
+                            )
+                        )
+                    }
+                    question?.sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
+                        add(Triple(sid, ApprovalKind.QUESTION, question.id))
+                    }
+                    plans.forEach { plan ->
+                        plan.sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
+                            add(Triple(sid, ApprovalKind.PLAN, plan.id))
+                        }
+                    }
                 }
-                question?.sessionId?.takeIf { it.isNotBlank() }?.let {
-                    labels.putIfAbsent(
-                        it,
-                        Triple(R.string.notification_approval_label_question, ApprovalKind.QUESTION, null)
-                    )
-                }
-                plan?.sessionId?.takeIf { it.isNotBlank() }?.let {
-                    labels.putIfAbsent(it, Triple(R.string.notification_approval_label_plan, ApprovalKind.PLAN, plan.id))
-                }
-                labels
-            }.distinctUntilChanged().collect { labels ->
-                val pending = labels.mapNotNull { (sid, info) ->
+            }.distinctUntilChanged().collect { entries ->
+                val pending = entries.mapNotNull { (sid, kind, requestId) ->
                     val session = sessionUseCase.getSessionById(sid) ?: return@mapNotNull null
+                    val labelRes = when (kind) {
+                        ApprovalKind.PERMISSION -> R.string.notification_approval_label_permission
+                        ApprovalKind.QUESTION -> R.string.notification_approval_label_question
+                        ApprovalKind.PLAN -> R.string.notification_approval_label_plan
+                    }
                     AgentApprovalNotificationManager.PendingApproval(
                         sessionId = sid,
                         sessionTitle = session.title.ifBlank { context.getString(R.string.chat_default_session_title) },
-                        label = context.getString(info.first),
-                        kind = info.second,
-                        requestId = info.third
+                        label = context.getString(labelRes),
+                        kind = kind,
+                        requestId = requestId
                     )
                 }
                 agentApprovalNotificationManager.update(pending)
@@ -169,8 +185,11 @@ class RunNotifier @Inject constructor(
         compactingSessions: StateFlow<Map<String, Boolean>>
     ) {
         scope.launch {
-            // 先节流再推导文案：流式输出高频变更 agentStates，若在 combine
-            // 变换里推导，每个 token 都要跑一遍状态推导与字符串拼接。
+            // 先投影去重再采样：流式 token 高频变更 agentStates，此前
+            // debounce(500) 在 token 间隔 <500ms 时永远等不到静默期，
+            // 超级岛整轮不出现/状态冻结（debounce 饿死）。投影只保留
+            // 岛文案相关字段，内容增量不触发；sample 保证持续变化时
+            // 也每 500ms 发射最新状态。
             combine(
                 agentStates,
                 runningTools,
@@ -179,7 +198,9 @@ class RunNotifier @Inject constructor(
                 approvalSessionIds()
             ) { states, tools, preparing, compacting, approvals ->
                 RunningSnapshot(states, tools, preparing, compacting, approvals)
-            }.debounce(500).map { (states, tools, preparing, compacting, approvals) ->
+            }.distinctUntilChanged { old, new -> old.projection() == new.projection() }
+                .sample(500)
+                .map { (states, tools, preparing, compacting, approvals) ->
                 states.filterValues { it is AgentUIState.Loading || it is AgentUIState.Streaming }
                     .keys
                     .associateWith { sid ->
@@ -288,12 +309,12 @@ class RunNotifier @Inject constructor(
     private fun approvalSessionIds(): Flow<Set<String>> = combine(
         toolPermissionManager.awaitingSessionIds,
         askUserQuestionManager.pendingQuestion,
-        planApprovalManager.pendingApproval
-    ) { awaiting, question, plan ->
+        planApprovalManager.pendingApprovals
+    ) { awaiting, question, plans ->
         buildSet {
             addAll(awaiting)
             question?.sessionId?.takeIf { it.isNotBlank() }?.let { add(it) }
-            plan?.sessionId?.takeIf { it.isNotBlank() }?.let { add(it) }
+            plans.forEach { plan -> plan.sessionId?.takeIf { it.isNotBlank() }?.let { add(it) } }
         }
     }
 

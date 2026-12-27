@@ -187,6 +187,7 @@ class GeminiAdapter @Inject constructor(
         val images = mutableListOf<AgentImage>()
         var finishReason: String? = null
         var partsSnapshot: String? = null
+        var signatureChars = 0
 
         // 非流式响应的字段类型偶有出入（内容安全拦截时 candidates 缺失或为空、finishReason/text 可能为
         // JSON null），Gson 的 getAsJsonArray/getAsJsonObject/asString 对这些情况会直接抛异常。
@@ -206,6 +207,8 @@ class GeminiAdapter @Inject constructor(
                         if (isThought) thinkingText += text else contentText += text
                     }
                     part.inlineImagePart()?.let { images.add(it) }
+                    signatureChars += part.get("thoughtSignature")
+                        ?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.length ?: 0
                     if (part.has("functionCall")) {
                         val fnCall = part.get("functionCall")?.takeIf { it.isJsonObject }?.asJsonObject
                         val name = fnCall?.get("name")?.takeIf { !it.isJsonNull }?.asString ?: ""
@@ -242,7 +245,9 @@ class GeminiAdapter @Inject constructor(
         // 非流式整包已在内存，但签名快照/正文仍须封顶，防落库与回传无界。
         StreamBudget().also { b ->
             b.add(contentText); b.add(thinkingText)
-            b.addSignature(partsSnapshot)
+            toolCalls.forEach { b.add(it.arguments.toString()) }
+            // 只计签名本身：快照含图片/正文，已在各自预算内。
+            b.addSignature(signatureChars)
             images.forEach { b.addImage(it.base64Data.length) }
         }
         val aborted = parseFailure != null && finishReason == null
@@ -319,6 +324,7 @@ class GeminiAdapter @Inject constructor(
                 val images = mutableListOf<AgentImage>()
                 // model 轮的 parts 原样快照：文本分片按段合并，functionCall 与 thoughtSignature 原样保留。
                 val snapshotParts = mutableListOf<JsonObject>()
+                var lastCountedSignature: String? = null
                 var currentFinishReason: String? = null
                 var streamInputTokens = 0
                 var streamOutputTokens = 0
@@ -411,9 +417,13 @@ class GeminiAdapter @Inject constructor(
                                             onContent()
                                             budget.add(part.toString())
                                         }
-                                        budget.addSignature(
-                                            part.get("thoughtSignature")?.takeIf { !it.isJsonNull }?.asString
-                                        )
+                                        // 同一 thoughtSignature 可能在多个 part 重复出现，只计一次。
+                                        part.get("thoughtSignature")?.takeIf { !it.isJsonNull }?.asString
+                                            ?.takeIf { it != lastCountedSignature }
+                                            ?.let {
+                                                budget.addSignature(it)
+                                                lastCountedSignature = it
+                                            }
                                         accumulateSnapshotPart(snapshotParts, part, isThought)
                                         if (part.has("text")) {
                                             val text = part.get("text")?.asString ?: ""

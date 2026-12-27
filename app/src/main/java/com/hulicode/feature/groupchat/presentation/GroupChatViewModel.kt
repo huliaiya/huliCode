@@ -242,9 +242,8 @@ class GroupChatViewModel @Inject constructor(
     }
 
     fun deleteGroup(id: String) {
-        runManager.stop(id)
         viewModelScope.launch {
-            repository.deleteGroup(id)
+            runManager.deleteGroup(id)
             if (_selectedGroupId.value == id) _selectedGroupId.value = null
         }
     }

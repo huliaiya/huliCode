@@ -66,7 +66,7 @@ object BackupSecurity {
         if (meta.skills.isNotEmpty() || meta.disabledSkills.isNotEmpty()) categories += RestoreCategory.SKILLS
         if (meta.promptFiles.isNotEmpty() || meta.agentDefinitions.isNotEmpty()) categories += RestoreCategory.PROMPTS
         if (meta.plugins.isNotEmpty() || scan.pluginIds.isNotEmpty()) categories += RestoreCategory.PLUGINS
-        if (meta.includesAppSettings) categories += RestoreCategory.APP_SETTINGS
+        if (hasAppSettings(meta)) categories += RestoreCategory.APP_SETTINGS
         if (meta.gitCredentials.isNotEmpty() || meta.genericCredentials.isNotEmpty()) {
             categories += RestoreCategory.CREDENTIALS
         }
@@ -119,6 +119,55 @@ object BackupSecurity {
         return high
     }
 
+    /**
+     * 备份是否实际携带应用设置：自报标记为真，或任一设置字段带非默认内容。
+     * 只信自报标记时，恶意备份可把 includesAppSettings 写成 false 却塞代理/
+     * AUTO 模式/推送 webhook，绕过类别预览与高危门控；反之标记为假且字段
+     * 全是默认值（未勾选应用设置的正常导出）不算携带，还原不得拿默认值覆盖本地。
+     */
+    fun hasAppSettings(meta: BackupMetadata): Boolean =
+        meta.includesAppSettings ||
+            meta.themeMode != null || meta.themePresetId != null || meta.dynamicColorEnabled ||
+            meta.fontMode != null || meta.fontScale != 1f || meta.fontLineHeightScale != 1f ||
+            meta.keepaliveEnabled || meta.liveNotificationEnabled || meta.screenOnEnabled ||
+            meta.agentSoundEnabled || meta.approvalNotificationEnabled ||
+            !meta.autoRemoveStaleModels ||
+            meta.startupSessionMode != null || meta.defaultSessionMode != null ||
+            meta.firstByteTimeoutSec != 300 || meta.streamIdleTimeoutSec != 300 ||
+            meta.maxNetworkRetries != 6 || meta.retryBaseDelaySec != 1 ||
+            meta.retryMaxDelaySec != 10 || meta.enterToSend ||
+            meta.compactionThresholdPercent != 90 || meta.sendFileMaxSizeMb != 100 ||
+            meta.deleteExternalWorkspaceSessions || meta.logLevel != null ||
+            meta.visionProviderId.isNotBlank() || meta.visionModel.isNotBlank() ||
+            meta.compactionProviderId.isNotBlank() || meta.compactionModel.isNotBlank() ||
+            meta.syncSettings != null ||
+            meta.defaultProviderId.isNotBlank() || meta.defaultModel.isNotBlank() ||
+            meta.titleProviderId.isNotBlank() || meta.titleModel.isNotBlank() ||
+            meta.imageGenProviderId.isNotBlank() || meta.imageGenModel.isNotBlank() ||
+            meta.languageTag != null || meta.disableSafetyInterception ||
+            meta.backgroundAlpha != null || meta.pushNotification != null ||
+            !meta.updateAutoCheckEnabled || meta.updateChannel != "STABLE" ||
+            meta.sftpChannelLimit != 3 || !meta.sandboxKeepaliveEnabled ||
+            !meta.remoteSystemStatsEnabled ||
+            meta.executionMode != null || meta.activeBackendId != null ||
+            meta.containerConfig != null || meta.proxyConfig != null
+
+    /** 还原会话权限模式降级：AUTO 一律降为 BUILD，modeBeforePlan 中的 AUTO 一并清除。 */
+    fun downgradeAutoMode(mode: String, modeBeforePlan: String?): Pair<String, String?> =
+        (if (mode.equals("AUTO", ignoreCase = true)) "BUILD" else mode) to
+            modeBeforePlan?.takeUnless { it.equals("AUTO", ignoreCase = true) }
+
+    /** 导出口令长度下限/上限（字符数，NFC 规范化后计）；导入旧备份不受下限限制。 */
+    const val MIN_EXPORT_PASSWORD_LENGTH: Int = 8
+    const val MAX_EXPORT_PASSWORD_LENGTH: Int = 1024
+
+    /** 非空导出口令是否合规：太短易被离线爆破，太长放大 PBKDF2/NFC 处理成本。 */
+    fun isValidExportPassword(password: CharArray): Boolean {
+        if (password.isEmpty()) return false
+        val normalized = BackupCrypto.normalizePassword(password)
+        return normalized.size in MIN_EXPORT_PASSWORD_LENGTH..MAX_EXPORT_PASSWORD_LENGTH
+    }
+
     /** 备份是否试图把会话权限模式设为 AUTO（最高权限）。 */
     fun hasAutoPermissionMode(meta: BackupMetadata): Boolean =
         meta.defaultSessionMode.equals("AUTO", ignoreCase = true) ||
@@ -164,6 +213,13 @@ object BackupSecurity {
         if (meta.mcpServers.any { it.env.size > 256 || it.headers.size > 256 || it.args.size > 256 }) {
             throw BackupCorruptedException()
         }
+        // 容器 profile 数与 env/参数条目限量（与导出侧同一上限）。
+        val profiles = meta.containerConfig?.customProfiles.orEmpty()
+        if (profiles.size > MAX_METADATA_ITEMS ||
+            profiles.any { it.env.size > 256 || it.extraArgs.size > 256 || it.extraBindings.size > 256 }
+        ) {
+            throw BackupCorruptedException()
+        }
     }
 
     /**
@@ -207,9 +263,10 @@ object BackupSecurity {
         ) return true
         if (meta.remoteConnections.any { it.authData.isNotBlank() || !it.passphrase.isNullOrBlank() }) return true
         if (!meta.proxyConfig?.password.isNullOrBlank()) return true
-        if (meta.mcpServers.any { server ->
-                server.env.values.any { it.isNotBlank() } ||
-                    server.headers.values.any { it.isNotBlank() }
+        if (meta.mcpServers.any { mcpSecretsPresent(it) }) return true
+        if (meta.containerConfig?.customProfiles.orEmpty().any { profile ->
+                profile.env.values.any { it.isNotBlank() } ||
+                    stripMcpArgs(profile.extraArgs) != profile.extraArgs
             }
         ) return true
         val push = meta.pushNotification
@@ -217,14 +274,91 @@ object BackupSecurity {
         return false
     }
 
-    /** 未勾选「包含密钥」导出时剥离 MCP env/headers 的值（保留键名便于用户回填）。 */
+    /** 密钥类键名（MCP args 的 --token=… / TOKEN=…、URL 查询参数等）。 */
+    private val SECRET_KEY_REGEX = Regex(
+        "(?i)(token|secret|pass(word|wd)?|pwd|api[-_]?key|access[-_]?key|auth|credential|private[-_]?key)"
+    )
+
+    /** MCP 配置是否实际携带密钥：env/headers 值、args 中的令牌、url 的 userinfo/查询令牌。 */
+    fun mcpSecretsPresent(server: McpServerConfig): Boolean =
+        server.env.values.any { it.isNotBlank() } ||
+            server.headers.values.any { it.isNotBlank() } ||
+            stripMcpArgs(server.args) != server.args ||
+            (server.url != null && stripUrlSecrets(server.url) != server.url)
+
+    /**
+     * 未勾选「包含密钥」导出时剥离 MCP 密钥（保留键名/参数名便于用户回填）：
+     * env/headers 的值、args 里 --token 值 / --token=值 / TOKEN=值 / Bearer 令牌、
+     * url 的 userinfo 与密钥类查询参数。只剥 env/headers 会让 args 里的令牌明文进备份。
+     */
     fun stripMcpSecrets(servers: List<McpServerConfig>): List<McpServerConfig> =
         servers.map { server ->
             server.copy(
                 env = server.env.mapValues { "" },
-                headers = server.headers.mapValues { "" }
+                headers = server.headers.mapValues { "" },
+                args = stripMcpArgs(server.args),
+                url = server.url?.let { stripUrlSecrets(it) }
             )
         }
+
+    /** 剥离 args 中的密钥值；普通参数原样保留。 */
+    fun stripMcpArgs(args: List<String>): List<String> {
+        val result = ArrayList<String>(args.size)
+        var stripNext = false
+        for (arg in args) {
+            when {
+                stripNext -> {
+                    result += ""
+                    stripNext = false
+                }
+                arg.matches(Regex("(?i)bearer\\s+\\S+")) -> result += "Bearer "
+                else -> {
+                    val eq = arg.indexOf('=')
+                    val key = if (eq > 0) arg.substring(0, eq).trimStart('-') else null
+                    when {
+                        // --token=值 / TOKEN=值：保留键名，清空值。
+                        key != null && SECRET_KEY_REGEX.containsMatchIn(key) &&
+                            arg.substring(eq + 1).isNotEmpty() ->
+                            result += arg.substring(0, eq + 1)
+                        // --token 值：下一项是密钥值。
+                        eq < 0 && arg.startsWith("-") &&
+                            SECRET_KEY_REGEX.containsMatchIn(arg.trimStart('-')) -> {
+                            result += arg
+                            stripNext = true
+                        }
+                        else -> result += stripUrlSecrets(arg)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    /** 剥离 URL 的 userinfo 与密钥类查询参数值；非 URL 字符串原样返回。 */
+    fun stripUrlSecrets(value: String): String {
+        if (!value.contains("://")) return value
+        var result = value.replace(Regex("^(\\w[\\w+.-]*://)[^/@\\s]+@"), "$1")
+        result = result.replace(Regex("([?&][^=&#\\s]+)=([^&#\\s]*)")) { match ->
+            val key = match.groupValues[1].substring(1)
+            if (SECRET_KEY_REGEX.containsMatchIn(key) && match.groupValues[2].isNotEmpty()) {
+                "${match.groupValues[1]}="
+            } else {
+                match.value
+            }
+        }
+        return result
+    }
+
+    /** 未勾选「包含密钥」导出时剥离容器 profile 的 env 值与额外参数令牌（保留键名便于回填）。 */
+    fun stripContainerSecrets(config: ContainerConfigDto): ContainerConfigDto =
+        config.copy(
+            customProfiles = config.customProfiles.map { profile ->
+                profile.copy(
+                    env = profile.env.mapValues { "" },
+                    extraArgs = stripMcpArgs(profile.extraArgs)
+                )
+            }
+        )
 
     /** 还原的 MCP 一律禁用：stdio command 不得因还原备份被自动执行，用户手动启用。 */
     fun disableRestoredMcpServers(servers: List<McpServerConfig>): List<McpServerConfig> =
@@ -298,4 +432,43 @@ object BackupSecurity {
             !name.contains('/') && !name.contains('\\') &&
             name != "." && name != ".." &&
             name.none { it.isISOControl() }
+}
+
+/**
+ * 还原回滚报告：只记录真正成功退回的段，失败段单独列出，
+ * 避免日志把「尝试过」高报成「已回滚」掩盖残留状态。
+ */
+class RollbackReport {
+    private val succeeded = mutableListOf<String>()
+    private val failed = mutableListOf<String>()
+
+    fun record(section: String, success: Boolean) {
+        if (success) {
+            if (section !in succeeded) succeeded += section
+            failed -= section
+        } else if (section !in failed) {
+            failed += section
+        }
+    }
+
+    val hasFailures: Boolean get() = failed.isNotEmpty()
+
+    fun summary(): String {
+        val ok = succeeded.joinToString("、").ifBlank { "无（尚未写入）" }
+        return if (failed.isEmpty()) ok else "$ok；回滚失败：${failed.joinToString("、")}"
+    }
+}
+
+/**
+ * jsonl 总行数预算：会话/消息/待办三表合计计数（上限语义是总量，
+ * 逐文件各自计数会让三表各塞满上限绕过总量限制）。
+ */
+class JsonlRowBudget(private val maxRows: Int = BackupSecurity.MAX_JSONL_ROWS) {
+    var rows: Int = 0
+        private set
+
+    /** 计入一行，超限抛 [BackupCorruptedException]。 */
+    fun addRow() {
+        if (++rows > maxRows) throw BackupCorruptedException()
+    }
 }

@@ -75,6 +75,44 @@ class StreamBudget(
         }
     }
 
+    /**
+     * 登记「完整值覆盖」型增量：同一槽位先以 delta 逐片到达、后以完整值
+     * （args.done / output_item.done / 快照）重复到达时，只计超出已计长度的部分，
+     * 避免同一份内容计两三遍把合法长参数误杀。调用方跟踪该槽位已计长度。
+     */
+    fun addGrowth(previousLength: Int, currentLength: Int) {
+        if (currentLength > previousLength) {
+            synchronized(lock) {
+                total += (currentLength - previousLength)
+                if (total > maxChars) {
+                    throw StreamApiException(
+                        code = "response_too_large",
+                        message = "上游返回内容异常（单次响应超过 ${maxChars / 1024}KB），已中断"
+                    )
+                }
+            }
+        }
+    }
+
+    /** 签名槽位的完整值覆盖：只计增量部分（见 [addGrowth]）。 */
+    fun addSignatureGrowth(previousLength: Int, currentLength: Int) {
+        if (currentLength > previousLength) addSignature(currentLength - previousLength)
+    }
+
+    /** 已登记图片被完整值覆盖（如 added/done 重复到达）：只计字符增量，不重复计张数。 */
+    fun addImageGrowth(previousChars: Int, currentChars: Int) {
+        if (currentChars <= previousChars) return
+        synchronized(lock) {
+            imageTotal += (currentChars - previousChars)
+            if (imageTotal > maxImageChars) {
+                throw StreamApiException(
+                    code = "response_too_large",
+                    message = "上游返回图片异常（单次响应图片超过 $maxImages 张或 ${maxImageChars / 1024 / 1024}MB），已中断"
+                )
+            }
+        }
+    }
+
     /** 登记签名/加密快照字符；与正文分开计数，超限同样中断而非静默丢弃。 */
     fun addSignature(chars: Int) {
         if (chars <= 0) return

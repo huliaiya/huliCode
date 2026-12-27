@@ -16,6 +16,7 @@ import com.hulicode.feature.backup.domain.BackupMetadata
 import com.hulicode.feature.backup.domain.BackupOptions
 import com.hulicode.feature.backup.domain.BackupNotBackupException
 import com.hulicode.feature.backup.domain.BackupSecurity
+import com.hulicode.feature.backup.domain.RollbackReport
 import com.hulicode.feature.backup.domain.BackupTarScan
 import com.hulicode.feature.backup.domain.BackupUnsupportedVersionException
 import com.hulicode.feature.backup.domain.BackupWrongPasswordException
@@ -70,8 +71,14 @@ internal suspend fun BackupManagerImpl.importFromStream(
     selected: Set<RestoreCategory>? = null,
     conflictPolicy: ConflictPolicy = ConflictPolicy.OVERWRITE,
     selectedWorkspaces: Set<String>? = null,
-    onProgress: (Int) -> Unit = {}
+    onProgress: (Int) -> Unit = {},
+    alreadyDecrypted: Boolean = false
 ): Result<RestoreStats> {
+    // alreadyDecrypted 是 prepareImport 的溯源标记：输入已是解密后的明文 tar，
+    // 不得再按「明文带凭证」误拒；与口令同时给出属调用错误，直接拒绝防绕过。
+    require(!alreadyDecrypted || password.isNullOrEmpty()) {
+        "alreadyDecrypted 与口令不能同时提供"
+    }
     val pw = password?.takeIf { it.isNotEmpty() }
     return withContext(Dispatchers.IO) {
         onProgress(0)
@@ -83,7 +90,7 @@ internal suspend fun BackupManagerImpl.importFromStream(
             val file = prepareImportFile(input, pw)
             prepared = file
             val (meta, scan) = scanAndParseMetadata(file)
-            if (pw == null && BackupSecurity.plaintextSecretsPresent(meta)) {
+            if (pw == null && !alreadyDecrypted && BackupSecurity.plaintextSecretsPresent(meta)) {
                 throw BackupImportException(
                     context.getString(R.string.backup_plaintext_credentials_rejected)
                 )
@@ -93,19 +100,24 @@ internal suspend fun BackupManagerImpl.importFromStream(
                 "备份清单扫描完成：条目=${scan.entryCount} 总量=${scan.totalBytes} " +
                     "工作区=${scan.workspaceFiles.size} 插件区段=${scan.pluginIds.size} 未知条目=${scan.unknownEntries}"
             )
-            val snapshot = captureRollbackSnapshot()
             // 回滚日志：聊天三表与工作区文件在覆盖前记录原状，失败时一并退回
             // （此前回滚不覆盖聊天/工作区，半成品还原会残留）。
+            // 配置目录快照也落盘到日志目录（流式复制，不占内存）。
             val journal = RestoreJournal(
                 File(context.cacheDir, "restore-journal-${System.nanoTime()}").apply { mkdirs() }
             )
+            var snapshot: RollbackSnapshot? = null
             try {
+                snapshot = captureRollbackSnapshot(journal.dir)
                 openTar(file.inputStream(), null).use { source ->
                     restoreFromTar(source.tar, selected, conflictPolicy, selectedWorkspaces, onProgress, journal)
                 }
             } catch (e: Throwable) {
-                val rolled = rollbackRestore(snapshot, journal)
-                FileLogger.e(TAG, "导入失败，已回滚：$rolled", e)
+                val captured = snapshot
+                if (captured != null) {
+                    val rolled = rollbackRestore(captured, journal)
+                    FileLogger.e(TAG, "导入失败，回滚结果：$rolled", e)
+                }
                 throw e
             } finally {
                 runCatching { journal.dir.deleteRecursively() }
@@ -131,6 +143,8 @@ internal fun BackupManagerImpl.scanAndParseMetadata(file: File): Pair<BackupMeta
             val parsed = if (name == FILE_LEGACY_SNAPSHOT) {
                 val snapshot = json.decodeFromString(BackupSnapshot.serializer(), String(bytes, Charsets.UTF_8))
                 checkVersion(snapshot.schemaVersion)
+                checkFormat(snapshot.toMetadata())
+                checkLegacyChatLimits(snapshot)
                 snapshot.toMetadata()
             } else {
                 val meta = json.decodeFromString(BackupMetadata.serializer(), String(bytes, Charsets.UTF_8))
@@ -141,9 +155,20 @@ internal fun BackupManagerImpl.scanAndParseMetadata(file: File): Pair<BackupMeta
             metadata = parsed
         }.first
     }
+    checkLegacyScanShape(scan)
     val meta = metadata ?: throw BackupNotBackupException()
     return meta to scan
 }
+
+/**
+ * 配置目录回滚快照：[copies] 是落盘副本（相对路径 → 副本文件），
+ * [existingPaths] 是还原前已存在的全部条目（含未捕获内容的超限文件与符号链接）。
+ * 回滚只删除还原新增的条目，绝不删除未捕获内容的既有配置。
+ */
+internal data class ConfigDirSnapshot(
+    val copies: Map<String, File> = emptyMap(),
+    val existingPaths: Set<String> = emptySet()
+)
 
 /** 还原前的回滚快照：数据库表与配置目录的高风险状态，失败时整体退回。 */
 internal data class RollbackSnapshot(
@@ -153,9 +178,9 @@ internal data class RollbackSnapshot(
     val mcpServers: List<McpServerConfig>,
     val permissionRules: List<PermissionRule>,
     val modelParameters: Map<String, ModelMetadata>,
-    val skillsFiles: Map<String, String>,
-    val promptFiles: Map<String, String>,
-    val agentFiles: Map<String, String>,
+    val skillsFiles: ConfigDirSnapshot,
+    val promptFiles: ConfigDirSnapshot,
+    val agentFiles: ConfigDirSnapshot,
     val gitCredentials: List<com.hulicode.feature.credentials.domain.model.GitCredential> = emptyList(),
     val genericCredentials: List<com.hulicode.feature.credentials.domain.model.GenericCredential> = emptyList(),
     /** 应用设置段快照（主题/字体/模式/同步等 restoreMeta 实际会改的字段）。 */
@@ -164,16 +189,22 @@ internal data class RollbackSnapshot(
     val pluginEnabled: Map<String, Boolean> = emptyMap()
 )
 
-internal suspend fun BackupManagerImpl.captureRollbackSnapshot(): RollbackSnapshot = RollbackSnapshot(
+internal suspend fun BackupManagerImpl.captureRollbackSnapshot(journalDir: File): RollbackSnapshot = RollbackSnapshot(
     providers = aiProviderDao.getAllProvidersOnce(),
     remoteConnections = remoteConnectionDao.getAllConnectionsOnce(),
     remoteMounts = remoteConnectionDao.getAllMountsOnce(),
     mcpServers = mcpConfigRepository.getGlobalServers(),
     permissionRules = permissionRulesRepository.getGlobalRulesOnce(),
     modelParameters = customModelMetadataStore.all(),
-    skillsFiles = readConfigDirFiles(File(containerInstaller.hulicodeDir, SKILLS_DIR)),
-    promptFiles = readConfigDirFiles(File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR)),
-    agentFiles = readConfigDirFiles(File(containerInstaller.hulicodeDir, AGENTS_DIR)),
+    skillsFiles = captureConfigDir(
+        File(containerInstaller.hulicodeDir, SKILLS_DIR), File(journalDir, "config-skills")
+    ),
+    promptFiles = captureConfigDir(
+        File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR), File(journalDir, "config-prompts")
+    ),
+    agentFiles = captureConfigDir(
+        File(containerInstaller.hulicodeDir, AGENTS_DIR), File(journalDir, "config-agents")
+    ),
     gitCredentials = credentialRepository.getAll().first(),
     genericCredentials = genericCredentialRepository.getAll().first(),
     appSettingsMeta = runCatching {
@@ -264,7 +295,14 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
     snapshot: RollbackSnapshot,
     journal: RestoreJournal? = null
 ): String {
-    val rolled = mutableListOf<String>()
+    // 只记录真正退回成功的段：任一步失败都如实列入报告，不高报「已回滚」。
+    val report = RollbackReport()
+    var section = "供应商"
+    var sectionFailures = 0
+    fun finishSection(name: String) {
+        report.record(name, sectionFailures == 0)
+        sectionFailures = 0
+    }
     runCatching {
         // 先删还原新增的供应商/连接/挂载，再写回快照（覆盖过的恢复原值）；
         // 只删快照 id 会把恶意备份新增的供应商留在库里继续外发。
@@ -273,103 +311,145 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
             .map { it.id }.filter { it !in providerSnapshotIds }
         if (addedProviders.isNotEmpty()) aiProviderDao.deleteProviders(addedProviders)
         aiProviderDao.insertAllProviders(snapshot.providers)
-        rolled += "供应商"
+        finishSection("供应商")
+        section = "远程连接"
         val connectionSnapshotIds = snapshot.remoteConnections.map { it.id }.toSet()
         remoteConnectionDao.getAllConnectionsOnce()
             .filter { it.id !in connectionSnapshotIds }
-            .forEach { runCatching { remoteConnectionDao.deleteConnection(it) } }
+            .forEach {
+                runCatching { remoteConnectionDao.deleteConnection(it) }
+                    .onFailure { sectionFailures++ }
+            }
         remoteConnectionDao.insertAllConnections(snapshot.remoteConnections)
         val mountSnapshotIds = snapshot.remoteMounts.map { it.id }.toSet()
         remoteConnectionDao.getAllMountsOnce()
             .filter { it.id !in mountSnapshotIds }
-            .forEach { runCatching { remoteConnectionDao.deleteMount(it) } }
+            .forEach {
+                runCatching { remoteConnectionDao.deleteMount(it) }
+                    .onFailure { sectionFailures++ }
+            }
         remoteConnectionDao.insertAllMounts(snapshot.remoteMounts)
-        rolled += "远程连接"
+        finishSection("远程连接")
+        section = "MCP"
         mcpConfigRepository.setGlobalServers(snapshot.mcpServers)
         mcpManager.reload()
-        rolled += "MCP"
+        finishSection("MCP")
+        section = "授权规则"
         permissionRulesRepository.setGlobalRules(snapshot.permissionRules)
-        rolled += "授权规则"
+        finishSection("授权规则")
+        section = "模型参数"
         // 模型参数：删还原新增的键，再写回快照。
         customModelMetadataStore.all().keys
             .filter { it !in snapshot.modelParameters.keys }
             .forEach { key ->
                 val parts = key.split(":", limit = 2)
                 runCatching { customModelMetadataStore.remove(parts[0], parts.getOrNull(1) ?: "") }
+                    .onFailure { sectionFailures++ }
             }
         snapshot.modelParameters.forEach { (key, metadata) ->
             val parts = key.split(":", limit = 2)
             customModelMetadataStore.put(parts[0], parts.getOrNull(1) ?: "", metadata)
         }
-        rolled += "模型参数"
-        writeConfigDirFiles(File(containerInstaller.hulicodeDir, SKILLS_DIR), snapshot.skillsFiles)
-        writeConfigDirFiles(File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR), snapshot.promptFiles)
-        writeConfigDirFiles(File(containerInstaller.hulicodeDir, AGENTS_DIR), snapshot.agentFiles)
-        rolled += "技能/提示词/子代理文件"
+        finishSection("模型参数")
+        section = "技能/提示词/子代理文件"
+        sectionFailures += restoreConfigDir(
+            File(containerInstaller.hulicodeDir, SKILLS_DIR), snapshot.skillsFiles
+        )
+        sectionFailures += restoreConfigDir(
+            File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR), snapshot.promptFiles
+        )
+        sectionFailures += restoreConfigDir(
+            File(containerInstaller.hulicodeDir, AGENTS_DIR), snapshot.agentFiles
+        )
+        finishSection("技能/提示词/子代理文件")
+        section = "凭证"
         // 凭证回滚：删掉还原新增的、写回快照原有（覆盖过的恢复原值）。
         val gitSnapshotIds = snapshot.gitCredentials.map { it.id }.toSet()
         credentialRepository.getAll().first()
             .filter { it.id !in gitSnapshotIds }
-            .forEach { runCatching { credentialRepository.delete(it.id) } }
-        snapshot.gitCredentials.forEach { runCatching { credentialRepository.save(it) } }
+            .forEach {
+                runCatching { credentialRepository.delete(it.id) }
+                    .onFailure { sectionFailures++ }
+            }
+        snapshot.gitCredentials.forEach {
+            runCatching { credentialRepository.save(it) }.onFailure { sectionFailures++ }
+        }
         val genericSnapshotIds = snapshot.genericCredentials.map { it.id }.toSet()
         genericCredentialRepository.getAll().first()
             .filter { it.id !in genericSnapshotIds }
-            .forEach { runCatching { genericCredentialRepository.delete(it.id) } }
-        snapshot.genericCredentials.forEach { runCatching { genericCredentialRepository.save(it) } }
-        rolled += "凭证"
+            .forEach {
+                runCatching { genericCredentialRepository.delete(it.id) }
+                    .onFailure { sectionFailures++ }
+            }
+        snapshot.genericCredentials.forEach {
+            runCatching { genericCredentialRepository.save(it) }.onFailure { sectionFailures++ }
+        }
+        finishSection("凭证")
+        section = "应用设置"
         snapshot.appSettingsMeta?.let { meta ->
             runCatching { restoreMeta(meta, selected = setOf(RestoreCategory.APP_SETTINGS)) }
-            rolled += "应用设置"
+                .onFailure { sectionFailures++ }
+            finishSection("应用设置")
         }
+        section = "技能禁用/插件启停"
         // 禁用技能名单回滚：还原新增的禁用解除、快照原有的恢复禁用。
         val currentDisabled = skillConfigRepository.disabledNames()
         (currentDisabled - snapshot.disabledSkills).forEach {
             runCatching { skillConfigRepository.setDisabled(it, false, SkillScope.GLOBAL) }
+                .onFailure { sectionFailures++ }
         }
         snapshot.disabledSkills.forEach {
             runCatching { skillConfigRepository.setDisabled(it, true, SkillScope.GLOBAL) }
+                .onFailure { sectionFailures++ }
         }
         snapshot.pluginEnabled.forEach { (id, enabled) ->
             val current = pluginManager.plugins.value.firstOrNull { it.id == id }
             if (current != null && current.record.enabled != enabled) {
                 runCatching { pluginManager.setEnabled(id, enabled) }
+                    .onFailure { sectionFailures++ }
             }
         }
-        rolled += "技能禁用/插件启停"
+        finishSection("技能禁用/插件启停")
+    }.onFailure {
+        FileLogger.e(TAG, "回滚段失败：$section", it)
+        report.record(section, false)
     }
     // 日志回滚独立执行：前段任一步失败也不能阻断聊天/工作区退回。
     runCatching {
         if (journal != null) {
             // 聊天三表：删还原新增行、写回被覆盖的原行。
+            var chatFailures = 0
             journal.priorMessages.filterValues { it == null }.keys.chunked(500).forEach { chunk ->
-                runCatching { agentMessageDao.deleteByIds(chunk) }
+                runCatching { agentMessageDao.deleteByIds(chunk) }.onFailure { chatFailures++ }
             }
             journal.priorMessages.values.filterNotNull().chunked(500).forEach { chunk ->
-                runCatching { agentMessageDao.insertAll(chunk) }
+                runCatching { agentMessageDao.insertAll(chunk) }.onFailure { chatFailures++ }
             }
             journal.priorTodos.filterValues { it == null }.keys.chunked(500).forEach { chunk ->
-                runCatching { todoItemDao.deleteByIds(chunk) }
+                runCatching { todoItemDao.deleteByIds(chunk) }.onFailure { chatFailures++ }
             }
             journal.priorTodos.values.filterNotNull().chunked(500).forEach { chunk ->
-                runCatching { todoItemDao.upsertAll(chunk) }
+                runCatching { todoItemDao.upsertAll(chunk) }.onFailure { chatFailures++ }
             }
             journal.priorSessions.filterValues { it == null }.keys.chunked(500).forEach { chunk ->
-                runCatching { chatSessionDao.deleteByIds(chunk) }
+                runCatching { chatSessionDao.deleteByIds(chunk) }.onFailure { chatFailures++ }
             }
             journal.priorSessions.values.filterNotNull().chunked(500).forEach { chunk ->
-                runCatching { chatSessionDao.upsertAll(chunk) }
+                runCatching { chatSessionDao.upsertAll(chunk) }.onFailure { chatFailures++ }
             }
             if (journal.priorSessions.isNotEmpty() || journal.priorMessages.isNotEmpty() ||
                 journal.priorTodos.isNotEmpty()
-            ) rolled += "聊天记录"
+            ) report.record("聊天记录", chatFailures == 0)
+            var workspaceFailures = 0
             // 工作区文件：删还原新增文件、写回原文件内容（流式复制+rename）。
             journal.workspaceFiles.forEach { (path, backup) ->
                 runCatching {
                     val target = File(path)
                     if (backup == null) {
-                        if (target.isFile || java.nio.file.Files.isSymbolicLink(target.toPath())) {
-                            target.delete()
+                        if ((target.isFile || java.nio.file.Files.isSymbolicLink(target.toPath())) &&
+                            !target.delete()
+                        ) {
+                            workspaceFailures++
                         }
                     } else if (backup.isFile) {
                         val parent = target.parentFile ?: return@runCatching
@@ -386,61 +466,118 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
                         } finally {
                             if (tmp.exists()) tmp.delete()
                         }
+                    } else {
+                        workspaceFailures++
                     }
-                }
+                }.onFailure { workspaceFailures++ }
             }
-            if (journal.workspaceFiles.isNotEmpty()) rolled += "工作区文件"
+            if (journal.workspaceFiles.isNotEmpty()) {
+                report.record("工作区文件", workspaceFailures == 0)
+            }
         }
+    }.onFailure {
+        FileLogger.e(TAG, "日志回滚失败", it)
+        report.record("聊天/工作区日志", false)
     }
-    return rolled.joinToString("、").ifBlank { "无（尚未写入）" }
+    return report.summary()
 }
 
-internal fun readConfigDirFiles(dir: File): Map<String, String> {
-    if (java.nio.file.Files.isSymbolicLink(dir.toPath()) || !dir.isDirectory) return emptyMap()
-    val result = mutableMapOf<String, String>()
+/** 配置目录回滚副本总量上限（落盘流式复制）；超限文件只记路径、回滚不删。 */
+internal const val MAX_ROLLBACK_CONFIG_BYTES: Long = 256L * 1024 * 1024
+internal const val MAX_ROLLBACK_CONFIG_FILES: Int = 20_000
+
+/**
+ * 捕获配置目录回滚快照：普通文件流式复制到 [destDir]（不占内存、不受导入侧
+ * 配置上限截断），全部既有条目（含符号链接与超限未捕获文件）记入 existingPaths。
+ * 此前按导入上限截断捕获、回滚又删掉快照外全部文件，会把未捕获的既有配置删掉。
+ */
+internal fun captureConfigDir(dir: File, destDir: File): ConfigDirSnapshot {
+    if (java.nio.file.Files.isSymbolicLink(dir.toPath()) || !dir.isDirectory) {
+        return ConfigDirSnapshot()
+    }
+    destDir.mkdirs()
+    val copies = mutableMapOf<String, File>()
+    val existing = mutableSetOf<String>()
     var totalBytes = 0L
+    var counter = 0
     dir.walkTopDown()
-        .onEnter { d -> !java.nio.file.Files.isSymbolicLink(d.toPath()) }
-        .filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+        .onEnter { d -> d == dir || !java.nio.file.Files.isSymbolicLink(d.toPath()) }
+        .filter { it != dir && (it.isFile || java.nio.file.Files.isSymbolicLink(it.toPath())) }
         .forEach { file ->
-            if (result.size >= BackupSecurity.MAX_CONFIG_FILES) return@forEach
-            if (file.length() > BackupSecurity.MAX_CONFIG_FILE_BYTES) return@forEach
-            val content = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
-            totalBytes += content.toByteArray(Charsets.UTF_8).size
-            if (totalBytes > BackupSecurity.MAX_CONFIG_TOTAL_BYTES) return@forEach
-            result[file.relativeTo(dir).invariantSeparatorsPath] = content
+            val rel = file.relativeTo(dir).invariantSeparatorsPath
+            existing += rel
+            if (!file.isFile || java.nio.file.Files.isSymbolicLink(file.toPath())) return@forEach
+            if (copies.size >= MAX_ROLLBACK_CONFIG_FILES) return@forEach
+            if (totalBytes + file.length() > MAX_ROLLBACK_CONFIG_BYTES) return@forEach
+            val copy = File(destDir, "cfg-${counter++}")
+            runCatching {
+                file.inputStream().use { input ->
+                    FileOutputStream(copy).use { output -> input.copyTo(output) }
+                }
+            }.onSuccess {
+                copies[rel] = copy
+                totalBytes += file.length()
+            }.onFailure { runCatching { copy.delete() } }
         }
-    return result
+    return ConfigDirSnapshot(copies = copies, existingPaths = existing)
 }
 
 /**
- * 回滚配置目录到快照状态：删还原新增的文件、写回快照内容（空快照也要删新增）。
- * 写入走 [SecureFileIo] 且拒绝符号链接组件，防还原预埋链接把回滚写到宿主文件。
+ * 回滚配置目录到快照状态：只删还原新增的条目（既有路径一律保留，哪怕内容
+ * 未捕获），再写回副本内容。写入拒绝符号链接组件，防还原预埋链接把回滚
+ * 写到宿主文件。返回失败条目数。
  */
-internal fun writeConfigDirFiles(dir: File, files: Map<String, String>) {
-    if (java.nio.file.Files.isSymbolicLink(dir.toPath())) return
+internal fun restoreConfigDir(dir: File, snapshot: ConfigDirSnapshot): Int {
+    if (java.nio.file.Files.isSymbolicLink(dir.toPath())) return 1
+    var failures = 0
     dir.mkdirs()
-    // 删新增：当前目录里快照没有的普通文件/链接一律移除（链接只删链接本身）。
     if (dir.isDirectory) {
         dir.walkTopDown()
             .onEnter { d -> d == dir || !java.nio.file.Files.isSymbolicLink(d.toPath()) }
             .filter { it != dir && (it.isFile || java.nio.file.Files.isSymbolicLink(it.toPath())) }
             .forEach { file ->
                 val rel = file.relativeTo(dir).invariantSeparatorsPath
-                if (rel !in files) runCatching { file.delete() }
+                if (rel !in snapshot.existingPaths && !file.delete()) failures++
             }
     }
-    files.forEach { (rel, content) ->
-        val target = safeRestoreTarget(dir, rel) ?: return@forEach
-        runCatching { SecureFileIo.writeAtomically(target, content) }
+    snapshot.copies.forEach { (rel, copy) ->
+        val target = safeRestoreTarget(dir, rel)
+        if (target == null || !copy.isFile) {
+            failures++
+            return@forEach
+        }
+        runCatching {
+            val parent = target.parentFile ?: error("no parent")
+            parent.mkdirs()
+            if (SecureFileIo.hasSymlinkComponent(dir.absoluteFile, target)) {
+                error("symlink component")
+            }
+            val tmp = File.createTempFile(".hulicode-rollback-", ".tmp", parent)
+            try {
+                copy.inputStream().use { input ->
+                    FileOutputStream(tmp).use { output -> input.copyTo(output) }
+                }
+                java.nio.file.Files.move(
+                    tmp.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            } finally {
+                if (tmp.exists()) tmp.delete()
+            }
+        }.onFailure { failures++ }
     }
+    return failures
 }
 
 internal suspend fun BackupManagerImpl.previewImportFromStream(
     input: InputStream,
     password: CharArray?,
-    onProgress: (Int) -> Unit = {}
+    onProgress: (Int) -> Unit = {},
+    alreadyDecrypted: Boolean = false
 ): Result<ImportPreview> {
+    require(!alreadyDecrypted || password.isNullOrEmpty()) {
+        "alreadyDecrypted 与口令不能同时提供"
+    }
     val pw = password?.takeIf { it.isNotEmpty() }
     return withContext(Dispatchers.IO) {
         onProgress(0)
@@ -456,6 +593,8 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
                             BackupSnapshot.serializer(), String(bytes, Charsets.UTF_8)
                         )
                         checkVersion(snapshot.schemaVersion)
+                        checkFormat(snapshot.toMetadata())
+                        checkLegacyChatLimits(snapshot)
                         legacySessionCount = snapshot.chatSessions.size
                         legacyMessageCount = snapshot.agentMessages.size
                         snapshot.toMetadata()
@@ -468,8 +607,9 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
                         meta
                     }
                 }
+                checkLegacyScanShape(rawScan)
                 val meta = metadata ?: throw BackupNotBackupException()
-                if (pw == null && BackupSecurity.plaintextSecretsPresent(meta)) {
+                if (pw == null && !alreadyDecrypted && BackupSecurity.plaintextSecretsPresent(meta)) {
                     throw BackupImportException(
                         context.getString(R.string.backup_plaintext_credentials_rejected)
                     )
@@ -500,7 +640,7 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
                     skillCount = meta.skills.size,
                     promptFileCount = meta.promptFiles.size,
                     pluginCount = maxOf(meta.plugins.size, scan.pluginIds.size),
-                    includesAppSettings = meta.includesAppSettings,
+                    includesAppSettings = BackupSecurity.hasAppSettings(meta),
                     includesSecrets = meta.includesSecrets,
                     credentialCount = meta.gitCredentials.size + meta.genericCredentials.size,
                     gitCredentialCount = meta.gitCredentials.size,
@@ -536,6 +676,22 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
  */
 internal fun BackupManagerImpl.checkFormat(meta: BackupMetadata) {
     BackupSecurity.checkMetadataLimits(meta)
+}
+
+/** 旧格式聊天三表总量限量（与 jsonl 总行数上限一致）。 */
+internal fun checkLegacyChatLimits(snapshot: BackupSnapshot) {
+    val total = snapshot.chatSessions.size + snapshot.agentMessages.size + snapshot.todoItems.size
+    if (total > BackupSecurity.MAX_JSONL_ROWS) throw BackupCorruptedException()
+}
+
+/** 旧格式 snapshot 不得与其它数据条目混杂（预览看一份、还原写另一份的混淆面）。 */
+internal fun checkLegacyScanShape(scan: BackupTarScan) {
+    if (scan.hasLegacySnapshot &&
+        (scan.hasChatHistory || scan.workspaceFiles.isNotEmpty() ||
+            scan.pluginIds.isNotEmpty() || scan.unknownEntries > 0)
+    ) {
+        throw BackupCorruptedException()
+    }
 }
 
 /** 备份中实际存在数据的类别（以实际内容 + tar 清单为准，不信 includes* 标记）。 */
@@ -625,6 +781,9 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
     val pluginDirs = mutableMapOf<String, String?>()
     val pluginBytes = mutableMapOf<String, Long>()
     var metadata: BackupMetadata? = null
+    var legacySnapshot: BackupSnapshot? = null
+    var nonLegacyEntries = 0
+    val jsonlBudget = com.hulicode.feature.backup.domain.JsonlRowBudget()
     var stats = RestoreStats()
     var workspaceTotal = 0
     var workspaceDone = 0
@@ -648,21 +807,28 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
             ) throw BackupCorruptedException()
             totalBytes += entry.size
             BackupSecurity.checkTarBudget(entryCount, totalBytes)
+            if (entry.name != FILE_LEGACY_SNAPSHOT && !entry.isDirectory) nonLegacyEntries++
+            // 旧格式 snapshot 与其它数据条目混杂一律拒绝，且必须在写任何条目前判定。
+            if (legacySnapshot != null && entry.name != FILE_LEGACY_SNAPSHOT && !entry.isDirectory) {
+                throw BackupCorruptedException()
+            }
             when (entry.name) {
                 FILE_LEGACY_SNAPSHOT -> {
                     if (entry.size > BackupSecurity.MAX_METADATA_BYTES) throw BackupCorruptedException()
-                    if (metadata != null) throw BackupCorruptedException()
+                    if (metadata != null || legacySnapshot != null) throw BackupCorruptedException()
                     val plain = readEntryCapped(tar, BackupSecurity.MAX_METADATA_BYTES)
                     val snapshot = json.decodeFromString(BackupSnapshot.serializer(), String(plain, Charsets.UTF_8))
                     checkVersion(snapshot.schemaVersion)
                     checkFormat(snapshot.toMetadata())
-                    val legacy = restoreLegacy(snapshot, selected, conflictPolicy, journal)
-                    onProgress(100)
-                    return legacy
+                    checkLegacyChatLimits(snapshot)
+                    if (nonLegacyEntries > 0) throw BackupCorruptedException()
+                    // 旧格式不边读边写：先扫完整包（总量/重复/混杂条目都验完）再还原，
+                    // 否则 snapshot 之后跟一个超限/损坏条目时数据已写一半只能靠回滚。
+                    legacySnapshot = snapshot
                 }
                 FILE_METADATA -> {
                     if (entry.size > BackupSecurity.MAX_METADATA_BYTES) throw BackupCorruptedException()
-                    if (metadata != null) throw BackupCorruptedException()
+                    if (metadata != null || legacySnapshot != null) throw BackupCorruptedException()
                     val plain = readEntryCapped(tar, BackupSecurity.MAX_METADATA_BYTES)
                     val meta = json.decodeFromString(BackupMetadata.serializer(), String(plain, Charsets.UTF_8))
                     checkVersion(meta.schemaVersion)
@@ -679,7 +845,7 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                         entry = tar.nextEntry
                         continue
                     }
-                    val count = restoreJsonl(tar, ChatSessionDto.serializer()) { dtos ->
+                    val count = restoreJsonl(tar, ChatSessionDto.serializer(), jsonlBudget) { dtos ->
                         val entities = dtos.map { dto ->
                             restoreSessionWorkspace(dto, restoreMapping).toEntity()
                         }
@@ -696,7 +862,7 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                         entry = tar.nextEntry
                         continue
                     }
-                    val count = restoreJsonl(tar, AgentMessageDto.serializer()) { dtos ->
+                    val count = restoreJsonl(tar, AgentMessageDto.serializer(), jsonlBudget) { dtos ->
                         val entities = dtos.map { it.toEntity() }
                         recordPriorMessages(journal, entities.map { it.id })
                         agentMessageDao.insertAll(entities)
@@ -711,7 +877,7 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                         entry = tar.nextEntry
                         continue
                     }
-                    val count = restoreJsonl(tar, TodoItemDto.serializer()) { dtos ->
+                    val count = restoreJsonl(tar, TodoItemDto.serializer(), jsonlBudget) { dtos ->
                         val entities = dtos.map { it.toEntity() }
                         recordPriorTodos(journal, entities.map { it.id })
                         todoItemDao.upsertAll(entities)
@@ -752,6 +918,12 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
             }
             entry = tar.nextEntry
         }
+        legacySnapshot?.let { snapshot ->
+            if (nonLegacyEntries > 0) throw BackupCorruptedException()
+            val legacy = restoreLegacy(snapshot, selected, conflictPolicy, journal)
+            onProgress(100)
+            return legacy
+        }
         val meta = metadata ?: run {
             FileLogger.e(TAG, "导入失败：tar 中缺少 metadata.json")
             throw BackupNotBackupException()
@@ -770,13 +942,21 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
     }
 }
 
-/** 逐行解析 jsonl 条目，每 [PAGE_SIZE] 条回调一次批量插入；返回该文件的总条数。 */
-internal suspend fun <T> BackupManagerImpl.restoreJsonl(tar: TarArchiveInputStream, serializer: KSerializer<T>, insert: suspend (List<T>) -> Unit): Int {
+/**
+ * 逐行解析 jsonl 条目，每 [PAGE_SIZE] 条回调一次批量插入；返回该文件的总条数。
+ * [budget] 在三表间共享：上限是总量，逐文件计数会让三表各塞满上限绕过限制。
+ */
+internal suspend fun <T> BackupManagerImpl.restoreJsonl(
+    tar: TarArchiveInputStream,
+    serializer: KSerializer<T>,
+    budget: com.hulicode.feature.backup.domain.JsonlRowBudget =
+        com.hulicode.feature.backup.domain.JsonlRowBudget(),
+    insert: suspend (List<T>) -> Unit
+): Int {
     val buffer = ByteArray(64 * 1024)
     val line = ByteArrayOutputStream(16 * 1024)
     val batch = ArrayList<T>(PAGE_SIZE)
     var count = 0
-    var rows = 0
     while (true) {
         val n = tar.read(buffer)
         if (n < 0) break
@@ -787,7 +967,7 @@ internal suspend fun <T> BackupManagerImpl.restoreJsonl(tar: TarArchiveInputStre
                 start = i + 1
                 if (line.size() > BackupSecurity.MAX_JSONL_LINE_BYTES) throw BackupCorruptedException()
                 if (line.size() > 0) {
-                    if (++rows > BackupSecurity.MAX_JSONL_ROWS) throw BackupCorruptedException()
+                    budget.addRow()
                     // 注意：ByteArrayOutputStream.toString(Charset) 是 API 33 才有的方法，
                     // 在 Android 13 以下会抛 NoSuchMethodError，必须用 String(byte[], Charset) 构造器。
                     batch.add(json.decodeFromString(serializer, String(line.toByteArray(), Charsets.UTF_8)))
@@ -806,7 +986,7 @@ internal suspend fun <T> BackupManagerImpl.restoreJsonl(tar: TarArchiveInputStre
         if (line.size() > BackupSecurity.MAX_JSONL_LINE_BYTES) throw BackupCorruptedException()
     }
     if (line.size() > 0) {
-        if (++rows > BackupSecurity.MAX_JSONL_ROWS) throw BackupCorruptedException()
+        budget.addRow()
         batch.add(json.decodeFromString(serializer, String(line.toByteArray(), Charsets.UTF_8)))
     }
     if (batch.isNotEmpty()) {
@@ -912,7 +1092,12 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     if (importRules && meta.globalPermissionRules.isNotEmpty()) {
         permissionRulesRepository.setGlobalRules(meta.globalPermissionRules)
     }
-    if (selected == null || RestoreCategory.APP_SETTINGS in selected) {
+    // 应用设置以实际内容为准（不信 includesAppSettings 自报）：标记为假但塞了
+    // 代理/AUTO 等字段时类别已在预览暴露、用户勾选后才到这里；标记为假且全是
+    // 默认值（未勾选应用设置的导出）不得拿默认值覆盖本地设置。
+    if ((selected == null || RestoreCategory.APP_SETTINGS in selected) &&
+        BackupSecurity.hasAppSettings(meta)
+    ) {
         meta.themeMode?.let { themeSettingsRepository.restore(it) }
         themeSettingsRepository.restoreColors(meta.themePresetId, meta.dynamicColorEnabled)
         fontSettingsRepository.restore(
@@ -949,6 +1134,130 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             compactionModelSettingsRepository.setCompactionModel(meta.compactionProviderId, meta.compactionModel)
         }
         meta.syncSettings?.let { syncSettingsRepository.restore(it) }
+        // 以下字段此前只导出不还原（换机后丢失）：默认/标题/图像模型、语言、
+        // 安全拦截、背景透明度、推送、更新、远程参数、执行模式、容器与代理。
+        if (meta.defaultProviderId.isNotBlank() || meta.defaultModel.isNotBlank()) {
+            defaultModelSettingsRepository.setDefaultModel(meta.defaultProviderId, meta.defaultModel)
+        }
+        if (meta.titleProviderId.isNotBlank() || meta.titleModel.isNotBlank()) {
+            titleModelSettingsRepository.setTitleModel(meta.titleProviderId, meta.titleModel)
+        }
+        if (meta.imageGenProviderId.isNotBlank() || meta.imageGenModel.isNotBlank()) {
+            imageGenModelSettingsRepository.setImageGenModel(meta.imageGenProviderId, meta.imageGenModel)
+        }
+        if (meta.languageTag != null || meta.includesAppSettings) {
+            languageSettingsRepository.restore(meta.languageTag)
+        }
+        toolSafetySettingsRepository.setDisableSafetyInterception(meta.disableSafetyInterception)
+        meta.backgroundAlpha?.let { backgroundSettingsRepository.setBackgroundAlpha(it) }
+        meta.pushNotification?.let { dto ->
+            val existing = pushNotificationSettingsRepository.snapshot()
+            pushNotificationSettingsRepository.setEnabled(dto.enabled)
+            pushNotificationSettingsRepository.setNotifyOnComplete(dto.notifyOnComplete)
+            pushNotificationSettingsRepository.setNotifyOnFailure(dto.notifyOnFailure)
+            pushNotificationSettingsRepository.setNotifyOnApproval(dto.notifyOnApproval)
+            pushNotificationSettingsRepository.setWebhookEnabled(dto.webhookEnabled)
+            val webhookType = runCatching {
+                com.hulicode.feature.settings.data.repository.PushWebhookType.valueOf(dto.webhookType)
+            }.getOrDefault(existing.webhookType)
+            pushNotificationSettingsRepository.setWebhookType(webhookType)
+            // 未含密钥导出时 webhookUrl 被剥离为空：同类型时保留本地已有地址，不抹掉。
+            val webhookUrl = when {
+                dto.webhookUrl.isNotBlank() -> dto.webhookUrl
+                !meta.pushNotificationSecrets && webhookType == existing.webhookType ->
+                    existing.webhookUrl
+                else -> ""
+            }
+            pushNotificationSettingsRepository.setWebhookUrl(webhookUrl)
+            pushNotificationSettingsRepository.setEmailEnabled(dto.emailEnabled)
+            pushNotificationSettingsRepository.setSmtpHost(dto.smtpHost)
+            pushNotificationSettingsRepository.setSmtpPort(dto.smtpPort.coerceIn(1, 65535))
+            pushNotificationSettingsRepository.setSmtpUsername(dto.smtpUsername)
+            // smtpPassword 为 null 表示导出时剥离：同主机+用户名时保留本地密码。
+            val smtpPassword = dto.smtpPassword ?: if (
+                dto.smtpHost == existing.smtpHost && dto.smtpUsername == existing.smtpUsername
+            ) {
+                existing.smtpPassword
+            } else {
+                ""
+            }
+            pushNotificationSettingsRepository.setSmtpPassword(smtpPassword)
+            pushNotificationSettingsRepository.setSmtpFrom(dto.smtpFrom)
+            pushNotificationSettingsRepository.setSmtpTo(dto.smtpTo)
+            pushNotificationSettingsRepository.setSmtpSecurity(
+                runCatching {
+                    com.hulicode.feature.settings.data.repository.PushEmailSecurity
+                        .valueOf(dto.smtpSecurity)
+                }.getOrDefault(existing.smtpSecurity)
+            )
+        }
+        updateCheckSettingsRepository.autoCheckEnabled = meta.updateAutoCheckEnabled
+        runCatching {
+            com.hulicode.feature.settings.data.repository.UpdateChannel.valueOf(meta.updateChannel)
+        }.getOrNull()?.let { updateCheckSettingsRepository.channel = it }
+        generalSettingsRepository.setSftpChannelLimit(meta.sftpChannelLimit)
+        generalSettingsRepository.setSandboxKeepaliveEnabled(meta.sandboxKeepaliveEnabled)
+        generalSettingsRepository.setRemoteSystemStatsEnabled(meta.remoteSystemStatsEnabled)
+        meta.containerConfig?.let { config ->
+            val existingProfiles = containerSettings.customProfilesFlow.first()
+                .associateBy { it.id }
+            config.customProfiles.filter { !it.isBuiltin }.forEach { profile ->
+                // 未含密钥导出时 env 值被剥离为空：同 id 保留本地已有 env 值。
+                val existing = existingProfiles[profile.id]
+                val restored = if (existing != null &&
+                    profile.env.values.all { it.isBlank() } &&
+                    existing.env.values.any { it.isNotBlank() }
+                ) {
+                    profile.copy(
+                        env = profile.env.mapValues { (key, value) ->
+                            value.ifBlank { existing.env[key].orEmpty() }
+                        }
+                    )
+                } else {
+                    profile
+                }
+                runCatching { containerSettings.upsertCustomProfile(restored) }
+                    .onFailure { FileLogger.w(TAG, "恢复容器 profile 失败: ${it.message}") }
+            }
+            val knownIds = existingProfiles.keys + config.customProfiles.map { it.id } +
+                com.hulicode.feature.execution.domain.ContainerProfile.BUILTIN_ID
+            if (config.defaultContainerId in knownIds) {
+                runCatching { containerSettings.setDefaultContainerId(config.defaultContainerId) }
+            }
+            if (config.activeProfileId in knownIds) {
+                runCatching { containerSettings.setActiveProfile(config.activeProfileId) }
+            }
+        }
+        meta.proxyConfig?.let { dto ->
+            val existing = proxySettingsRepository.config.value
+            val type = runCatching {
+                com.hulicode.core.net.ProxyType.valueOf(dto.type)
+            }.getOrDefault(existing.type)
+            proxySettingsRepository.setType(type)
+            proxySettingsRepository.setHost(dto.host)
+            proxySettingsRepository.setPort(dto.port.coerceIn(0, 65535))
+            proxySettingsRepository.setUsername(dto.username)
+            // password 为 null 表示导出时剥离：同类型+主机+端口+用户名时保留本地密码。
+            val password = dto.password ?: if (
+                type == existing.type && dto.host == existing.host &&
+                dto.port == existing.port && dto.username == existing.username
+            ) {
+                existing.password
+            } else {
+                ""
+            }
+            proxySettingsRepository.setPassword(password)
+            proxySettingsRepository.setNoProxy(dto.noProxy)
+            proxySettingsRepository.setEnabled(dto.enabled)
+        }
+        meta.executionMode?.let { mode ->
+            runCatching {
+                com.hulicode.feature.execution.domain.ExecutionMode.valueOf(mode)
+            }.getOrNull()?.let { executionModeStore.setExecutionMode(it) }
+        }
+        meta.activeBackendId?.takeIf { it.isNotBlank() }?.let {
+            executionModeStore.setActiveBackendId(it)
+        }
     }
     if (selected == null || RestoreCategory.MODEL_PARAMETERS in selected) {
         meta.modelParameters.forEach { dto ->
@@ -1028,7 +1337,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         skills = countIf(RestoreCategory.SKILLS, meta.skills.size),
         promptFiles = countIf(RestoreCategory.PROMPTS, meta.promptFiles.size),
         plugins = countIf(RestoreCategory.PLUGINS, meta.plugins.size),
-        appSettingsRestored = if (meta.includesAppSettings &&
+        appSettingsRestored = if (BackupSecurity.hasAppSettings(meta) &&
             (selected == null || RestoreCategory.APP_SETTINGS in selected)
         ) 1 else 0,
         credentials = restoredGitCredentials + restoredGenericCredentials,
@@ -1143,10 +1452,8 @@ internal suspend fun BackupManagerImpl.restoreSessionWorkspace(
     }
     // 还原的会话一律降级 AUTO：聊天历史类别默认勾选且不高危，备份里的
     // mode/modeBeforePlan=AUTO 不能绕过应用设置 AUTO 的高危门控直接获得最高权限。
-    val safeDto = dto.copy(
-        mode = if (dto.mode.equals("AUTO", ignoreCase = true)) "BUILD" else dto.mode,
-        modeBeforePlan = dto.modeBeforePlan?.takeUnless { it.equals("AUTO", ignoreCase = true) }
-    )
+    val (safeMode, safeModeBeforePlan) = BackupSecurity.downgradeAutoMode(dto.mode, dto.modeBeforePlan)
+    val safeDto = dto.copy(mode = safeMode, modeBeforePlan = safeModeBeforePlan)
     return target?.let {
         safeDto.copy(
             workspacePath = it.path,

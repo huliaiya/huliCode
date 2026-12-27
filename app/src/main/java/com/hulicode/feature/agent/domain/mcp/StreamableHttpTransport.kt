@@ -37,8 +37,10 @@ class StreamableHttpTransport(
 
     private companion object {
         const val TAG = "McpHttpTransport"
-        /** 单次请求总上限，与 stdio/SSE 一致；全局 client readTimeout=0 不兜底。 */
+        /** 握手/列工具总上限，与 stdio/SSE 一致；全局 client readTimeout=0 不兜底。 */
         const val REQUEST_TIMEOUT_MS = 120_000L
+        /** tools/call 总上限：长工具合法地跑数分钟，120 秒 callTimeout 会误杀。 */
+        const val TOOL_CALL_TIMEOUT_MS = 30L * 60_000L
         const val NOTIFY_TIMEOUT_MS = 15_000L
         const val MAX_BODY_BYTES = 16L * 1024 * 1024
         val JSON_MEDIA = "application/json".toMediaType()
@@ -83,7 +85,7 @@ class StreamableHttpTransport(
             FileLogger.d(TAG, "→ [$method] id=$id")
 
             val httpReq = buildRequest(bodyJson)
-            val call = timedClient(REQUEST_TIMEOUT_MS).newCall(httpReq)
+            val call = timedClient(if (method == "tools/call") TOOL_CALL_TIMEOUT_MS else REQUEST_TIMEOUT_MS).newCall(httpReq)
             val handle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
             try {
             call.execute().use { resp ->
@@ -134,6 +136,12 @@ class StreamableHttpTransport(
                 response
             }
             } catch (e: java.io.IOException) {
+                // 协程取消触发 call.cancel() 后 execute/读体抛 IOException：
+                // 还原成 CancellationException，且不把取消误判为会话失效。
+                val job = coroutineContext[kotlinx.coroutines.Job]
+                if (job != null && !job.isActive) {
+                    throw kotlinx.coroutines.CancellationException("已取消").apply { initCause(e) }
+                }
                 // 连接层失败后服务端会话多半已失效：标记重连，下次先 initialize。
                 if (method != "initialize") invalidate()
                 throw e
@@ -157,6 +165,12 @@ class StreamableHttpTransport(
                 FileLogger.w(TAG, "通知 $method 返回 HTTP ${resp.code}$suffix")
             }
         }
+        } catch (e: java.io.IOException) {
+            val job = coroutineContext[kotlinx.coroutines.Job]
+            if (job != null && !job.isActive) {
+                throw kotlinx.coroutines.CancellationException("已取消").apply { initCause(e) }
+            }
+            throw e
         } finally {
             handle?.dispose()
         }

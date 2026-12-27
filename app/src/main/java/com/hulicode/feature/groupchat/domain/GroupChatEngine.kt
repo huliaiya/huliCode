@@ -23,8 +23,18 @@ import kotlinx.coroutines.withContext
 
 sealed interface GroupAgentRunEvent {
     data class Delta(val content: String, val reasoning: String = "") : GroupAgentRunEvent
-    /** 工具活动：[running]=true 表示工具执行中（长工具期间空闲看门狗暂停）。 */
-    data class Activity(val toolName: String, val running: Boolean = true) : GroupAgentRunEvent
+    /**
+     * 工具/心跳活动。[kind] 区分开始/结束/心跳/压缩：看门狗按计数判定
+     * 工具是否还在跑，心跳（排队/重试/准备/进度）只刷新空闲计时，
+     * 绝不能清掉工具运行状态（此前布尔被心跳清零，长工具被误杀）。
+     */
+    data class Activity(
+        val toolName: String,
+        val running: Boolean = true,
+        val kind: Kind = Kind.HEARTBEAT
+    ) : GroupAgentRunEvent {
+        enum class Kind { TOOL_STARTED, TOOL_FINISHED, HEARTBEAT, COMPACTION_STARTED, COMPACTION_FINISHED }
+    }
     data class Finished(val content: String, val reasoning: String) : GroupAgentRunEvent
     data class Failed(val error: String) : GroupAgentRunEvent
 }
@@ -120,17 +130,17 @@ class GroupChatEngine @Inject constructor(
                             if (event.reasoning.isNotBlank()) lastReasoning = event.reasoning
                             output.send(GroupAgentRunEvent.Delta(lastContent, lastReasoning))
                         }
-                        is AgentEvent.ToolCallStarted -> output.send(GroupAgentRunEvent.Activity(event.toolName, running = true))
-                        is AgentEvent.ToolCallPreparing -> output.send(GroupAgentRunEvent.Activity(event.toolName, running = true))
-                        is AgentEvent.ToolCallProgress -> output.send(GroupAgentRunEvent.Activity(event.toolName, running = true))
-                        is AgentEvent.ToolCallFinished -> output.send(GroupAgentRunEvent.Activity(event.toolName, running = false))
+                        is AgentEvent.ToolCallStarted -> output.send(GroupAgentRunEvent.Activity(event.toolName, true, GroupAgentRunEvent.Activity.Kind.TOOL_STARTED))
+                        is AgentEvent.ToolCallPreparing -> output.send(GroupAgentRunEvent.Activity(event.toolName, true, GroupAgentRunEvent.Activity.Kind.HEARTBEAT))
+                        is AgentEvent.ToolCallProgress -> output.send(GroupAgentRunEvent.Activity(event.toolName, true, GroupAgentRunEvent.Activity.Kind.HEARTBEAT))
+                        is AgentEvent.ToolCallFinished -> output.send(GroupAgentRunEvent.Activity(event.toolName, false, GroupAgentRunEvent.Activity.Kind.TOOL_FINISHED))
                         // 排队/重试/压缩都是「活着但没增量」：发心跳刷新空闲计时，
                         // 否则等并发名额或退避重试超过空闲上限会被误杀。
                         is AgentEvent.RequestQueued -> output.send(GroupAgentRunEvent.Activity("", running = false))
                         is AgentEvent.Retrying -> output.send(GroupAgentRunEvent.Activity("", running = false))
-                        is AgentEvent.CompactionStarted -> output.send(GroupAgentRunEvent.Activity("", running = true))
-                        is AgentEvent.CompactionProgress -> output.send(GroupAgentRunEvent.Activity("", running = true))
-                        is AgentEvent.CompactionFinished -> output.send(GroupAgentRunEvent.Activity("", running = false))
+                        is AgentEvent.CompactionStarted -> output.send(GroupAgentRunEvent.Activity("", true, GroupAgentRunEvent.Activity.Kind.COMPACTION_STARTED))
+                        is AgentEvent.CompactionProgress -> output.send(GroupAgentRunEvent.Activity("", true, GroupAgentRunEvent.Activity.Kind.COMPACTION_STARTED))
+                        is AgentEvent.CompactionFinished -> output.send(GroupAgentRunEvent.Activity("", false, GroupAgentRunEvent.Activity.Kind.COMPACTION_FINISHED))
                         is AgentEvent.KeySwitched -> output.send(GroupAgentRunEvent.Activity("", running = false))
                         is AgentEvent.RequestStarted -> output.send(GroupAgentRunEvent.Activity("", running = false))
                         is AgentEvent.Failed -> failure = event.error

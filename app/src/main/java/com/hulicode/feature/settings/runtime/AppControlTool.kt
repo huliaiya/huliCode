@@ -28,6 +28,7 @@ import com.hulicode.feature.agent.domain.permission.PermissionDecision
 import com.hulicode.feature.agent.domain.permission.PermissionRule
 import com.hulicode.feature.agent.domain.permission.PermissionRulesRepository
 import com.hulicode.feature.agent.domain.permission.PermissionScope
+import com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
 import com.hulicode.feature.agent.domain.permission.isUserToggleableTool
 import com.hulicode.feature.agent.domain.skill.SkillRepository
 import com.hulicode.feature.agent.domain.skill.SkillScope
@@ -299,10 +300,10 @@ class AppControlTool @Inject constructor(
                 if (!isSensitiveSettingKey(key)) return null
                 val old = settingsSnapshot()[key]?.let { displaySettingValue(key, it) } ?: "（未设置）"
                 val newRaw = (args["value"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                val new = if (isSecretSettingKey(key)) {
+                val new = if (isSecretSettingKey(key) || key.startsWith("push.")) {
                     if (newRaw.isBlank()) "（清空）" else "••••（新密钥）"
                 } else {
-                    newRaw
+                    displaySafeValue(newRaw)
                 }
                 "⚠ 敏感设置变更\n键：$key\n当前值：$old\n新值：$new\n确认后立即持久化生效。"
             }
@@ -315,15 +316,22 @@ class AppControlTool @Inject constructor(
                 val provider = providerRepository.getProviderById(id)
                 val lines = sensitiveFields.map { field ->
                     val newRaw = obj[field]?.jsonPrimitive?.contentOrNull ?: obj[field].toString()
-                    val new = if (field in SECRET_PROVIDER_FIELDS) {
-                        if (newRaw.isBlank()) "（清空）" else "••••（新密钥）"
-                    } else {
-                        newRaw.take(200)
+                    val new = when {
+                        field in SECRET_PROVIDER_FIELDS ->
+                            if (newRaw.isBlank()) "（清空）" else "••••（新密钥）"
+                        // customHeaders/scriptParams 的值常含 Authorization/令牌，只报键名。
+                        field == "customHeaders" || field == "scriptParams" -> {
+                            val keys = runCatching {
+                                Json.parseToJsonElement(newRaw).jsonObject.keys
+                            }.getOrNull().orEmpty()
+                            if (keys.isEmpty()) "••••（已隐藏）" else "字段 [${keys.joinToString(", ")}]（值已隐藏）"
+                        }
+                        else -> displaySafeValue(newRaw)
                     }
                     val old = when (field) {
-                        "baseUrl" -> provider?.baseUrl.orEmpty()
+                        "baseUrl" -> displaySafeValue(provider?.baseUrl.orEmpty())
                         "apiKey" -> if (provider?.hasUsableApiKey == true) "••••（已设置）" else "（未设置）"
-                        "proxyHost" -> provider?.proxyHost.orEmpty()
+                        "proxyHost" -> displaySafeValue(provider?.proxyHost.orEmpty())
                         "proxyPort" -> provider?.proxyPort?.toString().orEmpty()
                         "proxyUsername" -> provider?.proxyUsername.orEmpty()
                         "proxyPassword" -> if (provider?.proxyPassword.isNullOrBlank()) "（未设置）" else "••••（已设置）"
@@ -360,12 +368,34 @@ class AppControlTool @Inject constructor(
         }
     }
 
+    /**
+     * 审批回显安全值：审批摘要会外发到桥接对端，URL 的 userinfo/查询串、
+     * 内嵌 token 等不得原样出现。URL 只保留 scheme://host/path。
+     */
+    private fun displaySafeValue(raw: String, maxChars: Int = 200): String {
+        val trimmed = raw.trim()
+        val urlSafe = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+            runCatching {
+                val uri = java.net.URI(trimmed)
+                buildString {
+                    append(uri.scheme).append("://").append(uri.host.orEmpty())
+                    if (uri.port > 0) append(":").append(uri.port)
+                    append(uri.path.orEmpty())
+                    if (!uri.query.isNullOrBlank()) append("?…")
+                }
+            }.getOrDefault(SensitiveToolArguments.redactInlineSecrets(trimmed))
+        } else {
+            SensitiveToolArguments.redactInlineSecrets(trimmed)
+        }
+        return urlSafe.take(maxChars)
+    }
+
     private fun displaySettingValue(key: String, value: JsonElement): String {
         val raw = (value as? JsonPrimitive)?.contentOrNull ?: value.toString()
-        return if (isSecretSettingKey(key)) {
+        return if (isSecretSettingKey(key) || key.startsWith("push.")) {
             if (raw.isBlank() || raw == "******") "••••（已设置）" else "••••"
         } else {
-            raw.take(200)
+            displaySafeValue(raw)
         }
     }
 
@@ -380,7 +410,7 @@ class AppControlTool @Inject constructor(
             "set_setting" -> {
                 val key = args["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val value = (args["value"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                val shown = if (isSecretSettingKey(key.lowercase())) "••••" else value.take(120)
+                val shown = if (isSecretSettingKey(key.lowercase()) || key.lowercase().startsWith("push.")) "••••" else displaySafeValue(value, 120)
                 "修改设置 $key = $shown"
             }
             "set_session_reasoning" -> {
@@ -1188,7 +1218,10 @@ class AppControlTool @Inject constructor(
 
         fun isSecretSettingKey(keyLowercase: String): Boolean =
             keyLowercase.contains("password") || keyLowercase.contains("secret") ||
-                keyLowercase.contains("token")
+                keyLowercase.contains("token") || keyLowercase.contains("apikey") ||
+                keyLowercase.contains("api_key") || keyLowercase.contains("credential") ||
+                keyLowercase.contains("auth") || keyLowercase.contains("cookie") ||
+                keyLowercase.contains("webhook")
 
         val SENSITIVE_PROVIDER_FIELDS = setOf(
             "baseUrl", "apiKey", "proxyEnabled", "proxyType", "proxyHost", "proxyPort",

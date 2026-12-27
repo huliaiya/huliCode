@@ -429,11 +429,14 @@ class GroupChatCoordinator @Inject constructor(
                 // 工具执行中暂停空闲判定：webfetch/search 等长工具本身可跑数分钟，
                 // 期间没有模型增量是正常的，240 秒空闲上限会误杀。工具总时长仍受
                 // RUN_TIMEOUT_MS 整轮上限兜底，不会无限挂住群锁。
-                val toolRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+                // 工具计数而非布尔：并行工具一个结束/心跳事件都不能把
+                // 仍在跑的长工具误判为空闲。压缩同理独立标记。
+                val runningTools = java.util.concurrent.atomic.AtomicInteger(0)
+                val compacting = java.util.concurrent.atomic.AtomicBoolean(false)
                 val idleWatchdog = launch {
                     while (isActive) {
                         delay(IDLE_CHECK_MS)
-                        if (toolRunning.get()) {
+                        if (runningTools.get() > 0 || compacting.get()) {
                             lastActivityAt.set(System.currentTimeMillis())
                             continue
                         }
@@ -447,19 +450,30 @@ class GroupChatCoordinator @Inject constructor(
                     lastActivityAt.set(System.currentTimeMillis())
                 when (event) {
                     is GroupAgentRunEvent.Delta -> {
-                        toolRunning.set(false)
                         content = event.content
                         reasoning = event.reasoning
                         activity = null
                         onStreaming(agent, content, reasoning, activity)
                     }
                     is GroupAgentRunEvent.Activity -> {
-                        toolRunning.set(event.running)
-                        activity = event.toolName.takeIf { it.isNotEmpty() && event.running }
+                        when (event.kind) {
+                            GroupAgentRunEvent.Activity.Kind.TOOL_STARTED ->
+                                runningTools.incrementAndGet()
+                            GroupAgentRunEvent.Activity.Kind.TOOL_FINISHED ->
+                                runningTools.updateAndGet { (it - 1).coerceAtLeast(0) }
+                            GroupAgentRunEvent.Activity.Kind.COMPACTION_STARTED ->
+                                compacting.set(true)
+                            GroupAgentRunEvent.Activity.Kind.COMPACTION_FINISHED ->
+                                compacting.set(false)
+                            GroupAgentRunEvent.Activity.Kind.HEARTBEAT -> Unit
+                        }
+                        activity = event.toolName.takeIf {
+                            it.isNotEmpty() &&
+                                event.kind != GroupAgentRunEvent.Activity.Kind.TOOL_FINISHED
+                        }
                         onStreaming(agent, content, reasoning, activity)
                     }
                     is GroupAgentRunEvent.Finished -> {
-                        toolRunning.set(false)
                         content = event.content
                         reasoning = event.reasoning
                         activity = null

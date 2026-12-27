@@ -143,4 +143,35 @@ class PermissionSecurityTest {
         )
         hits.forEach { assertTrue(it, PermissionFileGuard.commandTouchesPermissionFile(it)) }
     }
+
+    @Test
+    fun redact_inlineLeakForms() {
+        val cases = listOf(
+            "curl --token abc123456 https://x.example",
+            "curl https://user:p4ssw0rd@x.example/path?key=abc123456",
+            "aws AKIAIOSFODNN7EXAMPLE",
+            "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart",
+            "{\"password\":\"hunter2\"}"
+        )
+        for (case in cases) {
+            val redacted = SensitiveToolArguments.redactInlineSecrets(case)
+            assertFalse(case, redacted.contains("abc123456"))
+            assertFalse(case, redacted.contains("p4ssw0rd"))
+            assertFalse(case, redacted.contains("AKIAIOSFODNN7EXAMPLE"))
+            assertFalse(case, redacted.contains("hunter2"))
+        }
+        val args = buildJsonObject {
+            put("extraHeaders", buildJsonObject { put("X-Custom", "plain-secret-value") })
+            put("payload", "{\"apiKey\":\"sk-live-123456\"}")
+        }
+        val redacted = SensitiveToolArguments.redact("Bash", args).toString()
+        assertFalse(redacted.contains("plain-secret-value"))
+        assertFalse(redacted.contains("sk-live-123456"))
+    }
+
+    @Test
+    fun permissionFileCommand_cdSymlinkBasename() {
+        assertTrue(PermissionFileGuard.commandTouchesPermissionFile("cd link && echo x > permissions.json"))
+        assertFalse(PermissionFileGuard.commandTouchesPermissionFile("cat src/permissions.json"))
+    }
 }

@@ -554,8 +554,8 @@ class ToolCallPipeline @Inject constructor(
             ToolPermissionPolicyEngine.Verdict.ALLOW -> PermissionCheckResult(true)
             ToolPermissionPolicyEngine.Verdict.DENY -> PermissionCheckResult(false)
             ToolPermissionPolicyEngine.Verdict.ASK -> {
-                // 模式切换仍由本人确认；高危 ASK（Shizuku、elevate、配置修改、
-                // 删除子代理、危险 rm）同样进入代审核链。
+                // 模式切换仍由本人确认；代审核可拒绝任何 ASK，但只能放行可记忆的
+                // 普通 ASK（不可记忆的强制确认见下方 ALLOW 分支）。
                 if (tool.name != "planMode") {
                     val review = pluginHookDispatcher.reviewPermission(
                         runId = hook.runId,
@@ -569,7 +569,14 @@ class ToolCallPipeline @Inject constructor(
                         excludedPluginId = excludedPluginId
                     )
                     when (review.decision) {
-                        PermissionReviewDecision.ALLOW -> return PermissionCheckResult(true)
+                        PermissionReviewDecision.ALLOW -> {
+                            // 代审核只能放行可记忆的普通 ASK：不可记忆即强制逐次确认
+                            // （敏感读、灾难性 rm 提权、浏览器 evaluate、task 删除等），
+                            // 插件代批等于绕过用户本人确认，忽略其 ALLOW 交回弹窗。
+                            if (eval.rememberablePatterns.isNotEmpty()) {
+                                return PermissionCheckResult(true)
+                            }
+                        }
                         PermissionReviewDecision.DENY -> return PermissionCheckResult(
                             approved = false,
                             denyReason = review.reason ?: "插件代审核拒绝了该工具调用",

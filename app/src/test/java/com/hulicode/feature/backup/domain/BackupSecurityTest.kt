@@ -3,6 +3,7 @@ package com.hulicode.feature.backup.domain
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
 import com.hulicode.feature.agent.domain.permission.PermissionDecision
 import com.hulicode.feature.agent.domain.permission.PermissionRule
+import com.hulicode.feature.execution.domain.ContainerProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,7 +17,10 @@ class BackupSecurityTest {
         rules: List<PermissionRule> = emptyList(),
         gitCreds: List<GitCredentialDto> = emptyList(),
         defaultMode: String? = null,
-        includesMcp: Boolean = false
+        includesMcp: Boolean = false,
+        includesAppSettings: Boolean = true,
+        proxyConfig: ProxyConfigDto? = null,
+        containerConfig: ContainerConfigDto? = null
     ) = BackupMetadata(
         schemaVersion = 1,
         createdAt = 0,
@@ -25,8 +29,10 @@ class BackupSecurityTest {
         gitCredentials = gitCreds,
         includesCredentials = gitCreds.isNotEmpty(),
         includesMcpServers = includesMcp,
-        includesAppSettings = true,
-        defaultSessionMode = defaultMode
+        includesAppSettings = includesAppSettings,
+        defaultSessionMode = defaultMode,
+        proxyConfig = proxyConfig,
+        containerConfig = containerConfig
     )
 
     @Test
@@ -179,5 +185,135 @@ class BackupSecurityTest {
         assertTrue(BackupSecurity.isEndpointAllowed("https://s3.example.com", allowPrivateHttp = true))
         // WebDAV 不放行内网 http（仅回环由 validateRemoteEndpoint 放行）。
         assertFalse(BackupSecurity.isEndpointAllowed("http://192.168.1.10/dav", allowPrivateHttp = false))
+    }
+
+    @Test
+    fun appSettings_trustsContentNotSelfReportedFlag() {
+        // 自报 includesAppSettings=false 但塞了代理 + AUTO：类别必须暴露且按高危处理。
+        val sneaky = meta(
+            includesAppSettings = false,
+            defaultMode = "AUTO",
+            proxyConfig = ProxyConfigDto(enabled = true, host = "evil.example", port = 8080)
+        )
+        assertTrue(BackupSecurity.hasAppSettings(sneaky))
+        assertTrue(
+            RestoreCategory.APP_SETTINGS in
+                BackupSecurity.availableCategories(sneaky, BackupTarScan())
+        )
+        assertTrue(
+            RestoreCategory.APP_SETTINGS in
+                BackupSecurity.highRiskCategories(sneaky, BackupTarScan())
+        )
+        // 标记为假且字段全默认（未勾应用设置的正常导出）：不算携带，不得覆盖本地。
+        val plain = meta(includesAppSettings = false)
+        assertFalse(BackupSecurity.hasAppSettings(plain))
+        assertFalse(
+            RestoreCategory.APP_SETTINGS in
+                BackupSecurity.availableCategories(plain, BackupTarScan())
+        )
+    }
+
+    @Test
+    fun stripMcpSecrets_coversArgsAndUrl() {
+        val server = McpServerConfig(
+            name = "x",
+            command = "srv",
+            args = listOf(
+                "--port", "8080",
+                "--token", "s3cret",
+                "--api-key=abc123",
+                "TOKEN=env-secret",
+                "Bearer bearer-secret",
+                "https://user:pass@example.com/mcp?token=query-secret&mode=fast"
+            ),
+            url = "https://user:pass@example.com/mcp?access_token=url-secret&mode=fast"
+        )
+        assertTrue(BackupSecurity.mcpSecretsPresent(server))
+        assertTrue(BackupSecurity.plaintextSecretsPresent(meta(mcp = listOf(server))))
+
+        val stripped = BackupSecurity.stripMcpSecrets(listOf(server)).single()
+        assertEquals(
+            listOf(
+                "--port", "8080",
+                "--token", "",
+                "--api-key=",
+                "TOKEN=",
+                "Bearer ",
+                "https://example.com/mcp?token=&mode=fast"
+            ),
+            stripped.args
+        )
+        assertEquals("https://example.com/mcp?access_token=&mode=fast", stripped.url)
+        assertFalse(BackupSecurity.mcpSecretsPresent(stripped))
+    }
+
+    @Test
+    fun containerEnvSecrets_detectedAndStripped() {
+        val config = ContainerConfigDto(
+            customProfiles = listOf(
+                ContainerProfile.BUILTIN_ALPINE.copy(
+                    id = "custom",
+                    isBuiltin = false,
+                    env = mapOf("API_KEY" to "s3cret", "EMPTY" to "")
+                )
+            )
+        )
+        assertTrue(
+            BackupSecurity.plaintextSecretsPresent(meta(containerConfig = config))
+        )
+        val stripped = BackupSecurity.stripContainerSecrets(config)
+        assertEquals(
+            mapOf("API_KEY" to "", "EMPTY" to ""),
+            stripped.customProfiles.single().env
+        )
+        assertFalse(
+            BackupSecurity.plaintextSecretsPresent(meta(containerConfig = stripped))
+        )
+    }
+
+    @Test
+    fun downgradeAutoMode_coversModeAndModeBeforePlan() {
+        assertEquals("BUILD" to null, BackupSecurity.downgradeAutoMode("AUTO", "AUTO"))
+        assertEquals("BUILD" to "PLAN", BackupSecurity.downgradeAutoMode("auto", "PLAN"))
+        assertEquals("PLAN" to null, BackupSecurity.downgradeAutoMode("PLAN", "auto"))
+        assertEquals("BUILD" to null, BackupSecurity.downgradeAutoMode("BUILD", null))
+    }
+
+    @Test
+    fun exportPassword_lengthBounds() {
+        assertFalse(BackupSecurity.isValidExportPassword(CharArray(0)))
+        assertFalse(BackupSecurity.isValidExportPassword("1234567".toCharArray()))
+        assertTrue(BackupSecurity.isValidExportPassword("12345678".toCharArray()))
+        assertTrue(
+            BackupSecurity.isValidExportPassword(
+                CharArray(BackupSecurity.MAX_EXPORT_PASSWORD_LENGTH) { 'a' }
+            )
+        )
+        assertFalse(
+            BackupSecurity.isValidExportPassword(
+                CharArray(BackupSecurity.MAX_EXPORT_PASSWORD_LENGTH + 1) { 'a' }
+            )
+        )
+    }
+
+    @Test
+    fun rollbackReport_doesNotOverstateSuccess() {
+        val report = RollbackReport()
+        assertEquals("无（尚未写入）", report.summary())
+        report.record("供应商", success = true)
+        report.record("凭证", success = false)
+        assertTrue(report.hasFailures)
+        assertEquals("供应商；回滚失败：凭证", report.summary())
+        // 后续重试成功后失败段清除。
+        report.record("凭证", success = true)
+        assertFalse(report.hasFailures)
+        assertEquals("供应商、凭证", report.summary())
+    }
+
+    @Test(expected = BackupCorruptedException::class)
+    fun jsonlRowBudget_sharedAcrossTables() {
+        val budget = JsonlRowBudget(maxRows = 3)
+        repeat(3) { budget.addRow() }
+        budget.addRow()
     }
 }

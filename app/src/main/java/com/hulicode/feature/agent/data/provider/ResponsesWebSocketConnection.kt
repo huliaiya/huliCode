@@ -26,7 +26,12 @@ internal class ResponsesWebSocketConnection(
     }
 
     private companion object {
-        /** 单帧字符上限：与 SSE 单行上限一致，容纳整块生图 data URL。 */
+        /**
+         * 单帧字符上限：与 SSE 单行上限一致，容纳整块生图 data URL。
+         * 注意 OkHttp 把整帧读入内存后才回调 onMessage，此上限只能阻止
+         * 超大帧进入解析/队列，不能阻止帧本身的分配（OkHttp 无帧长配置项）；
+         * 残留风险限于用户自配的 WS 上游主动下发超大帧。
+         */
         const val MAX_FRAME_CHARS = 16 * 1024 * 1024
         /** 队列中未消费事件的总字符上限：慢消费时异常上游不能靠排队撑爆堆。 */
         const val MAX_QUEUED_CHARS = 32L * 1024 * 1024
@@ -65,8 +70,8 @@ internal class ResponsesWebSocketConnection(
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            if (bytes.size > MAX_FRAME_CHARS) webSocket.cancel()
             offer(Incoming.Failure(IOException("Unexpected binary WebSocket event")))
+            webSocket.cancel()
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -96,6 +101,8 @@ internal class ResponsesWebSocketConnection(
     private fun offer(event: Incoming, chars: Int = 0) {
         val wrapped = if (event is Incoming.Event) event.copy(chars = chars) else event
         if (incoming.trySend(wrapped).isFailure) {
+            // 入队失败的事件不会被消费，其字符数必须回滚，否则 queuedChars 只增不减误杀后续帧。
+            if (chars > 0) queuedChars.addAndGet(-chars.toLong())
             incoming.close(IOException("Responses WebSocket event queue overflow"))
             socket.cancel()
         }

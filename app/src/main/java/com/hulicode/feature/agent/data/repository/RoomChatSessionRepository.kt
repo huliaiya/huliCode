@@ -6,7 +6,9 @@ import com.hulicode.feature.agent.data.local.entity.toEntity
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.domain.model.GoalStatus
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
+import com.hulicode.feature.agent.domain.session.DeletedSessionRegistry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -14,10 +16,22 @@ import javax.inject.Singleton
 
 @Singleton
 class RoomChatSessionRepository @Inject constructor(
-    private val dao: ChatSessionDao
+    private val dao: ChatSessionDao,
+    private val deletedSessions: DeletedSessionRegistry = DeletedSessionRegistry()
 ) : ChatSessionRepository {
 
-    override suspend fun upsert(session: ChatSession) = dao.upsert(session.toEntity())
+    /**
+     * 墓碑守卫下沉到仓储层：PlanModeTool/PlanApprovalManager/会话 fork 等
+     * 直写 upsert 的路径同样拒绝复活已删除会话；父会话已删时新派生的
+     * 子会话也不落盘（否则成孤儿）。
+     */
+    override suspend fun upsert(session: ChatSession) {
+        if (deletedSessions.isDeleted(session.id) || deletedSessions.isDeleted(session.parentId)) {
+            FileLogger.w("RoomChatSessionRepository", "拒绝复活已删除会话: ${session.id}")
+            return
+        }
+        dao.upsert(session.toEntity())
+    }
 
     override fun getAllStandardSessionsFlow(): Flow<List<ChatSession>> =
         dao.getAllStandardSessionsFlow().toDomainFlow()

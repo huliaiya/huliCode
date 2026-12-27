@@ -38,6 +38,10 @@ class PlanApprovalManager @Inject constructor(
     private val _pendingApproval = MutableStateFlow<PlanApprovalRequest?>(null)
     val pendingApproval: StateFlow<PlanApprovalRequest?> = _pendingApproval.asStateFlow()
 
+    /** 全部待决计划审批（多会话）：通知聚合用，只看最早一个会吞掉其余会话。 */
+    private val _pendingApprovals = MutableStateFlow<List<PlanApprovalRequest>>(emptyList())
+    val pendingApprovals: StateFlow<List<PlanApprovalRequest>> = _pendingApprovals.asStateFlow()
+
     // 回滚协程所在 Scope 必须带 SupervisorJob：否则某个回滚失败会让整个 Scope 永久取消，
     // 之后所有「拒绝计划后回滚到 PLAN」静默失效。
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -101,9 +105,11 @@ class PlanApprovalManager @Inject constructor(
 
     /** 在持锁区内调用：把内部表投影到对外展示的单个请求（取最早进入的）。 */
     private fun publish() {
-        _pendingApproval.value = pending.entries.firstOrNull()?.let { (id, entry) ->
+        val all = pending.entries.map { (id, entry) ->
             PlanApprovalRequest(reason = entry.reason, sessionId = entry.sessionId, id = id)
         }
+        _pendingApprovals.value = all
+        _pendingApproval.value = all.firstOrNull()
     }
 
     /** 回滚会话模式到 PLAN（SwitchModeTool 已提前写入目标模式，未获批准时还原）。 */

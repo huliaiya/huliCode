@@ -18,6 +18,7 @@ import com.hulicode.feature.backup.domain.BackupNotBackupException
 import com.hulicode.feature.backup.domain.BackupUnsupportedVersionException
 import com.hulicode.feature.backup.domain.BackupWrongPasswordException
 import com.hulicode.feature.backup.domain.BackupOptions
+import com.hulicode.feature.backup.domain.BackupSecurity
 import com.hulicode.feature.backup.domain.ConflictPolicy
 import com.hulicode.feature.backup.domain.ImportPreview
 import com.hulicode.feature.backup.domain.RestoreCategory
@@ -145,6 +146,10 @@ class BackupViewModel @Inject constructor(
     @Volatile
     private var preparedImport: File? = null
 
+    /** [preparedImport] 是否由加密备份解密而来；预览/还原传 null 口令时靠它区分真明文。 */
+    @Volatile
+    private var preparedWasEncrypted: Boolean = false
+
     /** 当前导入来源；Local 临时文件在导入结束/取消时删除。 */
     @Volatile
     private var pendingSource: ImportSource? = null
@@ -230,14 +235,28 @@ class BackupViewModel @Inject constructor(
         includeCredentials = prefs.getBoolean(KEY_INCLUDE_CREDENTIALS, false)
     )
 
+    /**
+     * 导出口令校验（SAF 建文件前由界面先行拦截，这里兜底）：
+     * 勾凭证/密钥必须有口令；非空口令须达最小长度。返回错误文案，null 表示通过。
+     */
+    fun exportPasswordError(password: String, options: BackupOptions): String? = when {
+        options.includeCredentials && password.isEmpty() ->
+            context.getString(R.string.backup_credentials_require_password)
+        options.includeSecrets && password.isEmpty() ->
+            context.getString(R.string.backup_secrets_require_password)
+        password.isNotEmpty() && !BackupSecurity.isValidExportPassword(password.toCharArray()) ->
+            context.getString(
+                R.string.backup_password_too_short,
+                BackupSecurity.MIN_EXPORT_PASSWORD_LENGTH
+            )
+        else -> null
+    }
+
     /** 流式导出到 [output]（调用方打开，本方法负责关闭）。[pluginIds] 是勾选的插件数据区段。 */
     fun export(password: String, options: BackupOptions, output: OutputStream, pluginIds: Set<String>) {
-        if (options.includeSecrets && password.isEmpty()) {
-            _state.value = BackupState.Error(context.getString(R.string.backup_secrets_require_password))
-            return
-        }
-        if (options.includeCredentials && password.isEmpty()) {
-            _state.value = BackupState.Error(context.getString(R.string.backup_credentials_require_password))
+        exportPasswordError(password, options)?.let { error ->
+            _state.value = BackupState.Error(error)
+            runCatching { output.close() }
             return
         }
         startWorking(0)
@@ -264,6 +283,16 @@ class BackupViewModel @Inject constructor(
 
     /** 导出所有会话为会话包（仅会话/消息/待办三表，口令可空加密；不影响普通备份偏好）。 */
     fun exportSessions(password: String, output: OutputStream) {
+        if (password.isNotEmpty() && !BackupSecurity.isValidExportPassword(password.toCharArray())) {
+            _state.value = BackupState.Error(
+                context.getString(
+                    R.string.backup_password_too_short,
+                    BackupSecurity.MIN_EXPORT_PASSWORD_LENGTH
+                )
+            )
+            runCatching { output.close() }
+            return
+        }
         startWorking(0)
         viewModelScope.launch {
             val pw = password.toCharArray().takeIf { it.isNotEmpty() }
@@ -312,21 +341,25 @@ class BackupViewModel @Inject constructor(
                     retryImportSource?.let { old -> discardLocalSource(old) }
                     retryImportSource = null
                 }
-                val temp = withContext(Dispatchers.IO + NonCancellable) {
+                val prepared = withContext(Dispatchers.IO + NonCancellable) {
                     val input = context.contentResolver.openInputStream(uri)
                         ?: throw IllegalArgumentException(context.getString(R.string.backup_read_failed))
                     input.use { backupManager.prepareImport(it, pw) }
                 }
+                val temp = prepared.file
                 preparedImport = temp
+                preparedWasEncrypted = prepared.wasEncrypted
                 if (!isActive) {
                     clearPreparedImport()
                     return@launch
                 }
                 val preview = withContext(Dispatchers.IO + NonCancellable) {
                     temp.inputStream().use { source ->
-                        backupManager.previewSessionImport(source, null) { progress ->
-                            updateProgress(progress * 20 / 100)
-                        }
+                        backupManager.previewSessionImport(
+                            source, null,
+                            onProgress = { progress -> updateProgress(progress * 20 / 100) },
+                            alreadyDecrypted = preparedWasEncrypted
+                        )
                     }
                 }
                 preview.onSuccess {
@@ -365,9 +398,11 @@ class BackupViewModel @Inject constructor(
                     ?: throw IllegalStateException(context.getString(R.string.backup_read_failed))
                 val result = withContext(Dispatchers.IO) {
                     temp.inputStream().use { source ->
-                        backupManager.importSessions(source, null) { progress ->
-                            updateProgress(35 + progress * 65 / 100)
-                        }
+                        backupManager.importSessions(
+                            source, null,
+                            onProgress = { progress -> updateProgress(35 + progress * 65 / 100) },
+                            alreadyDecrypted = preparedWasEncrypted
+                        )
                     }
                 }
                 result.onSuccess {
@@ -422,6 +457,15 @@ class BackupViewModel @Inject constructor(
         if (password.isEmpty()) {
             _networkState.value = NetworkBackupState.Error(
                 context.getString(R.string.backup_net_upload_password_required)
+            )
+            return
+        }
+        if (!BackupSecurity.isValidExportPassword(password.toCharArray())) {
+            _networkState.value = NetworkBackupState.Error(
+                context.getString(
+                    R.string.backup_password_too_short,
+                    BackupSecurity.MIN_EXPORT_PASSWORD_LENGTH
+                )
             )
             return
         }
@@ -583,14 +627,19 @@ class BackupViewModel @Inject constructor(
                     input.use {
                         // 加密和解密流都先物化到临时文件：校验格式/解密/校验和并验证 tar 结构后再进入预览；
                         // 临时文件保留到还原完成或取消，避免还原阶段重开加密源文件。
-                        val file = backupManager.prepareImport(it, pw) { progress ->
+                        val prepared = backupManager.prepareImport(it, pw) { progress ->
                             updateProgress(progressStart + progress * 15 / 100)
                         }
-                        preparedImport = file
-                        file.inputStream().use { decrypted ->
-                            backupManager.previewImport(decrypted, null) { progress ->
-                                updateProgress(progressStart + 15 + progress * 5 / 100)
-                            }.getOrThrow()
+                        preparedImport = prepared.file
+                        preparedWasEncrypted = prepared.wasEncrypted
+                        prepared.file.inputStream().use { decrypted ->
+                            backupManager.previewImport(
+                                decrypted, null,
+                                onProgress = { progress ->
+                                    updateProgress(progressStart + 15 + progress * 5 / 100)
+                                },
+                                alreadyDecrypted = prepared.wasEncrypted
+                            ).getOrThrow()
                         }
                     }
                 }
@@ -682,8 +731,7 @@ class BackupViewModel @Inject constructor(
             pendingRestoreProgressBase = 0
             _backupProgress.value = null
             viewModelScope.launch(Dispatchers.IO + NonCancellable) {
-                preparedImport?.delete()
-                preparedImport = null
+                clearPreparedImport()
                 (source as? ImportSource.Local)?.file?.delete()
             }
         }
@@ -737,8 +785,7 @@ class BackupViewModel @Inject constructor(
             pendingRestoreProgressBase = 0
             _backupProgress.value = null
             viewModelScope.launch(Dispatchers.IO + NonCancellable) {
-                preparedImport?.delete()
-                preparedImport = null
+                clearPreparedImport()
                 (source as? ImportSource.Local)?.file?.delete()
             }
         }
@@ -758,13 +805,21 @@ class BackupViewModel @Inject constructor(
             val result = withContext(Dispatchers.IO) {
                 prepared.inputStream().use { input ->
                     if (selectedCategories == null) {
-                        backupManager.import(input, null, selected) { progress ->
-                            updateProgress(progressBase + progress * (100 - progressBase) / 100)
-                        }
+                        backupManager.import(
+                            input, null, selected,
+                            onProgress = { progress ->
+                                updateProgress(progressBase + progress * (100 - progressBase) / 100)
+                            },
+                            alreadyDecrypted = preparedWasEncrypted
+                        )
                     } else {
-                        backupManager.importSelected(input, null, selectedCategories, conflictPolicy, selected) { progress ->
-                            updateProgress(progressBase + progress * (100 - progressBase) / 100)
-                        }
+                        backupManager.importSelected(
+                            input, null, selectedCategories, conflictPolicy, selected,
+                            onProgress = { progress ->
+                                updateProgress(progressBase + progress * (100 - progressBase) / 100)
+                            },
+                            alreadyDecrypted = preparedWasEncrypted
+                        )
                     }
                 }
             }
@@ -806,12 +861,14 @@ class BackupViewModel @Inject constructor(
     private suspend fun clearPreparedImport() {
         val file = preparedImport
         preparedImport = null
+        preparedWasEncrypted = false
         withContext(Dispatchers.IO + NonCancellable) { file?.delete() }
     }
 
     override fun onCleared() {
         preparedImport?.delete()
         preparedImport = null
+        preparedWasEncrypted = false
         (pendingSource as? ImportSource.Local)?.file?.delete()
         pendingSource = null
         (retryImportSource as? ImportSource.Local)?.file?.delete()

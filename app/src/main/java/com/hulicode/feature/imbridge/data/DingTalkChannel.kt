@@ -138,7 +138,13 @@ class DingTalkChannel(
         }
     }
 
-    @Volatile private var lastWebhook: String = ""
+    /**
+     * sessionWebhook 按对端（conversationId:sender）绑定存储：此前是单个全局
+     * lastWebhook，任何发送者（未授权亦可）发一条消息即可劫持后续全部回复的
+     * 去向，且 webhook URL 未校验可指向内网（SSRF）。现在只接受钉钉自有域名
+     * https 地址，且 sendText 只用目标对端自己的 webhook。
+     */
+    private val webhooksByTarget = ConcurrentHashMap<String, String>()
 
     private fun parseMessage(raw: String): IncomingMessage? {
         if (raw.isBlank()) return null
@@ -149,12 +155,17 @@ class DingTalkChannel(
         if (msgId.isNotBlank() && text.isBlank()) return null
         if (msgId.isNotBlank() && !seen.add("dingtalk:$msgId")) return null
         if (seen.size > 2_000) seen.clear()
-        lastWebhook = data.optString("sessionWebhook").orEmpty()
         val conversationId = data.optString("conversationId")
         val sender = data.optString("senderStaffId")
+        val userId = "dingtalk:$conversationId:$sender"
+        val webhook = data.optString("sessionWebhook").orEmpty()
+        if (isValidSessionWebhook(webhook)) {
+            if (webhooksByTarget.size > 256) webhooksByTarget.clear()
+            webhooksByTarget[userId] = webhook
+        }
         return IncomingMessage(
             kind = com.hulicode.feature.imbridge.domain.ChannelKind.DINGTALK,
-            userId = "dingtalk:$conversationId:$sender",
+            userId = userId,
             text = text,
             messageId = msgId,
             isBot = sender.isNotBlank() && sender == data.optString("chatbotUserId")
@@ -162,18 +173,24 @@ class DingTalkChannel(
     }
 
     suspend fun sendText(target: String, text: String) {
-        if (lastWebhook.isBlank() || text.isBlank()) return
+        val webhook = webhooksByTarget[target] ?: return
+        if (text.isBlank() || !isValidSessionWebhook(webhook)) return
         val body = JSONObject().put("msgtype", "text").put("text", JSONObject().put("content", text))
         val request = Request.Builder()
-            .url(lastWebhook)
+            .url(webhook)
             .post(body.toString().toRequestBody(JSON))
             .build()
-        client.newCall(request).await().use { response ->
+        // 不跟随重定向：钉钉域名 302 到内网同样是 SSRF。
+        val noRedirect = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        noRedirect.newCall(request).await().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("钉钉回复失败 HTTP ${response.code}: ${(response.body?.string() ?: "").take(160)}")
             }
         }
     }
+
+    /** sessionWebhook 只接受钉钉自有域名 https（oapi.dingtalk.com 等）。 */
+    private fun isValidSessionWebhook(url: String): Boolean = Companion.isValidSessionWebhook(url)
 
     fun stop() {
         running = false
@@ -184,9 +201,17 @@ class DingTalkChannel(
         onStatus("stopped", null)
     }
 
-    private companion object {
-        const val API_HOST = "https://api.dingtalk.com"
-        const val WSS_HOST = "wss://ws.dingtalk.com"
-        val JSON = "application/json; charset=utf-8".toMediaType()
+    companion object {
+        private const val API_HOST = "https://api.dingtalk.com"
+        private const val WSS_HOST = "wss://ws.dingtalk.com"
+        private val JSON = "application/json; charset=utf-8".toMediaType()
+
+        internal fun isValidSessionWebhook(url: String): Boolean {
+            val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+            if (uri.scheme != "https") return false
+            if (uri.userInfo != null) return false
+            val host = uri.host?.lowercase().orEmpty()
+            return host == "dingtalk.com" || host.endsWith(".dingtalk.com")
+        }
     }
 }

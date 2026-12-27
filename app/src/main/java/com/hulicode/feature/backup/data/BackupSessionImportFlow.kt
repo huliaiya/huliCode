@@ -63,8 +63,12 @@ internal fun BackupManagerImpl.resolveSessionImportTarget(): SessionImportTarget
 internal suspend fun BackupManagerImpl.previewSessionImportFromStream(
     input: InputStream,
     password: CharArray?,
-    onProgress: (Int) -> Unit = {}
+    onProgress: (Int) -> Unit = {},
+    alreadyDecrypted: Boolean = false
 ): Result<SessionImportPreview> {
+    require(!alreadyDecrypted || password.isNullOrEmpty()) {
+        "alreadyDecrypted 与口令不能同时提供"
+    }
     val pw = password?.takeIf { it.isNotEmpty() }
     return withContext(Dispatchers.IO) {
         onProgress(0)
@@ -94,8 +98,12 @@ internal suspend fun BackupManagerImpl.previewSessionImportFromStream(
 internal suspend fun BackupManagerImpl.importSessionsFromStream(
     input: InputStream,
     password: CharArray?,
-    onProgress: (Int) -> Unit = {}
+    onProgress: (Int) -> Unit = {},
+    alreadyDecrypted: Boolean = false
 ): Result<SessionImportResult> {
+    require(!alreadyDecrypted || password.isNullOrEmpty()) {
+        "alreadyDecrypted 与口令不能同时提供"
+    }
     val pw = password?.takeIf { it.isNotEmpty() }
     return withContext(Dispatchers.IO) {
         onProgress(0)
@@ -167,6 +175,7 @@ internal suspend fun BackupManagerImpl.readSessionPackage(
     var todoCount = 0
     var entryCount = 0
     var totalBytes = 0L
+    val jsonlBudget = com.hulicode.feature.backup.domain.JsonlRowBudget()
     var entry = tar.nextEntry
     while (entry != null) {
         entryCount++
@@ -187,17 +196,19 @@ internal suspend fun BackupManagerImpl.readSessionPackage(
             }
             FILE_LEGACY_SNAPSHOT -> legacySeen = true
             FILE_SESSIONS -> {
-                restoreJsonl(tar, ChatSessionDto.serializer()) { batch -> sessions.addAll(batch) }
+                restoreJsonl(tar, ChatSessionDto.serializer(), jsonlBudget) { batch ->
+                    sessions.addAll(batch)
+                }
                 onProgress(20)
             }
             FILE_MESSAGES -> {
-                messageCount = restoreJsonl(tar, AgentMessageDto.serializer()) { batch ->
+                messageCount = restoreJsonl(tar, AgentMessageDto.serializer(), jsonlBudget) { batch ->
                     batch.forEach { messageIdMap[it.id] = deriveSessionImportId(instanceRef, it.id) }
                 }
                 onProgress(35)
             }
             FILE_TODOS -> {
-                todoCount = restoreJsonl(tar, TodoItemDto.serializer()) { }
+                todoCount = restoreJsonl(tar, TodoItemDto.serializer(), jsonlBudget) { }
                 onProgress(40)
             }
         }
@@ -269,6 +280,7 @@ internal suspend fun BackupManagerImpl.writeSessionPackage(
             agentDatabase.withTransaction {
                 var entryCount = 0
                 var totalBytes = 0L
+                val jsonlBudget = com.hulicode.feature.backup.domain.JsonlRowBudget()
                 var entry = tar.nextEntry
                 while (entry != null) {
                     entryCount++
@@ -279,11 +291,17 @@ internal suspend fun BackupManagerImpl.writeSessionPackage(
                     BackupSecurity.checkTarBudget(entryCount, totalBytes)
                     when (entry.name) {
                         FILE_SESSIONS -> {
-                            restoreJsonl(tar, ChatSessionDto.serializer()) { batch ->
+                            restoreJsonl(tar, ChatSessionDto.serializer(), jsonlBudget) { batch ->
                                 val entities = batch.mapNotNull { dto ->
                                     val derived = plan.importedSessions[dto.id] ?: return@mapNotNull null
+                                    // 会话包导入同样降级 AUTO：不能绕过应用设置 AUTO 的高危门控，
+                                    // 直接给导入会话最高权限（与普通备份还原一致）。
+                                    val (safeMode, safeModeBeforePlan) =
+                                        BackupSecurity.downgradeAutoMode(dto.mode, dto.modeBeforePlan)
                                     dto.copy(
                                         id = derived,
+                                        mode = safeMode,
+                                        modeBeforePlan = safeModeBeforePlan,
                                         parentId = dto.parentId?.let { plan.idMap[it] },
                                         workspacePath = ws.path,
                                         backendInstanceId = ws.ref.backendInstanceId,
@@ -298,7 +316,7 @@ internal suspend fun BackupManagerImpl.writeSessionPackage(
                             onProgress(15)
                         }
                         FILE_MESSAGES -> {
-                            restoreJsonl(tar, AgentMessageDto.serializer()) { batch ->
+                            restoreJsonl(tar, AgentMessageDto.serializer(), jsonlBudget) { batch ->
                                 val entities = batch.mapNotNull { dto ->
                                     val derivedSessionId = plan.importedSessions[dto.sessionId]
                                         ?: return@mapNotNull null
@@ -319,7 +337,7 @@ internal suspend fun BackupManagerImpl.writeSessionPackage(
                             onProgress(80)
                         }
                         FILE_TODOS -> {
-                            restoreJsonl(tar, TodoItemDto.serializer()) { batch ->
+                            restoreJsonl(tar, TodoItemDto.serializer(), jsonlBudget) { batch ->
                                 val entities = batch.mapNotNull { dto ->
                                     val derivedSessionId = plan.importedSessions[dto.sessionId]
                                         ?: return@mapNotNull null

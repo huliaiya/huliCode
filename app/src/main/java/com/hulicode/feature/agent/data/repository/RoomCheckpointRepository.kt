@@ -5,16 +5,20 @@ import com.hulicode.feature.agent.data.local.entity.toEntity
 import com.hulicode.feature.agent.domain.model.Checkpoint
 import com.hulicode.feature.agent.domain.model.CheckpointFileSnapshot
 import com.hulicode.feature.agent.domain.repository.CheckpointRepository
+import com.hulicode.feature.agent.domain.session.DeletedSessionRegistry
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class RoomCheckpointRepository @Inject constructor(
-    private val dao: CheckpointDao
+    private val dao: CheckpointDao,
+    private val deletedSessions: DeletedSessionRegistry = DeletedSessionRegistry()
 ) : CheckpointRepository {
 
-    override suspend fun insertCheckpoint(checkpoint: Checkpoint) =
+    override suspend fun insertCheckpoint(checkpoint: Checkpoint) {
+        if (deletedSessions.isDeleted(checkpoint.sessionId)) return
         dao.insertCheckpoint(checkpoint.toEntity())
+    }
 
     override suspend fun countSnapshot(checkpointId: String, filePath: String): Int =
         dao.countSnapshot(checkpointId, filePath)

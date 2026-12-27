@@ -58,10 +58,23 @@ fun Throwable.enrichWithHttpErrorBody(): Throwable {
  */
 private val consumedErrorBodies = java.util.WeakHashMap<Throwable, String>()
 
+/** 错误响应体读取上限（字节）：超出部分截断，detail 提取不受影响。 */
+private const val MAX_ERROR_BODY_BYTES = 256L * 1024
+
 internal fun Throwable.extractRawErrorBody(): String? {
     if (this !is HttpException) return null
     synchronized(consumedErrorBodies) { consumedErrorBodies[this] }?.let { return it }
-    val raw = runCatching { response()?.errorBody()?.string()?.trim() }
+    // 错误体限量读：异常上游可用超大错误体撑爆内存，detail 只需前段即可定位。
+    val raw = runCatching {
+        val body = response()?.errorBody() ?: return@runCatching null
+        val source = body.source()
+        val buffer = okio.Buffer()
+        while (buffer.size <= MAX_ERROR_BODY_BYTES) {
+            val read = source.read(buffer, 8192)
+            if (read == -1L) break
+        }
+        buffer.readUtf8(minOf(buffer.size, MAX_ERROR_BODY_BYTES)).trim()
+    }
         .getOrNull()
         ?.takeIf { it.isNotBlank() }
         ?: return null

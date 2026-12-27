@@ -11,6 +11,7 @@ import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
 import com.hulicode.feature.agent.domain.repository.CheckpointRepository
 import com.hulicode.feature.agent.domain.repository.MessageRepository
+import com.hulicode.feature.agent.domain.repository.TodoRepository
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.core.workspace.model.WorkspaceRef
 import kotlinx.coroutines.flow.Flow
@@ -33,25 +34,15 @@ class SessionUseCase @Inject constructor(
     private val fileAccessProvider: Provider<FileAccessProvider>? = null,
     // Provider 延迟注入断环：SessionRunStopper -> AgentRunManager -> SessionUseCase。
     // 测试可不传（无运行可停）；生产由 Hilt 绑定适配器。
-    private val runStopper: Provider<SessionRunStopper>? = null
+    private val runStopper: Provider<SessionRunStopper>? = null,
+    // 与仓储层共享同一墓碑注册表：直写 upsert/消息/待办/检查点都受守卫，
+    // 不再只有 upsertSession 一条路径防复活。测试可传共享实例。
+    private val deletedSessions: DeletedSessionRegistry = DeletedSessionRegistry(),
+    private val todoRepository: TodoRepository? = null
 ) {
-    /**
-     * 已删除会话墓碑：删除后运行协程的迟到落盘（upsert 会话）一律拒绝，
-     * 防「删后复活」。id 为 UUID 不复用，进程内保留即可；超限清最旧。
-     */
-    private val deletedSessionIds = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    fun isSessionDeleted(id: String): Boolean = deletedSessions.isDeleted(id)
 
-    fun isSessionDeleted(id: String): Boolean = deletedSessionIds.containsKey(id)
-
-    private fun markDeleted(ids: Collection<String>) {
-        val now = System.currentTimeMillis()
-        ids.forEach { deletedSessionIds[it] = now }
-        if (deletedSessionIds.size > 4096) {
-            deletedSessionIds.entries.sortedBy { it.value }
-                .take(deletedSessionIds.size - 4096)
-                .forEach { deletedSessionIds.remove(it.key) }
-        }
-    }
+    private fun markDeleted(ids: Collection<String>) = deletedSessions.markDeleted(ids)
 
     /** BFS 收集会话家族（含孙会话，防环）：根在首位，后代按层序。 */
     suspend fun collectFamily(rootId: String): List<ChatSession> {
@@ -87,6 +78,8 @@ class SessionUseCase @Inject constructor(
         const val LEGACY_PENDING_TOOL_MARKER = "\u23F3"
         /** 历史版本停止 emoji 前缀；UI 剥离结果文本时兼容。 */
         const val LEGACY_STOPPED_TOOL_MARKER = "\u23F9"
+        /** 迟到子会话收割轮数上限，防病态派生让删除永不结束。 */
+        const val MAX_LATE_FAMILY_ROUNDS = 8
     }
 
     /** 冷启动收尾：上次进程被杀时若有工具正在执行，其占位行会永久显示「执行中」。 */
@@ -220,18 +213,20 @@ class SessionUseCase @Inject constructor(
         stopRunning: Boolean = true
     ): List<String> {
         // BFS 收集全部后代（含孙会话，防环）。
-        val familyAll = collectFamily(id)
-        val root = familyAll.firstOrNull { it.id == id }
-        val family = familyAll.filter { it.id != id }
-        val allIds = listOf(id) + family.map { it.id }
+        val known = LinkedHashMap<String, ChatSession?>()
+        collectFamily(id).forEach { known[it.id] = it }
+        if (id !in known) known[id] = null
+        val root = known[id]
         // 先落墓碑再停运行：停运行等待期间的迟到落盘也不能把会话写回。
         // 统一在此停整个家族，会话管理/删工作区/TaskTool 等入口不再漏停。
-        markDeleted(allIds)
-        val lateDeletedIds = mutableListOf<String>()
-        if (stopRunning) {
-            val stopper = runCatching { runStopper?.get() }.getOrNull()
-            // 后代先停、根最后停：子代理结算通知父会话时父运行尚在，可正常收尾。
-            (family.asReversed().map { it.id } + id).forEach { sessionId ->
+        markDeleted(known.keys)
+        try {
+            val stopper = if (stopRunning) {
+                runCatching { runStopper?.get() }.getOrNull()
+            } else {
+                null
+            }
+            suspend fun stopOne(sessionId: String) {
                 try {
                     stopper?.stopSessionAndJoin(sessionId)
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -240,81 +235,105 @@ class SessionUseCase @Inject constructor(
                     FileLogger.w(TAG, "删除前停止会话运行失败: $sessionId", e)
                 }
             }
-            // 停运行期间可能新派生子会话：再扫一轮家族，补停补删，防孤儿复活。
-            val lateFamily = collectFamily(id).filter { it.id !in allIds }
-            if (lateFamily.isNotEmpty()) {
-                markDeleted(lateFamily.map { it.id })
-                lateFamily.asReversed().forEach { child ->
-                    try {
-                        stopper?.stopSessionAndJoin(child.id)
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        FileLogger.w(TAG, "删除前停止会话运行失败: ${child.id}", e)
-                    }
-                    messageRepository.deleteBySession(child.id)
-                    chatSessionRepository.delete(child.id)
-                    lateDeletedIds += child.id
-                }
+            if (stopRunning) {
+                // 后代先停、根最后停：子代理结算通知父会话时父运行尚在，可正常收尾。
+                (known.keys.filter { it != id }.asReversed() + id).forEach { stopOne(it) }
             }
-        }
-        val residualsBySession = mutableMapOf<String, MutableList<String>>()
-        if (deleteRepo) {
-            for (sessionId in allIds) {
-                val owner = if (sessionId == id) root else family.firstOrNull { it.id == sessionId }
-                val artifactPaths = (artifactStore?.list(sessionId).orEmpty() +
-                    runCatching { checkpointRepository?.getCreatedFilePathsForSession(sessionId) }
-                        .getOrNull().orEmpty()).distinct()
-                val residuals = mutableListOf<String>()
-                artifactPaths.forEach { path ->
-                    // 归属校验：工作区根/祖先/系统目录/专属仓库内文件一律不单独删。
-                    // 跳过不等于删除成功：记残留保留登记，不能清登记假报成功。
-                    if (!SessionArtifactGuard.isDeletableArtifact(path, owner?.workspacePath, root?.repoPath)) {
-                        FileLogger.w(TAG, "跳过归属校验未通过的产物: $path")
-                        residuals += path
-                        return@forEach
-                    }
-                    runCatching {
-                        val access = fileAccessProvider?.get()
-                            ?: error("文件访问未就绪，产物未删除: $path")
-                        // 只删普通文件；登记路径若已变成目录（用户后续放入内容）不递归删，记残留。
-                        if (access.exists(path)) {
-                            if (access.isFile(path)) {
-                                access.deleteRecursively(path)
-                                // deleteRecursively 无返回值：删后复查仍在即失败。
-                                if (access.exists(path)) error("产物删除后仍存在: $path")
-                            } else {
-                                FileLogger.w(TAG, "产物已非普通文件，跳过删除: $path")
-                                residuals += path
-                            }
+            // 停运行/删产物期间可能新派生子会话（子会话又派孙会话）：循环收割
+            // 直到家族不再增长（有界防病态派生），新成员同样落墓碑、停运行、
+            // 走产物与行删除，不再只扫一轮留孤儿。
+            var rounds = 0
+            while (rounds++ < MAX_LATE_FAMILY_ROUNDS) {
+                val late = collectFamily(id).filter { it.id !in known }
+                if (late.isEmpty()) break
+                late.forEach { known[it.id] = it }
+                markDeleted(late.map { it.id })
+                if (stopRunning) late.asReversed().forEach { stopOne(it.id) }
+            }
+            val allIds = known.keys.toList()
+            val residualsBySession = mutableMapOf<String, MutableList<String>>()
+            if (deleteRepo) {
+                for (sessionId in allIds) {
+                    val owner = known[sessionId]
+                    val artifactPaths = (artifactStore?.list(sessionId).orEmpty() +
+                        runCatching { checkpointRepository?.getCreatedFilePathsForSession(sessionId) }
+                            .getOrNull().orEmpty()).distinct()
+                    val residuals = mutableListOf<String>()
+                    artifactPaths.forEach { path ->
+                        // 归属校验：工作区根/祖先/系统目录/专属仓库内文件一律不单独删。
+                        // 跳过不等于删除成功：记残留保留登记，不能清登记假报成功。
+                        if (!SessionArtifactGuard.isDeletableArtifact(path, owner?.workspacePath, root?.repoPath)) {
+                            FileLogger.w(TAG, "跳过归属校验未通过的产物: $path")
+                            residuals += path
+                            return@forEach
                         }
-                    }.onFailure { residuals += path }
+                        runCatching {
+                            val access = fileAccessProvider?.get()
+                                ?: error("文件访问未就绪，产物未删除: $path")
+                            // 只删普通文件；登记路径若已变成目录（用户后续放入内容）不递归删，记残留。
+                            if (access.exists(path)) {
+                                if (access.isFile(path)) {
+                                    access.deleteRecursively(path)
+                                    // deleteRecursively 无返回值：删后复查仍在即失败。
+                                    if (access.exists(path)) error("产物删除后仍存在: $path")
+                                } else {
+                                    FileLogger.w(TAG, "产物已非普通文件，跳过删除: $path")
+                                    residuals += path
+                                }
+                            }
+                        }.onFailure { residuals += path }
+                    }
+                    if (residuals.isNotEmpty()) residualsBySession[sessionId] = residuals
                 }
-                if (residuals.isNotEmpty()) residualsBySession[sessionId] = residuals
-            }
-            if (root != null && root.parentId == null && root.repoOwnerSessionId == root.id) {
-                val repoDeleted = sessionRepoStore.delete(root.repoPath, root.repoOwnerSessionId)
-                val repoDir = root.repoPath?.let { java.io.File(it) }
-                if (!repoDeleted || (repoDir != null && repoDir.exists())) {
-                    residualsBySession.getOrPut(id) { mutableListOf() } += root.repoPath.orEmpty()
+                if (root != null && root.parentId == null && root.repoOwnerSessionId == root.id) {
+                    val repoDeleted = sessionRepoStore.delete(root.repoPath, root.repoOwnerSessionId)
+                    val repoDir = root.repoPath?.let { java.io.File(it) }
+                    if (!repoDeleted || (repoDir != null && repoDir.exists())) {
+                        residualsBySession.getOrPut(id) { mutableListOf() } += root.repoPath.orEmpty()
+                    }
                 }
             }
-        }
-        // 子会话先删、父会话最后删。
-        family.asReversed().forEach { child ->
-            messageRepository.deleteBySession(child.id)
-            chatSessionRepository.delete(child.id)
-        }
-        messageRepository.deleteBySession(id)
-        chatSessionRepository.delete(id)
-        if (deleteRepo) {
-            allIds.forEach { sessionId ->
-                val residuals = residualsBySession[sessionId]
-                if (residuals.isNullOrEmpty()) artifactStore?.clear(sessionId)
-                else FileLogger.w(TAG, "删除会话 $sessionId 后残留产物: ${residuals.joinToString()}")
+            // 子会话先删、父会话最后删；消息/待办/检查点一并清，不留孤儿行
+            // （此前只删消息+会话，todo/checkpoint 行永久残留）。
+            allIds.filter { it != id }.asReversed().forEach { deleteSessionRows(it) }
+            deleteSessionRows(id)
+            // 删行期间最后派生的子会话（墓碑已挡住其落盘，正常不会出现）兜底再扫一轮。
+            collectFamily(id).filter { it.id !in known }.forEach { orphan ->
+                markDeleted(listOf(orphan.id))
+                deleteSessionRows(orphan.id)
+                known[orphan.id] = orphan
             }
+            if (deleteRepo) {
+                allIds.forEach { sessionId ->
+                    val residuals = residualsBySession[sessionId]
+                    if (residuals.isNullOrEmpty()) artifactStore?.clear(sessionId)
+                    else FileLogger.w(TAG, "删除会话 $sessionId 后残留产物: ${residuals.joinToString()}")
+                }
+            }
+            return known.keys.toList()
+        } catch (t: Throwable) {
+            // 删除未完成（取消/异常）且会话行仍在：撤销墓碑，避免活会话被
+            // 永久封写（墓碑误伤）；已删掉的 id 保留墓碑防迟到复活。
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                val stillAlive = known.keys.filter { sessionId ->
+                    runCatching { chatSessionRepository.getById(sessionId) }.getOrNull() != null
+                }
+                if (stillAlive.isNotEmpty()) deletedSessions.clear(stillAlive)
+            }
+            throw t
         }
-        return allIds + lateDeletedIds
+    }
+
+    /** 删除单个会话的全部行：消息、待办、检查点快照/检查点、会话本身。 */
+    private suspend fun deleteSessionRows(sessionId: String) {
+        messageRepository.deleteBySession(sessionId)
+        runCatching { todoRepository?.deleteBySession(sessionId) }
+            .onFailure { FileLogger.w(TAG, "删除会话待办失败: $sessionId", it) }
+        runCatching {
+            checkpointRepository?.deleteFileSnapshotsForSession(sessionId)
+            checkpointRepository?.deleteCheckpointsForSession(sessionId)
+        }.onFailure { FileLogger.w(TAG, "删除会话检查点失败: $sessionId", it) }
+        chatSessionRepository.delete(sessionId)
     }
 
     /** 写入会话的仓库绑定；[repoPath] 为 null 表示解绑（不删除仓库文件），[ownedBySession] 标记是否为 App 为会话创建的专属目录。 */

@@ -69,6 +69,7 @@ import com.hulicode.core.ui.dialogTextFieldColors
 import com.hulicode.feature.backup.domain.AutoBackupFrequency
 import com.hulicode.feature.backup.domain.AutoBackupSettings
 import com.hulicode.feature.backup.domain.BackupOptions
+import com.hulicode.feature.backup.domain.BackupSecurity
 import com.hulicode.feature.backup.domain.ConflictPolicy
 import com.hulicode.feature.backup.domain.ImportPreview
 import com.hulicode.feature.backup.domain.RestoreCategory
@@ -336,7 +337,15 @@ internal fun BackupScreen(
     if (pendingAction == PendingAction.ExportPassword) {
         PasswordDialog(
             title = stringResource(R.string.backup_set_password),
-            subtitle = stringResource(R.string.backup_password_hint),
+            // 勾凭证/密钥时口令必填且须达最小长度：SAF 建文件前就拦下，
+            // 避免文件已创建才报错、留下一个空备份文件。
+            subtitle = stringResource(
+                when {
+                    exportOptions.includeCredentials -> R.string.backup_credentials_require_password
+                    exportOptions.includeSecrets -> R.string.backup_secrets_require_password
+                    else -> R.string.backup_password_hint
+                }
+            ),
             confirmText = stringResource(R.string.backup_export_btn),
             password = password,
             onPasswordChange = { password = it },
@@ -352,6 +361,7 @@ internal fun BackupScreen(
                 password = ""
                 pendingAction = null
             },
+            confirmEnabled = viewModel.exportPasswordError(password, exportOptions) == null,
             requireConfirmation = true
         )
     }
@@ -398,6 +408,8 @@ internal fun BackupScreen(
                 password = ""
                 pendingAction = null
             },
+            confirmEnabled = password.isEmpty() ||
+                BackupSecurity.isValidExportPassword(password.toCharArray()),
             requireConfirmation = true
         )
     }
@@ -473,7 +485,7 @@ internal fun BackupScreen(
                 }
             },
             onDismiss = { uploadTarget = null; uploadPassword = "" },
-            confirmEnabled = uploadPassword.isNotEmpty(),
+            confirmEnabled = BackupSecurity.isValidExportPassword(uploadPassword.toCharArray()),
             requireConfirmation = true
         )
     }

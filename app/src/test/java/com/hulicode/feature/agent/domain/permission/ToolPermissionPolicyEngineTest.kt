@@ -19,6 +19,7 @@ import io.mockk.runs
 import io.mockk.verify
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -1028,5 +1029,71 @@ class ToolPermissionPolicyEngineTest {
             tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash("cat src/Main.kt"), AgentMode.BUILD
         )
         assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, ok.verdict)
+    }
+
+    @Test
+    fun browserWriteActions_ask_readOnlyAllow() = runTest {
+        val e = engine()
+        for (action in listOf("getText", "listTabs", "console")) {
+            val r = e.evaluate(tool(ToolCapability.NETWORK_READ), "browser", terminal(action), AgentMode.BUILD)
+            assertEquals(action, ToolPermissionPolicyEngine.Verdict.ALLOW, r.verdict)
+        }
+        val navigate = e.evaluate(tool(ToolCapability.NETWORK_WRITE), "browser", terminal("navigate"), AgentMode.BUILD)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, navigate.verdict)
+        assertEquals(listOf("action:navigate"), navigate.rememberablePatterns)
+        val evaluate = e.evaluate(tool(ToolCapability.NETWORK_WRITE), "browser", terminal("evaluate"), AgentMode.BUILD)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, evaluate.verdict)
+        assertTrue("evaluate 不可记忆", evaluate.rememberablePatterns.isEmpty())
+    }
+
+    @Test
+    fun actionScopedAllow_doesNotCrossActions() = runTest {
+        // 整工具旧规则与其它 action 的规则都不跨 action 放行。
+        val whole = engine(PermissionRule("browser", PermissionRule.WHOLE_TOOL, PermissionDecision.ALLOW))
+        val click = whole.evaluate(tool(ToolCapability.NETWORK_WRITE), "browser", terminal("click"), AgentMode.BUILD)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, click.verdict)
+        val scoped = engine(PermissionRule("browser", "action:navigate", PermissionDecision.ALLOW))
+        val nav = scoped.evaluate(tool(ToolCapability.NETWORK_WRITE), "browser", terminal("navigate"), AgentMode.BUILD)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, nav.verdict)
+        val click2 = scoped.evaluate(tool(ToolCapability.NETWORK_WRITE), "browser", terminal("click"), AgentMode.BUILD)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, click2.verdict)
+        val denied = engine(PermissionRule("browser", "action:evaluate", PermissionDecision.DENY))
+        val eval = denied.evaluate(tool(ToolCapability.NETWORK_WRITE), "browser", terminal("evaluate"), AgentMode.BUILD)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.DENY, eval.verdict)
+    }
+
+    @Test
+    fun sensitiveRead_arrayPathsAndSearchHidden_ask() = runTest {
+        val e = engine()
+        val send = e.evaluate(
+            autoTool(ToolCapability.READ_WORKSPACE), "sendFile",
+            mapOf("paths" to JsonArray(listOf(JsonPrimitive("~/.ssh/id_rsa")))), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, send.verdict)
+        assertTrue(send.rememberablePatterns.isEmpty())
+        val traversal = e.evaluate(
+            autoTool(ToolCapability.READ_WORKSPACE), "readFile",
+            mapOf("path" to JsonPrimitive("~/workspace/../../etc/passwd")), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, traversal.verdict)
+        val hidden = e.evaluate(
+            autoTool(ToolCapability.READ_WORKSPACE), "search",
+            mapOf("args" to JsonPrimitive("--hidden --no-ignore -n API_KEY .")), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, hidden.verdict)
+    }
+
+    @Test
+    fun rememberedShellPrefix_doesNotAllowSensitiveArgs() = runTest {
+        val e = engine(PermissionRule("Bash", "cat", PermissionDecision.ALLOW))
+        val sensitive = e.evaluate(
+            tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash("cat .env"), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, sensitive.verdict)
+        val redirect = e.evaluate(
+            tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash("cat < ~/.ssh/id_rsa"), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, redirect.verdict)
+        assertTrue(redirect.rememberablePatterns.isEmpty())
     }
 }

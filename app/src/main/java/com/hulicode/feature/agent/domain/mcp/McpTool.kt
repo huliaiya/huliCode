@@ -95,6 +95,9 @@ class McpTool(
             } else {
                 ToolResult.Success(JsonPrimitive(call.text))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 取消必须向上冒泡：吞成工具错误会让已取消的轮次继续跑下去。
+            throw e
         } catch (e: McpException) {
             FileLogger.e(TAG, "MCP 工具调用失败: $name", e)
             ToolResult.Error("MCP 工具执行失败：${e.message}")

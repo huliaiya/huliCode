@@ -9,6 +9,7 @@ import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ParameterType
 import com.hulicode.feature.agent.domain.tool.ToolCapability
 import com.hulicode.feature.agent.domain.tool.ToolParameter
+import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.core.workspace.model.BrowserWorkspaceToken
@@ -44,6 +45,9 @@ class BrowserTool @Inject constructor(
     override val name = "browser"
     override val description = "控制内置浏览器执行自动化操作，支持多标签与后台运行。" +
         "需查看页面视觉内容时显式调用 action=\"screenshot\"。切换工作区会关闭旧标签；请勿复用旧 tabId 或页面元素引用。"
+    // 写动作（navigate/click/fill/evaluate 等）必须询问：此前缺省 AUTO_APPROVE
+    // 让引擎整工具放行。只读动作由引擎按 action 直接放行。
+    override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.NETWORK_READ, ToolCapability.NETWORK_WRITE)
 
     private val actionEnum = listOf(

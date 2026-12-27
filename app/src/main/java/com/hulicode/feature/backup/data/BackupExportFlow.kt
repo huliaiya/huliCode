@@ -79,6 +79,14 @@ internal suspend fun BackupManagerImpl.exportToOutput(
         if (pw == null && options.includeCredentials) {
             throw IllegalArgumentException(context.getString(R.string.backup_credentials_require_password))
         }
+        if (pw != null && !BackupSecurity.isValidExportPassword(pw)) {
+            throw IllegalArgumentException(
+                context.getString(
+                    R.string.backup_password_too_short,
+                    BackupSecurity.MIN_EXPORT_PASSWORD_LENGTH
+                )
+            )
+        }
         val sections = pluginArchive.prepareExport(pluginIds)
         try {
             if (pw == null) {
@@ -263,19 +271,35 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
     val includeSecrets = options.includeSecrets
     val providers = if (options.providers) aiProviderDao.getAllProvidersOnce() else emptyList()
     val fontSettings = if (options.appSettings) fontSettingsRepository.snapshot() else null
+    // 配置文件三目录共享同一导入上限（文件数/总字节）：逐目录各自计数会导出
+    // 自己导入时被限量拒绝的备份（上下限不一致）。
+    val configBudget = ConfigCollectBudget()
+    val skillFiles = if (options.skills) collectSkillFiles(configBudget) else emptyList()
+    val promptFiles = if (options.prompts) collectPromptFiles(configBudget) else emptyList()
+    val agentFiles = if (options.prompts) collectAgentDefinitionFiles(configBudget) else emptyList()
     return BackupMetadata(
         schemaVersion = currentSchemaVersion(),
         appVersion = appVersionName(),
         createdAt = System.currentTimeMillis(),
-        providers = providers.map { it.toDto(includeSecrets) },
-        remoteConnections = if (options.remoteConnections) remoteConnectionDao.getAllConnectionsOnce().map { it.toDto(includeSecrets) } else emptyList(),
-        remoteMounts = if (options.remoteConnections) remoteConnectionDao.getAllMountsOnce().map { it.toDto() } else emptyList(),
+        // 各列表截断到导入上限：导出自己导不回来的备份比少带尾部条目更糟。
+        providers = providers.take(BackupSecurity.MAX_METADATA_ITEMS).map { it.toDto(includeSecrets) },
+        remoteConnections = if (options.remoteConnections) {
+            remoteConnectionDao.getAllConnectionsOnce()
+                .take(BackupSecurity.MAX_METADATA_ITEMS).map { it.toDto(includeSecrets) }
+        } else emptyList(),
+        remoteMounts = if (options.remoteConnections) {
+            remoteConnectionDao.getAllMountsOnce()
+                .take(BackupSecurity.MAX_METADATA_ITEMS).map { it.toDto() }
+        } else emptyList(),
         mcpServers = if (options.mcpServers) {
             val servers = mcpConfigRepository.getGlobalServers()
-            // 未勾「包含密钥」时剥离 MCP env/headers 的值，明文备份不带令牌。
+                .take(BackupSecurity.MAX_METADATA_ITEMS)
+            // 未勾「包含密钥」时剥离 MCP 密钥（env/headers/args/url），明文备份不带令牌。
             if (includeSecrets) servers else BackupSecurity.stripMcpSecrets(servers)
         } else emptyList(),
-        globalPermissionRules = if (options.permissionRules) permissionRulesRepository.getGlobalRulesOnce() else emptyList(),
+        globalPermissionRules = if (options.permissionRules) {
+            permissionRulesRepository.getGlobalRulesOnce().take(BackupSecurity.MAX_METADATA_ITEMS)
+        } else emptyList(),
         themeMode = if (options.appSettings) themeSettingsRepository.snapshot() else null,
         themePresetId = if (options.appSettings) themeSettingsRepository.presetSnapshot() else null,
         dynamicColorEnabled = if (options.appSettings) themeSettingsRepository.dynamicColorSnapshot() else false,
@@ -305,22 +329,28 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
         compactionProviderId = if (options.appSettings) compactionModelSettingsRepository.getCompactionProviderId() else "",
         compactionModel = if (options.appSettings) compactionModelSettingsRepository.getCompactionModel() else "",
         syncSettings = if (options.appSettings) syncSettingsRepository.snapshot() else null,
-        workspaces = if (options.workspaceFiles) collectWorkspaceMetas() else emptyList(),
+        workspaces = if (options.workspaceFiles) {
+            collectWorkspaceMetas().take(BackupSecurity.MAX_METADATA_ITEMS)
+        } else emptyList(),
         includesAppSettings = options.appSettings,
         gitCredentials = if (options.includeCredentials) {
-            credentialRepository.getAll().first().map { it.toDto() }
+            credentialRepository.getAll().first()
+                .take(BackupSecurity.MAX_METADATA_ITEMS).map { it.toDto() }
         } else emptyList(),
         genericCredentials = if (options.includeCredentials) {
-            genericCredentialRepository.getAll().first().map { it.toDto() }
+            genericCredentialRepository.getAll().first()
+                .take(BackupSecurity.MAX_METADATA_ITEMS).map { it.toDto() }
         } else emptyList(),
         includesCredentials = options.includeCredentials,
         formatVersion = BACKUP_FORMAT_VERSION,
         includesSecrets = includeSecrets,
         strippedSecrets = !includeSecrets,
         modelParameters = if (options.modelParameters) collectModelParameters(providers) else emptyList(),
-        skills = if (options.skills) collectSkillFiles() else emptyList(),
-        promptFiles = if (options.prompts) collectPromptFiles() else emptyList(),
-        plugins = if (options.plugins) collectPluginConfigs() else emptyList(),
+        skills = skillFiles,
+        promptFiles = promptFiles,
+        plugins = if (options.plugins) {
+            collectPluginConfigs().take(BackupSecurity.MAX_METADATA_ITEMS)
+        } else emptyList(),
         defaultProviderId = if (options.appSettings) defaultModelSettingsRepository.getDefaultProviderId() else "",
         defaultModel = if (options.appSettings) defaultModelSettingsRepository.getDefaultModel() else "",
         titleProviderId = if (options.appSettings) titleModelSettingsRepository.getTitleProviderId() else "",
@@ -359,10 +389,16 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
         remoteSystemStatsEnabled = if (options.appSettings) generalSettingsRepository.remoteSystemStatsEnabledFlow.first() else true,
         executionMode = if (options.appSettings) executionModeStore.executionModeFlow.first().name else null,
         activeBackendId = if (options.appSettings) executionModeStore.activeBackendIdFlow.first() else null,
-        containerConfig = if (options.appSettings) collectContainerConfig() else null,
+        // 未勾「包含密钥」时剥离容器 profile 的 env 值，明文备份不带注入的令牌。
+        containerConfig = if (options.appSettings) {
+            val config = collectContainerConfig()
+            if (includeSecrets) config else BackupSecurity.stripContainerSecrets(config)
+        } else null,
         proxyConfig = if (options.appSettings) collectProxyConfig(includeSecrets) else null,
-        disabledSkills = if (options.skills) skillConfigRepository.disabledNames().toList() else emptyList(),
-        agentDefinitions = if (options.prompts) collectAgentDefinitionFiles() else emptyList(),
+        disabledSkills = if (options.skills) {
+            skillConfigRepository.disabledNames().take(BackupSecurity.MAX_METADATA_ITEMS)
+        } else emptyList(),
+        agentDefinitions = agentFiles,
         includesWorkspaceFiles = options.workspaceFiles,
         includesMcpServers = options.mcpServers,
         includesPermissionRules = options.permissionRules,
@@ -388,7 +424,7 @@ internal suspend fun BackupManagerImpl.collectModelParameters(providers: List<AI
             )).toParameterDto(key)
         }
     }
-    return result
+    return result.take(BackupSecurity.MAX_METADATA_ITEMS)
 }
 
 /** 收集模型级思考强度记忆（仅导出存在记忆的条目）。 */
@@ -407,7 +443,7 @@ internal suspend fun BackupManagerImpl.collectModelReasoningEfforts(
             }
         }
     }
-    return result
+    return result.take(BackupSecurity.MAX_METADATA_ITEMS)
 }
 
 /** 子代理模型档位（light/standard/strong）。 */
@@ -416,19 +452,40 @@ internal suspend fun BackupManagerImpl.collectSubagentTiers(): List<com.hulicode
         com.hulicode.feature.backup.domain.SubagentTierDto(tier.apiValue, selection.providerId, selection.model)
     }
 
+/** 配置文件收集预算：技能/提示词/子代理三目录共享导入侧的文件数与总字节上限。 */
+internal class ConfigCollectBudget {
+    var files: Int = 0
+    var bytes: Long = 0
+
+    /** 尝试计入一个文件；超限返回 false（调用方跳过该文件）。 */
+    fun tryAdd(byteCount: Int): Boolean {
+        if (files >= BackupSecurity.MAX_CONFIG_FILES) return false
+        if (bytes + byteCount > BackupSecurity.MAX_CONFIG_TOTAL_BYTES) return false
+        files++
+        bytes += byteCount
+        return true
+    }
+}
+
 /** 全局技能目录里的文件（含 skills.json），路径为相对技能根的容器路径。 */
-internal suspend fun BackupManagerImpl.collectSkillFiles(): List<SkillFileDto> =
-    collectDirFiles(File(containerInstaller.hulicodeDir, SKILLS_DIR).absolutePath)
+internal suspend fun BackupManagerImpl.collectSkillFiles(
+    budget: ConfigCollectBudget = ConfigCollectBudget()
+): List<SkillFileDto> =
+    collectDirFiles(File(containerInstaller.hulicodeDir, SKILLS_DIR).absolutePath, budget)
         .map { (rel, content) -> SkillFileDto(path = "$SKILLS_DIR/$rel", content = content) }
 
 /** 提示词自定义覆盖目录里的文件。 */
-internal suspend fun BackupManagerImpl.collectPromptFiles(): List<PromptFileDto> =
-    collectDirFiles(File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR).absolutePath)
+internal suspend fun BackupManagerImpl.collectPromptFiles(
+    budget: ConfigCollectBudget = ConfigCollectBudget()
+): List<PromptFileDto> =
+    collectDirFiles(File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR).absolutePath, budget)
         .map { PromptFileDto(path = it.first, content = it.second) }
 
 /** 子代理（agents 目录）文件。 */
-internal suspend fun BackupManagerImpl.collectAgentDefinitionFiles(): List<SkillFileDto> =
-    collectDirFiles(File(containerInstaller.hulicodeDir, AGENTS_DIR).absolutePath)
+internal suspend fun BackupManagerImpl.collectAgentDefinitionFiles(
+    budget: ConfigCollectBudget = ConfigCollectBudget()
+): List<SkillFileDto> =
+    collectDirFiles(File(containerInstaller.hulicodeDir, AGENTS_DIR).absolutePath, budget)
         .map { SkillFileDto(path = "$AGENTS_DIR/$it.first", content = it.second) }
 
 /** 插件安装记录（不含插件包本身）。 */
@@ -459,12 +516,20 @@ internal suspend fun BackupManagerImpl.collectPluginConfigs(): List<PluginConfig
     }
 }
 
-/** 容器配置（含 InstaBox 远程工作区的容器 profile）。 */
+/** 容器配置（含 InstaBox 远程工作区的容器 profile）；条目截断到导入上限。 */
 internal suspend fun BackupManagerImpl.collectContainerConfig(): ContainerConfigDto =
     ContainerConfigDto(
         activeProfileId = containerSettings.activeProfileIdFlow.first(),
         defaultContainerId = containerSettings.defaultContainerIdFlow.first(),
         customProfiles = containerSettings.customProfilesFlow.first()
+            .take(BackupSecurity.MAX_METADATA_ITEMS)
+            .map { profile ->
+                profile.copy(
+                    env = profile.env.entries.take(256).associate { it.key to it.value },
+                    extraArgs = profile.extraArgs.take(256),
+                    extraBindings = profile.extraBindings.take(256)
+                )
+            }
     )
 
 /** 全局代理配置；未勾选「包含密钥」时密码留空。 */
@@ -487,23 +552,23 @@ internal fun BackupManagerImpl.collectProxyConfig(includeSecrets: Boolean): Prox
  * 容器可预埋指向宿主私有凭证目录的链接，若跟随读取会把私有凭证带进备份
  * （含明文自动备份）。同时限文件数/单文件/总量，与导入侧上限对齐。
  */
-private suspend fun BackupManagerImpl.collectDirFiles(dir: String): List<Pair<String, String>> {
+private suspend fun BackupManagerImpl.collectDirFiles(
+    dir: String,
+    budget: ConfigCollectBudget
+): List<Pair<String, String>> {
     val absolute = File(dir)
     if (java.nio.file.Files.isSymbolicLink(absolute.toPath()) || !absolute.isDirectory) return emptyList()
     val rootCanonical = runCatching { absolute.canonicalFile }.getOrNull() ?: return emptyList()
     val result = mutableListOf<Pair<String, String>>()
-    var totalBytes = 0L
     absolute.walkTopDown()
         .onEnter { d -> !java.nio.file.Files.isSymbolicLink(d.toPath()) }
         .filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
         .forEach { file ->
-            if (result.size >= BackupSecurity.MAX_CONFIG_FILES) return@forEach
             val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return@forEach
             if (!canonical.path.startsWith(rootCanonical.path + File.separator)) return@forEach
             if (file.length() > BackupSecurity.MAX_CONFIG_FILE_BYTES) return@forEach
             val content = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
-            totalBytes += content.toByteArray(Charsets.UTF_8).size
-            if (totalBytes > BackupSecurity.MAX_CONFIG_TOTAL_BYTES) return@forEach
+            if (!budget.tryAdd(content.toByteArray(Charsets.UTF_8).size)) return@forEach
             result += file.relativeTo(absolute).invariantSeparatorsPath to content
         }
     return result

@@ -188,6 +188,19 @@ class BackupCryptoTest {
     }
 
     @Test
+    fun decryptStream_excessiveHeaderIterations_rejectedBeforeKeyDerivation() {
+        // 恶意文件头把 PBKDF2 迭代写到上限之上：必须在派生密钥前拒绝（防导入 DoS）。
+        val encrypted = encrypt("payload".toByteArray(Charsets.UTF_8))
+        val excessive = 1_000_001
+        encrypted[12] = (excessive ushr 24).toByte()
+        encrypted[13] = (excessive ushr 16).toByte()
+        encrypted[14] = (excessive ushr 8).toByte()
+        encrypted[15] = excessive.toByte()
+
+        assertThrows(BackupCorruptedException::class.java) { decrypt(encrypted) }
+    }
+
+    @Test
     fun encryptStream_multiChunk_roundTrip() {
         val plain = ByteArray(700_000) { (it % 251).toByte() }
 

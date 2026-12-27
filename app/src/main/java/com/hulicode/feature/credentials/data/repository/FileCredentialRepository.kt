@@ -67,13 +67,57 @@ class FileCredentialRepository @Inject constructor(
 
     /** 启动时整文件读不出来；此后拒绝一切写回，否则会把磁盘上的凭据覆盖成空文件。 */
     private val readable: Boolean
+
+    /** 元数据整文件读不出来（解密/解析失败）；此后拒绝写回，否则 SSH 私钥/refresh 会被抹掉。 */
+    private val metaReadable: Boolean
+
+    /**
+     * 解密失败字段的原始密文（host|username → 各字段密文）：写回时原样保留，
+     * 否则任一写操作（保存/删除/验证标记/设默认）都会把解不出的私钥/refresh
+     * 覆盖成空串，密钥恢复后也找不回来。
+     */
+    private var rawSecretEnc: Map<String, RawSecretEnc> = emptyMap()
+
+    private data class RawSecretEnc(
+        val tokenEnc: String = "",
+        val sshPrivateKeyEnc: String = "",
+        val oauthRefreshTokenEnc: String = ""
+    )
+
     private val _credentials = MutableStateFlow<List<GitCredential>>(emptyList())
 
     init {
         val parsed = parse(credentialsFile)
         readable = parsed != null
-        val meta = loadMeta()
+        val (meta, metaOk) = loadMeta()
+        metaReadable = metaOk
+        rawSecretEnc = meta.mapNotNull { entry ->
+            val raw = RawSecretEnc(
+                tokenEnc = entry.tokenEnc.takeIf { entry.token.isBlank() }.orEmpty(),
+                sshPrivateKeyEnc = entry.sshPrivateKeyEnc
+                    .takeIf { entry.sshPrivateKey.isBlank() }.orEmpty(),
+                oauthRefreshTokenEnc = entry.oauthRefreshTokenEnc
+                    .takeIf { entry.oauthRefreshToken.isBlank() }.orEmpty()
+            )
+            if (raw.tokenEnc.isBlank() && raw.sshPrivateKeyEnc.isBlank() &&
+                raw.oauthRefreshTokenEnc.isBlank()
+            ) {
+                null
+            } else {
+                "${entry.host.lowercase()}|${entry.username}" to raw
+            }
+        }.toMap()
         _credentials.value = merge(parsed ?: emptyList(), meta)
+    }
+
+    /** 任一真源文件启动时不可读则拒绝写回。 */
+    private fun writeBlocked(action: String): Boolean {
+        if (readable && metaReadable) return false
+        FileLogger.w(
+            TAG,
+            "凭据文件启动时无法读取（credentials=$readable meta=$metaReadable），已拒绝$action 以免覆盖磁盘内容"
+        )
+        return true
     }
 
     override fun getAll(): Flow<List<GitCredential>> = _credentials
@@ -107,10 +151,7 @@ class FileCredentialRepository @Inject constructor(
             "invalid credential username"
         }
         require(credential.token.none { it == '\n' || it == '\r' }) { "invalid credential token" }
-        if (!readable) {
-            FileLogger.w(TAG, "git-credentials 启动时无法读取，已拒绝保存以免覆盖磁盘内容")
-            return@withLock
-        }
+        if (writeBlocked("保存")) return@withLock
         val detectedPlatform = GitPlatform.detect(host)?.id
         val platform = credential.platformId.takeIf { it.isNotBlank() && it != GitPlatform.GENERIC.id }
             ?: detectedPlatform
@@ -127,10 +168,16 @@ class FileCredentialRepository @Inject constructor(
             ?: existing.indexOfFirst {
                 it.host == host && it.username == clean.username && it.platformId == platform
             }
+        // 被替换凭据有解不出的密钥且本次没补齐明文时，保留不可读标记与原始密文。
+        val replaced = replaceIndex.takeIf { it >= 0 }?.let { existing[it] }
+        val stillUnreadable = replaced?.secretUnreadable == true &&
+            (clean.token.isBlank() || clean.sshPrivateKey.isBlank() ||
+                clean.oauthRefreshToken.isBlank())
+        val toSave = clean.copy(secretUnreadable = stillUnreadable)
         val updated = if (replaceIndex >= 0) {
-            existing.toMutableList().also { it[replaceIndex] = clean }
+            existing.toMutableList().also { it[replaceIndex] = toSave }
         } else {
-            existing + clean
+            existing + toSave
         }
         writeAll(updated)
         _credentials.value = updated
@@ -138,10 +185,7 @@ class FileCredentialRepository @Inject constructor(
     }
 
     override suspend fun delete(id: String) = mutex.withLock {
-        if (!readable) {
-            FileLogger.w(TAG, "git-credentials 启动时无法读取，已拒绝删除以免覆盖磁盘内容")
-            return@withLock
-        }
+        if (writeBlocked("删除")) return@withLock
         val updated = _credentials.value.filterNot { it.id == id }
         writeAll(updated)
         _credentials.value = updated
@@ -149,7 +193,7 @@ class FileCredentialRepository @Inject constructor(
     }
 
     override suspend fun markVerified(id: String, ok: Boolean, message: String?) = mutex.withLock {
-        if (!readable) return@withLock
+        if (writeBlocked("标记验证状态")) return@withLock
         val updated = _credentials.value.map {
             if (it.id == id) it.copy(
                 lastVerifiedAt = System.currentTimeMillis(),
@@ -163,7 +207,7 @@ class FileCredentialRepository @Inject constructor(
     }
 
     override suspend fun setDefault(id: String) = mutex.withLock {
-        if (!readable) return@withLock
+        if (writeBlocked("设默认")) return@withLock
         val target = _credentials.value.firstOrNull { it.id == id } ?: return@withLock
         val sameHostOthers = _credentials.value.filter { it.id != id && it.host == target.host }
         val rebuilt = ArrayList<GitCredential>()
@@ -255,19 +299,31 @@ class FileCredentialRepository @Inject constructor(
         val oauthRefreshToken: String = "",
         val oauthExpiresAt: Long? = null,
         val oauthClientId: String = "",
-        val secretUnreadable: Boolean = false
+        val secretUnreadable: Boolean = false,
+        /** 原始密文字段：解密失败时写回原样保留，不抹私钥/refresh。 */
+        val tokenEnc: String = "",
+        val sshPrivateKeyEnc: String = "",
+        val oauthRefreshTokenEnc: String = ""
     )
 
-    private fun loadMeta(): List<MetaEntry> {
-        if (!metaFile.isFile) return emptyList()
+    /** 返回元数据列表与整文件是否可读；不可读时调用方拒绝一切写回。 */
+    private fun loadMeta(): Pair<List<MetaEntry>, Boolean> {
+        if (!metaFile.isFile) return emptyList<MetaEntry>() to true
+        if (metaFile.length() == 0L) return emptyList<MetaEntry>() to true
         return runCatching {
             val encrypted = metaFile.readText()
             val plain = if (KeystoreCipher.isEncryptedString(encrypted)) KeystoreCipher.decryptString(encrypted) else encrypted
-            if (plain.isBlank()) return@runCatching emptyList()
+            if (plain.isBlank()) error("凭据元数据为空")
             val root = JsonParser.parseString(plain).asJsonObject
             val array = root.getAsJsonArray("credentials") ?: JsonArray()
             array.mapNotNull { element ->
                 val obj = element as? JsonObject ?: return@mapNotNull null
+                val tokenEnc = obj.stringOrEmpty("tokenEnc")
+                val sshPrivateKeyEnc = obj.stringOrEmpty("sshPrivateKeyEnc")
+                val oauthRefreshTokenEnc = obj.stringOrEmpty("oauthRefreshTokenEnc")
+                val token = decryptField(tokenEnc)
+                val sshPrivateKey = decryptField(sshPrivateKeyEnc)
+                val oauthRefreshToken = decryptField(oauthRefreshTokenEnc)
                 MetaEntry(
                     id = obj.stringOrEmpty("id"),
                     host = obj.stringOrEmpty("host"),
@@ -276,20 +332,26 @@ class FileCredentialRepository @Inject constructor(
                     port = obj.get("port")?.takeIf { !it.isJsonNull }?.asInt,
                     email = obj.stringOrEmpty("email"),
                     authType = obj.stringOrEmpty("authType").ifBlank { GitCredentialAuthType.TOKEN.name },
-                    token = decryptField(obj.stringOrEmpty("tokenEnc")),
-                    sshPrivateKey = decryptField(obj.stringOrEmpty("sshPrivateKeyEnc")),
+                    token = token,
+                    sshPrivateKey = sshPrivateKey,
                     sshPublicKey = obj.stringOrEmpty("sshPublicKey"),
                     lastVerifiedAt = obj.get("lastVerifiedAt")?.takeIf { !it.isJsonNull }?.asLong,
                     lastVerifiedOk = obj.get("lastVerifiedOk")?.takeIf { !it.isJsonNull }?.asBoolean,
                     lastVerifiedMessage = obj.get("lastVerifiedMessage")?.takeIf { !it.isJsonNull }?.asString,
-                    oauthRefreshToken = decryptField(obj.stringOrEmpty("oauthRefreshTokenEnc")),
+                    oauthRefreshToken = oauthRefreshToken,
                     oauthExpiresAt = obj.get("oauthExpiresAt")?.takeIf { !it.isJsonNull }?.asLong,
                     oauthClientId = obj.stringOrEmpty("oauthClientId"),
-                    secretUnreadable = listOf("tokenEnc", "sshPrivateKeyEnc", "oauthRefreshTokenEnc")
-                        .any { key -> obj.stringOrEmpty(key).isNotBlank() && decryptField(obj.stringOrEmpty(key)).isBlank() }
+                    secretUnreadable = (tokenEnc.isNotBlank() && token.isBlank()) ||
+                        (sshPrivateKeyEnc.isNotBlank() && sshPrivateKey.isBlank()) ||
+                        (oauthRefreshTokenEnc.isNotBlank() && oauthRefreshToken.isBlank()),
+                    tokenEnc = tokenEnc,
+                    sshPrivateKeyEnc = sshPrivateKeyEnc,
+                    oauthRefreshTokenEnc = oauthRefreshTokenEnc
                 )
             }
-        }.onFailure { FileLogger.w(TAG, "读取凭据元数据失败: ${it.message}") }.getOrDefault(emptyList())
+        }.onFailure {
+            FileLogger.w(TAG, "读取凭据元数据失败: ${it.message}")
+        }.fold({ it to true }, { emptyList<MetaEntry>() to false })
     }
 
     private fun merge(base: List<GitCredential>, meta: List<MetaEntry>): List<GitCredential> {
@@ -382,7 +444,41 @@ class FileCredentialRepository @Inject constructor(
 
     private fun writeMeta(list: List<GitCredential>) {
         val array = JsonArray()
+        // 写成功后更新原始密文映射：已补齐明文的字段清掉、已删除凭据的条目清掉。
+        val nextRaw = mutableMapOf<String, RawSecretEnc>()
         list.forEach { cred ->
+            val key = "${cred.host.lowercase()}|${cred.username}"
+            val raw = rawSecretEnc[key]
+            // 明文为空但有解密失败的原始密文时原样写回，绝不抹私钥/refresh。
+            val tokenEnc = if (cred.token.isBlank()) {
+                raw?.tokenEnc.orEmpty()
+            } else {
+                encryptField(cred.token, strict = true)
+            }
+            val sshPrivateKeyEnc = if (cred.sshPrivateKey.isBlank()) {
+                raw?.sshPrivateKeyEnc.orEmpty()
+            } else {
+                encryptField(cred.sshPrivateKey, strict = true)
+            }
+            val oauthRefreshTokenEnc = if (cred.oauthRefreshToken.isBlank()) {
+                raw?.oauthRefreshTokenEnc.orEmpty()
+            } else {
+                encryptField(cred.oauthRefreshToken, strict = true)
+            }
+            val kept = RawSecretEnc(
+                tokenEnc = if (cred.token.isBlank()) tokenEnc else "",
+                sshPrivateKeyEnc = if (cred.sshPrivateKey.isBlank()) sshPrivateKeyEnc else "",
+                oauthRefreshTokenEnc = if (cred.oauthRefreshToken.isBlank()) {
+                    oauthRefreshTokenEnc
+                } else {
+                    ""
+                }
+            )
+            if (kept.tokenEnc.isNotBlank() || kept.sshPrivateKeyEnc.isNotBlank() ||
+                kept.oauthRefreshTokenEnc.isNotBlank()
+            ) {
+                nextRaw[key] = kept
+            }
             val obj = JsonObject()
             obj.addProperty("id", cred.id)
             obj.addProperty("host", cred.host)
@@ -391,13 +487,13 @@ class FileCredentialRepository @Inject constructor(
             cred.port?.let { obj.addProperty("port", it) }
             obj.addProperty("email", cred.email)
             obj.addProperty("authType", cred.authType.name)
-            obj.addProperty("tokenEnc", encryptField(cred.token, strict = true))
-            obj.addProperty("sshPrivateKeyEnc", encryptField(cred.sshPrivateKey, strict = true))
+            obj.addProperty("tokenEnc", tokenEnc)
+            obj.addProperty("sshPrivateKeyEnc", sshPrivateKeyEnc)
             obj.addProperty("sshPublicKey", cred.sshPublicKey)
             cred.lastVerifiedAt?.let { obj.addProperty("lastVerifiedAt", it) }
             cred.lastVerifiedOk?.let { obj.addProperty("lastVerifiedOk", it) }
             cred.lastVerifiedMessage?.let { obj.addProperty("lastVerifiedMessage", it) }
-            obj.addProperty("oauthRefreshTokenEnc", encryptField(cred.oauthRefreshToken, strict = true))
+            obj.addProperty("oauthRefreshTokenEnc", oauthRefreshTokenEnc)
             cred.oauthExpiresAt?.let { obj.addProperty("oauthExpiresAt", it) }
             obj.addProperty("oauthClientId", cred.oauthClientId)
             array.add(obj)
@@ -409,6 +505,7 @@ class FileCredentialRepository @Inject constructor(
             FileLogger.e(TAG, "写入凭据元数据失败", e)
             throw IllegalStateException("无法写入凭据元数据", e)
         }
+        rawSecretEnc = nextRaw
     }
 
     private fun enc(part: String): String = URLEncoder.encode(part, "UTF-8")

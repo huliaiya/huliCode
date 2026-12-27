@@ -31,6 +31,7 @@ object ShellCommandParser {
     const val BLOCK_REDIRECT_ABSOLUTE_PREFIX = "输出重定向到绝对路径 "
     const val BLOCK_REDIRECT_DYNAMIC_PREFIX = "输出重定向到动态路径 "
     const val BLOCK_REDIRECT_OUTSIDE_PREFIX = "输出重定向可能越出工作区 "
+    const val BLOCK_REDIRECT_INPUT_PREFIX = "输入重定向读取敏感或工作区外文件 "
     const val BLOCK_BACKTICK = "反引号命令替换"
     const val BLOCK_COMMAND_SUBSTITUTION = "命令替换 \$(...)"
     const val BLOCK_SUBSHELL_GROUP = "子 shell 或分组括号"
@@ -71,11 +72,24 @@ object ShellCommandParser {
         "/dev/stderr"
     )
 
+    private val INPUT_SENSITIVE_FRAGMENTS = listOf(
+        ".ssh", ".gnupg", ".aws", ".hulicode", ".env", "id_rsa", "id_ed25519",
+        "credentials", "permissions.json", ".pem", ".key", "keystore", ".netrc"
+    )
+    private val OUTPUT_SENSITIVE_FRAGMENTS = listOf(
+        ".ssh", ".gnupg", ".aws", ".env", "id_rsa", "id_ed25519",
+        "credentials", "permissions.json", ".pem", ".key", "keystore", ".netrc", "authorized_keys"
+    )
+
     /** 段首环境赋值形如 `NAME=value`。 */
     private val ENV_ASSIGN = Regex("^[A-Za-z_][A-Za-z0-9_]*=.*$")
 
     /** 常见命令包装器：解析危险命令时剥离其自身与选项，找到真正执行的程序。 */
-    private val WRAPPER_PROGRAMS = setOf("sudo", "command", "exec", "env", "busybox", "nohup", "timeout")
+    private val WRAPPER_PROGRAMS = setOf(
+        "sudo", "command", "exec", "env", "busybox", "nohup", "timeout",
+        "nice", "ionice", "stdbuf", "setsid", "doas", "runuser", "flock",
+        "chroot", "nsenter", "unshare", "taskset", "chrt"
+    )
 
     /** 解释器/壳：可执行任意内层命令，命中「始终允许」时不得只记程序名。 */
     private val INTERPRETER_PROGRAMS = setOf(
@@ -86,7 +100,10 @@ object ShellCommandParser {
     /** 选项会带参数值（如 `sudo -u root`、`timeout -s KILL`），剥离包装器时需连同值一起跳过。 */
     private val WRAPPER_FLAGS_WITH_VALUE = setOf(
         "-u", "--user", "-g", "--group", "-C", "-h", "--host", "-p", "--prompt", "-r", "--role",
-        "-t", "--type", "-T", "--command-timeout", "-U", "--other-user", "-s", "--signal", "-k", "--kill-after"
+        "-t", "--type", "-T", "--command-timeout", "-U", "--other-user", "-s", "--signal", "-k", "--kill-after",
+        "-n", "--adjustment", "-c", "--class", "--classdata", "-i", "-o", "-e", "--input", "--output", "--error",
+        "-w", "--timeout", "-F", "--close", "-d", "--debug", "--root", "--wd", "--pid", "--mount", "--uts",
+        "--ipc", "--net", "--user", "--cgroup"
     )
 
     /** 可派生执行子命令的程序（xargs/find -exec 等）：存量 ALLOW 前缀不得放行。 */
@@ -114,6 +131,8 @@ object ShellCommandParser {
         fun inSubst(): Boolean = substStack.isNotEmpty()
         // 顶层重定向状态：待目标 token 判定是否安全/绝对路径，且不把重定向目标放进命令参数 token。
         var redirectMode = REDIRECT_NONE
+        // heredoc/herestring 的目标是定界符/字符串值，不是文件路径，不做路径判定。
+        var redirectIsHeredoc = false
         // 命令替换 `$(...)` 内部的输出重定向状态：独立跟踪重定向目标，避免受外层 token 累积干扰。
         var subRedirectActive = false
         var subRedirectDepth = 0
@@ -123,8 +142,39 @@ object ShellCommandParser {
         var i = 0
         val n = command.length
 
+        // 输入重定向目标判定：`cat < ~/.ssh/id_rsa`、`grep x < .env` 此前目标被直接丢弃，
+        // 内置白名单（cat/grep）凭空段自动放行。敏感片段/工作区外/动态目标一律不可静态判定。
+        fun recordInputRedirectTarget(target: String) {
+            if (target in SAFE_ABSOLUTE_REDIRECT_TARGETS || target == "/dev/stdin") return
+            val lower = target.lowercase()
+            val sensitive = INPUT_SENSITIVE_FRAGMENTS.any { lower.contains(it) } &&
+                !lower.endsWith(".env.example") && !lower.endsWith(".env.sample")
+            val outside = when {
+                target.startsWith("~/workspace/") || target == "~/workspace" -> target.contains("/../") || target.endsWith("/..")
+                target.startsWith("/root/workspace/") || target == "/root/workspace" -> target.contains("/../") || target.endsWith("/..")
+                target.startsWith("/") || target.startsWith("~/") || target == "~" ||
+                    target.startsWith("~+") || target.startsWith("~-") -> true
+                target.contains('$') || target.contains('`') ||
+                    target.contains('*') || target.contains('?') || target.contains('[') -> true
+                target == ".." || target.startsWith("../") || target.contains("/../") ||
+                    target.endsWith("/..") -> true
+                else -> false
+            }
+            if (sensitive || outside) block("$BLOCK_REDIRECT_INPUT_PREFIX$target")
+        }
+
         fun recordOutputRedirectTarget(target: String) {
             if (target in SAFE_ABSOLUTE_REDIRECT_TARGETS) return
+            // 输出重定向直写敏感文件（`echo x > .env`、`> ~/.ssh/authorized_keys` 的相对形态）
+            // 同样不可静态判定；.hulicode 目录本身不算（tmp/截图等正常写入）。
+            val lower = target.lowercase()
+            if (OUTPUT_SENSITIVE_FRAGMENTS.any { lower.contains(it) } &&
+                !lower.endsWith(".env.example") && !lower.endsWith(".env.sample")
+            ) {
+                hasUnsafeOutputRedirect = true
+                block("$BLOCK_REDIRECT_INPUT_PREFIX$target")
+                return
+            }
             if (target.startsWith("/")) {
                 if (target.startsWith(SCRATCH_REDIRECT_PREFIX) && ".." !in target.split('/')) return
                 hasUnsafeOutputRedirect = true
@@ -171,10 +221,11 @@ object ShellCommandParser {
                 val t = token.toString()
                 when (redirectMode) {
                     REDIRECT_NONE -> current.add(t)
-                    REDIRECT_INPUT -> Unit
+                    REDIRECT_INPUT -> if (!redirectIsHeredoc) recordInputRedirectTarget(t)
                     REDIRECT_OUTPUT -> recordOutputRedirectTarget(t)
                 }
                 redirectMode = REDIRECT_NONE
+                redirectIsHeredoc = false
                 token.setLength(0)
                 tokenStarted = false
                 tokenHasQuoteOrEscape = false
@@ -198,6 +249,7 @@ object ShellCommandParser {
                 hasUnsafeOutputRedirect = true
             }
             redirectMode = REDIRECT_NONE
+            redirectIsHeredoc = false
             if (current.isNotEmpty()) {
                 segments.add(current)
                 current = mutableListOf()
@@ -538,9 +590,23 @@ object ShellCommandParser {
                                 i += opLen
                             }
                         }
-                        // 输入重定向：`<>` 按读写输出校验；`<&1`/`<&-` 为 fd 复制/关闭。
+                        // 输入重定向：`<>` 按读写输出校验；`<&1`/`<&-` 为 fd 复制/关闭；
+                        // `<<EOF`/`<<-EOF`/`<<<word` 的目标是定界符/字符串，不做路径判定。
                         c == '<' -> {
-                            if (i + 1 < n && command[i + 1] == '>') {
+                            if (i + 1 < n && command[i + 1] == '<') {
+                                var opLen = 2
+                                if (i + 2 < n && (command[i + 2] == '<' || command[i + 2] == '-')) opLen = 3
+                                if (inSubst()) {
+                                    if (subRedirectActive && substStack.size == subRedirectDepth) finishSubRedirect()
+                                    token.append(command, i, i + opLen)
+                                    tokenStarted = true
+                                } else {
+                                    flushBeforeRedirectOperator()
+                                    redirectMode = REDIRECT_INPUT
+                                    redirectIsHeredoc = true
+                                }
+                                i += opLen
+                            } else if (i + 1 < n && command[i + 1] == '>') {
                                 if (inSubst()) {
                                     if (subRedirectActive && substStack.size == subRedirectDepth) finishSubRedirect()
                                     token.append("<>")
@@ -635,26 +701,125 @@ object ShellCommandParser {
         val out = mutableListOf<List<String>>()
         fun visit(tokens: List<String>, depth: Int) {
             if (depth > MAX_DEEP_DEPTH) return
-            val stripped = stripWrappers(tokens)
-            if (stripped.isEmpty()) return
-            val prog = programName(stripped[0])
-            if (prog == "eval" && stripped.size > 1) {
-                analyze(stripped.drop(1).joinToString(" ")).segments.forEach { visit(it, depth + 1) }
-                return
-            }
-            if (prog in INTERPRETER_PROGRAMS) {
-                val cIndex = stripped.indexOfFirst {
-                    it == "-c" || (it.startsWith("-") && !it.startsWith("--") && it.contains('c'))
+            fun visitCode(code: String, codeDepth: Int) {
+                analyze(code).segments.forEach { visit(it, codeDepth + 1) }
+                // 解释器代码里的字符串字面量常就是内层命令：os.system("rm -rf /")、
+                // execSync('curl ...')、awk system("...")。抽取引号内容再按 shell 解析。
+                for (m in QUOTED_LITERAL.findAll(code)) {
+                    val inner = m.groupValues[1].ifEmpty { m.groupValues[2] }
+                    if (inner.isNotBlank() && inner != code) {
+                        analyze(inner).segments.forEach { visit(it, codeDepth + 1) }
+                    }
                 }
-                if (prog != "source" && prog != "." && cIndex >= 0 && cIndex + 1 < stripped.size) {
-                    analyze(stripped[cIndex + 1]).segments.forEach { visit(it, depth + 1) }
+            }
+            // 命令替换/反引号内层命令：token 形如 $(rm -rf /) 或 `rm x`，此前深度展开
+            // 完全看不见，DENY 规则可被 $(...) 包一层绕过。
+            for (token in tokens) {
+                for (inner in substitutionInners(token)) visitCode(inner, depth)
+            }
+            val rawProg = effectiveTokens(tokens).firstOrNull()?.let { programName(it) }
+            if ((rawProg == "flock" || rawProg == "script") ) {
+                val eff = effectiveTokens(tokens)
+                val cIndex = eff.indexOf("-c")
+                if (cIndex >= 0 && cIndex + 1 < eff.size) {
+                    out += eff
+                    visitCode(eff[cIndex + 1], depth)
                     return
                 }
             }
+            val stripped = stripWrappers(tokens)
+            if (stripped.isEmpty()) return
             out += stripped
+            val prog = programName(stripped[0])
+            when {
+                prog == "eval" && stripped.size > 1 ->
+                    visitCode(stripped.drop(1).joinToString(" "), depth)
+                prog in INTERPRETER_PROGRAMS && prog != "source" && prog != "." -> {
+                    val codeIndex = stripped.indexOfFirst {
+                        it == "-c" || it == "-e" || it == "-r" || it == "--eval" ||
+                            (it.startsWith("-") && !it.startsWith("--") && it.length > 1 &&
+                                (it.contains('c') || it.contains('e')) && prog in setOf("sh", "bash", "dash", "ash", "zsh", "ksh", "fish"))
+                    }
+                    if (codeIndex >= 0 && codeIndex + 1 < stripped.size) {
+                        visitCode(stripped[codeIndex + 1], depth)
+                    }
+                }
+                prog in setOf("awk", "gawk", "mawk", "sed") ->
+                    stripped.drop(1).forEach { visitCode(it, depth) }
+                prog == "xargs" || prog == "parallel" || prog == "watch" -> {
+                    innerCommandAfterFlags(stripped)?.let { visit(it, depth + 1) }
+                }
+                prog == "find" -> {
+                    var i = 1
+                    while (i < stripped.size) {
+                        if (stripped[i] == "-exec" || stripped[i] == "-execdir") {
+                            val inner = stripped.drop(i + 1).takeWhile { it != ";" && it != "+" }
+                            if (inner.isNotEmpty()) visit(inner, depth + 1)
+                            i += 1 + inner.size
+                        } else {
+                            i++
+                        }
+                    }
+                }
+            }
         }
         segments.forEach { visit(it, 0) }
         return out
+    }
+
+    private val QUOTED_LITERAL = Regex("""'([^']*)'|"([^"]*)"""")
+
+    /** 抽取 token 内 $(...) 与反引号的内层命令文本（支持嵌套括号）。 */
+    private fun substitutionInners(token: String): List<String> {
+        val inners = mutableListOf<String>()
+        var i = 0
+        while (i < token.length) {
+            when {
+                token.startsWith("$(", i) -> {
+                    var depth = 1
+                    var j = i + 2
+                    while (j < token.length && depth > 0) {
+                        if (token[j] == '(') depth++
+                        if (token[j] == ')') depth--
+                        j++
+                    }
+                    if (depth == 0) inners += token.substring(i + 2, j - 1)
+                    i = j
+                }
+                token[i] == '`' -> {
+                    val end = token.indexOf('`', i + 1)
+                    if (end > i) {
+                        inners += token.substring(i + 1, end)
+                        i = end + 1
+                    } else {
+                        i++
+                    }
+                }
+                else -> i++
+            }
+        }
+        return inners
+    }
+
+    /** xargs/parallel/watch 的内层命令：跳过自身 flag（带值 flag 连值跳过）后的剩余 token。 */
+    private fun innerCommandAfterFlags(tokens: List<String>): List<String>? {
+        val flagsWithValue = setOf(
+            "-I", "-i", "-n", "-P", "-d", "-a", "-E", "-s", "-L", "-l", "--replace",
+            "--max-args", "--max-procs", "--delimiter", "--arg-file", "--eof",
+            "--max-chars", "--max-lines", "-j", "--jobs", "--timeout", "-t", "--interval"
+        )
+        var i = 1
+        while (i < tokens.size) {
+            val t = tokens[i]
+            if (t == "--") {
+                i++
+                break
+            }
+            if (!t.startsWith("-") || t == "-") break
+            i += if (t in flagsWithValue && i + 1 < tokens.size) 2 else 1
+        }
+        val inner = tokens.drop(i).takeWhile { it != ":::" && it != ":::+ " .trim() }
+        return inner.takeIf { it.isNotEmpty() }
     }
 
     /** 剥离段首环境赋值与常见包装器（含其选项），返回真正执行的命令 token。 */
@@ -665,10 +830,17 @@ object ShellCommandParser {
             val prog = programName(t[0])
             var next = t
             when (prog) {
-                "sudo", "command", "exec", "nohup", "busybox" -> {
+                "sudo", "command", "exec", "nohup", "busybox", "nice", "ionice", "stdbuf",
+                "setsid", "doas", "runuser", "nsenter", "unshare", "taskset", "chrt" -> {
                     var i = 1
                     while (i < t.size && t[i].startsWith("-")) {
                         i += if (t[i] in WRAPPER_FLAGS_WITH_VALUE && i + 1 < t.size) 2 else 1
+                    }
+                    // taskset/chrt 的位置参数是掩码/优先级，跳过后才是命令。
+                    if ((prog == "taskset" || prog == "chrt") && i < t.size &&
+                        t[i].all { it.isDigit() || it == ',' || it == '-' }
+                    ) {
+                        i++
                     }
                     next = t.drop(i)
                 }
@@ -677,12 +849,12 @@ object ShellCommandParser {
                     while (i < t.size && (t[i].startsWith("-") || ENV_ASSIGN.matches(t[i]))) i++
                     next = t.drop(i)
                 }
-                "timeout" -> {
+                "timeout", "chroot", "flock" -> {
                     var i = 1
                     while (i < t.size && t[i].startsWith("-")) {
                         i += if (t[i] in WRAPPER_FLAGS_WITH_VALUE && i + 1 < t.size) 2 else 1
                     }
-                    if (i < t.size) i++ // duration
+                    if (i < t.size) i++ // duration / newroot / lockfile
                     next = t.drop(i)
                 }
                 else -> {}

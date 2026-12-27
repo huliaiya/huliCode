@@ -87,6 +87,7 @@ import com.hulicode.feature.agent.domain.notification.AgentEventInjector
 import com.hulicode.feature.agent.domain.notification.AgentNotificationCenter
 import com.hulicode.feature.agent.domain.notification.DefaultAgentEventInjector
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
+import com.hulicode.feature.agent.data.provider.BoundedProviderResponseInterceptor
 import com.hulicode.feature.agent.domain.tool.mcp.ManageMcpTool
 import com.hulicode.feature.agent.domain.tool.credential.ManageCredentialsTool
 import com.hulicode.feature.agent.domain.tool.memory.MemoryTool
@@ -165,8 +166,13 @@ object AgentModule {
                 } else {
                     FileLogger.e("AgentModule", "数据库打开/迁移确定性失败，隔离原库后重建", t)
                     val quarantined = DatabaseOpenGuard.quarantine(dbFile)
-                    if (quarantined == null && dbFile.exists()) {
-                        // 原库没能移走：在坏文件上重建只会每启动崩一轮，上抛保留现场。
+                    if (quarantined == null &&
+                        (dbFile.exists() || java.io.File(dbFile.path + "-wal").exists() ||
+                            java.io.File(dbFile.path + "-journal").exists() ||
+                            java.io.File(dbFile.path + "-shm").exists())
+                    ) {
+                        // 原库或旧 -wal/-journal 没能移走：在坏文件/旧 WAL 上重建
+                        // 只会每启动崩一轮或把旧事务回放进新库，上抛保留现场。
                         throw t
                     }
                     val rebuilt = build()
@@ -352,6 +358,14 @@ object AgentModule {
             .proxyAuthenticator(com.hulicode.core.net.AppProxy.okHttpAuthenticator)
             .build()
 
+    /**
+     * Provider 专用客户端：响应体总量有界（见 BoundedProviderResponseInterceptor）。
+     * 非流式整包缓冲与错误体读取都在此约束内，异常上游不能靠超大响应撑爆堆；
+     * 共享 client 的其他用途（MCP/插件等）不受影响。
+     */
+    private fun boundedProviderClient(client: OkHttpClient): OkHttpClient =
+        client.newBuilder().addInterceptor(BoundedProviderResponseInterceptor()).build()
+
     @Provides
     @Singleton
     @Named("OpenAI")
@@ -363,7 +377,7 @@ object AgentModule {
         val gson = Gson()
         return Retrofit.Builder()
             .baseUrl("https://api.openai.com/")
-            .client(client)
+            .client(boundedProviderClient(client))
             .addConverterFactory(ChatCompletionRequestConverterFactory.create(gson, context))
             .addConverterFactory(GsonConverterFactory.create(gson))
             .build()
@@ -375,7 +389,7 @@ object AgentModule {
     fun provideAnthropicRetrofit(client: OkHttpClient): Retrofit {
         return Retrofit.Builder()
             .baseUrl("https://api.anthropic.com/")
-            .client(client)
+            .client(boundedProviderClient(client))
             .addConverterFactory(GsonConverterFactory.create())
             .build()
     }
@@ -398,7 +412,7 @@ object AgentModule {
     fun provideGeminiRetrofit(client: OkHttpClient): Retrofit {
         return Retrofit.Builder()
             .baseUrl("https://generativelanguage.googleapis.com/")
-            .client(client)
+            .client(boundedProviderClient(client))
             .addConverterFactory(GsonConverterFactory.create())
             .build()
     }

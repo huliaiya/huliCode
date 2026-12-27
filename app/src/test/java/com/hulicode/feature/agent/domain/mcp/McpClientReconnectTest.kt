@@ -1,5 +1,9 @@
 package com.hulicode.feature.agent.domain.mcp
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -85,6 +89,83 @@ class McpClientReconnectTest {
             org.junit.Assert.fail("Expected McpException")
         } catch (e: McpException) {
             assertEquals(emptyList<String>(), transport.methods)
+        }
+    }
+
+    /** 握手未完成（tools/list 进行中）时并发 callTool 必须等待，不能半握手放行。 */
+    @Test
+    fun callTool_duringHandshake_waitsForToolsList() = runTest {
+        val order = mutableListOf<String>()
+        val listStarted = CompletableDeferred<Unit>()
+        val transport = object : McpTransport {
+            override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse {
+                order += "start:$method"
+                if (method == "tools/list") {
+                    listStarted.complete(Unit)
+                    delay(100)
+                }
+                order += "end:$method"
+                val result = when (method) {
+                    "tools/list" -> buildJsonObject {
+                        putJsonArray("tools") { addJsonObject { put("name", "echo") } }
+                    }
+                    "tools/call" -> buildJsonObject {
+                        putJsonArray("content") {
+                            addJsonObject { put("type", "text"); put("text", "ok") }
+                        }
+                    }
+                    else -> JsonObject(emptyMap())
+                }
+                return JsonRpcResponse(id = 1, result = result)
+            }
+            override suspend fun notify(method: String, params: JsonObject?) {
+                order += method
+            }
+            override fun close() {}
+            override fun needsReconnect(): Boolean = false
+        }
+        val client = McpClient("fake", transport)
+        val connecting = async { client.connect() }
+        listStarted.await()
+        val calling = async { client.callTool("echo", JsonObject(emptyMap())) }
+        connecting.await()
+        assertEquals("ok", calling.await().text)
+        // tools/call 必须排在 tools/list 完成之后。
+        assertEquals(
+            listOf(
+                "start:initialize", "end:initialize", "notifications/initialized",
+                "start:tools/list", "end:tools/list", "start:tools/call", "end:tools/call"
+            ),
+            order
+        )
+    }
+
+    /** 工具执行取消必须冒泡为 CancellationException，不能吞成工具错误结果。 */
+    @Test
+    fun mcpTool_cancellationPropagates() = runTest {
+        val transport = object : McpTransport {
+            override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse {
+                if (method == "tools/call") throw CancellationException("cancelled")
+                val result = if (method == "tools/list") {
+                    buildJsonObject {
+                        putJsonArray("tools") { addJsonObject { put("name", "echo") } }
+                    }
+                } else {
+                    JsonObject(emptyMap())
+                }
+                return JsonRpcResponse(id = 1, result = result)
+            }
+            override suspend fun notify(method: String, params: JsonObject?) {}
+            override fun close() {}
+        }
+        val client = McpClient("fake", transport)
+        client.connect()
+        val tool = McpTool(client, client.tools.single())
+        try {
+            tool.execute(emptyMap())
+            org.junit.Assert.fail("Expected CancellationException")
+        } catch (e: CancellationException) {
+            // expected
         }
     }
 }

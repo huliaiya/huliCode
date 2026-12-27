@@ -392,6 +392,7 @@
     <string name="tool_phone_permission_title">Confirm phone control</string>
     <string name="tool_phone_permission_details">AI will control the phone via the accessibility service.\nAction: %1$s\nArguments: %2$s</string>
     <string name="tool_phone_control_confirmation_reason">Controlling the phone via the accessibility service requires per-call authorization; always-allow is unavailable.</string>
+    <string name="tool_browser_write_remember_disabled_reason">Browser script execution, form filling, and dialog handling require per-call authorization; always-allow is unavailable.</string>
     <string name="tool_phone_control_not_ready">Accessibility service is not connected. Enable HuliCode Phone Control in Settings → App Permissions → Accessibility service</string>
     <string name="settings_backup">Backup &amp; Restore</string>
     <string name="settings_sponsor">Sponsor</string>
@@ -3247,6 +3248,7 @@
     <string name="tool_construct_redirect_absolute">output redirected to the absolute path %1$s</string>
     <string name="tool_construct_redirect_dynamic">output redirected to a dynamic path %1$s</string>
     <string name="tool_construct_redirect_outside_workspace">output redirect may escape the workspace: %1$s</string>
+    <string name="tool_construct_redirect_input">redirection involves a sensitive or outside-workspace file: %1$s</string>
     <string name="tool_construct_unknown">unknown construct</string>
     <string name="tool_reason_destructive_command">Safety guard: high-risk destructive command detected (%1$s)</string>
     <string name="tool_permission_file_protected">Safety guard: tools and shell commands may not modify .hulicode/permissions.json (manage permission rules in Settings)</string>

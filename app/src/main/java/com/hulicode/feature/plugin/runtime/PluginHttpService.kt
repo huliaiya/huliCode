@@ -121,7 +121,14 @@ class PluginHttpService @Inject constructor(
     }
 
     private fun execute(request: PluginHttpRequest): JsonElement {
-        val httpClient = plainClient.newBuilder()
+        // SSRF 防护：插件页面/代码经宿主进程发请求，不得打本机/内网服务。
+        // pinnedClient 校验公网目标并钉住 DNS 解析结果（防 rebinding），且不跟随重定向。
+        val pinned = try {
+            com.hulicode.core.util.UrlSafety.pinnedClient(plainClient, request.url.toString())
+        } catch (e: IOException) {
+            throw PluginHostException("HTTP_FAILED", e.message ?: "url rejected")
+        }
+        val httpClient = pinned.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
             .callTimeout(request.timeoutSeconds, TimeUnit.SECONDS)

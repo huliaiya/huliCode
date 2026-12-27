@@ -210,8 +210,12 @@ class ImageGenerationClient @Inject constructor(
         val images = mutableListOf<GeneratedImage>()
         var failedCount = 0
         var lastSeq = 0
+        var totalBase64Chars = 0L
+        var usage: ImageGenerationUsage? = null
         try {
             for (index in 0 until request.n) {
+                // 已凑够请求张数就停：多调一次就是多计一次费。
+                if (images.size >= request.n) break
                 val body = mapOf("model" to model, "input" to request.prompt, "store" to false)
                 lastSeq = AILogger.logRequest(sessionId, provider.id, model, "POST", url, body)
                 val response = requestConcurrencyLimiter.withPermit(provider.id, provider.maxConcurrentRequests) {
@@ -223,6 +227,8 @@ class ImageGenerationClient @Inject constructor(
                     )
                 }
                 AILogger.logResponse(sessionId, provider.id, response, lastSeq)
+                // 多次调用的用量逐次累计（含失败那次），总量计费不漏。
+                usage = mergeUsage(usage, interactionsUsage(response))
                 val status = response.get("status")?.takeIf { it.isJsonPrimitive }?.asString
                 if (status == "failed" || status == "cancelled" || status == "budget_exceeded") {
                     val reason = response.get("errors")?.takeIf { it.isJsonArray }?.asJsonArray
@@ -230,11 +236,14 @@ class ImageGenerationClient @Inject constructor(
                         ?.get("message")?.takeIf { it.isJsonPrimitive }?.asString
                         ?: "Gemini 生图失败（status=$status）"
                     failedCount += request.n - index
-                    return ImageGenerationResult(images, failedCount, reason)
+                    return ImageGenerationResult(images, failedCount, reason, usage)
                 }
                 val parsed = parseInteractionSteps(response.get("steps")?.takeIf { it.isJsonArray }?.asJsonArray)
                     .images.filter { it.base64Data.length <= MAX_IMAGE_BASE64_CHARS }.map { GeneratedImage(it.base64Data) }
-                images += parsed.take(MAX_IMAGES_PER_REQUEST - images.size)
+                val accepted = acceptWithinTotal(parsed, images.size, request.n, totalBase64Chars)
+                images += accepted.first
+                totalBase64Chars += accepted.first.sumOf { it.base64Data.length.toLong() }
+                failedCount += accepted.second
                 if (parsed.isEmpty()) failedCount++
                 if (index == 0 && parsed.isEmpty() && request.n > 1) break
             }
@@ -243,10 +252,11 @@ class ImageGenerationClient @Inject constructor(
         } catch (e: Exception) {
             return failure(
                 e, provider.id, key.id, sessionId, lastSeq, "generateImage(Gemini)", "Gemini 生图调用失败",
-                images = images, failedCount = maxOf(failedCount, request.n - images.size)
+                images = images, failedCount = maxOf(failedCount, request.n - images.size),
+                usage = usage
             )
         }
-        return ImageGenerationResult(images, failedCount)
+        return ImageGenerationResult(images, failedCount, usage = usage)
     }
 
     /**
@@ -265,8 +275,11 @@ class ImageGenerationClient @Inject constructor(
         val images = mutableListOf<GeneratedImage>()
         var failedCount = 0
         var lastSeq = 0
+        var totalBase64Chars = 0L
+        var usage: ImageGenerationUsage? = null
         try {
             for (index in 0 until request.n) {
+                if (images.size >= request.n) break
                 val body = mapOf(
                     "contents" to listOf(mapOf("parts" to listOf(mapOf("text" to request.prompt))))
                 )
@@ -280,8 +293,12 @@ class ImageGenerationClient @Inject constructor(
                     )
                 }
                 AILogger.logResponse(sessionId, provider.id, response, lastSeq)
+                usage = mergeUsage(usage, generateContentUsage(response))
                 val parsed = extractGenerateContentImageData(response).filter { it.length <= MAX_IMAGE_BASE64_CHARS }.map { GeneratedImage(it) }
-                images += parsed.take(MAX_IMAGES_PER_REQUEST - images.size)
+                val accepted = acceptWithinTotal(parsed, images.size, request.n, totalBase64Chars)
+                images += accepted.first
+                totalBase64Chars += accepted.first.sumOf { it.base64Data.length.toLong() }
+                failedCount += accepted.second
                 if (parsed.isEmpty()) failedCount++
                 if (index == 0 && parsed.isEmpty() && request.n > 1) break
             }
@@ -290,10 +307,80 @@ class ImageGenerationClient @Inject constructor(
         } catch (e: Exception) {
             return failure(
                 e, provider.id, key.id, sessionId, lastSeq, "generateImage(Gemini)", "Gemini 生图调用失败",
-                images = images, failedCount = maxOf(failedCount, request.n - images.size)
+                images = images, failedCount = maxOf(failedCount, request.n - images.size),
+                usage = usage
             )
         }
-        return ImageGenerationResult(images, failedCount)
+        return ImageGenerationResult(images, failedCount, usage = usage)
+    }
+
+    /**
+     * 在张数与总量双上限内接受图片：超出请求张数的不收（已计费但不落盘），
+     * 超出总量上限的计失败。与 OpenAI 通道的总量封顶对齐，Gemini 多张串行
+     * 此前只有单张上限，10 张 × 20MB 可把总量撑到 200MB。
+     * 返回 (接受的图片, 因总量超限拒绝的张数)。
+     */
+    private fun acceptWithinTotal(
+        parsed: List<GeneratedImage>,
+        currentCount: Int,
+        requestedN: Int,
+        currentTotalChars: Long
+    ): Pair<List<GeneratedImage>, Int> {
+        val accepted = mutableListOf<GeneratedImage>()
+        var rejected = 0
+        var total = currentTotalChars
+        for (image in parsed) {
+            if (currentCount + accepted.size >= minOf(requestedN, MAX_IMAGES_PER_REQUEST)) break
+            if (total + image.base64Data.length > MAX_TOTAL_BASE64_CHARS) {
+                rejected++
+                continue
+            }
+            total += image.base64Data.length
+            accepted += image
+        }
+        return accepted to rejected
+    }
+
+    /** 累计多次生图调用的用量；任一为空时取另一方。数值钳到非负，防异常上游负数污染统计。 */
+    private fun mergeUsage(
+        current: ImageGenerationUsage?,
+        next: ImageGenerationUsage?
+    ): ImageGenerationUsage? {
+        if (next == null) return current
+        val safe = ImageGenerationUsage(
+            next.inputTokens.coerceAtLeast(0),
+            next.outputTokens.coerceAtLeast(0),
+            next.totalTokens.coerceAtLeast(0)
+        )
+        if (current == null) return safe
+        return ImageGenerationUsage(
+            current.inputTokens + safe.inputTokens,
+            current.outputTokens + safe.outputTokens,
+            current.totalTokens + safe.totalTokens
+        )
+    }
+
+    private fun interactionsUsage(response: com.google.gson.JsonObject): ImageGenerationUsage? {
+        val usage = parseInteractionsUsage(
+            response.get("usage")?.takeIf { it.isJsonObject }?.asJsonObject
+        )
+        if (usage.inputTokens == 0 && usage.outputTokens == 0) return null
+        return ImageGenerationUsage(
+            usage.inputTokens, usage.outputTokens, usage.inputTokens + usage.outputTokens
+        )
+    }
+
+    private fun generateContentUsage(response: com.google.gson.JsonObject): ImageGenerationUsage? {
+        val metadata = response.get("usageMetadata")?.takeIf { it.isJsonObject }?.asJsonObject
+            ?: return null
+        fun intField(name: String): Int =
+            metadata.get(name)?.takeIf { it.isJsonPrimitive }?.asInt?.coerceAtLeast(0) ?: 0
+        val input = intField("promptTokenCount")
+        // candidatesTokenCount 不含思考 token，思考按输出价计费，两者相加。
+        val output = intField("candidatesTokenCount") + intField("thoughtsTokenCount")
+        if (input == 0 && output == 0) return null
+        val total = intField("totalTokenCount").takeIf { it > 0 } ?: (input + output)
+        return ImageGenerationUsage(input, output, total)
     }
 
     /** 从 generateContent 响应提取图片 base64 列表（inlineData / inline_data 都认）。 */
@@ -322,13 +409,14 @@ class ImageGenerationClient @Inject constructor(
         call: String,
         fallbackMessage: String,
         images: List<GeneratedImage> = emptyList(),
-        failedCount: Int = 0
+        failedCount: Int = 0,
+        usage: ImageGenerationUsage? = null
     ): ImageGenerationResult {
         val enriched = e.enrichWithHttpErrorBody()
         if (enriched.isKeySwitchFailure()) keyRotator.reportFailure(providerId, sessionId, keyId)
         FileLogger.e(TAG, "$call 失败", enriched)
         AILogger.logError(sessionId, providerId, enriched, seq)
-        return ImageGenerationResult(images, failedCount, enriched.message ?: fallbackMessage)
+        return ImageGenerationResult(images, failedCount, enriched.message ?: fallbackMessage, usage)
     }
 
     private fun downloadImageBytes(url: String): ByteArray {

@@ -80,6 +80,8 @@ class AgentApprovalNotificationManager @Inject constructor(
     private var refreshJob: Job? = null
     private var warnedNotificationsDisabled = false
     private var warnedChannelSilent = false
+    /** 无声渠道下已静默发出过的审批键：复查时同批不再重复 notify。 */
+    private var silentNotifiedKeys: Set<String> = emptySet()
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -133,6 +135,7 @@ class AgentApprovalNotificationManager @Inject constructor(
             refreshJob?.cancel()
             refreshJob = null
             alertedKeys = emptySet()
+            silentNotifiedKeys = emptySet()
             manager.cancel(NOTIFICATION_ID)
             return@withLock
         }
@@ -155,6 +158,14 @@ class AgentApprovalNotificationManager @Inject constructor(
             FileLogger.w(TAG, "审批通知渠道被降为无声，审批通知只进通知栏不弹窗")
         }
         if (!channelSilent) warnedChannelSilent = false
+        val currentKeysEarly = pending.map { it.alertKey }.toSet()
+        if (channelSilent && currentKeysEarly == silentNotifiedKeys) {
+            // 无声渠道复查只等渠道恢复：同批审批不重复 notify，否则用户
+            // 划掉通知后每 30 秒又静默「复活」一条。渠道恢复有声时
+            // channelSilent 变 false，下方正常补弹并提醒。
+            schedulePermissionRecheck()
+            return@withLock
+        }
         val openAppIntent = NotificationSessionIntent.pendingIntent(
             context, pending.singleOrNull()?.sessionId, NOTIFICATION_ID
         )
@@ -186,7 +197,10 @@ class AgentApprovalNotificationManager @Inject constructor(
             .setPublicVersion(publicVersion)
             // 进程被杀后自动过期，按钮不残留；存活时周期刷新续期。
             .setTimeoutAfter(NOTIFICATION_TIMEOUT_AFTER_MS)
-        pending.singleOrNull()?.let { single ->
+        // 多条待审批时也给最早一条可操作项挂按钮（正文列全部），
+        // 此前多会话时按钮整组消失、点击还不带会话，审批被「吞」。
+        pending.firstOrNull { it.requestId != null && it.kind != ApprovalKind.QUESTION }
+            ?.let { single ->
             val requestId = single.requestId ?: return@let
             when (single.kind) {
                 ApprovalKind.PERMISSION -> {
@@ -206,6 +220,10 @@ class AgentApprovalNotificationManager @Inject constructor(
         if (sent && !channelSilent) {
             // 渠道无声时不算提醒过：用户把渠道调回有声后复查要重新弹窗。
             alertedKeys = currentKeys
+            silentNotifiedKeys = emptySet()
+        }
+        if (sent && channelSilent) {
+            silentNotifiedKeys = currentKeys
         }
         // 无声渠道靠短周期复查等恢复；正常有声走长周期续期即可。
         if (channelSilent || !sent) schedulePermissionRecheck() else scheduleRefresh()

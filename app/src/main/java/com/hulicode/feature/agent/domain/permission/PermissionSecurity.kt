@@ -29,22 +29,39 @@ object SensitiveToolArguments {
     fun isImmutable(toolName: String): Boolean = toolName in IMMUTABLE_TOOLS
 
     private val SENSITIVE_KEY = Regex(
-        "(?i)(secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?key|access[_-]?key|auth)"
+        "(?i)(secret|password|passwd|pwd|passphrase|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?key|access[_-]?key|auth|bearer|jwt|otp|signing|webhook|dsn|connection[_-]?string|client[_-]?id|refresh)"
     )
 
     /** 整表掩码的字段：env/headers 的值任意命名都可能装令牌（如 {"FOO":"sk-..."}、
-     *  {"X-Custom":"Bearer ..."}），只按敏感键名掩码必然漏。 */
+     *  {"X-Custom":"Bearer ..."}），只按敏感键名掩码必然漏。键名变体（extraHeaders、
+     *  environmentVariables 等）按包含判定，见 [isMaskAllKey]。 */
     private val MASK_ALL_KEYS = setOf("env", "headers", "environment", "cookies", "customheaders")
+
+    private fun isMaskAllKey(key: String): Boolean {
+        val lower = key.lowercase()
+        return lower in MASK_ALL_KEYS || lower.endsWith("headers") ||
+            lower == "environmentvariables" || lower.endsWith("envvars")
+    }
 
     /** 字符串值内嵌的凭据形态（命令/配置原文里的 Authorization、api_key=、sk- 等）。 */
     private val INLINE_SECRET = listOf(
         Regex("(?i)(authorization\\s*[:=]\\s*)(?:bearer|basic|token)?\\s*[^\\s\"',}]+"),
-        Regex("(?i)((?:api[_-]?key|access[_-]?token|secret|password|passwd|token)\\s*[:=]\\s*)[^\\s\"',}&]+"),
+        Regex("(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|passphrase|token|signature|signing[_-]?key|private[_-]?key|client[_-]?secret|webhook[_-]?secret)\\s*[:=]\\s*)[^\\s\"',}&]+"),
+        // 空格分隔的 flag 形态：--token xxx / --api-key xxx（此前只认 --token=xxx）。
+        Regex("(?i)(--(?:api[_-]?key|access[_-]?token|token|secret|password|passwd|auth)\\s+)[^\\s\"',}]+"),
+        // URL userinfo 与查询串凭据：https://user:pass@host、?key=xxx&signature=xxx。
+        Regex("(?i)(https?://)[^\\s/@:\"']+:[^\\s/@\"']+@"),
+        Regex("(?i)([?&](?:key|api[_-]?key|token|access[_-]?token|secret|signature|sig|password|auth)=)[^\\s\"'&#}]+"),
+        // JSON 键值对形态："password":"xxx" / 'api_key': 'xxx'（解析失败的配置原文兜底）。
+        Regex("(?i)(\"?(?:api[_-]?key|access[_-]?token|secret|password|passwd|token|authorization)\"?\\s*:\\s*\")[^\"]+(\")"),
         Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]{8,}"),
         Regex("\\bsk-[A-Za-z0-9_-]{8,}\\b"),
         Regex("\\bghp_[A-Za-z0-9]{8,}\\b"),
         Regex("\\bgithub_pat_[A-Za-z0-9_]{8,}\\b"),
-        Regex("\\bxox[baprs]-[A-Za-z0-9-]{8,}\\b")
+        Regex("\\bxox[baprs]-[A-Za-z0-9-]{8,}\\b"),
+        Regex("\\bAKIA[A-Z0-9]{16}\\b"),
+        Regex("\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{5,}\\b"),
+        Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----")
     )
 
     fun redactInlineSecrets(text: String): String {
@@ -52,7 +69,9 @@ object SensitiveToolArguments {
         for (pattern in INLINE_SECRET) {
             out = pattern.replace(out) { m ->
                 val prefix = m.groupValues.getOrNull(1).orEmpty()
-                if (prefix.isNotEmpty() && m.value.startsWith(prefix)) prefix + MASK else MASK
+                val suffix = m.groupValues.getOrNull(2).orEmpty()
+                    .takeIf { it.isNotEmpty() && m.value.endsWith(it) }.orEmpty()
+                if (prefix.isNotEmpty() && m.value.startsWith(prefix)) prefix + MASK + suffix else MASK
             }
         }
         return out
@@ -67,7 +86,7 @@ object SensitiveToolArguments {
         is JsonObject -> JsonObject(value.mapValues { (k, v) ->
             when {
                 SENSITIVE_KEY.containsMatchIn(k) -> JsonPrimitive(MASK)
-                k.lowercase() in MASK_ALL_KEYS -> maskAllValues(v)
+                isMaskAllKey(k) -> maskAllValues(v)
                 else -> redactElement(toolName, v)
             }
         })
@@ -95,14 +114,22 @@ object SensitiveToolArguments {
         value: JsonElement
     ): JsonElement {
         if (SENSITIVE_KEY.containsMatchIn(key)) return JsonPrimitive(MASK)
-        if (key.lowercase() in MASK_ALL_KEYS) return maskAllValues(value)
+        if (isMaskAllKey(key)) return maskAllValues(value)
         // appControl set_setting 的 value 是否敏感取决于 key 参数（如 proxy.password）。
         if (toolName == "appControl" && key == "value") {
             val settingKey = (arguments["key"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            if (SENSITIVE_KEY.containsMatchIn(settingKey)) return JsonPrimitive(MASK)
+            // push.* 端点 URL 的路径段本身常就是令牌，内嵌脱敏认不出，整值掩码。
+            if (SENSITIVE_KEY.containsMatchIn(settingKey) ||
+                settingKey.lowercase().startsWith("push.")
+            ) {
+                return JsonPrimitive(MASK)
+            }
         }
         val primitive = value as? JsonPrimitive
-        if (primitive != null && primitive.isString && key == "config") {
+        if (primitive != null && primitive.isString &&
+            (key == "config" || primitive.content.trimStart().startsWith("{") ||
+                primitive.content.trimStart().startsWith("["))
+        ) {
             val parsed = runCatching { Json.parseToJsonElement(primitive.content) }.getOrNull()
             if (parsed != null) return JsonPrimitive(redactElement(toolName, parsed).toString())
             // 解析不了的配置原文（可能含令牌）整体掩码，不原样外发。
@@ -119,6 +146,19 @@ object SensitiveToolArguments {
      */
     fun restoreMasked(original: JsonElement, mutated: JsonElement): JsonElement = when {
         mutated is JsonPrimitive && mutated.isString && mutated.content == MASK -> original
+        // JSON 字符串字段（config 等）脱敏后回传：解析后逐字段恢复掩码，再编码回去，
+        // 否则插件原样回传会把真实密钥写成掩码。
+        original is JsonPrimitive && original.isString &&
+            mutated is JsonPrimitive && mutated.isString &&
+            mutated.content.contains(MASK) -> {
+            val origParsed = runCatching { Json.parseToJsonElement(original.content) }.getOrNull()
+            val mutParsed = runCatching { Json.parseToJsonElement(mutated.content) }.getOrNull()
+            if (origParsed != null && mutParsed != null) {
+                JsonPrimitive(restoreMasked(origParsed, mutParsed).toString())
+            } else {
+                mutated
+            }
+        }
         original is JsonObject && mutated is JsonObject -> JsonObject(
             mutated.mapValues { (k, v) ->
                 val orig = original[k]
@@ -163,7 +203,14 @@ object PermissionFileGuard {
         }
         if (globPathTouches(normalized)) return true
         val mentionsDir = normalized.contains(DIR) || normalized.contains("hulicode")
-        if (!mentionsDir) return false
+        if (!mentionsDir) {
+            // `cd <符号链接目录> && echo > permissions.json`：词法上看不到 .hulicode，
+            // 但 cd 后的相对写可能落进授权目录。cd + 写形态 + basename 命中即按触及处理
+            // （canonical 校验在引擎层另行覆盖直接路径形态）。
+            return Regex("""(?<![\w.-])cd\s""").containsMatchIn(normalized) &&
+                Regex("""(?<![\w.-])permissions\.json(?![\w.-])""").containsMatchIn(normalized) &&
+                WRITE_HINT.containsMatchIn(normalized)
+        }
         if (Regex("""(?<![\w.-])permissions\.json(?![\w.-])""").containsMatchIn(normalized)) return true
         if (Regex("""permissions\.(?:\*|j\*|js\*|jso\*|\?)""").containsMatchIn(normalized)) return true
         if (Regex("""\.hulicode/\*""").containsMatchIn(normalized)) return true

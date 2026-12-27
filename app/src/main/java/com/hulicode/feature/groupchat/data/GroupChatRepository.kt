@@ -69,6 +69,8 @@ class GroupChatRepository @Inject constructor(
     private val dirtyMessageGroups = mutableSetOf<String>()
     /** 旧版内嵌消息待迁移到 JSONL。 */
     private var legacyMessagesPending = false
+    /** 已删除群墓碑：删群后迟到的 saveGroup/公告/文件写入不得把群复活。 */
+    private val deletedGroupIds = mutableSetOf<String>()
 
     private fun messageFile(groupId: String): File {
         // 清洗+截断会让不同 groupId 撞同一文件（a/b 与 a_b、超长 id 前缀相同），
@@ -94,10 +96,17 @@ class GroupChatRepository @Inject constructor(
             _snapshot.value = initial
             loaded = true
             if (!file.isFile || legacyMessagesPending) {
-                // 首次创建或旧版迁移：消息写 JSONL，state 只留结构数据。
-                initial.messages.keys.forEach { persistMessagesLocked(it, initial.messages[it].orEmpty()) }
-                persistLocked(initial)
-                legacyMessagesPending = false
+                // 首次创建或旧版迁移：消息先写 JSONL，全部成功后 state 才
+                // 清掉内嵌副本；任一失败保留内嵌消息与待迁移标记，下次
+                // 启动/写入重试，绝不先清内嵌再发现 JSONL 没写进去。
+                val allPersisted = initial.messages.keys
+                    .map { persistMessagesLocked(it, initial.messages[it].orEmpty()) }
+                    .all { it }
+                if (allPersisted) {
+                    if (persistLocked(initial)) legacyMessagesPending = false
+                } else {
+                    persistLocked(initial, preserveEmbeddedMessages = true)
+                }
             }
         }
     }
@@ -158,7 +167,10 @@ class GroupChatRepository @Inject constructor(
         val commanderId = input.commanderId.takeIf { it in memberIds }
             ?: memberIds.firstOrNull().orEmpty()
         val group = input.copy(
-            id = input.id.ifBlank { UUID.randomUUID().toString() },
+            // 已删群的迟到保存（编辑页残留）不得以原 id 复活：换新 id 建新群，
+            // 旧群消息文件已删，不会串回来。
+            id = input.id.takeIf { it.isNotBlank() && it !in deletedGroupIds }
+                ?: UUID.randomUUID().toString(),
             name = input.name.trim(),
             avatar = input.avatar.trim(),
             avatarImagePath = input.avatarImagePath?.trim()?.takeIf { it.isNotEmpty() },
@@ -241,12 +253,20 @@ class GroupChatRepository @Inject constructor(
     suspend fun deleteGroup(id: String) = ensureLoadedAndLock {
         val current = _snapshot.value
         if (current.groups.none { it.id == id }) return@ensureLoadedAndLock
+        deletedGroupIds += id
         val next = current.copy(
             groups = current.groups.filterNot { it.id == id },
             messages = current.messages - id
         )
         _snapshot.value = next
-        persistLocked(next)
+        // state 没落盘成功就回滚内存快照且不删消息文件：否则重启后群还在、
+        // 消息却没了（删群竞态下的数据不一致）。
+        if (!persistLocked(next)) {
+            _snapshot.value = current
+            deletedGroupIds -= id
+            FileLogger.w(TAG, "删除群聊落盘失败，已回滚 group=$id")
+            return@ensureLoadedAndLock
+        }
         withContext(Dispatchers.IO) {
             runCatching { messageFile(id).delete() }
             messageFileLines.remove(id)
@@ -306,7 +326,11 @@ class GroupChatRepository @Inject constructor(
         if (lines > MAX_MESSAGES_PER_GROUP * MESSAGE_FILE_COMPACT_FACTOR) {
             persistMessagesLocked(message.groupId, messages[message.groupId].orEmpty())
         }
-        persistLocked(next)
+        // 不再每条消息整包重写 state.json：updatedAt 可由 JSONL 末条消息
+        // 时间在加载时还原。只有此前有脏数据待重试时才补写。
+        if (stateDirty || dirtyMessageGroups.isNotEmpty()) {
+            persistLocked(next)
+        }
     }
 
     /** 更新一条已存在消息的内容（用于进群自我介绍的模型生成结果回填）。不存在则忽略。 */
@@ -324,8 +348,15 @@ class GroupChatRepository @Inject constructor(
         val groupId = foundGroup ?: return@ensureLoadedAndLock
         val next = current.copy(messages = messages)
         _snapshot.value = next
-        // 只重写该群的 JSONL，不再整包重写全部消息。
-        persistMessagesLocked(groupId, messages[groupId].orEmpty())
+        // 追加一条同 id 的取代行（读取时按 id 后写胜出），不再整群重写
+        // JSONL；压缩重写时会清掉旧行。追加失败则整群补写兜底。
+        val updated = messages[groupId].orEmpty().firstOrNull { it.id == messageId }
+        if (updated != null) {
+            appendMessageLineLocked(updated)
+            if (groupId in dirtyMessageGroups) {
+                persistMessagesLocked(groupId, messages[groupId].orEmpty())
+            }
+        }
     }
 
     private suspend fun <T> ensureLoadedAndLock(block: suspend () -> T): T {
@@ -372,23 +403,26 @@ class GroupChatRepository @Inject constructor(
         val normalizedGroups = parsed.groups.map { group ->
             if (group.avatar == "👥") group.copy(avatar = "") else group
         }
-        // 消息以 JSONL 为准；旧版内嵌 messages 仅在无 JSONL 时作为迁移来源。
+        // 内嵌消息与 JSONL 按 id 合并（JSONL 后写胜出）：此前 JSONL 文件
+        // 只要存在（哪怕空文件/只写了一半）就遮蔽全部内嵌消息，随后迁移
+        // 清掉内嵌副本，历史被整段清掉。合并后才允许清内嵌。
         val mergedMessages = mutableMapOf<String, List<GroupChatMessage>>()
         parsed.groups.forEach { group ->
-            val fromFile = readMessageFile(group.id)
-            when {
-                fromFile != null -> mergedMessages[group.id] = fromFile
-                parsed.messages[group.id]?.isNotEmpty() == true -> {
-                    mergedMessages[group.id] = parsed.messages.getValue(group.id)
-                    legacyMessagesPending = true
-                }
-            }
+            val embedded = parsed.messages[group.id].orEmpty()
+            val fromFile = readMessageFile(group.id).orEmpty()
+            if (embedded.isNotEmpty()) legacyMessagesPending = true
+            val merged = mergeGroupMessages(embedded, fromFile)
+            if (merged.isNotEmpty()) mergedMessages[group.id] = merged
         }
-        if (parsed.messages.values.any { it.isNotEmpty() } &&
-            parsed.groups.any { messageFile(it.id).isFile }
-        ) {
-            // state 里还留着内嵌消息副本：下次 persist 会清掉，标记迁移完成落盘。
-            legacyMessagesPending = true
+        // 内嵌消息所属群已不在 groups 里（孤儿）：同样保留待迁移，
+        // 不随 state 重写被静默清掉。
+        parsed.messages.forEach { (groupId, list) ->
+            if (list.isNotEmpty() && mergedMessages[groupId] == null &&
+                parsed.groups.none { it.id == groupId }
+            ) {
+                mergedMessages[groupId] = list
+                legacyMessagesPending = true
+            }
         }
         // 旧版本本地用户消息发送者叫「你」，统一成新文案「我」；旧默认智能体消息头像同步迁移。
         val userLabel = context.getString(R.string.group_chat_you)
@@ -418,7 +452,10 @@ class GroupChatRepository @Inject constructor(
         }
         parsed.copy(
             agents = if (normalizedAgents.isEmpty()) builtins else normalizedAgents,
-            groups = normalizedGroups,
+            groups = normalizedGroups.map { group ->
+                val lastMessageAt = mergedMessages[group.id]?.maxOfOrNull { it.timestamp } ?: 0L
+                if (lastMessageAt > group.updatedAt) group.copy(updatedAt = lastMessageAt) else group
+            },
             messages = messages.mapValues { (_, list) ->
                 list.takeLast(MAX_MESSAGES_PER_GROUP).map { m ->
                     if (m.content.length <= MAX_MESSAGE_CHARS) m
@@ -453,12 +490,13 @@ class GroupChatRepository @Inject constructor(
         val f2 = target
         val lines = runCatching { f2.readLines() }.getOrNull() ?: return null
         messageFileLines[groupId] = lines.count { it.isNotBlank() }
-        return lines.mapNotNull { line ->
+        val parsedLines = lines.mapNotNull { line ->
             if (line.isBlank()) null
             else runCatching {
                 json.decodeFromString(GroupChatMessage.serializer(), line)
             }.getOrNull()
-        }.takeLast(MAX_MESSAGES_PER_GROUP)
+        }
+        return dedupeMessagesById(parsedLines).takeLast(MAX_MESSAGES_PER_GROUP)
     }
 
     /** 原子写文本：临时文件 fsync 后 rename，失败保留原文件不半写覆盖。 */
@@ -507,7 +545,7 @@ class GroupChatRepository @Inject constructor(
     }
 
     /** 重写单群 JSONL（迁移/压缩/改单条消息时）。 */
-    private suspend fun persistMessagesLocked(groupId: String, messages: List<GroupChatMessage>) {
+    private suspend fun persistMessagesLocked(groupId: String, messages: List<GroupChatMessage>): Boolean =
         withContext(Dispatchers.IO) {
             runCatching {
                 val text = messages.joinToString("\n") {
@@ -519,15 +557,17 @@ class GroupChatRepository @Inject constructor(
             }.onFailure {
                 dirtyMessageGroups += groupId
                 FileLogger.e(TAG, "写入群聊消息文件失败 group=$groupId", it)
-            }
+            }.isSuccess
         }
-    }
 
     /**
      * 落盘结构数据（不含消息，消息走 JSONL）。失败记脏，下一次写入先重试
      * 脏群消息文件再写 state，避免内存/磁盘静默分叉后被下一次整包覆盖。
      */
-    private suspend fun persistLocked(snapshot: GroupChatSnapshot) {
+    private suspend fun persistLocked(
+        snapshot: GroupChatSnapshot,
+        preserveEmbeddedMessages: Boolean = false
+    ): Boolean {
         if (stateDirty) FileLogger.i(TAG, "重试此前失败的群聊状态落盘")
         // 先补写此前失败的群消息文件（用当前内存快照为准）。
         if (dirtyMessageGroups.isNotEmpty()) {
@@ -535,7 +575,7 @@ class GroupChatRepository @Inject constructor(
                 persistMessagesLocked(groupId, snapshot.messages[groupId].orEmpty())
             }
         }
-        withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             runCatching {
                 if (loadCorrupted && file.isFile) {
                     val backup = File(file.parentFile, "$FILE_NAME.bak-${System.currentTimeMillis()}")
@@ -543,16 +583,44 @@ class GroupChatRepository @Inject constructor(
                     loadCorrupted = false
                     FileLogger.w(TAG, "群聊数据曾解析失败，原文件已备份到 ${backup.name} 后再写入")
                 }
+                // 消息文件仍有脏群（没写进 JSONL）时，state 必须保留这些群
+                // 的内嵌消息副本，否则重启后这部分历史永久丢失。
+                val embeddedToKeep = when {
+                    preserveEmbeddedMessages -> snapshot.messages
+                    dirtyMessageGroups.isNotEmpty() ->
+                        snapshot.messages.filterKeys { it in dirtyMessageGroups }
+                    else -> emptyMap()
+                }
                 val text = json.encodeToString(
                     GroupChatSnapshot.serializer(),
-                    snapshot.copy(messages = emptyMap())
+                    snapshot.copy(messages = embeddedToKeep)
                 )
                 writeAtomically(file, text)
                 stateDirty = false
             }.onFailure {
                 stateDirty = true
                 FileLogger.e(TAG, "写入群聊数据失败（已记脏，下次写入重试）", it)
-            }
+            }.isSuccess
         }
     }
+}
+
+/** 内嵌消息与 JSONL 合并：按 id 去重，[fromFile] 同 id 胜出，按时间稳定排序。 */
+internal fun mergeGroupMessages(
+    embedded: List<GroupChatMessage>,
+    fromFile: List<GroupChatMessage>
+): List<GroupChatMessage> {
+    if (embedded.isEmpty()) return dedupeMessagesById(fromFile)
+    if (fromFile.isEmpty()) return dedupeMessagesById(embedded)
+    val byId = LinkedHashMap<String, GroupChatMessage>()
+    embedded.forEach { byId[it.id] = it }
+    fromFile.forEach { byId[it.id] = it }
+    return byId.values.sortedBy { it.timestamp }
+}
+
+/** 同 id 多行时后写胜出、保留首次出现位置（追加取代行语义）。 */
+internal fun dedupeMessagesById(messages: List<GroupChatMessage>): List<GroupChatMessage> {
+    val byId = LinkedHashMap<String, GroupChatMessage>()
+    messages.forEach { byId[it.id] = it }
+    return byId.values.toList()
 }

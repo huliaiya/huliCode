@@ -528,4 +528,21 @@ class ResponsesStreamAccumulatorTest {
         assertEquals(1, response.images.size)
         assertEquals("QUJDRA==", response.images.single().base64Data)
     }
+
+    @Test
+    fun longToolArguments_deltaAndDoneNotDoubleCounted() {
+        val acc = ResponsesStreamAccumulator()
+        // 2.5M 字符入参：delta 计一遍、args.done 完整值再计一遍会超 4M 预算误杀。
+        val chunk = "a".repeat(2_500_000)
+        acc.accept(itemEvent(ResponsesEvent.OUTPUT_ITEM_ADDED, 0, functionCallItem("call_1", "bigTool")))
+        acc.accept(argsDelta(0, chunk))
+        acc.accept(JsonObject().apply {
+            addProperty("type", ResponsesEvent.FUNCTION_CALL_ARGS_DONE)
+            addProperty("output_index", 0)
+            addProperty("arguments", chunk)
+        })
+        // output_item.done 再带完整入参也不双计。
+        acc.accept(itemEvent(ResponsesEvent.OUTPUT_ITEM_DONE, 0, functionCallItem("call_1", "bigTool", chunk)))
+        assertEquals(1, acc.toResponse().toolCalls.size)
+    }
 }

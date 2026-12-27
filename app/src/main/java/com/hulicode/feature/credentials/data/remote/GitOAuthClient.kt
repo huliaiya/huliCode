@@ -4,7 +4,11 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.hulicode.core.net.AppProxy
 import com.hulicode.feature.credentials.domain.model.GitOAuth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -175,29 +179,60 @@ class GitOAuthClient @Inject constructor() {
     suspend fun awaitGiteeCallback(expectedState: String, timeoutMs: Long = 5 * 60 * 1000L): String =
         withContext(Dispatchers.IO) {
             val deadline = System.currentTimeMillis() + timeoutMs
-            ServerSocket().use { server ->
-                server.reuseAddress = true
-                server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), GitOAuth.GITEE_CALLBACK_PORT), 8)
-                var attempts = 0
-                // 循环接受连接：无关请求（favicon、端口扫描、伪造 state）只回 400 并继续等，
-                // 单个杂散连接不能打死授权流程（回环 DoS）；总尝试次数与总时长双上限。
-                while (true) {
-                    val remaining = deadline - System.currentTimeMillis()
-                    if (remaining <= 0 || attempts >= MAX_CALLBACK_ATTEMPTS) {
-                        throw IllegalStateException("callback_timeout")
+            val server = ServerSocket()
+            // 取消时关掉监听与当前连接：阻塞 accept/read 不响应协程取消，
+            // 不关 socket 会让固定端口被占满整个超时（5 分钟），重启授权必失败。
+            val currentSocket = java.util.concurrent.atomic.AtomicReference<java.net.Socket?>()
+            val cancelHandler = currentCoroutineContext()[Job]?.invokeOnCancellation {
+                runCatching { currentSocket.get()?.close() }
+                runCatching { server.close() }
+            }
+            try {
+                server.use {
+                    server.reuseAddress = true
+                    server.bind(
+                        InetSocketAddress(
+                            InetAddress.getByName("127.0.0.1"),
+                            GitOAuth.GITEE_CALLBACK_PORT
+                        ),
+                        8
+                    )
+                    var attempts = 0
+                    // 循环接受连接：无关请求（favicon、端口扫描、伪造 state）只回 400 并继续等，
+                    // 单个杂散连接不能打死授权流程（回环 DoS）；总尝试次数与总时长双上限。
+                    while (true) {
+                        if (!isActive) throw CancellationException("gitee callback cancelled")
+                        val remaining = deadline - System.currentTimeMillis()
+                        if (remaining <= 0 || attempts >= MAX_CALLBACK_ATTEMPTS) {
+                            throw IllegalStateException("callback_timeout")
+                        }
+                        server.soTimeout = remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                        val socket = try {
+                            server.accept()
+                        } catch (e: java.net.SocketTimeoutException) {
+                            throw IllegalStateException("callback_timeout")
+                        } catch (e: java.net.SocketException) {
+                            if (!isActive) throw CancellationException("gitee callback cancelled")
+                            throw e
+                        }
+                        attempts++
+                        currentSocket.set(socket)
+                        val code = try {
+                            socket.use { handleCallbackConnection(it, expectedState) }
+                        } catch (e: Exception) {
+                            if (!isActive) throw CancellationException("gitee callback cancelled")
+                            throw e
+                        } finally {
+                            currentSocket.set(null)
+                        }
+                        if (code != null) return@withContext code
                     }
-                    server.soTimeout = remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                    val socket = try {
-                        server.accept()
-                    } catch (e: java.net.SocketTimeoutException) {
-                        throw IllegalStateException("callback_timeout")
-                    }
-                    attempts++
-                    val code = socket.use { handleCallbackConnection(it, expectedState) }
-                    if (code != null) return@withContext code
+                    @Suppress("UNREACHABLE_CODE")
+                    throw IllegalStateException("callback_timeout")
                 }
-                @Suppress("UNREACHABLE_CODE")
-                throw IllegalStateException("callback_timeout")
+            } finally {
+                cancelHandler?.dispose()
+                runCatching { server.close() }
             }
         }
 

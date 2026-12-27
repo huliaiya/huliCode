@@ -70,4 +70,19 @@ class StreamBudgetTest {
         // 已恰好用满 1000，再加任意字符必超限（计数未因并发丢失）。
         assertThrows(StreamApiException::class.java) { budget.add("x") }
     }
+
+    @Test
+    fun growthCountsOnlyExcessOverAlreadyCounted() {
+        val budget = StreamBudget(maxChars = 10, maxSignatureChars = 10, maxImageChars = 10, maxImages = 1)
+        budget.add("12345678")
+        // 完整值覆盖已计 8 字符：只补 2，不把同一内容计第二遍。
+        budget.addGrowth(previousLength = 8, currentLength = 10)
+        assertThrows(StreamApiException::class.java) { budget.addGrowth(10, 11) }
+        budget.addSignature("12345678")
+        budget.addSignatureGrowth(previousLength = 8, currentLength = 10)
+        budget.addImage(8)
+        // 同一张图重复到达只计字符增量、不重复计张数（maxImages=1 也不误杀）。
+        budget.addImageGrowth(previousChars = 8, currentChars = 10)
+        assertThrows(StreamApiException::class.java) { budget.addImageGrowth(10, 11) }
+    }
 }

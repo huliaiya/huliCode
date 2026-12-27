@@ -224,6 +224,7 @@ class AnthropicAdapter @Inject constructor(
                 }
                 "tool_use" -> {
                     val arguments = block.input?.let { mapToJson(it) } ?: JsonObject(emptyMap())
+                    budget.add(arguments.toString())
                     toolCalls.add(
                         ToolCall(
                             id = block.id ?: "",
@@ -393,12 +394,14 @@ class AnthropicAdapter @Inject constructor(
                                                 onContent()
                                             }
                                             acc.signature = block.get("signature")?.takeIf { !it.isJsonNull }?.asString
-                                            budget.addSignature(acc.signature)
+                                            budget.addSignatureGrowth(0, acc.signature?.length ?: 0)
+                                            acc.countedSignatureLength = acc.signature?.length ?: 0
                                         }
                                         // redacted_thinking 的 data 在 start 事件一次性给全，没有对应 delta。
                                         "redacted_thinking" -> thinkingBlocks[index] = ThinkingBlockAcc(type = "redacted_thinking").also { acc ->
                                             acc.data = block.get("data")?.takeIf { !it.isJsonNull }?.asString
-                                            budget.addSignature(acc.data)
+                                            budget.addSignatureGrowth(0, acc.data?.length ?: 0)
+                                            acc.countedSignatureLength = acc.data?.length ?: 0
                                             if (!acc.data.isNullOrEmpty()) {
                                                 firstContent.receivedContent()
                                                 onContent()
@@ -436,11 +439,19 @@ class AnthropicAdapter @Inject constructor(
                                         "signature_delta" -> {
                                             val sig = delta.get("signature")?.asString ?: ""
                                             if (sig.isNotEmpty()) {
-                                                budget.addSignature(sig)
                                                 signature = sig
-                                                obj.get("index")?.asInt?.let { idx ->
+                                                firstContent.receivedContent()
+                                                onContent()
+                                                val acc = obj.get("index")?.asInt?.let { idx ->
                                                     thinkingBlocks.getOrPut(idx) { ThinkingBlockAcc(type = "thinking") }
-                                                        .signature = sig
+                                                }
+                                                if (acc != null) {
+                                                    budget.addSignatureGrowth(acc.countedSignatureLength, sig.length)
+                                                    acc.countedSignatureLength =
+                                                        maxOf(acc.countedSignatureLength, sig.length)
+                                                    acc.signature = sig
+                                                } else {
+                                                    budget.addSignature(sig)
                                                 }
                                             }
                                         }
@@ -448,6 +459,12 @@ class AnthropicAdapter @Inject constructor(
                                             val index = obj.get("index")?.asInt
                                             val partial = delta.get("partial_json")?.asString ?: ""
                                             budget.add(partial)
+                                            if (partial.isNotEmpty()) {
+                                                // 已收到工具参数即已产生计费内容：
+                                                // 断流后不得自动重发（重复计费）。
+                                                firstContent.receivedContent()
+                                                onContent()
+                                            }
                                             if (index != null) toolBlocks[index]?.args?.append(partial)
                                         }
                                     }
@@ -529,6 +546,8 @@ class AnthropicAdapter @Inject constructor(
         val thinking = StringBuilder()
         var signature: String? = null
         var data: String? = null
+        /** 已计入预算的签名长度：start 与 signature_delta 重复给完整签名时只计增量。 */
+        var countedSignatureLength = 0
 
         fun toBlock(): AnthropicContentBlock = AnthropicContentBlock(
             type = type,

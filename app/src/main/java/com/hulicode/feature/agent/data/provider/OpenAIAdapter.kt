@@ -234,6 +234,14 @@ class OpenAIAdapter @Inject constructor(
         val reasoning = message?.reasoning_content?.takeIf { it.isNotEmpty() }
             ?: message?.reasoning?.takeIf { it.isNotEmpty() }
         val usage = response.usage
+        // 非流式整包已在内存，但正文/思考/工具入参/图片仍须封顶，防落库与回传无界
+        // （此前 OpenAI 非流式完全不走预算，是三家里的旁路）。
+        StreamBudget().also { b ->
+            b.add(content)
+            reasoning?.let { b.add(it) }
+            toolCalls.forEach { b.add(it.arguments.toString()) }
+            images.forEach { b.addImage(it.base64Data.length) }
+        }
 
         return AIResponse(content = content, toolCalls = toolCalls, stopReason = finishReason, reasoning = reasoning, inputTokens = usage?.prompt_tokens ?: 0, outputTokens = usage?.completion_tokens ?: 0, cachedInputTokens = usage?.prompt_tokens_details?.cached_tokens ?: 0, cacheCreationTokens = usage?.prompt_tokens_details?.cache_write_tokens ?: 0, images = images)
     }
@@ -529,12 +537,17 @@ class OpenAIAdapter @Inject constructor(
                                         // 对象/数组形态是完整入参快照而非片段：替换而非拼接，
                                         // 重复发同一快照时也不重复计数/拼成非法 JSON。
                                         if (acc.args.toString() != argsText) {
-                                            budget.add(argsText)
+                                            // 累计快照逐次变长：只计新增部分，
+                                            // 否则 N 次快照把同一参数计 N 遍误杀。
+                                            budget.addGrowth(acc.countedArgsLength, argsText.length)
+                                            acc.countedArgsLength =
+                                                maxOf(acc.countedArgsLength, argsText.length)
                                             acc.args.setLength(0)
                                             acc.args.append(argsText)
                                         }
                                     } else {
                                         budget.add(argsText)
+                                        acc.countedArgsLength += argsText.length
                                         acc.args.append(argsText)
                                     }
                                 }
@@ -600,6 +613,8 @@ class OpenAIAdapter @Inject constructor(
         var id = ""
         var name = ""
         val args = StringBuilder()
+        /** 已计入预算的参数长度：完整快照重复到达时只计增量。 */
+        var countedArgsLength = 0
     }
 
 }

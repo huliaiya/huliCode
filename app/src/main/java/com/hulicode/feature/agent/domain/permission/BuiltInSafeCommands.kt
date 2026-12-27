@@ -108,22 +108,55 @@ object BuiltInSafeCommands {
         return SAFE_PREFIXES.any { ShellCommandParser.matches(it, segmentTokens) }
     }
 
-    private fun isOutsideOrSensitiveArg(token: String): Boolean {
+    /** 段内任一参数指向工作区外/敏感路径（记忆规则放行前复用同一判定）。 */
+    fun hasOutsideOrSensitiveArg(segmentTokens: List<String>): Boolean =
+        segmentTokens.drop(1).any { isOutsideOrSensitiveArg(it) }
+
+    fun isOutsideOrSensitiveArg(token: String): Boolean {
         val t = token.trim('"', '\'')
-        val lower = t.lowercase()
+        // --flag=/path、key=/path 形态取等号后的路径部分判定。
+        val pathPart = if (t.contains('=') && (t.substringAfter('=').startsWith("/") ||
+                t.substringAfter('=').startsWith("~") || t.substringAfter('=').contains('/'))
+        ) {
+            t.substringAfter('=')
+        } else {
+            t
+        }
+        val lower = pathPart.lowercase()
         if (SENSITIVE_PATH_FRAGMENTS.any { lower.contains(it) }) {
             // .env.example 等模板文件放行，避免误伤常见只读查看。
             if (!lower.endsWith(".env.example") && !lower.endsWith(".env.sample")) return true
         }
+        // 先词法归一化再判工作区前缀：~/workspace/../../etc/passwd 此前凭前缀直接放行。
+        val normalized = normalizeLexical(pathPart)
         return when {
-            t == "/dev/null" || t == "/dev/stdout" || t == "/dev/stderr" -> false
-            t.startsWith("~/workspace/") || t == "~/workspace" -> false
-            t.startsWith("/root/workspace/") || t == "/root/workspace" -> false
-            t.startsWith("/") -> true
-            t.startsWith("~/") || t == "~" || t.startsWith("~+") || t.startsWith("~-") -> true
-            t.startsWith("\$HOME") || t.startsWith("\${HOME}") -> true
-            t == ".." || t.startsWith("../") || t.contains("/../") -> true
+            pathPart == "/dev/null" || pathPart == "/dev/stdout" || pathPart == "/dev/stderr" -> false
+            normalized == "~/workspace" || normalized.startsWith("~/workspace/") -> false
+            normalized == "/root/workspace" || normalized.startsWith("/root/workspace/") -> false
+            pathPart.startsWith("/") -> true
+            pathPart.startsWith("~/") || pathPart == "~" || pathPart.startsWith("~+") || pathPart.startsWith("~-") -> true
+            pathPart.startsWith("\$HOME") || pathPart.startsWith("\${HOME}") -> true
+            normalized == ".." || normalized.startsWith("../") -> true
             else -> false
         }
+    }
+
+    /** 词法折叠 `.`/`..`（不访问文件系统）；相对路径越出起点保留前导 `..`。 */
+    private fun normalizeLexical(raw: String): String {
+        val absolute = raw.startsWith("/")
+        val parts = ArrayDeque<String>()
+        for (part in raw.replace('\\', '/').split('/')) {
+            when (part) {
+                "", "." -> Unit
+                ".." -> if (parts.isNotEmpty() && parts.last() != ".." && parts.last() != "~") {
+                    parts.removeLast()
+                } else if (!absolute) {
+                    parts.addLast("..")
+                }
+                else -> parts.addLast(part)
+            }
+        }
+        val joined = parts.joinToString("/")
+        return if (absolute) "/$joined" else joined
     }
 }

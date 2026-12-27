@@ -26,10 +26,17 @@ class FileCredentialRepositoryTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val file: File get() = File(File(context.filesDir, "credentials-private"), "git-credentials")
+    private val metaFile: File
+        get() = File(File(context.filesDir, "credentials-private"), "git-credentials-meta.json")
 
     private fun writePlain(text: String) {
         file.parentFile?.mkdirs()
         file.writeText(text)
+    }
+
+    private fun writeMeta(text: String) {
+        metaFile.parentFile?.mkdirs()
+        metaFile.writeText(text)
     }
 
     @Test
@@ -92,6 +99,54 @@ class FileCredentialRepositoryTest {
             }
             assertTrue("host=$host 应被拒绝", result.isFailure)
         }
+    }
+
+    @Test
+    fun `元数据密钥解密失败时写操作保留原始密文`() = runTest {
+        // P1-6 回归：私钥/refresh 解不出时，保存其他凭据、标记验证、设默认
+        // 都不得把原始密文覆盖成空串。
+        writeMeta(
+            """
+            {"credentials":[{
+              "id":"ssh.example.com#alice","host":"ssh.example.com","username":"alice",
+              "platformId":"generic","email":"","authType":"SSH",
+              "tokenEnc":"bogus-token-ciphertext",
+              "sshPrivateKeyEnc":"bogus-private-key-ciphertext",
+              "sshPublicKey":"ssh-ed25519 AAAA",
+              "oauthRefreshTokenEnc":"bogus-refresh-ciphertext",
+              "oauthClientId":"client-1"
+            }]}
+            """.trimIndent()
+        )
+        val repo = FileCredentialRepository(context)
+        val loaded = repo.getAll().first().single()
+        assertTrue(loaded.secretUnreadable)
+        assertEquals("", loaded.sshPrivateKey)
+
+        repo.save(GitCredential("other.example.com", "other.example.com", "bob", "tok"))
+        repo.markVerified(loaded.id, ok = true, message = null)
+        repo.setDefault(loaded.id)
+
+        val metaText = metaFile.readText()
+        assertTrue(metaText.contains("bogus-token-ciphertext"))
+        assertTrue(metaText.contains("bogus-private-key-ciphertext"))
+        assertTrue(metaText.contains("bogus-refresh-ciphertext"))
+        assertTrue(metaText.contains("other.example.com"))
+    }
+
+    @Test
+    fun `元数据整文件不可读时拒绝一切写回`() = runTest {
+        val garbage = "not json at all {{{"
+        writeMeta(garbage)
+        val repo = FileCredentialRepository(context)
+
+        repo.save(GitCredential("x.example.com", "x.example.com", "u", "t"))
+        repo.delete("whatever")
+        repo.markVerified("whatever", ok = true, message = null)
+        repo.setDefault("whatever")
+
+        assertEquals(garbage, metaFile.readText())
+        assertTrue(!file.exists() || file.readText().isBlank())
     }
 
     @Test

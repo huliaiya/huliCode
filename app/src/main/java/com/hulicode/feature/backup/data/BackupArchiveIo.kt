@@ -4,6 +4,7 @@ import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.backup.domain.BackupCorruptedException
 import com.hulicode.feature.backup.domain.BackupCrypto
 import com.hulicode.feature.backup.domain.BackupSecurity
+import com.hulicode.feature.backup.domain.JsonlRowBudget
 import com.hulicode.feature.backup.domain.BackupTarScan
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -146,6 +147,7 @@ internal fun scanTarEntries(
     var hasLegacy = false
     var unknown = 0
     val lineCounts = mutableMapOf<String, Int>()
+    val jsonlBudget = JsonlRowBudget()
     var metadataSeen = false
     var entry = tar.nextEntry
     while (entry != null) {
@@ -170,15 +172,15 @@ internal fun scanTarEntries(
             }
             entry.name == FILE_SESSIONS -> {
                 hasSessions = true
-                if (countJsonlLines) lineCounts[FILE_SESSIONS] = countJsonlLinesCapped(tar)
+                if (countJsonlLines) lineCounts[FILE_SESSIONS] = countJsonlLinesCapped(tar, jsonlBudget)
             }
             entry.name == FILE_MESSAGES -> {
                 hasMessages = true
-                if (countJsonlLines) lineCounts[FILE_MESSAGES] = countJsonlLinesCapped(tar)
+                if (countJsonlLines) lineCounts[FILE_MESSAGES] = countJsonlLinesCapped(tar, jsonlBudget)
             }
             entry.name == FILE_TODOS -> {
                 hasTodos = true
-                if (countJsonlLines) lineCounts[FILE_TODOS] = countJsonlLinesCapped(tar)
+                if (countJsonlLines) lineCounts[FILE_TODOS] = countJsonlLinesCapped(tar, jsonlBudget)
             }
             entry.name.startsWith(WORKSPACE_PREFIX) -> {
                 val segments = entry.name.split("/", limit = 3)
@@ -208,8 +210,11 @@ internal fun scanTarEntries(
     ) to lineCounts
 }
 
-/** 统计 jsonl 行数并校验单行长度上限。 */
-internal fun countJsonlLinesCapped(tar: TarArchiveInputStream): Int {
+/** 统计 jsonl 行数并校验单行长度上限；[budget] 在三表间共享总量上限。 */
+internal fun countJsonlLinesCapped(
+    tar: TarArchiveInputStream,
+    budget: JsonlRowBudget = JsonlRowBudget()
+): Int {
     val buffer = ByteArray(64 * 1024)
     var count = 0
     var lineBytes = 0
@@ -219,7 +224,7 @@ internal fun countJsonlLinesCapped(tar: TarArchiveInputStream): Int {
         for (i in 0 until n) {
             if (buffer[i] == '\n'.code.toByte()) {
                 count++
-                if (count > BackupSecurity.MAX_JSONL_ROWS) throw BackupCorruptedException()
+                budget.addRow()
                 lineBytes = 0
             } else {
                 lineBytes++

@@ -392,6 +392,7 @@
     <string name="tool_phone_permission_title">确认控制手机</string>
     <string name="tool_phone_permission_details">AI 将通过无障碍服务控制手机。\n动作：%1$s\n参数：%2$s</string>
     <string name="tool_phone_control_confirmation_reason">通过无障碍服务控制手机需要逐次授权，无法保存为始终允许。</string>
+    <string name="tool_browser_write_remember_disabled_reason">浏览器执行脚本、填表与对话框处理需要逐次授权，无法保存为始终允许。</string>
     <string name="tool_phone_control_not_ready">无障碍服务未连接，请在「设置 → 软件权限 → 无障碍服务」中开启 HuliCode 手机控制</string>
     <string name="settings_backup">备份与还原</string>
     <string name="settings_sponsor">赞助</string>
@@ -3244,6 +3245,7 @@
     <string name="tool_construct_redirect_absolute">输出重定向到绝对路径 %1$s</string>
     <string name="tool_construct_redirect_dynamic">输出重定向到动态路径 %1$s</string>
     <string name="tool_construct_redirect_outside_workspace">输出重定向可能越出工作区 %1$s</string>
+    <string name="tool_construct_redirect_input">重定向涉及敏感或工作区外文件 %1$s</string>
     <string name="tool_construct_unknown">未知构造</string>
     <string name="tool_reason_destructive_command">安全防护：检测到高风险破坏性命令（%1$s）</string>
     <string name="tool_permission_file_protected">安全防护：禁止通过工具或命令修改 .hulicode/permissions.json（请在设置中管理授权规则）</string>

@@ -21,7 +21,9 @@ import javax.inject.Inject
 /**
  * 获取 OAuth 客户端身份，按规范优先级：预注册 → 动态客户端注册（DCR）。
  *
- * 已获得的结果按 issuer 缓存进 [McpTokenStore]，避免重复注册。都拿不到时返回 null，
+ * 已获得的结果按 (issuer, client_id) 缓存进 [McpTokenStore]，避免重复注册；
+ * 只有动态注册的客户端可被同 issuer 的其他 server 复用，预注册 client_id
+ * 不跨配置串用。都拿不到时返回 null，
  * 交由 UI 让用户手工填写 client_id。
  */
 class McpClientRegistrar @Inject constructor(
@@ -40,13 +42,10 @@ class McpClientRegistrar @Inject constructor(
         redirectUri: String,
         preRegisteredClientId: String?
     ): OAuthClientRegistration? {
-        val cached = tokenStore.getClient(issuer)
         val trimmedClientId = preRegisteredClientId?.trim()
 
         if (!trimmedClientId.isNullOrBlank()) {
-            if (cached != null && cached.clientId == trimmedClientId) {
-                return cached
-            }
+            tokenStore.getClient(issuer, trimmedClientId)?.let { return it }
             val reg = OAuthClientRegistration(
                 issuer = issuer,
                 clientId = trimmedClientId,
@@ -57,7 +56,7 @@ class McpClientRegistrar @Inject constructor(
             return reg
         }
 
-        if (cached != null && cached.redirectUri == redirectUri) return cached
+        tokenStore.getDynamicClient(issuer, redirectUri)?.let { return it }
 
         val endpoint = metadata.registrationEndpoint
         if (!endpoint.isNullOrBlank()) {
@@ -107,7 +106,7 @@ class McpClientRegistrar @Inject constructor(
                 ?: throw McpOAuthException("动态客户端注册响应缺少 client_id")
             val clientSecret = obj["client_secret"]?.jsonPrimitive?.contentOrNull
             FileLogger.i(TAG, "issuer=$issuer 动态注册成功 client_id=$clientId")
-            OAuthClientRegistration(issuer = issuer, clientId = clientId, clientSecret = clientSecret, redirectUri = redirectUri)
+            OAuthClientRegistration(issuer = issuer, clientId = clientId, clientSecret = clientSecret, redirectUri = redirectUri, dynamic = true)
         }
     }
 }

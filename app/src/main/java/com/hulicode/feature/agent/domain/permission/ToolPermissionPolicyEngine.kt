@@ -9,7 +9,9 @@ import com.hulicode.feature.agent.domain.preferences.ToolSafetyPreferences
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ToolCapability
 import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -79,7 +81,17 @@ class ToolPermissionPolicyEngine @Inject constructor(
             "sudo", "su", "doas", "curl", "wget", "nc", "ncat", "socat", "ssh", "scp", "rsync",
             "chmod", "chown", "chgrp", "kill", "killall", "pkill", "dd", "shred", "truncate",
             "mount", "umount", "iptables", "nft", "crontab", "systemctl", "service", "reboot",
-            "shutdown", "poweroff", "halt", "mkfs", "wipefs", "fdisk", "parted", "eval", "exec"
+            "shutdown", "poweroff", "halt", "mkfs", "wipefs", "fdisk", "parted", "eval", "exec",
+            // 可借参数执行命令/任意写盘：sed -i 与 e 命令、awk system()、tar --to-command、
+            // make/ninja/cmake 执行构建脚本、openssl/gpg 写文件、zip/unzip 覆盖解压。
+            "sed", "awk", "gawk", "mawk", "tar", "make", "ninja", "cmake", "openssl",
+            "gpg", "zip", "unzip", "7z", "ln", "install", "tee"
+        )
+
+        /** 记忆规则命中时仍须弹窗的可执行/写盘选项（git --output、rg --pre 等）。 */
+        val REMEMBERED_DANGEROUS_FLAGS = setOf(
+            "--output", "--ext-diff", "--open-files-in-pager", "--pre", "--pre-glob",
+            "--hostname-bin", "--pager", "--to-command", "--checkpoint-action"
         )
 
         /** 子命令分发器中永不记忆的危险子命令（推送/发布/删除类）。 */
@@ -100,9 +112,10 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val SENSITIVE_READ_TOOLS = setOf(
             "readFile", "list", "search", "glob", "sendFile", "viewImage"
         )
-        val SENSITIVE_PATH_FRAGMENTS = listOf(
-            ".ssh", ".gnupg", ".aws", ".hulicode", ".env", "id_rsa", "id_ed25519",
-            "credentials", "permissions.json", ".pem", ".key", "keystore", ".netrc"
+        /** search 读隐藏/被忽略文件（.env 等）的 rg 开关。 */
+        val SEARCH_HIDDEN_FLAGS = setOf(
+            "--hidden", "--no-ignore", "--no-ignore-vcs", "--no-ignore-parent",
+            "--no-ignore-global", "--no-ignore-dot", "--unrestricted"
         )
 
         const val TASK_TOOL = "task"
@@ -115,6 +128,16 @@ class ToolPermissionPolicyEngine @Inject constructor(
          */
         const val BROWSER_TOOL = "browser"
         private val BROWSER_READ_ONLY_ACTIONS = setOf("getText", "getHtml", "getBackbone", "console", "wait", "listTabs")
+
+        /** 浏览器高危写动作：逐次确认、不可记忆（任意页面执行 JS / 填表 / 处理对话框）。 */
+        private val BROWSER_NEVER_REMEMBER_ACTIONS = setOf("evaluate", "fill", "dialog")
+
+        /**
+         * 多 action 工具：「始终允许」按 action 分别记忆（pattern=`action:<action>`），
+         * 整工具旧规则不再跨 action 放行——批准 task create 不得连带 stop，
+         * 批准 browser navigate 不得连带 evaluate。
+         */
+        private val ACTION_SCOPED_TOOLS = setOf(BROWSER_TOOL, TASK_TOOL, "remoteConnection", "planMode", TERMINAL_TOOL)
 
         /**
          * 提权参数：非 AUTO 模式下，命令因内置安全防护（灾难性 rm）被拒时，
@@ -294,6 +317,22 @@ class ToolPermissionPolicyEngine @Inject constructor(
             )
         }
 
+        if (toolName == BROWSER_TOOL) {
+            val action = (args["action"] as? JsonPrimitive)?.content?.trim()
+            // 只读动作直接放行；写动作（navigate/click/evaluate/fill 等）必须询问——
+            // 此前 BrowserTool 默认 AUTO_APPROVE，引擎整工具放行，写操作从不弹窗。
+            if (action in BROWSER_READ_ONLY_ACTIONS) {
+                return EvalResult(Verdict.ALLOW, emptyList())
+            }
+            if (action in BROWSER_NEVER_REMEMBER_ACTIONS) {
+                return EvalResult(
+                    Verdict.ASK,
+                    rememberablePatterns = emptyList(),
+                    rememberDisabledReason = appContext.getString(R.string.tool_browser_write_remember_disabled_reason)
+                )
+            }
+        }
+
         val rules = effective.rules.filter { it.toolName == toolName }
         val untrusted = effective.untrustedProjectAllow.filter { it.toolName == toolName }
         val autoApprove = tool?.permissionPolicy == ToolPermissionPolicy.AUTO_APPROVE
@@ -305,7 +344,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
             }
             evaluateShell(rules, args, forceAskReasonRes = forceAskReasonRes, untrustedAllow = untrusted)
         } else {
-            evaluateGeneric(toolName, rules, capabilities, untrusted, autoApprove)
+            evaluateGeneric(toolName, rules, capabilities, untrusted, autoApprove, args)
         }
     }
 
@@ -335,6 +374,10 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val deny = rules.filter { it.toolName == toolName && it.decision == PermissionDecision.DENY }
         if (deny.isEmpty()) return null
         if (deny.any { it.pattern == PermissionRule.WHOLE_TOOL }) {
+            return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_permission_rule_denied))
+        }
+        val actionPattern = actionPatternOf(toolName, args)
+        if (actionPattern != null && deny.any { it.pattern == actionPattern }) {
             return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_permission_rule_denied))
         }
         if (!isShellTool(toolName, args)) return null
@@ -490,6 +533,10 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 R.string.tool_construct_redirect_outside_workspace,
                 blocker.removePrefix(ShellCommandParser.BLOCK_REDIRECT_OUTSIDE_PREFIX)
             )
+            blocker.startsWith(ShellCommandParser.BLOCK_REDIRECT_INPUT_PREFIX) -> appContext.getString(
+                R.string.tool_construct_redirect_input,
+                blocker.removePrefix(ShellCommandParser.BLOCK_REDIRECT_INPUT_PREFIX)
+            )
             else -> blocker
         }
     }
@@ -532,25 +579,35 @@ class ToolPermissionPolicyEngine @Inject constructor(
     /** 只读探索/取文件工具是否指向工作区外或敏感路径。 */
     private fun isSensitiveRead(toolName: String, args: Map<String, JsonElement>): Boolean {
         if (toolName !in SENSITIVE_READ_TOOLS) return false
-        val rawValues = listOf("path", "args", "file_path", "filePath", "output_path")
-            .mapNotNull { (args[it] as? JsonPrimitive)?.content }
+        // 路径类参数递归收集：sendFile 的 paths 是数组，此前只读 JsonPrimitive 直接漏掉，
+        // `sendFile(paths=["~/.ssh/id_rsa"])` 可免确认外发。
+        val rawValues = listOf("path", "paths", "args", "file_path", "filePath", "output_path")
+            .flatMap { key -> collectStrings(args[key]) }
         if (rawValues.isEmpty()) return false
         val tokens = rawValues.flatMap { it.split(Regex("\\s+")) }
             .map { it.trim('"', '\'', ',', ';') }.filter { it.isNotEmpty() }
-        return tokens.any { token ->
-            val lower = token.lowercase()
-            val sensitiveFragment = SENSITIVE_PATH_FRAGMENTS.any { lower.contains(it) } &&
-                !lower.endsWith(".env.example") && !lower.endsWith(".env.sample")
-            sensitiveFragment || when {
-                token.startsWith("~/workspace/") || token == "~/workspace" -> false
-                token.startsWith("/root/workspace/") || token == "/root/workspace" -> false
-                token.startsWith("/") -> true
-                token.startsWith("~/") || token == "~" -> true
-                token.startsWith(HOME_TOKEN) || token.startsWith(HOME_BRACED) -> true
-                token == ".." || token.startsWith("../") || token.contains("/../") -> true
-                else -> false
+        // search 带 --hidden/--no-ignore/-u 会读 .env 等隐藏/忽略文件：
+        // 目标路径本身在工作区内也必须逐次确认。
+        if (toolName == "search" && tokens.any { token ->
+                token in SEARCH_HIDDEN_FLAGS ||
+                    (token.startsWith("-") && !token.startsWith("--") && token.length > 1 &&
+                        token.drop(1).all { it == 'u' })
             }
+        ) {
+            return true
         }
+        return tokens.any { token ->
+            BuiltInSafeCommands.isOutsideOrSensitiveArg(token) ||
+                // 符号链接：词法在工作区内、canonical 落到工作区外/敏感目录同样逐次确认。
+                (!token.startsWith("-") && rulesRepo.canonicalOutsideOrSensitive(token))
+        }
+    }
+
+    private fun collectStrings(element: JsonElement?): List<String> = when (element) {
+        is JsonPrimitive -> if (element.isString) listOf(element.content) else emptyList()
+        is JsonArray -> element.flatMap { collectStrings(it) }
+        is JsonObject -> element.values.flatMap { collectStrings(it) }
+        else -> emptyList()
     }
 
     private fun evaluateGeneric(
@@ -558,19 +615,30 @@ class ToolPermissionPolicyEngine @Inject constructor(
         rules: List<PermissionRule>,
         capabilities: Set<ToolCapability>,
         untrustedAllow: List<PermissionRule> = emptyList(),
-        autoApprove: Boolean = false
+        autoApprove: Boolean = false,
+        args: Map<String, JsonElement> = emptyMap()
     ): EvalResult {
         val whole = rules.filter { it.pattern == PermissionRule.WHOLE_TOOL }
         if (whole.any { it.decision == PermissionDecision.DENY }) return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_permission_rule_denied))
         val nonRememberable = toolName in SENSITIVE_TOOLS ||
             capabilities.any { it in NON_REMEMBERABLE_CAPABILITIES }
+        // 多 action 工具按 action 记忆：存量整工具 ALLOW 不再跨 action 放行，
+        // 只有本 action 的 action:<action> 规则命中才自动放行。
+        val actionPattern = actionPatternOf(toolName, args)
+        if (!nonRememberable && actionPattern != null &&
+            rules.any { it.pattern == actionPattern && it.decision == PermissionDecision.ALLOW }
+        ) {
+            return EvalResult(Verdict.ALLOW, emptyList())
+        }
         // 敏感/配置类工具的存量整工具 ALLOW 不再生效：一次「始终允许」不得长期放行持久化提权。
-        if (!nonRememberable && whole.any { it.decision == PermissionDecision.ALLOW }) {
+        if (!nonRememberable && actionPattern == null &&
+            whole.any { it.decision == PermissionDecision.ALLOW }
+        ) {
             return EvalResult(Verdict.ALLOW, emptyList())
         }
         // AUTO_APPROVE 工具由引擎直接 ALLOW（敏感读已在上方强制 ASK、DENY 已优先）：
         // 管线层不再凭 AUTO_APPROVE 绕过 ASK，引擎结论即最终结论。
-        if (autoApprove && !nonRememberable) {
+        if (autoApprove && !nonRememberable && toolName != BROWSER_TOOL) {
             return EvalResult(Verdict.ALLOW, emptyList())
         }
         if (nonRememberable) {
@@ -580,15 +648,24 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 rememberDisabledReason = appContext.getString(R.string.tool_config_mutation_remember_disabled_reason)
             )
         }
-        if (untrustedAllow.any { it.pattern == PermissionRule.WHOLE_TOOL }) {
+        val rememberable = listOf(actionPattern ?: PermissionRule.WHOLE_TOOL)
+        if (untrustedAllow.any { it.pattern == PermissionRule.WHOLE_TOOL || it.pattern == actionPattern }) {
             // 项目规则未获信任：弹窗确认，选「始终允许」即信任该项目规则集（见仓库层）。
             return EvalResult(
                 Verdict.ASK,
-                rememberablePatterns = listOf(PermissionRule.WHOLE_TOOL),
+                rememberablePatterns = rememberable,
                 askTitle = appContext.getString(R.string.tool_project_rules_untrusted)
             )
         }
-        return EvalResult(Verdict.ASK, listOf(PermissionRule.WHOLE_TOOL))
+        return EvalResult(Verdict.ASK, rememberable)
+    }
+
+    /** 多 action 工具的记忆 pattern；非此类工具或无 action 时为 null（整工具记忆）。 */
+    private fun actionPatternOf(toolName: String, args: Map<String, JsonElement>): String? {
+        if (toolName !in ACTION_SCOPED_TOOLS) return null
+        val action = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+            ?.takeIf { it.isNotEmpty() } ?: return null
+        return "action:$action"
     }
 
     /** `find` 的 `-delete` 只有在目标为工作区外的绝对/上级路径时才算灾难性；工作区内相对查找（`find . ... -delete`）允许。 */
@@ -609,7 +686,13 @@ class ToolPermissionPolicyEngine @Inject constructor(
     private fun protectedPermissionFileWrite(toolName: String, args: Map<String, JsonElement>): String? {
         if (isShellTool(toolName, args)) {
             val command = ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content ?: return null
-            return if (PermissionFileGuard.commandTouchesPermissionFile(command)) {
+            // 词法守卫 + canonical 校验：`echo > link/permissions.json`（link 为指向
+            // .hulicode 的符号链接）词法看不见，逐 token canonical 解析能。
+            val touches = PermissionFileGuard.commandTouchesPermissionFile(command) ||
+                command.split(Regex("[\\s;|&<>()\"']+"))
+                    .filter { it.contains('/') }
+                    .any { rulesRepo.isPermissionFileTarget(it) }
+            return if (touches) {
                 appContext.getString(R.string.tool_permission_file_protected)
             } else {
                 null
@@ -620,7 +703,9 @@ class ToolPermissionPolicyEngine @Inject constructor(
             "generateImage" -> (args["output_path"] as? JsonPrimitive)?.content
             else -> null
         } ?: return null
-        return if (PermissionFileGuard.isPermissionFilePath(raw)) {
+        return if (PermissionFileGuard.isPermissionFilePath(raw) ||
+            rulesRepo.isPermissionFileTarget(raw)
+        ) {
             appContext.getString(R.string.tool_permission_file_protected)
         } else {
             null
@@ -801,6 +886,17 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 // 存量解释器/包装器 ALLOW（Bash(python3)/Bash(sh)/Bash(xargs)）不再放行：
                 // 记程序名等于放行任意内层命令，历史误记不能继续生效。
                 if (ShellCommandParser.isInterpreterOrWrapper(seg)) return@all false
+                // 记忆前缀过宽防护：记了 `cat`/`cp`/`git status` 不等于放行读/搬敏感文件
+                // 或 --output 写文件。参数指向工作区外/敏感路径、或带可执行/写盘选项时，
+                // 记忆规则不自动放行，改走弹窗（与内置白名单同一判定）。
+                if (BuiltInSafeCommands.hasOutsideOrSensitiveArg(seg)) return@all false
+                if (seg.any { token ->
+                        val flag = token.substringBefore('=')
+                        flag in REMEMBERED_DANGEROUS_FLAGS
+                    }
+                ) {
+                    return@all false
+                }
                 val rmInfo = ShellCommandParser.parseRmInfo(seg)
                 allow.any { rule ->
                     // 存量裸分发器规则（Bash(git)）不再放行：它会连 push/reset 一起放行，

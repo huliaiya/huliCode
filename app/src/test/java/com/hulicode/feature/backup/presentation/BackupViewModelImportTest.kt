@@ -11,6 +11,7 @@ import com.hulicode.feature.backup.domain.AutoBackupSettings
 import com.hulicode.feature.backup.domain.BackupManager
 import com.hulicode.feature.backup.domain.BackupWrongPasswordException
 import com.hulicode.feature.backup.domain.ImportPreview
+import com.hulicode.feature.backup.domain.PreparedBackupImport
 import com.hulicode.feature.backup.domain.RestoreCategory
 import com.hulicode.feature.backup.domain.RestoreStats
 import com.hulicode.feature.backup.domain.SessionImportPreview
@@ -101,8 +102,8 @@ class BackupViewModelImportTest {
         every { resolver.openInputStream(any()) } answers {
             ByteArrayInputStream(original.toByteArray())
         }
-        coEvery { backupManager.prepareImport(any(), any(), any()) } returns decrypted
-        coEvery { backupManager.previewImport(any(), null, any()) } returns Result.success(
+        coEvery { backupManager.prepareImport(any(), any(), any()) } returns PreparedBackupImport(decrypted, wasEncrypted = true)
+        coEvery { backupManager.previewImport(any(), null, any(), true) } returns Result.success(
             ImportPreview(
                 workspaces = emptyList(),
                 availableCategories = setOf(RestoreCategory.CHAT_HISTORY),
@@ -111,7 +112,7 @@ class BackupViewModelImportTest {
         )
         var restoredContent: String? = null
         coEvery {
-            backupManager.importSelected(any(), null, any(), any(), null, any())
+            backupManager.importSelected(any(), null, any(), any(), null, any(), true)
         } answers {
             val stream = firstArg<InputStream>()
             restoredContent = stream.readBytes().toString(Charsets.UTF_8)
@@ -142,9 +143,9 @@ class BackupViewModelImportTest {
         var attempts = 0
         coEvery { backupManager.prepareImport(any(), any(), any()) } answers {
             if (attempts++ == 0) throw BackupWrongPasswordException()
-            decrypted
+            PreparedBackupImport(decrypted, wasEncrypted = true)
         }
-        coEvery { backupManager.previewImport(any(), null, any()) } returns Result.success(
+        coEvery { backupManager.previewImport(any(), null, any(), true) } returns Result.success(
             ImportPreview(
                 workspaces = emptyList(),
                 availableCategories = setOf(RestoreCategory.CHAT_HISTORY)
@@ -169,8 +170,8 @@ class BackupViewModelImportTest {
         every { resolver.openInputStream(any()) } answers {
             ByteArrayInputStream(byteArrayOf(9))
         }
-        coEvery { backupManager.prepareImport(any(), any(), any()) } returns decrypted
-        coEvery { backupManager.previewSessionImport(any(), null, any()) } returns Result.success(
+        coEvery { backupManager.prepareImport(any(), any(), any()) } returns PreparedBackupImport(decrypted, wasEncrypted = true)
+        coEvery { backupManager.previewSessionImport(any(), null, any(), true) } returns Result.success(
             SessionImportPreview(
                 sessionCount = 1,
                 messageCount = 1,
@@ -179,7 +180,7 @@ class BackupViewModelImportTest {
             )
         )
         var importedContent: String? = null
-        coEvery { backupManager.importSessions(any(), null, any()) } answers {
+        coEvery { backupManager.importSessions(any(), null, any(), true) } answers {
             importedContent = firstArg<InputStream>().readBytes().toString(Charsets.UTF_8)
             Result.success(SessionImportResult(sessions = 1, messages = 1))
         }
@@ -205,9 +206,9 @@ class BackupViewModelImportTest {
         var attempts = 0
         coEvery { backupManager.prepareImport(any(), any(), any()) } answers {
             if (attempts++ == 0) throw BackupWrongPasswordException()
-            decrypted
+            PreparedBackupImport(decrypted, wasEncrypted = true)
         }
-        coEvery { backupManager.previewSessionImport(any(), null, any()) } returns Result.success(
+        coEvery { backupManager.previewSessionImport(any(), null, any(), true) } returns Result.success(
             SessionImportPreview(
                 sessionCount = 1,
                 messageCount = 0,

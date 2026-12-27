@@ -37,7 +37,7 @@ class McpClientRegistrarTest {
             preRegisteredClientId = "Iv23lirqBv55N7kHJNZR"
         )
         assertEquals("Iv23lirqBv55N7kHJNZR", second?.clientId)
-        assertEquals("Iv23lirqBv55N7kHJNZR", store.getClient("https://github.com/login/oauth")?.clientId)
+        assertEquals("Iv23lirqBv55N7kHJNZR", store.getClient("https://github.com/login/oauth", "Iv23lirqBv55N7kHJNZR")?.clientId)
     }
 
     @Test
@@ -51,7 +51,8 @@ class McpClientRegistrarTest {
                 issuer = "https://github.com/login/oauth",
                 clientId = "Iv23lirqBv55N7kHJNZR",
                 clientSecret = null,
-                redirectUri = "http://127.0.0.1:8765/callback"
+                redirectUri = "http://127.0.0.1:8765/callback",
+                dynamic = true
             )
         )
 
@@ -62,5 +63,30 @@ class McpClientRegistrarTest {
             preRegisteredClientId = null
         )
         assertEquals("Iv23lirqBv55N7kHJNZR", resolved?.clientId)
+    }
+
+    @Test
+    fun preregistered_client_not_reused_by_other_config() = runBlocking {
+        val (store, _) = tempStore()
+        val registrar = McpClientRegistrar(OkHttpClient(), store)
+        val metadata = AuthorizationServerMetadata(issuer = "https://as.example.com")
+        // 另一配置的预注册 client_id 不得被无 client_id 的配置串用：
+        // 无动态注册端点时应返回 null 引导填写，而不是借用别人的客户端身份。
+        store.putClient(
+            OAuthClientRegistration(
+                issuer = "https://as.example.com",
+                clientId = "someone-elses-cid",
+                clientSecret = null,
+                redirectUri = "http://127.0.0.1:8765/callback",
+                dynamic = false
+            )
+        )
+        val resolved = registrar.resolveClient(
+            issuer = "https://as.example.com",
+            metadata = metadata,
+            redirectUri = "http://127.0.0.1:8765/callback",
+            preRegisteredClientId = null
+        )
+        org.junit.Assert.assertNull(resolved)
     }
 }

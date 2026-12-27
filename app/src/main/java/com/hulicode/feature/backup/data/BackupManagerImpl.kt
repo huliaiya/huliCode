@@ -24,6 +24,7 @@ import com.hulicode.feature.backup.domain.BackupManager
 import com.hulicode.feature.backup.domain.BackupOptions
 import com.hulicode.feature.backup.domain.ConflictPolicy
 import com.hulicode.feature.backup.domain.ImportPreview
+import com.hulicode.feature.backup.domain.PreparedBackupImport
 import com.hulicode.feature.backup.domain.RestoreCategory
 import com.hulicode.feature.backup.domain.RestoreStats
 import com.hulicode.feature.backup.domain.SessionImportPreview
@@ -137,7 +138,10 @@ class BackupManagerImpl @Inject constructor(
         input: InputStream,
         password: CharArray?,
         onProgress: (Int) -> Unit
-    ): File = prepareImportFile(input, password, onProgress)
+    ): PreparedBackupImport = PreparedBackupImport(
+        file = prepareImportFile(input, password, onProgress),
+        wasEncrypted = !password.isNullOrEmpty()
+    )
 
     override suspend fun exportAllSessions(
         password: CharArray?,
@@ -150,14 +154,17 @@ class BackupManagerImpl @Inject constructor(
     override suspend fun previewSessionImport(
         input: InputStream,
         password: CharArray?,
-        onProgress: (Int) -> Unit
-    ): Result<SessionImportPreview> = previewSessionImportFromStream(input, password, onProgress)
+        onProgress: (Int) -> Unit,
+        alreadyDecrypted: Boolean
+    ): Result<SessionImportPreview> =
+        previewSessionImportFromStream(input, password, onProgress, alreadyDecrypted)
 
     override suspend fun importSessions(
         input: InputStream,
         password: CharArray?,
-        onProgress: (Int) -> Unit
-    ): Result<SessionImportResult> = importSessionsFromStream(input, password, onProgress)
+        onProgress: (Int) -> Unit,
+        alreadyDecrypted: Boolean
+    ): Result<SessionImportResult> = importSessionsFromStream(input, password, onProgress, alreadyDecrypted)
 
     override suspend fun exportSession(sessionId: String, output: OutputStream) {
         exportSessionToOutput(sessionId, output)
@@ -167,12 +174,14 @@ class BackupManagerImpl @Inject constructor(
         input: InputStream,
         password: CharArray?,
         selectedWorkspaces: Set<String>?,
-        onProgress: (Int) -> Unit
+        onProgress: (Int) -> Unit,
+        alreadyDecrypted: Boolean
     ): Result<RestoreStats> = importFromStream(
         input = input,
         password = password,
         selectedWorkspaces = selectedWorkspaces,
-        onProgress = onProgress
+        onProgress = onProgress,
+        alreadyDecrypted = alreadyDecrypted
     )
 
     override suspend fun importSelected(
@@ -181,14 +190,16 @@ class BackupManagerImpl @Inject constructor(
         selected: Set<RestoreCategory>?,
         conflictPolicy: ConflictPolicy,
         selectedWorkspaces: Set<String>?,
-        onProgress: (Int) -> Unit
+        onProgress: (Int) -> Unit,
+        alreadyDecrypted: Boolean
     ): Result<RestoreStats> = importFromStream(
         input = input,
         password = password,
         selected = selected,
         conflictPolicy = conflictPolicy,
         selectedWorkspaces = selectedWorkspaces,
-        onProgress = onProgress
+        onProgress = onProgress,
+        alreadyDecrypted = alreadyDecrypted
     )
 
     override suspend fun runAutoBackup(
@@ -199,8 +210,9 @@ class BackupManagerImpl @Inject constructor(
     override suspend fun previewImport(
         input: InputStream,
         password: CharArray?,
-        onProgress: (Int) -> Unit
-    ): Result<ImportPreview> = previewImportFromStream(input, password, onProgress)
+        onProgress: (Int) -> Unit,
+        alreadyDecrypted: Boolean
+    ): Result<ImportPreview> = previewImportFromStream(input, password, onProgress, alreadyDecrypted)
 
     private fun writePluginSections(
         tar: TarArchiveOutputStream,

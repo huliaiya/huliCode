@@ -246,6 +246,41 @@ class PermissionRulesRepository @Inject constructor(
     fun captureProject(workspacePath: String): ProjectContext =
         ProjectContext(pathMapper.resolveHostFile(projectFileForPath(workspacePath)))
 
+    /**
+     * 目标路径 canonical 后是否就是项目/全局授权文件（符号链接绕过防护）：
+     * 仓库里预置 `link -> .hulicode` 后写 `link/permissions.json`，词法守卫看不见，
+     * canonical 解析能。解析失败按不命中处理（词法守卫仍在）。
+     */
+    fun isPermissionFileTarget(rawPath: String): Boolean = runCatching {
+        val target = pathMapper.toHostFile(rawPath).canonicalFile
+        val project = captureProject(workspaceRepository.currentPath()).file.canonicalFile
+        target == project || target == globalFile.canonicalFile
+    }.getOrDefault(false)
+
+    /**
+     * 只读目标 canonical 后是否落到工作区外或敏感目录（符号链接读绕过防护）：
+     * `readFile("link/secret")`（link 指向 ~/.ssh 或 .env）词法在工作区内。
+     * 工作区内普通文件返回 false；无法解析返回 false（词法判定兜底）。
+     */
+    fun canonicalOutsideOrSensitive(rawPath: String): Boolean = runCatching {
+        val trimmed = rawPath.trim().trim('"', '\'')
+        if (trimmed.isEmpty() || trimmed.startsWith("-")) return@runCatching false
+        val target = pathMapper.toHostFile(trimmed).canonicalFile
+        val workspace = File(workspaceRepository.currentPath()).canonicalFile
+        val path = target.path.replace('\\', '/')
+        val lower = path.lowercase()
+        val sensitive = listOf(
+            "/.ssh/", "/.gnupg/", "/.aws/", "/.env", "id_rsa", "id_ed25519",
+            "/credentials", "permissions.json", ".pem", ".key", "keystore", "/.netrc"
+        ).any { lower.contains(it) } &&
+            !lower.endsWith(".env.example") && !lower.endsWith(".env.sample")
+        if (sensitive) return@runCatching true
+        // 只有目标确实存在（符号链接已解析）才按工作区外判定，避免把搜索词等
+        // 不存在的相对 token 误判为工作区外路径。
+        target.exists() && !target.path.startsWith(workspace.path + File.separator) &&
+            target != workspace
+    }.getOrDefault(false)
+
     suspend fun loadEffectiveForProject(project: ProjectContext): List<PermissionRule> {
         ensureGlobalLoaded()
         val global = globalState.value ?: emptyList()

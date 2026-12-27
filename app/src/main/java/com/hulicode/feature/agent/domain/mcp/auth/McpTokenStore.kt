@@ -16,7 +16,15 @@ import javax.inject.Named
 import javax.inject.Singleton
 
 /**
- * OAuth 客户端身份与令牌的持久化，按授权服务器 issuer 为键（规范要求凭据绑定 issuer）。
+ * OAuth 客户端身份与令牌的持久化。
+ *
+ * 绑定键不是 server 名、也不是单独的 issuer：令牌按
+ * (issuer, 规范化 resource URL, client_id) 存，server 名只映射到这组绑定。
+ * 同名 server 改 URL 后旧绑定与新 URL 不匹配，旧令牌不会发往新地址；
+ * 同 issuer 的不同 server / 不同 client_id 各存各的令牌，退出登录只清
+ * 本绑定且无其他绑定引用时才删令牌与客户端注册，不连带其他 server。
+ * 旧版按 issuer 存的条目与 server->issuer 映射只保留解码兼容：无 resource
+ * 绑定的旧令牌不再恢复使用（需重新授权），退出登录时可清理。
  *
  * 文件位于宿主私有目录（不绑定进容器，见 McpAuthModule），整文件经
  * [KeystoreCipher]（AES-256-GCM + Android Keystore）加密落盘；加密不可用时
@@ -37,6 +45,18 @@ class McpTokenStore @Inject constructor(
         const val MAX_FILE_BYTES = 1024L * 1024
         const val MAX_ENTRIES = 256
         val JSON = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
+
+        /** 长度前缀拼接复合键，避免字段内含分隔符时撞键。 */
+        fun compositeKey(vararg parts: String): String =
+            parts.joinToString("") { "${it.length}:${it}" }
+
+        fun clientKey(issuer: String, clientId: String): String = compositeKey(issuer, clientId)
+
+        fun tokenKey(binding: McpServerAuthBinding): String = compositeKey(
+            binding.issuer,
+            normalizeMcpResourceUrl(binding.resourceUrl) ?: binding.resourceUrl,
+            binding.clientId
+        )
     }
 
     private val mutex = Mutex()
@@ -44,52 +64,106 @@ class McpTokenStore @Inject constructor(
     @Volatile
     private var cache: StoreRoot? = null
 
-    suspend fun getClient(issuer: String): OAuthClientRegistration? {
-        val stored = load().clients[issuer] ?: return null
-        return OAuthClientRegistration(issuer, stored.clientId, stored.clientSecret, stored.redirectUri)
+    suspend fun getClient(issuer: String, clientId: String): OAuthClientRegistration? {
+        val stored = load().clients[clientKey(issuer, clientId)] ?: return null
+        return stored.toRegistration(issuer)
     }
+
+    /** 动态注册的客户端可被同 issuer、同 redirect 的其他 server 复用；预注册客户端不跨配置串用。 */
+    suspend fun getDynamicClient(issuer: String, redirectUri: String): OAuthClientRegistration? =
+        load().clients.values.firstOrNull {
+            it.dynamic && it.issuer == issuer && it.redirectUri == redirectUri && it.clientId.isNotBlank()
+        }?.toRegistration(issuer)
+
+    /** 该 issuer 下任意动态注册客户端（仅用于复用其登记的回调端口）。 */
+    suspend fun getAnyDynamicClient(issuer: String): OAuthClientRegistration? =
+        load().clients.values.firstOrNull {
+            it.dynamic && it.issuer == issuer && it.clientId.isNotBlank()
+        }?.toRegistration(issuer)
 
     suspend fun putClient(registration: OAuthClientRegistration) = update { root ->
         root.copy(
-            clients = root.clients + (registration.issuer to
-                StoredClient(registration.clientId, registration.clientSecret, registration.redirectUri))
+            clients = root.clients + (clientKey(registration.issuer, registration.clientId) to
+                StoredClient(
+                    clientId = registration.clientId,
+                    clientSecret = registration.clientSecret,
+                    redirectUri = registration.redirectUri,
+                    issuer = registration.issuer,
+                    dynamic = registration.dynamic
+                ))
         )
     }
 
-    suspend fun getTokens(issuer: String): OAuthTokens? {
-        val stored = load().tokens[issuer] ?: return null
+    suspend fun getTokens(binding: McpServerAuthBinding): OAuthTokens? {
+        val stored = load().tokens[tokenKey(binding)] ?: return null
         return OAuthTokens(stored.accessToken, stored.refreshToken, stored.expiresAt, stored.scope)
     }
 
-    suspend fun putTokens(issuer: String, tokens: OAuthTokens) = update { root ->
+    suspend fun putTokens(binding: McpServerAuthBinding, tokens: OAuthTokens) = update { root ->
         root.copy(
-            tokens = root.tokens + (issuer to
+            tokens = root.tokens + (tokenKey(binding) to
                 StoredTokens(tokens.accessToken, tokens.refreshToken, tokens.expiresAtEpochSeconds, tokens.scope))
         )
     }
 
-    /** 清除某个 issuer 的客户端注册（回调端口变化需重新注册时用）。 */
-    suspend fun clearClient(issuer: String) = update { root ->
-        root.copy(clients = root.clients - issuer)
+    /** 清除某个客户端注册（回调端口变化需重新注册时用）；不影响同 issuer 的其他 client_id。 */
+    suspend fun clearClient(issuer: String, clientId: String) = update { root ->
+        root.copy(clients = root.clients - clientKey(issuer, clientId))
     }
 
-    suspend fun clear(issuer: String) = update { root ->
-        root.copy(
-            clients = root.clients - issuer,
-            tokens = root.tokens - issuer,
-            serverIssuers = root.serverIssuers.filterValues { it != issuer }
+    suspend fun getBinding(serverName: String): McpServerAuthBinding? =
+        load().serverBindings[serverName]?.toBinding()
+
+    /**
+     * 写入 server 绑定；被替换的旧绑定若再无其他 server 引用，
+     * 其令牌与客户端注册一并清理，避免改 URL 后旧令牌长期滞留。
+     */
+    suspend fun putBinding(serverName: String, binding: McpServerAuthBinding) = update { root ->
+        val normalized = binding.copy(
+            resourceUrl = normalizeMcpResourceUrl(binding.resourceUrl) ?: binding.resourceUrl
         )
+        val old = root.serverBindings[serverName]?.toBinding()
+        val nextBindings = root.serverBindings + (serverName to StoredBinding.from(normalized))
+        cleanupUnreferenced(root.copy(serverBindings = nextBindings), old)
     }
 
-    /** server 名到 issuer 的映射，用于重启后按 server 恢复会话与刷新。 */
-    suspend fun getIssuerForServer(serverName: String): String? = load().serverIssuers[serverName]
-
-    suspend fun putServerIssuer(serverName: String, issuer: String) = update { root ->
-        root.copy(serverIssuers = root.serverIssuers + (serverName to issuer))
+    /**
+     * 退出登录：只删本 server 的绑定；令牌/客户端注册仅在无其他绑定引用时删除，
+     * 同 issuer 的其他 server 不受连带影响。旧版映射一并清理。
+     */
+    suspend fun clearBinding(serverName: String) = update { root ->
+        val old = root.serverBindings[serverName]?.toBinding()
+        var next = cleanupUnreferenced(
+            root.copy(serverBindings = root.serverBindings - serverName), old
+        )
+        val legacyIssuer = next.serverIssuers[serverName]
+        if (legacyIssuer != null) {
+            val remaining = next.serverIssuers - serverName
+            next = if (remaining.values.none { it == legacyIssuer }) {
+                next.copy(
+                    serverIssuers = remaining,
+                    clients = next.clients - legacyIssuer,
+                    tokens = next.tokens - legacyIssuer
+                )
+            } else {
+                next.copy(serverIssuers = remaining)
+            }
+        }
+        next
     }
 
-    suspend fun clearServerIssuer(serverName: String) = update { root ->
-        root.copy(serverIssuers = root.serverIssuers - serverName)
+    /** [removed] 的令牌/客户端在剩余绑定中无人引用时删除；只动这一组，不扫其他在途注册。 */
+    private fun cleanupUnreferenced(root: StoreRoot, removed: McpServerAuthBinding?): StoreRoot {
+        if (removed == null) return root
+        val remaining = root.serverBindings.values.map { it.toBinding() }
+        var next = root
+        if (remaining.none { tokenKey(it) == tokenKey(removed) }) {
+            next = next.copy(tokens = next.tokens - tokenKey(removed))
+        }
+        if (remaining.none { it.issuer == removed.issuer && it.clientId == removed.clientId }) {
+            next = next.copy(clients = next.clients - clientKey(removed.issuer, removed.clientId))
+        }
+        return next
     }
 
     /** 只读路径：磁盘读不出来时回退空存储，但不缓存，避免把空存储当成后续写入的基底。 */
@@ -135,7 +209,8 @@ class McpTokenStore @Inject constructor(
             }
             val root = JSON.decodeFromString(StoreRoot.serializer(), decoded)
             check(root.clients.size <= MAX_ENTRIES && root.tokens.size <= MAX_ENTRIES &&
-                root.serverIssuers.size <= MAX_ENTRIES) { "OAuth 存储条目过多" }
+                root.serverIssuers.size <= MAX_ENTRIES &&
+                root.serverBindings.size <= MAX_ENTRIES) { "OAuth 存储条目过多" }
             root
         }.onFailure {
             FileLogger.w(TAG, "读取 OAuth 存储失败：${it.message}")
@@ -168,15 +243,44 @@ class McpTokenStore @Inject constructor(
 internal data class StoreRoot(
     val clients: Map<String, StoredClient> = emptyMap(),
     val tokens: Map<String, StoredTokens> = emptyMap(),
-    val serverIssuers: Map<String, String> = emptyMap()
+    /** 旧版 server 名 -> issuer 映射，仅解码兼容与退出清理，不再据此恢复令牌。 */
+    val serverIssuers: Map<String, String> = emptyMap(),
+    val serverBindings: Map<String, StoredBinding> = emptyMap()
 )
+
+@Serializable
+internal data class StoredBinding(
+    val issuer: String,
+    val resourceUrl: String,
+    val clientId: String,
+    val tokenEndpoint: String? = null
+) {
+    fun toBinding(): McpServerAuthBinding =
+        McpServerAuthBinding(issuer, resourceUrl, clientId, tokenEndpoint)
+
+    companion object {
+        fun from(binding: McpServerAuthBinding): StoredBinding = StoredBinding(
+            binding.issuer, binding.resourceUrl, binding.clientId, binding.tokenEndpoint
+        )
+    }
+}
 
 @Serializable
 internal data class StoredClient(
     val clientId: String,
     val clientSecret: String? = null,
-    val redirectUri: String
-)
+    val redirectUri: String,
+    val issuer: String = "",
+    val dynamic: Boolean = false
+) {
+    fun toRegistration(fallbackIssuer: String): OAuthClientRegistration = OAuthClientRegistration(
+        issuer = issuer.ifBlank { fallbackIssuer },
+        clientId = clientId,
+        clientSecret = clientSecret,
+        redirectUri = redirectUri,
+        dynamic = dynamic
+    )
+}
 
 @Serializable
 internal data class StoredTokens(

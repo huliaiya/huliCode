@@ -47,6 +47,7 @@ internal fun parseResponsesOutput(output: JsonArray?): ResponsesOutput {
     val toolCalls = mutableListOf<ToolCall>()
     val images = mutableListOf<AgentImage>()
     var thinkingBlocksSnapshot: String? = null
+    var signatureChars = 0
     output.forEach { element ->
         // 上游字段类型偶有出入，单个 item 解析失败不应废掉整个响应
         runCatching {
@@ -93,6 +94,7 @@ internal fun parseResponsesOutput(output: JsonArray?): ResponsesOutput {
                         }
                     }
                     val encContent = item.str("encrypted_content")?.takeIf { it.isNotEmpty() }
+                    if (encContent != null) signatureChars += encContent.length
                     if (encContent != null && thinkingBlocksSnapshot == null) {
                         val snapshot = JsonObject().apply {
                             addProperty("type", ResponsesItem.REASONING)
@@ -108,7 +110,8 @@ internal fun parseResponsesOutput(output: JsonArray?): ResponsesOutput {
     StreamBudget().also { b ->
         images.forEach { b.addImage(it.base64Data.length) }
         b.add(text.toString()); b.add(reasoning.toString())
-        b.addSignature(thinkingBlocksSnapshot)
+        // 只计加密签名本身：快照里的 summary 已计入 reasoning，不双计。
+        b.addSignature(signatureChars)
         toolCalls.forEach { b.add(it.arguments.toString()) }
     }
     return ResponsesOutput(text.toString(), reasoning.toString(), toolCalls, images, thinkingBlocksSnapshot)
@@ -172,6 +175,8 @@ internal class ResponsesStreamAccumulator {
         var callId = ""
         var name = ""
         var args = StringBuilder()
+        /** 已计入预算的参数长度：完整值覆盖时只计增量，防 delta+done 双计。 */
+        var countedArgsLength = 0
     }
 
     private val text = StringBuilder()
@@ -179,6 +184,7 @@ internal class ResponsesStreamAccumulator {
     private var finalReasoning: String? = null
     private val budget = StreamBudget()
     private var thinkingBlocksSnapshotJson: String? = null
+    private var countedSignatureLength = 0
     private val calls = LinkedHashMap<String, CallAcc>()
     /** 流中 output_item.done 里到达的图片，按 item id 去重。 */
     private val images = LinkedHashMap<String, AgentImage>()
@@ -222,7 +228,12 @@ internal class ResponsesStreamAccumulator {
                     ResponsesItem.FUNCTION_CALL -> {
                         val acc = calls.getOrPut(event.callKey()) { CallAcc() }
                         item.str("call_id")?.takeIf { it.isNotEmpty() }?.let { acc.callId = it }
-                        item.str("arguments")?.takeIf { it.isNotEmpty() }?.let { budget.add(it); acc.args = StringBuilder(it) }
+                        item.str("arguments")?.takeIf { it.isNotEmpty() }?.let {
+                            budget.addGrowth(acc.countedArgsLength, it.length)
+                            acc.countedArgsLength = maxOf(acc.countedArgsLength, it.length)
+                            acc.args = StringBuilder(it)
+                            receivedContent = true
+                        }
                         item.str("name")?.takeIf { it.isNotEmpty() }?.let { name ->
                             receivedContent = true
                             val first = acc.name.isEmpty()
@@ -239,15 +250,20 @@ internal class ResponsesStreamAccumulator {
                                 addProperty("encrypted_content", encContent)
                                 item.arr("summary")?.let { add("summary", it) } ?: add("summary", JsonArray())
                             }
-                            budget.addSignature(encContent)
+                            budget.addSignatureGrowth(countedSignatureLength, encContent.length)
+                            countedSignatureLength = maxOf(countedSignatureLength, encContent.length)
                             thinkingBlocksSnapshotJson = snapshot.toString()
+                            receivedContent = true
                         }
                     }
                     ResponsesItem.IMAGE_GENERATION_CALL -> {
                         item.str("result")?.takeIf { it.isNotEmpty() }?.let { result ->
                             val key = item.str("id") ?: event.callKey()
                             receivedContent = true
-                            budget.addImage(result.length)
+                            // added/done 可能重复带同一张图：按 key 去重计数，不双计张数/字符。
+                            val previous = images[key]
+                            if (previous == null) budget.addImage(result.length)
+                            else budget.addImageGrowth(previous.base64Data.length, result.length)
                             images[key] = AgentImage(mimeType = mimeForImageFormat(item.str("output_format")), base64Data = result)
                         }
                     }
@@ -260,14 +276,22 @@ internal class ResponsesStreamAccumulator {
                 budget.add(delta)
                 // 长工具参数流也属于「正在收到内容」，必须取消首字节超时。
                 receivedContent = true
-                calls.getOrPut(event.callKey()) { CallAcc() }.args.append(delta)
+                calls.getOrPut(event.callKey()) { CallAcc() }.also {
+                    it.args.append(delta)
+                    it.countedArgsLength += delta.length
+                }
             }
 
             ResponsesEvent.FUNCTION_CALL_ARGS_DONE -> {
                 val full = event.str("arguments").orEmpty()
                 if (full.isEmpty()) return null
-                budget.add(full)
-                calls.getOrPut(event.callKey()) { CallAcc() }.args = StringBuilder(full)
+                receivedContent = true
+                calls.getOrPut(event.callKey()) { CallAcc() }.also {
+                    // 完整入参覆盖 delta 累积：只计增量，不与 delta 双计。
+                    budget.addGrowth(it.countedArgsLength, full.length)
+                    it.countedArgsLength = maxOf(it.countedArgsLength, full.length)
+                    it.args = StringBuilder(full)
+                }
             }
 
             ResponsesEvent.COMPLETED, ResponsesEvent.INCOMPLETE -> {
@@ -341,7 +365,8 @@ internal class ResponsesStreamAccumulator {
             backfilledReasoning = fallbackReasoning
         }
         if (thinkingBlocksSnapshotJson == null) {
-            budget.addSignature(parsed.thinkingBlocksJson)
+            budget.addSignatureGrowth(countedSignatureLength, parsed.thinkingBlocksJson?.length ?: 0)
+            countedSignatureLength = maxOf(countedSignatureLength, parsed.thinkingBlocksJson?.length ?: 0)
             thinkingBlocksSnapshotJson = parsed.thinkingBlocksJson
         }
         finalCalls.clear()

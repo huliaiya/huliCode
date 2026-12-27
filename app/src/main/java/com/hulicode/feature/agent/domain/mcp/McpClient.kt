@@ -9,8 +9,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -41,14 +40,15 @@ class McpClient(
     var tools: List<McpToolDescriptor> = emptyList()
         private set
 
-    /** 串行化重连握手：并发工具调用同时发现连接已死时只握手一次。 */
-    private val reconnectMutex = Mutex()
+    /**
+     * 串行化全部握手（首连与重连）：握手进行中其他调用在此等待，
+     * 不能在 initialize 已完成、initialized/tools/list 未完成时抢先发 tools/call
+     * （半握手放行会被服务端拒绝，且工具表还是旧的）。
+     */
+    private val handshakeMutex = Mutex()
 
     @Volatile
     private var closed = false
-
-    /** 是否有重连握手进行中：其他调用必须等握手完成，不能抢先发 tools/call。 */
-    private val reconnecting = MutableStateFlow(false)
 
     /** 工具表变化回调（重连刷新后）：上层据此重注册工具并更新状态显示。 */
     @Volatile
@@ -63,38 +63,36 @@ class McpClient(
      * 当前失败的那次调用不自动重发——tools/call 可能已在服务端执行，重发不安全；
      * 重连只保证后续调用可用，不再永久卡在死连接上。
      *
-     * 竞态守卫：重连期间新进程/新会话已建立但 initialize 未完成时，
-     * needsReconnect 已为 false，并发调用若直接放行会把 tools/call 发到
-     * 未握手的连接上被拒。故先等 reconnecting 落下再判断是否需要重连。
+     * 与首连共用 [handshakeMutex]：等待者拿到锁后重新判断 needsReconnect，
+     * 握手只做一次，且任何调用都不会在半握手状态下放行。
      */
     private suspend fun ensureConnected() {
         if (closed) throw McpException(message = "[$serverName] 客户端已关闭")
-        reconnecting.first { !it }
-        if (!transport.needsReconnect()) return
-        reconnectMutex.withLock {
+        handshakeMutex.withLock {
             if (closed) throw McpException(message = "[$serverName] 客户端已关闭")
             if (!transport.needsReconnect()) return
             FileLogger.i(TAG, "[$serverName] 连接已断开，重新握手")
-            reconnecting.value = true
             try {
-                connect()
+                connectLocked()
                 onConnectionChanged?.invoke(true, null)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 onConnectionChanged?.invoke(false, e.message)
                 throw e
-            } finally {
-                reconnecting.value = false
             }
         }
     }
 
     /** 完整握手：initialize → initialized 通知 → tools/list。返回拿到的工具数。 */
-    suspend fun connect(): Int {
+    suspend fun connect(): Int = handshakeMutex.withLock { connectLocked() }
+
+    private suspend fun connectLocked(): Int {
         if (closed) throw McpException(message = "[$serverName] 客户端已关闭")
         FileLogger.i(TAG, "[$serverName] 开始连接")
         initialize()
         transport.notify("notifications/initialized")
-        val count = refreshTools()
+        val count = refreshToolsLocked()
         FileLogger.i(TAG, "[$serverName] 握手完成，发现 $count 个工具")
         return count
     }
@@ -115,8 +113,10 @@ class McpClient(
         // 返回的 serverInfo / capabilities 暂不使用，只要不报错即视为握手成功。
     }
 
-    /** 重新拉取工具列表（配置变更或手动刷新时调用）。 */
-    suspend fun refreshTools(): Int {
+    /** 重新拉取工具列表（配置变更或手动刷新时调用）；与握手互斥，不与半握手交错。 */
+    suspend fun refreshTools(): Int = handshakeMutex.withLock { refreshToolsLocked() }
+
+    private suspend fun refreshToolsLocked(): Int {
         FileLogger.i(TAG, "[$serverName] 拉取工具列表 tools/list")
         val t0 = System.currentTimeMillis()
         val response = transport.request("tools/list")
@@ -150,6 +150,8 @@ class McpClient(
         }
         val response = try {
             transport.request("tools/call", params)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             // 调用失败且连接已失效：状态显示同步为失败，不再假报已连接。
             if (transport.needsReconnect()) {

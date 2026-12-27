@@ -46,7 +46,7 @@ data class JsonRpcError(
 )
 
 /** 调用 MCP server 失败时抛出，携带 JSON-RPC 错误码便于上层区分。 */
-class McpException(
+open class McpException(
     val rpcCode: Int? = null,
     message: String,
     cause: Throwable? = null

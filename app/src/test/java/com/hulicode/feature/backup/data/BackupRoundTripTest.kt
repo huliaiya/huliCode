@@ -63,6 +63,7 @@ import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.FileInputStream
 import java.io.OutputStream
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -295,14 +296,14 @@ class BackupRoundTripTest {
         harness.setExportData(listOf(session), messages, todos)
         val out = ByteArrayOutputStream()
 
-        harness.export("pw123".toCharArray(), out)
+        harness.export("password123".toCharArray(), out)
 
         val encrypted = out.toByteArray()
         assertEquals("HULICODEBK", String(encrypted.copyOfRange(0, 10), Charsets.US_ASCII))
         assertEquals(3, encrypted[10].toInt())
         val result = harness.manager.importSelected(
             ByteArrayInputStream(encrypted),
-            "pw123".toCharArray(),
+            "password123".toCharArray(),
             setOf(RestoreCategory.CHAT_HISTORY),
             ConflictPolicy.OVERWRITE
         )
@@ -316,7 +317,7 @@ class BackupRoundTripTest {
     @Test
     fun passwordVariants_chineseSymbolLong_roundTrip() = runBlocking {
         val passwords = listOf(
-            "中文口令测试",
+            "中文口令测试密码",
             "p@\$\$w0rd!#%^&*()_+-=[]{}|;:'\",.<>/?`~",
             "长口令".repeat(80)
         )
@@ -345,10 +346,10 @@ class BackupRoundTripTest {
         harness.setExportData(listOf(session()), messages(1), emptyList())
         val out = ByteArrayOutputStream()
 
-        harness.export("caf\u00e9口令".toCharArray(), out)
+        harness.export("caf\u00e9口令密码".toCharArray(), out)
         val result = harness.manager.importSelected(
             ByteArrayInputStream(out.toByteArray()),
-            "cafe\u0301口令".toCharArray(),
+            "cafe\u0301口令密码".toCharArray(),
             setOf(RestoreCategory.CHAT_HISTORY),
             ConflictPolicy.OVERWRITE
         )
@@ -387,13 +388,13 @@ class BackupRoundTripTest {
         val harness = newHarness()
         harness.setExportData(listOf(session()), messages(2), emptyList())
         val out = ByteArrayOutputStream()
-        harness.export("pw".toCharArray(), out)
+        harness.export("password-1".toCharArray(), out)
         val tampered = out.toByteArray()
         tampered[tampered.size - 1] = (tampered[tampered.size - 1].toInt() xor 0x01).toByte()
 
         val result = harness.manager.importSelected(
             ByteArrayInputStream(tampered),
-            "pw".toCharArray(),
+            "password-1".toCharArray(),
             setOf(RestoreCategory.CHAT_HISTORY),
             ConflictPolicy.OVERWRITE
         )
@@ -485,7 +486,7 @@ class BackupRoundTripTest {
         val out = ByteArrayOutputStream()
 
         val result = runCatching {
-            harness.export("pw".toCharArray(), out)
+            harness.export("password-1".toCharArray(), out)
         }
 
         val error = result.exceptionOrNull()
@@ -591,8 +592,8 @@ class BackupRoundTripTest {
         every { harness.genericCredentialRepository.getAll() } returns MutableStateFlow(listOf(generic))
         val out = ByteArrayOutputStream()
 
-        harness.manager.export("pw".toCharArray(), chatOnlyOptions.copy(includeCredentials = true), out, emptySet())
-        val preview = harness.manager.previewImport(ByteArrayInputStream(out.toByteArray()), "pw".toCharArray())
+        harness.manager.export("password-1".toCharArray(), chatOnlyOptions.copy(includeCredentials = true), out, emptySet())
+        val preview = harness.manager.previewImport(ByteArrayInputStream(out.toByteArray()), "password-1".toCharArray())
         assertTrue(preview.exceptionOrNull()?.message, preview.isSuccess)
         assertEquals(2, preview.getOrThrow().credentialCount)
         assertEquals(1, preview.getOrThrow().gitCredentialCount)
@@ -601,7 +602,7 @@ class BackupRoundTripTest {
 
         val result = harness.manager.importSelected(
             ByteArrayInputStream(out.toByteArray()),
-            "pw".toCharArray(),
+            "password-1".toCharArray(),
             setOf(RestoreCategory.CHAT_HISTORY, RestoreCategory.CREDENTIALS),
             ConflictPolicy.OVERWRITE
         )
@@ -612,6 +613,57 @@ class BackupRoundTripTest {
         assertEquals("gitee", harness.restoredCredentials.single().platformId)
         assertEquals("cf-secret-456", harness.restoredGenericCredentials.single().secret)
         assertEquals("cloudflare-api-token", harness.restoredGenericCredentials.single().name)
+    }
+
+    @Test
+    fun encryptedCredentials_preDecryptedPreviewAndRestore_notRejectedAsPlaintext() = runBlocking {
+        // P1-1 回归：UI 先 prepareImport 解密到临时文件，再以 null 口令预览/还原；
+        // 溯源标记为真时不得把已解密文件当明文带凭证拒绝，为假时仍须拒绝。
+        val harness = newHarness()
+        harness.setExportData(listOf(session()), messages(1), emptyList())
+        val cred = com.hulicode.feature.credentials.domain.model.GitCredential(
+            id = "gitee|gitee.com|alice", host = "gitee.com", username = "alice",
+            token = "tok-123", platformId = "gitee"
+        )
+        every { harness.credentialRepository.getAll() } returns MutableStateFlow(listOf(cred))
+        val out = ByteArrayOutputStream()
+        harness.manager.export(
+            "password-1".toCharArray(),
+            chatOnlyOptions.copy(includeCredentials = true),
+            out,
+            emptySet()
+        )
+
+        val prepared = harness.manager.prepareImport(
+            ByteArrayInputStream(out.toByteArray()),
+            "password-1".toCharArray()
+        )
+        try {
+            assertTrue(prepared.wasEncrypted)
+            val plaintextPreview = harness.manager.previewImport(
+                FileInputStream(prepared.file), null, alreadyDecrypted = false
+            )
+            assertTrue(plaintextPreview.isFailure)
+
+            val preview = harness.manager.previewImport(
+                FileInputStream(prepared.file), null,
+                alreadyDecrypted = prepared.wasEncrypted
+            )
+            assertTrue(preview.exceptionOrNull()?.message, preview.isSuccess)
+            assertEquals(1, preview.getOrThrow().credentialCount)
+
+            val result = harness.manager.importSelected(
+                FileInputStream(prepared.file),
+                null,
+                setOf(RestoreCategory.CREDENTIALS),
+                ConflictPolicy.OVERWRITE,
+                alreadyDecrypted = prepared.wasEncrypted
+            )
+            assertTrue(result.exceptionOrNull()?.message, result.isSuccess)
+            assertEquals("tok-123", harness.restoredCredentials.single().token)
+        } finally {
+            prepared.file.delete()
+        }
     }
 
     @Test
@@ -640,12 +692,12 @@ class BackupRoundTripTest {
         every { harness.credentialRepository.getAll() } returns MutableStateFlow(listOf(cred))
         every { harness.genericCredentialRepository.getAll() } returns MutableStateFlow(listOf(generic))
         val out = ByteArrayOutputStream()
-        harness.manager.export("pw".toCharArray(), chatOnlyOptions.copy(includeCredentials = true), out, emptySet())
+        harness.manager.export("password-1".toCharArray(), chatOnlyOptions.copy(includeCredentials = true), out, emptySet())
         // 本地已有同 id：合并保留时跳过，不覆盖。
         coEvery { harness.credentialRepository.findById(cred.id) } returns cred.copy(token = "tok-old")
         coEvery { harness.genericCredentialRepository.findById(generic.id) } returns generic.copy(secret = "old-secret")
         val result = harness.manager.importSelected(
-            ByteArrayInputStream(out.toByteArray()), "pw".toCharArray(),
+            ByteArrayInputStream(out.toByteArray()), "password-1".toCharArray(),
             setOf(RestoreCategory.CREDENTIALS), ConflictPolicy.MERGE
         )
         assertTrue(result.exceptionOrNull()?.message, result.isSuccess)

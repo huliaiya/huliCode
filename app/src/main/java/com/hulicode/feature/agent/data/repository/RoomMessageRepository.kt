@@ -14,6 +14,7 @@ import com.hulicode.feature.agent.domain.model.SessionStorageUsage
 import com.hulicode.feature.agent.domain.model.UserMessageAnchor
 import com.hulicode.feature.agent.domain.prompt.SkillEvent
 import com.hulicode.feature.agent.domain.repository.MessageRepository
+import com.hulicode.feature.agent.domain.session.DeletedSessionRegistry
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -24,7 +25,8 @@ import javax.inject.Singleton
 @Singleton
 class RoomMessageRepository @Inject constructor(
     private val dao: AgentMessageDao,
-    private val database: AgentDatabase
+    private val database: AgentDatabase,
+    private val deletedSessions: DeletedSessionRegistry = DeletedSessionRegistry()
 ) : MessageRepository {
 
     override val messageTableInvalidations: Flow<Unit> = callbackFlow {
@@ -40,11 +42,15 @@ class RoomMessageRepository @Inject constructor(
     // 会话已删除时拒绝落盘：运行协程在删除后收尾写入会产生孤儿消息（无外键约束时
     // 表现为搜索/统计里「复活」的残留）。备份还原走 DAO 直写，不受此守卫影响。
     override suspend fun insert(record: AgentMessageRecord) {
+        // 墓碑先于删行落下：删除进行中/完成后迟到消息一律拒绝，
+        // 不依赖「会话行是否已删」的时序。
+        if (deletedSessions.isDeleted(record.sessionId)) return
         dao.insertIfSessionExists(record.toEntity())
     }
 
     override suspend fun insertAll(records: List<AgentMessageRecord>) {
-        dao.insertAllIfSessionExists(records.map { it.toEntity() })
+        val kept = records.filterNot { deletedSessions.isDeleted(it.sessionId) }
+        if (kept.isNotEmpty()) dao.insertAllIfSessionExists(kept.map { it.toEntity() })
     }
 
     override fun getMessagesBySessionPaged(sessionId: String, limit: Int): Flow<List<AgentMessageUiRow>> =

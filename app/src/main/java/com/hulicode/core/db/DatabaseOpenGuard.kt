@@ -35,40 +35,56 @@ object DatabaseOpenGuard {
      * 路径缺失、schema 校验失败等）每次启动都会以同样方式失败，才隔离。
      */
     fun classify(t: Throwable): OpenFailure {
+        // 先扫整条因果链找确定性信号：迁移缺失/schema 不匹配/损坏即使内层
+        // 包着 IOException（迁移读文件失败等），重试也不会自愈，按瞬时处理
+        // 只会每启动崩一轮；反之取消/内存不足绝不能触发隔离丢数据。
         var current: Throwable? = t
         var depth = 0
+        var sawTransient = false
         while (current != null && depth < 6) {
             val name = current.javaClass.name
             val message = current.message?.lowercase().orEmpty()
-            val transientMessage = TRANSIENT_MESSAGES.any { message.contains(it) }
-            when {
-                name.endsWith("OutOfMemoryError") -> return OpenFailure.TRANSIENT
-                name.contains("SQLiteFullException") ||
-                    name.contains("SQLiteDatabaseLockedException") ||
-                    name.contains("SQLiteTableLockedException") ||
-                    name.contains("SQLiteCantOpenDatabaseException") ||
-                    name.contains("SQLiteDiskIOException") ||
-                    name.contains("SQLiteReadOnlyDatabaseException") ->
-                    return OpenFailure.TRANSIENT
-                // SQLiteDatabaseCorruptException 本身是确定性损坏；仅当文案明确
-                // 指向 IO/磁盘问题时才按瞬时处理（个别 ROM 把 IO 错误包成 corrupt）。
-                name.contains("SQLiteDatabaseCorruptException") && transientMessage ->
-                    return OpenFailure.TRANSIENT
-                current is java.io.IOException -> return OpenFailure.TRANSIENT
-                current is InterruptedException -> return OpenFailure.TRANSIENT
-                transientMessage -> return OpenFailure.TRANSIENT
+            if (name.endsWith("OutOfMemoryError") ||
+                current is InterruptedException ||
+                name.contains("CancellationException")
+            ) {
+                return OpenFailure.TRANSIENT
+            }
+            if (DETERMINISTIC_MESSAGES.any { message.contains(it) } ||
+                (name.contains("SQLiteDatabaseCorruptException") &&
+                    TRANSIENT_MESSAGES.none { message.contains(it) })
+            ) {
+                return OpenFailure.DETERMINISTIC
+            }
+            if (name.contains("SQLiteFullException") ||
+                name.contains("SQLiteDatabaseLockedException") ||
+                name.contains("SQLiteTableLockedException") ||
+                name.contains("SQLiteCantOpenDatabaseException") ||
+                name.contains("SQLiteDiskIOException") ||
+                name.contains("SQLiteReadOnlyDatabaseException") ||
+                current is java.io.IOException ||
+                TRANSIENT_MESSAGES.any { message.contains(it) }
+            ) {
+                sawTransient = true
             }
             current = current.cause
             depth++
         }
-        return OpenFailure.DETERMINISTIC
+        return if (sawTransient) OpenFailure.TRANSIENT else OpenFailure.DETERMINISTIC
     }
+
+    private val DETERMINISTIC_MESSAGES = listOf(
+        "migration from", "was required but not found", "no migration",
+        "database disk image is malformed", "file is not a database",
+        "file is encrypted or is not a database", "schema", "no such table",
+        "no such column", "has no column", "integrity check failed",
+        "database is corrupted", "corrupt database"
+    )
 
     private val TRANSIENT_MESSAGES = listOf(
         "database is locked", "database table is locked", "disk i/o error",
         "database or disk is full", "no space left", "unable to open database file",
-        "readonly database", "read-only database", "interrupted",
-        "i/o error", "input/output error"
+        "readonly database", "read-only database"
     )
 
     private fun completeMarker(backup: File) = File(backup.path + ".complete")
@@ -98,6 +114,11 @@ object DatabaseOpenGuard {
             // 全部临时文件就绪后才发布：先 sidecar、后主文件、最后完成标记。
             temps.sortedByDescending { it.first.length }.forEach { (suffix, temp) ->
                 moveAtomically(temp, File(backup.path + suffix))
+            }
+            // 清掉上次半成品备份遗留、本次不存在的 sidecar：旧 -wal 若留着，
+            // 恢复时就会与本次新备份的主文件配对（旧 WAL 配新库）。
+            SIDECARS.filter { it !in suffixes }.forEach { suffix ->
+                runCatching { File(backup.path + suffix).delete() }
             }
             val markerTemp = File(completeMarker(backup).path + ".tmp")
             FileOutputStream(markerTemp).use { out ->
@@ -138,10 +159,21 @@ object DatabaseOpenGuard {
      * 隔离的 `-wal` 配对反而可能不一致）。隔离份数封顶，超限删最旧。
      */
     fun quarantine(dbFile: File, timestampMs: Long = System.currentTimeMillis()): File? {
-        if (!dbFile.exists()) return null
-        val quarantined = File(dbFile.parentFile, "${dbFile.name}.corrupt-$timestampMs")
+        val present = SIDECARS.filter { File(dbFile.path + it).exists() }
+        val shm = File(dbFile.path + "-shm")
+        if (present.isEmpty() && !shm.exists()) return null
+        // 同毫秒多次隔离不得互相覆盖：目标名已占用时追加序号。
+        var quarantined = File(dbFile.parentFile, "${dbFile.name}.corrupt-$timestampMs")
+        var seq = 1
+        while (quarantined.exists() || File(quarantined.path + "-wal").exists()) {
+            quarantined = File(dbFile.parentFile, "${dbFile.name}.corrupt-$timestampMs-${seq++}")
+        }
+        // 先移 sidecar、后移主文件：任何一步失败都返回 null 阻止重建——
+        // 旧 -wal/-journal 若留在原路径，会与重建的新库配对回放旧事务，
+        // 把已隔离的坏数据「复活」进新库甚至再次损坏。主文件缺失但
+        // -wal 还在（上次隔离/删除只移走主文件）同样必须先移走 -wal。
         var movedMain: File? = null
-        for (suffix in SIDECARS) {
+        for (suffix in listOf("-wal", "-journal", "")) {
             val source = File(dbFile.path + suffix)
             if (!source.exists()) continue
             val target = File(quarantined.path + suffix)
@@ -150,15 +182,20 @@ object DatabaseOpenGuard {
                     copyAndSync(source, target)
                     source.delete()
                 }.getOrDefault(false)
-            if (ok && suffix.isEmpty()) movedMain = target
-            if (!ok) FileLogger.w(TAG, "隔离数据库文件失败: ${source.name}")
+            if (!ok || source.exists()) {
+                FileLogger.w(TAG, "隔离数据库文件失败，阻止在旧 sidecar 上重建: ${source.name}")
+                return null
+            }
+            if (suffix.isEmpty()) movedMain = target
         }
-        runCatching { File(dbFile.path + "-shm").delete() }
-        if (movedMain != null) {
-            FileLogger.e(TAG, "数据库打开/迁移失败，原库已隔离到 ${movedMain.name}，将以空库重建")
-            pruneQuarantined(dbFile)
+        if (shm.exists() && !runCatching { shm.delete() }.getOrDefault(false) && shm.exists()) {
+            FileLogger.w(TAG, "隔离后旧 -shm 未能删除，阻止重建: ${shm.name}")
+            return null
         }
-        return movedMain
+        FileLogger.e(TAG, "数据库打开/迁移失败，原库已隔离到 ${quarantined.name}，将以空库重建")
+        pruneQuarantined(dbFile)
+        // 主文件本就缺失时返回隔离基名（非 null）：sidecar 已移走，可安全重建。
+        return movedMain ?: quarantined
     }
 
     /** 隔离文件只留最近 [MAX_QUARANTINED] 份，避免崩循环把存储写满。 */
@@ -170,6 +207,17 @@ object DatabaseOpenGuard {
                     !f.name.endsWith("-wal") && !f.name.endsWith("-shm") &&
                     !f.name.endsWith("-journal")
             }?.sortedByDescending { it.lastModified() } ?: return
+            // 孤儿 sidecar（主文件已被人工删除/上次清理只删了一半）一并清掉，
+            // 否则永远占空间且可能被误认成某份隔离库的 wal。
+            dir.listFiles { f ->
+                f.name.startsWith(dbFile.name + ".corrupt-") &&
+                    (f.name.endsWith("-wal") || f.name.endsWith("-shm") || f.name.endsWith("-journal"))
+            }?.forEach { sidecar ->
+                val main = File(
+                    sidecar.path.removeSuffix("-wal").removeSuffix("-shm").removeSuffix("-journal")
+                )
+                if (!main.exists()) runCatching { sidecar.delete() }
+            }
             mains.drop(MAX_QUARANTINED).forEach { old ->
                 SIDECARS.forEach { suffix -> runCatching { File(old.path + suffix).delete() } }
                 runCatching { File(old.path + "-shm").delete() }

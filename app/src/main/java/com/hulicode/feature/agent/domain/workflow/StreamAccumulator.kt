@@ -132,6 +132,8 @@ internal class StreamAccumulator(
     private fun reset() {
         text.setLength(0)
         reasoning.setLength(0)
+        // 上一尝试的 Final 不能留给重试后的记录：否则用量按旧响应重复/错记。
+        finalResponse = null
         textDirty = false
         reasoningDirty = false
         ttfbElapsed = null

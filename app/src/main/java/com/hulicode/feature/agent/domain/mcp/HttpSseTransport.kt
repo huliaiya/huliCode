@@ -51,8 +51,11 @@ class HttpSseTransport(
         /** 等待服务端下发 endpoint 事件的上限：超过说明连的不是旧版 SSE 端点。 */
         const val CONNECT_TIMEOUT_MS = 30_000L
 
-        /** 单次请求等待响应的上限：工具调用可能较慢，与 stdio 保持一致。 */
+        /** 握手/列工具等待响应的上限，与 stdio 保持一致。 */
         const val REQUEST_TIMEOUT_MS = 120_000L
+
+        /** tools/call 上限：长工具合法地跑数分钟，120 秒会误杀并断开事件流。 */
+        const val TOOL_CALL_TIMEOUT_MS = 30L * 60_000L
         const val POST_TIMEOUT_MS = 30_000L
 
         val JSON_MEDIA = "application/json".toMediaType()
@@ -101,8 +104,9 @@ class HttpSseTransport(
             throw e
         }
 
+        val timeoutMs = if (method == "tools/call") TOOL_CALL_TIMEOUT_MS else REQUEST_TIMEOUT_MS
         val response = try {
-            withTimeoutOrNull(REQUEST_TIMEOUT_MS) { deferred.await() }
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
         } catch (e: kotlinx.coroutines.CancellationException) {
             pending.remove(id)
             throw e
@@ -112,7 +116,7 @@ class HttpSseTransport(
             // 半开事件流（NAT 静默断开、无 EOF）postUrl 仍非空会让每次调用
             // 都等满超时；超时即失效整条流，下次调用重建+重新握手。
             invalidate()
-            throw McpException(message = "$method 等待 SSE 响应超时（${REQUEST_TIMEOUT_MS}ms）")
+            throw McpException(message = "$method 等待 SSE 响应超时（${timeoutMs}ms）")
         }
         response.error?.let {
             throw McpException(rpcCode = it.code, message = "$method 返回错误 [${it.code}] ${it.message}")
@@ -123,8 +127,13 @@ class HttpSseTransport(
     override suspend fun notify(method: String, params: JsonObject?) {
         val payload = JsonRpcNotification(method = method, params = params)
         FileLogger.d(TAG, "→ notify [$method]")
-        runCatching { post(json.encodeToString(JsonRpcNotification.serializer(), payload), ensureEndpoint(), method) }
-            .onFailure { FileLogger.w(TAG, "发送通知 $method 失败: ${it.message}") }
+        try {
+            post(json.encodeToString(JsonRpcNotification.serializer(), payload), ensureEndpoint(), method)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.w(TAG, "发送通知 $method 失败: ${e.message}")
+        }
     }
 
     /** 失效当前事件流：取消长连接并清 endpoint，下一次调用重新建流+握手。 */
@@ -283,6 +292,14 @@ class HttpSseTransport(
                 throw McpException(message = "HTTP ${resp.code} 发送 $method 失败: ${resp.message}")
             }
         }
+        } catch (e: java.io.IOException) {
+            // 协程取消触发 call.cancel() 后 execute 抛 IOException：
+            // 还原成 CancellationException，别让上层把取消当连接失效去 invalidate。
+            kotlinx.coroutines.currentCoroutineContext()
+                .let { it[kotlinx.coroutines.Job] }
+                ?.takeIf { !it.isActive }
+                ?.let { throw kotlinx.coroutines.CancellationException("已取消").apply { initCause(e) } }
+            throw e
         } finally {
             handle?.dispose()
         }

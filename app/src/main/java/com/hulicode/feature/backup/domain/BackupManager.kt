@@ -44,7 +44,14 @@ interface BackupManager {
         input: InputStream,
         password: CharArray?,
         selectedWorkspaces: Set<String>? = null,
-        onProgress: (Int) -> Unit = {}
+        onProgress: (Int) -> Unit = {},
+        /**
+         * [input] 是 [prepareImport] 已用口令解密校验过的临时文件（溯源标记，
+         * 只能取自 [PreparedBackupImport.wasEncrypted]）：此时 password 传 null，
+         * 且含凭证/密钥不按明文备份拒绝。直接传原始文件时必须为 false，
+         * 否则明文带密钥的备份可借此绕过拒绝。
+         */
+        alreadyDecrypted: Boolean = false
     ): Result<RestoreStats>
 
     /**
@@ -57,8 +64,9 @@ interface BackupManager {
         selected: Set<RestoreCategory>?,
         conflictPolicy: ConflictPolicy,
         selectedWorkspaces: Set<String>? = null,
-        onProgress: (Int) -> Unit = {}
-    ): Result<RestoreStats> = import(input, password, selectedWorkspaces, onProgress)
+        onProgress: (Int) -> Unit = {},
+        alreadyDecrypted: Boolean = false
+    ): Result<RestoreStats> = import(input, password, selectedWorkspaces, onProgress, alreadyDecrypted)
 
     /** 自动备份：按配置导出到目标目录并清理旧文件（未启用或无目录时直接返回失败）。 */
     suspend fun runAutoBackup(settings: AutoBackupSettings, onProgress: (Int) -> Unit = {}): Result<AutoBackupRecord>
@@ -71,15 +79,20 @@ interface BackupManager {
     suspend fun previewImport(
         input: InputStream,
         password: CharArray?,
-        onProgress: (Int) -> Unit = {}
+        onProgress: (Int) -> Unit = {},
+        alreadyDecrypted: Boolean = false
     ): Result<ImportPreview>
 
-    /** 准备经过完整解密校验的压缩包，调用方负责在预览和恢复结束后删除临时文件。 */
+    /**
+     * 准备经过完整解密校验的压缩包，调用方负责在预览和恢复结束后删除临时文件。
+     * 返回的 [PreparedBackupImport.wasEncrypted] 是后续预览/还原的溯源标记：
+     * 预解密后传 null 口令时，含凭证的加密备份不得被当明文误拒。
+     */
     suspend fun prepareImport(
         input: InputStream,
         password: CharArray?,
         onProgress: (Int) -> Unit = {}
-    ): File
+    ): PreparedBackupImport
 
     /**
      * 导出「仅会话」备份包：只含聊天会话、消息与待办三表，不含设置/插件/工作区文件与插件数据区段。
@@ -98,7 +111,8 @@ interface BackupManager {
     suspend fun previewSessionImport(
         input: InputStream,
         password: CharArray?,
-        onProgress: (Int) -> Unit = {}
+        onProgress: (Int) -> Unit = {},
+        alreadyDecrypted: Boolean = false
     ): Result<SessionImportPreview>
 
     /**
@@ -111,9 +125,19 @@ interface BackupManager {
     suspend fun importSessions(
         input: InputStream,
         password: CharArray?,
-        onProgress: (Int) -> Unit = {}
+        onProgress: (Int) -> Unit = {},
+        alreadyDecrypted: Boolean = false
     ): Result<SessionImportResult>
 }
+
+/**
+ * [BackupManager.prepareImport] 的结果：物化后的明文 tar.gz 临时文件，
+ * 以及它是否由加密备份解密而来（[wasEncrypted]）。
+ */
+data class PreparedBackupImport(
+    val file: File,
+    val wasEncrypted: Boolean
+)
 
 /** 导入预览结果：备份内容摘要 + 可勾选的工作区。 */
 data class ImportPreview(

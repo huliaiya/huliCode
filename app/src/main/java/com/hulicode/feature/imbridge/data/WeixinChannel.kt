@@ -153,7 +153,12 @@ class WeixinChannel(
     private val client: OkHttpClient,
     private val onStatus: (String, String?) -> Unit,
     private val onMessage: (IncomingMessage) -> Unit,
-    private val onCredentialExpired: () -> Unit
+    private val onCredentialExpired: () -> Unit,
+    /**
+     * 发送者授权判定（桥接层注入）：附件在通道层下载，未授权发送者的附件
+     * 绝不下载——此前任何人发大文件即可在授权校验前触发下载与内存占用。
+     */
+    private val isSenderAllowed: (String) -> Boolean = { true }
 ) {
     private val random = SecureRandom()
     @Volatile private var running = false
@@ -253,11 +258,17 @@ class WeixinChannel(
     private suspend fun toInbound(raw: JSONObject): IncomingMessage? {
         val userId = raw.optString("from_user_id")
         if (userId.isBlank()) return null
+        val senderAllowed = isSenderAllowed(userId)
         val texts = mutableListOf<String>()
         val attachments = mutableListOf<InboundAttachment>()
+        var attachmentBytesTotal = 0L
         val items = raw.optJSONArray("item_list") ?: JSONArray()
         for (i in 0 until items.length()) {
             val item = items.optJSONObject(i) ?: continue
+            // 未授权发送者：只保留文本交桥接层拒绝，附件不下载、context_token 不登记。
+            if (!senderAllowed && item.optInt("type", 0) in setOf(2, 4, 5)) continue
+            if (attachments.size >= MAX_INBOUND_ATTACHMENTS) continue
+            if (attachmentBytesTotal >= MAX_INBOUND_TOTAL_BYTES) continue
             when (item.optInt("type", 0)) {
                 1 -> item.optJSONObject("text_item")?.optString("text")?.let { texts += it }
                 2 -> {
@@ -273,7 +284,8 @@ class WeixinChannel(
                             )
                         }
                     }
-                    val bytes = runCatching { downloadMedia(mediaCopy) }.getOrNull() ?: continue
+                    val bytes = runCatching { downloadMedia(mediaCopy, MAX_INBOUND_TOTAL_BYTES - attachmentBytesTotal) }.getOrNull() ?: continue
+                    attachmentBytesTotal += bytes.size
                     attachments += InboundAttachment(
                         kind = AttachmentKind.IMAGE,
                         name = "weixin-${System.currentTimeMillis()}.png",
@@ -284,7 +296,8 @@ class WeixinChannel(
                 4 -> {
                     val file = item.optJSONObject("file_item") ?: continue
                     val media = file.optJSONObject("media") ?: continue
-                    val bytes = runCatching { downloadMedia(media) }.getOrNull() ?: continue
+                    val bytes = runCatching { downloadMedia(media, MAX_INBOUND_TOTAL_BYTES - attachmentBytesTotal) }.getOrNull() ?: continue
+                    attachmentBytesTotal += bytes.size
                     attachments += InboundAttachment(
                         kind = AttachmentKind.FILE,
                         name = file.optString("file_name").ifBlank { "weixin-${System.currentTimeMillis()}.bin" },
@@ -294,7 +307,8 @@ class WeixinChannel(
                 }
                 5 -> {
                     val media = item.optJSONObject("video_item")?.optJSONObject("media") ?: continue
-                    val bytes = runCatching { downloadMedia(media) }.getOrNull() ?: continue
+                    val bytes = runCatching { downloadMedia(media, MAX_INBOUND_TOTAL_BYTES - attachmentBytesTotal) }.getOrNull() ?: continue
+                    attachmentBytesTotal += bytes.size
                     attachments += InboundAttachment(
                         kind = AttachmentKind.VIDEO,
                         name = "weixin-${System.currentTimeMillis()}.mp4",
@@ -307,7 +321,7 @@ class WeixinChannel(
         }
         val text = texts.joinToString("\n").trim()
         if (text.isBlank() && attachments.isEmpty()) return null
-        val contextToken = raw.optString("context_token").takeIf { it.isNotBlank() }
+        val contextToken = if (senderAllowed) raw.optString("context_token").takeIf { it.isNotBlank() } else null
         if (contextToken != null) {
             contextTokens[userId] = contextToken
             if (contextTokens.size > 256) {
@@ -327,7 +341,8 @@ class WeixinChannel(
         )
     }
 
-    private suspend fun downloadMedia(media: JSONObject): ByteArray {
+    private suspend fun downloadMedia(media: JSONObject, remainingQuota: Long = MEDIA_MAX_BYTES.toLong()): ByteArray {
+        val limit = minOf(MEDIA_MAX_BYTES.toLong(), remainingQuota)
         val url = media.optString("full_url").takeIf { it.isNotBlank() }
             ?: media.optString("encrypt_query_param").takeIf { it.isNotBlank() }?.let {
                 "$CDN_BASE_URL/download?encrypted_query_param=${URLEncoder.encode(it, "UTF-8")}"
@@ -341,20 +356,20 @@ class WeixinChannel(
         val raw = response.use {
             if (!it.isSuccessful) throw IOException("CDN 下载失败 HTTP ${it.code}")
             val body = it.body ?: throw IOException("CDN 返回空内容")
-            if (body.contentLength() > MEDIA_MAX_BYTES) throw IOException("媒体文件超过 100 MB")
+            if (body.contentLength() > limit) throw IOException("媒体文件超过配额")
             val out = java.io.ByteArrayOutputStream()
             val buffer = ByteArray(64 * 1024)
             body.byteStream().use { input ->
                 while (true) {
                     val read = input.read(buffer)
                     if (read < 0) break
-                    if (out.size() + read > MEDIA_MAX_BYTES) throw IOException("媒体文件超过 100 MB")
+                    if (out.size() + read > limit) throw IOException("媒体文件超过配额")
                     out.write(buffer, 0, read)
                 }
             }
             out.toByteArray()
         }
-        if (raw.isEmpty() || raw.size > MEDIA_MAX_BYTES) throw IOException("媒体文件为空或超过 100 MB")
+        if (raw.isEmpty() || raw.size > limit) throw IOException("媒体文件为空或超过配额")
         val aesKey = media.optString("aes_key")
         if (aesKey.isBlank()) return raw
         return decryptAesEcb(raw, parseAesKey(aesKey))
@@ -548,6 +563,8 @@ class WeixinChannel(
         const val BOT_AGENT = "HuliCode/1.0"
         const val STALE_TOKEN_ERRCODE = -14
         const val MEDIA_MAX_BYTES = 100 * 1024 * 1024
+        const val MAX_INBOUND_ATTACHMENTS = 10
+        const val MAX_INBOUND_TOTAL_BYTES = 100L * 1024 * 1024
         val JSON = "application/json; charset=utf-8".toMediaType()
         val OCTET = "application/octet-stream".toMediaType()
     }

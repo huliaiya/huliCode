@@ -11,18 +11,18 @@ import org.junit.Test
 class GitOAuthTest {
 
     @Test
-    fun defaultClientIds_builtinOwnApps() {
-        // GitLab / Gitee 内置自有应用 hulicode 的 client_id 为默认值，用户仍可改成自己的。
+    fun defaultClientIds_gitlabBuiltinGiteeRequiresOwnApp() {
+        // GitLab 设备码无 secret，内置自有应用 client_id；Gitee 换 token 必须带
+        // secret，内置 id 配不上用户填写的 secret，故无默认值、必须填自有应用。
         assertEquals(
             "42703f956f715756eb13731b39f04a409c4f72cb5512ec042f928e68b1709111",
             GitOAuth.defaultClientId("gitlab")
         )
-        assertEquals(
-            "2cc0f688fa57ef3538c0f5633feaf7b0654f2af0f3d3c68f0df74891004ee20f",
-            GitOAuth.defaultClientId("gitee")
-        )
+        assertEquals("2cc0f688fa57ef3538c0f5633feaf7b0654f2af0f3d3c68f0df74891004ee20f", GitOAuth.defaultClientId("gitee"))
         assertFalse(OAuthAppConfig("gitlab").isReady)
+        assertFalse(OAuthAppConfig("gitee").isReady)
         assertFalse(OAuthAppConfig("gitee", clientId = "id").isReady)
+        assertFalse(OAuthAppConfig("gitee", clientSecret = "s").isReady)
         assertTrue(OAuthAppConfig("gitlab", clientId = "id").isReady)
         assertTrue(OAuthAppConfig("gitee", clientId = "id", clientSecret = "s").isReady)
     }

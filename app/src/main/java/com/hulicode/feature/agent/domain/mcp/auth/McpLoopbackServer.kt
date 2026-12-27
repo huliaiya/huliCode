@@ -26,8 +26,9 @@ data class LoopbackCallback(
  * `http://127.0.0.1:<port>/callback?code=...&state=...`，这里接收请求、解析查询串并回一个提示页。
  *
  * 回环端口任何本机进程/网页都可连接：垃圾连接、favicon、伪造 state 的请求只回 400
- * 并继续等待（总尝试次数、单连接读超时、请求行长度三重上限），单个杂散连接
- * 不能打死授权流程（回环 DoS），伪造 code 也过不了 state 常量时间校验。
+ * 并继续等待，不计入终止条件——垃圾连接刷满尝试次数打死授权（回环 DoS）不行，
+ * 只有总超时/主动取消才结束。单连接有总读时限（逐字慢滴也不能拖过），
+ * 请求行有长度上限；无 state 的裸 code、重复参数一律拒绝，state 常量时间校验。
  * 端口用 [bind] 绑定（传 0 时由系统分配），便于上层在固定端口被占用时回退随机端口。
  */
 class McpLoopbackServer(
@@ -50,18 +51,18 @@ class McpLoopbackServer(
 
     /**
      * 等待合法回调：路径精确匹配且 state 与 [expectedState] 常量时间相等、
-     * 且带 code 或 error 的请求才返回；其余连接回 400 后继续等，直到超时/尝试上限。
-     * [expectedState] 为空时不校验 state（仅兼容旧调用方，新代码必须传入）。
+     * 且带 code 或 error 的请求才返回；其余连接回 400 后继续等，直到总超时。
+     * [expectedState] 必填且非空：裸 code（无 state）永远不接受。
      */
-    suspend fun awaitCallback(timeoutMs: Long, expectedState: String? = null): LoopbackCallback =
+    suspend fun awaitCallback(timeoutMs: Long, expectedState: String): LoopbackCallback =
         withContext(Dispatchers.IO) {
             val socket = serverSocket ?: throw McpOAuthException("回调服务器未启动")
+            require(expectedState.isNotEmpty()) { "expectedState 不能为空" }
             val deadline = System.currentTimeMillis() + timeoutMs
             try {
-                var attempts = 0
                 while (true) {
                     val remaining = deadline - System.currentTimeMillis()
-                    if (remaining <= 0 || attempts >= MAX_ATTEMPTS) {
+                    if (remaining <= 0) {
                         throw McpOAuthException("等待授权回调超时")
                     }
                     socket.soTimeout = remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -73,8 +74,7 @@ class McpLoopbackServer(
                         // 上层主动 close 会打断 accept，视作用户取消。
                         throw McpOAuthCancelledException(e)
                     }
-                    attempts++
-                    val callback = conn.use { handleConnection(it, expectedState) }
+                    val callback = conn.use { handleConnection(it, expectedState, deadline) }
                     if (callback != null) return@withContext callback
                 }
                 @Suppress("UNREACHABLE_CODE")
@@ -91,15 +91,17 @@ class McpLoopbackServer(
     }
 
     /** 处理一条连接：合法回调返回结果，其余回 400 并返回 null 继续等待。 */
-    private fun handleConnection(conn: Socket, expectedState: String?): LoopbackCallback? {
-        conn.soTimeout = READ_TIMEOUT_MS
+    private fun handleConnection(conn: Socket, expectedState: String, deadlineMs: Long): LoopbackCallback? {
+        val connDeadline = minOf(deadlineMs, System.currentTimeMillis() + READ_TIMEOUT_MS)
         val reader = java.io.BufferedReader(InputStreamReader(conn.getInputStream(), Charsets.US_ASCII))
-        val requestLine = runCatching { readCappedLine(reader) }.getOrNull().orEmpty()
+        val requestLine = runCatching { readCappedLine(conn, reader, connDeadline) }.getOrNull().orEmpty()
         val parts = requestLine.split(' ')
         val query = if (parts.size >= 2 && parts[0] == "GET") parseQuery(parts[1]) else emptyMap()
-        val stateOk = expectedState.isNullOrEmpty() || stateMatches(expectedState, query["state"])
-        val hasResult = !query["code"].isNullOrBlank() || !query["error"].isNullOrBlank()
-        val ok = query.isNotEmpty() && stateOk && hasResult
+        val stateOk = stateMatches(expectedState, query["state"])
+        val hasCode = !query["code"].isNullOrBlank()
+        val hasError = !query["error"].isNullOrBlank()
+        // code 与 error 同时出现是畸形回调，拒绝而非任选其一。
+        val ok = query.isNotEmpty() && stateOk && (hasCode xor hasError)
         val body = resultHtml(if (ok) query["error"] else "invalid_request")
         val bytes = body.toByteArray(Charsets.UTF_8)
         runCatching {
@@ -124,9 +126,16 @@ class McpLoopbackServer(
         )
     }
 
-    private fun readCappedLine(reader: java.io.BufferedReader): String {
+    /**
+     * 限长读请求行，且整条连接有总时限：每次读前按剩余时间重设 soTimeout，
+     * 逐字慢滴（每字都赶在单次读超时前）也不能把连接拖过 [deadlineMs]。
+     */
+    private fun readCappedLine(conn: Socket, reader: java.io.BufferedReader, deadlineMs: Long): String {
         val sb = StringBuilder()
         while (sb.length < MAX_REQUEST_LINE_CHARS) {
+            val remaining = deadlineMs - System.currentTimeMillis()
+            if (remaining <= 0) break
+            conn.soTimeout = remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(1)
             val c = reader.read()
             if (c < 0 || c == '\n'.code) break
             if (c != '\r'.code) sb.append(c.toChar())
@@ -139,7 +148,7 @@ class McpLoopbackServer(
         val queryStart = target.indexOf('?')
         val requestPath = if (queryStart < 0) target else target.substring(0, queryStart)
         if (requestPath != path || queryStart < 0) return emptyMap()
-        return target.substring(queryStart + 1)
+        val pairs = target.substring(queryStart + 1)
             .split('&')
             .mapNotNull { pair ->
                 val idx = pair.indexOf('=')
@@ -149,7 +158,9 @@ class McpLoopbackServer(
                         URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
                 }.getOrNull()
             }
-            .toMap()
+        // 重复参数（如两个 state / 两个 code）是参数污染，整条拒绝，不取首/尾任一。
+        if (pairs.size != pairs.distinctBy { it.first }.size) return emptyMap()
+        return pairs.toMap()
     }
 
     private fun resultHtml(error: String?): String {
@@ -168,7 +179,6 @@ class McpLoopbackServer(
     }
 
     private companion object {
-        const val MAX_ATTEMPTS = 32
         const val READ_TIMEOUT_MS = 5_000
         const val MAX_REQUEST_LINE_CHARS = 8_192
 

@@ -103,7 +103,12 @@ object BackupCrypto {
     private const val PLAINTEXT_HASH_LEN = 32
     private const val KEY_CHECK_LEN = 16
     private const val MIN_ITERATIONS = 1
-    private const val MAX_ITERATIONS = 5_000_000
+
+    /**
+     * 文件头迭代次数上限：导出固定 210k，上限留约 4.7 倍余量给未来提升；
+     * 再高则恶意备份光靠文件头就能让导入端在 PBKDF2 上烧数分钟（DoS）。
+     */
+    private const val MAX_ITERATIONS = 1_000_000
     private val KEY_CHECK_LABEL = "HULICODEBK-KEYCHECK-V3".toByteArray(Charsets.US_ASCII)
 
     const val SALT_LEN = 16

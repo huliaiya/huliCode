@@ -296,4 +296,42 @@ class ShellCommandParserTest {
         val noTarget = ShellCommandParser.analyze("rm --help").segments[0]
         assertEquals(null, ShellCommandParser.rememberablePrefix(noTarget))
     }
+
+    @Test
+    fun inputRedirect_sensitiveOrOutside_isNotAnalyzable() {
+        // cat<敏感文件绕过：输入重定向目标此前被丢弃，白名单凭空段放行。
+        listOf(
+            "cat < ~/.ssh/id_rsa",
+            "cat<.env",
+            "grep x < /etc/passwd",
+            "cat < ~/workspace/../../etc/passwd",
+            "cat < \$SECRET_FILE",
+            "echo x > .env"
+        ).forEach { assertFalse(it, ShellCommandParser.analyze(it).analyzable) }
+        listOf(
+            "cat < README.md",
+            "cat < ~/workspace/src/Main.kt",
+            "cat < .env.example",
+            "grep x <<< hello",
+            "cat <<EOF"
+        ).forEach { assertTrue(it, ShellCommandParser.analyze(it).analyzable) }
+    }
+
+    @Test
+    fun deepSegments_coverWrappersSubstAndDerivingPrograms() {
+        fun deepPrograms(command: String): List<String> =
+            ShellCommandParser.expandDeepSegments(ShellCommandParser.analyze(command).segments)
+                .mapNotNull { it.firstOrNull()?.substringAfterLast('/') }
+        // DENY 深度盲区：包装器/命令替换/xargs/find -exec/解释器 -e 内层命令可见。
+        assertTrue("rm" in deepPrograms("nice -n 5 rm -rf /"))
+        assertTrue("rm" in deepPrograms("echo \$(rm -rf /)"))
+        assertTrue("rm" in deepPrograms("echo `rm -rf /`"))
+        assertTrue("rm" in deepPrograms("echo x | xargs rm -rf"))
+        assertTrue("rm" in deepPrograms("find . -exec rm -rf {} ;"))
+        assertTrue("curl" in deepPrograms("stdbuf -oL curl https://x.example"))
+        val nodeDeep = ShellCommandParser.expandDeepSegments(
+            ShellCommandParser.analyze("node -e \"require('child_process').execSync('rm -rf /')\"").segments
+        )
+        assertTrue(nodeDeep.any { ShellCommandParser.matchesDeny("rm", it) })
+    }
 }
