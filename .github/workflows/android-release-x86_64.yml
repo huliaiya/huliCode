@@ -11,7 +11,7 @@ name: Android Release (x86_64)
 # 双架构发版协议（与 android-release-arm64.yml 完全对称）：
 #   1. tag 幂等：远端 tag 已存在时校验指向本次提交，一致则继续补传本架构 APK，不一致报错；
 #      push 被拒时复查远端，若对方架构刚建了同提交 tag 则继续。
-#   2. Release 先建 draft：先到者建 draft 并传自己的 APK，后到者用 gh release upload
+#   2. Release 先建 draft（状态经 releases 列表接口按 tag 读取，新建后可见有延迟故重试）：先到者建 draft 并传自己的 APK，后到者用 gh release upload
 #      --clobber 补传（不改标题/正文）；已发布 Release 重跑禁止 --clobber 覆盖已有资产：
 #      先比对 sha256 digest，相同跳过、不同报错，缺资产才不带 --clobber 补传。上传后校验
 #      远端 digest 与本地 APK 一致（远端无 digest 时下载回算），不一致拒绝发布。两 APK 都挂齐（state=uploaded 且大小>0）才发布，
@@ -342,13 +342,13 @@ jobs:
           LOCAL_DIGEST="sha256:$(sha256sum "dist/$APK" | awk '{print $1}')"
           echo "本地 APK digest：$LOCAL_DIGEST"
           # 按 tag 取 Release JSON（列表接口含 draft，tags 接口取不到 draft）。
-          fetch_release() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s -c --arg tag "$TAG" '(add // []) | map(select(.tag_name == $tag)) | first // empty'
+          fetch_release() { local attempts="${1:-1}" attempt result; for ((attempt = 1; attempt <= attempts; attempt++)); do
+            result="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s -c --arg tag "$TAG" '(add // []) | map(select(.tag_name == $tag)) | first // empty' || true)"; if [ -n "$result" ]; then printf '%s' "$result"; return 0; fi; if [ "$attempt" -lt "$attempts" ]; then echo "Release $TAG 在 releases 列表中尚不可见，5 秒后重试（$attempt/$attempts）..." >&2; sleep 5; fi; done; return 0 || true)"; if [ -n "$result" ]; then printf '%s' "$result"; return 0; fi; if [ "$attempt" -lt "$attempts" ]; then echo "Release $TAG 在 releases 列表中尚不可见，5 秒后重试（$attempt/$attempts）..." >&2; sleep 5; fi; done; return 0
           }
           # 本架构资产的远端 sha256 digest；资产不存在输出空；远端无 digest 时下载回算。
           asset_digest() {
             local json digest exists dir
-            json="$(fetch_release)"
+            json="$(fetch_release 6)"
             [ -n "$json" ] || return 0
             digest="$(printf '%s' "$json" | jq -r --arg n "$APK" '([.assets[] | select(.name == $n) | .digest // empty][0] // "")')"
             if [ -n "$digest" ]; then printf '%s' "$digest"; return 0; fi
@@ -360,7 +360,7 @@ jobs:
             rm -rf "$dir"
             printf '%s' "$digest"
           }
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if [ -n "$(fetch_release 3)" ]; then
             echo "Release $TAG 已存在，只补传 $APK，不覆盖标题/正文。"
           else
             printf '%s\n' "$BODY" > changelog.md
@@ -374,7 +374,7 @@ jobs:
               FOUND=false
               for _ in 1 2 3 4 5; do
                 sleep 2
-                if gh release view "$TAG" >/dev/null 2>&1; then FOUND=true; break; fi
+                if [ -n "$(fetch_release 3)" ]; then FOUND=true; break; fi
               done
               if [ "$FOUND" != "true" ]; then
                 echo "::error::创建 Release $TAG 失败，且复查后仍不存在（见上方输出）。"
@@ -383,7 +383,7 @@ jobs:
               echo "Release $TAG 已由对方架构创建，转入补传，不覆盖标题/正文。"
             fi
           fi
-          RELEASE_JSON="$(fetch_release)"
+          RELEASE_JSON="$(fetch_release 12)"
           if [ -z "$RELEASE_JSON" ]; then
             echo "::error::无法读取 Release $TAG 的状态，拒绝上传。"
             exit 1
@@ -425,9 +425,9 @@ jobs:
           fi
           echo "远端 digest 校验通过：$APK $REMOTE_DIGEST"
           echo "本架构 APK 已就绪：$APK。"
-          JSON="$(gh release view "$TAG" --json assets,isDraft)"
+          JSON="$(fetch_release 12)"; if [ -z "$JSON" ]; then echo "::error::无法读取 Release $TAG 的状态，拒绝发布。"; exit 1; fi
           READY="$(printf '%s' "$JSON" | jq --arg a "hulicode-$TAG-arm64.apk" --arg b "hulicode-$TAG-x86_64.apk" '[.assets[] | select(.state == "uploaded" and .size > 0 and (.name == $a or .name == $b)) | .name] | unique | length')"
-          IS_DRAFT="$(printf '%s' "$JSON" | jq -r '.isDraft')"
+          IS_DRAFT="$(printf '%s' "$JSON" | jq -r '.draft')"
           echo "已挂齐的 APK：$READY/2（arm64 + x86_64），isDraft=$IS_DRAFT"
           if [ "$READY" -eq 2 ] && [ "$IS_DRAFT" = "true" ]; then
             gh release edit "$TAG" --draft=false --prerelease="$IS_PRERELEASE"
