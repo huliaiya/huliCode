@@ -59,8 +59,8 @@
 
     <string name="credential_add_by_platform">Add credential by platform</string>
     <string name="credential_add_platform_desc_github">GitHub account. Supports one-tap device authorization or a pasted token</string>
-    <string name="credential_add_platform_desc_gitee">Gitee account using a personal access token</string>
-    <string name="credential_add_platform_desc_gitlab">GitLab account using a personal access token</string>
+    <string name="credential_add_platform_desc_gitee">Gitee account. Supports one-tap authorization or a personal access token</string>
+    <string name="credential_add_platform_desc_gitlab">GitLab account. Supports one-tap device authorization or a personal access token</string>
     <string name="credential_add_platform_desc_gitcode">GitCode account using a personal access token</string>
     <string name="credential_add_platform_desc_bitbucket">Bitbucket account using an app password</string>
     <string name="credential_add_platform_desc_coding">Coding account using an access token</string>
@@ -121,4 +121,24 @@
     <string name="chat_delete_repo_stats">%1$d repository files · %2$s</string>
     <string name="git_bind_switched">Bound repository %1$s (switched from %2$s; old repository files kept)</string>
     <string name="git_bind_failed_not_repo">Binding failed: %1$s is not a valid Git work tree; not bound</string>
+    <string name="credential_oauth_title">%1$s one-tap authorization</string>
+    <string name="credential_oauth_subtitle">Authorize in the browser and the credential is saved automatically</string>
+    <string name="credential_oauth_setup_gitlab">Your own GitLab OAuth application is not configured yet. Register one on GitLab (any name, Redirect URI urn:ietf:wg:oauth:2.0:oob, scopes api, read_user, read_repository, write_repository), then enter its Application ID below. GitLab device authorization needs no client secret.</string>
+    <string name="credential_oauth_setup_gitee">Your own Gitee OAuth application is not configured yet. Register one on Gitee with projects, pull_requests and user_info, set the callback URL exactly as shown below, then enter its Client ID and Client Secret (encrypted on this device only).</string>
+    <string name="credential_oauth_redirect_uri">Callback URL: %1$s</string>
+    <string name="credential_oauth_copy_redirect">Copy callback URL</string>
+    <string name="credential_oauth_copied">Copied</string>
+    <string name="credential_oauth_register">Register an app on %1$s</string>
+    <string name="credential_oauth_client_id">Client ID / Application ID</string>
+    <string name="credential_oauth_client_secret">Client Secret (encrypted on this device)</string>
+    <string name="credential_oauth_client_secret_saved">Client Secret (saved; leave blank to keep)</string>
+    <string name="credential_oauth_save_and_authorize">Save and authorize</string>
+    <string name="credential_oauth_gitee_waiting">Tap below to authorize on Gitee in the browser; you will return here automatically. If not, paste the full callback URL from the address bar or the authorization code below.</string>
+    <string name="credential_oauth_open_authorize">Open %1$s authorization page</string>
+    <string name="credential_oauth_paste_code">Authorization code or full callback URL</string>
+    <string name="credential_oauth_submit_code">Finish with code</string>
+    <string name="credential_oauth_code_invalid">No authorization code recognized. Paste the code or the full callback URL</string>
+    <string name="credential_oauth_state_mismatch">Authorization state check failed. Please start again</string>
+    <string name="credential_oauth_bad_client">Invalid Client ID/Secret. Check your registered application</string>
+    <string name="credential_oauth_invalid_grant">Authorization code is invalid or expired. Please start again</string>
 </resources>

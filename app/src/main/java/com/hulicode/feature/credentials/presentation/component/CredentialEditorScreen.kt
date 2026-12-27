@@ -72,6 +72,7 @@ internal fun CredentialEditorSheet(
     onTest: (GitCredential) -> Unit,
     onClearTest: () -> Unit,
     onStartGitHubLogin: () -> Unit,
+    onStartOAuthLogin: (String) -> Unit = {},
     onGenerateSshKey: ((String, String) -> Unit) -> Unit,
     onDismiss: () -> Unit,
     onSave: (GitCredential, Boolean) -> Unit
@@ -129,7 +130,10 @@ internal fun CredentialEditorSheet(
         sshPublicKey = if (authType == GitCredentialAuthType.SSH) sshPublic else "",
         lastVerifiedAt = initial?.lastVerifiedAt,
         lastVerifiedOk = initial?.lastVerifiedOk,
-        lastVerifiedMessage = initial?.lastVerifiedMessage
+        lastVerifiedMessage = initial?.lastVerifiedMessage,
+        oauthRefreshToken = initial?.oauthRefreshToken.orEmpty(),
+        oauthExpiresAt = initial?.oauthExpiresAt,
+        oauthClientId = initial?.oauthClientId.orEmpty()
     )
 
     fun tokenPageUrl(): String? {
@@ -175,15 +179,16 @@ internal fun CredentialEditorSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            if (platform == GitPlatform.GITHUB) {
+            if (platform == GitPlatform.GITHUB || platform == GitPlatform.GITLAB || platform == GitPlatform.GITEE) {
                 OutlinedButton(
                     onClick = {
                         onDismiss()
-                        onStartGitHubLogin()
+                        if (platform == GitPlatform.GITHUB) onStartGitHubLogin()
+                        else onStartOAuthLogin(platform.id)
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(stringResource(R.string.credential_quick_auth) + " (GitHub)")
+                    Text(stringResource(R.string.credential_quick_auth) + " (" + platform.displayName + ")")
                 }
             }
 

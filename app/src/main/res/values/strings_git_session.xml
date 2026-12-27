@@ -59,8 +59,8 @@
 
     <string name="credential_add_by_platform">按平台添加凭据</string>
     <string name="credential_add_platform_desc_github">GitHub 账号，支持一键设备码授权或粘贴令牌</string>
-    <string name="credential_add_platform_desc_gitee">Gitee（码云）账号，使用私人令牌认证</string>
-    <string name="credential_add_platform_desc_gitlab">GitLab 账号，使用个人访问令牌认证</string>
+    <string name="credential_add_platform_desc_gitee">Gitee（码云）账号，支持一键授权或私人令牌</string>
+    <string name="credential_add_platform_desc_gitlab">GitLab 账号，支持一键设备码授权或个人访问令牌</string>
     <string name="credential_add_platform_desc_gitcode">GitCode 账号，使用个人访问令牌认证</string>
     <string name="credential_add_platform_desc_bitbucket">Bitbucket 账号，使用 App password 认证</string>
     <string name="credential_add_platform_desc_coding">Coding 账号，使用访问令牌认证</string>
@@ -121,4 +121,24 @@
     <string name="chat_delete_repo_stats">仓库文件 %1$d 个 · %2$s</string>
     <string name="git_bind_switched">已绑定仓库 %1$s（已从 %2$s 切换，旧仓库文件保留）</string>
     <string name="git_bind_failed_not_repo">绑定失败：%1$s 不是有效的 Git 工作树，未绑定</string>
+    <string name="credential_oauth_title">%1$s 一键授权</string>
+    <string name="credential_oauth_subtitle">在浏览器完成授权后自动保存凭据</string>
+    <string name="credential_oauth_setup_gitlab">尚未配置你自己的 GitLab OAuth 应用。先到 GitLab 注册应用（名称随意，Redirect URI 填 urn:ietf:wg:oauth:2.0:oob，勾选 api、read_user、read_repository、write_repository），把 Application ID 填到下面。GitLab 设备码授权不需要 client_secret。</string>
+    <string name="credential_oauth_setup_gitee">尚未配置你自己的 Gitee OAuth 应用。先到 Gitee 注册应用，勾选 projects、pull_requests、user_info 权限，回调地址原样填下方地址，再把 Client ID 与 Client Secret 填到下面（只加密保存在本机）。</string>
+    <string name="credential_oauth_redirect_uri">回调地址：%1$s</string>
+    <string name="credential_oauth_copy_redirect">复制回调地址</string>
+    <string name="credential_oauth_copied">已复制</string>
+    <string name="credential_oauth_register">去 %1$s 注册应用</string>
+    <string name="credential_oauth_client_id">Client ID / Application ID</string>
+    <string name="credential_oauth_client_secret">Client Secret（加密保存在本机）</string>
+    <string name="credential_oauth_client_secret_saved">Client Secret（已保存，留空不改）</string>
+    <string name="credential_oauth_save_and_authorize">保存并授权</string>
+    <string name="credential_oauth_gitee_waiting">点下方按钮在浏览器完成 Gitee 授权，授权后会自动回到应用保存凭据。如果没有自动回来，把浏览器地址栏里的完整回调地址或授权码粘贴到下面。</string>
+    <string name="credential_oauth_open_authorize">打开 %1$s 授权页</string>
+    <string name="credential_oauth_paste_code">授权码或完整回调地址</string>
+    <string name="credential_oauth_submit_code">用授权码完成</string>
+    <string name="credential_oauth_code_invalid">没识别到授权码，请粘贴授权码或完整回调地址</string>
+    <string name="credential_oauth_state_mismatch">授权状态校验失败，请重新发起授权</string>
+    <string name="credential_oauth_bad_client">Client ID/Secret 无效，请检查你注册的应用配置</string>
+    <string name="credential_oauth_invalid_grant">授权码无效或已过期，请重新发起授权</string>
 </resources>

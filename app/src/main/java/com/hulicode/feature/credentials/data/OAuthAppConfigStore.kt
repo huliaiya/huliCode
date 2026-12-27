@@ -1,0 +1,52 @@
+package com.hulicode.feature.credentials.data
+
+import android.content.Context
+import com.hulicode.core.security.KeystoreCipher
+import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.credentials.domain.model.GitOAuth
+import com.hulicode.feature.credentials.domain.model.OAuthAppConfig
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * 用户自有 OAuth 应用配置的本地保存（GitLab / Gitee 一键授权用）。
+ *
+ * client_id 是公开标识，明文存 SharedPreferences；client_secret（仅 Gitee 需要）经
+ * [KeystoreCipher] 加密后保存，绝不写进代码仓库。未填写时回退到代码内默认常量（当前为空），
+ * 界面据此引导用户先注册自己的应用再填入。
+ */
+@Singleton
+class OAuthAppConfigStore @Inject constructor(
+    @param:ApplicationContext private val context: Context
+) {
+    private companion object {
+        const val TAG = "OAuthAppConfigStore"
+        const val PREFS = "oauth_app_config_prefs"
+    }
+
+    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun load(platformId: String): OAuthAppConfig {
+        val clientId = prefs.getString("client_id_$platformId", null)?.trim().orEmpty()
+            .ifBlank { GitOAuth.defaultClientId(platformId) }
+        val secretEnc = prefs.getString("client_secret_enc_$platformId", null).orEmpty()
+        val secret = if (secretEnc.isBlank()) "" else
+            runCatching { KeystoreCipher.decryptString(secretEnc) }.getOrDefault("")
+        return OAuthAppConfig(platformId = platformId, clientId = clientId, clientSecret = secret)
+    }
+
+    /** 保存配置；secret 加密失败时抛错，绝不明文落盘。 */
+    fun save(config: OAuthAppConfig) {
+        val editor = prefs.edit().putString("client_id_${config.platformId}", config.clientId.trim())
+        if (config.clientSecret.isBlank()) {
+            editor.remove("client_secret_enc_${config.platformId}")
+        } else {
+            val encrypted = runCatching { KeystoreCipher.encryptString(config.clientSecret.trim()) }
+                .getOrElse { throw IllegalStateException("无法加密保存 client_secret", it) }
+            editor.putString("client_secret_enc_${config.platformId}", encrypted)
+        }
+        editor.apply()
+        FileLogger.i(TAG, "已保存 OAuth 应用配置 platform=${config.platformId} hasSecret=${config.clientSecret.isNotBlank()}")
+    }
+}

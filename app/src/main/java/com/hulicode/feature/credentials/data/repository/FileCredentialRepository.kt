@@ -232,7 +232,10 @@ class FileCredentialRepository @Inject constructor(
         val sshPublicKey: String,
         val lastVerifiedAt: Long?,
         val lastVerifiedOk: Boolean?,
-        val lastVerifiedMessage: String?
+        val lastVerifiedMessage: String?,
+        val oauthRefreshToken: String = "",
+        val oauthExpiresAt: Long? = null,
+        val oauthClientId: String = ""
     )
 
     private fun loadMeta(): List<MetaEntry> {
@@ -258,7 +261,10 @@ class FileCredentialRepository @Inject constructor(
                     sshPublicKey = obj.stringOrEmpty("sshPublicKey"),
                     lastVerifiedAt = obj.get("lastVerifiedAt")?.takeIf { !it.isJsonNull }?.asLong,
                     lastVerifiedOk = obj.get("lastVerifiedOk")?.takeIf { !it.isJsonNull }?.asBoolean,
-                    lastVerifiedMessage = obj.get("lastVerifiedMessage")?.takeIf { !it.isJsonNull }?.asString
+                    lastVerifiedMessage = obj.get("lastVerifiedMessage")?.takeIf { !it.isJsonNull }?.asString,
+                    oauthRefreshToken = decryptField(obj.stringOrEmpty("oauthRefreshTokenEnc")),
+                    oauthExpiresAt = obj.get("oauthExpiresAt")?.takeIf { !it.isJsonNull }?.asLong,
+                    oauthClientId = obj.stringOrEmpty("oauthClientId")
                 )
             }
         }.onFailure { FileLogger.w(TAG, "读取凭据元数据失败: ${it.message}") }.getOrDefault(emptyList())
@@ -281,7 +287,10 @@ class FileCredentialRepository @Inject constructor(
                 sshPublicKey = m.sshPublicKey,
                 lastVerifiedAt = m.lastVerifiedAt,
                 lastVerifiedOk = m.lastVerifiedOk,
-                lastVerifiedMessage = m.lastVerifiedMessage
+                lastVerifiedMessage = m.lastVerifiedMessage,
+                oauthRefreshToken = m.oauthRefreshToken,
+                oauthExpiresAt = m.oauthExpiresAt,
+                oauthClientId = m.oauthClientId
             )
         }.toMutableList()
         // 只存在于元数据里的凭据（SSH 或尚未写入 helper 文件的账号）补回列表。
@@ -300,7 +309,10 @@ class FileCredentialRepository @Inject constructor(
                     sshPublicKey = m.sshPublicKey,
                     lastVerifiedAt = m.lastVerifiedAt,
                     lastVerifiedOk = m.lastVerifiedOk,
-                    lastVerifiedMessage = m.lastVerifiedMessage
+                    lastVerifiedMessage = m.lastVerifiedMessage,
+                    oauthRefreshToken = m.oauthRefreshToken,
+                    oauthExpiresAt = m.oauthExpiresAt,
+                    oauthClientId = m.oauthClientId
                 )
             )
         }
@@ -367,6 +379,9 @@ class FileCredentialRepository @Inject constructor(
             cred.lastVerifiedAt?.let { obj.addProperty("lastVerifiedAt", it) }
             cred.lastVerifiedOk?.let { obj.addProperty("lastVerifiedOk", it) }
             cred.lastVerifiedMessage?.let { obj.addProperty("lastVerifiedMessage", it) }
+            obj.addProperty("oauthRefreshTokenEnc", encryptField(cred.oauthRefreshToken, strict = false))
+            cred.oauthExpiresAt?.let { obj.addProperty("oauthExpiresAt", it) }
+            obj.addProperty("oauthClientId", cred.oauthClientId)
             array.add(obj)
         }
         val root = JsonObject().apply { add("credentials", array) }

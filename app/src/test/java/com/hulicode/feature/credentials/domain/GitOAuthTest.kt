@@ -1,0 +1,62 @@
+package com.hulicode.feature.credentials.domain
+
+import com.hulicode.feature.credentials.domain.model.GitOAuth
+import com.hulicode.feature.credentials.domain.model.OAuthAppConfig
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GitOAuthTest {
+
+    @Test
+    fun defaultClientIds_blankRequireUserRegistration() {
+        // 不内置他人的 client_id：未配置时界面必须引导用户注册自己的应用。
+        assertEquals("", GitOAuth.defaultClientId("gitlab"))
+        assertEquals("", GitOAuth.defaultClientId("gitee"))
+        assertFalse(OAuthAppConfig("gitlab").isReady)
+        assertFalse(OAuthAppConfig("gitee", clientId = "id").isReady)
+        assertTrue(OAuthAppConfig("gitlab", clientId = "id").isReady)
+        assertTrue(OAuthAppConfig("gitee", clientId = "id", clientSecret = "s").isReady)
+    }
+
+    @Test
+    fun giteeAuthorizeUrl_containsClientRedirectScopeState() {
+        val url = GitOAuth.giteeAuthorizeUrl("my id", "st ate")
+        assertTrue(url.startsWith("https://gitee.com/oauth/authorize?"))
+        assertTrue(url.contains("client_id=my+id"))
+        assertTrue(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2Foauth%2Fgitee%2Fcallback"))
+        assertTrue(url.contains("response_type=code"))
+        assertTrue(url.contains("state=st+ate"))
+    }
+
+    @Test
+    fun parseCallbackCode_fullUrlAndBareCode() {
+        val (code, state) = GitOAuth.parseCallbackCode(
+            "http://127.0.0.1:53682/oauth/gitee/callback?code=abc123&state=xyz"
+        )!!
+        assertEquals("abc123", code)
+        assertEquals("xyz", state)
+        assertEquals("abc123" to null, GitOAuth.parseCallbackCode(" abc123 "))
+        assertNull(GitOAuth.parseCallbackCode(""))
+        assertNull(GitOAuth.parseCallbackCode("http://127.0.0.1:53682/oauth/gitee/callback?state=xyz"))
+        assertNull(GitOAuth.parseCallbackCode("not a code"))
+    }
+
+    @Test
+    fun pkceChallenge_rfc7636Vector() {
+        // RFC 7636 附录 B 测试向量。
+        assertEquals(
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            GitOAuth.pkceChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+        )
+    }
+
+    @Test
+    fun expiresAt_handlesMissing() {
+        assertEquals(1_000L + 7_200_000L, GitOAuth.expiresAt(1_000L, 7200L))
+        assertNull(GitOAuth.expiresAt(1_000L, null))
+        assertNull(GitOAuth.expiresAt(1_000L, 0L))
+    }
+}

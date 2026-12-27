@@ -36,7 +36,10 @@ internal fun com.hulicode.feature.credentials.domain.model.GitCredential.toDto()
     email = email,
     authType = authType.name,
     sshPrivateKey = sshPrivateKey,
-    sshPublicKey = sshPublicKey
+    sshPublicKey = sshPublicKey,
+    oauthRefreshToken = oauthRefreshToken,
+    oauthExpiresAt = oauthExpiresAt,
+    oauthClientId = oauthClientId
 )
 
 internal fun GitCredentialDto.toDomain() = com.hulicode.feature.credentials.domain.model.GitCredential(
@@ -51,7 +54,10 @@ internal fun GitCredentialDto.toDomain() = com.hulicode.feature.credentials.doma
         com.hulicode.feature.credentials.domain.model.GitCredentialAuthType.valueOf(authType)
     }.getOrDefault(com.hulicode.feature.credentials.domain.model.GitCredentialAuthType.TOKEN),
     sshPrivateKey = sshPrivateKey,
-    sshPublicKey = sshPublicKey
+    sshPublicKey = sshPublicKey,
+    oauthRefreshToken = oauthRefreshToken,
+    oauthExpiresAt = oauthExpiresAt,
+    oauthClientId = oauthClientId
 )
 
 // ── 通用凭证 ↔ DTO ──────────────────────────────────────

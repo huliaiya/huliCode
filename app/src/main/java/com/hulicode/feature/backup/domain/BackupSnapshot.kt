@@ -359,7 +359,10 @@ data class GitCredentialDto(
     val email: String = "",
     val authType: String = "TOKEN",
     val sshPrivateKey: String = "",
-    val sshPublicKey: String = ""
+    val sshPublicKey: String = "",
+    val oauthRefreshToken: String = "",
+    val oauthExpiresAt: Long? = null,
+    val oauthClientId: String = ""
 )
 
 /** 备份中的一条通用凭证（仅 includeCredentials=true 时导出并随外层加密保护）。 */

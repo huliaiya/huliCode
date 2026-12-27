@@ -281,6 +281,7 @@ fun CredentialScreen(
             onTest = viewModel::testCredential,
             onClearTest = viewModel::clearTestResult,
             onStartGitHubLogin = viewModel::startGitHubLogin,
+            onStartOAuthLogin = viewModel::startOAuthLogin,
             onGenerateSshKey = viewModel::generateSshKey,
             onDismiss = { editingCredential = null; viewModel.clearTestResult() },
             onSave = { credential, verified -> viewModel.saveCredential(credential, verified); editingCredential = null; viewModel.clearTestResult() }
@@ -297,6 +298,7 @@ fun CredentialScreen(
             onTest = viewModel::testCredential,
             onClearTest = viewModel::clearTestResult,
             onStartGitHubLogin = viewModel::startGitHubLogin,
+            onStartOAuthLogin = viewModel::startOAuthLogin,
             onGenerateSshKey = viewModel::generateSshKey,
             onDismiss = { editingPlatform = null; viewModel.clearTestResult() },
             onSave = { credential, verified -> viewModel.saveCredential(credential, verified); editingPlatform = null; viewModel.clearTestResult() }
@@ -329,14 +331,35 @@ fun CredentialScreen(
         )
     }
 
-    // 设备码流进行中（请求/等待/成功/失败）时展示登录弹层。
+    // 一键授权进行中（请求/等待/成功/失败）时展示登录弹层：GitHub 走原设备码弹层，
+    // GitLab/Gitee 走通用 OAuth 弹层（含未配置自有应用时的注册引导）。
     if (quickLoginState !is QuickLoginUiState.Idle) {
-        GitHubDeviceFlowSheet(
-            state = quickLoginState,
-            onCancel = { viewModel.cancelQuickLogin() },
-            onRetry = { viewModel.startGitHubLogin() },
-            onSuccessDismiss = { viewModel.consumeQuickLoginResult() }
-        )
+        val oauthPlatformId = when (val st = quickLoginState) {
+            is QuickLoginUiState.NeedsConfig -> st.platformId
+            is QuickLoginUiState.RequestingCode -> st.platformId
+            is QuickLoginUiState.Awaiting -> st.platformId
+            is QuickLoginUiState.AwaitingBrowser -> st.platformId
+            is QuickLoginUiState.Success -> st.platformId
+            is QuickLoginUiState.Failed -> st.platformId
+            QuickLoginUiState.Idle -> "github"
+        }
+        if (oauthPlatformId == "github") {
+            GitHubDeviceFlowSheet(
+                state = quickLoginState,
+                onCancel = { viewModel.cancelQuickLogin() },
+                onRetry = { viewModel.startGitHubLogin() },
+                onSuccessDismiss = { viewModel.consumeQuickLoginResult() }
+            )
+        } else {
+            OAuthQuickAuthSheet(
+                state = quickLoginState,
+                onSaveConfig = viewModel::saveOAuthConfigAndStart,
+                onSubmitGiteeCode = viewModel::submitGiteeCode,
+                onCancel = { viewModel.cancelQuickLogin() },
+                onRetry = viewModel::startOAuthLogin,
+                onSuccessDismiss = { viewModel.consumeQuickLoginResult() }
+            )
+        }
     }
 
     // 远程模式下首次进入该服务器：询问是否需要 hulicode 自动注入凭证

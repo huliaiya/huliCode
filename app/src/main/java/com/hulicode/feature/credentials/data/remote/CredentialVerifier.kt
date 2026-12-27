@@ -89,7 +89,7 @@ class CredentialVerifierImpl @Inject constructor() : CredentialVerifier {
                 .build()
             GitPlatform.GITLAB -> builder
                 .url("$base/api/v4/user")
-                .header("PRIVATE-TOKEN", token)
+                .header("Authorization", "Bearer $token")
                 .build()
             GitPlatform.GITCODE -> builder
                 .url("$base/api/v5/user?access_token=$token")

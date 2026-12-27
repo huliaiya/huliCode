@@ -112,7 +112,7 @@ internal fun GitHubDeviceFlowSheet(
             when (state) {
                 QuickLoginUiState.Idle -> Unit
 
-                QuickLoginUiState.RequestingCode -> {
+                is QuickLoginUiState.RequestingCode -> {
                     RequestingCodeContent()
                 }
 
@@ -161,6 +161,9 @@ internal fun GitHubDeviceFlowSheet(
                         onSuccessDismiss = onSuccessDismiss
                     )
                 }
+
+                is QuickLoginUiState.NeedsConfig -> Unit
+                is QuickLoginUiState.AwaitingBrowser -> Unit
 
                 is QuickLoginUiState.Failed -> {
                     FailedContent(

@@ -29,7 +29,13 @@ data class GitCredential(
     val sshPublicKey: String = "",
     val lastVerifiedAt: Long? = null,
     val lastVerifiedOk: Boolean? = null,
-    val lastVerifiedMessage: String? = null
+    val lastVerifiedMessage: String? = null,
+    /** OAuth refresh token（加密保存）；一键授权的 access token 过期后用它刷新。 */
+    val oauthRefreshToken: String = "",
+    /** OAuth access token 过期时刻（毫秒）；null 表示不过期/未知。 */
+    val oauthExpiresAt: Long? = null,
+    /** 授权所用 OAuth 应用的 client_id（刷新时需要；不是密钥）。 */
+    val oauthClientId: String = ""
 ) {
     val platform: GitPlatform get() = GitPlatform.fromId(platformId)
 
