@@ -1,9 +1,10 @@
 package com.hulicode
 
+import android.os.Build
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -51,11 +52,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -63,6 +72,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.core.plugin.PluginEntryContext
@@ -94,6 +104,7 @@ import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /** 底部导航四栏：首页 / 对话 / 文件 / 设置。 */
 internal enum class MainTab(val route: String, val labelRes: Int, val icon: ImageVector) {
@@ -143,16 +154,43 @@ internal fun MainBottomBar(
             }
         }
         NavBarStyle.LIQUID_GLASS -> {
-            // LSPosed 式液态玻璃：窄悬浮胶囊居中，选中项是一颗凸出胶囊上下边缘的
-            // 玻璃水滴，切换时弹性滑动并轻微拉伸；无真背景模糊，用半透明渐变、
-            // 高光描边与柔和投影模拟玻璃。点击不带涟漪，避免灰黑覆盖。
+            // 液态玻璃（参考 Kyant0/AndroidLiquidGlass 的效果构成）：窄悬浮胶囊居中，
+            // 选中项是一颗凸出胶囊上下边缘的玻璃水滴。底栏在布局流内、页面内容不从
+            // 胶囊下方穿过，拿不到背景像素做真折射/真背景模糊，故用分层绘制模拟：
+            // 色散边缘（青/品红错位描边）、径向透镜增亮、随水滴位置移动的斜向光泽、
+            // 顶部镜面高光、底部内阴影与边缘高光；API 31+ 时高光与光晕层走真
+            // RenderEffect 模糊（Modifier.blur），低版本退回渐变柔边。切换时水滴
+            // spring 滑动并按速度拉伸挤压、轻微倾斜；按压时水滴微胀回弹。
             val surface = MaterialTheme.colorScheme.surface
             val primary = MaterialTheme.colorScheme.primary
             val selectedIndex = MainTab.entries.indexOf(current).coerceAtLeast(0)
-            val dropletIndex by animateFloatAsState(
-                targetValue = selectedIndex.toFloat(),
-                animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
-                label = "liquid-droplet-index"
+            // 用 Animatable 读速度做拉伸挤压，比只看位移差更像果冻。
+            val dropletAnim = remember { Animatable(selectedIndex.toFloat()) }
+            LaunchedEffect(selectedIndex) {
+                dropletAnim.animateTo(
+                    targetValue = selectedIndex.toFloat(),
+                    animationSpec = spring(dampingRatio = 0.68f, stiffness = 280f)
+                )
+            }
+            val dropletIndex = dropletAnim.value
+            val dropletVelocity = dropletAnim.velocity
+            val stretchX = 1f + (abs(dropletVelocity) * 0.045f).coerceAtMost(0.20f)
+            val squashY = 1f - (abs(dropletVelocity) * 0.028f).coerceAtMost(0.12f)
+            val dropletTilt = (dropletVelocity * 1.1f).coerceIn(-3f, 3f)
+            // 按压微胀：交互源提到父层，才能让水滴感知按的是哪一栏。
+            val interactions = remember {
+                MainTab.entries.map { MutableInteractionSource() }
+            }
+            val pressedStates = interactions.map { it.collectIsPressedAsState() }
+            val pressedIndex = pressedStates.indexOfFirst { it.value }
+            val swell by animateFloatAsState(
+                targetValue = when {
+                    pressedIndex == selectedIndex -> 1.07f
+                    pressedIndex >= 0 -> 1.03f
+                    else -> 1f
+                },
+                animationSpec = spring(dampingRatio = 0.5f, stiffness = 520f),
+                label = "liquid-droplet-swell"
             )
             Box(
                 modifier = Modifier
@@ -164,8 +202,8 @@ internal fun MainBottomBar(
                 BoxWithConstraints(modifier = Modifier.widthIn(max = 380.dp).fillMaxWidth()) {
                     val itemWidth = maxWidth / MainTab.entries.size
                     val dropletWidth = itemWidth * 1.22f
-                    val stretch = 1f + (kotlin.math.abs(selectedIndex - dropletIndex) * 0.18f)
-                        .coerceAtMost(0.22f)
+                    val dropletOffsetX =
+                        itemWidth * dropletIndex - (dropletWidth - itemWidth) / 2
                     // 胶囊本体。
                     Box(
                         modifier = Modifier
@@ -177,56 +215,101 @@ internal fun MainBottomBar(
                             .background(
                                 Brush.verticalGradient(
                                     listOf(
-                                        surface.copy(alpha = 0.88f),
-                                        surface.copy(alpha = 0.68f)
+                                        surface.copy(alpha = 0.82f),
+                                        surface.copy(alpha = 0.58f)
                                     )
                                 )
                             )
-                            .border(
-                                1.dp,
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.85f),
-                                        Color.White.copy(alpha = 0.10f)
-                                    )
-                                ),
-                                RoundedCornerShape(31.dp)
+                            .liquidGlassLayers(
+                                primary = primary,
+                                fringeAlpha = 0.10f,
+                                sheenShift = dropletIndex / MainTab.entries.size,
+                                intensity = 0.7f
                             )
+                    ) {
+                        // 顶部镜面高光带，API 31+ 真模糊柔边。
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 5.dp)
+                                .fillMaxWidth(0.72f)
+                                .height(14.dp)
+                                .liquidBlur(9.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = 0.50f),
+                                            Color.White.copy(alpha = 0f)
+                                        )
+                                    )
+                                )
+                        )
+                    }
+                    // 水滴光晕：主色柔光垫在水滴下，API 31+ 真模糊。
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .offset(x = dropletOffsetX, y = 0.dp)
+                            .width(dropletWidth)
+                            .height(76.dp)
+                            .graphicsLayer {
+                                scaleX = stretchX * swell
+                                scaleY = squashY * swell
+                            }
+                            .liquidBlur(16.dp)
+                            .clip(RoundedCornerShape(38.dp))
+                            .background(primary.copy(alpha = 0.22f))
                     )
                     // 选中水滴：比胶囊高，上下各凸出约 7dp。
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .offset(
-                                x = itemWidth * dropletIndex - (dropletWidth - itemWidth) / 2,
-                                y = 0.dp
-                            )
+                            .offset(x = dropletOffsetX, y = 0.dp)
                             .width(dropletWidth)
                             .height(76.dp)
-                            .graphicsLayer { scaleX = stretch }
+                            .graphicsLayer {
+                                scaleX = stretchX * swell
+                                scaleY = squashY * swell
+                                rotationZ = dropletTilt
+                            }
                             .shadow(10.dp, RoundedCornerShape(38.dp))
                             .clip(RoundedCornerShape(38.dp))
                             .background(
                                 Brush.verticalGradient(
                                     listOf(
-                                        surface.copy(alpha = 0.92f),
-                                        surface.copy(alpha = 0.52f),
-                                        surface.copy(alpha = 0.34f)
+                                        lerp(surface, primary, 0.10f).copy(alpha = 0.66f),
+                                        surface.copy(alpha = 0.34f),
+                                        lerp(surface, primary, 0.16f).copy(alpha = 0.24f)
                                     )
                                 )
                             )
-                            .border(
-                                1.dp,
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.95f),
-                                        primary.copy(alpha = 0.18f),
-                                        Color.White.copy(alpha = 0.35f)
-                                    )
-                                ),
-                                RoundedCornerShape(38.dp)
+                            .liquidGlassLayers(
+                                primary = primary,
+                                fringeAlpha = 0.20f,
+                                sheenShift = dropletIndex / MainTab.entries.size,
+                                intensity = 1f
                             )
-                    )
+                    ) {
+                        // 水滴顶部镜面高光斑，API 31+ 真模糊柔边。
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 6.dp)
+                                .fillMaxWidth(0.56f)
+                                .height(18.dp)
+                                .liquidBlur(10.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = 0.65f),
+                                            Color.White.copy(alpha = 0f)
+                                        )
+                                    )
+                                )
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -236,12 +319,15 @@ internal fun MainBottomBar(
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        MainTab.entries.forEach { tab ->
+                        MainTab.entries.forEachIndexed { index, tab ->
                             val selected = tab == current
-                            val interaction = remember(tab) { MutableInteractionSource() }
-                            val pressed by interaction.collectIsPressedAsState()
+                            val pressed = pressedStates[index].value
                             val pressScale by animateFloatAsState(
-                                targetValue = if (pressed) 0.9f else 1f,
+                                targetValue = if (pressed) 1.12f else 1f,
+                                animationSpec = spring(
+                                    dampingRatio = 0.5f,
+                                    stiffness = 520f
+                                ),
                                 label = "liquid-tab-press"
                             )
                             Column(
@@ -250,10 +336,10 @@ internal fun MainBottomBar(
                                     .fillMaxSize()
                                     .clip(RoundedCornerShape(31.dp))
                                     // Tab 语义 + 选中态供读屏播报；涟漪裁在胶囊内，
-                                    // 按压再叠一层缩放反馈，不再是无反馈的裸 clickable。
+                                    // 按压图标微胀而非缩小，贴合玻璃受压鼓起的手感。
                                     .selectable(
                                         selected = selected,
-                                        interactionSource = interaction,
+                                        interactionSource = interactions[index],
                                         indication = ripple(bounded = true),
                                         role = Role.Tab
                                     ) { onSelect(tab) }
@@ -356,6 +442,127 @@ internal fun MainBottomBar(
             }
         }
     }
+}
+
+/**
+ * API 31+ 真模糊（RenderEffect）：只作用于高光/光晕等装饰层本身，
+ * 低版本原样返回、靠渐变柔边。底栏下方没有页面内容可采样，
+ * 这里不做也做不了真背景模糊。
+ */
+private fun Modifier.liquidBlur(radius: Dp): Modifier =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        blur(radius, BlurredEdgeTreatment.Unbounded)
+    } else {
+        this
+    }
+
+/**
+ * 液态玻璃分层绘制（画在背景之上、内容之下，调用前须已 clip 成胶囊形）：
+ * 色散边缘、径向透镜增亮、斜向光泽、顶部内高光、底部内阴影、边缘高光。
+ * [sheenShift] 0..1，随水滴位置移动光泽带，模拟折射光斑滑动；
+ * [intensity] 整体强度，胶囊本体弱于水滴。
+ */
+private fun Modifier.liquidGlassLayers(
+    primary: Color,
+    fringeAlpha: Float,
+    sheenShift: Float,
+    intensity: Float
+): Modifier = drawBehind {
+    val radius = size.height / 2f
+    val corner = CornerRadius(radius, radius)
+    // 色散边缘：青/品红描边左右错位，模拟玻璃边缘的色散折射。
+    val fringeStroke = 2.2f
+    drawRoundRect(
+        color = Color(0xFF7FD4FF).copy(alpha = fringeAlpha),
+        topLeft = Offset(-2f, 0f),
+        size = size,
+        cornerRadius = corner,
+        style = Stroke(fringeStroke)
+    )
+    drawRoundRect(
+        color = Color(0xFFFF9AD5).copy(alpha = fringeAlpha * 0.8f),
+        topLeft = Offset(2f, 0f),
+        size = size,
+        cornerRadius = corner,
+        style = Stroke(fringeStroke)
+    )
+    // 径向透镜增亮：中心亮、边缘收暗，模拟凸透镜聚光。
+    drawRoundRect(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.20f * intensity),
+                Color.White.copy(alpha = 0f)
+            ),
+            center = Offset(size.width / 2f, size.height * 0.38f),
+            radius = size.width * 0.72f
+        ),
+        cornerRadius = corner
+    )
+    // 斜向光泽带：位置随水滴移动，滑到哪亮到哪。
+    val sheenCenterX = size.width * (0.2f + 0.6f * sheenShift.coerceIn(0f, 1f))
+    drawRoundRect(
+        brush = Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0f),
+                Color.White.copy(alpha = 0.16f * intensity),
+                Color.White.copy(alpha = 0f)
+            ),
+            start = Offset(sheenCenterX - size.width * 0.35f, 0f),
+            end = Offset(sheenCenterX + size.width * 0.35f, size.height)
+        ),
+        cornerRadius = corner
+    )
+    // 内阴影/内高光：粗描边渐变被外层 clip 裁掉一半，只剩内侧柔边。
+    val innerStroke = size.height * 0.30f
+    val innerInset = innerStroke / 2f
+    val innerCorner = CornerRadius(
+        (radius - innerInset).coerceAtLeast(0f),
+        (radius - innerInset).coerceAtLeast(0f)
+    )
+    val innerSize = Size(size.width - innerStroke, size.height - innerStroke)
+    // 底部内阴影：玻璃下缘的暗部。
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                Color.Black.copy(alpha = 0f),
+                Color.Black.copy(alpha = 0f),
+                Color.Black.copy(alpha = 0.14f * intensity)
+            )
+        ),
+        topLeft = Offset(innerInset, innerInset),
+        size = innerSize,
+        cornerRadius = innerCorner,
+        style = Stroke(innerStroke)
+    )
+    // 顶部内高光：玻璃上缘受光。
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.38f * intensity),
+                Color.White.copy(alpha = 0f),
+                Color.White.copy(alpha = 0f)
+            )
+        ),
+        topLeft = Offset(innerInset, innerInset),
+        size = innerSize,
+        cornerRadius = innerCorner,
+        style = Stroke(innerStroke)
+    )
+    // 边缘高光：上缘最亮、下缘一线反光，中间收暗。
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.95f * intensity),
+                Color.White.copy(alpha = 0.12f * intensity),
+                primary.copy(alpha = 0.20f * intensity),
+                Color.White.copy(alpha = 0.45f * intensity)
+            )
+        ),
+        topLeft = Offset(0.75f, 0.75f),
+        size = Size(size.width - 1.5f, size.height - 1.5f),
+        cornerRadius = CornerRadius(radius - 0.75f, radius - 0.75f),
+        style = Stroke(1.5f)
+    )
 }
 
 @Composable
