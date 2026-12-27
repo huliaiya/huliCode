@@ -109,7 +109,7 @@ Development API versions have not risen yet: `contributes.languageServers` works
 | `configPage` | String | Config page in plugin details |
 | `themes` | Array | Standalone static theme packs, 1–8, cannot combine with other contributions |
 
-The host forward-compatibly ignores unknown fields and unknown `contributes` keys, continuing installation so plugins can pre-support new versions. Known fields still strictly validate types/required items. If plugins must depend on new-version APIs, declare ranges via `engines.pluginApi` so unsatisfied old hosts explicitly reject installation instead of loading partial capabilities. Removing required fields old hosts depend on still fails old installs; keep deprecated fields during transitions.
+The host parses strictly: unknown fields and unknown `contributes` keys are always rejected, never silently ignored; known fields likewise strictly validate types and required items. A plugin that pre-emptively writes new-version fields will therefore be rejected outright by old hosts instead of loading partial capabilities. If a plugin must depend on a new-version API, declare the range via `engines.pluginApi` so unsatisfied old hosts explicitly reject installation. Removing required fields old hosts depend on likewise fails old installs; keep deprecated fields during transitions.
 
 ### completions
 
@@ -550,7 +550,7 @@ Above `initializationOptions`/`settings` are structural illustrations; fill actu
 
 `install` max 16 items; first items must be supported package managers:`npm`、`pnpm`、`yarn`、`bun`、`pip`、`pip3`、`pipx`、`uv`、`go`、`cargo`、`rustup`、`gem`、`composer`、`dotnet`、`opam`、`apk`、`apt`、`apt-get`、`dnf`、`yum`、`pacman`、`zypper`. Parameters max 200 characters each without control characters or `..`; the host single-quotes each item before executing, accepting no shell scripts, interpreters or downloaders. Declaring alone installs nothing: plugin-details "Install" buttons or editor install entries when servers lack start commands execute in local containers only after taps, possibly networking and writing container `PATH`; failures show truncated output. Plugin-details installs run as plugins' own terminal tasks (tabs hidden by default); leave pages and keep waiting. Installation supports local PRoot containers only.
 
-`install` is a new field while development `pluginApi` remains `1.1.0`; old hosts without forward-compatible parsing reject manifests containing it as unknown fields; after release adjust `engines.pluginApi` per actual compatibility.
+`install` is a new field while development `pluginApi` remains `1.1.0`; old hosts that do not know the field reject manifests containing it as an unknown field under strict parsing; after release adjust `engines.pluginApi` per actual compatibility.
 
 Declarations only register candidates without auto-selecting/starting servers. After users select/confirm in editors, the host starts per-workspace processes sending current file full text (including unsaved) to servers; plugin disable/uninstall/version replacement invalidates old descriptions and in-use processes. Full example: `plugins/samples/lsp-gopls/`.
 

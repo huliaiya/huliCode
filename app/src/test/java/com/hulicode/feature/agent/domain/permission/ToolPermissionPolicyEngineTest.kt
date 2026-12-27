@@ -158,6 +158,62 @@ class ToolPermissionPolicyEngineTest {
         assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, r.verdict)
     }
 
+    // ── AUTO：全局记忆写操作逐次强确认，项目级/只读放行 ─────────────
+
+    private fun memoryArgs(action: String, scope: String? = null) = buildMap {
+        put("action", JsonPrimitive(action))
+        if (scope != null) put("scope", JsonPrimitive(scope))
+    }
+
+    @Test
+    fun autoMode_globalMemoryWrite_asksOnceNotRememberable() = runTest {
+        val e = engine()
+        for (action in listOf("save", "edit", "delete")) {
+            val r = e.evaluate(
+                tool(ToolCapability.MODIFY_AGENT_CONFIG), "memory",
+                memoryArgs(action, "global"), AgentMode.AUTO
+            )
+            assertEquals("AUTO 全局记忆 $action 应确认", ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+            assertTrue(r.rememberablePatterns.isEmpty())
+        }
+        // scope 大小写/空格口径与工具一致，不能绕过。
+        val r = e.evaluate(
+            tool(ToolCapability.MODIFY_AGENT_CONFIG), "memory",
+            memoryArgs("delete", " Global "), AgentMode.AUTO
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+    }
+
+    @Test
+    fun autoMode_globalMemoryWrite_stillAsksWhenSafetyDisabled() = runTest {
+        val e = engine(safetyDisabled = true)
+        val r = e.evaluate(
+            tool(ToolCapability.MODIFY_AGENT_CONFIG), "memory",
+            memoryArgs("delete", "global"), AgentMode.AUTO
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+    }
+
+    @Test
+    fun autoMode_projectMemoryWriteAndGlobalRead_allowed() = runTest {
+        val e = engine()
+        for (args in listOf(
+            memoryArgs("save", "project"),
+            memoryArgs("delete"),
+            memoryArgs("read", "global"),
+            memoryArgs("list", "global")
+        )) {
+            val r = e.evaluate(
+                tool(ToolCapability.MODIFY_AGENT_CONFIG), "memory",
+                args, AgentMode.AUTO
+            )
+            assertEquals(
+                "AUTO 应放行: $args",
+                ToolPermissionPolicyEngine.Verdict.ALLOW, r.verdict
+            )
+        }
+    }
+
     @Test
     fun disabledSafety_buildMode_stillBlocksCatastrophicRm() = runTest {
         val e = engine(safetyDisabled = true)

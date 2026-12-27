@@ -24,7 +24,6 @@
     <string name="plan_mode_request_details">Action: %1$s\n\nReason: %2$s</string>
     <string name="tool_plan_mode_denied">This operation was not executed because PLAN mode allows read-only exploration. To implement changes, submit the plan and request to exit PLAN.</string>
     <string name="tool_permission_rule_denied">Permission rules prohibit this tool call.</string>
-    <string name="tool_command_rule_denied">Permission rules prohibit this command.</string>
     <string name="tool_command_rule_denied_detail">Permission rules prohibit this command. Matched rule: %1$s; offending segment: %2$s; suggestion: rewrite it in an allowed form, or ask the user to update the rule under Tool permissions and retry.</string>
     <string name="tool_command_unanalyzable_reason">The command contains constructs that cannot be statically analyzed (%1$s); it can only be allowed once and cannot be remembered.</string>
     <string name="tool_shizuku_confirmation_reason">Shizuku operates on Android as adb shell. Each call requires confirmation and cannot be saved as always allowed.</string>
@@ -61,11 +60,8 @@
     <string name="subagent_card_status_completed">Completed</string>
     <string name="subagent_card_status_failed">Failed</string>
     <string name="subagent_card_status_stopped">Stopped</string>
-    <string name="subagent_card_expand">Show full summary</string>
-    <string name="subagent_card_collapse">Collapse summary</string>
     <string name="subagent_card_changed_files">%1$d files changed</string>
     <string name="subagent_card_open">Open session</string>
-    <string name="subagent_card_stop">Stop</string>
     <string name="tool_browser_screenshot_failed">A screenshot is currently unavailable. Try again later, or use getText/getHtml to read the page.</string>
     <string name="tool_browser_condition_met">Condition met.</string>
     <string name="tool_browser_wait_timeout">Timed out before the condition was met.</string>
@@ -150,10 +146,7 @@
     <string name="github_mirror_custom_required">Enter a custom mirror address</string>
     <string name="settings_github_mirror">GitHub mirror</string>
     <string name="settings_github_mirror_desc">Accelerates update packages, plugins and repository data from GitHub</string>
-    <string name="github_mirror_state_proxy">Proxy</string>
     <string name="github_mirror_state_direct">Direct</string>
-    <string name="github_mirror_preset_v6">gh-proxy v6</string>
-    <string name="github_mirror_preset_custom">Custom</string>
     <string name="github_mirror_input_hint">e.g. https://gh-proxy.com/</string>
     <string name="github_mirror_invalid">Address must start with http:// or https://</string>
     <string name="settings_general_remote">Remote</string>
@@ -244,8 +237,6 @@
     <string name="settings_mcp">MCP Servers</string>
     <string name="settings_im_bridge">Message Bridge</string>
     <string name="im_bridge_accounts_title">Bot Accounts</string>
-    <string name="im_bridge_add_qq">Add QQ Bot</string>
-    <string name="im_bridge_add_weixin">Add WeChat</string>
     <string name="im_bridge_no_accounts">No accounts yet. Tap a button above to add one</string>
     <string name="im_bridge_kind_qq">QQ Official Bot</string>
     <string name="im_bridge_kind_weixin">WeChat</string>
@@ -303,48 +294,33 @@
     <string name="im_bridge_add_account_hint">Pick a channel type to create</string>
     <string name="im_bridge_reply_modes_title">Reply modes</string>
     <string name="im_bridge_reply_modes_hint">Per-channel reply style, tap to switch</string>
-    <string name="im_bridge_add_whatsapp">Add WhatsApp</string>
     <string name="im_bridge_kind_whatsapp">WhatsApp (outbound only)</string>
-    <string name="im_bridge_reply_mode_whatsapp">WhatsApp reply mode</string>
     <string name="im_bridge_whatsapp_credentials">WhatsApp Cloud API setup</string>
     <string name="im_bridge_whatsapp_outbound_only">Outbound only: inbound requires a public Webhook, unsupported on-device</string>
-    <string name="im_bridge_add_feishu">Add Feishu</string>
     <string name="im_bridge_kind_feishu">Feishu App</string>
-    <string name="im_bridge_reply_mode_feishu">Feishu reply mode</string>
     <string name="im_bridge_feishu_credentials">Feishu AppID / AppSecret</string>
-    <string name="im_bridge_add_slack">Add Slack</string>
     <string name="im_bridge_kind_slack">Slack App</string>
-    <string name="im_bridge_reply_mode_slack">Slack reply mode</string>
     <string name="im_bridge_slack_credentials">Slack App Token / Bot Token</string>
-    <string name="im_bridge_add_dingtalk">Add DingTalk</string>
     <string name="im_bridge_kind_dingtalk">DingTalk Stream Bot</string>
-    <string name="im_bridge_reply_mode_dingtalk">DingTalk reply mode</string>
     <string name="im_bridge_dingtalk_credentials">DingTalk ClientID / ClientSecret</string>
-    <string name="im_bridge_add_wecombots">Add WeCom Bot</string>
     <string name="im_bridge_kind_wecombots">WeCom Smart Bot</string>
-    <string name="im_bridge_reply_mode_wecombots">WeCom bot reply mode</string>
     <string name="im_bridge_wecombots_credentials">WeCom BotID / Secret</string>
-    <string name="im_bridge_add_matrix">Add Matrix</string>
     <string name="im_bridge_kind_matrix">Matrix</string>
-    <string name="im_bridge_reply_mode_matrix">Matrix reply mode</string>
     <string name="im_bridge_matrix_credentials">Matrix homeserver / user / password</string>
     <string name="im_bridge_matrix_password">Password</string>
     <string name="im_bridge_matrix_token_optional">access_token (optional)</string>
     <string name="im_bridge_whatsapp_template_name">Template name (required outside window, may be empty)</string>
     <string name="im_bridge_whatsapp_template_language">Template language</string>
-    <string name="im_bridge_add_discord">Add Discord</string>
     <string name="im_bridge_kind_discord">Discord Bot</string>
     <string name="im_bridge_reply_mode_discord">Discord reply mode</string>
     <string name="im_bridge_discord_credentials">Discord Bot Token</string>
     <string name="im_bridge_discord_token_hint">Get Bot Token from Discord Developer Portal</string>
     <string name="im_bridge_discord_config">Set Bot Token</string>
-    <string name="im_bridge_add_telegram">Add Telegram</string>
     <string name="im_bridge_kind_telegram">Telegram Bot</string>
     <string name="im_bridge_reply_mode_telegram">Telegram reply mode</string>
     <string name="im_bridge_telegram_credentials">Telegram Bot Token</string>
     <string name="im_bridge_telegram_token_hint">Get Bot Token from @BotFather</string>
     <string name="im_bridge_telegram_config">Set Bot Token</string>
-    <string name="im_bridge_add_wecom">Add WeCom</string>
     <string name="im_bridge_kind_wecom">WeCom (outbound only)</string>
     <string name="im_bridge_reply_mode_wecom">WeCom reply mode</string>
     <string name="im_bridge_wecom_credentials">WeCom outbound setup</string>
@@ -456,21 +432,13 @@
     <string name="settings_token_stats_health_healthy">Healthy</string>
     <string name="settings_token_stats_unknown">Unknown</string>
     <string name="settings_token_stats_no_data">No data</string>
-    <string name="settings_token_stats_calls_suffix">calls</string>
     <string name="settings_token_stats_calls_suffix2">%1$d calls</string>
-    <string name="settings_token_stats_col_model">Model</string>
     <string name="settings_token_stats_col_reasoning_effort">Effort</string>
     <string name="settings_token_stats_col_reasoning_wire">Sent as</string>
-    <string name="settings_token_stats_col_provider">Vendor</string>
-    <string name="settings_token_stats_col_input">Input</string>
-    <string name="settings_token_stats_col_output">Output</string>
     <string name="settings_token_stats_col_cached_read">Cache read</string>
     <string name="settings_token_stats_col_cached_write">Cache write</string>
     <string name="settings_token_stats_col_cache_hit_rate">Hit rate</string>
     <string name="settings_token_stats_col_ttfb">TTFB</string>
-    <string name="settings_token_stats_col_duration">Duration</string>
-    <string name="settings_token_stats_col_time">Time</string>
-    <string name="settings_token_stats_col_status">Status</string>
     <string name="settings_token_stats_col_cost">Cost</string>
     <string name="settings_token_stats_page">Page %1$d of %2$d</string>
     <string name="settings_token_stats_retries">%1$d retries</string>
@@ -644,8 +612,6 @@
     <string name="provider_add_sheet_title">Add Vendor</string>
     <string name="provider_custom">Custom Vendor</string>
     <string name="provider_huli_public_name">Huli Public Site</string>
-    <string name="provider_preset_loading">Loading presets…</string>
-    <string name="provider_preset_empty">No matching presets</string>
     <string name="provider_register_now">Get Key</string>
     <string name="provider_vendor_preset">Vendor preset</string>
     <string name="provider_vendor_preset_select_title">Choose vendor preset</string>
@@ -675,9 +641,6 @@
     <string name="settings_approval_channel_blocked">Approval channel is off or silent</string>
     <string name="settings_approval_channel_blocked_desc">Approvals will not pop up or sound while this channel is off or silenced in system settings; tap to open system settings</string>
     <string name="agent_complete_notification_title">Task complete</string>
-    <string name="agent_complete_notification_body">Tap to view</string>
-    <string name="agent_complete_notification_background_body">Background task "%1$s" finished</string>
-    <string name="agent_complete_notification_background_multi_body">%1$d background tasks finished</string>
     <string name="notification_channel_terminal_service">Terminal Services</string>
     <string name="notification_channel_terminal_service_desc">Notifications for background terminal tasks</string>
     <string name="notification_keepalive_persistent_sessions">Keepalive · terminal tasks: %1$d</string>
@@ -694,13 +657,13 @@
     <string name="notification_channel_plugin_events_desc">Notifications sent by plugins through host.notify</string>
     <string name="notification_approval_title">AI is waiting for your confirmation</string>
     <string name="notification_approval_multi_title">%1$d tasks awaiting confirmation</string>
-    <string name="notification_approval_needed">Approval needed</string>
     <string name="notification_approval_label_permission">Permission required</string>
     <string name="notification_approval_label_question">Answer required</string>
     <string name="notification_approval_label_plan">Plan approval</string>
     <string name="notification_approval_action_allow">Allow</string>
     <string name="notification_approval_action_reject">Reject</string>
     <string name="notification_approval_action_approve_plan">Approve</string>
+    <string name="notification_approval_in_app_only">Sensitive change — open the app to review details before approving</string>
     <string name="notification_public_title">HuliCode has an update</string>
     <string name="settings_notification_permission">Notifications are off</string>
     <string name="settings_notification_permission_desc">The island rides on notifications and will not show until notifications are allowed; tap to enable</string>
@@ -739,7 +702,6 @@
     <string name="common_copy">Copy</string>
     <string name="common_copy_success">Copied to clipboard</string>
     <string name="common_cut">Cut</string>
-    <string name="common_paste">Paste</string>
     <string name="common_allow">Allow</string>
     <string name="common_close">Close</string>
     <string name="common_clear">Clear</string>
@@ -780,7 +742,6 @@
     <string name="common_beta">Beta</string>
     <string name="credential_token">Access Token / PAT</string>
     <string name="credential_auto_inject_title">Auto-inject credentials</string>
-    <string name="credential_auto_inject_hint">Sync git credentials saved in the app to this remote server, effective only for repositories under the current workspace root. Repositories outside the workspace are not affected.</string>
     <string name="credential_auto_inject_prompt_title">Auto-inject git credentials?</string>
     <string name="credential_auto_inject_prompt_body">Allow HuliCode to sync git credentials saved in the app to this remote server? It only applies to repositories under the current workspace root and will not modify the server\'s global git config.</string>
     <string name="credential_auto_inject_enable">Enable</string>
@@ -822,7 +783,6 @@
     <string name="log_find_counter">%1$d/%2$d</string>
     <string name="log_find_no_match">0/0</string>
     <string name="log_ai_calls_count">%1$d calls</string>
-    <string name="log_ai_tail_truncated">Large file: showing last 4MB only. Share via top bar for full content.</string>
     <string name="log_ai_request_body">Request Body</string>
     <string name="log_ai_response_body">Response</string>
     <string name="log_ai_error_body">Error Details</string>
@@ -860,7 +820,6 @@
     <string name="chat_attachment_uploaded_partial">%1$s attachments uploaded, some were not added</string>
     <string name="chat_image_too_large">Image exceeds %1$s, please compress and retry</string>
     <string name="chat_attachment_uploading">Uploading %1$d files…</string>
-    <string name="chat_uploaded_to">Uploaded to %1$s</string>
     <string name="chat_select_workspace_first">Please select a workspace first</string>
     <string name="chat_read_file_failed">Cannot read the selected file</string>
     <string name="chat_camera_file_failed">Cannot create camera file</string>
@@ -873,7 +832,6 @@
     <string name="chat_attachment_load_failed">Cannot load this attachment, please retry later</string>
     <string name="chat_attachment_plugin_failed">Attachment handling failed, please choose again</string>
     <string name="chat_unsupported_image_type">Unrecognized image type, only jpg/png/gif/webp supported</string>
-    <string name="chat_new_session_btn">New Chat</string>
     <string name="chat_default_session_title">New Chat</string>
     <string name="chat_open_sidebar">Open sidebar</string>
     <string name="chat_add_attachment">Add attachment</string>
@@ -907,9 +865,6 @@
     <string name="chat_attachment_preview">Preview %1$s</string>
     <string name="chat_attachment_open">Open %1$s</string>
     <string name="chat_no_model_selected">No model selected</string>
-    <string name="chat_open_git">Open Git</string>
-    <string name="chat_open_terminal">Open terminal</string>
-    <string name="chat_open_browser">Open browser</string>
     <string name="chat_ssh_connected">SSH: Connected</string>
     <string name="chat_ssh_connecting">SSH: Connecting…</string>
     <string name="chat_ssh_failed">SSH: Connection failed</string>
@@ -930,7 +885,6 @@
     <string name="agent_conversation_blocked">The upstream flagged this conversation as containing sensitive content and stopped accepting further requests. Remove the flagged content or start a new session.</string>
     <string name="agent_stop_context_exceeded">This request exceeds the model\'s context window. Compact the context or start a new session.</string>    <string name="agent_context_no_compaction">No compaction needed</string>
     <string name="agent_compaction_failed">Compaction failed: %1$s</string>
-    <string name="agent_model_not_selected">Not selected</string>
     <!-- About -->
     <string name="about_version">Version</string>
     <string name="about_github_repo">GitHub Repository</string>
@@ -943,7 +897,6 @@
     <string name="about_up_to_date">Already up to date</string>
     <string name="about_up_to_date_detail">Current version v%1$s, already the latest Release on GitHub.</string>
     <string name="about_new_version_found">New version available</string>
-    <string name="about_download">Download</string>
     <string name="about_later">Later</string>
     <string name="about_check_failed">Check failed</string>
     <string name="about_ok">OK</string>
@@ -1101,7 +1054,6 @@
 
     <!-- Backup ViewModel -->
     <string name="backup_export_failed">Export failed</string>
-    <string name="backup_wrong_password">Wrong backup password, or the encrypted backup file is corrupted</string>
     <string name="backup_import_failed">Import failed</string>
 
     <!-- 网络备份 -->
@@ -1116,9 +1068,6 @@
     <string name="backup_net_upload_short">Upload</string>
     <string name="backup_net_upload_password_hint">The backup will be uploaded to the cloud. A password is required (AES-GCM) to keep API keys, SSH credentials, etc. from being exposed in plain text</string>
     <string name="backup_net_upload_password_required">An encryption password is required for cloud backup</string>
-    <string name="backup_net_upload_subtitle">Export the current backup and upload to the selected target</string>
-    <string name="backup_net_restore">Restore from cloud</string>
-    <string name="backup_net_restore_subtitle">Download a backup from the selected target and restore</string>
     <string name="backup_net_test_connection">Test connection</string>
     <string name="backup_net_test_success">Connection succeeded</string>
     <string name="backup_net_test_failed">Connection failed</string>
@@ -1148,11 +1097,9 @@
     <string name="backup_net_remote_delete_confirm">Delete cloud backup %1$s? This cannot be undone.</string>
     <string name="backup_net_loading">Loading cloud backups…</string>
     <string name="backup_net_uploading">Uploading backup…</string>
-    <string name="backup_net_testing">Testing connection…</string>
     <string name="backup_net_delete_target_confirm">Delete backup target %1$s?</string>
 
     <!-- Chat Drawer -->
-    <string name="chat_history">History</string>
     <string name="chat_no_sessions_hint">No sessions yet</string>
     <string name="chat_search_hint">Search chats</string>
     <string name="chat_search_no_result">No matching messages</string>
@@ -1220,6 +1167,41 @@
     <string name="memory_mgmt_error_duplicate">A memory with this name already exists in this scope</string>
     <string name="memory_mgmt_error_save_failed">Save failed, check the logs</string>
     <string name="memory_mgmt_error_delete_failed">Delete failed, the memory may already be gone</string>
+    <string name="memory_mgmt_error_conflict">This memory was changed elsewhere. Refresh and edit again to avoid overwriting the latest version</string>
+    <string name="memory_mgmt_error_symlink">The memory store or file contains a symlink; following it was refused to avoid crossing into another directory</string>
+    <string name="memory_mgmt_error_workspace_gone">The workspace no longer exists; adding memory was refused (deleted directories are not recreated)</string>
+    <string name="memory_mgmt_error_too_large">The memory file is too large; saving or overwriting was refused</string>
+    <string name="memory_mgmt_error_name_invalid">Name must contain a letter or digit and must not be too long</string>
+    <string name="memory_mgmt_error_description_too_long">Description is too long; shorten it before saving</string>
+    <string name="memory_mgmt_error_content_too_large">Content is too long; split or shorten it before saving</string>
+    <string name="memory_mgmt_store_symlink">The memory store directory contains a symlink; reading and writing are refused</string>
+    <string name="memory_mgmt_store_not_directory">The memory store path is occupied by a regular file</string>
+    <string name="memory_mgmt_store_base_missing">The workspace or config directory no longer exists</string>
+    <string name="memory_mgmt_issue_symlink">Symlink file, not followed</string>
+    <string name="memory_mgmt_issue_oversized">File too large, not loaded</string>
+    <string name="memory_mgmt_issue_invalid_frontmatter">Frontmatter is damaged; saving will repair it</string>
+    <string name="memory_mgmt_issue_invalid_encoding">Not valid UTF-8, not loaded</string>
+    <string name="memory_mgmt_issue_unreadable">File is unreadable</string>
+    <string name="memory_mgmt_duplicate_count">%1$d duplicate file(s) with the same name</string>
+    <string name="memory_mgmt_delete_duplicates">Clean up duplicate files</string>
+    <string name="memory_mgmt_delete_message_duplicates">Delete memory \"%1$s\"? Its %2$d duplicate file(s) will also be deleted. This cannot be undone.</string>
+    <string name="memory_mgmt_editor_blocked">This memory file has a problem and its content was not loaded, so it cannot be edited. Delete it and recreate it instead.</string>
+    <string name="memory_mgmt_editor_repair_warning">This memory\'s frontmatter is damaged: saving rewrites it from the current name/description and drops unparseable fields.</string>
+    <string name="memory_mgmt_editor_duplicate_warning">Duplicate files with the same name: %1$s. Regular duplicates are consolidated on save; problem duplicates must be cleaned up first.</string>
+    <string name="memory_mgmt_draft_restored">Unsaved draft restored</string>
+    <string name="memory_mgmt_discard_draft_title">Unsaved changes</string>
+    <string name="memory_mgmt_discard_draft_message">Your draft is saved and can be resumed later, or you can discard it.</string>
+    <string name="memory_mgmt_keep_draft">Keep draft</string>
+    <string name="memory_mgmt_discard_draft">Discard draft</string>
+    <string name="memory_mgmt_worktree">session worktree</string>
+    <string name="memory_mgmt_session_detail">%1$s · %2$s</string>
+    <string name="memory_mgmt_scope_session_detail">Session memory · %1$s (%2$s · %3$s)</string>
+    <string name="memory_mgmt_orphan_title">Orphan Memory Stores</string>
+    <string name="memory_mgmt_orphan_desc">Private project memory stores left behind after their session, workspace, or backend disappeared; delete a whole store once you are sure it is no longer needed</string>
+    <string name="memory_mgmt_orphan_empty">No orphan memory stores</string>
+    <string name="memory_mgmt_orphan_symlink">Symlink directory, not followed</string>
+    <string name="memory_mgmt_orphan_delete_title">Delete Orphan Memory Store</string>
+    <string name="memory_mgmt_orphan_delete_message">Delete orphan memory store \"%1$s\"? Its %2$d memories will also be deleted. This cannot be undone, even if an unavailable backend later returns.</string>
 
     <!-- Settings Session Management -->
     <string name="settings_session_management">Session Management</string>
@@ -1249,7 +1231,6 @@
     <string name="session_mgmt_role_user">User</string>
     <string name="session_mgmt_role_assistant">Assistant</string>
     <string name="session_mgmt_role_tool">Tool</string>
-    <string name="session_mgmt_role_system">System</string>
     <string name="session_mgmt_hide_reasoning">Hide reasoning</string>
     <string name="session_mgmt_show_reasoning">Show reasoning</string>
     <string name="chat_rename_session">Rename Session</string>
@@ -1263,7 +1244,6 @@
     <string name="drawer_tab_files">Files</string>
     <string name="drawer_expand_subagents">Expand subagents</string>
     <string name="drawer_collapse_subagents">Collapse subagents</string>
-    <string name="file_browser_up">Up one level</string>
     <string name="file_browser_title">Files</string>
     <string name="file_browser_add_folder">Add local folder</string>
     <string name="file_browser_add_folder_failed">Cannot add this folder. Pick a folder in device storage and grant storage permission</string>
@@ -1271,7 +1251,6 @@
     <string name="file_browser_upload_folder">Upload folder</string>
     <string name="file_browser_upload_failed">Upload failed. Check storage permission and write access to the target folder</string>
     <string name="file_browser_remove_folder">Remove this folder</string>
-    <string name="file_browser_empty">Empty folder</string>
     <string name="file_browser_error">Failed to read folder</string>
     <string name="file_browser_refresh">Refresh</string>
     <string name="file_browser_expand">Expand</string>
@@ -1291,7 +1270,6 @@
     <string name="file_browser_clipboard_cut">Cut</string>
     <string name="file_browser_clipboard_copy">Copy</string>
     <string name="editor_title">Editor</string>
-    <string name="editor_back_to_chat">Back to chat</string>
     <string name="editor_close_tab">Close tab: %1$s</string>
     <string name="editor_close_other_tabs">Close others</string>
     <string name="editor_close_tabs_left">Close tabs to the left</string>
@@ -1329,7 +1307,6 @@
     <string name="editor_lsp_starting">Starting LSP…</string>
     <string name="editor_lsp_ready">LSP: %1$s</string>
     <string name="editor_lsp_needs_container">Language server needs a container</string>
-    <string name="editor_lsp_prepare_container">Prepare container</string>
     <string name="editor_lsp_failed_retry">Language server unavailable, tap to retry</string>
     <string name="editor_lsp_paused_retry">Language server paused, tap to retry</string>
     <string name="editor_lsp_too_large">File too large, language server disabled</string>
@@ -1362,7 +1339,6 @@
     <string name="editor_lsp_symbol_info">Show symbol info</string>
     <string name="editor_lsp_go_definition">Go to definition</string>
     <string name="editor_lsp_more">Language server actions</string>
-    <string name="editor_lsp_busy">Loading…</string>
     <string name="editor_theme_title">Color theme</string>
     <string name="editor_theme_follow_app">Follow app</string>
     <string name="editor_theme_one_dark">One Dark</string>
@@ -1565,7 +1541,6 @@
     <string name="retry_error_ssl">SSL handshake failed</string>
     <string name="retry_error_unknown">Network error</string>
     <string name="retry_error_with_code">%1$s (%2$d)</string>
-    <string name="chat_thinking_process">Thinking process</string>
     <string name="chat_thinking_running_time">Thinking (%1$ss)</string>
     <string name="chat_thinking_done_time">Thought for %1$ss</string>
     <string name="chat_thinking_done">Thought</string>
@@ -1666,20 +1641,10 @@
     <string name="credential_toast_auto_inject_failed">Remote credential injection failed. Check the SSH connection and try again.</string>
 
     <!-- Credential List -->
-    <string name="credential_empty_hint">No credentials yet, tap + to add</string>
-    <string name="credential_empty_title">No Git Credentials</string>
     <string name="credential_empty_desc">Tap + in the top right to sign in with GitHub or add an access token. HuliCode then authenticates pushes and pulls automatically</string>
 
     <!-- Credential Add / Quick Login -->
     <string name="credential_add_sheet_title">Add Credential</string>
-    <string name="credential_add_sheet_subtitle">Choose quick authorization or configure access credentials manually</string>
-    <string name="credential_add_manual">Add manually</string>
-    <string name="credential_add_manual_desc">Fill in remote host, username and access token</string>
-    <string name="credential_add_github_title">GitHub Quick Sign-in</string>
-    <string name="credential_add_github_desc">One-tap sign-in with GitHub account, no manual token required</string>
-    <string name="credential_add_manual_title">Configure Manually</string>
-    <string name="credential_add_manual_subtitle">For GitLab, Gitee, self-hosted servers or personal access tokens</string>
-    <string name="credential_add_recommend">Recommended</string>
     <string name="credential_device_title">GitHub Sign-in</string>
     <string name="credential_device_subtitle">Securely authorize access permissions via GitHub device flow</string>
     <string name="credential_device_requesting">Requesting device code…</string>
@@ -1690,11 +1655,9 @@
     <string name="credential_device_code_copied_opening">Device code copied, opening browser…</string>
     <string name="credential_device_authorize_and_open">Copy &amp; Authorize</string>
     <string name="credential_device_copy_code">Copy code only</string>
-    <string name="credential_device_open_browser">Open browser</string>
     <string name="credential_device_step_1">1. Copy the 8-character verification code above</string>
     <string name="credential_device_step_2">2. Paste and confirm authorization on the GitHub page</string>
     <string name="credential_device_waiting">Waiting for browser authorization…</string>
-    <string name="credential_device_waiting_desc">Credentials will be bound and saved automatically once authorized</string>
     <string name="credential_device_success_title">Authorization Successful</string>
     <string name="credential_device_success">Signed in as %1$s and credential saved</string>
     <string name="credential_device_install_required">Signed in as %1$s. You still need to install HuliCode on your repositories before pushing/pulling code.</string>
@@ -1742,7 +1705,6 @@
     <string name="git_modified_label">Modified</string>
     <string name="git_untracked_label">Untracked</string>
     <string name="git_commit_changes">Commit Changes</string>
-    <string name="git_no_identity">No identity configured, cannot commit. Please fill in user.name / user.email in the "Credentials" page.</string>
     <string name="git_stage_all">Stage All</string>
     <string name="git_pull">Pull</string>
     <string name="git_push">Push</string>
@@ -1777,22 +1739,13 @@
     <string name="git_credentials_count">Credentials (%1$d)</string>
     <string name="git_load_more_commits">Pull up to load more commits</string>
     <string name="git_no_more_commits">No more commits</string>
-    <string name="git_latest_commit">Latest commit</string>
-    <string name="git_recent_commit">Recent commit</string>
-    <string name="git_expanded">Expanded</string>
-    <string name="git_latest_date">Latest date</string>
     <string name="git_files_changed">%1$s files changed</string>
     <string name="git_no_files_changed">No files changed in this commit</string>
     <string name="git_loading_files">Loading changed files...</string>
-    <string name="git_not_a_repo">Current workspace is not a Git repository yet</string>
-    <string name="git_init_desc_primary">Initialize a new repository here to start version control</string>
-    <string name="git_init_desc_secondary">Or pick an existing repository from a subdirectory</string>
     <string name="git_init_repo">Initialize New Repository</string>
     <string name="git_clone_repo">Clone Remote Repository</string>
     <string name="git_clone_dialog_title">Clone Git Repository</string>
-    <string name="git_clone_desc">Clone a remote repository into the current workspace root (directory must be empty). For private repos, configure credentials via the key icon first.</string>
     <string name="git_clone_url_label">Repository URL</string>
-    <string name="git_clone_url_hint">https://github.com/user/repo.git</string>
     <string name="git_cloning_hint">Cloning repository, please wait…</string>
     <string name="git_commit_dialog_title">Commit Changes</string>
     <string name="git_commit_message">Commit message</string>
@@ -1859,7 +1812,6 @@
 
     <!-- Git Merge -->
     <string name="git_action_merge">Merge Branch</string>
-    <string name="git_merge_into">Merge into %1$s</string>
     <string name="git_merge_confirm">Merge branch %1$s into current branch (%2$s)?</string>
     <string name="git_merge_no_ff">Create a merge commit (--no-ff)</string>
 
@@ -1907,13 +1859,11 @@
     <string name="git_ignore_file">Ignore this file (%1$s)</string>
     <string name="git_ignore_dir">Ignore directory (%1$s/)</string>
     <string name="git_ignore_extension">Ignore same extension (*.%1$s)</string>
-    <string name="git_toast_added_to_gitignore">Added to .gitignore</string>
 
     <!-- Git Identity -->
     <string name="git_tab_identity">Identity</string>
     <string name="git_tab_credentials">Credentials</string>
     <string name="git_identity_title">Commit Identity</string>
-    <string name="git_identity_desc">Used as author for every commit. Applies globally in the container, shared across all workspaces.</string>
     <string name="git_repo_url_title">Repository URL</string>
     <string name="git_remote_url">remote.origin.url</string>
     <!-- Main Activity -->
@@ -2236,7 +2186,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="provider_fetch_http_error">HTTP %1$d · %2$dms</string>
     <string name="provider_test_success">Connected · %1$dms</string>
     <string name="common_error">Error</string>
-    <string name="common_select">Select</string>
     <string name="provider_model_context_total">Total Context Window (tokens)</string>
     <string name="provider_model_window_invalid">Enter a valid positive integer, or leave blank to use the automatically detected value</string>
     <string name="provider_model_context_too_small">Total context window is too small; at least 1024 tokens are required</string>
@@ -2315,7 +2264,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="provider_model_capability_tools">Tool Calling</string>
     <string name="provider_model_capability_reasoning">Reasoning</string>
     <string name="provider_filter_models_hint">Filter models by name</string>
-    <string name="provider_fetch_failed">Fetch failed: %1$s</string>
     <string name="provider_no_matching_models">No matching models</string>
     <string name="provider_models_aligned_removed">Removed %1$d model(s) no longer offered by the vendor</string>
     <string name="provider_please_wait">Please wait…</string>
@@ -2323,8 +2271,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
 
     <!-- Provider Logo -->
     <string name="provider_brand_doubao">Doubao</string>
-    <string name="provider_brand_zhipu">Zhipu</string>    <string name="provider_brand_tongyi_qianwen">Tongyi Qianwen</string>
-    <string name="provider_brand_hunyuan">Hunyuan</string>
+    <string name="provider_brand_zhipu">Zhipu</string>    <string name="provider_brand_hunyuan">Hunyuan</string>
     <string name="provider_brand_siliconflow">SiliconFlow</string>
     <string name="provider_model_icon">Model icon</string>
 
@@ -2332,8 +2279,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="providers_empty">No vendors yet, tap + to add one</string>
     <string name="provider_sort_long_press">Long press to reorder</string>
     <string name="log_level">Log Level</string>
-    <string name="log_level_desc">Logs below this level will be ignored. Use VERBOSE during development (log all); NONE to disable logging.</string>
-    <string name="log_file_location">Log files are located at Android/data/&lt;package&gt;/files/logs/.</string>
     <string name="provider_no_models">No Models</string>
     <string name="provider_no_models_hint">Tap the button in the top-right to add a model</string>
     <!-- Remote Dialogs -->
@@ -2350,8 +2295,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="remote_auth_password">Password</string>
     <string name="remote_auth_key">Key</string>
     <string name="remote_login_key">Login key</string>
-    <string name="remote_select_key">Select key</string>
-    <string name="remote_no_keys_hint">No keys yet, add one in the SSH Host Keys page</string>
     <string name="remote_key_manual_input">Enter private key</string>
     <string name="remote_key_content_label">Private key content (paste directly)</string>
     <string name="remote_key_content_placeholder">-----BEGIN OPENSSH PRIVATE KEY-----</string>
@@ -2411,7 +2354,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="remote_tab_connections">Connections</string>
     <string name="remote_tab_mounts">Mounted Directories</string>
     <string name="remote_tab_ftp">Built-in FTP</string>
-    <string name="remote_tab_sync">Sync Settings</string>
     <string name="remote_no_connections">No connections yet</string>
     <string name="remote_no_connections_desc">Add an SSH / SFTP / FTP connection</string>
     <string name="remote_no_workspaces">No mounted directories yet</string>
@@ -2456,10 +2398,8 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="ssh_host_key_changed_title">SSH Host Key Changed</string>
     <string name="ssh_host_key_trust">Trust and connect</string>
     <string name="ssh_host_key_reject">Reject</string>
-    <string name="ssh_host_key_settings_desc">Confirmed host fingerprints help prevent man-in-the-middle attacks. Verify a server after reinstalling it or rotating its key before confirming again.</string>
     <string name="ssh_host_key_empty">No saved host fingerprints</string>
     <string name="ssh_host_key_fingerprint_value">Fingerprint: %1$s</string>
-    <string name="ssh_host_key_remove">Remove fingerprint</string>
     <string name="ssh_host_key_detail">Saved server host fingerprint:\n%1$s</string>
 
     <!-- Remote Sync -->
@@ -2514,7 +2454,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="terminal_font_builtin">JetBrains Mono</string>
     <string name="terminal_font_delete">Delete this font</string>
     <string name="terminal_font_import_failed">Import failed. Please pick a valid ttf / otf / ttc font file</string>
-    <string name="terminal_preview_text">Terminal Preview</string>
     <string name="terminal_theme_follow_app">Follow App</string>
     <string name="terminal_theme_github_light">GitHub Light</string>
     <string name="terminal_theme_termius_dark">Termius Dark</string>
@@ -2701,21 +2640,16 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="provider_multi_key_cooldown_off">None</string>
     <string name="proxy_test_url_label">Test URL</string>
     <string name="proxy_test_url_placeholder">https://www.google.com</string>
-    <string name="proxy_server">Proxy server</string>
     <string name="proxy_host">Server address</string>
     <string name="proxy_host_placeholder">e.g. 127.0.0.1</string>
     <string name="proxy_port">Port</string>
     <string name="proxy_port_placeholder">e.g. 7890</string>
-    <string name="proxy_auth">Authentication (optional)</string>
     <string name="proxy_username">Account (optional)</string>
     <string name="proxy_password">Password (optional)</string>
     <string name="proxy_no_proxy">No-proxy addresses</string>
     <string name="proxy_no_proxy_hint">Comma-separated; supports wildcards, host:port and CIDR ranges</string>
 
     <!-- Provider editor: proxy (optional) -->
-    <string name="provider_proxy_section">Proxy (optional)</string>
-    <string name="provider_proxy_enable">Configure a dedicated proxy for this vendor</string>
-    <string name="provider_proxy_enable_desc">When enabled, requests to this vendor use its own proxy; otherwise the global proxy applies</string>
 
     <!-- First-run onboarding -->
     <string name="settings_rerun_onboarding">Re-run onboarding</string>
@@ -2751,29 +2685,19 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="browser_forward">Forward</string>
     <string name="browser_reload">Reload</string>
     <string name="browser_render_process_gone">Web render process exited. Tap reload to recover.</string>
-    <string name="browser_not_ready">Browser not ready. Enter a URL in the address bar to start browsing.</string>
     <string name="browser_new_tab">New tab</string>
     <string name="browser_close_tab">Close tab</string>
     <string name="browser_tab_default_title">New Tab</string>
     <string name="browser_tabs_count">Tabs (%1$d)</string>
-    <string name="browser_empty_hint">Enter a URL in the address bar above to start browsing</string>
-    <string name="browser_tabs_manage">Manage Tabs</string>
     <string name="browser_empty_click_hint">Tap above to enter a URL and start browsing</string>
-    <string name="browser_night_mode_on">Turn off night mode</string>
-    <string name="browser_night_mode_off">Turn on night mode</string>
-    <string name="browser_devtools">Developer tools</string>
     <string name="browser_dialog_alert_title">Page Alert</string>
     <string name="browser_dialog_confirm_title">Page Confirmation</string>
     <string name="browser_dialog_prompt_title">Page Input</string>
     <string name="browser_menu">More options</string>
     <string name="browser_menu_title">Browser Options</string>
-    <string name="browser_menu_general_section">Display &amp; Tools</string>
     <string name="browser_night_mode_title">Night mode</string>
-    <string name="browser_night_mode_desc">Dim page brightness and enable dark mode preference</string>
     <string name="browser_devtools_title">Developer tools</string>
-    <string name="browser_devtools_desc">Enable mobile Eruda debug console</string>
     <string name="browser_ua_section">User-Agent</string>
-    <string name="browser_ua_desc">Emulate different device environments</string>
     <string name="browser_ua_default">System default</string>
     <string name="browser_ua_default_desc">Native WebView User-Agent</string>
     <string name="browser_ua_android_phone">Android Phone</string>
@@ -2790,22 +2714,9 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="browser_ua_custom_desc">Specify custom User-Agent string</string>
     <string name="browser_ua_custom_dialog_title">Custom User-Agent</string>
     <string name="browser_ua_custom_input_hint">Enter full User-Agent string</string>
-    <string name="browser_ua_applied_toast">User-Agent updated, page reloaded</string>
 
     <!-- Plugins -->
     <string name="settings_plugins">Plugins</string>
-    <string name="plugin_sessions_title">Plugin sessions</string>
-    <string name="plugin_sessions_refresh">Refresh</string>
-    <string name="plugin_sessions_empty">No plugin sessions available</string>
-    <string name="plugin_sessions_no_messages">No messages</string>
-    <string name="plugin_sessions_load_more">Load earlier messages</string>
-    <string name="plugin_sessions_count">%1$d remote sessions</string>
-    <string name="plugin_sessions_status_running">Running</string>
-    <string name="plugin_sessions_status_failed">Failed</string>
-    <string name="plugin_sessions_status_needs_input">Needs input</string>
-    <string name="plugin_sessions_status_idle">Idle</string>
-    <string name="plugin_sessions_retry">Retry</string>
-    <string name="plugin_sessions_readonly_hint">Read-only session · messages provided by plugin</string>
     <string name="plugins_entry_action">Action</string>
     <string name="plugins_action_confirm_title">Run plugin action</string>
     <string name="plugins_action_confirm_message">Run “%1$s”?</string>
@@ -2815,7 +2726,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="plugins_item_subtitle">v%1$s · %2$s</string>
     <string name="plugins_search_placeholder">Search plugins…</string>
     <string name="plugins_search_empty">No matching plugins found</string>
-    <string name="plugins_update_available">Update</string>
     <string name="plugins_update_version_transition">v%1$s → v%2$s</string>
     <string name="plugins_tab_manage">Management</string>
     <string name="plugins_tab_config">Configuration</string>
@@ -2837,19 +2747,10 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="plugins_runtime_hint_uninitialized">The container is installed, but its base environment is not ready. Open the terminal to finish initialization, or run hulicode to install the required runtimes.</string>
     <string name="plugins_runtime_hint_not_installed">The container is not installed. Open the terminal to install and initialize it first.</string>
     <string name="plugins_runtime_hint_checking">Checking the plugin runtime environment…</string>
-    <string name="plugins_config_card_title">Plugin Configuration</string>
-    <string name="plugins_config_card_hint">This plugin provides its own settings page. Tap to configure.</string>
     <string name="plugins_status_active">Active</string>
     <string name="plugins_status_disabled">Disabled</string>
     <string name="plugins_status_damaged">Damaged</string>
     <string name="plugins_status_incompatible">Unavailable</string>
-    <string name="plugins_tag_config">Configurable</string>
-    <string name="plugins_tag_skills">%1$d skills</string>
-    <string name="plugins_tag_tools">%1$d tools</string>
-    <string name="plugins_tag_agents">%1$d agents</string>
-    <string name="plugins_tag_page">Web Page</string>
-    <string name="plugins_tag_hooks">%1$d hooks</string>
-    <string name="plugins_tag_mcp">%1$d MCP</string>
     <string name="plugins_reading">Reading plugin package…</string>
     <string name="plugins_installing">Installing…</string>
     <string name="plugins_import_failed_title">Can\'t import this plugin</string>
@@ -2965,7 +2866,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="plugins_dev_detail_installed">Installed version</string>
     <string name="plugins_dev_detail_status">Enabled</string>
     <string name="plugins_dev_detail_hint">Saving project files reloads it automatically while developer sideload is enabled. Dev directory: %1$s</string>
-    <string name="plugins_content_settings_page">Settings page · %1$s</string>
     <string name="plugins_mcp_transport_http">HTTP</string>
     <string name="plugins_mcp_transport_stdio">stdio</string>
     <string name="plugins_mcp_transport_sse">SSE</string>
@@ -2985,15 +2885,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="plugin_web_page_failed">Page failed to load</string>
     <string name="plugin_web_page_retry">Retry</string>
 
-    <string name="plugin_tool_run_title">Run</string>
-    <string name="plugin_tool_run_idle">Not started</string>
-    <string name="plugin_tool_run_running">Running</string>
-    <string name="plugin_tool_run_success">Succeeded</string>
-    <string name="plugin_tool_run_failed">Failed</string>
-    <string name="plugin_tool_run_cancelled">Cancelled</string>
-    <string name="plugin_tool_run_exit_code">Exit code %1$d</string>
-    <string name="plugin_tool_run_stop">Stop</string>
-    <string name="plugin_tool_run_no_output">No output yet</string>
     <string name="plugin_tool_unavailable">Plugin disabled, tool unavailable</string>
     <string name="plugin_tool_not_found">Tool unavailable</string>
     <string name="plugin_tool_not_found_hint">The plugin may be disabled, uninstalled, or no longer providing this tool.</string>
@@ -3001,20 +2892,13 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="plugin_tool_permission_title">Confirm plugin tool</string>
     <string name="plugin_tool_permission_summary">The AI wants to call tool \"%2$s\" from plugin \"%1$s\"</string>
     <string name="plugin_tool_permission_details">Plugin: %1$s\nTool: %2$s\nArguments: %3$s</string>
-    <string name="plugin_runtime_unsupported">This device\'s WebView does not support the JavaScript plugin runtime</string>
-    <string name="plugin_runtime_timeout">Plugin tool timed out</string>
-    <string name="plugin_runtime_terminated">The plugin runtime was terminated. Please try again</string>
     <string name="plugin_runtime_failed">Plugin runtime failed</string>
-    <string name="plugin_handler_error">Plugin handler returned an error</string>
-    <string name="plugin_invalid_result">Plugin handler returned an invalid result</string>
     <string name="plugin_action_invalid_edits">The plugin returned an invalid edit range</string>
     <string name="plugin_action_stale_edits">The file changed, so the plugin edit was not applied</string>
     <string name="plugin_action_no_editor">The editor that started the action is no longer open</string>
 
     <string name="plugins_enable">Enable plugin</string>
     <string name="plugins_enable_hint">When off, the skills, sub-agents, tools, and pages it provides stop working.</string>
-    <string name="plugins_hint_damaged">The plugin files are damaged or missing, so it can\'t be enabled. Uninstall it and import it again.</string>
-    <string name="plugins_hint_incompatible">This plugin isn\'t compatible with this version of HuliCode, so it can\'t be enabled.</string>
     <string name="plugins_section_summary">About</string>
     <string name="plugins_section_info">Details</string>
     <string name="plugins_section_dependencies">Dependencies</string>
@@ -3027,7 +2911,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="plugins_language_server_install">Install</string>
     <string name="plugins_language_server_installing">Installing…</string>
     <string name="plugins_language_server_reinstall">Reinstall</string>
-    <string name="plugins_section_contents">What it provides</string>
     <string name="plugins_section_capabilities">Capabilities</string>
     <plurals name="plugins_capability_count">
         <item quantity="one">%1$d item · %2$s</item>
@@ -3106,7 +2989,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="subagents_group_plugin">From Plugins</string>
     <string name="plugins_scope_badge">Plugin</string>
     <string name="plugins_item_readonly_hint">This item is provided by plugin \"%1$s\". Manage or disable it in Plugin Settings.</string>
-    <string name="plugins_add_parameter">Add Parameter</string>
 
     <string name="plugins_current_project">Current Project</string>
     <string name="project_tools_drawer_title">Project tools</string>
@@ -3262,8 +3144,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="lsp_install_failed_with_output">%1$s:\n%2$s</string>
     <string name="lsp_runtime_container_maintenance">The container is under maintenance. Try again later</string>
     <string name="lsp_runtime_unsupported_backend">The current execution environment does not support local language servers</string>
-    <string name="backup_import_corrupted_or_wrong_password">The backup file is corrupted, or the password does not match the backup file</string>
-    <string name="backup_import_not_hulicode_backup">This is not a valid HuliCode backup file. If it is an encrypted backup, enter the export password</string>
     <string name="common_unknown_exception">Unknown exception</string>
     <string name="ftp_start_failed_port_in_use">Failed to start. The port may already be in use</string>
     <string name="update_error_empty_body">Empty response body</string>
@@ -3301,12 +3181,12 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="tool_construct_redirect_dynamic">output redirected to a dynamic path %1$s</string>
     <string name="tool_construct_redirect_outside_workspace">output redirect may escape the workspace: %1$s</string>
     <string name="tool_construct_redirect_input">redirection involves a sensitive or outside-workspace file: %1$s</string>
-    <string name="tool_construct_unknown">unknown construct</string>
     <string name="tool_reason_destructive_command">Safety guard: high-risk destructive command detected (%1$s)</string>
     <string name="tool_permission_file_protected">Safety guard: tools and shell commands may not modify .hulicode/permissions.json (manage permission rules in Settings)</string>
     <string name="tool_permission_file_corrupt">The permission config file is corrupted, so tool execution was refused for safety. Fix or delete .hulicode/permissions.json (or the global permission file) and retry.</string>
     <string name="tool_project_rules_untrusted">Project permission rules are not trusted yet (choosing "Always Allow" trusts this project\'s rules)</string>
     <string name="tool_sensitive_tool_auto_reason">%1$s is a sensitive credential/config/device tool and still needs per-call confirmation in AUTO mode</string>
+    <string name="tool_memory_global_auto_reason">Global memory is a persistent cross-project instruction; deleting, overwriting, or editing it still needs per-call confirmation in AUTO mode</string>
     <string name="tool_dangerous_command_remember_disabled_reason">This command contains a dangerous program or environment assignment; it can only be allowed once, not remembered</string>
 
     <!-- AI group chat -->
@@ -3318,7 +3198,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="group_chat_no_groups">No group chats yet. Tap + in the top right to create one.</string>
     <string name="group_chat_no_messages">Send the first message to start collaborating with your agents.</string>
     <string name="group_chat_announcement_title">Group announcement</string>
-    <string name="group_chat_announcement_empty">No announcement yet. Tap to edit.</string>
     <string name="group_chat_announcement_edit">Edit announcement</string>
     <string name="group_chat_announcement_hint">All group members read this announcement when running tasks.</string>
     <string name="group_chat_announcement_cleared">Group announcement cleared</string>
@@ -3329,8 +3208,6 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="group_chat_files_upload">Upload file</string>
     <string name="group_chat_files_count">Group files (%1$d)</string>
     <string name="group_chat_file_upload_failed">Some files failed to upload</string>
-    <string name="group_chat_file_delete_confirm">Delete group file "%1$s"?</string>
-    <string name="group_chat_busy">A group task is running. Try again later.</string>
     <string name="group_chat_empty_reply">No output</string>
     <string name="group_chat_interrupted">Execution was interrupted</string>
     <string name="group_chat_run_timeout">This run timed out without a result</string>
@@ -3503,6 +3380,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="push_msg_failed">Push failed</string>
     <string name="backup_data_model_parameters">Model parameters &amp; custom capabilities</string>
     <string name="backup_data_skills">Skills &amp; subagent definitions</string>
+    <string name="backup_data_memory">Memory (global &amp; private project memory)</string>
     <string name="backup_data_prompts">Custom prompts</string>
     <string name="backup_data_plugins">Plugin configuration</string>
     <string name="backup_data_include_secrets">Include secrets</string>
@@ -3522,6 +3400,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="backup_restore_no_categories">Select at least one category to restore</string>
     <string name="backup_stat_model_parameters">· %1$s model parameters</string>
     <string name="backup_stat_skills">· %1$s skill files</string>
+    <string name="backup_stat_memory">· %1$s memory files</string>
     <string name="backup_stat_prompt_files">· %1$s prompt files</string>
     <string name="backup_stat_plugins">· %1$s plugin configs</string>
     <string name="backup_stat_app_settings">· %1$s app settings</string>
@@ -3541,10 +3420,68 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="provider_group_international">International</string>
     <string name="provider_group_aggregator">Aggregators</string>
     <string name="provider_group_local">Local (no API Key)</string>
-    <string name="provider_huli_public_tag">Daily check-in credits</string>
     <string name="provider_format_general">Common protocols</string>
     <string name="agent_complete_notification_session_body">Session "%1$s" finished. Tap to view.</string>
     <string name="agent_failed_notification_title">Task interrupted</string>
     <string name="agent_failed_notification_body">Session "%1$s" was interrupted: %2$s</string>
     <string name="mcp_save_rejected">MCP config could not be parsed; save rejected, nothing changed</string>
+    <string name="tool_confirm_execute_title">Confirm tool execution</string>
+    <string name="tool_confirm_execute_summary">AI requests to run %1$s</string>
+    <string name="tool_confirm_mcp_title">Confirm MCP tool call</string>
+    <string name="tool_confirm_mcp_summary">AI requests to call MCP tool "%1$s" (server %2$s)</string>
+    <string name="tool_confirm_mcp_details">MCP tool: %1$s\nServer: %2$s\nArguments: %3$s</string>
+    <string name="tool_confirm_shizuku_title">Confirm Shizuku command</string>
+    <string name="tool_confirm_shizuku_details">Runs on the Android system via Shizuku.\nTimeout: %1$s s</string>
+    <string name="tool_confirm_command_title">Confirm command execution</string>
+    <string name="tool_confirm_command_details">Runs in the current execution environment.\nTimeout: %1$s s</string>
+    <string name="tool_confirm_write_file_title">Confirm file write</string>
+    <string name="tool_confirm_write_file_summary">AI requests to write %1$s</string>
+    <string name="tool_confirm_write_file_details_overwrite">Characters: %1$s\nLines: %2$s\nOverwrite allowed: yes</string>
+    <string name="tool_confirm_write_file_details_no_overwrite">Characters: %1$s\nLines: %2$s\nOverwrite allowed: no</string>
+    <string name="tool_confirm_edit_file_title">Confirm file edit</string>
+    <string name="tool_confirm_edit_file_summary">AI requests to edit %1$s</string>
+    <string name="tool_confirm_edit_file_details">Edits: %1$s\nAll edits must match first; nothing is written if any fails.</string>
+    <string name="tool_confirm_generate_image_title">Confirm image generation</string>
+    <string name="tool_confirm_generate_image_summary">AI requests to generate an image</string>
+    <string name="tool_confirm_generate_image_details">Prompt: %1$s\nCount: %2$s\nSave to: %3$s</string>
+    <string name="tool_confirm_credentials_title">Confirm credential operation</string>
+    <string name="tool_confirm_credentials_summary_add">Save credential: %1$s (secret masked)</string>
+    <string name="tool_confirm_credentials_summary_request_add">Request to add credential: %1$s (you fill it in)</string>
+    <string name="tool_confirm_credentials_summary_use">Request to use credential: %1$s</string>
+    <string name="tool_confirm_credentials_summary_revoke">Revoke credential injection</string>
+    <string name="tool_confirm_credentials_summary_list">List credentials</string>
+    <string name="tool_confirm_credentials_details">Action: %1$s\nCredential: %2$s\nThe secret is never shown to the AI or written to logs.</string>
+    <string name="tool_confirm_remote_title">Confirm remote connection operation</string>
+    <string name="tool_confirm_remote_summary_use">Switch execution environment to the remote server</string>
+    <string name="tool_confirm_remote_summary_use_local">Switch back to the local container</string>
+    <string name="tool_confirm_remote_summary_status">Read current execution environment status</string>
+    <string name="tool_confirm_remote_summary_list">List remote connections</string>
+    <string name="tool_confirm_remote_details">Action: %1$s\nAfter switching, commands and file access go to the target server; connection config is unchanged.</string>
+    <string name="tool_confirm_manage_mcp_title">Confirm MCP config change</string>
+    <string name="tool_confirm_manage_mcp_summary_add_stdio">Add local MCP server: %1$s (%2$s)</string>
+    <string name="tool_confirm_manage_mcp_summary_add_http">Add HTTP MCP server: %1$s (%2$s)</string>
+    <string name="tool_confirm_manage_mcp_summary_remove">Remove MCP server: %1$s (%2$s)</string>
+    <string name="tool_confirm_manage_mcp_summary_import">Import MCP config (%1$s)</string>
+    <string name="tool_confirm_manage_mcp_summary_list">List MCP servers (%1$s)</string>
+    <string name="tool_confirm_manage_mcp_summary_manage">Manage MCP servers</string>
+    <string name="tool_confirm_manage_mcp_details">Action: %1$s\nServer: %2$s\nScope: %3$s\nThis changes the agent MCP config; new config takes effect next session.</string>
+    <string name="tool_confirm_terminal_start_title">Confirm background command</string>
+    <string name="tool_confirm_terminal_start_details">Background tab: %1$s\nThe command keeps running until it exits or is stopped.</string>
+    <string name="tool_confirm_terminal_start_details_auto">Background tab: auto-named\nThe command keeps running until it exits or is stopped.</string>
+    <string name="tool_confirm_terminal_send_title">Confirm terminal input</string>
+    <string name="tool_confirm_terminal_send_details_submit">Target terminal: %1$s\nAuto-submit with Enter: yes</string>
+    <string name="tool_confirm_terminal_send_details_no_submit">Target terminal: %1$s\nAuto-submit with Enter: no</string>
+    <string name="tool_confirm_terminal_key_title">Confirm terminal shortcut key</string>
+    <string name="tool_confirm_terminal_key_details">Target terminal: %1$s</string>
+    <string name="tool_confirm_terminal_close_title">Confirm closing terminal tab</string>
+    <string name="tool_confirm_terminal_close_multi_title">Confirm closing %1$s terminal tabs</string>
+    <string name="tool_confirm_terminal_close_details">Closes terminal %1$s and terminates processes still running in it.</string>
+    <string name="tool_confirm_terminal_read_title">Confirm reading terminal output</string>
+    <string name="tool_confirm_terminal_read_summary_list">List all tabs</string>
+    <string name="tool_confirm_terminal_read_details_list">List all current terminal tabs and their status</string>
+    <string name="tool_confirm_terminal_read_details">Read current output of terminal %1$s</string>
+    <string name="provider_format_openai_chat_desc">The most common chat protocol, with the widest streaming and tool-call support</string>
+    <string name="provider_format_openai_responses_desc">OpenAI unified endpoint with server tools and reasoning items</string>
+    <string name="provider_format_anthropic_desc">Claude native protocol with extended thinking and prompt caching</string>
+    <string name="provider_format_gemini_desc">Google Gemini native generation and streaming protocol</string>
 </resources>

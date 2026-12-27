@@ -1,6 +1,17 @@
 # Default Models
 
-Under "Settings → Default models", besides the default model for new sessions you can assign dedicated models for specific purposes.
+Under "Settings → AI Configuration → Default Models" you can assign dedicated models for four specific purposes: vision, compaction, titles, and image generation.
+
+## Chat Default Model
+
+The chat default model is not set on this page: switch models inside an empty session that has not sent any message yet, and that choice is remembered as the new-session default; later new sessions bind to it by default, while existing sessions keep their model. When unset, new sessions fall back to the currently enabled vendor. Deleting a model in use falls the related selections back to the default model; see [AI Vendors & Models](/en/guide/providers).
+
+## Compaction Model
+
+When context auto-compacts (at the threshold in [Preferences](/en/guide/general)) or you run `/compress` manually, the model set here summarizes the earlier conversation.
+
+- **Follow current chat model** (default): compaction also uses the current session's chat model.
+- **Specify a dedicated model**: pick one with a large enough context window at a low price; compaction reads a long history, and a model with too small a window may fail and fall back to the local extractive summary.
 
 ## Vision Model
 

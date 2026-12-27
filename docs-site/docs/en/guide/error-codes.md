@@ -43,7 +43,7 @@ If errors recur, check whether another session, terminal or editor is modifying 
 
 ## Deep Thinking Repetition, Interruption or Misjudgment
 
-- Repetition-thinking detection is **off by default**. Once enabled ("Settings → General → Deep Thinking"), local rules screen suspected snippets first: with detection method "Local suspicion + auxiliary model confirmation", snippets go to the auxiliary model to judge; judged normal continues the original stream, confirmed loops auto-retry the round (max 2), retaining full context without clearing the conversation.
+- Repetition-thinking detection is **off by default**. Once enabled (the "Deep thinking" group under "Settings → General → Preferences"), local rules screen suspected snippets first: with detection method "Local suspicion + auxiliary model confirmation", snippets go to the auxiliary model to judge; judged normal continues the original stream, confirmed loops auto-retry the round (max 2), retaining full context without clearing the conversation.
 - Normal conversation misjudged and interrupted: check the trigger rule and auxiliary model reply in the "Judging log" first; switch to a stronger auxiliary model, raise duration/token caps, or just disable detection.
 - Thinking repeating one sentence for long: enable detection with an auxiliary model chosen; without one it falls back to local judging and auto-retries.
 - Snippets heavy in quote lines, identifiers/paths do not participate in judging; exact periodic repetition of one unit detects earlier. Repeated tool calls never interrupt.

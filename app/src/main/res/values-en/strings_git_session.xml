@@ -5,7 +5,6 @@
 
     <string name="git_empty_title">No repository bound to this session</string>
     <string name="git_empty_hint">Each session binds its own repository. The binding is stored in the session and follows session switching.</string>
-    <string name="git_pick_existing_title">Choose existing repository</string>
     <string name="git_pick_existing_scanning">Scanning workspace for repositories…</string>
     <string name="git_pick_existing_empty">No Git repositories found in this workspace yet. Initialize or clone one first.</string>
     <string name="git_bind_success">Bound repository %1$s</string>
@@ -15,7 +14,6 @@
     <string name="git_unbind_success">Repository unbound</string>
     <string name="git_change_repo">Change repository</string>
     <string name="git_shared_repo_warning">Shared repository: %1$d other session(s) bind the same path; UI state stays independent</string>
-    <string name="git_platform_generic">Generic Git repository</string>
     <string name="git_open_in_browser">Open repository in browser</string>
     <string name="git_open_commit_in_browser">Open commit in browser</string>
     <string name="git_open_branch_in_browser">Open branch in browser</string>
@@ -32,9 +30,6 @@
     <string name="git_remote_owner">Owner / organization</string>
     <string name="git_remote_repo_name">Repository name</string>
     <string name="git_remote_build_url">Build URL</string>
-    <string name="git_remote_save_success">Remote saved</string>
-    <string name="git_remote_delete_confirm_title">Delete remote %1$s?</string>
-    <string name="git_remote_delete_confirm_desc">Only the local remote configuration is removed; the hosted repository is not affected.</string>
     <string name="git_remote_detected">Detected %1$s · %2$s</string>
     <string name="git_remote_detected_generic">Detected generic Git repository · %1$s</string>
     <string name="git_push_choose_remote">Choose remote to push to</string>
@@ -54,7 +49,6 @@
     <string name="git_identity_effective">Effective: %1$s &lt;%2$s&gt;</string>
     <string name="git_identity_effective_missing">No commit identity configured yet; fill it before committing</string>
     <string name="git_identity_repo_url_empty">No repository bound to this session</string>
-    <string name="git_identity_repo_url_saved">Remote URL saved</string>
     <string name="git_identity_remote_platform">Platform: %1$s</string>
 
     <string name="credential_add_by_platform">Add credential by platform</string>
@@ -95,9 +89,6 @@
     <string name="credential_ssh_import">Import existing private key</string>
     <string name="credential_ssh_public_key">Public key (copy to platform SSH Keys)</string>
     <string name="credential_ssh_private_key">Private key</string>
-    <string name="credential_ssh_generate_desc">Generates an RSA key pair; private key is encrypted on this device and public key can be copied to the platform</string>
-    <string name="credential_ssh_generating">Generating key…</string>
-    <string name="credential_ssh_generate_success">Key pair generated. Copy the public key to the platform</string>
     <string name="credential_last_verified_ok">Last verified successfully</string>
     <string name="credential_last_verified_failed">Last verification failed: %1$s</string>
     <string name="credential_last_verified_never">Not verified yet</string>
@@ -106,15 +97,8 @@
     <string name="credential_token_label">Access token</string>
     <string name="credential_token_hint">Paste access token (only masked suffix is shown after saving)</string>
     <string name="credential_username_label">Username</string>
-    <string name="credential_platform_label">Platform</string>
-    <string name="credential_edit_title">Edit credential</string>
-    <string name="credential_save_verified">Saved and verified</string>
-    <string name="credential_delete_confirm_title">Delete credential?</string>
-    <string name="credential_delete_confirm_desc">Deletes account %2$s on %1$s. You will need to configure it again for push/pull.</string>
     <string name="credential_platform_match_pick">Choose account for %1$s</string>
-    <string name="credential_platform_match_none">No credential matches %1$s. Add one first</string>
     <string name="credential_auto_inject_scope_hint">Only syncs credentials of the current repository\'s platform to the remote workspace. Other platform tokens are not included. Injected credentials are cleaned up when unbinding or turning off</string>
-    <string name="credential_ssh_unsupported_hint">SSH auth applies only to SSH remote URLs; use a token for HTTPS remotes</string>
     <string name="credential_set_default">Set as default</string>
     <string name="credential_email_label">Email (optional)</string>
     <string name="git_session_workspace_unavailable">Session workspace is unavailable</string>

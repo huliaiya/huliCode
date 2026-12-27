@@ -28,7 +28,7 @@ No pop while viewing that session in foreground; viewing another session still r
 
 When on, while the AI works in the background a live progress notification shows what it is doing ("Thinking", "Searching the web", "Running a command", etc.). Multiple simultaneous sessions merge into one, listing each session's status line by line. Returning to foreground or all tasks ending retracts it automatically.
 
-Shown only while the app is backgrounded; the conversation you are viewing is never disturbed.
+This page's live notification shows only while the app is backgrounded; the conversation you are viewing is never disturbed. The exception is Super Island: adapted brands (Xiaomi / vivo / OPPO) post the island notification in the foreground too while Super Island is on; other brands get no resident foreground notification. See [Super Island & Fox Floating Window](/en/guide/super-island#per-brand-channels-and-whitelist-limits).
 
 Whether the system promotes it to the status bar / lock screen (top "island" on some models) depends on system version: **Android 16 and above** (e.g. ColorOS 16) displays it as a live notification; lower versions show an ordinary notification.
 

@@ -45,7 +45,7 @@ Tool and thinking cards can be expanded or collapsed any time; manual choices ar
 
 ## Message Queue
 
-While the AI is running, type a new message and tap the orange send button. It queues and sends automatically when the current round ends. The queue above the input box can be drag-reordered, edited, or removed.
+While the AI is running, type a new message and tap send. The default is **queue**: the message enters the queue and sends in order when the current round ends; the queue above the input box can be drag-reordered, edited, or removed. If you switch "Send while running" to **insert into conversation** in [Preferences](/en/guide/general#sending-text-while-running), sent messages enter the current round's next step as plain user bubbles without interrupting running tool calls or restarting the round.
 
 - To add a requirement urgently, tap the lightning button next to the message, "Insert to AI now". If the AI is calling tools, the message can be received this round; if it is only outputting text, it queues for the next round.
 - To skip the current reply, clear the input box and tap "Stop". Queued messages still send next.

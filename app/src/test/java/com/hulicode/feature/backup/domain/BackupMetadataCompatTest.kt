@@ -20,6 +20,7 @@ class BackupMetadataCompatTest {
         assertTrue(legacy.strippedSecrets)
         assertTrue(legacy.modelParameters.isEmpty())
         assertTrue(legacy.skills.isEmpty())
+        assertTrue(legacy.memoryFiles.isEmpty())
         assertTrue(legacy.promptFiles.isEmpty())
         assertTrue(legacy.plugins.isEmpty())
         assertFalse(legacy.includesCredentials)
@@ -50,6 +51,7 @@ class BackupMetadataCompatTest {
                 ModelParameterDto(key = "p:m", id = "m", providerId = "p", contextTokens = 128000, inputCostUsdPerM = 0.5)
             ),
             skills = listOf(SkillFileDto(path = "skills/my-skill/SKILL.md", content = "# My Skill")),
+            memoryFiles = listOf(NamedFileDto(path = "pref.md", content = "body")),
             promptFiles = listOf(PromptFileDto(path = "01-custom.md", content = "custom rules")),
             plugins = listOf(PluginConfigDto(id = "demo", version = "1.0", enabled = true, installedAt = 0, origin = "local", archiveSha256 = "a", manifestSha256 = "b")),
             includesSecrets = false,

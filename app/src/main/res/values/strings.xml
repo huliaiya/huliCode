@@ -24,7 +24,6 @@
     <string name="plan_mode_request_details">操作：%1$s\n\n理由：%2$s</string>
     <string name="tool_plan_mode_denied">当前为 PLAN（计划）模式，此操作未执行。该模式仅允许只读探索；需要实施时，请提交方案并申请退出 PLAN。</string>
     <string name="tool_permission_rule_denied">权限规则禁止执行此工具。</string>
-    <string name="tool_command_rule_denied">权限规则禁止执行此命令。</string>
     <string name="tool_command_rule_denied_detail">权限规则禁止执行此命令。命中规则：%1$s；触发片段：%2$s；建议：改用允许的写法，或请用户在「工具授权」中调整规则后重试。</string>
     <string name="tool_command_unanalyzable_reason">命令含 %1$s 等无法静态判定的构造，只能单次放行，无法保存为始终允许</string>
     <string name="tool_shizuku_confirmation_reason">Shizuku 会以 adb shell 身份操作 Android 系统，需要逐次确认，无法保存为始终允许。</string>
@@ -61,11 +60,8 @@
     <string name="subagent_card_status_completed">已完成</string>
     <string name="subagent_card_status_failed">失败</string>
     <string name="subagent_card_status_stopped">已停止</string>
-    <string name="subagent_card_expand">展开摘要</string>
-    <string name="subagent_card_collapse">收起摘要</string>
     <string name="subagent_card_changed_files">改动 %1$d 个文件</string>
     <string name="subagent_card_open">进入会话</string>
-    <string name="subagent_card_stop">停止</string>
     <string name="tool_browser_screenshot_failed">暂时无法截图。可稍后重试，或用 getText/getHtml 读取页面内容。</string>
     <string name="tool_browser_condition_met">条件已满足。</string>
     <string name="tool_browser_wait_timeout">等待超时，条件尚未满足。</string>
@@ -150,10 +146,7 @@
     <string name="github_mirror_custom_required">请输入自定义镜像地址</string>
     <string name="settings_github_mirror">GitHub 加速镜像</string>
     <string name="settings_github_mirror_desc">加速 GitHub 上的更新包、插件与仓库数据下载</string>
-    <string name="github_mirror_state_proxy">代理</string>
     <string name="github_mirror_state_direct">直连</string>
-    <string name="github_mirror_preset_v6">gh-proxy v6</string>
-    <string name="github_mirror_preset_custom">自定义</string>
     <string name="github_mirror_input_hint">例如 https://gh-proxy.com/</string>
     <string name="github_mirror_invalid">地址需以 http:// 或 https:// 开头</string>
     <string name="settings_general_remote">远程连接</string>
@@ -244,8 +237,6 @@
     <string name="settings_mcp">MCP 服务器</string>
     <string name="settings_im_bridge">消息桥接</string>
     <string name="im_bridge_accounts_title">机器人账号</string>
-    <string name="im_bridge_add_qq">添加 QQ 机器人</string>
-    <string name="im_bridge_add_weixin">添加微信</string>
     <string name="im_bridge_no_accounts">还没有账号，点击上方按钮添加</string>
     <string name="im_bridge_kind_qq">QQ 官方机器人</string>
     <string name="im_bridge_kind_weixin">微信</string>
@@ -303,48 +294,33 @@
     <string name="im_bridge_add_account_hint">选择通道类型后创建</string>
     <string name="im_bridge_reply_modes_title">回复方式</string>
     <string name="im_bridge_reply_modes_hint">各通道的回复形式，点击切换</string>
-    <string name="im_bridge_add_whatsapp">添加 WhatsApp</string>
     <string name="im_bridge_kind_whatsapp">WhatsApp（仅出站）</string>
-    <string name="im_bridge_reply_mode_whatsapp">WhatsApp 回复方式</string>
     <string name="im_bridge_whatsapp_credentials">WhatsApp Cloud API 配置</string>
     <string name="im_bridge_whatsapp_outbound_only">仅支持出站推送：入站消息需配置公网 Webhook，本端不支持</string>
-    <string name="im_bridge_add_feishu">添加飞书</string>
     <string name="im_bridge_kind_feishu">飞书应用</string>
-    <string name="im_bridge_reply_mode_feishu">飞书回复方式</string>
     <string name="im_bridge_feishu_credentials">飞书 AppID / AppSecret</string>
-    <string name="im_bridge_add_slack">添加 Slack</string>
     <string name="im_bridge_kind_slack">Slack 应用</string>
-    <string name="im_bridge_reply_mode_slack">Slack 回复方式</string>
     <string name="im_bridge_slack_credentials">Slack App Token / Bot Token</string>
-    <string name="im_bridge_add_dingtalk">添加钉钉</string>
     <string name="im_bridge_kind_dingtalk">钉钉 Stream 机器人</string>
-    <string name="im_bridge_reply_mode_dingtalk">钉钉回复方式</string>
     <string name="im_bridge_dingtalk_credentials">钉钉 ClientID / ClientSecret</string>
-    <string name="im_bridge_add_wecombots">添加企业微信机器人</string>
     <string name="im_bridge_kind_wecombots">企业微信智能机器人</string>
-    <string name="im_bridge_reply_mode_wecombots">企微机器人回复方式</string>
     <string name="im_bridge_wecombots_credentials">企业微信机器人 BotID / Secret</string>
-    <string name="im_bridge_add_matrix">添加 Matrix</string>
     <string name="im_bridge_kind_matrix">Matrix</string>
-    <string name="im_bridge_reply_mode_matrix">Matrix 回复方式</string>
     <string name="im_bridge_matrix_credentials">Matrix homeserver / 用户名 / 密码</string>
     <string name="im_bridge_matrix_password">密码</string>
     <string name="im_bridge_matrix_token_optional">access_token（可选）</string>
     <string name="im_bridge_whatsapp_template_name">模板名称（窗口外必填，可空）</string>
     <string name="im_bridge_whatsapp_template_language">模板语言</string>
-    <string name="im_bridge_add_discord">添加 Discord</string>
     <string name="im_bridge_kind_discord">Discord Bot</string>
     <string name="im_bridge_reply_mode_discord">Discord 回复方式</string>
     <string name="im_bridge_discord_credentials">Discord Bot Token</string>
     <string name="im_bridge_discord_token_hint">从 Discord Developer Portal 获取 Bot Token</string>
     <string name="im_bridge_discord_config">配置 Bot Token</string>
-    <string name="im_bridge_add_telegram">添加 Telegram</string>
     <string name="im_bridge_kind_telegram">Telegram Bot</string>
     <string name="im_bridge_reply_mode_telegram">Telegram 回复方式</string>
     <string name="im_bridge_telegram_credentials">Telegram Bot Token</string>
     <string name="im_bridge_telegram_token_hint">从 @BotFather 获取 Bot Token</string>
     <string name="im_bridge_telegram_config">配置 Bot Token</string>
-    <string name="im_bridge_add_wecom">添加企业微信</string>
     <string name="im_bridge_kind_wecom">企业微信（仅出站）</string>
     <string name="im_bridge_reply_mode_wecom">企业微信回复方式</string>
     <string name="im_bridge_wecom_credentials">企业微信出站配置</string>
@@ -456,21 +432,13 @@
     <string name="settings_token_stats_health_healthy">健康</string>
     <string name="settings_token_stats_unknown">未知</string>
     <string name="settings_token_stats_no_data">暂无数据</string>
-    <string name="settings_token_stats_calls_suffix">次调用</string>
     <string name="settings_token_stats_calls_suffix2">%1$d 次调用</string>
-    <string name="settings_token_stats_col_model">模型</string>
     <string name="settings_token_stats_col_reasoning_effort">思考强度</string>
     <string name="settings_token_stats_col_reasoning_wire">实际发出</string>
-    <string name="settings_token_stats_col_provider">供应商</string>
-    <string name="settings_token_stats_col_input">输入</string>
-    <string name="settings_token_stats_col_output">输出</string>
     <string name="settings_token_stats_col_cached_read">缓存读取</string>
     <string name="settings_token_stats_col_cached_write">缓存写入</string>
     <string name="settings_token_stats_col_cache_hit_rate">命中率</string>
     <string name="settings_token_stats_col_ttfb">首字节</string>
-    <string name="settings_token_stats_col_duration">耗时</string>
-    <string name="settings_token_stats_col_time">时间</string>
-    <string name="settings_token_stats_col_status">状态</string>
     <string name="settings_token_stats_col_cost">费用</string>
     <string name="settings_token_stats_page">第 %1$d / %2$d 页</string>
     <string name="settings_token_stats_retries">重试 %1$d 次</string>
@@ -643,8 +611,6 @@
     <string name="provider_add_sheet_title">添加供应商</string>
     <string name="provider_custom">自定义供应商</string>
     <string name="provider_huli_public_name">Huli公益站</string>
-    <string name="provider_preset_loading">正在加载预设库…</string>
-    <string name="provider_preset_empty">未找到匹配的预设</string>
     <string name="provider_register_now">点击获取 Key</string>
     <string name="provider_vendor_preset">厂商预设</string>
     <string name="provider_vendor_preset_select_title">选择厂商预设</string>
@@ -674,9 +640,6 @@
     <string name="settings_approval_channel_blocked">审批通知渠道已关闭或无声</string>
     <string name="settings_approval_channel_blocked_desc">系统设置里该渠道被关闭或降为无声时审批不会弹窗提醒，点这里去系统设置打开</string>
     <string name="agent_complete_notification_title">任务完成</string>
-    <string name="agent_complete_notification_body">点击返回查看</string>
-    <string name="agent_complete_notification_background_body">后台任务「%1$s」已完成</string>
-    <string name="agent_complete_notification_background_multi_body">%1$d 个后台任务已完成</string>
     <string name="notification_channel_terminal_service">终端服务</string>
     <string name="notification_channel_terminal_service_desc">后台终端任务通知</string>
     <string name="notification_keepalive_persistent_sessions">后台保活 · 终端任务: %1$d</string>
@@ -693,13 +656,13 @@
     <string name="notification_channel_plugin_events_desc">插件通过 host.notify 发送的通知</string>
     <string name="notification_approval_title">AI 等待你的确认</string>
     <string name="notification_approval_multi_title">%1$d 个任务等待确认</string>
-    <string name="notification_approval_needed">需要审批</string>
     <string name="notification_approval_label_permission">需要授权</string>
     <string name="notification_approval_label_question">需要回答</string>
     <string name="notification_approval_label_plan">等待计划审批</string>
     <string name="notification_approval_action_allow">允许</string>
     <string name="notification_approval_action_reject">拒绝</string>
     <string name="notification_approval_action_approve_plan">批准</string>
+    <string name="notification_approval_in_app_only">敏感变更，请打开 App 查看详情后确认</string>
     <string name="notification_public_title">HuliCode 有新动态</string>
     <string name="settings_notification_permission">通知权限未开启</string>
     <string name="settings_notification_permission_desc">超级岛靠通知上岛，未开启通知权限时不会显示，点这里开启</string>
@@ -738,7 +701,6 @@
     <string name="common_copy">复制</string>
     <string name="common_copy_success">已复制到剪贴板</string>
     <string name="common_cut">剪切</string>
-    <string name="common_paste">粘贴</string>
     <string name="common_allow">允许</string>
     <string name="common_close">关闭</string>
     <string name="common_clear">清除</string>
@@ -779,7 +741,6 @@
     <string name="common_beta">Beta</string>
     <string name="credential_token">访问令牌（Token / PAT）</string>
     <string name="credential_auto_inject_title">自动注入凭证</string>
-    <string name="credential_auto_inject_hint">把应用中保存的 git 凭据同步到远程服务器，仅对当前工作区根目录下的仓库生效，不影响服务器其它目录下的仓库</string>
     <string name="credential_auto_inject_prompt_title">自动注入 git 凭证？</string>
     <string name="credential_auto_inject_prompt_body">是否让 HuliCode 把应用中保存的 git 凭据同步到该远程服务器？仅对当前工作区根目录下的仓库生效，不会改动服务器的全局 git 配置。</string>
     <string name="credential_auto_inject_enable">开启</string>
@@ -821,7 +782,6 @@
     <string name="log_find_counter">%1$d/%2$d</string>
     <string name="log_find_no_match">0/0</string>
     <string name="log_ai_calls_count">共 %1$d 次调用</string>
-    <string name="log_ai_tail_truncated">文件较大，仅解析末尾 4MB；完整内容请点击右上角分享查看</string>
     <string name="log_ai_request_body">请求体</string>
     <string name="log_ai_response_body">响应内容</string>
     <string name="log_ai_error_body">错误详情</string>
@@ -859,7 +819,6 @@
     <string name="chat_attachment_uploaded_partial">已上传 %1$s 个附件，部分附件未加入</string>
     <string name="chat_image_too_large">图片超过 %1$s，请压缩后重试</string>
     <string name="chat_attachment_uploading">正在上传 %1$d 个文件…</string>
-    <string name="chat_uploaded_to">已上传到 %1$s</string>
     <string name="chat_select_workspace_first">请先选择工作区</string>
     <string name="chat_read_file_failed">无法读取所选文件</string>
     <string name="chat_camera_file_failed">无法创建拍照临时文件</string>
@@ -872,7 +831,6 @@
     <string name="chat_attachment_load_failed">无法读取该历史附件，请稍后重试</string>
     <string name="chat_attachment_plugin_failed">附件处理失败，请重新选择后重试</string>
     <string name="chat_unsupported_image_type">无法识别图片类型，仅支持 jpg/png/gif/webp</string>
-    <string name="chat_new_session_btn">新会话</string>
     <string name="chat_default_session_title">新会话</string>
     <string name="chat_open_sidebar">打开侧边栏</string>
     <string name="chat_add_attachment">添加附件</string>
@@ -906,9 +864,6 @@
     <string name="chat_attachment_preview">预览 %1$s</string>
     <string name="chat_attachment_open">打开 %1$s</string>
     <string name="chat_no_model_selected">未选择模型</string>
-    <string name="chat_open_git">打开 Git</string>
-    <string name="chat_open_terminal">打开终端</string>
-    <string name="chat_open_browser">打开浏览器</string>
     <string name="chat_ssh_connected">SSH：已连接</string>
     <string name="chat_ssh_connecting">SSH：连接中…</string>
     <string name="chat_ssh_failed">SSH：连接失败</string>
@@ -929,7 +884,6 @@
     <string name="agent_conversation_blocked">上游检测到本会话包含疑似敏感内容，已停止接受后续请求；请清理相关内容后新建会话。</string>
     <string name="agent_stop_context_exceeded">本次输入超出模型上下文窗口，请先压缩上下文或新建会话。</string>    <string name="agent_context_no_compaction">当前上下文无需压缩</string>
     <string name="agent_compaction_failed">压缩失败：%1$s</string>
-    <string name="agent_model_not_selected">未选择</string>
     <!-- About -->
     <string name="about_version">版本</string>
     <string name="about_github_repo">GitHub 仓库</string>
@@ -942,7 +896,6 @@
     <string name="about_up_to_date">已经是最新版本</string>
     <string name="about_up_to_date_detail">当前版本 v%1$s，已是 GitHub 上最新的 Release。</string>
     <string name="about_new_version_found">发现新版本</string>
-    <string name="about_download">前往下载</string>
     <string name="about_later">稍后</string>
     <string name="about_check_failed">检查失败</string>
     <string name="about_ok">确定</string>
@@ -1100,7 +1053,6 @@
 
     <!-- Backup ViewModel -->
     <string name="backup_export_failed">导出失败</string>
-    <string name="backup_wrong_password">备份口令错误，或加密备份文件已损坏</string>
     <string name="backup_import_failed">导入失败</string>
 
     <!-- 网络备份 -->
@@ -1115,9 +1067,6 @@
     <string name="backup_net_upload_short">上传</string>
     <string name="backup_net_upload_password_hint">备份将上传到云端，为避免 API Key、SSH 凭据等明文泄露，必须设置口令加密（AES-GCM）</string>
     <string name="backup_net_upload_password_required">云端备份必须设置加密口令</string>
-    <string name="backup_net_upload_subtitle">导出当前备份并上传到所选目标</string>
-    <string name="backup_net_restore">从云端恢复</string>
-    <string name="backup_net_restore_subtitle">从所选目标下载备份并还原</string>
     <string name="backup_net_test_connection">测试连接</string>
     <string name="backup_net_test_success">连接成功</string>
     <string name="backup_net_test_failed">连接失败</string>
@@ -1147,11 +1096,9 @@
     <string name="backup_net_remote_delete_confirm">删除云端备份 %1$s？该操作不可撤销。</string>
     <string name="backup_net_loading">正在读取云端备份…</string>
     <string name="backup_net_uploading">正在上传备份…</string>
-    <string name="backup_net_testing">正在测试连接…</string>
     <string name="backup_net_delete_target_confirm">删除备份目标 %1$s？</string>
 
     <!-- Chat Drawer -->
-    <string name="chat_history">历史记录</string>
     <string name="chat_no_sessions_hint">暂无会话</string>
     <string name="chat_search_hint">搜索聊天记录</string>
     <string name="chat_search_no_result">未找到匹配的聊天记录</string>
@@ -1219,6 +1166,41 @@
     <string name="memory_mgmt_error_duplicate">同一作用域已存在同名记忆</string>
     <string name="memory_mgmt_error_save_failed">保存失败，请查看日志</string>
     <string name="memory_mgmt_error_delete_failed">删除失败，记忆可能已被删除</string>
+    <string name="memory_mgmt_error_conflict">该记忆已被其它操作修改，请刷新后重新编辑，避免覆盖最新内容</string>
+    <string name="memory_mgmt_error_symlink">记忆库或文件包含符号链接，已拒绝跟随读写，以免串到其它目录</string>
+    <string name="memory_mgmt_error_workspace_gone">工作区已不存在，已拒绝新增记忆（不会重建已删目录）</string>
+    <string name="memory_mgmt_error_too_large">记忆文件过大，已拒绝保存或覆盖</string>
+    <string name="memory_mgmt_error_name_invalid">名称需含字母或数字，且不能过长</string>
+    <string name="memory_mgmt_error_description_too_long">描述过长，请缩短后再保存</string>
+    <string name="memory_mgmt_error_content_too_large">正文过长，请拆分或缩短后再保存</string>
+    <string name="memory_mgmt_store_symlink">记忆库目录包含符号链接，已拒绝读写</string>
+    <string name="memory_mgmt_store_not_directory">记忆库路径被普通文件占用，无法使用</string>
+    <string name="memory_mgmt_store_base_missing">工作区或配置目录已不存在，无法使用该记忆库</string>
+    <string name="memory_mgmt_issue_symlink">符号链接文件，未跟随读取</string>
+    <string name="memory_mgmt_issue_oversized">文件过大，未加载</string>
+    <string name="memory_mgmt_issue_invalid_frontmatter">frontmatter 已损坏，保存将修复重写</string>
+    <string name="memory_mgmt_issue_invalid_encoding">不是合法 UTF-8，未加载</string>
+    <string name="memory_mgmt_issue_unreadable">文件不可读</string>
+    <string name="memory_mgmt_duplicate_count">同名重复文件 %1$d 个</string>
+    <string name="memory_mgmt_delete_duplicates">清理同名重复文件</string>
+    <string name="memory_mgmt_delete_message_duplicates">确定删除记忆「%1$s」吗？其 %2$d 个同名重复文件也会一并删除，无法恢复。</string>
+    <string name="memory_mgmt_editor_blocked">该记忆文件存在问题，正文未加载，不能编辑保存；可删除后重新创建。</string>
+    <string name="memory_mgmt_editor_repair_warning">该记忆的 frontmatter 已损坏：保存会以当前名称/描述重写 frontmatter，无法解析的字段将被丢弃。</string>
+    <string name="memory_mgmt_editor_duplicate_warning">存在同名重复文件：%1$s。保存时普通重复文件会被整合删除，问题重复文件需先清理。</string>
+    <string name="memory_mgmt_draft_restored">已恢复未保存的草稿</string>
+    <string name="memory_mgmt_discard_draft_title">未保存的修改</string>
+    <string name="memory_mgmt_discard_draft_message">草稿已保存，可稍后继续编辑；也可以丢弃草稿。</string>
+    <string name="memory_mgmt_keep_draft">保留草稿</string>
+    <string name="memory_mgmt_discard_draft">丢弃草稿</string>
+    <string name="memory_mgmt_worktree">专属工作树</string>
+    <string name="memory_mgmt_session_detail">%1$s · %2$s</string>
+    <string name="memory_mgmt_scope_session_detail">会话记忆 · %1$s（%2$s · %3$s）</string>
+    <string name="memory_mgmt_orphan_title">孤儿记忆库</string>
+    <string name="memory_mgmt_orphan_desc">会话、工作区或后端已消失后留下的私有项目记忆库；确认不再需要后可整库删除</string>
+    <string name="memory_mgmt_orphan_empty">暂无孤儿记忆库</string>
+    <string name="memory_mgmt_orphan_symlink">符号链接目录，未跟随读取</string>
+    <string name="memory_mgmt_orphan_delete_title">删除孤儿记忆库</string>
+    <string name="memory_mgmt_orphan_delete_message">确定删除孤儿记忆库「%1$s」吗？其中 %2$d 条记忆将一并删除，无法恢复。若它属于已不可用的后端，恢复后端后也无法找回。</string>
 
     <!-- Settings Session Management -->
     <string name="settings_session_management">会话管理</string>
@@ -1248,7 +1230,6 @@
     <string name="session_mgmt_role_user">用户</string>
     <string name="session_mgmt_role_assistant">助手</string>
     <string name="session_mgmt_role_tool">工具</string>
-    <string name="session_mgmt_role_system">系统</string>
     <string name="session_mgmt_hide_reasoning">收起思考过程</string>
     <string name="session_mgmt_show_reasoning">展开思考过程</string>
 
@@ -1257,7 +1238,6 @@
     <string name="drawer_tab_files">文件</string>
     <string name="drawer_expand_subagents">展开子代理</string>
     <string name="drawer_collapse_subagents">收起子代理</string>
-    <string name="file_browser_up">上一级</string>
     <string name="file_browser_title">文件树</string>
     <string name="file_browser_add_folder">添加本机文件夹</string>
     <string name="file_browser_add_folder_failed">无法添加该文件夹，请选择设备存储中的目录并授予存储权限</string>
@@ -1265,7 +1245,6 @@
     <string name="file_browser_upload_folder">上传文件夹</string>
     <string name="file_browser_upload_failed">上传失败，请检查存储权限与目标目录写入权限</string>
     <string name="file_browser_remove_folder">移除此文件夹</string>
-    <string name="file_browser_empty">空目录</string>
     <string name="file_browser_error">读取目录失败</string>
     <string name="file_browser_refresh">刷新</string>
     <string name="file_browser_expand">展开</string>
@@ -1285,7 +1264,6 @@
     <string name="file_browser_clipboard_cut">已剪切</string>
     <string name="file_browser_clipboard_copy">已复制</string>
     <string name="editor_title">编辑器</string>
-    <string name="editor_back_to_chat">回会话</string>
     <string name="editor_close_tab">关闭标签：%1$s</string>
     <string name="editor_close_other_tabs">关闭其他</string>
     <string name="editor_close_tabs_left">关闭左侧标签</string>
@@ -1323,7 +1301,6 @@
     <string name="editor_lsp_starting">LSP 启动中…</string>
     <string name="editor_lsp_ready">LSP：%1$s</string>
     <string name="editor_lsp_needs_container">语言服务需要准备容器</string>
-    <string name="editor_lsp_prepare_container">准备容器</string>
     <string name="editor_lsp_failed_retry">语言服务不可用，点按重试</string>
     <string name="editor_lsp_paused_retry">语言服务已暂停，点按重试</string>
     <string name="editor_lsp_too_large">文件过大，语言服务已停用</string>
@@ -1356,7 +1333,6 @@
     <string name="editor_lsp_symbol_info">查看符号信息</string>
     <string name="editor_lsp_go_definition">转到定义</string>
     <string name="editor_lsp_more">语言服务操作</string>
-    <string name="editor_lsp_busy">查询中…</string>
     <string name="editor_theme_title">配色主题</string>
     <string name="editor_theme_follow_app">跟随应用</string>
     <string name="editor_theme_one_dark">One Dark</string>
@@ -1564,7 +1540,6 @@
     <string name="retry_error_ssl">SSL 握手失败</string>
     <string name="retry_error_unknown">网络异常</string>
     <string name="retry_error_with_code">%1$s (%2$d)</string>
-    <string name="chat_thinking_process">思考过程</string>
     <string name="chat_thinking_running_time">正在思考（耗时 %1$s 秒）</string>
     <string name="chat_thinking_done_time">思考完成（耗时 %1$s 秒）</string>
     <string name="chat_thinking_done">思考完成</string>
@@ -1665,20 +1640,10 @@
     <string name="credential_toast_auto_inject_failed">远程凭证注入失败，请检查 SSH 连接后重试</string>
 
     <!-- Credential List -->
-    <string name="credential_empty_hint">尚未添加凭据，点右上角 + 添加</string>
-    <string name="credential_empty_title">暂无 Git 凭据</string>
     <string name="credential_empty_desc">点击右上角 + 添加：GitHub 快捷登录或手动配置访问令牌。配置后推送、拉取代码时会自动完成身份认证</string>
 
     <!-- Credential Add / Quick Login -->
     <string name="credential_add_sheet_title">添加凭据</string>
-    <string name="credential_add_sheet_subtitle">选择快捷授权登录或手动配置访问凭据</string>
-    <string name="credential_add_manual">手动添加</string>
-    <string name="credential_add_manual_desc">填写远程主机、用户名与访问令牌</string>
-    <string name="credential_add_github_title">GitHub 快捷登录</string>
-    <string name="credential_add_github_desc">通过 GitHub 账号一键授权，无需手动创建 Token</string>
-    <string name="credential_add_manual_title">手动配置凭据</string>
-    <string name="credential_add_manual_subtitle">适用于 GitLab、Gitee、自建服务器或个人访问令牌</string>
-    <string name="credential_add_recommend">推荐</string>
     <string name="credential_device_title">GitHub 授权登录</string>
     <string name="credential_device_subtitle">通过 GitHub 官方设备流安全授权访问权限</string>
     <string name="credential_device_requesting">正在请求设备码…</string>
@@ -1689,11 +1654,9 @@
     <string name="credential_device_code_copied_opening">已复制设备码，正在打开浏览器…</string>
     <string name="credential_device_authorize_and_open">复制并前往授权</string>
     <string name="credential_device_copy_code">仅复制设备码</string>
-    <string name="credential_device_open_browser">打开浏览器</string>
     <string name="credential_device_step_1">1. 复制上方 8 位设备验证码</string>
     <string name="credential_device_step_2">2. 前往 GitHub 验证页面粘贴并确认授权</string>
     <string name="credential_device_waiting">等待浏览器授权完成…</string>
-    <string name="credential_device_waiting_desc">完成授权后将自动绑定并保存凭据</string>
     <string name="credential_device_success_title">授权成功</string>
     <string name="credential_device_success">已成功关联账号 %1$s 并保存凭据</string>
     <string name="credential_device_install_required">已登录为 %1$s。还需把 HuliCode 安装到你的仓库，之后才能推送/拉取代码。</string>
@@ -1741,7 +1704,6 @@
     <string name="git_modified_label">已修改</string>
     <string name="git_untracked_label">未跟踪</string>
     <string name="git_commit_changes">提交更改</string>
-    <string name="git_no_identity">未配置署名，无法提交。请在「凭据」页填写 user.name / user.email。</string>
     <string name="git_stage_all">暂存全部</string>
     <string name="git_pull">拉取</string>
     <string name="git_push">推送</string>
@@ -1776,22 +1738,13 @@
     <string name="git_credentials_count">凭据 (%1$d)</string>
     <string name="git_load_more_commits">上拉加载更早提交</string>
     <string name="git_no_more_commits">没有更多了</string>
-    <string name="git_latest_commit">最新提交</string>
-    <string name="git_recent_commit">最近提交</string>
-    <string name="git_expanded">已展开</string>
-    <string name="git_latest_date">最新日期</string>
     <string name="git_files_changed">%1$s 个文件改动</string>
     <string name="git_no_files_changed">该提交无文件改动</string>
     <string name="git_loading_files">正在加载改动文件…</string>
-    <string name="git_not_a_repo">当前工作区还不是 Git 仓库</string>
-    <string name="git_init_desc_primary">可在此初始化新仓库，开始版本管理</string>
-    <string name="git_init_desc_secondary">若子目录已有 Git 仓库，也可直接选择使用</string>
     <string name="git_init_repo">初始化新仓库</string>
     <string name="git_clone_repo">克隆远程仓库</string>
     <string name="git_clone_dialog_title">克隆 Git 仓库</string>
-    <string name="git_clone_desc">将远程仓库克隆到当前工作区根目录（工作区需为空）。若为私有仓库，可先在右上角凭据管理中配置访问凭据。</string>
     <string name="git_clone_url_label">仓库地址</string>
-    <string name="git_clone_url_hint">https://github.com/user/repo.git</string>
     <string name="git_cloning_hint">正在克隆仓库，请稍候…</string>
     <string name="git_commit_dialog_title">提交更改</string>
     <string name="git_commit_message">提交信息</string>
@@ -1858,7 +1811,6 @@
 
     <!-- Git Merge -->
     <string name="git_action_merge">合并分支</string>
-    <string name="git_merge_into">合并到 %1$s</string>
     <string name="git_merge_confirm">确定将分支 %1$s 合并到当前分支（%2$s）吗？</string>
     <string name="git_merge_no_ff">创建合并提交（--no-ff）</string>
 
@@ -1906,13 +1858,11 @@
     <string name="git_ignore_file">忽略此文件 (%1$s)</string>
     <string name="git_ignore_dir">忽略整个目录 (%1$s/)</string>
     <string name="git_ignore_extension">忽略同类型文件 (*.%1$s)</string>
-    <string name="git_toast_added_to_gitignore">已添加到 .gitignore</string>
 
     <!-- Git Identity -->
     <string name="git_tab_identity">署名</string>
     <string name="git_tab_credentials">凭据</string>
     <string name="git_identity_title">提交署名</string>
-    <string name="git_identity_desc">用于每次提交的 author。容器全局生效，所有工作区共用。</string>
     <string name="git_repo_url_title">仓库地址</string>
     <string name="git_remote_url">remote.origin.url</string>
     <!-- Main Activity -->
@@ -2235,7 +2185,6 @@
     <string name="provider_fetch_http_error">HTTP %1$d · %2$dms</string>
     <string name="provider_test_success">连接正常 · %1$dms</string>
     <string name="common_error">错误</string>
-    <string name="common_select">选择</string>
     <string name="provider_model_context_total">总上下文窗口 (Token)</string>
     <string name="provider_model_window_invalid">请输入有效的正整数，或留空使用自动识别值</string>
     <string name="provider_model_context_too_small">总上下文窗口过小，至少需要 1024 Token</string>
@@ -2314,7 +2263,6 @@
     <string name="provider_model_capability_tools">工具调用</string>
     <string name="provider_model_capability_reasoning">推理能力</string>
     <string name="provider_filter_models_hint">输入模型名称筛选</string>
-    <string name="provider_fetch_failed">拉取失败：%1$s</string>
     <string name="provider_no_matching_models">没有匹配的模型</string>
     <string name="provider_models_aligned_removed">已移除 %1$d 个远端已不存在的模型</string>
     <string name="provider_please_wait">请稍候…</string>
@@ -2322,8 +2270,7 @@
 
     <!-- Provider Logo -->
     <string name="provider_brand_doubao">豆包</string>
-    <string name="provider_brand_zhipu">智谱</string>    <string name="provider_brand_tongyi_qianwen">通义千问</string>
-    <string name="provider_brand_hunyuan">混元</string>
+    <string name="provider_brand_zhipu">智谱</string>    <string name="provider_brand_hunyuan">混元</string>
     <string name="provider_brand_siliconflow">硅基流动</string>
     <string name="provider_model_icon">模型图标</string>
 
@@ -2331,8 +2278,6 @@
     <string name="providers_empty">还没有供应商，点右上角 + 添加</string>
     <string name="provider_sort_long_press">长按拖动排序</string>
     <string name="log_level">日志等级</string>
-    <string name="log_level_desc">记录低于该等级的日志将被忽略。开发期建议 VERBOSE（全部记录）；NONE 关闭日志。</string>
-    <string name="log_file_location">日志文件位于 Android/data/&lt;包名&gt;/files/logs/。</string>
     <string name="provider_no_models">暂无模型</string>
     <string name="provider_no_models_hint">点击右上方按钮添加模型</string>
     <!-- Remote Dialogs -->
@@ -2349,8 +2294,6 @@
     <string name="remote_auth_password">密码</string>
     <string name="remote_auth_key">密钥</string>
     <string name="remote_login_key">登录密钥</string>
-    <string name="remote_select_key">选择密钥</string>
-    <string name="remote_no_keys_hint">暂无密钥，请先到「SSH 主机密钥」页添加</string>
     <string name="remote_key_manual_input">直接输入私钥</string>
     <string name="remote_key_content_label">私钥内容（可直接粘贴）</string>
     <string name="remote_key_content_placeholder">-----BEGIN OPENSSH PRIVATE KEY-----</string>
@@ -2410,7 +2353,6 @@
     <string name="remote_tab_connections">连接配置</string>
     <string name="remote_tab_mounts">挂载目录</string>
     <string name="remote_tab_ftp">内置FTP</string>
-    <string name="remote_tab_sync">同步设置</string>
     <string name="remote_no_connections">暂无连接配置</string>
     <string name="remote_no_connections_desc">添加 SSH / SFTP / FTP 连接</string>
     <string name="remote_no_workspaces">暂无挂载目录</string>
@@ -2455,10 +2397,8 @@
     <string name="ssh_host_key_changed_title">SSH 主机密钥已变化</string>
     <string name="ssh_host_key_trust">信任并连接</string>
     <string name="ssh_host_key_reject">拒绝</string>
-    <string name="ssh_host_key_settings_desc">已确认的主机指纹会用于阻止中间人攻击。服务器重装或密钥变化后，请先核实再重新确认。</string>
     <string name="ssh_host_key_empty">暂无已保存的主机指纹</string>
     <string name="ssh_host_key_fingerprint_value">指纹：%1$s</string>
-    <string name="ssh_host_key_remove">删除指纹</string>
     <string name="ssh_host_key_detail">已保存的服务器主机指纹：\n%1$s</string>
 
     <!-- Remote Sync -->
@@ -2512,7 +2452,6 @@
     <string name="terminal_font_builtin">JetBrains Mono</string>
     <string name="terminal_font_delete">删除该字体</string>
     <string name="terminal_font_import_failed">导入失败，请选择有效的 ttf / otf / ttc 字体文件</string>
-    <string name="terminal_preview_text">终端预览</string>
     <string name="terminal_theme_follow_app">跟随应用</string>
     <string name="terminal_theme_github_light">GitHub Light</string>
     <string name="terminal_theme_termius_dark">Termius Dark</string>
@@ -2699,21 +2638,16 @@
     <string name="provider_multi_key_cooldown_off">不冷却</string>
     <string name="proxy_test_url_label">测试地址</string>
     <string name="proxy_test_url_placeholder">https://www.google.com</string>
-    <string name="proxy_server">代理服务器</string>
     <string name="proxy_host">服务器地址</string>
     <string name="proxy_host_placeholder">如 127.0.0.1</string>
     <string name="proxy_port">端口</string>
     <string name="proxy_port_placeholder">如 7890</string>
-    <string name="proxy_auth">认证（可选）</string>
     <string name="proxy_username">账号（可选）</string>
     <string name="proxy_password">密码（可选）</string>
     <string name="proxy_no_proxy">不走代理的地址</string>
     <string name="proxy_no_proxy_hint">逗号分隔；支持通配符 *、host:port、CIDR 网段</string>
 
     <!-- 供应商编辑：代理（可选） -->
-    <string name="provider_proxy_section">代理（可选）</string>
-    <string name="provider_proxy_enable">为该供应商单独配置代理</string>
-    <string name="provider_proxy_enable_desc">开启后该供应商的请求走专属代理；关闭则跟随全局代理</string>
 
     <!-- 首次启动引导 -->
     <string name="settings_rerun_onboarding">重新运行新手引导</string>
@@ -2749,29 +2683,19 @@
     <string name="browser_forward">前进</string>
     <string name="browser_reload">刷新</string>
     <string name="browser_render_process_gone">网页渲染进程已退出，请点击刷新重新加载</string>
-    <string name="browser_not_ready">浏览器未就绪，请在地址栏输入网址开始浏览</string>
     <string name="browser_new_tab">新建标签页</string>
     <string name="browser_close_tab">关闭标签页</string>
     <string name="browser_tab_default_title">新标签页</string>
     <string name="browser_tabs_count">标签页 (%1$d)</string>
-    <string name="browser_empty_hint">在上方地址栏输入网址开始浏览</string>
-    <string name="browser_tabs_manage">标签页管理</string>
     <string name="browser_empty_click_hint">点击上方输入网址开始浏览</string>
-    <string name="browser_night_mode_on">关闭夜间模式</string>
-    <string name="browser_night_mode_off">开启夜间模式</string>
-    <string name="browser_devtools">开发者工具</string>
     <string name="browser_dialog_alert_title">网页提示</string>
     <string name="browser_dialog_confirm_title">网页确认</string>
     <string name="browser_dialog_prompt_title">网页输入</string>
     <string name="browser_menu">更多设置</string>
     <string name="browser_menu_title">浏览器设置与工具</string>
-    <string name="browser_menu_general_section">页面与工具</string>
     <string name="browser_night_mode_title">夜间模式</string>
-    <string name="browser_night_mode_desc">降低页面亮度并启用深色偏好</string>
     <string name="browser_devtools_title">开发者工具</string>
-    <string name="browser_devtools_desc">开启移动端 Eruda 调试控制台</string>
     <string name="browser_ua_section">浏览器标识 (User-Agent)</string>
-    <string name="browser_ua_desc">模拟不同设备与环境访问网页</string>
     <string name="browser_ua_default">系统默认</string>
     <string name="browser_ua_default_desc">当前设备原生 WebView 标识</string>
     <string name="browser_ua_android_phone">安卓手机</string>
@@ -2788,22 +2712,9 @@
     <string name="browser_ua_custom_desc">手动指定 User-Agent 字符串</string>
     <string name="browser_ua_custom_dialog_title">自定义 User-Agent</string>
     <string name="browser_ua_custom_input_hint">输入完整的 User-Agent 字符串</string>
-    <string name="browser_ua_applied_toast">已切换浏览器标识并刷新页面</string>
 
     <!-- 插件 -->
     <string name="settings_plugins">插件</string>
-    <string name="plugin_sessions_title">插件会话</string>
-    <string name="plugin_sessions_refresh">刷新</string>
-    <string name="plugin_sessions_empty">没有可用的插件会话</string>
-    <string name="plugin_sessions_no_messages">暂无消息</string>
-    <string name="plugin_sessions_load_more">加载更早消息</string>
-    <string name="plugin_sessions_count">%1$d 个远端会话</string>
-    <string name="plugin_sessions_status_running">运行中</string>
-    <string name="plugin_sessions_status_failed">失败</string>
-    <string name="plugin_sessions_status_needs_input">待输入</string>
-    <string name="plugin_sessions_status_idle">空闲</string>
-    <string name="plugin_sessions_retry">重试</string>
-    <string name="plugin_sessions_readonly_hint">只读会话 · 消息由插件提供</string>
     <string name="plugins_entry_action">动作</string>
     <string name="plugins_action_confirm_title">执行插件动作</string>
     <string name="plugins_action_confirm_message">要执行「%1$s」吗？</string>
@@ -2813,7 +2724,6 @@
     <string name="plugins_item_subtitle">v%1$s · %2$s</string>
     <string name="plugins_search_placeholder">搜索插件…</string>
     <string name="plugins_search_empty">未找到匹配的插件</string>
-    <string name="plugins_update_available">可更新</string>
     <string name="plugins_update_version_transition">v%1$s → v%2$s</string>
     <string name="plugins_tab_manage">插件管理</string>
     <string name="plugins_tab_config">插件配置</string>
@@ -2835,19 +2745,10 @@
     <string name="plugins_runtime_hint_uninitialized">容器已安装，但基础环境尚未就绪。请进入终端完成初始化，或执行 hulicode 安装所需运行时。</string>
     <string name="plugins_runtime_hint_not_installed">容器尚未安装，请先进入终端完成安装与初始化。</string>
     <string name="plugins_runtime_hint_checking">正在检测插件运行时环境…</string>
-    <string name="plugins_config_card_title">插件专属配置</string>
-    <string name="plugins_config_card_hint">此插件提供了专属配置界面，点击直接前往配置。</string>
     <string name="plugins_status_active">已启用</string>
     <string name="plugins_status_disabled">已停用</string>
     <string name="plugins_status_damaged">已损坏</string>
     <string name="plugins_status_incompatible">不可用</string>
-    <string name="plugins_tag_config">可配置</string>
-    <string name="plugins_tag_skills">%1$d 技能</string>
-    <string name="plugins_tag_tools">%1$d 工具</string>
-    <string name="plugins_tag_agents">%1$d 智能体</string>
-    <string name="plugins_tag_page">自定义页面</string>
-    <string name="plugins_tag_hooks">%1$d Hook</string>
-    <string name="plugins_tag_mcp">%1$d MCP</string>
     <string name="plugins_reading">正在读取插件包…</string>
     <string name="plugins_installing">正在安装…</string>
     <string name="plugins_import_failed_title">无法导入这个插件</string>
@@ -2963,7 +2864,6 @@
     <string name="plugins_dev_detail_installed">已安装版本</string>
     <string name="plugins_dev_detail_status">启用状态</string>
     <string name="plugins_dev_detail_hint">开启开发者侧载期间，保存项目文件会自动重载。开发目录：%1$s</string>
-    <string name="plugins_content_settings_page">设置页 · %1$s</string>
     <string name="plugins_mcp_transport_http">HTTP</string>
     <string name="plugins_mcp_transport_stdio">stdio</string>
     <string name="plugins_mcp_transport_sse">SSE</string>
@@ -2983,15 +2883,6 @@
     <string name="plugin_web_page_failed">页面加载失败</string>
     <string name="plugin_web_page_retry">重试</string>
 
-    <string name="plugin_tool_run_title">运行</string>
-    <string name="plugin_tool_run_idle">未运行</string>
-    <string name="plugin_tool_run_running">运行中</string>
-    <string name="plugin_tool_run_success">成功</string>
-    <string name="plugin_tool_run_failed">失败</string>
-    <string name="plugin_tool_run_cancelled">已取消</string>
-    <string name="plugin_tool_run_exit_code">退出码 %1$d</string>
-    <string name="plugin_tool_run_stop">停止</string>
-    <string name="plugin_tool_run_no_output">暂无输出</string>
     <string name="plugin_tool_unavailable">插件已停用，工具不可用</string>
     <string name="plugin_tool_not_found">工具不可用</string>
     <string name="plugin_tool_not_found_hint">插件可能已停用、卸载或不再提供这个工具。</string>
@@ -2999,20 +2890,13 @@
     <string name="plugin_tool_permission_title">确认调用插件工具</string>
     <string name="plugin_tool_permission_summary">AI 请求调用插件「%1$s」的工具「%2$s」</string>
     <string name="plugin_tool_permission_details">插件：%1$s\n工具：%2$s\n参数：%3$s</string>
-    <string name="plugin_runtime_unsupported">当前设备的 WebView 不支持 JavaScript 插件运行时</string>
-    <string name="plugin_runtime_timeout">插件工具执行超时</string>
-    <string name="plugin_runtime_terminated">插件运行时已终止，请重试</string>
     <string name="plugin_runtime_failed">插件运行时执行失败</string>
-    <string name="plugin_handler_error">插件 handler 返回错误</string>
-    <string name="plugin_invalid_result">插件 handler 返回了无效结果</string>
     <string name="plugin_action_invalid_edits">插件动作返回的修改范围无效</string>
     <string name="plugin_action_stale_edits">文件内容已变化，插件修改未应用</string>
     <string name="plugin_action_no_editor">未找到发起动作的编辑器</string>
 
     <string name="plugins_enable">启用插件</string>
     <string name="plugins_enable_hint">关闭后，它提供的技能、子代理、工具和页面都不再生效。</string>
-    <string name="plugins_hint_damaged">插件文件已损坏或丢失，无法启用。请卸载后重新导入。</string>
-    <string name="plugins_hint_incompatible">这个插件与当前版本的 HuliCode 不兼容，无法启用。</string>
     <string name="plugins_section_summary">简介</string>
     <string name="plugins_section_info">信息</string>
     <string name="plugins_section_dependencies">依赖环境</string>
@@ -3025,7 +2909,6 @@
     <string name="plugins_language_server_install">安装</string>
     <string name="plugins_language_server_installing">安装中…</string>
     <string name="plugins_language_server_reinstall">重新安装</string>
-    <string name="plugins_section_contents">提供的内容</string>
     <string name="plugins_section_capabilities">插件能力</string>
     <plurals name="plugins_capability_count">
         <item quantity="other">%1$d 项 · %2$s</item>
@@ -3103,7 +2986,6 @@
     <string name="subagents_group_plugin">插件提供</string>
     <string name="plugins_scope_badge">插件</string>
     <string name="plugins_item_readonly_hint">此内容由插件「%1$s」提供，如需禁用或卸载请前往插件管理。</string>
-    <string name="plugins_add_parameter">添加参数</string>
 
     <string name="plugins_current_project">当前项目</string>
     <string name="project_tools_drawer_title">项目工具</string>
@@ -3259,8 +3141,6 @@
     <string name="lsp_install_failed_with_output">%1$s：\n%2$s</string>
     <string name="lsp_runtime_container_maintenance">容器正在维护，请稍后重试</string>
     <string name="lsp_runtime_unsupported_backend">当前执行环境不支持本地语言服务器</string>
-    <string name="backup_import_corrupted_or_wrong_password">备份文件已损坏，或口令与备份文件不匹配</string>
-    <string name="backup_import_not_hulicode_backup">不是有效的 HuliCode 备份文件；如果这是加密备份，请输入导出口令</string>
     <string name="common_unknown_exception">未知异常</string>
     <string name="ftp_start_failed_port_in_use">启动失败，可能端口被占用</string>
     <string name="update_error_empty_body">响应体为空</string>
@@ -3298,12 +3178,12 @@
     <string name="tool_construct_redirect_dynamic">输出重定向到动态路径 %1$s</string>
     <string name="tool_construct_redirect_outside_workspace">输出重定向可能越出工作区 %1$s</string>
     <string name="tool_construct_redirect_input">重定向涉及敏感或工作区外文件 %1$s</string>
-    <string name="tool_construct_unknown">未知构造</string>
     <string name="tool_reason_destructive_command">安全防护：检测到高风险破坏性命令（%1$s）</string>
     <string name="tool_permission_file_protected">安全防护：禁止通过工具或命令修改 .hulicode/permissions.json（请在设置中管理授权规则）</string>
     <string name="tool_permission_file_corrupt">权限配置文件已损坏，为安全起见已拒绝执行工具。请修复或删除 .hulicode/permissions.json（或全局权限文件）后重试。</string>
     <string name="tool_project_rules_untrusted">项目授权规则尚未信任（选「始终允许」即信任本项目规则）</string>
     <string name="tool_sensitive_tool_auto_reason">%1$s 属于凭据/配置/设备类敏感工具，AUTO 模式下仍需逐次确认</string>
+    <string name="tool_memory_global_auto_reason">全局记忆是跨项目持久指令，AUTO 模式下删除/覆盖/编辑仍需逐次确认</string>
     <string name="tool_dangerous_command_remember_disabled_reason">该命令含危险程序或环境赋值，只能单次放行，不能「始终允许」</string>
 
     <!-- AI 群聊 -->
@@ -3315,7 +3195,6 @@
     <string name="group_chat_no_groups">还没有群聊，点击右上角「+」创建一个吧</string>
     <string name="group_chat_no_messages">发送第一条消息，开始多智能体协作</string>
     <string name="group_chat_announcement_title">群公告</string>
-    <string name="group_chat_announcement_empty">还没有群公告，点击编辑</string>
     <string name="group_chat_announcement_edit">编辑群公告</string>
     <string name="group_chat_announcement_hint">所有群成员执行任务时都会阅读群公告</string>
     <string name="group_chat_announcement_cleared">群公告已清空</string>
@@ -3326,8 +3205,6 @@
     <string name="group_chat_files_upload">上传文件</string>
     <string name="group_chat_files_count">群文件 (%1$d)</string>
     <string name="group_chat_file_upload_failed">部分文件上传失败</string>
-    <string name="group_chat_file_delete_confirm">删除群文件「%1$s」？</string>
-    <string name="group_chat_busy">正在执行群聊任务，请稍后再试</string>
     <string name="group_chat_empty_reply">没有输出</string>
     <string name="group_chat_interrupted">执行被中断</string>
     <string name="group_chat_run_timeout">执行超时，本轮未返回结果</string>
@@ -3500,6 +3377,7 @@
     <string name="push_msg_failed">推送失败</string>
     <string name="backup_data_model_parameters">模型参数与自定义能力</string>
     <string name="backup_data_skills">技能与子代理定义</string>
+    <string name="backup_data_memory">记忆（全局与私有项目记忆）</string>
     <string name="backup_data_prompts">自定义提示词</string>
     <string name="backup_data_plugins">插件配置</string>
     <string name="backup_data_include_secrets">包含密钥</string>
@@ -3519,6 +3397,7 @@
     <string name="backup_restore_no_categories">请至少勾选一项要还原的内容</string>
     <string name="backup_stat_model_parameters">· 模型参数 %1$s 个</string>
     <string name="backup_stat_skills">· 技能文件 %1$s 个</string>
+    <string name="backup_stat_memory">· 记忆文件 %1$s 个</string>
     <string name="backup_stat_prompt_files">· 提示词文件 %1$s 个</string>
     <string name="backup_stat_plugins">· 插件配置 %1$s 个</string>
     <string name="backup_stat_app_settings">· 应用设置 %1$s 项</string>
@@ -3538,10 +3417,68 @@
     <string name="provider_group_international">国外厂商</string>
     <string name="provider_group_aggregator">聚合 / 中转</string>
     <string name="provider_group_local">本地运行（无需 Key）</string>
-    <string name="provider_huli_public_tag">签到领额度</string>
     <string name="provider_format_general">通用协议</string>
     <string name="agent_complete_notification_session_body">会话「%1$s」已完成，点击查看结果</string>
     <string name="agent_failed_notification_title">任务中断</string>
     <string name="agent_failed_notification_body">会话「%1$s」异常中断：%2$s</string>
     <string name="mcp_save_rejected">MCP 配置无法解析，保存被拒绝，未做任何修改</string>
+    <string name="tool_confirm_execute_title">确认执行工具</string>
+    <string name="tool_confirm_execute_summary">AI 请求执行 %1$s</string>
+    <string name="tool_confirm_mcp_title">确认调用 MCP 工具</string>
+    <string name="tool_confirm_mcp_summary">AI 请求调用 MCP 工具「%1$s」（服务 %2$s）</string>
+    <string name="tool_confirm_mcp_details">MCP 工具：%1$s\n服务：%2$s\n参数：%3$s</string>
+    <string name="tool_confirm_shizuku_title">确认执行 Shizuku 命令</string>
+    <string name="tool_confirm_shizuku_details">将通过 Shizuku 在 Android 系统上执行。\n超时：%1$s 秒</string>
+    <string name="tool_confirm_command_title">确认执行命令</string>
+    <string name="tool_confirm_command_details">将在当前执行环境中执行。\n超时：%1$s 秒</string>
+    <string name="tool_confirm_write_file_title">确认写入文件</string>
+    <string name="tool_confirm_write_file_summary">AI 请求写入 %1$s</string>
+    <string name="tool_confirm_write_file_details_overwrite">字符数：%1$s\n行数：%2$s\n允许覆盖：是</string>
+    <string name="tool_confirm_write_file_details_no_overwrite">字符数：%1$s\n行数：%2$s\n允许覆盖：否</string>
+    <string name="tool_confirm_edit_file_title">确认修改文件</string>
+    <string name="tool_confirm_edit_file_summary">AI 请求修改 %1$s</string>
+    <string name="tool_confirm_edit_file_details">编辑数量：%1$s\n工具会先完整匹配，任一编辑失败则不会写入。</string>
+    <string name="tool_confirm_generate_image_title">确认生成图片</string>
+    <string name="tool_confirm_generate_image_summary">AI 请求调用生图模型生成图片</string>
+    <string name="tool_confirm_generate_image_details">提示词：%1$s\n数量：%2$s\n保存到：%3$s</string>
+    <string name="tool_confirm_credentials_title">确认凭据操作</string>
+    <string name="tool_confirm_credentials_summary_add">保存凭据：%1$s（密钥掩码显示）</string>
+    <string name="tool_confirm_credentials_summary_request_add">请求添加凭据：%1$s（弹窗由你填写）</string>
+    <string name="tool_confirm_credentials_summary_use">请求使用凭据：%1$s</string>
+    <string name="tool_confirm_credentials_summary_revoke">撤销凭据注入</string>
+    <string name="tool_confirm_credentials_summary_list">列出凭据</string>
+    <string name="tool_confirm_credentials_details">操作：%1$s\n凭据：%2$s\n密钥不会显示给 AI，也不会写入日志。</string>
+    <string name="tool_confirm_remote_title">确认远程连接操作</string>
+    <string name="tool_confirm_remote_summary_use">切换执行环境到远程服务器</string>
+    <string name="tool_confirm_remote_summary_use_local">切回本地容器</string>
+    <string name="tool_confirm_remote_summary_status">读取当前执行环境状态</string>
+    <string name="tool_confirm_remote_summary_list">读取远程连接列表</string>
+    <string name="tool_confirm_remote_details">操作：%1$s\n切换执行环境后，后续命令与文件读写会走目标服务器；不会修改连接配置。</string>
+    <string name="tool_confirm_manage_mcp_title">确认修改 MCP 配置</string>
+    <string name="tool_confirm_manage_mcp_summary_add_stdio">添加本地 MCP server：%1$s（%2$s）</string>
+    <string name="tool_confirm_manage_mcp_summary_add_http">添加 HTTP MCP server：%1$s（%2$s）</string>
+    <string name="tool_confirm_manage_mcp_summary_remove">移除 MCP server：%1$s（%2$s）</string>
+    <string name="tool_confirm_manage_mcp_summary_import">导入 MCP 配置（%1$s）</string>
+    <string name="tool_confirm_manage_mcp_summary_list">列出 MCP server（%1$s）</string>
+    <string name="tool_confirm_manage_mcp_summary_manage">管理 MCP server</string>
+    <string name="tool_confirm_manage_mcp_details">操作：%1$s\n服务：%2$s\n作用域：%3$s\n该操作会修改 Agent 的 MCP 配置，新增配置将在下一次会话生效。</string>
+    <string name="tool_confirm_terminal_start_title">确认启动后台命令</string>
+    <string name="tool_confirm_terminal_start_details">后台标签：%1$s\n命令会持续运行，直到进程退出或手动停止。</string>
+    <string name="tool_confirm_terminal_start_details_auto">后台标签：自动命名\n命令会持续运行，直到进程退出或手动停止。</string>
+    <string name="tool_confirm_terminal_send_title">确认发送终端输入</string>
+    <string name="tool_confirm_terminal_send_details_submit">目标终端：%1$s\n自动回车执行：是</string>
+    <string name="tool_confirm_terminal_send_details_no_submit">目标终端：%1$s\n自动回车执行：否</string>
+    <string name="tool_confirm_terminal_key_title">确认发送终端快捷键</string>
+    <string name="tool_confirm_terminal_key_details">目标终端：%1$s</string>
+    <string name="tool_confirm_terminal_close_title">确认关闭终端标签</string>
+    <string name="tool_confirm_terminal_close_multi_title">确认关闭 %1$s 个终端标签</string>
+    <string name="tool_confirm_terminal_close_details">将关闭终端 %1$s，并终止其中仍在运行的进程。</string>
+    <string name="tool_confirm_terminal_read_title">确认读取终端输出</string>
+    <string name="tool_confirm_terminal_read_summary_list">列出所有标签</string>
+    <string name="tool_confirm_terminal_read_details_list">列出当前所有终端标签及其状态</string>
+    <string name="tool_confirm_terminal_read_details">读取终端 %1$s 的当前输出</string>
+    <string name="provider_format_openai_chat_desc">最通用的对话协议，流式与工具调用支持最广</string>
+    <string name="provider_format_openai_responses_desc">OpenAI 新版统一端点，支持服务端工具与推理项</string>
+    <string name="provider_format_anthropic_desc">Claude 原生协议，支持扩展思考与提示缓存</string>
+    <string name="provider_format_gemini_desc">Google Gemini 原生生成与流式协议</string>
 </resources>

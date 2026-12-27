@@ -268,6 +268,37 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     entry(R.string.settings_token_stats_recent_calls, null, SettingsSection.TokenStats, "")
     entry(R.string.settings_token_stats_recent_activity, null, SettingsSection.TokenStats, "")
 
+    // 页内设置项补登记（此前菜单/页面里有、搜索搜不到的项）
+    entry(R.string.about_version, null, SettingsSection.About, "版本 version")
+    entry(R.string.font_mode_custom, null, SettingsSection.Appearance, "字体 自定义 font custom")
+    entry(R.string.font_clear_custom, R.string.font_clear_custom_desc, SettingsSection.Appearance, "字体 清除 font clear")
+    entry(R.string.appearance_pack_editor_builtin, null, SettingsSection.ThemePacks, "主题包 编辑器 theme pack editor")
+    entry(R.string.appearance_pack_icons_builtin, null, SettingsSection.ThemePacks, "主题包 图标 theme pack icons")
+    entry(R.string.appearance_pack_background_personal, null, SettingsSection.ThemePacks, "主题包 背景 theme pack background")
+    entry(R.string.container_env_vars, null, SettingsSection.Container, "容器 环境变量 env variables")
+    entry(R.string.container_extra_bindings, null, SettingsSection.Container, "容器 绑定 挂载 bindings mount")
+    entry(R.string.container_extra_proot_args, null, SettingsSection.Container, "容器 proot 参数 args")
+    entry(R.string.im_bridge_reply_modes_title, null, SettingsSection.ImBridge, "桥接 回复模式 reply mode")
+    entry(R.string.im_bridge_qq_credentials, null, SettingsSection.ImBridge, "qq 凭据 credentials")
+    entry(R.string.im_bridge_weixin_login_qr, null, SettingsSection.ImBridge, "微信 扫码 登录 weixin qr login")
+    entry(R.string.im_bridge_qq_bind_qr, null, SettingsSection.ImBridge, "qq 扫码 绑定 qr bind")
+    entry(R.string.im_bridge_fixed_session, null, SettingsSection.ImBridge, "桥接 固定会话 fixed session")
+    entry(R.string.im_bridge_add_account, null, SettingsSection.ImBridge, "桥接 添加账号 add account")
+    entry(R.string.perm_project_rules_untrusted_title, R.string.perm_project_rules_untrusted_desc, SettingsSection.Permissions, "项目 规则 信任 project rules trust")
+    entry(R.string.provider_section_type, null, SettingsSection.Providers, "上游 格式 协议 upstream format protocol")
+    entry(R.string.provider_vendor_preset, null, SettingsSection.Providers, "厂商 预设 vendor preset")
+    entry(R.string.provider_cache_anthropic_title, null, SettingsSection.Providers, "缓存 anthropic cache")
+    entry(R.string.provider_cache_openai_chat_title, null, SettingsSection.Providers, "缓存 openai cache")
+    entry(R.string.provider_full_url, R.string.provider_full_url_desc, SettingsSection.Providers, "完整 url full url")
+    entry(R.string.provider_headers_title, null, SettingsSection.Providers, "请求头 headers")
+    entry(R.string.provider_script_params_title, null, SettingsSection.Providers, "脚本 参数 script params")
+    entry(R.string.provider_response_websocket_title, null, SettingsSection.Providers, "websocket 响应 responses")
+    entry(R.string.provider_multi_key_title, null, SettingsSection.Providers, "多 key 密钥 multi key")
+    entry(R.string.provider_multi_key_manage, null, SettingsSection.Providers, "多 key 管理 multi key manage")
+    entry(R.string.settings_permission_notification_title, null, SettingsSection.AppPermissions, "通知 权限 notification permission")
+    entry(R.string.settings_approval_channel_blocked, null, SettingsSection.AppPermissions, "审批 通知 渠道 approval channel")
+    entry(R.string.subagent_inherit_parent, null, SettingsSection.SubAgents, "子代理 继承 父 subagent inherit parent")
+
     // 插件设置页入口（按槽位归属分组）
     args.pluginPages.forEach { page ->
         val slotSection = when (page.slot) {

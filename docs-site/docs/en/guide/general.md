@@ -51,7 +51,7 @@ Since 1.12.0, when AI-sent files exceed the cap, raise the `sendFile` per-file l
 
 ## Sending Text While Running
 
-Under "Settings → Preferences → Input", set how text sent while the AI runs is handled:
+Under "Settings → General → Preferences → Input", set how text sent while the AI runs is handled:
 
 - **Queue** (default): messages queue and send automatically after the current task ends.
 - **Insert into conversation**: immediately supplements the running AI so it reads and adjusts the current task.
@@ -71,7 +71,7 @@ If model thinking falls into a repetition loop, HuliCode handles it in three lay
 - **Repeated tool calls never interrupt**: some tasks inherently call one tool repeatedly; repeated calls to the same tool are not intercepted by detection.
 - **Judging log**: suspicion triggers, request summaries sent to the auxiliary model, its raw replies, verdicts and final actions (continue/retry/stop) all log; view directly under "Deep Thinking → Judging log", or search `LoopJudge` on the logs page. Logs never record API keys.
 
-Under "Settings → General → Deep Thinking" you can toggle repetition-thinking detection (**off by default**; enable when needed; off means no detection or interruption at all), choose detection method and auxiliary judging model, view the judging log, and adjust max thinking duration per round (seconds, 0 = tier default, cap 1800) and thinking token cap per round (0 = model default, cap 65536).
+In the "Deep thinking" group under "Settings → General → Preferences" you can toggle repetition-thinking detection (**off by default**; enable when needed; off means no detection or interruption at all), choose detection method and auxiliary judging model, view the judging log, and adjust max thinking duration per round (seconds, 0 = tier default, cap 1800) and thinking token cap per round (0 = model default, cap 65536).
 
 ## Settings Search
 

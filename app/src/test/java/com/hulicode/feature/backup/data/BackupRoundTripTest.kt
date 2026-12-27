@@ -94,6 +94,7 @@ class BackupRoundTripTest {
         appSettings = false,
         workspaceFiles = false,
         skills = false,
+        memory = false,
         prompts = false,
         plugins = false,
         modelParameters = false,

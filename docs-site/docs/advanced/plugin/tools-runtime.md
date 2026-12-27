@@ -160,7 +160,7 @@ TypeScript SDK 负责消息收发；使用其他语言或自行接入协议时�
 | `host.chat.getRunState` | `{sessionId}` | `{sessionId, run}` |
 | `host.chat.waitForRun` | `{sessionId, timeoutMs?}` | `{timedOut, run}`；默认 120 秒，范围 1–600 秒 |
 | `host.chat.listApprovals` | `{sessionId}` | `{tool, question, plan}` |
-| `host.chat.resolveToolApproval` | `{sessionId, requestId, choice}` | `once` / `reject`；强制逐次确认（`rememberablePatterns` 为空）、AUTO/goal 会话与 `always` 持久授权只能由用户在 App 内确认，插件回传返回 `APPROVAL_FORBIDDEN` |
+| `host.chat.resolveToolApproval` | `{sessionId, requestId, choice}` | `once` / `reject`；插件代批只放行低危白名单工具（todo/goalStatus/askUserQuestion/loadSkill/messageParent/readFile/list/search/glob/viewImage）；强制逐次确认、AUTO/goal 会话、`always` 持久授权及其余工具只能由用户在 App 内确认，插件回传返回 `APPROVAL_FORBIDDEN`（拒绝不受限） |
 | `host.chat.resolveQuestion` | `{sessionId, requestId, answers}` | 回答 `AskUserQuestion` |
 | `host.chat.resolvePlanApproval` | `{sessionId, requestId, choice}` | 仅 `refine`；`approve` 只能由用户在 App 内确认 |
 

@@ -5,7 +5,6 @@
 
     <string name="git_empty_title">当前会话未绑定仓库</string>
     <string name="git_empty_hint">每个会话独立绑定仓库，绑定关系保存在会话里，切换会话会切到对应仓库。</string>
-    <string name="git_pick_existing_title">选择已有仓库</string>
     <string name="git_pick_existing_scanning">正在扫描工作区中的仓库…</string>
     <string name="git_pick_existing_empty">工作区里还没有找到 Git 仓库，可以先初始化或克隆一个。</string>
     <string name="git_bind_success">已绑定仓库 %1$s</string>
@@ -15,7 +14,6 @@
     <string name="git_unbind_success">已解除仓库绑定</string>
     <string name="git_change_repo">更换仓库</string>
     <string name="git_shared_repo_warning">共享仓库：另有 %1$d 个会话绑定了同一路径，界面状态互不干扰</string>
-    <string name="git_platform_generic">通用 Git 仓库</string>
     <string name="git_open_in_browser">在浏览器打开仓库</string>
     <string name="git_open_commit_in_browser">在浏览器打开该提交</string>
     <string name="git_open_branch_in_browser">在浏览器打开当前分支</string>
@@ -32,9 +30,6 @@
     <string name="git_remote_owner">所有者 / 组织</string>
     <string name="git_remote_repo_name">仓库名</string>
     <string name="git_remote_build_url">生成地址</string>
-    <string name="git_remote_save_success">远程仓库已保存</string>
-    <string name="git_remote_delete_confirm_title">删除远程 %1$s？</string>
-    <string name="git_remote_delete_confirm_desc">只删除本地仓库的远程配置，不会影响托管平台上的仓库。</string>
     <string name="git_remote_detected">识别为 %1$s · %2$s</string>
     <string name="git_remote_detected_generic">识别为通用 Git 仓库 · %1$s</string>
     <string name="git_push_choose_remote">选择推送到哪个远程</string>
@@ -54,7 +49,6 @@
     <string name="git_identity_effective">实际生效：%1$s &lt;%2$s&gt;</string>
     <string name="git_identity_effective_missing">尚未配置提交署名，提交前请先填写</string>
     <string name="git_identity_repo_url_empty">当前会话尚未绑定仓库</string>
-    <string name="git_identity_repo_url_saved">远程地址已保存</string>
     <string name="git_identity_remote_platform">平台：%1$s</string>
 
     <string name="credential_add_by_platform">按平台添加凭据</string>
@@ -95,9 +89,6 @@
     <string name="credential_ssh_import">导入已有私钥</string>
     <string name="credential_ssh_public_key">公钥（复制到平台 SSH Keys 设置）</string>
     <string name="credential_ssh_private_key">私钥</string>
-    <string name="credential_ssh_generate_desc">将生成 RSA 密钥对，私钥加密保存在本机，公钥可复制到平台</string>
-    <string name="credential_ssh_generating">正在生成密钥…</string>
-    <string name="credential_ssh_generate_success">密钥对已生成，请复制公钥到平台</string>
     <string name="credential_last_verified_ok">最近验证成功</string>
     <string name="credential_last_verified_failed">最近验证失败：%1$s</string>
     <string name="credential_last_verified_never">尚未验证</string>
@@ -106,15 +97,8 @@
     <string name="credential_token_label">访问令牌</string>
     <string name="credential_token_hint">粘贴访问令牌（保存后只显示末尾掩码）</string>
     <string name="credential_username_label">用户名</string>
-    <string name="credential_platform_label">平台</string>
-    <string name="credential_edit_title">编辑凭据</string>
-    <string name="credential_save_verified">已保存并通过连接测试</string>
-    <string name="credential_delete_confirm_title">删除凭据？</string>
-    <string name="credential_delete_confirm_desc">将删除 %1$s 上的账号 %2$s，之后推送/拉取需要重新配置。</string>
     <string name="credential_platform_match_pick">选择用于 %1$s 的账号</string>
-    <string name="credential_platform_match_none">没有匹配 %1$s 的凭据，请先添加</string>
     <string name="credential_auto_inject_scope_hint">仅同步当前仓库所属平台的凭据到远程服务器当前工作区，不包含其他平台令牌；解绑仓库或关闭开关时自动清理已注入的凭据</string>
-    <string name="credential_ssh_unsupported_hint">SSH 鉴权方式仅用于克隆/推送地址为 SSH 的仓库；HTTPS 地址请使用令牌</string>
     <string name="credential_set_default">设为默认</string>
     <string name="credential_email_label">邮箱（可选）</string>
     <string name="git_session_workspace_unavailable">当前会话工作目录不可用</string>

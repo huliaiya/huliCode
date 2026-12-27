@@ -167,6 +167,28 @@ class ToolPermissionManagerTest {
     }
 
     @Test
+    fun duplicateRequestIds_bothPendAndResolveIndependently() = runTest {
+        // 模型 toolCall id 可跨会话/同批碰撞：后到者不得覆盖先到者使其挂死，
+        // 入口去重后两个请求都可见、各自按去重 id 精确 resolve。
+        val mgr = ToolPermissionManager(PluginObservationEvents { null })
+        val first = async { mgr.awaitApproval(req("dup", "s1")) }
+        val second = async { mgr.awaitApproval(req("dup", "s2")) }
+        runCurrent()
+        assertEquals(listOf("dup", "dup#2"), mgr.pendingRequests.value.map { it.id })
+        assertEquals("dup#2", mgr.pendingForSession("s2")?.id)
+
+        mgr.resolve("dup#2", PermissionChoice.ONCE)
+        runCurrent()
+        assertEquals(PermissionChoice.ONCE, second.await())
+        assertTrue(first.isActive)
+        assertEquals(listOf("dup"), mgr.pendingRequests.value.map { it.id })
+
+        mgr.resolve("dup", PermissionChoice.REJECT)
+        assertEquals(PermissionChoice.REJECT, first.await())
+        assertTrue(mgr.pendingRequests.value.isEmpty())
+    }
+
+    @Test
     fun resolveUnknownId_isNoop() = runBlocking {
         val mgr = ToolPermissionManager(PluginObservationEvents { null })
         val d1 = async { mgr.awaitApproval(req("id1", "s1")) }

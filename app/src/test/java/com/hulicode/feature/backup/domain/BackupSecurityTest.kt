@@ -1,5 +1,6 @@
 package com.hulicode.feature.backup.domain
 
+import com.hulicode.feature.agent.domain.mcp.McpAuthConfig
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
 import com.hulicode.feature.agent.domain.permission.PermissionDecision
 import com.hulicode.feature.agent.domain.permission.PermissionRule
@@ -248,6 +249,45 @@ class BackupSecurityTest {
     }
 
     @Test
+    fun stripMcpSecrets_coversCommandAndAuth() {
+        // command 是整条 shell 命令、auth 带 clientId/authServer 时，
+        // 此前剥离只处理 env/headers/args/url，两者原样进明文/自动备份。
+        val server = McpServerConfig(
+            name = "x",
+            command = "TOKEN=cmd-secret npx -y srv --api-key cmd-key-secret " +
+                "-H \"X-Api-Key: cmd-header-secret\" --port 8080",
+            url = "https://example.com/mcp",
+            auth = McpAuthConfig(
+                clientId = "client-123",
+                authServer = "https://user:pass@auth.example.com?token=auth-secret",
+                scopes = listOf("read")
+            )
+        )
+        assertTrue(BackupSecurity.mcpSecretsPresent(server))
+        assertTrue(BackupSecurity.plaintextSecretsPresent(meta(mcp = listOf(server))))
+
+        val stripped = BackupSecurity.stripMcpSecrets(listOf(server)).single()
+        val joined = stripped.command.orEmpty()
+        listOf("cmd-secret", "cmd-key-secret", "cmd-header-secret").forEach {
+            assertFalse("leaked $it in $joined", joined.contains(it))
+        }
+        assertTrue(joined.contains("npx -y srv"))
+        assertTrue(joined.contains("--port 8080"))
+        assertNull(stripped.auth?.clientId)
+        assertNull(stripped.auth?.authServer)
+        assertEquals(listOf("read"), stripped.auth?.scopes)
+        assertFalse(BackupSecurity.mcpSecretsPresent(stripped))
+
+        // 普通 command 不误伤；仅 clientId 不算密钥（明文导入不拒绝）。
+        val plain = McpServerConfig(
+            name = "y", command = "npx",
+            auth = McpAuthConfig(clientId = "client-123")
+        )
+        assertFalse(BackupSecurity.mcpSecretsPresent(plain))
+        assertEquals("npx", BackupSecurity.stripMcpSecrets(listOf(plain)).single().command)
+    }
+
+    @Test
     fun containerEnvSecrets_detectedAndStripped() {
         val config = ContainerConfigDto(
             customProfiles = listOf(
@@ -429,5 +469,42 @@ class BackupSecurityTest {
         assertTrue(BackupSecurity.isGitConfigPath(listOf(".git", "modules", "m", "config")))
         assertFalse(BackupSecurity.isGitConfigPath(listOf("config", "app.json")))
         assertTrue(BackupSecurity.isGitDirPointerPath(listOf("sub", ".git")))
+    }
+
+    @Test
+    fun memoryCategory_availableHighRiskAndDefaultUnchecked() {
+        // 记忆还原后进入提示词摘要，属持久指令面：有内容才出现、高危、默认不勾选。
+        val m = BackupMetadata(
+            schemaVersion = 1, createdAt = 0,
+            memoryFiles = listOf(
+                NamedFileDto("pref.md", "---\nname: pref\n---\nbody"),
+                NamedFileDto("projects/store-a/note.md", "body")
+            )
+        )
+        val scan = BackupTarScan()
+        assertTrue(RestoreCategory.MEMORY in BackupSecurity.availableCategories(m, scan))
+        assertTrue(RestoreCategory.MEMORY in BackupSecurity.highRiskCategories(m, scan))
+        assertFalse(
+            RestoreCategory.MEMORY in BackupSecurity.defaultSelectedCategories(m, scan)
+        )
+        // 无记忆文件的旧备份不出现该类别。
+        val empty = BackupMetadata(schemaVersion = 1, createdAt = 0)
+        assertFalse(
+            RestoreCategory.MEMORY in BackupSecurity.availableCategories(empty, scan)
+        )
+    }
+
+    @Test(expected = BackupCorruptedException::class)
+    fun metadataLimits_rejectsOversizedMemoryFile() {
+        val m = BackupMetadata(
+            schemaVersion = 1, createdAt = 0,
+            memoryFiles = listOf(
+                NamedFileDto(
+                    "big.md",
+                    "x".repeat(BackupSecurity.MAX_MEMORY_FILE_BYTES + 1)
+                )
+            )
+        )
+        BackupSecurity.checkMetadataLimits(m)
     }
 }

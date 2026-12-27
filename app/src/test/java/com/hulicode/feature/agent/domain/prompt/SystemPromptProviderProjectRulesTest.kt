@@ -71,6 +71,7 @@ class SystemPromptProviderProjectRulesTest {
         every { skillRepository.listSkills() } returns emptyList()
         val memoryRepository = mockk<MemoryRepository>()
         every { memoryRepository.listMemories(any()) } returns emptyList()
+        every { memoryRepository.version } returns 0L
         val agentDefinitionRepository = mockk<AgentDefinitionRepository>()
         every { agentDefinitionRepository.listEnabled() } returns emptyList()
         every { agentDefinitionRepository.definitionsVersion } returns 0L

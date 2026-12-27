@@ -43,6 +43,6 @@ Beyond uncaught exceptions, exits that never reach the error page — native cra
 
 ## Long Tasks Interrupted in Background
 
-If long AI tasks (builds, deep code review) or time-consuming terminal commands get killed when backgrounded, enable **background keepalive**, **ignore battery optimization** and **autostart management** under "Settings → Permissions & background → App permissions"; see [App Permissions](/en/guide/app-permissions).
+If long AI tasks (builds, deep code review) or time-consuming terminal commands get killed when backgrounded, enable **background keepalive** under "Settings → Permissions & background → Background running", plus **ignore battery optimization** and **autostart management** under "Settings → Permissions & background → App permissions"; see [Background Running](/en/guide/background-run) and [App Permissions](/en/guide/app-permissions).
 
 If only the chat UI was recycled by the system while the process lives, AI tasks do not interrupt; reopening returns to the original session and reattaches to in-progress output.

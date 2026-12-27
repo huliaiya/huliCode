@@ -4,7 +4,7 @@
 
 ## Export
 
-Check the export scope at the page top: AI vendors, connections & sync, chat history, MCP servers, authorization rules, app settings, workspace files, include secrets, include credentials. Check states are remembered for next time.
+Check the export scope at the page top: AI vendors, connections & sync, chat history, MCP servers, authorization rules, app settings, workspace files, skills, memory, prompts, plugins, include secrets, include credentials. Check states are remembered for next time. "Memory" is checked by default and includes global memory plus remote/private project memory (symlinks are not followed); local project memory lives in the workspace `.hulicode/memory/` and travels with workspace files when those are checked. Session-only packages never include memory.
 
 If plugins declaring backup data are installed (e.g. "Backup Assistant"), a plugin-data switch appears at the scope's end. When on, plugins write extra data — memory, skills, MCP config, subagents, etc. — into the backup package on export, restored from the same package on import. The plugin-data switch requires "Backup & restore events" authorization in plugin details first; unauthorized it cannot turn on. The switch affects export only; import restores per plugin sections actually present in the package.
 
@@ -39,13 +39,13 @@ Encrypted backups fully decrypt and verify per header parameters before preview;
 
 If the backup contains workspace files, a "Restore workspaces" picker pops first listing each backup workspace (name and file count) to check which to restore; then restore-category preview checks data categories to restore.
 
-Preview follows the package's actual content (not just self-reported markers). MCP servers, authorization rules, credentials, plugins, remote connections, workspace files, skills and prompts are **high-risk categories unchecked by default** (may execute commands, loosen permissions or overwrite files); manually checking then tapping restore first pops a warning requiring second confirmation. Restored MCP servers are all disabled by default; enable manually in settings before they run. Plaintext (unencrypted) backups actually containing credentials or secrets are rejected outright on import; exports without "Include secrets" strip MCP environment/header values, launch arguments and address tokens, and container environment values. Vendors with custom API addresses are likewise high-risk unchecked by default; on restore, if the API address is a different origin from local, locally kept API keys are cleared rather than sent to the new address. Symlinks in skill/prompt directories are not followed into backups, and restore never follows links to overwrite other files.
+Preview follows the package's actual content (not just self-reported markers). MCP servers, authorization rules, credentials, plugins, remote connections, workspace files, skills, memory and prompts are **high-risk categories unchecked by default** (restored memory enters the prompt summary, a persistent instruction surface) (may execute commands, loosen permissions or overwrite files); manually checking then tapping restore first pops a warning requiring second confirmation. Restored MCP servers are all disabled by default; enable manually in settings before they run. Plaintext (unencrypted) backups actually containing credentials or secrets are rejected outright on import; exports without "Include secrets" strip MCP environment/header values, launch arguments and address tokens, and container environment values. Vendors with custom API addresses are likewise high-risk unchecked by default; on restore, if the API address is a different origin from local, locally kept API keys are cleared rather than sent to the new address. Symlinks in skill/prompt directories are not followed into backups, and restore never follows links to overwrite other files.
 
 ::: warning Restoring workspaces overwrites directly
 Checked workspaces overwrite files in same-named local workspaces irreversibly. With no same-named local workspace, one is auto-created then written, so device switches or reinstalls lose no data. Remote-mode workspaces (files on the server) do not participate in restore.
 :::
 
-After import, a summary lists restored counts: vendors, credentials, remote connections, remote mounts, chat sessions, chat messages, todos, MCP servers, global authorization rules, workspace files.
+After import, a summary lists restored counts: vendors, credentials, remote connections, remote mounts, chat sessions, chat messages, todos, MCP servers, global authorization rules, skills, memory files, workspace files. Memory restore accepts only the global and private-project path shapes; under the merge policy existing same-named files are skipped, only overwrite replaces them, and the memory list refreshes on the next turn after restore.
 
 Chat sessions return to their backup-time workspaces: same-named local workspaces restore directly there; without one, an empty workspace is auto-created and sessions attached (same logic as "Restore workspaces" auto-creation), so sessions from different workspaces never pile into one place after device switches or reinstalls.
 
@@ -78,6 +78,21 @@ Remote file names look like `hulicode-backup-<timestamp>.tar.gz`. Passwords and 
 
 ::: warning Cloud backups also contain credentials
 Upload forces passphrase encryption; but a lost passphrase is equally unrecoverable — keep it safe. Plaintext backups uploaded by old versions containing credentials or secrets are rejected on restore.
+:::
+
+## Automatic Backup
+
+The local backup page has an "Automatic backup" group below (off by default): turn on "Enable automatic backup" and choose a backup directory, and the app writes backups there on a schedule without manual export each time.
+
+- **Frequency**: daily or weekly; tap to switch.
+- **Keep count**: 7 by default; tap to step up (cycles 1–30). Older automatic backups in the directory are pruned beyond the keep count.
+- **Backup directory**: picked via the system directory picker; enabling without a directory prompts you to choose one first.
+- **Back up now**: write one immediately instead of waiting for the schedule.
+
+Automatic backups always cover vendors, connections & sync, chat history, MCP servers, permission rules, app settings, skills, prompts and the plugin list (not plugin-provided backup data sections), and **exclude workspace files**. Because no passphrase can be entered during automatic runs, they **always strip secrets and credentials and are not encrypted** (file names look like `hulicode-backup-<timestamp>.tar.gz`); restore them like a local backup import with an empty passphrase. For an encrypted backup carrying secrets/credentials, export manually with a passphrase or upload via [network backup](#network-backup).
+
+::: warning Pick a trusted directory for automatic backups
+Automatic backup files are unencrypted; secrets and credentials are stripped, but chat history and settings remain. Do not point the directory at a public or shared location.
 :::
 
 ## Additional Notes

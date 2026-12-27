@@ -160,7 +160,7 @@ Terminal tab ownership, display and lifecycle match [Page Terminal APIs](/en/adv
 | `host.chat.getRunState` | `{sessionId}` | `{sessionId, run}` |
 | `host.chat.waitForRun` | `{sessionId, timeoutMs?}` | `{timedOut, run}`；Default 120s, range 1–600s |
 | `host.chat.listApprovals` | `{sessionId}` | `{tool, question, plan}` |
-| `host.chat.resolveToolApproval` | `{sessionId, requestId, choice}` | `once` / `reject`; forced per-call confirmation (empty `rememberablePatterns`), AUTO/goal sessions and `always` persistent authorization are user in-App only; plugin returns get `APPROVAL_FORBIDDEN` |
+| `host.chat.resolveToolApproval` | `{sessionId, requestId, choice}` | `once` / `reject`; plugin approval only passes a low-risk allowlist (todo/goalStatus/askUserQuestion/loadSkill/messageParent/readFile/list/search/glob/viewImage); forced per-call confirmation, AUTO/goal sessions, `always` persistent authorization and all other tools are user in-App only; plugin returns get `APPROVAL_FORBIDDEN` (rejection unrestricted) |
 | `host.chat.resolveQuestion` | `{sessionId, requestId, answers}` | Answer `AskUserQuestion` |
 | `host.chat.resolvePlanApproval` | `{sessionId, requestId, choice}` | Only `refine`; `approve` is user in-App only |
 

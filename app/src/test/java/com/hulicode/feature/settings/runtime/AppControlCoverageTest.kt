@@ -179,7 +179,7 @@ class AppControlCoverageTest {
         val enumActions = actionEnum()
         val executeRegion = toolSource
             .substringAfter("override suspend fun execute(")
-            .substringBefore("private suspend fun listSkills()")
+            .substringBefore("private fun parseScopeArg(")
         val dispatched = Regex(""""([a-z_]+)" ->""")
             .findAll(executeRegion).map { it.groupValues[1] }.toSet()
         assertEquals("action 枚举与 execute 分发不一致", enumActions, dispatched)
@@ -262,9 +262,35 @@ class AppControlCoverageTest {
         listOf(
             "\"backup.\"", "\"plugins.\"",
             "\"floatingwindow.enabled\"", "\"superisland.enabled\"",
-            "\"groupchat.defaultselection\""
+            "\"groupchat.defaultselection\"",
+            // 第七轮补漏：超级岛/小狐狸非开关、实时通知、goal 预算。
+            "\"floatingwindow.\"", "\"superisland.\"", "\"notifications.live\"",
+            "\"general.goalmaxturns\"", "\"general.goalmaxtokens\"",
+            // 方向敏感：关审批通知、开 goalProMode。
+            "\"notifications.approval\"", "\"push.notifyonapproval\"",
+            "\"general.goalpromode\"",
+            // 开技能/开提供商强确认详情入口。
+            "\"set_skill_enabled\"", "\"set_provider_enabled\""
         ).forEach { token ->
             assertTrue("敏感清单缺少 $token", token in toolSource)
         }
+    }
+
+    @Test
+    fun strongConfirmation_inAppOnlyAndInstallPreview() {
+        // 强确认只能 App 内批：详情生成失败不得降级普通确认。
+        assertTrue(toolSource.contains("requiresInAppConfirmation = true"))
+        assertTrue(toolSource.contains("敏感变更详情读取失败"))
+        // install 审批先预览权限/来源，执行只消费暂存包。
+        assertTrue(toolSource.contains("prepareInstallPreview"))
+        assertTrue(toolSource.contains("approvedInstalls.remove"))
+        // skill_scope 拼写错误不得静默按 global。
+        assertTrue(toolSource.contains("skill_scope 不合法"))
+        // 只读回显脱敏：list_providers baseUrl、快照 PII 掩码键。
+        assertTrue(toolSource.contains("put(\"baseUrl\", displaySafeValue(provider.baseUrl"))
+        assertTrue(toolSource.contains("val SNAPSHOT_MASKED_KEYS"))
+        // 提供商并发负值与状态码静默丢弃已封堵。
+        assertTrue(toolSource.contains("maxConcurrentRequests 必须在 0..256"))
+        assertTrue(toolSource.contains("keySwitchStatusCodes 元素必须是"))
     }
 }

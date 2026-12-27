@@ -45,7 +45,7 @@ A goal bar stays visible below the input box showing the status (running / pause
 
 ## Budget Limits
 
-The autonomous loop keeps consuming tokens, so there are two safeguards, adjustable in **Settings → Preferences → Goal**:
+The autonomous loop keeps consuming tokens, so there are two safeguards, adjustable in **Settings → General → Preferences → Goal**:
 
 - **Max continuation rounds**: default 50.
 - **Token budget**: default 500,000, counting input + output tokens during the loop.
@@ -54,7 +54,7 @@ Hitting either stops the loop with a notice; you get one early warning when over
 
 ## Pro Mode
 
-**Settings → Preferences → Goal → Pro mode**, off by default. When on, a running goal never stops on errors (network/timeout, rate limits, server errors, stream breaks, tool failures, loop-thinking interrupts, compaction failures, etc.); it retries automatically with 5/15/30/60-second backoff (honoring Retry-After for rate limits), keeping full context, until the task completes. Repeated failures switch strategy (change approach, split into smaller steps, tidy context).
+**Settings → General → Preferences → Goal → Pro mode**, off by default. When on, a running goal never stops on errors (network/timeout, rate limits, server errors, stream breaks, tool failures, loop-thinking interrupts, compaction failures, etc.); it retries automatically with 5/15/30/60-second backoff (honoring Retry-After for rate limits), keeping full context, until the task completes. Repeated failures switch strategy (change approach, split into smaller steps, tidy context).
 
 It stops in only three cases: goal achieved, you manually stop/pause, or the max rounds / token budget is reached. Errors retrying cannot fix — invalid API key, insufficient balance, login authorization needed, permission denied — stop with a clear prompt for you to handle. Each automatic retry leaves a line in the conversation (attempt number, delay, latest error), and `/goal` status shows the cumulative retry count.
 

@@ -2,6 +2,7 @@ package com.hulicode.feature.agent.domain.permission
 
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -53,6 +54,45 @@ class PermissionSecurityTest {
         val redacted = SensitiveToolArguments.redact("manageMcp", args)
         assertFalse(redacted.toString().contains("Bearer abc"))
         assertFalse(redacted.toString().contains("token abc"))
+    }
+
+    @Test
+    fun redact_argsArrayFlagValuePairsMasked() {
+        // args 数组里 flag 与值分开成项时内嵌正则认不出，此前原样外发。
+        val args = buildJsonObject {
+            put("args", buildJsonArray {
+                add(JsonPrimitive("--token")); add(JsonPrimitive("arr-secret"))
+                add(JsonPrimitive("--key")); add(JsonPrimitive("arr-key"))
+                add(JsonPrimitive("-H")); add(JsonPrimitive("X-Api-Key: arr-header"))
+                add(JsonPrimitive("--header")); add(JsonPrimitive("X-Custom: keep-me"))
+                add(JsonPrimitive("--port")); add(JsonPrimitive("8080"))
+            })
+            put("extraEnv", buildJsonObject { put("FOO", "env-secret") })
+            put("customHeader", buildJsonObject { put("X-Foo", "header-secret") })
+            put("url", "https://example.com/?auth_token=query-secret&mode=fast")
+            put("command", "srv --key cmd-key-secret --port 8080")
+        }
+        val redacted = SensitiveToolArguments.redact("manageMcp", args).toString()
+        listOf(
+            "arr-secret", "arr-key", "arr-header", "env-secret",
+            "header-secret", "query-secret", "cmd-key-secret"
+        ).forEach { assertFalse("leaked $it in $redacted", redacted.contains(it)) }
+        assertTrue(redacted.contains("keep-me"))
+        assertTrue(redacted.contains("8080"))
+        assertTrue(redacted.contains("mode=fast"))
+    }
+
+    @Test
+    fun pluginApprovable_onlyLowRiskWhitelist() {
+        // 可记忆 ASK 不再等于插件可自批：shell/写文件/MCP/插件工具交回用户弹窗。
+        listOf(
+            "Bash", "terminal", "writeFile", "editFile", "browser", "task",
+            "mcp__srv__tool", "plugin__p__tool", "manageCredentials",
+            "generateImage", "webfetch", "memory", "planMode", "sendFile"
+        ).forEach { assertFalse(it, SensitiveToolArguments.isPluginApprovable(it)) }
+        listOf("todo", "readFile", "search").forEach {
+            assertTrue(it, SensitiveToolArguments.isPluginApprovable(it))
+        }
     }
 
     @Test
@@ -196,6 +236,37 @@ class PermissionSecurityTest {
         assertFalse(inline.contains("abc123456"))
         assertFalse(inline.contains("xyzsecret"))
         assertFalse(inline.contains("ABCsecret"))
+    }
+
+    @Test
+    fun redact_scriptParamsWholeMapMasked() {
+        // scriptParams 此前漏登记，令牌明文进了 preview/hook/落库消息。
+        val args = buildJsonObject {
+            put("action", "update_provider")
+            put(
+                "config",
+                """{"scriptParams":{"token":"panel-secret-1","region":"cn"},""" +
+                    """"script_params":{"apiKey":"panel-secret-2"},""" +
+                    """"customHeaders":{"X-Trace":"header-secret"}}"""
+            )
+        }
+        val redacted = SensitiveToolArguments.redact("appControl", args).toString()
+        assertFalse(redacted.contains("panel-secret-1"))
+        assertFalse(redacted.contains("panel-secret-2"))
+        assertFalse(redacted.contains("header-secret"))
+        assertFalse(redacted.contains("\"cn\""))
+    }
+
+    @Test
+    fun redact_urlArgsDropUserinfoAndQuery() {
+        val args = buildJsonObject {
+            put("action", "install_plugin")
+            put("plugin_url", "https://user:p4ss@plugins.example/pkg.zip?token=abc123456")
+        }
+        val redacted = SensitiveToolArguments.redact("appControl", args).toString()
+        assertFalse(redacted.contains("p4ss"))
+        assertFalse(redacted.contains("abc123456"))
+        assertTrue(redacted.contains("plugins.example"))
     }
 
     @Test

@@ -39,11 +39,11 @@ Enable GitHub acceleration mirrors under "Network proxy"; the app auto speed-tes
 
 ## Sending while the AI runs: queue or insert by default?
 
-**Queue** by default: sent in order after the current round ends. Change to "Insert into conversation" under "Settings → General → Send while running"; inserts enter the current round's next step without interrupting tool calls. Reinstalling also restores queue-by-default.
+**Queue** by default: sent in order after the current round ends. Change to "Insert into conversation" under "Settings → General → Preferences → Input → Send while running"; inserts enter the current round's next step without interrupting tool calls. Reinstalling also restores queue-by-default.
 
 ## Is repetition-thinking detection on or off by default? How to pick an auxiliary model?
 
-**Off** by default. Enable detection under "Settings → General → Deep Thinking"; three methods: local rules only / local suspicion + auxiliary model confirmation (default) / auxiliary model only. The auxiliary judging model is picked from all vendors' added models — cheap and fast recommended; unpicked falls back to local judging. The process is viewable in the "Judging log"; confirmed loops auto-retry the round without clearing context.
+**Off** by default. Enable detection in the "Deep thinking" group under "Settings → General → Preferences"; three methods: local rules only / local suspicion + auxiliary model confirmation (default) / auxiliary model only. The auxiliary judging model is picked from all vendors' added models — cheap and fast recommended; unpicked falls back to local judging. The process is viewable in the "Judging log"; confirmed loops auto-retry the round without clearing context.
 
 ## Why no background completion notification? Are repeated tool calls interrupted?
 
