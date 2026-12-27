@@ -703,9 +703,7 @@ class AnthropicAdapter @Inject constructor(
             }
             val merged: Any = when {
                 previous.content is String && content is String ->
-                    listOf(previous.content, content).filter { it.isNotBlank() }.joinToString("
-
-")
+                    listOf(previous.content, content).filter { it.isNotBlank() }.joinToString("\n\n")
                 else -> blocksOfContent(previous.content) + blocksOfContent(content)
             }
             result[result.lastIndex] = previous.copy(content = merged)

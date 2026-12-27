@@ -5,7 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.IBinder
+import android.os.Bundle
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -366,7 +366,10 @@ private fun openAuthorizePage(
         customTabPackage(context)?.let { pkg ->
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                 setPackage(pkg)
-                putExtra("android.support.customtabs.extra.SESSION", null as IBinder?)
+                // Intent 没有 putExtra(String, IBinder) 重载，SESSION 须经 Bundle.putBinder 写入。
+                putExtras(Bundle().apply {
+                    putBinder("android.support.customtabs.extra.SESSION", null)
+                })
                 putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
                 putExtra(
                     Intent.EXTRA_REFERRER,

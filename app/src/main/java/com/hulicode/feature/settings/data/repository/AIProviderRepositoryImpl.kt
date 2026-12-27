@@ -229,7 +229,7 @@ class AIProviderRepositoryImpl @Inject constructor(
             maxConcurrentRequests = maxConcurrentRequests.coerceIn(0, 1024),
             baseUrl = baseUrl,
             useFullUrl = useFullUrl,
-            defaultModel = defaultModel.takeIf { it in modelList } ?: modelList.firstOrNull().orEmpty(),
+            defaultModel = defaultModel.takeIf { it in models } ?: models.firstOrNull().orEmpty(),
             models = encodeModels(models),
             selectedModel = selectedModel,
             isEnabled = isEnabled,
