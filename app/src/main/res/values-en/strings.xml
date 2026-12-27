@@ -1912,12 +1912,12 @@
     <string name="mcp_needs_auth">Sign-in required</string>
     <string name="mcp_untrusted">Trust required</string>
     <string name="mcp_trust_title">Trust this project MCP server?</string>
-    <string name="mcp_trust_message_stdio">This server comes from the current project's .hulicode/mcp.json and has not been trusted, so it was not run automatically. Trusting it will execute:
+    <string name="mcp_trust_message_stdio">This server comes from the current project\'s .hulicode/mcp.json and has not been trusted, so it was not run automatically. Trusting it will execute:
 
 %1$s
 
 Trust is revoked automatically if the configuration changes. Continue only if you trust this project.</string>
-    <string name="mcp_trust_message_http">This server comes from the current project's .hulicode/mcp.json and has not been trusted, so it was not connected automatically. Trusting it will connect to:
+    <string name="mcp_trust_message_http">This server comes from the current project\'s .hulicode/mcp.json and has not been trusted, so it was not connected automatically. Trusting it will connect to:
 
 %1$s
 
