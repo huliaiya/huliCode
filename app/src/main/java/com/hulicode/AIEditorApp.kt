@@ -249,6 +249,10 @@ class AIEditorApp : Application(), Configuration.Provider {
     @Inject
     lateinit var credentialRequestBridge: com.hulicode.feature.credentials.data.CredentialRequestBridge
 
+    /** 凭证审批后台通知：Git/通用凭证弹窗在后台时发系统通知。 */
+    @Inject
+    lateinit var credentialApprovalNotificationManager: com.hulicode.feature.credentials.presentation.notification.CredentialApprovalNotificationManager
+
     /** 执行模式仓库（本地 PRoot / 远程 SSH）。 */
     @Inject
     lateinit var executionModeRepository: com.hulicode.feature.execution.domain.ExecutionModeStore

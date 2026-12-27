@@ -37,7 +37,7 @@ internal fun approvalShouldAlert(previousKeys: Set<String>, currentKeys: Set<Str
 /**
  * 授权审批通知：AI 在后台阻塞等待用户确认（工具授权 / askUserQuestion 提问 / 退出 PLAN 计划审批）时弹出。
  *
- * 多会话聚合为一条通知；仅在开关开启且用户没在前台看该会话时展示，
+ * 每条审批一条独立通知（多条互不覆盖、各自带按钮）；仅在开关开启且用户没在前台看该会话时展示，
  * 回到前台看该会话或全部解决后立即撤销。
  * 与 [AgentLiveNotificationManager] 的静默常驻通知不同，本通知需要弹窗+声音提醒用户处理：
  * 新审批出现时提醒，同一批审批的内容更新不再重复响（onlyAlertOnce 按批计算）。
@@ -73,6 +73,7 @@ class AgentApprovalNotificationManager @Inject constructor(
 
     companion object {
         const val NOTIFICATION_ID = 1003
+        private const val GROUP = "agent_approvals"
         private const val MAX_NOTIFICATION_DETAIL_CHARS = 1200
         private const val TAG = "ApprovalNotification"
         private const val CHANNEL_ID = "agent_approval"
@@ -81,13 +82,15 @@ class AgentApprovalNotificationManager @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val approvals = MutableStateFlow<List<PendingApproval>>(emptyList())
     private val renderMutex = Mutex()
-    /** 已成功弹窗提醒过的审批键；通知撤销后清空，重新出现时再次提醒。 */
-    private var alertedKeys: Set<String> = emptySet()
+    /** 已成功弹窗提醒过的审批键；对应通知撤销后移除，重新出现时再次提醒。 */
+    private val alertedKeys = mutableSetOf<String>()
+    /** 已发出的逐条通知：alertKey -> 通知 ID，多条审批互不覆盖、逐条撤销。 */
+    private val postedIds = mutableMapOf<String, Int>()
     private var refreshJob: Job? = null
     private var warnedNotificationsDisabled = false
     private var warnedChannelSilent = false
     /** 无声渠道下已静默发出过的审批键：复查时同批不再重复 notify。 */
-    private var silentNotifiedKeys: Set<String> = emptySet()
+    private val silentNotifiedKeys = mutableSetOf<String>()
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -136,17 +139,27 @@ class AgentApprovalNotificationManager @Inject constructor(
         scope.launch { render() }
     }
 
+    /** 每条审批的独立通知 ID：按 alertKey 派生，多条互不覆盖。 */
+    private fun notificationIdFor(item: PendingApproval): Int =
+        20000 + ((item.alertKey.hashCode()) and 0x3FFFF)
+
     private suspend fun render() = renderMutex.withLock {
         // 锁内读最新状态：排队期间已解决/撤销时，旧渲染不会复活通知。
-        val pending = approvals.value
         val manager = NotificationManagerCompat.from(context)
-        val visibleOnly = inForeground() && pending.isNotEmpty() &&
-            pending.all { visibleSessionTracker.isVisible(it.sessionId) }
-        if (pending.isEmpty() || !settings.approvalNotificationEnabled.first() || visibleOnly) {
+        // 前台正在看的会话不弹，其余会话的审批照常逐条弹（此前全看才抑制，
+        // 看着 A 会话时 B 会话审批会被聚合通知带出来又看不清归属）。
+        val pending = if (inForeground()) {
+            approvals.value.filterNot { visibleSessionTracker.isVisible(it.sessionId) }
+        } else {
+            approvals.value
+        }
+        if (pending.isEmpty() || !settings.approvalNotificationEnabled.first()) {
             refreshJob?.cancel()
             refreshJob = null
-            alertedKeys = emptySet()
-            silentNotifiedKeys = emptySet()
+            alertedKeys.clear()
+            silentNotifiedKeys.clear()
+            postedIds.values.forEach { manager.cancel(it) }
+            postedIds.clear()
             manager.cancel(NOTIFICATION_ID)
             return@withLock
         }
@@ -169,24 +182,27 @@ class AgentApprovalNotificationManager @Inject constructor(
             FileLogger.w(TAG, "审批通知渠道被降为无声，审批通知只进通知栏不弹窗")
         }
         if (!channelSilent) warnedChannelSilent = false
-        val currentKeysEarly = pending.map { it.alertKey }.toSet()
-        if (channelSilent && currentKeysEarly == silentNotifiedKeys) {
+        val currentKeys = pending.map { it.alertKey }.toSet()
+        // 已解决/切到前台看的审批逐条撤销，其余保留。
+        postedIds.keys.filter { it !in currentKeys }.forEach { key ->
+            postedIds.remove(key)?.let { manager.cancel(it) }
+            alertedKeys.remove(key)
+            silentNotifiedKeys.remove(key)
+        }
+        if (channelSilent && currentKeys == silentNotifiedKeys) {
             // 无声渠道复查只等渠道恢复：同批审批不重复 notify，否则用户
-            // 划掉通知后每 30 秒又静默「复活」一条。渠道恢复有声时
-            // channelSilent 变 false，下方正常补弹并提醒。
+            // 划掉通知后每 30 秒又静默「复活」。渠道恢复有声时正常补弹。
             schedulePermissionRecheck()
             return@withLock
         }
-        val openAppIntent = NotificationSessionIntent.pendingIntent(
-            context, pending.singleOrNull()?.sessionId, NOTIFICATION_ID
-        )
-        val title = if (pending.size == 1) {
-            context.getString(R.string.notification_approval_title)
-        } else {
-            context.getString(R.string.notification_approval_multi_title, pending.size)
-        }
-        val body = pending.joinToString("\n\n") { item ->
-            buildString {
+        val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setContentTitle(context.getString(R.string.notification_public_title))
+            .build()
+        var anySent = false
+        pending.forEach { item ->
+            val id = notificationIdFor(item)
+            val body = buildString {
                 append(item.sessionTitle).append(" · ").append(item.label)
                 if (item.summary.isNotBlank()) append("\n").append(item.summary)
                 if (item.details.isNotBlank()) {
@@ -196,62 +212,59 @@ class AgentApprovalNotificationManager @Inject constructor(
                     append("\n").append(context.getString(R.string.notification_approval_in_app_only))
                 }
             }
-        }
-        val currentKeys = pending.map { it.alertKey }.toSet()
-        val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_info_details)
-            .setContentTitle(context.getString(R.string.notification_public_title))
-            .build()
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_info_details)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setContentIntent(openAppIntent)
-            .setAutoCancel(true)
-            // 新审批必须重新弹窗+响铃，不能被 onlyAlertOnce 吞掉；
-            // 同一批审批的重复渲染（含周期刷新）不重复打扰。
-            // 渠道无声时先静默发出占位，不标记已提醒，渠道恢复后补弹。
-            .setOnlyAlertOnce(channelSilent || !approvalShouldAlert(alertedKeys, currentKeys))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            // 锁屏只显示脱敏公开版本，会话名/审批细节不泄露。
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(publicVersion)
-            // 进程被杀后自动过期，按钮不残留；存活时周期刷新续期。
-            .setTimeoutAfter(NOTIFICATION_TIMEOUT_AFTER_MS)
-        // 多条待审批时也给最早一条可操作项挂按钮（正文列全部），
-        // 此前多会话时按钮整组消失、点击还不带会话，审批被「吞」。
-        pending.firstOrNull { it.requestId != null && it.kind != ApprovalKind.QUESTION }
-            ?.let { single ->
-            val requestId = single.requestId ?: return@let
-            when (single.kind) {
-                ApprovalKind.PERMISSION -> {
-                    builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.REJECT.name, requestId, 11))
-                    // 强确认详情在通知栏看不全：不挂允许按钮，防盲批；点通知进 App 确认。
-                    if (!single.requiresInAppConfirmation) {
-                        builder.addAction(0, context.getString(R.string.notification_approval_action_allow), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.ONCE.name, requestId, 12))
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_menu_info_details)
+                .setContentTitle(context.getString(R.string.notification_approval_title))
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setContentIntent(
+                    NotificationSessionIntent.pendingIntent(context, item.sessionId, id)
+                )
+                .setAutoCancel(true)
+                .setGroup(GROUP)
+                // 新审批必须重新弹窗+响铃；同一条重复渲染（含周期刷新）不重复打扰。
+                // 渠道无声时先静默发出占位，不标记已提醒，渠道恢复后补弹。
+                .setOnlyAlertOnce(channelSilent || item.alertKey in alertedKeys)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                // 锁屏只显示脱敏公开版本，会话名/审批细节不泄露。
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion)
+                // 进程被杀后自动过期，按钮不残留；存活时周期刷新续期。
+                .setTimeoutAfter(NOTIFICATION_TIMEOUT_AFTER_MS)
+            val requestId = item.requestId
+            if (requestId != null) {
+                when (item.kind) {
+                    ApprovalKind.PERMISSION -> {
+                        builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.REJECT.name, requestId, 11))
+                        // 强确认详情在通知栏看不全：不挂允许按钮，防盲批；点通知进 App 确认。
+                        if (!item.requiresInAppConfirmation) {
+                            builder.addAction(0, context.getString(R.string.notification_approval_action_allow), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.ONCE.name, requestId, 12))
+                        }
                     }
+                    ApprovalKind.PLAN -> {
+                        builder.addAction(0, context.getString(R.string.notification_approval_action_approve_plan), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.APPROVE.name, requestId, 13))
+                        builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.REFINE.name, requestId, 14))
+                    }
+                    ApprovalKind.QUESTION -> Unit
                 }
-                ApprovalKind.PLAN -> {
-                    builder.addAction(0, context.getString(R.string.notification_approval_action_approve_plan), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.APPROVE.name, requestId, 13))
-                    builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.REFINE.name, requestId, 14))
+            }
+            val sent = runCatching { manager.notify(id, builder.build()) }
+                .onFailure { FileLogger.w(TAG, "审批通知发送失败", it) }
+                .isSuccess
+            if (sent) {
+                anySent = true
+                postedIds[item.alertKey] = id
+                if (channelSilent) {
+                    silentNotifiedKeys.add(item.alertKey)
+                } else {
+                    alertedKeys.add(item.alertKey)
+                    silentNotifiedKeys.remove(item.alertKey)
                 }
-                ApprovalKind.QUESTION -> Unit
             }
         }
-        val sent = runCatching { manager.notify(NOTIFICATION_ID, builder.build()) }
-            .onFailure { FileLogger.w(TAG, "审批通知发送失败", it) }
-            .isSuccess
-        if (sent && !channelSilent) {
-            // 渠道无声时不算提醒过：用户把渠道调回有声后复查要重新弹窗。
-            alertedKeys = currentKeys
-            silentNotifiedKeys = emptySet()
-        }
-        if (sent && channelSilent) {
-            silentNotifiedKeys = currentKeys
-        }
         // 无声渠道靠短周期复查等恢复；正常有声走长周期续期即可。
-        if (channelSilent || !sent) schedulePermissionRecheck() else scheduleRefresh()
+        if (channelSilent || !anySent) schedulePermissionRecheck() else scheduleRefresh()
     }
 
     /** 长时间等待审批时续期过期时间，避免通知先于审批消失。 */

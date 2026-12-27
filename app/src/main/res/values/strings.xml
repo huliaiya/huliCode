@@ -699,6 +699,9 @@
     <string name="notification_approval_action_reject">拒绝</string>
     <string name="notification_approval_action_approve_plan">批准</string>
     <string name="notification_approval_in_app_only">敏感变更，请打开 App 查看详情后确认</string>
+    <string name="notification_credential_git_approve_body">容器请求 %1$s 的已保存凭证（账号 %2$s），点开批准或拒绝</string>
+    <string name="notification_credential_git_fill_title">Git 需要填写凭证</string>
+    <string name="notification_credential_git_fill_body">容器请求 %1$s 的凭证，点开填写</string>
     <string name="notification_public_title">HuliCode 有新动态</string>
     <string name="settings_notification_permission">通知权限未开启</string>
     <string name="settings_notification_permission_desc">超级岛靠通知上岛，未开启通知权限时不会显示，点这里开启</string>

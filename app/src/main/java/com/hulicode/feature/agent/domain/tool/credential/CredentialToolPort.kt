@@ -35,14 +35,15 @@ interface CredentialToolPort {
         username: String,
         note: String,
         type: String,
-        reason: String
+        reason: String,
+        sessionId: String = ""
     ): CredentialMeta?
 
     /**
      * 请求使用凭据：弹窗审批通过后把密钥注入容器环境文件，返回环境变量名与 source 命令；
      * 用户拒绝或凭据不存在返回 null。明文不回传给 AI。
      */
-    suspend fun requestUse(idOrName: String, purpose: String): UseResult?
+    suspend fun requestUse(idOrName: String, purpose: String, sessionId: String = ""): UseResult?
 
     data class UseResult(
         val credentialId: String,

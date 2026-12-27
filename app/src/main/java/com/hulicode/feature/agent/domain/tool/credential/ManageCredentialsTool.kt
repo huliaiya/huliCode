@@ -86,7 +86,14 @@ class ManageCredentialsTool @Inject constructor(
         )
     }
 
-    override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
+    override suspend fun execute(args: Map<String, JsonElement>): ToolResult = executeInternal(args, sessionId = "")
+
+    override suspend fun executeWithContext(
+        args: Map<String, JsonElement>,
+        context: com.hulicode.feature.agent.domain.model.AgentContext
+    ): ToolResult = executeInternal(args, sessionId = context.sessionId)
+
+    private suspend fun executeInternal(args: Map<String, JsonElement>, sessionId: String): ToolResult {
         fun str(key: String) = args[key]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val action = str("action").ifBlank { return ToolResult.Error("缺少必需参数：action") }
         return try {
@@ -115,14 +122,14 @@ class ManageCredentialsTool @Inject constructor(
                     if (credName.isBlank()) return ToolResult.Error("request_add 缺少必需参数：name")
                     val meta = port.requestAdd(
                         credName, str("server"), str("username"), str("note"),
-                        str("type").ifBlank { "PASSWORD" }, str("reason")
+                        str("type").ifBlank { "PASSWORD" }, str("reason"), sessionId
                     ) ?: return ToolResult.Error("用户取消了凭据添加，或已有待处理弹窗")
                     ToolResult.Success(JsonPrimitive("用户已添加凭据「${meta.name}」（id=${meta.id}，密钥 ${meta.maskedSecret}）。你没有拿到明文，需要使用时用 use 请求批准注入。"))
                 }
                 "use" -> {
                     val target = str("credential_id").ifBlank { str("name") }
                     if (target.isBlank()) return ToolResult.Error("use 缺少 credential_id 或 name，先 list 查看")
-                    val result = port.requestUse(target, str("reason"))
+                    val result = port.requestUse(target, str("reason"), sessionId)
                         ?: return ToolResult.Error("用户拒绝使用该凭据，或凭据不存在（先 list 核对 id）")
                     ToolResult.Success(JsonPrimitive(
                         "已批准并注入凭据「${result.name}」。在 Bash 里先执行 ${result.sourceCommand}，再用 \$${result.envVarName} 引用密钥（用户名/服务器变量为 \$${result.envVarName}_USERNAME / \$${result.envVarName}_SERVER）。" +

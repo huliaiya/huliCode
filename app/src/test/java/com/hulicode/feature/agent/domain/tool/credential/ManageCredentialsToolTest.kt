@@ -24,9 +24,9 @@ class ManageCredentialsToolTest {
         }
         override suspend fun requestAdd(
             name: String, server: String, username: String,
-            note: String, type: String, reason: String
+            note: String, type: String, reason: String, sessionId: String
         ) = add(name, server, username, "from-dialog-secret", note, type)
-        override suspend fun requestUse(idOrName: String, purpose: String) =
+        override suspend fun requestUse(idOrName: String, purpose: String, sessionId: String) =
             CredentialToolPort.UseResult("id1", "srv", "HULICODE_CRED_SRV", "source ~/.hulicode/credential-env.sh")
         override suspend fun revokeUse() = true
     }

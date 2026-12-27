@@ -700,6 +700,9 @@
     <string name="notification_approval_action_reject">Reject</string>
     <string name="notification_approval_action_approve_plan">Approve</string>
     <string name="notification_approval_in_app_only">Sensitive change — open the app to review details before approving</string>
+    <string name="notification_credential_git_approve_body">A container requested the saved credential for %1$s (account %2$s) — tap to approve or reject</string>
+    <string name="notification_credential_git_fill_title">Git credential needed</string>
+    <string name="notification_credential_git_fill_body">A container requested a credential for %1$s — tap to fill it in</string>
     <string name="notification_public_title">HuliCode has an update</string>
     <string name="settings_notification_permission">Notifications are off</string>
     <string name="settings_notification_permission_desc">The island rides on notifications and will not show until notifications are allowed; tap to enable</string>

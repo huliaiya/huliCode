@@ -33,7 +33,9 @@ class GenericCredentialRequestManager @Inject constructor() {
         val username: String,
         val type: GenericCredentialType,
         val note: String,
-        val reason: String
+        val reason: String,
+        /** 发起会话 id：后台通知标注归属、点击直达该会话。 */
+        val sessionId: String = ""
     )
 
     data class UseRequest(
@@ -43,7 +45,8 @@ class GenericCredentialRequestManager @Inject constructor() {
         val server: String,
         val username: String,
         val maskedSecret: String,
-        val purpose: String
+        val purpose: String,
+        val sessionId: String = ""
     )
 
     private val _addRequest = MutableStateFlow<AddRequest?>(null)
@@ -65,7 +68,8 @@ class GenericCredentialRequestManager @Inject constructor() {
         username: String,
         type: GenericCredentialType,
         note: String,
-        reason: String
+        reason: String,
+        sessionId: String = ""
     ): GenericCredential? {
         if (name.isBlank() || reason.isBlank()) return null
         if (name.length > 128 || server.length > 512 || username.length > 256 ||
@@ -75,7 +79,7 @@ class GenericCredentialRequestManager @Inject constructor() {
         val request = AddRequest(
             requestId = UUID.randomUUID().toString(),
             name = name, server = server, username = username,
-            type = type, note = note, reason = reason
+            type = type, note = note, reason = reason, sessionId = sessionId
         )
         synchronized(lock) {
             if (_addRequest.value != null || _useRequest.value != null) return null
@@ -107,7 +111,7 @@ class GenericCredentialRequestManager @Inject constructor() {
     }
 
     /** 弹出使用审批等待用户批准；已有待处理请求或未说明用途时直接拒绝。 */
-    suspend fun requestUse(credential: GenericCredential, purpose: String): Boolean {
+    suspend fun requestUse(credential: GenericCredential, purpose: String, sessionId: String = ""): Boolean {
         if (purpose.isBlank() || purpose.length > 1024) return false
         val deferred = CompletableDeferred<Boolean>()
         val request = UseRequest(
@@ -117,7 +121,8 @@ class GenericCredentialRequestManager @Inject constructor() {
             server = credential.server,
             username = credential.username,
             maskedSecret = credential.maskedSecret,
-            purpose = purpose
+            purpose = purpose,
+            sessionId = sessionId
         )
         synchronized(lock) {
             if (_useRequest.value != null || _addRequest.value != null) return false

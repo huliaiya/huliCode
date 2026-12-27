@@ -161,11 +161,23 @@ class RunNotifier @Inject constructor(
                         }
                     }
                     question?.sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
-                        add(ApprovalEntry(sid, ApprovalKind.QUESTION, question.id))
+                        add(
+                            ApprovalEntry(
+                                sid, ApprovalKind.QUESTION, question.id,
+                                summary = redactApprovalText(
+                                    question.questions.joinToString("；") { it.question }
+                                )
+                            )
+                        )
                     }
                     plans.forEach { plan ->
                         plan.sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
-                            add(ApprovalEntry(sid, ApprovalKind.PLAN, plan.id))
+                            add(
+                            ApprovalEntry(
+                                sid, ApprovalKind.PLAN, plan.id,
+                                summary = redactApprovalText(plan.reason)
+                            )
+                        )
                         }
                     }
                 }

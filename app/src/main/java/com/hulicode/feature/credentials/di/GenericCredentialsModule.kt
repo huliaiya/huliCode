@@ -75,23 +75,23 @@ class RepositoryCredentialToolPort @Inject constructor(
 
     override suspend fun requestAdd(
         name: String, server: String, username: String,
-        note: String, type: String, reason: String
+        note: String, type: String, reason: String, sessionId: String
     ): CredentialToolPort.CredentialMeta? {
         val credential = requestManager.requestAdd(
-            name, server, username, GenericCredentialType.fromName(type), note, reason
+            name, server, username, GenericCredentialType.fromName(type), note, reason, sessionId
         ) ?: return null
         repository.save(credential)
         return credential.toMeta()
     }
 
     override suspend fun requestUse(
-        idOrName: String, purpose: String
+        idOrName: String, purpose: String, sessionId: String
     ): CredentialToolPort.UseResult? {
         val all = repository.getAll().first()
         val credential = all.firstOrNull { it.id == idOrName }
             ?: all.firstOrNull { it.name.equals(idOrName, ignoreCase = true) }
             ?: return null
-        if (!requestManager.requestUse(credential, purpose)) return null
+        if (!requestManager.requestUse(credential, purpose, sessionId)) return null
         // 审批期间凭据可能被修改：注入前重读最新值。
         val latest = repository.findById(credential.id) ?: credential
         val latestAll = repository.getAll().first()

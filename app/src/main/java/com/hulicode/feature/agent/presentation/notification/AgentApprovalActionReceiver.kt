@@ -3,7 +3,6 @@ package com.hulicode.feature.agent.presentation.notification
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import androidx.core.app.NotificationManagerCompat
 import com.hulicode.feature.agent.domain.permission.PermissionChoice
 import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalChoice
@@ -53,9 +52,8 @@ class AgentApprovalActionReceiver : BroadcastReceiver() {
         // 先从管理器列表移除被点的这一条再回传：回传触发的列表更新只会
         // 包含剩余审批，在途旧渲染也不会把已点击的通知复活；其余待审批
         // 保留在列表里重发，不等上游去重后可能不来的重推。
+        // 逐条通知：removePending 的重渲染只撤销被点的这一条，其余保留。
         approvalNotificationManager.removePending(kind, requestId)
-        NotificationManagerCompat.from(context)
-            .cancel(AgentApprovalNotificationManager.NOTIFICATION_ID)
         resolve()
     }
 
