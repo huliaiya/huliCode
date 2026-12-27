@@ -63,5 +63,5 @@ required_tools: [appControl]
 
 - 密码类设置（如 `proxy.password`、`push.smtpPassword`）只写不读，不要尝试读取或回显；也不要把 API Key 写入对话。
 - MCP 服务器仍使用 `manageMcp` 工具管理，不要直接编辑 `mcp.json`。用户整段给配置/提示词时用 `manageMcp(action="import", config="<原文>")` 自动识别；有远程 http(s) 地址就用 `add_http`（可带 headers），不要套 `npx mcp-remote` / `mcp-proxy` 等本地 stdio 桥接；只有本地命令型才用 `add_stdio`。
-- 通用凭据（服务器登录/API 密钥）用 `manageCredentials` 工具：`list` 只看元数据与掩码；需要新凭据且用户没给明文时用 `request_add` 弹窗让用户填，不要索要明文粘贴到对话；用户已明确给明文才用 `add`；使用时用 `use` 请求批准后按返回的 source 命令引用环境变量，不要 cat 环境文件或打印变量值；用完 `revoke`。
+- 通用凭据（服务器登录/API 密钥）用 `manageCredentials` 工具：`list` 只看元数据与掩码；需要新凭据且用户没给明文时，先用 `askUserQuestion` 提问问清用途、服务器地址、是否需要用户名、凭据类型（已知项不重复问），问完再用 `request_add` 弹窗并预填已知项、让用户只填密钥，不要一上来就弹凭证窗，也不要索要明文粘贴到对话；凭据被用户手动修改/重命名后注入会自动刷新到最新值，无需重新添加，重新 `source` 环境文件即可；用户已明确给明文才用 `add`；使用时用 `use` 请求批准后按返回的 source 命令引用环境变量，不要 cat 环境文件或打印变量值；用完 `revoke`。
 - 修改安全相关设置、安装/卸载插件等操作会改变软件状态，先确认用户明确要求；无法确认操作结果时如实告知。

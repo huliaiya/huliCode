@@ -3,6 +3,7 @@ package com.hulicode.feature.credentials.di
 import android.content.Context
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.tool.credential.CredentialToolPort
+import com.hulicode.feature.credentials.data.CredentialEnvFileManager
 import com.hulicode.feature.credentials.data.GenericCredentialRequestManager
 import com.hulicode.feature.credentials.data.repository.FileGenericCredentialRepository
 import com.hulicode.feature.credentials.domain.model.GenericCredential
@@ -13,7 +14,11 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
@@ -26,6 +31,19 @@ class RepositoryCredentialToolPort @Inject constructor(
     private val repository: GenericCredentialRepository,
     private val requestManager: GenericCredentialRequestManager
 ) : CredentialToolPort {
+
+    private val envManager = CredentialEnvFileManager(File(context.filesDir, "hulicode"))
+
+    init {
+        // 凭据被手动修改/重命名/删除/备份还原后，自动按最新值刷新已批准注入的环境文件，
+        // 无需重新添加再批准；use 时也始终读仓储最新值。
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            repository.getAll().collect { all ->
+                runCatching { envManager.refresh(all) }
+                    .onFailure { FileLogger.w(TAG, "刷新凭据注入环境文件失败: ${it.message}") }
+            }
+        }
+    }
 
     private fun GenericCredential.toMeta() = CredentialToolPort.CredentialMeta(
         id = id, name = name, server = server, username = username,
@@ -68,46 +86,20 @@ class RepositoryCredentialToolPort @Inject constructor(
             ?: all.firstOrNull { it.name.equals(idOrName, ignoreCase = true) }
             ?: return null
         if (!requestManager.requestUse(credential, purpose)) return null
-        val envVar = credential.envVarName
-        writeEnvFile(credential, envVar)
+        // 审批期间凭据可能被修改：注入前重读最新值。
+        val latest = repository.findById(credential.id) ?: credential
+        val envVar = latest.envVarName
+        envManager.inject(latest, repository.getAll().first())
         FileLogger.i(TAG, "凭据已批准注入 name=${credential.name} env=$envVar")
         return CredentialToolPort.UseResult(
-            credentialId = credential.id,
-            name = credential.name,
+            credentialId = latest.id,
+            name = latest.name,
             envVarName = envVar,
             sourceCommand = "source ~/.hulicode/credential-env.sh"
         )
     }
 
-    override suspend fun revokeUse(): Boolean {
-        val file = envFile()
-        val existed = file.exists()
-        if (existed) file.delete()
-        return existed
-    }
-
-    private fun envFile(): File = File(File(context.filesDir, "hulicode"), "credential-env.sh")
-
-    /** 写入容器可 source 的环境文件（宿主 filesDir/hulicode 即容器 ~/.hulicode）。值单引号转义。 */
-    private fun writeEnvFile(credential: GenericCredential, envVar: String) {
-        fun quoted(value: String) = "'" + value.replace("'", "'\\''") + "'"
-        val content = buildString {
-            appendLine("# 由 HuliCode 凭据审批注入，请勿打印或提交此文件")
-            appendLine("export $envVar=${quoted(credential.secret)}")
-            appendLine("export ${envVar}_USERNAME=${quoted(credential.username)}")
-            appendLine("export ${envVar}_SERVER=${quoted(credential.server)}")
-        }
-        val file = envFile()
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, "credential-env.sh.tmp")
-        tmp.writeText(content)
-        if (file.exists()) file.delete()
-        if (!tmp.renameTo(file)) {
-            file.writeText(content)
-            tmp.delete()
-        }
-        runCatching { file.setReadable(true, true); file.setWritable(true, true) }
-    }
+    override suspend fun revokeUse(): Boolean = envManager.revoke()
 
     private companion object {
         const val TAG = "CredentialToolPort"
