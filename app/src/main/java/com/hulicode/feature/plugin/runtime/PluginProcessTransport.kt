@@ -9,6 +9,7 @@ import java.io.File
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -72,6 +73,8 @@ class PluginProcessTransport(
     private val ipcMutex = Mutex()
     private val idCounter = AtomicLong(0)
     private val pending = ConcurrentHashMap<Long, CompletableDeferred<JsonElement>>()
+    /** 在途 peer 请求数：插件洪泛 host 请求时封顶，超限直接回错误不排队。 */
+    private val peerInFlight = AtomicInteger(0)
 
     @Volatile private var process: Process? = null
     @Volatile private var writer: BufferedWriter? = null
@@ -270,7 +273,24 @@ class PluginProcessTransport(
 
     private fun handlePeerRequest(idElement: JsonElement, method: String, obj: JsonObject) {
         val params = obj["params"] as? JsonObject ?: JsonObject(emptyMap())
+        if (peerInFlight.incrementAndGet() > MAX_PEER_CONCURRENT) {
+            peerInFlight.decrementAndGet()
+            scope.launch {
+                runCatching {
+                    writeLine(buildJsonObject {
+                        put("jsonrpc", "2.0")
+                        put("id", idElement)
+                        put("error", buildJsonObject {
+                            put("code", "PEER_BUSY")
+                            put("message", "host peer request limit exceeded")
+                        })
+                    })
+                }
+            }
+            return
+        }
         scope.launch {
+          try {
             val reply = try {
                 Result.success(onRequest(method, params))
             } catch (e: CancellationException) {
@@ -299,6 +319,9 @@ class PluginProcessTransport(
                     })
                 }.onFailure { FileLogger.w(TAG, "[$pluginId] 回写 $method 错误失败", it) }
             }
+          } finally {
+            peerInFlight.decrementAndGet()
+          }
         }
     }
 
@@ -557,6 +580,9 @@ class PluginProcessTransport(
 
         /** 单条输出日志保留的字符数，避免非 JSON 行与 stderr 刷屏。 */
         const val LOG_PREVIEW_CHARS = 300
+
+        /** 插件 peer（host API）并发上限，防洪泛拖垮宿主。 */
+        const val MAX_PEER_CONCURRENT = 32
 
         val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
     }

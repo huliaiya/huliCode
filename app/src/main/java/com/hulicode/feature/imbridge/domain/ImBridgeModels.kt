@@ -27,14 +27,96 @@ data class IncomingMessage(
     val text: String,
     val attachments: List<InboundAttachment> = emptyList(),
     val messageId: String? = null,
-    val contextToken: String? = null
+    val contextToken: String? = null,
+    /** 发送者是机器人/应用自身（bot 回声），桥接层直接丢弃，防自问自答循环。 */
+    val isBot: Boolean = false
 )
 
+/**
+ * 发送者白名单（全通道默认拒绝）。
+ * @param allowAll 用户显式允许所有来源聊天（管理命令仍只认所有者，见 [BridgeSenderPolicy]）。
+ * @param qqUsers QQ 所有者 openid 列表（历史字段）。
+ * @param channelUsers 其他通道所有者 ID，键为 [ChannelKind] 名（如 "TELEGRAM"），
+ *   值为发送者 ID 列表（可填完整 userId，也可填其末段裸 ID）。
+ */
 @Serializable
 data class AllowList(
     val allowAll: Boolean = false,
-    val qqUsers: List<String> = emptyList()
+    val qqUsers: List<String> = emptyList(),
+    val channelUsers: Map<String, List<String>> = emptyMap()
 )
+
+/**
+ * 桥接发送者策略：全通道默认拒绝，只有所有者（账号 ownerId 或白名单显式 ID）
+ * 或用户显式开启 allowAll 时才处理消息；管理命令（审批/取文件/切模式/绑定等）
+ * 只认所有者，allowAll 不授予管理权限。
+ */
+object BridgeSenderPolicy {
+
+    /** 管理命令：只有所有者可执行。未知斜杠命令会转发进会话（如 /auto），同样按管理命令处理。 */
+    val MANAGEMENT_COMMANDS = setOf(
+        "/new", "/list", "/use", "/bind", "/unbind", "/send", "/announce", "/files",
+        "/file", "/rmfile", "/plan", "/build", "/compress", "/stop", "/status",
+        "/answer", "/approve", "/refine", "/allow", "/deny", "/mode"
+    )
+
+    fun isManagementCommand(commandName: String): Boolean =
+        commandName != "/help" && commandName.startsWith("/")
+
+    /** 发送者 ID 的可比对形态：完整 userId 与末段裸 ID（部分通道 userId 含会话段）。 */
+    fun idForms(userId: String): Set<String> {
+        val trimmed = userId.trim()
+        if (trimmed.isEmpty()) return emptySet()
+        val tail = trimmed.substringAfterLast(':')
+        return setOf(trimmed, tail).filter { it.isNotEmpty() }.toSet()
+    }
+
+    private fun matchesAny(userId: String, candidates: Collection<String>): Boolean {
+        val forms = idForms(userId)
+        if (forms.isEmpty()) return false
+        return candidates.any { candidate ->
+            val c = candidate.trim()
+            c.isNotEmpty() && (c in forms || idForms(c).any { it in forms })
+        }
+    }
+
+    /** 所有者：账号 ownerId（扫码登录人）或该通道白名单显式 ID。 */
+    fun isOwner(account: ChannelAccount, allowList: AllowList, userId: String): Boolean {
+        if (account.ownerId.isNotBlank() && matchesAny(userId, listOf(account.ownerId))) return true
+        val listed = if (account.kind == ChannelKind.QQ) {
+            allowList.qqUsers
+        } else {
+            allowList.channelUsers[account.kind.name].orEmpty()
+        }
+        return matchesAny(userId, listed)
+    }
+
+    /** 是否处理该发送者的普通消息：所有者，或用户显式 allowAll。其余默认拒绝。 */
+    fun isAllowed(account: ChannelAccount, allowList: AllowList, userId: String): Boolean =
+        allowList.allowAll || isOwner(account, allowList, userId)
+
+    /** 解析设置页填写的其他通道所有者 ID：每行 `kind:id`（如 telegram:123456）。 */
+    fun parseChannelUsers(text: String): Map<String, List<String>> {
+        val result = LinkedHashMap<String, MutableList<String>>()
+        for (token in normalizeIdList(text)) {
+            val cut = token.indexOf(':')
+            if (cut <= 0) continue
+            val kind = ChannelKind.entries.firstOrNull {
+                it.name.equals(token.substring(0, cut), ignoreCase = true)
+            } ?: continue
+            val id = token.substring(cut + 1).trim()
+            if (id.isEmpty()) continue
+            val list = result.getOrPut(kind.name) { mutableListOf() }
+            if (id !in list) list += id
+        }
+        return result
+    }
+
+    fun formatChannelUsers(channelUsers: Map<String, List<String>>): String =
+        channelUsers.entries.sortedBy { it.key }
+            .flatMap { (kind, ids) -> ids.map { "${kind.lowercase()}:$it" } }
+            .joinToString("\n")
+}
 
 @Serializable
 data class ChannelAccount(
@@ -70,7 +152,8 @@ data class ReplyModeConfig(
 data class BridgeConfig(
     val replyMode: ReplyModeConfig = ReplyModeConfig(),
     val streamMinChars: Int = 200,
-    val autoAllowTools: List<String> = listOf("readFile", "list", "search", "glob", "todo", "memory"),
+    // 桥接自动批准只允许只读工具（见 sanitized 的硬上限）：memory/todo 有写副作用，不在此列。
+    val autoAllowTools: List<String> = listOf("readFile", "list", "search", "glob"),
     val maxChunkChars: Int = 1800,
     val streamIntervalMs: Int = 2500,
     val typingHint: Boolean = false,
@@ -168,6 +251,9 @@ data class SessionChoice(val id: String, val title: String, val occupiedBy: Stri
 data class ParsedPeerId(val kind: ChannelKind, val accountId: String, val userId: String)
 
 const val MAX_ACCOUNTS_PER_KIND = 5
+
+/** 桥接自动批准的工具硬上限（只读探索类）。 */
+val BRIDGE_AUTO_ALLOW_CAP = setOf("readFile", "list", "search", "glob")
 
 fun makePeerId(kind: ChannelKind, accountId: String, userId: String): String = when (kind) {
     ChannelKind.QQ -> "qq:$accountId:c2c:$userId"
@@ -299,8 +385,16 @@ fun BridgeConfig.sanitized(): BridgeConfig {
         streamMinChars = streamMinChars.coerceIn(50, 2000),
         maxChunkChars = maxChunkChars.coerceIn(500, 8000),
         streamIntervalMs = streamIntervalMs.coerceIn(1000, 10000),
-        autoAllowTools = autoAllowTools.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+        // 自动批准硬上限：配置文件被改也不能把 Bash 等写/执行工具加进桥接自动批准。
+        autoAllowTools = autoAllowTools.map { it.trim() }
+            .filter { it in BRIDGE_AUTO_ALLOW_CAP }.distinct(),
         accounts = normalizedAccounts,
-        allowList = allowList.copy(qqUsers = allowList.qqUsers.map { it.trim() }.filter { it.isNotEmpty() }.distinct())
+        allowList = allowList.copy(
+            qqUsers = allowList.qqUsers.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            channelUsers = allowList.channelUsers
+                .filterKeys { key -> ChannelKind.entries.any { it.name == key } }
+                .mapValues { (_, ids) -> ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct() }
+                .filterValues { it.isNotEmpty() }
+        )
     )
 }

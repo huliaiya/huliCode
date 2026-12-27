@@ -2,6 +2,7 @@ package com.hulicode.feature.backup.data.remote
 
 import com.hulicode.feature.backup.domain.remote.BackupRemoteStorage
 import com.hulicode.feature.backup.domain.remote.BackupTarget
+import com.hulicode.feature.backup.domain.BackupSecurity
 import com.hulicode.feature.backup.domain.remote.RemoteBackup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -30,11 +31,31 @@ class WebDavBackupStorage(
     private val dir: String = target.basePath.trim().trim('/', ' ')
     private val auth: String = Credentials.basic(target.username, target.password)
 
-    private fun objectUrl(name: String): String =
-        if (dir.isEmpty()) "$baseUrl/$name" else "$baseUrl/$dir/$name"
+    init {
+        // Basic 密码与备份内容不得明文传输：http 一律拒绝（本机回环除外）。
+        when (BackupSecurity.validateRemoteEndpoint(baseUrl)) {
+            "https_required" -> throw IllegalArgumentException("backup_webdav_https_required")
+            "invalid" -> throw IllegalArgumentException("backup_endpoint_invalid")
+        }
+    }
 
-    private fun dirUrl(): String =
-        if (dir.isEmpty()) "$baseUrl/" else "$baseUrl/$dir/"
+    private fun encodeSegment(segment: String): String =
+        java.net.URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+
+    private fun dirPath(): String =
+        dir.split('/').filter { it.isNotEmpty() && it != "." && it != ".." }
+            .joinToString("/") { encodeSegment(it) }
+
+    private fun objectUrl(name: String): String {
+        require(BackupSecurity.isValidRemoteObjectName(name)) { "invalid remote object name" }
+        val d = dirPath()
+        return if (d.isEmpty()) "$baseUrl/${encodeSegment(name)}" else "$baseUrl/$d/${encodeSegment(name)}"
+    }
+
+    private fun dirUrl(): String {
+        val d = dirPath()
+        return if (d.isEmpty()) "$baseUrl/" else "$baseUrl/$d/"
+    }
 
     private fun Request.Builder.auth(): Request.Builder = header("Authorization", auth)
 

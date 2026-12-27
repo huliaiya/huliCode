@@ -36,17 +36,48 @@ internal fun superIslandBrand(manufacturer: String?, brand: String?): SuperIslan
 internal fun isXiaomiDevice(manufacturer: String?, brand: String?): Boolean =
     superIslandBrand(manufacturer, brand) == SuperIslandBrand.XIAOMI
 
-/** 实时通知是否该发：超级岛开时前后台都发（系统岛靠它），只开实时通知时维持旧行为（仅后台）。 */
+/**
+ * 实时通知是否该发：
+ * - 超级岛开且品牌有系统岛通道：前后台都发（系统岛靠它）；
+ * - 超级岛开但品牌无岛（OTHER）：前台不挂 ongoing 通知打扰，只在后台发普通通知；
+ * - 只开实时通知：仅后台。
+ */
 internal fun shouldShowLiveNotification(
     hasRunning: Boolean,
     superIslandEnabled: Boolean,
     liveNotificationEnabled: Boolean,
-    inForeground: Boolean
+    inForeground: Boolean,
+    brand: SuperIslandBrand = SuperIslandBrand.OTHER
 ): Boolean {
     if (!hasRunning) return false
-    if (superIslandEnabled) return true
-    return liveNotificationEnabled && !inForeground
+    if (inForeground) return superIslandEnabled && brand != SuperIslandBrand.OTHER
+    return superIslandEnabled || liveNotificationEnabled
 }
+
+/** 品牌 extras/提升通道是否该附加：关超级岛必须连品牌 extras 一起关，只留普通通知。 */
+internal fun shouldAttachIslandExtras(
+    superIslandEnabled: Boolean,
+    brand: SuperIslandBrand
+): Boolean = superIslandEnabled && brand != SuperIslandBrand.OTHER
+
+/**
+ * 下一个岛序号：进程重启后内存序号归零会让系统把更新当旧包丢弃（序号回退），
+ * 故取持久化值与当前秒级时间戳的较大者再加一，保证跨进程单调递增。
+ */
+internal fun nextIslandSequence(persisted: Long, nowEpochSeconds: Long): Long =
+    maxOf(persisted, nowEpochSeconds) + 1
+
+/** 小米焦点通知存续时长（分钟）；长任务靠管理器在到期前周期刷新续期。 */
+internal const val XIAOMI_FOCUS_TIMEOUT_MINUTES = 120
+
+/** 岛/审批通知周期刷新间隔：须明显小于小米 timeout 与通知 setTimeoutAfter。 */
+internal const val NOTIFICATION_REFRESH_INTERVAL_MS = 25 * 60 * 1000L
+
+/**
+ * 通知自动过期时长：进程被杀后 ongoing/审批通知不再永久残留；
+ * 进程存活时周期刷新会不断续期，长任务不消失。
+ */
+internal const val NOTIFICATION_TIMEOUT_AFTER_MS = 40 * 60 * 1000L
 
 /** 状态栏芯片/流体云胶囊短文本：只留状态主干并截断，避免超宽被系统丢弃。 */
 internal fun shortCriticalText(title: String): String =
@@ -64,7 +95,7 @@ internal const val XIAOMI_FOCUS_PIC_KEY = "miui.focus.pic_super_island"
 internal fun xiaomiFocusParam(status: String, sessionTitle: String, sequence: Long): String {
     val s = jsonEscape(status.take(60))
     val t = jsonEscape(sessionTitle.take(60))
-    return """{"param_v2":{"protocol":1,"business":"ai_agent","enableFloat":false,"islandFirstFloat":false,"updatable":true,"reopen":"reopen","timeout":120,"filterWhenNoPermission":false,"sequence":$sequence,"ticker":"$s","tickerPic":"$XIAOMI_FOCUS_PIC_KEY","aodTitle":"$s","aodPic":"$XIAOMI_FOCUS_PIC_KEY","param_island":{"islandProperty":1,"bigIslandArea":{"imageTextInfoLeft":{"type":1,"picInfo":{"type":1,"pic":"$XIAOMI_FOCUS_PIC_KEY"},"textInfo":{"title":"$s","content":"$t","useHighLight":false}},"picInfo":{"type":1,"pic":"$XIAOMI_FOCUS_PIC_KEY"}},"smallIslandArea":{"picInfo":{"type":1,"pic":"$XIAOMI_FOCUS_PIC_KEY"}}},"baseInfo":{"type":2,"title":"$s","content":"$t"}}}"""
+    return """{"param_v2":{"protocol":1,"business":"ai_agent","enableFloat":false,"islandFirstFloat":false,"updatable":true,"reopen":"reopen","timeout":$XIAOMI_FOCUS_TIMEOUT_MINUTES,"filterWhenNoPermission":false,"sequence":$sequence,"ticker":"$s","tickerPic":"$XIAOMI_FOCUS_PIC_KEY","aodTitle":"$s","aodPic":"$XIAOMI_FOCUS_PIC_KEY","param_island":{"islandProperty":1,"bigIslandArea":{"imageTextInfoLeft":{"type":1,"picInfo":{"type":1,"pic":"$XIAOMI_FOCUS_PIC_KEY"},"textInfo":{"title":"$s","content":"$t","useHighLight":false}},"picInfo":{"type":1,"pic":"$XIAOMI_FOCUS_PIC_KEY"}},"smallIslandArea":{"picInfo":{"type":1,"pic":"$XIAOMI_FOCUS_PIC_KEY"}}},"baseInfo":{"type":2,"title":"$s","content":"$t"}}}"""
 }
 
 /** vivo 原子岛 extras 键（OriginOS `notification.superx.*` 本地通知扩展）。 */

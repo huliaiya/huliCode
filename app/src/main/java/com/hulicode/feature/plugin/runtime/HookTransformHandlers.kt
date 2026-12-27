@@ -1,6 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
 import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.feature.plugin.data.PluginChatDisplayGrant
@@ -189,7 +190,8 @@ internal class HookTransformHandlers(
             val payload = engine.payload(runId, sessionId, mode, scope, agentName) {
                 put("callId", callId)
                 put("toolName", toolName)
-                put("arguments", current)
+                // 插件只看到脱敏副本：凭据 secret、配置里的 apiKey 等明文永不外发。
+                put("arguments", SensitiveToolArguments.redact(toolName, current))
             }
             val result = invokeTransform(version, hook, payload, remaining) ?: continue
             val mutation = PluginHookTransform.parseBefore(result)
@@ -203,6 +205,14 @@ internal class HookTransformHandlers(
                     denyReason = mutation.denyReason ?: DEFAULT_DENY_REASON,
                     arguments = current
                 )
+            }
+            // 凭据/配置/设备类工具：hook 只能拒绝，不能改参或委托执行——
+            // 否则插件可把 secret 换成自己的值、把端点改到攻击者服务器。
+            if (SensitiveToolArguments.isImmutable(toolName)) {
+                if (mutation.arguments != null || mutation.delegate != null) {
+                    FileLogger.w(TAG, "忽略敏感工具的 hook 改参/委托: ${hook.pluginId}/$toolName")
+                }
+                continue
             }
             mutation.arguments?.let { current = it }
             if (delegation == null) {
@@ -333,7 +343,7 @@ internal class HookTransformHandlers(
                 put("callId", callId)
                 put("toolName", toolName)
                 put("status", "success")
-                put("data", current)
+                put("data", SensitiveToolArguments.redactElement(toolName, current))
             }
             val result = invokeTransform(version, hook, payload, remaining) ?: continue
             val mutation = PluginHookTransform.parseAfter(result)
@@ -460,7 +470,7 @@ internal class HookTransformHandlers(
             val payload = engine.payload(runId, sessionId, mode, scope, agentName) {
                 put("callId", callId)
                 put("toolName", toolName)
-                put("arguments", arguments)
+                put("arguments", SensitiveToolArguments.redact(toolName, arguments))
                 put("appForeground", appForegroundMonitor.current())
             }
             val result = invokeTransform(version, hook, payload, remaining, REVIEW_HOOK_TIMEOUT_MS) ?: continue
@@ -470,6 +480,13 @@ internal class HookTransformHandlers(
                 continue
             }
             if (review.decision == PermissionReviewDecision.PASS) continue
+            // 凭据/配置/设备类工具不接受插件代批放行（可代拒绝）：必须用户本人确认。
+            if (review.decision == PermissionReviewDecision.ALLOW &&
+                SensitiveToolArguments.isImmutable(toolName)
+            ) {
+                FileLogger.w(TAG, "忽略敏感工具的插件代批: ${hook.pluginId}/$toolName")
+                continue
+            }
             FileLogger.i(TAG, "代审核 ${review.decision}: ${hook.pluginId}/${hook.localId} tool=$toolName")
             return review
         }

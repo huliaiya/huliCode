@@ -4,6 +4,7 @@ import android.content.Context
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.tool.credential.CredentialToolPort
 import com.hulicode.feature.credentials.data.CredentialEnvFileManager
+import com.hulicode.feature.credentials.data.CredentialPrivateDir
 import com.hulicode.feature.credentials.data.GenericCredentialRequestManager
 import com.hulicode.feature.credentials.data.repository.FileGenericCredentialRepository
 import com.hulicode.feature.credentials.domain.model.GenericCredential
@@ -32,7 +33,11 @@ class RepositoryCredentialToolPort @Inject constructor(
     private val requestManager: GenericCredentialRequestManager
 ) : CredentialToolPort {
 
-    private val envManager = CredentialEnvFileManager(File(context.filesDir, "hulicode"))
+    // env 文件在容器绑定目录（批准后才写）；注入状态在宿主私有目录带 HMAC，容器不可伪造。
+    private val envManager = CredentialEnvFileManager(
+        envDir = File(context.filesDir, "hulicode"),
+        stateDir = CredentialPrivateDir.dir(context)
+    )
 
     init {
         // 凭据被手动修改/重命名/删除/备份还原后，自动按最新值刷新已批准注入的环境文件，
@@ -88,8 +93,9 @@ class RepositoryCredentialToolPort @Inject constructor(
         if (!requestManager.requestUse(credential, purpose)) return null
         // 审批期间凭据可能被修改：注入前重读最新值。
         val latest = repository.findById(credential.id) ?: credential
-        val envVar = latest.envVarName
-        envManager.inject(latest, repository.getAll().first())
+        val all = repository.getAll().first()
+        val envVar = envManager.effectiveEnvVarName(latest, all)
+        envManager.inject(latest, all)
         FileLogger.i(TAG, "凭据已批准注入 name=${credential.name} env=$envVar")
         return CredentialToolPort.UseResult(
             credentialId = latest.id,

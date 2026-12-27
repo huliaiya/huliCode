@@ -44,7 +44,9 @@ class ManageMcpTool @Inject constructor(
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG)
 
     override fun effectiveCapabilities(args: Map<String, JsonElement>): Set<ToolCapability> {
-        return when (args["action"]?.jsonPrimitive?.contentOrNull) {
+        // 必须与 execute 的 resolveAction 一致：此前只看 action=list 就报只读，
+        // 而 list+config 会在执行时被 resolveAction 改判 import 静默导入（只读伪装）。
+        return when (resolveAction(args)) {
             "list" -> setOf(ToolCapability.READ_AGENT_CONFIG)
             else -> capabilities
         }
@@ -144,7 +146,13 @@ class ManageMcpTool @Inject constructor(
     }
 
     override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
-        args["action"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("缺少必需参数：action")
+        val requested = args["action"]?.jsonPrimitive?.contentOrNull
+            ?: return ToolResult.Error("缺少必需参数：action")
+        if (requested.trim().lowercase() == "list" &&
+            !args["config"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+        ) {
+            return ToolResult.Error("list 是只读操作，不接受 config；导入配置请用 action=import")
+        }
         val action = resolveAction(args)
         val scope = resolveScope(args)
         val scopeLabel = appContext.getString(if (scope == McpScope.PROJECT) R.string.mcp_scope_project else R.string.mcp_scope_global)
@@ -268,7 +276,8 @@ class ManageMcpTool @Inject constructor(
     private fun resolveAction(args: Map<String, JsonElement>): String {
         val requested = args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase() ?: "unknown"
         if (requested == "import") return "import"
-        if (!args["config"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) return "import"
+        // config 只在 add/import 语义下触发导入；list/remove 带 config 不得改判为写操作。
+        if (requested == "add" && !args["config"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) return "import"
         if (requested != "add" && requested.isNotEmpty()) return requested
         val command = args["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val commandArgs = args["args"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()

@@ -59,9 +59,9 @@ object NotificationSessionIntent {
         )
     }
 
-    /** 每会话独立通知 ID，多会话结果通知互不覆盖。 */
+    /** 每会话独立通知 ID，多会话结果通知互不覆盖；掩码够宽降低哈希碰撞串通知概率。 */
     fun notificationId(sessionId: String?): Int =
-        BASE_ID + ((sessionId?.hashCode() ?: 0) and 0x3FFF)
+        BASE_ID + ((sessionId?.hashCode() ?: 0) and 0x3FFFF)
 
-    private const val BASE_ID = 2000
+    private const val BASE_ID = 10000
 }

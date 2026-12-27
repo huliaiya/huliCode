@@ -399,8 +399,9 @@ class SessionManagementViewModel @Inject constructor(
         sessionIds.distinct()
             .filterNot { it in activeSet }
             .forEach { id ->
-                checkpointManager.clearSessionCheckpoints(id)
-                sessionUseCase.deleteSession(id, deleteRepo)
+                // 检查点在 deleteSession 收集产物之后清，否则产物列表为空。
+                val deleted = sessionUseCase.deleteSession(id, deleteRepo)
+                deleted.forEach { checkpointManager.clearSessionCheckpoints(it) }
             }
         if (_selectedSessionId.value in sessionIds) {
             _selectedSessionId.value = null

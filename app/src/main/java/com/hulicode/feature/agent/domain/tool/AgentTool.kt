@@ -122,6 +122,13 @@ abstract class AgentTool {
     open suspend fun executeWithContext(args: Map<String, JsonElement>, context: com.hulicode.feature.agent.domain.model.AgentContext): ToolResult {
         return execute(args)
     }
+    /** 异步版审批请求构建：需要读取当前配置展示新旧值的工具覆写此方法。 */
+    open suspend fun buildPermissionRequestAsync(
+        callId: String,
+        args: Map<String, JsonElement>,
+        argsPreview: String
+    ): PendingToolPermission = buildPermissionRequest(callId, args, argsPreview)
+
     open fun buildPermissionRequest(
         callId: String,
         args: Map<String, JsonElement>,

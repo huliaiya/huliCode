@@ -199,7 +199,9 @@ class QqBotChannel(
                 userId = userId,
                 text = text,
                 attachments = attachments,
-                messageId = data.optString("id").takeIf { it.isNotBlank() }
+                messageId = data.optString("id").takeIf { it.isNotBlank() },
+                isBot = author?.optBoolean("bot") == true ||
+                    (selfId.isNotBlank() && userId == selfId)
             )
         )
     }

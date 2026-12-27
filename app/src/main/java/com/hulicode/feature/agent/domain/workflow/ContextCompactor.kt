@@ -1333,7 +1333,10 @@ internal object CompactionText {
             message.toolCalls.forEach { append("\n[tool-call id=${it.id} name=${it.name}]\n${clean(JsonObject(it.arguments).toString())}") }
         }
         is AgentMessage.ToolResultMessage -> {
-            val result = clean(message.modelResult ?: com.hulicode.feature.agent.domain.tool.modelToolResultText(message.toolName, message.result) ?: message.result)
+            val raw = message.modelResult ?: com.hulicode.feature.agent.domain.tool.modelToolResultText(message.toolName, message.result) ?: message.result
+            // 超大工具结果先截头尾再 clean：此前对数 MB 文本全量正则+JSON 解析后只留 2K。
+            val result = if (raw.length <= 8_000) clean(raw)
+            else clean(raw.take(4_000)) + "\n[tool output middle omitted; ${raw.length - 8_000} characters]\n" + clean(raw.takeLast(4_000))
             val text = if (result.length <= 2_000) result else result.take(1_000) + "\n[tool output middle omitted; ${result.length - 2_000} characters]\n" + result.takeLast(1_000)
             "[tool-result call=${message.id} name=${message.toolName}]\n$text"
         }
@@ -1396,6 +1399,33 @@ internal object CompactionText {
         var lastConsumedTokens: Int = 0
             private set
 
+        // 当前 unit 的 ASCII 前缀计数（惰性构建、跨 next 复用）：
+        // 此前每次 next 都 substring 复制剩余文本并全量 count、二分时反复复制+扫描，
+        // 大 unit 是 O(n log n) 复制；现在计数 O(1)、只在真正输出时复制一次。
+        private var prefixUnitIndex = -1
+        private var asciiPrefix = IntArray(0)
+
+        private fun prefixFor(unitIndex: Int, unit: String): IntArray {
+            if (prefixUnitIndex != unitIndex) {
+                val prefix = IntArray(unit.length + 1)
+                for (i in unit.indices) {
+                    prefix[i + 1] = prefix[i] + if (unit[i].code < 128) 1 else 0
+                }
+                asciiPrefix = prefix
+                prefixUnitIndex = unitIndex
+            }
+            return asciiPrefix
+        }
+
+        private fun tokensOf(ascii: Int, other: Int): Int =
+            ModelContextPolicy.estimateTokens(ascii, ModelContextPolicy.COMPACTION_CHARS_PER_TOKEN) + other
+
+        /** unit[0, end) 的 token 数（与 tokens(unit.substring(0, end)) 同口径）。 */
+        private fun prefixTokens(prefix: IntArray, end: Int): Int {
+            val ascii = prefix[end]
+            return tokensOf(ascii, end - ascii)
+        }
+
         fun next(budget: Int): String {
             lastConsumedTokens = 0
             val result = StringBuilder()
@@ -1403,27 +1433,39 @@ internal object CompactionText {
             var other = 0
             while (!finished) {
                 val unit = units[index]
+                val prefix = prefixFor(index, unit)
                 val label = "[history-unit ${index + 1}, character-offset $offset]\n"
-                val remaining = unit.substring(offset)
-                val fragment = label + remaining + "\n\n"
-                val fragmentAscii = fragment.count { it.code < 128 }
-                val fragmentOther = fragment.length - fragmentAscii
-                if (ModelContextPolicy.estimateTokens(ascii + fragmentAscii, ModelContextPolicy.COMPACTION_CHARS_PER_TOKEN) + other + fragmentOther <= budget) {
-                    result.append(fragment)
+                val remainingLength = unit.length - offset
+                val remainingAscii = prefix[unit.length] - prefix[offset]
+                // label 与 "\n\n" 均为 ASCII。
+                val fragmentAscii = label.length + remainingAscii + 2
+                val fragmentOther = remainingLength - remainingAscii
+                if (tokensOf(ascii + fragmentAscii, other + fragmentOther) <= budget) {
+                    result.append(label)
+                    result.append(unit, offset, unit.length)
+                    result.append("\n\n")
                     ascii += fragmentAscii
                     other += fragmentOther
-                    lastConsumedTokens += tokens(unit) - tokens(unit.substring(0, offset))
+                    lastConsumedTokens += prefixTokens(prefix, unit.length) - prefixTokens(prefix, offset)
                     index++
                     offset = 0
                 } else {
                     if (result.isNotEmpty()) break
+                    val suffix = "\n[unit continues]\n"
                     var low = 0
-                    var high = remaining.length
+                    var high = remainingLength
                     while (low < high) {
                         val mid = low + (high - low + 1) / 2
-                        if (tokens(label + remaining.substring(0, mid) + "\n[unit continues]\n") <= budget) low = mid else high = mid - 1
+                        val segmentAscii = prefix[offset + mid] - prefix[offset]
+                        val total = tokensOf(
+                            label.length + segmentAscii + suffix.length,
+                            mid - segmentAscii
+                        )
+                        if (total <= budget) low = mid else high = mid - 1
                     }
-                    if (low > 0 && low < remaining.length && remaining[low - 1].isHighSurrogate() && remaining[low].isLowSurrogate()) low--
+                    if (low > 0 && low < remainingLength &&
+                        unit[offset + low - 1].isHighSurrogate() && unit[offset + low].isLowSurrogate()
+                    ) low--
                     check(low > 0) {
                         if (budget <= 0) {
                             "Summary instructions and previous summary already fill the whole budget"
@@ -1431,8 +1473,10 @@ internal object CompactionText {
                             "Summary budget ($budget tokens) is too small to hold even the first fragment of the current history unit"
                         }
                     }
-                    result.append(label).append(remaining.substring(0, low)).append("\n[unit continues]\n")
-                    lastConsumedTokens += tokens(unit.substring(0, offset + low)) - tokens(unit.substring(0, offset))
+                    result.append(label)
+                    result.append(unit, offset, offset + low)
+                    result.append(suffix)
+                    lastConsumedTokens += prefixTokens(prefix, offset + low) - prefixTokens(prefix, offset)
                     offset += low
                     break
                 }
@@ -1440,4 +1484,5 @@ internal object CompactionText {
             return result.toString()
         }
     }
+
 }

@@ -105,6 +105,7 @@ internal fun parseResponsesOutput(output: JsonArray?): ResponsesOutput {
             }
         }
     }
+    StreamBudget().also { b -> images.forEach { b.addImage(it.base64Data.length) } }
     return ResponsesOutput(text.toString(), reasoning.toString(), toolCalls, images, thinkingBlocksSnapshot)
 }
 
@@ -240,6 +241,7 @@ internal class ResponsesStreamAccumulator {
                         item.str("result")?.takeIf { it.isNotEmpty() }?.let { result ->
                             val key = item.str("id") ?: event.callKey()
                             receivedContent = true
+                            budget.addImage(result.length)
                             images[key] = AgentImage(mimeType = mimeForImageFormat(item.str("output_format")), base64Data = result)
                         }
                     }

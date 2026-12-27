@@ -76,6 +76,8 @@ import com.hulicode.core.ui.SettingsRow
 internal fun PermissionsSection(
     projectName: String?,
     projectRules: List<PermissionRule>,
+    projectRulesTrusted: Boolean = true,
+    onTrustProjectRules: () -> Unit = {},
     globalRules: List<PermissionRule>,
     disableSafetyInterception: Boolean,
     toggleableToolNames: List<String>,
@@ -136,6 +138,20 @@ internal fun PermissionsSection(
                 null
             }
         )
+        if (!projectRulesTrusted && projectRules.any { it.decision == PermissionDecision.ALLOW }) {
+            SettingsGroup {
+                SettingsRow(
+                    icon = FeatherIcons.Shield,
+                    title = stringResource(R.string.perm_project_rules_untrusted_title),
+                    subtitle = stringResource(R.string.perm_project_rules_untrusted_desc),
+                    trailing = {
+                        TextButton(onClick = onTrustProjectRules) {
+                            Text(stringResource(R.string.perm_project_rules_trust_action))
+                        }
+                    }
+                )
+            }
+        }
         AnimatedVisibility(visible = projectExpanded) {
             SettingsGroup {
                 if (projectRules.isEmpty()) {

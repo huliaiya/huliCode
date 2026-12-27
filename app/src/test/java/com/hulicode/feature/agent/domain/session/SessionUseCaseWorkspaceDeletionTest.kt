@@ -31,6 +31,11 @@ class SessionUseCaseWorkspaceDeletionTest {
             session("root", "/ws/a"),
             session("sub", "/ws/a", parentId = "root")
         )
+        coEvery { sessionRepository.getSubSessionsByParentOnce("root") } returns listOf(
+            session("sub", "/ws/a", parentId = "root")
+        )
+        coEvery { sessionRepository.getSubSessionsByParentOnce("sub") } returns emptyList()
+        coEvery { sessionRepository.getById("root") } returns session("root", "/ws/a")
 
         val useCase = SessionUseCase(sessionRepository, messageRepository, mockk<Context>(relaxed = true), com.hulicode.feature.agent.domain.session.SessionRepoStore())
         val deleted = useCase.deleteSessionsByWorkspace("/ws/a")
@@ -38,7 +43,10 @@ class SessionUseCaseWorkspaceDeletionTest {
         assertEquals(2, deleted)
         coVerify(exactly = 1) { messageRepository.deleteBySession("root") }
         coVerify(exactly = 1) { messageRepository.deleteBySession("sub") }
-        coVerify(exactly = 1) { sessionRepository.deleteByWorkspace("/ws/a") }
+        // 逐会话级联删除（子会话先于父会话），不再整表删。
+        coVerify(exactly = 1) { sessionRepository.delete("sub") }
+        coVerify(exactly = 1) { sessionRepository.delete("root") }
+        coVerify(exactly = 0) { sessionRepository.deleteByWorkspace(any()) }
     }
 
     @Test

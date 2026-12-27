@@ -9,6 +9,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 单个 MCP server 的会话客户端：负责握手、列举工具、转发工具调用。
@@ -29,11 +31,30 @@ class McpClient(
     private companion object {
         const val TAG = "McpClient"
         const val PROTOCOL_VERSION = "2025-06-18"
+        /** tools/call 结果文本上限：异常 server 返回超大 content 不能撑爆上下文/内存。 */
+        const val MAX_RESULT_CHARS = 512 * 1024
     }
 
     @Volatile
     var tools: List<McpToolDescriptor> = emptyList()
         private set
+
+    /** 串行化重连握手：并发工具调用同时发现连接已死时只握手一次。 */
+    private val reconnectMutex = Mutex()
+
+    /**
+     * 连接已死（stdio 进程退出 / SSE 断流）时在下一次调用前重新握手。
+     * 当前失败的那次调用不自动重发——tools/call 可能已在服务端执行，重发不安全；
+     * 重连只保证后续调用可用，不再永久卡在死连接上。
+     */
+    private suspend fun ensureConnected() {
+        if (!transport.needsReconnect()) return
+        reconnectMutex.withLock {
+            if (!transport.needsReconnect()) return
+            FileLogger.i(TAG, "[$serverName] 连接已断开，重新握手")
+            connect()
+        }
+    }
 
     /** 完整握手：initialize → initialized 通知 → tools/list。返回拿到的工具数。 */
     suspend fun connect(): Int {
@@ -82,6 +103,7 @@ class McpClient(
      * [McpCallResult.isError] 直接取自结果里的 `isError` 字段，避免把文本前缀当判据。
      */
     suspend fun callTool(toolName: String, arguments: JsonObject): McpCallResult {
+        ensureConnected()
         val params = buildJsonObject {
             put("name", toolName)
             put("arguments", arguments)
@@ -90,7 +112,7 @@ class McpClient(
         val result = response.result ?: throw McpException(message = "[$serverName] tools/call 无 result")
 
         val isError = (result["isError"] as? JsonPrimitive)?.contentOrNull == "true"
-        val text = flattenContent(result["content"])
+        val text = flattenContent(result["content"]).take(MAX_RESULT_CHARS)
         return McpCallResult(text, isError)
     }
 

@@ -278,12 +278,14 @@
     <string name="im_bridge_confirm_delete_message">Delete "%1$s"? Its credentials and bindings will be removed too.</string>
     <string name="im_bridge_rename_title">Rename account</string>
     <string name="im_bridge_account_name">Account name</string>
-    <string name="im_bridge_allowlist_title">QQ source allowlist</string>
-    <string name="im_bridge_allowlist_desc_allow_all">Allow all QQ sources</string>
-    <string name="im_bridge_allowlist_desc_custom">Only %1$d selected QQ users</string>
-    <string name="im_bridge_allowlist_desc_empty">Not configured (no QQ source accepted)</string>
-    <string name="im_bridge_allow_all">Allow all sources</string>
-    <string name="im_bridge_qq_users_label">QQ user openids (comma or newline separated)</string>
+    <string name="im_bridge_allowlist_title">Sender allowlist (owners)</string>
+    <string name="im_bridge_allowlist_desc_allow_all">Allow all sources to chat (management commands stay owner-only)</string>
+    <string name="im_bridge_allowlist_desc_custom">Only %1$d selected owners</string>
+    <string name="im_bridge_allowlist_desc_empty">Not configured (default deny; only the QR-login owner works)</string>
+    <string name="im_bridge_allow_all">Allow all sources to chat</string>
+    <string name="im_bridge_qq_users_label">QQ owner openids (comma or newline separated)</string>
+    <string name="im_bridge_channel_users_label">Other channel owners (one kind:id per line, e.g. telegram:123456)</string>
+    <string name="im_bridge_allowlist_hint">All channels default to deny: only owners can drive the agent. Management commands (approve, fetch files, switch mode) are owner-only; "allow all" does not grant management rights. kind can be telegram/discord/slack/dingtalk/wecombot/matrix/feishu/weixin/whatsapp.</string>
     <string name="im_bridge_reply_mode_qq">QQ reply mode</string>
     <string name="im_bridge_reply_mode_weixin">WeChat reply mode</string>
     <string name="im_bridge_reply_mode_complete">Complete reply</string>
@@ -687,6 +689,9 @@
     <string name="notification_approval_action_allow">Allow</string>
     <string name="notification_approval_action_reject">Reject</string>
     <string name="notification_approval_action_approve_plan">Approve</string>
+    <string name="notification_public_title">HuliCode has an update</string>
+    <string name="settings_notification_permission">Notifications are off</string>
+    <string name="settings_notification_permission_desc">The island rides on notifications and will not show until notifications are allowed; tap to enable</string>
     <string name="settings_app_permissions">App Permissions</string>
     <string name="settings_permission_apk_install">Install unknown apps</string>
     <string name="settings_permission_apk_install_desc">Allow installing APK packages</string>
@@ -2111,6 +2116,9 @@
     <string name="perm_current_project">Current project: %1$s</string>
     <string name="perm_current_project_none">Current project (not selected)</string>
     <string name="perm_no_project_rules">No rules for this project. Tap + to add one</string>
+    <string name="perm_project_rules_untrusted_title">Project rules not trusted yet</string>
+    <string name="perm_project_rules_untrusted_desc">Allow rules shipped with this project are inactive (deny rules always apply). Review them below, then trust; later file changes invalidate the trust.</string>
+    <string name="perm_project_rules_trust_action">Trust</string>
     <string name="perm_global">Global</string>
     <string name="perm_no_global_rules">No global rules. Tap + to add one</string>
     <string name="perm_entire_tool">Entire tool</string>
@@ -3237,6 +3245,10 @@
     <string name="tool_construct_unknown">unknown construct</string>
     <string name="tool_reason_destructive_command">Safety guard: high-risk destructive command detected (%1$s)</string>
     <string name="tool_permission_file_protected">Safety guard: tools and shell commands may not modify .hulicode/permissions.json (manage permission rules in Settings)</string>
+    <string name="tool_permission_file_corrupt">The permission config file is corrupted, so tool execution was refused for safety. Fix or delete .hulicode/permissions.json (or the global permission file) and retry.</string>
+    <string name="tool_project_rules_untrusted">Project permission rules are not trusted yet (choosing "Always Allow" trusts this project\'s rules)</string>
+    <string name="tool_sensitive_tool_auto_reason">%1$s is a sensitive credential/config/device tool and still needs per-call confirmation in AUTO mode</string>
+    <string name="tool_dangerous_command_remember_disabled_reason">This command contains a dangerous program or environment assignment; it can only be allowed once, not remembered</string>
 
     <!-- AI group chat -->
     <string name="group_chat_entry">AI Group Chat</string>
@@ -3263,6 +3275,7 @@
     <string name="group_chat_empty_reply">No output</string>
     <string name="group_chat_interrupted">Execution was interrupted</string>
     <string name="group_chat_run_timeout">This run timed out without a result</string>
+    <string name="group_chat_queue_full">Too many queued messages; wait for the current round to finish</string>
     <string name="group_chat_commander_max_rounds">Processed %1$d collaboration rounds. Check the current results.</string>
     <string name="group_chat_member_count">%1$d members</string>
     <string name="group_chat_commander_badge">Commander</string>

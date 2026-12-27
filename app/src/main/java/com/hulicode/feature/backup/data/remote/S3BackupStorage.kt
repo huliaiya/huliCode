@@ -2,6 +2,7 @@ package com.hulicode.feature.backup.data.remote
 
 import com.hulicode.feature.backup.domain.remote.BackupRemoteStorage
 import com.hulicode.feature.backup.domain.remote.BackupTarget
+import com.hulicode.feature.backup.domain.BackupSecurity
 import com.hulicode.feature.backup.domain.remote.RemoteBackup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -37,6 +38,14 @@ class S3BackupStorage(
 
     init {
         require(bucket.isNotEmpty()) { "S3 存储桶不能为空" }
+        // bucket 会拼进虚拟主机名，严格校验防 host 注入；endpoint 拒绝 userinfo/无主机名。
+        require(BUCKET_REGEX.matches(bucket)) { "S3 存储桶名称无效" }
+        require(endpointUrl.username.isEmpty() && endpointUrl.password.isEmpty()) { "S3 Endpoint 无效" }
+        require(BackupSecurity.validateRemoteEndpoint(target.endpoint) != "invalid") { "S3 Endpoint 无效" }
+    }
+
+    private companion object {
+        val BUCKET_REGEX = Regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
     }
 
     private fun listPrefix(): String = if (prefix.isEmpty()) "" else "$prefix/"
@@ -92,6 +101,7 @@ class S3BackupStorage(
 
     override suspend fun upload(name: String, source: File): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            require(BackupSecurity.isValidRemoteObjectName(name)) { "invalid remote object name" }
             val url = buildUrl(objectKey(name))
             val payloadHash = S3SigV4.sha256Hex(source)
             // 上传带 Content-Type，必须一并签名：部分实现（如 Ceph RGW）会拒绝「存在却未签名」的 Content-Type
@@ -132,6 +142,7 @@ class S3BackupStorage(
 
     override suspend fun download(name: String, target: File): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            require(BackupSecurity.isValidRemoteObjectName(name)) { "invalid remote object name" }
             val url = buildUrl(objectKey(name))
             val request = Request.Builder()
                 .url(url)
@@ -149,6 +160,7 @@ class S3BackupStorage(
 
     override suspend fun delete(name: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            require(BackupSecurity.isValidRemoteObjectName(name)) { "invalid remote object name" }
             val url = buildUrl(objectKey(name))
             val request = Request.Builder()
                 .url(url)

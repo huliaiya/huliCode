@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.data.provider
 
 import com.hulicode.core.util.AILogger
+import com.hulicode.core.util.BoundedLineReader
 import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.DisableFieldKind
 import com.hulicode.feature.agent.domain.model.ReasoningWire
@@ -23,7 +24,11 @@ import com.hulicode.feature.agent.domain.provider.retryStaircase
 import com.hulicode.feature.agent.domain.provider.streamWithStaircaseRetry
 import com.hulicode.feature.agent.domain.provider.switchKeyOnFailure
 import com.hulicode.feature.agent.domain.provider.toRetryErrorInfo
+import com.hulicode.feature.agent.domain.provider.MAX_SSE_LINE_CHARS
+import com.hulicode.feature.agent.domain.provider.nonStreamTimeoutMs
+import com.hulicode.feature.agent.domain.provider.readSseLine
 import com.hulicode.feature.agent.domain.provider.withFirstContentTimeout
+import com.hulicode.feature.agent.domain.provider.withRequestTimeout
 import com.google.gson.JsonParser
 import java.io.IOException
 import kotlin.coroutines.coroutineContext
@@ -129,7 +134,9 @@ internal suspend fun OpenAIAdapter.completeViaResponses(
             backoff = retryBackoff,
             onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
         ) {
-            api.createResponses(url = resolveApiUrl(), authorization = requestAuthorization(), extraHeaders = extraHeaders(), request = request)
+            withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
+                api.createResponses(url = resolveApiUrl(), authorization = requestAuthorization(), extraHeaders = extraHeaders(), request = request)
+            }
         }
     } catch (e: CancellationException) {
         throw e
@@ -212,15 +219,15 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponses(
                         runCatching { rb.close() }
                     }
                     try {
-                        val reader = rb.charStream().buffered()
+                        val reader = BoundedLineReader(rb.charStream(), MAX_SSE_LINE_CHARS)
                         while (!acc.terminated) {
                             coroutineContext.ensureActive()
-                            val line = reader.readLine()
+                            val line = reader.readSseLine()
                                 ?: throw IOException("SSE 流被中断：未收到 response.completed 结束事件（疑似网络断开）")
                             idleWatchdog.touch()
-                            if (!line.startsWith("data:")) continue
+                            if (!line.startsWith("data:")) { firstContent.keepalive(); continue }
                             val data = line.removePrefix("data:").trim()
-                            if (data.isEmpty()) continue
+                            if (data.isEmpty()) { firstContent.keepalive(); continue }
                             sseLog.append(line)
                             // 官方 Responses 不发 [DONE]，但部分兼容服务会补发，收到即视为流结束。
                             if (data == "[DONE]") break
@@ -415,6 +422,7 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
         socket.send(state.request)
         var accumulator = ResponsesStreamAccumulator()
         var requestStartedAt = System.nanoTime()
+        var keepaliveExtensions = 0
         watchdog.touch()
         while (!accumulator.terminated) {
             coroutineContext.ensureActive()
@@ -427,6 +435,12 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
                 socket.nextEvent(0L)
             }
             watchdog.touch()
+            // 服务端事件（含 created/in_progress 等非内容事件）证明连接活着：
+            // 顺延首内容截止，封顶 3 次，避免长思考被首字节超时误杀、也防只发事件不吐字无限挂。
+            if (!contentReceived && keepaliveExtensions < 3) {
+                keepaliveExtensions++
+                requestStartedAt = System.nanoTime()
+            }
             val delta = try {
                 accumulator.accept(event)
             } catch (e: StreamApiException) {

@@ -130,7 +130,8 @@ class WecomBotChannel(
             userId = "wecombot:${if (chattype == "group") chatid else from}:$from",
             text = text,
             messageId = msgid,
-            contextToken = body.optString("aibotid")
+            contextToken = body.optString("aibotid"),
+            isBot = from.isNotBlank() && (from == botId || from == body.optString("aibotid"))
         )
     }
 

@@ -60,6 +60,36 @@ class ToolPermissionPolicyEngine @Inject constructor(
             ToolCapability.MODIFY_CONTAINER_ENV
         )
 
+        /** 配置/凭据/设备类工具：AUTO 下写操作仍逐次确认，且永不落「始终允许」记忆。 */
+        val SENSITIVE_TOOLS = SensitiveToolArguments.IMMUTABLE_TOOLS
+
+        /** 敏感工具中只读、可在 AUTO 下直接放行的 action。 */
+        val SENSITIVE_READ_ACTIONS = mapOf(
+            "manageCredentials" to setOf("list"),
+            "manageMcp" to setOf("list"),
+            "appControl" to setOf(
+                "list_settings", "get_setting", "get_session_reasoning",
+                "list_plugins", "list_providers", "search_plugins", "list_skills", "list_tools"
+            )
+        )
+
+        /** 永不记忆「始终允许」的程序：本身可写盘/联网/提权/杀进程，记前缀等于长期放行。 */
+        val NEVER_REMEMBER_PROGRAMS = setOf(
+            "sudo", "su", "doas", "curl", "wget", "nc", "ncat", "socat", "ssh", "scp", "rsync",
+            "chmod", "chown", "chgrp", "kill", "killall", "pkill", "dd", "shred", "truncate",
+            "mount", "umount", "iptables", "nft", "crontab", "systemctl", "service", "reboot",
+            "shutdown", "poweroff", "halt", "mkfs", "wipefs", "fdisk", "parted", "eval", "exec"
+        )
+
+        /** 子命令分发器中永不记忆的危险子命令（推送/发布/删除类）。 */
+        val NEVER_REMEMBER_SUBCOMMANDS = setOf(
+            "git push", "git clean", "git reset", "npm publish", "yarn publish", "pnpm publish",
+            "docker rm", "docker rmi", "docker prune", "kubectl delete", "kubectl apply",
+            "adb shell", "adb install", "adb uninstall", "gh release", "terraform apply",
+            "terraform destroy", "apt install", "apt remove", "apt purge", "brew install",
+            "brew uninstall", "pip install", "pip uninstall"
+        )
+
         /**
          * 合并后的子代理工具：只读与发消息操作（read/list/send）自动放行，无需弹窗；
          * 写操作（create/stop）走正常规则评估；del（删除子会话及全部消息）不可逆，
@@ -129,6 +159,14 @@ class ToolPermissionPolicyEngine @Inject constructor(
         /** 输出重定向直写块设备（`> /dev/sda`）；`/dev/null` 等安全设备不命中。 */
         val REDIRECT_TO_BLOCK_DEVICE =
             Regex(">>?\\s*['\"]?/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\\d|mmcblk\\d|block/)")
+
+        /** 管道把下载/解码内容直接喂给 shell 解释器执行。 */
+        val PIPE_TO_SHELL =
+            Regex("""\|\s*(?:sudo\s+)?(?:[^\s|]*/)?(?:sh|bash|zsh|dash|ash|python3?|perl|ruby|node)\b""")
+
+        /** 输出重定向直写系统配置目录或 SSH 授权键文件。 */
+        val REDIRECT_TO_SYSTEM_CONFIG =
+            Regex(""">>?\s*['"]?(?:/etc/|/usr/(?:bin|sbin|lib)/|~/\.ssh/authorized_keys|\$HOME/\.ssh/authorized_keys|/root/\.ssh/authorized_keys)""")
     }
 
     enum class Verdict { ALLOW, DENY, ASK }
@@ -161,14 +199,32 @@ class ToolPermissionPolicyEngine @Inject constructor(
         project: PermissionRulesRepository.ProjectContext?
     ): EvalResult {
         val capabilities = tool?.effectiveCapabilities(args).orEmpty()
+        val effective = loadRules(project)
+        // 权限文件损坏 fail-closed：DENY 规则可能已丢失，任何模式都不放行工具执行
+        // （模式切换等基础设施工具除外，否则用户会被锁在当前模式里无法自救）。
+        if (effective.loadFailed && toolName !in setOf("planMode", "goalStatus", "messageParent")) {
+            return EvalResult(
+                Verdict.DENY, emptyList(),
+                denyReason = appContext.getString(R.string.tool_permission_file_corrupt)
+            )
+        }
+        // 显式 DENY 规则在所有模式（含 AUTO）最先执行：AUTO 是免确认，不是无视用户禁令。
+        denyByRule(effective.rules, toolName, args)?.let { return it }
+
         if (mode == com.hulicode.feature.agent.domain.model.AgentMode.PLAN && isDangerousTool(toolName, args, capabilities)) {
             return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_plan_mode_denied))
         }
 
         if (mode == com.hulicode.feature.agent.domain.model.AgentMode.AUTO) {
+            // 凭据/配置/设备类工具的写操作在 AUTO 下仍逐次确认：这类调用是持久化提权
+            // （改代理/提供商端点、装插件、注入凭据、操控宿主），不随 AUTO 静默放行，
+            // 也不被「禁用安全拦截」取消。
+            if (isSensitiveWrite(toolName, args)) {
+                return autoHighRiskAsk(appContext.getString(R.string.tool_sensitive_tool_auto_reason, toolName))
+            }
             // AUTO 是最高权限：变量展开（${...}）、命令替换、子 shell、重定向、脚本注入类
             // 启发式拦截一律不做，全部放行；仅真正高危的破坏性操作弹一次确认（不硬拒绝）。
-            // 「禁用安全拦截」开启时连高危确认也取消。
+            // 「禁用安全拦截」开启时连高危确认也取消（DENY 规则与敏感工具确认除外，见上）。
             if (!toolSafetySettings.isSafetyInterceptionDisabled()) {
                 // 改授权文件等于自我授权，属高危：AUTO 下确认一次，非 AUTO 下仍硬拒绝（见下）。
                 protectedPermissionFileWrite(toolName, args)?.let { return autoHighRiskAsk(it) }
@@ -193,21 +249,13 @@ class ToolPermissionPolicyEngine @Inject constructor(
 
         if (toolName == TASK_TOOL) {
             val action = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase() ?: "create"
-            // 只读与发消息动作（read/list/send）：不放行 DENY 规则，其余直接自动放行（不弹窗）。
+            // 只读与发消息动作（read/list/send）：DENY 已在上方统一处理，其余直接放行。
             if (action in TASK_AUTO_ACTIONS) {
-                val rules = loadRules(project).filter { it.toolName == toolName }
-                if (rules.any { it.pattern == PermissionRule.WHOLE_TOOL && it.decision == PermissionDecision.DENY }) {
-                    return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_permission_rule_denied))
-                }
                 return EvalResult(Verdict.ALLOW, emptyList())
             }
             if (action == TASK_DELETE_ACTION) {
-                // 删除子会话及其全部消息不可逆：尊重显式 DENY，其余一律单次确认，不提供
-                // 「始终允许」——create/stop 落下的 ALWAYS 记忆不得连带放行删除。
-                val rules = loadRules(project).filter { it.toolName == toolName }
-                if (rules.any { it.pattern == PermissionRule.WHOLE_TOOL && it.decision == PermissionDecision.DENY }) {
-                    return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_permission_rule_denied))
-                }
+                // 删除子会话及其全部消息不可逆：一律单次确认，不提供「始终允许」——
+                // create/stop 落下的 ALWAYS 记忆不得连带放行删除。
                 return EvalResult(
                     Verdict.ASK,
                     rememberablePatterns = emptyList(),
@@ -217,10 +265,6 @@ class ToolPermissionPolicyEngine @Inject constructor(
         }
 
         if (toolName == PHONE_CONTROL_TOOL) {
-            val rules = loadRules(project).filter { it.toolName == toolName }
-            if (rules.any { it.pattern == PermissionRule.WHOLE_TOOL && it.decision == PermissionDecision.DENY }) {
-                return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_permission_rule_denied))
-            }
             return EvalResult(
                 Verdict.ASK,
                 rememberablePatterns = emptyList(),
@@ -228,22 +272,65 @@ class ToolPermissionPolicyEngine @Inject constructor(
             )
         }
 
-        val rules = loadRules(project).filter { it.toolName == toolName }
+        val rules = effective.rules.filter { it.toolName == toolName }
+        val untrusted = effective.untrustedProjectAllow.filter { it.toolName == toolName }
         return if (isShellTool(toolName, args)) {
             val forceAskReasonRes = when (toolName) {
                 SHIZUKU_TOOL -> R.string.tool_shizuku_confirmation_reason
                 ROOT_TOOL -> R.string.tool_root_confirmation_reason
                 else -> null
             }
-            evaluateShell(rules, args, forceAskReasonRes = forceAskReasonRes)
+            evaluateShell(rules, args, forceAskReasonRes = forceAskReasonRes, untrustedAllow = untrusted)
         } else {
-            evaluateGeneric(rules, capabilities)
+            evaluateGeneric(toolName, rules, capabilities, untrusted)
         }
     }
 
-    private suspend fun loadRules(project: PermissionRulesRepository.ProjectContext?): List<PermissionRule> =
-        if (project == null) rulesRepo.loadEffectiveForCurrentProject()
-        else rulesRepo.loadEffectiveForProject(project)
+    private suspend fun loadRules(
+        project: PermissionRulesRepository.ProjectContext?
+    ): PermissionRulesRepository.EffectiveRules =
+        if (project == null) rulesRepo.loadEffectiveRulesForCurrentProject()
+        else rulesRepo.loadEffectiveRulesForProject(project)
+
+    /** 敏感工具的写操作（只读 action 除外）；Shizuku/Root/PhoneControl 无只读形态。 */
+    private fun isSensitiveWrite(toolName: String, args: Map<String, JsonElement>): Boolean {
+        if (toolName !in SENSITIVE_TOOLS) return false
+        val readActions = SENSITIVE_READ_ACTIONS[toolName] ?: return true
+        val action = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+        return action !in readActions
+    }
+
+    /**
+     * 显式 DENY 规则判定（所有模式最先执行）：整工具 DENY 直接命中；
+     * shell 工具按段（含包装器/内层命令展开的深度段）匹配 DENY 前缀。
+     */
+    private fun denyByRule(
+        rules: List<PermissionRule>,
+        toolName: String,
+        args: Map<String, JsonElement>
+    ): EvalResult? {
+        val deny = rules.filter { it.toolName == toolName && it.decision == PermissionDecision.DENY }
+        if (deny.isEmpty()) return null
+        if (deny.any { it.pattern == PermissionRule.WHOLE_TOOL }) {
+            return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_permission_rule_denied))
+        }
+        if (!isShellTool(toolName, args)) return null
+        val command = ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content ?: return null
+        val analysis = ShellCommandParser.analyze(command)
+        val segments = analysis.segments + ShellCommandParser.expandDeepSegments(analysis.segments)
+        val hit = deny.firstOrNull { rule -> segments.any { ShellCommandParser.matches(rule.pattern, it) } }
+            ?: return null
+        val segment = segments.first { ShellCommandParser.matches(hit.pattern, it) }
+        return EvalResult(
+            Verdict.DENY,
+            emptyList(),
+            denyReason = appContext.getString(
+                R.string.tool_command_rule_denied_detail,
+                hit.toCompact(),
+                segment.joinToString(" ")
+            )
+        )
+    }
 
     private fun isDangerousTool(toolName: String, args: Map<String, JsonElement>, capabilities: Set<ToolCapability>): Boolean {
         val dangerousCapabilities = setOf(
@@ -308,6 +395,14 @@ class ToolPermissionPolicyEngine @Inject constructor(
         if (REDIRECT_TO_BLOCK_DEVICE.containsMatchIn(command)) {
             return appContext.getString(R.string.tool_reason_destructive_command, "> /dev/*")
         }
+        // 下载内容直接管道进 shell 执行（curl | sh、base64 -d | bash）：远程代码执行，确认一次。
+        if (PIPE_TO_SHELL.containsMatchIn(command)) {
+            return appContext.getString(R.string.tool_reason_destructive_command, "| sh")
+        }
+        // 重定向直写系统配置/SSH 授权键：持久化后门形态，确认一次。
+        if (REDIRECT_TO_SYSTEM_CONFIG.containsMatchIn(command)) {
+            return appContext.getString(R.string.tool_reason_destructive_command, "> /etc/*")
+        }
         for (seg in deepSegments) {
             val program = seg.firstOrNull()?.substringAfterLast('/') ?: continue
             val args = seg.drop(1)
@@ -320,6 +415,18 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 // dd/shred/truncate 写普通文件是正常开发操作，仅目标为块设备才确认。
                 program in setOf("dd", "shred", "truncate") &&
                     args.any { BLOCK_DEVICE.containsMatchIn(it.substringAfter('=')) } -> program
+                // 递归改权限/属主作用于根/系统/家目录：可把整个系统改成全员可写。
+                program in setOf("chmod", "chown", "chgrp") &&
+                    args.any { it == "-R" || it == "--recursive" || (it.startsWith("-") && it.contains('R')) } &&
+                    args.any { catastrophicReasonFor(it) != null || it == "/" || it == "~" } -> "$program -R"
+                // kill -1 / killall 全部进程。
+                program == "kill" && args.any { it == "-1" } -> "kill -1"
+                program in setOf("killall", "pkill") && args.isEmpty() -> program
+                // git clean 强制删未跟踪文件（含忽略文件）不可恢复。
+                program == "git" && args.firstOrNull() == "clean" &&
+                    args.any { it.startsWith("-") && it.contains('f') && it.contains('x') } -> "git clean -fx"
+                program == "docker" && args.take(2) == listOf("system", "prune") -> "docker system prune"
+                program == "crontab" && args.any { it == "-r" } -> "crontab -r"
                 else -> null
             }
             if (hit != null) {
@@ -399,15 +506,33 @@ class ToolPermissionPolicyEngine @Inject constructor(
         }
     }
 
-    private fun evaluateGeneric(rules: List<PermissionRule>, capabilities: Set<ToolCapability>): EvalResult {
+    private fun evaluateGeneric(
+        toolName: String,
+        rules: List<PermissionRule>,
+        capabilities: Set<ToolCapability>,
+        untrustedAllow: List<PermissionRule> = emptyList()
+    ): EvalResult {
         val whole = rules.filter { it.pattern == PermissionRule.WHOLE_TOOL }
         if (whole.any { it.decision == PermissionDecision.DENY }) return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_permission_rule_denied))
-        if (whole.any { it.decision == PermissionDecision.ALLOW }) return EvalResult(Verdict.ALLOW, emptyList())
-        if (capabilities.any { it in NON_REMEMBERABLE_CAPABILITIES }) {
+        val nonRememberable = toolName in SENSITIVE_TOOLS ||
+            capabilities.any { it in NON_REMEMBERABLE_CAPABILITIES }
+        // 敏感/配置类工具的存量整工具 ALLOW 不再生效：一次「始终允许」不得长期放行持久化提权。
+        if (!nonRememberable && whole.any { it.decision == PermissionDecision.ALLOW }) {
+            return EvalResult(Verdict.ALLOW, emptyList())
+        }
+        if (nonRememberable) {
             return EvalResult(
                 Verdict.ASK,
                 rememberablePatterns = emptyList(),
                 rememberDisabledReason = appContext.getString(R.string.tool_config_mutation_remember_disabled_reason)
+            )
+        }
+        if (untrustedAllow.any { it.pattern == PermissionRule.WHOLE_TOOL }) {
+            // 项目规则未获信任：弹窗确认，选「始终允许」即信任该项目规则集（见仓库层）。
+            return EvalResult(
+                Verdict.ASK,
+                rememberablePatterns = listOf(PermissionRule.WHOLE_TOOL),
+                askTitle = appContext.getString(R.string.tool_project_rules_untrusted)
             )
         }
         return EvalResult(Verdict.ASK, listOf(PermissionRule.WHOLE_TOOL))
@@ -429,19 +554,24 @@ class ToolPermissionPolicyEngine @Inject constructor(
 
     /** 工具参数或 shell 命令是否在改工作区项目授权文件（`.hulicode/permissions.json`）。 */
     private fun protectedPermissionFileWrite(toolName: String, args: Map<String, JsonElement>): String? {
-        val raw = when {
-            toolName == "writeFile" || toolName == "editFile" -> (args["path"] as? JsonPrimitive)?.content
-            toolName == "generateImage" -> (args["output_path"] as? JsonPrimitive)?.content
-            isShellTool(toolName, args) -> ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content
+        if (isShellTool(toolName, args)) {
+            val command = ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content ?: return null
+            return if (PermissionFileGuard.commandTouchesPermissionFile(command)) {
+                appContext.getString(R.string.tool_permission_file_protected)
+            } else {
+                null
+            }
+        }
+        val raw = when (toolName) {
+            "writeFile", "editFile" -> (args["path"] as? JsonPrimitive)?.content
+            "generateImage" -> (args["output_path"] as? JsonPrimitive)?.content
             else -> null
         } ?: return null
-        val normalized = raw.replace('\\', '/').lowercase()
-        val hit = if (isShellTool(toolName, args)) {
-            normalized.contains(".hulicode/permissions.json")
+        return if (PermissionFileGuard.isPermissionFilePath(raw)) {
+            appContext.getString(R.string.tool_permission_file_protected)
         } else {
-            normalized.trimEnd('/').endsWith(".hulicode/permissions.json")
+            null
         }
-        return if (hit) appContext.getString(R.string.tool_permission_file_protected) else null
     }
 
     private fun checkCatastrophicRm(segments: List<List<String>>): String? {
@@ -542,7 +672,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
     private fun evaluateShell(
         rules: List<PermissionRule>,
         args: Map<String, JsonElement>,
-        forceAskReasonRes: Int? = null
+        forceAskReasonRes: Int? = null,
+        untrustedAllow: List<PermissionRule> = emptyList()
     ): EvalResult {
         val command = ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content
             ?: return EvalResult(Verdict.ASK, emptyList())
@@ -612,6 +743,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val allAllowed = analysis.segments.isNotEmpty() &&
             analysis.segments.all { seg ->
                 if (ShellCommandParser.hasLeadingEnvAssignment(seg)) return@all false
+                // 危险程序/子命令的存量记忆规则不再放行（与下方不可记忆清单一致）。
+                if (isNeverRememberSegment(seg)) return@all false
                 val rmInfo = ShellCommandParser.parseRmInfo(seg)
                 allow.any { rule ->
                     if (!ShellCommandParser.matches(rule.pattern, seg)) {
@@ -640,7 +773,37 @@ class ToolPermissionPolicyEngine @Inject constructor(
             )
         }
 
+        // 危险程序/子命令、段首环境赋值：只能单次放行，不落「始终允许」记忆。
+        if (analysis.segments.any { isNeverRememberSegment(it) || ShellCommandParser.hasLeadingEnvAssignment(it) }) {
+            return EvalResult(
+                verdict = Verdict.ASK,
+                rememberablePatterns = emptyList(),
+                rememberDisabledReason = appContext.getString(R.string.tool_dangerous_command_remember_disabled_reason)
+            )
+        }
+
         val rememberable = analysis.segments.mapNotNull { ShellCommandParser.rememberablePrefix(it) }.distinct()
-        return EvalResult(Verdict.ASK, rememberable)
+        // 本应被项目规则放行、但项目未获信任：标题明示，选「始终允许」即信任该项目规则集。
+        val untrustedHit = untrustedAllow.isNotEmpty() && analysis.segments.isNotEmpty() &&
+            analysis.segments.all { seg ->
+                untrustedAllow.any { ShellCommandParser.matches(it.pattern, seg) }
+            }
+        return if (untrustedHit) {
+            EvalResult(
+                Verdict.ASK,
+                rememberable,
+                askTitle = appContext.getString(R.string.tool_project_rules_untrusted)
+            )
+        } else {
+            EvalResult(Verdict.ASK, rememberable)
+        }
+    }
+
+    /** 段首程序或「程序 子命令」是否在永不记忆清单内。 */
+    private fun isNeverRememberSegment(segment: List<String>): Boolean {
+        val program = segment.firstOrNull()?.substringAfterLast('/') ?: return false
+        if (program in NEVER_REMEMBER_PROGRAMS || program.startsWith("mkfs")) return true
+        val sub = segment.getOrNull(1)?.takeIf { !it.startsWith("-") } ?: return false
+        return "$program $sub" in NEVER_REMEMBER_SUBCOMMANDS
     }
 }

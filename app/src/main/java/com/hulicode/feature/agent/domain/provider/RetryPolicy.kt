@@ -60,6 +60,24 @@ private const val NETWORK_WAIT_TIMEOUT_MS = 30_000L
  */
 const val FIRST_BYTE_TIMEOUT_MS = 300_000L
 
+/** keepalive 最多顺延首内容截止的次数：总等待不超过 (1 + 本值) × 首字节超时。 */
+internal const val MAX_KEEPALIVE_EXTENSIONS = 3
+
+/**
+ * 非流式请求单次尝试的超时兜底。全局 OkHttp readTimeout 为 0（流式需要），
+ * 非流式 complete 若不另设上限，服务端挂死会让调用方永久等待。
+ * [timeoutMs] <= 0 表示用户明确不限制，原样执行。
+ */
+/** 非流式超时取首字节设置与默认值的较大者；用户设 0（不限制）时保持不限制。 */
+fun nonStreamTimeoutMs(firstByteTimeoutMs: Long): Long =
+    if (firstByteTimeoutMs <= 0) 0 else max(firstByteTimeoutMs, FIRST_BYTE_TIMEOUT_MS)
+
+suspend fun <T> withRequestTimeout(timeoutMs: Long, block: suspend () -> T): T {
+    if (timeoutMs <= 0) return block()
+    return withTimeoutOrNull(timeoutMs) { block() }
+        ?: throw SocketTimeoutException("Request timeout after ${timeoutMs}ms")
+}
+
 class FirstContentGuard {
     @Volatile private var close: (() -> Unit)? = null
     @Volatile private var cancelCall: (() -> Unit)? = null
@@ -67,6 +85,43 @@ class FirstContentGuard {
     private var expired = false
     @Volatile private var closed = false
     internal var timer: Job? = null
+
+    // keepalive 续期：服务端在长思考期间发的 ping/注释行证明连接活着，
+    // 应顺延首内容截止而不是被首字节超时误杀；但续期总量封顶（见 MAX_KEEPALIVE_EXTENSIONS），
+    // 只发 ping 永不吐字的上游仍会在有限时间内被判超时。
+    private var keepaliveScope: CoroutineScope? = null
+    private var keepaliveTimeoutMs = 0L
+    private var keepaliveExtensions = 0
+    private var onKeepaliveExpire: (() -> Unit)? = null
+
+    internal fun attachTimer(
+        scope: CoroutineScope,
+        timeoutMs: Long,
+        onExpire: () -> Unit
+    ) {
+        synchronized(this) {
+            keepaliveScope = scope
+            keepaliveTimeoutMs = timeoutMs
+            onKeepaliveExpire = onExpire
+        }
+    }
+
+    /** 收到服务端 keepalive（SSE 注释行 / ping 事件 / 空 data）时顺延首内容截止。 */
+    fun keepalive() {
+        synchronized(this) {
+            if (received || expired || closed) return
+            val scope = keepaliveScope ?: return
+            if (keepaliveTimeoutMs <= 0) return
+            if (keepaliveExtensions >= MAX_KEEPALIVE_EXTENSIONS) return
+            keepaliveExtensions++
+            timer?.cancel()
+            val onExpire = onKeepaliveExpire ?: return
+            timer = scope.launch {
+                delay(keepaliveTimeoutMs)
+                if (expire()) onExpire()
+            }
+        }
+    }
 
     fun attach(close: () -> Unit) {
         this.close = close
@@ -123,6 +178,10 @@ suspend fun withFirstContentTimeout(
                 }
             }
             guard.timer = timer
+            guard.attachTimer(CoroutineScope(coroutineContext[Job]!!), timeoutMs) {
+                timedOut.set(true)
+                attemptJob.cancel(CancellationException("First content timeout"))
+            }
             timer.start()
             try {
                 block(guard)
@@ -673,6 +732,9 @@ suspend fun streamWithStaircaseRetry(
                     continue
                 }
             }
+            // 已吐字后绝不重发：重发会让用户看到重复正文/思考、重复计费，
+            // 且工具调用片段可能已展示。断流以错误收尾，交用户决定是否重发整轮。
+            if (receivedContent) throw e
             if (attempt >= maxRetries) throw e
             val wait = retryDelayMillis(attempt, e, backoff, jitterRandom)
             FileLogger.w(TAG, "流式请求失败，第 ${attempt + 1}/$maxRetries 次重试（等待 ${wait}ms）: ${e.describeForRetryLog()}")

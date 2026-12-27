@@ -35,7 +35,12 @@ data class GitCredential(
     /** OAuth access token 过期时刻（毫秒）；null 表示不过期/未知。 */
     val oauthExpiresAt: Long? = null,
     /** 授权所用 OAuth 应用的 client_id（刷新时需要；不是密钥）。 */
-    val oauthClientId: String = ""
+    val oauthClientId: String = "",
+    /**
+     * 落盘密文与当前 Keystore 密钥不匹配、密钥字段解不出来（换机/密钥丢失）。
+     * 界面据此提示并允许清除该条凭据，而不是静默显示为空令牌。
+     */
+    val secretUnreadable: Boolean = false
 ) {
     val platform: GitPlatform get() = GitPlatform.fromId(platformId)
 

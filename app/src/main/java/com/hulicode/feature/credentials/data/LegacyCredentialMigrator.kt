@@ -59,7 +59,11 @@ class LegacyCredentialMigrator @Inject constructor(
                 rowsCursor.close()
             }
             if (rows.isNotEmpty()) {
-                rows.forEach { fileCredentialRepository.save(it) }
+                // 逐行容错：单行 host 非法等不挡其余行迁移。
+                rows.forEach { row ->
+                    runCatching { fileCredentialRepository.save(row) }
+                        .onFailure { FileLogger.w(TAG, "迁移单条旧凭据失败 host=${row.host}: ${it.message}") }
+                }
                 FileLogger.i(TAG, "已从旧表迁移 ${rows.size} 条 git 凭据到文件")
             }
             db.execSQL("DROP TABLE IF EXISTS $TABLE")

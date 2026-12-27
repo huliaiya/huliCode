@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -905,6 +906,37 @@ class AgentRunManager @Inject constructor(
         _runningCommandSessions.value = emptySet()
         stream.resetAll()
         runKeepalive.release()
+    }
+
+    /**
+     * 删除会话前停止其全部运行并等待退出（审查 P0-10「删运行中复活」）：
+     * 只 cancel 不 join 时，运行协程随后落盘会把已删会话/消息重新写回。
+     * 先清队列与通知防新轮次被拉起，再取消会话/命令/本地结算 job 并有界等待；
+     * 超时仍未退出也返回（调用方照常删库，残留落盘由消息仓储的会话存在性兜底）。
+     */
+    suspend fun cancelSessionAndJoin(sessionId: String, timeoutMs: Long = 10_000L) {
+        requestQueue.clear(sessionId)
+        agentNotificationCenter.clear(sessionId)
+        val jobs = synchronized(sessionJobs) {
+            listOfNotNull(sessionJobs[sessionId], commandJobs[sessionId]) +
+                localJobs[sessionId].orEmpty().toList()
+        }.distinct()
+        if (jobs.isEmpty()) {
+            clearSessionRuntimeState(sessionId)
+            return
+        }
+        jobs.forEach { it.cancel() }
+        withTimeoutOrNull(timeoutMs) { jobs.forEach { it.join() } }
+        // 结算 job 可能在 join 期间新登记（stop 路径），再扫一轮。
+        val late = synchronized(sessionJobs) {
+            listOfNotNull(sessionJobs[sessionId], commandJobs[sessionId]) +
+                localJobs[sessionId].orEmpty().toList()
+        }.distinct().filter { it.isActive }
+        if (late.isNotEmpty()) {
+            late.forEach { it.cancel() }
+            withTimeoutOrNull(timeoutMs) { late.forEach { it.join() } }
+        }
+        clearSessionRuntimeState(sessionId)
     }
 
     fun clearSessionRuntimeState(sessionId: String) {

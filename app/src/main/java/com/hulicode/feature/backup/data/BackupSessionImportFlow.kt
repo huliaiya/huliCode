@@ -10,7 +10,9 @@ import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_SESSION
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_TODOS
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.TAG
 import com.hulicode.feature.backup.domain.AgentMessageDto
+import com.hulicode.feature.backup.domain.BackupCorruptedException
 import com.hulicode.feature.backup.domain.BackupMetadata
+import com.hulicode.feature.backup.domain.BackupSecurity
 import com.hulicode.feature.backup.domain.ChatSessionDto
 import com.hulicode.feature.backup.domain.SessionImportPreview
 import com.hulicode.feature.backup.domain.SessionImportResult
@@ -163,10 +165,16 @@ internal suspend fun BackupManagerImpl.readSessionPackage(
     val messageIdMap = HashMap<String, String>()
     var messageCount = 0
     var todoCount = 0
+    var entryCount = 0
+    var totalBytes = 0L
     var entry = tar.nextEntry
     while (entry != null) {
+        entryCount++
+        totalBytes += entry.size.coerceAtLeast(0)
+        BackupSecurity.checkTarBudget(entryCount, totalBytes)
         when (entry.name) {
             FILE_METADATA -> {
+                if (entry.size > BackupSecurity.MAX_METADATA_BYTES) throw BackupCorruptedException()
                 val plain = tar.readBytes()
                 val metadata = json.decodeFromString(BackupMetadata.serializer(), String(plain, Charsets.UTF_8))
                 checkVersion(metadata.schemaVersion)
@@ -255,8 +263,13 @@ internal suspend fun BackupManagerImpl.writeSessionPackage(
         openTar(fileInput, null).use { source ->
             val tar = source.tar
             agentDatabase.withTransaction {
+                var entryCount = 0
+                var totalBytes = 0L
                 var entry = tar.nextEntry
                 while (entry != null) {
+                    entryCount++
+                    totalBytes += entry.size.coerceAtLeast(0)
+                    BackupSecurity.checkTarBudget(entryCount, totalBytes)
                     when (entry.name) {
                         FILE_SESSIONS -> {
                             restoreJsonl(tar, ChatSessionDto.serializer()) { batch ->

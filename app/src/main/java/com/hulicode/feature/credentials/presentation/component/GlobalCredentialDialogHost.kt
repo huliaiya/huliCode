@@ -48,15 +48,15 @@ fun GlobalCredentialDialogHost(
                 type = req.type
             ),
             requestReason = req.reason,
-            onConfirm = { credential -> manager.resolveAdd(credential) },
-            onDismiss = { manager.resolveAdd(null) }
+            onConfirm = { credential -> manager.resolveAdd(req.requestId, credential) },
+            onDismiss = { manager.resolveAdd(req.requestId, null) }
         )
     }
 
     val useRequest by manager.useRequest.collectAsStateWithLifecycle()
     useRequest?.let { req ->
         AlertDialog(
-            onDismissRequest = { manager.resolveUse(false) },
+            onDismissRequest = { manager.resolveUse(req.requestId, false) },
             title = { Text(stringResource(R.string.generic_credential_use_title)) },
             text = {
                 Text(
@@ -71,12 +71,12 @@ fun GlobalCredentialDialogHost(
                 )
             },
             confirmButton = {
-                TextButton(onClick = { manager.resolveUse(true) }) {
+                TextButton(onClick = { manager.resolveUse(req.requestId, true) }) {
                     Text(stringResource(R.string.generic_credential_approve))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { manager.resolveUse(false) }) {
+                TextButton(onClick = { manager.resolveUse(req.requestId, false) }) {
                     Text(stringResource(R.string.generic_credential_reject))
                 }
             }

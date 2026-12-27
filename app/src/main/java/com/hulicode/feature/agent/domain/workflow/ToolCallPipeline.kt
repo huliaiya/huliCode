@@ -132,7 +132,7 @@ class ToolCallPipeline @Inject constructor(
                 arguments = hookDecision.arguments ?: JsonObject(finalCall.arguments)
             )
         }
-        val argsPreview = boundedArgsPreview(finalCall.arguments)
+        val argsPreview = boundedArgsPreview(finalCall.name, finalCall.arguments)
         // 参数可能已被插件改写：必须按最终参数重新走完整权限判断，原批准不沿用。
         val checkResult = when {
             unavailable -> PermissionCheckResult(
@@ -501,17 +501,13 @@ class ToolCallPipeline @Inject constructor(
     }
 
     /** 构造有界参数预览，避免大文件内容等巨型参数整段序列化造成额外内存/CPU 开销。 */
-    private fun boundedArgsPreview(arguments: Map<String, JsonElement>): String {
-        val preview = JsonObject(arguments.mapValues { (key, value) ->
-            // 敏感参数（密码/密钥/令牌）只显示掩码，避免进 UI 记录与日志。
-            if (isSensitiveArgKey(key)) JsonPrimitive("••••") else truncatePreviewValue(value)
-        })
+    private fun boundedArgsPreview(toolName: String, arguments: Map<String, JsonElement>): String {
+        // 敏感参数递归脱敏（含 config 字符串里的 apiKey、appControl 的密码类 value），
+        // 避免明文进 UI 记录与日志。
+        val redacted = com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+            .redact(toolName, JsonObject(arguments))
+        val preview = JsonObject(redacted.mapValues { (_, value) -> truncatePreviewValue(value) })
         return preview.toString().take(500)
-    }
-
-    private fun isSensitiveArgKey(key: String): Boolean {
-        val k = key.lowercase()
-        return k in setOf("secret", "password", "passwd", "token", "api_key", "apikey", "private_key", "credential")
     }
 
     private fun truncatePreviewValue(value: JsonElement): JsonElement {
@@ -584,7 +580,7 @@ class ToolCallPipeline @Inject constructor(
                         PermissionReviewDecision.PASS -> Unit
                     }
                 }
-                val base = tool.buildPermissionRequest(callId, arguments, argsPreview)
+                val base = tool.buildPermissionRequestAsync(callId, arguments, argsPreview)
                 val request = base.copy(
                     title = eval.askTitle ?: base.title,
                     rememberablePatterns = eval.rememberablePatterns,

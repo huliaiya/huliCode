@@ -57,6 +57,24 @@ internal fun floatingWindowDockedX(
     return if (dockRight) maxX - inset else inset
 }
 
+/**
+ * 贴边后展开态的 x：与屏幕边缘齐平（不留 12dp 内边距），
+ * 否则松手/点击展开时会从真贴边位置跳回内侧。
+ */
+internal fun floatingWindowDockedExpandedX(
+    dockRight: Boolean,
+    expandedWidthPx: Int,
+    screenWidth: Int
+): Int = if (dockRight) (screenWidth - expandedWidthPx).coerceAtLeast(0) else 0
+
+/** addView 失败后的重试退避（毫秒）；超过上限放弃，等下一次状态变化再试。 */
+internal fun floatingWindowRetryDelayMs(attempt: Int): Long? = when (attempt) {
+    0 -> 500L
+    1 -> 1_500L
+    2 -> 4_000L
+    else -> null
+}
+
 /** 拖动结束位置是否贴近或越过左右边缘；返回 true 表示贴右边缘，false 贴左，null 不贴边。 */
 internal fun floatingWindowDockSide(
     x: Int,

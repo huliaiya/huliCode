@@ -42,6 +42,7 @@ class PermissionRulesRepositoryTest {
     fun setUp() {
         mockkObject(FileLogger)
         every { FileLogger.i(any(), any()) } returns Unit
+        every { FileLogger.w(any(), any()) } returns Unit
         val context: Context = mockk()
         workspace = mockk()
         val installer: ContainerInstaller = mockk()
@@ -123,6 +124,33 @@ class PermissionRulesRepositoryTest {
         assertEquals(listOf(otherRule), repository.loadEffectiveForCurrentProject())
         every { projectRoot.forPath(workspaceDir.absolutePath) } returns link
         assertEquals(listOf(originalRule), repository.loadEffectiveForCurrentProject())
+    }
+
+    @Test
+    fun untrustedProjectAllow_filteredButDenyKept_untilTrusted() = runBlocking {
+        File(target, "permissions.json").writeText(
+            """{"permissions":{"allow":["Bash(git push)"],"deny":["writeFile"]}}"""
+        )
+        val before = repository.loadEffectiveRulesForCurrentProject()
+        assertEquals(
+            listOf(PermissionRule("writeFile", "*", PermissionDecision.DENY)),
+            before.rules
+        )
+        assertEquals(listOf(PermissionRule("Bash", "git push")), before.untrustedProjectAllow)
+        assertTrue(!repository.isCurrentProjectTrusted())
+
+        repository.trustCurrentProject()
+        val after = repository.loadEffectiveRulesForCurrentProject()
+        assertTrue(after.rules.contains(PermissionRule("Bash", "git push")))
+        assertTrue(after.untrustedProjectAllow.isEmpty())
+        assertTrue(repository.isCurrentProjectTrusted())
+    }
+
+    @Test
+    fun corruptProjectFile_reportsLoadFailed() = runBlocking {
+        File(target, "permissions.json").writeText("{not json")
+        val effective = repository.loadEffectiveRulesForCurrentProject()
+        assertTrue(effective.loadFailed)
     }
 
     @Test

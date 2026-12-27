@@ -26,9 +26,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.security.MessageDigest
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -52,7 +54,9 @@ import javax.inject.Singleton
  * ```
  *
  * 安全要点：全局规则存在 app 私有目录，AI 无法篡改；项目级规则存在工作区内，
- * 可被 AI 修改，但作为项目级声明式配置这是有意为之（可 git 追踪/回滚）。
+ * 随仓库分发即不可信——项目 ALLOW 规则只有在用户于 App 内确认信任（信任记录存
+ * app 私有目录，按授权文件规范路径 + ALLOW 集合哈希绑定，文件被改即失效）后才生效，
+ * 项目 DENY 规则始终生效。任一权限文件损坏时评估 fail-closed（见 [EffectiveRules.loadFailed]）。
  *
  * 并发模式参考 [McpConfigRepository]：Mutex 保护文件 IO + MutableStateFlow 缓存。
  */
@@ -87,6 +91,30 @@ class PermissionRulesRepository @Inject constructor(
     private val projectStates = ConcurrentHashMap<String, MutableStateFlow<List<PermissionRule>?>>()
     private val mutex = Mutex()
 
+    /** 权限文件存在但解析失败（损坏）：评估必须 fail-closed，不能把 DENY 规则当不存在。 */
+    @Volatile
+    private var globalLoadFailed = false
+    private val projectLoadFailed = ConcurrentHashMap<String, Boolean>()
+
+    /** 项目规则信任记录：app 私有目录，仓库内容无法伪造。 */
+    private val trustFile: File
+        get() = File(File(context.filesDir, "hulicode"), "permission-trust.json")
+
+    @Serializable
+    private data class TrustFile(val trusted: Map<String, String> = emptyMap())
+
+    /**
+     * 评估用有效规则集。
+     * @param rules 已生效规则（未信任的项目 ALLOW 已剔除，DENY 全部保留）。
+     * @param untrustedProjectAllow 因未信任被剔除的项目 ALLOW 规则（供弹窗说明与信任确认）。
+     * @param loadFailed 任一权限文件损坏；为 true 时调用方必须拒绝执行（fail-closed）。
+     */
+    data class EffectiveRules(
+        val rules: List<PermissionRule>,
+        val untrustedProjectAllow: List<PermissionRule> = emptyList(),
+        val loadFailed: Boolean = false
+    )
+
     // ── 外部修改监听：容器内/手工直接编辑 permissions.json 后刷新缓存，UI 与评估即时生效 ──
 
     private val watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -111,9 +139,11 @@ class PermissionRulesRepository @Inject constructor(
     private suspend fun refreshFromDisk(batch: FileChangeBatch) {
         val globalPath = globalFile.absolutePath
         if (batch.changes.any { it.hostPath == globalPath }) {
-            // 只读刷新：解析失败按空列表展示，不写回文件；写路径自行从磁盘重读并在失败时中止。
-            val rules = loadFromFile(globalFile) ?: emptyList()
-            if (rules != (globalState.value ?: emptyList<PermissionRule>())) {
+            // 只读刷新：解析失败按空列表展示并标记损坏（评估 fail-closed），不写回文件。
+            val loaded = loadFromFile(globalFile)
+            globalLoadFailed = loaded == null
+            val rules = loaded ?: emptyList()
+            if (rules != (globalState.value ?: emptyList<PermissionRule>()) || loaded == null) {
                 globalState.value = rules
                 FileLogger.i(TAG, "检测到全局权限配置变化，已刷新")
             }
@@ -123,8 +153,10 @@ class PermissionRulesRepository @Inject constructor(
             val state = getProjectState(path)
             // 缓存尚未加载时不处理：首次加载由 [ensureProjectLoaded] 完成，工作区切换不算外部变更。
             if (state.value != null) {
-                val rules = loadFromFile(projectFileForPath(path)) ?: emptyList()
-                if (rules != state.value) {
+                val loaded = loadFromFile(projectFileForPath(path))
+                projectLoadFailed[captureProject(path).file.absolutePath] = loaded == null
+                val rules = loaded ?: emptyList()
+                if (rules != state.value || loaded == null) {
                     state.value = rules
                     FileLogger.i(TAG, "检测到项目权限配置变化，已刷新")
                 }
@@ -140,13 +172,14 @@ class PermissionRulesRepository @Inject constructor(
 
     // ── 懒加载 ──────────────────────────────────────────────────
 
-    /** 解析失败时缓存保持 null（下次调用重试），不把失败当成空列表缓存。 */
+    /** 解析失败时缓存保持 null（下次调用重试）并标记损坏，评估据此 fail-closed。 */
     private suspend fun ensureGlobalLoaded() {
-        if (globalState.value != null) return
+        if (globalState.value != null && !globalLoadFailed) return
         mutex.withLock {
-            if (globalState.value != null) return@withLock
-            val rules = loadFromFile(globalFile) ?: return@withLock
-            globalState.value = rules
+            if (globalState.value != null && !globalLoadFailed) return@withLock
+            val rules = loadFromFile(globalFile)
+            globalLoadFailed = rules == null
+            if (rules != null) globalState.value = rules
         }
     }
 
@@ -155,11 +188,13 @@ class PermissionRulesRepository @Inject constructor(
 
     private suspend fun ensureProjectLoaded(project: ProjectContext) {
         val state = getProjectState(project)
-        if (state.value != null) return
+        val key = project.file.absolutePath
+        if (state.value != null && projectLoadFailed[key] != true) return
         mutex.withLock {
-            if (state.value != null) return@withLock
-            val rules = loadFromResolvedFile(project.file) ?: return@withLock
-            state.value = rules
+            if (state.value != null && projectLoadFailed[key] != true) return@withLock
+            val rules = loadFromResolvedFile(project.file)
+            projectLoadFailed[key] = rules == null
+            if (rules != null) state.value = rules
         }
     }
 
@@ -218,6 +253,86 @@ class PermissionRulesRepository @Inject constructor(
         return rules + global
     }
 
+    /** 评估用：剔除未信任的项目 ALLOW，并报告权限文件损坏（fail-closed）。 */
+    suspend fun loadEffectiveRulesForProject(project: ProjectContext): EffectiveRules {
+        ensureGlobalLoaded()
+        val global = globalState.value ?: emptyList()
+        ensureProjectLoaded(project)
+        val projectRules = getProjectState(project).value ?: emptyList()
+        val failed = globalLoadFailed || projectLoadFailed[project.file.absolutePath] == true
+        val allow = projectRules.filter { it.decision == PermissionDecision.ALLOW }
+        if (allow.isEmpty() || isProjectTrusted(project.file, projectRules)) {
+            return EffectiveRules(projectRules + global, loadFailed = failed)
+        }
+        return EffectiveRules(
+            rules = projectRules.filter { it.decision == PermissionDecision.DENY } + global,
+            untrustedProjectAllow = allow,
+            loadFailed = failed
+        )
+    }
+
+    suspend fun loadEffectiveRulesForCurrentProject(): EffectiveRules =
+        loadEffectiveRulesForProject(captureProject(workspaceRepository.currentPath()))
+
+    /** 当前项目 ALLOW 规则是否已获用户信任（无 ALLOW 规则视为可信）。 */
+    suspend fun isCurrentProjectTrusted(): Boolean {
+        val project = captureProject(workspaceRepository.currentPath())
+        ensureProjectLoaded(project)
+        val rules = getProjectState(project).value ?: return projectLoadFailed[project.file.absolutePath] != true
+        if (rules.none { it.decision == PermissionDecision.ALLOW }) return true
+        return isProjectTrusted(project.file, rules)
+    }
+
+    /** 用户在设置中确认信任当前项目的 ALLOW 规则（绑定当前文件内容哈希）。 */
+    suspend fun trustCurrentProject() {
+        val project = captureProject(workspaceRepository.currentPath())
+        mutex.withLock {
+            val rules = loadFromResolvedFile(project.file) ?: return@withLock
+            getProjectState(project).value = rules
+            projectLoadFailed[project.file.absolutePath] = false
+            markProjectTrusted(project.file, rules)
+        }
+        FileLogger.i(TAG, "用户已确认信任当前项目授权规则")
+    }
+
+    private fun allowHash(rules: List<PermissionRule>): String {
+        val canonical = rules.filter { it.decision == PermissionDecision.ALLOW }
+            .map { it.toCompact() }.sorted().joinToString("\n")
+        return MessageDigest.getInstance("SHA-256")
+            .digest(canonical.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    private fun trustKey(file: File): String =
+        runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+
+    private suspend fun readTrustFile(): Map<String, String> = withContext(Dispatchers.IO) {
+        val file = trustFile
+        if (!file.isFile) return@withContext emptyMap()
+        // 信任记录损坏按未信任处理（fail-closed），不猜测。
+        runCatching { JSON.decodeFromString<TrustFile>(file.readText()).trusted }
+            .getOrDefault(emptyMap())
+    }
+
+    private suspend fun isProjectTrusted(file: File, rules: List<PermissionRule>): Boolean =
+        readTrustFile()[trustKey(file)] == allowHash(rules)
+
+    /** 调用方须持有 [mutex]。 */
+    private suspend fun markProjectTrusted(file: File, rules: List<PermissionRule>) {
+        val updated = readTrustFile() + (trustKey(file) to allowHash(rules))
+        withContext(Dispatchers.IO) {
+            val parent = trustFile.parentFile
+            if (parent != null && !parent.isDirectory) parent.mkdirs()
+            val tmp = File(parent, "${trustFile.name}.tmp")
+            tmp.writeText(JSON.encodeToString(TrustFile.serializer(), TrustFile(updated)))
+            try {
+                Files.move(tmp.toPath(), trustFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (e: Exception) {
+                Files.move(tmp.toPath(), trustFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+    }
+
     suspend fun addToProject(project: ProjectContext, rule: PermissionRule) {
         mutex.withLock {
             val state = getProjectState(project)
@@ -231,6 +346,9 @@ class PermissionRulesRepository @Inject constructor(
             if (rule !in rules) rules.add(rule)
             withContext(Dispatchers.IO) { writeToResolvedFile(project.file, rules) }
             state.value = rules
+            projectLoadFailed[project.file.absolutePath] = false
+            // App 内「始终允许」即用户对当前项目规则集的确认，同步更新信任哈希。
+            markProjectTrusted(project.file, rules)
         }
         FileLogger.i(TAG, "记忆授权规则[PROJECT]: ${rule.toolName} ${rule.pattern}")
     }
@@ -253,7 +371,8 @@ class PermissionRulesRepository @Inject constructor(
     /** 全局规则流，供管理界面观察。 */
     val globalRulesFlow: Flow<List<PermissionRule>> = flow {
         ensureGlobalLoaded()
-        emitAll(globalState.filterNotNull())
+        if (globalLoadFailed && globalState.value == null) emitAll(flowOf(emptyList()))
+        else emitAll(globalState.filterNotNull())
     }
 
     /** 一次性读取全部全局规则（备份用）。 */
@@ -276,7 +395,8 @@ class PermissionRulesRepository @Inject constructor(
         val state = getProjectState(workspacePath)
         return flow {
             ensureProjectLoaded(workspacePath)
-            emitAll(state.filterNotNull())
+            if (state.value == null) emitAll(flowOf(emptyList()))
+            else emitAll(state.filterNotNull())
         }
     }
 
@@ -338,6 +458,7 @@ class PermissionRulesRepository @Inject constructor(
             mutate(list)
             withContext(Dispatchers.IO) { writeToFile(globalFile, list) }
             globalState.value = list
+            globalLoadFailed = false
         }
     }
 
@@ -354,6 +475,10 @@ class PermissionRulesRepository @Inject constructor(
             mutate(list)
             withContext(Dispatchers.IO) { writeToFile(file, list) }
             state.value = list
+            val resolved = pathMapper.resolveHostFile(file)
+            projectLoadFailed[resolved.absolutePath] = false
+            // 设置页增删/提升项目规则即用户已审阅该规则集，同步信任哈希。
+            markProjectTrusted(resolved, list)
         }
     }
 }

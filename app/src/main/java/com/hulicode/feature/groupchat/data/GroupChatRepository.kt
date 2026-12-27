@@ -40,6 +40,9 @@ class GroupChatRepository @Inject constructor(
         const val FILE_NAME = "state.json"
         const val MAX_ANNOUNCEMENT_CHARS = 4000
         const val FILES_DIR_NAME = "group_chat_files"
+        /** 每群保留消息上限：整包 JSON 每次追加全量重写，无上限会 O(n²) 且文件无界增长。 */
+        const val MAX_MESSAGES_PER_GROUP = 1_000
+        const val MAX_MESSAGE_CHARS = 64 * 1024
     }
 
     private val json = Json {
@@ -253,8 +256,12 @@ class GroupChatRepository @Inject constructor(
     suspend fun appendMessage(message: GroupChatMessage) = ensureLoadedAndLock {
         val current = _snapshot.value
         if (current.groups.none { it.id == message.groupId }) return@ensureLoadedAndLock
+        val capped = message.copy(
+            content = message.content.take(MAX_MESSAGE_CHARS),
+            reasoning = message.reasoning?.take(MAX_MESSAGE_CHARS)
+        )
         val existing = current.messages[message.groupId].orEmpty()
-        val messages = current.messages + (message.groupId to (existing + message))
+        val messages = current.messages + (message.groupId to (existing + capped).takeLast(MAX_MESSAGES_PER_GROUP))
         val groups = current.groups.map {
             if (it.id == message.groupId) it.copy(updatedAt = message.timestamp) else it
         }
@@ -271,7 +278,7 @@ class GroupChatRepository @Inject constructor(
             list.map { message ->
                 if (message.id == messageId) {
                     found = true
-                    message.copy(content = content)
+                    message.copy(content = content.take(MAX_MESSAGE_CHARS))
                 } else message
             }
         }
@@ -354,7 +361,12 @@ class GroupChatRepository @Inject constructor(
         parsed.copy(
             agents = if (normalizedAgents.isEmpty()) builtins else normalizedAgents,
             groups = normalizedGroups,
-            messages = messages
+            messages = messages.mapValues { (_, list) ->
+                list.takeLast(MAX_MESSAGES_PER_GROUP).map { m ->
+                    if (m.content.length <= MAX_MESSAGE_CHARS) m
+                    else m.copy(content = m.content.take(MAX_MESSAGE_CHARS), reasoning = m.reasoning?.take(MAX_MESSAGE_CHARS))
+                }
+            }
         )
     }
 

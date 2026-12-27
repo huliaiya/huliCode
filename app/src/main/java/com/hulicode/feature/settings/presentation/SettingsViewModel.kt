@@ -396,6 +396,8 @@ class SettingsViewModel @Inject constructor(
 
     val globalRules: StateFlow<List<PermissionRule>> get() = permissionHolder.globalRules
     val projectRules: StateFlow<List<PermissionRule>> get() = permissionHolder.projectRules
+    val projectRulesTrusted: StateFlow<Boolean> get() = permissionHolder.projectRulesTrusted
+    fun trustProjectRules() = permissionHolder.trustProjectRules()
     val currentProjectName: StateFlow<String?> get() = permissionHolder.currentProjectName
     val disableSafetyInterception: StateFlow<Boolean> get() = permissionHolder.disableSafetyInterception
     fun deleteGlobalRule(rule: PermissionRule) = permissionHolder.deleteGlobalRule(rule)

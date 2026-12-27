@@ -1,5 +1,19 @@
 package com.hulicode.feature.agent.domain.provider
 
+import com.hulicode.core.util.BoundedLineReader
+
+/** 读一行 SSE；超长行直接中断（截断的 JSON 不能当完整事件解析）。流结束返回 null。 */
+fun BoundedLineReader.readSseLine(): String? {
+    val line = readLine() ?: return null
+    if (line.truncated) {
+        throw StreamApiException(
+            code = "response_too_large",
+            message = "上游返回内容异常（单行超过 ${MAX_SSE_LINE_CHARS / 1024 / 1024}MB），已中断"
+        )
+    }
+    return line.text
+}
+
 /**
  * 单次流式响应允许累积的增量字符上限。
  *
@@ -9,13 +23,32 @@ package com.hulicode.feature.agent.domain.provider
 const val MAX_STREAM_CHARS = 4 * 1024 * 1024
 
 /**
+ * 单行 SSE 的字符上限。增量预算在解析出 delta 之后才计数，单行本身若无上限，
+ * `readLine()` 会先把整行（可能数百 MB）拼进内存，预算根本来不及拦截。
+ * 16M 足以容纳整块返回的生图 data URL，正常文本 delta 远小于此。
+ */
+const val MAX_SSE_LINE_CHARS = 16 * 1024 * 1024
+
+/** 单次响应图片（base64 字符）总量上限；图片不走文本增量预算，必须单独封顶。 */
+const val MAX_STREAM_IMAGE_CHARS = 48 * 1024 * 1024
+
+/** 单次响应图片张数上限。 */
+const val MAX_STREAM_IMAGES = 16
+
+/**
  * 统计一次流式响应累积的增量字符数，超过 [maxChars] 即抛 [StreamApiException] 中断本次请求。
  *
  * 选择中断而非静默截断：工具入参被截断会变成半截 JSON 被当作参数执行，正文被截断会让用户拿到残缺回答，
  * 都不如直接报错。4M 字符比任何模型的正常输出高两个数量级，正常使用不会触发。
  */
-class StreamBudget(private val maxChars: Int = MAX_STREAM_CHARS) {
+class StreamBudget(
+    private val maxChars: Int = MAX_STREAM_CHARS,
+    private val maxImageChars: Int = MAX_STREAM_IMAGE_CHARS,
+    private val maxImages: Int = MAX_STREAM_IMAGES
+) {
     private var total = 0L
+    private var imageTotal = 0L
+    private var imageCount = 0
 
     fun add(delta: String) {
         if (delta.isEmpty()) return
@@ -24,6 +57,18 @@ class StreamBudget(private val maxChars: Int = MAX_STREAM_CHARS) {
             throw StreamApiException(
                 code = "response_too_large",
                 message = "上游返回内容异常（单次响应超过 ${maxChars / 1024}KB），已中断"
+            )
+        }
+    }
+
+    /** 登记一张整块到达的图片（[base64Chars] 为其 base64 长度）；超限同样中断而非静默丢图。 */
+    fun addImage(base64Chars: Int) {
+        imageCount++
+        imageTotal += base64Chars.coerceAtLeast(0)
+        if (imageCount > maxImages || imageTotal > maxImageChars) {
+            throw StreamApiException(
+                code = "response_too_large",
+                message = "上游返回图片异常（单次响应图片超过 $maxImages 张或 ${maxImageChars / 1024 / 1024}MB），已中断"
             )
         }
     }

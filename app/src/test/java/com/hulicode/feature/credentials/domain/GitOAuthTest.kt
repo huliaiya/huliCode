@@ -60,6 +60,29 @@ class GitOAuthTest {
     }
 
     @Test
+    fun gitlabScope_narrowedWithoutFullApi() {
+        assertFalse(GitOAuth.GITLAB_SCOPE.split(" ").contains("api"))
+        assertTrue(GitOAuth.GITLAB_SCOPE.contains("write_repository"))
+    }
+
+    @Test
+    fun verificationUri_onlyTrustedHttpsHosts() {
+        assertTrue(GitOAuth.isTrustedVerificationUri("github", "https://github.com/login/device"))
+        assertTrue(GitOAuth.isTrustedVerificationUri("gitlab", "https://gitlab.com/oauth/authorize_device"))
+        assertFalse(GitOAuth.isTrustedVerificationUri("github", "http://github.com/login/device"))
+        assertFalse(GitOAuth.isTrustedVerificationUri("github", "https://github.com.evil.example/login/device"))
+        assertFalse(GitOAuth.isTrustedVerificationUri("gitlab", "https://github.com/login/device"))
+        assertFalse(GitOAuth.isTrustedVerificationUri("github", "https://user@github.com/login/device"))
+    }
+
+    @Test
+    fun stateMatches_constantTimeSemantics() {
+        assertTrue(GitOAuth.stateMatches("abc", "abc"))
+        assertFalse(GitOAuth.stateMatches("abc", "abd"))
+        assertFalse(GitOAuth.stateMatches("abc", null))
+    }
+
+    @Test
     fun expiresAt_handlesMissing() {
         assertEquals(1_000L + 7_200_000L, GitOAuth.expiresAt(1_000L, 7200L))
         assertNull(GitOAuth.expiresAt(1_000L, null))

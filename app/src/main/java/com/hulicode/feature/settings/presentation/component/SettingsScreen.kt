@@ -103,6 +103,7 @@ fun SettingsScreen(
     val subAgentDeleting by viewModel.subAgentDeleting.collectAsStateWithLifecycle()
     val globalRules by viewModel.globalRules.collectAsStateWithLifecycle()
     val projectRules by viewModel.projectRules.collectAsStateWithLifecycle()
+    val projectRulesTrusted by viewModel.projectRulesTrusted.collectAsStateWithLifecycle()
     val currentProjectName by viewModel.currentProjectName.collectAsStateWithLifecycle()
     val disableSafetyInterception by viewModel.disableSafetyInterception.collectAsStateWithLifecycle()
     val toggleableToolNames = remember { viewModel.toggleableToolNames() }
@@ -547,6 +548,7 @@ fun SettingsScreen(
             currentProjectName = currentProjectName,
             globalRules = globalRules,
             projectRules = projectRules,
+            projectRulesTrusted = projectRulesTrusted,
             disableSafetyInterception = disableSafetyInterception,
             toggleableToolNames = toggleableToolNames,
             toggleableTools = toggleableTools

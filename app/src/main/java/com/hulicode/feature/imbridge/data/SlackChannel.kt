@@ -141,7 +141,9 @@ class SlackChannel(
             userId = "slack:$channel:$user",
             text = text,
             attachments = attachments,
-            messageId = ts
+            messageId = ts,
+            isBot = message.optString("bot_id").isNotBlank() ||
+                message.optString("subtype") == "bot_message"
         )
     }
 

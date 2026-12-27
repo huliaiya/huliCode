@@ -34,6 +34,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -59,6 +61,30 @@ class RunNotifier @Inject constructor(
     private val visibleSessionTracker: VisibleSessionTracker
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private data class RunningSnapshot(
+        val states: Map<String, AgentUIState>,
+        val tools: Map<String, Map<String, RunningToolOutput>>,
+        val preparing: Map<String, String>,
+        val compacting: Map<String, Boolean>,
+        val approvals: Set<String>
+    )
+
+    /** 会话标题短时缓存，避免每次状态刷新都查库；子代理会话缓存为 null 标题。 */
+    private val titleCache = mutableMapOf<String, Pair<String?, Long>>()
+
+    private suspend fun sessionTitle(sessionId: String): String? {
+        val now = System.currentTimeMillis()
+        titleCache[sessionId]?.let { (title, at) ->
+            if (now - at < TITLE_CACHE_TTL_MS) return title
+        }
+        val session = sessionUseCase.getSessionById(sessionId)
+        val title = session?.takeIf { it.parentId == null }?.title
+            ?.ifBlank { context.getString(R.string.chat_default_session_title) }
+        if (titleCache.size > 64) titleCache.clear()
+        titleCache[sessionId] = title to now
+        return title
+    }
 
     /** 订阅通知开关与待审批会话；由 [AgentRunManager.start] 的幂等入口调用一次。 */
     fun start() {
@@ -107,7 +133,7 @@ class RunNotifier @Inject constructor(
                     labels.putIfAbsent(it, Triple(R.string.notification_approval_label_plan, ApprovalKind.PLAN, plan.id))
                 }
                 labels
-            }.collect { labels ->
+            }.distinctUntilChanged().collect { labels ->
                 val pending = labels.mapNotNull { (sid, info) ->
                     val session = sessionUseCase.getSessionById(sid) ?: return@mapNotNull null
                     AgentApprovalNotificationManager.PendingApproval(
@@ -142,6 +168,8 @@ class RunNotifier @Inject constructor(
         compactingSessions: StateFlow<Map<String, Boolean>>
     ) {
         scope.launch {
+            // 先节流再推导文案：流式输出高频变更 agentStates，若在 combine
+            // 变换里推导，每个 token 都要跑一遍状态推导与字符串拼接。
             combine(
                 agentStates,
                 runningTools,
@@ -149,6 +177,8 @@ class RunNotifier @Inject constructor(
                 compactingSessions,
                 approvalSessionIds()
             ) { states, tools, preparing, compacting, approvals ->
+                RunningSnapshot(states, tools, preparing, compacting, approvals)
+            }.debounce(500).map { (states, tools, preparing, compacting, approvals) ->
                 states.filterValues { it is AgentUIState.Loading || it is AgentUIState.Streaming }
                     .keys
                     .associateWith { sid ->
@@ -180,15 +210,14 @@ class RunNotifier @Inject constructor(
                         }
                         label to kind
                     }
-            }.debounce(500)
+            }.distinctUntilChanged()
                 .collect { statusMap ->
                     val running = statusMap.mapNotNull { (sid, labelKind) ->
                         val (label, kind) = labelKind
-                        val session = sessionUseCase.getSessionById(sid) ?: return@mapNotNull null
-                        if (session.parentId != null) return@mapNotNull null
+                        val title = sessionTitle(sid) ?: return@mapNotNull null
                         AgentLiveNotificationManager.RunningSession(
                             sessionId = sid,
-                            title = session.title.ifBlank { context.getString(R.string.chat_default_session_title) },
+                            title = title,
                             statusLabel = label,
                             kind = kind
                         )
@@ -246,7 +275,7 @@ class RunNotifier @Inject constructor(
                     body = context.getString(
                         R.string.agent_failed_notification_body,
                         title,
-                        error.replace(Regex("\\s+"), " ").take(120)
+                        error.replace(WHITESPACE_REGEX, " ").take(120)
                     )
                 )
             }
@@ -280,11 +309,18 @@ class RunNotifier @Inject constructor(
             FileLogger.w(TAG, "系统通知未开启，结果通知无法弹出，请在设置中开启通知权限")
             return
         }
+        val publicVersion = NotificationCompat.Builder(context, AGENT_COMPLETE_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setContentTitle(context.getString(R.string.notification_public_title))
+            .build()
         val notification = NotificationCompat.Builder(context, AGENT_COMPLETE_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_info_details)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            // 锁屏只显示脱敏公开版本，会话名/错误细节不泄露。
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .setContentIntent(
                 NotificationSessionIntent.pendingIntent(
                     context, sessionId, NotificationSessionIntent.notificationId(sessionId)
@@ -304,5 +340,7 @@ class RunNotifier @Inject constructor(
         const val TAG = "AgentRunManager"
         const val AGENT_COMPLETE_CHANNEL = "agent_complete"
         const val RESULT_GROUP = "agent_results"
+        const val TITLE_CACHE_TTL_MS = 30_000L
+        val WHITESPACE_REGEX = Regex("\\s+")
     }
 }

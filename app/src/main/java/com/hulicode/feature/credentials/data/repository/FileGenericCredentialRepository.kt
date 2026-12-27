@@ -6,6 +6,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.credentials.data.CredentialPrivateDir
 import com.hulicode.feature.credentials.domain.model.GenericCredential
 import com.hulicode.feature.credentials.domain.model.GenericCredentialType
 import com.hulicode.feature.credentials.domain.repository.GenericCredentialRepository
@@ -62,7 +63,7 @@ object GenericCredentialCodec {
 }
 
 /**
- * 通用凭据仓储：`filesDir/hulicode/generic-credentials.json` 整文件经 [KeystoreCipher]
+ * 通用凭据仓储：`filesDir/credentials-private/generic-credentials.json`（宿主私有目录，不绑定进容器；旧绑定目录文件启动时迁入并删除） 整文件经 [KeystoreCipher]
  * （AES-256-GCM + Android Keystore）加密落盘。加密不可用时拒绝保存，绝不退化明文；
  * 文件读不出来时拒绝写回，避免覆盖磁盘内容。不进 git-credentials 注入文件；仅勾选「包含凭证」的加密备份才带走。
  */
@@ -76,7 +77,7 @@ class FileGenericCredentialRepository @Inject constructor(
         const val FILE_NAME = "generic-credentials.json"
     }
 
-    private val file: File get() = File(File(context.filesDir, "hulicode"), FILE_NAME)
+    private val file: File by lazy { CredentialPrivateDir.migrateFromLegacy(context, FILE_NAME) }
     private val mutex = Mutex()
     private val readable: Boolean
     private val _credentials = MutableStateFlow<List<GenericCredential>>(emptyList())

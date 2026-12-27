@@ -100,9 +100,9 @@ class ImBridgeViewModel @Inject constructor(
         }
     }
 
-    fun saveAllowList(allowAll: Boolean, qqUsersText: String) {
+    fun saveAllowList(allowAll: Boolean, qqUsersText: String, channelUsersText: String = "") {
         viewModelScope.launch {
-            manager.saveAllowList(allowAll, qqUsersText)
+            manager.saveAllowList(allowAll, qqUsersText, channelUsersText)
             _message.value = "已保存"
         }
     }

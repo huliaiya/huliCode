@@ -19,6 +19,10 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
  * 群聊消息协调器：负责共享上下文、@ 路由、指挥官派发/汇总与逐条消息回调。
@@ -418,7 +422,21 @@ class GroupChatCoordinator @Inject constructor(
         var error: String? = null
         try {
             withTimeout(RUN_TIMEOUT_MS) {
+              coroutineScope {
+                // 空闲看门狗：模型/网络挂死时不再等满 15 分钟总上限——
+                // 超过 IDLE_TIMEOUT_MS 没有任何增量/工具活动即取消本成员。
+                val lastActivityAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+                val idleWatchdog = launch {
+                    while (isActive) {
+                        delay(IDLE_CHECK_MS)
+                        if (System.currentTimeMillis() - lastActivityAt.get() > IDLE_TIMEOUT_MS) {
+                            throw GroupIdleTimeoutException()
+                        }
+                    }
+                }
+                try {
                 engine.runAgent(group, agent.effectiveModel(repository.snapshot.value.settings.normalized()), members, transcript, task).collect { event ->
+                    lastActivityAt.set(System.currentTimeMillis())
                 when (event) {
                     is GroupAgentRunEvent.Delta -> {
                         content = event.content
@@ -438,9 +456,19 @@ class GroupChatCoordinator @Inject constructor(
                     }
                     is GroupAgentRunEvent.Failed -> error = event.error
                 }
+                }
+                } finally {
+                    idleWatchdog.cancel()
+                }
+              }
             }
-            }
+        } catch (e: GroupIdleTimeoutException) {
+            if (!currentCoroutineContext().isActive) throw CancellationException("group turn cancelled")
+            error = context.getString(R.string.group_chat_run_timeout)
         } catch (e: TimeoutCancellationException) {
+            // 外层整轮超时/用户停止也会以 TimeoutCancellationException 落到这里：
+            // 外层已取消时必须上抛，不能当本成员失败后继续跑下一个成员（挂死倍增）。
+            if (!currentCoroutineContext().isActive) throw e
             error = context.getString(R.string.group_chat_run_timeout)
         } catch (e: CancellationException) {
             currentCoroutineContext().ensureActive()
@@ -459,7 +487,7 @@ class GroupChatCoordinator @Inject constructor(
             notifyMessage(onMessage, msg)
             return AgentOutcome(agent, null, error)
         }
-        val finalContent = content.trim()
+        val finalContent = content.trim().take(MAX_MESSAGE_CHARS)
         if (finalContent.isEmpty()) {
             val emptyError = context.getString(R.string.group_chat_empty_reply)
             val msg = systemMessage(group.id, context.getString(R.string.group_chat_reply_failed, agent.name, emptyError))
@@ -477,7 +505,7 @@ class GroupChatCoordinator @Inject constructor(
             senderAvatarImagePath = agent.avatarImagePath,
             senderColorArgb = agent.colorArgb,
             content = finalContent,
-            reasoning = reasoning.trim().takeIf { it.isNotEmpty() },
+            reasoning = reasoning.trim().take(MAX_MESSAGE_CHARS).takeIf { it.isNotEmpty() },
             timestamp = System.currentTimeMillis()
         )
         repository.appendMessage(message)
@@ -517,5 +545,11 @@ class GroupChatCoordinator @Inject constructor(
         /** 一次用户消息整轮（含多轮指挥官派发）的上限：给协作留足余量，但必须有界。 */
         const val TURN_TIMEOUT_MS = 60L * 60_000L
         const val ANNOUNCEMENT_TIMEOUT_MS = 10L * 60_000L
+        /** 单成员无任何增量/活动的空闲上限：挂死时快速失败，不占群锁等满总上限。 */
+        const val IDLE_TIMEOUT_MS = 240_000L
+        const val IDLE_CHECK_MS = 5_000L
+        const val MAX_MESSAGE_CHARS = 64 * 1024
     }
+
+    private class GroupIdleTimeoutException : Exception("group member idle timeout")
 }

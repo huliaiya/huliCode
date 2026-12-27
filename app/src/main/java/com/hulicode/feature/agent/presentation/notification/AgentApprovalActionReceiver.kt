@@ -3,6 +3,7 @@ package com.hulicode.feature.agent.presentation.notification
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.core.app.NotificationManagerCompat
 import com.hulicode.feature.agent.domain.permission.PermissionChoice
 import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalChoice
@@ -15,6 +16,8 @@ import javax.inject.Inject
  * 审批通知上按钮的接收器：把用户在通知上的选择直接回传给挂起的审批请求，无需回到 App。
  *
  * 按通知绑定的请求 id 回传，过期请求不会影响其它待决审批。
+ * 点击后立即撤销通知（含按钮），不等待状态流回推——请求已过期/解决失败时
+ * 通知也不会残留；若还有其它待审批会话，管理器会按最新列表重新发出。
  */
 @AndroidEntryPoint
 class AgentApprovalActionReceiver : BroadcastReceiver() {
@@ -25,23 +28,33 @@ class AgentApprovalActionReceiver : BroadcastReceiver() {
     @Inject
     lateinit var planApprovalManager: PlanApprovalManager
 
+    @Inject
+    lateinit var approvalNotificationManager: AgentApprovalNotificationManager
+
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
         val kind = intent.getStringExtra(EXTRA_KIND)?.let { value -> ApprovalKind.entries.find { it.name == value } } ?: return
         val choice = intent.getStringExtra(EXTRA_CHOICE) ?: return
         val requestId = intent.getStringExtra(EXTRA_REQUEST_ID) ?: return
-        when (kind) {
+        // 先校验选择合法，再撤通知，避免无效广播把待审批通知误撤。
+        val resolve: () -> Unit = when (kind) {
             ApprovalKind.PERMISSION -> {
                 val permissionChoice = PermissionChoice.entries.find { it.name == choice } ?: return
                 if (permissionChoice != PermissionChoice.ONCE && permissionChoice != PermissionChoice.REJECT) return
-                toolPermissionManager.resolve(requestId, permissionChoice)
+                ({ toolPermissionManager.resolve(requestId, permissionChoice) })
             }
             ApprovalKind.PLAN -> {
                 val planChoice = PlanApprovalChoice.entries.find { it.name == choice } ?: return
-                planApprovalManager.resolve(requestId, planChoice)
+                ({ planApprovalManager.resolve(requestId, planChoice) })
             }
-            ApprovalKind.QUESTION -> Unit
+            ApprovalKind.QUESTION -> return
         }
+        // 先清空管理器列表再回传：回传触发的列表更新只会包含剩余审批，
+        // 在途的旧渲染读到空列表也不会把已点击的通知复活。
+        approvalNotificationManager.dismiss()
+        NotificationManagerCompat.from(context)
+            .cancel(AgentApprovalNotificationManager.NOTIFICATION_ID)
+        resolve()
     }
 
     companion object {

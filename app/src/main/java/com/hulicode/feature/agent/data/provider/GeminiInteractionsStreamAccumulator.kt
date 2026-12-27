@@ -116,6 +116,7 @@ internal fun parseInteractionSteps(steps: JsonArray?): InteractionsOutput {
             }
         }
     }
+    StreamBudget().also { b -> images.forEach { b.addImage(it.base64Data.length) } }
     return InteractionsOutput(
         text = text.toString(),
         reasoning = reasoning.toString(),
@@ -400,6 +401,7 @@ internal class GeminiInteractionsStreamAccumulator {
                 else -> acc.raw?.let { rebuilt.add(it) }
             }
         }
+        StreamBudget().also { b -> images.forEach { b.addImage(it.base64Data.length) } }
         return InteractionsOutput(
             text = text.toString(),
             reasoning = reasoning.toString(),

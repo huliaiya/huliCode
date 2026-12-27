@@ -33,6 +33,16 @@ class StreamBudgetTest {
     }
 
     @Test
+    fun imageBudget_countAndSizeCapped() {
+        val budget = StreamBudget(maxChars = 10, maxImageChars = 100, maxImages = 2)
+        budget.addImage(60)
+        budget.addImage(40)
+        assertThrows(StreamApiException::class.java) { budget.addImage(1) }
+        val sizeBudget = StreamBudget(maxChars = 10, maxImageChars = 10, maxImages = 5)
+        assertThrows(StreamApiException::class.java) { sizeBudget.addImage(11) }
+    }
+
+    @Test
     fun budgetIsAccumulatedAcrossCalls() {
         val budget = StreamBudget(maxChars = 10)
         budget.add("12345")

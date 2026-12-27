@@ -73,6 +73,63 @@ class CredentialEnvFileManagerTest {
     }
 
     @Test
+    fun forgedStateWithoutHmac_notTrusted() {
+        val envDir = tmp.newFolder()
+        val stateDir = tmp.newFolder()
+        // 容器伪造无签名 state，试图把未批准凭据注入环境文件。
+        File(stateDir, "credential-env-state.json")
+            .writeText("{\"id1\":[\"HULICODE_CRED_SRV\"]}")
+        CredentialEnvFileManager(envDir, stateDir).refresh(listOf(cred()))
+        assertFalse(File(envDir, "credential-env.sh").exists())
+    }
+
+    @Test
+    fun tamperedSignedState_notTrusted() {
+        val envDir = tmp.newFolder()
+        val stateDir = tmp.newFolder()
+        CredentialEnvFileManager(envDir, stateDir).inject(cred(), listOf(cred()))
+        val stateFile = File(stateDir, "credential-env-state.json")
+        stateFile.writeText(stateFile.readText().replace("HULICODE_CRED_SRV", "HULICODE_CRED_EVIL"))
+        File(envDir, "credential-env.sh").delete()
+        CredentialEnvFileManager(envDir, stateDir).refresh(listOf(cred()))
+        assertFalse(File(envDir, "credential-env.sh").exists())
+    }
+
+    @Test
+    fun legacyEnvFile_notAdopted() {
+        val envDir = tmp.newFolder()
+        val stateDir = tmp.newFolder()
+        // 旧版 env 文件（或容器伪造的）不再自动接管信任。
+        File(envDir, "credential-env.sh").writeText("export HULICODE_CRED_SRV='x'\n")
+        CredentialEnvFileManager(envDir, stateDir).refresh(listOf(cred()))
+        assertFalse(File(envDir, "credential-env.sh").exists())
+    }
+
+    @Test
+    fun render_dropsShellInjectionVarNames() {
+        val text = CredentialEnvFileManager.render(
+            listOf(cred() to setOf("HULICODE_CRED_SRV;rm -rf /", "HULICODE_CRED_OK"))
+        )
+        assertFalse(text.contains("rm -rf"))
+        assertTrue(text.contains("export HULICODE_CRED_OK="))
+    }
+
+    @Test
+    fun sameNameCredentials_getDistinctVarNames() {
+        val dir = tmp.newFolder()
+        val manager = CredentialEnvFileManager(dir)
+        val first = GenericCredential(id = "id1", name = "srv", secret = "first-secret")
+        val second = GenericCredential(id = "id2", name = "srv", secret = "second-secret")
+        val all = listOf(first, second)
+        manager.inject(first, all)
+        manager.inject(second, all)
+        val text = envText(dir)
+        assertTrue(text.contains("first-secret"))
+        assertTrue(text.contains("second-secret"))
+        assertTrue(manager.effectiveEnvVarName(first, all) != manager.effectiveEnvVarName(second, all))
+    }
+
+    @Test
     fun stateSurvivesRestart_refreshStillUpdates() {
         val dir = tmp.newFolder()
         CredentialEnvFileManager(dir).inject(cred(), listOf(cred()))

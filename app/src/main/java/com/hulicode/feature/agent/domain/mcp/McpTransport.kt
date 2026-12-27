@@ -20,4 +20,12 @@ interface McpTransport {
 
     /** 释放底层资源（连接、会话等）。可重复调用。 */
     fun close()
+
+    /**
+     * 底层连接是否已死亡、需要在下一次调用前重新握手（initialize）。
+     * stdio 子进程退出 / SSE 事件流断开后为 true；无状态 HTTP 恒为 false。
+     * 传输自身只负责把状态复位到可重连，重新握手由 [McpClient] 驱动，
+     * 避免新进程/新会话收到未 initialize 的 tools/call 被服务端拒绝。
+     */
+    fun needsReconnect(): Boolean = false
 }

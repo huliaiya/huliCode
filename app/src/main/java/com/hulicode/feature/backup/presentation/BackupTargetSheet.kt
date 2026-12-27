@@ -51,6 +51,7 @@ import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.rememberSheetFlingFix
+import com.hulicode.feature.backup.domain.BackupSecurity
 import com.hulicode.feature.backup.domain.remote.BackupTarget
 import com.hulicode.feature.backup.domain.remote.BackupTargetType
 import compose.icons.FeatherIcons
@@ -106,7 +107,11 @@ fun BackupTargetSheet(
         createdAt = initial?.createdAt ?: 0L
     )
 
-    val valid = name.isNotBlank() && endpoint.isNotBlank() &&
+    // WebDAV 必须 https（回环除外）；S3 允许 http 内网 MinIO 但地址本身须合法。
+    val endpointError = if (endpoint.isBlank()) null else BackupSecurity.validateRemoteEndpoint(endpoint)
+    val endpointValid = endpointError == null ||
+        (type == BackupTargetType.S3 && endpointError == "https_required")
+    val valid = name.isNotBlank() && endpoint.isNotBlank() && endpointValid &&
         (type == BackupTargetType.WEBDAV || bucket.isNotBlank())
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -163,6 +168,19 @@ fun BackupTargetSheet(
                         placeholderComposable = { Text(stringResource(R.string.backup_net_endpoint_hint)) },
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (endpoint.isNotBlank() && !endpointValid) {
+                        Text(
+                            text = stringResource(
+                                if (endpointError == "https_required") {
+                                    R.string.backup_webdav_https_required
+                                } else {
+                                    R.string.backup_endpoint_invalid
+                                }
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                     AppTextField(
                         value = basePath,
                         onValueChange = { basePath = it },

@@ -1,6 +1,7 @@
 package com.hulicode.feature.credentials.data.remote
 
 import com.hulicode.core.net.AppProxy
+import com.hulicode.feature.credentials.domain.model.GitOAuth
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -21,7 +22,12 @@ data class GitHubDeviceCode(
 
 /** 轮询 access token 的结果。 */
 sealed interface GitHubTokenPollResult {
-    data class Success(val accessToken: String) : GitHubTokenPollResult
+    data class Success(
+        val accessToken: String,
+        /** GitHub App user token 的 refresh token（开启 expiring tokens 时返回）；保存后可自动刷新。 */
+        val refreshToken: String = "",
+        val expiresInSeconds: Long? = null
+    ) : GitHubTokenPollResult
 
     /** 用户尚未完成授权，按间隔继续轮询。 */
     data object Pending : GitHubTokenPollResult
@@ -91,10 +97,12 @@ class GitHubDeviceFlowClient @Inject constructor() {
             val body = resp.body?.string().orEmpty()
             val obj = JsonParser.parseString(body).asJsonObject
             obj.get("error")?.asString?.let { throw IllegalStateException(it) }
+            val verificationUri = obj.get("verification_uri").asString
+            check(GitOAuth.isTrustedVerificationUri("github", verificationUri)) { "untrusted_verification_uri" }
             GitHubDeviceCode(
                 deviceCode = obj.get("device_code").asString,
                 userCode = obj.get("user_code").asString,
-                verificationUri = obj.get("verification_uri").asString,
+                verificationUri = verificationUri,
                 expiresInSeconds = obj.get("expires_in").asInt,
                 intervalSeconds = obj.get("interval").asInt
             )
@@ -117,7 +125,13 @@ class GitHubDeviceFlowClient @Inject constructor() {
             val body = resp.body?.string().orEmpty()
             val obj = JsonParser.parseString(body).asJsonObject
             obj.get("access_token")?.asString?.takeIf { it.isNotBlank() }?.let {
-                return@withContext GitHubTokenPollResult.Success(it)
+                return@withContext GitHubTokenPollResult.Success(
+                    accessToken = it,
+                    refreshToken = obj.get("refresh_token")?.asString.orEmpty(),
+                    expiresInSeconds = obj.get("expires_in")?.let { v ->
+                        runCatching { v.asLong }.getOrNull()
+                    }
+                )
             }
             when (obj.get("error")?.asString) {
                 "authorization_pending" -> GitHubTokenPollResult.Pending
@@ -126,6 +140,30 @@ class GitHubDeviceFlowClient @Inject constructor() {
                 "access_denied" -> GitHubTokenPollResult.Denied
                 else -> GitHubTokenPollResult.Error(obj.get("error")?.asString ?: "unknown_error")
             }
+        }
+    }
+
+    /** 用 refresh token 换新 access token（GitHub App 设备码流无需 client_secret）。 */
+    suspend fun refreshAccessToken(refreshToken: String): OAuthTokens = withContext(Dispatchers.IO) {
+        val form = FormBody.Builder()
+            .add("client_id", GITHUB_APP_CLIENT_ID)
+            .add("grant_type", "refresh_token")
+            .add("refresh_token", refreshToken)
+            .build()
+        val req = Request.Builder()
+            .url(ACCESS_TOKEN_URL)
+            .header("Accept", "application/json")
+            .post(form)
+            .build()
+        SHARED_CLIENT.newCall(req).execute().use { resp ->
+            val obj = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
+            val access = obj.get("access_token")?.asString?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException(obj.get("error")?.asString ?: "refresh_failed")
+            OAuthTokens(
+                accessToken = access,
+                refreshToken = obj.get("refresh_token")?.asString.orEmpty().ifBlank { refreshToken },
+                expiresInSeconds = obj.get("expires_in")?.let { runCatching { it.asLong }.getOrNull() }
+            )
         }
     }
 

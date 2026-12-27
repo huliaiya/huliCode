@@ -1097,12 +1097,15 @@ private fun RestorePreviewDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    // 高危类别二次确认：第一次点还原只展示警告，第二次才真正执行。
+    var highRiskConfirmed by remember(selected) { mutableStateOf(false) }
+    val selectedHighRisk = selected intersect preview.highRiskCategories
     val dateText = remember(preview.createdAt) {
         if (preview.createdAt > 0)
             SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(preview.createdAt))
         else "-"
     }
-    val categoryLabels = mapOf(
+    val categoryLabelRes = mapOf(
         RestoreCategory.PROVIDERS to R.string.common_ai_providers,
         RestoreCategory.MODEL_PARAMETERS to R.string.backup_data_model_parameters,
         RestoreCategory.REMOTE_CONNECTIONS to R.string.backup_data_remote,
@@ -1157,10 +1160,44 @@ private fun RestorePreviewDialog(
                             onCheckedChange = { onToggleCategory(category, it) }
                         )
                         Text(
-                            text = stringResource(categoryLabels.getValue(category)),
-                            style = MaterialTheme.typography.bodyMedium
+                            text = stringResource(categoryLabelRes.getValue(category)) +
+                                if (category in preview.highRiskCategories) " ⚠" else "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (category in preview.highRiskCategories) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
                         )
                     }
+                }
+                if (preview.mcpServerCount > 0) {
+                    Spacer(Modifier.height(Spacing.xs))
+                    Text(
+                        text = stringResource(R.string.backup_restore_mcp_disabled_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (selectedHighRisk.isNotEmpty() && highRiskConfirmed) {
+                    Spacer(Modifier.height(Spacing.md))
+                    Text(
+                        text = stringResource(R.string.backup_restore_high_risk_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    val highRiskNames = mutableListOf<String>()
+                    for (category in selectedHighRisk) {
+                        highRiskNames += stringResource(categoryLabelRes.getValue(category))
+                    }
+                    Text(
+                        text = stringResource(
+                            R.string.backup_restore_high_risk_body,
+                            highRiskNames.joinToString("、")
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
                 Spacer(Modifier.height(Spacing.md))
                 Text(stringResource(R.string.backup_restore_conflict_policy), style = MaterialTheme.typography.labelLarge)
@@ -1177,7 +1214,28 @@ private fun RestorePreviewDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.backup_restore_workspaces_confirm)) } },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (selectedHighRisk.isNotEmpty() && !highRiskConfirmed) {
+                        highRiskConfirmed = true
+                    } else {
+                        onConfirm()
+                    }
+                },
+                enabled = selected.isNotEmpty()
+            ) {
+                Text(
+                    stringResource(
+                        if (selectedHighRisk.isNotEmpty() && highRiskConfirmed) {
+                            R.string.backup_restore_high_risk_confirm
+                        } else {
+                            R.string.backup_restore_workspaces_confirm
+                        }
+                    )
+                )
+            }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
     )
 }

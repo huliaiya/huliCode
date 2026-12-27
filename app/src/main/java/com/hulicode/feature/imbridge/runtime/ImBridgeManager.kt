@@ -67,7 +67,9 @@ import com.hulicode.feature.imbridge.domain.AccountStatus
 import com.hulicode.feature.imbridge.domain.AccountView
 import com.hulicode.feature.imbridge.domain.AllowList
 import com.hulicode.feature.imbridge.domain.AttachmentKind
+import com.hulicode.feature.imbridge.domain.BRIDGE_AUTO_ALLOW_CAP
 import com.hulicode.feature.imbridge.domain.BridgeConfig
+import com.hulicode.feature.imbridge.domain.BridgeSenderPolicy
 import com.hulicode.feature.imbridge.domain.ChannelAccount
 import com.hulicode.feature.imbridge.domain.ChannelKind
 import com.hulicode.feature.imbridge.domain.ImBridgeSnapshot
@@ -1207,12 +1209,13 @@ class ImBridgeManager @Inject constructor(
 
     private suspend fun handleInboundMessage(accountId: String, message: IncomingMessage) {
         val account = config.accounts.firstOrNull { it.id == accountId } ?: return
-        if (account.kind == ChannelKind.QQ) {
-            val allowed = config.allowList.allowAll || config.allowList.qqUsers.contains(message.userId)
-            if (!allowed) {
-                updateRuntime(accountId) { it.copy(lastSenderId = message.userId, lastMessageAt = System.currentTimeMillis()) }
-                return
-            }
+        // bot 回声直接丢弃，防机器人回复被自己当新消息处理形成循环。
+        if (message.isBot) return
+        // 全通道默认拒绝：只有所有者（ownerId/白名单）或用户显式 allowAll 才处理。
+        // 此前仅 QQ 有白名单，其他通道任何人都能驱动 Agent、自批工具、取文件、切 AUTO。
+        if (!BridgeSenderPolicy.isAllowed(account, config.allowList, message.userId)) {
+            updateRuntime(accountId) { it.copy(lastSenderId = message.userId, lastMessageAt = System.currentTimeMillis()) }
+            return
         }
         updateRuntime(accountId) {
             it.copy(lastSenderId = message.userId, lastMessageAt = System.currentTimeMillis())
@@ -1227,7 +1230,7 @@ class ImBridgeManager @Inject constructor(
                 ?.let { target -> loadGroup(groupIdFromTarget(target)) }
             val saved = mutableListOf<Triple<String, AttachmentKind, String>>()
             val uploadedGroupFiles = mutableListOf<GroupChatFile>()
-            for (attachment in message.attachments) {
+            for (attachment in message.attachments.take(MAX_BRIDGE_ATTACHMENTS)) {
                 val savedItem = if (uploadTargetGroup != null) {
                     saveGroupAttachment(uploadTargetGroup.id, attachment, senderLabel)?.let { file ->
                         uploadedGroupFiles += file
@@ -1269,9 +1272,9 @@ class ImBridgeManager @Inject constructor(
 
     private suspend fun saveAttachment(attachment: com.hulicode.feature.imbridge.domain.InboundAttachment): Triple<String, AttachmentKind, String>? {
         return try {
+            if (attachment.size > MAX_INBOUND_ATTACHMENT_BYTES) return null
             val bytes = attachment.bytes ?: attachment.url?.let { downloadBytes(it) } ?: return null
-            val limit = if (attachment.kind == AttachmentKind.IMAGE) 200L * 1024 * 1024 else 200L * 1024 * 1024
-            if (bytes.isEmpty() || bytes.size > limit) return null
+            if (bytes.isEmpty() || bytes.size > MAX_INBOUND_ATTACHMENT_BYTES) return null
             val name = uniqueAttachmentName(safeAttachmentName(attachment.name))
             val relPath = ".hulicode/inbox/$name"
             fileAccessProvider.writeBytes("~/workspace/$relPath", bytes, overwrite = false)
@@ -1371,14 +1374,48 @@ class ImBridgeManager @Inject constructor(
             "MM-dd HH:mm", java.util.Locale.getDefault()
         ).format(java.util.Date(timestamp))
 
+    /**
+     * 下载入站附件：附件 URL 来自外部消息，必须做 SSRF 校验（拒绝内网/本机目标，
+     * 重定向逐跳复检）并流式限长，避免超大响应整段载入内存。
+     */
     private suspend fun downloadBytes(url: String): ByteArray {
-        val response = httpClient.newCall(Request.Builder().url(url).get().build()).await()
-        return response.use {
-            if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
-            val bytes = it.body?.bytes() ?: throw IOException("空响应")
-            if (bytes.size > 200 * 1024 * 1024) throw IOException("附件超过 200 MB")
-            bytes
+        val client = httpClient.newBuilder().followRedirects(false).build()
+        var current = url
+        repeat(6) { hop ->
+            com.hulicode.core.util.UrlSafety.rejectReason(current)?.let { throw IOException(it) }
+            val response = client.newCall(Request.Builder().url(current).get().build()).await()
+            response.use {
+                if (it.code in 300..399) {
+                    val location = it.header("Location") ?: throw IOException("重定向缺少 Location")
+                    current = try {
+                        java.net.URI(current).resolve(location).toString()
+                    } catch (e: Exception) {
+                        throw IOException("重定向地址非法")
+                    }
+                    return@use
+                }
+                if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+                val body = it.body ?: throw IOException("空响应")
+                if (body.contentLength() > MAX_INBOUND_ATTACHMENT_BYTES) {
+                    throw IOException("附件超过 ${MAX_INBOUND_ATTACHMENT_BYTES / 1024 / 1024} MB")
+                }
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(64 * 1024)
+                body.byteStream().use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (out.size() + read > MAX_INBOUND_ATTACHMENT_BYTES) {
+                            throw IOException("附件超过 ${MAX_INBOUND_ATTACHMENT_BYTES / 1024 / 1024} MB")
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                }
+                return out.toByteArray()
+            }
+            if (hop == 5) throw IOException("重定向次数过多")
         }
+        throw IOException("重定向次数过多")
     }
 
     private suspend fun runPrompt(account: ChannelAccount, message: IncomingMessage, binding: PeerBinding, text: String) {
@@ -1872,6 +1909,14 @@ class ImBridgeManager @Inject constructor(
         val command = parts[0]
         val arg = answerArg ?: parts.getOrNull(1)?.trim().orEmpty()
         val name = if (answerArg != null) "/answer" else COMMAND_ALIASES[command.lowercase()] ?: command.lowercase()
+        // 管理命令（审批/取文件/绑定/切模式及未知斜杠命令如 /auto）只认所有者；
+        // allowAll 只放行普通聊天，不授予管理权限。
+        if (BridgeSenderPolicy.isManagementCommand(name) &&
+            !BridgeSenderPolicy.isOwner(account, config.allowList, message.userId)
+        ) {
+            sendPlain(account, message, "该指令仅限所有者使用。")
+            return true
+        }
         when (name) {
             "/help" -> { sendPlain(account, message, HELP); return true }
             "/new" -> {
@@ -2493,7 +2538,14 @@ class ImBridgeManager @Inject constructor(
         pendingTool = pending
         publish()
         if (pending == null) return
-        if (pending.toolName in config.autoAllowTools && resolvePeerBySession(pending.sessionId) != null) {
+        // 自动批准双重收窄：工具必须在只读硬上限内，且会话对端必须是所有者——
+        // 非所有者驱动的会话不得借桥接自动批准任何工具。
+        val peer = resolvePeerBySession(pending.sessionId)
+        if (pending.toolName in config.autoAllowTools &&
+            pending.toolName in BRIDGE_AUTO_ALLOW_CAP &&
+            peer != null &&
+            BridgeSenderPolicy.isOwner(peer.first, config.allowList, peer.second)
+        ) {
             toolPermissionManager.resolve(pending.id, PermissionChoice.ONCE)
             return
         }
@@ -2628,7 +2680,7 @@ class ImBridgeManager @Inject constructor(
                     "启用=${account.enabled}，凭证=${account.externalId.ifBlank { "未填写" }}"
             }
         }
-        lines += "QQ 白名单：${if (config.allowList.allowAll) "允许所有来源" else config.allowList.qqUsers.joinToString(", ").ifBlank { "空" }}"
+        lines += "发送者白名单：${if (config.allowList.allowAll) "允许所有来源聊天（管理命令仍限所有者）" else "仅所有者（QQ ${config.allowList.qqUsers.size} 个，其他通道 ${config.allowList.channelUsers.values.sumOf { it.size }} 个）"}"
         val pending = listOf(pendingTool, pendingQuestion, pendingPlan).count { it != null }
         lines += "待审批/待处理：$pending"
         return lines.joinToString("\n")
@@ -2677,9 +2729,15 @@ class ImBridgeManager @Inject constructor(
         }
     }
 
-    suspend fun saveAllowList(allowAll: Boolean, qqUsersText: String) {
+    suspend fun saveAllowList(allowAll: Boolean, qqUsersText: String, channelUsersText: String = "") {
         config = store.updateConfig { current ->
-            current.copy(allowList = AllowList(allowAll, normalizeIdList(qqUsersText)))
+            current.copy(
+                allowList = AllowList(
+                    allowAll = allowAll,
+                    qqUsers = normalizeIdList(qqUsersText),
+                    channelUsers = BridgeSenderPolicy.parseChannelUsers(channelUsersText)
+                )
+            )
         }
         publish()
     }
@@ -2714,7 +2772,8 @@ class ImBridgeManager @Inject constructor(
         const val MAX_BRIDGE_ATTACHMENTS = 10
         const val TRACE_MAX_CHARS = 3500
         const val GROUP_TARGET_PREFIX = "group:"
-        const val MAX_GROUP_FILE_BYTES = 100L * 1024 * 1024
+        const val MAX_GROUP_FILE_BYTES = 50L * 1024 * 1024
+        const val MAX_INBOUND_ATTACHMENT_BYTES = 50L * 1024 * 1024
         val COMMAND_ALIASES = mapOf(
             "/新对话" to "/new",
             "/新建" to "/new",

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="credential_oauth_replaced_pat">Note: this authorization replaced the access token (PAT) previously saved manually for this account. The old token is no longer kept.</string>
+    <string name="credential_secret_unreadable">Secret cannot be decrypted (device or key changed). Clear it and add it again.</string>
+    <string name="credential_secret_clear">Clear this credential</string>
+    <string name="backup_restore_high_risk_title">High-risk restore items included</string>
+    <string name="backup_restore_high_risk_body">Selected categories may run commands or change permissions: %1$s. Continue only if you trust this backup source.</string>
+    <string name="backup_restore_high_risk_confirm">Restore anyway</string>
+    <string name="backup_restore_mcp_disabled_note">Restored MCP servers stay disabled until you enable them in Settings.</string>
+    <string name="backup_plaintext_credentials_rejected">Plaintext backup contains credentials or secrets and was rejected. Use an encrypted backup.</string>
+    <string name="backup_webdav_https_required">WebDAV URL must use https (loopback excepted) so passwords and backups are not sent in plaintext.</string>
+    <string name="backup_endpoint_invalid">Invalid backup target URL. Check the scheme and host.</string>
+</resources>

@@ -7,6 +7,7 @@ import com.hulicode.feature.backup.data.remote.S3BackupStorage
 import com.hulicode.feature.backup.data.remote.WebDavBackupStorage
 import com.hulicode.feature.backup.domain.remote.BackupRemoteStorage
 import com.hulicode.feature.backup.domain.remote.BackupTarget
+import com.hulicode.feature.backup.domain.BackupSecurity
 import com.hulicode.feature.backup.domain.remote.BackupTargetType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -31,6 +32,10 @@ class BackupTargetRepository @Inject constructor(
 
     /** 新建或更新目标；[BackupTarget.id] 为空时分配新 id。 */
     suspend fun save(target: BackupTarget) {
+        val endpointError = BackupSecurity.validateRemoteEndpoint(target.endpoint)
+        require(endpointError == null || (target.type == BackupTargetType.S3 && endpointError == "https_required")) {
+            if (endpointError == "https_required") "backup_webdav_https_required" else "backup_endpoint_invalid"
+        }
         val normalized = if (target.id.isBlank()) target.copy(id = UUID.randomUUID().toString()) else target
         dao.upsert(normalized.toEntity())
     }

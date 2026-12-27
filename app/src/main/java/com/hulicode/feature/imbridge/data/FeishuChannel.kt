@@ -152,8 +152,8 @@ class FeishuChannel(
         val message = event.optJSONObject("event")?.optJSONObject("message") ?: return
         val chatType = message.optString("chat_type")
         val chatId = message.optString("chat_id")
-        val sender = event.optJSONObject("event")?.optJSONObject("sender")?.optJSONObject("sender_id")
-            ?: return
+        val senderObj = event.optJSONObject("event")?.optJSONObject("sender")
+        val sender = senderObj?.optJSONObject("sender_id") ?: return
         val openId = sender.optString("open_id").ifBlank { sender.optString("user_id") }
         val content = if (message.optString("message_type") == "text") {
             runCatching { JSONObject(message.optString("content")).optString("text") }.getOrNull().orEmpty()
@@ -166,7 +166,8 @@ class FeishuChannel(
             kind = com.hulicode.feature.imbridge.domain.ChannelKind.FEISHU,
             userId = "feishu:$chatId:$openId",
             text = content,
-            messageId = messageId
+            messageId = messageId,
+            isBot = senderObj.optString("sender_type") == "app"
         ))
         // 3 秒内 ACK：同帧结构 + biz_rt + {"code":200}
         ws?.send(ByteString.of(*dataFrame(messageId, "event", 1, 1, JSONObject().put("code", 200).toString().toByteArray(Charsets.UTF_8))))

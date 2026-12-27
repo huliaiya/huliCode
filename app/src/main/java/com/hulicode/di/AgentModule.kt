@@ -80,6 +80,7 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Named
 import javax.inject.Singleton
 
+import com.hulicode.core.db.DatabaseOpenGuard
 import com.hulicode.core.db.MigrationLoader
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.notification.AgentEventInjector
@@ -113,12 +114,38 @@ object AgentModule {
     @Provides
     @Singleton
     fun provideAgentDatabase(@ApplicationContext context: Context): AgentDatabase {
-        return Room.databaseBuilder(
+        fun build(): AgentDatabase = Room.databaseBuilder(
             context,
             AgentDatabase::class.java,
             AgentDatabase.DATABASE_NAME
         ).addMigrations(*MigrationLoader.loadMigrations(context))
             .build()
+
+        val dbFile = context.getDatabasePath(AgentDatabase.DATABASE_NAME)
+        // 升级/降级前备份：先读 user_version（只读打开，失败不阻断正常打开流程）。
+        if (dbFile.isFile) {
+            val currentVersion = runCatching {
+                android.database.sqlite.SQLiteDatabase.openDatabase(
+                    dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+                ).use { it.version }
+            }.getOrDefault(0)
+            DatabaseOpenGuard.backupBeforeVersionChange(
+                dbFile, currentVersion, AgentDatabase.SCHEMA_VERSION
+            )
+        }
+        val database = build()
+        return try {
+            // 强制打开以在此处触发迁移：失败时隔离原库重建，避免每次启动都在
+            // 首个 DAO 访问处崩溃循环（审查 P0-12）。原库改名保留不删除。
+            database.openHelper.writableDatabase
+            database
+        } catch (t: Throwable) {
+            if (t is OutOfMemoryError) throw t
+            FileLogger.e("AgentModule", "数据库打开/迁移失败，隔离原库后重建", t)
+            runCatching { database.close() }
+            DatabaseOpenGuard.quarantine(dbFile)
+            build().also { it.openHelper.writableDatabase }
+        }
     }
 
     @Provides

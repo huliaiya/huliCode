@@ -6,6 +6,7 @@ import com.hulicode.feature.backup.domain.AgentMessageDto
 import com.hulicode.feature.backup.domain.BackupCrypto
 import com.hulicode.feature.backup.domain.BackupExportSelfCheckException
 import com.hulicode.feature.backup.domain.BackupMetadata
+import com.hulicode.feature.backup.domain.BackupSecurity
 import com.hulicode.feature.backup.domain.PushNotificationConfigDto
 import com.hulicode.feature.backup.domain.BackupOptions
 import com.hulicode.feature.backup.domain.ChatSessionDto
@@ -269,7 +270,11 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
         providers = providers.map { it.toDto(includeSecrets) },
         remoteConnections = if (options.remoteConnections) remoteConnectionDao.getAllConnectionsOnce().map { it.toDto(includeSecrets) } else emptyList(),
         remoteMounts = if (options.remoteConnections) remoteConnectionDao.getAllMountsOnce().map { it.toDto() } else emptyList(),
-        mcpServers = if (options.mcpServers) mcpConfigRepository.getGlobalServers() else emptyList(),
+        mcpServers = if (options.mcpServers) {
+            val servers = mcpConfigRepository.getGlobalServers()
+            // 未勾「包含密钥」时剥离 MCP env/headers 的值，明文备份不带令牌。
+            if (includeSecrets) servers else BackupSecurity.stripMcpSecrets(servers)
+        } else emptyList(),
         globalPermissionRules = if (options.permissionRules) permissionRulesRepository.getGlobalRulesOnce() else emptyList(),
         themeMode = if (options.appSettings) themeSettingsRepository.snapshot() else null,
         themePresetId = if (options.appSettings) themeSettingsRepository.presetSnapshot() else null,
@@ -335,7 +340,7 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
                 notifyOnApproval = cfg.notifyOnApproval,
                 webhookEnabled = cfg.webhookEnabled,
                 webhookType = cfg.webhookType.name,
-                webhookUrl = cfg.webhookUrl,
+                webhookUrl = if (includeSecrets) cfg.webhookUrl else "",
                 emailEnabled = cfg.emailEnabled,
                 smtpHost = cfg.smtpHost,
                 smtpPort = cfg.smtpPort,

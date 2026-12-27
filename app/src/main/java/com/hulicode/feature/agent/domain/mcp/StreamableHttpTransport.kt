@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.domain.mcp
 
+import com.hulicode.core.util.BoundedLineReader
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.mcp.auth.WwwAuthenticateParser
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,10 @@ class StreamableHttpTransport(
 
     private companion object {
         const val TAG = "McpHttpTransport"
+        /** 单次请求总上限，与 stdio/SSE 一致；全局 client readTimeout=0 不兜底。 */
+        const val REQUEST_TIMEOUT_MS = 120_000L
+        const val NOTIFY_TIMEOUT_MS = 15_000L
+        const val MAX_BODY_BYTES = 16L * 1024 * 1024
         val JSON_MEDIA = "application/json".toMediaType()
         @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
         val DEFAULT_JSON = Json {
@@ -49,6 +54,10 @@ class StreamableHttpTransport(
 
     @Volatile
     private var sessionId: String? = null
+    @Volatile
+    private var sessionExpired = false
+
+    override fun needsReconnect(): Boolean = sessionExpired
 
     /** initialize 协商出的协议版本；后续请求按 spec 带上 `MCP-Protocol-Version` 头。 */
     @Volatile
@@ -62,7 +71,10 @@ class StreamableHttpTransport(
             FileLogger.d(TAG, "→ [$method] id=$id")
 
             val httpReq = buildRequest(bodyJson)
-            client.newCall(httpReq).execute().use { resp ->
+            val call = timedClient(REQUEST_TIMEOUT_MS).newCall(httpReq)
+            val handle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
+            try {
+            call.execute().use { resp ->
                 // 会话 id 在首个响应（initialize）里下发，记下供后续请求复用。
                 resp.header("Mcp-Session-Id")?.let { if (it.isNotBlank()) sessionId = it }
 
@@ -70,7 +82,13 @@ class StreamableHttpTransport(
                     throw McpAuthRequiredException(WwwAuthenticateParser.parse(resp.header("WWW-Authenticate")))
                 }
                 if (!resp.isSuccessful) {
-                    val detail = runCatching { resp.body?.string()?.trim()?.take(300) }.getOrNull().orEmpty()
+                    // 会话过期（404/410 且带过 session id）：清会话，下次调用重新握手。
+                    if ((resp.code == 404 || resp.code == 410) && sessionId != null && method != "initialize") {
+                        sessionId = null
+                        protocolVersion = null
+                        sessionExpired = true
+                    }
+                    val detail = runCatching { readBodyLimited(resp.body, method, 64 * 1024).trim().take(300) }.getOrNull().orEmpty()
                     val suffix = if (detail.isNotEmpty()) " - $detail" else ""
                     throw McpException(message = "HTTP ${resp.code} 调用 $method 失败: ${resp.message}$suffix")
                 }
@@ -80,18 +98,18 @@ class StreamableHttpTransport(
                     contentType.contains("ndjson", ignoreCase = true) ||
                     contentType.contains("json-seq", ignoreCase = true)
                 val rawJson = if (streaming) {
-                    val reader = resp.body?.charStream()?.buffered()
+                    val reader = resp.body?.charStream()?.let { BoundedLineReader(it, MAX_MCP_LINE_CHARS) }
                         ?: throw McpException(message = "$method 响应体为空")
                     readJsonRpcSseResponse(reader, json)
                         ?: throw McpException(message = "$method 流式响应中未找到 JSON-RPC 结果")
                 } else {
-                    val raw = resp.body?.string()
-                        ?: throw McpException(message = "$method 响应体为空")
+                    val raw = readBodyLimited(resp.body, method)
                     extractJsonRpcResponse(raw, json)
                         ?: throw McpException(message = "$method 响应中未找到 JSON-RPC 结果")
                 }
 
                 val response = parseAndValidate(rawJson, id, method)
+                if (method == "initialize") sessionExpired = false
                 if (method == "initialize") {
                     protocolVersion = response.result?.get("protocolVersion")
                         ?.let { (it as? JsonPrimitive)?.contentOrNull }
@@ -101,25 +119,53 @@ class StreamableHttpTransport(
                 }
                 response
             }
+            } finally {
+                handle?.dispose()
+            }
         }
 
     override suspend fun notify(method: String, params: JsonObject?) = withContext(Dispatchers.IO) {
         val payload = JsonRpcNotification(method = method, params = params)
         val bodyJson = json.encodeToString(JsonRpcNotification.serializer(), payload)
         FileLogger.d(TAG, "→ notify [$method]")
-        client.newCall(buildRequest(bodyJson)).execute().use { resp ->
+        val call = timedClient(NOTIFY_TIMEOUT_MS).newCall(buildRequest(bodyJson))
+        val handle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
+        try {
+        call.execute().use { resp ->
             // 通知按 spec 服务端通常返回 202 且无 body；非 2xx 仅记日志，不阻断流程。
             if (!resp.isSuccessful) {
-                val detail = runCatching { resp.body?.string()?.trim()?.take(200) }.getOrNull().orEmpty()
+                val detail = runCatching { readBodyLimited(resp.body, method, 64 * 1024).trim().take(200) }.getOrNull().orEmpty()
                 val suffix = if (detail.isNotEmpty()) " - $detail" else ""
                 FileLogger.w(TAG, "通知 $method 返回 HTTP ${resp.code}$suffix")
             }
+        }
+        } finally {
+            handle?.dispose()
         }
     }
 
     override fun close() {
         sessionId = null
         protocolVersion = null
+    }
+
+    private fun timedClient(timeoutMs: Long): OkHttpClient = client.newBuilder()
+        .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .build()
+
+    /** 有界读响应体：超限直接报错，不把整包读进内存。 */
+    private fun readBodyLimited(body: okhttp3.ResponseBody?, method: String, maxBytes: Long = MAX_BODY_BYTES): String {
+        val source = body?.source() ?: throw McpException(message = "$method 响应体为空")
+        val buffer = okio.Buffer()
+        while (true) {
+            val read = source.read(buffer, 8192)
+            if (read == -1L) break
+            if (buffer.size > maxBytes) {
+                throw McpException(message = "$method 响应体超过 ${maxBytes / 1024}KB 上限")
+            }
+        }
+        return buffer.readUtf8()
     }
 
     private fun buildRequest(bodyJson: String): Request {

@@ -320,7 +320,8 @@ class WeixinChannel(
             text = text,
             attachments = attachments,
             messageId = raw.optString("message_id").ifBlank { raw.opt("seq")?.toString() },
-            contextToken = contextToken
+            contextToken = contextToken,
+            isBot = userId.isNotBlank() && userId == credential.botId
         )
     }
 

@@ -1,10 +1,17 @@
 package com.hulicode.feature.settings.presentation.component
 
+import android.Manifest
 import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
@@ -52,6 +60,33 @@ internal fun SuperIslandSettingsSection(
     var editingFloatingOpacity by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
+    // 权限状态不走 Flow：从系统设置返回时必须刷新，否则显示过期状态。
+    var notificationsGranted by remember { mutableStateOf(notificationsOk(context)) }
+    var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var canPromote by remember { mutableStateOf(canPostPromoted(context)) }
+    LifecycleResumeEffect(Unit) {
+        notificationsGranted = notificationsOk(context)
+        overlayGranted = Settings.canDrawOverlays(context)
+        canPromote = canPostPromoted(context)
+        onPauseOrDispose { }
+    }
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notificationsGranted = notificationsOk(context)
+        if (!granted) openAppNotificationSettings(context)
+    }
+    fun requestNotifications() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            openAppNotificationSettings(context)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -69,18 +104,26 @@ internal fun SuperIslandSettingsSection(
                 trailing = {
                     AppSwitch(
                         checked = superIslandEnabled,
-                        onCheckedChange = onToggleSuperIsland
+                        onCheckedChange = { enabled ->
+                            onToggleSuperIsland(enabled)
+                            // 超级岛默认开但没通知权限时系统静默丢弃、无岛也无提示：
+                            // 开启时主动申请，仍未授予则下方常驻引导行。
+                            if (enabled && !notificationsGranted) requestNotifications()
+                        }
                     )
                 }
             )
+            if (superIslandEnabled && !notificationsGranted) {
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_notification_permission),
+                    subtitle = stringResource(R.string.settings_notification_permission_desc),
+                    onClick = { requestNotifications() }
+                )
+            }
             // OPPO 流体云/Android 16 实时更新权限引导：未允许提升通知时点这里去系统设置开。
             if (Build.VERSION.SDK_INT >= 36) {
-                val canPromote = remember {
-                    runCatching {
-                        context.getSystemService(NotificationManager::class.java)
-                            ?.canPostPromotedNotifications() ?: false
-                    }.getOrDefault(false)
-                }
                 SettingsDivider()
                 SettingsRow(
                     icon = null,
@@ -136,7 +179,7 @@ internal fun SuperIslandSettingsSection(
                     icon = null,
                     title = stringResource(R.string.settings_floating_window_permission),
                     subtitle = stringResource(
-                        if (Settings.canDrawOverlays(context)) {
+                        if (overlayGranted) {
                             R.string.settings_floating_window_permission_granted
                         } else {
                             R.string.settings_floating_window_permission_desc
@@ -265,6 +308,34 @@ internal fun SuperIslandSettingsSection(
                 editingFloatingOpacity = false
             },
             onDismiss = { editingFloatingOpacity = false }
+        )
+    }
+}
+
+/** 通知是否真能发：应用级开关开且实时通知渠道没被单独关掉。 */
+private fun notificationsOk(context: Context): Boolean {
+    if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val channel = context.getSystemService(NotificationManager::class.java)
+            ?.getNotificationChannel("agent_live_v2")
+        if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
+            return false
+        }
+    }
+    return true
+}
+
+private fun canPostPromoted(context: Context): Boolean =
+    Build.VERSION.SDK_INT >= 36 && runCatching {
+        context.getSystemService(NotificationManager::class.java)
+            ?.canPostPromotedNotifications() ?: false
+    }.getOrDefault(false)
+
+private fun openAppNotificationSettings(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
         )
     }
 }

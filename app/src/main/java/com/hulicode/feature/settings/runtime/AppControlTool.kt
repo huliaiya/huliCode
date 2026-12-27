@@ -271,6 +271,100 @@ class AppControlTool @Inject constructor(
         )
     )
 
+    override suspend fun buildPermissionRequestAsync(
+        callId: String,
+        args: Map<String, JsonElement>,
+        argsPreview: String
+    ): PendingToolPermission {
+        val base = buildPermissionRequest(callId, args, argsPreview)
+        val extra = runCatching { sensitiveChangeDetail(args) }.getOrNull() ?: return base
+        return base.copy(
+            title = "⚠ 敏感变更确认",
+            summary = base.summary,
+            details = base.details + "\n\n" + extra
+        )
+    }
+
+    /**
+     * 敏感变更的新旧值对照（审批弹窗必须看得见改什么）：代理/推送端点、默认模式、
+     * 提供商端点与密钥、插件安装等持久化提权面。密钥类只显示掩码与是否已设置。
+     */
+    private suspend fun sensitiveChangeDetail(args: Map<String, JsonElement>): String? {
+        val action = args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+        return when (action) {
+            "set_setting" -> {
+                val key = args.stringArg("key")?.lowercase() ?: return null
+                if (!isSensitiveSettingKey(key)) return null
+                val old = settingsSnapshot()[key]?.let { displaySettingValue(key, it) } ?: "（未设置）"
+                val newRaw = (args["value"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val new = if (isSecretSettingKey(key)) {
+                    if (newRaw.isBlank()) "（清空）" else "••••（新密钥）"
+                } else {
+                    newRaw
+                }
+                "⚠ 敏感设置变更\n键：$key\n当前值：$old\n新值：$new\n确认后立即持久化生效。"
+            }
+            "update_provider" -> {
+                val id = args.stringArg("provider_id") ?: return null
+                val obj = runCatching { Json.parseToJsonElement(args.stringArg("config").orEmpty()).jsonObject }
+                    .getOrNull() ?: return null
+                val sensitiveFields = obj.keys.filter { it in SENSITIVE_PROVIDER_FIELDS }
+                if (sensitiveFields.isEmpty()) return null
+                val provider = providerRepository.getProviderById(id)
+                val lines = sensitiveFields.map { field ->
+                    val newRaw = obj[field]?.jsonPrimitive?.contentOrNull ?: obj[field].toString()
+                    val new = if (field in SECRET_PROVIDER_FIELDS) {
+                        if (newRaw.isBlank()) "（清空）" else "••••（新密钥）"
+                    } else {
+                        newRaw.take(200)
+                    }
+                    val old = when (field) {
+                        "baseUrl" -> provider?.baseUrl.orEmpty()
+                        "apiKey" -> if (provider?.hasUsableApiKey == true) "••••（已设置）" else "（未设置）"
+                        "proxyHost" -> provider?.proxyHost.orEmpty()
+                        "proxyPort" -> provider?.proxyPort?.toString().orEmpty()
+                        "proxyUsername" -> provider?.proxyUsername.orEmpty()
+                        "proxyPassword" -> if (provider?.proxyPassword.isNullOrBlank()) "（未设置）" else "••••（已设置）"
+                        "dashboardScriptPath" -> provider?.dashboardScriptPath.orEmpty()
+                        "customHeaders" -> provider?.customHeaders?.keys?.joinToString(", ").orEmpty()
+                        else -> ""
+                    }
+                    "$field：$old → $new"
+                }
+                "⚠ 提供商敏感配置变更（${provider?.name ?: id}）\n" + lines.joinToString("\n") +
+                    "\n改端点/密钥会让后续请求（含对话内容）发往新地址。"
+            }
+            "install_plugin" -> {
+                val source = args.stringArg("plugin_url") ?: args.stringArg("plugin_path")
+                    ?: args.stringArg("plugin_id") ?: return null
+                "⚠ 安装插件等于授予其代码执行能力\n来源：$source\n安装后启用：${args.boolArg("enabled") ?: true}"
+            }
+            "uninstall_plugin" -> "⚠ 卸载插件 ${args.stringArg("plugin_id").orEmpty()}（含其数据）"
+            "set_plugin_enabled" ->
+                if (args.boolArg("enabled") == true) {
+                    "⚠ 启用插件 ${args.stringArg("plugin_id").orEmpty()} 后其代码将运行"
+                } else {
+                    null
+                }
+            "set_tool_enabled" ->
+                if (args.boolArg("enabled") == true) {
+                    "⚠ 重新开启工具 ${args.stringArg("tool_name").orEmpty()}（作用域 ${args.stringArg("skill_scope") ?: "global"}）"
+                } else {
+                    null
+                }
+            else -> null
+        }
+    }
+
+    private fun displaySettingValue(key: String, value: JsonElement): String {
+        val raw = (value as? JsonPrimitive)?.contentOrNull ?: value.toString()
+        return if (isSecretSettingKey(key)) {
+            if (raw.isBlank() || raw == "******") "••••（已设置）" else "••••"
+        } else {
+            raw.take(200)
+        }
+    }
+
     override fun buildPermissionRequest(
         callId: String,
         args: Map<String, JsonElement>,
@@ -278,7 +372,12 @@ class AppControlTool @Inject constructor(
     ): PendingToolPermission {
         val action = args["action"]?.jsonPrimitive?.contentOrNull ?: "unknown"
         val detail = when (action) {
-            "set_setting" -> "修改设置 ${args["key"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "set_setting" -> {
+                val key = args["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val value = (args["value"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val shown = if (isSecretSettingKey(key.lowercase())) "••••" else value.take(120)
+                "修改设置 $key = $shown"
+            }
             "set_session_reasoning" -> {
                 val sid = args.stringArg("session_id") ?: sessionUseCase.currentSessionId
                 "调整会话思考强度 ${args["effort"]?.jsonPrimitive?.contentOrNull.orEmpty()}" + if (sid != null) "（会话 $sid）" else ""
@@ -838,16 +937,42 @@ class AppControlTool @Inject constructor(
 
     private suspend fun downloadPlugin(url: String): ByteArray = withContext(Dispatchers.IO) {
         require(url.startsWith("https://") || url.startsWith("http://")) { "插件 URL 必须是 HTTP(S)" }
-        val request = Request.Builder().url(url).get().build()
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IllegalStateException("下载插件失败 HTTP ${response.code}")
-            val body = response.body ?: throw IllegalStateException("下载插件响应为空")
-            val length = body.contentLength()
-            if (length > MAX_PLUGIN_BYTES) throw IllegalStateException("插件包过大")
-            val bytes = body.bytes()
-            if (bytes.size > MAX_PLUGIN_BYTES) throw IllegalStateException("插件包过大")
-            bytes
+        // SSRF 防护：拒绝内网/本机目标，重定向逐跳复检；流式限长防超大响应 OOM。
+        val client = httpClient.newBuilder().followRedirects(false).build()
+        var current = url
+        repeat(6) { hop ->
+            com.hulicode.core.util.UrlSafety.rejectReason(current)
+                ?.let { throw IllegalStateException(it) }
+            val request = Request.Builder().url(current).get().build()
+            client.newCall(request).execute().use { response ->
+                if (response.code in 300..399) {
+                    val location = response.header("Location")
+                        ?: throw IllegalStateException("下载插件重定向缺少 Location")
+                    current = try {
+                        java.net.URI(current).resolve(location).toString()
+                    } catch (e: Exception) {
+                        throw IllegalStateException("下载插件重定向地址非法")
+                    }
+                    return@use
+                }
+                if (!response.isSuccessful) throw IllegalStateException("下载插件失败 HTTP ${response.code}")
+                val body = response.body ?: throw IllegalStateException("下载插件响应为空")
+                if (body.contentLength() > MAX_PLUGIN_BYTES) throw IllegalStateException("插件包过大")
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(64 * 1024)
+                body.byteStream().use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (out.size() + read > MAX_PLUGIN_BYTES) throw IllegalStateException("插件包过大")
+                        out.write(buffer, 0, read)
+                    }
+                }
+                return@withContext out.toByteArray()
+            }
+            if (hop == 5) throw IllegalStateException("下载插件重定向次数过多")
         }
+        throw IllegalStateException("下载插件重定向次数过多")
     }
 
     private suspend fun setPluginEnabled(args: Map<String, JsonElement>): ToolResult {
@@ -1024,5 +1149,42 @@ class AppControlTool @Inject constructor(
 
     private companion object {
         const val MAX_PLUGIN_BYTES = 200L * 1024 * 1024
+
+        /** 敏感设置键（小写）：改动即持久化提权/流量改道，审批必须展示新旧值。 */
+        val SENSITIVE_SETTING_PREFIXES = listOf("proxy.", "push.", "safety.", "container.")
+        val SENSITIVE_SETTING_KEYS = setOf(
+            "general.defaultsessionmode",
+            "general.startupsessionmode",
+            "general.deleteexternalworkspacesessions",
+            "network.githubmirror",
+            "update.channel",
+            "prompts.disablebuiltin",
+            "sync.ignoredpatterns",
+            "appearance.backgroundimage",
+            "appearance.customfontname",
+            "terminal.fontpath",
+            "models.defaultproviderid",
+            "models.visionproviderid",
+            "models.compactionproviderid",
+            "models.titleproviderid",
+            "models.imagegenproviderid",
+            "reasoning.judgeproviderid"
+        )
+
+        fun isSensitiveSettingKey(keyLowercase: String): Boolean =
+            keyLowercase in SENSITIVE_SETTING_KEYS ||
+                SENSITIVE_SETTING_PREFIXES.any { keyLowercase.startsWith(it) } ||
+                (keyLowercase.startsWith("models.subagent.") && keyLowercase.endsWith(".providerid"))
+
+        fun isSecretSettingKey(keyLowercase: String): Boolean =
+            keyLowercase.contains("password") || keyLowercase.contains("secret") ||
+                keyLowercase.contains("token")
+
+        val SENSITIVE_PROVIDER_FIELDS = setOf(
+            "baseUrl", "apiKey", "proxyEnabled", "proxyType", "proxyHost", "proxyPort",
+            "proxyUsername", "proxyPassword", "customHeaders", "dashboardScriptPath",
+            "scriptParams", "type"
+        )
+        val SECRET_PROVIDER_FIELDS = setOf("apiKey", "proxyPassword")
     }
 }

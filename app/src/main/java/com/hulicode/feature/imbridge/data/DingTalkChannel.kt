@@ -156,7 +156,8 @@ class DingTalkChannel(
             kind = com.hulicode.feature.imbridge.domain.ChannelKind.DINGTALK,
             userId = "dingtalk:$conversationId:$sender",
             text = text,
-            messageId = msgId
+            messageId = msgId,
+            isBot = sender.isNotBlank() && sender == data.optString("chatbotUserId")
         )
     }
 

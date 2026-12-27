@@ -59,6 +59,9 @@ class GitOAuthClient @Inject constructor() {
 
     private companion object {
         const val DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
+        const val MAX_CALLBACK_ATTEMPTS = 32
+        const val CALLBACK_READ_TIMEOUT_MS = 5_000
+        const val MAX_REQUEST_LINE_CHARS = 8_192
         val SHARED_CLIENT: OkHttpClient by lazy {
             OkHttpClient.Builder().proxyAuthenticator(AppProxy.okHttpAuthenticator).build()
         }
@@ -73,10 +76,12 @@ class GitOAuthClient @Inject constructor() {
             .build()
         val obj = postForm("https://gitlab.com/oauth/authorize_device", form)
         obj.errorCode()?.let { throw IllegalStateException(it) }
+        val verificationUri = obj.string("verification_uri_complete").ifBlank { obj.string("verification_uri") }
+        check(GitOAuth.isTrustedVerificationUri("gitlab", verificationUri)) { "untrusted_verification_uri" }
         GitLabDeviceCode(
             deviceCode = obj.string("device_code"),
             userCode = obj.string("user_code"),
-            verificationUri = obj.string("verification_uri_complete").ifBlank { obj.string("verification_uri") },
+            verificationUri = verificationUri,
             expiresInSeconds = obj.longOrNull("expires_in")?.toInt() ?: 300,
             intervalSeconds = obj.longOrNull("interval")?.toInt() ?: 5
         )
@@ -166,42 +171,91 @@ class GitOAuthClient @Inject constructor() {
      */
     suspend fun awaitGiteeCallback(expectedState: String, timeoutMs: Long = 5 * 60 * 1000L): String =
         withContext(Dispatchers.IO) {
+            val deadline = System.currentTimeMillis() + timeoutMs
             ServerSocket().use { server ->
                 server.reuseAddress = true
-                server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), GitOAuth.GITEE_CALLBACK_PORT), 1)
-                server.soTimeout = timeoutMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                server.accept().use { socket ->
-                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                    val requestLine = reader.readLine().orEmpty()
-                    val target = requestLine.split(' ').getOrNull(1).orEmpty()
-                    val query = target.substringAfter('?', "")
-                    val params = query.split('&').mapNotNull { part ->
-                        val idx = part.indexOf('=')
-                        if (idx <= 0) null else
-                            URLDecoder.decode(part.substring(0, idx), "UTF-8") to
-                                URLDecoder.decode(part.substring(idx + 1), "UTF-8")
-                    }.toMap()
-                    val ok = params["code"]?.isNotBlank() == true && params["state"] == expectedState
-                    val page = if (ok) {
-                        "<html><body><h3>Authorization complete. Return to HuliCode.</h3></body></html>"
-                    } else {
-                        "<html><body><h3>Authorization failed. Return to HuliCode and retry.</h3></body></html>"
+                server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), GitOAuth.GITEE_CALLBACK_PORT), 8)
+                var attempts = 0
+                // 循环接受连接：无关请求（favicon、端口扫描、伪造 state）只回 400 并继续等，
+                // 单个杂散连接不能打死授权流程（回环 DoS）；总尝试次数与总时长双上限。
+                while (true) {
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining <= 0 || attempts >= MAX_CALLBACK_ATTEMPTS) {
+                        throw IllegalStateException("callback_timeout")
                     }
-                    val bytes = page.toByteArray(Charsets.UTF_8)
-                    val out = socket.getOutputStream()
-                    out.write(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
-                            "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8)
-                    )
-                    out.write(bytes)
-                    out.flush()
-                    if (!target.startsWith(GitOAuth.GITEE_CALLBACK_PATH)) throw IllegalStateException("unexpected_callback")
-                    params["error"]?.let { throw IllegalStateException(it) }
-                    if (params["state"] != expectedState) throw IllegalStateException("state_mismatch")
-                    params["code"]?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("code_missing")
+                    server.soTimeout = remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    val socket = try {
+                        server.accept()
+                    } catch (e: java.net.SocketTimeoutException) {
+                        throw IllegalStateException("callback_timeout")
+                    }
+                    attempts++
+                    val code = socket.use { handleCallbackConnection(it, expectedState) }
+                    if (code != null) return@withContext code
                 }
+                @Suppress("UNREACHABLE_CODE")
+                throw IllegalStateException("callback_timeout")
             }
         }
+
+    /**
+     * 处理一条回环连接：合法回调（路径对 + state 常量时间匹配 + 有 code）返回 code；
+     * 授权被拒（error 参数且 state 匹配）抛错终止；其余一律返回 null 继续等待。
+     */
+    private fun handleCallbackConnection(socket: java.net.Socket, expectedState: String): String? {
+        // 单连接读超时 + 请求行长度上限，防慢速连接占住回环端口。
+        socket.soTimeout = CALLBACK_READ_TIMEOUT_MS
+        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+        val requestLine = runCatching { readCappedLine(reader, MAX_REQUEST_LINE_CHARS) }.getOrNull().orEmpty()
+        val target = requestLine.split(' ').getOrNull(1).orEmpty()
+        val path = target.substringBefore('?')
+        val query = target.substringAfter('?', "")
+        val params = query.split('&').mapNotNull { part ->
+            val idx = part.indexOf('=')
+            if (idx <= 0) null else
+                runCatching {
+                    URLDecoder.decode(part.substring(0, idx), "UTF-8") to
+                        URLDecoder.decode(part.substring(idx + 1), "UTF-8")
+                }.getOrNull()
+        }.toMap()
+        val stateOk = GitOAuth.stateMatches(expectedState, params["state"])
+        val code = params["code"]?.takeIf { it.isNotBlank() }
+        val ok = path == GitOAuth.GITEE_CALLBACK_PATH && stateOk && code != null
+        val page = if (ok) {
+            "<html><body><h3>Authorization complete. Return to HuliCode.</h3></body></html>"
+        } else {
+            "<html><body><h3>Authorization failed. Return to HuliCode and retry.</h3></body></html>"
+        }
+        val bytes = page.toByteArray(Charsets.UTF_8)
+        runCatching {
+            socket.getOutputStream().apply {
+                write(
+                    ("HTTP/1.1 ${if (ok) "200 OK" else "400 Bad Request"}\r\n" +
+                        "Content-Type: text/html; charset=utf-8\r\n" +
+                        "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
+                        .toByteArray(Charsets.UTF_8)
+                )
+                write(bytes)
+                flush()
+            }
+        }
+        if (ok) return code
+        // 只有 state 匹配的 error 才是用户在 Gitee 页拒绝授权，终止等待；伪造 error 不终止。
+        if (path == GitOAuth.GITEE_CALLBACK_PATH && stateOk) {
+            params["error"]?.let { throw IllegalStateException(it) }
+        }
+        return null
+    }
+
+    private fun readCappedLine(reader: BufferedReader, maxChars: Int): String {
+        val sb = StringBuilder()
+        while (sb.length < maxChars) {
+            val c = reader.read()
+            if (c < 0 || c == '\n'.code) break
+            if (c != '\r'.code) sb.append(c.toChar())
+        }
+        return sb.toString()
+    }
 
     // ---------- 内部 ----------
 

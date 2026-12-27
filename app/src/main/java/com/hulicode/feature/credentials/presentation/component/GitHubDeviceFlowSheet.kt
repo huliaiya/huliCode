@@ -89,7 +89,8 @@ internal fun GitHubDeviceFlowSheet(
     // 成功后短暂展示反馈再自动收起；未安装 App 时保留弹层供用户继续操作
     LaunchedEffect(state) {
         if (state is QuickLoginUiState.Success && !state.needsInstall) {
-            delay(1400)
+            // 覆盖了手动 PAT 时停留更久，确保提示被看到。
+            delay(if (state.replacedExistingToken) 4000 else 1400)
             onSuccessDismiss()
         }
     }
@@ -157,6 +158,7 @@ internal fun GitHubDeviceFlowSheet(
                     SuccessContent(
                         username = state.username,
                         needsInstall = state.needsInstall,
+                        replacedExistingToken = state.replacedExistingToken,
                         context = context,
                         onSuccessDismiss = onSuccessDismiss
                     )
@@ -464,6 +466,7 @@ private fun AwaitingContent(
 private fun SuccessContent(
     username: String,
     needsInstall: Boolean,
+    replacedExistingToken: Boolean = false,
     context: Context,
     onSuccessDismiss: () -> Unit
 ) {
@@ -513,6 +516,14 @@ private fun SuccessContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
+                if (replacedExistingToken) {
+                    Text(
+                        text = stringResource(R.string.credential_oauth_replaced_pat),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         }
 

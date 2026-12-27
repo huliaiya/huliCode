@@ -79,7 +79,7 @@ internal fun OAuthQuickAuthSheet(
 
     LaunchedEffect(state) {
         if (state is QuickLoginUiState.Success) {
-            delay(1400)
+            delay(if (state.replacedExistingToken) 4000 else 1400)
             onSuccessDismiss()
         }
     }
@@ -253,6 +253,13 @@ internal fun OAuthQuickAuthSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    if (state.replacedExistingToken) {
+                        Text(
+                            text = stringResource(R.string.credential_oauth_replaced_pat),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
 
                 is QuickLoginUiState.Failed -> {

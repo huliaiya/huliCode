@@ -78,6 +78,22 @@ class FloatingWindowPolicyTest {
     }
 
     @Test
+    fun dockedExpandedFlushWithEdge() {
+        // 贴边后展开态与边缘齐平，不跳回 12dp 内侧。
+        assertEquals(0, floatingWindowDockedExpandedX(false, 564, 1080))
+        assertEquals(1080 - 564, floatingWindowDockedExpandedX(true, 564, 1080))
+        assertEquals(0, floatingWindowDockedExpandedX(true, 2000, 1080))
+    }
+
+    @Test
+    fun addViewRetryBackoffIsBounded() {
+        assertEquals(500L, floatingWindowRetryDelayMs(0))
+        assertEquals(1_500L, floatingWindowRetryDelayMs(1))
+        assertEquals(4_000L, floatingWindowRetryDelayMs(2))
+        assertEquals(null, floatingWindowRetryDelayMs(3))
+    }
+
+    @Test
     fun shortCriticalTextKeepsStatusHead() {
         assertEquals("写入文件", shortCriticalText("写入文件 · MainActivity.kt"))
         assertEquals("正在思考", shortCriticalText("正在思考"))

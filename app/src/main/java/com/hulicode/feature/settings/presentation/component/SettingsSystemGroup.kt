@@ -16,6 +16,7 @@ internal data class SettingsSystemState(
     val currentProjectName: String?,
     val globalRules: List<PermissionRule>,
     val projectRules: List<PermissionRule>,
+    val projectRulesTrusted: Boolean = true,
     val disableSafetyInterception: Boolean,
     val toggleableToolNames: List<String>,
     val toggleableTools: List<Pair<String, String>> = emptyList()
@@ -33,6 +34,8 @@ internal fun SettingsSystemGroupBody(
                 SettingsSection.Permissions -> PermissionsSection(
                     projectName = currentProjectName,
                     projectRules = projectRules,
+                    projectRulesTrusted = projectRulesTrusted,
+                    onTrustProjectRules = { viewModel.trustProjectRules() },
                     globalRules = globalRules,
                     disableSafetyInterception = disableSafetyInterception,
                     toggleableToolNames = toggleableToolNames,

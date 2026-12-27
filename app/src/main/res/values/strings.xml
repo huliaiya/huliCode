@@ -278,12 +278,14 @@
     <string name="im_bridge_confirm_delete_message">确定删除「%1$s」？其凭证与绑定会一并清除。</string>
     <string name="im_bridge_rename_title">修改账号名称</string>
     <string name="im_bridge_account_name">账号名称</string>
-    <string name="im_bridge_allowlist_title">QQ 来源白名单</string>
-    <string name="im_bridge_allowlist_desc_allow_all">允许所有 QQ 来源</string>
-    <string name="im_bridge_allowlist_desc_custom">仅允许指定 QQ 用户（%1$d 个）</string>
-    <string name="im_bridge_allowlist_desc_empty">未配置（不响应任何 QQ 来源）</string>
-    <string name="im_bridge_allow_all">允许所有来源</string>
-    <string name="im_bridge_qq_users_label">QQ 用户 openid（逗号或换行分隔）</string>
+    <string name="im_bridge_allowlist_title">发送者白名单（所有者）</string>
+    <string name="im_bridge_allowlist_desc_allow_all">允许所有来源聊天（管理命令仍限所有者）</string>
+    <string name="im_bridge_allowlist_desc_custom">仅允许指定所有者（%1$d 个）</string>
+    <string name="im_bridge_allowlist_desc_empty">未配置（默认拒绝，仅扫码登录人可用）</string>
+    <string name="im_bridge_allow_all">允许所有来源聊天</string>
+    <string name="im_bridge_qq_users_label">QQ 所有者 openid（逗号或换行分隔）</string>
+    <string name="im_bridge_channel_users_label">其他通道所有者（每行 kind:id，如 telegram:123456）</string>
+    <string name="im_bridge_allowlist_hint">全通道默认拒绝：只有所有者能驱动 Agent；审批、取文件、切模式等管理命令只认所有者，「允许所有来源」不授予管理权限。kind 可填 telegram/discord/slack/dingtalk/wecombot/matrix/feishu/weixin/whatsapp。</string>
     <string name="im_bridge_reply_mode_qq">QQ 回复方式</string>
     <string name="im_bridge_reply_mode_weixin">微信回复方式</string>
     <string name="im_bridge_reply_mode_complete">整段回传</string>
@@ -686,6 +688,9 @@
     <string name="notification_approval_action_allow">允许</string>
     <string name="notification_approval_action_reject">拒绝</string>
     <string name="notification_approval_action_approve_plan">批准</string>
+    <string name="notification_public_title">HuliCode 有新动态</string>
+    <string name="settings_notification_permission">通知权限未开启</string>
+    <string name="settings_notification_permission_desc">超级岛靠通知上岛，未开启通知权限时不会显示，点这里开启</string>
     <string name="settings_app_permissions">软件权限</string>
     <string name="settings_permission_apk_install">安装未知应用</string>
     <string name="settings_permission_apk_install_desc">允许安装 APK 安装包</string>
@@ -2110,6 +2115,9 @@
     <string name="perm_current_project">当前项目：%1$s</string>
     <string name="perm_current_project_none">当前项目（未选择）</string>
     <string name="perm_no_project_rules">本项目暂无规则，点右上角 + 可添加</string>
+    <string name="perm_project_rules_untrusted_title">项目规则尚未信任</string>
+    <string name="perm_project_rules_untrusted_desc">项目自带的「允许」规则暂不生效（「禁止」规则始终生效）。审阅下方规则后点信任，文件再被修改会自动失效。</string>
+    <string name="perm_project_rules_trust_action">信任</string>
     <string name="perm_global">全局</string>
     <string name="perm_no_global_rules">暂无全局规则，点右上角 + 可添加</string>
     <string name="perm_entire_tool">整个工具</string>
@@ -3234,6 +3242,10 @@
     <string name="tool_construct_unknown">未知构造</string>
     <string name="tool_reason_destructive_command">安全防护：检测到高风险破坏性命令（%1$s）</string>
     <string name="tool_permission_file_protected">安全防护：禁止通过工具或命令修改 .hulicode/permissions.json（请在设置中管理授权规则）</string>
+    <string name="tool_permission_file_corrupt">权限配置文件已损坏，为安全起见已拒绝执行工具。请修复或删除 .hulicode/permissions.json（或全局权限文件）后重试。</string>
+    <string name="tool_project_rules_untrusted">项目授权规则尚未信任（选「始终允许」即信任本项目规则）</string>
+    <string name="tool_sensitive_tool_auto_reason">%1$s 属于凭据/配置/设备类敏感工具，AUTO 模式下仍需逐次确认</string>
+    <string name="tool_dangerous_command_remember_disabled_reason">该命令含危险程序或环境赋值，只能单次放行，不能「始终允许」</string>
 
     <!-- AI 群聊 -->
     <string name="group_chat_entry">AI 群聊</string>
@@ -3260,6 +3272,7 @@
     <string name="group_chat_empty_reply">没有输出</string>
     <string name="group_chat_interrupted">执行被中断</string>
     <string name="group_chat_run_timeout">执行超时，本轮未返回结果</string>
+    <string name="group_chat_queue_full">排队消息过多，请等当前轮结束后再发</string>
     <string name="group_chat_commander_max_rounds">已处理 %1$d 轮协作，请查看当前结果</string>
     <string name="group_chat_member_count">%1$d 位成员</string>
     <string name="group_chat_commander_badge">指挥官</string>

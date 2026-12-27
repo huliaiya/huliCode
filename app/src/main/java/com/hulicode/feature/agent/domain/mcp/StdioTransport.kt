@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.domain.mcp
 
+import com.hulicode.core.util.BoundedLineReader
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ContainerProfile
 import com.hulicode.feature.execution.domain.LinuxContainerEngine
@@ -52,6 +53,10 @@ class StdioTransport(
         /** stdout 关闭后等进程退出的上限：用于取退出码。 */
         const val EXIT_WAIT_MS = 2_000L
 
+        /** 单行 JSON-RPC 上限：异常 server 输出超长行不能撑爆堆。 */
+        const val MAX_LINE_CHARS = 8 * 1024 * 1024
+        const val MAX_STDERR_LINE_CHARS = 64 * 1024
+
         @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
         val DEFAULT_JSON = Json {
             ignoreUnknownKeys = true
@@ -71,6 +76,10 @@ class StdioTransport(
     @Volatile private var process: Process? = null
     @Volatile private var writer: BufferedWriter? = null
     @Volatile private var closed = false
+    /** 是否曾经成功启动过：区分「还没连」与「连过但死了」（后者需重新握手）。 */
+    @Volatile private var startedOnce = false
+
+    override fun needsReconnect(): Boolean = !closed && startedOnce && process == null
 
     override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse {
         ensureStarted()
@@ -87,7 +96,12 @@ class StdioTransport(
             throw McpException(message = "[$serverName] 写入 stdin 失败: ${e.message}", cause = e)
         }
 
-        val response = withTimeoutOrNull(REQUEST_TIMEOUT_MS) { deferred.await() }
+        val response = try {
+            withTimeoutOrNull(REQUEST_TIMEOUT_MS) { deferred.await() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            pending.remove(id)
+            throw e
+        }
         if (response == null) {
             pending.remove(id)
             throw McpException(message = "[$serverName] 请求 $method 超时（${REQUEST_TIMEOUT_MS}ms）")
@@ -131,6 +145,7 @@ class StdioTransport(
         }
         process = p
         writer = p.outputStream.bufferedWriter()
+        startedOnce = true
         scope.launch { readLoop(p) }
         scope.launch { drainStderr(p) }
     }
@@ -147,10 +162,15 @@ class StdioTransport(
 
     /** 逐行读 stdout，把每条响应按 id 路由到对应 pending；非响应（带 method 或不可解析）忽略。 */
     private fun readLoop(p: Process) {
-        val reader = p.inputStream.bufferedReader()
+        val reader = BoundedLineReader(p.inputStream.bufferedReader(), MAX_LINE_CHARS)
         try {
             while (true) {
-                val line = reader.readLine() ?: break
+                val streamLine = reader.readLine() ?: break
+                if (streamLine.truncated) {
+                    FileLogger.w(TAG, "[$serverName] 跳过超长 stdout 行（>${MAX_LINE_CHARS} 字符）")
+                    continue
+                }
+                val line = streamLine.text
                 if (line.isBlank()) continue
 
                 val obj = runCatching { json.parseToJsonElement(line) as? JsonObject }.getOrNull()
@@ -183,6 +203,14 @@ class StdioTransport(
         } finally {
             FileLogger.i(TAG, "[$serverName] stdout 已结束（进程可能已退出）")
             logExitCode(p)
+            // 复位到可重连状态：否则 process 非空会让 ensureStarted 误以为还活着，
+            // 后续请求永远写进死进程的 stdin。仅当登记的仍是本进程时复位，
+            // 避免误清重连后新进程的登记。残留进程一并销毁。
+            if (process === p) {
+                process = null
+                writer = null
+            }
+            runCatching { p.destroy() }
             failAllPending("server stdout 已关闭")
         }
     }
@@ -204,11 +232,11 @@ class StdioTransport(
 
     /** server 的诊断日志写在 stderr，单独排空并记录（npx 拉包输出也在这，提到 INFO 便于定位安装失败）。 */
     private fun drainStderr(p: Process) {
-        val reader = p.errorStream.bufferedReader()
+        val reader = BoundedLineReader(p.errorStream.bufferedReader(), MAX_STDERR_LINE_CHARS)
         runCatching {
             while (true) {
-                val line = reader.readLine() ?: break
-                if (line.isNotBlank()) FileLogger.i(TAG, "[$serverName] stderr: $line")
+                val line = reader.readLine()?.text ?: break
+                if (line.isNotBlank()) FileLogger.i(TAG, "[$serverName] stderr: ${line.take(500)}")
             }
         }
     }

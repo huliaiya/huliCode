@@ -168,7 +168,8 @@ class DiscordChannel(
             userId = userId,
             text = content,
             attachments = attachments,
-            messageId = messageId
+            messageId = messageId,
+            isBot = author.optBoolean("bot") || message.optString("webhook_id").isNotBlank()
         )
     }
 

@@ -1,5 +1,6 @@
 package com.hulicode.init
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
@@ -29,6 +30,7 @@ class NotificationInitStep : AppInitStep {
             ).apply {
                 description = app.getString(R.string.notification_channel_agent_complete_desc)
                 setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             notificationManager.createNotificationChannel(agentChannel)
 
@@ -43,6 +45,7 @@ class NotificationInitStep : AppInitStep {
             ).apply {
                 description = app.getString(R.string.notification_channel_agent_live_desc)
                 setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 setSound(null, null)
                 enableVibration(false)
                 enableLights(false)
@@ -58,6 +61,7 @@ class NotificationInitStep : AppInitStep {
             ).apply {
                 description = app.getString(R.string.notification_channel_agent_approval_desc)
                 setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             notificationManager.createNotificationChannel(approvalChannel)
 

@@ -143,7 +143,18 @@ data class ImportPreview(
     /** 备份包含的类别；预览对话框按它展示并默认勾选。 */
     val availableCategories: Set<RestoreCategory> = emptySet(),
     /** 与当前配置冲突的类别（供预览提示）。 */
-    val conflictingCategories: Set<RestoreCategory> = emptySet()
+    val conflictingCategories: Set<RestoreCategory> = emptySet(),
+    /** 高危类别（可能执行命令/放宽权限/覆盖文件）：默认不勾选，勾选后还原前二次确认。 */
+    val highRiskCategories: Set<RestoreCategory> = emptySet(),
+    /** 预览默认勾选（可用类别减高危）。 */
+    val defaultSelectedCategories: Set<RestoreCategory> = emptySet(),
+    /** tar 清单实际扫描结果（不信 metadata 自报）：插件区段数、未知条目数。 */
+    val pluginEntryCount: Int = 0,
+    val unknownEntryCount: Int = 0,
+    /** 备份中 stdio MCP 数（还原后默认禁用）与 ALLOW 授权规则数、是否含 AUTO 权限模式。 */
+    val mcpStdioCount: Int = 0,
+    val allowRuleCount: Int = 0,
+    val hasAutoPermissionMode: Boolean = false
 ) {
     val hasWorkspaceData: Boolean get() = workspaces.isNotEmpty()
 }

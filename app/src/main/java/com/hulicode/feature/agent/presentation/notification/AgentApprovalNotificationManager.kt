@@ -11,25 +11,39 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.hulicode.R
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.preferences.AgentNotificationPreferences
 import com.hulicode.feature.agent.domain.permission.PermissionChoice
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalChoice
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** 审批通知是否该再次响铃/弹窗：出现此前没提醒过的新审批才提醒，同一批更新不重复打扰。 */
+internal fun approvalShouldAlert(previousKeys: Set<String>, currentKeys: Set<String>): Boolean =
+    currentKeys.any { it !in previousKeys }
 
 /**
  * 授权审批通知：AI 在后台阻塞等待用户确认（工具授权 / askUserQuestion 提问 / 退出 PLAN 计划审批）时弹出。
  *
- * 多会话聚合为一条通知；仅在 App 处于后台且开关开启时展示，回到前台或全部解决后立即撤销。
- * 与 [AgentLiveNotificationManager] 的静默常驻通知不同，本通知需要弹窗+声音提醒用户处理。
+ * 多会话聚合为一条通知；仅在开关开启且用户没在前台看该会话时展示，
+ * 回到前台看该会话或全部解决后立即撤销。
+ * 与 [AgentLiveNotificationManager] 的静默常驻通知不同，本通知需要弹窗+声音提醒用户处理：
+ * 新审批出现时提醒，同一批审批的内容更新不再重复响（onlyAlertOnce 按批计算）。
+ *
+ * 渲染经 [renderMutex] 串行且在锁内读最新列表，避免旧渲染在撤销后完成把通知复活；
+ * 周期刷新续期过期时间，进程被杀后通知自动消失不残留死按钮。
  */
 @Singleton
 class AgentApprovalNotificationManager @Inject constructor(
@@ -47,29 +61,39 @@ class AgentApprovalNotificationManager @Inject constructor(
         val label: String,
         val kind: ApprovalKind,
         val requestId: String?
-    )
+    ) {
+        /** 提醒去重键：同一请求重复渲染只提醒一次，新请求必提醒。 */
+        val alertKey: String get() = "$sessionId:$kind:${requestId.orEmpty()}"
+    }
 
-    private companion object {
-        const val CHANNEL_ID = "agent_approval"
+    companion object {
         const val NOTIFICATION_ID = 1003
+        private const val TAG = "ApprovalNotification"
+        private const val CHANNEL_ID = "agent_approval"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val approvals = MutableStateFlow<List<PendingApproval>>(emptyList())
+    private val renderMutex = Mutex()
+    /** 已提醒过的审批键；通知撤销后清空，重新出现时再次提醒。 */
+    private var alertedKeys: Set<String> = emptySet()
+    private var refreshJob: Job? = null
+    private var warnedNotificationsDisabled = false
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                // 回到前台：用户正在看，撤掉通知。
-                scope.launch { render(emptyList()) }
+                // 回到前台：正在看的会话审批不再弹，其余按最新状态重渲染。
+                scope.launch { render() }
             }
 
             override fun onStop(owner: LifecycleOwner) {
-                scope.launch { render(approvals.value) }
+                scope.launch { render() }
             }
         })
+        // 初始空列表的渲染会清掉上一进程被杀时残留的审批通知。
         scope.launch {
-            approvals.collect { render(it) }
+            approvals.collect { render() }
         }
     }
 
@@ -78,19 +102,33 @@ class AgentApprovalNotificationManager @Inject constructor(
         approvals.value = pending
     }
 
-    /** 立即撤销（开关关闭、全部解决等）。 */
+    /** 立即撤销（开关关闭、全部解决、通知按钮已点击等）。 */
     fun dismiss() {
         approvals.value = emptyList()
-        scope.launch { render(emptyList()) }
+        scope.launch { render() }
     }
 
-    private suspend fun render(pending: List<PendingApproval>) {
+    private suspend fun render() = renderMutex.withLock {
+        // 锁内读最新状态：排队期间已解决/撤销时，旧渲染不会复活通知。
+        val pending = approvals.value
         val manager = NotificationManagerCompat.from(context)
-        val visibleOnly = inForeground() && pending.all { visibleSessionTracker.isVisible(it.sessionId) }
+        val visibleOnly = inForeground() && pending.isNotEmpty() &&
+            pending.all { visibleSessionTracker.isVisible(it.sessionId) }
         if (pending.isEmpty() || !settings.approvalNotificationEnabled.first() || visibleOnly) {
+            refreshJob?.cancel()
+            refreshJob = null
+            alertedKeys = emptySet()
             manager.cancel(NOTIFICATION_ID)
-            return
+            return@withLock
         }
+        if (!manager.areNotificationsEnabled()) {
+            if (!warnedNotificationsDisabled) {
+                warnedNotificationsDisabled = true
+                FileLogger.w(TAG, "通知权限未开启，审批通知无法弹出")
+            }
+            return@withLock
+        }
+        warnedNotificationsDisabled = false
         val openAppIntent = NotificationSessionIntent.pendingIntent(
             context, pending.singleOrNull()?.sessionId, NOTIFICATION_ID
         )
@@ -100,6 +138,11 @@ class AgentApprovalNotificationManager @Inject constructor(
             context.getString(R.string.notification_approval_multi_title, pending.size)
         }
         val body = pending.joinToString("\n") { "${it.sessionTitle} · ${it.label}" }
+        val currentKeys = pending.map { it.alertKey }.toSet()
+        val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setContentTitle(context.getString(R.string.notification_public_title))
+            .build()
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_info_details)
             .setContentTitle(title)
@@ -107,8 +150,15 @@ class AgentApprovalNotificationManager @Inject constructor(
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(openAppIntent)
             .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
+            // 新审批必须重新弹窗+响铃，不能被 onlyAlertOnce 吞掉；
+            // 同一批审批的重复渲染（含周期刷新）不重复打扰。
+            .setOnlyAlertOnce(!approvalShouldAlert(alertedKeys, currentKeys))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            // 锁屏只显示脱敏公开版本，会话名/审批细节不泄露。
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
+            // 进程被杀后自动过期，按钮不残留；存活时周期刷新续期。
+            .setTimeoutAfter(NOTIFICATION_TIMEOUT_AFTER_MS)
         pending.singleOrNull()?.let { single ->
             val requestId = single.requestId ?: return@let
             when (single.kind) {
@@ -123,7 +173,20 @@ class AgentApprovalNotificationManager @Inject constructor(
                 ApprovalKind.QUESTION -> Unit
             }
         }
-        runCatching { manager.notify(NOTIFICATION_ID, builder.build()) }
+        val sent = runCatching { manager.notify(NOTIFICATION_ID, builder.build()) }
+            .onFailure { FileLogger.w(TAG, "审批通知发送失败", it) }
+            .isSuccess
+        if (sent) alertedKeys = currentKeys
+        scheduleRefresh()
+    }
+
+    /** 长时间等待审批时续期过期时间，避免通知先于审批消失。 */
+    private fun scheduleRefresh() {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            delay(NOTIFICATION_REFRESH_INTERVAL_MS)
+            if (approvals.value.isNotEmpty()) render()
+        }
     }
 
     /**

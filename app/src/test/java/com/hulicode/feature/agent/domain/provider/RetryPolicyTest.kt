@@ -185,13 +185,13 @@ class RetryPolicyTest {
                 maxRetries = 1,
                 attemptOnce = { onContent ->
                     withFirstContentTimeout(100) { guard ->
-                        onContent()
                         if (attempt++ == 0) {
                             send("content-1")
                             // 会合点挂起（消费端 delay 中），超时取消信号落点
                             send("content-2")
                             org.junit.Assert.fail("首次尝试应在挂起的 send 上被首字节超时打断")
                         } else {
+                            onContent()
                             guard.receivedContent()
                             send("recovered")
                         }
@@ -209,7 +209,7 @@ class RetryPolicyTest {
     }
 
     @Test
-    fun partialContentDisconnects_respectRetryLimit() = runTest {
+    fun partialContentDisconnect_doesNotResend() = runTest {
         var requests = 0
         val retries = mutableListOf<Int>()
         try {
@@ -225,8 +225,9 @@ class RetryPolicyTest {
             )
             org.junit.Assert.fail("Expected IOException")
         } catch (_: IOException) {
-            assertEquals(3, requests)
-            assertEquals(listOf(1, 2), retries)
+            // 已吐字不重发：只发一次、不触发重试回调。
+            assertEquals(1, requests)
+            assertEquals(emptyList<Int>(), retries)
         }
     }
 

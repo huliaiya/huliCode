@@ -37,9 +37,18 @@ class RoomMessageRepository @Inject constructor(
         awaitClose { database.invalidationTracker.removeObserver(observer) }
     }
 
-    override suspend fun insert(record: AgentMessageRecord) = dao.insert(record.toEntity())
+    // 会话已删除时拒绝落盘：运行协程在删除后收尾写入会产生孤儿消息（无外键约束时
+    // 表现为搜索/统计里「复活」的残留）。备份还原走 DAO 直写，不受此守卫影响。
+    override suspend fun insert(record: AgentMessageRecord) {
+        if (dao.sessionExists(record.sessionId)) dao.insert(record.toEntity())
+    }
 
-    override suspend fun insertAll(records: List<AgentMessageRecord>) = dao.insertAll(records.map { it.toEntity() })
+    override suspend fun insertAll(records: List<AgentMessageRecord>) {
+        val existing = records.map { it.sessionId }.distinct()
+            .filter { dao.sessionExists(it) }.toSet()
+        val kept = records.filter { it.sessionId in existing }
+        if (kept.isNotEmpty()) dao.insertAll(kept.map { it.toEntity() })
+    }
 
     override fun getMessagesBySessionPaged(sessionId: String, limit: Int): Flow<List<AgentMessageUiRow>> =
         dao.getMessagesBySessionPaged(sessionId, limit)

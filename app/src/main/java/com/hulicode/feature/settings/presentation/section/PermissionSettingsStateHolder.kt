@@ -30,6 +30,10 @@ class PermissionSettingsStateHolder @Inject constructor(
     private val _projectRules = MutableStateFlow<List<PermissionRule>>(emptyList())
     val projectRules: StateFlow<List<PermissionRule>> = _projectRules.asStateFlow()
 
+    /** 当前项目 ALLOW 规则是否已获用户信任（未信任时不生效，设置页展示确认入口）。 */
+    private val _projectRulesTrusted = MutableStateFlow(true)
+    val projectRulesTrusted: StateFlow<Boolean> = _projectRulesTrusted.asStateFlow()
+
     lateinit var currentProjectName: StateFlow<String?>
         private set
 
@@ -49,6 +53,7 @@ class PermissionSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             permissionRulesRepository.currentProjectRulesFlow.collectLatest {
                 _projectRules.value = it
+                _projectRulesTrusted.value = permissionRulesRepository.isCurrentProjectTrusted()
             }
         }
 
@@ -66,6 +71,14 @@ class PermissionSettingsStateHolder @Inject constructor(
     fun deleteProjectRule(rule: PermissionRule) {
         val name = currentProjectName.value ?: return
         viewModelScope.launch { permissionRulesRepository.removeProjectRule(name, rule) }
+    }
+
+    /** 用户确认信任当前项目规则集（绑定当前授权文件内容，文件再被改即失效）。 */
+    fun trustProjectRules() {
+        viewModelScope.launch {
+            permissionRulesRepository.trustCurrentProject()
+            _projectRulesTrusted.value = permissionRulesRepository.isCurrentProjectTrusted()
+        }
     }
 
     fun promoteRuleToGlobal(rule: PermissionRule) {

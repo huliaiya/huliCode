@@ -404,8 +404,8 @@ internal fun ImBridgeSection() {
         AllowListDialog(
             allowList = snapshot.allowList,
             onDismiss = { showAllowList = false },
-            onSave = { allowAll, users ->
-                viewModel.saveAllowList(allowAll, users)
+            onSave = { allowAll, users, channelUsers ->
+                viewModel.saveAllowList(allowAll, users, channelUsers)
                 showAllowList = false
             }
         )
@@ -758,10 +758,13 @@ private fun replyModeLabel(mode: ReplyMode): String = stringResource(
 )
 
 @Composable
-private fun allowListSummary(allowList: AllowList): String = when {
-    allowList.allowAll -> stringResource(R.string.im_bridge_allowlist_desc_allow_all)
-    allowList.qqUsers.isEmpty() -> stringResource(R.string.im_bridge_allowlist_desc_empty)
-    else -> stringResource(R.string.im_bridge_allowlist_desc_custom, allowList.qqUsers.size)
+private fun allowListSummary(allowList: AllowList): String {
+    val total = allowList.qqUsers.size + allowList.channelUsers.values.sumOf { it.size }
+    return when {
+        allowList.allowAll -> stringResource(R.string.im_bridge_allowlist_desc_allow_all)
+        total == 0 -> stringResource(R.string.im_bridge_allowlist_desc_empty)
+        else -> stringResource(R.string.im_bridge_allowlist_desc_custom, total)
+    }
 }
 
 @Composable
@@ -843,10 +846,16 @@ private fun RenameAccountDialog(
 private fun AllowListDialog(
     allowList: AllowList,
     onDismiss: () -> Unit,
-    onSave: (Boolean, String) -> Unit
+    onSave: (Boolean, String, String) -> Unit
 ) {
     var allowAll by rememberSaveable { mutableStateOf(allowList.allowAll) }
     var users by rememberSaveable { mutableStateOf(allowList.qqUsers.joinToString("\n")) }
+    var channelUsers by rememberSaveable {
+        mutableStateOf(
+            com.hulicode.feature.imbridge.domain.BridgeSenderPolicy
+                .formatChannelUsers(allowList.channelUsers)
+        )
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_allowlist_title)) },
@@ -866,13 +875,25 @@ private fun AllowListDialog(
                     label = stringResource(R.string.im_bridge_qq_users_label),
                     singleLine = false,
                     maxLines = 5,
-                    enabled = !allowAll,
                     colors = dialogTextFieldColors()
+                )
+                AppTextField(
+                    value = channelUsers,
+                    onValueChange = { channelUsers = it },
+                    label = stringResource(R.string.im_bridge_channel_users_label),
+                    singleLine = false,
+                    maxLines = 5,
+                    colors = dialogTextFieldColors()
+                )
+                Text(
+                    text = stringResource(R.string.im_bridge_allowlist_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(allowAll, users) }) {
+            TextButton(onClick = { onSave(allowAll, users, channelUsers) }) {
                 Text(stringResource(R.string.im_bridge_save))
             }
         },

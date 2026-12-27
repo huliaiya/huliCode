@@ -7,6 +7,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.credentials.data.CredentialPrivateDir
 import com.hulicode.feature.credentials.domain.model.GitCredential
 import com.hulicode.feature.credentials.domain.model.GitCredentialAuthType
 import com.hulicode.feature.credentials.domain.repository.CredentialRepository
@@ -26,9 +27,11 @@ import javax.inject.Singleton
 /**
  * git 凭据仓储（真源拆成两份文件）：
  *
- * - `filesDir/hulicode/git-credentials`：git-credential-store 标准格式（`https://user:token@host`），
- *   供容器内 / 远程服务器的 credential helper 直接读取，采用「base64 后整体反转」混淆（同旧版）。
- * - `filesDir/hulicode/git-credentials-meta.json`：平台、端口、邮箱、鉴权方式、最近验证状态，以及
+ * - `filesDir/credentials-private/git-credentials`：git-credential-store 标准格式（`https://user:token@host`），
+ *   采用「base64 后整体反转」混淆（同旧版）。位于宿主私有目录、**不绑定进容器**：
+ *   容器内 git 经 helper 文件 IPC 按 host 索取单条凭据，读不到全部令牌文件。
+ *   旧版绑定目录 `filesDir/hulicode/` 下的同名文件启动时自动迁入并删除旧文件。
+ * - `filesDir/credentials-private/git-credentials-meta.json`：平台、端口、邮箱、鉴权方式、最近验证状态，以及
  *   **经 [KeystoreCipher] 加密的令牌（tokenEnc）与 SSH 私钥（sshPrivateKeyEnc）**；SSH 凭据只存在于这份
  *   加密元数据里，不写进 git-credentials。
  *
@@ -41,13 +44,23 @@ class FileCredentialRepository @Inject constructor(
 
     private companion object {
         const val TAG = "FileCredentialRepo"
-        const val HULICODE_DIR = "hulicode"
         const val CREDENTIALS_NAME = "git-credentials"
         const val META_NAME = "git-credentials-meta.json"
+
+        /**
+         * 主机名白名单：DNS 名 / IPv4 / 单标签主机。拒绝空白、@、:、/、控制字符等
+         * 会拼进 git-credentials 行或 shell 的字符，防 host 注入伪造凭据行。
+         */
+        internal val HOST_REGEX = Regex(
+            "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+        )
+
+        internal fun isValidHost(host: String): Boolean =
+            host.length in 1..253 && HOST_REGEX.matches(host)
     }
 
-    private val credentialsFile: File get() = File(File(context.filesDir, HULICODE_DIR), CREDENTIALS_NAME)
-    private val metaFile: File get() = File(File(context.filesDir, HULICODE_DIR), META_NAME)
+    private val credentialsFile: File by lazy { CredentialPrivateDir.migrateFromLegacy(context, CREDENTIALS_NAME) }
+    private val metaFile: File by lazy { CredentialPrivateDir.migrateFromLegacy(context, META_NAME) }
 
     private val mutex = Mutex()
 
@@ -87,7 +100,8 @@ class FileCredentialRepository @Inject constructor(
 
     override suspend fun save(credential: GitCredential) = mutex.withLock {
         val host = credential.host.trim().lowercase()
-        if (host.isEmpty()) return@withLock
+        require(isValidHost(host)) { "invalid credential host" }
+        require(credential.port == null || credential.port in 1..65535) { "invalid credential port" }
         if (!readable) {
             FileLogger.w(TAG, "git-credentials 启动时无法读取，已拒绝保存以免覆盖磁盘内容")
             return@withLock
@@ -139,8 +153,8 @@ class FileCredentialRepository @Inject constructor(
             ) else it
         }
         if (updated == _credentials.value) return@withLock
-        _credentials.value = updated
         writeMeta(updated)
+        _credentials.value = updated
     }
 
     override suspend fun setDefault(id: String) = mutex.withLock {
@@ -235,7 +249,8 @@ class FileCredentialRepository @Inject constructor(
         val lastVerifiedMessage: String?,
         val oauthRefreshToken: String = "",
         val oauthExpiresAt: Long? = null,
-        val oauthClientId: String = ""
+        val oauthClientId: String = "",
+        val secretUnreadable: Boolean = false
     )
 
     private fun loadMeta(): List<MetaEntry> {
@@ -264,7 +279,9 @@ class FileCredentialRepository @Inject constructor(
                     lastVerifiedMessage = obj.get("lastVerifiedMessage")?.takeIf { !it.isJsonNull }?.asString,
                     oauthRefreshToken = decryptField(obj.stringOrEmpty("oauthRefreshTokenEnc")),
                     oauthExpiresAt = obj.get("oauthExpiresAt")?.takeIf { !it.isJsonNull }?.asLong,
-                    oauthClientId = obj.stringOrEmpty("oauthClientId")
+                    oauthClientId = obj.stringOrEmpty("oauthClientId"),
+                    secretUnreadable = listOf("tokenEnc", "sshPrivateKeyEnc", "oauthRefreshTokenEnc")
+                        .any { key -> obj.stringOrEmpty(key).isNotBlank() && decryptField(obj.stringOrEmpty(key)).isBlank() }
                 )
             }
         }.onFailure { FileLogger.w(TAG, "读取凭据元数据失败: ${it.message}") }.getOrDefault(emptyList())
@@ -290,7 +307,8 @@ class FileCredentialRepository @Inject constructor(
                 lastVerifiedMessage = m.lastVerifiedMessage,
                 oauthRefreshToken = m.oauthRefreshToken,
                 oauthExpiresAt = m.oauthExpiresAt,
-                oauthClientId = m.oauthClientId
+                oauthClientId = m.oauthClientId,
+                secretUnreadable = m.secretUnreadable
             )
         }.toMutableList()
         // 只存在于元数据里的凭据（SSH 或尚未写入 helper 文件的账号）补回列表。
@@ -312,7 +330,8 @@ class FileCredentialRepository @Inject constructor(
                     lastVerifiedMessage = m.lastVerifiedMessage,
                     oauthRefreshToken = m.oauthRefreshToken,
                     oauthExpiresAt = m.oauthExpiresAt,
-                    oauthClientId = m.oauthClientId
+                    oauthClientId = m.oauthClientId,
+                    secretUnreadable = m.secretUnreadable
                 )
             )
         }
@@ -335,8 +354,10 @@ class FileCredentialRepository @Inject constructor(
     }
 
     private fun writeAll(list: List<GitCredential>) {
-        writeCredentialsFile(list)
+        // 先写元数据再写凭据文件：meta 写失败直接抛给调用方（不吞），
+        // 且凭据文件保持旧状态，避免两份真源不一致却报保存成功。
         writeMeta(list)
+        writeCredentialsFile(list)
     }
 
     /** 按 git-credentials 格式写文件（先写 .tmp 再 rename，避免 helper 读到半截文件）。 */
@@ -385,16 +406,20 @@ class FileCredentialRepository @Inject constructor(
             array.add(obj)
         }
         val root = JsonObject().apply { add("credentials", array) }
-        runCatching {
-            metaFile.parentFile?.mkdirs()
-            val tmp = File(metaFile.parentFile, "${metaFile.name}.tmp")
+        metaFile.parentFile?.mkdirs()
+        val tmp = File(metaFile.parentFile, "${metaFile.name}.tmp")
+        try {
             tmp.writeText(root.toString())
             if (metaFile.exists()) metaFile.delete()
             if (!tmp.renameTo(metaFile)) {
                 metaFile.writeText(root.toString())
                 tmp.delete()
             }
-        }.onFailure { FileLogger.w(TAG, "写入凭据元数据失败: ${it.message}") }
+        } catch (e: Exception) {
+            tmp.delete()
+            FileLogger.e(TAG, "写入凭据元数据失败", e)
+            throw IllegalStateException("无法写入凭据元数据", e)
+        }
     }
 
     private fun enc(part: String): String = URLEncoder.encode(part, "UTF-8")

@@ -84,7 +84,7 @@ const handlers = {
 | `agent.http.before` | 每次实际发出 provider HTTP 请求前 | `url`、`headers`、`body` 改写请求 |
 | `chat.message.display` | 本机原生聊天中已完成助手消息显示前 | `replacements` 替换本插件占位符 |
 
-`agent.tool.before` 发生在权限判定之前。改写参数后，宿主会按最终参数重新执行完整权限判断与模式限制，原批准不会沿用。
+`agent.tool.before` 发生在权限判定之前。改写参数后，宿主会按最终参数重新执行完整权限判断与模式限制，原批准不会沿用。payload 中的 `arguments` 是**脱敏副本**：凭据 secret、配置里的 apiKey、Authorization 等明文不会发给插件。凭据（`manageCredentials`）、MCP 配置（`manageMcp`）、软件控制（`appControl`）与 `Shizuku` / `Root` / `PhoneControl` 属敏感工具，hook 只能 `deny`，返回的 `arguments` 改写与 `delegate` 会被忽略；代审核也不能 `allow` 这类工具（可 `deny`），必须用户本人确认。
 
 `agent.tool.after` 仅处理成功结果，不得将错误改为成功，也不得伪造附件或图片。改写后的结果同时用于界面展示和回放给模型。
 

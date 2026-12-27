@@ -12,6 +12,8 @@ import com.hulicode.feature.credentials.data.CredentialInjectSettingsRepository
 import com.hulicode.feature.credentials.data.remote.GitHubDeviceFlowClient
 import com.hulicode.feature.credentials.data.remote.GitHubTokenPollResult
 import com.hulicode.feature.credentials.data.OAuthAppConfigStore
+import com.hulicode.feature.credentials.data.OAuthTokenRefresher
+import kotlinx.coroutines.flow.first
 import com.hulicode.feature.credentials.data.remote.GitOAuthClient
 import com.hulicode.feature.credentials.data.remote.OAuthPollResult
 import com.hulicode.feature.credentials.data.remote.OAuthTokens
@@ -61,7 +63,13 @@ sealed interface QuickLoginUiState {
     data class Awaiting(val userCode: String, val verificationUri: String, val platformId: String = "github") : QuickLoginUiState
     /** Gitee 授权码：已打开浏览器等待回环回调，界面同时提供手动粘贴授权码兜底。 */
     data class AwaitingBrowser(val platformId: String, val authorizeUri: String) : QuickLoginUiState
-    data class Success(val username: String, val needsInstall: Boolean, val platformId: String = "github") : QuickLoginUiState
+    data class Success(
+        val username: String,
+        val needsInstall: Boolean,
+        val platformId: String = "github",
+        /** 本次授权覆盖了同账号此前手动保存的 PAT/令牌时为 true，界面需提示用户。 */
+        val replacedExistingToken: Boolean = false
+    ) : QuickLoginUiState
     data class Failed(val message: String, val platformId: String = "github") : QuickLoginUiState
 }
 
@@ -88,6 +96,7 @@ class CredentialViewModel @Inject constructor(
     private val gitHubDeviceFlow: GitHubDeviceFlowClient,
     private val gitOAuthClient: GitOAuthClient,
     private val oauthAppConfigStore: OAuthAppConfigStore,
+    private val oauthRefresher: OAuthTokenRefresher,
     private val credentialVerifier: CredentialVerifier,
     private val activeSessionStore: ActiveSessionStore,
     private val sessionUseCase: SessionUseCase,
@@ -508,7 +517,7 @@ class CredentialViewModel @Inject constructor(
                 when (result) {
                     null -> Unit
                     is GitHubTokenPollResult.Success -> {
-                        onGitHubToken(result.accessToken)
+                        onGitHubToken(result)
                         return@launch
                     }
                     GitHubTokenPollResult.Pending -> Unit
@@ -534,14 +543,16 @@ class CredentialViewModel @Inject constructor(
         }
     }
 
-    /** 拿到 access token 后拉取用户名并写入 github.com 凭据。 */
-    private suspend fun onGitHubToken(accessToken: String) {
+    /** 拿到 access token 后拉取用户名并写入 github.com 凭据（refresh/过期一并保存供自动刷新）。 */
+    private suspend fun onGitHubToken(result: GitHubTokenPollResult.Success) {
+        val accessToken = result.accessToken
         val login = fetchLoginWithRetry(accessToken)
         if (login == null) {
             FileLogger.e(TAG, "GitHub 登录后拉取用户名失败")
             _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_device_unknown_error))
             return
         }
+        val replacedPat = hasExistingManualToken(GITHUB_HOST, login)
         try {
             val now = System.currentTimeMillis()
             credentialRepository.save(
@@ -553,7 +564,9 @@ class CredentialViewModel @Inject constructor(
                     platformId = "github",
                     authType = GitCredentialAuthType.OAUTH,
                     lastVerifiedAt = now,
-                    lastVerifiedOk = true
+                    lastVerifiedOk = true,
+                    oauthRefreshToken = result.refreshToken,
+                    oauthExpiresAt = GitOAuth.expiresAt(now, result.expiresInSeconds)
                 )
             )
         } catch (e: Exception) {
@@ -564,7 +577,9 @@ class CredentialViewModel @Inject constructor(
         // 仅授权未安装时令牌无仓库访问权：检测失败时按已安装处理，避免误报打扰。
         val installed = runCatching { gitHubDeviceFlow.isAppInstalled(accessToken) }.getOrDefault(true)
         runCatching { syncInjectionIfEnabled() }
-        _quickLogin.value = QuickLoginUiState.Success(login, needsInstall = !installed)
+        _quickLogin.value = QuickLoginUiState.Success(
+            login, needsInstall = !installed, replacedExistingToken = replacedPat
+        )
     }
 
     /** 拉取用户名：网络抖动时重试若干次，避免刚拿到令牌就因瞬时断网判失败。 */
@@ -697,7 +712,13 @@ class CredentialViewModel @Inject constructor(
             return
         }
         val (code, state) = parsed
-        if (state != null && giteeState != null && state != giteeState) {
+        // 粘贴完整回调 URL 时必须带且匹配本次 state；裸 code 为用户手动复制，允许无 state。
+        val looksLikeUrl = input.contains("code=")
+        if (looksLikeUrl && (state == null || giteeState == null || !GitOAuth.stateMatches(giteeState!!, state))) {
+            _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_oauth_state_mismatch), "gitee")
+            return
+        }
+        if (state != null && giteeState != null && !GitOAuth.stateMatches(giteeState!!, state)) {
             _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_oauth_state_mismatch), "gitee")
             return
         }
@@ -742,6 +763,7 @@ class CredentialViewModel @Inject constructor(
             )
             return
         }
+        val replacedPat = hasExistingManualToken(host, username)
         try {
             credentialRepository.save(
                 credential.copy(lastVerifiedAt = System.currentTimeMillis(), lastVerifiedOk = true)
@@ -754,32 +776,27 @@ class CredentialViewModel @Inject constructor(
             return
         }
         runCatching { syncInjectionIfEnabled() }
-        _quickLogin.value = QuickLoginUiState.Success(username, needsInstall = false, platformId = platformId)
+        _quickLogin.value = QuickLoginUiState.Success(
+            username, needsInstall = false, platformId = platformId,
+            replacedExistingToken = replacedPat
+        )
     }
 
     /** OAuth access token 已过期且有 refresh token 时先刷新并保存，再验证。 */
     private suspend fun refreshOAuthIfExpired(credential: GitCredential): GitCredential {
-        val expiresAt = credential.oauthExpiresAt ?: return credential
-        if (System.currentTimeMillis() < expiresAt - 60_000L) return credential
-        if (credential.oauthRefreshToken.isBlank() || credential.oauthClientId.isBlank()) return credential
-        val config = oauthAppConfigStore.load(credential.platformId)
-        return try {
-            val tokens = gitOAuthClient.refresh(
-                credential.platformId, credential.oauthClientId, config.clientSecret, credential.oauthRefreshToken
-            )
-            val updated = credential.copy(
-                token = tokens.accessToken,
-                oauthRefreshToken = tokens.refreshToken,
-                oauthExpiresAt = GitOAuth.expiresAt(System.currentTimeMillis(), tokens.expiresInSeconds)
-            )
-            credentialRepository.save(updated)
-            runCatching { syncInjectionIfEnabled() }
-            updated
-        } catch (e: Exception) {
-            FileLogger.w(TAG, "OAuth token 刷新失败: ${e.message}")
-            credential
-        }
+        val refreshed = oauthRefresher.refreshIfExpired(credential)
+        if (refreshed.token != credential.token) runCatching { syncInjectionIfEnabled() }
+        return refreshed
     }
+
+    /** 同 host+username 已有手动保存的 PAT/令牌（非 OAuth）时，授权覆盖前需提示用户。 */
+    private suspend fun hasExistingManualToken(host: String, username: String): Boolean =
+        runCatching {
+            credentialRepository.getAll().first().any {
+                it.host == host && it.username == username &&
+                    it.authType == GitCredentialAuthType.TOKEN && it.token.isNotBlank()
+            }
+        }.getOrDefault(false)
 
     private fun mapOAuthError(code: String?): String = when (code) {
         "invalid_client", "incorrect_client_credentials" -> context.getString(R.string.credential_oauth_bad_client)

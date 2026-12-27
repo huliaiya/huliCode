@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.domain.mcp
 
+import com.hulicode.core.util.BoundedLineReader
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.mcp.auth.WwwAuthenticateParser
 import kotlinx.coroutines.CompletableDeferred
@@ -52,6 +53,7 @@ class HttpSseTransport(
 
         /** 单次请求等待响应的上限：工具调用可能较慢，与 stdio 保持一致。 */
         const val REQUEST_TIMEOUT_MS = 120_000L
+        const val POST_TIMEOUT_MS = 30_000L
 
         val JSON_MEDIA = "application/json".toMediaType()
 
@@ -74,7 +76,10 @@ class HttpSseTransport(
     @Volatile private var postUrl: String? = null
     @Volatile private var startError: Throwable? = null
     @Volatile private var closed = false
+    @Volatile private var startedOnce = false
     private var startDeferred: CompletableDeferred<String>? = null
+
+    override fun needsReconnect(): Boolean = !closed && startedOnce && postUrl == null
 
     override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse {
         val id = idCounter.incrementAndGet()
@@ -90,7 +95,12 @@ class HttpSseTransport(
             throw e
         }
 
-        val response = withTimeoutOrNull(REQUEST_TIMEOUT_MS) { deferred.await() }
+        val response = try {
+            withTimeoutOrNull(REQUEST_TIMEOUT_MS) { deferred.await() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            pending.remove(id)
+            throw e
+        }
         if (response == null) {
             pending.remove(id)
             throw McpException(message = "$method 等待 SSE 响应超时（${REQUEST_TIMEOUT_MS}ms）")
@@ -126,7 +136,9 @@ class HttpSseTransport(
     private suspend fun ensureEndpoint(): String = startMutex.withLock {
         postUrl?.let { return@withLock it }
         if (closed) throw McpException(message = "SSE 传输已关闭")
-        startError?.let { throw it }
+        // 上一条事件流已死：清掉旧错误重新建连，而不是永久抛旧异常。
+        startError = null
+        startedOnce = true
 
         val deferred = CompletableDeferred<String>()
         startDeferred = deferred
@@ -135,8 +147,8 @@ class HttpSseTransport(
         val url = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { deferred.await() }
         if (url == null) {
             val error = McpException(message = "SSE 连接超时：未收到 endpoint 事件")
-            startError = error
             runCatching { eventStreamCall?.cancel() }
+            postUrl = null
             throw error
         }
         url
@@ -144,6 +156,7 @@ class HttpSseTransport(
 
     private fun openEventStream() {
         scope.launch {
+            var myCall: Call? = null
             try {
                 val request = Request.Builder()
                     .url(endpoint)
@@ -151,6 +164,7 @@ class HttpSseTransport(
                     .get()
                     .build()
                 val call = client.newCall(request)
+                myCall = call
                 eventStreamCall = call
                 call.execute().use { resp ->
                     if (resp.code == 401) {
@@ -159,7 +173,7 @@ class HttpSseTransport(
                     if (!resp.isSuccessful) {
                         throw McpException(message = "SSE 连接返回 HTTP ${resp.code}: ${resp.message}")
                     }
-                    val reader = resp.body?.charStream()?.buffered()
+                    val reader = resp.body?.charStream()?.let { BoundedLineReader(it, MAX_MCP_LINE_CHARS) }
                         ?: throw McpException(message = "SSE 响应体为空")
                     FileLogger.i(TAG, "SSE 事件流已建立: $endpoint")
                     while (!closed) {
@@ -167,11 +181,20 @@ class HttpSseTransport(
                         handleEvent(event)
                     }
                 }
-                if (!closed) failAllPending("server 关闭了 SSE 事件流")
+                if (!closed && eventStreamCall === myCall) {
+                    // 复位可重连：清 postUrl，下次调用重新建流 + 重新握手。
+                    // 仅当登记的仍是本流时复位，避免旧流收尾误清新流状态。
+                    postUrl = null
+                    eventStreamCall = null
+                    failAllPending("server 关闭了 SSE 事件流")
+                }
             } catch (e: Exception) {
                 if (closed) return@launch
                 FileLogger.w(TAG, "SSE 事件流异常结束: ${e.message}")
-                startError = e
+                if (eventStreamCall === myCall) {
+                    postUrl = null
+                    eventStreamCall = null
+                }
                 startDeferred?.completeExceptionally(e)
                 startDeferred = null
                 failAllPending("SSE 事件流中断: ${e.message}")
@@ -226,13 +249,21 @@ class HttpSseTransport(
             .headers(buildHeaders("application/json, text/event-stream"))
             .post(bodyJson.toRequestBody(JSON_MEDIA))
             .build()
-        client.newCall(request).execute().use { resp ->
+        val call = client.newBuilder()
+            .callTimeout(POST_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build().newCall(request)
+        val handle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
+        try {
+        call.execute().use { resp ->
             if (resp.code == 401) {
                 throw McpAuthRequiredException(WwwAuthenticateParser.parse(resp.header("WWW-Authenticate")))
             }
             if (!resp.isSuccessful) {
                 throw McpException(message = "HTTP ${resp.code} 发送 $method 失败: ${resp.message}")
             }
+        }
+        } finally {
+            handle?.dispose()
         }
     }
 

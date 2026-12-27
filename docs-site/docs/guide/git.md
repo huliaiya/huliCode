@@ -36,11 +36,11 @@ AI 在会话里通过工具克隆仓库或在目录里执行 `git init` 后，Hu
 - 凭证列表显示平台图标、域名、用户名、鉴权方式（令牌 / SSH / 快捷授权）与最近验证状态，支持编辑、删除、重新验证。同一平台可以保存多个账号，克隆/推送时会按仓库远程地址匹配对应平台和账号，匹配到多个会让你选择，不会串用其他平台的令牌。令牌只显示末尾掩码，并加密保存，不进入日志、截图或明文导出。
 - **署名**：显示当前会话绑定仓库实际生效的 `user.name`、`user.email` 与 `remote.origin.url`（读自 git config）。支持「当前仓库」与「全局」两级署名，单仓库优先；没配置时会明确提示，也可以从已保存的平台账号一键带入用户名与邮箱。切换会话时署名页跟着切到该会话的仓库配置。远程地址可直接编辑保存。
 
-使用 GitHub 快速登录时，点「复制并前往授权」，在 GitHub 粘贴设备码并授权（授权页显示的应用应为 hulicode-app），再返回 HuliCode。如果出现「去安装」，需要到 GitHub 选择允许 HuliCode 访问的仓库。设备码有效期为 15 分钟，过期要重新发起登录。
+使用 GitHub 快速登录时，点「复制并前往授权」，在 GitHub 粘贴设备码并授权（授权页显示的应用应为 hulicode-app），再返回 HuliCode。如果出现「去安装」，需要到 GitHub 选择允许 HuliCode 访问的仓库。设备码有效期为 15 分钟，过期要重新发起登录。GitHub / GitLab / Gitee 一键授权若覆盖了同账号此前手动保存的访问令牌（PAT），成功页会明确提示旧令牌不再保留。凭据保存在应用私有目录，不进入容器文件系统；容器内 Git 按域名向应用索取单条凭据。
 
 GitLab / Gitee 一键授权：
 
-- **GitLab**：已内置自有 OAuth 应用 hulicode 的 Application ID 为默认值（授权页显示的应用应为 hulicode，可在设置改成你自己的应用）。在 HuliCode 点 GitLab「一键授权」，按设备码在浏览器授权即可（不需要 client_secret）。令牌过期后点凭据的重新验证会自动刷新。如改用自己的 GitLab 应用，到 GitLab 偏好设置 → Applications 注册应用，Redirect URI 填 `urn:ietf:wg:oauth:2.0:oob`，勾选 `api`、`read_user`、`read_repository`、`write_repository`，再把 Application ID 填入。
+- **GitLab**：已内置自有 OAuth 应用 hulicode 的 Application ID 为默认值（授权页显示的应用应为 hulicode，可在设置改成你自己的应用）。在 HuliCode 点 GitLab「一键授权」，按设备码在浏览器授权即可（不需要 client_secret）。令牌过期后会在 Git 操作前自动刷新（重新验证时也会）。授权只申请 `read_user`、`read_repository`、`write_repository` 三项最小权限，不再申请全量 `api`。如改用自己的 GitLab 应用，到 GitLab 偏好设置 → Applications 注册应用，Redirect URI 填 `urn:ietf:wg:oauth:2.0:oob`，勾选上述三项，再把 Application ID 填入。
 - **Gitee**：已内置自有 OAuth 应用 hulicode 的 Client ID 为默认值（授权页显示的应用应为 hulicode，可在设置改成你自己的应用）。在 HuliCode 点 Gitee「一键授权」，只需填 Client Secret（只加密保存在本机，不进代码），保存后在浏览器授权，会自动回到应用保存凭据；没自动回来时把浏览器地址栏的完整回调地址粘贴回应用也能完成。如改用自己的 Gitee 应用，到 Gitee 设置 → 第三方应用注册，勾选 `projects`、`pull_requests`、`user_info`，回调地址原样填 `http://127.0.0.1:53682/oauth/gitee/callback`，再把 Client ID 与 Client Secret 填入。
 
 - **通用凭证**：聊天页右上角「⋮」菜单新增「凭证」入口，进去只显示凭证页（不显示署名）；从 Git 页钥匙图标进入的「凭据与署名」保持署名/凭证双标签。凭证页上方是通用凭证区，可手动添加服务器登录、API 密钥等：名称、服务器地址、用户名（可选）、密码/密钥、备注与类型。通用凭证加密保存在本机，列表只显示掩码；备份时勾选「包含凭证」并设置口令才会随加密备份带走，不勾选不进备份，绝不明文进备份。AI 需要新凭证时先提问问清用途、服务器地址、是否需要用户名与类型，问完再弹窗并预填已知项、让你只填密钥（AI 看不到明文），使用前会弹窗请你批准，批准后密钥注入容器环境变量供命令引用；之后你手动修改或重命名凭证，注入会自动刷新到最新值，无需重新添加，命令重新 `source` 环境文件即可；用完 AI 可撤销注入。

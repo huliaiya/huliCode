@@ -1,7 +1,10 @@
 package com.hulicode.feature.backup.data
 
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.backup.domain.BackupCorruptedException
 import com.hulicode.feature.backup.domain.BackupCrypto
+import com.hulicode.feature.backup.domain.BackupSecurity
+import com.hulicode.feature.backup.domain.BackupTarScan
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
@@ -13,7 +16,15 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.OutputStream
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_LEGACY_SNAPSHOT
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_MESSAGES
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_METADATA
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_SESSIONS
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_TODOS
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.PLUGIN_PREFIX
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.TAG
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.WORKSPACE_PREFIX
 
 internal suspend fun BackupManagerImpl.prepareImportFile(
     input: InputStream,
@@ -21,18 +32,52 @@ internal suspend fun BackupManagerImpl.prepareImportFile(
     onProgress: (Int) -> Unit = {}
 ): File = withContext(Dispatchers.IO) {
     onProgress(0)
+    cleanupStaleBackupTemps()
     val temp = createTempFile()
     try {
         FileOutputStream(temp).buffered().use { output ->
             val source = input.buffered()
             val pw = password?.takeIf { it.isNotEmpty() }
-            if (pw == null) source.copyTo(output) else BackupCrypto.decryptStream(source, output, pw)
+            if (pw == null) {
+                copyCapped(source, output, BackupSecurity.MAX_PREPARED_BYTES)
+            } else {
+                BackupCrypto.decryptStream(source, output, pw)
+                if (temp.length() > BackupSecurity.MAX_PREPARED_BYTES) throw BackupCorruptedException()
+            }
         }
         onProgress(100)
         temp
     } catch (e: Throwable) {
         temp.delete()
         throw e
+    }
+}
+
+/** 带总量上限的拷贝：超限抛 [BackupCorruptedException]，防超大文件撑爆缓存。 */
+internal fun copyCapped(input: InputStream, output: OutputStream, maxBytes: Long): Long {
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (true) {
+        val n = input.read(buffer)
+        if (n < 0) break
+        total += n
+        if (total > maxBytes) throw BackupCorruptedException()
+        output.write(buffer, 0, n)
+    }
+    return total
+}
+
+/**
+ * 清理缓存里残留的备份临时文件（解密后的明文 tar 等）：
+ * 进程被杀时临时文件来不及删，超过 1 小时的 backup*.tmp 在下次导入前清掉。
+ */
+internal fun BackupManagerImpl.cleanupStaleBackupTemps() {
+    runCatching {
+        val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
+        context.cacheDir.listFiles { f ->
+            f.isFile && f.name.startsWith("backup") && f.name.endsWith(".tmp") &&
+                f.lastModified() < cutoff
+        }?.forEach { it.delete() }
     }
 }
 
@@ -45,11 +90,13 @@ internal fun BackupManagerImpl.openTar(input: InputStream, pw: CharArray?): TarS
         return TarSource(TarArchiveInputStream(gz), null)
     }
     FileLogger.i(TAG, "加密备份：先解密到临时文件")
+    cleanupStaleBackupTemps()
     val temp = createTempFile()
     try {
         BufferedInputStream(input).use { src ->
             FileOutputStream(temp).buffered().use { dst -> BackupCrypto.decryptStream(src, dst, pw) }
         }
+        if (temp.length() > BackupSecurity.MAX_PREPARED_BYTES) throw BackupCorruptedException()
         val p = FileInputStream(temp).buffered()
         val gz = GzipCompressorInputStream(p)
         return TarSource(TarArchiveInputStream(gz), temp)
@@ -75,4 +122,97 @@ internal class TarSource(
         runCatching { tar.close() }
         temp?.delete()
     }
+}
+
+/**
+ * 第一遍扫描 tar 清单：统计条目数/总量（超限拒绝）、工作区与插件区段实际内容、
+ * 聊天 jsonl 是否存在；[onMetadata] 收到 metadata/snapshot 原始字节供解析。
+ * 不写任何数据。条目内容除 metadata 外只计数不保留。
+ */
+internal fun scanTarEntries(
+    tar: TarArchiveInputStream,
+    countJsonlLines: Boolean = false,
+    onMetadata: (name: String, bytes: ByteArray) -> Unit = { _, _ -> }
+): Pair<BackupTarScan, Map<String, Int>> {
+    var entryCount = 0
+    var totalBytes = 0L
+    val workspaceFiles = mutableMapOf<String, Int>()
+    val pluginIds = mutableSetOf<String>()
+    var hasSessions = false
+    var hasMessages = false
+    var hasTodos = false
+    var hasLegacy = false
+    var unknown = 0
+    val lineCounts = mutableMapOf<String, Int>()
+    var entry = tar.nextEntry
+    while (entry != null) {
+        entryCount++
+        val size = entry.size.coerceAtLeast(0)
+        totalBytes += size
+        BackupSecurity.checkTarBudget(entryCount, totalBytes)
+        when {
+            entry.name == FILE_METADATA || entry.name == FILE_LEGACY_SNAPSHOT -> {
+                if (size > BackupSecurity.MAX_METADATA_BYTES) throw BackupCorruptedException()
+                if (entry.name == FILE_LEGACY_SNAPSHOT) hasLegacy = true
+                onMetadata(entry.name, tar.readBytes())
+            }
+            entry.name == FILE_SESSIONS -> {
+                hasSessions = true
+                if (countJsonlLines) lineCounts[FILE_SESSIONS] = countJsonlLinesCapped(tar)
+            }
+            entry.name == FILE_MESSAGES -> {
+                hasMessages = true
+                if (countJsonlLines) lineCounts[FILE_MESSAGES] = countJsonlLinesCapped(tar)
+            }
+            entry.name == FILE_TODOS -> {
+                hasTodos = true
+                if (countJsonlLines) lineCounts[FILE_TODOS] = countJsonlLinesCapped(tar)
+            }
+            entry.name.startsWith(WORKSPACE_PREFIX) -> {
+                val segments = entry.name.split("/", limit = 3)
+                if (segments.size == 3 && !entry.isDirectory) {
+                    workspaceFiles[segments[1]] = (workspaceFiles[segments[1]] ?: 0) + 1
+                }
+            }
+            entry.name.startsWith(PLUGIN_PREFIX) -> {
+                val segments = entry.name.split("/", limit = 3)
+                if (segments.size == 3 && !entry.isDirectory) pluginIds += segments[1]
+            }
+            entry.isDirectory -> Unit
+            else -> unknown++
+        }
+        entry = tar.nextEntry
+    }
+    return BackupTarScan(
+        entryCount = entryCount,
+        totalBytes = totalBytes,
+        workspaceFiles = workspaceFiles,
+        pluginIds = pluginIds,
+        hasSessions = hasSessions,
+        hasMessages = hasMessages,
+        hasTodos = hasTodos,
+        hasLegacySnapshot = hasLegacy,
+        unknownEntries = unknown
+    ) to lineCounts
+}
+
+/** 统计 jsonl 行数并校验单行长度上限。 */
+internal fun countJsonlLinesCapped(tar: TarArchiveInputStream): Int {
+    val buffer = ByteArray(64 * 1024)
+    var count = 0
+    var lineBytes = 0
+    while (true) {
+        val n = tar.read(buffer)
+        if (n < 0) break
+        for (i in 0 until n) {
+            if (buffer[i] == '\n'.code.toByte()) {
+                count++
+                lineBytes = 0
+            } else {
+                lineBytes++
+                if (lineBytes > BackupSecurity.MAX_JSONL_LINE_BYTES) throw BackupCorruptedException()
+            }
+        }
+    }
+    return count
 }

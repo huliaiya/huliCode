@@ -106,7 +106,8 @@ class TelegramChannel(
             userId = userId,
             text = text,
             attachments = attachments,
-            messageId = msgId.toString().takeIf { it != "-1" }
+            messageId = msgId.toString().takeIf { it != "-1" },
+            isBot = from?.optBoolean("is_bot") == true
         )
     }
 

@@ -135,7 +135,8 @@ class MatrixChannel(
             kind = com.hulicode.feature.imbridge.domain.ChannelKind.MATRIX,
             userId = "matrix:$roomId:$sender",
             text = body,
-            messageId = eventId
+            messageId = eventId,
+            isBot = sender.isNotBlank() && sender == user
         )
     }
 

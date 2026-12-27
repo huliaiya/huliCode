@@ -47,6 +47,7 @@ class GroupChatEngine @Inject constructor(
         const val MAX_TRANSCRIPT_MESSAGES = 80
         const val MAX_TRANSCRIPT_CHARS = 24_000
         const val MAX_SKILL_CHARS = 8_000
+        const val MAX_CONTENT_CHARS = 256 * 1024
     }
 
     fun runAgent(
@@ -93,6 +94,9 @@ class GroupChatEngine @Inject constructor(
             val userRequest = buildUserRequest(transcript, task)
             withContext(BackendExecutionContext.bind(backend, workspace)) {
                 workflow.executeEvents(userRequest, context, tools).collect { event ->
+                    if (lastContent.length > MAX_CONTENT_CHARS || lastReasoning.length > MAX_CONTENT_CHARS) {
+                        throw IllegalStateException("group agent output too large")
+                    }
                     when (event) {
                         is AgentEvent.AssistantDelta -> {
                             lastContent = event.accumulated

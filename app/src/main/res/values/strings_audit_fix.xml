@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="credential_oauth_replaced_pat">注意：本次授权已覆盖该账号此前手动保存的访问令牌（PAT），旧令牌不再保留。</string>
+    <string name="credential_secret_unreadable">密钥无法解密（可能换机或密钥丢失），请清除后重新添加</string>
+    <string name="credential_secret_clear">清除此凭据</string>
+    <string name="backup_restore_high_risk_title">包含高危还原项</string>
+    <string name="backup_restore_high_risk_body">已勾选的类别可能执行命令或改变权限：%1$s。仅在确认备份来源可信时继续。</string>
+    <string name="backup_restore_high_risk_confirm">仍要还原</string>
+    <string name="backup_restore_mcp_disabled_note">还原的 MCP 服务器将默认禁用，需在设置中手动启用。</string>
+    <string name="backup_plaintext_credentials_rejected">明文备份包含凭证或密钥，已拒绝导入；请使用加密备份。</string>
+    <string name="backup_webdav_https_required">WebDAV 地址必须使用 https（本机回环地址除外），避免密码与备份明文传输。</string>
+    <string name="backup_endpoint_invalid">备份目标地址无效，请检查协议与主机名。</string>
+</resources>

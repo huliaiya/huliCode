@@ -22,8 +22,12 @@ object GitOAuth {
     const val GITLAB_HOST = "gitlab.com"
     const val GITEE_HOST = "gitee.com"
 
-    /** GitLab 设备码申请的 scope：api 含仓库读写，read_user 读账号信息。应用注册时需勾选这些 scope。 */
-    const val GITLAB_SCOPE = "api read_user read_repository write_repository"
+    /**
+     * GitLab 设备码申请的 scope：只申请 git 读写仓库 + 读账号信息，
+     * 不再申请全量 `api`（含删项目/改设置等远超 git 操作的权限）。
+     * 应用注册时勾选过 api 也可只请求子集；新注册应用只需勾选这三项。
+     */
+    const val GITLAB_SCOPE = "read_user read_repository write_repository"
 
     /** Gitee 授权 scope：仓库、PR 与用户信息。应用注册时需勾选对应权限。 */
     const val GITEE_SCOPE = "projects pull_requests user_info"
@@ -91,6 +95,30 @@ object GitOAuth {
         val code = params["code"]?.takeIf { it.isNotBlank() } ?: return null
         return code to params["state"]
     }
+
+    /**
+     * 设备码 verification_uri 白名单校验：必须是对应平台官方 https 域名，
+     * 防服务端/中间人返回钓鱼地址诱导用户在假页面输入设备码。
+     */
+    fun isTrustedVerificationUri(platformId: String, uri: String): Boolean {
+        val expectedHost = when (platformId) {
+            "github" -> "github.com"
+            "gitlab" -> GITLAB_HOST
+            "gitee" -> GITEE_HOST
+            else -> return false
+        }
+        val parsed = runCatching { java.net.URI(uri.trim()) }.getOrNull() ?: return false
+        return parsed.scheme.equals("https", ignoreCase = true) &&
+            parsed.host.equals(expectedHost, ignoreCase = true) &&
+            parsed.userInfo == null &&
+            (parsed.port == -1 || parsed.port == 443)
+    }
+
+    /** state 常量时间比较，防时序侧信道（回环回调校验用）。 */
+    fun stateMatches(expected: String, actual: String?): Boolean =
+        actual != null && MessageDigest.isEqual(
+            expected.toByteArray(Charsets.UTF_8), actual.toByteArray(Charsets.UTF_8)
+        )
 
     /** access token 过期时刻（毫秒）；expires_in 缺失/非正时返回 null（按不过期处理）。 */
     fun expiresAt(nowMs: Long, expiresInSeconds: Long?): Long? =

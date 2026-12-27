@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.data.provider
 
 import com.hulicode.core.util.AILogger
+import com.hulicode.core.util.BoundedLineReader
 import com.hulicode.feature.agent.data.remote.openai.OpenAIApi
 import com.hulicode.feature.agent.domain.provider.AIProvider
 import com.hulicode.feature.agent.domain.provider.AIResponse
@@ -29,7 +30,11 @@ import com.hulicode.feature.agent.domain.provider.resolveCustomHeaders
 import com.hulicode.feature.agent.domain.provider.retryStaircase
 import com.hulicode.feature.agent.domain.provider.streamWithStaircaseRetry
 import com.hulicode.feature.agent.domain.provider.switchKeyOnFailure
+import com.hulicode.feature.agent.domain.provider.MAX_SSE_LINE_CHARS
+import com.hulicode.feature.agent.domain.provider.nonStreamTimeoutMs
+import com.hulicode.feature.agent.domain.provider.readSseLine
 import com.hulicode.feature.agent.domain.provider.withFirstContentTimeout
+import com.hulicode.feature.agent.domain.provider.withRequestTimeout
 import com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
 import com.hulicode.feature.agent.domain.provider.model.ProviderKey
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfiles
@@ -206,7 +211,9 @@ class OpenAIAdapter @Inject constructor(
                 onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
             ) {
                 // 地址按当次取用的 Key 现算：切 Key 可能带出该 Key 自己的 Base URL 覆盖。
-                api.createChatCompletion(url = resolveApiUrl(), authorization = requestAuthorization(), extraHeaders = extraHeaders(), request = request)
+                withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
+                    api.createChatCompletion(url = resolveApiUrl(), authorization = requestAuthorization(), extraHeaders = extraHeaders(), request = request)
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -404,19 +411,19 @@ class OpenAIAdapter @Inject constructor(
                     runCatching { rb.close() }
                 }
                 try {
-                    val reader = rb.charStream().buffered()
+                    val reader = BoundedLineReader(rb.charStream(), MAX_SSE_LINE_CHARS)
                     // 收到服务端 [DONE] 标记即 break 正常结束；readLine() 返回 null 则视为
                     // 流被异常截断（网络中断/TCP 重置/readTimeout），必须抛异常让重试/日志接管——
                     // 否则原本会用截断数据「正常完成」，表现为 AI 突然中断且无任何错误日志。
                     // （收到 [DONE] 即 break，故走到 readLine()==null 时必然未收到过结束标记。）
                     while (true) {
                         coroutineContext.ensureActive()
-                        val line = reader.readLine()
+                        val line = reader.readSseLine()
                             ?: throw IOException("SSE 流被中断：未收到 [DONE] 结束标记（疑似网络断开）")
                         idleWatchdog.touch()
-                        if (!line.startsWith("data:")) continue
+                        if (!line.startsWith("data:")) { firstContent.keepalive(); continue }
                         val data = line.removePrefix("data:").trim()
-                        if (data.isEmpty()) continue
+                        if (data.isEmpty()) { firstContent.keepalive(); continue }
                         sseLog.append(line)
                         if (data == "[DONE]") break
                         val obj = runCatching { JsonParser.parseString(data).asJsonObject }.getOrNull() ?: continue
@@ -544,6 +551,7 @@ class OpenAIAdapter @Inject constructor(
                             imageElements.forEach { el ->
                                 val img = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
                                 img.toOpenAIAgentImage()?.let { image ->
+                                    budget.addImage(image.base64Data.length)
                                     streamedImages.add(image)
                                     firstContent.receivedContent()
                                     onContent()

@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 class FileCredentialRepositoryTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
-    private val file: File get() = File(File(context.filesDir, "hulicode"), "git-credentials")
+    private val file: File get() = File(File(context.filesDir, "credentials-private"), "git-credentials")
 
     private fun writePlain(text: String) {
         file.parentFile?.mkdirs()
@@ -68,6 +68,30 @@ class FileCredentialRepositoryTest {
         repo.migrateToEncoded()
 
         assertEquals(garbage, file.readText())
+    }
+
+    @Test
+    fun `旧绑定目录凭据迁入私有目录并删除旧文件`() = runTest {
+        val legacy = File(File(context.filesDir, "hulicode"), "git-credentials")
+        legacy.parentFile?.mkdirs()
+        legacy.writeText("https://alice:secret@legacy.example.com\n")
+        val repo = FileCredentialRepository(context)
+        assertEquals(listOf("legacy.example.com"), repo.getAll().first().map { it.host })
+        // 容器绑定目录不再留令牌文件。
+        assertTrue(!legacy.exists())
+        assertTrue(file.exists())
+    }
+
+    @Test
+    fun `非法host拒绝保存防注入`() = runTest {
+        val repo = FileCredentialRepository(context)
+        val badHosts = listOf("evil.com@attacker.example", "a b.example", "x/y.example", "host:22", "")
+        badHosts.forEach { host ->
+            val result = runCatching {
+                repo.save(GitCredential(id = "x", host = host, username = "u", token = "t"))
+            }
+            assertTrue("host=$host 应被拒绝", result.isFailure)
+        }
     }
 
     @Test

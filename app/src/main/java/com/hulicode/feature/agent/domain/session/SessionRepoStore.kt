@@ -63,6 +63,12 @@ class SessionRepoStore @Inject constructor() {
                 val canonical = dir.canonicalFile
                 // 只允许删除会话仓库容器下的一级子目录，避免路径穿越误删工作区。
                 val parent = canonical.parentFile
+                // 目录名必须与属主会话 id 的安全化形式一致，防止 repoPath 被篡改指向他人仓库。
+                val expectedName = ownerSessionId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+                if (canonical.name != expectedName) {
+                    FileLogger.w(TAG, "拒绝删除属主不匹配的会话仓库: $repoPath owner=$ownerSessionId")
+                    return@runCatching
+                }
                 if (parent?.name == ROOT_DIR && parent.parentFile?.let { File(it, ROOT_DIR).canonicalFile } == parent) {
                     canonical.deleteRecursively()
                 }

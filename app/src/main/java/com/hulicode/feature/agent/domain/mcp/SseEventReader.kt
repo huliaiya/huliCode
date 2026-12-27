@@ -4,7 +4,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import com.hulicode.core.util.BoundedLineReader
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.StringReader
 
 /**
@@ -22,12 +24,17 @@ internal data class SseEvent(
  * 只处理协议必需字段：`event:`、`data:`；`id:` / `retry:` 与以 `:` 开头的注释行忽略
  * （本传输一问一答，不需要断线重放）。字段值按规范去掉冒号后的一个可选空格。
  */
-internal fun readSseEvent(reader: BufferedReader): SseEvent? {
+internal const val MAX_MCP_LINE_CHARS = 8 * 1024 * 1024
+internal const val MAX_MCP_EVENT_CHARS = 16 * 1024 * 1024
+
+internal fun readSseEvent(reader: BoundedLineReader): SseEvent? {
     var type: String? = null
     val data = StringBuilder()
 
     while (true) {
-        val line = reader.readLine()
+        val streamLine = reader.readLine()
+        if (streamLine?.truncated == true) throw IOException("SSE 单行超过上限")
+        val line = streamLine?.text
             ?: return if (type != null || data.isNotEmpty()) SseEvent(type, data.toString()) else null
         if (line.isEmpty()) {
             if (type != null || data.isNotEmpty()) return SseEvent(type, data.toString())
@@ -37,6 +44,7 @@ internal fun readSseEvent(reader: BufferedReader): SseEvent? {
             line.startsWith(":") -> Unit
             line.startsWith("event:") -> type = line.removePrefix("event:").removeSingleLeadingSpace()
             line.startsWith("data:") -> {
+                if (data.length > MAX_MCP_EVENT_CHARS) throw IOException("SSE 事件超过上限")
                 if (data.isNotEmpty()) data.append('\n')
                 data.append(line.removePrefix("data:").removeSingleLeadingSpace())
             }
@@ -57,7 +65,7 @@ private fun String.removeSingleLeadingSpace(): String =
  * - 多行 `data:` 拼接的 JSON。
  * 带 `method` 的服务端通知/请求会被跳过，只返回响应对象。
  */
-internal fun readJsonRpcSseResponse(reader: BufferedReader, json: Json): String? {
+internal fun readJsonRpcSseResponse(reader: BoundedLineReader, json: Json): String? {
     val data = StringBuilder()
 
     fun parsePayload(payload: String): Pair<Boolean, String?> {
@@ -69,7 +77,10 @@ internal fun readJsonRpcSseResponse(reader: BufferedReader, json: Json): String?
     }
 
     stream@ while (true) {
-        val line = reader.readLine() ?: break
+        val streamLine = reader.readLine() ?: break
+        if (streamLine.truncated) throw IOException("SSE 单行超过上限")
+        val line = streamLine.text
+        if (data.length > MAX_MCP_EVENT_CHARS) throw IOException("SSE 事件超过上限")
         if (line.isEmpty()) {
             if (data.isNotEmpty()) {
                 val combined = data.toString().trim()
@@ -125,7 +136,7 @@ internal fun extractJsonRpcResponse(raw: String, json: Json): String? {
         if (found != null) return found
         if (direct is JsonObject) return null
     }
-    return readJsonRpcSseResponse(BufferedReader(StringReader(trimmed)), json)
+    return readJsonRpcSseResponse(BoundedLineReader(BufferedReader(StringReader(trimmed)), MAX_MCP_LINE_CHARS), json)
 }
 
 private fun extractResponseFromElement(element: JsonElement, raw: String): String? = when (element) {

@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.data.provider
 
 import com.hulicode.core.util.AILogger
+import com.hulicode.core.util.BoundedLineReader
 import com.hulicode.feature.agent.data.remote.gemini.GeminiApi
 import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.model.AgentMessage
@@ -36,7 +37,11 @@ import com.hulicode.feature.agent.domain.provider.resolveCustomHeaders
 import com.hulicode.feature.agent.domain.provider.retryStaircase
 import com.hulicode.feature.agent.domain.provider.streamWithStaircaseRetry
 import com.hulicode.feature.agent.domain.provider.switchKeyOnFailure
+import com.hulicode.feature.agent.domain.provider.MAX_SSE_LINE_CHARS
+import com.hulicode.feature.agent.domain.provider.nonStreamTimeoutMs
+import com.hulicode.feature.agent.domain.provider.readSseLine
 import com.hulicode.feature.agent.domain.provider.withFirstContentTimeout
+import com.hulicode.feature.agent.domain.provider.withRequestTimeout
 import com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
 import com.hulicode.feature.agent.domain.provider.model.ProviderKey
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
@@ -161,7 +166,9 @@ class GeminiAdapter @Inject constructor(
                 backoff = retryBackoff,
                 onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
             ) {
-                api.generateContent(url = resolveGenerateContentUrl(stream = false), apiKey = apiKey, extraHeaders = extraHeaders(), request = request)
+                withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
+                    api.generateContent(url = resolveGenerateContentUrl(stream = false), apiKey = apiKey, extraHeaders = extraHeaders(), request = request)
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -330,11 +337,11 @@ class GeminiAdapter @Inject constructor(
                         runCatching { rb.close() }
                     }
                     try {
-                        val reader = rb.charStream().buffered()
+                        val reader = BoundedLineReader(rb.charStream(), MAX_SSE_LINE_CHARS)
                         while (true) {
                             coroutineContext.ensureActive()
                             val lineOrNull = try {
-                                reader.readLine()
+                                reader.readSseLine()
                             } catch (e: IOException) {
                                 coroutineContext.ensureActive()
                                 // 终态后 drain 超时/关体导致的读失败按正常收尾处理。
@@ -349,9 +356,9 @@ class GeminiAdapter @Inject constructor(
                             }
                             val line = lineOrNull
                             idleWatchdog.touch()
-                            if (!line.startsWith("data:")) continue
+                            if (!line.startsWith("data:")) { firstContent.keepalive(); continue }
                             val data = line.removePrefix("data:").trim()
-                            if (data.isEmpty()) continue
+                            if (data.isEmpty()) { firstContent.keepalive(); continue }
                             sseLog.append(line)
                             val obj = runCatching { JsonParser.parseString(data).asJsonObject }.getOrNull() ?: continue
 
@@ -417,6 +424,7 @@ class GeminiAdapter @Inject constructor(
                                             }
                                         }
                                         part.inlineImagePart()?.let { img ->
+                                            budget.addImage(img.base64Data.length)
                                             images.add(img)
                                             firstContent.receivedContent()
                                             onContent()
@@ -558,7 +566,9 @@ class GeminiAdapter @Inject constructor(
                 backoff = retryBackoff,
                 onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
             ) {
-                api.createInteraction(url = resolveInteractionsUrl(stream = false), apiKey = apiKey, extraHeaders = extraHeaders(), request = request)
+                withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
+                    api.createInteraction(url = resolveInteractionsUrl(stream = false), apiKey = apiKey, extraHeaders = extraHeaders(), request = request)
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -640,15 +650,15 @@ class GeminiAdapter @Inject constructor(
                             runCatching { rb.close() }
                         }
                         try {
-                            val reader = rb.charStream().buffered()
+                            val reader = BoundedLineReader(rb.charStream(), MAX_SSE_LINE_CHARS)
                             while (!acc.terminated) {
                                 coroutineContext.ensureActive()
-                                val line = reader.readLine()
+                                val line = reader.readSseLine()
                                     ?: throw IOException("SSE 流被中断：interaction 未到终态（疑似网络断开）")
                                 idleWatchdog.touch()
-                                if (!line.startsWith("data:")) continue
+                                if (!line.startsWith("data:")) { firstContent.keepalive(); continue }
                                 val data = line.removePrefix("data:").trim()
-                                if (data.isEmpty()) continue
+                                if (data.isEmpty()) { firstContent.keepalive(); continue }
                                 sseLog.append(line)
                                 if (data == "[DONE]") break
                                 val obj = runCatching { JsonParser.parseString(data).asJsonObject }.getOrNull() ?: continue

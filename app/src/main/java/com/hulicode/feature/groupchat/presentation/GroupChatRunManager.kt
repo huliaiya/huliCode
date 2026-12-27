@@ -92,6 +92,12 @@ class GroupChatRunManager @Inject constructor(
 
     private fun enqueueLocked(task: PendingTask) {
         val queue = pendingQueues.getOrPut(task.groupId) { ArrayDeque() }
+        // 排队上限：运行中无限发送会让队列（及每条的整轮模型调用）无界堆积。
+        if (queue.size >= MAX_QUEUED_PER_GROUP) {
+            _message.value = context.getString(R.string.group_chat_queue_full)
+            refreshQueueCountsLocked()
+            return
+        }
         queue.addLast(task)
         val existing = groupJobs[task.groupId]
         if (existing?.isActive != true) {
@@ -327,5 +333,6 @@ class GroupChatRunManager @Inject constructor(
     private companion object {
         const val JOIN_INTRO_TIMEOUT_MS = 30_000L
         const val MAX_JOIN_INTRO_CHARS = 400
+        const val MAX_QUEUED_PER_GROUP = 20
     }
 }

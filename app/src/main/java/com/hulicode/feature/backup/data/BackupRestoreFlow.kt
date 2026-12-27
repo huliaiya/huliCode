@@ -13,6 +13,8 @@ import com.hulicode.feature.backup.domain.BackupDecryptionException
 import com.hulicode.feature.backup.domain.BackupImportException
 import com.hulicode.feature.backup.domain.BackupMetadata
 import com.hulicode.feature.backup.domain.BackupNotBackupException
+import com.hulicode.feature.backup.domain.BackupSecurity
+import com.hulicode.feature.backup.domain.BackupTarScan
 import com.hulicode.feature.backup.domain.BackupUnsupportedVersionException
 import com.hulicode.feature.backup.domain.BackupWrongPasswordException
 import com.hulicode.feature.backup.domain.BackupSnapshot
@@ -69,25 +71,66 @@ internal suspend fun BackupManagerImpl.importFromStream(
     return withContext(Dispatchers.IO) {
         onProgress(0)
         FileLogger.i(TAG, "导入备份开始（${if (pw != null) "加密" else "明文"}${selected?.let { "，类别=${it.size}个" } ?: "，全量"}）")
+        // 先物化（解密）到临时文件做两遍处理：第一遍扫描 tar 清单 + 校验 metadata，
+        // 明文带凭证/密钥、总量超限、格式不符都在写任何数据前拒绝；第二遍才还原。
+        var prepared: File? = null
         val outcome = runCatching {
-            openTar(input, pw).use { source ->
-                // 解密/解包成功后才拍回滚快照并进入还原：解密失败不会触达任何配置写入或回滚写入。
-                val snapshot = captureRollbackSnapshot()
-                try {
+            val file = prepareImportFile(input, pw)
+            prepared = file
+            val (meta, scan) = scanAndParseMetadata(file)
+            if (pw == null && BackupSecurity.plaintextSecretsPresent(meta)) {
+                throw BackupImportException(
+                    context.getString(R.string.backup_plaintext_credentials_rejected)
+                )
+            }
+            FileLogger.i(
+                TAG,
+                "备份清单扫描完成：条目=${scan.entryCount} 总量=${scan.totalBytes} " +
+                    "工作区=${scan.workspaceFiles.size} 插件区段=${scan.pluginIds.size} 未知条目=${scan.unknownEntries}"
+            )
+            val snapshot = captureRollbackSnapshot()
+            try {
+                openTar(file.inputStream(), null).use { source ->
                     restoreFromTar(source.tar, selected, conflictPolicy, selectedWorkspaces, onProgress)
-                } catch (e: Throwable) {
-                    val rolled = rollbackRestore(snapshot)
-                    FileLogger.e(TAG, "导入失败，已回滚：$rolled", e)
-                    throw e
                 }
+            } catch (e: Throwable) {
+                val rolled = rollbackRestore(snapshot)
+                FileLogger.e(TAG, "导入失败，已回滚：$rolled", e)
+                throw e
             }
         }
+        prepared?.delete()
         outcome.onSuccess {
             onProgress(100)
             FileLogger.i(TAG, "导入备份完成：$it")
         }
         outcome.recoverCatching { e -> mapImportError(e, pw) }
     }
+}
+
+/**
+ * 扫描已物化的 tar.gz：返回解析后的 metadata（旧格式 snapshot 转 metadata）与清单扫描结果。
+ * 缺 metadata/snapshot、版本过高、格式不符、超限都在此抛错，调用方尚未写任何数据。
+ */
+internal fun BackupManagerImpl.scanAndParseMetadata(file: File): Pair<BackupMetadata, BackupTarScan> {
+    var metadata: BackupMetadata? = null
+    val scan = openTar(file.inputStream(), null).use { source ->
+        scanTarEntries(source.tar) { name, bytes ->
+            val parsed = if (name == FILE_LEGACY_SNAPSHOT) {
+                val snapshot = json.decodeFromString(BackupSnapshot.serializer(), String(bytes, Charsets.UTF_8))
+                checkVersion(snapshot.schemaVersion)
+                snapshot.toMetadata()
+            } else {
+                val meta = json.decodeFromString(BackupMetadata.serializer(), String(bytes, Charsets.UTF_8))
+                checkVersion(meta.schemaVersion)
+                checkFormat(meta)
+                meta
+            }
+            metadata = parsed
+        }.first
+    }
+    val meta = metadata ?: throw BackupNotBackupException()
+    return meta to scan
 }
 
 /** 还原前的回滚快照：数据库表与配置目录的高风险状态，失败时整体退回。 */
@@ -187,51 +230,74 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
         FileLogger.i(TAG, "导入预览开始（${if (pw != null) "加密" else "明文"}）")
         runCatching {
             openTar(input, pw).use { source ->
-                val tar = source.tar
                 var metadata: BackupMetadata? = null
-                var sessionCount = 0
-                var messageCount = 0
-                var todoCount = 0
-                var entry = tar.nextEntry
-                while (entry != null) {
-                    when {
-                        entry.name == FILE_METADATA -> {
-                            val metadata2 = json.decodeFromString(BackupMetadata.serializer(), String(tar.readBytes(), Charsets.UTF_8))
-                            checkVersion(metadata2.schemaVersion)
-                            checkFormat(metadata2)
-                            metadata = metadata2
-                        }
-                        entry.name == FILE_SESSIONS -> sessionCount += countJsonlLines(tar)
-                        entry.name == FILE_MESSAGES -> messageCount += countJsonlLines(tar)
-                        entry.name == FILE_TODOS -> todoCount += countJsonlLines(tar)
+                var legacySessionCount = 0
+                var legacyMessageCount = 0
+                val (rawScan, lineCounts) = scanTarEntries(source.tar, countJsonlLines = true) { name, bytes ->
+                    metadata = if (name == FILE_LEGACY_SNAPSHOT) {
+                        val snapshot = json.decodeFromString(
+                            BackupSnapshot.serializer(), String(bytes, Charsets.UTF_8)
+                        )
+                        checkVersion(snapshot.schemaVersion)
+                        legacySessionCount = snapshot.chatSessions.size
+                        legacyMessageCount = snapshot.agentMessages.size
+                        snapshot.toMetadata()
+                    } else {
+                        val meta = json.decodeFromString(
+                            BackupMetadata.serializer(), String(bytes, Charsets.UTF_8)
+                        )
+                        checkVersion(meta.schemaVersion)
+                        checkFormat(meta)
+                        meta
                     }
-                    entry = tar.nextEntry
                 }
                 val meta = metadata ?: throw BackupNotBackupException()
+                if (pw == null && BackupSecurity.plaintextSecretsPresent(meta)) {
+                    throw BackupImportException(
+                        context.getString(R.string.backup_plaintext_credentials_rejected)
+                    )
+                }
+                // 旧格式聊天数据在 snapshot 内而非 jsonl，类别推导按实际条数补齐。
+                val scan = if (legacySessionCount > 0 || legacyMessageCount > 0) {
+                    rawScan.copy(hasSessions = true, hasMessages = legacyMessageCount > 0)
+                } else {
+                    rawScan
+                }
+                // 工作区列表以 tar 实际条目为准，不信 metadata.workspaces 自报。
+                val workspaces = scan.workspaceFiles.entries
+                    .sortedBy { it.key }
+                    .map { WorkspaceBackupMeta(it.key, it.value) }
                 ImportPreview(
-                    workspaces = meta.workspaces,
+                    workspaces = workspaces,
                     formatVersion = meta.formatVersion,
                     schemaVersion = meta.schemaVersion,
                     appVersion = meta.appVersion,
                     createdAt = meta.createdAt,
                     providerCount = meta.providers.size,
                     modelCount = meta.modelParameters.size,
-                    sessionCount = sessionCount,
-                    messageCount = messageCount,
+                    sessionCount = (lineCounts[FILE_SESSIONS] ?: 0) + legacySessionCount,
+                    messageCount = (lineCounts[FILE_MESSAGES] ?: 0) + legacyMessageCount,
                     mcpServerCount = meta.mcpServers.size,
                     remoteConnectionCount = meta.remoteConnections.size,
                     permissionRuleCount = meta.globalPermissionRules.size,
                     skillCount = meta.skills.size,
                     promptFileCount = meta.promptFiles.size,
-                    pluginCount = meta.plugins.size,
+                    pluginCount = maxOf(meta.plugins.size, scan.pluginIds.size),
                     includesAppSettings = meta.includesAppSettings,
                     includesSecrets = meta.includesSecrets,
                     credentialCount = meta.gitCredentials.size + meta.genericCredentials.size,
                     gitCredentialCount = meta.gitCredentials.size,
                     genericCredentialCount = meta.genericCredentials.size,
                     includesCredentials = meta.includesCredentials || meta.gitCredentials.isNotEmpty() || meta.genericCredentials.isNotEmpty(),
-                    availableCategories = availableCategories(meta),
-                    conflictingCategories = conflictingCategories(meta)
+                    availableCategories = BackupSecurity.availableCategories(meta, scan),
+                    conflictingCategories = conflictingCategories(meta),
+                    highRiskCategories = BackupSecurity.highRiskCategories(meta, scan),
+                    defaultSelectedCategories = BackupSecurity.defaultSelectedCategories(meta, scan),
+                    pluginEntryCount = scan.pluginIds.size,
+                    unknownEntryCount = scan.unknownEntries,
+                    mcpStdioCount = meta.mcpServers.count { it.isStdio },
+                    allowRuleCount = BackupSecurity.allowRuleCount(meta),
+                    hasAutoPermissionMode = BackupSecurity.hasAutoPermissionMode(meta)
                 )
             }
         }
@@ -257,26 +323,11 @@ internal fun BackupManagerImpl.checkFormat(meta: BackupMetadata) {
     }
 }
 
-/** 备份中实际存在数据的类别。 */
-internal fun BackupManagerImpl.availableCategories(meta: BackupMetadata): Set<RestoreCategory> {
-    val categories = mutableSetOf<RestoreCategory>()
-    if (meta.includesProviders) categories += RestoreCategory.PROVIDERS
-    if (meta.modelParameters.isNotEmpty()) categories += RestoreCategory.MODEL_PARAMETERS
-    if (meta.includesRemoteConnections && (meta.remoteConnections.isNotEmpty() || meta.remoteMounts.isNotEmpty())) {
-        categories += RestoreCategory.REMOTE_CONNECTIONS
-    }
-    if (meta.includesMcpServers && meta.mcpServers.isNotEmpty()) categories += RestoreCategory.MCP_SERVERS
-    if (meta.includesPermissionRules && meta.globalPermissionRules.isNotEmpty()) categories += RestoreCategory.PERMISSION_RULES
-    if (meta.skills.isNotEmpty() || meta.disabledSkills.isNotEmpty()) categories += RestoreCategory.SKILLS
-    if (meta.promptFiles.isNotEmpty() || meta.agentDefinitions.isNotEmpty()) categories += RestoreCategory.PROMPTS
-    if (meta.includesPlugins && meta.plugins.isNotEmpty()) categories += RestoreCategory.PLUGINS
-    if (meta.includesAppSettings) categories += RestoreCategory.APP_SETTINGS
-    if (meta.gitCredentials.isNotEmpty() || meta.genericCredentials.isNotEmpty()) {
-        categories += RestoreCategory.CREDENTIALS
-    }
-    if (meta.includesWorkspaceFiles && meta.workspaces.isNotEmpty()) categories += RestoreCategory.WORKSPACE_FILES
-    return categories
-}
+/** 备份中实际存在数据的类别（以实际内容 + tar 清单为准，不信 includes* 标记）。 */
+internal fun BackupManagerImpl.availableCategories(
+    meta: BackupMetadata,
+    scan: BackupTarScan = BackupTarScan()
+): Set<RestoreCategory> = BackupSecurity.availableCategories(meta, scan)
 
 /** 与当前设备已有同名配置冲突（导入会覆盖本地）的类别。 */
 internal suspend fun BackupManagerImpl.conflictingCategories(meta: BackupMetadata): Set<RestoreCategory> {
@@ -367,22 +418,30 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
     val importChatHistory = selected == null || RestoreCategory.CHAT_HISTORY in selected
     val importProviders = selected == null || RestoreCategory.PROVIDERS in selected
     val importRemote = selected == null || RestoreCategory.REMOTE_CONNECTIONS in selected
-    val importMcp = selected == null || RestoreCategory.MCP_SERVERS in selected
-    val importRules = selected == null || RestoreCategory.PERMISSION_RULES in selected
+    val importWorkspaceFiles = selected == null || RestoreCategory.WORKSPACE_FILES in selected
+    val importPlugins = selected == null || RestoreCategory.PLUGINS in selected
     try {
         onProgress(0)
+        var entryCount = 0
+        var totalBytes = 0L
         var entry = tar.nextEntry
         while (entry != null) {
+            entryCount++
+            totalBytes += entry.size.coerceAtLeast(0)
+            BackupSecurity.checkTarBudget(entryCount, totalBytes)
             when (entry.name) {
                 FILE_LEGACY_SNAPSHOT -> {
+                    if (entry.size > BackupSecurity.MAX_METADATA_BYTES) throw BackupCorruptedException()
                     val plain = tar.readBytes()
                     val snapshot = json.decodeFromString(BackupSnapshot.serializer(), String(plain, Charsets.UTF_8))
                     checkVersion(snapshot.schemaVersion)
-                    val legacy = restoreLegacy(snapshot)
+                    checkFormat(snapshot.toMetadata())
+                    val legacy = restoreLegacy(snapshot, selected, conflictPolicy)
                     onProgress(100)
                     return legacy
                 }
                 FILE_METADATA -> {
+                    if (entry.size > BackupSecurity.MAX_METADATA_BYTES) throw BackupCorruptedException()
                     val plain = tar.readBytes()
                     val meta = json.decodeFromString(BackupMetadata.serializer(), String(plain, Charsets.UTF_8))
                     checkVersion(meta.schemaVersion)
@@ -437,7 +496,7 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                 else -> {
                     when {
                         entry.name.startsWith(WORKSPACE_PREFIX) -> {
-                            if (!importChatHistory) {
+                            if (!importWorkspaceFiles) {
                         tar.skipEntryBytes()
                         entry = tar.nextEntry
                         continue
@@ -452,6 +511,11 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                             }
                         }
                         entry.name.startsWith(PLUGIN_PREFIX) -> {
+                            if (!importPlugins) {
+                                tar.skipEntryBytes()
+                                entry = tar.nextEntry
+                                continue
+                            }
                             restorePluginEntry(tar, entry, importedPlugins, pluginDirs, pluginBytes)
                             pluginEntries++
                             onProgress((80 + pluginEntries.coerceAtMost(10)).coerceAtMost(90))
@@ -468,7 +532,10 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
         onProgress(90)
         FileLogger.i(TAG, "tar 解析完成，开始还原元数据段")
         val finalStats = stats + restoreMeta(meta, selected, conflictPolicy, existingProviderIds, existingConnectionIds)
-        pluginArchive.finishImport(importedPlugins, finalStats.toJson())
+        // 插件区段未勾选时 importedPlugins 为空，不触发插件 import.finished（不执行插件代码）。
+        if (importedPlugins.isNotEmpty()) {
+            pluginArchive.finishImport(importedPlugins, finalStats.toJson())
+        }
         onProgress(100)
         return finalStats
     } finally {
@@ -490,6 +557,7 @@ internal suspend fun <T> BackupManagerImpl.restoreJsonl(tar: TarArchiveInputStre
             if (buffer[i] == '\n'.code.toByte()) {
                 line.write(buffer, start, i - start)
                 start = i + 1
+                if (line.size() > BackupSecurity.MAX_JSONL_LINE_BYTES) throw BackupCorruptedException()
                 if (line.size() > 0) {
                     // 注意：ByteArrayOutputStream.toString(Charset) 是 API 33 才有的方法，
                     // 在 Android 13 以下会抛 NoSuchMethodError，必须用 String(byte[], Charset) 构造器。
@@ -506,6 +574,7 @@ internal suspend fun <T> BackupManagerImpl.restoreJsonl(tar: TarArchiveInputStre
             }
         }
         line.write(buffer, start, n - start)
+        if (line.size() > BackupSecurity.MAX_JSONL_LINE_BYTES) throw BackupCorruptedException()
     }
     if (line.size() > 0) {
         batch.add(json.decodeFromString(serializer, String(line.toByteArray(), Charsets.UTF_8)))
@@ -524,8 +593,14 @@ internal fun BackupManagerImpl.checkVersion(schemaVersion: Int) {
 }
 
 /** 旧格式（单文件 snapshot.json 完整快照）还原。 */
-internal suspend fun BackupManagerImpl.restoreLegacy(snapshot: BackupSnapshot): RestoreStats {
-    var stats = restoreMeta(snapshot.toMetadata())
+internal suspend fun BackupManagerImpl.restoreLegacy(
+    snapshot: BackupSnapshot,
+    selected: Set<RestoreCategory>? = null,
+    conflictPolicy: ConflictPolicy = ConflictPolicy.OVERWRITE
+): RestoreStats {
+    var stats = restoreMeta(snapshot.toMetadata(), selected, conflictPolicy)
+    val importChatHistory = selected == null || RestoreCategory.CHAT_HISTORY in selected
+    if (!importChatHistory) return stats
     if (snapshot.chatSessions.isNotEmpty()) {
         // 按备份中的工作区路径逐个解析到目标工作区（不存在则自动创建空工作区），不再全部塞进当前工作区。
         val restoreMapping = mutableMapOf<String, Workspace>()
@@ -592,7 +667,8 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     }
     val importMcp = selected == null || RestoreCategory.MCP_SERVERS in selected
     if (importMcp && meta.mcpServers.isNotEmpty()) {
-        mcpConfigRepository.setGlobalServers(meta.mcpServers)
+        // 还原的 MCP 一律禁用：stdio command 不得因还原备份被 reload 自动执行，用户手动启用。
+        mcpConfigRepository.setGlobalServers(BackupSecurity.disableRestoredMcpServers(meta.mcpServers))
         mcpManager.reload()
     }
     val importRules = selected == null || RestoreCategory.PERMISSION_RULES in selected
@@ -706,17 +782,21 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         }
     }
 
+    fun countIf(category: RestoreCategory, count: Int): Int =
+        if (selected == null || category in selected) count else 0
     return RestoreStats(
-        providers = meta.providers.size,
-        remoteConnections = meta.remoteConnections.size,
-        remoteMounts = meta.remoteMounts.size,
-        mcpServers = meta.mcpServers.size,
-        globalPermissionRules = meta.globalPermissionRules.size,
-        modelParameters = meta.modelParameters.size,
-        skills = meta.skills.size,
-        promptFiles = meta.promptFiles.size,
-        plugins = meta.plugins.size,
-        appSettingsRestored = if (meta.includesAppSettings) 1 else 0,
+        providers = countIf(RestoreCategory.PROVIDERS, meta.providers.size),
+        remoteConnections = countIf(RestoreCategory.REMOTE_CONNECTIONS, meta.remoteConnections.size),
+        remoteMounts = countIf(RestoreCategory.REMOTE_CONNECTIONS, meta.remoteMounts.size),
+        mcpServers = countIf(RestoreCategory.MCP_SERVERS, meta.mcpServers.size),
+        globalPermissionRules = countIf(RestoreCategory.PERMISSION_RULES, meta.globalPermissionRules.size),
+        modelParameters = countIf(RestoreCategory.MODEL_PARAMETERS, meta.modelParameters.size),
+        skills = countIf(RestoreCategory.SKILLS, meta.skills.size),
+        promptFiles = countIf(RestoreCategory.PROMPTS, meta.promptFiles.size),
+        plugins = countIf(RestoreCategory.PLUGINS, meta.plugins.size),
+        appSettingsRestored = if (meta.includesAppSettings &&
+            (selected == null || RestoreCategory.APP_SETTINGS in selected)
+        ) 1 else 0,
         credentials = restoredGitCredentials + restoredGenericCredentials,
         gitCredentials = restoredGitCredentials,
         genericCredentials = restoredGenericCredentials

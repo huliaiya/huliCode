@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.BufferedReader
+import com.hulicode.core.util.BoundedLineReader
 import java.io.StringReader
 
 /**
@@ -18,7 +18,7 @@ class SseEventReaderTest {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    private fun reader(raw: String) = BufferedReader(StringReader(raw))
+    private fun reader(raw: String) = BoundedLineReader(StringReader(raw), MAX_MCP_LINE_CHARS)
 
     @Test
     fun readSseEvent_multilineData_joinedWithNewline() {

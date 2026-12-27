@@ -61,13 +61,15 @@ sealed class BackupState {
     data class SessionImportSuccess(val result: SessionImportResult) : BackupState()
     /** 会话包预览完成，等待用户确认导入目标。 */
     data class SessionImportReady(val preview: SessionImportPreview) : BackupState()
-    /** 导入预览完成，等待选择要恢复的工作区。 */
+    /** 导入预览完成，等待选择要恢复的工作区；选完进入类别预览（不直接全量还原）。 */
     data class WorkspaceSelection(
-        val workspaces: List<WorkspaceBackupMeta>
+        val workspaces: List<WorkspaceBackupMeta>,
+        val preview: ImportPreview? = null
     ) : BackupState()
     /**
      * 还原预览完成，等待勾选类别与冲突策略。
-     * [selectedCategories] 默认勾选备份中存在的全部类别；[conflictPolicy] 由用户选择覆盖或合并。
+     * [selectedCategories] 默认只勾选非高危类别；高危类别（MCP/权限/凭证/插件等）
+     * 需用户手动勾选并在还原前二次确认。[conflictPolicy] 由用户选择覆盖或合并。
      */
     data class RestorePreview(
         val preview: ImportPreview,
@@ -157,6 +159,23 @@ class BackupViewModel @Inject constructor(
 
     @Volatile
     private var pendingRestoreProgressBase: Int = 0
+
+    /** 工作区勾选结果（类别预览确认时一并传给还原）。 */
+    @Volatile
+    private var pendingSelectedWorkspaces: Set<String>? = null
+
+    init {
+        // 清理进程被杀时残留的解密备份临时文件（明文 tar 不应长期留在缓存）。
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
+                context.cacheDir.listFiles { f ->
+                    f.isFile && f.name.startsWith("backup") && f.name.endsWith(".tmp") &&
+                        f.lastModified() < cutoff
+                }?.forEach { it.delete() }
+            }
+        }
+    }
 
     private val prefs = context.getSharedPreferences("backup_options", Context.MODE_PRIVATE)
 
@@ -584,12 +603,15 @@ class BackupViewModel @Inject constructor(
                 pendingSource = source
                 pendingRestoreProgressBase = restoreBase
                 _backupProgress.value = null
+                pendingSelectedWorkspaces = null
                 _state.value = if (preview.hasWorkspaceData) {
-                    BackupState.WorkspaceSelection(preview.workspaces)
+                    BackupState.WorkspaceSelection(preview.workspaces, preview)
                 } else {
                     BackupState.RestorePreview(
                         preview = preview,
-                        selectedCategories = preview.availableCategories,
+                        selectedCategories = preview.defaultSelectedCategories.ifEmpty {
+                            preview.availableCategories - preview.highRiskCategories
+                        },
                         conflictPolicy = ConflictPolicy.OVERWRITE
                     )
                 }
@@ -628,20 +650,27 @@ class BackupViewModel @Inject constructor(
         return false
     }
 
-    /** 勾选确认后按所选工作区恢复，复用已校验的解密文件。 */
+    /**
+     * 工作区勾选确认后进入类别预览（高危类别默认不勾、二次确认），
+     * 不再跳过预览直接全量还原 MCP/权限/凭证等高危项。
+     */
     fun confirmImportSelection(selected: Set<String>) {
-        if (_state.value !is BackupState.WorkspaceSelection) return
-        val restoreBase = pendingRestoreProgressBase
-        startWorking(restoreBase)
-        val source = pendingSource
-        viewModelScope.launch {
-            if (source != null && preparedImport != null) {
-                restoreFromSource(source, selected, restoreBase)
-            } else {
-                _backupProgress.value = null
-                _state.value = BackupState.Error(context.getString(R.string.backup_read_failed))
-            }
+        val current = _state.value
+        if (current !is BackupState.WorkspaceSelection) return
+        val preview = current.preview
+        if (preview == null || preparedImport == null) {
+            _state.value = BackupState.Error(context.getString(R.string.backup_read_failed))
+            return
         }
+        pendingSelectedWorkspaces = selected
+        _state.value = BackupState.RestorePreview(
+            preview = preview,
+            // 工作区文件是高危类别：已在上一步明确勾选工作区时才默认带上。
+            selectedCategories = preview.defaultSelectedCategories.ifEmpty {
+                preview.availableCategories - preview.highRiskCategories
+            } + if (selected.isNotEmpty()) setOf(RestoreCategory.WORKSPACE_FILES) else emptySet(),
+            conflictPolicy = ConflictPolicy.OVERWRITE
+        )
     }
 
     /** 取消工作区勾选，中止导入。 */
@@ -665,7 +694,6 @@ class BackupViewModel @Inject constructor(
         val current = _state.value
         if (current !is BackupState.RestorePreview) return
         val next = if (selected) current.selectedCategories + category else current.selectedCategories - category
-        if (next.isEmpty()) return
         _state.value = current.copy(selectedCategories = next)
     }
 
@@ -688,7 +716,11 @@ class BackupViewModel @Inject constructor(
         val source = pendingSource
         viewModelScope.launch {
             if (source != null && preparedImport != null) {
-                restoreFromSource(source, selectedWorkspaces, restoreBase, current.selectedCategories, current.conflictPolicy)
+                restoreFromSource(
+                    source,
+                    selectedWorkspaces ?: pendingSelectedWorkspaces,
+                    restoreBase, current.selectedCategories, current.conflictPolicy
+                )
             } else {
                 _backupProgress.value = null
                 _state.value = BackupState.Error(context.getString(R.string.backup_read_failed))
@@ -754,6 +786,7 @@ class BackupViewModel @Inject constructor(
             pendingSource = null
             retryImportSource = null
             pendingRestoreProgressBase = 0
+            pendingSelectedWorkspaces = null
         }
     }
 

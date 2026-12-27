@@ -425,6 +425,18 @@ private fun CredentialItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (credential.secretUnreadable) {
+                    Text(
+                        text = stringResource(R.string.credential_secret_unreadable),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TextButton(onClick = onDelete) {
+                        Text(stringResource(R.string.credential_secret_clear), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
                 Text(
                     text = verifyStatusLabel(credential),
                     style = MaterialTheme.typography.labelSmall,
