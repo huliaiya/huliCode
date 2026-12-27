@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
  * Huli 公益站网关地址占位：网关 Worker 部署后填入正式域名（形如 https://gateway.example.com，
  * 不要带路径与结尾斜杠）。为空时公益站账号登录入口显示「尚未开通」，不发起任何请求。
  */
-const val DEFAULT_HULI_GATEWAY_URL = ""
+const val DEFAULT_HULI_GATEWAY_URL = "https://huli-gateway.huli-1ec.workers.dev"
 
 /** 公益站账号登录落库的供应商固定 id：重复登录更新同一条配置，不产生重复供应商。 */
 const val HULI_GATEWAY_PROVIDER_ID = "huli-gateway"
