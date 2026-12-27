@@ -21,8 +21,8 @@ private val Context.toolSafetyDataStore by preferencesDataStore(
 /**
  * 持久化「禁用安全拦截」开关，默认关闭。
  *
- * 开启后，AUTO（自动）模式下连灾难性 `rm`（删除根目录、系统关键目录、工作区根目录等）
- * 也不再拦截，命令一律放行，`Shizuku` 工具也不再逐次弹窗。仅作用于 AUTO 模式：
+ * AUTO（自动）本身不做命令启发式拦截，仅高危破坏性操作弹一次确认；
+ * 开启后连高危确认也取消，命令一律放行。仅作用于 AUTO 模式：
  * BUILD / PLAN 模式的安全拦截不受影响，Shizuku 在 BUILD 下的「不可记忆」也不受影响。
  */
 @Singleton

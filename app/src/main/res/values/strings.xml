@@ -2117,7 +2117,7 @@
     <string name="perm_promote_to_global">提升为全局</string>
     <string name="perm_safety_group">安全防护</string>
     <string name="perm_disable_safety_interception">禁用安全拦截</string>
-    <string name="perm_disable_safety_interception_desc">开启后 AUTO 模式下不再拦截灾难性删除，Shizuku 也不再逐次确认</string>
+    <string name="perm_disable_safety_interception_desc">开启后 AUTO 模式下连高危操作确认也取消，所有命令直接放行</string>
     <string name="perm_safety_confirm_title">确认禁用安全拦截？</string>
     <string name="perm_safety_confirm_message">禁用后，AUTO 模式下连灾难性删除也不再拦截，Shizuku 工具也不再逐次确认。请谨慎操作。</string>
     <string name="perm_safety_confirm_action">确认（%1$d）</string>
@@ -3217,7 +3217,7 @@
     <string name="tool_reason_rm_workspace">安全防护：禁止执行高危删除操作（工作区根目录删除）</string>
     <string name="tool_reason_rm_tmp">安全防护：禁止执行高危删除操作（系统临时目录整体删除）</string>
     <string name="tool_reason_rm_system_dir">安全防护：禁止执行高危删除操作（系统关键目录删除）</string>
-    <string name="tool_reason_unanalyzable_destructive">安全防护：命令含命令替换、子 shell 或绝对路径重定向等无法静态判定的构造，且疑似破坏性操作，无法确认安全（触发构造：%1$s）</string>
+    <string name="tool_auto_high_risk_reason">AUTO 模式下仅高危操作需确认：%1$s。确认后仅本次执行，不可记忆。</string>
     <string name="tool_elevation_ask_title">高危操作提权确认</string>
     <string name="tool_elevation_remember_disabled_reason">命令命中内置安全防护，提权仅支持单次放行，不可记忆</string>
     <string name="tool_elevation_deny_reason">%1$s。如确需执行，可在调用时加 `%2$s` 重试，系统将向用户请求授权。</string>
@@ -3232,7 +3232,7 @@
     <string name="tool_construct_redirect_dynamic">输出重定向到动态路径 %1$s</string>
     <string name="tool_construct_redirect_outside_workspace">输出重定向可能越出工作区 %1$s</string>
     <string name="tool_construct_unknown">未知构造</string>
-    <string name="tool_reason_destructive_command">安全防护：检测到高风险破坏性命令（%1$s），已拒绝执行</string>
+    <string name="tool_reason_destructive_command">安全防护：检测到高风险破坏性命令（%1$s）</string>
     <string name="tool_permission_file_protected">安全防护：禁止通过工具或命令修改 .hulicode/permissions.json（请在设置中管理授权规则）</string>
 
     <!-- AI 群聊 -->

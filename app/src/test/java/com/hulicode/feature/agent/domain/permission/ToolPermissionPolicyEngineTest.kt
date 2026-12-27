@@ -104,7 +104,7 @@ class ToolPermissionPolicyEngineTest {
         assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
     }
 
-    // ── AUTO 模式：放行但保留灾难性 rm 防护 ──────────────────────────
+    // ── AUTO 模式：最高权限全放行，仅高危操作确认 ─────────────────────
 
     @Test
     fun autoMode_allowsAnyTool() = runTest {
@@ -121,24 +121,23 @@ class ToolPermissionPolicyEngineTest {
     }
 
     @Test
-    fun autoMode_stillBlocksCatastrophicRm() = runTest {
+    fun autoMode_catastrophicRm_asksOnceNotDenied() = runTest {
         val e = engine()
         val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash("rm -rf /"), AgentMode.AUTO)
-        assertEquals(ToolPermissionPolicyEngine.Verdict.DENY, r.verdict)
-        // 灾难性删除的拦截原因按资源回显，并作为提权提示的格式参数传入
+        // AUTO 高危只弹一次确认、不硬拒绝、不可记忆
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+        assertTrue(r.rememberablePatterns.isEmpty())
         assertEquals(
-            "resource:${R.string.tool_elevation_deny_reason}" +
-                "(resource:${R.string.tool_reason_rm_root} | elevate: true)",
-            r.denyReason
+            "resource:${R.string.tool_auto_high_risk_reason}(resource:${R.string.tool_reason_rm_root})",
+            r.rememberDisabledReason
         )
-        assertEquals(listOf("resource:${R.string.tool_reason_rm_root}", "elevate: true"), formatArgs.takeLast(2))
     }
 
     @Test
-    fun autoMode_stillBlocksWorkspaceRm() = runTest {
+    fun autoMode_workspaceRm_asksOnce() = runTest {
         val e = engine()
         val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash("rm -rf ~/workspace/*"), AgentMode.AUTO)
-        assertEquals(ToolPermissionPolicyEngine.Verdict.DENY, r.verdict)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
     }
 
     @Test
@@ -436,18 +435,62 @@ class ToolPermissionPolicyEngineTest {
         }
     }
 
-    // ── AUTO：无法静态判定的疑似破坏性命令保守拦截 ─────────────────
+    // ── AUTO：启发式拦截全放行，仅真正高危确认 ───────────────────────
 
     @Test
-    fun autoMode_unanalyzableDestructive_denied() = runTest {
+    fun autoMode_heuristicConstructs_allAllowed() = runTest {
         val e = engine()
+        // 变量展开/命令替换/子 shell/绝对路径重定向/heredoc 写脚本：AUTO 一律不拦截
+        listOf(
+            "rm -rf \$(echo /etc)",
+            "cat > /etc/passwd",
+            "cat > /tmp/stats-new.js <<'EOF'\nconst x = \${value};\nEOF",
+            "echo \${HOME} && echo \$(date) > \$OUTPUT_FILE",
+            "(cd build && make) | tee /var/log/build.log",
+            "grep -rn 'rm -rf /' \$(git ls-files)",
+            "dd if=/dev/zero of=disk.img bs=1M count=10",
+            "truncate -s 0 app.log && shred -u old-secret.txt"
+        ).forEach { cmd ->
+            assertEquals(
+                "AUTO 不应拦截: $cmd",
+                ToolPermissionPolicyEngine.Verdict.ALLOW,
+                e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.AUTO).verdict
+            )
+        }
+    }
+
+    @Test
+    fun autoMode_trulyHighRisk_asksOnce() = runTest {
+        val e = engine()
+        listOf(
+            "mkfs.ext4 /dev/sda1",
+            "wipefs -a /dev/sdb",
+            "fdisk /dev/sda",
+            "shutdown -h now",
+            "reboot",
+            "systemctl poweroff",
+            "dd if=/dev/zero of=/dev/sda bs=1M",
+            "cat image.iso > /dev/sda",
+            "find /etc -name '*.conf' -delete",
+            "rm -rf /etc"
+        ).forEach { cmd ->
+            val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.AUTO)
+            assertEquals("AUTO 高危应确认: $cmd", ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+            assertTrue(r.rememberablePatterns.isEmpty())
+        }
+    }
+
+    @Test
+    fun autoMode_permissionFileWrite_asks_buildDenies() = runTest {
+        val e = engine()
+        val args = mapOf("path" to JsonPrimitive(".hulicode/permissions.json"))
         assertEquals(
-            ToolPermissionPolicyEngine.Verdict.DENY,
-            e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash("rm -rf \$(echo /etc)"), AgentMode.AUTO).verdict
+            ToolPermissionPolicyEngine.Verdict.ASK,
+            e.evaluate(tool(ToolCapability.WRITE_WORKSPACE), "writeFile", args, AgentMode.AUTO).verdict
         )
         assertEquals(
             ToolPermissionPolicyEngine.Verdict.DENY,
-            e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash("cat > /etc/passwd"), AgentMode.AUTO).verdict
+            e.evaluate(tool(ToolCapability.WRITE_WORKSPACE), "writeFile", args, AgentMode.BUILD).verdict
         )
     }
 
@@ -497,7 +540,7 @@ class ToolPermissionPolicyEngineTest {
             assertEquals("BUILD 模式安全白名单命令带 /dev/null 或 2>&1 应自动放行: $cmd", ToolPermissionPolicyEngine.Verdict.ALLOW, buildVerdict)
         }
 
-        // 真实包含未静态判定 + 不安全输出重定向时，AUTO 模式仍必须拦截
+        // 未静态判定 + 重定向等启发式构造在 AUTO 下一律放行（最高权限）
         listOf(
             "echo \"\$(cat x > /etc/passwd)\"",
             "cat x > \$(echo /etc/passwd)",
@@ -506,12 +549,16 @@ class ToolPermissionPolicyEngineTest {
             "echo \$(date) > \$OUTPUT_FILE",
             "find . -type f -name '*.tmp' -delete \$(git rev-parse --show-toplevel)",
             "rm -rf \$(echo /etc) >/dev/null",
-            "echo \$(date) > /tmp/../etc/passwd",
-            "(rm -rf /etc)"
+            "echo \$(date) > /tmp/../etc/passwd"
         ).forEach { cmd ->
             val autoVerdict = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.AUTO).verdict
-            assertEquals("AUTO 模式真实高危命令仍必须拦截: $cmd", ToolPermissionPolicyEngine.Verdict.DENY, autoVerdict)
+            assertEquals("AUTO 模式启发式构造不应拦截: $cmd", ToolPermissionPolicyEngine.Verdict.ALLOW, autoVerdict)
         }
+        // 子 shell 里的灾难性删除仍属高危：确认一次而非硬拒绝
+        assertEquals(
+            ToolPermissionPolicyEngine.Verdict.ASK,
+            e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash("(rm -rf /etc)"), AgentMode.AUTO).verdict
+        )
     }
 
     @Test
@@ -643,9 +690,9 @@ class ToolPermissionPolicyEngineTest {
         assertEquals(listOf("Bash(git push)", "git push origin main"), formatArgs)
     }
 
-    /** AUTO 下不可静态判定 + 疑似破坏性：原因里要写明是哪个构造，AI 才知道怎么拆。 */
+    /** AUTO 下命令替换等构造直接放行，不再因不可静态判定被拦。 */
     @Test
-    fun autoMode_unanalyzableDestructiveReasonNamesConstruct() = runTest {
+    fun autoMode_unanalyzableConstruct_allowed() = runTest {
         val e = engine()
         val r = e.evaluate(
             tool(ToolCapability.EXECUTE_COMMANDS),
@@ -653,23 +700,7 @@ class ToolPermissionPolicyEngineTest {
             bash("rm -rf \$(pwd)/build"),
             AgentMode.AUTO
         )
-
-        assertEquals(ToolPermissionPolicyEngine.Verdict.DENY, r.verdict)
-        // 拦截原因模板带上不可静态判定的破坏性原因（内层已嵌套构造资源），并提示可用提权参数重试
-        assertEquals(
-            "resource:${R.string.tool_elevation_deny_reason}" +
-                "(resource:${R.string.tool_reason_unanalyzable_destructive}" +
-                "(resource:${R.string.tool_construct_command_substitution}) | elevate: true)",
-            r.denyReason
-        )
-        assertEquals(
-            listOf(
-                "resource:${R.string.tool_reason_unanalyzable_destructive}" +
-                    "(resource:${R.string.tool_construct_command_substitution})",
-                "elevate: true"
-            ),
-            formatArgs.takeLast(2)
-        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, r.verdict)
     }
 
     /** 非 AUTO 下不可静态判定走弹窗：弹窗也要说明为什么不能「始终允许」。 */
@@ -757,13 +788,13 @@ class ToolPermissionPolicyEngineTest {
     }
 
     @Test
-    fun autoMode_rootAllowsAndStillInterceptsCatastrophic() = runTest {
+    fun autoMode_rootAllowsAndAsksOnCatastrophic() = runTest {
         val e = engine()
         val allowed = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Root", bash("id"), AgentMode.AUTO)
         assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, allowed.verdict)
 
-        val denied = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Root", bash("rm -rf /"), AgentMode.AUTO)
-        assertEquals(ToolPermissionPolicyEngine.Verdict.DENY, denied.verdict)
+        val asked = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Root", bash("rm -rf /"), AgentMode.AUTO)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, asked.verdict)
     }
 
     @Test

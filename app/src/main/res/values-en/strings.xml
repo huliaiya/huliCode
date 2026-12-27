@@ -2118,7 +2118,7 @@
     <string name="perm_promote_to_global">Promote to global</string>
     <string name="perm_safety_group">Safety</string>
     <string name="perm_disable_safety_interception">Disable safety interception</string>
-    <string name="perm_disable_safety_interception_desc">When on, AUTO mode stops blocking catastrophic deletes and Shizuku prompts</string>
+    <string name="perm_disable_safety_interception_desc">When on, AUTO mode also drops high-risk confirmation and runs every command directly</string>
     <string name="perm_safety_confirm_title">Disable safety interception?</string>
     <string name="perm_safety_confirm_message">Once disabled, AUTO mode no longer blocks catastrophic deletes and no longer prompts for the Shizuku tool. Proceed with caution.</string>
     <string name="perm_safety_confirm_action">Confirm (%1$d)</string>
@@ -3220,7 +3220,7 @@
     <string name="tool_reason_rm_workspace">Safety guard: refusing to run a high-risk delete (workspace root)</string>
     <string name="tool_reason_rm_tmp">Safety guard: refusing to run a high-risk delete (entire system temp directory)</string>
     <string name="tool_reason_rm_system_dir">Safety guard: refusing to run a high-risk delete (critical system directory)</string>
-    <string name="tool_reason_unanalyzable_destructive">Safety guard: the command contains constructs that cannot be analyzed statically (command substitution, subshell, absolute-path redirect) and looks destructive, so its safety cannot be confirmed (constructs: %1$s)</string>
+    <string name="tool_auto_high_risk_reason">In AUTO mode only high-risk operations need confirmation: %1$s. Confirming runs it this once only; it cannot be remembered.</string>
     <string name="tool_elevation_ask_title">Confirm elevated high-risk operation</string>
     <string name="tool_elevation_remember_disabled_reason">The command hits a built-in safety guard, so elevation is granted for this call only and cannot be remembered</string>
     <string name="tool_elevation_deny_reason">%1$s. If you really need to run it, retry with `%2$s` and the user will be asked to authorize it.</string>
@@ -3235,7 +3235,7 @@
     <string name="tool_construct_redirect_dynamic">output redirected to a dynamic path %1$s</string>
     <string name="tool_construct_redirect_outside_workspace">output redirect may escape the workspace: %1$s</string>
     <string name="tool_construct_unknown">unknown construct</string>
-    <string name="tool_reason_destructive_command">Safety guard: refused to run a high-risk destructive command (%1$s)</string>
+    <string name="tool_reason_destructive_command">Safety guard: high-risk destructive command detected (%1$s)</string>
     <string name="tool_permission_file_protected">Safety guard: tools and shell commands may not modify .hulicode/permissions.json (manage permission rules in Settings)</string>
 
     <!-- AI group chat -->

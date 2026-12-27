@@ -42,7 +42,7 @@ object ShellCommandParser {
      * @param blockers 触发「不可静态判定」的具体构造（如 `命令替换 $(...)`、`子 shell 括号`）。
      *   供授权弹窗与拦截原因回显：不告诉 AI 是哪一段出的问题，它只能反复整条重试。
      * @param hasUnsafeOutputRedirect 命令是否包含非空设备/非 fd 复制的实际文件输出重定向（含引号外、
-     *   命令替换及反引号内部），用于 AUTO 模式下结合不可静态判定构造做保守拦截。
+     *   命令替换及反引号内部），供非 AUTO 模式的不可静态判定说明使用；AUTO 不据此拦截。
      */
     data class Analysis(
         val segments: List<List<String>>,

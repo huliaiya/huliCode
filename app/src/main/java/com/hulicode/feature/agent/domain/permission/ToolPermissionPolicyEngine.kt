@@ -27,7 +27,8 @@ import javax.inject.Singleton
  * 非 shell 的 ASK 工具按整工具（pattern=`*`）匹配。
  *
  * [SHIZUKU_TOOL]、[ROOT_TOOL] 与 [PHONE_CONTROL_TOOL] 按高危处理：BUILD 模式一律 ASK 且不可记忆；
- * AUTO 模式自动放行（仅保留灾难性操作安全拦截）。
+ * AUTO 模式是最高权限：命令启发式拦截（变量展开/命令替换/重定向等）全部放行，
+ * 仅真正高危的破坏性操作（删系统目录/格式化/关机重启/写块设备等）弹一次确认。
  */
 @Singleton
 class ToolPermissionPolicyEngine @Inject constructor(
@@ -114,14 +115,20 @@ class ToolPermissionPolicyEngine @Inject constructor(
             "/media", "/mnt", "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/usr", "/var"
         )
 
-        @StringRes
-        private val reasonUnanalyzableDestructive = R.string.tool_reason_unanalyzable_destructive
-
-        /** 疑似破坏性程序只在 shell 命令位置匹配，避免把参数/搜索词里的名字当成待执行程序。 */
-        val DESTRUCTIVE_PROGRAM = Regex(
-            "(?:^|[;&|()\\n]|`|\\$\\()\\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\\S*)\\s+)*(?:(?:sudo|command|exec|env|busybox)\\s+)*(?:rm|dd|shred|truncate|mkfs(?:\\.[a-z0-9]+)?|wipefs|fdisk|sfdisk|parted|mkswap|blkdiscard)(?=$|[\\s;&|()`<>])"
-        )
         val FIND_DELETE_COMMAND = Regex("(?:^|[;&|()\\n]|`|\\$\\()\\s*(?:find)\\b[^;&|()]*\\s(?<!['\"\\\\])-delete(?=$|[\\s;&|()])")
+
+        /** AUTO 下仍需确认的格式化/分区类程序（本身即破坏磁盘结构，正常开发几乎不用）。 */
+        val FORMAT_PROGRAMS = setOf("wipefs", "blkdiscard", "fdisk", "sfdisk", "parted", "mkswap")
+
+        /** AUTO 下仍需确认的关机/重启类程序。 */
+        val POWER_PROGRAMS = setOf("shutdown", "reboot", "poweroff", "halt")
+
+        /** 写块设备目标（dd/shred/truncate/重定向命中才算高危，写普通文件不拦）。 */
+        val BLOCK_DEVICE = Regex("^/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\\d|mmcblk\\d|block/)")
+
+        /** 输出重定向直写块设备（`> /dev/sda`）；`/dev/null` 等安全设备不命中。 */
+        val REDIRECT_TO_BLOCK_DEVICE =
+            Regex(">>?\\s*['\"]?/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\\d|mmcblk\\d|block/)")
     }
 
     enum class Verdict { ALLOW, DENY, ASK }
@@ -158,33 +165,26 @@ class ToolPermissionPolicyEngine @Inject constructor(
             return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_plan_mode_denied))
         }
 
-        // 工作区项目授权文件可被写入即可自我授权：任何模式下都禁止经工具/命令修改。
-        protectedPermissionFileWrite(toolName, args)?.let { reason ->
-            return EvalResult(Verdict.DENY, emptyList(), denyReason = reason)
-        }
-
         if (mode == com.hulicode.feature.agent.domain.model.AgentMode.AUTO) {
-            // AUTO 模式放行所有权限；灾难性 rm 防护（根目录/系统目录删除）默认保留，
-            // 可在「工具授权」设置中关闭（禁用安全拦截）。遭遇拦截时仍可凭 elevate 参数提权重试。
-            val safetyDisabled = toolSafetySettings.isSafetyInterceptionDisabled()
-            if (!safetyDisabled && isShellTool(toolName, args)) {
-                val command = ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content
-                if (command != null) {
-                    val analysis = ShellCommandParser.analyze(command)
-                    // 展开包装器（sudo/env/command）与 sh -c 等内层命令后再做灾难性删除判定。
-                    checkCatastrophicRm(ShellCommandParser.expandDeepSegments(analysis.segments))?.let { return elevationOrDeny(it, args) }
-                    if (findDeleteOutsideWorkspace(command)) {
-                        return elevationOrDeny(appContext.getString(R.string.tool_reason_destructive_command, "find -delete"), args)
-                    }
-                    // 命令替换/子 shell/绝对路径重定向等无法静态判定的构造，删除目标不可知；
-                    // 若同时疑似破坏性，宁可拦下（可提权），避免绕过安全防护。
-                    if (!analysis.analyzable && looksDestructive(command, analysis)) {
-                        return elevationOrDeny(unanalyzableReason(analysis), args)
+            // AUTO 是最高权限：变量展开（${...}）、命令替换、子 shell、重定向、脚本注入类
+            // 启发式拦截一律不做，全部放行；仅真正高危的破坏性操作弹一次确认（不硬拒绝）。
+            // 「禁用安全拦截」开启时连高危确认也取消。
+            if (!toolSafetySettings.isSafetyInterceptionDisabled()) {
+                // 改授权文件等于自我授权，属高危：AUTO 下确认一次，非 AUTO 下仍硬拒绝（见下）。
+                protectedPermissionFileWrite(toolName, args)?.let { return autoHighRiskAsk(it) }
+                if (isShellTool(toolName, args)) {
+                    val command = ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content
+                    if (command != null) {
+                        autoHighRiskReason(command)?.let { return autoHighRiskAsk(it) }
                     }
                 }
             }
-            // AUTO 模式放行所有工具（含 Shizuku / Root / PhoneControl 无障碍控制）；仅保留灾难性操作安全拦截。
             return EvalResult(Verdict.ALLOW, emptyList())
+        }
+
+        // 工作区项目授权文件可被写入即可自我授权：非 AUTO 模式禁止经工具/命令修改。
+        protectedPermissionFileWrite(toolName, args)?.let { reason ->
+            return EvalResult(Verdict.DENY, emptyList(), denyReason = reason)
         }
 
         if (capabilities == setOf(ToolCapability.READ_AGENT_CONFIG)) {
@@ -293,14 +293,49 @@ class ToolPermissionPolicyEngine @Inject constructor(
         (args[ELEVATE_ARG] as? JsonPrimitive)?.content?.trim()?.lowercase() == "true"
 
     /**
-     * 该命令是否疑似破坏性（仅在命令不可静态判定时使用）：含实际文件输出重定向（排除 `/dev/null`、
-     * `/dev/stdout`、`/dev/stderr`、fd 复制如 `2>&1`）、`find -delete` 或命令位置上的
-     * 常见破坏性程序名。参数和搜索词不作为命令执行。
+     * AUTO 下仍需确认的真正高危操作，命中返回原因，否则 null。清单只收不可逆破坏：
+     * 灾难性删除（根/系统/工作区根/家目录）、工作区外 `find -delete`、格式化/分区、
+     * 关机重启、写块设备。变量展开、命令替换、重定向到普通文件、heredoc 写脚本等
+     * 正常开发构造一律不在此列，AUTO 直接放行。参数/搜索词里的程序名不算执行。
      */
-    private fun looksDestructive(command: String, analysis: ShellCommandParser.Analysis): Boolean =
-        analysis.hasUnsafeOutputRedirect ||
-            FIND_DELETE_COMMAND.containsMatchIn(command) ||
-            DESTRUCTIVE_PROGRAM.containsMatchIn(command)
+    private fun autoHighRiskReason(command: String): String? {
+        val analysis = ShellCommandParser.analyze(command)
+        val deepSegments = ShellCommandParser.expandDeepSegments(analysis.segments)
+        checkCatastrophicRm(deepSegments)?.let { return it }
+        if (findDeleteOutsideWorkspace(command)) {
+            return appContext.getString(R.string.tool_reason_destructive_command, "find -delete")
+        }
+        if (REDIRECT_TO_BLOCK_DEVICE.containsMatchIn(command)) {
+            return appContext.getString(R.string.tool_reason_destructive_command, "> /dev/*")
+        }
+        for (seg in deepSegments) {
+            val program = seg.firstOrNull()?.substringAfterLast('/') ?: continue
+            val args = seg.drop(1)
+            val hit = when {
+                program.startsWith("mkfs") || program in FORMAT_PROGRAMS -> program
+                program in POWER_PROGRAMS -> program
+                program == "systemctl" && args.any { it in POWER_PROGRAMS } -> "systemctl ${args.first { it in POWER_PROGRAMS }}"
+                program == "init" && args.any { it == "0" || it == "6" } -> "init ${args.first { it == "0" || it == "6" }}"
+                program == "svc" && args.firstOrNull() == "power" -> "svc power"
+                // dd/shred/truncate 写普通文件是正常开发操作，仅目标为块设备才确认。
+                program in setOf("dd", "shred", "truncate") &&
+                    args.any { BLOCK_DEVICE.containsMatchIn(it.substringAfter('=')) } -> program
+                else -> null
+            }
+            if (hit != null) {
+                return appContext.getString(R.string.tool_reason_destructive_command, hit)
+            }
+        }
+        return null
+    }
+
+    /** AUTO 高危确认：弹一次确认、不可记忆，不硬拒绝（用户确认即可执行）。 */
+    private fun autoHighRiskAsk(reason: String): EvalResult = EvalResult(
+        verdict = Verdict.ASK,
+        rememberablePatterns = emptyList(),
+        askTitle = appContext.getString(R.string.tool_elevation_ask_title),
+        rememberDisabledReason = appContext.getString(R.string.tool_auto_high_risk_reason, reason)
+    )
 
     /**
      * 解析器的触发构造是稳定标识（规则判断与测试断言都依赖它），展示时按当前语言映射为文案。
@@ -330,18 +365,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
     }
 
     /**
-     * 不可静态判定时的拦截原因：附带具体触发构造。
-     * 只说「无法静态分析」时 AI 不知道是 `$(...)` 还是绝对路径重定向，只能整条反复重试。
-     */
-    private fun unanalyzableReason(analysis: ShellCommandParser.Analysis): String {
-        val constructs = localizedConstructs(analysis.blockers)
-            .ifEmpty { appContext.getString(R.string.tool_construct_unknown) }
-        return appContext.getString(reasonUnanalyzableDestructive, constructs)
-    }
-
-    /**
-     * 灾难性删除的裁决：携带提权参数时降级为一次性用户授权（ASK），否则硬拒绝（DENY）
-     * 并在原因里提示可提权重试。AUTO 与非 AUTO 模式共用。提权仅对本次调用生效，不可记忆。
+     * 非 AUTO 下灾难性删除的裁决：携带提权参数时降级为一次性用户授权（ASK），否则硬拒绝（DENY）
+     * 并在原因里提示可提权重试。提权仅对本次调用生效，不可记忆。
      */
     private fun elevationOrDeny(catastrophicReason: String, args: Map<String, JsonElement>): EvalResult =
         if (isElevationRequested(args)) {
