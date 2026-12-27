@@ -1,19 +1,29 @@
 name: Android Release (arm64)
 
-# 唯一的 Android 构建工作流：在 Actions 页面手动触发（workflow_dispatch），preview / release 二选一。
-#   preview : 构建 armsolo（arm64）签名 APK，仅上传 Actions Artifact（默认保留 90 天），
-#             不建 tag、不发 Release，供真机验证。
-#   release : 自动取远端最新 v* tag 的 patch+1（或用填写的 version），构建签名 APK，
-#             构建成功后推送 tag v* 并发布 GitHub Release（附 arm64 与 x86_64 两个 APK）。
-# 版本号在构建时经 -Papp.versionName 注入（见 app/build.gradle.kts 的 app.versionName / app.versionCode），
-# tag 与 Release 都只在构建与单测全部通过后创建。
+# Android 构建工作流（arm64）：在 Actions 页面手动触发（workflow_dispatch），preview / release 二选一。
+#   preview : 构建 armsolo（arm64）签名 APK，仅上传 Actions Artifact，不建 tag、不发 Release。
+#             version 留空时按“最新有效 tag 的下一版本 + -rc.<HEAD 提交数>”生成，只取决于最新
+#             tag 与本次提交，故同一提交的双架构 preview 版本一致（与各自 run_number 无关）。
+#   release : version 必须手填 X.Y.Z 或 X.Y.Z-rc.N（可带 v 前缀），留空或格式不对直接报错；
+#             构建成功后推送 tag 并发布 GitHub Release（只挂 arm64 与 x86_64 两个 APK）。
+# 双架构发版协议（与 android-release-x86_64.yml 完全对称）：
+#   1. tag 幂等：远端 tag 已存在时校验指向本次提交，一致则继续补传本架构 APK，不一致报错；
+#      push 被拒时复查远端，若对方架构刚建了同提交 tag 则继续。
+#   2. Release 先建 draft：先到者建 draft 并传自己的 APK，后到者用 gh release upload
+#      --clobber 补传（不改标题/正文）；两 APK 都挂齐（state=uploaded 且大小>0）才发布，
+#      任一架构失败/重跑补传即可，不会出现只挂一个 APK 的已发布 Release。
+#   3. changelog 的 PREV_TAG 排除目标 tag，按 SemVer 取小于目标版本的最大有效 tag
+#      （同核心稳定版 > rc 版，rc 按序号数值比）。
+#   4. release 也上传 Actions Artifact 兜底。
+# 版本号经 -Papp.versionName 注入（见 app/build.gradle.kts）；versionCode 由 git 提交数
+# 推导（见 app/build.gradle.kts），故 checkout 需要完整历史。跳过单元测试，只构建签名 APK。
 on:
   workflow_dispatch:
     inputs:
       build_type:
         description: >-
           构建类型。preview=预览版：出签名 APK 仅上传 Artifact，不建 tag 不发 Release；
-          release=正式版：建 tag v* 并发布 GitHub Release（附 arm64 与 x86_64 两个 APK）
+          release=正式版：必须手填 version，建 tag 并发 Release（先 draft，双 APK 挂齐才发布）
         required: true
         default: preview
         type: choice
@@ -22,17 +32,16 @@ on:
           - release
       version:
         description: >-
-          可选，版本号（如 1.14.1 或 v1.14.1，作为 APK versionName；release 据此建
-          vX.Y.Z tag）。留空自动：release=最新 v* tag 的 patch+1；preview=同一 next 版本加
-          -rc.运行序号 后缀
+          版本号，格式 X.Y.Z 或 X.Y.Z-rc.N（可带 v 前缀，如 1.14.1、v1.14.1-rc.1）。
+          release 必须手填，留空报错；preview 留空自动生成（同一提交双架构同版本）
         required: false
         default: ''
         type: string
 
 permissions:
-  contents: write   # release 构建推送 tag、创建 GitHub Release 与上传资产
+  contents: write # release 构建推送 tag、创建 GitHub Release 与上传资产
 
-# 手动触发的发版构建不并发：release 会打 tag、发 Release，排队串行执行。
+# 同架构手动构建不并发；双架构是不同 workflow，可并行发版，靠上面的幂等协议协调。
 concurrency:
   group: android-release-arm64
   cancel-in-progress: false
@@ -41,80 +50,100 @@ jobs:
   build:
     name: Build & Release (${{ inputs.build_type }})
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # versionCode = git rev-list --count HEAD，changelog 也需要 tag 间完整历史；
-          # 浅克隆（默认 depth=1）会得到 versionCode=1 且拿不到历史 tag，必须拉完整历史。
-          fetch-depth: 0
+          fetch-depth: 0 # 完整历史：versionCode 按提交数推导、生成 changelog、看到全部 tag
 
-      # 版本计算（先于一切构建动作，失败立即中止）：
-      #   自动：git ls-remote 取远端最新 v* tag（sort -V 最大），核心段 patch+1 作为 next；
-      #     release → versionName=next 去掉 v（如 1.22.1），tag=v1.22.1
-      #     preview → versionName=next 去掉 v 再加 -rc.<run_number>（如 1.22.1-rc.42），不建 tag
-      #   手填 version：原样作为 versionName（自动去 v 前缀）；release 建 tag 时补回 v 前缀。
       - name: Compute version
         id: version
         env:
           BUILD_TYPE: ${{ inputs.build_type }}
           INPUT_VERSION: ${{ inputs.version }}
-          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          # ls-remote 对 annotated tag 会同时列出 refs/tags/X 与剥壳行 refs/tags/X^{}，
-          # 去掉 ^{} 后 sort -V 去重取最大。
-          latest=$(git ls-remote --tags origin 'v*' \
-            | awk -F 'refs/tags/' '{sub(/\^\{\}$/, "", $2); print $2}' \
-            | sort -Vu | tail -1)
-          if [[ -z "$latest" ]]; then
-            echo "::error::远端没有任何 v* tag，无法自动计算版本，请填写 version"
+          HEAD_SHA="$(git rev-parse HEAD)"
+          INPUT_VERSION="$(printf '%s' "$INPUT_VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          if [ "$BUILD_TYPE" = "release" ] && [ -z "$INPUT_VERSION" ]; then
+            echo '::error::release 必须手填 version（格式 X.Y.Z 或 X.Y.Z-rc.N），不能留空自动生成。'
             exit 1
           fi
-          if ! core=$(echo "$latest" | grep -oE '^v[0-9]+\.[0-9]+\.[0-9]+'); then
-            echo "::error::最新 tag ${latest} 不是 vX.Y.Z（可带 -rc 等后缀）格式，无法自动 patch+1，请填写 version"
-            exit 1
-          fi
-          IFS=. read -r maj min pat <<<"${core#v}"
-          next="v${maj}.${min}.$((pat + 1))"
-          user="${INPUT_VERSION#v}"
-          if [[ "$BUILD_TYPE" == "release" ]]; then
-            ver="${user:-${next#v}}"
-            tag="v${ver}"
-            # 目标 tag 已存在说明该版本已发过，直接失败，绝不覆盖既有发布
-            if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
-              echo "::error::tag ${tag} 已存在于远端，请换一个 version"
+          REMOTE_TAGS="$(git ls-remote --tags origin 'refs/tags/v*' | awk '{print $2}' | sed 's#^refs/tags/##;s#\^{}$//' | sort -u)"
+          # 按 SemVer 排序有效 tag vX.Y.Z[-rc.N]，输出两行：最新 tag；给定目标 tag 时
+          # 排除目标 tag、且小于目标版本的最大 tag（即 changelog 的 PREV_TAG）。
+          semver_pick() { TARGET_TAG="${1:-}" python3 -c '
+          import os,re,sys
+          pat=re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.(0|[1-9][0-9]*))?$")
+          def key(t):
+           m=pat.match(t)
+           if not m: return None
+           a,b,c,rc=m.groups(); return (int(a),int(b),int(c),rc is None,int(rc or 0))
+          tags=sorted((t for t in sys.stdin.read().splitlines() if key(t)),key=key)
+          target=os.environ.get("TARGET_TAG","")
+          below=[t for t in tags if target and key(target) and t!=target and key(t)<key(target)]
+          print(tags[-1] if tags else ""); print(below[-1] if below else "")
+          '; }
+          LATEST_TAG="$(printf '%s\n' "$REMOTE_TAGS" | semver_pick | sed -n '1p')"
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION_NAME="${INPUT_VERSION#v}"
+            if ! printf '%s' "$VERSION_NAME" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$'; then
+              echo "::error::version 格式不对：'$INPUT_VERSION'，必须是 X.Y.Z 或 X.Y.Z-rc.N（可带 v 前缀）。"
               exit 1
             fi
           else
-            if [[ -n "$user" ]]; then
-              ver="$user"   # 手填版本原样使用，不追加 preview 后缀、不建 tag
+            # preview 留空：最新 tag 为 rc 时沿用其核心版本，稳定版 patch+1，无有效 tag 从
+            # 0.1.0 起；rc 序号取 HEAD 提交数（同一提交双架构必然同版本）。
+            if [ -z "$LATEST_TAG" ]; then
+              BASE="0.1.0"
             else
-              ver="${next#v}-rc.${RUN_NUMBER}"
+              CORE="${LATEST_TAG#v}"
+              IFS=. read -r MAJOR MINOR PATCH <<< "${CORE%%-*}"
+              case "$LATEST_TAG" in
+                *-rc.*) BASE="$MAJOR.$MINOR.$PATCH" ;;
+                *) BASE="$MAJOR.$MINOR.$((PATCH + 1))" ;;
+              esac
             fi
-            tag=''
+            VERSION_NAME="$BASE-rc.$(git rev-list --count HEAD)"
+            echo "preview 留空，自动版本：$VERSION_NAME（最新 tag：${LATEST_TAG:-无}）"
           fi
-          # versionCode 单调校验：versionCode = commit count，本次构建 HEAD 不得小于上一个 tag，
-          # 否则（如从旧提交或被 rebase 改写的分支触发）新包装不上旧包的升级。
-          cur_vc=$(git rev-list --count HEAD)
-          prev_vc=$(git rev-list --count "$latest" 2>/dev/null || echo "$cur_vc")
-          if [[ "$cur_vc" -lt "$prev_vc" ]]; then
-            echo "::error::versionCode 回退：HEAD commit count ${cur_vc} < 最新 tag ${latest} 的 ${prev_vc}，请在最新 main 上触发"
-            exit 1
+          TAG="v$VERSION_NAME"
+          PREV_TAG="$(printf '%s\n' "$REMOTE_TAGS" | semver_pick "$TAG" | sed -n '2p')"
+          remote_tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '/\^\{\}$/{p=$1} !/\^\{\}$/{d=$1} END{print(p!=""?p:d)}'; }
+          if [ "$BUILD_TYPE" = "release" ]; then
+            # 幂等预检：tag 已存在（对方架构已建/补跑）必须指向本次提交，否则版本号已被占用。
+            EXISTING="$(remote_tag_commit "$TAG")"
+            if [ -n "$EXISTING" ] && [ "$EXISTING" != "$HEAD_SHA" ]; then
+              echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，请换一个 version。"
+              exit 1
+            fi
+            [ -z "$EXISTING" ] || echo "tag $TAG 已存在且指向本次提交，继续构建并补传 arm64 APK。"
           fi
-          if [[ "$BUILD_TYPE" == "release" && "$ver" =~ -(rc|dev|beta|alpha)([.0-9]*)?$ ]]; then
-            is_prerelease=true
-          else
-            is_prerelease=false
+          # versionCode（提交数）单调性：不得小于最新 tag 处的提交数，否则覆盖安装会被拒。
+          # 补传时最新 tag 即目标 tag 且指向本次提交，两边相等，可通过。
+          CUR_VC="$(git rev-list --count HEAD)"
+          if [ -n "$LATEST_TAG" ]; then
+            if ! git rev-parse -q --verify "refs/tags/$LATEST_TAG^{commit}" >/dev/null; then
+              git fetch --no-tags origin "refs/tags/$LATEST_TAG:refs/tags/$LATEST_TAG"
+            fi
+            PREV_VC="$(git rev-list --count "$LATEST_TAG")"
+            echo "versionCode 校验：当前 $CUR_VC，最新 tag $LATEST_TAG 处 $PREV_VC"
+            if [ "$CUR_VC" -lt "$PREV_VC" ]; then
+              echo "::error::当前提交数 $CUR_VC 小于最新 tag $LATEST_TAG 的 $PREV_VC，versionCode 会倒退，拒绝构建。"
+              exit 1
+            fi
           fi
-          echo "最新 tag=${latest} → versionName=${ver}，tag=${tag:-（无）}，versionCode=${cur_vc}，prerelease=${is_prerelease}"
+          case "$VERSION_NAME" in
+            *-rc.*) IS_PRERELEASE=true ;;
+            *) IS_PRERELEASE=false ;;
+          esac
           {
-            echo "version_name=${ver}"
-            echo "tag=${tag}"
-            echo "latest_tag=${latest}"
-            echo "is_prerelease=${is_prerelease}"
+            echo "version_name=$VERSION_NAME"
+            echo "tag=$TAG"
+            echo "prev_tag=$PREV_TAG"
+            echo "is_prerelease=$IS_PRERELEASE"
           } >> "$GITHUB_OUTPUT"
+          echo "build_type=$BUILD_TYPE version_name=$VERSION_NAME tag=$TAG prev_tag=${PREV_TAG:-无} prerelease=$IS_PRERELEASE"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -122,19 +151,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # 缓存由 setup-gradle 默认开启；腾讯 gradle/maven 镜像在 gradle-wrapper.properties
-      # 与 settings.gradle.kts 里配置，./gradlew 在 CI 上自动生效，无需在此额外设置。
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Restore release keystore
         env:
-          # keystore 文件以 base64 存入 Secret，避免二进制文件被破坏。
-          # 还原到 app/hulicode.jks，与 build.gradle.kts 期望的位置一致。
+          # base64 编码的签名 keystore（app/hulicode.jks），从 secret 还原。
           KEYSTORE_BASE64: ${{ secrets.HULICODE_KEYSTORE_BASE64 }}
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > app/hulicode.jks
-          echo "keystore restored ($(stat -c%s app/hulicode.jks) bytes)"
+          echo "keystore 已还原：$(stat -c%s app/hulicode.jks) 字节"
 
       - name: Generate keystore.properties
         env:
@@ -148,105 +174,178 @@ jobs:
           keyAlias=$KEY_ALIAS
           keyPassword=$KEY_PASSWORD
           EOF
-          echo "app/keystore.properties generated"
+          echo "keystore.properties 已生成"
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x ./gradlew
+      - name: Make gradlew executable
+        run: chmod +x gradlew
 
-      # 迁移版本号对账（发版前最后一道闸）：编号连续、SCHEMA_VERSION 一致、
-      # 已发布迁移未被篡改/复用。tag 是迁移版本号的分界线，发版前必须通过。
-      - name: Check migration versions
+      - name: Verify Room migration schema history
         run: python3 scripts/check_migrations.py
 
-      - name: Build arm64 APK
-        run: ./gradlew :app:assembleArmsoloRelease --stacktrace -Papp.versionName=${{ steps.version.outputs.version_name }}
+      # 跳过单元测试：只构建签名 APK，不跑 test 任务。
+      - name: Build signed APK (arm64)
+        run: ./gradlew :app:assembleArmsoloRelease -Papp.versionName=${{ steps.version.outputs.version_name }} --console=plain --stacktrace
 
-      # 发布前直接读取 APK Manifest，严格匹配本次计算的 versionName。
-      - name: Verify APK version name
+      - name: Verify APK version
         run: |
           set -euo pipefail
-          expected="${{ steps.version.outputs.version_name }}"
-          for apk in app/build/outputs/apk/armsolo/release/app-armsolo-release.apk; do
-            actual="$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest version-name "$apk")"
-            if [[ "$actual" != "$expected" ]]; then
-              echo "::error::APK versionName 不一致：预期 ${expected}，实际 ${actual}（${apk}）"
-              exit 1
-            fi
-            echo "✓ ${apk}: versionName=${actual}"
+          APK=app/build/outputs/apk/armsolo/release/app-armsolo-release.apk
+          EXPECTED_NAME="${{ steps.version.outputs.version_name }}"
+          APKANALYZER=""
+          for candidate in "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" "$ANDROID_HOME/cmdline-tools/bin/apkanalyzer"; do
+            if [ -x "$candidate" ]; then APKANALYZER="$candidate"; break; fi
           done
+          if [ -z "$APKANALYZER" ]; then echo "::error::未找到 apkanalyzer（ANDROID_HOME=$ANDROID_HOME）"; exit 1; fi
+          ACTUAL_NAME="$("$APKANALYZER" manifest version-name "$APK")"
+          echo "expected versionName=$EXPECTED_NAME actual=$ACTUAL_NAME"
+          test "$ACTUAL_NAME" = "$EXPECTED_NAME"
 
-      # 产物命名「hulicode-v<版本>-<abi>」：hulicode-v1.22.1-arm64.apk、hulicode-v1.22.1-x86_64.apk
-      # （预发布如 hulicode-v1.22.1-rc.42-arm64.apk）。
-      - name: Package APKs
+      - name: Package APK
         run: |
-          set -euo pipefail
           mkdir -p dist
           ver="${{ steps.version.outputs.version_name }}"
           cp app/build/outputs/apk/armsolo/release/app-armsolo-release.apk "dist/hulicode-v${ver}-arm64.apk"
-          ls -lh dist/
+          ls -lh dist
 
-      # preview：只上传 Actions Artifact（默认保留 90 天），不建 tag、不发 Release。
-      - name: Upload APK artifact (preview, arm64)
-        if: inputs.build_type == 'preview'
+      # preview 与 release 都上传 Artifact：release 时作为兜底，tag/Release 步骤失败
+      # 也能从本次运行取回签名 APK 补传。
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: hulicode-preview-${{ github.run_number }}-arm64
+          name: hulicode-${{ inputs.build_type }}-${{ steps.version.outputs.version_name }}-${{ github.run_number }}-${{ github.run_attempt }}-arm64
           path: dist/hulicode-v*-arm64.apk
           if-no-files-found: error
 
-
-      # release：构建与单测全部通过后才打 tag 并推送，失败不会产生悬空 tag。
+      # 幂等打 tag（与 x86_64 对称）：已存在且指向本次提交则跳过；push 被拒后复查远端，
+      # 若对方架构刚建了指向同一提交的 tag 则继续，否则报错。
       - name: Push release tag
         if: inputs.build_type == 'release'
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD)"
+          remote_tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '/\^\{\}$/{p=$1} !/\^\{\}$/{d=$1} END{print(p!=""?p:d)}'; }
+          EXISTING="$(remote_tag_commit "$TAG")"
+          if [ -n "$EXISTING" ]; then
+            if [ "$EXISTING" = "$HEAD_SHA" ]; then
+              echo "tag $TAG 已存在且指向本次提交，跳过打 tag，继续补传。"
+              exit 0
+            fi
+            echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，请换一个 version。"
+            exit 1
+          fi
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag "$TAG"
-          git push origin "refs/tags/${TAG}"
-          echo "✓ tag ${TAG} 已推送"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            # 本地残留同名 tag：指向本次提交则直接推，指向别处但远端已无此 tag 则删掉重建。
+            if [ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$HEAD_SHA" ]; then
+              git tag -d "$TAG"
+              git tag "$TAG"
+            fi
+          else
+            git tag "$TAG"
+          fi
+          if git push origin "refs/tags/$TAG" 2>push-err.log; then
+            echo "已推送 tag $TAG -> $HEAD_SHA"
+            exit 0
+          fi
+          cat push-err.log >&2
+          EXISTING="$(remote_tag_commit "$TAG")"
+          if [ "$EXISTING" = "$HEAD_SHA" ]; then
+            echo "push 被拒，但远端 tag $TAG 已由对方架构创建且指向本次提交，继续补传。"
+            exit 0
+          fi
+          if [ -n "$EXISTING" ]; then
+            echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，请换一个 version。"
+          else
+            echo "::error::推送 tag $TAG 失败，且远端仍无此 tag（见上方 push 输出）。"
+          fi
+          exit 1
 
-      # GitHub 的 generate_release_notes 只列 merged PR，本仓库在 main 上直接 commit，
-      # 沿用旧工作流做法：手动用 git log 生成 changelog（从上一个 tag 起算，含完整发布周期）。
       - name: Generate changelog
         id: changelog
         if: inputs.build_type == 'release'
         env:
           TAG: ${{ steps.version.outputs.tag }}
-          PREV_TAG: ${{ steps.version.outputs.latest_tag }}
+          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
         run: |
           set -euo pipefail
+          # PREV_TAG 已在 Compute version 中排除目标 tag 并按 SemVer 选定；
+          # 本地没有该 tag 对象时先 fetch。
+          if [ -n "$PREV_TAG" ] && ! git rev-parse -q --verify "refs/tags/$PREV_TAG^{commit}" >/dev/null; then
+            git fetch --no-tags origin "refs/tags/$PREV_TAG:refs/tags/$PREV_TAG"
+          fi
+          if [ -n "$PREV_TAG" ]; then
+            RANGE="$PREV_TAG..HEAD"
+          else
+            RANGE="HEAD"
+          fi
           {
             echo "body<<CHANGELOG_EOF"
             echo "## What's Changed"
             echo ""
-            log=$(git log --oneline --no-decorate "${PREV_TAG}..HEAD")
-            if [[ -z "$log" ]]; then
-              echo "- 无新增提交（与上次发布同一提交）"
+            LOG="$(git log --pretty=format:'- %s (%h)' "$RANGE")"
+            if [ -n "$LOG" ]; then
+              echo "$LOG"
             else
-              echo "$log" | while IFS= read -r line; do
-                sha=$(echo "$line" | cut -d' ' -f1)
-                msg=$(echo "$line" | cut -d' ' -f2-)
-                echo "- ${msg} (${sha})"
-              done
+              echo "- 无新增提交"
             fi
-            echo ""
-            echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
+            if [ -n "$PREV_TAG" ]; then
+              echo ""
+              echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/$PREV_TAG...$TAG"
+            fi
             echo "CHANGELOG_EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Create GitHub Release & upload assets
+      # 先建 draft、双 APK 挂齐才发布（与 x86_64 对称）：Release 不存在时以 draft 创建
+      # （正文为 changelog，并发创建失败则复查对方是否刚建好）；已存在时只用
+      # gh release upload --clobber 补传本架构 APK，不改标题/正文。上传后检查
+      # arm64 与 x86_64 两 APK 是否挂齐，挂齐且仍是 draft 才发布（rc 保持 prerelease）。
+      - name: Create draft release / upload APK / publish when complete
         if: inputs.build_type == 'release'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: Release ${{ steps.version.outputs.tag }}
-          body: ${{ steps.changelog.outputs.body }}
-          prerelease: ${{ steps.version.outputs.is_prerelease }}
-          # 产物名约定 hulicode-v<版本>-<abi>.apk（手机装 arm64，模拟器/电脑装 x86_64）。
-          files: |
-            dist/hulicode-v*-arm64.apk
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
+          BODY: ${{ steps.changelog.outputs.body }}
+        run: |
+          set -euo pipefail
+          APK="hulicode-$TAG-arm64.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，只补传 $APK，不覆盖标题/正文。"
+          else
+            printf '%s\n' "$BODY" > changelog.md
+            ARGS=(--draft --title "Release $TAG" --notes-file changelog.md)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+            if gh release create "$TAG" "${ARGS[@]}"; then
+              echo "已创建 draft Release $TAG。"
+            else
+              FOUND=false
+              for _ in 1 2 3 4 5; do
+                sleep 2
+                if gh release view "$TAG" >/dev/null 2>&1; then FOUND=true; break; fi
+              done
+              if [ "$FOUND" != "true" ]; then
+                echo "::error::创建 Release $TAG 失败，且复查后仍不存在（见上方输出）。"
+                exit 1
+              fi
+              echo "Release $TAG 已由对方架构创建，转入补传，不覆盖标题/正文。"
+            fi
+          fi
+          gh release upload "$TAG" "dist/$APK" --clobber
+          echo "已上传 $APK。"
+          JSON="$(gh release view "$TAG" --json assets,isDraft)"
+          READY="$(printf '%s' "$JSON" | jq --arg a "hulicode-$TAG-arm64.apk" --arg b "hulicode-$TAG-x86_64.apk" '[.assets[] | select(.state == "uploaded" and .size > 0 and (.name == $a or .name == $b)) | .name] | unique | length')"
+          IS_DRAFT="$(printf '%s' "$JSON" | jq -r '.isDraft')"
+          echo "已挂齐的 APK：$READY/2（arm64 + x86_64），isDraft=$IS_DRAFT"
+          if [ "$READY" -eq 2 ] && [ "$IS_DRAFT" = "true" ]; then
+            gh release edit "$TAG" --draft=false --prerelease="$IS_PRERELEASE"
+            echo "双 APK 已挂齐，Release $TAG 已发布（prerelease=$IS_PRERELEASE）。"
+          elif [ "$READY" -eq 2 ]; then
+            echo "双 APK 已挂齐且 Release $TAG 已发布，无需重复发布。"
+          else
+            echo "未挂齐双 APK，Release $TAG 保持 draft，等待对方架构上传后发布。"
+          fi
