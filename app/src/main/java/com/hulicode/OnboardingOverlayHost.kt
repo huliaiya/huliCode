@@ -43,7 +43,13 @@ internal fun OnboardingOverlayHost(
                     coordinator.nextStep()
                 }
                 OnboardingStep.ENTER_SETTINGS -> {
-                    navController.navigate("settings")
+                    if (navController.currentDestination?.route != "settings") {
+                        navController.navigate("settings") {
+                            popUpTo("home") { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
                     scope.launch { drawerState.snapTo(DrawerValue.Closed) }
                     coordinator.nextStep()
                 }
@@ -64,7 +70,13 @@ internal fun OnboardingOverlayHost(
                     if (current != null && current.models.isEmpty()) {
                         settingsViewModel.saveProvider(current.copy(models = listOf("deepseek-v4-flash")))
                     }
-                    navController.popBackStack()
+                    if (!navController.popBackStack("chat", inclusive = false)) {
+                        navController.navigate("chat") {
+                            popUpTo("home") { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
                     coordinator.nextStep()
                 }
                 OnboardingStep.OPEN_MODEL_PICKER -> {
@@ -92,7 +104,13 @@ internal fun OnboardingOverlayHost(
                     coordinator.nextStep()
                 }
                 OnboardingStep.ENTER_SETTINGS -> {
-                    navController.navigate("settings")
+                    if (navController.currentDestination?.route != "settings") {
+                        navController.navigate("settings") {
+                            popUpTo("home") { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
                     scope.launch { drawerState.snapTo(DrawerValue.Closed) }
                     coordinator.nextStep()
                 }
@@ -113,7 +131,13 @@ internal fun OnboardingOverlayHost(
                     if (current != null && current.models.isEmpty()) {
                         settingsViewModel.saveProvider(current.copy(models = listOf("deepseek-v4-flash")))
                     }
-                    navController.popBackStack()
+                    if (!navController.popBackStack("chat", inclusive = false)) {
+                        navController.navigate("chat") {
+                            popUpTo("home") { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
                     coordinator.nextStep()
                 }
                 OnboardingStep.OPEN_MODEL_PICKER -> {

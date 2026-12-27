@@ -208,7 +208,11 @@ internal suspend fun BrowserManager.toggleDevToolsForTab(tabId: String? = null):
     tab.devToolsOpen = next
 
     try {
-        WebView.setWebContentsDebuggingEnabled(true)
+        // 远程调试（chrome://inspect）只在 debuggable 构建开启：正式包里它等于
+        // 给任何能连上设备的进程读全部 WebView 内容的后门。页内 Eruda 不受影响。
+        val debuggable = (appContext.applicationInfo.flags and
+            android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        WebView.setWebContentsDebuggingEnabled(debuggable && next)
     } catch (e: Throwable) {
         FileLogger.w(TAG, "Failed to setWebContentsDebuggingEnabled", e)
     }

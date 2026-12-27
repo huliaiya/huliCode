@@ -105,11 +105,14 @@ class ContextCompactor @Inject constructor(
         currentInputTokens: Int = 0,
         onEvent: suspend (AgentEvent) -> Unit = {},
         persistence: TurnPersistence? = null,
-        contextLimitHint: Int? = null
+        contextLimitHint: Int? = null,
+        // false 时只产出内存态压缩结果、不落库：网关瘦身重试这类临时恢复用，
+        // 不能因为一次 502/504 就永久改写会话历史。
+        commitToHistory: Boolean = true
     ): CompactionResult {
         val eventContext = currentCoroutineContext().minusKey(Job)
         return withContext(Dispatchers.Default) {
-            compactOnBackground(messages, aiProvider, sessionId, force, windowProvider, systemPrompt, tools, currentInputTokens, persistence, contextLimitHint) { event ->
+            compactOnBackground(messages, aiProvider, sessionId, force, windowProvider, systemPrompt, tools, currentInputTokens, persistence, contextLimitHint, commitToHistory) { event ->
                 withContext(eventContext) { onEvent(event) }
             }
         }
@@ -133,6 +136,7 @@ class ContextCompactor @Inject constructor(
         currentInputTokens: Int,
         persistence: TurnPersistence?,
         contextLimitHint: Int?,
+        commitToHistory: Boolean,
         onEvent: suspend (AgentEvent) -> Unit
     ): CompactionResult {
         val unchanged = CompactionResult(messages, compacted = false)
@@ -257,7 +261,7 @@ class ContextCompactor @Inject constructor(
         try {
             // 持久化锚点只决定能不能落库，不决定能不能压缩：锚点缺失或钳制后保留段塞不下时
             // 改走内存态压缩（compacted=true），不要整轮失败让切模型卡死。
-            var canCommit = sessionId != null
+            var canCommit = commitToHistory && sessionId != null
             val expectedHistory = sessionId?.let {
                 try {
                     messageRepository.getCompactionCandidates(it)

@@ -7,6 +7,7 @@ import com.hulicode.feature.agent.domain.permission.PermissionChoice
 import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalChoice
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalManager
+import com.hulicode.feature.agent.domain.tool.mode.requiresInAppConfirmation
 import com.hulicode.feature.agent.domain.tool.question.AskUserQuestionManager
 import com.hulicode.feature.agent.domain.tool.question.SingleAnswer
 import com.hulicode.feature.agent.domain.tool.question.UserQuestionAnswer
@@ -51,7 +52,16 @@ class AgentApprovalActionReceiver : BroadcastReceiver() {
             }
             ApprovalKind.PLAN -> {
                 val planChoice = PlanApprovalChoice.entries.find { it.name == choice } ?: return
-                ({ planApprovalManager.resolve(requestId, planChoice) })
+                // 强确认计划旧通知的批准广播也不得放行（拒绝/调整不受限）。
+                val pending = planApprovalManager.pendingApprovals.value
+                    .firstOrNull { it.id == requestId }
+                if (planChoice == PlanApprovalChoice.APPROVE &&
+                    pending?.requiresInAppConfirmation() == true
+                ) {
+                    ({})
+                } else {
+                    ({ planApprovalManager.resolve(requestId, planChoice) })
+                }
             }
             ApprovalKind.QUESTION -> {
                 // choice 为选项下标；按当前待决问题校验，过期通知不作答。

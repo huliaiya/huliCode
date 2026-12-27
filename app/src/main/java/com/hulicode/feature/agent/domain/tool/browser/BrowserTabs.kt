@@ -10,18 +10,24 @@ import android.webkit.ConsoleMessage
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.WebChromeClient
+import android.webkit.MimeTypeMap
+import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.workspace.model.BrowserWorkspaceToken
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "BrowserManager"
 private const val OFFSCREEN_PAUSE_DELAY_MS = 5_000L
@@ -48,6 +54,9 @@ internal class TabHolder(
     var error: String? = null,
     var devToolsOpen: Boolean = false,
     val consoleLogs: ArrayDeque<BrowserConsoleEntry> = ArrayDeque(),
+    // 本地文件页的虚拟 origin 根目录：非空时 shouldInterceptRequest 只放行该目录内文件；
+    // 导航到远程页即清空，远程页面无法借虚拟 host 读本地文件。
+    var localRoot: File? = null,
     var pendingDialog: BrowserDialog? = null,
     var pendingDialogResult: JsResult? = null,
     var dialogTimeout: Runnable? = null,
@@ -156,8 +165,64 @@ private fun BrowserManager.configureWebView(tab: TabHolder) {
     val tabHolderRef = { findTab(tabId)?.takeIf { it.webView === wv && workspace.isCurrent(it.workspaceToken) } }
 
     wv.webViewClient = object : WebViewClient() {
+        // 导航 scheme 白名单：只放行 http/https 与 about:blank。
+        // file/content/intent/javascript/data 等主框架导航一律拦截，
+        // 本地文件只能经虚拟 origin 由下方拦截器按目录放行。
+        override fun shouldOverrideUrlLoading(
+            view: WebView?, request: WebResourceRequest?
+        ): Boolean {
+            val url = request?.url ?: return true
+            val localActive = tabHolderRef()?.localRoot != null
+            return !isAllowedBrowserNavigation(url.scheme, url.host, url.toString(), localActive)
+        }
+
+        override fun shouldInterceptRequest(
+            view: WebView?, request: WebResourceRequest?
+        ): WebResourceResponse? {
+            val url = request?.url ?: return null
+            val scheme = url.scheme?.lowercase()
+            if (scheme == "https" && url.host.equals(LOCAL_BROWSER_HOST, ignoreCase = true)) {
+                val root = tabHolderRef()?.localRoot ?: return blockedBrowserResponse()
+                val file = resolveLocalBrowserFile(root, url.path.orEmpty())
+                    ?: return blockedBrowserResponse()
+                if (!file.isFile || file.length() > MAX_LOCAL_BROWSER_BYTES) {
+                    return blockedBrowserResponse()
+                }
+                val mime = MimeTypeMap.getSingleton()
+                    .getMimeTypeFromExtension(file.extension.lowercase())
+                    ?: "application/octet-stream"
+                val encoding = if (mime.startsWith("text/") || mime == "application/javascript") "utf-8" else null
+                return WebResourceResponse(
+                    mime, encoding, 200, "OK",
+                    mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff"),
+                    FileInputStream(file)
+                )
+            }
+            // 远程页/本地页都不许直接摸 file/content/android_asset 等本地面。
+            if (scheme in setOf("file", "content", "android_asset", "android_res")) {
+                return blockedBrowserResponse()
+            }
+            return null
+        }
+
+        // 证书错误一律取消，绝不 proceed 放行（防 MITM 冒充站点）。
+        override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: android.net.http.SslError?) {
+            handler?.cancel()
+            val tab = tabHolderRef() ?: return
+            tab.loading = false
+            tab.error = appContext.getString(R.string.browser_ssl_error)
+            tab.loadDeferred?.complete(Result.failure(RuntimeException(tab.error)))
+            tab.loadDeferred = null
+            publishState()
+        }
+
         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
             val tab = tabHolderRef() ?: return
+            // 主框架离开虚拟 origin 后立即收回本地目录放行，远程页子资源读不到本地文件。
+            val started = runCatching { android.net.Uri.parse(url.orEmpty()) }.getOrNull()
+            if (started != null && !started.host.equals(LOCAL_BROWSER_HOST, ignoreCase = true)) {
+                tab.localRoot = null
+            }
             tab.loading = true
             tab.url = url.orEmpty()
             tab.title = ""
@@ -277,16 +342,21 @@ private fun BrowserManager.configureWebView(tab: TabHolder) {
 
     wv.settings.javaScriptEnabled = true
     wv.settings.domStorageEnabled = true
-    // 支持导航/渲染 file:// 本地页面；该默认值随 targetSdk 变化，显式开启避免被静默关闭
-    wv.settings.allowFileAccess = true
+    // 本地文件面全关：本地 HTML 经虚拟 origin 拦截器按目录放行（见 shouldInterceptRequest），
+    // 不再开 allowFileAccess 让任意远程页有机会摸 file://；file-from-file 与
+    // universal access 一并显式关闭，不依赖随 targetSdk 变化的默认值。
+    wv.settings.allowFileAccess = false
+    wv.settings.allowContentAccess = false
+    wv.settings.allowFileAccessFromFileURLs = false
+    wv.settings.allowUniversalAccessFromFileURLs = false
     wv.settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
     wv.settings.builtInZoomControls = true
     wv.settings.displayZoomControls = false
     wv.settings.loadWithOverviewMode = true
     wv.settings.useWideViewPort = true
-    // 混合内容不放行 https 页面加载 http 子资源，避免被 MITM 篡改；allowFileAccess 因浏览器
-    // 工具需直接渲染 file:// 本地文件（本地 HTML/Markdown）而保留。
-    wv.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+    wv.settings.safeBrowsingEnabled = true
+    // 混合内容一律不放行：https 页面加载 http 子资源会被 MITM 篡改后以页面权限执行。
+    wv.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
     if (defaultSystemUserAgent.isBlank()) {
         defaultSystemUserAgent = wv.settings.userAgentString.orEmpty()
     }
@@ -562,3 +632,47 @@ internal suspend fun BrowserManager.currentActiveTabId(): String = withContext(D
     ensureActiveTab()
     activeTabId
 }
+
+// 本地文件页的虚拟 origin host：只在标签页持有 localRoot 时由拦截器应答，
+// 不解析 DNS、不出网络；远程页导航到该 host 会被白名单拦截。
+internal const val LOCAL_BROWSER_HOST = "hulicode.local"
+
+// 本地页单文件上限，防超大文件把渲染进程拖死。
+internal const val MAX_LOCAL_BROWSER_BYTES: Long = 32L * 1024 * 1024
+
+// 主框架导航白名单判定（纯函数便于单测）。
+internal fun isAllowedBrowserNavigation(
+    scheme: String?,
+    host: String?,
+    url: String,
+    localActive: Boolean
+): Boolean = when (scheme?.lowercase()) {
+    "https" -> if (host.equals(LOCAL_BROWSER_HOST, ignoreCase = true)) localActive else true
+    "http" -> !host.equals(LOCAL_BROWSER_HOST, ignoreCase = true)
+    "about" -> url == "about:blank"
+    else -> false
+}
+
+// 把虚拟 origin 路径解析到本地根目录内的文件：解码后做 canonical 前缀校验，
+// .. 与符号链接跳出根目录一律拒绝；目录落到其 index.html。
+internal fun resolveLocalBrowserFile(root: File, urlPath: String): File? {
+    val decoded = runCatching { java.net.URLDecoder.decode(urlPath, "UTF-8") }.getOrNull() ?: return null
+    val rootCanonical = runCatching { root.canonicalFile }.getOrNull() ?: return null
+    var candidate = File(rootCanonical, decoded.trimStart('/'))
+    candidate = runCatching { candidate.canonicalFile }.getOrNull() ?: return null
+    if (candidate != rootCanonical && !candidate.path.startsWith(rootCanonical.path + File.separator)) {
+        return null
+    }
+    if (candidate.isDirectory) {
+        candidate = File(candidate, "index.html")
+        candidate = runCatching { candidate.canonicalFile }.getOrNull() ?: return null
+        if (!candidate.path.startsWith(rootCanonical.path + File.separator)) return null
+    }
+    return candidate
+}
+
+private fun blockedBrowserResponse(): WebResourceResponse = WebResourceResponse(
+    "text/plain", "utf-8", 403, "Forbidden",
+    mapOf("Cache-Control" to "no-store"),
+    ByteArrayInputStream(ByteArray(0))
+)

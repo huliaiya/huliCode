@@ -235,6 +235,8 @@ class RepoDataFetcher(
                 .readTimeout(20, TimeUnit.SECONDS)
                 .writeTimeout(10, TimeUnit.SECONDS)
                 .proxyAuthenticator(AppProxy.okHttpAuthenticator)
+                .addSensitiveRedirectProtection()
+                .followSslRedirects(false)
                 .build()
         }
     }

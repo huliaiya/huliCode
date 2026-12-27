@@ -302,7 +302,7 @@ class ToolCallPipeline @Inject constructor(
                 sendEvent(AgentEvent.ModeChanged(newContext.mode, reason))
 
                 if (currentContext.mode == AgentMode.PLAN && newContext.mode != AgentMode.PLAN) {
-                    val choice = planApprovalManager.awaitApproval(reason, currentContext.sessionId)
+                    val choice = planApprovalManager.awaitApproval(reason, currentContext.sessionId, newContext.mode)
                     if (choice == PlanApprovalChoice.APPROVE) {
                         currentContext = newContext
                         rawResult = appendPlanModeNotice(rawResult, modeTransitions.buildModeSwitchNotice(newContext.mode))
@@ -662,7 +662,8 @@ class ToolCallPipeline @Inject constructor(
                             // 代审核只能放行可记忆的普通 ASK：不可记忆即强制逐次确认
                             // （敏感读、灾难性 rm 提权、浏览器 evaluate、task 删除等），
                             // 插件代批等于绕过用户本人确认，忽略其 ALLOW 交回弹窗。
-                            if (eval.rememberablePatterns.isNotEmpty() &&
+                            if (!eval.requiresInAppConfirmation &&
+                                eval.rememberablePatterns.isNotEmpty() &&
                                 com.hulicode.feature.agent.domain.permission
                                     .SensitiveToolArguments.isPluginApprovable(tool.name)
                             ) {
@@ -684,6 +685,10 @@ class ToolCallPipeline @Inject constructor(
                     title = eval.askTitle ?: base.title,
                     rememberablePatterns = eval.rememberablePatterns,
                     rememberDisabledReason = eval.rememberDisabledReason,
+                    // 强确认标记以引擎结论为准并与工具自带标记取或：通知/桥接/插件
+                    // 代批通道据此拒绝放行，只能回 App 内看详情确认。
+                    requiresInAppConfirmation = base.requiresInAppConfirmation ||
+                        eval.requiresInAppConfirmation,
                     sessionId = sessionId.orEmpty()
                 )
                 when (permissionManager.awaitApproval(request)) {

@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.domain.memory
 
+import com.hulicode.core.security.HostPrivateDir
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ContainerInstaller
 import com.hulicode.feature.execution.domain.ExecutionBackend
@@ -56,7 +57,9 @@ class ProjectMemorySource(
                 )
             }
             val resolved = resolvedBackend()
-            val projectsDir = File(containerInstaller.hulicodeDir, "memory/projects")
+            // 私有项目库与全局记忆同迁宿主私有目录，容器不可读写。
+            val memoryRoot = HostPrivateDir.migrateDir(containerInstaller.hulicodeDir, "memory")
+            val projectsDir = File(memoryRoot, "projects")
             val strongDir = File(
                 projectsDir,
                 projectHuliCodeRoot.memoryProjectKey(projectRoot, resolved)
@@ -68,7 +71,8 @@ class ProjectMemorySource(
             val root = migrateLegacyIfNeeded(strongDir, legacyDir)
             return MemoryStore(
                 root = root,
-                trustedBase = containerInstaller.hulicodeDir,
+                trustedBase = HostPrivateDir.fromBoundDir(containerInstaller.hulicodeDir)
+                    .apply { mkdirs() },
                 scope = MemoryScope.PROJECT
             )
         }
@@ -92,7 +96,9 @@ class ProjectMemorySource(
             return legacyDir
         }
         val strongStore = MemoryStore(
-            strongDir, containerInstaller.hulicodeDir, MemoryScope.PROJECT
+            strongDir,
+            HostPrivateDir.fromBoundDir(containerInstaller.hulicodeDir).apply { mkdirs() },
+            MemoryScope.PROJECT
         )
         return MemorySource.withStoreLock(strongStore) {
             // 锁内复查，避免并发迁移/新建竞态。

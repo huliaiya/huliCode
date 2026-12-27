@@ -96,20 +96,42 @@ object AppProxy {
         override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) = Unit
     }
 
+    // route 实际使用的代理是否就是配置的那台：凭据只能发给配置指定的代理，
+    // 407 来自其它代理（系统代理、重定向后换路、provider 代理无用户名时误落全局）一律不答。
+    private fun routeMatchesProxy(route: Route?, type: ProxyType, host: String, port: Int): Boolean {
+        val proxy = route?.proxy ?: return false
+        val expectedType = when (type) {
+            ProxyType.HTTP -> Proxy.Type.HTTP
+            ProxyType.SOCKS5 -> Proxy.Type.SOCKS
+        }
+        if (proxy.type() != expectedType) return false
+        val address = proxy.address() as? InetSocketAddress ?: return false
+        val routeHost = address.hostString ?: address.address?.hostAddress ?: return false
+        return routeHost.equals(host, ignoreCase = true) && address.port == port
+    }
+
     /** 供 OkHttpClient 构建时挂载：代理返回 407 时应答 Basic 认证，按目标 host 分派凭据（provider 优先）。 */
     val okHttpAuthenticator: Authenticator = object : Authenticator {
         override fun authenticate(route: Route?, response: okhttp3.Response): okhttp3.Request? {
             if (response.code != 407) return null
             // 已重试过一次仍 407：不再带凭据重试，避免无限认证循环
             if (response.priorResponse != null) return null
+            // 请求里已带 Proxy-Authorization 仍被拒：不再重复发送同一凭据
+            if (response.request.header("Proxy-Authorization") != null) return null
             val url = response.request.url
-            providerRegistry?.findByUrl(url.host, url.encodedPath)?.takeIf { it.username.isNotBlank() }?.let { e ->
+            // provider 专属代理命中时只用它的凭据：它没配用户名就说明该代理不需要认证，
+            // 绝不能回退把全局代理密码发给 provider 代理（两台可能是不同运营方）。
+            providerRegistry?.findByUrl(url.host, url.encodedPath)?.takeIf { it.valid }?.let { e ->
+                if (e.username.isBlank()) return null
+                if (!routeMatchesProxy(route, e.type, e.host, e.port)) return null
                 return response.request.newBuilder()
                     .header("Proxy-Authorization", Credentials.basic(e.username, e.password))
                     .build()
             }
             val cfg = config()
-            if (!cfg.enabled || cfg.username.isBlank()) return null
+            if (!cfg.enabled || !cfg.valid || cfg.username.isBlank()) return null
+            if (isNoProxy(url.host, url.port, cfg.noProxy)) return null
+            if (!routeMatchesProxy(route, cfg.type, cfg.host, cfg.port)) return null
             return response.request.newBuilder()
                 .header("Proxy-Authorization", Credentials.basic(cfg.username, cfg.password))
                 .build()
@@ -136,14 +158,22 @@ object AppProxy {
                     val proxyHost = getRequestingHost()
                         ?: getRequestingSite()?.hostAddress
                         ?: return null
-                    providerRegistry?.findByProxyHost(proxyHost)?.let { e ->
-                        if (e.username.isNotBlank()) {
+                    val proxyPort = getRequestingPort()
+                    // 同一 host 不同端口可能是不同代理：端口已知时必须一并匹配，
+                    // 否则会把 A 端口代理的密码发给 B 端口的代理。
+                    providerRegistry?.findByProxyHost(proxyHost, proxyPort)?.let { e ->
+                        if (e.type == ProxyType.SOCKS5 && e.username.isNotBlank() &&
+                            (proxyPort <= 0 || e.port == proxyPort)
+                        ) {
                             return PasswordAuthentication(e.username, e.password.toCharArray())
                         }
+                        // provider 条目命中 host 但类型/端口不符：不回退全局凭据
+                        if (proxyPort > 0 && e.port == proxyPort) return null
                     }
                     val cfg = config()
                     if (cfg.type == ProxyType.SOCKS5 && cfg.username.isNotBlank() &&
-                        cfg.host.equals(proxyHost, ignoreCase = true)
+                        cfg.host.equals(proxyHost, ignoreCase = true) &&
+                        (proxyPort <= 0 || cfg.port == proxyPort)
                     ) {
                         return PasswordAuthentication(cfg.username, cfg.password.toCharArray())
                     }
@@ -152,12 +182,20 @@ object AppProxy {
                 if (requestorType != RequestorType.PROXY) return null
                 if (protocol != "http" && protocol != "https") return null
                 val cfg = config()
-                if (!cfg.enabled || cfg.username.isBlank()) return null
+                if (!cfg.enabled || !cfg.valid || cfg.type != ProxyType.HTTP || cfg.username.isBlank()) return null
+                // 只答复配置指定的那台代理：任意代理（或伪装成代理的服务器）发 407 都不给密码。
+                val proxyHost = getRequestingHost() ?: getRequestingSite()?.hostAddress ?: return null
+                if (!cfg.host.equals(proxyHost, ignoreCase = true)) return null
+                val proxyPort = getRequestingPort()
+                if (proxyPort > 0 && cfg.port != proxyPort) return null
                 return PasswordAuthentication(cfg.username, cfg.password.toCharArray())
             }
         }
 
-    /** 容器内进程的代理环境变量；未启用或配置不完整时返回空 map（直连）。 */
+    // 容器内进程的代理环境变量；未启用或配置不完整时返回空 map（直连）。
+    // 注意：带认证时密码以 userinfo 形式进环境变量，容器内任何进程（含 AI 执行的命令）
+    // 都能经 env 或 /proc 读到——这是 curl/git 等工具认代理的通用方式，无法只对
+    // 工具可见而对命令隐藏。文档已明示此暴露面，建议代理使用专用低权限凭据。
     fun proxyEnv(context: Context): Map<String, String> {
         val cfg = readConfig(context)
         if (!cfg.enabled || !cfg.valid) return emptyMap()

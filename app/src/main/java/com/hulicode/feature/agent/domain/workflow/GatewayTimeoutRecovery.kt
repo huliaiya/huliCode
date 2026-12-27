@@ -4,7 +4,7 @@ import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
 
 /**
- * 大上下文 504（上游网关超时）恢复策略。
+ * 大上下文网关错误（502/504）恢复策略。
  *
  * 模型测试是极短请求能过、别人小上下文能用，唯独本会话几十万 token 时 504：
  * 网关在首字节前等上游处理完整大请求超时。原样重发同一大包只会反复撞同一
@@ -13,7 +13,7 @@ import com.hulicode.feature.agent.domain.model.ReasoningEffort
  */
 internal object GatewayTimeoutRecovery {
 
-    /** 预测输入达到此量级才走瘦身恢复；小请求 504 多为瞬时拥堵，退避重试即可。 */
+    // 预测输入达到此量级才走瘦身恢复；小请求网关错误多为瞬时拥堵，退避重试即可。
     const val LARGE_CONTEXT_TOKENS = 150_000
 
     /** 瘦身恢复最多两级（裁剪、压缩），保证有界，不无限重发。 */
@@ -28,9 +28,12 @@ internal object GatewayTimeoutRecovery {
     fun shouldRecover(predictedInputTokens: Int, recoveriesUsed: Int): Boolean =
         predictedInputTokens >= LARGE_CONTEXT_TOKENS && recoveriesUsed < MAX_RECOVERIES
 
-    /** 思考档降 [steps] 档；未知/为空保持原样，不擅自给模型加参数。 */
+    // 思考档降 [steps] 档，下限 low；未知/为空保持原样，不擅自给模型加参数。
+    // 已在 low 及以下（minimal/none）保持原样：下限钳制绝不能把 none 升成 low，
+    // 那会让瘦身重试反而比原请求更重。
     fun lowerEffort(effort: String?, steps: Int = 2): String? {
         val current = ReasoningEffort.fromApiValue(effort) ?: return effort
+        if (current.ordinal <= ReasoningEffort.LOW.ordinal) return effort
         val lowered = ReasoningEffort.entries
             .getOrNull((current.ordinal - steps).coerceAtLeast(ReasoningEffort.LOW.ordinal))
         return lowered?.apiValue ?: effort
@@ -59,7 +62,7 @@ internal object GatewayTimeoutRecovery {
                     trimmedChars += omitted
                     message.copy(
                         modelResult = source.take(half) +
-                            "\n…[504 瘦身重试：旧工具输出省略 $omitted 字符]…\n" +
+                            "\n…[网关瘦身重试：旧工具输出省略 $omitted 字符]…\n" +
                             source.takeLast(half)
                     )
                 }

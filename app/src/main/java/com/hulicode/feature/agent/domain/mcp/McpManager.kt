@@ -534,19 +534,20 @@ class McpManager @Inject constructor(
 
     /**
      * 触发某个 server 的 OAuth 授权；成功后重连使其工具可用。
-     * 授权是用户在设置页的明确操作：项目级 server 先记为已信任再走授权。
+     * 项目级 server 的信任只在授权成功后写入：授权前先写信任的话，用户取消/
+     * 授权失败后信任仍残留，之后自动连接就会执行未审阅的项目配置。
      * 与 prepare/logout 同锁串行，避免并发授权/刷新互相覆盖令牌。
      */
     suspend fun authorize(name: String): Result<Unit> {
         val server = effectiveServers().firstOrNull { it.name == name }
             ?: return Result.failure(McpOAuthException("未找到 MCP server: $name"))
         return try {
+            oauthMutex(name).withLock { oauthManager.authorize(server.cfg) }
             if (server.scope == McpScope.PROJECT && !server.trusted) {
                 configRepository.trustProjectServers(
                     workspaceRepository.currentPath(), listOf(server.cfg)
                 )
             }
-            oauthMutex(name).withLock { oauthManager.authorize(server.cfg) }
             reloadServer(name)
             Result.success(Unit)
         } catch (e: CancellationException) {

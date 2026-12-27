@@ -62,53 +62,9 @@ object SensitiveToolArguments {
             lower == "environmentvariables" || lower.endsWith("envvars")
     }
 
-    /** 字符串值内嵌的凭据形态（命令/配置原文里的 Authorization、api_key=、sk- 等）。 */
-    private val INLINE_SECRET = listOf(
-        Regex("(?i)(authorization\\s*[:=]\\s*)(?:bearer|basic|token)?\\s*[^\\s\"',}]+"),
-        Regex("(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|passphrase|token|signature|signing[_-]?key|private[_-]?key|client[_-]?secret|webhook[_-]?secret)\\s*[:=]\\s*)[^\\s\"',}&]+"),
-        // 空格分隔的 flag 形态：--token xxx / --api-key xxx / --key xxx。
-        Regex("(?i)(--(?:api[_-]?key|access[_-]?key|access[_-]?token|token|secret|password|passwd|pwd|auth|credential|private[_-]?key|cookie|session|signature|key)(?:[-_][\\w]+)?\\s+)[^\\s\"',}]+"),
-        // URL userinfo 与查询串凭据：https://user:pass@host、?key=xxx&signature=xxx。
-        Regex("(?i)(https?://)[^\\s/@:\"']+:[^\\s/@\"']+@"),
-        Regex("(?i)([?&][^=&#\\s]*(?:key|token|secret|signature|sig|password|auth|credential|session)[^=&#\\s]*=)[^\\s\"'&#}]+"),
-        // JSON 键值对形态："password":"xxx" / 'api_key': 'xxx'（解析失败的配置原文兜底）。
-        Regex("(?i)(\"?(?:api[_-]?key|access[_-]?key|access[_-]?token|secret|password|passwd|token|authorization|signature|private[_-]?key|cookie|session[_-]?id)\"?\\s*:\\s*\")[^\"]+(\")"),
-        Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]{8,}"),
-        // Cookie 头与 webhook URL：路径段本身就是令牌，键名脱敏认不出。
-        Regex("(?i)((?:set-)?cookie\\s*[:=]\\s*)[^\\s\"',}]+(?:;[^\\s\"',}]+)*"),
-        Regex("(?i)(https://hooks\\.slack\\.com/services/)[^\\s\"']+"),
-        Regex("(?i)(https://(?:discord(?:app)?\\.com)/api/webhooks/)[^\\s\"']+"),
-        Regex("(?i)(api\\.telegram\\.org/bot)[0-9]+:[A-Za-z0-9_-]+"),
-        Regex("(?i)((?:x-api-key|private-token|x-auth-token)\\s*[:=]\\s*)[^\\s\"',}]+"),
-        Regex("\\bsk-[A-Za-z0-9_-]{8,}\\b"),
-        Regex("\\bghp_[A-Za-z0-9]{8,}\\b"),
-        Regex("\\bgithub_pat_[A-Za-z0-9_]{8,}\\b"),
-        Regex("\\bxox[baprs]-[A-Za-z0-9-]{8,}\\b"),
-        Regex("\\bAKIA[A-Z0-9]{16}\\b"),
-        Regex("\\bglpat-[A-Za-z0-9_-]{8,}\\b"),
-        Regex("\\bAIza[0-9A-Za-z_-]{20,}\\b"),
-        Regex("\\bhf_[A-Za-z0-9]{8,}\\b"),
-        Regex("\\bnpm_[A-Za-z0-9]{8,}\\b"),
-        Regex("\\bpypi-[A-Za-z0-9_-]{8,}\\b"),
-        // sshpass -p xxx / mysql -pxxx / curl -u user:pass 形态。
-        Regex("(?i)(sshpass\\s+-p\\s*)[^\\s\"',}]+"),
-        Regex("(?i)((?:curl|wget)\\s+(?:-u|--user)\\s+)[^\\s\"',}]+:[^\\s\"',}]+"),
-        Regex("\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{5,}\\b"),
-        Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----")
-    )
-
-    fun redactInlineSecrets(text: String): String {
-        var out = text
-        for (pattern in INLINE_SECRET) {
-            out = pattern.replace(out) { m ->
-                val prefix = m.groupValues.getOrNull(1).orEmpty()
-                val suffix = m.groupValues.getOrNull(2).orEmpty()
-                    .takeIf { it.isNotEmpty() && m.value.endsWith(it) }.orEmpty()
-                if (prefix.isNotEmpty() && m.value.startsWith(prefix)) prefix + MASK + suffix else MASK
-            }
-        }
-        return out
-    }
+    /** 字符串值内嵌的凭据形态统一走 core 的 LogRedactor，与日志/分享同一套规则。 */
+    fun redactInlineSecrets(text: String): String =
+        com.hulicode.core.util.LogRedactor.redactInlineSecrets(text)
 
     /** URL 只保留 scheme://host[:port]/path，userinfo 与查询串整体去掉。 */
     fun redactUrlAuthority(raw: String): String {

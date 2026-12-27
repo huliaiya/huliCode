@@ -207,9 +207,20 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val REDIRECT_TO_BLOCK_DEVICE =
             Regex(">>?\\s*['\"]?/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\\d|mmcblk\\d|block/)")
 
-        /** 管道把下载/解码内容直接喂给 shell 解释器执行。 */
-        val PIPE_TO_SHELL =
-            Regex("""\|\s*(?:sudo\s+)?(?:[^\s|]*/)?(?:sh|bash|zsh|dash|ash|python3?|perl|ruby|node)\b""")
+        // 管道把下载/解码内容直接喂给 shell 解释器执行；sudo/env/command/exec/busybox
+        // 等包装器不改变语义（curl | env sh、curl | sudo -u root bash 同样是远程代码执行）。
+        val PIPE_TO_SHELL = Regex(
+            """\|\s*(?:(?:sudo|doas)(?:\s+-\S+(?:\s+[^-]\S*)?)*\s+)?""" +
+                """(?:env(?:\s+(?:-\S+|[A-Za-z_][A-Za-z0-9_]*=\S*))*\s+)?""" +
+                """(?:command\s+|exec\s+|busybox\s+)?(?:[^\s|]*/)?""" +
+                """(?:sh|bash|zsh|dash|ash|python3?|perl|ruby|node)\b"""
+        )
+
+        // 下载内容经命令替换/进程替换直接执行（eval "$(curl …)"、bash <(curl …)）。
+        val DOWNLOAD_EXEC = Regex(
+            """(?:\b(?:eval|source)\b[^;&|]*\$\(\s*(?:curl|wget)\b|""" +
+                """(?:^|[;&|]\s*)(?:[^\s;|]*/)?(?:sh|bash|zsh|dash|ash|source|\.)\s+<\(\s*(?:curl|wget)\b)"""
+        )
 
         /** 输出重定向直写系统配置目录或 SSH 授权键文件。 */
         val REDIRECT_TO_SYSTEM_CONFIG =
@@ -233,7 +244,10 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val denyReason: String? = null,
         val rememberDisabledReason: String? = null,
         /** ASK 时的弹窗标题覆盖；null 表示用工具默认标题。 */
-        val askTitle: String? = null
+        val askTitle: String? = null,
+        // 强确认：Shizuku/Root/凭据/高危操作只能在 App 内看完详情批准，
+        // 通知栏按钮与消息桥接不得盲批（拒绝不受限）。
+        val requiresInAppConfirmation: Boolean = false
     )
 
     fun captureProject(workspacePath: String): PermissionRulesRepository.ProjectContext =
@@ -314,7 +328,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
             return EvalResult(
                 Verdict.ASK,
                 rememberablePatterns = emptyList(),
-                rememberDisabledReason = appContext.getString(R.string.tool_sensitive_read_reason)
+                rememberDisabledReason = appContext.getString(R.string.tool_sensitive_read_reason),
+                requiresInAppConfirmation = true
             )
         }
 
@@ -339,7 +354,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
             return EvalResult(
                 Verdict.ASK,
                 rememberablePatterns = emptyList(),
-                rememberDisabledReason = appContext.getString(R.string.tool_phone_control_confirmation_reason)
+                rememberDisabledReason = appContext.getString(R.string.tool_phone_control_confirmation_reason),
+                requiresInAppConfirmation = true
             )
         }
 
@@ -354,7 +370,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 return EvalResult(
                     Verdict.ASK,
                     rememberablePatterns = emptyList(),
-                    rememberDisabledReason = appContext.getString(R.string.tool_browser_write_remember_disabled_reason)
+                    rememberDisabledReason = appContext.getString(R.string.tool_browser_write_remember_disabled_reason),
+                    requiresInAppConfirmation = true
                 )
             }
             // navigate/newTab 到本地文件/特殊协议：随后 getText 只读自动放行即可读任意
@@ -366,7 +383,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
                     return EvalResult(
                         Verdict.ASK,
                         rememberablePatterns = emptyList(),
-                        rememberDisabledReason = appContext.getString(R.string.tool_browser_write_remember_disabled_reason)
+                        rememberDisabledReason = appContext.getString(R.string.tool_browser_write_remember_disabled_reason),
+                        requiresInAppConfirmation = true
                     )
                 }
             }
@@ -537,6 +555,20 @@ class ToolPermissionPolicyEngine @Inject constructor(
      * 关机重启、写块设备。变量展开、命令替换、重定向到普通文件、heredoc 写脚本等
      * 正常开发构造一律不在此列，AUTO 直接放行。参数/搜索词里的程序名不算执行。
      */
+    // 目标路径（按 cwd 解析相对路径后）是否落在系统目录/SSH/块设备：
+    // 工作区子树与 /tmp 是正常开发区，不算；家目录其余部分（.ssh/.hulicode 等）算。
+    private fun isSystemWritePath(raw: String, cwd: String): Boolean {
+        val value = raw.substringAfter('=').trim('"', '\'')
+        if (value.isBlank() || value.startsWith("-")) return false
+        if (SYSTEM_WRITE_TARGET.containsMatchIn(value)) return true
+        val resolved = resolveAgainstCwd(value, cwd)
+        if (resolved == "$HOME_DIR/workspace" || resolved.startsWith("$HOME_DIR/workspace/")) {
+            return false
+        }
+        if (resolved == "/tmp" || resolved.startsWith("/tmp/")) return false
+        return PROTECTED_SYSTEM_DIRS.any { resolved == it || resolved.startsWith("$it/") }
+    }
+
     private fun autoHighRiskReason(command: String): String? {
         val analysis = ShellCommandParser.analyze(command)
         val deepSegments = ShellCommandParser.expandDeepSegments(analysis.segments)
@@ -548,15 +580,20 @@ class ToolPermissionPolicyEngine @Inject constructor(
             return appContext.getString(R.string.tool_reason_destructive_command, "> /dev/*")
         }
         // 下载内容直接管道进 shell 执行（curl | sh、base64 -d | bash）：远程代码执行，确认一次。
-        if (PIPE_TO_SHELL.containsMatchIn(command)) {
+        if (PIPE_TO_SHELL.containsMatchIn(command) || DOWNLOAD_EXEC.containsMatchIn(command)) {
             return appContext.getString(R.string.tool_reason_destructive_command, "| sh")
         }
         // 重定向直写系统配置/SSH 授权键：持久化后门形态，确认一次。
         if (REDIRECT_TO_SYSTEM_CONFIG.containsMatchIn(command)) {
             return appContext.getString(R.string.tool_reason_destructive_command, "> /etc/*")
         }
+        var cwd = "$HOME_DIR/workspace"
         for (seg in deepSegments) {
             val program = seg.firstOrNull()?.substringAfterLast('/') ?: continue
+            if (program == "cd" || program == "pushd") {
+                cwd = resolveCdTarget(cdTargetOf(seg), cwd)
+                continue
+            }
             val args = seg.drop(1)
             val hit = when {
                 program.startsWith("mkfs") || program in FORMAT_PROGRAMS -> program
@@ -564,9 +601,14 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 program == "systemctl" && args.any { it in POWER_PROGRAMS } -> "systemctl ${args.first { it in POWER_PROGRAMS }}"
                 program == "init" && args.any { it == "0" || it == "6" } -> "init ${args.first { it == "0" || it == "6" }}"
                 program == "svc" && args.firstOrNull() == "power" -> "svc power"
-                // dd/shred/truncate 写普通文件是正常开发操作，仅目标为块设备才确认。
-                program in setOf("dd", "shred", "truncate") &&
-                    args.any { BLOCK_DEVICE.containsMatchIn(it.substringAfter('=')) } -> program
+                // dd/shred/truncate 写工作区普通文件是正常开发操作；目标为块设备或
+                // 系统文件（truncate -s 0 /etc/passwd、shred ~/.ssh/id_rsa、
+                // cd /etc && shred passwd）是不可逆破坏，确认一次。
+                program in setOf("shred", "truncate") &&
+                    args.any { isSystemWritePath(it, cwd) } -> program
+                program == "dd" && args.any {
+                    it.startsWith("of=") && isSystemWritePath(it, cwd)
+                } -> program
                 // 递归改权限/属主作用于根/系统/家目录：可把整个系统改成全员可写。
                 program in setOf("chmod", "chown", "chgrp") &&
                     args.any { it == "-R" || it == "--recursive" || (it.startsWith("-") && it.contains('R')) } &&
@@ -584,11 +626,11 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 program == "loginctl" && args.any { it in POWER_PROGRAMS } -> "loginctl ${args.first { it in POWER_PROGRAMS }}"
                 // tee/cp/mv/install/ln 直写系统配置、SSH 目录或块设备：与重定向直写同级，
                 // 此前 `echo x | tee /etc/cron.d/x` 在 AUTO 下静默放行。
-                program in setOf("tee", "cp", "mv", "install", "ln") &&
-                    args.any { SYSTEM_WRITE_TARGET.containsMatchIn(it.substringAfter('=')) } -> program
-                program == "dd" && args.any {
-                    it.startsWith("of=") && SYSTEM_WRITE_TARGET.containsMatchIn(it.removePrefix("of="))
-                } -> "dd"
+                program == "tee" && args.any { isSystemWritePath(it, cwd) } -> program
+                // cp/mv/install/ln 只看目标（最后一个非 flag 参数），读系统文件不算写。
+                program in setOf("cp", "mv", "install", "ln") &&
+                    args.lastOrNull { !it.startsWith("-") }
+                        ?.let { isSystemWritePath(it, cwd) } == true -> program
                 else -> null
             }
             if (hit != null) {
@@ -603,7 +645,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
         verdict = Verdict.ASK,
         rememberablePatterns = emptyList(),
         askTitle = appContext.getString(R.string.tool_elevation_ask_title),
-        rememberDisabledReason = appContext.getString(R.string.tool_auto_high_risk_reason, reason)
+        rememberDisabledReason = appContext.getString(R.string.tool_auto_high_risk_reason, reason),
+        requiresInAppConfirmation = true
     )
 
     /**
@@ -647,7 +690,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 verdict = Verdict.ASK,
                 rememberablePatterns = emptyList(),
                 askTitle = appContext.getString(R.string.tool_elevation_ask_title),
-                rememberDisabledReason = appContext.getString(R.string.tool_elevation_remember_disabled_reason)
+                rememberDisabledReason = appContext.getString(R.string.tool_elevation_remember_disabled_reason),
+                requiresInAppConfirmation = true
             )
         } else {
             EvalResult(
@@ -759,7 +803,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
             return EvalResult(
                 Verdict.ASK,
                 rememberablePatterns = emptyList(),
-                rememberDisabledReason = appContext.getString(R.string.tool_config_mutation_remember_disabled_reason)
+                rememberDisabledReason = appContext.getString(R.string.tool_config_mutation_remember_disabled_reason),
+                requiresInAppConfirmation = true
             )
         }
         val rememberable = listOf(actionPattern ?: PermissionRule.WHOLE_TOOL)
@@ -813,12 +858,21 @@ class ToolPermissionPolicyEngine @Inject constructor(
             // find . -delete -name x 先删后过滤、find . -name x -o -delete 删其余，
             // 都等价无过滤全删，此前只要出现过滤词就算有过滤被绕过。
             val beforeAction = args.take(actionIndex)
+            // -type f/-empty/-perm 等只按类型筛，find . -type f -delete 仍删光
+            // 工作区全部文件，不算有效过滤；-name '*' 同理。真正收窄范围的
+            // 名称/路径/正则（非全通配）与时间/大小条件才算过滤。
             val hasFilter = beforeAction.none { it in setOf("-o", "-or", "!", "(", "-not") } &&
-                beforeAction.any {
-                    it in setOf(
-                        "-name", "-iname", "-path", "-ipath", "-type", "-mtime", "-mmin",
-                        "-size", "-regex", "-iregex", "-newer", "-empty", "-perm", "-user", "-group"
-                    )
+                beforeAction.indices.any { i ->
+                    val token = beforeAction[i]
+                    when (token) {
+                        "-name", "-iname", "-path", "-ipath", "-regex", "-iregex" -> {
+                            val pattern = beforeAction.getOrNull(i + 1)?.trim('"', '\'')
+                            !pattern.isNullOrBlank() &&
+                                pattern !in setOf("*", "**", ".*", "?*", "./*", "*/**", ".*.*")
+                        }
+                        "-mtime", "-mmin", "-size", "-newer" -> true
+                        else -> false
+                    }
                 }
             for (target in targets.flatMap { BuiltInSafeCommands.expandBraces(it) }) {
                 val resolved = resolveAgainstCwd(target, cwd)
@@ -1108,7 +1162,11 @@ class ToolPermissionPolicyEngine @Inject constructor(
 
         // 2) Shizuku / Root 高危工具：无论内置白名单或已记忆规则，一律弹窗且不可记忆。
         if (forceAskReasonRes != null) {
-            return EvalResult(Verdict.ASK, emptyList(), rememberDisabledReason = appContext.getString(forceAskReasonRes))
+            return EvalResult(
+                Verdict.ASK, emptyList(),
+                rememberDisabledReason = appContext.getString(forceAskReasonRes),
+                requiresInAppConfirmation = true
+            )
         }
 
         // 3) 不可静态判定 → 必须弹窗、不可记忆（内置白名单也不适用）。

@@ -91,19 +91,19 @@ object FileLogger {
 
     fun v(tag: String, message: String) {
         if (!shouldLog(LogLevel.VERBOSE)) return
-        Log.v(tag, message)
+        Log.v(tag, LogRedactor.redact(message))
         write("VERBOSE", tag, message, null)
     }
 
     fun d(tag: String, message: String) {
         if (!shouldLog(LogLevel.DEBUG)) return
-        Log.d(tag, message)
+        Log.d(tag, LogRedactor.redact(message))
         write("DEBUG", tag, message, null)
     }
 
     fun i(tag: String, message: String) {
         if (!shouldLog(LogLevel.INFO)) return
-        Log.i(tag, message)
+        Log.i(tag, LogRedactor.redact(message))
         write("INFO", tag, message, null)
     }
 
@@ -127,13 +127,13 @@ object FileLogger {
 
     fun w(tag: String, message: String, throwable: Throwable? = null) {
         if (!shouldLog(LogLevel.WARN)) return
-        Log.w(tag, message, throwable)
+        Log.w(tag, LogRedactor.redact(message), throwable)
         write("WARN", tag, message, throwable)
     }
 
     fun e(tag: String, message: String, throwable: Throwable? = null) {
         if (!shouldLog(LogLevel.ERROR)) return
-        Log.e(tag, message, throwable)
+        Log.e(tag, LogRedactor.redact(message), throwable)
         write("ERROR", tag, message, throwable)
     }
 
@@ -238,15 +238,16 @@ object FileLogger {
     private fun write(level: String, tag: String, message: String, throwable: Throwable?) {
         val dir = logDir ?: return // 未初始化则只走 logcat，不落盘
         val now = java.time.Instant.now()
-        // 落盘前过媒体脱敏：防超大 base64（图片等）撑爆按天日志文件；logcat 仍打印原样（有系统截断保护）。
-        val redacted = MediaRedactor.redact(message)
+        // 落盘与 logcat 一律先过统一脱敏（内嵌密钥 + 媒体 base64），
+        // 调用方漏脱敏时也不会把令牌写进日志文件或系统日志。
+        val redacted = LogRedactor.redact(message)
         val line = buildString {
             append(timestampFormat.format(now))
             append(" ").append(level)
             append(" [").append(tag).append("] ")
             append(redacted)
             if (throwable != null) {
-                append("\n").append(stackTraceToString(throwable))
+                append("\n").append(LogRedactor.redact(stackTraceToString(throwable)))
             }
             append("\n")
         }

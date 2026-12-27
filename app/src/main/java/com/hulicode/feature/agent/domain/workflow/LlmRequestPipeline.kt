@@ -588,9 +588,9 @@ class LlmRequestPipeline @Inject constructor(
                     snapshotRecoveryTried = snapshotRecoveryTriedState
                 )
             } catch (gatewayError: Exception) {
-                // 大上下文 504：原样重发已在重试层封顶，这里逐级瘦身再发——
-                // 先裁旧工具输出+降思考档，仍 504 再强制压缩上下文+再降一档。
-                // 已吐字不重发（防重复内容/计费），小上下文 504 按瞬时拥堵直接报错。
+                // 大上下文网关错误（502/504）：原样重发已在重试层封顶，这里逐级瘦身再发——
+                // 先裁旧工具输出+降思考档，仍失败再强制压缩上下文+再降一档。
+                // 已吐字不重发（防重复内容/计费），小上下文网关错误按瞬时拥堵直接报错。
                 if (gatewayError is CancellationException || !isGatewayTimeoutError(gatewayError) ||
                     stream.text.isNotEmpty() || stream.reasoning.isNotEmpty() ||
                     !GatewayTimeoutRecovery.shouldRecover(predictedInput, gatewayRecoveriesUsed)
@@ -605,7 +605,7 @@ class LlmRequestPipeline @Inject constructor(
                     attemptMessages = trimmed
                     FileLogger.w(
                         TAG,
-                        "大上下文 504 瘦身重试(1/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
+                        "大上下文网关瘦身重试(1/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
                             "predictedInput=$predictedInput, trimmedToolChars=$trimmedChars, " +
                             "effort=$attemptEffort, model=${provider.model}, " +
                             "sessionId=${hook.sessionId}, runId=${hook.runId}"
@@ -622,17 +622,16 @@ class LlmRequestPipeline @Inject constructor(
                         roomSessionId,
                         sendEvent,
                         contextLimitHint = (predictedInput * 0.55).toInt()
-                            .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
+                            .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS),
+                        // 临时恢复不落库、不改会话状态：这次网关故障不该永久压缩历史，
+                        // 只有本次重发的 attemptMessages 用瘦身结果。
+                        transient = true
                     )
                     if (!recovery.compacted) throw gatewayError
                     attemptMessages = recovery.messages
-                    compactedMessages = recovery.messages
-                    currentState = currentState.copy(messages = recovery.messages)
-                    currentBaselineUsage = 0
-                    currentBaselineEstimate = 0
                     FileLogger.w(
                         TAG,
-                        "大上下文 504 压缩重试(2/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
+                        "大上下文网关压缩重试(2/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
                             "predictedInput=$predictedInput, effort=$attemptEffort, " +
                             "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
                     )

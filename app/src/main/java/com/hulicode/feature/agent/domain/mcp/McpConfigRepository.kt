@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.mcp
 
+import com.hulicode.core.security.HostPrivateDir
+import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.workspace.watch.FileChangeHub
 import com.hulicode.feature.execution.domain.ContainerInstaller
@@ -49,7 +51,8 @@ data class McpServerEntry(
 
 /**
  * MCP 配置持久化，支持全局 + 项目级两级：
- * - 全局：`filesDir/hulicode/mcp.json`（跨项目、跨升级保留）；
+ * - 全局：宿主私有目录 host-private/mcp.json（不绑定进容器，旧绑定目录
+ *   文件首次访问迁入并删除；env/headers 值经 Keystore 加密落盘）；
  * - 项目级：`workspacePath/.hulicode/mcp.json`（随工作区走，可 git 追踪）。
  *
  * 生效配置 = 全局 + 项目合并，**项目级优先**，同名时项目项覆盖全局项。
@@ -82,9 +85,9 @@ class McpConfigRepository @Inject constructor(
     @Serializable
     private data class TrustFile(val trusted: Map<String, List<String>> = emptyMap())
 
-    /** 全局配置文件：`filesDir/hulicode/mcp.json`。 */
+    /** 全局配置文件：宿主私有目录，容器内进程读不到 env/headers 凭据。 */
     private val globalFile: File
-        get() = File(containerInstaller.hulicodeDir, CONFIG_FILE)
+        get() = HostPrivateDir.migrateFile(containerInstaller.hulicodeDir, CONFIG_FILE)
 
     /** 当前工作区的项目级配置文件：`workspacePath/.hulicode/mcp.json`。 */
     private fun projectFileForPath(workspacePath: String): File =
@@ -119,7 +122,7 @@ class McpConfigRepository @Inject constructor(
      */
     private suspend fun reloadFromDisk(): Boolean {
         var changed = false
-        val globalContent = load(globalFile)
+        val globalContent = loadGlobal()
         if (globalContent != (globalState.value ?: DEFAULT_JSON)) {
             globalState.value = globalContent
             changed = true
@@ -145,8 +148,30 @@ class McpConfigRepository @Inject constructor(
         if (globalState.value != null) return
         mutex.withLock {
             if (globalState.value != null) return
-            globalState.value = load(globalFile)
+            globalState.value = loadGlobal()
         }
+    }
+
+    /**
+     * 读取全局配置并把存量明文 env/headers 就地加密回写：迁移后文件虽在
+     * 私有目录，明文凭据仍不应长期落盘。加密失败保留原文不丢配置。
+     */
+    private suspend fun loadGlobal(): String {
+        val raw = load(globalFile)
+        val servers = McpConfigParser.parseOrNull(raw, TAG) ?: return raw
+        val hasPlainSecret = servers.any { server ->
+            (server.env.values + server.headers.values).any {
+                it.isNotBlank() && !KeystoreCipher.isEncryptedString(it)
+            }
+        }
+        if (!hasPlainSecret) return raw
+        val encrypted = runCatching { serialize(servers, encryptSecrets = true) }.getOrNull()
+            ?: return raw
+        val written = withContext(Dispatchers.IO) {
+            runCatching { writeFile(globalFile, encrypted) }.isSuccess
+        }
+        if (written) FileLogger.i(TAG, "全局 MCP env/headers 已加密落盘")
+        return if (written) encrypted else raw
     }
 
     private suspend fun ensureProjectLoaded(workspacePath: String) {
@@ -212,7 +237,7 @@ class McpConfigRepository @Inject constructor(
     /** 全局 MCP 配置流。 */
     val globalServersFlow: Flow<List<McpServerConfig>> = flow {
         ensureGlobalLoaded()
-        emitAll(globalState.filterNotNull().map { parse(it) })
+        emitAll(globalState.filterNotNull().map { parse(it, decryptSecrets = true) })
     }
 
     /**
@@ -225,13 +250,13 @@ class McpConfigRepository @Inject constructor(
             ensureGlobalLoaded()
             ensureProjectLoaded(path)
             combine(globalState, getProjectState(path)) { g, p ->
-                merge(parse(g ?: DEFAULT_JSON), parse(p ?: DEFAULT_JSON))
+                merge(parse(g ?: DEFAULT_JSON, decryptSecrets = true), parse(p ?: DEFAULT_JSON))
             }
         }
 
     suspend fun getGlobalServers(): List<McpServerConfig> {
         ensureGlobalLoaded()
-        return parse(globalState.value ?: DEFAULT_JSON)
+        return parse(globalState.value ?: DEFAULT_JSON, decryptSecrets = true)
     }
 
     suspend fun getProjectServers(): List<McpServerConfig> {
@@ -246,7 +271,12 @@ class McpConfigRepository @Inject constructor(
      */
     suspend fun setGlobalServers(servers: List<McpServerConfig>): Boolean {
         ensureGlobalLoaded()
-        val json = serialize(servers)
+        val json = try {
+            serialize(servers, encryptSecrets = true)
+        } catch (e: Exception) {
+            FileLogger.w(TAG, "全局 MCP 凭据加密失败，已拒绝明文落盘", e)
+            return false
+        }
         // 可写检查与落盘同锁：检查后、写入前外部编辑把文件改坏时，
         // 不能仍按旧缓存判断把磁盘上的其他 server 覆盖掉。
         return mutex.withLock {
@@ -314,7 +344,7 @@ class McpConfigRepository @Inject constructor(
         ensureGlobalLoaded()
         ensureProjectLoaded(path)
         return merge(
-            parse(globalState.value ?: DEFAULT_JSON),
+            parse(globalState.value ?: DEFAULT_JSON, decryptSecrets = true),
             parse(getProjectState(path).value ?: DEFAULT_JSON)
         )
     }
@@ -325,7 +355,7 @@ class McpConfigRepository @Inject constructor(
     // （见 McpProjectTrust）记录；配置改动指纹即失效。读取失败一律 fail closed（视为未信任）。
 
     private val trustFile: File
-        get() = File(containerInstaller.hulicodeDir, TRUST_FILE)
+        get() = HostPrivateDir.migrateFile(containerInstaller.hulicodeDir, TRUST_FILE)
 
     /** [workspacePath] 下已信任的项目级 MCP 配置指纹集合。 */
     suspend fun trustedProjectFingerprints(workspacePath: String): Set<String> =
@@ -362,7 +392,14 @@ class McpConfigRepository @Inject constructor(
         }
     }
 
-    fun serialize(servers: List<McpServerConfig>): String {
+    /**
+     * 序列化配置。[encryptSecrets] 为 true 时 env/headers 值经 Keystore
+     * 严格加密（全局配置落盘用，加密不可用抛错拒绝明文）；项目级配置
+     * 随仓库走保持明文格式，由信任门控保护。
+     */
+    fun serialize(servers: List<McpServerConfig>, encryptSecrets: Boolean = false): String {
+        fun secret(value: String): String =
+            if (encryptSecrets) KeystoreCipher.encryptStringStrict(value) else value
         val serversObj = buildJsonObject {
             servers.forEach { server ->
                 putJsonObject(server.name) {
@@ -373,7 +410,7 @@ class McpConfigRepository @Inject constructor(
                         }
                         if (server.env.isNotEmpty()) {
                             putJsonObject("env") {
-                                server.env.forEach { (key, value) -> put(key, value) }
+                                server.env.forEach { (key, value) -> put(key, secret(value)) }
                             }
                         }
                     } else {
@@ -381,7 +418,7 @@ class McpConfigRepository @Inject constructor(
                         if (server.type == McpTransportType.SSE) put("type", "sse")
                         if (server.headers.isNotEmpty()) {
                             putJsonObject("headers") {
-                                server.headers.forEach { (key, value) -> put(key, value) }
+                                server.headers.forEach { (key, value) -> put(key, secret(value)) }
                             }
                         }
                         server.auth?.let { auth ->
@@ -406,7 +443,26 @@ class McpConfigRepository @Inject constructor(
         return PRETTY_JSON.encodeToString(JsonObject.serializer(), root)
     }
 
-    fun parse(raw: String): List<McpServerConfig> = McpConfigParser.parse(raw, TAG)
+    /**
+     * 解析配置。[decryptSecrets] 为 true 时解密 env/headers 的加密值
+     * （全局配置）；解密失败的值置空，不把密文当凭据发出去。
+     */
+    fun parse(raw: String, decryptSecrets: Boolean = false): List<McpServerConfig> {
+        val servers = McpConfigParser.parse(raw, TAG)
+        if (!decryptSecrets) return servers
+        fun plain(value: String): String =
+            if (KeystoreCipher.isEncryptedString(value)) {
+                runCatching { KeystoreCipher.decryptStringStrict(value) }.getOrDefault("")
+            } else {
+                value
+            }
+        return servers.map { server ->
+            server.copy(
+                env = server.env.mapValues { plain(it.value) },
+                headers = server.headers.mapValues { plain(it.value) }
+            )
+        }
+    }
 
     /** 合并全局与项目配置：全局按序在前，项目项覆盖同名，顺序 = 全局序 + 项目新增项。 */
     private fun merge(

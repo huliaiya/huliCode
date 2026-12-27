@@ -242,7 +242,10 @@ class AgentApprovalNotificationManager @Inject constructor(
                         }
                     }
                     ApprovalKind.PLAN -> {
-                        builder.addAction(0, context.getString(R.string.notification_approval_action_approve_plan), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.APPROVE.name, requestId, 13))
+                        // 强确认计划（全文超通知上限/恢复 AUTO）不挂批准按钮，防盲批。
+                        if (!item.requiresInAppConfirmation) {
+                            builder.addAction(0, context.getString(R.string.notification_approval_action_approve_plan), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.APPROVE.name, requestId, 13))
+                        }
                         builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.REFINE.name, requestId, 14))
                     }
                     ApprovalKind.QUESTION -> {

@@ -72,6 +72,7 @@ internal suspend fun BackupManagerImpl.exportToOutput(
     onProgress: (Int) -> Unit = {}
 ) {
     withContext(Dispatchers.IO) {
+        cleanupStaleBackupTemps()
         onProgress(0)
         val pw = password?.takeIf { it.isNotEmpty() }
         if (pw == null && options.includeSecrets) {
@@ -96,7 +97,7 @@ internal suspend fun BackupManagerImpl.exportToOutput(
         val sections = pluginArchive.prepareExport(pluginIds)
         try {
             if (pw == null) {
-                writeTarGz(output, options, sections, onProgress)
+                writeTarGz(output, options, sections, onProgress, plaintextExport = true)
                 onProgress(100)
                 return@withContext
             }
@@ -139,8 +140,8 @@ internal suspend fun BackupManagerImpl.exportToOutput(
                 output.flush()
                 onProgress(100)
             } finally {
-                plainTemp.delete()
-                encryptedTemp.delete()
+                deleteTempSecurely(plainTemp)
+                deleteTempSecurely(encryptedTemp)
             }
         } finally {
             pluginArchive.cleanupExport(sections)
@@ -203,7 +204,8 @@ internal suspend fun BackupManagerImpl.writeTarGz(
     output: OutputStream,
     options: BackupOptions,
     pluginSections: List<PluginBackupArchiveService.Section>,
-    onProgress: (Int) -> Unit = {}
+    onProgress: (Int) -> Unit = {},
+    plaintextExport: Boolean = false
 ) {
     val stream = object : FilterOutputStream(output) {
         override fun write(bytes: ByteArray, offset: Int, length: Int) {
@@ -219,6 +221,13 @@ internal suspend fun BackupManagerImpl.writeTarGz(
             TarArchiveOutputStream(gz).use { tar ->
                 tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_GNU)
                 val metadata = buildMetadata(options)
+                // 明文导出前扫密钥：剥离逻辑之外的残留（如记忆/技能文件里
+                // 内嵌的令牌）一旦命中直接拒绝，要求设口令加密，不静默带出。
+                if (plaintextExport && BackupSecurity.plaintextSecretsPresent(metadata)) {
+                    throw IllegalArgumentException(
+                        context.getString(R.string.backup_plaintext_export_secrets)
+                    )
+                }
                 writeMetadataEntry(tar, metadata)
                 onProgress(5)
                 if (options.workspaceFiles) {
@@ -505,7 +514,7 @@ internal suspend fun BackupManagerImpl.collectAgentDefinitionFiles(
 internal suspend fun BackupManagerImpl.collectMemoryFiles(
     budget: ConfigCollectBudget = ConfigCollectBudget()
 ): List<com.hulicode.feature.backup.domain.NamedFileDto> {
-    val memoryRoot = File(containerInstaller.hulicodeDir, MEMORY_DIR)
+    val memoryRoot = com.hulicode.core.security.HostPrivateDir.migrateDir(containerInstaller.hulicodeDir, MEMORY_DIR)
     if (java.nio.file.Files.isSymbolicLink(memoryRoot.toPath()) ||
         !memoryRoot.isDirectory
     ) {

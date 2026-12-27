@@ -12,6 +12,7 @@ import com.hulicode.feature.agent.domain.preferences.AgentNotificationPreference
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalManager
+import com.hulicode.feature.agent.domain.tool.mode.requiresInAppConfirmation
 import com.hulicode.feature.agent.domain.tool.question.AskUserQuestionManager
 import com.hulicode.feature.agent.presentation.AgentUIState
 import com.hulicode.feature.agent.presentation.RunningToolOutput
@@ -156,7 +157,10 @@ class RunNotifier @Inject constructor(
                                     sid, ApprovalKind.PERMISSION, request.id,
                                     summary = redactApprovalText(request.summary),
                                     details = redactApprovalText(request.details),
-                                    requiresInAppConfirmation = request.requiresInAppConfirmation
+                                    // 通知详情上限 1200 字：超长会被截断，批准即盲批，须回 App。
+                                    requiresInAppConfirmation = request.requiresInAppConfirmation ||
+                                        request.details.length > 1200 ||
+                                        request.summary.length > 1200
                                 )
                             )
                         }
@@ -180,7 +184,13 @@ class RunNotifier @Inject constructor(
                             add(
                             ApprovalEntry(
                                 sid, ApprovalKind.PLAN, plan.id,
-                                summary = redactApprovalText(plan.reason)
+                                // 计划通知显示完整内容：摘要取首行，详情带全文；
+                                // 超长或批准后恢复 AUTO 时不挂批准按钮，须回 App。
+                                summary = redactApprovalText(
+                                    plan.reason.lineSequence().firstOrNull().orEmpty()
+                                ),
+                                details = redactApprovalText(plan.reason),
+                                requiresInAppConfirmation = plan.requiresInAppConfirmation()
                             )
                         )
                         }

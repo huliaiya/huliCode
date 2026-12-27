@@ -38,19 +38,25 @@ private const val TAG = "RetryPolicy"
 const val MAX_NETWORK_RETRIES = 6
 
 /**
- * 504 网关超时原样重发的上限：大上下文请求首字节前超时后，原样重发同一大包
- * 只会反复撞同一拥堵窗口（用户把重试次数设到 1000 时就是 1/1000 无限重发）。
- * 超过此数把错误抛给上层，由工作流裁剪工具输出/压缩上下文/降思考档后再发。
+ * 网关类错误（502/504）原样重发的上限：大上下文请求首字节前被网关掐断后，
+ * 原样重发同一大包只会反复撞同一拥堵窗口（用户把重试次数设到 1000 时就是
+ * 1/1000 无限重发）。超过此数把错误抛给上层，由工作流裁剪工具输出/
+ * 压缩上下文/降思考档后再发。
  */
 const val MAX_GATEWAY_TIMEOUT_RETRIES = 2
 
-/** 本次失败实际允许的重试上限：504 封顶，其余错误尊重用户配置。 */
-internal fun effectiveMaxRetries(error: Throwable, configuredMaxRetries: Int): Int =
-    if (isGatewayTimeoutError(error)) {
-        min(configuredMaxRetries, MAX_GATEWAY_TIMEOUT_RETRIES)
+// 用户配置的重试次数绝对上限：设置里填再大也封顶，防无限重发烧额度。
+const val MAX_CONFIGURED_NETWORK_RETRIES = 20
+
+// 本次失败实际允许的重试上限：网关类封顶 2 次，其余尊重用户配置但不超过绝对上限。
+internal fun effectiveMaxRetries(error: Throwable, configuredMaxRetries: Int): Int {
+    val configured = configuredMaxRetries.coerceIn(0, MAX_CONFIGURED_NETWORK_RETRIES)
+    return if (isGatewayTimeoutError(error)) {
+        min(configured, MAX_GATEWAY_TIMEOUT_RETRIES)
     } else {
-        configuredMaxRetries
+        configured
     }
+}
 
 /**
  * 网络重试的指数退避参数：首次重试等 [baseDelayMs]，之后每次翻倍，单次不超过 [maxDelayMs]。
@@ -478,7 +484,7 @@ enum class RetryErrorKind {
     SERVER_OVERLOADED,
     /** HTTP 5xx（除 503）等服务端错误。 */
     SERVER_ERROR,
-    /** HTTP 504 网关超时：上游模型服务未在网关时限内响应，常见于长上下文/高思考档。 */
+    // HTTP 502/504 网关错误：上游模型服务未在网关时限内响应，常见于长上下文/高思考档。
     GATEWAY_TIMEOUT,
     /** 连接/读取超时（含首字节 watchdog 触发的断流）。 */
     TIMEOUT,
@@ -511,7 +517,7 @@ fun Throwable.toRetryErrorInfo(): RetryErrorInfo = when {
         code() == 429 -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT, code())
         // 503 服务不可用 / 529 Anthropic overloaded
         code() == 503 || code() == 529 -> RetryErrorInfo(RetryErrorKind.SERVER_OVERLOADED, code())
-        code() == 504 || code() == 408 -> RetryErrorInfo(RetryErrorKind.GATEWAY_TIMEOUT, code())
+        code() == 504 || code() == 502 || code() == 408 -> RetryErrorInfo(RetryErrorKind.GATEWAY_TIMEOUT, code())
         code() >= 500 -> RetryErrorInfo(RetryErrorKind.SERVER_ERROR, code())
         isNonStandardHttpStatus(code()) -> RetryErrorInfo(RetryErrorKind.NETWORK, code())
         else -> RetryErrorInfo(RetryErrorKind.UNKNOWN, code())
@@ -542,7 +548,7 @@ private fun StreamApiException.streamRetryErrorInfo(): RetryErrorInfo {
         val kind = when {
             status == 429 -> RetryErrorKind.RATE_LIMIT
             status == 503 || status == 529 -> RetryErrorKind.SERVER_OVERLOADED
-            status == 504 || status == 408 -> RetryErrorKind.GATEWAY_TIMEOUT
+            status == 504 || status == 502 || status == 408 -> RetryErrorKind.GATEWAY_TIMEOUT
             status >= 500 -> RetryErrorKind.SERVER_ERROR
             else -> RetryErrorKind.UNKNOWN
         }
@@ -553,7 +559,7 @@ private fun StreamApiException.streamRetryErrorInfo(): RetryErrorInfo {
         "resource_exhausted", "insufficient_quota" -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT)
         "server_is_overloaded", "overloaded", "overloaded_error",
         "unavailable" -> RetryErrorInfo(RetryErrorKind.SERVER_OVERLOADED)
-        "deadline_exceeded" -> RetryErrorInfo(RetryErrorKind.GATEWAY_TIMEOUT)
+        "deadline_exceeded", "bad_gateway" -> RetryErrorInfo(RetryErrorKind.GATEWAY_TIMEOUT)
         "server_error", "internal_error", "api_error",
         "internal" -> RetryErrorInfo(RetryErrorKind.SERVER_ERROR)
         else -> RetryErrorInfo(RetryErrorKind.UNKNOWN)
@@ -612,12 +618,26 @@ fun extractRetryAfterMillis(t: Throwable): Long? {
     }.getOrNull()
 }
 
-/** 网关超时类失败：HTTP 504，或流内 `DEADLINE_EXCEEDED` / 数字码 `"504"`。 */
-internal fun isGatewayTimeoutError(error: Throwable): Boolean = when (error) {
-    is HttpException -> error.code() == 504
-    is StreamApiException ->
-        error.code.normalizedStreamCode() == "deadline_exceeded" || error.code.streamStatusCode() == 504
-    else -> false
+// 网关类失败：HTTP 502/504，或流内 DEADLINE_EXCEEDED / bad_gateway / 数字码
+// 502、504。502 与 504 同为上游网关掐断大请求，瘦身恢复同样适用；
+// 沿 cause 链查找，兼容上层包装过的异常。只认结构化错误码，不做消息子串匹配，
+// 避免正文里出现 504 数字就误判。
+internal fun isGatewayTimeoutError(error: Throwable): Boolean {
+    var current: Throwable? = error
+    var depth = 0
+    while (current != null && depth < MAX_CAUSE_DEPTH) {
+        val hit = when (current) {
+            is HttpException -> current.code() == 502 || current.code() == 504
+            is StreamApiException ->
+                current.code.normalizedStreamCode() in setOf("deadline_exceeded", "bad_gateway") ||
+                    current.code.streamStatusCode() in setOf(502, 504)
+            else -> false
+        }
+        if (hit) return true
+        current = current.cause
+        depth++
+    }
+    return false
 }
 
 /**
@@ -640,7 +660,7 @@ fun retryDelayMillis(
     val serverDelay = extractRetryAfterMillis(error)
         ?.takeIf { it > 0 }
         ?.let { min(it, max(MAX_RETRY_AFTER_MILLIS, backoff.maxDelayMs)) }
-    // 504 是上游网关超时：立即重发大概率再次撞上同一拥堵窗口，退避至少 5 秒起、逐次翻倍（上限 30 秒）。
+    // 502/504 是上游网关掐断：立即重发大概率再次撞上同一拥堵窗口，退避至少 5 秒起、逐次翻倍（上限 30 秒）。
     // 同时尊重 Retry-After：服务端要求等更久时以服务端为准，要求更短时也不早于 504 的退避下限。
     if (isGatewayTimeoutError(error)) {
         val cap = max(30_000L, backoff.maxDelayMs)

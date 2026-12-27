@@ -38,6 +38,8 @@ class GitHubApi @Inject constructor(
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .proxyAuthenticator(AppProxy.okHttpAuthenticator)
+            .addSensitiveRedirectProtection()
+            .followSslRedirects(false)
             .build()
     }
 

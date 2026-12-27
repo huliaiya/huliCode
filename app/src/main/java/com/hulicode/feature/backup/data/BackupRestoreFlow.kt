@@ -217,7 +217,7 @@ internal suspend fun BackupManagerImpl.captureRollbackSnapshot(journalDir: File)
         File(containerInstaller.hulicodeDir, AGENTS_DIR), File(journalDir, "config-agents")
     ),
     memoryFiles = captureConfigDir(
-        File(containerInstaller.hulicodeDir, MEMORY_DIR), File(journalDir, "config-memory")
+        com.hulicode.core.security.HostPrivateDir.migrateDir(containerInstaller.hulicodeDir, MEMORY_DIR), File(journalDir, "config-memory")
     ),
     gitCredentials = credentialRepository.getAll().first(),
     genericCredentials = genericCredentialRepository.getAll().first(),
@@ -389,7 +389,7 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
             File(containerInstaller.hulicodeDir, AGENTS_DIR), snapshot.agentFiles
         )
         sectionFailures += restoreConfigDir(
-            File(containerInstaller.hulicodeDir, MEMORY_DIR), snapshot.memoryFiles
+            com.hulicode.core.security.HostPrivateDir.migrateDir(containerInstaller.hulicodeDir, MEMORY_DIR), snapshot.memoryFiles
         )
         memoryRepository?.notifyExternalChange()
     }
@@ -738,7 +738,7 @@ internal suspend fun BackupManagerImpl.conflictingCategories(meta: BackupMetadat
     if (meta.modelParameters.isNotEmpty() && customModelMetadataStore.all().isNotEmpty()) conflicts += RestoreCategory.MODEL_PARAMETERS
     if (meta.mcpServers.isNotEmpty() && mcpConfigRepository.getGlobalServers().isNotEmpty()) conflicts += RestoreCategory.MCP_SERVERS
     if (meta.memoryFiles.isNotEmpty() &&
-        File(containerInstaller.hulicodeDir, MEMORY_DIR).listFiles()
+        com.hulicode.core.security.HostPrivateDir.migrateDir(containerInstaller.hulicodeDir, MEMORY_DIR).listFiles()
             ?.any { it.isFile && it.extension.equals("md", ignoreCase = true) } == true
     ) conflicts += RestoreCategory.MEMORY
     if (meta.plugins.isNotEmpty() && pluginManager.plugins.value.isNotEmpty()) conflicts += RestoreCategory.PLUGINS
@@ -1432,7 +1432,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     if (selected == null || RestoreCategory.MEMORY in selected) {
         // 只接受全局 `<名>.md` 与私有项目 `projects/<库>/<名>.md` 两种形态，
         // 其余路径一律拒绝落入记忆目录；合并策略下已有文件跳过不覆盖。
-        val memoryDir = File(containerInstaller.hulicodeDir, MEMORY_DIR)
+        val memoryDir = com.hulicode.core.security.HostPrivateDir.migrateDir(containerInstaller.hulicodeDir, MEMORY_DIR)
         meta.memoryFiles.forEach { dto ->
             val segments = dto.path.split('/')
             val shapeOk = when (segments.size) {

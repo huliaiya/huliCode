@@ -229,6 +229,39 @@ class BackupManagerImpl @Inject constructor(
 
     internal fun createTempFile(): File = File.createTempFile("backup", ".tmp", context.cacheDir)
 
+    /**
+     * 安全删除临时文件：明文/解密临时文件删除前先覆写一遍再删，
+     * 降低进程被杀/取证恢复残留内容的概率。目录递归同理（还原 journal）。
+     */
+    internal fun deleteTempSecurely(file: File) {
+        runCatching {
+            if (java.nio.file.Files.isSymbolicLink(file.toPath()) || !file.exists()) {
+                file.delete()
+                return@runCatching
+            }
+            if (file.isDirectory) {
+                file.listFiles()?.forEach { deleteTempSecurely(it) }
+                file.delete()
+                return@runCatching
+            }
+            val length = file.length()
+            if (length in 1..MAX_SECURE_DELETE_BYTES) {
+                java.io.RandomAccessFile(file, "rw").use { raf ->
+                    val zeros = ByteArray(64 * 1024)
+                    var remaining = length
+                    raf.seek(0)
+                    while (remaining > 0) {
+                        val chunk = minOf(remaining, zeros.size.toLong()).toInt()
+                        raf.write(zeros, 0, chunk)
+                        remaining -= chunk
+                    }
+                    raf.fd.sync()
+                }
+            }
+            file.delete()
+        }
+    }
+
     internal companion object {
         const val TAG = "BackupManager"
         const val PAGE_SIZE = 500
@@ -262,5 +295,7 @@ class BackupManagerImpl @Inject constructor(
         const val PLUGIN_PREFIX = "plugins/"
         const val MAX_PLUGIN_FILE_BYTES = 8L * 1024 * 1024
         const val MAX_PLUGIN_TOTAL_BYTES = 64L * 1024 * 1024
+        /** 覆写删除的上限：超大临时文件只删不覆写，避免清理本身卡死。 */
+        const val MAX_SECURE_DELETE_BYTES = 512L * 1024 * 1024
     }
 }

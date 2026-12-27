@@ -153,7 +153,14 @@ fun AppNavigation(
     LaunchedEffect(pendingOpenSessionId) {
         val sid = pendingOpenSessionId ?: return@LaunchedEffect
         agentViewModel.selectSession(sid)
-        if (currentRoute != "chat") navController.navigate("chat") { launchSingleTop = true }
+        // launchSingleTop 只防栈顶重复：栈里已有 chat 时先退回它，避免堆叠多份 chat。
+        if (currentRoute != "chat" && !navController.popBackStack("chat", inclusive = false)) {
+            navController.navigate("chat") {
+                popUpTo("home") { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
         visibleSessionTracker.consumePendingOpen()
     }
     val settingsViewModel: SettingsViewModel = hiltViewModel()
@@ -528,12 +535,22 @@ fun AppNavigation(
     val agentStates by agentViewModel.agentStates.collectAsStateWithLifecycle()
     val navBarStyle by settingsViewModel.navBarStyle.collectAsStateWithLifecycle()
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    var homeReselectSignal by remember { mutableStateOf(0) }
+    var settingsReselectSignal by remember { mutableStateOf(0) }
     val selectTab: (MainTab) -> Unit = { tab ->
         if (tab != currentTab) {
             navController.navigate(tab.route) {
                 popUpTo("home") { saveState = true }
                 launchSingleTop = true
                 restoreState = true
+            }
+        } else {
+            // 重选当前 tab：对话开侧栏、文件刷新、首页滚顶、设置回菜单根。
+            when (tab) {
+                MainTab.CHAT -> openFileDrawer()
+                MainTab.FILES -> agentViewModel.refreshBrowse()
+                MainTab.HOME -> homeReselectSignal++
+                MainTab.SETTINGS -> settingsReselectSignal++
             }
         }
     }
@@ -560,6 +577,7 @@ fun AppNavigation(
                 HomeScreen(
                     settingsViewModel = settingsViewModel,
                     workspaceGroups = workspaceGroups,
+                    reselectSignal = homeReselectSignal,
                     onNewSession = {
                         agentViewModel.newSession()
                         selectTab(MainTab.CHAT)
@@ -628,7 +646,8 @@ fun AppNavigation(
                 expanded = expanded,
                 scope = scope,
                 drawerState = drawerState,
-                revealChatOnPhone = { editorSurface.revealChatOnPhone() }
+                revealChatOnPhone = { editorSurface.revealChatOnPhone() },
+                reselectSignal = settingsReselectSignal
             )
             toolsNavGraph(
                 navController = navController,
@@ -644,7 +663,8 @@ fun AppNavigation(
         }
         }
         // 底部栏只在四栏主页面显示，键盘弹起时收起不挤输入框。
-        if (currentTab != null && !imeVisible) {
+        // 引导期间隐藏底栏：首页/文件在引导期不可达，避免跳出引导流程。
+        if (currentTab != null && !imeVisible && !onboardingUiState.active) {
             MainBottomBar(
                 current = currentTab,
                 chatRunning = isChatRunning(agentStates),

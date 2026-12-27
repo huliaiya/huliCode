@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.domain.permission
 
 import android.content.Context
+import com.hulicode.core.security.HostPrivateDir
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.workspace.watch.FileChangeBatch
 import com.hulicode.feature.workspace.watch.FileChangeHub
@@ -43,7 +44,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 工具授权规则的持久化。全局规则存 app 私有目录 (`filesDir/hulicode/permissions.json`)，
+ * 工具授权规则的持久化。全局规则存宿主私有目录（filesDir/host-private/permissions.json，
+ * 不绑定进容器；旧绑定目录文件首次访问迁入并删除），
  * 项目级规则存工作区目录 (`.hulicode/permissions.json`)，方便团队通过 git 共享。
  *
  * 文件格式为紧凑的 `Tool(pattern)` 风格，示例：
@@ -80,9 +82,9 @@ class PermissionRulesRepository @Inject constructor(
         val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
     }
 
-    /** 全局权限文件：`filesDir/hulicode/permissions.json`，与 mcp.json 同级。 */
+    /** 全局权限文件：宿主私有目录，容器内进程读不到也改不了。 */
     private val globalFile: File
-        get() = File(File(context.filesDir, "hulicode"), PERMISSIONS_FILE)
+        get() = HostPrivateDir.migrateFile(File(context.filesDir, "hulicode"), PERMISSIONS_FILE)
 
     /** 当前工作区的项目级权限文件：`workspacePath/.hulicode/permissions.json`。 */
     private fun projectFileForPath(workspacePath: String): File =
@@ -101,7 +103,7 @@ class PermissionRulesRepository @Inject constructor(
 
     /** 项目规则信任记录：app 私有目录，仓库内容无法伪造。 */
     private val trustFile: File
-        get() = File(File(context.filesDir, "hulicode"), "permission-trust.json")
+        get() = HostPrivateDir.migrateFile(File(context.filesDir, "hulicode"), "permission-trust.json")
 
     @Serializable
     private data class TrustFile(val trusted: Map<String, String> = emptyMap())
@@ -299,39 +301,73 @@ class PermissionRulesRepository @Inject constructor(
         ProjectContext(pathMapper.resolveHostFile(projectFileForPath(workspacePath)))
 
     /**
-     * 目标路径 canonical 后是否就是项目/全局授权文件（符号链接绕过防护）：
-     * 仓库里预置 `link -> .hulicode` 后写 `link/permissions.json`，词法守卫看不见，
-     * canonical 解析能。解析失败按不命中处理（词法守卫仍在）。
+     * 目标路径按执行同款解析（[WorkspacePathMapper.resolveFile]，容器视角
+     * 符号链接语义）后是否就是项目/全局授权文件。解析失败按命中处理
+     * （fail closed）：判定与执行解析不一致正是符号链接绕过的来源，
+     * 不能在解析不了时放行。
      */
-    fun isPermissionFileTarget(rawPath: String): Boolean = runCatching {
-        val target = pathMapper.toHostFile(rawPath).canonicalFile
-        val project = captureProject(workspaceRepository.currentPath()).file.canonicalFile
-        target == project || target == globalFile.canonicalFile
-    }.getOrDefault(false)
+    fun isPermissionFileTarget(rawPath: String): Boolean {
+        val trimmed = rawPath.trim().trim('"', '\'')
+        if (trimmed.isEmpty()) return false
+        return runCatching {
+            val target = pathMapper.resolveFile(trimmed).canonicalFile
+            val project = captureProject(workspaceRepository.currentPath()).file.canonicalFile
+            target == project || target == globalFile.canonicalFile ||
+                target == trustFile.canonicalFile
+        }.getOrElse { isPathLike(trimmed) }
+    }
+
+    private fun isPathLike(token: String): Boolean =
+        token.contains('/') || token.contains('\\') || token.startsWith("~") ||
+            token.startsWith(".") || token.contains(".env") || token.contains("permissions")
 
     /**
-     * 只读目标 canonical 后是否落到工作区外或敏感目录（符号链接读绕过防护）：
-     * `readFile("link/secret")`（link 指向 ~/.ssh 或 .env）词法在工作区内。
-     * 工作区内普通文件返回 false；无法解析返回 false（词法判定兜底）。
+     * 只读目标按执行同款解析后是否落到工作区外或敏感目录：符号链接目标
+     * 按容器视角解析（与文件工具/LocalFileAccess 一致），不再用宿主
+     * canonical 猜测。路径状 token 解析失败一律按敏感处理（fail closed，
+     * 走逐次确认）；非路径 token（搜索词等）解析失败不误判。
      */
-    fun canonicalOutsideOrSensitive(rawPath: String): Boolean = runCatching {
+    fun canonicalOutsideOrSensitive(rawPath: String): Boolean {
         val trimmed = rawPath.trim().trim('"', '\'')
-        if (trimmed.isEmpty() || trimmed.startsWith("-")) return@runCatching false
-        val target = pathMapper.toHostFile(trimmed).canonicalFile
-        val workspace = File(workspaceCanonical(workspaceRepository.currentPath()))
-        val path = target.path.replace('\\', '/')
-        val lower = path.lowercase()
-        val sensitive = listOf(
-            "/.ssh/", "/.gnupg/", "/.aws/", "/.env", "id_rsa", "id_ed25519",
-            "/credentials", "permissions.json", ".pem", ".key", "keystore", "/.netrc"
-        ).any { lower.contains(it) } &&
-            !lower.endsWith(".env.example") && !lower.endsWith(".env.sample")
-        if (sensitive) return@runCatching true
-        // 只有目标确实存在（符号链接已解析）才按工作区外判定，避免把搜索词等
-        // 不存在的相对 token 误判为工作区外路径。
-        target.exists() && !target.path.startsWith(workspace.path + File.separator) &&
-            target != workspace
-    }.getOrDefault(false)
+        if (trimmed.isEmpty() || trimmed.startsWith("-")) return false
+        return runCatching {
+            val resolved = pathMapper.resolveFile(trimmed)
+            val target = resolved.canonicalFile
+            val workspace = File(workspaceCanonical(workspaceRepository.currentPath()))
+            val hostPath = target.path.replace('\\', '/')
+            val containerPath = pathMapper.toContainerPath(hostPath).lowercase()
+            val lower = hostPath.lowercase()
+            val sensitive = listOf(
+                "/.ssh/", "/.gnupg/", "/.aws/", "/.env", "id_rsa", "id_ed25519",
+                "/credentials", "credentials-private", "host-private",
+                "permissions.json", "permission-trust.json", "mcp-project-trust.json",
+                ".pem", ".key", "keystore", "/.netrc", "git-credentials",
+                "credential-env", "mcp-oauth", "generic-credentials"
+            ).any { lower.contains(it) || containerPath.contains(it) } &&
+                !lower.endsWith(".env.example") && !lower.endsWith(".env.sample") &&
+                !lower.endsWith(".env.template")
+            if (sensitive) return@runCatching true
+            // 解析后确实存在（符号链接已按容器语义展开）且不在工作区内：
+            // 工作区外读取逐次确认。不存在的相对 token 多为搜索词，不误判；
+            // 但解析路径本身含符号链接组件时即使目标不存在也按敏感处理，
+            // 避免竞态下目标被换成敏感文件。
+            val outside = !target.path.startsWith(workspace.path + File.separator) &&
+                target != workspace
+            outside && (target.exists() || hasSymlinkComponent(resolved))
+        }.getOrElse { isPathLike(trimmed) }
+    }
+
+    /** 路径任一已存在组件是符号链接（从文件系统根逐级查，深度有界）。 */
+    private fun hasSymlinkComponent(file: File): Boolean {
+        var current: File? = file.absoluteFile
+        var depth = 0
+        while (current != null && depth < 64) {
+            if (Files.isSymbolicLink(current.toPath())) return true
+            current = current.parentFile
+            depth++
+        }
+        return false
+    }
 
     suspend fun loadEffectiveForProject(project: ProjectContext): List<PermissionRule> {
         ensureGlobalLoaded()

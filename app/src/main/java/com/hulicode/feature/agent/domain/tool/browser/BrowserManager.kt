@@ -266,8 +266,10 @@ class BrowserManager @Inject constructor(
 
     suspend fun navigate(url: String, tabId: String? = null): String {
         val target = url.trim()
-        val resolved: String? = when {
-            target.startsWith("http://") || target.startsWith("https://") -> target
+        // resolved 为 (目标 URL, 本地根目录)：本地文件走虚拟 origin，根目录随标签页绑定，
+        // 拦截器只放行该目录内文件；远程目标根目录为 null。
+        val resolved: Pair<String, File?>? = when {
+            target.startsWith("http://") || target.startsWith("https://") -> target to null
             // 本地文件：file:// 或裸容器路径，映射为宿主真实文件后再交给 WebView
             isLocalPathInput(target) -> {
                 val token = currentWorkspaceToken()
@@ -276,12 +278,12 @@ class BrowserManager @Inject constructor(
             // 无协议头的裸域名：先试 https，SSL/连接失败再回退 http
             looksLikeHost(target) -> null
             // 其余视为搜索关键词，交给内置搜索引擎
-            else -> SEARCH_ENGINE_URL + Uri.encode(target)
+            else -> (SEARCH_ENGINE_URL + Uri.encode(target)) to null
         }
         return withContext(Dispatchers.Main) {
             val tab = resolveTab(tabId)
             if (resolved != null) {
-                loadInto(tab, resolved)
+                loadInto(tab, resolved.first, resolved.second)
             } else {
                 // 无协议头：优先 https，SSL/连接失败再回退 http（部分站点未配置 SSL）
                 try {
@@ -318,17 +320,17 @@ class BrowserManager @Inject constructor(
             input.startsWith("../")
 
     /**
-     * 把本地文件输入解析为 WebView 可加载的 `file://` URL。
+     * 把本地文件输入解析为 WebView 可加载的虚拟 origin URL 与其根目录。
      *
      * WebView 跑在 App 宿主进程，只能读设备真实文件系统，看不到容器的 PRoot 视图。因此统一经 [FileAccessProvider]
      * 把容器路径（`~/workspace/...`、`/etc/...`）或已注册的本机文件夹映射为宿主真实文件——本地模式直接落到真实文件
-     * （相对子资源可正常加载），远程模式下载到临时文件（仅页面本身可加载，相对子资源会失效）。
+     * （目录内相对子资源可正常加载），远程模式下载到临时文件（仅页面本身可加载，相对子资源会失效）。
      * 不再直接接受宿主绝对路径，避免 `navigate("/data/data/...")` 绕开文件访问映射读取 App 私有数据。
      */
-    private fun resolveLocalFileUrl(input: String, token: BrowserWorkspaceToken): String {
+    private fun resolveLocalFileUrl(input: String, token: BrowserWorkspaceToken): Pair<String, File?> {
         requireWorkspace(token)
         val rawPath = if (input.startsWith("file://")) Uri.decode(input.removePrefix("file://")) else input
-        if (rawPath.isBlank()) return input
+        if (rawPath.isBlank()) return "about:blank" to null
         val host = try {
             val source = fileAccess.backendFor(rawPath)
             requireWorkspace(token)
@@ -337,14 +339,23 @@ class BrowserManager @Inject constructor(
             throw e
         } catch (e: Exception) {
             FileLogger.w(TAG, "本地文件路径解析失败，拒绝加载: $rawPath", e)
-            return "about:blank"
+            return "about:blank" to null
         }
-        return Uri.fromFile(host).toString()
+        // 不再把 file:// 交给 WebView（allowFileAccess 已关）：改走虚拟 origin，
+        // 根目录取文件所在目录，相对子资源在目录内可加载，目录外一律被拦截器拒绝。
+        val canonical = runCatching { host.canonicalFile }.getOrNull() ?: return "about:blank" to null
+        val root = if (canonical.isDirectory) canonical else canonical.parentFile
+            ?: return "about:blank" to null
+        val relative = if (canonical.isDirectory) "" else canonical.name
+        val encoded = relative.split('/').joinToString("/") { Uri.encode(it) }
+        return "https://$LOCAL_BROWSER_HOST/$encoded" to root
     }
 
-    private suspend fun loadInto(tab: TabHolder, finalUrl: String): String {
+    private suspend fun loadInto(tab: TabHolder, finalUrl: String, localRoot: File? = null): String {
         val deferred = CompletableDeferred<Result<String>>()
         tab.loadDeferred = deferred
+        // 先绑定/收回本地根目录再加载：远程目标 localRoot 为 null，旧本地放行随即失效。
+        tab.localRoot = localRoot
         tab.webView.loadUrl(finalUrl)
         return withTimeout(NAVIGATE_TIMEOUT_MS) { deferred.await() }.getOrThrow()
     }

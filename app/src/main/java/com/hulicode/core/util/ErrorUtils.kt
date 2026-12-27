@@ -37,8 +37,10 @@ private fun MutableList<String>.addIfAbsent(value: String) {
 
 /** 针对常见网络异常给出中文归类；非网络类异常返回 null，由原始 message 兜底。 */
 private fun Throwable.networkLabel(context: Context): String? = when {
-    // 504 多为上游网关超时（测试的极短请求能过、真实长上下文调用超时），给出可操作说明。
-    message?.contains("504") == true -> context.getString(R.string.retry_error_gateway_timeout)
+    // 502/504 多为上游网关掐断（测试的极短请求能过、真实长上下文调用超时），给出可操作说明。
+    // 只认带 HTTP 语境的错误码，不做裸子串匹配，免得正文数字（如 token 数 1504）误判。
+    message?.let { GATEWAY_CODE_REGEX.containsMatchIn(it) } == true ->
+        context.getString(R.string.retry_error_gateway_timeout)
     this is java.net.UnknownHostException -> context.getString(R.string.network_error_dns)
     this is java.net.SocketTimeoutException -> context.getString(R.string.network_error_timeout)
     this is java.net.ConnectException -> context.getString(R.string.network_error_connect)
@@ -47,3 +49,8 @@ private fun Throwable.networkLabel(context: Context): String? = when {
     this is IOException -> null
     else -> null
 }
+
+// 带 HTTP 语境的网关错误码：HTTP 504 / status 502 / code: 504 / (504) 等。
+private val GATEWAY_CODE_REGEX = Regex(
+    """(?i)(?:http|status|code|error)[^0-9]{0,12}(?:502|504)\b|\((?:502|504)\)"""
+)

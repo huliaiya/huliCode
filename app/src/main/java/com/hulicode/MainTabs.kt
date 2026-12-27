@@ -33,6 +33,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -249,10 +251,20 @@ internal fun HomeScreen(
     settingsViewModel: SettingsViewModel,
     workspaceGroups: List<WorkspaceSessionGroup>,
     onNewSession: () -> Unit,
-    onOpenSession: (RecentSession) -> Unit
+    onOpenSession: (RecentSession) -> Unit,
+    reselectSignal: Int = 0
 ) {
     val providers by settingsViewModel.providers.collectAsStateWithLifecycle()
     val recent = remember(workspaceGroups) { selectRecentSessions(workspaceGroups) }
+    val listState = rememberLazyListState()
+    // 底部栏重选「首页」滚回顶部；记住初值避免恢复状态时误滚。
+    var lastReselectSignal by remember { mutableStateOf(reselectSignal) }
+    LaunchedEffect(reselectSignal) {
+        if (reselectSignal != lastReselectSignal) {
+            lastReselectSignal = reselectSignal
+            listState.animateScrollToItem(0)
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -260,6 +272,7 @@ internal fun HomeScreen(
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .widthIn(max = ContentWidth.readable)
                 .fillMaxSize(),

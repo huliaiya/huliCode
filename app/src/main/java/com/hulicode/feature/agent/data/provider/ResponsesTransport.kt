@@ -12,6 +12,7 @@ import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
 import com.hulicode.feature.agent.domain.provider.ReasoningLearning
 import com.hulicode.feature.agent.domain.provider.StreamApiException
 import com.hulicode.feature.agent.domain.provider.currentKeyId
+import com.hulicode.feature.agent.domain.provider.effectiveMaxRetries
 import com.hulicode.feature.agent.domain.provider.enrichWithHttpErrorBody
 import com.hulicode.feature.agent.domain.provider.errorCodeText
 import com.hulicode.feature.agent.domain.provider.errorMessageText
@@ -395,8 +396,9 @@ private suspend fun ProducerScope<AIStreamChunk>.openResponsesSocket(
                     continue
                 }
             }
-            if (attempt >= adapter.maxNetworkRetries) throw e
-            send(AIStreamChunk.Retrying(attempt + 1, adapter.maxNetworkRetries, e.toRetryErrorInfo()))
+            val effectiveMax = effectiveMaxRetries(e, adapter.maxNetworkRetries)
+            if (attempt >= effectiveMax) throw e
+            send(AIStreamChunk.Retrying(attempt + 1, effectiveMax, e.toRetryErrorInfo()))
             delay(retryDelayMillis(attempt, e, adapter.retryBackoff))
             attempt++
         }

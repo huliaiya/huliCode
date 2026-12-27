@@ -49,7 +49,7 @@ internal suspend fun BackupManagerImpl.prepareImportFile(
         onProgress(100)
         temp
     } catch (e: Throwable) {
-        temp.delete()
+        deleteTempSecurely(temp)
         throw e
     }
 }
@@ -69,17 +69,24 @@ internal fun copyCapped(input: InputStream, output: OutputStream, maxBytes: Long
 }
 
 /**
- * 清理缓存里残留的备份临时文件（解密后的明文 tar 等）：
- * 进程被杀时临时文件来不及删，超过 1 小时的 backup*.tmp 在下次导入前清掉。
+ * 清理缓存里残留的备份临时文件（解密后的明文 tar、网络备份/还原临时包、
+ * 还原 journal 目录、分享日志副本）：进程被杀时来不及删，超过 1 小时
+ * 的残留 在下次导入/导出前安全删除（覆写后删）。
  */
 internal fun BackupManagerImpl.cleanupStaleBackupTemps() {
     runCatching {
         val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
         context.cacheDir.listFiles { f ->
-            (f.isFile || java.nio.file.Files.isSymbolicLink(f.toPath())) &&
-                f.name.startsWith("backup") && f.name.endsWith(".tmp") &&
-                f.lastModified() < cutoff
-        }?.forEach { it.delete() }
+            f.lastModified() < cutoff && (
+                (f.name.startsWith("backup") && f.name.endsWith(".tmp")) ||
+                    (f.name.startsWith("netbackup") && f.name.endsWith(".tar.gz")) ||
+                    (f.name.startsWith("netrestore") && f.name.endsWith(".tar.gz")) ||
+                    f.name.startsWith("restore-journal-")
+                )
+        }?.forEach { deleteTempSecurely(it) }
+        val sharedLogs = File(context.cacheDir, "shared-logs")
+        sharedLogs.listFiles { f -> f.isFile && f.lastModified() < cutoff }
+            ?.forEach { deleteTempSecurely(it) }
     }
 }
 
@@ -104,7 +111,7 @@ internal fun BackupManagerImpl.openTar(input: InputStream, pw: CharArray?): TarS
         val gz = GzipCompressorInputStream(p)
         return TarSource(TarArchiveInputStream(gz), temp)
     } catch (e: Throwable) {
-        temp.delete()
+        deleteTempSecurely(temp)
         throw e
     }
 }
@@ -123,7 +130,7 @@ internal class TarSource(
 ) : AutoCloseable {
     override fun close() {
         runCatching { tar.close() }
-        temp?.delete()
+        temp?.let { secureDeleteTemp(it) }
     }
 }
 
@@ -267,4 +274,29 @@ internal fun readEntryCapped(tar: TarArchiveInputStream, maxBytes: Long): ByteAr
         out.write(buffer, 0, n)
     }
     return out.toByteArray()
+}
+
+/** 覆写后删除临时文件（TarSource 关闭解密临时文件用）。 */
+internal fun secureDeleteTemp(file: File) {
+    runCatching {
+        if (java.nio.file.Files.isSymbolicLink(file.toPath()) || !file.isFile) {
+            file.delete()
+            return@runCatching
+        }
+        val length = file.length()
+        if (length in 1..512L * 1024 * 1024) {
+            java.io.RandomAccessFile(file, "rw").use { raf ->
+                val zeros = ByteArray(64 * 1024)
+                var remaining = length
+                raf.seek(0)
+                while (remaining > 0) {
+                    val chunk = minOf(remaining, zeros.size.toLong()).toInt()
+                    raf.write(zeros, 0, chunk)
+                    remaining -= chunk
+                }
+                raf.fd.sync()
+            }
+        }
+        file.delete()
+    }
 }

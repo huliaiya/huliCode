@@ -117,6 +117,15 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
     keyFailoverThreshold = keyFailoverThreshold,
     keyCooldownMinutes = keyCooldownMinutes,
     scriptParams = if (withSecrets) KeystoreCipher.decryptStringStrict(scriptParams) else null,
+    // 自定义头与代理密码同属密钥：未含密钥时剥离为 null，还原侧保留本地值不清掉；
+    // 代理的非密字段（开关/类型/主机/端口/用户名）始终带走，还原不丢代理配置。
+    customHeaders = if (withSecrets) KeystoreCipher.decryptStringStrict(customHeaders) else null,
+    proxyEnabled = proxyEnabled,
+    proxyType = proxyType,
+    proxyHost = proxyHost,
+    proxyPort = proxyPort,
+    proxyUsername = proxyUsername,
+    proxyPassword = if (withSecrets) KeystoreCipher.decryptStringStrict(proxyPassword) else null,
     keySwitchStatusCodes = keySwitchStatusCodes,
     maxConcurrentRequests = maxConcurrentRequests,
     vendorProfileId = vendorProfileId,
@@ -136,6 +145,18 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
     val keepExistingKeys = secretsStripped && apiKeys.isNullOrBlank() && sameEndpoint
     val keepExistingScriptParams = secretsStripped && scriptParams == null && sameEndpoint &&
         (existing?.dashboardScriptPath.orEmpty() == dashboardScriptPath.orEmpty())
+    // 自定义头/代理密码被剥离（null）时保留本地已有值，不因还原被清掉；
+    // 前提仍是端点同源，改 baseUrl 的备份不得带走本地头/密码外发。
+    // 代理非密字段为 null（旧备份无此字段）时整组保留本地代理配置。
+    val keepExistingHeaders = customHeaders == null && sameEndpoint
+    val hasProxyFields = proxyEnabled != null || proxyHost != null || proxyPort != null
+    val sameProxyIdentity = existing != null && hasProxyFields &&
+        existing.proxyType == (proxyType ?: existing.proxyType) &&
+        existing.proxyHost.equals(proxyHost.orEmpty(), ignoreCase = true) &&
+        existing.proxyPort == (proxyPort ?: 0) &&
+        existing.proxyUsername == proxyUsername.orEmpty()
+    val keepExistingProxyPassword = proxyPassword == null && sameEndpoint &&
+        (!hasProxyFields || sameProxyIdentity)
     return AIProviderEntity(
         id = id,
         name = name,
@@ -163,7 +184,22 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         keySwitchStatusCodes = keySwitchStatusCodes ?: "",
         maxConcurrentRequests = (maxConcurrentRequests ?: DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS)
             .coerceAtLeast(0),
-        vendorProfileId = vendorProfileId
+        vendorProfileId = vendorProfileId,
+        customHeaders = when {
+            gatewayAccount -> KeystoreCipher.encryptStringStrict("")
+            keepExistingHeaders -> existing!!.customHeaders
+            else -> KeystoreCipher.encryptStringStrict(customHeaders ?: "")
+        },
+        proxyEnabled = if (hasProxyFields) proxyEnabled ?: false else existing?.proxyEnabled ?: false,
+        proxyType = if (hasProxyFields) proxyType ?: "HTTP" else existing?.proxyType ?: "HTTP",
+        proxyHost = if (hasProxyFields) proxyHost.orEmpty() else existing?.proxyHost.orEmpty(),
+        proxyPort = if (hasProxyFields) proxyPort ?: 0 else existing?.proxyPort ?: 0,
+        proxyUsername = if (hasProxyFields) proxyUsername.orEmpty() else existing?.proxyUsername.orEmpty(),
+        proxyPassword = when {
+            gatewayAccount -> KeystoreCipher.encryptStringStrict("")
+            keepExistingProxyPassword -> existing?.proxyPassword.orEmpty()
+            else -> KeystoreCipher.encryptStringStrict(proxyPassword ?: "")
+        }
     )
 }
 
@@ -221,8 +257,15 @@ internal fun ModelParameterDto.toModelMetadata(): ModelMetadata = ModelMetadata(
 )
 
 internal fun RemoteConnectionEntity.toDto(includeSecrets: Boolean = false) = RemoteConnectionDto(
-    id, name, protocol.name, host, port, username, authType,
-    if (includeSecrets) KeystoreCipher.decryptStringStrict(authData) else "",
+    id, name, protocol.name, host, port,
+    // 旧数据 username 可能是 ibssh_ token 本身：未含密钥时不带走，
+    // 含密钥时归位到 authData，username 只留占位名。
+    if (username.startsWith("ibssh_")) "instabox" else username,
+    if (username.startsWith("ibssh_")) "NONE" else authType,
+    if (includeSecrets) {
+        if (username.startsWith("ibssh_") && authData.isBlank()) username
+        else KeystoreCipher.decryptStringStrict(authData)
+    } else "",
     if (includeSecrets) passphrase?.let { KeystoreCipher.decryptStringStrict(it) } else null,
     secretsStripped = !includeSecrets,
     sortOrder
@@ -237,9 +280,19 @@ internal fun RemoteConnectionDto.toEntity(existing: RemoteConnectionEntity? = nu
         existing.username == username
     val keepAuth = secretsStripped && authData.isBlank() && sameTarget
     val keepPass = secretsStripped && passphrase.isNullOrBlank() && sameTarget
+    // InstaBox token：旧备份可能把 ibssh_ token 放在 username 明文里，
+    // 还原时归位到加密 authData，username 只留占位名；NONE 与 PASSWORD
+    // 同样加密落盘（此前 NONE 还原后明文驻留 Room）。
+    val usernameIsToken = username.startsWith("ibssh_")
+    val effectiveAuthType = if (usernameIsToken) "NONE" else authType
+    val effectiveAuthData = if (usernameIsToken && authData.isBlank()) username else authData
     return RemoteConnectionEntity(
-        id, name, parsed, host, port, username, authType,
-        if (keepAuth) existing!!.authData else if (authType.equals("PASSWORD", ignoreCase = true)) KeystoreCipher.encryptStringStrict(authData) else authData,
+        id, name, parsed, host, port,
+        if (usernameIsToken) "instabox" else username, effectiveAuthType,
+        if (keepAuth && !usernameIsToken) existing!!.authData else if (
+            effectiveAuthType.equals("PASSWORD", ignoreCase = true) ||
+            effectiveAuthType.equals("NONE", ignoreCase = true)
+        ) KeystoreCipher.encryptStringStrict(effectiveAuthData) else effectiveAuthData,
         if (keepPass) existing!!.passphrase else passphrase?.let { KeystoreCipher.encryptStringStrict(it) },
         sortOrder = sortOrder ?: 0
     )

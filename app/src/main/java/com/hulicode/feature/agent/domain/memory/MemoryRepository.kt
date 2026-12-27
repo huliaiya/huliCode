@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.domain.memory
 
+import com.hulicode.core.security.HostPrivateDir
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ContainerInstaller
 import com.hulicode.feature.execution.domain.ExecutionBackend
@@ -213,7 +214,8 @@ class MemoryRepository @Inject constructor(
     fun privateDirNames(projectRoot: String, backend: ExecutionBackend): Set<String> =
         projectSource(projectRoot, backend).privateDirNames()
 
-    private fun projectsDir(): File = File(containerInstaller.hulicodeDir, "memory/projects")
+    private fun projectsDir(): File =
+        File(HostPrivateDir.migrateDir(containerInstaller.hulicodeDir, "memory"), "projects")
 
     /**
      * 列出孤儿私有记忆库：memory/projects 下不属于任何已知会话库的目录。

@@ -47,12 +47,16 @@ class PlanApprovalManager @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** 挂起等待用户在计划审查面板中的决策。 */
-    suspend fun awaitApproval(reason: String, sessionId: String? = null): PlanApprovalChoice {
+    suspend fun awaitApproval(
+        reason: String,
+        sessionId: String? = null,
+        targetMode: AgentMode? = null
+    ): PlanApprovalChoice {
         val decision = CompletableDeferred<PlanApprovalChoice>()
         val key = UUID.randomUUID().toString()
         val workspaceRef = observationEvents.captureWorkspaceRef()
         synchronized(lock) {
-            pending[key] = Entry(reason, sessionId, decision, workspaceRef)
+            pending[key] = Entry(reason, sessionId, decision, workspaceRef, targetMode)
             publish()
             observationEvents.approvalChanged(sessionId, key, "plan", "pending", workspaceRef)
         }
@@ -99,14 +103,14 @@ class PlanApprovalManager @Inject constructor(
     /** 取某会话当前最早的待决计划审批；用于插件按会话展示，不影响原有全局最早请求。 */
     fun pendingForSession(sessionId: String): PlanApprovalRequest? = synchronized(lock) {
         pending.entries.firstOrNull { it.value.sessionId == sessionId }?.let { (id, entry) ->
-            PlanApprovalRequest(reason = entry.reason, sessionId = entry.sessionId, id = id)
+            PlanApprovalRequest(reason = entry.reason, sessionId = entry.sessionId, id = id, targetMode = entry.targetMode)
         }
     }
 
     /** 在持锁区内调用：把内部表投影到对外展示的单个请求（取最早进入的）。 */
     private fun publish() {
         val all = pending.entries.map { (id, entry) ->
-            PlanApprovalRequest(reason = entry.reason, sessionId = entry.sessionId, id = id)
+            PlanApprovalRequest(reason = entry.reason, sessionId = entry.sessionId, id = id, targetMode = entry.targetMode)
         }
         _pendingApprovals.value = all
         _pendingApproval.value = all.firstOrNull()
@@ -129,7 +133,8 @@ class PlanApprovalManager @Inject constructor(
         val reason: String,
         val sessionId: String?,
         val decision: CompletableDeferred<PlanApprovalChoice>,
-        val workspaceRef: WorkspaceRef?
+        val workspaceRef: WorkspaceRef?,
+        val targetMode: AgentMode? = null
     )
 
     private companion object {
@@ -137,7 +142,19 @@ class PlanApprovalManager @Inject constructor(
     }
 }
 
-data class PlanApprovalRequest(val reason: String, val sessionId: String? = null, val id: String = UUID.randomUUID().toString())
+data class PlanApprovalRequest(
+    val reason: String,
+    val sessionId: String? = null,
+    val id: String = UUID.randomUUID().toString(),
+    // 批准后恢复的目标模式：恢复 AUTO 属强确认，通知/桥接不得盲批。
+    val targetMode: AgentMode? = null
+)
+
+// 通知/桥接能完整展示的计划文本上限：超过则详情会被截断，只能回 App 看全文批准。
+const val PLAN_APPROVAL_EXTERNAL_FULL_TEXT_LIMIT = 1200
+
+fun PlanApprovalRequest.requiresInAppConfirmation(): Boolean =
+    targetMode == AgentMode.AUTO || reason.trim().length > PLAN_APPROVAL_EXTERNAL_FULL_TEXT_LIMIT
 
 enum class PlanApprovalChoice {
     /** 批准计划，切换到 BUILD 模式执行 */

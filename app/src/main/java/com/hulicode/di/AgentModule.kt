@@ -1,6 +1,7 @@
 package com.hulicode.di
 
 import android.content.Context
+import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.net.applyTcpKeepAlive
 import androidx.room.Room
 import androidx.room.migration.Migration
@@ -375,6 +376,7 @@ object AgentModule {
             }
             .addInterceptor { chain -> pluginHttpHookInterceptor.get().intercept(chain) }
             .proxyAuthenticator(com.hulicode.core.net.AppProxy.okHttpAuthenticator)
+            .addSensitiveRedirectProtection()
             .build()
     }
 

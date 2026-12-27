@@ -87,7 +87,9 @@ class RunCompactor @Inject constructor(
         predictedInput: Int,
         roomSessionId: String?,
         onEvent: suspend (AgentEvent) -> Unit,
-        contextLimitHint: Int? = null
+        contextLimitHint: Int? = null,
+        // true 时压缩结果只进内存、不落库（网关瘦身重试的临时恢复）。
+        transient: Boolean = false
     ): CompactionResult = contextCompactor.compactIfNeeded(
         messages,
         compactionProvider,
@@ -99,6 +101,7 @@ class RunCompactor @Inject constructor(
         currentInputTokens = predictedInput,
         onEvent = onEvent,
         persistence = context.turn?.persistence,
-        contextLimitHint = contextLimitHint
+        contextLimitHint = contextLimitHint,
+        commitToHistory = !transient
     )
 }

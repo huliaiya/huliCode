@@ -120,7 +120,7 @@ object AILogger {
             w.write("=".repeat(78))
             w.write("\n")
             w.write("${now()}  REQUEST #$n   [$provider / $model]\n")
-            w.write("$method $url\n")
+            w.write("$method ${LogRedactor.redact(url)}\n")
             w.write("--- request body ---\n")
             writeBody(w, body)
             w.write("\n")
@@ -149,7 +149,7 @@ object AILogger {
         if (!isLoggingEnabled() || seq <= 0) return
         appendToSession(sessionId) { w ->
             w.write("${now()}  ERROR #$seq   [$provider]\n")
-            w.write("${throwable.javaClass.name}: ${throwable.message ?: ""}\n")
+            w.write("${throwable.javaClass.name}: ${LogRedactor.redact(throwable.message ?: "")}\n")
             val rawBody = (throwable as? UpstreamErrorBodyCarrier)?.upstreamErrorBody
             if (!rawBody.isNullOrBlank()) {
                 w.write("--- error response body ---\n")
@@ -329,7 +329,11 @@ object AILogger {
      */
     private fun redactString(value: String, key: String?): String {
         if (value.isEmpty()) return value
-        var out = DATA_URL_REGEX.replace(value) { m -> "[base64 omitted: ${m.value.length} chars]" }
+        // 敏感字段名整值掩码 + 内嵌密钥统一脱敏，再做媒体 base64 处理：
+        // 请求体里工具参数/配置原文可能带令牌，不能只防 base64。
+        if (key != null && SENSITIVE_KEY_REGEX.containsMatchIn(key)) return LogRedactor.MASK
+        val secretRedacted = LogRedactor.redactInlineSecrets(value)
+        var out = DATA_URL_REGEX.replace(secretRedacted) { m -> "[base64 omitted: ${m.value.length} chars]" }
         if (key != null && key in BASE64_FIELD_NAMES && out.length >= BASE64_MIN_CHARS && out.all { it.isBase64Char() }) {
             return "[base64 omitted: ${out.length} chars]"
         }
@@ -383,4 +387,8 @@ object AILogger {
     private val DATA_URL_REGEX = Regex("data:[A-Za-z0-9.+/-]*;base64,[A-Za-z0-9+/=_-]{$BASE64_MIN_CHARS,}")
     /** 兜底：任意位置 ≥ [BASE64_RUN_CHARS] 的连续 base64 字符。 */
     private val LONG_BASE64_RUN_REGEX = Regex("[A-Za-z0-9+/=_-]{$BASE64_RUN_CHARS,}")
+    /** 敏感字段名：值整段掩码（与工具参数脱敏同口径）。 */
+    private val SENSITIVE_KEY_REGEX = Regex(
+        "(?i)(secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|webhook|access[_-]?key|client[_-]?secret)"
+    )
 }
