@@ -141,11 +141,24 @@ internal const val XIAOMI_FOCUS_PIC_KEY = "miui.focus.pic_super_island"
  * （思考/调用工具/写文件/MCP/压缩/等审批，带细节），sessionTitle 是会话名。
  * 更新时不自动展开（enableFloat=false），同一通知 id 反复 notify 即更新岛内容。
  */
-internal fun xiaomiFocusParam(status: String, sessionTitle: String, sequence: Long): String {
-    val s = jsonEscape(status.take(60))
-    val t = jsonEscape(sessionTitle.take(60))
-    return """{"param_v2":{"protocol":1,"business":"ai_agent","enableFloat":false,"islandFirstFloat":false,"updatable":true,"reopen":"reopen","timeout":$XIAOMI_FOCUS_TIMEOUT_MINUTES,"filterWhenNoPermission":false,"sequence":$sequence,"ticker":"$s","tickerPic":"$XIAOMI_FOCUS_PIC_KEY","aodTitle":"$s","aodPic":"$XIAOMI_FOCUS_PIC_KEY","param_island":{"islandProperty":1,"bigIslandArea":{"imageTextInfoLeft":{"type":1,"picInfo":{"type":1,"pic":"$XIAOMI_FOCUS_PIC_KEY"},"textInfo":{"title":"$s","content":"$t","useHighLight":false}},"picInfo":{"type":1,"pic":"$XIAOMI_FOCUS_PIC_KEY"}},"smallIslandArea":{"picInfo":{"type":1,"pic":"$XIAOMI_FOCUS_PIC_KEY"}}},"baseInfo":{"type":2,"title":"$s","content":"$t"}}}"""
+internal fun xiaomiFocusParam(
+    status: String,
+    sessionTitle: String,
+    sequence: Long,
+    highlight: Boolean = false,
+    colorHex: String = "#F97316"
+): String {
+    // param 上限 3072 字节且文案在 ticker/aod/大岛/baseInfo 重复出现，
+    // 按显示宽度截断（全角 2 单位）保证不超限被系统整包丢弃。
+    val s = jsonEscape(truncateIslandText(status, 40))
+    val t = jsonEscape(truncateIslandText(sessionTitle, 40))
+    val color = colorHex.takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#F97316"
+    return """{"param_v2":{"protocol":1,"business":"ai_agent","enableFloat":false,"islandFirstFloat":false,"updatable":true,"reopen":"reopen","timeout":$XIAOMI_FOCUS_TIMEOUT_MINUTES,"filterWhenNoPermission":false,"sequence":$sequence,"ticker":"$s","tickerPic":"$XIAOMI_FOCUS_PIC_KEY","aodTitle":"$s","aodPic":"$XIAOMI_FOCUS_PIC_KEY","param_island":{"islandProperty":1,"highlightColor":"$color","bigIslandArea":{"imageTextInfoLeft":{"type":1,"picInfo":{"type":1,"pic":"$XIAOMI_FOCUS_PIC_KEY"},"textInfo":{"title":"$s","content":"$t","showHighlightColor":$highlight}},"picInfo":{"type":1,"pic":"$XIAOMI_FOCUS_PIC_KEY"}},"smallIslandArea":{"picInfo":{"type":1,"pic":"$XIAOMI_FOCUS_PIC_KEY"}}},"baseInfo":{"type":2,"title":"$s","content":"$t","colorTitle":"$color"}}}"""
 }
+
+/** 小米结束岛参数：cancel=true 触发系统移除焦点通知/超级岛。 */
+internal fun xiaomiFocusCancelParam(sequence: Long): String =
+    """{"param_v2":{"protocol":1,"business":"ai_agent","updatable":true,"reopen":"reopen","cancel":true,"sequence":$sequence}}"""
 
 /** vivo 原子岛 extras 键（OriginOS `notification.superx.*` 本地通知扩展）。 */
 internal object VivoSuperxKeys {
@@ -172,6 +185,61 @@ internal fun superIslandOperation(isFirstShow: Boolean, isEnding: Boolean): Int 
     isEnding -> 2
     isFirstShow -> 0
     else -> 1
+}
+
+/**
+ * vivo 原子岛更新频率上限：同一活动最多每 10 秒更新一次，超限更新被系统
+ * 直接丢弃（阿里云 EMAS vivo 原子岛文档 Limitations）。上游状态每 500ms
+ * 采样一次，不节流的话绝大多数更新（含等待审批）会被丢且不再补发，
+ * 故 vivo 通道必须合并到 10 秒一发、 trailing 发送最新状态。
+ */
+internal const val VIVO_MIN_UPDATE_INTERVAL_MS = 10_000L
+
+/** vivo 单个活动最长显示 8 小时、2 小时无更新被系统清除；到期前重创建续命。 */
+internal const val VIVO_RECREATE_AFTER_MS = 7 * 60 * 60 * 1000L
+
+/** 距下一次可发送 vivo 更新还需等待的毫秒数；从未发送或已满间隔为 0。 */
+internal fun vivoUpdateDelayMs(lastSentAtMs: Long, nowMs: Long): Long =
+    if (lastSentAtMs <= 0L) 0L
+    else (VIVO_MIN_UPDATE_INTERVAL_MS - (nowMs - lastSentAtMs)).coerceAtLeast(0L)
+
+/** vivo 岛已显示够久需用创建操作（operation=0）重建，避免 8 小时上限被清除。 */
+internal fun vivoShouldRecreate(createdAtMs: Long, nowMs: Long): Boolean =
+    createdAtMs > 0L && nowMs - createdAtMs >= VIVO_RECREATE_AFTER_MS
+
+/**
+ * vivo `changeRecord` 是 int 型更新序号（系统丢弃序号更小的更新），
+ * 必须 putInt 写入：此前 putLong 类型不符，系统按类型取值会拿不到序号。
+ * 岛序号以秒级时间戳为底、Int 范围内单调，钳制防溢出回退。
+ */
+internal fun vivoChangeRecord(sequence: Long): Int =
+    sequence.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+
+/**
+ * 岛文案按显示宽度截断：全角字符按 2 单位计（与 vivo 标题 40 单位、
+ * 正文 100 单位的计数口径一致），避免胶囊/大卡超宽被系统整段丢弃。
+ */
+internal fun truncateIslandText(text: String, maxUnits: Int): String {
+    if (maxUnits <= 0) return ""
+    var units = 0
+    val out = StringBuilder()
+    for (c in text) {
+        val width = if (c.code > 0xFF) 2 else 1
+        if (units + width > maxUnits) break
+        units += width
+        out.append(c)
+    }
+    return out.toString().trimEnd()
+}
+
+/** 多会话上岛优先级：等待审批最先，其次异常/压缩/工具，思考最后。 */
+internal fun islandKindPriority(kind: FloatingStatusKind): Int = when (kind) {
+    FloatingStatusKind.APPROVAL -> 0
+    FloatingStatusKind.ERROR -> 1
+    FloatingStatusKind.COMPACTING -> 2
+    FloatingStatusKind.TOOL -> 3
+    FloatingStatusKind.THINKING -> 4
+    FloatingStatusKind.DONE -> 5
 }
 
 private fun jsonEscape(value: String): String = buildString(value.length + 8) {

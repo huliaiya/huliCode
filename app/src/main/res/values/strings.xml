@@ -178,6 +178,10 @@
     <string name="settings_live_update_permission">流体云/实时更新权限</string>
     <string name="settings_live_update_permission_desc">OPPO 流体云等系统岛需要允许本应用发送实时更新通知，点这里去系统设置开启；同时确认通知权限已开</string>
     <string name="settings_live_update_permission_granted">已允许实时更新通知；若流体云仍不显示，请确认通知权限已开并在系统流体云设置里允许本应用</string>
+    <string name="settings_vivo_atomic_island">vivo 原子岛</string>
+    <string name="settings_vivo_atomic_island_desc">vivo/iQOO 需在系统「设置 → 通知与状态栏 → 原子岛」开启显示原子通知，并允许本应用通知；原子岛场景受 vivo 白名单管控，未获批时只显示普通实时通知，可开小狐狸悬浮窗。点这里打开本应用通知设置</string>
+    <string name="settings_xiaomi_focus_notification">小米焦点通知</string>
+    <string name="settings_xiaomi_focus_notification_desc">小米/Redmi/POCO 需在系统设置里允许本应用的焦点通知/超级岛，并开启通知权限；未授权时只显示普通实时通知。点这里打开本应用通知设置</string>
     <string name="settings_floating_window">小狐狸悬浮窗</string>
     <string name="settings_floating_window_desc">老手机不支持超级岛时可用：对话运行中退到后台显示小狐狸悬浮窗，点击跳回会话，可拖动并记住位置</string>
     <string name="settings_floating_window_permission">悬浮窗权限</string>

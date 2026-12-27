@@ -146,6 +146,27 @@ internal fun SuperIslandSettingsSection(
                     }
                 )
             }
+            // vivo/iQOO 原子岛与小米焦点通知的系统侧开关引导（按品牌只显示对应行）。
+            val brandNames = listOfNotNull(Build.MANUFACTURER, Build.BRAND)
+                .joinToString(" ").lowercase()
+            if ("vivo" in brandNames || "iqoo" in brandNames) {
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_vivo_atomic_island),
+                    subtitle = stringResource(R.string.settings_vivo_atomic_island_desc),
+                    onClick = { openAppNotificationSettings(context) }
+                )
+            }
+            if ("xiaomi" in brandNames || "redmi" in brandNames || "poco" in brandNames) {
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_xiaomi_focus_notification),
+                    subtitle = stringResource(R.string.settings_xiaomi_focus_notification_desc),
+                    onClick = { openAppNotificationSettings(context) }
+                )
+            }
         }
 
         SettingsGroupHeader(text = stringResource(R.string.settings_floating_window))

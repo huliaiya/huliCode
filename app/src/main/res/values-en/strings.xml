@@ -178,6 +178,10 @@
     <string name="settings_live_update_permission">Fluid Cloud / Live Updates permission</string>
     <string name="settings_live_update_permission_desc">OPPO Fluid Cloud and other system islands need permission to post live update notifications; tap to open system settings, and make sure notifications are allowed</string>
     <string name="settings_live_update_permission_granted">Live update notifications are allowed; if Fluid Cloud still does not show, check notification permission and allow this app in system Fluid Cloud settings</string>
+    <string name="settings_vivo_atomic_island">vivo Atomic Island</string>
+    <string name="settings_vivo_atomic_island_desc">On vivo/iQOO, enable atomic notifications in system Settings, Notifications and status bar, Atomic Island, and allow notifications for this app; Atomic Island scenes are whitelist-controlled by vivo, so without approval only a plain live notification shows (the fox floating window can be enabled). Tap to open notification settings for this app</string>
+    <string name="settings_xiaomi_focus_notification">Xiaomi focus notifications</string>
+    <string name="settings_xiaomi_focus_notification_desc">On Xiaomi/Redmi/POCO, allow focus notifications / Super Island for this app in system settings and enable notifications; without permission only a plain live notification shows. Tap to open notification settings for this app</string>
     <string name="settings_floating_window">Fox floating window</string>
     <string name="settings_floating_window_desc">For phones without a system island: shows a fox floating window in the background while a chat runs; tap to jump back, drag to move (position is remembered)</string>
     <string name="settings_floating_window_permission">Floating window permission</string>

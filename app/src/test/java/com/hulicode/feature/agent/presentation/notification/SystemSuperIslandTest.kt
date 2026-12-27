@@ -158,4 +158,49 @@ class SystemSuperIslandTest {
         assertTrue(param.contains(XIAOMI_FOCUS_PIC_KEY))
         assertEquals("miui.focus.param", XIAOMI_FOCUS_PARAM_KEY)
     }
+
+    @Test
+    fun vivoUpdateThrottledToTenSeconds() {
+        // vivo 超限更新被系统丢弃：间隔内必须等待合并，满间隔立即发。
+        assertEquals(0L, vivoUpdateDelayMs(0L, 100_000L))
+        assertEquals(10_000L, vivoUpdateDelayMs(100_000L, 100_000L))
+        assertEquals(1L, vivoUpdateDelayMs(100_000L, 109_999L))
+        assertEquals(0L, vivoUpdateDelayMs(100_000L, 110_000L))
+        assertEquals(0L, vivoUpdateDelayMs(100_000L, 200_000L))
+    }
+
+    @Test
+    fun vivoChangeRecordIsIntAndRecreateBeforeEightHours() {
+        assertEquals(7, vivoChangeRecord(7L))
+        assertEquals(Int.MAX_VALUE, vivoChangeRecord(Long.MAX_VALUE))
+        assertEquals(1, vivoChangeRecord(0L))
+        assertFalse(vivoShouldRecreate(0L, Long.MAX_VALUE))
+        assertFalse(vivoShouldRecreate(1_000L, 1_000L + VIVO_RECREATE_AFTER_MS - 1))
+        assertTrue(vivoShouldRecreate(1_000L, 1_000L + VIVO_RECREATE_AFTER_MS))
+    }
+
+    @Test
+    fun islandTextTruncatesByDisplayWidth() {
+        assertEquals("写入文件", truncateIslandText("写入文件 · Main.kt", 8))
+        assertEquals("abc", truncateIslandText("abcdef", 3))
+        assertEquals("", truncateIslandText("abc", 0))
+        assertEquals("短", truncateIslandText("短", 40))
+    }
+
+    @Test
+    fun approvalSessionWinsIslandPriority() {
+        assertTrue(islandKindPriority(FloatingStatusKind.APPROVAL) < islandKindPriority(FloatingStatusKind.THINKING))
+        assertTrue(islandKindPriority(FloatingStatusKind.ERROR) < islandKindPriority(FloatingStatusKind.TOOL))
+    }
+
+    @Test
+    fun xiaomiCancelParamEndsIsland() {
+        val param = xiaomiFocusCancelParam(9)
+        assertTrue(param.contains("\"cancel\":true"))
+        assertTrue(param.contains("\"sequence\":9"))
+        val highlighted = xiaomiFocusParam("等待审批", "会话", 3, highlight = true, colorHex = "#FACC15")
+        assertTrue(highlighted.contains("\"showHighlightColor\":true"))
+        assertTrue(highlighted.contains("\"colorTitle\":\"#FACC15\""))
+        assertTrue(highlighted.toByteArray(Charsets.UTF_8).size <= 3072)
+    }
 }
