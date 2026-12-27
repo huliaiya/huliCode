@@ -344,7 +344,7 @@ jobs:
           echo "本地 APK digest：$LOCAL_DIGEST"
           # 按 tag 取 Release JSON（列表接口含 draft，tags 接口取不到 draft）。
           fetch_release() { local attempts="${1:-1}" attempt result; for ((attempt = 1; attempt <= attempts; attempt++)); do
-            result="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s -c --arg tag "$TAG" '(add // []) | map(select(.tag_name == $tag)) | first // empty' || true)"; if [ -n "$result" ]; then printf '%s' "$result"; return 0; fi; if [ "$attempt" -lt "$attempts" ]; then echo "Release $TAG 在 releases 列表中尚不可见，5 秒后重试（$attempt/$attempts）..." >&2; sleep 5; fi; done; return 0 || true)"; if [ -n "$result" ]; then printf '%s' "$result"; return 0; fi; if [ "$attempt" -lt "$attempts" ]; then echo "Release $TAG 在 releases 列表中尚不可见，5 秒后重试（$attempt/$attempts）..." >&2; sleep 5; fi; done; return 0
+            result="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s -c --arg tag "$TAG" '(add // []) | map(select(.tag_name == $tag)) | first // empty' || true)"; if [ -n "$result" ]; then printf '%s' "$result"; return 0; fi; if [ "$attempt" -lt "$attempts" ]; then echo "Release $TAG 在 releases 列表中尚不可见，5 秒后重试（$attempt/$attempts）..." >&2; sleep 5; fi; done; return 0
           }
           # 本架构资产的远端 sha256 digest；资产不存在输出空；远端无 digest 时下载回算。
           asset_digest() {
