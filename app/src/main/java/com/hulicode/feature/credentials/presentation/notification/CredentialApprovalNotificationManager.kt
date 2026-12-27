@@ -35,7 +35,7 @@ import javax.inject.Singleton
 
 /** 凭证审批通知 ID：每请求独立，多条审批互不覆盖。 */
 internal fun credentialNotificationId(requestKey: String): Int =
-    30000 + ((requestKey.hashCode()) and 0x3FFFF)
+    0x180000 + ((requestKey.hashCode()) and 0x3FFFF)
 
 /**
  * 只在后台发：前台已有全局审批弹窗，再弹 heads-up 是重复打扰（截图反馈
@@ -257,10 +257,16 @@ class CredentialApprovalNotificationManager @Inject constructor(
             approvalEnabled = settings.approvalNotificationEnabled.first()
         )
         if (!shouldNotify || items.isEmpty()) {
-            recheckJob?.cancel()
-            recheckJob = null
             posted.values.forEach { manager.cancel(it) }
             posted.clear()
+            if (items.isEmpty()) {
+                recheckJob?.cancel()
+                recheckJob = null
+            } else {
+                // 分屏/自由窗口失焦不触发 onStop，进程重要性下降无人复查：
+                // 待处理请求在前台时周期复查，失焦后立即补发通知。
+                scheduleRecheck()
+            }
             return@withLock
         }
         if (!manager.areNotificationsEnabled()) {

@@ -25,7 +25,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -230,7 +232,9 @@ class GroupChatRunManager @Inject constructor(
                 joinIntroJobs.values.forEach { it.cancel() }
                 joinIntroJobs.clear()
             } else {
-                joinIntroJobs.remove(groupId)?.cancel()
+                // 键为 groupId:agentId，只取消本群的介绍任务，不误伤其他群。
+                val keys = joinIntroJobs.keys.filter { it.startsWith("$groupId:") }
+                keys.forEach { joinIntroJobs.remove(it)?.cancel() }
             }
         }
         droppedAnnouncements.forEach { announcement ->
@@ -256,6 +260,9 @@ class GroupChatRunManager @Inject constructor(
 
     fun generateJoinIntro(group: GroupChat, agent: GroupAgentProfile) {
         if (!agent.enabled) return
+        // 按群+成员登记：同群多成员同时进群时后登记者不得覆盖先登记者，
+        // 否则 stop/删群只能取消最后一个，其余介绍任务游离继续跑。
+        val introKey = "${group.id}:${agent.id}"
         val job = scope.launch {
           joinIntroMutex.withLock {
             // 一次性占位：模型生成期间 UI 先显示正在介绍，避免进群后长时间无消息。
@@ -272,15 +279,32 @@ class GroupChatRunManager @Inject constructor(
                 timestamp = System.currentTimeMillis()
             )
             repository.appendMessage(placeholder)
-            val content = generateJoinIntroContent(group, agent)
-                ?: buildFallbackJoinIntro(group, agent)
-            repository.updateMessageContent(placeholder.id, content)
+            var filled = false
+            try {
+                val content = generateJoinIntroContent(group, agent)
+                    ?: buildFallbackJoinIntro(group, agent)
+                repository.updateMessageContent(placeholder.id, content)
+                filled = true
+            } finally {
+                // 取消/异常时占位不得悬空停在「正在介绍」：回填兜底介绍
+                // （删群后 updateMessageContent 找不到消息自然无操作，
+                // 不会复活已删群或误改其他群消息）。
+                if (!filled) {
+                    withContext(NonCancellable) {
+                        runCatching {
+                            repository.updateMessageContent(
+                                placeholder.id, buildFallbackJoinIntro(group, agent)
+                            )
+                        }
+                    }
+                }
+            }
           }
         }
-        synchronized(queueLock) { joinIntroJobs[group.id] = job }
+        synchronized(queueLock) { joinIntroJobs[introKey]?.cancel(); joinIntroJobs[introKey] = job }
         job.invokeOnCompletion {
             synchronized(queueLock) {
-                if (joinIntroJobs[group.id] == job) joinIntroJobs.remove(group.id)
+                if (joinIntroJobs[introKey] == job) joinIntroJobs.remove(introKey)
             }
         }
     }
@@ -291,7 +315,6 @@ class GroupChatRunManager @Inject constructor(
      */
     suspend fun deleteGroup(groupId: String) {
         stop(groupId)
-        synchronized(queueLock) { joinIntroJobs.remove(groupId) }?.cancel()
         repository.deleteGroup(groupId)
     }
 

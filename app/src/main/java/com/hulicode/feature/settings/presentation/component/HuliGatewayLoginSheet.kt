@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -651,6 +652,8 @@ internal fun HuliGatewayAccountContent(
             try {
                 val updated = client.updateDisplayName(token, name)
                 currentCoroutineContext().ensureActive()
+                // 请求期间已退出/切换账号：旧账号结果不得回填复活已登录态。
+                if (currentToken != token) return@launch
                 me = me?.copy(account = updated)
                 profileStore.save(updated, me?.quota)
                 Toast.makeText(
@@ -673,7 +676,9 @@ internal fun HuliGatewayAccountContent(
         errorText = null
         scope.launch {
             try {
-                me = client.me(token, forceRefresh = true)
+                val refreshed = client.me(token, forceRefresh = true)
+                if (currentToken != token) return@launch
+                me = refreshed
                 profileStore.save(me!!.account, me!!.quota)
         QuotaResetNotifier.onQuotaRefreshed(context, me!!.quota?.resetAt)
             } catch (e: CancellationException) {
@@ -728,17 +733,26 @@ internal fun HuliGatewayAccountContent(
         }
     }
 
-    // 打开时已有令牌先查 me：成功显示已登录态，失败（令牌失效或旧手动 Key）回落未登录态。
-    LaunchedEffect(Unit) {
+    // 打开时已有令牌先查 me：成功显示已登录态。providers 冷启动异步加载，
+    // existingProvider 可能先为 null 后到位，必须按 token 变化重查，
+    // 否则已登录账号会被误判成未登录且不再恢复。非 401 失败（断网/5xx）
+    // 回落本机缓存资料保持已登录态，只有 401 才认定令牌失效。
+    val existingToken = existingProvider?.apiKey?.takeIf { it.isNotBlank() }
+    LaunchedEffect(existingToken) {
         if (!client.isConfigured) {
             checking = false
             return@LaunchedEffect
         }
-        val token = existingProvider?.apiKey?.takeIf { it.isNotBlank() }
+        val token = existingToken
         if (token == null) {
+            if (currentToken == null) checking = false
+            return@LaunchedEffect
+        }
+        if (currentToken == token && me != null) {
             checking = false
             return@LaunchedEffect
         }
+        checking = true
         runCatching { client.me(token) }
             .onSuccess {
                 me = it
@@ -746,7 +760,28 @@ internal fun HuliGatewayAccountContent(
                 profileStore.save(it.account, it.quota)
                 QuotaResetNotifier.onQuotaRefreshed(context, it.quota?.resetAt)
             }
-            .onFailure { showError(it.message) }
+            .onFailure { error ->
+                val status = (error as? HuliGatewayException)?.httpStatus
+                val cached = profileStore.load()
+                if (status != 401 && cached != null) {
+                    me = HuliGatewayMe(
+                        account = HuliGatewayAccount(
+                            id = cached.accountId,
+                            displayName = cached.displayName,
+                            email = cached.email,
+                            avatarUrl = cached.avatarUrl,
+                            provider = cached.provider,
+                            githubBound = cached.githubBound,
+                            emailBound = cached.emailBound
+                        ),
+                        quota = cached.quota
+                    )
+                    currentToken = token
+                } else if (status == 401) {
+                    profileStore.clear()
+                }
+                showError(error.message)
+            }
         checking = false
     }
 
@@ -1350,6 +1385,7 @@ internal fun HuliGatewayAccountContent(
                 .fillMaxSize()
                 .background(settingsPageBackground())
                 .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

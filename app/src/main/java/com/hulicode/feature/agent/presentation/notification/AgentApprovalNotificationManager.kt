@@ -143,7 +143,7 @@ class AgentApprovalNotificationManager @Inject constructor(
 
     /** 每条审批的独立通知 ID：按 alertKey 派生，多条互不覆盖。 */
     private fun notificationIdFor(item: PendingApproval): Int =
-        20000 + ((item.alertKey.hashCode()) and 0x3FFFF)
+        0x140000 + ((item.alertKey.hashCode()) and 0x3FFFF)
 
     private suspend fun render() = renderMutex.withLock {
         // 锁内读最新状态：排队期间已解决/撤销时，旧渲染不会复活通知。

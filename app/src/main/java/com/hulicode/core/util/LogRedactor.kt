@@ -33,7 +33,7 @@ object LogRedactor {
         Regex("(?i)((?:export\\s+)?[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|CREDENTIAL|AUTH)[A-Z0-9_]*\\s*=\\s*)('[^']*'|\"[^\"]*\"|[^\\s\"',}]+)"),
         Regex("(HULICODE_CRED_[A-Z0-9_]+\\s*=\\s*)('[^']*'|\"[^\"]*\"|[^\\s\"',}]+)"),
         Regex("\\bsk-[A-Za-z0-9_-]{8,}\\b"),
-        Regex("\\bghp_[A-Za-z0-9]{8,}\\b"),
+        Regex("\\bgh[pousr]_[A-Za-z0-9]{8,}\\b"),
         Regex("\\bgithub_pat_[A-Za-z0-9_]{8,}\\b"),
         Regex("\\bxox[baprs]-[A-Za-z0-9-]{8,}\\b"),
         Regex("\\bAKIA[A-Z0-9]{16}\\b"),

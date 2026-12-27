@@ -54,7 +54,13 @@ data class PluginRecord(
     val capabilityArchiveSha256: String? = null,
     val capabilityInstallRevision: String? = null,
     /** 数据/secrets 的来源身份（见 pluginSourceIdentity）；换来源安装时据此清旧数据。 */
-    val dataSourceIdentity: String? = null
+    val dataSourceIdentity: String? = null,
+    /**
+     * 安装目录内容指纹（全文件摘要，排除依赖/缓存目录）：加载时复核，
+     * 运行时文件被篡改（漂移）即判 CORRUPTED 不运行。旧记录为 null
+     * 时无法复核（重装后生效），不把当前内容当可信基线写入。
+     */
+    val contentFingerprint: String? = null
 )
 
 @Serializable
@@ -131,7 +137,7 @@ class PluginRegistryStore(private val file: File) {
     private fun writeAtomically(target: File, text: String) {
         val dir = target.parentFile ?: throw IOException("registry 路径没有父目录")
         dir.mkdirs()
-        val tmp = File(dir, "${target.name}.tmp")
+        val tmp = File(dir, "${target.name}.tmp-${java.util.UUID.randomUUID()}")
         tmp.outputStream().use { out ->
             out.write(text.toByteArray(Charsets.UTF_8))
             out.fd.sync()

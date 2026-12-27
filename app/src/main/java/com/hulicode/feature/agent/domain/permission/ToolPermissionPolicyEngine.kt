@@ -212,6 +212,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val PIPE_TO_SHELL = Regex(
             """\|\s*(?:(?:sudo|doas)(?:\s+-\S+(?:\s+[^-]\S*)?)*\s+)?""" +
                 """(?:env(?:\s+(?:-\S+|[A-Za-z_][A-Za-z0-9_]*=\S*))*\s+)?""" +
+                """(?:tee\s+(?:-\S+\s+)*\S+\s*\|\s*)?""" +
                 """(?:command\s+|exec\s+|busybox\s+)?(?:[^\s|]*/)?""" +
                 """(?:sh|bash|zsh|dash|ash|python3?|perl|ruby|node)\b"""
         )
@@ -225,6 +226,11 @@ class ToolPermissionPolicyEngine @Inject constructor(
         /** 输出重定向直写系统配置目录或 SSH 授权键文件。 */
         val REDIRECT_TO_SYSTEM_CONFIG =
             Regex(""">>?\s*['"]?(?:/etc(?:/|\s|$)|/boot/|/usr/(?:local/)?(?:bin|sbin|lib)/|~/\.ssh/|\${'$'}HOME/\.ssh/|/root/\.ssh/)""")
+
+        /** 解释器代码直接递归删受保护路径（shutil.rmtree('/') 等字符串形态）。 */
+        val INTERPRETER_DESTRUCTIVE = Regex(
+            """(?:rmtree|removedirs)\s*\(\s*['"](?:/|/etc|/root|/usr|/var|~|\${'$'}HOME)"""
+        )
 
         /** 写系统配置/SSH/块设备的目标路径（tee/cp/mv/install/ln/dd 的目标参数判定）。 */
         val SYSTEM_WRITE_TARGET =
@@ -301,6 +307,14 @@ class ToolPermissionPolicyEngine @Inject constructor(
             if (!toolSafetySettings.isSafetyInterceptionDisabled()) {
                 // 改授权文件等于自我授权，属高危：AUTO 下确认一次，非 AUTO 下仍硬拒绝（见下）。
                 protectedPermissionFileWrite(toolName, args, capabilities)?.let { return autoHighRiskAsk(it) }
+                // 写工具直写敏感/系统路径（writeFile ~/.ssh/authorized_keys、
+                // editFile /etc/passwd）与 shell 重定向同级：AUTO 下确认一次，
+                // 不能凭「不是 shell」绕过高危确认。
+                if (isSensitiveWritePath(toolName, args, capabilities)) {
+                    return autoHighRiskAsk(
+                        appContext.getString(R.string.tool_reason_destructive_command, toolName)
+                    )
+                }
                 if (isShellTool(toolName, args)) {
                     val command = ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content
                     if (command != null) {
@@ -325,6 +339,17 @@ class ToolPermissionPolicyEngine @Inject constructor(
         // 桥接等非所有者驱动的会话可直接读任意文件。此 ASK 不得被桥接自动批准
         // （rememberablePatterns 为空即信号）。
         if (isSensitiveRead(toolName, args)) {
+            return EvalResult(
+                Verdict.ASK,
+                rememberablePatterns = emptyList(),
+                rememberDisabledReason = appContext.getString(R.string.tool_sensitive_read_reason),
+                requiresInAppConfirmation = true
+            )
+        }
+
+        // 写工具指向敏感/工作区外路径：存量整工具 ALLOW 不得连带放行，
+        // 逐次确认且不可记忆（与敏感读同口径）。
+        if (isSensitiveWritePath(toolName, args, capabilities)) {
             return EvalResult(
                 Verdict.ASK,
                 rememberablePatterns = emptyList(),
@@ -461,6 +486,39 @@ class ToolPermissionPolicyEngine @Inject constructor(
     }
 
     /**
+     * 写能力工具的目标路径是否敏感/系统/工作区外。只看路径状参数键
+     * （content 等正文不扫，避免误判）；符号链接 canonical 一并判定。
+     */
+    private fun isSensitiveWritePath(
+        toolName: String,
+        args: Map<String, JsonElement>,
+        capabilities: Set<ToolCapability>
+    ): Boolean {
+        if (isShellTool(toolName, args)) return false
+        val writeCapable = toolName in setOf("writeFile", "editFile", "generateImage") ||
+            toolName.startsWith("mcp__") || toolName.startsWith("plugin__") ||
+            capabilities.any {
+                it in setOf(
+                    ToolCapability.WRITE_WORKSPACE, ToolCapability.EXTERNAL_TOOL,
+                    ToolCapability.MODIFY_AGENT_CONFIG, ToolCapability.MODIFY_CONTAINER_ENV,
+                    ToolCapability.CONTROL_DEVICE
+                )
+            }
+        if (!writeCapable) return false
+        val pathKeys = listOf(
+            "path", "paths", "file_path", "filePath", "output_path", "outputPath",
+            "file", "files", "destination", "dest", "target", "target_path"
+        )
+        val candidates = pathKeys.flatMap { collectStrings(args[it]) }
+            .map { it.trim() }.filter { it.isNotEmpty() && it.length <= 512 }
+        return candidates.any { candidate ->
+            SYSTEM_WRITE_TARGET.containsMatchIn(candidate) ||
+                BuiltInSafeCommands.isOutsideOrSensitiveArg(candidate) ||
+                rulesRepo.canonicalOutsideOrSensitive(candidate)
+        }
+    }
+
+    /**
      * 显式 DENY 规则判定（所有模式最先执行）：整工具 DENY 直接命中；
      * shell 工具按段（含包装器/内层命令展开的深度段）匹配 DENY 前缀。
      */
@@ -580,7 +638,9 @@ class ToolPermissionPolicyEngine @Inject constructor(
             return appContext.getString(R.string.tool_reason_destructive_command, "> /dev/*")
         }
         // 下载内容直接管道进 shell 执行（curl | sh、base64 -d | bash）：远程代码执行，确认一次。
-        if (PIPE_TO_SHELL.containsMatchIn(command) || DOWNLOAD_EXEC.containsMatchIn(command)) {
+        if (PIPE_TO_SHELL.containsMatchIn(command) || DOWNLOAD_EXEC.containsMatchIn(command) ||
+            INTERPRETER_DESTRUCTIVE.containsMatchIn(command)
+        ) {
             return appContext.getString(R.string.tool_reason_destructive_command, "| sh")
         }
         // 重定向直写系统配置/SSH 授权键：持久化后门形态，确认一次。
@@ -631,6 +691,16 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 program in setOf("cp", "mv", "install", "ln") &&
                     args.lastOrNull { !it.startsWith("-") }
                         ?.let { isSystemWritePath(it, cwd) } == true -> program
+                // mv 把系统文件移走（mv /etc/passwd /tmp）同样破坏系统，只看目标会漏。
+                program == "mv" && args.filter { !it.startsWith("-") }.dropLast(1)
+                    .any { isSystemWritePath(it, cwd) } -> program
+                // chmod/chown 作用于系统/SSH 文件（非递归也算）：改权限即开后门。
+                program in setOf("chmod", "chown", "chgrp") &&
+                    args.any { isSystemWritePath(it, cwd) } -> program
+                // sed/perl/ruby 原地编辑系统文件（sed -i ... /etc/passwd）。
+                program in setOf("sed", "perl", "ruby") &&
+                    args.any { it == "-i" || (it.startsWith("-i") && !it.startsWith("--")) } &&
+                    args.any { isSystemWritePath(it, cwd) } -> "$program -i"
                 else -> null
             }
             if (hit != null) {

@@ -228,8 +228,12 @@ class PermissionRulesRepository @Inject constructor(
         if (parent != null && !parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
             throw IOException("Cannot create permissions directory: ${parent.absolutePath}")
         }
-        // 原子写：同目录临时文件 + 原子替换，避免中途崩溃/并发编辑留下半截 JSON（读回失败会丢 DENY 规则）。
-        val tmp = File(parent, "${file.name}.tmp")
+        // 原子写：同目录随机名临时文件（排他创建）+ 原子替换，避免中途崩溃/
+        // 并发编辑留下半截 JSON（读回失败会丢 DENY 规则）；固定临时名可被
+        // 预埋符号链接，writeText 会跟随覆盖链接目标、move 后权限文件本身
+        // 也变成链接。
+        val tmp = File(parent, "${file.name}.tmp-${java.util.UUID.randomUUID()}")
+        check(tmp.createNewFile()) { "临时文件创建失败: ${tmp.absolutePath}" }
         tmp.writeText(JSON.encodeToString(PermissionFile.serializer(), rules.toPermissionFile()))
         try {
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -532,6 +536,7 @@ class PermissionRulesRepository @Inject constructor(
                 return@withContext
             }
             val tmp = File(parent, "${trustFile.name}.tmp-${java.util.UUID.randomUUID()}")
+            check(tmp.createNewFile()) { "临时文件创建失败: ${tmp.absolutePath}" }
             tmp.writeText(signed)
             try {
                 Files.move(tmp.toPath(), trustFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)

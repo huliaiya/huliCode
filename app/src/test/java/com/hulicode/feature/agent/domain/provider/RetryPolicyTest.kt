@@ -232,6 +232,46 @@ class RetryPolicyTest {
     }
 
     @Test
+    fun http2StreamReset_beforeContent_retriesWithBackoff() = runTest {
+        var requests = 0
+        val retryKinds = mutableListOf<RetryErrorKind>()
+        streamWithStaircaseRetry(
+            maxRetries = 2,
+            backoff = RetryBackoff(baseDelayMs = 1, maxDelayMs = 1),
+            attemptOnce = { onContent ->
+                requests++
+                if (requests == 1) throw IOException("stream was reset: INTERNAL_ERROR")
+                onContent()
+            },
+            onRetry = { _, _, error -> retryKinds.add(error.kind) },
+            jitterRandom = { 0.0 }
+        )
+        // 未吐字：退避后重发成功，UI 收到连接中断类别而非泛化网络错误。
+        assertEquals(2, requests)
+        assertEquals(listOf(RetryErrorKind.CONNECTION_RESET), retryKinds)
+    }
+
+    @Test
+    fun http2StreamReset_afterContent_doesNotResend() = runTest {
+        var requests = 0
+        try {
+            streamWithStaircaseRetry(
+                maxRetries = 2,
+                attemptOnce = { onContent ->
+                    requests++
+                    onContent()
+                    throw IOException("stream was reset: INTERNAL_ERROR")
+                }
+            )
+            org.junit.Assert.fail("Expected IOException")
+        } catch (e: IOException) {
+            // 已吐字不重发（防重复正文/计费），错误归类连接中断供友好文案。
+            assertEquals(1, requests)
+            assertEquals(RetryErrorKind.CONNECTION_RESET, e.toRetryErrorInfo().kind)
+        }
+    }
+
+    @Test
     fun partialContentDisconnect_withRetriesDisabled_doesNotRetry() = runTest {
         var requests = 0
         try {
@@ -482,6 +522,25 @@ class RetryPolicyTest {
         assertEquals(RetryErrorKind.CONNECTION_RESET, IOException("Connection reset by peer").toRetryErrorInfo().kind)
         assertEquals(RetryErrorKind.CONNECTION_RESET, IOException("unexpected end of stream").toRetryErrorInfo().kind)
         assertEquals(RetryErrorKind.NETWORK, IOException("SSE 流被中断").toRetryErrorInfo().kind)
+        // HTTP/2 流重置（OkHttp StreamResetException 文案）归连接中断且可重试
+        assertEquals(
+            RetryErrorKind.CONNECTION_RESET,
+            IOException("stream was reset: INTERNAL_ERROR").toRetryErrorInfo().kind
+        )
+        assertEquals(
+            RetryErrorKind.CONNECTION_RESET,
+            IOException("stream was reset: REFUSED_STREAM").toRetryErrorInfo().kind
+        )
+        assertEquals(true, isRetriableNetworkError(IOException("stream was reset: INTERNAL_ERROR")))
+        // 被包装成非 IOException 时靠文案兜底：可重试 + 归类连接中断
+        val wrapped = IllegalStateException(
+            "LLM stream failed", IOException("stream was reset: INTERNAL_ERROR")
+        )
+        assertEquals(RetryErrorKind.CONNECTION_RESET, wrapped.toRetryErrorInfo().kind)
+        assertEquals(
+            true,
+            isRetriableNetworkError(IllegalStateException("stream was reset: INTERNAL_ERROR"))
+        )
     }
 
     @Test

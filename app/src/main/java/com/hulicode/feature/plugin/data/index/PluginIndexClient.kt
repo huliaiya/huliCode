@@ -427,7 +427,7 @@ class PluginIndexClient @Inject constructor(
 
     private fun writeRepoStatsCache(file: File, stats: RepoStatsCache) {
         file.parentFile?.mkdirs()
-        val temp = File(file.parentFile, "${file.name}.tmp")
+        val temp = File(file.parentFile, "${file.name}.tmp-${java.util.UUID.randomUUID()}")
         temp.writeText(PluginIndexJson.encodeToString(stats))
         temp.renameTo(file)
     }
@@ -545,7 +545,7 @@ class PluginIndexClient @Inject constructor(
         if (options.outWidth <= 0 || options.outHeight <= 0) throw IOException("插件图标格式无效")
 
         file.parentFile?.mkdirs()
-        val temp = File(file.parentFile, "${file.name}.tmp")
+        val temp = File(file.parentFile, "${file.name}.tmp-${java.util.UUID.randomUUID()}")
         try {
             FileOutputStream(temp).use { output ->
                 output.write(bytes)
@@ -561,7 +561,7 @@ class PluginIndexClient @Inject constructor(
 
     private fun writeCache(file: File, bytes: ByteArray) {
         file.parentFile?.mkdirs()
-        val temp = File(file.parentFile, "${file.name}.tmp")
+        val temp = File(file.parentFile, "${file.name}.tmp-${java.util.UUID.randomUUID()}")
         temp.writeBytes(bytes)
         temp.renameTo(file)
     }

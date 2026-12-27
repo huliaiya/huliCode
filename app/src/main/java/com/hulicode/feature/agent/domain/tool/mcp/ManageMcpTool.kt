@@ -364,17 +364,38 @@ class ManageMcpTool @Inject constructor(
         else -> null
     }
 
+    /** 端点身份：HTTP 用 scheme://host:port，stdio 用 command 原文。 */
+    private fun endpointIdentity(server: McpServerConfig): String {
+        if (server.isStdio) return "stdio:${server.command.orEmpty().trim()}"
+        val uri = runCatching { java.net.URI(server.url.orEmpty().trim()) }.getOrNull()
+            ?: return "http:${server.url.orEmpty().trim().lowercase()}"
+        val port = if (uri.port > 0) uri.port else if (uri.scheme == "https") 443 else 80
+        return "http:${uri.scheme?.lowercase()}://${uri.host?.lowercase()}:$port"
+    }
+
     private suspend fun addServer(scope: McpScope, scopeLabel: String, name: String, server: McpServerConfig) {
         validateServerLimits(server)?.let { throw IllegalArgumentException(it) }
         val current = if (scope == McpScope.PROJECT) mcpConfigRepository.getProjectServers() else mcpConfigRepository.getGlobalServers()
         val existing = current.firstOrNull { it.name == name }
-        // 同名覆盖时保留未在本次工具参数里出现的高级字段，避免丢掉 OAuth / 禁用工具 / 已停用状态。
+        // 同名覆盖保留高级字段的前提是端点未变：url 主机/端口或 stdio
+        // command 变了还保留旧 headers/env/OAuth，等于把旧端点的凭据
+        // 发给新端点。端点变化时凭据类字段一律不继承（本次显式传入的除外）。
+        val sameEndpoint = existing != null && endpointIdentity(existing) == endpointIdentity(server)
         val merged = if (existing == null) server.copy(enabled = false) else server.copy(
-            headers = if (server.headers.isNotEmpty()) server.headers else existing.headers,
+            headers = when {
+                server.headers.isNotEmpty() -> server.headers
+                sameEndpoint -> existing.headers
+                else -> emptyMap()
+            },
+            env = when {
+                server.env.isNotEmpty() -> server.env
+                sameEndpoint -> existing.env
+                else -> emptyMap()
+            },
             // 覆盖已有条目同样落为停用：新 command/url 未经用户在设置页复核前不自动连接。
             enabled = false,
             disabledTools = existing.disabledTools,
-            auth = existing.auth
+            auth = if (sameEndpoint) existing.auth else null
         )
         val servers = current.filterNot { it.name == name } + merged
         val saved = if (scope == McpScope.PROJECT) {

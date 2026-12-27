@@ -46,9 +46,19 @@ private fun Throwable.networkLabel(context: Context): String? = when {
     this is java.net.ConnectException -> context.getString(R.string.network_error_connect)
     // SSLException / ConnectException / UnknownHostException 都是 IOException 子类，必须先于兜底匹配
     this is javax.net.ssl.SSLException -> context.getString(R.string.network_error_ssl)
+    // HTTP/2 流重置（stream was reset: INTERNAL_ERROR 等）：原文对用户无意义，
+    // 先给可操作说明（已吐字断流不自动重发，用户可手动重试整轮），原文随后保留排查。
+    this is IOException && message?.let { msg ->
+        STREAM_RESET_MESSAGES.any { msg.contains(it, ignoreCase = true) }
+    } == true -> context.getString(R.string.network_error_stream_reset)
     this is IOException -> null
     else -> null
 }
+
+private val STREAM_RESET_MESSAGES = listOf(
+    "stream was reset", "stream reset", "refused_stream", "goaway",
+    "connection reset", "reset by peer", "unexpected end of stream"
+)
 
 // 带 HTTP 语境的网关错误码：HTTP 504 / status 502 / code: 504 / (504) 等。
 private val GATEWAY_CODE_REGEX = Regex(

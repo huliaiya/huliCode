@@ -1640,6 +1640,7 @@
     <string name="chat_error_title">Request failed</string>
     <string name="network_error_dns">DNS resolution failed: the host has no usable address. Check your network, Wi-Fi DNS, or proxy settings</string>
     <string name="network_error_timeout">Request timed out: slow network or no response from the server</string>
+    <string name="network_error_stream_reset">Connection reset by the server: usually a network hiccup or a busy upstream. Content not yet received is not resent automatically; please retry shortly</string>
     <string name="network_error_connect">Connection refused: check the Base URL and port</string>
     <string name="network_error_ssl">SSL handshake failed: check the certificate or proxy settings</string>
     <string name="common_error_unknown">Unknown error</string>

@@ -172,7 +172,7 @@ class PluginSecretStore internal constructor(
             ?: throw PluginHostException("STORAGE_FAILED", "secret store directory is unavailable")
         try {
             dir.mkdirs()
-            val tmp = File(dir, "${file.name}.tmp")
+            val tmp = File(dir, "${file.name}.tmp-${java.util.UUID.randomUUID()}")
             tmp.outputStream().use { out ->
                 out.write(JSON.encodeToString(SecretFile(values = values)).toByteArray(Charsets.UTF_8))
                 out.fd.sync()

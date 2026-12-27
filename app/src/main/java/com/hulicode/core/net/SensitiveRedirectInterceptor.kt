@@ -10,7 +10,7 @@ import okhttp3.Request
 // host 与原始请求头集合，在网络层（每个重定向跳都经过）发现 host 变化
 // 或 https 降级 http 时，剥掉全部原始头，只保留安全名单内的通用头。
 
-private class RedirectOrigin(val scheme: String, val host: String, val headerNames: Set<String>)
+private class RedirectOrigin(val scheme: String, val host: String, val port: Int, val headerNames: Set<String>)
 
 // 跨 host 仍可保留的通用头：不含任何凭据语义。
 private val SAFE_REDIRECT_HEADERS = setOf(
@@ -38,9 +38,14 @@ internal fun redirectHeadersToStrip(
     originHeaderNames: Set<String>,
     currentScheme: String,
     currentHost: String,
-    currentHeaderNames: Set<String>
+    currentHeaderNames: Set<String>,
+    originPort: Int = -1,
+    currentPort: Int = -1
 ): Set<String> {
-    val crossHost = !originHost.equals(currentHost, ignoreCase = true)
+    // 同 host 不同端口也是不同源（:443 的 API 跳到 :8443 的陌生服务），
+    // 此前只比 host，鉴权头会原样带过去。
+    val crossHost = !originHost.equals(currentHost, ignoreCase = true) ||
+        (originPort > 0 && currentPort > 0 && originPort != currentPort)
     val downgrade = originScheme.equals("https", ignoreCase = true) &&
         currentScheme.equals("http", ignoreCase = true)
     if (!crossHost && !downgrade) return emptySet()
@@ -62,6 +67,7 @@ private val tagOriginInterceptor = Interceptor { chain ->
         val origin = RedirectOrigin(
             scheme = request.url.scheme,
             host = request.url.host,
+            port = request.url.port,
             headerNames = request.headers.names().map { it.lowercase() }.toSet()
         )
         chain.proceed(request.newBuilder().tag(RedirectOrigin::class.java, origin).build())
@@ -78,8 +84,25 @@ private val stripOnRedirectInterceptor = Interceptor { chain ->
         originHeaderNames = origin.headerNames,
         currentScheme = request.url.scheme,
         currentHost = request.url.host,
-        currentHeaderNames = request.headers.names()
+        currentHeaderNames = request.headers.names(),
+        originPort = origin.port,
+        currentPort = request.url.port
     )
+    // 307/308 跨源（或 https 降级）会把请求体重放到新源：body 里可能有
+    // 提示词、文件内容乃至内嵌凭据，剥头不够。带 body 的跨源重定向直接
+    // 拦截并报错，用户改用新地址作 baseUrl 即可；GET 下载不受影响。
+    val crossOriginOrDowngrade = strip.isNotEmpty() ||
+        !origin.host.equals(request.url.host, ignoreCase = true) ||
+        origin.port != request.url.port ||
+        (origin.scheme.equals("https", true) && request.url.scheme.equals("http", true))
+    if (crossOriginOrDowngrade && request.body != null &&
+        request.method !in setOf("GET", "HEAD")
+    ) {
+        throw java.io.IOException(
+            "跨源重定向已拦截：请求体不会转发到 ${request.url.host}:${request.url.port}，" +
+                "请把该地址直接设为服务地址后重试"
+        )
+    }
     if (strip.isEmpty()) {
         chain.proceed(request)
     } else {
@@ -102,7 +125,8 @@ internal fun Request.stripSensitiveHeadersForRedirect(): Request {
     val origin = tag(RedirectOrigin::class.java) ?: return this
     val strip = redirectHeadersToStrip(
         origin.scheme, origin.host, origin.headerNames,
-        url.scheme, url.host, headers.names()
+        url.scheme, url.host, headers.names(),
+        originPort = origin.port, currentPort = url.port
     )
     if (strip.isEmpty()) return this
     val builder = newBuilder()

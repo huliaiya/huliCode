@@ -82,6 +82,9 @@ internal fun SettingsAccountEntry(
             profile = null
             return@LaunchedEffect
         }
+        // 冷启动 providers 异步加载：token 晚到时先回填缓存资料，
+        // 否则 me() 成功前（或非 401 失败时）会误显示未登录。
+        if (profile == null) profile = store.load()
         if (!client.isConfigured) return@LaunchedEffect
         runCatching { client.me(token) }
             .onSuccess { me ->

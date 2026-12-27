@@ -150,7 +150,7 @@ class AgentDefinitionConfigRepository @Inject constructor(
             file.parentFile?.mkdirs()
             val json = serializeDisabled(names)
             // 临时文件 + rename 原子落盘，避免写一半崩溃损坏配置
-            val tmp = File(file.parentFile, "${file.name}.tmp")
+            val tmp = File(file.parentFile, "${file.name}.tmp-${java.util.UUID.randomUUID()}")
             tmp.writeText(json)
             if (!tmp.renameTo(file)) file.writeText(json)
         }

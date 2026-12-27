@@ -1,0 +1,543 @@
+--- a/.github/workflows/android-release-arm64.yml
++++ b/.github/workflows/android-release-arm64.yml
+@@ -43,7 +43,7 @@
+         type: string
+ 
+ permissions:
+-  contents: write # release 构建推送 tag、创建 GitHub Release 与上传资产
++  contents: read # 默认只读；写权限只给 release job（见下）
+ 
+ # 同架构手动构建不并发；双架构是不同 workflow，可并行发版，靠上面的幂等协议协调。
+ concurrency:
+@@ -52,8 +52,16 @@
+ 
+ jobs:
+   build:
+-    name: Build & Release (${{ inputs.build_type }})
++    name: Build unsigned (${{ inputs.build_type }})
+     runs-on: ubuntu-latest
++    permissions:
++      contents: read
++    outputs:
++      version_name: ${{ steps.version.outputs.version_name }}
++      tag: ${{ steps.version.outputs.tag }}
++      prev_tag: ${{ steps.version.outputs.prev_tag }}
++      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
++      release_draft: ${{ steps.version.outputs.release_draft }}
+     steps:
+       - name: Checkout
+         uses: actions/checkout@v4
+@@ -154,7 +162,7 @@
+             fi
+             PREV_VC="$(git rev-list --count "$LATEST_TAG")"
+             echo "versionCode 校验：当前 $CUR_VC，最新 tag $LATEST_TAG 处 $PREV_VC"
+-            if [ "$CUR_VC" -lt "$PREV_VC" ]; then
++            if [ "$CUR_VC" -lt "$PREV_VC" ] || { [ "$CUR_VC" -eq "$PREV_VC" ] && [ "$LATEST_TAG" != "$TAG" ]; }; then
+               echo "::error::当前提交数 $CUR_VC 小于最新 tag $LATEST_TAG 的 $PREV_VC，versionCode 会倒退，拒绝构建。"
+               exit 1
+             fi
+@@ -168,6 +176,7 @@
+             echo "tag=$TAG"
+             echo "prev_tag=$PREV_TAG"
+             echo "is_prerelease=$IS_PRERELEASE"
++            echo "release_draft=${RELEASE_DRAFT:-false}"
+           } >> "$GITHUB_OUTPUT"
+           echo "build_type=$BUILD_TYPE version_name=$VERSION_NAME tag=$TAG prev_tag=${PREV_TAG:-无} prerelease=$IS_PRERELEASE"
+ 
+@@ -180,6 +189,38 @@
+       - name: Set up Gradle
+         uses: gradle/actions/setup-gradle@v4
+ 
++      - name: Make gradlew executable
++        run: chmod +x gradlew
++
++      - name: Verify Room migration schema history
++        run: python3 scripts/check_migrations.py
++
++      # 跳过单元测试：只构建签名 APK，不跑 test 任务。
++      - name: Build unsigned APK (arm64)
++        run: ./gradlew :app:assembleArmsoloRelease -Papp.versionName=${{ steps.version.outputs.version_name }} --console=plain --stacktrace
++
++      # 无 keystore.properties 时 AGP 产出 unsigned APK；签名在独立 sign job 完成，
++      # 构建 job 不接触签名密钥、只有 contents:read，仓库代码被投毒也拿不到密钥/写权限。
++      - name: Upload unsigned APK
++        uses: actions/upload-artifact@v4
++        with:
++          name: hulicode-unsigned-${{ steps.version.outputs.version_name }}-arm64
++          path: app/build/outputs/apk/armsolo/release/*-unsigned.apk
++          if-no-files-found: error
++
++  sign:
++    name: Sign APK (arm64)
++    needs: build
++    runs-on: ubuntu-latest
++    permissions:
++      contents: read
++    steps:
++      - name: Download unsigned APK
++        uses: actions/download-artifact@v4
++        with:
++          name: hulicode-unsigned-${{ needs.build.outputs.version_name }}-arm64
++          path: unsigned
++
+       - name: Restore release keystore
+         env:
+           # base64 编码的签名 keystore（app/hulicode.jks），从 secret 还原。
+@@ -202,21 +243,30 @@
+           EOF
+           echo "keystore.properties 已生成"
+ 
+-      - name: Make gradlew executable
+-        run: chmod +x gradlew
+-
+-      - name: Verify Room migration schema history
+-        run: python3 scripts/check_migrations.py
+-
+-      # 跳过单元测试：只构建签名 APK，不跑 test 任务。
+-      - name: Build signed APK (arm64)
+-        run: ./gradlew :app:assembleArmsoloRelease -Papp.versionName=${{ steps.version.outputs.version_name }} --console=plain --stacktrace
++      - name: Align and sign APK
++        env:
++          KEY_ALIAS: ${{ secrets.HULICODE_KEY_ALIAS }}
++          KEY_PASSWORD: ${{ secrets.HULICODE_KEY_PASSWORD }}
++          KEYSTORE_PASSWORD: ${{ secrets.HULICODE_KEYSTORE_PASSWORD }}
++        run: |
++          set -euo pipefail
++          UNSIGNED="$(ls unsigned/*-unsigned.apk)"
++          mkdir -p dist
++          OUT="dist/hulicode-v${{ needs.build.outputs.version_name }}-arm64.apk"
++          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
++          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" aligned.apk
++          "$BUILD_TOOLS/apksigner" sign --ks app/hulicode.jks --ks-key-alias "$KEY_ALIAS" \
++            --ks-pass "env:KEYSTORE_PASSWORD" --key-pass "env:KEY_PASSWORD" \
++            --out "$OUT" aligned.apk
++          "$BUILD_TOOLS/apksigner" verify --verbose "$OUT"
++          rm -f app/hulicode.jks app/keystore.properties aligned.apk
++          ls -lh dist
+ 
+       - name: Verify APK version
+         run: |
+           set -euo pipefail
+-          APK=app/build/outputs/apk/armsolo/release/app-armsolo-release.apk
+-          EXPECTED_NAME="${{ steps.version.outputs.version_name }}"
++          APK=dist/hulicode-v${{ needs.build.outputs.version_name }}-arm64.apk
++          EXPECTED_NAME="${{ needs.build.outputs.version_name }}"
+           APKANALYZER=""
+           for candidate in "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" "$ANDROID_HOME/cmdline-tools/bin/apkanalyzer"; do
+             if [ -x "$candidate" ]; then APKANALYZER="$candidate"; break; fi
+@@ -226,28 +276,36 @@
+           echo "expected versionName=$EXPECTED_NAME actual=$ACTUAL_NAME"
+           test "$ACTUAL_NAME" = "$EXPECTED_NAME"
+ 
+-      - name: Package APK
+-        run: |
+-          mkdir -p dist
+-          ver="${{ steps.version.outputs.version_name }}"
+-          cp app/build/outputs/apk/armsolo/release/app-armsolo-release.apk "dist/hulicode-v${ver}-arm64.apk"
+-          ls -lh dist
+-
+-      # preview 与 release 都上传 Artifact：release 时作为兜底，tag/Release 步骤失败
+-      # 也能从本次运行取回签名 APK 补传。
+-      - name: Upload APK artifact
++      - name: Upload signed APK artifact
+         uses: actions/upload-artifact@v4
+         with:
+-          name: hulicode-${{ inputs.build_type }}-${{ steps.version.outputs.version_name }}-${{ github.run_number }}-${{ github.run_attempt }}-arm64
++          name: hulicode-${{ inputs.build_type }}-${{ needs.build.outputs.version_name }}-${{ github.run_number }}-${{ github.run_attempt }}-arm64
+           path: dist/hulicode-v*-arm64.apk
+           if-no-files-found: error
+ 
+-      # 幂等打 tag（与 x86_64 对称）：已存在且指向本次提交则跳过；push 被拒后复查远端，
+-      # 若对方架构刚建了指向同一提交的 tag 则继续，否则报错。
++  release:
++    name: Tag & Release (arm64)
++    needs: [build, sign]
++    if: inputs.build_type == 'release'
++    runs-on: ubuntu-latest
++    permissions:
++      contents: write # 仅此 job 可推 tag / 建 Release；不接触签名密钥
++    steps:
++      - name: Checkout
++        uses: actions/checkout@v4
++        with:
++          fetch-depth: 0 # 完整历史：versionCode 按提交数推导、生成 changelog、看到全部 tag
++
++      - name: Download signed APK
++        uses: actions/download-artifact@v4
++        with:
++          name: hulicode-${{ inputs.build_type }}-${{ needs.build.outputs.version_name }}-${{ github.run_number }}-${{ github.run_attempt }}-arm64
++          path: dist
++
+       - name: Push release tag
+         if: inputs.build_type == 'release'
+         env:
+-          TAG: ${{ steps.version.outputs.tag }}
++          TAG: ${{ needs.build.outputs.tag }}
+         run: |
+           set -euo pipefail
+           HEAD_SHA="$(git rev-parse HEAD)"
+@@ -258,7 +316,7 @@
+               echo "tag $TAG 已存在且指向本次提交，跳过打 tag，继续补传。"
+               exit 0
+             fi
+-            if [ "${RELEASE_DRAFT:-}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
++            if [ "${{ needs.build.outputs.release_draft }}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
+             exit 1
+           fi
+           git config user.name "github-actions[bot]"
+@@ -283,7 +341,7 @@
+             exit 0
+           fi
+           if [ -n "$EXISTING" ]; then
+-            if [ "${RELEASE_DRAFT:-}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
++            if [ "${{ needs.build.outputs.release_draft }}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
+           else
+             echo "::error::推送 tag $TAG 失败，且远端仍无此 tag（见上方 push 输出）。"
+           fi
+@@ -293,8 +351,8 @@
+         id: changelog
+         if: inputs.build_type == 'release'
+         env:
+-          TAG: ${{ steps.version.outputs.tag }}
+-          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
++          TAG: ${{ needs.build.outputs.tag }}
++          PREV_TAG: ${{ needs.build.outputs.prev_tag }}
+         run: |
+           set -euo pipefail
+           # PREV_TAG 已在 Compute version 中排除目标 tag 并按 SemVer 选定；
+@@ -334,8 +392,8 @@
+         if: inputs.build_type == 'release'
+         env:
+           GH_TOKEN: ${{ github.token }}
+-          TAG: ${{ steps.version.outputs.tag }}
+-          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
++          TAG: ${{ needs.build.outputs.tag }}
++          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
+           BODY: ${{ steps.changelog.outputs.body }}
+         run: |
+           set -euo pipefail
+--- a/.github/workflows/android-release-x86_64.yml
++++ b/.github/workflows/android-release-x86_64.yml
+@@ -43,7 +43,7 @@
+         type: string
+ 
+ permissions:
+-  contents: write # release 构建推送 tag、创建 GitHub Release 与上传资产
++  contents: read # 默认只读；写权限只给 release job（见下）
+ 
+ # 同架构手动构建不并发；双架构是不同 workflow，可并行发版，靠上面的幂等协议协调。
+ concurrency:
+@@ -52,8 +52,16 @@
+ 
+ jobs:
+   build:
+-    name: Build & Release (${{ inputs.build_type }})
++    name: Build unsigned (${{ inputs.build_type }})
+     runs-on: ubuntu-latest
++    permissions:
++      contents: read
++    outputs:
++      version_name: ${{ steps.version.outputs.version_name }}
++      tag: ${{ steps.version.outputs.tag }}
++      prev_tag: ${{ steps.version.outputs.prev_tag }}
++      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
++      release_draft: ${{ steps.version.outputs.release_draft }}
+     steps:
+       - name: Checkout
+         uses: actions/checkout@v4
+@@ -154,7 +162,7 @@
+             fi
+             PREV_VC="$(git rev-list --count "$LATEST_TAG")"
+             echo "versionCode 校验：当前 $CUR_VC，最新 tag $LATEST_TAG 处 $PREV_VC"
+-            if [ "$CUR_VC" -lt "$PREV_VC" ]; then
++            if [ "$CUR_VC" -lt "$PREV_VC" ] || { [ "$CUR_VC" -eq "$PREV_VC" ] && [ "$LATEST_TAG" != "$TAG" ]; }; then
+               echo "::error::当前提交数 $CUR_VC 小于最新 tag $LATEST_TAG 的 $PREV_VC，versionCode 会倒退，拒绝构建。"
+               exit 1
+             fi
+@@ -168,6 +176,7 @@
+             echo "tag=$TAG"
+             echo "prev_tag=$PREV_TAG"
+             echo "is_prerelease=$IS_PRERELEASE"
++            echo "release_draft=${RELEASE_DRAFT:-false}"
+           } >> "$GITHUB_OUTPUT"
+           echo "build_type=$BUILD_TYPE version_name=$VERSION_NAME tag=$TAG prev_tag=${PREV_TAG:-无} prerelease=$IS_PRERELEASE"
+ 
+@@ -180,6 +189,38 @@
+       - name: Set up Gradle
+         uses: gradle/actions/setup-gradle@v4
+ 
++      - name: Make gradlew executable
++        run: chmod +x gradlew
++
++      - name: Verify Room migration schema history
++        run: python3 scripts/check_migrations.py
++
++      # 跳过单元测试：只构建签名 APK，不跑 test 任务。
++      - name: Build unsigned APK (x86_64)
++        run: ./gradlew :app:assembleX86soloRelease -Papp.versionName=${{ steps.version.outputs.version_name }} --console=plain --stacktrace
++
++      # 无 keystore.properties 时 AGP 产出 unsigned APK；签名在独立 sign job 完成，
++      # 构建 job 不接触签名密钥、只有 contents:read，仓库代码被投毒也拿不到密钥/写权限。
++      - name: Upload unsigned APK
++        uses: actions/upload-artifact@v4
++        with:
++          name: hulicode-unsigned-${{ steps.version.outputs.version_name }}-x86_64
++          path: app/build/outputs/apk/x86solo/release/*-unsigned.apk
++          if-no-files-found: error
++
++  sign:
++    name: Sign APK (x86_64)
++    needs: build
++    runs-on: ubuntu-latest
++    permissions:
++      contents: read
++    steps:
++      - name: Download unsigned APK
++        uses: actions/download-artifact@v4
++        with:
++          name: hulicode-unsigned-${{ needs.build.outputs.version_name }}-x86_64
++          path: unsigned
++
+       - name: Restore release keystore
+         env:
+           # base64 编码的签名 keystore（app/hulicode.jks），从 secret 还原。
+@@ -202,21 +243,30 @@
+           EOF
+           echo "keystore.properties 已生成"
+ 
+-      - name: Make gradlew executable
+-        run: chmod +x gradlew
+-
+-      - name: Verify Room migration schema history
+-        run: python3 scripts/check_migrations.py
+-
+-      # 跳过单元测试：只构建签名 APK，不跑 test 任务。
+-      - name: Build signed APK (x86_64)
+-        run: ./gradlew :app:assembleX86soloRelease -Papp.versionName=${{ steps.version.outputs.version_name }} --console=plain --stacktrace
++      - name: Align and sign APK
++        env:
++          KEY_ALIAS: ${{ secrets.HULICODE_KEY_ALIAS }}
++          KEY_PASSWORD: ${{ secrets.HULICODE_KEY_PASSWORD }}
++          KEYSTORE_PASSWORD: ${{ secrets.HULICODE_KEYSTORE_PASSWORD }}
++        run: |
++          set -euo pipefail
++          UNSIGNED="$(ls unsigned/*-unsigned.apk)"
++          mkdir -p dist
++          OUT="dist/hulicode-v${{ needs.build.outputs.version_name }}-x86_64.apk"
++          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
++          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" aligned.apk
++          "$BUILD_TOOLS/apksigner" sign --ks app/hulicode.jks --ks-key-alias "$KEY_ALIAS" \
++            --ks-pass "env:KEYSTORE_PASSWORD" --key-pass "env:KEY_PASSWORD" \
++            --out "$OUT" aligned.apk
++          "$BUILD_TOOLS/apksigner" verify --verbose "$OUT"
++          rm -f app/hulicode.jks app/keystore.properties aligned.apk
++          ls -lh dist
+ 
+       - name: Verify APK version
+         run: |
+           set -euo pipefail
+-          APK=app/build/outputs/apk/x86solo/release/app-x86solo-release.apk
+-          EXPECTED_NAME="${{ steps.version.outputs.version_name }}"
++          APK=dist/hulicode-v${{ needs.build.outputs.version_name }}-x86_64.apk
++          EXPECTED_NAME="${{ needs.build.outputs.version_name }}"
+           APKANALYZER=""
+           for candidate in "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" "$ANDROID_HOME/cmdline-tools/bin/apkanalyzer"; do
+             if [ -x "$candidate" ]; then APKANALYZER="$candidate"; break; fi
+@@ -226,28 +276,36 @@
+           echo "expected versionName=$EXPECTED_NAME actual=$ACTUAL_NAME"
+           test "$ACTUAL_NAME" = "$EXPECTED_NAME"
+ 
+-      - name: Package APK
+-        run: |
+-          mkdir -p dist
+-          ver="${{ steps.version.outputs.version_name }}"
+-          cp app/build/outputs/apk/x86solo/release/app-x86solo-release.apk "dist/hulicode-v${ver}-x86_64.apk"
+-          ls -lh dist
+-
+-      # preview 与 release 都上传 Artifact：release 时作为兜底，tag/Release 步骤失败
+-      # 也能从本次运行取回签名 APK 补传。
+-      - name: Upload APK artifact
++      - name: Upload signed APK artifact
+         uses: actions/upload-artifact@v4
+         with:
+-          name: hulicode-${{ inputs.build_type }}-${{ steps.version.outputs.version_name }}-${{ github.run_number }}-${{ github.run_attempt }}-x86_64
++          name: hulicode-${{ inputs.build_type }}-${{ needs.build.outputs.version_name }}-${{ github.run_number }}-${{ github.run_attempt }}-x86_64
+           path: dist/hulicode-v*-x86_64.apk
+           if-no-files-found: error
+ 
+-      # 幂等打 tag（与 arm64 对称）：已存在且指向本次提交则跳过；push 被拒后复查远端，
+-      # 若对方架构刚建了指向同一提交的 tag 则继续，否则报错。
++  release:
++    name: Tag & Release (x86_64)
++    needs: [build, sign]
++    if: inputs.build_type == 'release'
++    runs-on: ubuntu-latest
++    permissions:
++      contents: write # 仅此 job 可推 tag / 建 Release；不接触签名密钥
++    steps:
++      - name: Checkout
++        uses: actions/checkout@v4
++        with:
++          fetch-depth: 0 # 完整历史：versionCode 按提交数推导、生成 changelog、看到全部 tag
++
++      - name: Download signed APK
++        uses: actions/download-artifact@v4
++        with:
++          name: hulicode-${{ inputs.build_type }}-${{ needs.build.outputs.version_name }}-${{ github.run_number }}-${{ github.run_attempt }}-x86_64
++          path: dist
++
+       - name: Push release tag
+         if: inputs.build_type == 'release'
+         env:
+-          TAG: ${{ steps.version.outputs.tag }}
++          TAG: ${{ needs.build.outputs.tag }}
+         run: |
+           set -euo pipefail
+           HEAD_SHA="$(git rev-parse HEAD)"
+@@ -258,7 +316,7 @@
+               echo "tag $TAG 已存在且指向本次提交，跳过打 tag，继续补传。"
+               exit 0
+             fi
+-            if [ "${RELEASE_DRAFT:-}" = "false" ]; then if [ "${RELEASE_DRAFT:-}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
++            if [ "${{ needs.build.outputs.release_draft }}" = "false" ]; then if [ "${{ needs.build.outputs.release_draft }}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
+             exit 1
+           fi
+           git config user.name "github-actions[bot]"
+@@ -283,7 +341,7 @@
+             exit 0
+           fi
+           if [ -n "$EXISTING" ]; then
+-            if [ "${RELEASE_DRAFT:-}" = "false" ]; then if [ "${RELEASE_DRAFT:-}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
++            if [ "${{ needs.build.outputs.release_draft }}" = "false" ]; then if [ "${{ needs.build.outputs.release_draft }}" = "false" ]; then echo "::error::tag $TAG 已存在且指向 $EXISTING，不是本次提交 $HEAD_SHA，且 Release 不存在或已发布，请换一个 version。"; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi; else echo "tag $TAG 已存在且指向 $EXISTING（非本次提交 $HEAD_SHA），同版补传不移动 tag，跳过打 tag。"; exit 0; fi
+           else
+             echo "::error::推送 tag $TAG 失败，且远端仍无此 tag（见上方 push 输出）。"
+           fi
+@@ -293,8 +351,8 @@
+         id: changelog
+         if: inputs.build_type == 'release'
+         env:
+-          TAG: ${{ steps.version.outputs.tag }}
+-          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
++          TAG: ${{ needs.build.outputs.tag }}
++          PREV_TAG: ${{ needs.build.outputs.prev_tag }}
+         run: |
+           set -euo pipefail
+           # PREV_TAG 已在 Compute version 中排除目标 tag 并按 SemVer 选定；
+@@ -334,8 +392,8 @@
+         if: inputs.build_type == 'release'
+         env:
+           GH_TOKEN: ${{ github.token }}
+-          TAG: ${{ steps.version.outputs.tag }}
+-          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
++          TAG: ${{ needs.build.outputs.tag }}
++          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
+           BODY: ${{ steps.changelog.outputs.body }}
+         run: |
+           set -euo pipefail
+--- a/.github/workflows/docs-deploy.yml
++++ b/.github/workflows/docs-deploy.yml
+@@ -23,12 +23,11 @@
+   cancel-in-progress: true
+ 
+ jobs:
+-  deploy:
+-    name: Build & Deploy
++  build:
++    name: Build docs
+     runs-on: ubuntu-latest
+-    environment:
+-      name: github-pages
+-      url: ${{ steps.deployment.outputs.page_url }}
++    permissions:
++      contents: read
+     steps:
+       - name: Checkout
+         uses: actions/checkout@v4
+@@ -47,14 +46,25 @@
+       - name: Build docs site
+         run: npm --prefix docs-site run build
+ 
+-      - name: Configure Pages
+-        uses: actions/configure-pages@v5
+-
+       - name: Upload artifact
+         uses: actions/upload-pages-artifact@v3
+         with:
+           path: docs-site/.vitepress/dist
+ 
++  deploy:
++    name: Deploy to GitHub Pages
++    needs: build
++    runs-on: ubuntu-latest
++    permissions:
++      pages: write
++      id-token: write
++    environment:
++      name: github-pages
++      url: ${{ steps.deployment.outputs.page_url }}
++    steps:
++      - name: Configure Pages
++        uses: actions/configure-pages@v5
++
+       - name: Deploy to GitHub Pages
+         id: deployment
+         uses: actions/deploy-pages@v4
+--- a/.github/workflows/unit-tests.yml
++++ b/.github/workflows/unit-tests.yml
+@@ -0,0 +1,56 @@
++name: Unit Tests
++
++# 与发版构建分离：发版按用户规矩跳过单测直接打包，本工作流在 push/PR 时
++# 独立跑 JVM 单测与网关 node 测试，失败不阻塞发版但可见。
++on:
++  push:
++    branches: [main]
++    paths:
++      - 'app/src/**'
++      - 'cloudflare/**'
++      - 'build.gradle.kts'
++      - 'settings.gradle.kts'
++      - 'gradle/**'
++      - '.github/workflows/unit-tests.yml'
++  pull_request:
++    paths:
++      - 'app/src/**'
++      - 'cloudflare/**'
++  workflow_dispatch:
++
++permissions:
++  contents: read
++
++concurrency:
++  group: unit-tests-${{ github.ref }}
++  cancel-in-progress: true
++
++jobs:
++  gateway-tests:
++    name: Gateway node tests
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 20
++      - name: Run gateway tests
++        working-directory: cloudflare/huli-gateway
++        run: npm test
++
++  android-unit-tests:
++    name: Android JVM unit tests
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          fetch-depth: 0
++      - uses: actions/setup-java@v4
++        with:
++          distribution: temurin
++          java-version: '17'
++      - uses: gradle/actions/setup-gradle@v4
++      - name: Run unit tests
++        run: |
++          chmod +x gradlew
++          ./gradlew :app:testArmsoloReleaseUnitTest --console=plain

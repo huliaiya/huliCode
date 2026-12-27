@@ -538,8 +538,12 @@ class HuliGatewayClient(
         fun parseMe(body: String): HuliGatewayMe {
             val obj = parseObject(body)
             val quotaObj = obj.getAsJsonObject("quota")
+            val account = parseAccount(obj.getAsJsonObject("account"))
+            // 空 account（id 缺失）是无效响应：当已登录展示会误判且污染缓存，
+            // 按无效响应抛错，UI 回落缓存/未登录。
+            if (account.id.isBlank()) throw HuliGatewayException("gateway_invalid_response")
             return HuliGatewayMe(
-                account = parseAccount(obj.getAsJsonObject("account")),
+                account = account,
                 quota = quotaObj?.let {
                     HuliGatewayQuota(
                         dailyLimit = it.intOrZero("daily_limit"),

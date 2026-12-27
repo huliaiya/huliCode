@@ -38,6 +38,26 @@ class SensitiveRedirectTest {
     }
 
     @Test
+    fun sameHostDifferentPort_stripsAuthHeaders() {
+        val strip = redirectHeadersToStrip(
+            "https", "api.example.com", originHeaders,
+            "https", "api.example.com", originHeaders,
+            originPort = 443, currentPort = 8443
+        )
+        assertEquals(setOf("authorization", "x-api-key", "x-custom-auth"), strip)
+    }
+
+    @Test
+    fun sameHostSamePort_keepsAllHeaders() {
+        val strip = redirectHeadersToStrip(
+            "https", "api.example.com", originHeaders,
+            "https", "api.example.com", originHeaders,
+            originPort = 443, currentPort = 443
+        )
+        assertTrue(strip.isEmpty())
+    }
+
+    @Test
     fun crossHost_stripsSensitiveAddedMidChain() {
         val strip = redirectHeadersToStrip(
             "https", "api.example.com", originHeaders,

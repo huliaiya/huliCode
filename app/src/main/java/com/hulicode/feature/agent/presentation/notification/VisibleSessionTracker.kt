@@ -76,5 +76,7 @@ object NotificationSessionIntent {
     fun notificationId(sessionId: String?): Int =
         BASE_ID + ((sessionId?.hashCode() ?: 0) and 0x3FFFF)
 
-    private const val BASE_ID = 10000
+    // 与审批/凭证通知 ID 分块互不重叠（各 0x40000 宽）：此前 10000/20000/30000
+    // 三个基址加 18 位哈希互相覆盖，不同类通知会互相顶掉。
+    private const val BASE_ID = 0x100000
 }

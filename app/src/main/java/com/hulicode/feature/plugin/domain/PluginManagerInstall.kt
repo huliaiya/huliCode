@@ -239,7 +239,7 @@ private suspend fun PluginManager.commitInstall(token: String, pending: StagedPa
     val installRevision = UUID.randomUUID().toString()
     val preservedDependency = preserveExistingDependencies(existing, pending)
     val hasThemes = manifest.themes.isNotEmpty()
-    val record = PluginRecord(
+    var record = PluginRecord(
         id = manifest.id,
         version = manifest.version.toString(),
         // 同 ID 替换不继承启用：新包未经使用者再次确认前不得运行（含主题包）。
@@ -291,6 +291,8 @@ private suspend fun PluginManager.commitInstall(token: String, pending: StagedPa
         }
         moveDirectory(pending.pkg.dir, target)
         movedNew = true
+        // 内容指纹在落位后计算并随记录落盘，加载时复核防文件漂移。
+        record = record.copy(contentFingerprint = directoryFingerprint(target))
         if (preservedDependency != null) {
             dependencyStore.link(target, preservedDependency, manifest.id)
         }
@@ -356,6 +358,7 @@ internal suspend fun PluginManager.bindDevDirectory(id: String, dirName: String)
             devDirName = dirName,
             manifestSha256 = PluginPackageReader.sha256Hex(File(dir, PluginPackageReader.MANIFEST_FILE).readBytes()),
             archiveSha256 = directoryFingerprint(dir),
+            contentFingerprint = directoryFingerprint(dir),
             installRevision = UUID.randomUUID().toString()
         ).let { bound ->
             // 开发目录是使用者自己的代码：绑定时把已有能力授权重绑到新摘要/代际。
@@ -391,6 +394,7 @@ internal suspend fun PluginManager.reloadDevDirectory(dirName: String): Boolean 
             version = manifest.version.toString(),
             manifestSha256 = PluginPackageReader.sha256Hex(File(dir, PluginPackageReader.MANIFEST_FILE).readBytes()),
             archiveSha256 = directoryFingerprint(dir),
+            contentFingerprint = directoryFingerprint(dir),
             dependenciesReady = current.record.dependenciesReady,
             dependenciesHash = current.record.dependenciesHash,
             dependencyFingerprint = current.record.dependencyFingerprint,
@@ -447,7 +451,7 @@ private fun PluginManager.readDevelopmentManifest(dir: File): PluginManifest? {
 private fun PluginManager.directoryFingerprint(dir: File): String {
     val digest = java.security.MessageDigest.getInstance("SHA-256")
     dir.walkTopDown()
-        .filter { it.isFile && it.relativeTo(dir).invariantSeparatorsPath.split('/').none { part -> part in setOf(".git", "node_modules", ".venv", "__pycache__", ".idea") } }
+        .filter { it.isFile && it.relativeTo(dir).invariantSeparatorsPath.split('/').none { part -> part in setOf(".git", "node_modules", ".venv", "__pycache__", ".idea", ".cache", ".gradle") } }
         .sortedBy { it.relativeTo(dir).invariantSeparatorsPath }
         .forEach { file ->
             digest.update(file.relativeTo(dir).invariantSeparatorsPath.toByteArray(Charsets.UTF_8))
@@ -472,6 +476,13 @@ internal fun PluginManager.loadInstalled(
 
     val bytes = manifestFile.readBytes()
     if (PluginPackageReader.sha256Hex(bytes) != record.manifestSha256) return broken(PluginStatus.CORRUPTED)
+    // 文件漂移校验：manifest 之外的运行时/页面/技能文件被改动同样判损坏，
+    // 不能让已授权能力跑在被篡改的代码上。开发目录由 reload 显式更新指纹。
+    if (record.sourceKind == SOURCE_PACKAGE && record.contentFingerprint != null &&
+        runCatching { directoryFingerprint(dir) }.getOrNull() != record.contentFingerprint
+    ) {
+        return broken(PluginStatus.CORRUPTED)
+    }
 
     val manifest = when (val parsed = PluginManifestParser.parse(String(bytes, Charsets.UTF_8), hostApi)) {
         is ManifestParseResult.Failure -> return broken(PluginStatus.INVALID, parsed.errors)

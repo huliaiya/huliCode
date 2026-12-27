@@ -273,6 +273,16 @@ suspend fun launchStreamIdleWatchdog(timeoutMs: Long, close: () -> Unit): Stream
     StreamIdleWatchdog(CoroutineScope(coroutineContext[Job]!!), timeoutMs, close)
 
 private val TRANSIENT_MESSAGES = listOf(
+    // OkHttp HTTP/2 流重置（stream was reset: INTERNAL_ERROR / REFUSED_STREAM /
+    // GOAWAY）：上游/中间设备掐断单条流，属瞬时故障，退避重发即可；
+    // 被包装成非 IOException 时靠文案兜底识别。
+    "stream was reset",
+    "stream reset",
+    "refused_stream",
+    "goaway",
+    "connection reset",
+    "reset by peer",
+    "unexpected end of stream",
     "load failed",
     "network connection was lost",
     "network request failed",
@@ -546,7 +556,13 @@ fun Throwable.toRetryErrorInfo(): RetryErrorInfo = when {
     } else {
         RetryErrorInfo(RetryErrorKind.NETWORK)
     }
-    else -> RetryErrorInfo(RetryErrorKind.UNKNOWN)
+    // 被上层包装（IllegalStateException 等）时沿 cause 链找流重置，
+    // 避免已吐字断流只显示 UNKNOWN。
+    else -> if (hasConnectionResetCause(this)) {
+        RetryErrorInfo(RetryErrorKind.CONNECTION_RESET)
+    } else {
+        RetryErrorInfo(RetryErrorKind.UNKNOWN)
+    }
 }
 
 /**
@@ -581,7 +597,15 @@ private fun StreamApiException.streamRetryErrorInfo(): RetryErrorInfo {
 
 /** 流被对端/中间设备中断的常见报错文案，命中则归类为 [RetryErrorKind.CONNECTION_RESET]。 */
 private val RESET_MESSAGES = listOf(
+    // HTTP/2 流重置：OkHttp StreamResetException 文案为
+    // "stream was reset: INTERNAL_ERROR"（或 REFUSED_STREAM/CANCEL 等），
+    // 此前不命中任何词被归成泛化 NETWORK，UI 只显示笼统网络错误。
+    "stream was reset",
+    "stream reset",
+    "refused_stream",
+    "goaway",
     "connection reset",
+    "connection was reset",
     "reset by peer",
     "broken pipe",
     "unexpected end of stream",
@@ -595,6 +619,19 @@ private val RESET_MESSAGES = listOf(
 private fun isConnectionReset(e: IOException): Boolean {
     val message = e.message?.lowercase() ?: return false
     return RESET_MESSAGES.any { message.contains(it) }
+}
+
+/** 沿 cause 链（有界）查找流/连接重置文案，供包装异常归类与友好文案复用。 */
+internal fun hasConnectionResetCause(t: Throwable): Boolean {
+    var current: Throwable? = t
+    var depth = 0
+    while (current != null && depth < MAX_CAUSE_DEPTH) {
+        val message = current.message?.lowercase()
+        if (message != null && RESET_MESSAGES.any { message.contains(it) }) return true
+        current = current.cause
+        depth++
+    }
+    return false
 }
 
 private fun isNonStandardHttpStatus(code: Int): Boolean =

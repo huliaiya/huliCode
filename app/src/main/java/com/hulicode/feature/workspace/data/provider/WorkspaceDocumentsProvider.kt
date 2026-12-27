@@ -249,10 +249,30 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
         val path = runCatching { file.canonicalPath }.getOrNull() ?: return false
         val base = runCatching { baseDir().canonicalPath }.getOrNull() ?: return false
         if (path == base) return true
-        return listOf("projects", "hulicode").any { name ->
+        val inRoots = listOf("projects", "hulicode").any { name ->
             val root = File(base, name).path
             path == root || path.startsWith("$root/")
         }
+        if (!inRoots) return false
+        // 配置目录里的凭据类文件不对外暴露：mcp.json（含 headers 密钥）、
+        // credential-env.sh（明文注入凭据）等即使拿到 SAF 根授权也读不到、
+        // 列不出、删不掉。工作区 projects 下的用户文件不受影响。
+        val configRoot = File(base, "hulicode").path
+        if (path.startsWith("$configRoot/") && isSensitiveConfigName(File(path).name)) {
+            return false
+        }
+        return true
+    }
+
+    private fun isSensitiveConfigName(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower in setOf(
+            "mcp.json", "credential-env.sh", "credential-env-state.json",
+            "credential-env-hmac.key", ".env", "credentials.json",
+            "git-credentials", ".git-credentials"
+        ) || lower.startsWith(".env.") ||
+            lower.contains("credential") && (lower.endsWith(".json") || lower.endsWith(".sh") || lower.endsWith(".key")) ||
+            lower.endsWith(".pem") || lower.endsWith(".key")
     }
 
     private fun mimeType(file: File): String {
