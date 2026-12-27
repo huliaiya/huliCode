@@ -188,14 +188,13 @@ class GitOAuthClient @Inject constructor() {
                         "<html><body><h3>Authorization failed. Return to HuliCode and retry.</h3></body></html>"
                     }
                     val bytes = page.toByteArray(Charsets.UTF_8)
-                    socket.getOutputStream().apply {
-                        write(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
-                                "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8)
-                        )
-                        write(bytes)
-                        flush()
-                    }
+                    val out = socket.getOutputStream()
+                    out.write(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                            "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8)
+                    )
+                    out.write(bytes)
+                    out.flush()
                     if (!target.startsWith(GitOAuth.GITEE_CALLBACK_PATH)) throw IllegalStateException("unexpected_callback")
                     params["error"]?.let { throw IllegalStateException(it) }
                     if (params["state"] != expectedState) throw IllegalStateException("state_mismatch")
