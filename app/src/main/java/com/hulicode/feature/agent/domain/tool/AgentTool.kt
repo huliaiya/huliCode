@@ -118,9 +118,8 @@ data class PendingToolPermission(
     val pluginId: String? = null,
     val pluginName: String? = null,
     /**
-     * 强确认：详情（新旧值/来源/权限）必须在 App 内看完才能批准。
-     * 通知栏按钮、消息桥接 /allow、插件代批一律不得放行（拒绝不受限），
-     * 否则详情在这些通道丢失时就是盲批。
+     * 强确认：不可记忆、不可代批。本地审批通知带详情，解锁时可直接
+     * 允许/拒绝；消息桥接 /allow、插件代批一律不得放行（拒绝不受限）。
      */
     val requiresInAppConfirmation: Boolean = false,
     /**

@@ -116,9 +116,21 @@ class ToolPermissionManager private constructor(
     }
 
     /**
-     * App 外通道（通知栏按钮/消息桥接/插件回传）回传选择：强确认请求
-     * （requiresInAppConfirmation）在此一律不得批准，详情只能在 App 内看完后批；
-     * 拒绝不受限。返回是否已处理。
+     * 本地审批通知按钮回传：通知正文带命令/摘要详情，用户在解锁状态下
+     * 点「允许/拒绝」直接处理（含强确认，如 AUTO 高危命令），不必再进 App。
+     * 锁屏拦截由接收器负责；只接受单次允许/拒绝，绝不落「始终允许」。
+     */
+    fun resolveFromNotification(id: String, choice: PermissionChoice): Boolean {
+        if (choice != PermissionChoice.ONCE && choice != PermissionChoice.REJECT) return false
+        synchronized(lock) { pending[id] } ?: return false
+        resolve(id, choice)
+        return true
+    }
+
+    /**
+     * 远程 App 外通道（消息桥接/插件回传）回传选择：强确认请求
+     * （requiresInAppConfirmation）在此一律不得批准；拒绝不受限。
+     * 本地通知不走此通道，见 [resolveFromNotification]。返回是否已处理。
      */
     fun resolveFromExternalChannel(id: String, choice: PermissionChoice): Boolean {
         val entry = synchronized(lock) { pending[id] } ?: return false

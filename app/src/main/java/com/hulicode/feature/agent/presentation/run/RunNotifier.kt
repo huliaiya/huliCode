@@ -157,7 +157,7 @@ class RunNotifier @Inject constructor(
                                     sid, ApprovalKind.PERMISSION, request.id,
                                     summary = redactApprovalText(request.summary),
                                     details = redactApprovalText(request.details),
-                                    // 通知详情上限 1200 字：超长会被截断，批准即盲批，须回 App。
+                                    // 强确认标记保留给桥接/插件代批拦截；本地通知带详情可直接允许/拒绝。
                                     requiresInAppConfirmation = request.requiresInAppConfirmation ||
                                         request.details.length > 1200 ||
                                         request.summary.length > 1200
@@ -228,7 +228,7 @@ class RunNotifier @Inject constructor(
                             // 外部推送（webhook/邮件）只带标签不带详情；强确认明示须回 App。
                             agentPushNotifier.notifyApprovalRequired(
                                 item.sessionTitle,
-                                if (item.requiresInAppConfirmation) {
+                                if (item.requiresInAppConfirmation && item.kind == ApprovalKind.PLAN) {
                                     item.label + " · " +
                                         context.getString(R.string.notification_approval_in_app_only)
                                 } else {

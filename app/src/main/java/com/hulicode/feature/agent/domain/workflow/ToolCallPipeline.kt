@@ -777,8 +777,8 @@ class ToolCallPipeline @Inject constructor(
                     title = eval.askTitle ?: base.title,
                     rememberablePatterns = eval.rememberablePatterns,
                     rememberDisabledReason = eval.rememberDisabledReason,
-                    // 强确认标记以引擎结论为准并与工具自带标记取或：通知/桥接/插件
-                    // 代批通道据此拒绝放行，只能回 App 内看详情确认。
+                    // 强确认标记以引擎结论为准并与工具自带标记取或：桥接/插件代批
+                    // 据此拒绝放行；本地通知带详情可直接允许/拒绝。
                     requiresInAppConfirmation = base.requiresInAppConfirmation ||
                         eval.requiresInAppConfirmation,
                     sessionId = sessionId.orEmpty()

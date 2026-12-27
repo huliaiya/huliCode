@@ -11,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -186,6 +187,25 @@ class ToolPermissionManagerTest {
         mgr.resolve("dup", PermissionChoice.REJECT)
         assertEquals(PermissionChoice.REJECT, first.await())
         assertTrue(mgr.pendingRequests.value.isEmpty())
+    }
+
+    @Test
+    fun strongConfirmation_notificationCanAllow_externalChannelCannot() = runTest {
+        val mgr = ToolPermissionManager(PluginObservationEvents { null })
+        val request = req("strong-id", "s1").copy(requiresInAppConfirmation = true)
+        val decision = async { mgr.awaitApproval(request) }
+        runCurrent()
+
+        // 桥接/插件等远程通道仍不得批准强确认，请求保持挂起。
+        assertFalse(mgr.resolveFromExternalChannel("strong-id", PermissionChoice.ONCE))
+        runCurrent()
+        assertTrue(decision.isActive)
+
+        // 本地通知「允许」直接放行（截图命令审批只有拒绝的回归）。
+        assertTrue(mgr.resolveFromNotification("strong-id", PermissionChoice.ONCE))
+        assertEquals(PermissionChoice.ONCE, decision.await())
+        // 通知通道绝不落「始终允许」。
+        assertFalse(mgr.resolveFromNotification("strong-id", PermissionChoice.ALWAYS))
     }
 
     @Test

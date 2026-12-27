@@ -80,7 +80,7 @@ class AgentApprovalNotificationManager @Inject constructor(
         /** 审批摘要/详情（已脱敏）：通知正文必须带上，否则通知栏按钮是盲批。 */
         val summary: String = "",
         val details: String = "",
-        /** 强确认：不挂「允许」按钮，只能点开 App 看详情后批准（拒绝仍可）。 */
+        /** 强确认：计划审批不挂「批准」按钮；工具审批通知带详情，允许/拒绝都挂。 */
         val requiresInAppConfirmation: Boolean = false,
         /** 单选提问的选项标签（≤3 个时挂成通知按钮直接作答）；多选/多问题为空。 */
         val questionOptions: List<String> = emptyList()
@@ -223,7 +223,8 @@ class AgentApprovalNotificationManager @Inject constructor(
                 if (item.details.isNotBlank()) {
                     append("\n").append(item.details.take(MAX_NOTIFICATION_DETAIL_CHARS))
                 }
-                if (item.requiresInAppConfirmation) {
+                // 工具审批通知可直接允许，不再提示回 App；强确认计划仍须回 App。
+                if (item.requiresInAppConfirmation && item.kind == ApprovalKind.PLAN) {
                     append("\n").append(context.getString(R.string.notification_approval_in_app_only))
                 }
             })
@@ -251,11 +252,10 @@ class AgentApprovalNotificationManager @Inject constructor(
             if (requestId != null) {
                 when (item.kind) {
                     ApprovalKind.PERMISSION -> {
+                        // 命令等工具审批始终挂拒绝+允许（含强确认）：正文带详情，
+                        // 锁屏点允许由接收器拦截，解锁后可直接处理不必进 App。
                         builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.REJECT.name, requestId, 11))
-                        // 强确认详情在通知栏看不全：不挂允许按钮，防盲批；点通知进 App 确认。
-                        if (!item.requiresInAppConfirmation) {
-                            builder.addAction(0, context.getString(R.string.notification_approval_action_allow), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.ONCE.name, requestId, 12))
-                        }
+                        builder.addAction(0, context.getString(R.string.notification_approval_action_allow), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.ONCE.name, requestId, 12))
                     }
                     ApprovalKind.PLAN -> {
                         // 强确认计划（全文超通知上限/恢复 AUTO）不挂批准按钮，防盲批。
