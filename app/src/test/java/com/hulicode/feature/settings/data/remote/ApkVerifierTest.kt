@@ -75,6 +75,35 @@ class ApkVerifierTest {
     }
 
     @Test
+    fun reusableApkMatchesAsset_sameTagChecksSizeAndSha256() {
+        val sha = "a".repeat(64)
+        // 同 tag 且 size、sha256 都对得上（sha 大小写不敏感）才可复用
+        assertTrue(
+            reusableApkMatchesAsset("v1.22.2-rc.103", "v1.22.2-rc.103", 100L, sha, 100L, sha.uppercase())
+        )
+        assertFalse(
+            reusableApkMatchesAsset("v1.22.2-rc.103", "v1.22.2-rc.103", 99L, sha, 100L, sha)
+        )
+        assertFalse(
+            reusableApkMatchesAsset("v1.22.2-rc.103", "v1.22.2-rc.103", 100L, "b".repeat(64), 100L, sha)
+        )
+        // 资产没给 size 或 sha256 时跳过该项，不阻断复用
+        assertTrue(reusableApkMatchesAsset("v1.22.2-rc.103", "v1.22.2-rc.103", 99L, sha, 0L, null))
+    }
+
+    @Test
+    fun reusableApkMatchesAsset_higherOrUnknownTargetSkipsAssetCheck() {
+        val sha = "a".repeat(64)
+        // 本地包比目标 tag 更新：资产的 size、sha256 是旧一版的，对不上也不能据此拒绝
+        assertTrue(
+            reusableApkMatchesAsset("v1.22.2-rc.110", "v1.22.2-rc.103", 99L, "b".repeat(64), 100L, sha)
+        )
+        // 断网时没有目标资产信息：靠包名、签名、版本自检兜底
+        assertTrue(reusableApkMatchesAsset("v1.22.2-rc.110", null, 99L, sha, 0L, null))
+        assertTrue(reusableApkMatchesAsset("v1.22.2-rc.110", " ", 99L, sha, 100L, sha))
+    }
+
+    @Test
     fun sanitizeApkFileName_rejectsTraversal() {
         assertEquals("hulicode-v1.0.0.apk", sanitizeApkFileName("hulicode-v1.0.0.apk"))
         assertEquals("evil.apk", sanitizeApkFileName("../../evil.apk"))

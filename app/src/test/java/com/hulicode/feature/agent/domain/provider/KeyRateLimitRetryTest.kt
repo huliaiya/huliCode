@@ -24,7 +24,8 @@ import retrofit2.Response
  * 装配方闭包（复刻 ProviderInstanceFactory 的切换/耗尽逻辑）→ [switchKeyOnFailure] → RetryPolicy。
  *
  * 关键语义：限流耗尽不再抛「N 个 Key 均失败」终错，而是退避（Retry-After 优先、指数退避兜底）后
- * 重开一轮轮换，重试轮数受 maxNetworkRetries 约束；401/403/额度类耗尽仍快速失败；
+ * 重开一轮轮换，重试轮数受 maxNetworkRetries 约束；余额/额度类耗尽同理退避重开轮换
+ * （余额退避至少 5 秒翻倍封顶 60 秒）；401 与普通 403 权限类耗尽仍快速失败；
  * 会话拦截（isConversationBlocked）不重试；单 Key 失败上报/冷却语义不变。
  */
 class KeyRateLimitRetryTest {
@@ -33,6 +34,15 @@ class KeyRateLimitRetryTest {
 
     private fun httpError(code: Int): HttpException =
         HttpException(Response.error<Any>(code, "{}".toResponseBody(null)))
+
+    /** HTTP 403 余额不足：响应体带 Insufficient account balance 与 INSUFFICIENT_BALANCE 码。 */
+    private fun httpBalanceError(): HttpException = HttpException(
+        Response.error<Any>(
+            403,
+            """{"error":{"message":"Insufficient account balance","code":"INSUFFICIENT_BALANCE"}}"""
+                .toResponseBody(null)
+        )
+    )
 
     /** 带 `Retry-After` 头的 429，验证服务端指定等待优先于指数退避。 */
     private fun http429WithRetryAfter(seconds: String): HttpException {
@@ -66,8 +76,8 @@ class KeyRateLimitRetryTest {
 
     /**
      * 复刻 ProviderInstanceFactory 的 keySwitcher 装配（工厂本体依赖 DataStore 仓储，无法在
-     * 纯 JVM 测试中构造）：失败上报切换、限流耗尽抛 [KeysRateLimitedException]、其余耗尽抛
-     * [AllKeysFailedException]。
+     * 纯 JVM 测试中构造）：失败上报切换、限流/余额耗尽抛 [KeysRateLimitedException]、
+     * 其余耗尽抛 [AllKeysFailedException]。
      */
     private fun installFactoryWiring(
         provider: FakeAIProvider,
@@ -83,10 +93,15 @@ class KeyRateLimitRetryTest {
             } else {
                 val switched = rotator.reportFailure(config.id, scopeId, failedKeyId, triedKeyIds)
                 if (switched == null) {
-                    if (isRateLimitError(error)) {
+                    val balanceExhausted = error.isBalanceOrQuotaError()
+                    if (isRateLimitError(error) || balanceExhausted) {
                         val restartEntry = rotator.beginRateLimitRetry(config.id, scopeId, maxRestarts)
                         throw KeysRateLimitedException(
-                            "「${config.name}」的 ${keys.size} 个 Key 均限流",
+                            if (balanceExhausted) {
+                                "「${config.name}」的 ${keys.size} 个 Key 均余额不足"
+                            } else {
+                                "「${config.name}」的 ${keys.size} 个 Key 均限流"
+                            },
                             error,
                             restart = restartEntry?.let { entry ->
                                 KeySwitchOutcome(
@@ -146,10 +161,10 @@ class KeyRateLimitRetryTest {
         // 最终抛最后一个原始 429，而不是「N 个 Key 均失败」终错
         assertTrue("期望原始 HttpException，实际 ${thrown?.javaClass}", thrown is HttpException)
         assertEquals(429, (thrown as HttpException).code())
-        // key-a 失败切换（重置重试计数、不等待）→ key-b 的限流退避重试受 maxRetries 约束
-        assertEquals(listOf("key-a", "key-b", "key-b", "key-b", "key-b"), usedKeys)
-        // 3 次限流退避：10ms → 20ms → 20ms（封顶），指数退避生效
-        assertEquals(50L, testScheduler.currentTime)
+        // key-a 失败切换（计入总次数、不等待）→ key-b 的限流退避重试受 maxRetries 约束
+        assertEquals(listOf("key-a", "key-b", "key-b", "key-b"), usedKeys)
+        // 2 次限流退避：20ms → 20ms（封顶；切换已占退避序号 0），指数退避生效
+        assertEquals(40L, testScheduler.currentTime)
         assertEquals("key-b", provider.apiKey)
         // 单 Key 失败上报/冷却语义不变：key-a 仍处冷却，新会话只能选 key-b；重开轮换也未冷却 key-b
         assertEquals("key-b", rotator.activeKey(config, "session-2")?.value)
@@ -183,9 +198,10 @@ class KeyRateLimitRetryTest {
         }
 
         assertTrue(thrown is HttpException)
-        // req1 key-a 切换（无等待）；req2/req3 key-b 各按 Retry-After 等 7s；req4 预算耗尽抛原始错误
-        assertEquals(4, requests)
-        assertEquals(14_000L, testScheduler.currentTime)
+        // req1 key-a 切换（计入总次数、无等待）；req2 key-b 按 Retry-After 等 7s；
+        // req3 预算耗尽抛原始错误
+        assertEquals(3, requests)
+        assertEquals(7_000L, testScheduler.currentTime)
     }
 
     @Test
@@ -215,8 +231,8 @@ class KeyRateLimitRetryTest {
         }
 
         assertTrue(thrown is HttpException)
-        // 重开预算 1 次 + 每轮切换/退避受 maxRetries 约束：请求总数有界且有限
-        assertTrue("请求次数应受限，实际 $requests", requests in 4..8)
+        // 重开预算 1 次 + 切换/退避计入 maxRetries：请求总数有界（切换、重开退避、耗尽抛错）
+        assertEquals(3, requests)
     }
 
     // ---------- 快速失败类：不重试 ----------
@@ -253,8 +269,48 @@ class KeyRateLimitRetryTest {
         }
     }
 
+    /**
+     * 全部 Key 余额不足（HTTP 403 insufficient_balance）：先切 Key，耗尽后
+     * 退避重开轮换重试，受 maxRetries 约束；预算耗尽抛原始 403 而非终错。
+     * 切换计入总次数，故首次余额退避序号为 1（等 10 秒）、第二次等 20 秒。
+     */
     @Test
-    fun allKeys_quotaExhaustion_failsFast_withoutBackoffRetry() = runTest {
+    fun allKeys_balanceExhaustion_backsOffRestartsRotation_untilBudgetExhausted() = runTest {
+        val rotator = ProviderKeyRotator()
+        val config = multiKeyConfig("key-a", "key-b")
+        val provider = newProvider(config)
+        installFactoryWiring(provider, rotator, config, scopeId = "session-1", maxRestarts = 3)
+        rotator.activeKey(config, "session-1")
+        val triedKeys = mutableSetOf(provider.currentKeyId())
+        val usedKeys = mutableListOf<String>()
+        var requests = 0
+
+        var thrown: Throwable? = null
+        try {
+            retryStaircase<Unit>(
+                maxRetries = 3,
+                onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null },
+                jitterRandom = { 0.0 }
+            ) {
+                requests++
+                usedKeys += provider.apiKey
+                throw httpBalanceError()
+            }
+        } catch (e: Throwable) {
+            thrown = e
+        }
+
+        assertTrue("期望原始 HttpException，实际 ${thrown?.javaClass}", thrown is HttpException)
+        assertEquals(403, (thrown as HttpException).code())
+        // key-a 余额不足切换到 key-b；key-b 耗尽后退避重开轮换（key-a 冷却中，仍用 key-b）
+        assertEquals(listOf("key-a", "key-b", "key-b", "key-b"), usedKeys)
+        assertEquals(4, requests)
+        assertEquals(30_000L, testScheduler.currentTime)
+    }
+
+    /** 流内额度类耗尽同理：退避重开轮换，额度恢复后成功，不再快速失败。 */
+    @Test
+    fun allKeys_quotaExhaustion_backsOffAndRetries_untilRecovery() = runTest {
         val rotator = ProviderKeyRotator()
         val config = multiKeyConfig("key-a", "key-b")
         val provider = newProvider(config)
@@ -263,23 +319,20 @@ class KeyRateLimitRetryTest {
         val triedKeys = mutableSetOf(provider.currentKeyId())
         var requests = 0
 
-        var thrown: Throwable? = null
-        try {
-            retryStaircase<Unit>(
-                maxRetries = 3,
-                onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null }
-            ) {
-                requests++
-                throw StreamApiException("insufficient_quota", "quota exceeded")
-            }
-        } catch (e: Throwable) {
-            thrown = e
+        val result = retryStaircase(
+            maxRetries = 3,
+            onKeyFailure = { e, _ -> provider.switchKeyOnFailure(e, triedKeys) != null },
+            jitterRandom = { 0.0 }
+        ) {
+            requests++
+            if (requests < 3) throw StreamApiException("insufficient_quota", "quota exceeded")
+            "ok"
         }
 
-        // 额度类不是瞬时限流，重试无益：耗尽后快速失败
-        assertTrue(thrown is AllKeysFailedException)
-        assertEquals(2, requests)
-        assertEquals(0L, testScheduler.currentTime)
+        assertEquals("ok", result)
+        // key-a 切换到 key-b（无等待）→ key-b 耗尽退避 10 秒重开轮换 → 成功
+        assertEquals(3, requests)
+        assertEquals(10_000L, testScheduler.currentTime)
     }
 
     /**
@@ -308,9 +361,9 @@ class KeyRateLimitRetryTest {
         }
 
         assertEquals("ok", result)
-        // key-a 限流切换到 key-b（无等待）→ key-b 限流耗尽退避 10ms 重开轮换 → 成功
+        // key-a 限流切换到 key-b（计入总次数、无等待）→ key-b 限流耗尽退避 20ms 重开轮换 → 成功
         assertEquals(3, requests)
-        assertEquals(10L, testScheduler.currentTime)
+        assertEquals(20L, testScheduler.currentTime)
     }
 
     @Test

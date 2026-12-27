@@ -5,6 +5,7 @@ import com.hulicode.R
 import com.hulicode.core.util.AILogger
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.compareVersions as compareCoreVersions
+import com.hulicode.core.util.parseVersionTag
 import com.hulicode.feature.agent.domain.repository.MessageRepository
 import com.hulicode.feature.agent.domain.tool.ToolOutputStore
 import com.hulicode.feature.agent.domain.tool.file.VisionSessionStore
@@ -104,6 +105,12 @@ class StorageUsageScanner @Inject constructor(
     /** 更新装好后自动清理旧包：版本不高于当前版本的更新 APK 删除。返回释放字节数。 */
     suspend fun cleanInstalledUpdatePackages(currentVersion: String): Long = withContext(Dispatchers.IO) {
         cleanInstalledUpdatePackagesIn(updatePackageDir(), currentVersion)
+    }
+
+    // 已下载但尚未成功安装的更新包清单，供检查更新时复用，避免重复下载。
+    // 只列文件不做有效性判定，包名、签名与版本自检由调用方完成。
+    suspend fun downloadedUpdatePackages(): List<File> = withContext(Dispatchers.IO) {
+        listUpdatePackages(updatePackageDir())
     }
 
     private fun updatePackageDir(): File = File(context.cacheDir, UPDATE_DIR)
@@ -373,6 +380,27 @@ class StorageUsageScanner @Inject constructor(
             if (!canonicalTarget.name.endsWith(".apk", ignoreCase = true)) return 0L
             val size = canonicalTarget.length()
             return if (runCatching { canonicalTarget.delete() }.getOrDefault(false)) size else 0L
+        }
+
+        // 可复用更新包候选：文件名版本不低于 minVersion 的包，按版本从高到低排，
+        // 同版本按修改时间倒序。文件名解析不出版本、或 minVersion 本身不是版本号时不给候选，
+        // 宁可重新下载也不猜。返回文件与文件名里解析出的版本（带 v 前缀原样保留）。
+        internal fun reusableUpdateCandidates(
+            files: List<File>,
+            minVersion: String
+        ): List<Pair<File, String>> {
+            if (parseVersionTag(minVersion) == null) return emptyList()
+            return files.mapNotNull { file ->
+                val version = parseUpdatePackageVersion(file.name) ?: return@mapNotNull null
+                if (parseVersionTag(version) == null) return@mapNotNull null
+                if (compareVersions(version, minVersion) < 0) return@mapNotNull null
+                file to version
+            }.sortedWith { a, b ->
+                // 版本按 SemVer 比（rc.110 高于 rc.99），不能按字符串排
+                val byVersion = compareVersions(b.second, a.second)
+                if (byVersion != 0) byVersion
+                else b.first.lastModified().compareTo(a.first.lastModified())
+            }
         }
 
         /** 装好后清理：版本不高于当前版本的更新包视为已装/旧包，删除。 */

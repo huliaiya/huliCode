@@ -8,7 +8,7 @@ The top card shows the app icon, name and a one-line intro; the "Version" row be
 
 **Tap the version row to check manually**: it queries the GitHub release list for higher versions (filtered by your update channel). With a new version, a dialog shows "New version found" listing **all changelogs from your current version to the latest**; "Download and install" downloads the package matching your device architecture in-app (via acceleration mirrors by default), and after verification preferentially installs silently via Root or Shizuku (Root first when authorized), falling back to the system installer when unavailable or failed — first fallback needs you to allow the app to "Install unknown apps"; after granting, return and tap "Install" again; the package is already downloaded, no re-download.
 
-Closing the dialog during download does not interrupt it; tap the "Version" row again to return to progress. Download failures explain why in the dialog; tap "Retry", or use "Browser download" to get the package from the Release page yourself.
+A downloaded update package that was not installed (cancelled or failed install) is kept locally; the next manual update check verifies it and installs it directly without re-downloading, and a newer local package can be installed even while offline. Delete it anytime under Settings → Storage → Update packages. Closing the dialog during download does not interrupt it; tap the "Version" row again to return to progress. Download failures explain why in the dialog; tap "Retry", or use "Browser download" to get the package from the Release page yourself.
 
 Already latest prompts "Already the latest version"; network failure prompts "Check failed" with error info.
 

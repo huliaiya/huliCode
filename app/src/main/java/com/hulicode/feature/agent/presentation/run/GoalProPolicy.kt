@@ -5,7 +5,8 @@ package com.hulicode.feature.agent.presentation.run
  *
  * Pro 模式开启后，目标运行遇到的绝大多数错误（网络/超时/限流/服务端/断流/工具失败/
  * 循环打断/压缩失败）都自动重试；只有重试也解决不了、必须用户介入的错误才停下提示：
- * API Key 失效、余额不足、需要登录授权、权限被拒。
+ * API Key 失效、需要登录授权、权限被拒。余额/额度不足不再停：余额可能恢复、
+ * 公益站额度可能刷新，退避后继续重试（403 余额优先于普通 403 权限拒绝）。
  */
 internal object GoalProPolicy {
 
@@ -30,13 +31,19 @@ internal object GoalProPolicy {
         retryAfterMs(error) ?: backoffMs(retryCount)
 
     /**
-     * 错误是否属于「重试解决不了、必须用户介入」：Key 失效、余额不足、登录授权、权限拒绝。
+     * 错误是否属于「重试解决不了、必须用户介入」：Key 失效、登录授权、权限拒绝。
      * 其余一律可重试（包括未知错误——Pro 模式宁可多试，不轻易停）。
+     *
+     * 余额/额度不足可重试：403 且文案为 insufficient_balance 等时，余额证据
+     * 优先于普通 403/forbidden 的不可重试判定，退避后继续（见 [delayMs]，
+     * Retry-After 优先）。但 Key 失效/登录授权类硬错误仍停，不被余额文案掩盖。
      */
     fun isNonRetryable(error: String?, reasonCode: String?): Boolean {
         val text = "${reasonCode.orEmpty()} ${error.orEmpty()}".lowercase()
         if (text.isBlank()) return false
-        return NON_RETRYABLE_MARKERS.any { it in text }
+        if (HARD_NON_RETRYABLE_MARKERS.any { it in text }) return true
+        if (BALANCE_MARKERS.any { it in text }) return false
+        return PERMISSION_NON_RETRYABLE_MARKERS.any { it in text }
     }
 
     /** 预算使用率达到 90%（但未耗尽）时提前提示。 */
@@ -56,12 +63,23 @@ internal object GoalProPolicy {
 
     private val RETRY_AFTER_REGEX = Regex("""(?i)retry[- ]?after["']?\s*[:=]\s*(\d+)""")
 
-    private val NON_RETRYABLE_MARKERS = listOf(
+    // 硬错误：Key 失效/登录授权，文案里即使同时出现余额词也仍须用户介入。
+    private val HARD_NON_RETRYABLE_MARKERS = listOf(
         "invalid api key", "invalid_api_key", "incorrect api key", "api key invalid",
         "unauthorized", "authentication failed", "auth failed", "http 401", "status 401",
-        "insufficient balance", "insufficient_quota", "insufficient quota",
-        "余额不足", "额度不足", "欠费",
-        "permission denied", "forbidden", "http 403", "status 403",
         "login required", "需要登录", "请先登录", "授权失效", "key 已失效", "密钥无效"
+    )
+
+    // 余额/额度不足：可重试，优先于下方普通 403 权限拒绝判定。
+    private val BALANCE_MARKERS = listOf(
+        "insufficient account balance", "insufficient balance", "insufficient_balance",
+        "insufficient_quota", "insufficient quota", "insufficient funds",
+        "insufficient credit", "credit balance", "quota exceeded", "quota_exceeded",
+        "billing_error", "余额不足", "余额不够", "额度不足", "额度已用完", "欠费"
+    )
+
+    // 普通权限拒绝（无余额证据的 403）：重试解决不了，停下提示。
+    private val PERMISSION_NON_RETRYABLE_MARKERS = listOf(
+        "permission denied", "forbidden", "http 403", "status 403"
     )
 }

@@ -35,10 +35,28 @@ class GoalProPolicyTest {
     @Test
     fun userInterventionErrorsStop() {
         assertTrue(GoalProPolicy.isNonRetryable("Invalid API key provided", null))
-        assertTrue(GoalProPolicy.isNonRetryable("insufficient_quota", null))
-        assertTrue(GoalProPolicy.isNonRetryable("余额不足，请充值", null))
         assertTrue(GoalProPolicy.isNonRetryable("permission denied", null))
+        assertTrue(GoalProPolicy.isNonRetryable("HTTP 403 forbidden", null))
         assertTrue(GoalProPolicy.isNonRetryable("需要登录后继续", null))
+    }
+
+    /** 余额/额度不足不再停：403 余额优先于普通 403 不可重试，退避后继续。 */
+    @Test
+    fun balanceErrorsAreRetryable_evenWith403() {
+        assertFalse(
+            GoalProPolicy.isNonRetryable(
+                "HTTP 403: Insufficient account balance (code=INSUFFICIENT_BALANCE)",
+                null
+            )
+        )
+        assertFalse(GoalProPolicy.isNonRetryable("insufficient_balance", null))
+        assertFalse(GoalProPolicy.isNonRetryable("insufficient_quota", null))
+        assertFalse(GoalProPolicy.isNonRetryable("余额不足，请充值", null))
+        assertFalse(GoalProPolicy.isNonRetryable("额度不足", null))
+        // 余额文案不掩盖 Key 失效硬错误
+        assertTrue(
+            GoalProPolicy.isNonRetryable("invalid api key; insufficient balance", null)
+        )
     }
 
     @Test

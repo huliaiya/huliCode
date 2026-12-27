@@ -95,6 +95,35 @@ class StorageUsageScannerTest {
     }
 
     @Test
+    fun reusableCandidatesKeepSameOrHigherSortedByVersionDesc() {
+        val dir = temp.newFolder("reuse")
+        val rc99 = write(dir, "hulicode-v1.22.2-rc.99.apk", 100)
+        val rc103 = write(dir, "hulicode-v1.22.2-rc.103.apk", 100)
+        val rc110 = write(dir, "hulicode-v1.22.2-rc.110-arm64.apk", 100)
+        val release = write(dir, "hulicode-v1.22.3.apk", 100)
+        val unknown = write(dir, "hulicode-nightly.apk", 100)
+        val files = listOf(rc99, unknown, rc103, release, rc110)
+
+        // 同 tag 算可复用、更高版本优先（rc.110 高于 rc.99，按版本比不按字符串），
+        // 低于目标与解析不出版本的都不给
+        assertEquals(
+            listOf(release, rc110, rc103),
+            StorageUsageScanner.reusableUpdateCandidates(files, "v1.22.2-rc.103").map { it.first }
+        )
+        assertEquals(
+            listOf("v1.22.3", "v1.22.2-rc.110", "v1.22.2-rc.103"),
+            StorageUsageScanner.reusableUpdateCandidates(files, "v1.22.2-rc.103").map { it.second }
+        )
+        // 目标版本本身解析不出时不猜，宁可重新下载
+        assertTrue(StorageUsageScanner.reusableUpdateCandidates(files, "unknown").isEmpty())
+        // 正式版高于同号 rc：目标是正式版时 rc 包不算同版或更高
+        assertEquals(
+            listOf(release),
+            StorageUsageScanner.reusableUpdateCandidates(files, "v1.22.2").map { it.first }
+        )
+    }
+
+    @Test
     fun cancellationStopsTraversalEarly() {
         val root = temp.newFolder("root")
         repeat(5) { write(root, "f$it.bin", 1000) }

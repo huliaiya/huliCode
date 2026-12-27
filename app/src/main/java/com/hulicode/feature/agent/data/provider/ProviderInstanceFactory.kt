@@ -16,6 +16,7 @@ import com.hulicode.feature.agent.domain.provider.ProviderKeyRotator
 import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimiter
 import com.hulicode.feature.agent.domain.provider.RepetitionPenalty
 import com.hulicode.feature.agent.domain.provider.fixedTemperature
+import com.hulicode.feature.agent.domain.provider.isBalanceOrQuotaError
 import com.hulicode.feature.agent.domain.provider.isKeySwitchFailure
 import com.hulicode.feature.agent.domain.provider.isRateLimitError
 import com.hulicode.feature.agent.domain.provider.toReasoningCapability
@@ -88,17 +89,25 @@ class ProviderInstanceFactory @Inject constructor(
                     } else {
                         val switched = keyRotator.reportFailure(resolved.id, scopeId, failedKeyId, triedKeyIds)
                         if (switched == null) {
-                            if (isRateLimitError(error)) {
-                                // 全部 Key 均限流：不是终态。携带重开的轮换起点抛出，由 switchKeyOnFailure
-                                // 应用后交回 RetryPolicy 的限流退避预算——按 Retry-After（缺省指数退避）等待后
-                                // 从第一个 Key 重新轮起，重试轮数受 maxNetworkRetries 约束。
+                            val balanceExhausted = error.isBalanceOrQuotaError()
+                            if (isRateLimitError(error) || balanceExhausted) {
+                                // 全部 Key 均限流或均余额不足：不是终态。携带重开的轮换起点抛出，
+                                // 由 switchKeyOnFailure 应用后交回 RetryPolicy 的退避预算——
+                                // Retry-After 优先，限流缺省指数退避、余额缺省至少 5 秒翻倍封顶
+                                // 60 秒，等待后从轮换起点重新轮起（余额可能恢复/额度可能刷新），
+                                // 重试轮数受 maxNetworkRetries 约束。普通 403 权限拒绝不在此列，
+                                // 仍走下方全部失败终错。
                                 val restartEntry = keyRotator.beginRateLimitRetry(
                                     resolved.id,
                                     scopeId,
                                     generalSettingsRepository.maxNetworkRetries()
                                 )
                                 throw KeysRateLimitedException(
-                                    "「${resolved.name}」的 ${activeKeys.size} 个 Key 均限流",
+                                    if (balanceExhausted) {
+                                        "「${resolved.name}」的 ${activeKeys.size} 个 Key 均余额不足"
+                                    } else {
+                                        "「${resolved.name}」的 ${activeKeys.size} 个 Key 均限流"
+                                    },
                                     error,
                                     restart = restartEntry?.let { entry ->
                                         KeySwitchOutcome(

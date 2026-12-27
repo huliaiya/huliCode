@@ -36,7 +36,7 @@
 
 | 关键词 | 含义 | 处理 |
 | --- | --- | --- |
-| `insufficient_quota`、`insufficient balance`、`quota_exceeded` | 余额不足或额度用完，重试不会恢复（但单 Key 时仍会先重试满配置次数才报错） | 去供应商后台充值/查额度，或换供应商、换 Key；免费额度多为按天重置，等重置时间 |
+| `insufficient_quota`、`insufficient balance`、`INSUFFICIENT_BALANCE`、`quota_exceeded` | 余额不足或额度用完（也可能以 HTTP 403 返回）；多 Key 先自动切 Key，全部 Key 余额不足或单 Key 时按配置的重试次数退避重试（余额恢复/额度刷新后自动继续） | 去供应商后台充值/查额度，或换供应商、换 Key；免费额度多为按天重置，等重置时间 |
 | `rate_limit_exceeded`、`rate_limit_error`、429 | 短时请求太频繁 | 等一会儿再发；反复出现降低并发、换模型或查供应商限额。带 `Retry-After` 时按它等待 |
 | 401 / 鉴权失败 | Key 无效、过期或填错 | 重新复制 Key（注意前后空格），确认 Key 属于当前供应商 |
 | 403 / 权限不足 | Key 没有该模型权限，或地区/账户受限 | 在供应商后台开通模型权限，或换有权限的模型 |

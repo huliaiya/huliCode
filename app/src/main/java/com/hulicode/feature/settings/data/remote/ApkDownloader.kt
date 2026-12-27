@@ -8,6 +8,7 @@ import com.hulicode.core.net.GitHubMirrorLookup
 import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.net.applyGitHubMirror
+import com.hulicode.core.util.compareVersions
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.IOException
@@ -43,7 +44,8 @@ sealed interface ApkDownloadResult {
  * 407 质询，漏挂会让配了代理的用户下载必然失败（检测却正常，现象很迷惑）。
  *
  * 文件落 `cacheDir/update/`（`file_paths.xml` 已声明 cache-path，可直接 FileProvider 授权）；
- * 下载前清理目录里的历史版本，边下边算 sha256，失败或取消时删除半成品。
+ * 边下边算 sha256。下载在独立子目录里进行，全部校验通过才替换同名旧包：失败或取消只删
+ * 本次半成品，已下载但尚未成功安装的包原样保留，供下次检查更新直接复用、不重下。
  */
 @Singleton
 class ApkDownloader @Inject constructor(
@@ -112,12 +114,31 @@ class ApkDownloader @Inject constructor(
             val result = runCatching {
                 fetch(candidate, dest, expectedSize, expectedSha256, onProgress)
             }
-            result.getOrNull()?.let {
+            result.getOrNull()?.let { sha256 ->
                 val finalDest = File(dir, safeName)
-                if (finalDest.exists()) finalDest.delete()
-                if (!dest.renameTo(finalDest)) dest.copyTo(finalDest, overwrite = true)
+                // 先把同名旧包挪到任务子目录里再落新包：落盘失败时把旧包挪回来，
+                // 不让一次失败的替换毁掉之前已下载好、还没装上的包。
+                val backup = File(taskDir, "previous-$safeName")
+                val hadPrevious = finalDest.exists() && finalDest.renameTo(backup)
+                val moved = dest.renameTo(finalDest) ||
+                    runCatching { dest.copyTo(finalDest, overwrite = true) }.isSuccess
+                if (moved) {
+                    taskDir.deleteRecursively()
+                    return@withContext ApkDownloadResult.Success(finalDest, sha256)
+                }
+                runCatching { finalDest.delete() }
+                if (hadPrevious) backup.renameTo(finalDest)
+                errors += context.getString(R.string.about_update_download_failed)
+                dest.delete()
+                // 落盘失败换下一个地址也无济于事，但保留旧包后继续走统一的失败出口
                 taskDir.deleteRecursively()
-                return@withContext ApkDownloadResult.Success(finalDest, it)
+                return@withContext ApkDownloadResult.Failure(
+                    context.getString(
+                        R.string.about_update_download_all_failed,
+                        candidates.size,
+                        errors.distinct().joinToString("；")
+                    )
+                )
             }
             if (result.exceptionOrNull() is kotlinx.coroutines.CancellationException) {
                 taskDir.deleteRecursively()
@@ -233,6 +254,29 @@ internal fun apkDownloadCandidates(url: String, mirrors: List<String>): List<Str
         applyGitHubMirror(url, mirror).takeIf { it != url && it !in this }?.let(::add)
     }
     add(url)
+}
+
+// 本地已下载包与远端资产的 size、sha256 是否相符（复用判定的一环，包名、签名、
+// 版本自检另由 ApkVerifier 把关）。只有候选版本与目标 tag 同版时资产的 size、sha256
+// 才对得上这个包，任一已知且不符即不可复用；候选比目标 tag 更新、或没有目标资产信息
+// （断网时）时无从比对，靠签名自检兜底，直接放行。资产没给 size 或 sha256 时跳过该项。
+internal fun reusableApkMatchesAsset(
+    candidateVersion: String,
+    targetTag: String?,
+    fileSize: Long,
+    fileSha256: String,
+    expectedSize: Long,
+    expectedSha256: String?
+): Boolean {
+    if (targetTag.isNullOrBlank()) return true
+    if (compareVersions(candidateVersion, targetTag) != 0) return true
+    if (expectedSize > 0 && fileSize != expectedSize) return false
+    if (!expectedSha256.isNullOrBlank() &&
+        !fileSha256.equals(expectedSha256, ignoreCase = true)
+    ) {
+        return false
+    }
+    return true
 }
 
 // 文件名清洗：只留末段、限定安全字符且必须以 .apk 结尾，非法返回 null。

@@ -13,7 +13,9 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.HttpException
 import retrofit2.Response
@@ -303,6 +305,22 @@ class RetryPolicyTest {
     }
 
     /** 带 `Retry-After` 头的错误（默认 429），用于验证服务端指定的等待优先于指数退避。 */
+    /** HTTP 403 余额不足：响应体带 Insufficient account balance 与 INSUFFICIENT_BALANCE 码。 */
+    private fun httpBalanceError(retryAfter: String? = null): HttpException {
+        val body = """{"error":{"message":"Insufficient account balance","code":"INSUFFICIENT_BALANCE"}}"""
+        if (retryAfter == null) {
+            return HttpException(Response.error<Any>(403, body.toResponseBody(null)))
+        }
+        val raw = okhttp3.Response.Builder()
+            .request(okhttp3.Request.Builder().url("https://example.com/").build())
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(403)
+            .message("Forbidden")
+            .header("Retry-After", retryAfter)
+            .build()
+        return HttpException(Response.error<Any>(body.toResponseBody(null), raw))
+    }
+
     private fun httpErrorWithRetryAfter(retryAfter: String, code: Int = 429): HttpException {
         val raw = okhttp3.Response.Builder()
             .request(okhttp3.Request.Builder().url("https://example.com/").build())
@@ -873,6 +891,131 @@ class RetryPolicyTest {
         assertEquals(true, isDeterministicClientError(httpError(400)))
         assertEquals(false, isDeterministicClientError(httpError(429)))
         assertEquals(false, isDeterministicClientError(httpError(503)))
+    }
+
+    /**
+     * 余额/额度错误不是确定性失败：先走切 Key（isRetriableNetworkError 为
+     * false），无 Key 可切时按余额退避重试；普通 403 仍确定性快速失败。
+     */
+    @Test
+    fun balance_error_is_not_deterministic_but_plain_403_is() {
+        assertFalse(isRetriableNetworkError(httpBalanceError()))
+        assertFalse(isDeterministicClientError(httpBalanceError()))
+        assertFalse(isDeterministicClientError(StreamApiException("insufficient_balance", "m")))
+        assertFalse(isDeterministicClientError(StreamApiException("insufficient_quota", "m")))
+        assertTrue(isDeterministicClientError(httpError(403)))
+        assertTrue(isDeterministicClientError(StreamApiException("permission_error", "m")))
+    }
+
+    /** 余额退避：至少 5 秒起逐次翻倍封顶 60 秒；Retry-After 优先。 */
+    @Test
+    fun balance_backoff_five_seconds_doubling_capped_at_sixty_retry_after_wins() {
+        assertEquals(
+            listOf(5_000L, 10_000L, 20_000L, 40_000L, 60_000L, 60_000L),
+            (0..5).map { retryDelayMillis(it, httpBalanceError(), jitterRandom = { 0.0 }) }
+        )
+        // 流内余额码同口径，流内 retryAfterMillis 优先
+        assertEquals(
+            5_000L,
+            retryDelayMillis(0, StreamApiException("insufficient_balance", "m"), jitterRandom = { 0.0 })
+        )
+        assertEquals(
+            7_000L,
+            retryDelayMillis(
+                0,
+                StreamApiException("insufficient_balance", "m", retryAfterMillis = 7_000L),
+                jitterRandom = { 0.0 }
+            )
+        )
+        // Retry-After 优先于 5 秒下限（服务端最清楚额度何时刷新），仍封顶 60 秒
+        assertEquals(2_000L, retryDelayMillis(0, httpBalanceError(retryAfter = "2"), jitterRandom = { 0.0 }))
+        assertEquals(60_000L, retryDelayMillis(0, httpBalanceError(retryAfter = "90"), jitterRandom = { 0.0 }))
+        // enrich 包装后 Retry-After 沿 cause 链仍能取到
+        val enriched = httpBalanceError(retryAfter = "9").enrichWithHttpErrorBody()
+        assertEquals(9_000L, retryDelayMillis(0, enriched, jitterRandom = { 0.0 }))
+    }
+
+    /** 单 Key 余额不足：按用户重试次数退避重试（5 秒、10 秒），不再快速失败。 */
+    @Test
+    fun single_key_balance_retries_with_backoff_until_budget_exhausted() = runTest {
+        var attempts = 0
+        try {
+            retryStaircase<Unit>(maxRetries = 2, jitterRandom = { 0.0 }) {
+                attempts++
+                throw httpBalanceError()
+            }
+            org.junit.Assert.fail("Expected HttpException")
+        } catch (e: HttpException) {
+            assertEquals(403, e.code())
+        }
+        // 首次 + 2 次重试，等待 5 秒 + 10 秒
+        assertEquals(3, attempts)
+        assertEquals(15_000L, testScheduler.currentTime)
+    }
+
+    /** 单 Key 余额恢复后重试成功；流式同理（未吐字时）。 */
+    @Test
+    fun single_key_balance_recovers_and_succeeds() = runTest {
+        var attempts = 0
+        val result = retryStaircase(maxRetries = 3, jitterRandom = { 0.0 }) {
+            attempts++
+            if (attempts < 3) throw httpBalanceError()
+            "ok"
+        }
+        assertEquals("ok", result)
+        assertEquals(3, attempts)
+        assertEquals(15_000L, testScheduler.currentTime)
+
+        var streamAttempts = 0
+        streamWithStaircaseRetry(
+            maxRetries = 2,
+            attemptOnce = {
+                streamAttempts++
+                if (streamAttempts < 2) {
+                    throw StreamApiException("insufficient_balance", "Insufficient account balance")
+                }
+            },
+            jitterRandom = { 0.0 }
+        )
+        assertEquals(2, streamAttempts)
+        // 非流式已等 15 秒，流式余额退避再等 5 秒
+        assertEquals(20_000L, testScheduler.currentTime)
+    }
+
+    /**
+     * 瞬时断流文案补全且沿 cause 链匹配：包装层无信息、cause 带断流文案或
+     * IOException 时仍可重试并归类连接中断；结构化 401 优先于包装层断流词。
+     */
+    @Test
+    fun transient_disconnect_messages_match_along_cause_chain() {
+        listOf(
+            "broken pipe", "connection closed", "connection aborted",
+            "premature end of file", "stream closed", "stream aborted",
+            "request aborted", "connection terminated"
+        ).forEach { phrase ->
+            val wrapped = IllegalStateException("LLM stream failed", RuntimeException(phrase))
+            assertTrue("断流文案 $phrase 应可重试", isRetriableNetworkError(wrapped))
+            assertEquals(
+                "断流文案 $phrase 应归类连接中断",
+                RetryErrorKind.CONNECTION_RESET,
+                wrapped.toRetryErrorInfo().kind
+            )
+            assertTrue(isRetriableNetworkError(IllegalStateException(phrase)))
+        }
+        // cause 是 IOException 断流、包装层是普通异常：同样可重试
+        val ioWrapped = IllegalStateException("LLM stream failed", IOException("Broken pipe"))
+        assertTrue(isRetriableNetworkError(ioWrapped))
+        assertEquals(RetryErrorKind.CONNECTION_RESET, ioWrapped.toRetryErrorInfo().kind)
+        // 结构化错误优先：包装层带断流词但 cause 是 401，仍先走切 Key
+        val authWrapped = IllegalStateException("connection closed", httpError(401))
+        assertFalse(isRetriableNetworkError(authWrapped))
+        // 包装的 503 / 流内服务端码沿 cause 链定性
+        assertTrue(isRetriableNetworkError(IllegalStateException("wrapped", httpError(503))))
+        assertFalse(
+            isRetriableNetworkError(
+                IllegalStateException("wrapped", StreamApiException("insufficient_balance", "m"))
+            )
+        )
     }
 
     @Test

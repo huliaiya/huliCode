@@ -16,6 +16,9 @@ class KeyFailureClassifierTest {
     private fun httpError(code: Int): HttpException =
         HttpException(Response.error<Any>(code, "{}".toResponseBody(null)))
 
+    private fun httpErrorWithBody(code: Int, body: String): HttpException =
+        HttpException(Response.error<Any>(code, body.toResponseBody(null)))
+
     @Test
     fun default_codes_trigger_switch() {
         DEFAULT_KEY_SWITCH_STATUS_CODES.forEach { code ->
@@ -92,5 +95,53 @@ class KeyFailureClassifierTest {
             "自定义码表未含 401 时流内数字码 401 不应切换",
             StreamApiException("401", "m").isKeySwitchFailure(onlyRateLimit)
         )
+    }
+
+    /**
+     * HTTP 403 余额不足：证据在响应体里（原始 HttpException 的 message 只有
+     * 状态码描述），须读错误体识别；同时仍触发多 Key 切换（先切 Key）。
+     */
+    @Test
+    fun http403_insufficient_balance_body_is_balance_error_and_switches_key() {
+        val body = """{"error":{"message":"Insufficient account balance","code":"INSUFFICIENT_BALANCE"}}"""
+        val error = httpErrorWithBody(403, body)
+        assertTrue(error.isBalanceOrQuotaError())
+        assertTrue(error.isKeySwitchFailure())
+        // 读过错误体后 enrich 仍能复用原文拼出可读文案（缓存不丢）
+        val enriched = error.enrichWithHttpErrorBody()
+        assertTrue(enriched.message.orEmpty().contains("Insufficient account balance"))
+        assertTrue(enriched.isBalanceOrQuotaError())
+    }
+
+    /** 普通 403 权限拒绝无余额证据：不是余额错误，仍切 Key、耗尽后快速失败。 */
+    @Test
+    fun plain_http403_permission_is_not_balance_error() {
+        val error = httpErrorWithBody(403, """{"error":{"message":"permission denied","code":"forbidden"}}""")
+        assertFalse(error.isBalanceOrQuotaError())
+        assertTrue(error.isKeySwitchFailure())
+        assertFalse(httpError(403).isBalanceOrQuotaError())
+        assertFalse(httpError(402).isBalanceOrQuotaError())
+    }
+
+    /** 流内余额/额度码与文案、包装异常都应识别为余额错误并触发切 Key。 */
+    @Test
+    fun stream_and_wrapped_balance_errors_are_recognized() {
+        listOf(
+            "insufficient_balance", "INSUFFICIENT_BALANCE", "insufficient_quota",
+            "quota_exceeded", "billing_error"
+        ).forEach { code ->
+            val e = StreamApiException(code, "m")
+            assertTrue("流内码 $code 应为余额/额度错误", e.isBalanceOrQuotaError())
+            assertTrue("流内码 $code 应触发切换", e.isKeySwitchFailure())
+        }
+        assertTrue(IllegalStateException("HTTP 403: Insufficient account balance").isBalanceOrQuotaError())
+        assertTrue(
+            IllegalStateException(
+                "wrapped",
+                httpErrorWithBody(403, """{"code":"insufficient_balance"}""")
+            ).isBalanceOrQuotaError()
+        )
+        assertFalse(StreamApiException("permission_error", "m").isBalanceOrQuotaError())
+        assertFalse(IllegalStateException("HTTP 403 forbidden").isBalanceOrQuotaError())
     }
 }
