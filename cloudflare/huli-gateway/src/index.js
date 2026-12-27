@@ -1759,7 +1759,7 @@ async function verifyGithubTokenPolicy(env, githubToken, headers) {
   const configuredScopes = parseCsvEnv(env.GITHUB_TOKEN_ALLOWED_SCOPES);
   const allowedScopes = configuredScopes.length
     ? configuredScopes
-    : ["read:user", "user:email"];
+    : ["read:user", "user:email", "user", "offline_access"];
   if (headers) {
     const rawScopes = headers.get("x-oauth-scopes");
     if (rawScopes) {
@@ -1884,7 +1884,24 @@ async function fetchGithubUser(env, githubToken) {
       "github_unavailable",
     );
   }
-  if (response.status === 401 || response.status === 403) {
+  // 403 多为 GitHub 限流/滥用拦截而非令牌无效：按可重试的 502 处理，
+  // 客户端会退避重试，不要误导用户重新授权。仅 401 判令牌无效。
+  if (
+    !response.ok && response.status !== 401 &&
+    (response.status === 403 || response.status === 429 ||
+      response.headers.get("x-ratelimit-remaining") === "0" ||
+      response.headers.get("retry-after"))
+  ) {
+    {
+      throw new ApiError(
+        502,
+        "GitHub 验证服务繁忙，请稍后重试",
+        "api_error",
+        "github_unavailable",
+      );
+    }
+  }
+  if (response.status === 401) {
     throw new ApiError(
       401,
       "GitHub 令牌无效或已过期，请重新登录",

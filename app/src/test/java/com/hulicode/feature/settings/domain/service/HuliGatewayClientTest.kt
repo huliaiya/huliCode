@@ -218,6 +218,18 @@ class HuliGatewayClientTest {
             HuliGitHubPollResult.Denied,
             HuliGatewayClient.parseGitHubPollResult("""{"error":"access_denied"}""")
         )
+        // 非 JSON 瞬时拦截页降速继续轮询，不终止登录。
+        assertEquals(
+            HuliGitHubPollResult.SlowDown,
+            HuliGatewayClient.parseGitHubPollResult("<html>rate limited</html>")
+        )
+        assertTrue(HuliGatewayClient.isRetryableGitHubHttpStatus(502, "<html>"))
+        assertTrue(HuliGatewayClient.isRetryableGitHubHttpStatus(403, "<html>"))
+        assertFalse(
+            HuliGatewayClient.isRetryableGitHubHttpStatus(
+                403, """{"error":"slow_down"}"""
+            )
+        )
         assertEquals(
             HuliGitHubPollResult.Error("incorrect_client_credentials"),
             HuliGatewayClient.parseGitHubPollResult("""{"error":"incorrect_client_credentials"}""")
@@ -604,8 +616,8 @@ class HuliGatewayClientTest {
     fun loginRetryPolicy_delaysAndCooldown() {
         assertEquals(
             listOf(
-                "https://gateway.huliaiya.icu",
-                "https://huli-gateway.huli-1ec.workers.dev"
+                "https://huli-gateway.huli-1ec.workers.dev",
+                "https://gateway.huliaiya.icu"
             ),
             HuliGatewayClient.gatewayBaseUrls("https://gateway.huliaiya.icu/")
         )

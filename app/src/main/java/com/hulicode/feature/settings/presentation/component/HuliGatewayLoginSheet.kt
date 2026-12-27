@@ -241,7 +241,7 @@ internal fun HuliGatewayAccountContent(
         val config = buildHuliGatewayProvider(
             existing = latestExisting,
             publicName = publicName,
-            gatewayUrl = client.gatewayUrl,
+            gatewayUrl = client.lastSuccessfulBaseUrl ?: client.gatewayUrl,
             token = session.token,
             modelIds = models
         )
@@ -317,7 +317,7 @@ internal fun HuliGatewayAccountContent(
         val config = buildHuliGatewayProvider(
             existing = lastLoginConfig ?: latestExisting,
             publicName = publicName,
-            gatewayUrl = client.gatewayUrl,
+            gatewayUrl = client.lastSuccessfulBaseUrl ?: client.gatewayUrl,
             token = effectiveToken,
             modelIds = (lastLoginConfig ?: latestExisting)?.models.orEmpty()
         )

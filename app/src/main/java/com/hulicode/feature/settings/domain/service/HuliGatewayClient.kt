@@ -25,10 +25,13 @@ import java.util.concurrent.TimeUnit
  * Huli 公益站网关地址占位：网关 Worker 部署后填入正式域名（形如 https://gateway.example.com，
  * 不要带路径与结尾斜杠）。为空时公益站账号登录入口显示「尚未开通」，不发起任何请求。
  */
-const val DEFAULT_HULI_GATEWAY_URL = "https://gateway.huliaiya.icu"
+const val DEFAULT_HULI_GATEWAY_URL = "https://huli-gateway.huli-1ec.workers.dev"
 
-/** workers.dev 在部分移动网络会被重置/拦截，自有域名不可达时回退到此入口。 */
-const val HULI_GATEWAY_FALLBACK_URL = "https://huli-gateway.huli-1ec.workers.dev"
+/** 自有域名入口：绑定生效后可用；未绑定/证书未就绪时只作兜底，绝不排在已知可用入口前。 */
+const val HULI_GATEWAY_CUSTOM_URL = "https://gateway.huliaiya.icu"
+
+/** 兼容旧命名：workers.dev 是当前已知可用的主入口。 */
+const val HULI_GATEWAY_FALLBACK_URL = DEFAULT_HULI_GATEWAY_URL
 
 /** 公益站账号登录落库的供应商固定 id：重复登录更新同一条配置，不产生重复供应商。 */
 const val HULI_GATEWAY_PROVIDER_ID = "huli-gateway"
@@ -47,7 +50,7 @@ fun isHuliGatewayProviderIdentity(id: String, baseUrl: String): Boolean {
     val host = HuliGatewayClient.gatewayHost(baseUrl) ?: return false
     return host in setOfNotNull(
         HuliGatewayClient.gatewayHost(DEFAULT_HULI_GATEWAY_URL),
-        HuliGatewayClient.gatewayHost(HULI_GATEWAY_FALLBACK_URL),
+        HuliGatewayClient.gatewayHost(HULI_GATEWAY_CUSTOM_URL),
         HuliGatewayClient.gatewayHost(HULI_LEGACY_PUBLIC_BASE_URL)
     )
 }
@@ -239,6 +242,11 @@ class HuliGatewayClient(
 
     /** 网关地址是否已配置且为合法 http(s) 地址；未配置时 UI 显示「尚未开通」。 */
     val isConfigured: Boolean get() = isValidGatewayUrl(gatewayUrl)
+
+    /** 最近一次成功连通的网关入口；登录落库供应商时用它，避免把死入口写进配置。 */
+    @Volatile
+    var lastSuccessfulBaseUrl: String? = null
+        private set
 
     /** 用 GitHub access token 换公益站账号令牌。 */
     suspend fun githubLogin(githubToken: String): HuliGatewaySession {
@@ -506,6 +514,7 @@ class HuliGatewayClient(
                     val text = readBounded(resp)
                     if (!resp.isSuccessful) throw parseGatewayError(text, resp.code)
                     parseGatewayErrorOrNull(text, resp.code)?.let { throw it }
+                    lastSuccessfulBaseUrl = base
                     text
                 }
             } catch (e: HuliGatewayException) {
@@ -541,7 +550,13 @@ class HuliGatewayClient(
             attempt++
             try {
                 return clientFor(route).newCall(req).execute().use { resp ->
-                    readBounded(resp)
+                    val text = readBounded(resp)
+                    // GitHub 5xx/429/限流 403 常返回 HTML：当瞬时错误换线路重试，
+                    // 不能把 HTML 喂给 JSON 解析后直接判登录失败。
+                    if (isRetryableGitHubHttpStatus(resp.code, text)) {
+                        throw java.io.IOException("github_http_${resp.code} connection reset")
+                    }
+                    text
                 }
             } catch (e: java.io.IOException) {
                 if (!retryTransient || !isTransientNetworkError(e)) throw networkError(e)
@@ -627,11 +642,16 @@ class HuliGatewayClient(
 
         internal enum class Route { CONFIGURED, CONFIGURED_IPV4, DIRECT_IPV4, DIRECT }
 
-        /** 网关入口列表：配置地址优先，自有域名/workers.dev 互为兜底。 */
+        /**
+         * 网关入口列表：已知可用的 workers.dev 永远第一，自有域名兜底。
+         * 自有域名未绑定时先试它只会白等一次重置、还会把死入口落库；
+         * 自定义配置（非已知入口）则尊重配置排第一。
+         */
         internal fun gatewayBaseUrls(configured: String): List<String> {
             val primary = normalizeGatewayUrl(configured)
             if (primary.isEmpty()) return listOf(primary)
-            val all = listOf(primary, DEFAULT_HULI_GATEWAY_URL, HULI_GATEWAY_FALLBACK_URL)
+            val known = listOf(DEFAULT_HULI_GATEWAY_URL, HULI_GATEWAY_CUSTOM_URL)
+            val all = if (primary in known) known else listOf(primary) + known
             return all.map { normalizeGatewayUrl(it) }.filter { it.isNotEmpty() }.distinct()
         }
 
@@ -986,10 +1006,24 @@ class HuliGatewayClient(
             )
         }
 
+        /** GitHub 瞬时 HTTP 状态（5xx/429/非 JSON 的 403 限流页）可换线路重试。 */
+        internal fun isRetryableGitHubHttpStatus(status: Int, body: String): Boolean {
+            if (status == 429 || status >= 500) return true
+            if (status == 403) {
+                val obj = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
+                // 带 error 字段的 JSON 是业务响应（如 slow_down），不重试；
+                // HTML 限流/拦截页没有 error，按瞬时错误处理。
+                return obj?.get("error") == null
+            }
+            return false
+        }
+
         /** 解析 GitHub 设备码轮询响应。 */
         fun parseGitHubPollResult(body: String): HuliGitHubPollResult {
+            // 非 JSON/空响应多为瞬时拦截页：降速继续轮询到设备码过期，
+            // 不要一次异常就终止整个 GitHub 登录。
             val obj = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
-                ?: return HuliGitHubPollResult.Error("invalid_response")
+                ?: return HuliGitHubPollResult.SlowDown
             obj.stringOrEmpty("access_token").takeIf { it.isNotBlank() }?.let {
                 return HuliGitHubPollResult.Success(it)
             }
