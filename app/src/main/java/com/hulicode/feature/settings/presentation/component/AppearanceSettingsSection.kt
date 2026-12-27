@@ -35,6 +35,7 @@ import com.hulicode.feature.settings.domain.model.AppThemeMode
 import android.net.Uri
 import com.hulicode.feature.settings.domain.model.FontMode
 import com.hulicode.feature.settings.domain.model.FontSettings
+import com.hulicode.feature.settings.domain.model.NavBarStyle
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
 import compose.icons.feathericons.Package
@@ -59,7 +60,9 @@ internal fun AppearanceSettingsSection(
     onImportFont: (Uri) -> Unit = {},
     onClearCustomFont: () -> Unit = {},
     onFontScaleChanged: (Float) -> Unit = {},
-    onLineHeightScaleChanged: (Float) -> Unit = {}
+    onLineHeightScaleChanged: (Float) -> Unit = {},
+    navBarStyle: NavBarStyle = NavBarStyle.DEFAULT,
+    onNavBarStyleSelected: (NavBarStyle) -> Unit = {}
 ) {
     val useDynamicColor = isDynamicColorSupported && dynamicColorEnabled
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -137,6 +140,30 @@ internal fun AppearanceSettingsSection(
                                 }
                             }
                         }
+                    )
+                }
+            }
+
+            SettingsGroupHeader(stringResource(R.string.nav_bar_style_section))
+            SettingsGroup(modifier = Modifier.selectableGroup()) {
+                NavBarStyle.entries.forEachIndexed { index, style ->
+                    if (index > 0) SettingsDivider()
+                    val selected = style == navBarStyle
+                    SettingsRow(
+                        title = stringResource(
+                            when (style) {
+                                NavBarStyle.DEFAULT -> R.string.nav_bar_style_default
+                                NavBarStyle.LIQUID_GLASS -> R.string.nav_bar_style_liquid_glass
+                                NavBarStyle.MIUI -> R.string.nav_bar_style_miui
+                            }
+                        ),
+                        subtitle = if (style == NavBarStyle.LIQUID_GLASS) {
+                            stringResource(R.string.nav_bar_style_liquid_glass_desc)
+                        } else null,
+                        modifier = Modifier.selectable(selected = selected, role = Role.RadioButton) {
+                            onNavBarStyleSelected(style)
+                        },
+                        trailing = { if (selected) SelectedAppearanceOption() }
                     )
                 }
             }

@@ -83,6 +83,8 @@ import com.hulicode.feature.settings.data.repository.PushWebhookType
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.data.repository.SyncSettingsRepository
 import com.hulicode.feature.settings.data.repository.FontSettingsRepository
+import com.hulicode.feature.settings.data.repository.NavBarStyleRepository
+import com.hulicode.feature.settings.domain.model.NavBarStyle
 import com.hulicode.feature.settings.data.repository.ThemeSettingsRepository
 import com.hulicode.feature.settings.domain.model.FontMode
 import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
@@ -132,6 +134,7 @@ class AppControlTool @Inject constructor(
     private val generalSettings: GeneralSettingsRepository,
     private val themeSettings: ThemeSettingsRepository,
     private val fontSettings: FontSettingsRepository,
+    private val navBarStyleSettings: NavBarStyleRepository,
     private val backgroundSettings: BackgroundSettingsRepository,
     private val terminalSettings: TerminalSettingsRepository,
     private val keepaliveSettings: KeepaliveSettingsRepository,
@@ -1164,6 +1167,7 @@ class AppControlTool @Inject constructor(
         put("appearance.customFontName", font.customFontName)
         put("appearance.fontScale", font.fontScale)
         put("appearance.lineHeightScale", font.lineHeightScale)
+        put("appearance.navBarStyle", navBarStyleSettings.snapshot().name)
         put("appearance.backgroundImage", backgroundSettings.imagePathFlow.first()?.substringAfterLast('/'))
         put("appearance.backgroundAlpha", backgroundSettings.alphaFlow.first())
         val terminal = terminalSettings.settingsFlow.first()
@@ -1431,6 +1435,7 @@ class AppControlTool @Inject constructor(
             }
             "appearance.fontscale" -> fontSettings.setFontScale(finiteFloat())
             "appearance.lineheightscale" -> fontSettings.setLineHeightScale(finiteFloat())
+            "appearance.navbarstyle" -> navBarStyleSettings.setStyle(enumValue<NavBarStyle>(value))
             "appearance.backgroundimage" -> {
                 if (value.isBlank()) {
                     backgroundSettings.clearBackground()

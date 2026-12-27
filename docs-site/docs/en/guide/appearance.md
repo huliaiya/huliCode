@@ -29,6 +29,12 @@ When enabled, extracts colors from the system wallpaper, replacing the currently
 
 Requires Android 12+; on older devices the switch is unavailable with an explanatory description. Wallpaper palettes are system-generated and vary greatly by vendor; turn it off if the result disappoints.
 
+### Navigation Bar Style
+
+The bottom navigation bar has four tabs: Home / Chat / Files / Settings. The app opens on Home (Huli Public Site account and today's quota, recent sessions); tap Chat for the conversation page and Files to manage the current workspace. A dot on the Chat icon means a conversation is running; switching tabs does not interrupt it.
+
+Under "Settings → Appearance theme → Navigation bar style" you can switch between three styles, applied and saved immediately: Default edge bar, iOS Liquid Glass (floating capsule with frosted glass and highlight edge), and MIUI style (selected icon in a light capsule).
+
 ## Theme Packs
 
 Install and enable a theme pack under "Settings → Plugins", then open "Settings → Appearance theme → Theme packs". Enabling does not auto-change appearance. Theme resources live on the phone; no network, SSH connection or container initialization needed.

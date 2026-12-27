@@ -5,7 +5,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
@@ -34,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -44,6 +48,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.hulicode.core.ui.EndModalDrawer
@@ -518,11 +523,32 @@ fun AppNavigation(
         navController.popBackStack()
     }
 
+    // 底部导航四栏：打开默认首页，点对话才进对话页；切换保状态不丢对话运行。
+    val currentTab = MainTab.fromRoute(currentRoute)
+    val agentStates by agentViewModel.agentStates.collectAsStateWithLifecycle()
+    val navBarStyle by settingsViewModel.navBarStyle.collectAsStateWithLifecycle()
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val selectTab: (MainTab) -> Unit = { tab ->
+        if (tab != currentTab) {
+            navController.navigate(tab.route) {
+                popUpTo("home") { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+    // 首次引导的目标在对话/设置页：引导激活时若停在首页，先进对话页。
+    LaunchedEffect(onboardingUiState.active, currentRoute) {
+        if (onboardingUiState.active && currentRoute == "home") selectTab(MainTab.CHAT)
+    }
+
     // 页面主体（NavHost）：大屏放进 Row 的右侧，窄窗放进 modal 抽屉容器里。
     val navBody: @Composable () -> Unit = {
+      Column(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.weight(1f)) {
         NavHost(
             navController = navController,
-            startDestination = "chat",
+            startDestination = "home",
             // 过渡期间退场页会向左移出自身区域，大屏下不夹住会画到左侧常驻会话侧栏上。
             modifier = Modifier.fillMaxSize().clipToBounds(),
             enterTransition = { pageEnter(forward = true) },
@@ -530,6 +556,37 @@ fun AppNavigation(
             popEnterTransition = { pageEnter(forward = false) },
             popExitTransition = { pageExit(forward = false) }
         ) {
+            composable("home") {
+                HomeScreen(
+                    settingsViewModel = settingsViewModel,
+                    workspaceGroups = workspaceGroups,
+                    onNewSession = {
+                        agentViewModel.newSession()
+                        selectTab(MainTab.CHAT)
+                    },
+                    onOpenSession = { recent ->
+                        workspaceNavigation.requestWorkspaceNavigation(
+                            WorkspaceNavigation(
+                                recent.group.ref, recent.group.path,
+                                sessionId = recent.session.id
+                            )
+                        )
+                        selectTab(MainTab.CHAT)
+                    }
+                )
+            }
+            composable("files") {
+                FilesScreen(
+                    agentViewModel = agentViewModel,
+                    workspaceViewModel = workspaceViewModel,
+                    scope = scope,
+                    imageViewerState = drawerImageViewerState,
+                    openFile = openFile,
+                    fileTreePluginEntries = fileTreePluginEntries,
+                    pluginLanguageTag = pluginLanguageTag,
+                    runPluginEntry = runPluginEntry
+                )
+            }
             chatNavGraph(
                 ChatNavGraphState(
                     agentViewModel = agentViewModel,
@@ -585,6 +642,17 @@ fun AppNavigation(
             )
             groupChatNavGraph(navController)
         }
+        }
+        // 底部栏只在四栏主页面显示，键盘弹起时收起不挤输入框。
+        if (currentTab != null && !imeVisible) {
+            MainBottomBar(
+                current = currentTab,
+                chatRunning = isChatRunning(agentStates),
+                style = navBarStyle,
+                onSelect = selectTab
+            )
+        }
+      }
     }
 
     val projectToolsListState = rememberLazyListState()

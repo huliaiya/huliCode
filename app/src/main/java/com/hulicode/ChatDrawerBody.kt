@@ -288,7 +288,11 @@ internal fun ChatDrawerBody(
                 if (modalDrawerOpen) scope.launch { drawerState.close() }
             },
             onNavigateToSettings = {
-                navController.navigate("settings")
+                navController.navigate("settings") {
+                    popUpTo("home") { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
                 if (modalDrawerOpen) scope.launch { drawerState.snapTo(DrawerValue.Closed) }
             },
             pluginEntries = drawerPluginEntries,

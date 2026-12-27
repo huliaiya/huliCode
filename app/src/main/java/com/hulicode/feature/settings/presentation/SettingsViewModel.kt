@@ -122,6 +122,9 @@ class SettingsViewModel @Inject constructor(
     fun clearCustomFont() = appearanceHolder.clearCustomFont()
     fun setFontScale(scale: Float) = appearanceHolder.setFontScale(scale)
     fun setLineHeightScale(scale: Float) = appearanceHolder.setLineHeightScale(scale)
+    val navBarStyle get() = appearanceHolder.navBarStyle
+    fun setNavBarStyle(style: com.hulicode.feature.settings.domain.model.NavBarStyle) =
+        appearanceHolder.setNavBarStyle(style)
     internal fun loadThemePacks() = appearanceHolder.loadThemePacks()
     internal suspend fun applyThemePack(theme: PluginTheme, slots: Set<ThemePackSlot>): Boolean =
         appearanceHolder.applyThemePack(theme, slots)

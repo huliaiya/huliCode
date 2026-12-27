@@ -7,6 +7,8 @@ import com.hulicode.feature.plugin.domain.PluginTheme
 import com.hulicode.feature.settings.data.repository.AppearanceConfiguration
 import com.hulicode.feature.settings.data.repository.BackgroundSettingsRepository
 import com.hulicode.feature.settings.data.repository.FontSettingsRepository
+import com.hulicode.feature.settings.data.repository.NavBarStyleRepository
+import com.hulicode.feature.settings.domain.model.NavBarStyle
 import com.hulicode.feature.settings.domain.model.FontMode
 import com.hulicode.feature.settings.domain.model.FontSettings
 import com.hulicode.feature.settings.data.repository.ThemePackRepository
@@ -37,7 +39,8 @@ class AppearanceSettingsStateHolder @Inject constructor(
     private val pluginManager: PluginManager,
     private val backgroundSettingsRepository: BackgroundSettingsRepository,
     private val terminalSettingsRepository: TerminalSettingsRepository,
-    private val fontSettingsRepository: FontSettingsRepository
+    private val fontSettingsRepository: FontSettingsRepository,
+    private val navBarStyleRepository: NavBarStyleRepository
 ) : SectionStateHolder() {
     private companion object {
         /** 背景透明度停止拖动后的落盘延迟。 */
@@ -125,6 +128,9 @@ class AppearanceSettingsStateHolder @Inject constructor(
             fontSettingsRepository.fontSettingsFlow.collectLatest { _fontSettings.value = it }
         }
         viewModelScope.launch {
+            navBarStyleRepository.styleFlow.collectLatest { _navBarStyle.value = it }
+        }
+        viewModelScope.launch {
             backgroundSettingsRepository.imagePathFlow.collectLatest {
                 _backgroundImagePath.value = it
             }
@@ -145,6 +151,10 @@ class AppearanceSettingsStateHolder @Inject constructor(
     fun clearCustomFont() { viewModelScope.launch { fontSettingsRepository.clearCustomFont() } }
     fun setFontScale(scale: Float) { viewModelScope.launch { fontSettingsRepository.setFontScale(scale) } }
     fun setLineHeightScale(scale: Float) { viewModelScope.launch { fontSettingsRepository.setLineHeightScale(scale) } }
+
+    private val _navBarStyle = MutableStateFlow(NavBarStyle.DEFAULT)
+    val navBarStyle: StateFlow<NavBarStyle> = _navBarStyle.asStateFlow()
+    fun setNavBarStyle(style: NavBarStyle) { viewModelScope.launch { navBarStyleRepository.setStyle(style) } }
 
     fun setThemeMode(mode: AppThemeMode) {
         viewModelScope.launch {

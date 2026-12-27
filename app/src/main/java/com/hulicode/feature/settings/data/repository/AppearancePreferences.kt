@@ -29,6 +29,7 @@ internal val CUSTOM_FONT_PATH_KEY = stringPreferencesKey("custom_font_path")
 internal val CUSTOM_FONT_NAME_KEY = stringPreferencesKey("custom_font_name")
 internal val FONT_SCALE_KEY = floatPreferencesKey("font_scale")
 internal val FONT_LINE_HEIGHT_SCALE_KEY = floatPreferencesKey("font_line_height_scale")
+internal val NAV_BAR_STYLE_KEY = stringPreferencesKey("nav_bar_style")
 
 private val APPEARANCE_MIGRATED_KEY = booleanPreferencesKey("appearance_migrated")
 

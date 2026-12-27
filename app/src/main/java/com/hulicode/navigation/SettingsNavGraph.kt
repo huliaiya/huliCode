@@ -39,9 +39,12 @@ internal fun NavGraphBuilder.settingsNavGraph(
         SettingsScreen(
             viewModel = settingsViewModel,
             onNavigateBack = {
-                navController.popBackStack()
-                // 大屏返回聊天页后侧栏本就常驻，不再弹 modal 抽屉。
-                if (!expanded) scope.launch { drawerState.open() }
+                val previousRoute = navController.previousBackStackEntry?.destination?.route
+                if (!navController.popBackStack()) {
+                    navController.navigate("home") { launchSingleTop = true }
+                }
+                // 只有返回聊天页才弹侧栏；从底部栏进设置返回首页不弹。
+                if (!expanded && previousRoute == "chat") scope.launch { drawerState.open() }
             },
             onStopAllAndCloseTerminal = { agentViewModel.stopAllAndCloseTerminal() },
             onOpenSessionInWorkspace = { targetWs, sessionId ->

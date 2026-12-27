@@ -55,7 +55,9 @@ internal fun SettingsAppearanceGroupBody(
                     onImportFont = viewModel::importFont,
                     onClearCustomFont = viewModel::clearCustomFont,
                     onFontScaleChanged = viewModel::setFontScale,
-                    onLineHeightScaleChanged = viewModel::setLineHeightScale
+                    onLineHeightScaleChanged = viewModel::setLineHeightScale,
+                    navBarStyle = viewModel.navBarStyle.collectAsStateWithLifecycle().value,
+                    onNavBarStyleSelected = viewModel::setNavBarStyle
                 )
                 SettingsSection.ThemePacks -> {
                     val themes by viewModel.availableThemePacks.collectAsStateWithLifecycle()
