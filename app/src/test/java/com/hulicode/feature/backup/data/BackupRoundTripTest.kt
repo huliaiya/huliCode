@@ -115,7 +115,9 @@ class BackupRoundTripTest {
         val credentialRepository: com.hulicode.feature.credentials.domain.repository.CredentialRepository,
         val restoredCredentials: MutableList<com.hulicode.feature.credentials.domain.model.GitCredential>,
         val genericCredentialRepository: com.hulicode.feature.credentials.domain.repository.GenericCredentialRepository,
-        val restoredGenericCredentials: MutableList<com.hulicode.feature.credentials.domain.model.GenericCredential>
+        val restoredGenericCredentials: MutableList<com.hulicode.feature.credentials.domain.model.GenericCredential>,
+        val restoredProviders: MutableList<com.hulicode.feature.settings.data.local.entity.AIProviderEntity> =
+            mutableListOf()
     ) {
         var sessionPages: List<List<ChatSessionEntity>> = listOf(emptyList())
         var messagePages: List<List<AgentMessageEntity>> = listOf(emptyList())
@@ -160,6 +162,15 @@ class BackupRoundTripTest {
         every { context.cacheDir } returns cacheDir
         every { context.filesDir } returns filesDir
         every { context.getString(any<Int>()) } answers { strings[firstArg<Int>()] ?: "res:${firstArg<Int>()}" }
+        every { context.getString(any<Int>(), *anyVararg<Any>()) } answers {
+            val res = firstArg<Int>()
+            val args = secondArg<Array<*>>()
+            when (res) {
+                R.string.backup_restore_stage_failed -> "STAGE_FAILED:${args.getOrNull(0)}:${args.getOrNull(1)}"
+                R.string.backup_import_read_failed_detail -> "READ_FAILED:${args.getOrNull(0)}"
+                else -> "res:$res"
+            }
+        }
 
         val chatSessionDao = mockk<ChatSessionDao>(relaxed = true)
         val agentMessageDao = mockk<AgentMessageDao>(relaxed = true)
@@ -249,7 +260,7 @@ class BackupRoundTripTest {
             manager, chatSessionDao, agentMessageDao, todoItemDao,
             aiProviderDao, mcpConfigRepository, pluginArchive,
             restoredSessions, restoredMessages, restoredTodos, credentialRepository, restoredCredentials,
-            genericCredentialRepository, restoredGenericCredentials
+            genericCredentialRepository, restoredGenericCredentials, mutableListOf()
         )
         coEvery { chatSessionDao.getPageAfter(any(), any(), any()) } answers { harness.nextSessionPage() }
         coEvery { agentMessageDao.getPageAfter(any(), any(), any()) } answers { harness.nextMessagePage() }
@@ -262,6 +273,9 @@ class BackupRoundTripTest {
         }
         coEvery { todoItemDao.upsertAll(any()) } answers {
             restoredTodos += firstArg<List<TodoItemEntity>>()
+        }
+        coEvery { aiProviderDao.insertAllProviders(any()) } answers {
+            harness.restoredProviders += firstArg<List<com.hulicode.feature.settings.data.local.entity.AIProviderEntity>>()
         }
         return harness
     }
@@ -736,5 +750,102 @@ class BackupRoundTripTest {
         assertTrue(result.exceptionOrNull()?.message, result.isSuccess)
         assertTrue(harness.restoredCredentials.isEmpty())
         assertTrue(harness.restoredGenericCredentials.isEmpty())
+    }
+
+    private fun providerEntity() = com.hulicode.feature.settings.data.local.entity.AIProviderEntity(
+        id = "p1", name = "P1", type = "openai", apiKey = "sk-test-123",
+        baseUrl = "https://example.com", defaultModel = "m", models = "m", selectedModel = "m"
+    )
+
+    private fun stubCipher() {
+        mockkObject(com.hulicode.core.security.KeystoreCipher)
+        every { com.hulicode.core.security.KeystoreCipher.decryptStringStrict(any()) } answers { firstArg() }
+        every { com.hulicode.core.security.KeystoreCipher.encryptStringStrict(any()) } answers { firstArg() }
+    }
+
+    @Test
+    fun plaintextExportWithoutSecrets_previewSaysNoSecretsAndKeyRestoresEmpty() = runBlocking {
+        stubCipher()
+        val harness = newHarness()
+        harness.setExportData(listOf(session()), messages(1), emptyList())
+        coEvery { harness.aiProviderDao.getAllProvidersOnce() } returns listOf(providerEntity())
+        val out = ByteArrayOutputStream()
+        harness.manager.export(
+            null,
+            chatOnlyOptions.copy(providers = true, includeSecrets = false),
+            out,
+            emptySet()
+        )
+        val preview = harness.manager.previewImport(ByteArrayInputStream(out.toByteArray()), null)
+        assertTrue(preview.exceptionOrNull()?.message, preview.isSuccess)
+        assertFalse(preview.getOrThrow().includesSecrets)
+        assertEquals(1, preview.getOrThrow().providerCount)
+
+        for (policy in listOf(ConflictPolicy.MERGE, ConflictPolicy.OVERWRITE)) {
+            harness.restoredProviders.clear()
+            val result = harness.manager.importSelected(
+                ByteArrayInputStream(out.toByteArray()), null,
+                setOf(RestoreCategory.PROVIDERS), policy
+            )
+            assertTrue(result.exceptionOrNull()?.message, result.isSuccess)
+            assertEquals("", harness.restoredProviders.single().apiKey)
+        }
+    }
+
+    @Test
+    fun encryptedExportWithSecrets_previewSaysSecretsAndKeyRoundTrips() = runBlocking {
+        stubCipher()
+        val harness = newHarness()
+        harness.setExportData(listOf(session()), messages(1), emptyList())
+        coEvery { harness.aiProviderDao.getAllProvidersOnce() } returns listOf(providerEntity())
+        val out = ByteArrayOutputStream()
+        harness.manager.export(
+            "password-1".toCharArray(),
+            chatOnlyOptions.copy(providers = true, includeSecrets = true),
+            out,
+            emptySet()
+        )
+        val preview = harness.manager.previewImport(
+            ByteArrayInputStream(out.toByteArray()), "password-1".toCharArray()
+        )
+        assertTrue(preview.exceptionOrNull()?.message, preview.isSuccess)
+        assertTrue(preview.getOrThrow().includesSecrets)
+
+        for (policy in listOf(ConflictPolicy.MERGE, ConflictPolicy.OVERWRITE)) {
+            harness.restoredProviders.clear()
+            val result = harness.manager.importSelected(
+                ByteArrayInputStream(out.toByteArray()), "password-1".toCharArray(),
+                setOf(RestoreCategory.PROVIDERS), policy
+            )
+            assertTrue(result.exceptionOrNull()?.message, result.isSuccess)
+            assertEquals("sk-test-123", harness.restoredProviders.single().apiKey)
+        }
+    }
+
+    @Test
+    fun restoreStageFailure_reportsCategoryNotInvalidBackup() = runBlocking {
+        stubCipher()
+        val harness = newHarness()
+        harness.setExportData(listOf(session()), messages(1), emptyList())
+        coEvery { harness.aiProviderDao.getAllProvidersOnce() } returns listOf(providerEntity())
+        val out = ByteArrayOutputStream()
+        harness.manager.export(
+            null,
+            chatOnlyOptions.copy(providers = true, includeSecrets = false),
+            out,
+            emptySet()
+        )
+        // 还原写入阶段 IO 失败（预览已通过）：应报具体类别，而不是「不是有效备份」。
+        coEvery { harness.aiProviderDao.insertAllProviders(any()) } throws
+            java.io.IOException("disk full")
+        val result = harness.manager.importSelected(
+            ByteArrayInputStream(out.toByteArray()), null,
+            setOf(RestoreCategory.PROVIDERS), ConflictPolicy.OVERWRITE
+        )
+        val error = result.exceptionOrNull()
+        assertTrue(error is BackupImportException)
+        assertTrue(error?.message.orEmpty().startsWith("STAGE_FAILED:"))
+        assertTrue(error?.message.orEmpty().contains("disk full"))
+        assertFalse(error?.message.orEmpty().contains("NOT_BACKUP"))
     }
 }

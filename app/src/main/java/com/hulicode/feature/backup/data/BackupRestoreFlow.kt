@@ -790,8 +790,13 @@ internal fun BackupManagerImpl.mapImportError(e: Throwable, pw: CharArray?): Not
         )
         is CancellationException -> throw e
         is IllegalStateException -> throw e
+        // 能走到这里的 IO/解析失败多为文件截断/传输损坏（如经聊天软件转发被改动），
+        // 与「选错文件」区分开；还原写入阶段的失败已在 restoreMeta 按类别抛出。
         is IOException, is SerializationException -> throw BackupImportException(
-            context.getString(R.string.backup_import_not_hulicode_backup_hint),
+            context.getString(
+                R.string.backup_import_read_failed_detail,
+                e.message ?: e::class.simpleName ?: ""
+            ),
             e
         )
         else -> throw BackupImportException(
@@ -1092,6 +1097,16 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         "还原元数据：providers=${meta.providers.size} remoteConnections=${meta.remoteConnections.size} remoteMounts=${meta.remoteMounts.size} " +
             "mcpServers=${meta.mcpServers.size} permissionRules=${meta.globalPermissionRules.size} syncSettings=${meta.syncSettings != null}"
     )
+    // 还原阶段标记：任一类别写入失败时报具体类别与原因，不再笼统报「不是有效备份」
+    // （预览已通过说明文件本身有效，92% 处失败是还原写入问题）。
+    var restoreStage = context.getString(R.string.backup_restore_stage_providers)
+    var restoredMemoryFiles = 0
+    var restoredGitCredentials = 0
+    var restoredGenericCredentials = 0
+    // 新设备/未装容器时配置目录可能不存在，技能/记忆/MCP/权限等文件写入会 IO 失败；
+    // 还原前先建好目录，避免整包在元数据段失败回滚。
+    runCatching { containerInstaller.hulicodeDir.mkdirs() }
+    try {
     val importProviders = selected == null || RestoreCategory.PROVIDERS in selected
     if (importProviders && meta.providers.isNotEmpty()) {
         val providers = if (conflictPolicy == ConflictPolicy.MERGE) {
@@ -1101,6 +1116,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         }
         aiProviderDao.insertAllProviders(providers.map { it.toEntity(aiProviderDao.getProviderById(it.id)) })
     }
+    restoreStage = context.getString(R.string.backup_restore_stage_remote)
     val importRemote = selected == null || RestoreCategory.REMOTE_CONNECTIONS in selected
     if (importRemote && meta.remoteConnections.isNotEmpty()) {
         val connections = if (conflictPolicy == ConflictPolicy.MERGE) {
@@ -1117,6 +1133,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             meta.remoteMounts.map { it.toEntity() }.filter { it.connectionId in connectionIds }
         )
     }
+    restoreStage = context.getString(R.string.backup_restore_stage_mcp)
     val importMcp = selected == null || RestoreCategory.MCP_SERVERS in selected
     if (importMcp && meta.mcpServers.isNotEmpty()) {
         // 还原的 MCP 一律禁用：stdio command 不得因还原备份被 reload 自动执行，用户手动启用。
@@ -1133,6 +1150,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         }
         mcpManager.reload()
     }
+    restoreStage = context.getString(R.string.backup_restore_stage_rules)
     val importRules = selected == null || RestoreCategory.PERMISSION_RULES in selected
     if (importRules && meta.globalPermissionRules.isNotEmpty()) {
         // MERGE 时本地规则保留、只追加不重复的，本地决定不被备份 ALLOW 覆盖。
@@ -1148,6 +1166,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     // 应用设置以实际内容为准（不信 includesAppSettings 自报）：标记为假但塞了
     // 代理/AUTO 等字段时类别已在预览暴露、用户勾选后才到这里；标记为假且全是
     // 默认值（未勾选应用设置的导出）不得拿默认值覆盖本地设置。
+    restoreStage = context.getString(R.string.backup_restore_stage_app_settings)
     if ((selected == null || RestoreCategory.APP_SETTINGS in selected) &&
         BackupSecurity.hasAppSettings(meta)
     ) {
@@ -1373,6 +1392,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             executionModeStore.setActiveBackendId(it)
         }
     }
+    restoreStage = context.getString(R.string.backup_restore_stage_model_parameters)
     if (selected == null || RestoreCategory.MODEL_PARAMETERS in selected) {
         meta.modelParameters.forEach { dto ->
             customModelMetadataStore.put(dto.providerId ?: "", dto.id, dto.toModelMetadata())
@@ -1386,6 +1406,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             subagentTierSettingsRepository.setSelection(tier, dto.providerId, dto.model)
         }
     }
+    restoreStage = context.getString(R.string.backup_restore_stage_skills)
     if (selected == null || RestoreCategory.SKILLS in selected) {
         val skillsDir = File(containerInstaller.hulicodeDir, SKILLS_DIR)
         meta.skills.forEach { dto ->
@@ -1393,6 +1414,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             runCatching { SecureFileIo.writeAtomically(target, dto.content) }
         }
         meta.disabledSkills.forEach { name -> skillConfigRepository.setDisabled(name, true, SkillScope.GLOBAL) }    }
+    restoreStage = context.getString(R.string.backup_restore_stage_prompts)
     if (selected == null || RestoreCategory.PROMPTS in selected) {
         val promptsDir = File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR)
         meta.promptFiles.forEach { dto ->
@@ -1405,7 +1427,8 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             runCatching { SecureFileIo.writeAtomically(target, dto.content) }
         }
     }
-    var restoredMemoryFiles = 0
+    restoreStage = context.getString(R.string.backup_restore_stage_memory)
+    restoredMemoryFiles = 0
     if (selected == null || RestoreCategory.MEMORY in selected) {
         // 只接受全局 `<名>.md` 与私有项目 `projects/<库>/<名>.md` 两种形态，
         // 其余路径一律拒绝落入记忆目录；合并策略下已有文件跳过不覆盖。
@@ -1437,6 +1460,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         }
         if (restoredMemoryFiles > 0) memoryRepository?.notifyExternalChange()
     }
+    restoreStage = context.getString(R.string.backup_restore_stage_plugins)
     if (selected == null || RestoreCategory.PLUGINS in selected) {
         meta.plugins.forEach { dto ->
             val installed = pluginManager.plugins.value.firstOrNull { it.id == dto.id }
@@ -1447,8 +1471,9 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         }
     }
 
-    var restoredGitCredentials = 0
-    var restoredGenericCredentials = 0
+    restoreStage = context.getString(R.string.backup_restore_stage_credentials)
+    restoredGitCredentials = 0
+    restoredGenericCredentials = 0
     if (selected == null || RestoreCategory.CREDENTIALS in selected) {
         meta.gitCredentials.forEach { dto ->
             if (conflictPolicy == ConflictPolicy.MERGE &&
@@ -1471,6 +1496,21 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         }
     }
 
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: BackupImportException) {
+        throw e
+    } catch (e: Throwable) {
+        FileLogger.e(TAG, "还原元数据段失败：阶段=$restoreStage", e)
+        throw BackupImportException(
+            context.getString(
+                R.string.backup_restore_stage_failed,
+                restoreStage,
+                e.message ?: e::class.simpleName ?: ""
+            ),
+            e
+        )
+    }
     fun countIf(category: RestoreCategory, count: Int): Int =
         if (selected == null || category in selected) count else 0
     return RestoreStats(

@@ -10,4 +10,20 @@
     <string name="backup_password_mismatch">两次输入的口令不一致</string>
     <string name="backup_retry_password">重新输入口令</string>
     <string name="backup_password_too_short">备份口令至少需要 %1$d 个字符，请设置更长的口令</string>
+    <string name="backup_restore_stage_failed">还原「%1$s」失败：%2$s。已回滚到还原前状态，请重试或取消勾选该类别后再还原</string>
+    <string name="backup_import_read_failed_detail">读取备份失败，文件可能已损坏或被截断：%1$s。请重新导出备份后再导入</string>
+    <string name="backup_restore_stage_providers">供应商</string>
+    <string name="backup_restore_stage_remote">远程连接</string>
+    <string name="backup_restore_stage_mcp">MCP 服务器</string>
+    <string name="backup_restore_stage_rules">授权规则</string>
+    <string name="backup_restore_stage_app_settings">应用设置</string>
+    <string name="backup_restore_stage_model_parameters">模型参数</string>
+    <string name="backup_restore_stage_skills">技能</string>
+    <string name="backup_restore_stage_prompts">提示词</string>
+    <string name="backup_restore_stage_memory">记忆</string>
+    <string name="backup_restore_stage_plugins">插件</string>
+    <string name="backup_restore_stage_credentials">凭证</string>
+    <string name="backup_restore_preview_secrets_included">包含密钥：API Key / SSH 密码等将一并还原</string>
+    <string name="backup_restore_preview_secrets_excluded">不包含密钥：还原后供应商 API Key 为空，需重新填写（如需带密钥，请在导出时勾选「包含密钥」并设置口令）</string>
+    <string name="backup_export_no_secrets_hint">未勾选「包含密钥」：API Key / SSH 密码不会备份，还原后需重新填写。留空则不加密；填写口令则加密导出</string>
 </resources>

@@ -343,7 +343,7 @@ internal fun BackupScreen(
                 when {
                     exportOptions.includeCredentials -> R.string.backup_credentials_require_password
                     exportOptions.includeSecrets -> R.string.backup_secrets_require_password
-                    else -> R.string.backup_password_hint
+                    else -> R.string.backup_export_no_secrets_hint
                 }
             ),
             confirmText = stringResource(R.string.backup_export_btn),
@@ -1158,6 +1158,22 @@ private fun RestorePreviewDialog(
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(Spacing.xs))
+                Text(
+                    text = stringResource(
+                        if (preview.includesSecrets) {
+                            R.string.backup_restore_preview_secrets_included
+                        } else {
+                            R.string.backup_restore_preview_secrets_excluded
+                        }
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (preview.includesSecrets) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    }
                 )
                 if (preview.credentialCount > 0) {
                     Spacer(Modifier.height(Spacing.xs))

@@ -10,4 +10,20 @@
     <string name="backup_password_mismatch">Passwords do not match</string>
     <string name="backup_retry_password">Enter password again</string>
     <string name="backup_password_too_short">The backup password must be at least %1$d characters. Please choose a longer password.</string>
+    <string name="backup_restore_stage_failed">Restoring \"%1$s\" failed: %2$s. Changes were rolled back. Retry, or uncheck this category and restore again.</string>
+    <string name="backup_import_read_failed_detail">Failed to read the backup; the file may be corrupted or truncated: %1$s. Export a new backup and import it again.</string>
+    <string name="backup_restore_stage_providers">Providers</string>
+    <string name="backup_restore_stage_remote">Remote connections</string>
+    <string name="backup_restore_stage_mcp">MCP servers</string>
+    <string name="backup_restore_stage_rules">Permission rules</string>
+    <string name="backup_restore_stage_app_settings">App settings</string>
+    <string name="backup_restore_stage_model_parameters">Model parameters</string>
+    <string name="backup_restore_stage_skills">Skills</string>
+    <string name="backup_restore_stage_prompts">Prompts</string>
+    <string name="backup_restore_stage_memory">Memory</string>
+    <string name="backup_restore_stage_plugins">Plugins</string>
+    <string name="backup_restore_stage_credentials">Credentials</string>
+    <string name="backup_restore_preview_secrets_included">Secrets included: API Keys / SSH passwords will be restored too.</string>
+    <string name="backup_restore_preview_secrets_excluded">No secrets included: provider API Keys will be empty after restore and must be re-entered. To include them, enable \"Include secrets\" and set a password when exporting.</string>
+    <string name="backup_export_no_secrets_hint">\"Include secrets\" is off: API Keys / SSH passwords will not be backed up and must be re-entered after restore. Leave empty for no encryption; enter a password to encrypt.</string>
 </resources>
