@@ -40,7 +40,13 @@ class LspPluginRegistryTest {
     ) {
         val preview = manager.preview(ByteArrayInputStream(bytes)) as PluginPreviewResult.Ready
         assertTrue(manager.install(preview.preview.token) is PluginInstallResult.Installed)
-        assertTrue(manager.setEnabled(PluginFixtures.LSP_PLUGIN_ID, true))
+        // 语言服务器是高危能力，启用确认时显式授权（默认关）。
+        assertTrue(
+            manager.setEnabledWithCapabilities(
+                PluginFixtures.LSP_PLUGIN_ID,
+                setOf(PluginCapability.LANGUAGE_SERVER)
+            )
+        )
     }
 
     @Test

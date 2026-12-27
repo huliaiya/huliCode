@@ -21,12 +21,12 @@ Tap the button again while downloading to cancel. The store also shows the last 
 2. In the install preview, verify name, version, publisher and "What it provides". Confirm it is the plugin you want, then tap "Install".
 3. Enable manually after successful install. Theme packs import through this entry too; after enabling, select them under ["Settings → Appearance → Theme packs"](/en/guide/appearance#theme-packs); they run no plugin scripts.
 
-Same-ID packages show "Replace install". Same-type updates/replacements keep the original enable state; theme pack ↔ regular plugin replacements need re-enabling. When the source changes, existing Shizuku and overlay authorizations are revoked and need re-confirmation.
+Same-ID packages show "Replace install". Replacements are always disabled by default; all grants of the old package (capabilities, Shizuku, overlay, backup, chat display) are revoked before the new package lands, and grants are bound to the package digest so they expire automatically on replacement. When the source changes (local ↔ store, different index/repository, official ↔ non-official), the old package's secrets and data directory are also cleared and never inherited by the new source. Store indexes cannot downgrade an installed plugin (anti-rollback); the "official" mark requires both the built-in official index and an official repository — a custom index pointing at an official repository is not official.
 
 ## Where to Use After Enabling
 
 - **Skills and subagents**: names carry a plugin prefix; skills trigger from the `/` menu, subagents are dispatched by the AI under their full name. They also appear read-only in the corresponding settings "Plugin-provided" groups; return to plugin details to disable or uninstall. Skill lists need a new session to refresh; subagents work next round.
-- **AI tools and MCP**: once enabled they appear in the AI's tool list. Confirm per the app's authorization prompts when needed; disabling the plugin removes these tools. If MCP will not connect, check [connection troubleshooting](/en/guide/mcp) first.
+- **AI tools and MCP**: tools appear once enabled; MCP is a high-risk capability and only appears after you switch it on in the enable confirmation or details. Confirm per the app's authorization prompts when needed; disabling the plugin removes these tools. If MCP will not connect, check [connection troubleshooting](/en/guide/mcp) first.
 - **Workspace tools and pages**: add them from "All tools" in the project tool drawer. Plugins may also add entries in settings, sidebar, title bar, session menu, file tree or editor. On tablets, plugin pages can open in the right workbench. To see their background terminal tabs, enable "Terminal settings → Show plugin runs".
 - **Model vendors**: plugins supporting OpenAI-compatible services appear with a "Plugin" mark in "AI vendors" and the model picker. Fetch or edit models on the vendor page; when the service is not ready it never silently switches to another paid channel.
 
@@ -43,7 +43,7 @@ Same-ID packages show "Replace install". Same-type updates/replacements keep the
 
 In the "Installed" list you can search, filter by enable state, and toggle plugins directly. Details show "Plugin capabilities" and permissions. Uninstall is at the details top right; uninstalling also removes the plugin's tools, pages, overlays and authorizations.
 
-Installation does not ask permissions item by item. Plugins needing overlay, Shizuku, backup events, model calls or chat display transformation are authorized per item in details. Overlays additionally need the system to allow HuliCode to display over other apps first.
+Enabling shows a capability confirmation list: declarative contributions and runtime/tools take effect on enable; high-risk capabilities (transform hooks, MCP, model access, execution backends, workflows, external sessions, language servers) are individual switches, off by default, and can also be toggled in details. Plugins needing overlay, Shizuku, backup events or chat display transformation are still authorized per item in details. Overlays additionally need the system to allow HuliCode to display over other apps first. After upgrading, existing plugins' high-risk capabilities are off by default until switched on in details.
 
 - **Chat display transformation** changes only what you see, not saved, copied or exported messages.
 - **Delegated review** can handle tool calls that would need your confirmation, including some high-risk operations, but cannot override app denials or PLAN mode, nor review itself. Background authorization may also request via overlay. Check the authorization source; reject when unsure.

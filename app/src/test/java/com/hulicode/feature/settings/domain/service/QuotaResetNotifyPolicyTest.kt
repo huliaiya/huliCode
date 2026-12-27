@@ -100,7 +100,7 @@ class QuotaResetNotifyPolicyTest {
 
     @Test
     fun missedResetAtWithinWindowCatchesUp() {
-        // 关机错过午夜，上午 8 点（北京时间）打开：8 小时内补发一次。
+        // 关机错过午夜，上午 8 点（北京时间）打开：补发今晨那次。
         val plan = QuotaResetNotifyPolicy.plan(
             enabled = true,
             nowMs = resetAtMs + 8 * hourMs,
@@ -113,27 +113,46 @@ class QuotaResetNotifyPolicyTest {
     }
 
     @Test
-    fun missedResetAtAtWindowEdgeStillCatchesUp() {
+    fun missedResetAtSameDayEveningStillCatchesUp() {
+        // 无 12 小时窗口：同日晚上 23 点打开仍补发今晨那次。
         val plan = QuotaResetNotifyPolicy.plan(
             enabled = true,
-            nowMs = resetAtMs + QuotaResetNotifyPolicy.CATCH_UP_WINDOW_MS,
-            resetAtMs = resetAtMs,
-            lastNotifiedResetAtMs = 0L
-        )
-        assertEquals(Action.NOTIFY_NOW, plan.action)
-    }
-
-    @Test
-    fun missedResetAtSameDayAfternoonStillCatchesUp() {
-        val plan = QuotaResetNotifyPolicy.plan(
-            enabled = true,
-            nowMs = resetAtMs + QuotaResetNotifyPolicy.CATCH_UP_WINDOW_MS + 1,
+            nowMs = resetAtMs + 23 * hourMs,
             resetAtMs = resetAtMs,
             lastNotifiedResetAtMs = 0L
         )
         assertEquals(Action.NOTIFY_NOW, plan.action)
         assertEquals(resetAtMs, plan.notifyResetAtMs)
         assertEquals(resetAtMs + dayMs, plan.scheduleAtMs)
+    }
+
+    @Test
+    fun bodyKindHidesZeroTokenLimit() {
+        assertEquals(
+            QuotaResetNotifyPolicy.BodyKind.BOTH,
+            QuotaResetNotifyPolicy.bodyKind(500, 5_000_000L)
+        )
+        assertEquals(
+            QuotaResetNotifyPolicy.BodyKind.REQUESTS_ONLY,
+            QuotaResetNotifyPolicy.bodyKind(500, 0L)
+        )
+        assertEquals(
+            QuotaResetNotifyPolicy.BodyKind.TOKENS_ONLY,
+            QuotaResetNotifyPolicy.bodyKind(0, 5_000_000L)
+        )
+        assertEquals(
+            QuotaResetNotifyPolicy.BodyKind.GENERIC,
+            QuotaResetNotifyPolicy.bodyKind(0, 0L)
+        )
+    }
+
+    @Test
+    fun formatCountUsesThousandsSeparator() {
+        assertEquals(
+            "5,000,000",
+            QuotaResetNotifyPolicy.formatCount(5_000_000L, java.util.Locale.US)
+        )
+        assertEquals("500", QuotaResetNotifyPolicy.formatCount(500L, java.util.Locale.US))
     }
 
     @Test

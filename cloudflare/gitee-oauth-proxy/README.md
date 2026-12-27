@@ -33,7 +33,7 @@ Worker 不记录任何 code/token 日志。
 3. **内存兜底**：都没绑定时单 isolate 计数，多 isolate 下实际限额会成倍放大，只作最后防线。
 
 限流存储故障时 fail-closed 返回 503 `rate_limit_unavailable`，不无限制放行。
-请求先校验格式/凭证/回调地址再扣限流，无效请求不烧全局/IP 配额；D1
+请求先校验格式/凭证/回调地址再扣限流，无效请求不烧全局/IP 配额；限流扣取顺序为 per-IP -> per-token -> 全局，全局额度最后扣，per-* 校验失败不烧全局额度，全局扣取失败退还已扣 per-* 额度；D1
 `rate_limits` 过期行机会式清理（超过 2 小时删除），上游响应体 64KB 有界读取。
 无论绑哪种存储，都建议再在 Cloudflare 面板给该 Worker 加一条 Rate Limiting / WAF 规则兜底。
 注意：`wrangler.toml` 里 D1 绑定默认注释，未绑时跑内存兜底多 isolate 放大限额，

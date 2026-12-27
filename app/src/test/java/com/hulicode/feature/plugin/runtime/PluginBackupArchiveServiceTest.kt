@@ -100,7 +100,7 @@ class PluginBackupArchiveServiceTest {
         every { permissionRepository.grants } returns MutableStateFlow(
             if (granted) mapOf(PLUGIN_ID to PluginBackupGrant(1_000L)) else emptyMap()
         )
-        coEvery { permissionRepository.isGranted(PLUGIN_ID) } returns granted
+        coEvery { permissionRepository.isGranted(any()) } returns granted
         every { homeResolver.hulicodeRoot() } returns "/root/.hulicode"
         every { fileAccess.deleteRecursively(any()) } just Runs
         every { fileAccess.mkdirs(any()) } just Runs

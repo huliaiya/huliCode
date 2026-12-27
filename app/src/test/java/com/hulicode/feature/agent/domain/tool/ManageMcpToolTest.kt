@@ -62,9 +62,9 @@ class ManageMcpToolTest {
         )
         val request = tool().buildPermissionRequest("call-1", args, "")
         val details = request.detailsArgs[3]
-        assertTrue(details.contains("command: npx"))
+        assertTrue(details.contains("command: \"npx\""))
         assertTrue(details.contains("demo-mcp"))
-        assertTrue(details.contains("env keys: API_KEY"))
+        assertTrue(details.contains("env keys: \"API_KEY\""))
         assertTrue(!details.contains("secret-value"))
         assertTrue(request.requiresInAppConfirmation)
     }
@@ -79,8 +79,8 @@ class ManageMcpToolTest {
             "scope" to JsonPrimitive("global")
         )
         val details = tool().buildPermissionRequest("call-2", args, "").detailsArgs[3]
-        assertTrue(details.contains("url: https://mcp.example.com/v1"))
-        assertTrue(details.contains("header keys: Authorization"))
+        assertTrue(details.contains("url: \"https://mcp.example.com/v1\""))
+        assertTrue(details.contains("header keys: \"Authorization\""))
         assertTrue(!details.contains("secret-value"))
     }
 
@@ -95,8 +95,8 @@ class ManageMcpToolTest {
         val result = tool().execute(args)
         assertTrue(result is ToolResult.Error)
         val details = tool().buildPermissionRequest("call-3", args, "").detailsArgs[3]
-        assertTrue(details.contains("server: a"))
-        assertTrue(details.contains("server: b"))
+        assertTrue(details.contains("server: \"a\""))
+        assertTrue(details.contains("server: \"b\""))
     }
 
     @Test

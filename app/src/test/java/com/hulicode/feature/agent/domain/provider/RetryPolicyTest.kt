@@ -346,20 +346,119 @@ class RetryPolicyTest {
     }
 
     @Test
-    fun gateway_502_and_504_are_boundedAndUseLongerBackoff() {
-        // 502 与 504 同为网关类：触发瘦身判定、原样重试封顶、退避下限一致
+    fun gateway_502_and_504_respectConfiguredRetriesAndUseLongerBackoff() {
+        // 502 与 504 同为网关类：触发瘦身判定、退避下限一致
         assertTrue(isGatewayTimeoutError(httpError(502)))
         assertTrue(isGatewayTimeoutError(httpError(504)))
         assertTrue(isGatewayTimeoutError(StreamApiException("502", "bad gateway")))
         assertTrue(isGatewayTimeoutError(StreamApiException("bad_gateway", "bad gateway")))
         assertFalse(isGatewayTimeoutError(httpError(500)))
         assertFalse(isGatewayTimeoutError(RuntimeException("tokens used: 1504")))
-        assertEquals(MAX_GATEWAY_TIMEOUT_RETRIES, effectiveMaxRetries(httpError(502), 1000))
-        assertEquals(MAX_GATEWAY_TIMEOUT_RETRIES, effectiveMaxRetries(httpError(504), 1000))
-        assertEquals(5_000L, retryDelayMillis(0, httpError(502), jitterRandom = { 0.0 }))
-        // 非网关错误也受绝对上限约束，配置填 1000 不会无限重发
-        assertEquals(MAX_CONFIGURED_NETWORK_RETRIES, effectiveMaxRetries(httpError(500), 1000))
+        // 总次数尊重用户设置，不再被封顶成 2（网关）或 20（普通错误）：填 1000 就是 1000
+        assertEquals(1000, effectiveMaxRetries(httpError(502), 1000))
+        assertEquals(1000, effectiveMaxRetries(httpError(504), 1000))
+        assertEquals(1000, effectiveMaxRetries(httpError(500), 1000))
+        assertEquals(0, effectiveMaxRetries(httpError(504), 0))
         assertEquals(0, effectiveMaxRetries(httpError(500), -3))
+        assertEquals(5_000L, retryDelayMillis(0, httpError(502), jitterRandom = { 0.0 }))
+        // 退避封顶保留：第 100 次重试单次等待仍不超过 30 秒
+        assertEquals(30_000L, retryDelayMillis(100, httpError(504), jitterRandom = { 0.0 }))
+    }
+
+    @Test
+    fun gateway_stageBudget_onlyTriggersSlimming_notTotalCap() {
+        val stage = GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE
+        // 大上下文瘦身阶段内：原样重发满阶段预算就抛回上层瘦身
+        assertEquals(stage, effectiveMaxRetries(httpError(504), 1000, gatewayStageRetries = stage))
+        // 已用次数（原样重试 + 瘦身重发）从总次数里扣，阶段预算不变
+        assertEquals(
+            stage,
+            effectiveMaxRetries(httpError(504), 1000, gatewayStageRetries = stage, alreadyUsedRetries = 3)
+        )
+        // 两级瘦身用完（已用 2+1+2+1=6）后不设阶段预算：剩余次数全部继续重试
+        assertEquals(994, effectiveMaxRetries(httpError(504), 1000, alreadyUsedRetries = 6))
+        // 阶段预算只收紧网关错误，普通错误仍用剩余总次数
+        assertEquals(
+            997,
+            effectiveMaxRetries(httpError(500), 1000, gatewayStageRetries = stage, alreadyUsedRetries = 3)
+        )
+        // 用户总次数比阶段预算还小时以总次数为准；用完即停
+        assertEquals(1, effectiveMaxRetries(httpError(504), 1, gatewayStageRetries = stage))
+        assertEquals(
+            0,
+            effectiveMaxRetries(httpError(504), 6, gatewayStageRetries = stage, alreadyUsedRetries = 6)
+        )
+    }
+
+    @Test
+    fun stream_gatewayError_retriesConfiguredCount_notCappedAtTwoOrTwenty() = runTest {
+        var attempts = 0
+        val displayed = mutableListOf<Pair<Int, Int>>()
+        try {
+            streamWithStaircaseRetry(
+                maxRetries = 25,
+                backoff = RetryBackoff(baseDelayMs = 0L, maxDelayMs = 0L),
+                attemptOnce = {
+                    attempts++
+                    throw httpError(504)
+                },
+                onRetry = { attempt, max, _ -> displayed += attempt to max },
+                jitterRandom = { 0.0 }
+            )
+            org.junit.Assert.fail("Expected HttpException")
+        } catch (_: HttpException) {
+            // 首次 + 25 次重试；UI 展示始终是第 x/25 次，不变成 x/2
+            assertEquals(26, attempts)
+            assertEquals((1..25).map { it to 25 }, displayed)
+        }
+    }
+
+    /**
+     * 模拟 LlmRequestPipeline 的跨阶段累计：两级瘦身各先原样重试阶段预算次、
+     * 瘦身重发计入总次数，之后用剩余次数继续；总重试恰为用户设置值，
+     * UI 序号 1..N 连续不重置。
+     */
+    @Test
+    fun stream_slimStages_thenContinueWithRemainingConfiguredRetries() = runTest {
+        val userMaxRetries = 10
+        var attempts = 0
+        var consumed = 0
+        val displayed = mutableListOf<Int>()
+        val stageBudgets = listOf(
+            GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE,
+            GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE,
+            null
+        )
+        for (stageBudget in stageBudgets) {
+            try {
+                streamWithStaircaseRetry(
+                    maxRetries = userMaxRetries,
+                    backoff = RetryBackoff(baseDelayMs = 0L, maxDelayMs = 0L),
+                    gatewayStageRetries = stageBudget,
+                    alreadyUsedRetries = consumed,
+                    attemptOnce = {
+                        attempts++
+                        throw httpError(504)
+                    },
+                    onRetry = { attempt, max, _ ->
+                        consumed++
+                        assertEquals(userMaxRetries, max)
+                        displayed += attempt
+                    },
+                    jitterRandom = { 0.0 }
+                )
+                org.junit.Assert.fail("Expected HttpException")
+            } catch (_: HttpException) {
+                if (stageBudget != null) {
+                    // 瘦身重发本身计入总次数（与流水线一致）
+                    consumed++
+                    displayed += consumed
+                }
+            }
+        }
+        assertEquals(1 + userMaxRetries, attempts)
+        assertEquals(userMaxRetries, consumed)
+        assertEquals((1..userMaxRetries).toList(), displayed)
     }
 
     @Test

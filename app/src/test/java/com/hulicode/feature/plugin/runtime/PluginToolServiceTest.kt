@@ -182,7 +182,7 @@ class PluginToolServiceTest {
         val modeHolder = ExecutionModeHolder(backendRegistry).apply { setMode(mode) }
         val granted = MutableStateFlow(shizukuGranted)
         val shizukuPermissions = mockk<PluginShizukuPermissionRepository>(relaxed = true)
-        coEvery { shizukuPermissions.isGranted(pluginId) } answers { granted.value }
+        coEvery { shizukuPermissions.isGranted(any()) } answers { granted.value }
         val shizukuRunner = PluginShizukuRunner(
             pluginManager = pluginManager,
             shizukuManager = mockk<ShizukuManager>(relaxed = true),

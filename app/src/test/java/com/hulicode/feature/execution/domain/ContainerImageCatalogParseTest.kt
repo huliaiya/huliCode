@@ -212,12 +212,13 @@ class ContainerImageCatalogParseTest {
             images = listOf(
                 entry("alpine-9", mapOf("arm64" to sha, "x86_64" to sha)),
                 entry("no-checksum", emptyMap()),
-                entry("debian-12", emptyMap())
+                entry("debian-12", emptyMap()),
+                entry("debian-12", mapOf("arm64" to sha, "x86_64" to sha))
             )
         )
         val sanitized = sanitizeRemoteCatalog(goodRemote, builtin)
         assertNotNull(sanitized)
-        // 无校验和新条目丢弃；内置已知无校验和条目保留（下载前风险确认）。
-        assertEquals(listOf("alpine-9", "debian-12"), sanitized!!.images.map { it.id })
+        // 未知 id 丢弃；Debian 无双架构校验和同样丢弃，带齐才保留。
+        assertEquals(listOf("debian-12"), sanitized!!.images.map { it.id })
     }
 }

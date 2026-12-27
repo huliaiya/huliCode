@@ -17,7 +17,7 @@ On success, available models are fetched and the Huli Public Station vendor is c
 
 - Daily quota: **500 requests / 5,000,000 tokens**; whichever runs out first limits further calls, resetting at midnight Beijing time (UTC+8 calendar day).
 - The account sheet shows used / limit / remaining for requests and tokens plus the reset time, and can be refreshed manually.
-- **Quota reset notifications** are off by default; when on, a local notification fires when the quota resets, once per day. If midnight was missed, opening the account sheet or refreshing quota within 12 hours delivers it once.
+- **Quota reset notifications** are off by default; when on, a local notification fires when the quota resets (midnight Beijing time, via an exact alarm with a background-task fallback), once per day. If midnight was missed, opening the account sheet, refreshing quota, or newly granting notification permission at any time that day delivers the most recent reset once (across multiple days, only the most recent one). Tapping the notification opens the account sheet with today's quota; signing out, a revoked token, or deleting the Huli provider stops further notifications.
 
 ### Linking and merging accounts
 
@@ -25,7 +25,7 @@ The account sheet shows GitHub and email link status. Email accounts can link Gi
 
 ### Get a key from the QQ group (fallback)
 
-You can also join the HuliCode QQ group (group number: 992913382) to get an API key: [Join the HuliCode QQ group](https://qun.qq.com/universal-share/share?ac=1&authKey=M5HjDjdEAbqly5Ky3sY%2Ft0kQStMjiuniYVWM723bcEOOK%2F1ySBTK7Hd2ITlNm9l5&busi_data=eyJncm91cENvZGUiOiI5OTI5MTMzODIiLCJ0b2tlbiI6IlF0WlU4Q25VVHR0MHFqckVabk9rbzZNRUFGUlE1SWl3TjQrR242ZFczQlBuNFk0YWNEcjl4S0o4U2daZXBhUDEiLCJ1aW4iOiIyMjA5MTc2NjY2In0%3D&data=6l_qgnYScnyy8G7QvfyFpn_tR3r5fhUJuJCTNL75dIMhJMZNn_N3UcLsGK66WNtMGemG4AAhfPkQb5YNub017g&svctype=4&tempid=h5_group_info). Open "Settings → AI Vendors", choose the "Huli Public Station" preset, enter the key, then fetch models.
+You can also join the HuliCode QQ group (group number: 992913382 — search the number in QQ) to get an API key. Open "Settings → AI Vendors", choose the "Huli Public Station" preset, enter the key, then fetch models.
 
 ::: tip
 Available models follow the account sheet's fetched list and QQ group announcements. Do not share your API key with others.

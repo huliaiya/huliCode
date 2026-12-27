@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY,
   github_id INTEGER UNIQUE,
   email TEXT UNIQUE,
-  -- 规范化邮箱（+tag/Gmail 点号剥离后）：身份去重唯一键，索引在文件末尾。
+  -- 规范化邮箱（已知子地址域名剥 +tag、Gmail 点号剥离、域名尾点剥离后）：
+-- 身份去重唯一键，索引在文件末尾。
   email_canonical TEXT,
   display_name TEXT,
   avatar_url TEXT,
@@ -184,7 +185,8 @@ CREATE INDEX IF NOT EXISTS idx_chat_in_flight_expires
 -- 同邮箱同时至多一个有效验证码（防并发发码产生多码并存、放大爆破面）。
 CREATE UNIQUE INDEX IF NOT EXISTS idx_email_codes_one_active
   ON email_codes(email) WHERE consumed_at IS NULL;
--- 一个规范化邮箱至多一个账号（防 +tag/Gmail 点号多开）；NULL 不受限，
+-- 一个规范化邮箱至多一个账号（防已知子地址域名 +tag/Gmail 点号多开）；
+-- NULL 不受限，
 -- 存量未回填行靠审计脚本处理后回填。
 CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_email_canonical
   ON accounts(email_canonical) WHERE email_canonical IS NOT NULL;
@@ -193,23 +195,36 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_email_canonical
 -- ALTER TABLE usage_daily ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0;
 -- ALTER TABLE accounts ADD COLUMN email_canonical TEXT;
 -- ALTER TABLE bind_requests ADD COLUMN confirm_nonce TEXT;
--- 回填规范化邮箱（与代码 canonicalEmail 同规则：剥 +tag、googlemail->gmail、
--- gmail 去点号；先用 audit-legacy-accounts.sql 处理规范化重复行）：
+-- 回填规范化邮箱（与代码 canonicalEmail 同规则：域名剥单个尾点；仅已知
+-- 支持子地址的域名剥 +tag；googlemail->gmail、gmail 去点号；先用
+-- audit-legacy-accounts.sql 处理规范化重复行。封停占位行
+-- disabled-<id>@invalid.local 已带 email_canonical，不会被本 UPDATE 覆盖）：
 -- UPDATE accounts SET email_canonical = (
 --   SELECT (CASE WHEN d.domain1 = 'gmail.com'
 --                THEN replace(d.local1, '.', '') ELSE d.local1 END)
 --          || '@' || d.domain1
 --     FROM (SELECT
---             CASE WHEN instr(c.local0, '+') > 0
+--             CASE WHEN c.domain1 IN ('gmail.com', 'outlook.com', 'outlook.co.uk', 'hotmail.com', 'hotmail.co.uk', 'live.com', 'live.co.uk', 'msn.com', 'icloud.com', 'me.com', 'mac.com', 'proton.me', 'protonmail.com', 'pm.me', 'fastmail.com')
+--                       AND instr(c.local0, '+') > 0
 --                  THEN substr(c.local0, 1, instr(c.local0, '+') - 1)
 --                  ELSE c.local0 END AS local1,
---             CASE WHEN c.domain0 = 'googlemail.com'
---                  THEN 'gmail.com' ELSE c.domain0 END AS domain1
+--             c.domain1 AS domain1
 --           FROM (SELECT
 --                   substr(lower(trim(accounts.email)), 1,
---                          instr(lower(trim(accounts.email)), '@') - 1) AS local0,
---                   substr(lower(trim(accounts.email)),
---                          instr(lower(trim(accounts.email)), '@') + 1) AS domain0
+--                          instr(lower(trim(accounts.email)), '@') - 1)
+--                     AS local0,
+--                   CASE WHEN b.domain0 = 'googlemail.com'
+--                        THEN 'gmail.com' ELSE b.domain0 END AS domain1
+--                 FROM (SELECT
+--                         CASE WHEN substr(a.domain_raw, -1) = '.'
+--                              THEN substr(a.domain_raw, 1,
+--                                          length(a.domain_raw) - 1)
+--                              ELSE a.domain_raw END AS domain0
+--                       FROM (SELECT substr(lower(trim(accounts.email)),
+--                                           instr(lower(trim(accounts.email)),
+--                                                 '@') + 1)
+--                                      AS domain_raw) AS a
+--                      ) AS b
 --                ) AS c
 --          ) AS d
 -- ) WHERE email IS NOT NULL AND email_canonical IS NULL;

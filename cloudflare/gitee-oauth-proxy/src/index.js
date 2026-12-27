@@ -10,6 +10,9 @@
 // - 都没绑定时退回单 isolate 内存计数（多 isolate 下实际限额会放大，
 //   部署时应绑 D1，或在 Cloudflare 面板加 Rate Limiting / WAF 规则兜底）。
 // 限流维度：同 IP 每分钟、同一 code/refresh_token 哈希每分钟、全局每分钟。
+// 扣取顺序 per-IP -> per-token -> 全局：全局额度最后扣，per-* 校验失败
+// 不烧全局额度（防单 IP 垃圾请求耗尽全局代换额度）；全局扣取失败时
+// 退还先前已扣的 per-* 额度。
 // 请求先做格式/回调校验再扣限流，无效请求不烧全局/IP 配额；rate_limits
 // 过期行机会式清理（概率触发），防轮换凭证制造海量行只增不删。
 
@@ -148,7 +151,39 @@ async function claimRateLimit(env, scope, identifier, limit) {
   } else {
     ok = claimMemory(key, windowStart, limit);
   }
-  return { ok, retryAfterSec };
+  return { ok, retryAfterSec, key, windowStart };
+}
+
+// 退还一次已扣限流额度（后续校验失败时用），best-effort。
+async function releaseRateLimit(env, claim) {
+  if (!claim || !claim.ok || !claim.key) return;
+  claim.ok = false;
+  try {
+    if (env.DB && typeof env.DB.prepare === "function") {
+      await env.DB.prepare(
+        `UPDATE rate_limits SET count = MAX(count - 1, 0), updated_at = ?
+          WHERE key = ? AND window_start = ?`,
+      )
+        .bind(Date.now(), claim.key, claim.windowStart)
+        .run();
+    } else if (env.RATE_LIMIT_KV && typeof env.RATE_LIMIT_KV.get === "function") {
+      const kvKey = `${claim.key}:${claim.windowStart}`;
+      const current = Number.parseInt(
+        (await env.RATE_LIMIT_KV.get(kvKey)) || "0",
+        10,
+      );
+      if (Number.isFinite(current) && current > 0) {
+        await env.RATE_LIMIT_KV.put(kvKey, String(current - 1), {
+          expirationTtl: 180,
+        });
+      }
+    } else {
+      const bucket = memoryBuckets.get(`${claim.key}:${claim.windowStart}`);
+      if (bucket && bucket.count > 0) bucket.count -= 1;
+    }
+  } catch {
+    // 退还失败不掩盖原始限流结果。
+  }
 }
 
 // 机会式清理过期限流行（D1 路径；KV 靠 TTL、内存靠窗口淘汰）。
@@ -327,6 +362,7 @@ export default {
       return json(400, { error: "invalid_redirect_uri" });
     }
     const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+    const perClaims = [];
     try {
       const ipClaim = await claimRateLimit(
         env,
@@ -335,13 +371,7 @@ export default {
         ipLimitPerMinute(env),
       );
       if (!ipClaim.ok) return rateLimitedResponse(ipClaim);
-      const globalClaim = await claimRateLimit(
-        env,
-        "gitee_global_minute",
-        "global",
-        globalLimitPerMinute(env),
-      );
-      if (!globalClaim.ok) return rateLimitedResponse(globalClaim);
+      perClaims.push(ipClaim);
       // 同一授权码/refresh token 每分钟尝试上限，防重放锤击（只存哈希）。
       const tokenClaim = await claimRateLimit(
         env,
@@ -349,8 +379,24 @@ export default {
         credential,
         tokenLimitPerMinute(env),
       );
-      if (!tokenClaim.ok) return rateLimitedResponse(tokenClaim);
+      if (!tokenClaim.ok) {
+        for (const claim of perClaims) await releaseRateLimit(env, claim);
+        return rateLimitedResponse(tokenClaim);
+      }
+      perClaims.push(tokenClaim);
+      // 全局额度最后扣：per-IP/per-token 失败不烧全局。
+      const globalClaim = await claimRateLimit(
+        env,
+        "gitee_global_minute",
+        "global",
+        globalLimitPerMinute(env),
+      );
+      if (!globalClaim.ok) {
+        for (const claim of perClaims) await releaseRateLimit(env, claim);
+        return rateLimitedResponse(globalClaim);
+      }
     } catch {
+      for (const claim of perClaims) await releaseRateLimit(env, claim);
       // 限流存储故障 fail-closed，不无限制放行代换。
       return json(503, { error: "rate_limit_unavailable" });
     }

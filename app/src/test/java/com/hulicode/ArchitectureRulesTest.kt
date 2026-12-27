@@ -16,6 +16,10 @@ import java.io.File
  * - R5 agent 不得引用 plugin（零容忍）
  * - R6 execution 不得引用其他 feature（零容忍）
  * - R7 domain / data / runtime 不得引用任何 presentation（零容忍；Hilt 模块与 overlay 除外，注释中的引用不计）
+ * - R8 每个 `OkHttpClient.Builder()` 必须在同一构建链上挂明文策略
+ *   （`addCleartextPolicy()`，或内部已包含它的 `addSensitiveRedirectProtection()`），
+ *   且不得用无策略的 `OkHttpClient()` 直构；`client.newBuilder()` 克隆继承
+ *   原客户端拦截器、不在此列，但克隆来源本身须是已挂策略的客户端
  *
  * R2 / R3 允许引用自家 `data.repository` 等门面：仓储即使没有接口也是 data 层对外的唯一入口，
  * 禁止的是穿透到 DAO / Entity / Retrofit API / DTO 等实现细节，以及绕过端口直接拿别家的 data。
@@ -91,6 +95,45 @@ class ArchitectureRulesTest {
         ratchet.check("R7 nonUiLayerMustNotReachPresentation", "domain/data/runtime", scan.nonUiLayerToPresentation, NON_UI_LAYER_TO_PRESENTATION_BASELINE)
         val message = (ratchet.failures + ratchet.hints).joinToString("\n")
         assertTrue(message, ratchet.failures.isEmpty())
+    }
+
+    @Test
+    fun everyOkHttpBuilderMountsCleartextPolicy() {
+        // 平台层已放开明文（局域网 http 需要），公网明文全靠应用层拦截器拒绝：
+        // 任何新建 OkHttpClient 漏挂策略就是一条公网明文通道，故零容忍扫描。
+        // 判定口径：从每个 Builder() 起、到同文件下一个 Builder()（或文件尾）为止
+        // 的源码段内须出现策略挂载——链式调用跨多行、链内嵌套 lambda 都覆盖；
+        // 把 Builder 存变量、隔着另一个 Builder 再补挂的写法会被误报，
+        // 按链式写法改即可。注释行先剔除，防注释里的字面量蒙混过关。
+        val packageRoot = File(sourceRoot(), "com/hulicode")
+        val builderPattern = Regex("""OkHttpClient\.Builder\(\)""")
+        val directPattern = Regex("""(?<!Builder\.)(?<!\w)OkHttpClient\(\)""")
+        val violations = mutableListOf<String>()
+        packageRoot.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .map { it.relativeTo(packageRoot).invariantSeparatorsPath to it }
+            .sortedBy { it.first }
+            .forEach { (path, file) ->
+                val code = file.readLines()
+                    .filterNot { isCommentLine(it) }
+                    .joinToString("\n")
+                val builders = builderPattern.findAll(code).toList()
+                builders.forEachIndexed { index, match ->
+                    val segmentEnd = builders.getOrNull(index + 1)?.range?.first ?: code.length
+                    val segment = code.substring(match.range.first, segmentEnd)
+                    if ("addCleartextPolicy()" !in segment &&
+                        "addSensitiveRedirectProtection()" !in segment
+                    ) {
+                        val line = code.substring(0, match.range.first).count { it == '\n' } + 1
+                        violations += "$path（剔除注释后第 $line 行附近）：OkHttpClient.Builder() 未挂明文策略"
+                    }
+                }
+                directPattern.findAll(code).forEach { match ->
+                    val line = code.substring(0, match.range.first).count { it == '\n' } + 1
+                    violations += "$path（剔除注释后第 $line 行附近）：OkHttpClient() 直构无明文策略，请改 Builder 并挂策略"
+                }
+            }
+        assertTrue(violations.joinToString("\n"), violations.isEmpty())
     }
 
     @Test

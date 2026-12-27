@@ -24,7 +24,10 @@ class BackupSecurityTest {
         containerConfig: ContainerConfigDto? = null,
         providers: List<ProviderDto> = emptyList(),
         remoteConnections: List<RemoteConnectionDto> = emptyList(),
-        memoryFiles: List<NamedFileDto> = emptyList()
+        memoryFiles: List<NamedFileDto> = emptyList(),
+        skills: List<SkillFileDto> = emptyList(),
+        promptFiles: List<PromptFileDto> = emptyList(),
+        agentDefinitions: List<SkillFileDto> = emptyList()
     ) = BackupMetadata(
         schemaVersion = 1,
         createdAt = 0,
@@ -39,7 +42,10 @@ class BackupSecurityTest {
         containerConfig = containerConfig,
         providers = providers,
         remoteConnections = remoteConnections,
-        memoryFiles = memoryFiles
+        memoryFiles = memoryFiles,
+        skills = skills,
+        promptFiles = promptFiles,
+        agentDefinitions = agentDefinitions
     )
 
     @Test
@@ -580,5 +586,27 @@ class BackupSecurityTest {
         assertFalse(redacted.reasoning!!.contains("sk-abcdefgh12345678"))
         assertNull(redacted.signature)
         assertNull(redacted.thinkingBlocksJson)
+    }
+
+    @Test
+    fun redactConfigFilesForPlaintext_masksSecretsInSkillsMemoryPrompts() {
+        val secret = "sk-1234567890abcdefghij"
+        val m = meta(
+            skills = listOf(SkillFileDto("skills/a/SKILL.md", "key: $secret 用法说明")),
+            promptFiles = listOf(PromptFileDto("prompts.custom/x.md", "token=$secret")),
+            agentDefinitions = listOf(SkillFileDto("agents/y.md", "Authorization: Bearer $secret")),
+            memoryFiles = listOf(NamedFileDto("a.md", "记住 $secret 和普通内容"))
+        )
+        // 脱敏前明文扫描命中，脱敏后不再命中且正文其余内容保留、路径不变。
+        assertTrue(BackupSecurity.plaintextSecretsPresent(m))
+        val redacted = BackupSecurity.redactConfigFilesForPlaintext(m)
+        assertFalse(BackupSecurity.plaintextSecretsPresent(redacted))
+        assertFalse(redacted.skills.single().content.contains(secret))
+        assertTrue(redacted.skills.single().content.contains("用法说明"))
+        assertEquals("skills/a/SKILL.md", redacted.skills.single().path)
+        assertFalse(redacted.promptFiles.single().content.contains(secret))
+        assertFalse(redacted.agentDefinitions.single().content.contains(secret))
+        assertFalse(redacted.memoryFiles.single().content.contains(secret))
+        assertTrue(redacted.memoryFiles.single().content.contains("普通内容"))
     }
 }

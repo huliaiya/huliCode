@@ -72,13 +72,22 @@ class SyncIndexStoreTest {
     }
 
     @Test
-    fun decide_sameSizeSameMtime_skips_withoutHashing() {
-        var hashed = false
-        val action = SyncDecision.decide(FileFingerprint(10, 100, "old"), 10, 100) {
-            hashed = true; "old"
-        }
+    fun decide_sameSizeSameMtime_sameHash_skips() {
+        val action = SyncDecision.decide(FileFingerprint(10, 100, "old"), 10, 100) { "old" }
         assertEquals(SyncDecision.Action.SKIP_UNCHANGED, action)
-        assertFalse("mtime 一致不应计算哈希", hashed)
+    }
+
+    @Test
+    fun decide_sameSizeSameMtime_diffHash_uploads() {
+        // 同尺寸同 mtime 改写（mtime 被保留/回拨）必须靠 hash 发现，不能漏传。
+        val action = SyncDecision.decide(FileFingerprint(10, 100, "old"), 10, 100) { "new" }
+        assertEquals(SyncDecision.Action.UPLOAD, action)
+    }
+
+    @Test
+    fun decide_storedShaNull_sameMtime_uploadsToEstablishHash() {
+        val action = SyncDecision.decide(FileFingerprint(10, 100, null), 10, 100) { "new" }
+        assertEquals(SyncDecision.Action.UPLOAD, action)
     }
 
     @Test

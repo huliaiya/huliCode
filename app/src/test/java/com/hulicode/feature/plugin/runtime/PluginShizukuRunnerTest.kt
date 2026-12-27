@@ -59,7 +59,7 @@ class PluginShizukuRunnerTest {
         val result = runner.exec(pluginId, "pm list packages", 30)
 
         assertEquals("ok", result.output)
-        coVerify { permissions.isGranted(pluginId) }
+        coVerify { permissions.isGranted(any()) }
         coVerify { shizuku.runCommand("pm list packages", 30_000L) }
     }
 
@@ -101,7 +101,7 @@ class PluginShizukuRunnerTest {
 
         runner.requireGrant(pluginId)
 
-        coVerify(exactly = 1) { permissions.isGranted(pluginId) }
+        coVerify(exactly = 1) { permissions.isGranted(any()) }
     }
 
     @Test

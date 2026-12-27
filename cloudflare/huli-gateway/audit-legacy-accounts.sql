@@ -57,33 +57,49 @@ ORDER BY a.created_at;
 --  WHERE a.github_id IS NOT NULL AND a.email IS NOT NULL
 --  ORDER BY has_bind_audit, a.created_at;
 
--- ===== 3. 规范化邮箱重复（+tag / Gmail 点号多开存量） =====
--- 与代码 canonicalEmail 同规则；重复组需人工合并/封停多余账号后再回填
--- email_canonical 并建唯一索引，否则回填后仍可多开。
+-- ===== 3. 规范化邮箱重复（已知子地址域名 +tag / Gmail 点号多开存量） =====
+-- 与代码 canonicalEmail 同规则：域名剥单个尾点；仅已知支持子地址的
+-- 域名剥 +tag（gmail/outlook/hotmail/live/msn/icloud/me/mac/proton/
+-- fastmail，清单与代码 PLUS_ADDRESSING_DOMAINS 一致）；googlemail
+-- 统一 gmail 且 gmail 去点号。其他域名 +tag 不剥（可能是不同邮箱）。
+-- 重复组需人工合并/封停多余账号后再回填 email_canonical 并建唯一
+-- 索引，否则回填后仍可多开。
 WITH norm AS (
   SELECT id, email, github_id, provider, created_at,
          substr(lower(trim(email)), 1,
                 instr(lower(trim(email)), '@') - 1) AS local0,
          substr(lower(trim(email)),
-                instr(lower(trim(email)), '@') + 1) AS domain0
+                instr(lower(trim(email)), '@') + 1) AS domain_raw
     FROM accounts
    WHERE email IS NOT NULL AND instr(email, '@') > 1
 ),
+stripped AS (
+  SELECT id, email, github_id, provider, created_at, local0,
+         CASE WHEN substr(domain_raw, -1) = '.'
+              THEN substr(domain_raw, 1, length(domain_raw) - 1)
+              ELSE domain_raw END AS domain0
+    FROM norm
+),
 canon AS (
-  SELECT id, email, github_id, provider, created_at,
-         CASE WHEN instr(local0, '+') > 0
-              THEN substr(local0, 1, instr(local0, '+') - 1)
-              ELSE local0 END AS local1,
+  SELECT id, email, github_id, provider, created_at, local0,
          CASE WHEN domain0 = 'googlemail.com'
               THEN 'gmail.com' ELSE domain0 END AS domain1
-    FROM norm
+    FROM stripped
+),
+localed AS (
+  SELECT id, email, github_id, provider, created_at, domain1,
+         CASE WHEN domain1 IN ('gmail.com', 'outlook.com', 'outlook.co.uk', 'hotmail.com', 'hotmail.co.uk', 'live.com', 'live.co.uk', 'msn.com', 'icloud.com', 'me.com', 'mac.com', 'proton.me', 'protonmail.com', 'pm.me', 'fastmail.com')
+                   AND instr(local0, '+') > 0
+              THEN substr(local0, 1, instr(local0, '+') - 1)
+              ELSE local0 END AS local1
+    FROM canon
 ),
 keyed AS (
   SELECT id, email, github_id, provider, created_at,
          (CASE WHEN domain1 = 'gmail.com'
                THEN replace(local1, '.', '') ELSE local1 END)
          || '@' || domain1 AS canonical
-    FROM canon
+    FROM localed
 )
 SELECT canonical, COUNT(*) AS account_count,
        GROUP_CONCAT(id, ',') AS account_ids,
@@ -94,18 +110,73 @@ HAVING COUNT(*) > 1
  ORDER BY account_count DESC, canonical;
 
 -- ===== 4. 一次性邮箱存量账号（新代码拒绝其发码，提前通知/处置） =====
+-- 域名先剥单个尾点再比对（含子域名），与代码 isDisposableEmail 同规则，
+-- mailinator.com. 这类尾点写法也查得出来；清单与代码内置黑名单一致。
+WITH blocked(domain) AS (VALUES
+       ('10minutemail.com'),
+       ('10minutemail.net'),
+       ('burnermail.io'),
+       ('disposablemail.com'),
+       ('dropmail.me'),
+       ('emailondeck.com'),
+       ('fakeinbox.com'),
+       ('getairmail.com'),
+       ('getnada.com'),
+       ('guerrillamail.biz'),
+       ('guerrillamail.com'),
+       ('guerrillamail.de'),
+       ('guerrillamail.info'),
+       ('guerrillamail.net'),
+       ('guerrillamail.org'),
+       ('guerrillamailblock.com'),
+       ('inboxkitten.com'),
+       ('mailcatch.com'),
+       ('maildrop.cc'),
+       ('mailinator.com'),
+       ('mailinator.net'),
+       ('mailinator.org'),
+       ('mintmail.com'),
+       ('moakt.com'),
+       ('mohmal.com'),
+       ('mytemp.email'),
+       ('pokemail.net'),
+       ('sharklasers.com'),
+       ('spam4.me'),
+       ('temp-mail.org'),
+       ('tempinbox.com'),
+       ('tempmail.com'),
+       ('tempmail.net'),
+       ('tempmailo.com'),
+       ('throwawaymail.com'),
+       ('trashmail.com'),
+       ('trashmail.de'),
+       ('trashmail.net'),
+       ('yopmail.com'),
+       ('yopmail.fr'),
+       ('yopmail.net')
+),
+norm AS (
+  SELECT id, provider, github_id, email, created_at,
+         substr(lower(trim(email)),
+                instr(lower(trim(email)), '@') + 1) AS domain_raw
+    FROM accounts
+   WHERE email IS NOT NULL AND instr(email, '@') > 1
+),
+stripped AS (
+  SELECT id, provider, github_id, email, created_at,
+         CASE WHEN substr(domain_raw, -1) = '.'
+              THEN substr(domain_raw, 1, length(domain_raw) - 1)
+              ELSE domain_raw END AS domain
+    FROM norm
+)
 SELECT id, provider, github_id, email,
        datetime(created_at / 1000, 'unixepoch') AS created_utc
-  FROM accounts
- WHERE email IS NOT NULL
-   AND lower(substr(email, instr(email, '@') + 1)) IN (
-     '10minutemail.com', 'burnermail.io', 'disposablemail.com',
-     'emailondeck.com', 'fakeinbox.com', 'getnada.com',
-     'guerrillamail.com', 'inboxkitten.com', 'maildrop.cc',
-     'mailinator.com', 'mintmail.com', 'moakt.com', 'sharklasers.com',
-     'temp-mail.org', 'tempmail.com', 'throwawaymail.com',
-     'trashmail.com', 'yopmail.com'
-   )
+  FROM stripped
+ WHERE EXISTS (
+   SELECT 1 FROM blocked
+    WHERE stripped.domain = blocked.domain
+       OR stripped.domain LIKE '%.' || blocked.domain
+ )
  ORDER BY created_at;
 
 -- ===== 5. 污染头像（白名单外 avatar_url，App 侧已拦截，存量建议清空） =====
@@ -146,12 +217,17 @@ SELECT id, provider, github_id, email, display_name
 --    WHERE id = '<ACCOUNT_ID>';
 --
 -- 方案 C：规范化重复多开账号，保留主账号、封停其余（撤销令牌并改邮箱为
--- 不可登录占位，避免占规范化唯一键；用量不合并，防刷量转移）：
+-- 不可登录占位；用量不合并，防刷量转移）。占位邮箱必须每行唯一且其
+-- 规范化形式也唯一：用 'disabled-' || id（连字符不用 '+'，旧写法
+-- 'disabled+' || id 在剥 +tag 规则下全部碰撞成 disabled@invalid.local），
+-- 并把 email_canonical 同步设为同一占位值——否则回填会把多行写成同一
+-- canonical 撞唯一索引，且 canonical 为 NULL 会让 /health 的
+-- email_canonical_missing 永远不为 0：
 --   UPDATE tokens SET revoked_at = strftime('%s','now') * 1000
 --    WHERE account_id = '<DUPLICATE_ACCOUNT_ID>' AND revoked_at IS NULL;
 --   UPDATE accounts
---      SET email = 'disabled+' || id || '@invalid.local',
---          email_canonical = NULL,
+--      SET email = 'disabled-' || id || '@invalid.local',
+--          email_canonical = 'disabled-' || id || '@invalid.local',
 --          updated_at = strftime('%s','now') * 1000
 --    WHERE id = '<DUPLICATE_ACCOUNT_ID>';
 --
@@ -165,3 +241,9 @@ SELECT id, provider, github_id, email, display_name
 --
 -- 处置后：按 schema.sql 头部顺序补列、回填 email_canonical、跑 schema.sql，
 -- curl /health 确认 ok=true 且 email_canonical_missing=0 再部署新代码。
+-- email_canonical 列已迁移时可先跑（列不存在时整条报错可忽略）：
+-- SELECT COUNT(*) AS email_canonical_missing FROM accounts
+--  WHERE email IS NOT NULL AND email_canonical IS NULL;
+-- SELECT email_canonical, COUNT(*) AS n FROM accounts
+--  WHERE email_canonical IS NOT NULL
+--  GROUP BY email_canonical HAVING COUNT(*) > 1;

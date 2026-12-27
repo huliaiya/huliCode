@@ -109,4 +109,22 @@ class HostPrivateDirTest {
         assertFalse(File(bound, "skills/evil").exists())
         assertFalse(File(temp.root, "host-private/skills/evil").exists())
     }
+
+    @Test
+    fun sweepSymlinks_onlyRemovesEscapingLinks() {
+        val root = File(temp.root, "host-private/skills").apply { mkdirs() }
+        val inside = File(root, "real.md").apply { writeText("x") }
+        val internal = File(root, "internal-link.md")
+        Files.createSymbolicLink(internal.toPath(), inside.toPath())
+        val outside = File(temp.root, "outside.txt").apply { writeText("secret") }
+        val escaping = File(root, "escaping-link.txt")
+        Files.createSymbolicLink(escaping.toPath(), outside.toPath())
+
+        val removed = HostPrivateDir.sweepSymlinks(root)
+
+        assertEquals(1, removed)
+        assertTrue(Files.isSymbolicLink(internal.toPath()))
+        assertFalse(Files.exists(escaping.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        assertTrue(outside.isFile)
+    }
 }

@@ -10,6 +10,7 @@ huli 公益站账号体系 Cloudflare Worker：GitHub / 邮箱验证码登录、
 - `wrangler.toml`：部署配置（D1 绑定、非敏感变量）
 - `schema.sql`：D1 表结构（`accounts` / `tokens` / `email_codes` / `usage_daily` / `rate_limits` / `bind_requests` / `account_bind_audit` / `global_usage_daily` / `chat_in_flight`）
 - `audit-legacy-accounts.sql`：存量账号审计（旧版未验证邮箱合并污染、规范化邮箱重复、一次性邮箱、污染头像），部署前必跑
+- `test/gateway.test.mjs`：自动化测试（`npm test`，node --test + 真实 SQLite 假 D1，覆盖绑定/额度/规范化/发码顺序/health）
 
 ## 部署步骤
 
@@ -60,7 +61,7 @@ npx wrangler d1 execute huli-gateway --remote --file=./schema.sql
 
 - `UPSTREAM_BASE_URL`：上游 OpenAI 兼容地址，带或不带 `/v1` 结尾均可
 - `MAIL_API_URL` / `MAIL_FROM`：邮件发送接口与发件人（不填则邮箱登录返回 501 `mail_not_configured`，GitHub 登录不受影响）
-- `ALLOWED_MODELS`：模型白名单（逗号分隔）；留空则从上游 `/models` 拉取并缓存 5 分钟作为白名单，上游模型多/贵时建议显式填写只开放便宜模型
+- `ALLOWED_MODELS`：模型白名单（逗号分隔）；**部署放量前必须显式填写**（`/health` 的 `ok` 要求它非空）；留空时业务接口仍会从上游 `/models` 拉取并缓存 5 分钟作为白名单，但 `/health` 返回 503 `ok=false` 提醒未完成显式配置
 - 按需调整 `DAILY_REQUEST_LIMIT`（默认 500）、`DAILY_TOKEN_LIMIT`（默认 500 万 token/天）、`MAX_OUTPUT_TOKENS`（默认 16384）、`RATE_LIMIT_PER_MINUTE`（默认 20）、`UPSTREAM_TIMEOUT_MS`（默认 240000）、`TOKEN_TTL_DAYS`（默认 30）、`TOKEN_MAX_ACTIVE`（默认 1）、`REGISTRATION_IP_DAILY_LIMIT`（默认 10）、全站熔断 `GLOBAL_DAILY_REQUEST_LIMIT`（默认 10000）/ `GLOBAL_DAILY_TOKEN_LIMIT`（默认 1 亿）/ `GLOBAL_REGISTRATION_DAILY_LIMIT`（默认 200）/ `EMAIL_CODE_GLOBAL_DAILY_LIMIT`（默认 1000）、并发 `MAX_CONCURRENT_PER_ACCOUNT`（默认 3）/ `MAX_CONCURRENT_GLOBAL`（默认 50）、`DISPOSABLE_EMAIL_DOMAINS`（一次性域名追加黑名单）
 
 密钥用 secret 设置，不要写进仓库：
@@ -102,7 +103,10 @@ npx wrangler deploy
 ```bash
 curl https://huli-gateway.<你的子域>.workers.dev/health
 # {"ok":true,"configured":{...,"email_code_pepper":true},"migrations":{"ok":true,...}}
-# ok=false（503）说明迁移未完成或上游未配置，按 migrations 明细补齐再部署。
+# ok 是部署放量门槛，须同时满足：迁移完整（表/列/索引齐全）+
+# email_canonical_missing=0 + EMAIL_CODE_PEPPER 已设置 +
+# ALLOWED_MODELS 显式填写 + 上游已配置；缺一即 503 ok=false，
+# 按 configured/migrations 明细补齐再放量。
 ```
 
 `configured.upstream` / `configured.mail` 为 `false` 时，回到第 3 步检查变量与密钥是否齐全。
@@ -153,15 +157,16 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 
 - **普通登录不自动合并**：GitHub 登录只按 `github_id` 查号。已验证邮箱（`/user/emails` 中 `verified`，公开资料邮箱永不用）命中已有邮箱账号时不合并、不接管、不改绑：GitHub 账号独立登录（该邮箱被占用则本账号 `email` 留空；有其他未占用已验证邮箱时填入），响应带 `bind_hint` 提示走绑定流程。已有账号登录只补缺失的昵称/头像/邮箱，不覆盖保留账号已有资料，也不因 GitHub 已验证邮箱不同而改绑邮箱。
 - **双向绑定两步确认**：邮箱账号绑 GitHub（已登录 + GitHub 令牌，`POST /auth/bind/github`）；GitHub 账号绑邮箱（已登录 + 先 `POST /auth/bind/email/request` 发码、再 `POST /auth/bind/email` 带验证码）。发起只验证对方身份、落 `bind_requests` 待确认单（10 分钟有效，同一账号新发起作废旧单）并返回 `{ok, status: "pending_confirmation", bind_id, kind, expires_at, merged: false, already_bound: false, account, preview}`，**不绑定不合并**；`preview` 含两账号资料与今日用量（`initiator` / `other`，无对方账号时 `other: null`）、目标身份（`target`）、`email_conflict`、合并后封顶用量 `merged_usage_today`、`requires_keep_choice` 与保留方向选项 `keep_options`（每项含 `account_id` / `role` / `resulting_email` / `new_token_issued`）。用户确认才合并：`POST /auth/bind/confirm {bind_id, keep_account_id}`，有对方账号时 `keep_account_id` 必填、由用户选保留哪个账号/合并方向（邮箱冲突时保留账号的邮箱留下、另一邮箱释放，之后用它登录会新建账号）；无对方账号时可省略（默认保留发起账号）。`POST /auth/bind/cancel {bind_id}` 取消；过期确认返回 410 `bind_expired`，已取消/已确认重复提交 409，未确认一律不合并。
-- **合并事务与审计**：确认时先复核两账号身份未变化（变了返回 409 `bind_conflict` 要求重新发起看新预览），再以单个 D1 `batch` 事务完成：抢占待确认单、`usage_daily` 按天请求数与 token 相加并封顶每日额度（500 次 / 500 万 token，env 可调）、撤销并删除被合并账号全部令牌与账号行、作废相关其他待确认单、保留账号写入最终 `github_id`/邮箱（资料保留账号优先，缺失才用对方/GitHub 资料补；本地头像优先由 App 侧保证）、写 `account_bind_audit`（发起/保留/合并账号 id、目标 GitHub id 或目标邮箱哈希、两账号与合并后今日用量、时间；不记令牌/验证码）。batch 内合并语句以抢占成功为守卫，抢占失败整批无副作用。确认成功返回 `{ok, status: "confirmed", bind_id, kind, merged, already_bound: false, keep_account_id, merged_account_id, account, usage_today}`；保留发起账号时当前令牌继续有效、响应不带新令牌；保留对方账号时当前令牌随被合并账号撤销，响应带新 `token` / `expires_at`，App 必须替换保存。
+- **合并事务与审计**：确认时先复核两账号身份未变化（变了返回 409 `bind_conflict` 要求重新发起看新预览）、当前令牌仍有效（batch 抢占语句内同一守卫，防复核后被撤销竞态）、且任一账号无在途对话（有则 409 `bind_in_flight_chat`，等对话结束再确认，防被合并账号预扣结算丢失/流式被打断），再以单个 D1 `batch` 事务完成：抢占待确认单、`usage_daily` 按天请求数与 token 相加并封顶每日额度（500 次 / 500 万 token，env 可调）、撤销并删除被合并账号全部令牌与账号行、作废相关其他待确认单、保留账号写入最终 `github_id`/邮箱（资料保留账号优先，缺失才用对方/GitHub 资料补；本地头像优先由 App 侧保证）、写 `account_bind_audit`（发起/保留/合并账号 id、目标 GitHub id 或目标邮箱哈希、两账号与合并后今日用量、时间；不记令牌/验证码）。batch 内合并语句以抢占成功为守卫，抢占失败整批无副作用。确认成功返回 `{ok, status: "confirmed", bind_id, kind, merged, already_bound: false, keep_account_id, merged_account_id, account, usage_today}`；保留发起账号时当前令牌继续有效、响应不带新令牌；保留对方账号时当前令牌随被合并账号撤销，响应带新 `token` / `expires_at`，App 必须替换保存。
 - **绑定冲突规则**：已绑同一 GitHub/邮箱幂等返回 `status: "already_bound"`；已绑其他 GitHub 返回 409 `github_already_bound`、当前账号已有不同邮箱且目标邮箱无账号返回 409 `email_already_bound`（不提供解绑/换绑）；两账号已绑不同 GitHub 时绑邮箱合并返回 409 `account_conflict`（合并会丢一个 GitHub）。不再要求 GitHub 已验证邮箱与主账号邮箱一致——两边身份都已证明（登录态 + GitHub 令牌/邮箱验证码），邮箱不一致在预览标 `email_conflict` 由用户选方向。绑定限流：发起同 IP 每小时 20 次、同账号每小时 10 次、同一 GitHub 令牌每小时 20 次；绑邮箱发码/验码与登录共用邮箱限流（60 秒冷却、同邮箱每小时 3 次、验码同 IP 每小时 30 次）；确认同 IP/同账号每小时 20 次。
-- **验证码**：加盐哈希存储（随机盐 + 可选 `EMAIL_CODE_PEPPER`）；尝试次数、消费、发送限流全部 D1 条件更新原子抢占，并发爆破每码最多 5 次尝试、并发重放只有一个能签发令牌；同邮箱同时只有一个有效码。发送限额：同邮箱 60 秒冷却、每小时 3 次；同 IP 每小时 10 次；验证同 IP 每小时 30 次。
-- **注册门槛与多开**：同 IP 每日新建账号上限 `REGISTRATION_IP_DAILY_LIMIT`（默认 10）+ 全站每日新建上限（默认 200），已有账号登录不受影响；邮箱身份按规范化地址去重（剥 `+tag`、Gmail 点号/googlemail 统一，验证码仍发原始地址），一次性邮箱域名黑名单拒绝发码/绑邮箱（内置常见域名 + `DISPOSABLE_EMAIL_DOMAINS` 追加）；GitHub 登录同 IP 每小时 60 次、同一 GitHub 令牌每小时 20 次。头像只接受 https + `*.githubusercontent.com`，存量污染地址出口过滤、App 侧同白名单且禁重定向。
-- **Turnstile（可选）**：配置 `TURNSTILE_SECRET_KEY` 后，邮箱发码与 GitHub 登录必须带 `turnstile_token` 并通过校验（未配置则只靠限流，不阻断现有登录）。**警告：App 发版支持传 token 之前不要配置此 secret**，否则现有 App 登录会被 403 `turnstile_required` 拦住。
+- **验证码**：加盐哈希存储（随机盐 + `EMAIL_CODE_PEPPER`，部署前必须设置，`/health` 门槛之一）；尝试次数、消费、发送限流全部 D1 条件更新原子抢占，并发爆破每码最多 5 次尝试、并发重放只有一个能签发令牌；同邮箱同时只有一个有效码。发送限额：同邮箱 60 秒冷却、每小时 3 次；同 IP 每小时 10 次；验证同 IP 每小时 30 次；全站每日发码上限最后扣——per-email/per-IP 校验失败不烧全站额度，邮件发送失败退还全站额度（per-* 额度保留防锤击）。
+- **注册门槛与多开**：同 IP 每日新建账号上限 `REGISTRATION_IP_DAILY_LIMIT`（默认 10）先扣、全站每日新建上限（默认 200）最后扣，已有账号登录不受影响；per-IP 校验失败不烧全站注册额度，建号失败/并发下实际是已有账号时退还已扣额度。邮箱身份按规范化地址去重：**只对已知支持子地址的域名剥 `+tag`**（gmail/googlemail、outlook/hotmail/live/msn（含 .co.uk）、icloud/me/mac、proton.me/protonmail/pm.me、fastmail.com；其他域名 `user+tag@` 与 `user@` 视为不同邮箱不误并），Gmail 再去点号、googlemail 统一 gmail，域名尾点（`user@example.com.`）规范化剥离；验证码仍发用户填写地址。一次性邮箱域名黑名单拒绝发码/绑邮箱（内置常见域名 + `DISPOSABLE_EMAIL_DOMAINS` 追加，含子域名与尾点写法，`mailinator.com.` 绕不过）；GitHub 已验证主邮箱若是一次性域名也不作账号邮箱（退到其他已验证邮箱）。GitHub 登录同 IP 每小时 60 次、同一 GitHub 令牌每小时 20 次。头像只接受 https + `*.githubusercontent.com`，存量污染地址出口过滤、App 侧同白名单且禁重定向。
+- **GitHub 令牌 scope/audience（可选，能查则查）**：配置 `GITHUB_TOKEN_ALLOWED_SCOPES`（如 `read:user,user:email`）后，`/user` 响应头 `X-OAuth-Scopes` 可见的 classic PAT/OAuth token 必须为清单子集，否则 401 `github_token_scope_not_allowed`（GitHub App user token / fine-grained PAT 该头为空，无法据此判断、不拦截）。配置 `GITHUB_OAUTH_CLIENT_ID` + `GITHUB_OAUTH_CLIENT_SECRET`（secret）后，调 GitHub check-a-token 接口确认令牌确由本应用签发，否则 401 `github_token_audience_mismatch`；未配置则无法校验 audience（只认 `github_id`），属已知残留。
+- **Turnstile（可选）**：配置 `TURNSTILE_SECRET_KEY` 后，邮箱发码与 GitHub 登录必须带 `turnstile_token` 并通过校验（未配置则只靠限流，不阻断现有登录）。启用时应同时配置 `TURNSTILE_EXPECTED_HOSTNAMES` / `TURNSTILE_EXPECTED_ACTIONS`（逗号分隔，填 App 内 Turnstile widget 的 hostname 与 action），siteverify 返回值必须命中清单，防其他站点/动作的 token 重放；未配置清单时不校验这两项（`/health` 的 `configured.turnstile_hostname_check` / `turnstile_action_check` 标示是否开启）。**警告：App 发版支持传 token 之前不要配置此 secret**，否则现有 App 登录会被 403 `turnstile_required` 拦住；当前 App 尚未支持传 token，保持未配置。
 - **令牌**：默认 30 天有效；新登录撤销旧令牌（只保留最新 `TOKEN_MAX_ACTIVE` 个，默认 1，多设备登录会互踢）；退出登录即时撤销；D1 只存哈希。
-- **模型与输出**：模型必须在白名单内（`ALLOWED_MODELS` 或上游 `/models`，拉不到且无缓存时 503 fail-closed），否则 403 `model_not_allowed`；部署时应显式填写 `ALLOWED_MODELS` 只开放便宜模型。`max_tokens`/`max_completion_tokens` 双传取较大值钳制到 `MAX_OUTPUT_TOKENS` 且只保留一个字段转发（防双字段低预扣），未传时显式写入；`n`/`best_of` 固定为 1；音频输出/联网搜索等未计价能力直接 400 `unsupported_capability`。
-- **额度**：每日请求数与 token 双限额（北京时间自然日）+ 全站日预算熔断 + 单账号/全站并发上限（默认 3/50，超限 429 `concurrent_limit_exceeded`）。请求先原子预扣「输入保守估算（文本字节/2，图片 4000/张，音频/文件 20000/份，未知扩展字段字符串也计入）+ 输出上限」，成功后按上游 `usage` 结算：多预扣退回，补扣今日封顶、超额记次日债务（流式自动注入 `stream_options.include_usage` 并旁路解析末尾 usage）。失败扣费：明确 4xx 参数错误全额退；429 扣次数；超时/连接错误/5xx/客户端断开扣次数 + 输入估算（连接错误只扣次数），不全额退款防免费重试消耗上游；拿不到 usage 时保留预估扣费。超额 429 `daily_quota_exceeded` / `daily_token_quota_exceeded` / `global_quota_exceeded` 并带 `Retry-After`。
-- **限流**：`/v1` 每账号每分钟限流与上述登录限流均为 D1 原子条件更新（固定窗口，边界最多 2 倍突发）；标识符只存哈希。`rate_limits` 表未迁移时 fail-closed 503，不退回内存计数。过期限流计数/旧验证码（含 request_ip）/终态待确认单（目标邮箱明文清空）机会式清理。绑邮箱发码不预检冲突、验码后才查，防枚举邮箱注册状态。
+- **模型与输出**：模型必须在白名单内（`ALLOWED_MODELS` 或上游 `/models`，拉不到且无缓存时 503 fail-closed），否则 403 `model_not_allowed`；部署时应显式填写 `ALLOWED_MODELS` 只开放便宜模型。所有已知输出上限字段（`max_tokens`/`max_completion_tokens`/`max_output_tokens`/`max_new_tokens`/`max_length`/`num_predict` 等别名）与嵌套思考预算（`thinking.budget_tokens`/`reasoning.max_tokens` 等）取较大值钳制到 `MAX_OUTPUT_TOKENS` 并纳入预扣，只保留一个规范字段转发、别名删除（防双字段低预扣），未传时显式写入；`n`/`best_of` 固定为 1；音频输出/联网搜索/`extra_body` 嵌套透传/托管工具（`tools` 只允许 `type=function`，web_search/file_search/code_interpreter/computer/mcp 等拒绝）直接 400 `unsupported_capability`。
+- **额度**：每日请求数与 token 双限额（北京时间自然日）+ 全站日预算熔断 + 单账号/全站并发上限（默认 3/50，超限 429 `concurrent_limit_exceeded`）。请求先原子预扣「输入保守估算（文本字节/2，图片 4000/张，音频/文件 20000/份，未知扩展字段字符串也计入）+ 输出上限」，成功后按上游 `usage` 结算：多预扣退回，补扣今日封顶、超额记次日债务（流式自动注入 `stream_options.include_usage` 并旁路解析末尾 usage）；usage 畸形（`total_tokens: null`/空串/字符串/零总量等）不清零，保留预扣不全额退还。失败扣费：明确 4xx 参数错误全额退；429 扣次数；超时/连接错误/5xx/客户端断开扣次数 + 输入估算（连接错误只扣次数），不全额退款防免费重试消耗上游；拿不到 usage 时保留预估扣费。超额 429 `daily_quota_exceeded` / `daily_token_quota_exceeded` / `global_quota_exceeded` 并带 `Retry-After`。
+- **限流**：`/v1` 每账号每分钟限流与上述登录限流均为 D1 原子条件更新（固定窗口，边界最多 2 倍突发）；标识符只存哈希。`rate_limits` 表未迁移时 fail-closed 503，不退回内存计数。清理为确定性节流（每 isolate 至多每分钟一次后台清理，不靠随机概率）；`bind_requests` 过期转 `expired` 并清目标邮箱/头像明文、终态清明文、终态满 30 天删除，且绑定发起/确认/取消路径同步执行同一清理。绑邮箱发码不预检冲突、验码后才查，防枚举邮箱注册状态。
 - **请求体**：`/auth/*` 64KB、`/v1/chat/completions` 10MB，按**实际字节数**流式限长（不信任 `Content-Length`），超限 413 `request_too_large`；对话请求会解析 JSON 后转发钳制后的参数，不再盲透传原始流。
 - 带 `Origin` 请求头的浏览器跨站请求会被拒绝（403）；原生 App 请求不带 `Origin`，不受影响。
 
@@ -172,10 +177,10 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 | 状态 | code | 说明 |
 | --- | --- | --- |
 | 400 | `invalid_email` / `disposable_email_not_allowed` / `invalid_code` / `code_expired` / `missing_github_token` / `missing_bind_id` / `keep_account_required` / `invalid_keep_account` / `unsupported_capability` | 参数/验证码/一次性邮箱/未计价能力问题；确认合并未选保留账号或选择不正确 |
-| 401 | `invalid_token` / `invalid_github_token` | huli 令牌或 GitHub 令牌无效 |
+| 401 | `invalid_token` / `invalid_github_token` / `github_token_scope_not_allowed` / `github_token_audience_mismatch` | huli 令牌或 GitHub 令牌无效；GitHub 令牌 scope 超出允许清单 / 非本应用签发（配置对应 env 后才校验） |
 | 403 | `model_not_allowed` / `turnstile_required` / `turnstile_failed` / `origin_not_allowed` | 模型不在白名单 / 人机验证 / 跨站 |
 | 404 | `model_not_found` / `bind_not_found` | 上游称模型不存在 / 绑定确认单不存在 |
-| 409 | `account_conflict` / `github_already_bound` / `email_already_bound` / `bind_conflict` / `bind_cancelled` / `bind_already_confirmed` | 两账号已绑不同 GitHub 不能合并 / 已绑其他 GitHub 或邮箱（不能换绑）/ 绑定状态已变化需重新发起 / 待确认单已取消或已确认 |
+| 409 | `account_conflict` / `github_already_bound` / `email_already_bound` / `bind_conflict` / `bind_cancelled` / `bind_already_confirmed` / `bind_in_flight_chat` | 两账号已绑不同 GitHub 不能合并 / 已绑其他 GitHub 或邮箱（不能换绑）/ 绑定状态已变化需重新发起 / 待确认单已取消或已确认 / 有在途对话，结束后再确认绑定 |
 | 410 | `bind_expired` | 待确认绑定已过期（10 分钟），需重新发起 |
 | 413 | `request_too_large` | 请求体超限 |
 | 429 | `rate_limit_exceeded` / `daily_quota_exceeded` / `daily_token_quota_exceeded` / `global_quota_exceeded` / `concurrent_limit_exceeded` / `email_rate_limited` / `too_many_attempts` / `auth_rate_limited` / `registration_rate_limited` / `upstream_rate_limited` | 各类限流/超额/并发/全站熔断，带 `Retry-After` |
@@ -192,4 +197,5 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 - 失败扣费后反复触发超时仍消耗上游资源（扣次数+输入估算封顶单账号成本，全站熔断封顶总成本）；如被滥用可在 Cloudflare 面板加 Rate Limiting / WAF 规则。无幂等键去重，App 重试按新请求计。
 - Turnstile 默认未启用（需 App 先支持传 token），GitHub 小号多开靠全站熔断兜底；攻击者可刷满某邮箱的发码限额使其暂时收不到验证码，启用 Turnstile 或面板 Rate Limiting 规则可缓解。一次性邮箱存量账号将无法再用邮箱验证码登录（审计脚本第 4 节提前处置）。
 - 输入 token 为保守粗估，实际以 usage 结算；上游不返回 usage 时按预估扣费，可能略多扣。结算债务只记次日，超次日限额部分次日后不再追扣。
-- 待确认绑定单终态 30 天后清理、目标邮箱明文终态即清空；绑定不提供解绑，绑错只能靠审计定位后人工处理。登录态令牌被盗时攻击者仍可发起并确认绑定自己的 GitHub/邮箱（两步确认防误合并、不防令牌被盗），审计表可追溯合并来源。
+- 待确认绑定单终态 30 天后清理、目标邮箱明文终态即清空；绑定不提供解绑，绑错只能靠审计定位后人工处理。登录态令牌被盗时攻击者仍可发起并确认绑定自己的 GitHub/邮箱（两步确认防误合并、不防令牌被盗；确认时复核令牌仍有效，但 App 确认请求只带 `bind_id`/`keep_account_id`、不重验 GitHub 令牌/邮箱验证码，强校验需 App 配合改造），审计表可追溯合并来源。
+- Turnstile 未启用（App 未支持传 token）；启用时须同时配 hostname/action 清单。GitHub 令牌 audience 未配置 client secret 时无法校验、scope 对 GitHub App/fine-grained token 不可见，均靠令牌保密兜底。在途对话槽位 30 分钟过期后合并守卫失效，超长流式结算仍可能落在被合并账号上（概率低）。

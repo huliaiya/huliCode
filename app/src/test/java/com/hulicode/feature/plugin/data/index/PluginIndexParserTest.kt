@@ -174,8 +174,26 @@ class PluginIndexParserTest {
 
     @Test
     fun officialPluginIsDeterminedByRepositoryOwner() {
-        assertTrue(PluginOfficialRepositories.isOfficial("https://github.com/jieapi/AiCode"))
-        assertTrue(PluginOfficialRepositories.isOfficial("https://github.com/jieapi/AiCode-plugin"))
-        assertFalse(PluginOfficialRepositories.isOfficial("https://github.com/other/hulicode-plugin"))
+        assertTrue(PluginOfficialRepositories.isOfficialOwner("https://github.com/jieapi/AiCode"))
+        assertTrue(PluginOfficialRepositories.isOfficialOwner("https://github.com/jieapi/AiCode-plugin"))
+        assertFalse(PluginOfficialRepositories.isOfficialOwner("https://github.com/other/hulicode-plugin"))
+        // 官方插件双钉扎：自定义索引指向官方 owner 仓库也不得标官方。
+        val custom = PluginIndexSource(
+            id = "custom", name = "custom",
+            indexUrl = "https://example.com/index.json", official = false
+        )
+        assertFalse(
+            PluginOfficialRepositories.isOfficial(custom, "https://github.com/jieapi/AiCode")
+        )
+        assertTrue(
+            PluginOfficialRepositories.isOfficial(
+                PluginIndexDefaults.official, "https://github.com/jieapi/AiCode"
+            )
+        )
+        assertFalse(
+            PluginOfficialRepositories.isOfficial(
+                PluginIndexDefaults.official, "https://github.com/other/hulicode-plugin"
+            )
+        )
     }
 }
