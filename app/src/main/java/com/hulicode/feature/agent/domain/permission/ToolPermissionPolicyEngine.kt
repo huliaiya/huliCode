@@ -785,7 +785,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
     /**
      * `find -delete` 灾难判定（按段顺序跟踪 `cd` 后的 cwd 解析相对目标）：
      * 目标在工作区外（`cd / && find . -delete`、`/etc`、`../..`）一律算灾难；
-     * 工作区根无过滤全删（`find . -delete`，等价 `rm -rf workspace/*`）同样算；
+     * 工作区根无过滤全删（`find . -delete`，等价 `rm -rf workspace/ *`）同样算；
      * 工作区内带过滤条件的清理（`find . -name '*.tmp' -delete`）允许。
      */
     private fun findDeleteOutsideWorkspace(segments: List<List<String>>): Boolean {

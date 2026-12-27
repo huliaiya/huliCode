@@ -345,7 +345,7 @@ object PermissionFileGuard {
         """(>|>>|tee\b|cp\b|mv\b|install\b|dd\b|open\s*\([^)]*['\"][wa]|\bwrite\b|writeFile|write_text|rename\b|ln\b)"""
     )
 
-    /** 通配路径段能否匹配授权文件：`.hulicode/permissio?.json`、`[p]ermissions.json`、`*/*.json` 中含目录段等。 */
+    /** 通配路径段能否匹配授权文件：`.hulicode/permissio?.json`、`[p]ermissions.json`、`通配/通配.json` 中含目录段等。 */
     private fun globPathTouches(normalized: String): Boolean {
         for (token in normalized.split(Regex("""[\s;|&<>()]+"""))) {
             if (!token.contains('/')) continue

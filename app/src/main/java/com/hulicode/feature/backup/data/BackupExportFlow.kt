@@ -497,7 +497,7 @@ internal suspend fun BackupManagerImpl.collectAgentDefinitionFiles(
         .map { SkillFileDto(path = "$AGENTS_DIR/$it.first", content = it.second) }
 
 /**
- * 记忆文件：全局 `memory/*.md` + 私有项目 `memory/projects/<库>/*.md`。
+ * 记忆文件：全局 `memory/ *.md` + 私有项目 `memory/projects/<库>/ *.md`。
  * 本地项目记忆在工作区 `.hulicode/memory/` 内，随工作区文件备份（勾选时）；
  * 这里只带 App 私有目录下的两类，避免与工作区段重复。符号链接不跟随，
  * 非 .md 文件与更深层嵌套不带（与记忆库口径一致）。
