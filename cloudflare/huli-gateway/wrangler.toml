@@ -6,7 +6,7 @@ workers_dev = true
 # 非敏感配置可直接写在这里；密钥请用 wrangler secret put 设置，不要写进仓库。
 [vars]
 # 上游 OpenAI 兼容服务地址，带或不带 /v1 结尾均可，例如 https://api.example.com 或 https://api.example.com/v1
-UPSTREAM_BASE_URL = ""
+UPSTREAM_BASE_URL = "https://aiapi.huliaiya.icu"
 # 邮件发送接口地址与发件人；接口需接受 POST JSON {from,to,subject,text} 并支持 Bearer 鉴权。
 MAIL_API_URL = ""
 MAIL_FROM = ""
