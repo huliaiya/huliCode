@@ -600,6 +600,38 @@ class HuliGatewayClientTest {
         )
     }
 
+    @Test
+    fun loginRetryPolicy_delaysAndCooldown() {
+        assertEquals(400L, HuliGatewayClient.retryDelayMs(1))
+        assertEquals(3_500L, HuliGatewayClient.retryDelayMs(4))
+        assertEquals(3_500L, HuliGatewayClient.retryDelayMs(9))
+        assertTrue(
+            HuliGatewayClient.isEmailCodeCooldown(
+                HuliGatewayException("频繁", code = "email_rate_limited", httpStatus = 429)
+            )
+        )
+        assertFalse(
+            HuliGatewayClient.isEmailCodeCooldown(
+                HuliGatewayException("失败", code = "mail_send_failed", httpStatus = 502)
+            )
+        )
+        assertTrue(
+            HuliGatewayClient.isRetryableGatewayStatus(
+                HuliGatewayException("bad gateway", httpStatus = 502)
+            )
+        )
+        assertFalse(
+            HuliGatewayClient.isRetryableGatewayStatus(
+                HuliGatewayException("mail", code = "mail_send_failed", httpStatus = 502)
+            )
+        )
+        assertFalse(
+            HuliGatewayClient.isRetryableGatewayStatus(
+                HuliGatewayException("unauthorized", httpStatus = 401)
+            )
+        )
+    }
+
     private fun provider(id: String, baseUrl: String): AIProviderConfig = AIProviderConfig(
         id = id,
         name = "provider-$id",

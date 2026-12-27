@@ -270,7 +270,13 @@ class HuliGatewayClient(
         email: String
     ): HuliGatewayBindResult? {
         val body = JsonObject().apply { addProperty("email", email.trim()) }
-        val text = postJson("auth/bind/email/request", body, currentToken)
+        val text = try {
+            postJson("auth/bind/email/request", body, currentToken)
+        } catch (e: HuliGatewayException) {
+            // 同登录发码：重试撞冷却说明码已发出，按已发送处理。
+            if (isEmailCodeCooldown(e)) return null
+            throw e
+        }
         val obj = runCatching {
             com.google.gson.JsonParser.parseString(text).asJsonObject
         }.getOrNull() ?: throw HuliGatewayException("gateway_invalid_response")
@@ -346,7 +352,14 @@ class HuliGatewayClient(
     /** 发送邮箱验证码；网关未配置邮件服务时抛带服务端 message 的 [HuliGatewayException]。 */
     suspend fun requestEmailCode(email: String) {
         val body = JsonObject().apply { addProperty("email", email.trim()) }
-        val text = postJson("auth/email/request", body)
+        // 发码请求响应丢失后自动重试会撞上 60 秒冷却：说明验证码其实已发出，
+        // 按发送成功处理让用户直接填码，而不是报频繁/网络失败。
+        val text = try {
+            postJson("auth/email/request", body)
+        } catch (e: HuliGatewayException) {
+            if (isEmailCodeCooldown(e)) return
+            throw e
+        }
         if (text.isNotBlank()) {
             val obj = runCatching { com.google.gson.JsonParser.parseString(text).asJsonObject }.getOrNull()
                 ?: throw HuliGatewayException("gateway_invalid_response")
@@ -415,7 +428,7 @@ class HuliGatewayClient(
             .header("Accept", "application/json")
             .post(form)
             .build()
-        executeText(req).let { parseGitHubDeviceCode(it) }
+        executeText(req, retryTransient = true).let { parseGitHubDeviceCode(it) }
     }
 
     /** 轮询 GitHub 设备码授权状态；成功时返回 GitHub access token。 */
@@ -464,13 +477,17 @@ class HuliGatewayClient(
      * 执行网关请求：非 2xx 或响应带 error 对象时抛带服务端 message 的异常。
      *
      * 连接被重置（Connection reset，常见于连接池复用到已被网关/CDN 关闭的
-     * 空闲连接，health 正常也照样发生）等瞬时网络错误：幂等请求（GET、
-     * 注销、改名、取消绑定）自动退避重试最多 3 次并清连接池；非幂等请求
-     * （登录换令牌、发验证码、绑定确认等）不自动重发，防重复消费验证码/
-     * 重复发码。最终失败统一抛 gateway_network_error，UI 映射友好文案，
+     * 空闲连接，health 正常也照样发生）等瞬时网络错误与网关 502/503/504：
+     * 自动退避重试并清连接池，幂等请求最多 3 次、登录类请求最多 5 次。
+     * 最终失败统一抛 gateway_network_error，UI 映射友好文案，
      * 不把原始英文异常透传给用户。
      */
     private fun executeGateway(req: Request, idempotent: Boolean): String {
+        // 登录换令牌/发验证码/验码同样自动重试：workers.dev 与 github.com
+        // 在移动网络下连接重置很常见，只重试幂等请求会让两种登录都直接报
+        // 网络不稳定。重复换令牌只多一张闲置令牌；发码重试撞冷却在上层按
+        // 已发送处理；验码重试若码已被首发消费，服务端明确报错引导重获取。
+        val maxAttempts = if (idempotent) MAX_NETWORK_ATTEMPTS else MAX_LOGIN_ATTEMPTS
         var attempt = 0
         while (true) {
             try {
@@ -480,15 +497,19 @@ class HuliGatewayClient(
                     parseGatewayErrorOrNull(text, resp.code)?.let { throw it }
                     text
                 }
+            } catch (e: HuliGatewayException) {
+                attempt++
+                if (!isRetryableGatewayStatus(e) || attempt >= maxAttempts) throw e
+                runCatching { SHARED_CLIENT.connectionPool.evictAll() }
+                Thread.sleep(retryDelayMs(attempt))
             } catch (e: java.io.IOException) {
                 if (!isTransientNetworkError(e)) throw networkError(e)
                 attempt++
-                if (!idempotent || attempt >= MAX_NETWORK_ATTEMPTS) throw networkError(e)
+                if (attempt >= maxAttempts) throw networkError(e)
                 // 池中可能还有同批被对端关闭的连接，一并清掉再重试。
                 runCatching { SHARED_CLIENT.connectionPool.evictAll() }
-                Thread.sleep(NETWORK_RETRY_DELAYS_MS[attempt - 1])
+                Thread.sleep(retryDelayMs(attempt))
             }
-
         }
     }
 
@@ -500,14 +521,21 @@ class HuliGatewayClient(
     }
 
     /** 执行 GitHub 设备码请求：错误以响应体 error 字段表达，交给纯解析逻辑处理。 */
-    private fun executeText(req: Request): String {
-        try {
-            return SHARED_CLIENT.newCall(req).execute().use { resp ->
-                readBounded(resp)
+    private fun executeText(req: Request, retryTransient: Boolean = false): String {
+        var attempt = 0
+        while (true) {
+            try {
+                return SHARED_CLIENT.newCall(req).execute().use { resp ->
+                    readBounded(resp)
+                }
+            } catch (e: java.io.IOException) {
+                // 设备码申请可安全重试（旧码自然过期）；轮询由调用方循环重试。
+                if (!retryTransient || !isTransientNetworkError(e)) throw networkError(e)
+                attempt++
+                if (attempt >= MAX_LOGIN_ATTEMPTS) throw networkError(e)
+                runCatching { SHARED_CLIENT.connectionPool.evictAll() }
+                Thread.sleep(retryDelayMs(attempt))
             }
-        } catch (e: java.io.IOException) {
-            // 设备码轮询由调用方循环重试，这里只做友好错误映射。
-            throw networkError(e)
         }
     }
 
@@ -534,7 +562,19 @@ class HuliGatewayClient(
 
         const val NETWORK_ERROR_CODE = "gateway_network_error"
         private const val MAX_NETWORK_ATTEMPTS = 3
-        private val NETWORK_RETRY_DELAYS_MS = longArrayOf(400L, 1_200L)
+        private const val MAX_LOGIN_ATTEMPTS = 5
+        private val NETWORK_RETRY_DELAYS_MS = longArrayOf(400L, 1_000L, 2_000L, 3_500L)
+
+        internal fun retryDelayMs(failedAttempt: Int): Long =
+            NETWORK_RETRY_DELAYS_MS[(failedAttempt - 1).coerceIn(0, NETWORK_RETRY_DELAYS_MS.lastIndex)]
+
+        /** 网关/CDN 瞬时状态可重试；邮件发送失败等业务 502 不重试。 */
+        internal fun isRetryableGatewayStatus(e: HuliGatewayException): Boolean =
+            e.httpStatus in setOf(502, 503, 504) && e.code != "mail_send_failed"
+
+        /** 发码冷却：验证码已在 60 秒内发出，按发送成功处理。 */
+        internal fun isEmailCodeCooldown(e: HuliGatewayException): Boolean =
+            e.code == "email_rate_limited"
 
         /** 瞬时网络错误判定：连接重置/超时/DNS/流中断可重试，本地策略与证书错误不可。 */
         internal fun isTransientNetworkError(e: java.io.IOException): Boolean {
@@ -580,6 +620,9 @@ class HuliGatewayClient(
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(20, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
+                // workers.dev/github.com 在移动网络下 HTTP/2 流重置频发，
+                // 登录类小请求走 HTTP/1.1 更稳，也避开连接池复用坏连接。
+                .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
                 .followRedirects(false)
                 .followSslRedirects(false)
                 .build()
