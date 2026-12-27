@@ -11,10 +11,13 @@ import org.junit.Test
 class GitOAuthTest {
 
     @Test
-    fun defaultClientIds_blankRequireUserRegistration() {
-        // 不内置他人的 client_id：未配置时界面必须引导用户注册自己的应用。
+    fun defaultClientIds_giteeBuiltinGitlabBlank() {
+        // Gitee 内置自有应用 hulicode 的 client_id 为默认值；GitLab 未配置时引导用户注册自己的应用。
         assertEquals("", GitOAuth.defaultClientId("gitlab"))
-        assertEquals("", GitOAuth.defaultClientId("gitee"))
+        assertEquals(
+            "2cc0f688fa57ef3538c0f5633feaf7b0654f2af0f3d3c68f0df74891004ee20f",
+            GitOAuth.defaultClientId("gitee")
+        )
         assertFalse(OAuthAppConfig("gitlab").isReady)
         assertFalse(OAuthAppConfig("gitee", clientId = "id").isReady)
         assertTrue(OAuthAppConfig("gitlab", clientId = "id").isReady)
