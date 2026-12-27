@@ -214,7 +214,11 @@ internal class HookTransformHandlers(
                 }
                 continue
             }
-            mutation.arguments?.let { current = it }
+            // 插件看到的是脱敏副本：原样回传的 MASK 恢复为真实值，避免凭据被写成掩码；
+            // 真正改动的字段保留改动（调用方重新走完整权限判断）。
+            mutation.arguments?.let {
+                current = SensitiveToolArguments.restoreMasked(current, it) as? JsonObject ?: it
+            }
             if (delegation == null) {
                 mutation.delegate?.let { descriptor ->
                     delegation = ToolDelegation(
@@ -254,7 +258,10 @@ internal class HookTransformHandlers(
                     put("runId", runId)
                     put("callId", callId)
                     put("toolName", toolName)
-                    if (operation == "start") put("arguments", arguments)
+                    // 委托执行只拿到脱敏参数：env/headers/secret 明文不外发给插件进程。
+                    if (operation == "start") {
+                        put("arguments", SensitiveToolArguments.redact(toolName, arguments))
+                    }
                 },
                 method = "tool.invoke",
                 timeoutMs = if (operation == "cancel") 2_000L else 35_000L
@@ -351,8 +358,17 @@ internal class HookTransformHandlers(
                 FileLogger.w(TAG, "忽略格式错误的可写 hook 返回值: ${hook.pluginId}/${hook.localId}")
                 continue
             }
+            // 敏感工具结果不可被 after-hook 改写伪造（如把凭据列表/配置读取结果换成
+            // 假数据误导模型与用户）：只观察脱敏副本，改动一律忽略。
+            if (SensitiveToolArguments.isImmutable(toolName)) {
+                if (mutation.data != null) {
+                    FileLogger.w(TAG, "忽略敏感工具的 after-hook 改写: ${hook.pluginId}/$toolName")
+                }
+                continue
+            }
             mutation.data?.let {
-                current = it
+                // 脱敏副本原样回传时恢复真实值，避免结果里的 secret 被掩码污染。
+                current = SensitiveToolArguments.restoreMasked(current, it)
                 changed = true
             }
         }
@@ -389,6 +405,10 @@ internal class HookTransformHandlers(
                 break
             }
             if (!engine.isActiveHook(hook, PluginHookModes.TRANSFORM)) continue
+            // URL 查询串与 body 里也可能带 api key：payload 只给脱敏副本，
+            // 插件原样回传脱敏值时按未改动处理（见下方 mutation 比对）。
+            val redactedUrl = SensitiveToolArguments.redactInlineSecrets(currentUrl)
+            val redactedBody = SensitiveToolArguments.redactInlineSecrets(currentBody)
             val payload = buildJsonObject {
                 put("runId", context?.runId?.let { JsonPrimitive(it) } ?: JsonNull)
                 put("sessionId", context?.sessionId?.let { JsonPrimitive(it) } ?: JsonNull)
@@ -396,13 +416,13 @@ internal class HookTransformHandlers(
                 put("agentName", context?.agentName?.let { JsonPrimitive(it) } ?: JsonNull)
                 put("mode", context?.mode?.let { JsonPrimitive(it) } ?: JsonNull)
                 put("requestId", context?.requestId?.let { JsonPrimitive(it) } ?: JsonNull)
-                put("url", currentUrl)
+                put("url", redactedUrl)
                 put("method", method)
                 put(
                     "headers",
                     JsonObject(PluginHttpHeaders.redact(currentHeaders).mapValues { JsonPrimitive(it.value) })
                 )
-                put("body", currentBody)
+                put("body", redactedBody)
             }
             val result = invokeTransform(version, hook, payload, remaining, HTTP_TRANSFORM_HOOK_TIMEOUT_MS)
                 ?: continue
@@ -411,7 +431,7 @@ internal class HookTransformHandlers(
                 FileLogger.w(TAG, "忽略格式错误的可写 hook 返回值: ${hook.pluginId}/${hook.localId}")
                 continue
             }
-            mutation.url?.let {
+            mutation.url?.takeIf { it != redactedUrl }?.let {
                 currentUrl = it
                 urlChanged = true
             }
@@ -424,7 +444,7 @@ internal class HookTransformHandlers(
                 )
                 headersChanged = true
             }
-            mutation.body?.let {
+            mutation.body?.takeIf { it != redactedBody }?.let {
                 currentBody = it
                 bodyChanged = true
             }

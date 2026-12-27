@@ -55,6 +55,8 @@ class GenericCredentialRequestManager @Inject constructor() {
     private val lock = Any()
     private var addDeferred: CompletableDeferred<GenericCredential?>? = null
     private var useDeferred: CompletableDeferred<Boolean>? = null
+    /** 上次请求被拒/超时时刻：冷却期内不再弹窗，防 AI 循环刷弹窗 DoS。 */
+    private var lastRejectedAtMs = 0L
 
     /** 弹出添加表单等待用户填写；已有待处理请求或未说明用途时直接返回 null（不叠弹窗）。 */
     suspend fun requestAdd(
@@ -66,6 +68,9 @@ class GenericCredentialRequestManager @Inject constructor() {
         reason: String
     ): GenericCredential? {
         if (name.isBlank() || reason.isBlank()) return null
+        if (name.length > 128 || server.length > 512 || username.length > 256 ||
+            note.length > 1024 || reason.length > 1024
+        ) return null
         val deferred = CompletableDeferred<GenericCredential?>()
         val request = AddRequest(
             requestId = UUID.randomUUID().toString(),
@@ -73,12 +78,15 @@ class GenericCredentialRequestManager @Inject constructor() {
             type = type, note = note, reason = reason
         )
         synchronized(lock) {
-            if (_addRequest.value != null) return null
+            if (_addRequest.value != null || _useRequest.value != null) return null
+            if (System.currentTimeMillis() - lastRejectedAtMs < REJECT_COOLDOWN_MS) return null
             addDeferred = deferred
             _addRequest.value = request
         }
         return try {
-            withTimeoutOrNull(REQUEST_TIMEOUT_MS) { deferred.await() }
+            val result = withTimeoutOrNull(REQUEST_TIMEOUT_MS) { deferred.await() }
+            if (result == null) synchronized(lock) { lastRejectedAtMs = System.currentTimeMillis() }
+            result
         } finally {
             synchronized(lock) {
                 if (addDeferred === deferred) {
@@ -100,7 +108,7 @@ class GenericCredentialRequestManager @Inject constructor() {
 
     /** 弹出使用审批等待用户批准；已有待处理请求或未说明用途时直接拒绝。 */
     suspend fun requestUse(credential: GenericCredential, purpose: String): Boolean {
-        if (purpose.isBlank()) return false
+        if (purpose.isBlank() || purpose.length > 1024) return false
         val deferred = CompletableDeferred<Boolean>()
         val request = UseRequest(
             requestId = UUID.randomUUID().toString(),
@@ -112,12 +120,15 @@ class GenericCredentialRequestManager @Inject constructor() {
             purpose = purpose
         )
         synchronized(lock) {
-            if (_useRequest.value != null) return false
+            if (_useRequest.value != null || _addRequest.value != null) return false
+            if (System.currentTimeMillis() - lastRejectedAtMs < REJECT_COOLDOWN_MS) return false
             useDeferred = deferred
             _useRequest.value = request
         }
         return try {
-            withTimeoutOrNull(REQUEST_TIMEOUT_MS) { deferred.await() } ?: false
+            val approved = withTimeoutOrNull(REQUEST_TIMEOUT_MS) { deferred.await() } ?: false
+            if (!approved) synchronized(lock) { lastRejectedAtMs = System.currentTimeMillis() }
+            approved
         } finally {
             synchronized(lock) {
                 if (useDeferred === deferred) {
@@ -140,5 +151,7 @@ class GenericCredentialRequestManager @Inject constructor() {
     companion object {
         /** 弹窗等待上限：超时自动取消，避免工具调用与弹窗无限挂起。 */
         const val REQUEST_TIMEOUT_MS = 5 * 60 * 1000L
+        /** 被拒/超时后冷却：期间新请求直接拒绝不弹窗。 */
+        const val REJECT_COOLDOWN_MS = 30 * 1000L
     }
 }

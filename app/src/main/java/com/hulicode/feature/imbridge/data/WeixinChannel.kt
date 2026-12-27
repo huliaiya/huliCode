@@ -102,7 +102,9 @@ suspend fun loginWeixinWithQrcode(
             }
             "scaned_but_redirect" -> {
                 val host = resp.optString("redirect_host")
-                if (host.isNotBlank()) baseUrl = "https://$host"
+                // redirect_host 来自服务端响应：只接受微信自有域名，防止被改道到内网/第三方
+                // 后把后续带 bot_token 的请求发过去。
+                if (isWeixinHost(host)) baseUrl = "https://$host"
             }
             "binded_redirect" -> {
                 onStatus("error", "这个微信号已经绑定过别的通道，请先在手机上解绑")
@@ -331,10 +333,26 @@ class WeixinChannel(
                 "$CDN_BASE_URL/download?encrypted_query_param=${URLEncoder.encode(it, "UTF-8")}"
             }
             ?: throw IOException("消息里没有可下载的地址")
-        val response = client.newCall(Request.Builder().url(url).get().build()).await()
+        // full_url 由消息内容携带（攻击者可构造）：必须 https + 微信自有域名 + SSRF 校验，
+        // 且不跟随重定向，否则可借下载打内网服务。
+        requireWeixinCdnUrl(url)
+        val pinned = com.hulicode.core.util.UrlSafety.pinnedClient(client, url)
+        val response = pinned.newCall(Request.Builder().url(url).get().build()).await()
         val raw = response.use {
             if (!it.isSuccessful) throw IOException("CDN 下载失败 HTTP ${it.code}")
-            it.body?.bytes() ?: throw IOException("CDN 返回空内容")
+            val body = it.body ?: throw IOException("CDN 返回空内容")
+            if (body.contentLength() > MEDIA_MAX_BYTES) throw IOException("媒体文件超过 100 MB")
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            body.byteStream().use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (out.size() + read > MEDIA_MAX_BYTES) throw IOException("媒体文件超过 100 MB")
+                    out.write(buffer, 0, read)
+                }
+            }
+            out.toByteArray()
         }
         if (raw.isEmpty() || raw.size > MEDIA_MAX_BYTES) throw IOException("媒体文件为空或超过 100 MB")
         val aesKey = media.optString("aes_key")
@@ -432,6 +450,8 @@ class WeixinChannel(
         val cdnUrl = uploadFullUrl.ifBlank {
             "$CDN_BASE_URL/upload?encrypted_query_param=${URLEncoder.encode(uploadParam, "UTF-8")}&filekey=${URLEncoder.encode(filekey, "UTF-8")}"
         }
+        // upload_full_url 同样来自服务端响应：校验后才把加密媒体 POST 过去，防 SSRF/外发。
+        requireWeixinCdnUrl(cdnUrl)
         val ciphertext = encryptAesEcb(bytes, aesKey)
         var lastError: Exception? = null
         for (attempt in 1..3) {
@@ -440,7 +460,8 @@ class WeixinChannel(
                     .url(cdnUrl)
                     .post(ciphertext.toRequestBody(OCTET))
                     .build()
-                val response = client.newCall(req).await()
+                val response = com.hulicode.core.util.UrlSafety.pinnedClient(client, cdnUrl)
+                    .newCall(req).await()
                 response.use {
                     val status = it.code
                     if (status in 400..499) {
@@ -465,7 +486,12 @@ class WeixinChannel(
     }
 
     private suspend fun postJson(endpoint: String, body: JSONObject): JSONObject {
-        val base = credential.baseUrl?.trim()?.takeIf { it.isNotBlank() } ?: DEFAULT_BASE_URL
+        // 持久化的 baseUrl 若被篡改指向内网/第三方，bot_token 会随请求外发：非微信域名回退默认。
+        val storedBase = credential.baseUrl?.trim()?.takeIf { it.isNotBlank() }
+        val base = storedBase?.takeIf {
+            runCatching { isWeixinHost(java.net.URI(it).host.orEmpty()) && it.startsWith("https://") }
+                .getOrDefault(false)
+        } ?: DEFAULT_BASE_URL
         val url = "${base.trimEnd('/')}/${endpoint.trimStart('/')}"
         val headers = okhttp3.Headers.Builder()
             .add("iLink-App-Id", "bot")
@@ -525,6 +551,30 @@ class WeixinChannel(
         val JSON = "application/json; charset=utf-8".toMediaType()
         val OCTET = "application/octet-stream".toMediaType()
     }
+}
+
+/**
+ * 微信 iLink API 域名：只认 ilinkai（可带数字后缀）子域，登录响应/存量凭据里的
+ * baseUrl 命中才用——任意 *.weixin.qq.com 子域都收 bot token 的口子太宽。
+ */
+private fun isWeixinHost(host: String): Boolean {
+    val h = host.trim().lowercase().trimEnd('.')
+    return Regex("^ilinkai\\d*\\.weixin\\.qq\\.com$").matches(h)
+}
+
+/** 微信媒体 CDN 域名：只认 *.cdn.weixin.qq.com（如 novac2c.cdn.weixin.qq.com）。 */
+private fun isWeixinCdnHost(host: String): Boolean {
+    val h = host.trim().lowercase().trimEnd('.')
+    return h == "cdn.weixin.qq.com" || h.endsWith(".cdn.weixin.qq.com")
+}
+
+private fun requireWeixinCdnUrl(url: String) {
+    val uri = runCatching { java.net.URI(url) }.getOrNull()
+        ?: throw IOException("媒体地址非法")
+    if (uri.scheme != "https" || !isWeixinCdnHost(uri.host.orEmpty()) || uri.userInfo != null) {
+        throw IOException("媒体地址不是微信 CDN，已拒绝下载")
+    }
+    com.hulicode.core.util.UrlSafety.rejectReason(url)?.let { throw IOException(it) }
 }
 
 private fun aesEcbPaddedSize(plainSize: Long): Long = ((plainSize + 1 + 15) / 16) * 16

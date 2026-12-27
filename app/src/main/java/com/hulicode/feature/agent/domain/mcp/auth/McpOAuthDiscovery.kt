@@ -21,6 +21,7 @@ class McpOAuthDiscovery @Inject constructor(
 ) {
     companion object {
         private const val TAG = "McpOAuthDiscovery"
+        private const val MAX_METADATA_BYTES = 256 * 1024
         private val DEFAULT_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
 
         /**
@@ -62,6 +63,22 @@ class McpOAuthDiscovery @Inject constructor(
             }
             val path = uri.rawPath.orEmpty().trimEnd('/')
             return listOf("$authority/.well-known/oauth-protected-resource$path").distinct()
+        }
+
+        /**
+         * OAuth 端点安全校验：必须 https（本机回环 http 除外）、有主机名、无 userinfo。
+         * 元数据由远程 server 声明，http 端点会把 code/refresh_token/client_secret 明文外发。
+         */
+        fun isSecureEndpoint(url: String?): Boolean {
+            if (url.isNullOrBlank() || url.any { it.isWhitespace() || it.isISOControl() }) return false
+            val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            if (uri.userInfo != null) return false
+            return when (uri.scheme?.lowercase()) {
+                "https" -> true
+                "http" -> host == "localhost" || host == "127.0.0.1" || host == "::1"
+                else -> false
+            }
         }
 
         /** issuer 比对：scheme 与 host 大小写不敏感（RFC 3986 §6.2.1），其余部分保持原样。 */
@@ -135,10 +152,31 @@ class McpOAuthDiscovery @Inject constructor(
         }
 
     private fun get(url: String): String {
+        if (!isSecureEndpoint(url)) throw McpOAuthException("拒绝不安全的 OAuth 元数据地址: $url")
         val request = Request.Builder().url(url).get().header("Accept", "application/json").build()
-        client.newCall(request).execute().use { resp ->
+        // 禁止 https->http 降级重定向；元数据响应限量防内存耗尽。
+        val noDowngrade = client.newBuilder().followSslRedirects(false).build()
+        noDowngrade.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) throw McpOAuthException("HTTP ${resp.code} 请求 $url 失败")
-            return resp.body?.string() ?: throw McpOAuthException("$url 响应体为空")
+            val body = resp.body ?: throw McpOAuthException("$url 响应体为空")
+            if (body.contentLength() > MAX_METADATA_BYTES) throw McpOAuthException("OAuth 元数据过大")
+            val bytes = readCappedBytes(body.byteStream(), MAX_METADATA_BYTES)
+            if (bytes.size > MAX_METADATA_BYTES) throw McpOAuthException("OAuth 元数据过大")
+            return String(bytes, Charsets.UTF_8)
         }
     }
+}
+
+/** 限量读取响应体（最多 [maxBytes] 字节，超出部分只多读 1 字节供调用方判定超限）。 */
+internal fun readCappedBytes(input: java.io.InputStream, maxBytes: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    var remaining = maxBytes + 1
+    while (remaining > 0) {
+        val n = input.read(buffer, 0, minOf(buffer.size, remaining))
+        if (n < 0) break
+        out.write(buffer, 0, n)
+        remaining -= n
+    }
+    return out.toByteArray()
 }

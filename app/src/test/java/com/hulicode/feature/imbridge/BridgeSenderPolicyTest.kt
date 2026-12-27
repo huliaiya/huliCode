@@ -71,4 +71,31 @@ class BridgeSenderPolicyTest {
         ).sanitized()
         assertEquals(listOf("readFile", "search"), config.autoAllowTools)
     }
+
+    @Test
+    fun matrixOwner_noServerNameCollision() {
+        val matrix = account(ChannelKind.MATRIX)
+        val list = AllowList(channelUsers = mapOf("MATRIX" to listOf("@alice:example.org")))
+        assertTrue(
+            BridgeSenderPolicy.isOwner(
+                matrix, list, "matrix:!room:example.org:@alice:example.org"
+            )
+        )
+        // 同服务器其他用户不得因末段同为 example.org 而冒充所有者。
+        assertFalse(
+            BridgeSenderPolicy.isOwner(
+                matrix, list, "matrix:!room:example.org:@mallory:example.org"
+            )
+        )
+        assertFalse(BridgeSenderPolicy.isOwner(matrix, list, "matrix:!room:example.org:example.org"))
+        // 白名单填完整 userId 形态同样只认本人。
+        val full = AllowList(
+            channelUsers = mapOf("MATRIX" to listOf("matrix:!room:example.org:@alice:example.org"))
+        )
+        assertFalse(
+            BridgeSenderPolicy.isOwner(
+                matrix, full, "matrix:!other:example.org:@mallory:example.org"
+            )
+        )
+    }
 }

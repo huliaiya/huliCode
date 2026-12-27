@@ -21,7 +21,6 @@ import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.StreamingAgentTool
 import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
-import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.hulicode.feature.agent.domain.tool.ToolRegistry
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.feature.agent.domain.tool.ToolOutputStore
@@ -548,10 +547,9 @@ class ToolCallPipeline @Inject constructor(
             return PermissionCheckResult(false, reason, code)
         }
 
-        if (tool.permissionPolicy == ToolPermissionPolicy.AUTO_APPROVE) {
-            return PermissionCheckResult(true)
-        }
-
+        // AUTO_APPROVE 不再绕过引擎结论：引擎对安全 AUTO 工具直接 ALLOW，
+        // 对敏感读（工作区外/敏感路径）给出强制 ASK，此处必须尊重 ASK，
+        // 否则 readFile/list/search 可被桥接等会话用来读任意文件。
         return when (eval.verdict) {
             ToolPermissionPolicyEngine.Verdict.ALLOW -> PermissionCheckResult(true)
             ToolPermissionPolicyEngine.Verdict.DENY -> PermissionCheckResult(false)

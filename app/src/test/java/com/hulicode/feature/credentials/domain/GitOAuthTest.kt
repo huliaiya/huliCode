@@ -88,4 +88,14 @@ class GitOAuthTest {
         assertNull(GitOAuth.expiresAt(1_000L, null))
         assertNull(GitOAuth.expiresAt(1_000L, 0L))
     }
+
+    @Test
+    fun isExpectedHost_onlyOfficialHosts() {
+        assertTrue(GitOAuth.isExpectedHost("github", "github.com"))
+        assertTrue(GitOAuth.isExpectedHost("gitlab", "GitLab.com"))
+        assertTrue(GitOAuth.isExpectedHost("gitee", "gitee.com"))
+        assertFalse(GitOAuth.isExpectedHost("gitlab", "evil.example"))
+        assertFalse(GitOAuth.isExpectedHost("github", "gitlab.com"))
+        assertFalse(GitOAuth.isExpectedHost("unknown", "github.com"))
+    }
 }

@@ -33,7 +33,12 @@ class BackupTargetRepository @Inject constructor(
     /** 新建或更新目标；[BackupTarget.id] 为空时分配新 id。 */
     suspend fun save(target: BackupTarget) {
         val endpointError = BackupSecurity.validateRemoteEndpoint(target.endpoint)
-        require(endpointError == null || (target.type == BackupTargetType.S3 && endpointError == "https_required")) {
+        require(
+            BackupSecurity.isEndpointAllowed(
+                target.endpoint,
+                allowPrivateHttp = target.type == BackupTargetType.S3
+            )
+        ) {
             if (endpointError == "https_required") "backup_webdav_https_required" else "backup_endpoint_invalid"
         }
         val normalized = if (target.id.isBlank()) target.copy(id = UUID.randomUUID().toString()) else target
@@ -72,10 +77,10 @@ class BackupTargetRepository @Inject constructor(
         endpoint = endpoint,
         basePath = basePath,
         username = username,
-        password = KeystoreCipher.encryptString(password),
+        password = KeystoreCipher.encryptStringStrict(password),
         accessKey = accessKey,
-        secretKey = KeystoreCipher.encryptString(secretKey),
-        sessionToken = KeystoreCipher.encryptString(sessionToken),
+        secretKey = KeystoreCipher.encryptStringStrict(secretKey),
+        sessionToken = KeystoreCipher.encryptStringStrict(sessionToken),
         bucket = bucket,
         region = region,
         pathStyle = pathStyle,

@@ -15,12 +15,15 @@ class McpClientReconnectTest {
     private class FakeTransport : McpTransport {
         val methods = mutableListOf<String>()
         var dead = false
+        var toolNames = listOf("echo")
         override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse {
             methods += method
             if (method == "initialize") dead = false
             val result = when (method) {
                 "tools/list" -> buildJsonObject {
-                    putJsonArray("tools") { addJsonObject { put("name", "echo") } }
+                    putJsonArray("tools") {
+                        toolNames.forEach { name -> addJsonObject { put("name", name) } }
+                    }
                 }
                 "tools/call" -> buildJsonObject {
                     putJsonArray("content") {
@@ -54,5 +57,34 @@ class McpClientReconnectTest {
             listOf("initialize", "notifications/initialized", "tools/list", "tools/call"),
             transport.methods
         )
+    }
+
+    @Test
+    fun reconnect_toolsChanged_notifiesCallback() = runTest {
+        val transport = FakeTransport()
+        val client = McpClient("fake", transport)
+        val seen = mutableListOf<List<String>>()
+        client.onToolsChanged = { tools -> seen += tools.map { it.name } }
+        client.connect()
+        transport.toolNames = listOf("echo", "search")
+        transport.dead = true
+        client.callTool("search", JsonObject(emptyMap()))
+        assertEquals(listOf(listOf("echo"), listOf("echo", "search")), seen)
+    }
+
+    @Test
+    fun closedClient_callToolFailsWithoutReconnect() = runTest {
+        val transport = FakeTransport()
+        val client = McpClient("fake", transport)
+        client.connect()
+        client.close()
+        transport.methods.clear()
+        transport.dead = true
+        try {
+            client.callTool("echo", JsonObject(emptyMap()))
+            org.junit.Assert.fail("Expected McpException")
+        } catch (e: McpException) {
+            assertEquals(emptyList<String>(), transport.methods)
+        }
     }
 }

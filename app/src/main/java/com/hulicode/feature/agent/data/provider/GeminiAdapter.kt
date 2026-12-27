@@ -239,6 +239,12 @@ class GeminiAdapter @Inject constructor(
 
         // 响应结构损坏（解析过程抛异常）且没有可展示的正文/原因：返回明确的中止结果而非崩溃，
         // stopReason=failed 命中 isAborted，上层会展示错误文案。
+        // 非流式整包已在内存，但签名快照/正文仍须封顶，防落库与回传无界。
+        StreamBudget().also { b ->
+            b.add(contentText); b.add(thinkingText)
+            b.addSignature(partsSnapshot)
+            images.forEach { b.addImage(it.base64Data.length) }
+        }
         val aborted = parseFailure != null && finishReason == null
         return AIResponse(
             content = contentText,
@@ -405,6 +411,9 @@ class GeminiAdapter @Inject constructor(
                                             onContent()
                                             budget.add(part.toString())
                                         }
+                                        budget.addSignature(
+                                            part.get("thoughtSignature")?.takeIf { !it.isJsonNull }?.asString
+                                        )
                                         accumulateSnapshotPart(snapshotParts, part, isThought)
                                         if (part.has("text")) {
                                             val text = part.get("text")?.asString ?: ""

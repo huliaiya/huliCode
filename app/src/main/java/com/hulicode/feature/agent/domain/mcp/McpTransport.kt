@@ -28,4 +28,11 @@ interface McpTransport {
      * 避免新进程/新会话收到未 initialize 的 tools/call 被服务端拒绝。
      */
     fun needsReconnect(): Boolean = false
+
+    /**
+     * 把当前连接标记为已死（半开/写失败/请求超时后调用）：释放底层进程/流，
+     * 使 [needsReconnect] 为 true，下一次调用重新握手。不等同 [close]：
+     * invalidate 后传输仍可重连，close 后不可再用。
+     */
+    fun invalidate() {}
 }

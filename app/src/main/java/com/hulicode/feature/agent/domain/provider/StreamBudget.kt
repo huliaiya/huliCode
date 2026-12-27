@@ -36,6 +36,13 @@ const val MAX_STREAM_IMAGE_CHARS = 48 * 1024 * 1024
 const val MAX_STREAM_IMAGES = 16
 
 /**
+ * 单次响应签名/加密思考快照（signature、redacted data、encrypted_content、
+ * thoughtSignature）字符总量上限。此前签名不走任何预算：异常上游可用
+ * signature_delta 无限下发，累积进内存并落库、每轮回传。
+ */
+const val MAX_STREAM_SIGNATURE_CHARS = 4 * 1024 * 1024
+
+/**
  * 统计一次流式响应累积的增量字符数，超过 [maxChars] 即抛 [StreamApiException] 中断本次请求。
  *
  * 选择中断而非静默截断：工具入参被截断会变成半截 JSON 被当作参数执行，正文被截断会让用户拿到残缺回答，
@@ -44,32 +51,57 @@ const val MAX_STREAM_IMAGES = 16
 class StreamBudget(
     private val maxChars: Int = MAX_STREAM_CHARS,
     private val maxImageChars: Int = MAX_STREAM_IMAGE_CHARS,
-    private val maxImages: Int = MAX_STREAM_IMAGES
+    private val maxImages: Int = MAX_STREAM_IMAGES,
+    private val maxSignatureChars: Int = MAX_STREAM_SIGNATURE_CHARS
 ) {
+    // 并发安全：累积器可能被 WS 读线程与主收集协程同时喂入，非原子计数会
+    // 丢更新使预算形同虚设。全部计数在同一把锁内完成并校验。
+    private val lock = Any()
     private var total = 0L
     private var imageTotal = 0L
     private var imageCount = 0
+    private var signatureTotal = 0L
 
     fun add(delta: String) {
         if (delta.isEmpty()) return
-        total += delta.length
-        if (total > maxChars) {
-            throw StreamApiException(
-                code = "response_too_large",
-                message = "上游返回内容异常（单次响应超过 ${maxChars / 1024}KB），已中断"
-            )
+        synchronized(lock) {
+            total += delta.length
+            if (total > maxChars) {
+                throw StreamApiException(
+                    code = "response_too_large",
+                    message = "上游返回内容异常（单次响应超过 ${maxChars / 1024}KB），已中断"
+                )
+            }
         }
     }
 
+    /** 登记签名/加密快照字符；与正文分开计数，超限同样中断而非静默丢弃。 */
+    fun addSignature(chars: Int) {
+        if (chars <= 0) return
+        synchronized(lock) {
+            signatureTotal += chars
+            if (signatureTotal > maxSignatureChars) {
+                throw StreamApiException(
+                    code = "response_too_large",
+                    message = "上游返回签名异常（单次响应签名超过 ${maxSignatureChars / 1024}KB），已中断"
+                )
+            }
+        }
+    }
+
+    fun addSignature(value: String?) = addSignature(value?.length ?: 0)
+
     /** 登记一张整块到达的图片（[base64Chars] 为其 base64 长度）；超限同样中断而非静默丢图。 */
     fun addImage(base64Chars: Int) {
-        imageCount++
-        imageTotal += base64Chars.coerceAtLeast(0)
-        if (imageCount > maxImages || imageTotal > maxImageChars) {
-            throw StreamApiException(
-                code = "response_too_large",
-                message = "上游返回图片异常（单次响应图片超过 $maxImages 张或 ${maxImageChars / 1024 / 1024}MB），已中断"
-            )
+        synchronized(lock) {
+            imageCount++
+            imageTotal += base64Chars.coerceAtLeast(0)
+            if (imageCount > maxImages || imageTotal > maxImageChars) {
+                throw StreamApiException(
+                    code = "response_too_large",
+                    message = "上游返回图片异常（单次响应图片超过 $maxImages 张或 ${maxImageChars / 1024 / 1024}MB），已中断"
+                )
+            }
         }
     }
 }

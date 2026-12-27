@@ -57,7 +57,7 @@ class McpClientRegistrar @Inject constructor(
             return reg
         }
 
-        if (cached != null) return cached
+        if (cached != null && cached.redirectUri == redirectUri) return cached
 
         val endpoint = metadata.registrationEndpoint
         if (!endpoint.isNullOrBlank()) {
@@ -76,6 +76,9 @@ class McpClientRegistrar @Inject constructor(
         redirectUri: String,
         scopesSupported: List<String>
     ): OAuthClientRegistration = withContext(Dispatchers.IO) {
+        if (!McpOAuthDiscovery.isSecureEndpoint(endpoint)) {
+            throw McpOAuthException("拒绝向不安全的注册端点发送请求: $endpoint")
+        }
         val payload = buildJsonObject {
             put("client_name", "HuliCode")
             putJsonArray("redirect_uris") { add(redirectUri) }
@@ -90,9 +93,13 @@ class McpClientRegistrar @Inject constructor(
             .post(DEFAULT_JSON.encodeToString(JsonObject.serializer(), payload).toRequestBody(JSON_MEDIA))
             .build()
 
-        client.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) throw McpOAuthException("动态客户端注册失败：HTTP ${resp.code} ${resp.message}")
-            val body = resp.body?.string() ?: throw McpOAuthException("动态客户端注册响应为空")
+        val noRedirect = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        noRedirect.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) throw McpOAuthException("动态客户端注册失败：HTTP ${resp.code}")
+            val bytes = resp.body?.byteStream()?.let { readCappedBytes(it, 256 * 1024) }
+                ?: throw McpOAuthException("动态客户端注册响应为空")
+            if (bytes.size > 256 * 1024) throw McpOAuthException("动态客户端注册响应过大")
+            val body = String(bytes, Charsets.UTF_8)
             val obj = runCatching { DEFAULT_JSON.parseToJsonElement(body).jsonObject }.getOrElse {
                 throw McpOAuthException("动态客户端注册响应解析失败：${it.message}", it)
             }

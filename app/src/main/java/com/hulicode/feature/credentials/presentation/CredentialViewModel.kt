@@ -712,13 +712,10 @@ class CredentialViewModel @Inject constructor(
             return
         }
         val (code, state) = parsed
-        // 粘贴完整回调 URL 时必须带且匹配本次 state；裸 code 为用户手动复制，允许无 state。
-        val looksLikeUrl = input.contains("code=")
-        if (looksLikeUrl && (state == null || giteeState == null || !GitOAuth.stateMatches(giteeState!!, state))) {
-            _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_oauth_state_mismatch), "gitee")
-            return
-        }
-        if (state != null && giteeState != null && !GitOAuth.stateMatches(giteeState!!, state)) {
+        // 必须粘贴带 state 的完整回调 URL 且与本次授权 state 匹配。
+        // 裸 code 无 state 可校验，接受它等于绕过 CSRF 防护（攻击者可诱导粘贴其 code
+        // 把受害者账号绑到攻击者凭据上），一律拒绝。
+        if (state == null || giteeState == null || !GitOAuth.stateMatches(giteeState!!, state)) {
             _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_oauth_state_mismatch), "gitee")
             return
         }

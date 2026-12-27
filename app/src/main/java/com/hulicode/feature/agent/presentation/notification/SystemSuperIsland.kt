@@ -62,10 +62,52 @@ internal fun shouldAttachIslandExtras(
 
 /**
  * 下一个岛序号：进程重启后内存序号归零会让系统把更新当旧包丢弃（序号回退），
- * 故取持久化值与当前秒级时间戳的较大者再加一，保证跨进程单调递增。
+ * 故取持久化值、本进程已发出的最大值与当前秒级时间戳的较大者再加一，
+ * 保证跨进程单调递增。持久化必须同步落盘（commit）：apply 异步写在进程被杀时
+ * 可能丢失，同秒重启就会发出与上一包相同的序号被系统当旧包丢弃。
  */
-internal fun nextIslandSequence(persisted: Long, nowEpochSeconds: Long): Long =
-    maxOf(persisted, nowEpochSeconds) + 1
+internal fun nextIslandSequence(
+    persisted: Long,
+    nowEpochSeconds: Long,
+    lastIssued: Long = 0L
+): Long = maxOf(persisted, nowEpochSeconds, lastIssued) + 1
+
+/**
+ * 通知渠道是否被用户单独关掉（重要性 IMPORTANCE_NONE=0）。
+ * 应用级 areNotificationsEnabled 查不到渠道级关闭：渠道关掉时 notify 被系统
+ * 静默丢弃，调用方必须先查渠道，否则会误以为已提醒。
+ * importance 为 null 表示渠道不存在（低版本/未创建），按未拦截处理。
+ */
+internal fun notificationChannelBlocked(importance: Int?): Boolean = importance == 0
+
+/**
+ * 审批渠道是否被降到无声档（重要性低于 IMPORTANCE_DEFAULT=3，如 LOW/MIN）：
+ * 通知只进通知栏不弹窗不响铃。此时仍要发出（至少可见），但不能标记为
+ * 「已提醒」，用户把渠道调回来后要能重新弹窗提醒。
+ */
+internal fun approvalChannelSilent(importance: Int?): Boolean =
+    importance != null && importance in 1 until 3
+
+/** vivo 结束操作发出后延迟撤销是否该执行：代次未被新一轮上岛/结束取代且岛未重新显示。 */
+internal fun shouldCancelEndingNotification(
+    scheduledGeneration: Long,
+    currentGeneration: Long,
+    islandShowing: Boolean
+): Boolean = scheduledGeneration == currentGeneration && !islandShowing
+
+/**
+ * 岛 extras（小米 param / vivo baseInfos / 状态栏短文本）里能放的文案：
+ * VISIBILITY_PRIVATE + publicVersion 只脱敏通知正文，厂商 extras 不受其管辖，
+ * 锁屏/AOD 会直接展示 extras 里的会话名与状态细节（文件名/命令等）。
+ * 锁屏时 extras 一律换成脱敏公开文案，解锁后重渲染恢复。
+ */
+internal fun islandExtrasText(
+    locked: Boolean,
+    title: String,
+    sessionTitle: String,
+    publicTitle: String
+): Pair<String, String> =
+    if (locked) publicTitle to publicTitle else title to sessionTitle
 
 /** 小米焦点通知存续时长（分钟）；长任务靠管理器在到期前周期刷新续期。 */
 internal const val XIAOMI_FOCUS_TIMEOUT_MINUTES = 120
@@ -78,6 +120,13 @@ internal const val NOTIFICATION_REFRESH_INTERVAL_MS = 25 * 60 * 1000L
  * 进程存活时周期刷新会不断续期，长任务不消失。
  */
 internal const val NOTIFICATION_TIMEOUT_AFTER_MS = 40 * 60 * 1000L
+
+/**
+ * 通知权限/渠道被关时的复查间隔：权限状态不走 Flow，用户在系统设置里
+ * 重新打开后（尤其从通知栏快捷设置改渠道）没有状态变化触发重渲染，
+ * 任务/审批仍在时周期复查，恢复后立即补发。
+ */
+internal const val NOTIFICATION_PERMISSION_RECHECK_MS = 30_000L
 
 /** 状态栏芯片/流体云胶囊短文本：只留状态主干并截断，避免超宽被系统丢弃。 */
 internal fun shortCriticalText(title: String): String =

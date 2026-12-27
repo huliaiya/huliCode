@@ -1,6 +1,7 @@
 package com.hulicode.feature.backup.data
 
 import com.hulicode.core.security.KeystoreCipher
+import com.hulicode.feature.backup.domain.BackupSecurity
 import com.hulicode.feature.agent.data.local.entity.AgentMessageEntity
 import com.hulicode.feature.agent.data.local.entity.ChatSessionEntity
 import com.hulicode.feature.agent.data.local.entity.TodoItemEntity
@@ -90,7 +91,7 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false) = ProviderD
     id = id,
     name = name,
     type = type,
-    apiKey = if (includeSecrets) KeystoreCipher.decryptString(apiKey) else "",
+    apiKey = if (includeSecrets) KeystoreCipher.decryptStringStrict(apiKey) else "",
     baseUrl = baseUrl,
     defaultModel = defaultModel,
     models = models,
@@ -105,11 +106,11 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false) = ProviderD
     dashboardRefreshInterval = dashboardRefreshInterval,
     sortOrder = sortOrder,
     multiKeyEnabled = multiKeyEnabled,
-    apiKeys = if (includeSecrets) KeystoreCipher.decryptString(apiKeys) else "",
+    apiKeys = if (includeSecrets) KeystoreCipher.decryptStringStrict(apiKeys) else "",
     keyRotationStrategy = keyRotationStrategy,
     keyFailoverThreshold = keyFailoverThreshold,
     keyCooldownMinutes = keyCooldownMinutes,
-    scriptParams = if (includeSecrets) KeystoreCipher.decryptString(scriptParams) else null,
+    scriptParams = if (includeSecrets) KeystoreCipher.decryptStringStrict(scriptParams) else null,
     keySwitchStatusCodes = keySwitchStatusCodes,
     maxConcurrentRequests = maxConcurrentRequests,
     vendorProfileId = vendorProfileId,
@@ -118,14 +119,19 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false) = ProviderD
 
 /** 备份里的 ProviderDto → Entity；导入时若密钥段被剥离（apiKey 空且 secretsStripped=true），保留本地已有 key。 */
 internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProviderEntity {
-    val keepExistingKey = secretsStripped && apiKey.isBlank() && existing != null
-    val keepExistingKeys = secretsStripped && apiKeys.isNullOrBlank() && existing != null
-    val keepExistingScriptParams = secretsStripped && scriptParams == null && existing != null
+    // 保留本地 Key 的前提：端点同源且类型不变。恶意备份只改 baseUrl（不带 Key）
+    // 时若仍保留本地 Key，下一次请求就会把 Key 发到第三方——此时宁可清空 Key。
+    val sameEndpoint = existing != null && existing.type == type &&
+        BackupSecurity.sameOrigin(existing.baseUrl, baseUrl)
+    val keepExistingKey = secretsStripped && apiKey.isBlank() && sameEndpoint
+    val keepExistingKeys = secretsStripped && apiKeys.isNullOrBlank() && sameEndpoint
+    val keepExistingScriptParams = secretsStripped && scriptParams == null && sameEndpoint &&
+        (existing?.dashboardScriptPath.orEmpty() == dashboardScriptPath.orEmpty())
     return AIProviderEntity(
         id = id,
         name = name,
         type = type,
-        apiKey = if (keepExistingKey) existing!!.apiKey else KeystoreCipher.encryptString(apiKey),
+        apiKey = if (keepExistingKey) existing!!.apiKey else KeystoreCipher.encryptStringStrict(apiKey),
         baseUrl = baseUrl,
         defaultModel = defaultModel,
         models = models,
@@ -140,11 +146,11 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         dashboardRefreshInterval = dashboardRefreshInterval ?: 5,
         sortOrder = sortOrder ?: 0,
         multiKeyEnabled = multiKeyEnabled ?: false,
-        apiKeys = if (keepExistingKeys) existing!!.apiKeys else KeystoreCipher.encryptString(apiKeys ?: ""),
+        apiKeys = if (keepExistingKeys) existing!!.apiKeys else KeystoreCipher.encryptStringStrict(apiKeys ?: ""),
         keyRotationStrategy = keyRotationStrategy ?: "SEQUENTIAL",
         keyFailoverThreshold = keyFailoverThreshold ?: 2,
         keyCooldownMinutes = keyCooldownMinutes ?: 5,
-        scriptParams = if (keepExistingScriptParams) existing!!.scriptParams else KeystoreCipher.encryptString(scriptParams ?: ""),
+        scriptParams = if (keepExistingScriptParams) existing!!.scriptParams else KeystoreCipher.encryptStringStrict(scriptParams ?: ""),
         keySwitchStatusCodes = keySwitchStatusCodes ?: "",
         maxConcurrentRequests = (maxConcurrentRequests ?: DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS)
             .coerceAtLeast(0),
@@ -207,8 +213,8 @@ internal fun ModelParameterDto.toModelMetadata(): ModelMetadata = ModelMetadata(
 
 internal fun RemoteConnectionEntity.toDto(includeSecrets: Boolean = false) = RemoteConnectionDto(
     id, name, protocol.name, host, port, username, authType,
-    if (includeSecrets) KeystoreCipher.decryptString(authData) else "",
-    if (includeSecrets) passphrase?.let { KeystoreCipher.decryptString(it) } else null,
+    if (includeSecrets) KeystoreCipher.decryptStringStrict(authData) else "",
+    if (includeSecrets) passphrase?.let { KeystoreCipher.decryptStringStrict(it) } else null,
     secretsStripped = !includeSecrets,
     sortOrder
 )
@@ -216,12 +222,16 @@ internal fun RemoteConnectionEntity.toDto(includeSecrets: Boolean = false) = Rem
 /** 旧备份可能含已移除的协议（本地通道），此类记录跳过不恢复。 */
 internal fun RemoteConnectionDto.toEntity(existing: RemoteConnectionEntity? = null): RemoteConnectionEntity? {
     val parsed = runCatching { RemoteProtocol.valueOf(protocol) }.getOrNull() ?: return null
-    val keepAuth = secretsStripped && authData.isBlank() && existing != null
-    val keepPass = secretsStripped && passphrase.isNullOrBlank() && existing != null
+    // 保留本地密码/口令的前提：协议+主机+端口+用户名全同；改 host 的备份不得带走本地密码。
+    val sameTarget = existing != null && existing.protocol == parsed &&
+        existing.host.equals(host, ignoreCase = true) && existing.port == port &&
+        existing.username == username
+    val keepAuth = secretsStripped && authData.isBlank() && sameTarget
+    val keepPass = secretsStripped && passphrase.isNullOrBlank() && sameTarget
     return RemoteConnectionEntity(
         id, name, parsed, host, port, username, authType,
-        if (keepAuth) existing!!.authData else if (authType.equals("PASSWORD", ignoreCase = true)) KeystoreCipher.encryptString(authData) else authData,
-        if (keepPass) existing!!.passphrase else passphrase?.let { KeystoreCipher.encryptString(it) },
+        if (keepAuth) existing!!.authData else if (authType.equals("PASSWORD", ignoreCase = true)) KeystoreCipher.encryptStringStrict(authData) else authData,
+        if (keepPass) existing!!.passphrase else passphrase?.let { KeystoreCipher.encryptStringStrict(it) },
         sortOrder = sortOrder ?: 0
     )
 }

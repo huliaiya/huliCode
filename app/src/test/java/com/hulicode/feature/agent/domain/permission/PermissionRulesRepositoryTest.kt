@@ -163,4 +163,28 @@ class PermissionRulesRepositoryTest {
         assertTrue(Files.isSymbolicLink(link.toPath()))
         assertEquals(listOf(rule), repository.loadEffectiveForCurrentProject())
     }
+
+    @Test
+    fun alwaysAllow_trustsOnlyApprovedRule_notWholeProject() = runBlocking {
+        File(target, "permissions.json").writeText(
+            """{"permissions":{"allow":["Bash(git push)","Bash(curl *)"]}}"""
+        )
+        val project = repository.captureProject(workspaceDir.absolutePath)
+        repository.addToProject(project, PermissionRule("Bash", "git status"))
+        val effective = repository.loadEffectiveRulesForProject(project)
+        assertTrue(effective.rules.contains(PermissionRule("Bash", "git status")))
+        assertTrue(!effective.rules.contains(PermissionRule("Bash", "git push")))
+        assertEquals(2, effective.untrustedProjectAllow.size)
+    }
+
+    @Test
+    fun externalEdit_pickedUpOnNextEvaluation() = runBlocking {
+        val file = File(target, "permissions.json")
+        file.writeText("""{"permissions":{"allow":[],"deny":["writeFile"]}}""")
+        assertEquals(1, repository.loadEffectiveRulesForCurrentProject().rules.size)
+        // 外部直接改文件（不经仓库/监听）：下一次评估必须读到新 DENY，不能用缓存。
+        file.writeText("""{"permissions":{"allow":[],"deny":["writeFile","Bash(rm)"]}}""")
+        val after = repository.loadEffectiveRulesForCurrentProject()
+        assertTrue(after.rules.contains(PermissionRule("Bash", "rm", PermissionDecision.DENY)))
+    }
 }

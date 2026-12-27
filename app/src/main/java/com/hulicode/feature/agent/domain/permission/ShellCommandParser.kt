@@ -89,6 +89,9 @@ object ShellCommandParser {
         "-t", "--type", "-T", "--command-timeout", "-U", "--other-user", "-s", "--signal", "-k", "--kill-after"
     )
 
+    /** 可派生执行子命令的程序（xargs/find -exec 等）：存量 ALLOW 前缀不得放行。 */
+    private val DERIVING_PROGRAMS = setOf("xargs", "find", "parallel", "watch")
+
     private const val MAX_DEEP_DEPTH = 4
 
     private fun programName(token: String): String = token.substringAfterLast('/')
@@ -766,11 +769,22 @@ object ShellCommandParser {
      * 匹配仍走 [matches] 的 token 前缀语义：`git pull` 命中 `git pull origin main`，但不命中 `git clone`，
      * 故不同子命令各自独立记忆、互不串放。
      */
+    /** 段首程序是否为解释器/包装器/xargs/find 等可派生执行任意命令的程序。 */
+    fun isInterpreterOrWrapper(tokens: List<String>): Boolean {
+        val program = effectiveTokens(tokens).firstOrNull() ?: return false
+        return programName(program) in INTERPRETER_PROGRAMS ||
+            programName(program) in WRAPPER_PROGRAMS ||
+            programName(program) in DERIVING_PROGRAMS
+    }
+
+    fun isDispatcherProgram(program: String): Boolean =
+        programName(program) in SUBCOMMAND_DISPATCHERS
+
     fun rememberablePrefix(tokens: List<String>): String? {
         val eff = effectiveTokens(tokens)
         val program = eff.firstOrNull() ?: return null
         // 解释器/包装器可执行任意内层命令：仅记程序名会把任意命令一起放行，故不可记忆。
-        if (programName(program) in INTERPRETER_PROGRAMS || programName(program) in WRAPPER_PROGRAMS) return null
+        if (isInterpreterOrWrapper(tokens)) return null
         val rmInfo = parseRmInfo(tokens)
         if (rmInfo.isRm) {
             if (rmInfo.targetPaths.isEmpty() || rmInfo.isRecursive || rmInfo.isWildcard) {
@@ -778,8 +792,10 @@ object ShellCommandParser {
             }
             return eff.joinToString(" ")
         }
-        if (program !in SUBCOMMAND_DISPATCHERS) return program
-        val subcommand = eff.getOrNull(1)?.takeIf { !it.startsWith("-") } ?: return program
+        if (programName(program) !in SUBCOMMAND_DISPATCHERS) return program
+        // 分发器后紧跟全局 flag（git -C <dir> push、npm --prefix x publish）时子命令
+        // 不在固定位置：退化为仅记程序名会把全部子命令一起放行，故不可记忆。
+        val subcommand = eff.getOrNull(1)?.takeIf { !it.startsWith("-") } ?: return null
         return "$program $subcommand"
     }
 
@@ -791,5 +807,81 @@ object ShellCommandParser {
         if (eff.size < patternTokens.size) return false
         for (k in patternTokens.indices) if (eff[k] != patternTokens[k]) return false
         return true
+    }
+
+    /**
+     * DENY 专用匹配（比 ALLOW 宽）：剥离包装器、程序名按 basename 比对
+     * （`/bin/rm`、`command rm`、`env rm` 不得绕过 `Bash(rm)` 禁令），
+     * rm 按标志语义比对（`rm -rf x` 禁令命中 `rm -r -f x`/`rm --recursive --force x`），
+     * 分发器跳过全局 flag 找子命令（`git -C . push` 命中 `git push` 禁令）。
+     */
+    fun matchesDeny(pattern: String, segmentTokens: List<String>): Boolean {
+        val patternTokens = pattern.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (patternTokens.isEmpty()) return false
+        val eff = stripWrappers(segmentTokens)
+        if (eff.isEmpty()) return false
+        val patternProgram = programName(patternTokens[0])
+        if (programName(eff[0]) != patternProgram) return false
+        if (patternProgram == "rm") return rmDenyMatches(patternTokens, eff)
+        if (patternTokens.size == 1) return true
+        if (patternProgram in SUBCOMMAND_DISPATCHERS) {
+            val patternSub = patternTokens.getOrNull(1)?.takeIf { !it.startsWith("-") }
+            if (patternSub != null) {
+                val segmentSub = dispatcherSubcommand(eff)
+                if (segmentSub != patternSub) return false
+                // 子命令之后的参数仍按前缀比对（如 git push origin 的更细禁令）。
+                val rest = patternTokens.drop(2)
+                if (rest.isEmpty()) return true
+                val subIndex = eff.indexOf(patternSub)
+                val segmentRest = if (subIndex >= 0) eff.drop(subIndex + 1) else emptyList()
+                return segmentRest.size >= rest.size &&
+                    rest.indices.all { segmentRest[it] == rest[it] }
+            }
+        }
+        if (eff.size < patternTokens.size) return false
+        for (k in 1 until patternTokens.size) if (eff[k] != patternTokens[k]) return false
+        return true
+    }
+
+    /** 分发器子命令：跳过全局 flag（带值 flag 连值跳过）后的第一个非 flag token。 */
+    private fun dispatcherSubcommand(tokens: List<String>): String? {
+        var i = 1
+        while (i < tokens.size) {
+            val t = tokens[i]
+            if (!t.startsWith("-")) return t
+            i += if (t in DISPATCHER_FLAGS_WITH_VALUE && i + 1 < tokens.size) 2 else 1
+        }
+        return null
+    }
+
+    private val DISPATCHER_FLAGS_WITH_VALUE = setOf(
+        "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--prefix", "--registry",
+        "--host", "--context", "--kubeconfig", "-n", "--namespace", "--profile", "--region"
+    )
+
+    private fun rmDenyMatches(patternTokens: List<String>, segmentTokens: List<String>): Boolean {
+        fun flagsAndTargets(tokens: List<String>): Pair<Set<Char>, List<String>> {
+            val flags = mutableSetOf<Char>()
+            val targets = mutableListOf<String>()
+            var doubleDash = false
+            for (t in tokens.drop(1)) {
+                when {
+                    !doubleDash && t == "--" -> doubleDash = true
+                    !doubleDash && t == "--recursive" -> flags += 'r'
+                    !doubleDash && t == "--force" -> flags += 'f'
+                    !doubleDash && t.startsWith("--") -> Unit
+                    !doubleDash && t.startsWith("-") && t.length > 1 ->
+                        t.drop(1).forEach { flags += it.lowercaseChar() }
+                    else -> targets += t.trimEnd('/')
+                }
+            }
+            return flags to targets
+        }
+        val (patternFlags, patternTargets) = flagsAndTargets(patternTokens)
+        val (segmentFlags, segmentTargets) = flagsAndTargets(segmentTokens)
+        // 禁令要求的标志（r/f 等）段内必须齐备；无标志禁令（Bash(rm)）命中一切 rm。
+        if (!segmentFlags.containsAll(patternFlags)) return false
+        if (patternTargets.isEmpty()) return true
+        return patternTargets.all { it in segmentTargets }
     }
 }

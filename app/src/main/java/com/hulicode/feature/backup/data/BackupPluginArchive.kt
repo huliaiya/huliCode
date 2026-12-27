@@ -63,7 +63,8 @@ internal suspend fun BackupManagerImpl.restorePluginEntry(
     if (size < 0 || size > MAX_PLUGIN_FILE_BYTES) return
     val used = bytesByPlugin[pluginId] ?: 0L
     if (used + size > MAX_PLUGIN_TOTAL_BYTES) return
-    val bytes = tar.readBytes()
+    val bytes = readEntryCapped(tar, MAX_PLUGIN_FILE_BYTES)
+    if (bytes.size.toLong() != size) return
     pluginArchive.writeImportFile(dir, relative, bytes)
     bytesByPlugin[pluginId] = used + bytes.size
     imported += pluginId

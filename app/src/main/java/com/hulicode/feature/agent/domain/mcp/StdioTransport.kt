@@ -9,10 +9,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -49,6 +49,9 @@ class StdioTransport(
 
         /** 单次请求等待响应的上限：首跑 `npx -y` 可能要联网下载，给足时间。 */
         const val REQUEST_TIMEOUT_MS = 120_000L
+
+        /** stdin 写入上限：server 不读 stdin 时管道写满会永久阻塞并占住 writeMutex。 */
+        const val WRITE_TIMEOUT_MS = 30_000L
 
         /** stdout 关闭后等进程退出的上限：用于取退出码。 */
         const val EXIT_WAIT_MS = 2_000L
@@ -91,8 +94,12 @@ class StdioTransport(
 
         try {
             writeLine(json.encodeToString(JsonRpcRequest.serializer(), payload))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            pending.remove(id)
+            throw e
         } catch (e: Exception) {
             pending.remove(id)
+            if (!closed) invalidate()
             throw McpException(message = "[$serverName] 写入 stdin 失败: ${e.message}", cause = e)
         }
 
@@ -104,6 +111,9 @@ class StdioTransport(
         }
         if (response == null) {
             pending.remove(id)
+            // 超时即半开嫌疑：进程活着但不再应答时 needsReconnect 恒 false，
+            // 后续每次调用都要再等满超时。销毁进程标记失效，下次调用重连。
+            invalidate()
             throw McpException(message = "[$serverName] 请求 $method 超时（${REQUEST_TIMEOUT_MS}ms）")
         }
         response.error?.let {
@@ -120,16 +130,38 @@ class StdioTransport(
             .onFailure { FileLogger.w(TAG, "[$serverName] 发送通知 $method 失败: ${it.message}") }
     }
 
+    private val stateLock = Any()
+
     override fun close() {
-        if (closed) return
-        closed = true
+        val p: Process?
+        val w: BufferedWriter?
+        synchronized(stateLock) {
+            if (closed) return
+            closed = true
+            p = process; w = writer
+            process = null; writer = null
+        }
         FileLogger.i(TAG, "[$serverName] 关闭 stdio 传输")
         scope.cancel()
-        runCatching { writer?.close() }
-        runCatching { process?.destroy() }
-        writer = null
-        process = null
+        runCatching { w?.close() }
+        runCatching { p?.destroy() }
         failAllPending("transport 已关闭")
+    }
+
+    /** 半开/写阻塞/超时后销毁当前进程并复位，下一次调用重新拉起+握手。 */
+    override fun invalidate() {
+        val p: Process?
+        val w: BufferedWriter?
+        synchronized(stateLock) {
+            if (closed) return
+            p = process; w = writer
+            process = null; writer = null
+        }
+        if (p != null) FileLogger.w(TAG, "[$serverName] 连接失效，销毁子进程等待重连")
+        runCatching { w?.close() }
+        // destroy 能唤醒阻塞在 stdin 管道上的写入线程，避免 writeMutex 被永久占住。
+        runCatching { p?.destroy() }
+        failAllPending("连接已失效")
     }
 
     /** 惰性启动子进程并挂上 stdout 读循环 / stderr 排空。串行化避免并发重复启动。 */
@@ -143,20 +175,50 @@ class StdioTransport(
         } catch (e: Exception) {
             throw McpException(message = "[$serverName] 启动子进程失败: ${e.message}", cause = e)
         }
-        process = p
-        writer = p.outputStream.bufferedWriter()
-        startedOnce = true
+        synchronized(stateLock) {
+            if (closed) {
+                // 启动期间被 close：刚拉起的进程不能泄漏成孤儿。
+                runCatching { p.destroy() }
+                throw McpException(message = "[$serverName] transport 已关闭")
+            }
+            process = p
+            writer = p.outputStream.bufferedWriter()
+            startedOnce = true
+        }
         scope.launch { readLoop(p) }
         scope.launch { drainStderr(p) }
     }
 
-    /** 同步化写入一行（多个并发请求共享一条 stdin）。 */
+    /**
+     * 同步化写入一行（多个并发请求共享一条 stdin）。阻塞写无法靠协程取消唤醒：
+     * 超时后销毁进程（[invalidate]）让写线程抛错退出，writeMutex 才释放，
+     * 否则一条写阻塞会拖死该 server 的全部后续调用。
+     */
     private suspend fun writeLine(line: String) = writeMutex.withLock {
         val w = writer ?: throw McpException(message = "[$serverName] transport 未启动")
-        withContext(Dispatchers.IO) {
+        // 写任务挂在 transport scope 而非当前协程：withContext 的阻塞写在
+        // 取消后仍会等写完才返回，超时形同虚设；独立 async 才能真正超时脱身。
+        val writeJob = scope.async(Dispatchers.IO) {
             w.write(line)
             w.write("\n")
             w.flush()
+        }
+        val written = try {
+            withTimeoutOrNull(WRITE_TIMEOUT_MS) { writeJob.await(); true }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            writeJob.cancel()
+            // transport scope 被 close 取消时 writeJob 也取消，但调用方协程
+            // 本身未取消：转成普通异常，不能误杀正在调用工具的 agent 轮次。
+            if (kotlinx.coroutines.currentCoroutineContext()
+                    .let { it[kotlinx.coroutines.Job]?.isActive } == true
+            ) {
+                throw McpException(message = "[$serverName] transport 已关闭")
+            }
+            throw e
+        }
+        if (written == null) {
+            invalidate()
+            throw McpException(message = "[$serverName] 写入 stdin 超时（${WRITE_TIMEOUT_MS}ms），连接已失效")
         }
     }
 
@@ -206,12 +268,16 @@ class StdioTransport(
             // 复位到可重连状态：否则 process 非空会让 ensureStarted 误以为还活着，
             // 后续请求永远写进死进程的 stdin。仅当登记的仍是本进程时复位，
             // 避免误清重连后新进程的登记。残留进程一并销毁。
-            if (process === p) {
-                process = null
-                writer = null
+            val wasCurrent = synchronized(stateLock) {
+                if (process === p) {
+                    process = null
+                    writer = null
+                    true
+                } else false
             }
             runCatching { p.destroy() }
-            failAllPending("server stdout 已关闭")
+            // 旧进程读循环收尾不能误杀重连后新进程的在途请求。
+            if (wasCurrent) failAllPending("server stdout 已关闭")
         }
     }
 

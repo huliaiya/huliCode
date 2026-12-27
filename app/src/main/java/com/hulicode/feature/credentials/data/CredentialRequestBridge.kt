@@ -1,6 +1,7 @@
 package com.hulicode.feature.credentials.data
 
 import android.content.Context
+import com.hulicode.core.security.SecureFileIo
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.workspace.watch.FileChangeHub
 import com.hulicode.feature.execution.domain.LinuxContainerEngine
@@ -28,9 +29,10 @@ import javax.inject.Singleton
  * 自定义 git credential helper（容器内 /root/.hulicode/git-credential-hulicode）与 app 之间的文件 IPC 桥。
  *
  * 凭据真源在宿主私有目录（不绑定进容器），容器内没有可直接读的令牌文件：
- * helper 每次都写 `cred-req-<id>`（host + 可选 username）经绑定目录向 App 索取，
- * 本桥按 host 命中已保存凭据时先刷新过期 OAuth token 再自动回填单条凭据；
- * 未命中才暴露 [request] StateFlow 弹全局弹窗请用户填写，填完保存并回填。
+ * helper 每次都写 `cred-req-<id>`（host + 可选 username）经绑定目录向 App 索取。
+ * 命中已保存凭据也不直接回填：容器内任意进程都能伪造请求按 host 索 token，
+ * 必须先经用户批准（批准后同 host+端口+账号 10 分钟内自动放行，窗口内
+ * 容器进程仍可复用，属可用性取舍）；未命中则弹全局弹窗请用户填写。
  * 响应文件只含该 host 的一条凭据，helper 取走后自删。
  *
  * 竞态/超时：请求按队列逐个弹窗（并发 git 操作不互相覆盖）；每个请求带唯一
@@ -57,19 +59,35 @@ class CredentialRequestBridge @Inject constructor(
         const val REQ_PREFIX = "cred-req-"
         const val RESP_PREFIX = "cred-resp-"
         const val FALLBACK_POLL_MS = 5000L
-        const val SEEN_CAP = 64
+        const val SEEN_CAP = 512
+        /** 待弹窗队列上限：容器可批量伪造请求文件刷弹窗，超限直接回 cancel。 */
+        const val MAX_PENDING = 4
         /** 弹窗等待上限：超时自动取消该请求。 */
         const val PROMPT_TIMEOUT_MS = 10 * 60 * 1000L
+        /** 用户批准后同 host+端口+账号的自动放行窗口。 */
+        const val APPROVAL_WINDOW_MS = 10 * 60 * 1000L
         val REQUEST_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
         val HOST_REGEX = Regex(
             "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
         )
+        /** username 白名单：拒绝空白/控制字符/等号，防拼凭据行注入。 */
+        val USERNAME_REGEX = Regex("^[A-Za-z0-9._@+\\-]{1,128}$")
     }
 
     /** 当前待弹凭据请求（队列队首）。null 表示无待处理。 */
     data class CredentialRequest(
         val requestId: String,
-        val host: String
+        val host: String,
+        /** 非 null 表示命中已保存凭据、等待用户批准放行（而非填写新凭据）。 */
+        val savedUsername: String? = null
+    )
+
+    /** 队列条目：请求 + 命中的已保存凭据标识（批准时重新取最新值并刷新）。 */
+    private data class PendingEntry(
+        val request: CredentialRequest,
+        val savedHost: String? = null,
+        val savedPort: Int? = null,
+        val savedUsername: String? = null
     )
 
     private val _request = MutableStateFlow<CredentialRequest?>(null)
@@ -81,8 +99,10 @@ class CredentialRequestBridge @Inject constructor(
 
     /** 待弹窗队列与各自的超时任务；只在 [queueMutex] 内访问。 */
     private val queueMutex = Mutex()
-    private val pending = ArrayDeque<CredentialRequest>()
-    private val timeoutJobs = mutableMapOf<String, Job>()
+    private val pending = ArrayDeque<PendingEntry>()
+    /** 已批准放行窗口：key=host:port:username -> 过期时刻。 */
+    private val approvedUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val timeoutJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
 
     private var started = false
     private var hulicodeDir: File? = null
@@ -132,6 +152,8 @@ class CredentialRequestBridge @Inject constructor(
         if (!REQUEST_ID_REGEX.matches(requestId)) return
         val fresh = seenMutex.withLock { seen.addCapped(requestId) }
         if (!fresh) return
+        // 请求文件是符号链接时拒绝：跟随读取会把宿主私有文件内容当请求解析。
+        if (java.nio.file.Files.isSymbolicLink(file.toPath())) return
         if (!file.exists() || file.length() == 0L || file.length() > 4096) return
         val text = runCatching { file.readText() }.getOrNull() ?: return
         val fields = text.lineSequence()
@@ -140,32 +162,90 @@ class CredentialRequestBridge @Inject constructor(
                 if (idx <= 0) null else line.substring(0, idx).trim() to line.substring(idx + 1).trim()
             }
             .toMap()
-        val host = fields["host"]?.lowercase()?.substringBefore(':').orEmpty()
+        // protocol 必须 https（回环 http 除外）：http 请求不得拿到 https 凭据明文外发。
+        val protocol = fields["protocol"]?.lowercase().orEmpty()
+        val hostField = fields["host"]?.lowercase().orEmpty()
+        val host = hostField.substringBefore(':')
+        val port = hostField.substringAfter(':', "").takeIf { it.isNotEmpty() }?.toIntOrNull()
+        if (hostField.contains(':') && (port == null || port !in 1..65535)) return
         if (!HOST_REGEX.matches(host)) return
+        val isLoopback = host == "localhost" || host == "127.0.0.1"
+        if (protocol != "https" && !(protocol == "http" && isLoopback)) return
         val username = fields["username"].orEmpty()
+        if (username.isNotEmpty() && !USERNAME_REGEX.matches(username)) return
         containerEngine.incPromptInFlight()
         FileLogger.i(TAG, "收到凭据请求 host=$host id=$requestId")
 
         // 已保存凭据自动回填：git 操作前先刷新过期 OAuth token。
         val saved = runCatching {
             val candidates = credentialRepository.getAll().first()
-                .filter { it.host == host && it.token.isNotBlank() }
-            val picked = candidates.firstOrNull { username.isBlank() || it.username == username }
-                ?: candidates.firstOrNull()
+                .filter {
+                    it.host == host && it.token.isNotBlank() &&
+                        (it.port ?: 443) == (port ?: 443)
+                }
+            // 指定了 username 就必须精确命中，绝不回退到同 host 的其它账号凭据。
+            val picked = if (username.isBlank()) candidates.firstOrNull()
+                else candidates.firstOrNull { it.username == username }
             picked?.let { oauthRefresher.refreshIfExpired(it) }
         }.getOrNull()
         if (saved != null && saved.token.isNotBlank()) {
-            val dir = hulicodeDir ?: File(context.filesDir, "hulicode")
-            writeRespAtomically(dir, requestId, "username=${saved.username}\npassword=${saved.token}\n")
-            containerEngine.decPromptInFlight()
-            FileLogger.i(TAG, "已自动回填凭据 host=$host user=${saved.username}")
+            val approvalKey = "$host:${port ?: 443}:${saved.username}"
+            val approved = (approvedUntil[approvalKey] ?: 0L) > System.currentTimeMillis()
+            if (approved) {
+                val dir = hulicodeDir ?: File(context.filesDir, "hulicode")
+                writeRespAtomically(dir, requestId, "username=${saved.username}\npassword=${saved.token}\n")
+                containerEngine.decPromptInFlight()
+                FileLogger.i(TAG, "批准窗口内自动回填凭据 host=$host user=${saved.username}")
+                return
+            }
+            // 未批准：入队等用户批准，绝不因容器进程伪造请求就直接交出 token。
+            val request = CredentialRequest(requestId, host, savedUsername = saved.username)
+            val queued = queueMutex.withLock {
+                when {
+                    pending.any { it.request.host == host } -> false
+                    pending.size >= MAX_PENDING -> false
+                    else -> {
+                        pending.addLast(
+                            PendingEntry(request, savedHost = host, savedPort = port, savedUsername = saved.username)
+                        )
+                        publishQueueHeadLocked()
+                        true
+                    }
+                }
+            }
+            if (!queued) {
+                val dir = hulicodeDir ?: File(context.filesDir, "hulicode")
+                writeRespAtomically(dir, requestId, "cancel=1\n")
+                containerEngine.decPromptInFlight()
+                FileLogger.w(TAG, "凭据批准队列已满/重复 host，已拒绝 host=$host id=$requestId")
+                return
+            }
+            timeoutJobs[requestId] = scope.launch {
+                delay(PROMPT_TIMEOUT_MS)
+                FileLogger.w(TAG, "凭据批准弹窗超时自动取消 host=$host id=$requestId")
+                settle(requestId, response = "cancel=1\n")
+            }
             return
         }
 
         val request = CredentialRequest(requestId, host)
-        queueMutex.withLock {
-            pending.addLast(request)
-            publishQueueHeadLocked()
+        val queued = queueMutex.withLock {
+            when {
+                pending.any { it.request.host == host } -> false // 同 host 已在等弹窗，不重复刷
+                pending.size >= MAX_PENDING -> false
+                else -> {
+                    pending.addLast(PendingEntry(request))
+                    publishQueueHeadLocked()
+                    true
+                }
+            }
+        }
+        if (!queued) {
+            val dir = hulicodeDir ?: File(context.filesDir, "hulicode")
+            writeRespAtomically(dir, requestId, "cancel=1\n")
+            containerEngine.decPromptInFlight()
+            FileLogger.w(TAG, "凭据弹窗队列已满/重复 host，已拒绝 host=$host id=$requestId")
+            return
         }
         timeoutJobs[requestId] = scope.launch {
             delay(PROMPT_TIMEOUT_MS)
@@ -176,6 +256,12 @@ class CredentialRequestBridge @Inject constructor(
 
     /** 用户填完凭据确认：写响应 + 保存凭据（后续自动回填）+ 结算队列。 */
     fun respond(requestId: String, host: String, username: String, token: String) {
+        if (!USERNAME_REGEX.matches(username.trim()) ||
+            token.any { it == '\n' || it == '\r' } || token.length > 8192
+        ) {
+            cancel(requestId)
+            return
+        }
         scope.launch {
             if (!settle(requestId, response = "username=$username\npassword=$token\n")) return@launch
             runCatching {
@@ -199,7 +285,7 @@ class CredentialRequestBridge @Inject constructor(
      */
     private suspend fun settle(requestId: String, response: String): Boolean {
         val removed = queueMutex.withLock {
-            val idx = pending.indexOfFirst { it.requestId == requestId }
+            val idx = pending.indexOfFirst { it.request.requestId == requestId }
             if (idx < 0) {
                 false
             } else {
@@ -217,21 +303,47 @@ class CredentialRequestBridge @Inject constructor(
     }
 
     private fun publishQueueHeadLocked() {
-        _request.value = pending.firstOrNull()
+        _request.value = pending.firstOrNull()?.request
+    }
+
+    /** 用户批准放行已保存凭据：重新取最新值（刷新 OAuth）后回填并开启批准窗口。 */
+    fun approve(requestId: String) {
+        scope.launch {
+            val entry = queueMutex.withLock {
+                val idx = pending.indexOfFirst { it.request.requestId == requestId }
+                if (idx < 0) null else pending.removeAt(idx).also { publishQueueHeadLocked() }
+            } ?: return@launch
+            timeoutJobs.remove(requestId)?.cancel()
+            val host = entry.savedHost
+            val username = entry.savedUsername
+            val saved = if (host == null || username == null) null else runCatching {
+                credentialRepository.getAll().first()
+                    .firstOrNull {
+                        it.host == host && it.username == username && it.token.isNotBlank() &&
+                            (it.port ?: 443) == (entry.savedPort ?: 443)
+                    }?.let { oauthRefresher.refreshIfExpired(it) }
+            }.getOrNull()
+            val dir = hulicodeDir ?: File(context.filesDir, "hulicode")
+            if (saved != null && saved.token.isNotBlank()) {
+                approvedUntil["$host:${entry.savedPort ?: 443}:${saved.username}"] =
+                    System.currentTimeMillis() + APPROVAL_WINDOW_MS
+                writeRespAtomically(dir, requestId, "username=${saved.username}\npassword=${saved.token}\n")
+                FileLogger.i(TAG, "用户已批准回填凭据 host=$host user=${saved.username}")
+            } else {
+                writeRespAtomically(dir, requestId, "cancel=1\n")
+                FileLogger.w(TAG, "批准时凭据已不存在，取消请求 id=$requestId")
+            }
+            containerEngine.decPromptInFlight()
+        }
     }
 
     private fun writeRespAtomically(dir: File, requestId: String, content: String) {
         if (!REQUEST_ID_REGEX.matches(requestId)) return
         val target = File(dir, RESP_PREFIX + requestId)
-        val tmp = File(dir, "$RESP_PREFIX${requestId}.tmp")
-        runCatching {
-            tmp.writeText(content)
-            if (target.exists()) target.delete()
-            if (!tmp.renameTo(target)) {
-                target.writeText(content)
-                tmp.delete()
-            }
-        }.onFailure { FileLogger.e(TAG, "写凭据响应文件失败", it) }
+        // 绑定目录可被容器预埋 cred-resp-<id>.tmp 符号链接指向宿主文件，
+        // 固定名 tmp + writeText 会跟随链接覆盖；统一走随机 tmp + rename。
+        runCatching { SecureFileIo.writeAtomically(target, content) }
+            .onFailure { FileLogger.e(TAG, "写凭据响应文件失败", it) }
     }
 }
 

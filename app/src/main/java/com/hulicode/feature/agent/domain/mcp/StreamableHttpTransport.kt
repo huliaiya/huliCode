@@ -57,7 +57,18 @@ class StreamableHttpTransport(
     @Volatile
     private var sessionExpired = false
 
-    override fun needsReconnect(): Boolean = sessionExpired
+    @Volatile
+    private var closed = false
+
+    override fun needsReconnect(): Boolean = !closed && sessionExpired
+
+    /** 会话失效标记：下一次调用前由 McpClient 重新 initialize。 */
+    override fun invalidate() {
+        if (closed) return
+        sessionId = null
+        protocolVersion = null
+        sessionExpired = true
+    }
 
     /** initialize 协商出的协议版本；后续请求按 spec 带上 `MCP-Protocol-Version` 头。 */
     @Volatile
@@ -65,6 +76,7 @@ class StreamableHttpTransport(
 
     override suspend fun request(method: String, params: JsonObject?): JsonRpcResponse =
         withContext(Dispatchers.IO) {
+            if (closed) throw McpException(message = "HTTP 传输已关闭")
             val id = idCounter.incrementAndGet()
             val payload = JsonRpcRequest(id = id, method = method, params = params)
             val bodyJson = json.encodeToString(JsonRpcRequest.serializer(), payload)
@@ -82,11 +94,13 @@ class StreamableHttpTransport(
                     throw McpAuthRequiredException(WwwAuthenticateParser.parse(resp.header("WWW-Authenticate")))
                 }
                 if (!resp.isSuccessful) {
-                    // 会话过期（404/410 且带过 session id）：清会话，下次调用重新握手。
-                    if ((resp.code == 404 || resp.code == 410) && sessionId != null && method != "initialize") {
-                        sessionId = null
-                        protocolVersion = null
-                        sessionExpired = true
+                    // 会话过期：404/410 是规范信号，400 也是不少 server 对失效
+                    // session id 的回法。带过 session id 且非 initialize 时清会话，
+                    // 下次调用重新握手，不再对着死会话反复报错。
+                    if ((resp.code == 404 || resp.code == 410 || resp.code == 400) &&
+                        sessionId != null && method != "initialize"
+                    ) {
+                        invalidate()
                     }
                     val detail = runCatching { readBodyLimited(resp.body, method, 64 * 1024).trim().take(300) }.getOrNull().orEmpty()
                     val suffix = if (detail.isNotEmpty()) " - $detail" else ""
@@ -119,6 +133,10 @@ class StreamableHttpTransport(
                 }
                 response
             }
+            } catch (e: java.io.IOException) {
+                // 连接层失败后服务端会话多半已失效：标记重连，下次先 initialize。
+                if (method != "initialize") invalidate()
+                throw e
             } finally {
                 handle?.dispose()
             }
@@ -145,8 +163,10 @@ class StreamableHttpTransport(
     }
 
     override fun close() {
+        closed = true
         sessionId = null
         protocolVersion = null
+        sessionExpired = false
     }
 
     private fun timedClient(timeoutMs: Long): OkHttpClient = client.newBuilder()

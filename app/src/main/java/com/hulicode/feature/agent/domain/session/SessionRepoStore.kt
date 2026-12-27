@@ -49,15 +49,16 @@ class SessionRepoStore @Inject constructor() {
         }.onFailure { FileLogger.w(TAG, "复制会话仓库失败 session=$sessionId", it) }.getOrNull()
     }
 
-    fun delete(repoPath: String?, ownerSessionId: String?) {
-        if (repoPath.isNullOrBlank() || ownerSessionId.isNullOrBlank()) return
+    /** 删除专属仓库；返回是否已确认不存在（拒绝删除/删除失败返回 false，调用方记残留）。 */
+    fun delete(repoPath: String?, ownerSessionId: String?): Boolean {
+        if (repoPath.isNullOrBlank() || ownerSessionId.isNullOrBlank()) return true
         val path = File(repoPath).absolutePath
         val marker = File.separator + ROOT_DIR + File.separator
         if (!path.contains(marker)) {
             FileLogger.w(TAG, "拒绝删除非会话仓库目录: $repoPath")
-            return
+            return false
         }
-        runCatching {
+        return runCatching {
             val dir = File(path)
             if (dir.exists()) {
                 val canonical = dir.canonicalFile
@@ -67,12 +68,15 @@ class SessionRepoStore @Inject constructor() {
                 val expectedName = ownerSessionId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
                 if (canonical.name != expectedName) {
                     FileLogger.w(TAG, "拒绝删除属主不匹配的会话仓库: $repoPath owner=$ownerSessionId")
-                    return@runCatching
+                    return@runCatching false
                 }
                 if (parent?.name == ROOT_DIR && parent.parentFile?.let { File(it, ROOT_DIR).canonicalFile } == parent) {
                     canonical.deleteRecursively()
+                } else {
+                    return@runCatching false
                 }
             }
-        }.onFailure { FileLogger.w(TAG, "删除会话仓库失败 $repoPath", it) }
+            !File(path).exists()
+        }.onFailure { FileLogger.w(TAG, "删除会话仓库失败 $repoPath", it) }.getOrDefault(false)
     }
 }

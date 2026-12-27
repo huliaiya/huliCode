@@ -9,6 +9,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -42,22 +44,53 @@ class McpClient(
     /** 串行化重连握手：并发工具调用同时发现连接已死时只握手一次。 */
     private val reconnectMutex = Mutex()
 
+    @Volatile
+    private var closed = false
+
+    /** 是否有重连握手进行中：其他调用必须等握手完成，不能抢先发 tools/call。 */
+    private val reconnecting = MutableStateFlow(false)
+
+    /** 工具表变化回调（重连刷新后）：上层据此重注册工具并更新状态显示。 */
+    @Volatile
+    var onToolsChanged: ((List<McpToolDescriptor>) -> Unit)? = null
+
+    /** 连接状态回调：true=已（重）连通，false=重连失败/连接失效。 */
+    @Volatile
+    var onConnectionChanged: ((Boolean, String?) -> Unit)? = null
+
     /**
-     * 连接已死（stdio 进程退出 / SSE 断流）时在下一次调用前重新握手。
+     * 连接已死（stdio 进程退出 / SSE 断流 / 半开失效）时在下一次调用前重新握手。
      * 当前失败的那次调用不自动重发——tools/call 可能已在服务端执行，重发不安全；
      * 重连只保证后续调用可用，不再永久卡在死连接上。
+     *
+     * 竞态守卫：重连期间新进程/新会话已建立但 initialize 未完成时，
+     * needsReconnect 已为 false，并发调用若直接放行会把 tools/call 发到
+     * 未握手的连接上被拒。故先等 reconnecting 落下再判断是否需要重连。
      */
     private suspend fun ensureConnected() {
+        if (closed) throw McpException(message = "[$serverName] 客户端已关闭")
+        reconnecting.first { !it }
         if (!transport.needsReconnect()) return
         reconnectMutex.withLock {
+            if (closed) throw McpException(message = "[$serverName] 客户端已关闭")
             if (!transport.needsReconnect()) return
             FileLogger.i(TAG, "[$serverName] 连接已断开，重新握手")
-            connect()
+            reconnecting.value = true
+            try {
+                connect()
+                onConnectionChanged?.invoke(true, null)
+            } catch (e: Exception) {
+                onConnectionChanged?.invoke(false, e.message)
+                throw e
+            } finally {
+                reconnecting.value = false
+            }
         }
     }
 
     /** 完整握手：initialize → initialized 通知 → tools/list。返回拿到的工具数。 */
     suspend fun connect(): Int {
+        if (closed) throw McpException(message = "[$serverName] 客户端已关闭")
         FileLogger.i(TAG, "[$serverName] 开始连接")
         initialize()
         transport.notify("notifications/initialized")
@@ -88,10 +121,17 @@ class McpClient(
         val t0 = System.currentTimeMillis()
         val response = transport.request("tools/list")
         val result = response.result ?: throw McpException(message = "[$serverName] tools/list 无 result")
+        val previous = tools
         tools = runCatching {
             json.decodeFromJsonElement(McpToolsListResult.serializer(), result).tools
         }.getOrElse {
             throw McpException(message = "[$serverName] 解析工具列表失败: ${it.message}", cause = it)
+        }
+        // 重连后工具表可能增删/改 schema：通知上层重注册，不能只换 client.tools
+        // 而让 ToolRegistry 里留着旧工具（新工具不可用、已删工具仍可调用）。
+        if (tools != previous) {
+            runCatching { onToolsChanged?.invoke(tools) }
+                .onFailure { FileLogger.w(TAG, "[$serverName] 工具表变更回调失败", it) }
         }
         FileLogger.i(TAG, "[$serverName] tools/list 完成，${tools.size} 个工具（${System.currentTimeMillis() - t0}ms）")
         return tools.size
@@ -108,7 +148,15 @@ class McpClient(
             put("name", toolName)
             put("arguments", arguments)
         }
-        val response = transport.request("tools/call", params)
+        val response = try {
+            transport.request("tools/call", params)
+        } catch (e: Exception) {
+            // 调用失败且连接已失效：状态显示同步为失败，不再假报已连接。
+            if (transport.needsReconnect()) {
+                onConnectionChanged?.invoke(false, e.message)
+            }
+            throw e
+        }
         val result = response.result ?: throw McpException(message = "[$serverName] tools/call 无 result")
 
         val isError = (result["isError"] as? JsonPrimitive)?.contentOrNull == "true"
@@ -133,7 +181,10 @@ class McpClient(
         return sb.toString().trimEnd()
     }
 
-    fun close() = transport.close()
+    fun close() {
+        closed = true
+        transport.close()
+    }
 }
 
 /** 一次 `tools/call` 的结果：扁平化文本 + 是否报错（源自 MCP 结果的 `isError` 字段）。 */

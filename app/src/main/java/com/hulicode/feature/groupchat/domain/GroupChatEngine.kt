@@ -23,7 +23,8 @@ import kotlinx.coroutines.withContext
 
 sealed interface GroupAgentRunEvent {
     data class Delta(val content: String, val reasoning: String = "") : GroupAgentRunEvent
-    data class Activity(val toolName: String) : GroupAgentRunEvent
+    /** 工具活动：[running]=true 表示工具执行中（长工具期间空闲看门狗暂停）。 */
+    data class Activity(val toolName: String, val running: Boolean = true) : GroupAgentRunEvent
     data class Finished(val content: String, val reasoning: String) : GroupAgentRunEvent
     data class Failed(val error: String) : GroupAgentRunEvent
 }
@@ -119,8 +120,19 @@ class GroupChatEngine @Inject constructor(
                             if (event.reasoning.isNotBlank()) lastReasoning = event.reasoning
                             output.send(GroupAgentRunEvent.Delta(lastContent, lastReasoning))
                         }
-                        is AgentEvent.ToolCallStarted -> output.send(GroupAgentRunEvent.Activity(event.toolName))
-                        is AgentEvent.ToolCallPreparing -> output.send(GroupAgentRunEvent.Activity(event.toolName))
+                        is AgentEvent.ToolCallStarted -> output.send(GroupAgentRunEvent.Activity(event.toolName, running = true))
+                        is AgentEvent.ToolCallPreparing -> output.send(GroupAgentRunEvent.Activity(event.toolName, running = true))
+                        is AgentEvent.ToolCallProgress -> output.send(GroupAgentRunEvent.Activity(event.toolName, running = true))
+                        is AgentEvent.ToolCallFinished -> output.send(GroupAgentRunEvent.Activity(event.toolName, running = false))
+                        // 排队/重试/压缩都是「活着但没增量」：发心跳刷新空闲计时，
+                        // 否则等并发名额或退避重试超过空闲上限会被误杀。
+                        is AgentEvent.RequestQueued -> output.send(GroupAgentRunEvent.Activity("", running = false))
+                        is AgentEvent.Retrying -> output.send(GroupAgentRunEvent.Activity("", running = false))
+                        is AgentEvent.CompactionStarted -> output.send(GroupAgentRunEvent.Activity("", running = true))
+                        is AgentEvent.CompactionProgress -> output.send(GroupAgentRunEvent.Activity("", running = true))
+                        is AgentEvent.CompactionFinished -> output.send(GroupAgentRunEvent.Activity("", running = false))
+                        is AgentEvent.KeySwitched -> output.send(GroupAgentRunEvent.Activity("", running = false))
+                        is AgentEvent.RequestStarted -> output.send(GroupAgentRunEvent.Activity("", running = false))
                         is AgentEvent.Failed -> failure = event.error
                         else -> Unit
                     }

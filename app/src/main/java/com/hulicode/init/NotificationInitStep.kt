@@ -19,6 +19,7 @@ class NotificationInitStep : AppInitStep {
             ).apply {
                 description = app.getString(R.string.notification_channel_terminal_service_desc)
                 setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             notificationManager.createNotificationChannel(channel)
 
@@ -73,6 +74,8 @@ class NotificationInitStep : AppInitStep {
             ).apply {
                 description = app.getString(R.string.notification_channel_plugin_events_desc)
                 setShowBadge(true)
+                // 插件通知内容由插件决定，锁屏默认脱敏不外露正文。
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             notificationManager.createNotificationChannel(pluginChannel)
         }

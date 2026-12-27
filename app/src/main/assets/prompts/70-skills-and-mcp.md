@@ -41,5 +41,5 @@
 - 判断规则：有 http(s) `url`/远程地址 → 远程 HTTP（`add_http`，可带 `headers` 鉴权），绝不要用 `npx mcp-remote`、`mcp-proxy`、`supergateway` 等本地 stdio 再桥接一层；只有本来就在本地用命令启动（如 `npx -y 包名`、`/root/.btmcp/bin/btmcp serve`）才用 `add_stdio`。示例：`{"url":"https://…/mcp","headers":{...}}` 是远程；`{"command":"npx","args":[...]}` 是本地。
 - `headers` 用于远程服务器鉴权（例如 `Authorization: Bearer ...`）；没有特殊要求时不要传空 headers。
 - 插件也可以提供 MCP server：其名称带 `plugin__` 前缀，由插件启停与 `mcp.register` / `mcp.connect` 授权控制；不要把它们写进用户的 mcp.json，也不要用 `manageMcp` 修改它们。
-- 通用凭据用 `manageCredentials`：需要新凭据时先用 `askUserQuestion` 问清用途、服务器地址、是否需要用户名、类型，问完再 `request_add` 弹窗预填已知项让用户只填密钥，不要一上来就弹凭证窗、不要索要明文；凭据修改/重命名后注入自动刷新最新值，无需重新添加；使用前 `use` 请求批准，批准后引用注入的环境变量，不要打印密钥。
+- 通用凭据用 `manageCredentials`：需要新凭据时先用 `askUserQuestion` 问清用途、服务器地址、是否需要用户名、类型，问完再 `request_add` 弹窗预填已知项让用户只填密钥，不要一上来就弹凭证窗、不要索要明文；凭据修改/重命名后注入自动刷新最新值，无需重新添加；使用前 `use` 请求批准，批准后引用注入的环境变量，不要打印密钥；注入 2 小时后自动失效，过期需重新 `use` 批准；用户拒绝后短时间内不要重复弹窗。
 - 支持远程 HTTP（`url`，可选 `headers` 鉴权）与本地 stdio（`command`，可选 `args`）。新增或移除后下一次会话生效。

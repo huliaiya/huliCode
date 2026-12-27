@@ -481,17 +481,32 @@ internal fun BackupManagerImpl.collectProxyConfig(includeSecrets: Boolean): Prox
     )
 }
 
-/** 读取目录下所有文本文件（相对路径 + 内容），失败返回空列表。 */
+/**
+ * 读取目录下所有文本文件（相对路径 + 内容），失败返回空列表。
+ * 符号链接一律跳过（文件与目录都不跟随）：skills/prompts 目录在容器绑定区，
+ * 容器可预埋指向宿主私有凭证目录的链接，若跟随读取会把私有凭证带进备份
+ * （含明文自动备份）。同时限文件数/单文件/总量，与导入侧上限对齐。
+ */
 private suspend fun BackupManagerImpl.collectDirFiles(dir: String): List<Pair<String, String>> {
     val absolute = File(dir)
-    if (!absolute.isDirectory) return emptyList()
-    return absolute.walkTopDown()
-        .filter { it.isFile }
-        .map { file ->
-            val rel = file.relativeTo(absolute).invariantSeparatorsPath
-            rel to runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("")
+    if (java.nio.file.Files.isSymbolicLink(absolute.toPath()) || !absolute.isDirectory) return emptyList()
+    val rootCanonical = runCatching { absolute.canonicalFile }.getOrNull() ?: return emptyList()
+    val result = mutableListOf<Pair<String, String>>()
+    var totalBytes = 0L
+    absolute.walkTopDown()
+        .onEnter { d -> !java.nio.file.Files.isSymbolicLink(d.toPath()) }
+        .filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+        .forEach { file ->
+            if (result.size >= BackupSecurity.MAX_CONFIG_FILES) return@forEach
+            val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return@forEach
+            if (!canonical.path.startsWith(rootCanonical.path + File.separator)) return@forEach
+            if (file.length() > BackupSecurity.MAX_CONFIG_FILE_BYTES) return@forEach
+            val content = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
+            totalBytes += content.toByteArray(Charsets.UTF_8).size
+            if (totalBytes > BackupSecurity.MAX_CONFIG_TOTAL_BYTES) return@forEach
+            result += file.relativeTo(absolute).invariantSeparatorsPath to content
         }
-        .toList()
+    return result
 }
 
 internal fun BackupManagerImpl.writeMetadataEntry(tar: TarArchiveOutputStream, metadata: BackupMetadata) {
@@ -564,7 +579,7 @@ internal fun BackupManagerImpl.walkWorkspaceFiles(
     onFile: (File, List<String>) -> Unit
 ) {
     val root = File(workspace.path)
-    if (!root.isDirectory) return  // 远程工作区或不存在：本地无文件可备份
+    if (java.nio.file.Files.isSymbolicLink(root.toPath()) || !root.isDirectory) return
     val customIgnores = syncSettingsRepository.ignoredPatterns.value
         .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     val gitignorePatterns = parseGitIgnore(File(root, ".gitignore"))
@@ -587,7 +602,7 @@ internal fun BackupManagerImpl.walkWorkspaceFiles(
 
 /** 解析工作区根 .gitignore：去空行/注释/结尾斜杠。 */
 internal fun BackupManagerImpl.parseGitIgnore(file: File): List<String> =
-    if (!file.isFile) emptyList()
+    if (!file.isFile || java.nio.file.Files.isSymbolicLink(file.toPath()) || file.length() > 1024 * 1024) emptyList()
     else file.readLines()
         .filter { it.isNotBlank() && !it.startsWith("#") }
         .map { it.trim().removeSuffix("/") }

@@ -72,10 +72,18 @@ internal const val MAX_KEEPALIVE_EXTENSIONS = 3
 fun nonStreamTimeoutMs(firstByteTimeoutMs: Long): Long =
     if (firstByteTimeoutMs <= 0) 0 else max(firstByteTimeoutMs, FIRST_BYTE_TIMEOUT_MS)
 
+/**
+ * 非流式请求本地超时：请求已经发出、服务端可能已生成并计费，只是响应没回来。
+ * 此时自动重发等于重复生成重复计费（二轮审查），故与连接层超时区分，
+ * 重试判定对它一律不重发，交用户决定是否手动重试整轮。
+ */
+class AmbiguousRequestTimeoutException(timeoutMs: Long) :
+    SocketTimeoutException("Request timeout after ${timeoutMs}ms (server may have completed and billed)")
+
 suspend fun <T> withRequestTimeout(timeoutMs: Long, block: suspend () -> T): T {
     if (timeoutMs <= 0) return block()
     return withTimeoutOrNull(timeoutMs) { block() }
-        ?: throw SocketTimeoutException("Request timeout after ${timeoutMs}ms")
+        ?: throw AmbiguousRequestTimeoutException(timeoutMs)
 }
 
 class FirstContentGuard {
@@ -347,6 +355,8 @@ private val NON_RETRYABLE_STREAM_CODES = setOf(
  */
 fun isRetriableConversationError(t: Throwable): Boolean {
     if (t is CancellationException) return false
+    // 非流式本地超时结果不确定（可能已计费），绝不自动重发。
+    if (t is AmbiguousRequestTimeoutException) return false
     if (isConversationBlocked(t)) return false
     if (isContextOverflowError(t)) return false
     if (t is ThinkingSignatureInvalidException) return false

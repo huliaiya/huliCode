@@ -925,18 +925,29 @@ class AgentRunManager @Inject constructor(
             clearSessionRuntimeState(sessionId)
             return
         }
-        jobs.forEach { it.cancel() }
-        withTimeoutOrNull(timeoutMs) { jobs.forEach { it.join() } }
+        // 调用方就在该会话的运行协程内（如工具删自身会话）时不能取消/等待
+        // 自己：只清队列，删除墓碑负责拦截迟到落盘，避免自等待死锁到超时。
+        val selfJob = currentCoroutineContext()[Job]
+        fun containsSelf(job: Job, depth: Int = 0): Boolean =
+            job == selfJob || (depth < 16 && job.children.any { containsSelf(it, depth + 1) })
+        val cancellable = jobs.filterNot { selfJob != null && containsSelf(it) }
+        cancellable.forEach { it.cancel() }
+        withTimeoutOrNull(timeoutMs) { cancellable.forEach { it.join() } }
         // 结算 job 可能在 join 期间新登记（stop 路径），再扫一轮。
         val late = synchronized(sessionJobs) {
             listOfNotNull(sessionJobs[sessionId], commandJobs[sessionId]) +
                 localJobs[sessionId].orEmpty().toList()
         }.distinct().filter { it.isActive }
-        if (late.isNotEmpty()) {
-            late.forEach { it.cancel() }
-            withTimeoutOrNull(timeoutMs) { late.forEach { it.join() } }
+        val lateCancellable = late.filterNot { selfJob != null && containsSelf(it) }
+        if (lateCancellable.isNotEmpty()) {
+            lateCancellable.forEach { it.cancel() }
+            withTimeoutOrNull(timeoutMs) { lateCancellable.forEach { it.join() } }
         }
-        clearSessionRuntimeState(sessionId)
+        // 自删时 clearSessionRuntimeState 会取消调用方 job，跳过；运行时状态
+        // 随该 job 自然结束的 finally 注销。
+        if (selfJob == null || jobs.none { containsSelf(it) }) {
+            clearSessionRuntimeState(sessionId)
+        }
     }
 
     fun clearSessionRuntimeState(sessionId: String) {

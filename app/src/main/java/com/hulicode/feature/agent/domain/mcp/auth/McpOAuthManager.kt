@@ -48,6 +48,7 @@ class McpOAuthManager @Inject constructor(
         const val CALLBACK_PORT = 8765
         const val CALLBACK_PATH = "/callback"
         const val CALLBACK_TIMEOUT_MS = 5 * 60 * 1000L
+        const val MAX_TOKEN_RESPONSE_BYTES = 256 * 1024
         val JSON = Json { ignoreUnknownKeys = true; isLenient = true }
         val JSON_MEDIA = "application/json".toMediaType()
     }
@@ -85,6 +86,12 @@ class McpOAuthManager @Inject constructor(
             return
         }
         val issuer = tokenStore.getIssuerForServer(cfg.name) ?: return
+        // 配置里声明的授权服务器已变更时，旧 issuer 的令牌不得再发给新配置。
+        val declared = cfg.auth?.authServer?.takeIf { it.isNotBlank() }
+        if (declared != null && !McpOAuthDiscovery.issuerMatches(declared, issuer)) {
+            sessions.remove(cfg.name)
+            return
+        }
         val registration = tokenStore.getClient(issuer) ?: return
         val tokens = tokenStore.getTokens(issuer) ?: return
         val state = AuthSession(issuer, registration, tokens)
@@ -102,6 +109,12 @@ class McpOAuthManager @Inject constructor(
             ?: prm.authorizationServers.firstOrNull()
             ?: throw McpOAuthException("受保护资源元数据未声明 authorization_servers")
         val metadata = discovery.fetchAuthorizationServerMetadata(issuer)
+        listOf(metadata.authorizationEndpoint, metadata.tokenEndpoint, metadata.registrationEndpoint)
+            .filterNotNull().forEach { endpoint ->
+                if (!McpOAuthDiscovery.isSecureEndpoint(endpoint)) {
+                    throw McpOAuthException("授权服务器声明了不安全的端点: $endpoint")
+                }
+            }
 
         val existing = tokenStore.getClient(issuer)
         val preferredPort = existing?.let { portFromRedirectUri(it.redirectUri) } ?: CALLBACK_PORT
@@ -124,7 +137,7 @@ class McpOAuthManager @Inject constructor(
             val authUrl = buildAuthorizationUrl(metadata, registration, redirectUri, resource, scope, verifier, state)
 
             return coroutineScope {
-                val callbackDeferred = async(Dispatchers.IO) { server.awaitCallback(CALLBACK_TIMEOUT_MS) }
+                val callbackDeferred = async(Dispatchers.IO) { server.awaitCallback(CALLBACK_TIMEOUT_MS, state) }
                 openBrowser(authUrl)
                 val callback = callbackDeferred.await()
 
@@ -135,8 +148,8 @@ class McpOAuthManager @Inject constructor(
                     throw McpOAuthException("state 校验失败，可能遭遇 CSRF，已中止")
                 }
                 // RFC 9207：授权服务器声明支持 iss 时必须比对记录的 issuer。
-                if (metadata.authorizationResponseIssParameterSupported && callback.iss != null &&
-                    !McpOAuthDiscovery.issuerMatches(issuer, callback.iss)
+                if (metadata.authorizationResponseIssParameterSupported &&
+                    (callback.iss == null || !McpOAuthDiscovery.issuerMatches(issuer, callback.iss))
                 ) {
                     throw McpOAuthException("iss 校验失败：期望 $issuer，实际 ${callback.iss}")
                 }
@@ -204,7 +217,7 @@ class McpOAuthManager @Inject constructor(
             .header("Accept", "application/json, text/event-stream")
             .post(body.toRequestBody(JSON_MEDIA))
             .build()
-        client.newCall(request).execute().use { resp ->
+        client.newBuilder().followSslRedirects(false).build().newCall(request).execute().use { resp ->
             when {
                 resp.code == 401 || resp.code == 403 -> WwwAuthenticateParser.parse(resp.header("WWW-Authenticate"))
                 resp.isSuccessful -> null
@@ -250,14 +263,21 @@ class McpOAuthManager @Inject constructor(
     }
 
     private suspend fun postToken(endpoint: String, form: FormBody): OAuthTokens = withContext(Dispatchers.IO) {
+        if (!McpOAuthDiscovery.isSecureEndpoint(endpoint)) {
+            throw McpOAuthException("拒绝向不安全的 token 端点发送凭据: $endpoint")
+        }
         val request = Request.Builder()
             .url(endpoint)
             .header("Accept", "application/json")
             .post(form)
             .build()
-        client.newCall(request).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw McpOAuthException("换取令牌失败：HTTP ${resp.code} $body")
+        // 禁止重定向：307/308 会把含 code/refresh_token 的表单重放到新地址。
+        val noRedirect = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        noRedirect.newCall(request).execute().use { resp ->
+            val bytes = resp.body?.byteStream()?.let { readCappedBytes(it, MAX_TOKEN_RESPONSE_BYTES) } ?: ByteArray(0)
+            if (bytes.size > MAX_TOKEN_RESPONSE_BYTES) throw McpOAuthException("令牌响应过大")
+            val body = String(bytes, Charsets.UTF_8)
+            if (!resp.isSuccessful) throw McpOAuthException("换取令牌失败：HTTP ${resp.code}")
             val obj = runCatching { JSON.parseToJsonElement(body).jsonObject }.getOrElse {
                 throw McpOAuthException("令牌响应解析失败：${it.message}", it)
             }

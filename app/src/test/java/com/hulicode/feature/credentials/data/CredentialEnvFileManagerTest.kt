@@ -138,4 +138,15 @@ class CredentialEnvFileManagerTest {
         CredentialEnvFileManager(dir).refresh(listOf(edited))
         assertTrue(envText(dir).contains("after-restore"))
     }
+
+    @Test
+    fun expiredInject_removesEnvFileOnRefreshAndRestart() {
+        val dir = tmp.newFolder()
+        var now = 1_000_000L
+        CredentialEnvFileManager(dir, nowMs = { now }).inject(cred(), listOf(cred()))
+        assertTrue(File(dir, "credential-env.sh").exists())
+        now += CredentialEnvFileManager.INJECT_TTL_MS + 1
+        CredentialEnvFileManager(dir, nowMs = { now }).refresh(listOf(cred()))
+        assertFalse(File(dir, "credential-env.sh").exists())
+    }
 }

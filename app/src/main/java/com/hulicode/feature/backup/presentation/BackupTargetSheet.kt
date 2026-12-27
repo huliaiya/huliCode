@@ -107,10 +107,12 @@ fun BackupTargetSheet(
         createdAt = initial?.createdAt ?: 0L
     )
 
-    // WebDAV 必须 https（回环除外）；S3 允许 http 内网 MinIO 但地址本身须合法。
+    // WebDAV 必须 https（回环除外）；S3 的 http 只允许内网/回环 MinIO，公网必须 https。
     val endpointError = if (endpoint.isBlank()) null else BackupSecurity.validateRemoteEndpoint(endpoint)
-    val endpointValid = endpointError == null ||
-        (type == BackupTargetType.S3 && endpointError == "https_required")
+    val endpointValid = endpoint.isBlank() || BackupSecurity.isEndpointAllowed(
+        endpoint,
+        allowPrivateHttp = type == BackupTargetType.S3
+    )
     val valid = name.isNotBlank() && endpoint.isNotBlank() && endpointValid &&
         (type == BackupTargetType.WEBDAV || bucket.isNotBlank())
 

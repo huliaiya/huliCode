@@ -29,10 +29,11 @@ object CredentialPrivateDir {
     fun migrateFromLegacy(context: Context, fileName: String): File {
         val target = File(dir(context), fileName)
         val legacy = File(legacyDir(context), fileName)
-        if (legacy.isFile) {
+        if (legacy.isFile || java.nio.file.Files.isSymbolicLink(legacy.toPath())) {
             runCatching {
-                if (!target.isFile) {
-                    legacy.copyTo(target, overwrite = false)
+                // 旧文件是符号链接时不跟随复制（可能指向宿主其它私有文件），只删链接。
+                if (!target.isFile && !java.nio.file.Files.isSymbolicLink(legacy.toPath())) {
+                    com.hulicode.core.security.SecureFileIo.writeAtomically(target, legacy.readBytes())
                 }
                 legacy.delete()
                 FileLogger.i(TAG, "凭据文件已迁出容器绑定目录: $fileName")

@@ -155,8 +155,10 @@ class AppControlTool @Inject constructor(
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG)
 
     override fun effectiveCapabilities(args: Map<String, JsonElement>): Set<ToolCapability> {
-        return when (args["action"]?.jsonPrimitive?.contentOrNull) {
-            "list_settings", "get_setting", "get_session_reasoning", "list_plugins", "list_providers", "search_plugins" ->
+        // 与 execute 一致地规范化 action（trim+小写）：否则 " Set_Setting " 的能力判定
+        // 与审批展示会和实际执行不一致。
+        return when (args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()) {
+            "list_settings", "get_setting", "get_session_reasoning", "list_plugins", "list_providers", "search_plugins", "list_skills", "list_tools" ->
                 setOf(ToolCapability.READ_AGENT_CONFIG, ToolCapability.NETWORK_READ)
             "install_plugin" -> setOf(ToolCapability.MODIFY_AGENT_CONFIG, ToolCapability.NETWORK_WRITE, ToolCapability.NETWORK_READ)
             else -> setOf(ToolCapability.MODIFY_AGENT_CONFIG)
@@ -335,7 +337,9 @@ class AppControlTool @Inject constructor(
                     "\n改端点/密钥会让后续请求（含对话内容）发往新地址。"
             }
             "install_plugin" -> {
-                val source = args.stringArg("plugin_url") ?: args.stringArg("plugin_path")
+                // 来源优先级与 installPlugin 执行一致：path > url > id，
+                // 展示不能报商店 ID、实际却装本地/URL 包。
+                val source = args.stringArg("plugin_path") ?: args.stringArg("plugin_url")
                     ?: args.stringArg("plugin_id") ?: return null
                 "⚠ 安装插件等于授予其代码执行能力\n来源：$source\n安装后启用：${args.boolArg("enabled") ?: true}"
             }
@@ -370,7 +374,8 @@ class AppControlTool @Inject constructor(
         args: Map<String, JsonElement>,
         argsPreview: String
     ): PendingToolPermission {
-        val action = args["action"]?.jsonPrimitive?.contentOrNull ?: "unknown"
+        // 与 execute 一致规范化：大小写/空白变体不能让写操作在审批里显示成只读查询。
+        val action = args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase() ?: "unknown"
         val detail = when (action) {
             "set_setting" -> {
                 val key = args["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -389,13 +394,15 @@ class AppControlTool @Inject constructor(
                 "修改提供商配置 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}" +
                     (if (changed.isEmpty()) "" else "（字段：${changed.joinToString(", ")}）")
             }
-            "install_plugin" -> "安装插件 ${args["plugin_id"]?.jsonPrimitive?.contentOrNull ?: args["plugin_path"]?.jsonPrimitive?.contentOrNull ?: args["plugin_url"]?.jsonPrimitive?.contentOrNull ?: ""}"
-            "set_plugin_enabled" -> "启停插件 ${args["plugin_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "install_plugin" -> "安装插件 ${args.stringArg("plugin_path") ?: args.stringArg("plugin_url") ?: args.stringArg("plugin_id") ?: ""}（安装后${if (args.boolArg("enabled") ?: true) "启用" else "不启用"}）"
+            "set_plugin_enabled" -> "${if (args.boolArg("enabled") == true) "启用" else "停用"}插件 ${args["plugin_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
             "uninstall_plugin" -> "卸载插件 ${args["plugin_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
-            "set_provider_enabled" -> "启停提供商 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
-            "set_tool_enabled" -> "${if (args["enabled"]?.jsonPrimitive?.contentOrNull == "true") "开启" else "关闭"}工具 ${args["tool_name"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
-            "set_skill_enabled" -> "${if (args["enabled"]?.jsonPrimitive?.contentOrNull == "true") "开启" else "关闭"}技能 ${args["skill_name"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
-            else -> "读取/查询应用信息"
+            "set_provider_enabled" -> "${if (args.boolArg("enabled") == true) "启用" else "停用"}提供商 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "set_tool_enabled" -> "${if (args.boolArg("enabled") == true) "开启" else "关闭"}工具 ${args["tool_name"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "set_skill_enabled" -> "${if (args.boolArg("enabled") == true) "开启" else "关闭"}技能 ${args["skill_name"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "list_settings", "get_setting", "get_session_reasoning", "list_plugins",
+            "search_plugins", "list_providers", "list_skills", "list_tools" -> "读取/查询应用信息"
+            else -> "未知操作：$action"
         }
         return PendingToolPermission(
             id = callId,
@@ -941,10 +948,13 @@ class AppControlTool @Inject constructor(
         val client = httpClient.newBuilder().followRedirects(false).build()
         var current = url
         repeat(6) { hop ->
-            com.hulicode.core.util.UrlSafety.rejectReason(current)
-                ?.let { throw IllegalStateException(it) }
+            val pinned = try {
+                com.hulicode.core.util.UrlSafety.pinnedClient(client, current)
+            } catch (e: java.io.IOException) {
+                throw IllegalStateException(e.message)
+            }
             val request = Request.Builder().url(current).get().build()
-            client.newCall(request).execute().use { response ->
+            pinned.newCall(request).execute().use { response ->
                 if (response.code in 300..399) {
                     val location = response.header("Location")
                         ?: throw IllegalStateException("下载插件重定向缺少 Location")

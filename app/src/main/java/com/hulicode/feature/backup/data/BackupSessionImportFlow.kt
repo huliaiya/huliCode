@@ -170,12 +170,16 @@ internal suspend fun BackupManagerImpl.readSessionPackage(
     var entry = tar.nextEntry
     while (entry != null) {
         entryCount++
-        totalBytes += entry.size.coerceAtLeast(0)
+        if (entry.isSymbolicLink || entry.isLink || entry.isCharacterDevice ||
+            entry.isBlockDevice || entry.isFIFO || entry.size < 0
+        ) throw BackupCorruptedException()
+        totalBytes += entry.size
         BackupSecurity.checkTarBudget(entryCount, totalBytes)
         when (entry.name) {
             FILE_METADATA -> {
                 if (entry.size > BackupSecurity.MAX_METADATA_BYTES) throw BackupCorruptedException()
-                val plain = tar.readBytes()
+                if (metadataSeen) throw BackupCorruptedException()
+                val plain = readEntryCapped(tar, BackupSecurity.MAX_METADATA_BYTES)
                 val metadata = json.decodeFromString(BackupMetadata.serializer(), String(plain, Charsets.UTF_8))
                 checkVersion(metadata.schemaVersion)
                 metadataSeen = true
@@ -268,7 +272,10 @@ internal suspend fun BackupManagerImpl.writeSessionPackage(
                 var entry = tar.nextEntry
                 while (entry != null) {
                     entryCount++
-                    totalBytes += entry.size.coerceAtLeast(0)
+                    if (entry.isSymbolicLink || entry.isLink || entry.isCharacterDevice ||
+                        entry.isBlockDevice || entry.isFIFO || entry.size < 0
+                    ) throw BackupCorruptedException()
+                    totalBytes += entry.size
                     BackupSecurity.checkTarBudget(entryCount, totalBytes)
                     when (entry.name) {
                         FILE_SESSIONS -> {

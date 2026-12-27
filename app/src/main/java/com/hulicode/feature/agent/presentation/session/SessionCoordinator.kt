@@ -480,7 +480,7 @@ class SessionCoordinator @Inject constructor(
             if (staleEmptyIds.isNotEmpty()) {
                 scope.launch(Dispatchers.IO) {
                     staleEmptyIds.forEach { id ->
-                        val family = listOf(id) + chatSessionRepository.getSubSessionsByParentOnce(id).map { it.id }
+                        val family = sessionUseCase.collectFamilyIds(id)
                         val busy = family.any { sessionId ->
                             agentRunManager.isSessionRunning(sessionId) ||
                                 sessionId in agentRunManager.runningCommandSessions.value ||
@@ -552,7 +552,7 @@ class SessionCoordinator @Inject constructor(
             }
             // 先停运行并等待退出，防删后落盘复活；检查点必须在 deleteSession
             // 收集产物路径之后再清，否则产物列表为空。
-            val family = listOf(id) + chatSessionRepository.getSubSessionsByParentOnce(id).map { it.id }
+            val family = sessionUseCase.collectFamilyIds(id)
             family.forEach { agentRunManager.cancelSessionAndJoin(it) }
             val deleted = sessionUseCase.deleteSession(id, deleteRepo)
             deleted.forEach { checkpointManager.clearSessionCheckpoints(it) }
@@ -575,7 +575,7 @@ class SessionCoordinator @Inject constructor(
         val deletedSession = sessionUseCase.getSessionById(id)
         val stoppedSubAgent = deletedSession?.takeIf { it.parentId != null && subAgentEventBus.release(id) }
 
-        val family = listOf(id) + chatSessionRepository.getSubSessionsByParentOnce(id).map { it.id }
+        val family = sessionUseCase.collectFamilyIds(id)
         family.forEach { agentRunManager.cancelSessionAndJoin(it) }
         val deletedIds = sessionUseCase.deleteSession(id, deleteRepo)
         deletedIds.forEach { checkpointManager.clearSessionCheckpoints(it) }

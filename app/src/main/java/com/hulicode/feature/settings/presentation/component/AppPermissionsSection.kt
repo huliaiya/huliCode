@@ -1,6 +1,8 @@
 package com.hulicode.feature.settings.presentation.component
 
 import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -300,6 +302,13 @@ internal fun BackgroundRunSection(
     onToggleApprovalNotification: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    // 审批渠道状态不走 Flow：渠道被单独关掉/降为无声时审批通知静默失效，
+    // 从系统设置返回时刷新并常驻引导行（应用级通知开关查不到渠道级关闭）。
+    var approvalChannelBlocked by remember { mutableStateOf(approvalChannelBlocked(context)) }
+    LifecycleResumeEffect(Unit) {
+        approvalChannelBlocked = approvalChannelBlocked(context)
+        onPauseOrDispose { }
+    }
     var showNotificationDeniedDialog by remember { mutableStateOf(false) }
     // 通知权限申请成功后要打开的目标开关回调。
     var pendingNotificationToggle by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
@@ -404,6 +413,15 @@ internal fun BackgroundRunSection(
                     )
                 }
             )
+            if (approvalNotificationEnabled && approvalChannelBlocked) {
+                SettingsDivider()
+                SettingsRow(
+                    icon = FeatherIcons.Bell,
+                    title = stringResource(R.string.settings_approval_channel_blocked),
+                    subtitle = stringResource(R.string.settings_approval_channel_blocked_desc),
+                    onClick = { openApprovalChannelSettings(context) }
+                )
+            }
             SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.Zap,
@@ -492,6 +510,30 @@ private fun PermissionDeniedDialog(
             }
         }
     )
+}
+
+/** 审批渠道是否被关掉（重要性 NONE）或降为无声（低于 DEFAULT）：两种情况审批都不会弹窗提醒。 */
+private fun approvalChannelBlocked(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+    val importance = context.getSystemService(NotificationManager::class.java)
+        ?.getNotificationChannel("agent_approval")?.importance ?: return false
+    return importance < NotificationManager.IMPORTANCE_DEFAULT
+}
+
+/** 跳到系统设置里审批渠道页（低版本/渠道页不可用时退回应用通知设置）。 */
+private fun openApprovalChannelSettings(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val channelIntent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            .putExtra(Settings.EXTRA_CHANNEL_ID, "agent_approval")
+        if (runCatching { context.startActivity(channelIntent) }.isSuccess) return
+    }
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        )
+    }
 }
 
 /** Android 13+ 需通知权限；更低版本无需。 */

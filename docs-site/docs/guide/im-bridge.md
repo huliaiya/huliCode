@@ -121,3 +121,6 @@ QQ 官方机器人对同一条消息有 60 分钟内最多 4 条被动回复的�
 - **Slack 无回应**：确认 Socket Mode 已启用、App Token 与 Bot Token 没填反，事件订阅包含消息事件。
 - **Matrix 登录失败**：检查 homeserver 地址（带 `https://`）、用户名与密码；填了 access_token 时确认未过期。
 - **企业微信 / WhatsApp 发不出指令**：这两个是仅出站通道，本来就不能入站驱动会话；推送失败时检查 CorpID/Secret/AgentID 与发送目标，或 WhatsApp 的 Phone Number ID、Access Token 与模板配置（窗口外必须用模板）。
+
+
+桥接所有者按完整发送者 ID 判定（Matrix 为完整 `@用户:服务器`，同服务器其他用户不会被误认为所有者）。桥接自动批准只适用于普通只读调用；读工作区外/敏感路径的强制确认不会被桥接自动批准。桥接回传文件仅限工作区内与群文件目录。

@@ -662,6 +662,8 @@
     <string name="settings_live_notification_subtitle">Show live progress notifications while the AI works in the background</string>
     <string name="settings_approval_notification_title">Approval notifications</string>
     <string name="settings_approval_notification_subtitle">Notify when the AI requests permission, asks a question, or waits for plan approval</string>
+    <string name="settings_approval_channel_blocked">Approval channel is off or silent</string>
+    <string name="settings_approval_channel_blocked_desc">Approvals will not pop up or sound while this channel is off or silenced in system settings; tap to open system settings</string>
     <string name="agent_complete_notification_title">Task complete</string>
     <string name="agent_complete_notification_body">Tap to view</string>
     <string name="agent_complete_notification_background_body">Background task "%1$s" finished</string>
@@ -3091,6 +3093,9 @@
     <string name="generic_credential_use_purpose">Purpose: %1$s</string>
     <string name="generic_credential_approve">Approve injection</string>
     <string name="generic_credential_reject">Reject</string>
+    <string name="git_credential_approve_title">Container requests Git credential</string>
+    <string name="git_credential_approve_body">A container process requested the saved credential for %1$s (account %2$s). Approving auto-allows the same host for 10 minutes; reject if this is not your Git operation.</string>
+    <string name="git_credential_approve">Approve</string>
     <string name="touch_lock_active_title">Touch lock active</string>
     <string name="touch_lock_hold_hint">Hold %1$d s to exit</string>
     <string name="touch_lock_holding_countdown">Keep holding (%1$d s)</string>

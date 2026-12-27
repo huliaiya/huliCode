@@ -114,6 +114,21 @@ object GitOAuth {
             (parsed.port == -1 || parsed.port == 443)
     }
 
+    /**
+     * OAuth 平台与凭据 host 是否匹配：刷新/换 token 只对官方 host 的凭据进行。
+     * 恶意备份可把 platformId=gitlab、host=evil 的凭据塞进来，若按平台刷新，
+     * 新 access token 会被当作 evil 的凭据回填外发。
+     */
+    fun isExpectedHost(platformId: String, host: String): Boolean {
+        val expected = when (platformId) {
+            "github" -> "github.com"
+            "gitlab" -> GITLAB_HOST
+            "gitee" -> GITEE_HOST
+            else -> return false
+        }
+        return host.trim().lowercase() == expected
+    }
+
     /** state 常量时间比较，防时序侧信道（回环回调校验用）。 */
     fun stateMatches(expected: String, actual: String?): Boolean =
         actual != null && MessageDigest.isEqual(

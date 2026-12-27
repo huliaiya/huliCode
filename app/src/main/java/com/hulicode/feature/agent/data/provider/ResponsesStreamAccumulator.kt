@@ -105,7 +105,12 @@ internal fun parseResponsesOutput(output: JsonArray?): ResponsesOutput {
             }
         }
     }
-    StreamBudget().also { b -> images.forEach { b.addImage(it.base64Data.length) } }
+    StreamBudget().also { b ->
+        images.forEach { b.addImage(it.base64Data.length) }
+        b.add(text.toString()); b.add(reasoning.toString())
+        b.addSignature(thinkingBlocksSnapshot)
+        toolCalls.forEach { b.add(it.arguments.toString()) }
+    }
     return ResponsesOutput(text.toString(), reasoning.toString(), toolCalls, images, thinkingBlocksSnapshot)
 }
 
@@ -234,6 +239,7 @@ internal class ResponsesStreamAccumulator {
                                 addProperty("encrypted_content", encContent)
                                 item.arr("summary")?.let { add("summary", it) } ?: add("summary", JsonArray())
                             }
+                            budget.addSignature(encContent)
                             thinkingBlocksSnapshotJson = snapshot.toString()
                         }
                     }
@@ -334,7 +340,10 @@ internal class ResponsesStreamAccumulator {
             reasoning.append(fallbackReasoning)
             backfilledReasoning = fallbackReasoning
         }
-        if (thinkingBlocksSnapshotJson == null) thinkingBlocksSnapshotJson = parsed.thinkingBlocksJson
+        if (thinkingBlocksSnapshotJson == null) {
+            budget.addSignature(parsed.thinkingBlocksJson)
+            thinkingBlocksSnapshotJson = parsed.thinkingBlocksJson
+        }
         finalCalls.clear()
         finalCalls.addAll(parsed.toolCalls)
         finalImages.clear()

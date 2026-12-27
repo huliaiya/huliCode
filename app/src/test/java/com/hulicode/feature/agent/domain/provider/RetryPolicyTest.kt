@@ -666,4 +666,20 @@ class RetryPolicyTest {
             )
         )
     }
+
+    @Test
+    fun nonStreamTimeout_isAmbiguousAndNotRetried() = runTest {
+        var attempts = 0
+        try {
+            retryStaircase(maxRetries = 3) {
+                attempts++
+                withRequestTimeout(10) { delay(1_000) }
+            }
+            org.junit.Assert.fail("Expected timeout")
+        } catch (e: AmbiguousRequestTimeoutException) {
+            // 服务端可能已生成计费：只发一次，绝不自动重发。
+            assertEquals(1, attempts)
+            assertEquals(false, isRetriableConversationError(e))
+        }
+    }
 }

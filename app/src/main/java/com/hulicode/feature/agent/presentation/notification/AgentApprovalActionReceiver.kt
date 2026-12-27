@@ -49,9 +49,10 @@ class AgentApprovalActionReceiver : BroadcastReceiver() {
             }
             ApprovalKind.QUESTION -> return
         }
-        // 先清空管理器列表再回传：回传触发的列表更新只会包含剩余审批，
-        // 在途的旧渲染读到空列表也不会把已点击的通知复活。
-        approvalNotificationManager.dismiss()
+        // 先从管理器列表移除被点的这一条再回传：回传触发的列表更新只会
+        // 包含剩余审批，在途旧渲染也不会把已点击的通知复活；其余待审批
+        // 保留在列表里重发，不等上游去重后可能不来的重推。
+        approvalNotificationManager.removePending(kind, requestId)
         NotificationManagerCompat.from(context)
             .cancel(AgentApprovalNotificationManager.NOTIFICATION_ID)
         resolve()

@@ -21,11 +21,19 @@ internal class ResponsesWebSocketConnection(
     private val connectTimeoutMs: Long
 ) {
     private sealed interface Incoming {
-        data class Event(val value: JsonObject) : Incoming
+        data class Event(val value: JsonObject, val chars: Int = 0) : Incoming
         data class Failure(val error: IOException) : Incoming
     }
 
+    private companion object {
+        /** 单帧字符上限：与 SSE 单行上限一致，容纳整块生图 data URL。 */
+        const val MAX_FRAME_CHARS = 16 * 1024 * 1024
+        /** 队列中未消费事件的总字符上限：慢消费时异常上游不能靠排队撑爆堆。 */
+        const val MAX_QUEUED_CHARS = 32L * 1024 * 1024
+    }
+
     private val incoming = Channel<Incoming>(256)
+    private val queuedChars = java.util.concurrent.atomic.AtomicLong(0)
     private val gson = Gson()
     private val opened = kotlinx.coroutines.CompletableDeferred<Unit>()
     @Volatile var isOpen = false
@@ -37,12 +45,27 @@ internal class ResponsesWebSocketConnection(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            // 先查长度再解析：超大帧不能先整包进 Gson 再谈预算。
+            if (text.length > MAX_FRAME_CHARS) {
+                offer(Incoming.Failure(IOException("Responses WebSocket frame too large (${text.length} chars)")))
+                webSocket.cancel()
+                return
+            }
+            if (queuedChars.addAndGet(text.length.toLong()) > MAX_QUEUED_CHARS) {
+                offer(Incoming.Failure(IOException("Responses WebSocket queued events too large")))
+                webSocket.cancel()
+                return
+            }
             runCatching { JsonParser.parseString(text).asJsonObject }
-                .onSuccess { offer(Incoming.Event(it)) }
-                .onFailure { offer(Incoming.Failure(IOException("Invalid WebSocket JSON event", it))) }
+                .onSuccess { offer(Incoming.Event(it), text.length) }
+                .onFailure {
+                    queuedChars.addAndGet(-text.length.toLong())
+                    offer(Incoming.Failure(IOException("Invalid WebSocket JSON event", it)))
+                }
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (bytes.size > MAX_FRAME_CHARS) webSocket.cancel()
             offer(Incoming.Failure(IOException("Unexpected binary WebSocket event")))
         }
 
@@ -70,8 +93,9 @@ internal class ResponsesWebSocketConnection(
         }
     })
 
-    private fun offer(event: Incoming) {
-        if (incoming.trySend(event).isFailure) {
+    private fun offer(event: Incoming, chars: Int = 0) {
+        val wrapped = if (event is Incoming.Event) event.copy(chars = chars) else event
+        if (incoming.trySend(wrapped).isFailure) {
             incoming.close(IOException("Responses WebSocket event queue overflow"))
             socket.cancel()
         }
@@ -114,7 +138,10 @@ internal class ResponsesWebSocketConnection(
             throw IOException("Responses WebSocket event channel is closed", e)
         }
         return when (next) {
-            is Incoming.Event -> next.value
+            is Incoming.Event -> {
+                queuedChars.addAndGet(-next.chars.toLong())
+                next.value
+            }
             is Incoming.Failure -> throw next.error
         }
     }

@@ -38,7 +38,7 @@ class TelegramChannel(
     private var pollJob: Job? = null
     @Volatile private var running = false
     @Volatile private var offset: Long = 0
-    private val seen = ConcurrentHashMap.newKeySet<Long>()
+    private val seen = ConcurrentHashMap.newKeySet<String>()
 
     fun isConnected(): Boolean = running && pollJob?.isActive == true
 
@@ -99,7 +99,9 @@ class TelegramChannel(
         val attachments = parseAttachments(message)
         if (text.isBlank() && attachments.isEmpty()) return null
         val msgId = message.optLong("message_id", -1L)
-        if (msgId > 0 && !seen.add(msgId)) return null
+        // message_id 只在单个 chat 内唯一：跨 chat 同号是不同消息，去重键必须带 chatId，
+        // 否则第二个群的同号消息（尤其附件）会被误杀。
+        if (msgId > 0 && !seen.add("$chatId:$msgId")) return null
         if (seen.size > 2_000) seen.clear()
         return IncomingMessage(
             kind = com.hulicode.feature.imbridge.domain.ChannelKind.TELEGRAM,
@@ -114,10 +116,15 @@ class TelegramChannel(
     private fun parseAttachments(message: JSONObject): List<InboundAttachment> {
         val out = mutableListOf<InboundAttachment>()
         // Telegram 文件须经 getFile 获取 file_path 后再下载，先记录 file_id 到 url 字段由发送方解析。
-        message.optJSONObject("photo")?.let { photo ->
-            val best = (0 until photo.length()).mapNotNull { idx -> photo.optJSONObject("$idx") }.maxByOrNull { it.optInt("width", 0) }
+        // photo 是 PhotoSize 数组（不是对象）：此前 optJSONObject 恒为 null，图片附件全被误杀。
+        message.optJSONArray("photo")?.let { photo ->
+            val best = (0 until photo.length()).mapNotNull { idx -> photo.optJSONObject(idx) }
+                .maxByOrNull { it.optInt("width", 0) * it.optInt("height", 0) }
             best?.optString("file_id")?.takeIf { it.isNotBlank() }?.let {
-                out += InboundAttachment(AttachmentKind.IMAGE, "photo.jpg", url = "tgfile:$it")
+                out += InboundAttachment(
+                    AttachmentKind.IMAGE, "photo.jpg", url = "tgfile:$it",
+                    size = best.optLong("file_size", 0L)
+                )
             }
         }
         message.optJSONObject("document")?.let { doc ->
@@ -135,6 +142,24 @@ class TelegramChannel(
             val id = video.optString("file_id")
             if (id.isNotBlank()) {
                 out += InboundAttachment(AttachmentKind.VIDEO, "video.mp4", url = "tgfile:$id", size = video.optLong("file_size", 0L))
+            }
+        }
+        for ((field, kind, fallback) in listOf(
+            Triple("animation", AttachmentKind.VIDEO, "animation.mp4"),
+            Triple("video_note", AttachmentKind.VIDEO, "video_note.mp4"),
+            Triple("audio", AttachmentKind.FILE, "audio.mp3"),
+            Triple("voice", AttachmentKind.FILE, "voice.ogg")
+        )) {
+            message.optJSONObject(field)?.let { media ->
+                val id = media.optString("file_id")
+                if (id.isNotBlank()) {
+                    out += InboundAttachment(
+                        kind,
+                        safeAttachmentName(media.optString("file_name").ifBlank { fallback }),
+                        url = "tgfile:$id",
+                        size = media.optLong("file_size", 0L)
+                    )
+                }
             }
         }
         return out
@@ -172,11 +197,28 @@ class TelegramChannel(
     /** 解析 tgfile:<file_id> 附件为真实字节；供 ImBridgeManager 落盘前调用。 */
     suspend fun downloadAttachment(fileId: String): ByteArray? {
         val info = post("getFile", JSONObject().put("file_id", fileId)) ?: return null
-        val path = info.optJSONObject("file")?.optString("file_path").orEmpty()
-        if (path.isBlank()) return null
+        // Bot API 的 result 在顶层（getFile 返回 {"ok":true,"result":{...}}），不是 file 字段。
+        val path = (info.optJSONObject("result") ?: info.optJSONObject("file"))
+            ?.optString("file_path").orEmpty()
+        if (path.isBlank() || path.contains("..") || path.startsWith("/")) return null
         val url = "https://api.telegram.org/file/bot$botToken/$path"
         val response = client.newCall(Request.Builder().url(url).get().build()).await()
-        return response.use { if (it.isSuccessful) it.body?.bytes() else null }
+        return response.use {
+            if (!it.isSuccessful) return@use null
+            val body = it.body ?: return@use null
+            if (body.contentLength() > MAX_ATTACHMENT_BYTES) return@use null
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            body.byteStream().use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (out.size() + read > MAX_ATTACHMENT_BYTES) return@use null
+                    out.write(buffer, 0, read)
+                }
+            }
+            out.toByteArray()
+        }
     }
 
     private suspend fun post(method: String, json: JSONObject): JSONObject? =
@@ -223,5 +265,6 @@ class TelegramChannel(
 
     private companion object {
         val JSON = "application/json; charset=utf-8".toMediaType()
+        const val MAX_ATTACHMENT_BYTES = 50L * 1024 * 1024
     }
 }

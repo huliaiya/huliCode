@@ -1,6 +1,10 @@
 package com.hulicode.feature.agent.presentation.notification
 
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.os.Build
@@ -81,6 +85,10 @@ class AgentLiveNotificationManager @Inject constructor(
     private var lastSessionId: String? = null
     private var refreshJob: Job? = null
     private var endingCancelJob: Job? = null
+    /** vivo 结束撤销代次：新一轮上岛/结束都会递增，旧延迟撤销不得误撤新通知。 */
+    private var endingGeneration = 0L
+    /** 本进程已发出的最大岛序号，配合同步落盘保证序号不回退。 */
+    private var lastIssuedSequence = 0L
     private var warnedNotificationsDisabled = false
 
     init {
@@ -93,6 +101,22 @@ class AgentLiveNotificationManager @Inject constructor(
                 scope.launch { render() }
             }
         })
+        // 锁屏/解锁时重渲染：extras 文案随锁状态脱敏/恢复（见 islandExtrasText），
+        // 只在构建时查一次锁状态的话，息屏上锁后岛上仍挂着会话名。
+        runCatching {
+            context.registerReceiver(
+                object : BroadcastReceiver() {
+                    override fun onReceive(receiverContext: Context, intent: Intent) {
+                        scope.launch { render() }
+                    }
+                },
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_USER_PRESENT)
+                }
+            )
+        }.onFailure { FileLogger.w(TAG, "锁屏状态监听注册失败", it) }
         // 节流由上游（RunNotifier 的 500ms debounce）完成，这里直接渲染。
         // 初始空列表的渲染会清掉上一进程被杀时残留的通知。
         scope.launch {
@@ -105,14 +129,12 @@ class AgentLiveNotificationManager @Inject constructor(
         sessions.value = running
     }
 
-    /** 开关变化后按当前运行态重渲染（开→立即上岛，关→撤销或降级普通通知）。 */
+    /**
+     * 开关变化后按当前运行态重渲染（开→立即上岛，关→撤销或降级普通通知）。
+     * 开关关闭只隐藏、绝不清空运行列表：上游按状态去重推列表，状态不变时
+     * 不会重推，清空后重新打开开关岛就再也恢复不了。
+     */
     fun refresh() {
-        scope.launch { render() }
-    }
-
-    /** 立即撤销（开关关闭、任务全部结束等）。 */
-    fun dismiss() {
-        sessions.value = emptyList()
         scope.launch { render() }
     }
 
@@ -133,18 +155,26 @@ class AgentLiveNotificationManager @Inject constructor(
             hide(manager, brand)
             return@withLock
         }
-        if (!manager.areNotificationsEnabled()) {
-            // 超级岛默认开但通知权限未授予时系统静默丢弃，至少留一条日志便于排查；
-            // 设置页超级岛专页会引导开启。只警告一次避免高频刷屏。
+        if (!manager.areNotificationsEnabled() ||
+            notificationChannelBlocked(notificationChannelImportance(context, CHANNEL_ID))
+        ) {
+            // 超级岛默认开但通知权限未授予、或实时通知渠道被单独关掉时系统
+            // 静默丢弃，至少留一条日志便于排查；设置页超级岛专页会引导开启。
+            // 只警告一次避免高频刷屏。岛实际没在显示，islandShowing 必须清掉，
+            // 否则权限恢复后 vivo 会把首次上岛当更新发。权限状态不走 Flow，
+            // 任务还在时周期复查，用户重新打开后立即补上岛。
             if (!warnedNotificationsDisabled) {
                 warnedNotificationsDisabled = true
-                FileLogger.w(TAG, "通知权限未开启，超级岛/实时通知无法显示")
+                FileLogger.w(TAG, "通知权限/实时通知渠道未开启，超级岛/实时通知无法显示")
             }
+            islandShowing = false
+            schedulePermissionRecheck()
             return@withLock
         }
         warnedNotificationsDisabled = false
         endingCancelJob?.cancel()
         endingCancelJob = null
+        endingGeneration++
         val attachExtras = shouldAttachIslandExtras(superIslandEnabled, brand)
         if (islandShowing && !attachExtras && brand == SuperIslandBrand.VIVO) {
             // 关超级岛但实时通知还开着：先发 vivo 结束操作收胶囊，再发普通通知替换，
@@ -172,32 +202,50 @@ class AgentLiveNotificationManager @Inject constructor(
             attachExtras = attachExtras,
             brand = brand
         )
-        islandShowing = attachExtras
-        lastTitle = title
-        lastSessionTitle = first.title
-        lastSessionId = first.sessionId
-        runCatching { manager.notify(NOTIFICATION_ID, notification) }
+        val sent = runCatching { manager.notify(NOTIFICATION_ID, notification) }
             .onFailure { FileLogger.w(TAG, "实时通知发送失败", it) }
-        scheduleRefresh()
+            .isSuccess
+        if (sent) {
+            // 发送失败不能假装已上岛：否则 vivo 下一次把创建当更新发、
+            // 结束时还对不存在的胶囊发结束操作。
+            islandShowing = attachExtras
+            lastTitle = title
+            lastSessionTitle = first.title
+            lastSessionId = first.sessionId
+            scheduleRefresh()
+        } else {
+            islandShowing = false
+            schedulePermissionRecheck()
+        }
     }
 
     private fun hide(manager: NotificationManagerCompat, brand: SuperIslandBrand) {
         refreshJob?.cancel()
         refreshJob = null
-        if (islandShowing && brand == SuperIslandBrand.VIVO) {
+        if (brand == SuperIslandBrand.VIVO && (islandShowing || endingCancelJob?.isActive == true)) {
             // vivo 岛需要显式结束操作；发完延迟 cancel，立即 cancel 系统可能
-            // 来不及处理结束操作，胶囊残留。期间新任务上岛会取消这次延迟撤销。
-            islandShowing = false
-            notifyEnding(manager, brand)
+            // 来不及处理结束操作，胶囊残留。延迟撤销的执行条件是「岛没重新
+            // 显示」，不能看 sessions 是否为空：前台关超级岛时任务还在跑、
+            // 列表非空，按列表判断结束通知永远撤不掉、残留在通知栏。
+            // 期间重新上岛会递增代次并取消任务，旧撤销不会误撤新通知；
+            // 重复 hide 时结束操作已在途，不立即 cancel 截断它。
+            if (islandShowing) {
+                islandShowing = false
+                notifyEnding(manager, brand)
+            }
+            val generation = ++endingGeneration
             endingCancelJob?.cancel()
             endingCancelJob = scope.launch {
                 delay(ENDING_CANCEL_DELAY_MS)
                 renderMutex.withLock {
-                    if (sessions.value.isEmpty()) manager.cancel(NOTIFICATION_ID)
+                    if (shouldCancelEndingNotification(generation, endingGeneration, islandShowing)) {
+                        manager.cancel(NOTIFICATION_ID)
+                    }
                 }
             }
             return
         }
+        endingGeneration++
         islandShowing = false
         manager.cancel(NOTIFICATION_ID)
     }
@@ -231,14 +279,31 @@ class AgentLiveNotificationManager @Inject constructor(
         }
     }
 
-    /** 跨进程单调递增的岛序号，持久化避免进程重启后序号回退被系统当旧包丢弃。 */
+    /** 通知权限/渠道被关或发送失败时周期复查，恢复后补发（任务结束则停）。 */
+    private fun schedulePermissionRecheck() {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            delay(NOTIFICATION_PERMISSION_RECHECK_MS)
+            if (sessions.value.isNotEmpty()) render()
+        }
+    }
+
+    /**
+     * 跨进程单调递增的岛序号，持久化避免进程重启后序号回退被系统当旧包丢弃。
+     * 必须 commit 同步落盘：apply 异步写在进程被杀时可能丢失，同秒重启
+     * 序号与上一包相同会被系统丢弃。渲染在后台线程串行执行，同步写无卡顿风险。
+     */
     private fun nextSequence(): Long {
         val prefs = context.getSharedPreferences(SEQ_PREFS, Context.MODE_PRIVATE)
         val next = nextIslandSequence(
             persisted = prefs.getLong(SEQ_KEY, 0L),
-            nowEpochSeconds = System.currentTimeMillis() / 1000
+            nowEpochSeconds = System.currentTimeMillis() / 1000,
+            lastIssued = lastIssuedSequence
         )
-        prefs.edit().putLong(SEQ_KEY, next).apply()
+        lastIssuedSequence = next
+        if (!prefs.edit().putLong(SEQ_KEY, next).commit()) {
+            FileLogger.w(TAG, "超级岛序号持久化失败，进程重启后可能回退")
+        }
         return next
     }
 
@@ -256,9 +321,18 @@ class AgentLiveNotificationManager @Inject constructor(
         val seq = nextSequence()
         val icon = FoxIconBitmap.loadForNotification(context)?.let { Icon.createWithBitmap(it) }
             ?: Icon.createWithResource(context, R.drawable.ic_fox)
+        val publicTitle = context.getString(R.string.notification_public_title)
+        // 厂商 extras/短文本不受 VISIBILITY_PRIVATE 脱敏管辖，锁屏时换脱敏文案，
+        // 否则会话名与状态细节（文件名/命令）会直接出现在锁屏胶囊/AOD 上。
+        val (extrasTitle, extrasSessionTitle) = islandExtrasText(
+            locked = isKeyguardLocked(),
+            title = title,
+            sessionTitle = sessionTitle,
+            publicTitle = publicTitle
+        )
         val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_super_island)
-            .setContentTitle(context.getString(R.string.notification_public_title))
+            .setContentTitle(publicTitle)
             .build()
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_super_island)
@@ -283,7 +357,7 @@ class AgentLiveNotificationManager @Inject constructor(
             // Android 16 Live Updates：三家底层通道（OPPO 流体云 ColorOS 16+ 依赖它）。
             // 关超级岛或其他品牌不请求提升，只发普通 ongoing 通知。
             builder.setRequestPromotedOngoing(true)
-                .setShortCriticalText(shortCriticalText(title))
+                .setShortCriticalText(shortCriticalText(extrasTitle))
                 .setStyle(
                     NotificationCompat.ProgressStyle()
                         .setProgressSegments(
@@ -301,8 +375,8 @@ class AgentLiveNotificationManager @Inject constructor(
                     // vivo/iQOO OriginOS 原子岛：notification.superx.* 本地通知扩展。
                     val baseInfo = Bundle().apply {
                         putParcelable(VivoSuperxKeys.BASE_ICON, icon)
-                        putCharSequence(VivoSuperxKeys.BASE_TITLE, title.take(60))
-                        putCharSequence(VivoSuperxKeys.BASE_CONTENT, sessionTitle.take(60))
+                        putCharSequence(VivoSuperxKeys.BASE_TITLE, extrasTitle.take(60))
+                        putCharSequence(VivoSuperxKeys.BASE_CONTENT, extrasSessionTitle.take(60))
                     }
                     builder.addExtras(Bundle().apply {
                         putInt(VivoSuperxKeys.OPERATION, operation)
@@ -322,7 +396,7 @@ class AgentLiveNotificationManager @Inject constructor(
         if (attachExtras && brand == SuperIslandBrand.XIAOMI && !ending) {
             notification.extras.putString(
                 XIAOMI_FOCUS_PARAM_KEY,
-                xiaomiFocusParam(status = title, sessionTitle = sessionTitle, sequence = seq)
+                xiaomiFocusParam(status = extrasTitle, sessionTitle = extrasSessionTitle, sequence = seq)
             )
         }
         return notification
@@ -330,4 +404,7 @@ class AgentLiveNotificationManager @Inject constructor(
 
     private fun inForeground(): Boolean =
         ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+
+    private fun isKeyguardLocked(): Boolean =
+        context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 }

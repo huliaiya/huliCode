@@ -397,7 +397,9 @@ class SessionManagementViewModel @Inject constructor(
     fun deleteSessions(sessionIds: Collection<String>, deleteRepo: Boolean = false, onDone: () -> Unit = {}) = viewModelScope.launch {
         val activeSet = activeOrQueuedSessionIds.value
         sessionIds.distinct()
-            .filterNot { it in activeSet }
+            // 根会话空闲但子/孙会话在跑时同样跳过；检查后才启动的竞态由
+            // SessionUseCase.deleteSession 统一停运行兜底，防删后复活。
+            .filter { id -> sessionUseCase.collectFamilyIds(id).none { it in activeSet } }
             .forEach { id ->
                 // 检查点在 deleteSession 收集产物之后清，否则产物列表为空。
                 val deleted = sessionUseCase.deleteSession(id, deleteRepo)

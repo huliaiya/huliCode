@@ -3,6 +3,7 @@ package com.hulicode.feature.credentials.data
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.hulicode.core.security.SecureFileIo
 import com.hulicode.feature.credentials.domain.model.GenericCredential
 import java.io.File
 import java.security.MessageDigest
@@ -21,10 +22,14 @@ import javax.crypto.spec.SecretKeySpec
  *
  * 仓储任何变更都按最新值重写环境文件；重命名后旧变量名保留为别名指向新值；
  * 删除的凭据自动移除注入。两条凭据变量名碰撞时后到者加 id 摘要后缀区分。
+ *
+ * 明文驻留上限：批准注入只在 [INJECT_TTL_MS] 内有效，过期后 refresh/init
+ * 自动删除 env 文件与状态，需重新批准 use——批准一次不等于永久明文驻留绑定目录。
  */
 class CredentialEnvFileManager(
     private val envDir: File,
-    private val stateDir: File = envDir
+    private val stateDir: File = envDir,
+    private val nowMs: () -> Long = { System.currentTimeMillis() }
 ) {
 
     private val envFile: File get() = File(envDir, "credential-env.sh")
@@ -40,10 +45,26 @@ class CredentialEnvFileManager(
 
     /** id -> 该凭据历次环境变量名（当前名 + 重命名前的旧名别名）。 */
     private var injected: MutableMap<String, MutableSet<String>> = loadState()
+    private var expiresAtMs: Long = loadExpiry()
+
+    init {
+        // 启动即清理过期注入的明文 env 文件，不等下一次 refresh。
+        if (injected.isNotEmpty() && isExpired()) {
+            injected.clear()
+            envFile.delete()
+            stateFile.delete()
+        } else if (injected.isEmpty()) {
+            // 无有效注入记录时绑定目录里的 env 文件一律删除（旧版/伪造/过期残留）。
+            envFile.delete()
+        }
+    }
+
+    private fun isExpired(): Boolean = expiresAtMs <= nowMs()
 
     @Synchronized
     fun inject(credential: GenericCredential, all: List<GenericCredential>) {
         injected.getOrPut(credential.id) { mutableSetOf() } += effectiveEnvVarName(credential, all)
+        expiresAtMs = nowMs() + INJECT_TTL_MS
         refreshLocked(all)
     }
 
@@ -57,6 +78,7 @@ class CredentialEnvFileManager(
     fun revoke(): Boolean {
         val existed = envFile.exists() || injected.isNotEmpty()
         injected.clear()
+        expiresAtMs = 0L
         envFile.delete()
         stateFile.delete()
         return existed
@@ -68,7 +90,17 @@ class CredentialEnvFileManager(
      */
     fun effectiveEnvVarName(credential: GenericCredential, all: List<GenericCredential>): String {
         val base = credential.envVarName
-        val collides = all.any { it.id != credential.id && it.envVarName == base }
+        // 除同名外还要防后缀碰撞：每条凭据同时导出 <名>_USERNAME/<名>_SERVER，
+        // 另一条名为 x_username 的凭据会与 x 的用户名变量互相覆盖。
+        val collides = all.any { other ->
+            other.id != credential.id && (
+                other.envVarName == base ||
+                    other.envVarName == base + "_USERNAME" ||
+                    other.envVarName == base + "_SERVER" ||
+                    base == other.envVarName + "_USERNAME" ||
+                    base == other.envVarName + "_SERVER"
+                )
+        }
         if (!collides) return base
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(credential.id.toByteArray(Charsets.UTF_8))
@@ -78,6 +110,12 @@ class CredentialEnvFileManager(
     }
 
     private fun refreshLocked(all: List<GenericCredential>) {
+        if (injected.isNotEmpty() && isExpired()) {
+            injected.clear()
+            envFile.delete()
+            stateFile.delete()
+            return
+        }
         val byId = all.associateBy { it.id }
         injected.keys.retainAll(byId.keys)
         if (injected.isEmpty()) {
@@ -93,7 +131,15 @@ class CredentialEnvFileManager(
             val cred = byId[id] ?: return@forEach
             aliases.retainAll { alias ->
                 isValidEnvVarName(alias) &&
-                    currentNames.none { (otherId, name) -> otherId != id && name == alias }
+                    currentNames.none { (otherId, name) ->
+                        otherId != id && (
+                            name == alias ||
+                                name == alias + "_USERNAME" ||
+                                name == alias + "_SERVER" ||
+                                alias == name + "_USERNAME" ||
+                                alias == name + "_SERVER"
+                            )
+                    }
             }
             aliases += currentNames.getValue(id)
         }
@@ -107,11 +153,12 @@ class CredentialEnvFileManager(
         if (!stateFile.isFile) return mutableMapOf()
         return runCatching {
             val root = JsonParser.parseString(stateFile.readText()).asJsonObject
-            // 只认带 HMAC 的 v2 格式；旧版无签名 state 不接管（容器可伪造）。
-            if (root.get("v")?.asInt != 2) return@runCatching mutableMapOf()
+            // 只认带 HMAC 的 v3 格式（含过期时刻）；旧版无签名/无过期 state 不接管。
+            if (root.get("v")?.asInt != 3) return@runCatching mutableMapOf()
             val entries = root.getAsJsonObject("entries") ?: return@runCatching mutableMapOf()
+            val expiresAt = root.get("expiresAt")?.asLong ?: return@runCatching mutableMapOf()
             val mac = root.get("hmac")?.asString.orEmpty()
-            if (!MessageDigest.isEqual(mac.toByteArray(Charsets.UTF_8), hmacHex(entries.toString()).toByteArray(Charsets.UTF_8))) {
+            if (!MessageDigest.isEqual(mac.toByteArray(Charsets.UTF_8), hmacHex("$expiresAt|${entries}").toByteArray(Charsets.UTF_8))) {
                 return@runCatching mutableMapOf()
             }
             val map = mutableMapOf<String, MutableSet<String>>()
@@ -124,15 +171,24 @@ class CredentialEnvFileManager(
         }.getOrDefault(mutableMapOf())
     }
 
+    private fun loadExpiry(): Long {
+        if (!stateFile.isFile) return 0L
+        return runCatching {
+            val root = JsonParser.parseString(stateFile.readText()).asJsonObject
+            if (root.get("v")?.asInt != 3) 0L else root.get("expiresAt")?.asLong ?: 0L
+        }.getOrDefault(0L)
+    }
+
     private fun saveState() {
         val entries = JsonObject()
         injected.forEach { (id, aliases) ->
             entries.add(id, JsonArray().apply { aliases.sorted().forEach { add(it) } })
         }
         val root = JsonObject().apply {
-            addProperty("v", 2)
+            addProperty("v", 3)
             add("entries", entries)
-            addProperty("hmac", hmacHex(entries.toString()))
+            addProperty("expiresAt", expiresAtMs)
+            addProperty("hmac", hmacHex("$expiresAtMs|${entries}"))
         }
         writeAtomically(stateFile, root.toString())
     }
@@ -152,30 +208,19 @@ class CredentialEnvFileManager(
         }
         val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
         stateDir.mkdirs()
-        val tmp = File(stateDir, hmacKeyFile.name + ".tmp")
-        tmp.writeBytes(key)
-        if (hmacKeyFile.exists()) hmacKeyFile.delete()
-        if (!tmp.renameTo(hmacKeyFile)) {
-            hmacKeyFile.writeBytes(key)
-            tmp.delete()
-        }
-        runCatching { hmacKeyFile.setReadable(true, true); hmacKeyFile.setWritable(true, true) }
+        SecureFileIo.writeAtomically(hmacKeyFile, key)
         return key
     }
 
     private fun writeAtomically(file: File, content: String) {
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(content)
-        if (file.exists()) file.delete()
-        if (!tmp.renameTo(file)) {
-            file.writeText(content)
-            tmp.delete()
-        }
-        runCatching { file.setReadable(true, true); file.setWritable(true, true) }
+        // env 文件在容器绑定目录：固定名 tmp 可被预埋符号链接劫持到宿主文件。
+        SecureFileIo.writeAtomically(file, content)
     }
 
     companion object {
+        /** 批准注入的明文驻留上限：2 小时，过期自动删除需重新批准。 */
+        const val INJECT_TTL_MS = 2 * 60 * 60 * 1000L
+
         /** 导出变量名白名单：固定前缀 + 大写字母/数字/下划线，杜绝拼 shell。 */
         val ENV_VAR_REGEX = Regex("^HULICODE_CRED_[A-Z0-9_]{1,80}$")
 

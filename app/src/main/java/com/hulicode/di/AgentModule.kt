@@ -122,30 +122,69 @@ object AgentModule {
             .build()
 
         val dbFile = context.getDatabasePath(AgentDatabase.DATABASE_NAME)
-        // 升级/降级前备份：先读 user_version（只读打开，失败不阻断正常打开流程）。
+        // 升级/降级前备份：先读 user_version；版本将变时先 wal_checkpoint 把
+        // -wal 并入主文件，再原子备份，避免主文件/-wal 拷贝不一致（只读打开
+        // 做不了 checkpoint，故版本变化时改读写打开；失败不阻断正常打开）。
         if (dbFile.isFile) {
             val currentVersion = runCatching {
                 android.database.sqlite.SQLiteDatabase.openDatabase(
                     dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY
                 ).use { it.version }
             }.getOrDefault(0)
+            if (currentVersion > 0 && currentVersion != AgentDatabase.SCHEMA_VERSION) {
+                runCatching {
+                    android.database.sqlite.SQLiteDatabase.openDatabase(
+                        dbFile.path, null,
+                        android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+                    ).use { db ->
+                        db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+                    }
+                }.onFailure { FileLogger.w("AgentModule", "升级前 wal_checkpoint 失败，按现文件备份", it) }
+            }
             DatabaseOpenGuard.backupBeforeVersionChange(
                 dbFile, currentVersion, AgentDatabase.SCHEMA_VERSION
             )
         }
-        val database = build()
-        return try {
-            // 强制打开以在此处触发迁移：失败时隔离原库重建，避免每次启动都在
-            // 首个 DAO 访问处崩溃循环（审查 P0-12）。原库改名保留不删除。
-            database.openHelper.writableDatabase
-            database
-        } catch (t: Throwable) {
-            if (t is OutOfMemoryError) throw t
-            FileLogger.e("AgentModule", "数据库打开/迁移失败，隔离原库后重建", t)
-            runCatching { database.close() }
-            DatabaseOpenGuard.quarantine(dbFile)
-            build().also { it.openHelper.writableDatabase }
+        // 强制打开以在此处触发迁移。瞬时错误（磁盘满/锁/IO）绝不隔离重建：
+        // 有限重试后上抛，原库完好保留，下次启动环境恢复即可自愈；只有确定性
+        // 损坏/迁移失败才隔离原库（改名保留）后空库重建（审查 P0-12 + 二轮）。
+        var lastFailure: Throwable? = null
+        repeat(3) { attempt ->
+            val database = build()
+            try {
+                database.openHelper.writableDatabase
+                return database
+            } catch (t: Throwable) {
+                runCatching { database.close() }
+                if (DatabaseOpenGuard.classify(t) ==
+                    DatabaseOpenGuard.OpenFailure.TRANSIENT
+                ) {
+                    lastFailure = t
+                    FileLogger.w("AgentModule", "数据库打开瞬时失败（第 ${attempt + 1} 次），保留原库重试", t)
+                    if (attempt < 2) Thread.sleep(300L * (attempt + 1))
+                } else {
+                    FileLogger.e("AgentModule", "数据库打开/迁移确定性失败，隔离原库后重建", t)
+                    val quarantined = DatabaseOpenGuard.quarantine(dbFile)
+                    if (quarantined == null && dbFile.exists()) {
+                        // 原库没能移走：在坏文件上重建只会每启动崩一轮，上抛保留现场。
+                        throw t
+                    }
+                    val rebuilt = build()
+                    try {
+                        rebuilt.openHelper.writableDatabase
+                        return rebuilt
+                    } catch (rebuildFailure: Throwable) {
+                        // 重建再失败：清掉本次半成品空库，避免下次启动在半成品上
+                        // 再隔离一份、无限崩循环；上抛重建失败供排查。
+                        runCatching { rebuilt.close() }
+                        DatabaseOpenGuard.discardPartialRebuild(dbFile)
+                        FileLogger.e("AgentModule", "隔离后重建仍失败，已清理半成品空库", rebuildFailure)
+                        throw rebuildFailure
+                    }
+                }
+            }
         }
+        throw lastFailure ?: IllegalStateException("数据库打开失败")
     }
 
     @Provides

@@ -250,6 +250,13 @@ interface ChatSessionDao {
     @Query("SELECT * FROM chat_sessions WHERE id = :id")
     suspend fun getById(id: String): ChatSessionEntity?
 
+    /** 备份还原回滚日志：批量取将被覆盖的原行。 */
+    @Query("SELECT * FROM chat_sessions WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<String>): List<ChatSessionEntity>
+
+    @Query("DELETE FROM chat_sessions WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
     /** 单个会话的实时流（根会话与子会话通用）。 */
     @Query("SELECT * FROM chat_sessions WHERE id = :id")
     fun getByIdFlow(id: String): Flow<ChatSessionEntity?>

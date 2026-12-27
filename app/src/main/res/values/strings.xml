@@ -661,6 +661,8 @@
     <string name="settings_live_notification_subtitle">AI 在后台工作时展示实时进度通知</string>
     <string name="settings_approval_notification_title">授权审批通知</string>
     <string name="settings_approval_notification_subtitle">AI 请求授权、提问或等待计划审批时弹出通知</string>
+    <string name="settings_approval_channel_blocked">审批通知渠道已关闭或无声</string>
+    <string name="settings_approval_channel_blocked_desc">系统设置里该渠道被关闭或降为无声时审批不会弹窗提醒，点这里去系统设置打开</string>
     <string name="agent_complete_notification_title">任务完成</string>
     <string name="agent_complete_notification_body">点击返回查看</string>
     <string name="agent_complete_notification_background_body">后台任务「%1$s」已完成</string>
@@ -3088,6 +3090,9 @@
     <string name="generic_credential_use_purpose">用途：%1$s</string>
     <string name="generic_credential_approve">批准注入</string>
     <string name="generic_credential_reject">拒绝</string>
+    <string name="git_credential_approve_title">容器请求 Git 凭证</string>
+    <string name="git_credential_approve_body">容器内进程请求 %1$s 的已保存凭证（账号 %2$s）。批准后 10 分钟内同主机请求自动放行；不是你发起的 Git 操作请拒绝。</string>
+    <string name="git_credential_approve">批准</string>
     <string name="touch_lock_active_title">防误触模式已开启</string>
     <string name="touch_lock_hold_hint">长按 %1$d 秒退出</string>
     <string name="touch_lock_holding_countdown">继续按住（%1$d 秒）</string>

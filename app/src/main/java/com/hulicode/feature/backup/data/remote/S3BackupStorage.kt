@@ -24,9 +24,16 @@ import java.time.Instant
  * 否则用虚拟主机风格 `bucket.endpoint/key`；[BackupTarget.basePath] 作为对象前缀。
  */
 class S3BackupStorage(
-    private val client: OkHttpClient,
+    baseClient: OkHttpClient,
     private val target: BackupTarget
 ) : BackupRemoteStorage {
+
+    // 禁止重定向：https->http 降级会明文外发 Basic 密码/签名头与备份内容，
+    // 跨主机重定向也会把凭据带到第三方。3xx 一律按失败处理。
+    private val client: OkHttpClient = baseClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     private val endpointUrl: HttpUrl =
         target.endpoint.trim().trimEnd('/').toHttpUrlOrNull()
@@ -41,12 +48,9 @@ class S3BackupStorage(
         // bucket 会拼进虚拟主机名，严格校验防 host 注入；endpoint 拒绝 userinfo/无主机名。
         require(BUCKET_REGEX.matches(bucket)) { "S3 存储桶名称无效" }
         require(endpointUrl.username.isEmpty() && endpointUrl.password.isEmpty()) { "S3 Endpoint 无效" }
-        require(BackupSecurity.validateRemoteEndpoint(target.endpoint) != "invalid") { "S3 Endpoint 无效" }
+        require(BackupSecurity.isEndpointAllowed(target.endpoint, allowPrivateHttp = true)) { "S3 Endpoint 无效或公网地址必须使用 https" }
     }
 
-    private companion object {
-        val BUCKET_REGEX = Regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
-    }
 
     private fun listPrefix(): String = if (prefix.isEmpty()) "" else "$prefix/"
 
@@ -132,7 +136,19 @@ class S3BackupStorage(
                 .build()
             val body = client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) error("读取远端备份列表失败：HTTP ${response.code}")
-                response.body?.byteStream()?.readBytes() ?: ByteArray(0)
+                response.body?.byteStream()?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        if (total > 8L * 1024 * 1024) error("远端备份列表过大")
+                        out.write(buffer, 0, n)
+                    }
+                    out.toByteArray()
+                } ?: ByteArray(0)
             }
             parseListResult(body)
                 .filter { it.name.endsWith(SUFFIX) }
@@ -152,7 +168,19 @@ class S3BackupStorage(
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) error("下载失败：HTTP ${response.code}")
                 val body = response.body ?: error("下载失败：响应为空")
-                target.outputStream().use { out -> body.byteStream().use { it.copyTo(out) } }
+                target.outputStream().use { out ->
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            total += n
+                            if (total > BackupSecurity.MAX_PREPARED_BYTES) error("远端备份文件过大")
+                            out.write(buffer, 0, n)
+                        }
+                    }
+                }
             }
             Unit
         }
@@ -225,6 +253,7 @@ class S3BackupStorage(
     }.getOrDefault(0L)
 
     private companion object {
+        val BUCKET_REGEX = Regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
         const val SUFFIX = ".tar.gz"
         const val OCTET_STREAM_VALUE = "application/octet-stream"
         val OCTET_STREAM = OCTET_STREAM_VALUE.toMediaType()

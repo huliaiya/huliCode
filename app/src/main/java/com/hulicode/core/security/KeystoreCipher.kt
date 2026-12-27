@@ -100,4 +100,26 @@ object KeystoreCipher {
             ""
         }
     }
+
+    /**
+     * 严格加密：非空明文必须产出可识别密文，Keystore 不可用时抛错，
+     * 调用方据此拒绝落盘，绝不退化明文/混淆或静默丢弃密钥。
+     */
+    fun encryptStringStrict(plain: String): String {
+        if (plain.isEmpty()) return plain
+        val encrypted = encryptString(plain)
+        check(isEncryptedString(encrypted)) { "Keystore 加密不可用" }
+        return encrypted
+    }
+
+    /**
+     * 严格解密：密文解不出（密钥丢失/损坏）抛错而非返回空串，
+     * 避免把「解不出来」误当「未填写」继续导出/覆盖。旧明文原样返回。
+     */
+    fun decryptStringStrict(value: String): String {
+        if (!isEncryptedString(value)) return value
+        val plain = decryptString(value)
+        check(plain.isNotEmpty()) { "Keystore 解密失败：密文与当前密钥不匹配或已损坏" }
+        return plain
+    }
 }

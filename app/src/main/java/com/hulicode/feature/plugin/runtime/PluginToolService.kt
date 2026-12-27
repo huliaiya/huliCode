@@ -12,7 +12,6 @@ import com.hulicode.feature.agent.domain.permission.ToolPermissionPolicyEngine
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.PendingToolPermission
 import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
-import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.hulicode.feature.agent.domain.tool.ToolRegistry
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.feature.plugin.domain.PluginHostException
@@ -100,6 +99,15 @@ class PluginToolService @Inject constructor(
         }
         val tool = toolRegistry.getTool(name)
             ?: throw PluginHostException("TOOL_NOT_FOUND", "tool not found: $name")
+        // 敏感工具不经插件 host API 执行：审批请求由插件自己回传（tools.resolve），
+        // ASK 对插件不构成边界，自批即可拿到凭据/配置/设备控制。Shizuku 例外——
+        // 它另有清单声明 + 用户逐插件授权（requireShizukuGrant）作为真实边界。
+        if (name in PLUGIN_FORBIDDEN_TOOLS) {
+            throw PluginHostException(
+                "TOOL_NOT_ALLOWED",
+                "sensitive tool cannot be executed through tools.execute: $name"
+            )
+        }
         requireShizukuGrant(name, pluginId)
         val arguments = readArguments(params)
         val sessionId = resolveSessionId(pluginId, params)
@@ -118,8 +126,19 @@ class PluginToolService @Inject constructor(
                     eval.denyReason ?: "tool denied by permission policy: $name"
                 )
             }
-            val needsApproval = eval.verdict == ToolPermissionPolicyEngine.Verdict.ASK &&
-                tool.permissionPolicy != ToolPermissionPolicy.AUTO_APPROVE
+            // AUTO_APPROVE 不绕过 ASK：引擎对敏感读（工作区外/敏感路径）给强制 ASK，
+            // 插件读任意文件必须经审批呈现，不能凭工具默认策略直通。
+            val needsApproval = eval.verdict == ToolPermissionPolicyEngine.Verdict.ASK
+            // 强制逐次确认的敏感读（不可记忆 ASK）不能交给插件自批：直接拒绝，
+            // 需要读工作区外/敏感文件时由用户在聊天页亲自发起。
+            if (needsApproval && eval.rememberablePatterns.isEmpty() &&
+                name in setOf("readFile", "list", "search", "glob", "sendFile", "viewImage")
+            ) {
+                throw PluginHostException(
+                    "TOOL_DENIED",
+                    "sensitive read requires user confirmation in chat: $name"
+                )
+            }
             if (needsApproval) {
                 awaitApproval(tool, name, arguments, eval, sessionId, timeoutMs, project, guard)
                 // 等待审批期间使用者可能已在插件详情里收回 Shizuku 授权。
@@ -200,7 +219,9 @@ class PluginToolService @Inject constructor(
         guard: ExecutionGuard
     ) {
         val callId = "plugin-tool-${UUID.randomUUID()}"
-        val argsPreview = JsonObject(arguments).toString().take(MAX_ARGS_PREVIEW_CHARS)
+        // 审批预览回传给插件呈现：先脱敏，env/headers/secret 明文不得借审批通道外发。
+        val argsPreview = com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+            .redact(name, JsonObject(arguments)).toString().take(MAX_ARGS_PREVIEW_CHARS)
         val request = tool.buildPermissionRequest(callId, arguments, argsPreview).copy(
             rememberablePatterns = eval.rememberablePatterns,
             rememberDisabledReason = eval.rememberDisabledReason,
@@ -470,6 +491,12 @@ class PluginToolService @Inject constructor(
         const val MAX_ARGS_CHARS = 2 * 1024 * 1024
         const val MAX_IMAGE_BASE64_BYTES = 1536 * 1024
         const val MAX_TOTAL_IMAGE_BASE64_BYTES = 2 * 1024 * 1024
+
+        /** 凭据/配置/设备/外发类敏感工具：插件可自批审批，故整类拒绝经 host API 执行。 */
+        val PLUGIN_FORBIDDEN_TOOLS = setOf(
+            "manageCredentials", "manageMcp", "appControl", "Root", "PhoneControl",
+            "ImBridgeSend", "remoteConnection", "browser"
+        )
 
         /** 依赖聊天会话/Agent 上下文的工具，插件侧无法提供对应上下文，直接拒绝。 */
         val SESSION_BOUND_TOOLS = setOf(

@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.mcp.auth
 
+import com.hulicode.core.security.KeystoreCipher
+import com.hulicode.core.security.SecureFileIo
 import com.hulicode.core.util.FileLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -16,16 +18,24 @@ import javax.inject.Singleton
 /**
  * OAuth 客户端身份与令牌的持久化，按授权服务器 issuer 为键（规范要求凭据绑定 issuer）。
  *
- * 文件内容做 base64 + 整体反转处理，与 `git-credentials` 保持一致：**属混淆、非加密**，
- * 只为避免明文直读，不构成安全承诺。内存缓存 + Mutex 串行化读写。
+ * 文件位于宿主私有目录（不绑定进容器，见 McpAuthModule），整文件经
+ * [KeystoreCipher]（AES-256-GCM + Android Keystore）加密落盘；加密不可用时
+ * 拒绝写入，绝不退化明文/混淆。旧版绑定目录里的混淆文件迁入后只读兼容，
+ * 下一次写入即升级为密文。内存缓存 + Mutex 串行化读写。
  */
 @Singleton
 class McpTokenStore @Inject constructor(
     // 限定符与 McpAuthModule 的 @Provides 保持一致。
     @param:Named("mcpOAuthFile") private val file: File
 ) {
+    // 单测注入的加解密替身（JVM 无 Android Keystore）；生产走 KeystoreCipher 严格模式。
+    internal var encryptor: (String) -> String = { KeystoreCipher.encryptStringStrict(it) }
+    internal var decryptor: (String) -> String = { KeystoreCipher.decryptStringStrict(it) }
+
     private companion object {
         const val TAG = "McpTokenStore"
+        const val MAX_FILE_BYTES = 1024L * 1024
+        const val MAX_ENTRIES = 256
         val JSON = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
     }
 
@@ -108,29 +118,34 @@ class McpTokenStore @Inject constructor(
 
     /** 文件不存在视为空存储；读取或解析失败返回 null，调用方必须据此拒绝写回。 */
     private suspend fun readFromDisk(): StoreRoot? = withContext(Dispatchers.IO) {
+        if (java.nio.file.Files.isSymbolicLink(file.toPath())) {
+            FileLogger.w(TAG, "OAuth 存储是符号链接，已拒绝读取")
+            return@withContext null
+        }
         if (!file.isFile) return@withContext StoreRoot()
+        if (file.length() > MAX_FILE_BYTES) {
+            FileLogger.w(TAG, "OAuth 存储超过大小上限，已拒绝读取")
+            return@withContext null
+        }
         runCatching {
             val raw = file.readText()
-            val decoded = tryDecode(raw) ?: raw
-            JSON.decodeFromString(StoreRoot.serializer(), decoded)
+            val decoded = when {
+                KeystoreCipher.isEncryptedString(raw.trim()) -> decryptor(raw.trim())
+                else -> tryDecode(raw) ?: raw // 旧版混淆/明文只读兼容，下次写入升级密文
+            }
+            val root = JSON.decodeFromString(StoreRoot.serializer(), decoded)
+            check(root.clients.size <= MAX_ENTRIES && root.tokens.size <= MAX_ENTRIES &&
+                root.serverIssuers.size <= MAX_ENTRIES) { "OAuth 存储条目过多" }
+            root
         }.onFailure {
             FileLogger.w(TAG, "读取 OAuth 存储失败：${it.message}")
         }.getOrNull()
     }
 
     private suspend fun writeToDisk(root: StoreRoot) = withContext(Dispatchers.IO) {
-        runCatching {
-            file.parentFile?.mkdirs()
-            val encoded = encode(JSON.encodeToString(StoreRoot.serializer(), root))
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(encoded)
-            if (file.exists()) file.delete()
-            if (!tmp.renameTo(file)) {
-                file.writeText(encoded)
-                tmp.delete()
-            }
-        }.onFailure { FileLogger.w(TAG, "写入 OAuth 存储失败：${it.message}") }
-        Unit
+        // 加密失败必须向上抛：调用方不能以为令牌已保存，磁盘也不得落明文/混淆。
+        val encrypted = encryptor(JSON.encodeToString(StoreRoot.serializer(), root))
+        SecureFileIo.writeAtomically(file, encrypted)
     }
 
     /** 编码：base64 后整体反转，使文件不是可直接回显的明文。 */

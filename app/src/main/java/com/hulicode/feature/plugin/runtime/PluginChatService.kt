@@ -177,6 +177,11 @@ class PluginChatService @Inject constructor(
         val workspace = requireWorkspace()
         val sessionId = PluginHostPaths.requireString(params, "sessionId").trim()
         val session = requireSession(sessionId, workspace)
+        // AUTO 会话免确认执行全部工具：插件不得往 AUTO 会话发消息借其权限
+        // （创建 AUTO 会话已被拒，存量 AUTO 会话同样不可由插件驱动）。
+        if (session.mode == AgentMode.AUTO) {
+            throw PluginHostException("MODE_UNSUPPORTED", "auto mode sessions cannot be driven by plugins")
+        }
         val text = PluginHostPaths.requireString(params, "text")
         if (text.isBlank()) throw paramInvalid("text is blank")
         if (text.length > MAX_MESSAGE_CHARS) throw paramInvalid("text too long")
@@ -327,7 +332,21 @@ class PluginChatService @Inject constructor(
         val pending = toolPermissionManager.pendingForSession(session.id)
             ?.takeIf { it.id == requestId }
             ?: throw PluginHostException("APPROVAL_NOT_FOUND", "tool approval not found: $requestId")
-        val choice = when (PluginHostPaths.requireString(params, "choice").trim().lowercase()) {
+        val rawChoice = PluginHostPaths.requireString(params, "choice").trim().lowercase()
+        // 敏感工具与 AUTO 会话的高危确认只能由用户本人在 App 内批准：
+        // 插件回传审批等于自批（它刚往会话发了消息，又自己放行工具）。
+        if (rawChoice != "reject" && rawChoice != "deny" &&
+            (session.mode == AgentMode.AUTO ||
+                com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+                    .isImmutable(pending.toolName) ||
+                pending.toolName in setOf("ImBridgeSend", "remoteConnection", "browser"))
+        ) {
+            throw PluginHostException(
+                "APPROVAL_FORBIDDEN",
+                "sensitive approvals must be confirmed by the user in the app"
+            )
+        }
+        val choice = when (rawChoice) {
             "once", "allow" -> PermissionChoice.ONCE
             "always" -> {
                 if (pending.rememberablePatterns.isEmpty()) {
@@ -558,7 +577,9 @@ class PluginChatService @Inject constructor(
             buildJsonObject {
                 put("id", call.id)
                 put("name", call.name)
-                val arguments = JsonObject(call.arguments)
+                // 历史工具参数含 secret/env/headers 时脱敏后再给插件，避免借读消息泄密。
+                val arguments = com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+                    .redact(call.name, JsonObject(call.arguments))
                 val encoded = arguments.toString()
                 if (encoded.length <= MAX_TOOL_ARGS_CHARS) {
                     put("arguments", arguments)

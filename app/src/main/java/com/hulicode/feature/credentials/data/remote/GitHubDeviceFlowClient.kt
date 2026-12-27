@@ -77,6 +77,7 @@ class GitHubDeviceFlowClient @Inject constructor() {
         val SHARED_CLIENT: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .proxyAuthenticator(AppProxy.okHttpAuthenticator)
+                .followRedirects(false).followSslRedirects(false)
                 .build()
         }
     }

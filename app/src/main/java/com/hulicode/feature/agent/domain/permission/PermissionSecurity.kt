@@ -29,19 +29,63 @@ object SensitiveToolArguments {
     fun isImmutable(toolName: String): Boolean = toolName in IMMUTABLE_TOOLS
 
     private val SENSITIVE_KEY = Regex(
-        "(?i)(secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?key|access[_-]?key)"
+        "(?i)(secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|credential|authorization|cookie|session[_-]?key|access[_-]?key|auth)"
     )
 
-    /** 递归脱敏：敏感键名的值、嵌套对象/数组、以及本身是 JSON 字符串的 config 参数。 */
+    /** 整表掩码的字段：env/headers 的值任意命名都可能装令牌（如 {"FOO":"sk-..."}、
+     *  {"X-Custom":"Bearer ..."}），只按敏感键名掩码必然漏。 */
+    private val MASK_ALL_KEYS = setOf("env", "headers", "environment", "cookies", "customheaders")
+
+    /** 字符串值内嵌的凭据形态（命令/配置原文里的 Authorization、api_key=、sk- 等）。 */
+    private val INLINE_SECRET = listOf(
+        Regex("(?i)(authorization\\s*[:=]\\s*)(?:bearer|basic|token)?\\s*[^\\s\"',}]+"),
+        Regex("(?i)((?:api[_-]?key|access[_-]?token|secret|password|passwd|token)\\s*[:=]\\s*)[^\\s\"',}&]+"),
+        Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]{8,}"),
+        Regex("\\bsk-[A-Za-z0-9_-]{8,}\\b"),
+        Regex("\\bghp_[A-Za-z0-9]{8,}\\b"),
+        Regex("\\bgithub_pat_[A-Za-z0-9_]{8,}\\b"),
+        Regex("\\bxox[baprs]-[A-Za-z0-9-]{8,}\\b")
+    )
+
+    fun redactInlineSecrets(text: String): String {
+        var out = text
+        for (pattern in INLINE_SECRET) {
+            out = pattern.replace(out) { m ->
+                val prefix = m.groupValues.getOrNull(1).orEmpty()
+                if (prefix.isNotEmpty() && m.value.startsWith(prefix)) prefix + MASK else MASK
+            }
+        }
+        return out
+    }
+
+    /** 递归脱敏：敏感键名的值、env/headers 整表、嵌套对象/数组、JSON 字符串 config、
+     *  以及字符串值内嵌的凭据形态。 */
     fun redact(toolName: String, arguments: JsonObject): JsonObject =
         JsonObject(arguments.mapValues { (key, value) -> redactEntry(toolName, arguments, key, value) })
 
     fun redactElement(toolName: String, value: JsonElement): JsonElement = when (value) {
         is JsonObject -> JsonObject(value.mapValues { (k, v) ->
-            if (SENSITIVE_KEY.containsMatchIn(k)) JsonPrimitive(MASK) else redactElement(toolName, v)
+            when {
+                SENSITIVE_KEY.containsMatchIn(k) -> JsonPrimitive(MASK)
+                k.lowercase() in MASK_ALL_KEYS -> maskAllValues(v)
+                else -> redactElement(toolName, v)
+            }
         })
         is JsonArray -> JsonArray(value.map { redactElement(toolName, it) })
+        is JsonPrimitive -> if (value.isString) {
+            val redacted = redactInlineSecrets(value.content)
+            if (redacted == value.content) value else JsonPrimitive(redacted)
+        } else {
+            value
+        }
         else -> value
+    }
+
+    /** env/headers 整表：保留键名（插件需要知道结构），所有值掩码。 */
+    private fun maskAllValues(value: JsonElement): JsonElement = when (value) {
+        is JsonObject -> JsonObject(value.mapValues { JsonPrimitive(MASK) })
+        is JsonArray -> JsonArray(value.map { maskAllValues(it) })
+        else -> JsonPrimitive(MASK)
     }
 
     private fun redactEntry(
@@ -51,14 +95,11 @@ object SensitiveToolArguments {
         value: JsonElement
     ): JsonElement {
         if (SENSITIVE_KEY.containsMatchIn(key)) return JsonPrimitive(MASK)
+        if (key.lowercase() in MASK_ALL_KEYS) return maskAllValues(value)
         // appControl set_setting 的 value 是否敏感取决于 key 参数（如 proxy.password）。
         if (toolName == "appControl" && key == "value") {
             val settingKey = (arguments["key"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             if (SENSITIVE_KEY.containsMatchIn(settingKey)) return JsonPrimitive(MASK)
-        }
-        // manageMcp 的 headers/env 整表可能含令牌；config 原文里可能嵌 Authorization。
-        if (toolName == "manageMcp" && (key == "headers" || key == "env")) {
-            return redactElement(toolName, value)
         }
         val primitive = value as? JsonPrimitive
         if (primitive != null && primitive.isString && key == "config") {
@@ -66,8 +107,27 @@ object SensitiveToolArguments {
             if (parsed != null) return JsonPrimitive(redactElement(toolName, parsed).toString())
             // 解析不了的配置原文（可能含令牌）整体掩码，不原样外发。
             if (toolName in IMMUTABLE_TOOLS) return JsonPrimitive(MASK)
+            return JsonPrimitive(redactInlineSecrets(primitive.content))
         }
         return redactElement(toolName, value)
+    }
+
+    /**
+     * hook 改参后恢复被掩码的原值：插件看到的是脱敏副本，若原样回传 MASK，
+     * 执行时必须换回真实值（否则凭据被写成掩码）；插件若改了该字段为别的值，
+     * 非敏感工具允许其改写（改参已由调用方重新走权限判断）。
+     */
+    fun restoreMasked(original: JsonElement, mutated: JsonElement): JsonElement = when {
+        mutated is JsonPrimitive && mutated.isString && mutated.content == MASK -> original
+        original is JsonObject && mutated is JsonObject -> JsonObject(
+            mutated.mapValues { (k, v) ->
+                val orig = original[k]
+                if (orig == null) v else restoreMasked(orig, v)
+            }
+        )
+        original is JsonArray && mutated is JsonArray && original.size == mutated.size ->
+            JsonArray(mutated.mapIndexed { i, v -> restoreMasked(original[i], v) })
+        else -> mutated
     }
 }
 
@@ -75,7 +135,11 @@ object SensitiveToolArguments {
  * 项目授权文件（`.hulicode/permissions.json`）的路径规范化判定。
  * 旧实现只做小写 contains，`./.hulicode//permissions.json`、
  * `.hulicode/x/../permissions.json`、引号拼接 `permissions.jso''n`、
- * `cd .hulicode && echo > permissions.json`、通配 `permissions.*` 都能绕过。
+ * `cd .hulicode && echo > permissions.json`、通配 `permissions.*` 都能绕过；
+ * 第二轮再补：brace 展开 `{.hulicode,x}/permissions.json`、`permissions.{json,txt}`、
+ * glob 字符类 `[p]ermissions.json`/`permissio?.json`、解释器字符串拼接
+ * `'per'+'missions.json'`、`''.join(['per','missions'])`、ANSI-C 转义 `$'\x70ermissions'`、
+ * 变量拼路径 `f=permissions; > .hulicode/$f.json`。
  */
 object PermissionFileGuard {
 
@@ -92,13 +156,137 @@ object PermissionFileGuard {
     fun commandTouchesPermissionFile(command: String): Boolean {
         val normalized = normalizeCommand(command)
         if (normalized.contains("$DIR/$FILE")) return true
-        // cd .hulicode 后写裸文件名 / 通配形态。
-        val mentionsDir = normalized.contains(DIR)
+        // brace 展开后任一形态命中即算触及（展开有界，防组合爆炸）。
+        for (expanded in expandBraces(normalized)) {
+            if (expanded.contains("$DIR/$FILE")) return true
+            if (globPathTouches(expanded)) return true
+        }
+        if (globPathTouches(normalized)) return true
+        val mentionsDir = normalized.contains(DIR) || normalized.contains("hulicode")
         if (!mentionsDir) return false
         if (Regex("""(?<![\w.-])permissions\.json(?![\w.-])""").containsMatchIn(normalized)) return true
         if (Regex("""permissions\.(?:\*|j\*|js\*|jso\*|\?)""").containsMatchIn(normalized)) return true
         if (Regex("""\.hulicode/\*""").containsMatchIn(normalized)) return true
+        // 变量/拼接拼路径：命令同时出现目录名与 permissions 碎片（或 json 后缀碎片）
+        // 且带写形态时按触及处理——`f=permissions; > .hulicode/$f.json`、
+        // `open('.hulicode/'+'per'+'missions.json','w')` 规范化后都落入此类。
+        val hasPermissionsFragment = normalized.contains("permissions") ||
+            (normalized.contains("per") && normalized.contains("missions"))
+        if (hasPermissionsFragment) return true
+        if (normalized.contains(".json") && WRITE_HINT.containsMatchIn(normalized)) return true
         return false
+    }
+
+    private val WRITE_HINT = Regex(
+        """(>|>>|tee\b|cp\b|mv\b|install\b|dd\b|open\s*\([^)]*['\"][wa]|\bwrite\b|writeFile|write_text|rename\b|ln\b)"""
+    )
+
+    /** 通配路径段能否匹配授权文件：`.hulicode/permissio?.json`、`[p]ermissions.json`、`*/*.json` 中含目录段等。 */
+    private fun globPathTouches(normalized: String): Boolean {
+        for (token in normalized.split(Regex("""[\s;|&<>()]+"""))) {
+            if (!token.contains('/')) continue
+            val segments = token.trim('"', '\'', ',', ':', '=').split('/')
+                .filter { it.isNotEmpty() && it != "." }
+            if (segments.size < 2) continue
+            for (i in 0 until segments.size - 1) {
+                if (globMatches(segments[i], DIR) && globMatches(segments[i + 1], FILE)) return true
+                // 目录段是通配且文件段精确命中（如 */permissions.json 写到当前项目 .hulicode 的可能形态
+                // 已由 mentionsDir 分支覆盖；此处只认目录段能匹配 .hulicode 的通配）。
+            }
+        }
+        return false
+    }
+
+    /** shell glob 段匹配（* ? [..]），其余字面。 */
+    private fun globMatches(pattern: String, value: String): Boolean {
+        if (pattern == value) return true
+        if (!pattern.any { it == '*' || it == '?' || it == '[' }) return false
+        val regex = StringBuilder("^")
+        var i = 0
+        while (i < pattern.length) {
+            when (val c = pattern[i]) {
+                '*' -> regex.append(".*")
+                '?' -> regex.append(".")
+                '[' -> {
+                    val end = pattern.indexOf(']', i + 1)
+                    if (end > i + 1) {
+                        var cls = pattern.substring(i + 1, end)
+                        if (cls.startsWith("!")) cls = "^" + cls.drop(1)
+                        regex.append("[").append(cls.replace("\\", "\\\\")).append("]")
+                        i = end
+                    } else {
+                        regex.append("\\[")
+                    }
+                }
+                else -> regex.append(Regex.escape(c.toString()))
+            }
+            i++
+        }
+        regex.append("$")
+        return runCatching { Regex(regex.toString()).matches(value) }.getOrDefault(false)
+    }
+
+    /** brace 展开（{a,b} 逗号形态），最多产出 64 条，防组合爆炸。 */
+    private fun expandBraces(s: String): List<String> {
+        var results = listOf(s)
+        repeat(4) {
+            val next = mutableListOf<String>()
+            for (item in results) {
+                val start = item.indexOf('{')
+                if (start < 0) {
+                    next += item
+                    continue
+                }
+                var depth = 0
+                var end = -1
+                for (i in start until item.length) {
+                    if (item[i] == '{') depth++
+                    if (item[i] == '}') {
+                        depth--
+                        if (depth == 0) {
+                            end = i
+                            break
+                        }
+                    }
+                }
+                if (end < 0) {
+                    next += item
+                    continue
+                }
+                val inner = item.substring(start + 1, end)
+                val alternatives = splitBraceAlternatives(inner)
+                if (alternatives.size < 2) {
+                    next += item
+                    continue
+                }
+                for (alt in alternatives) {
+                    next += item.substring(0, start) + alt + item.substring(end + 1)
+                    if (next.size >= 64) break
+                }
+                if (next.size >= 64) break
+            }
+            results = next.take(64)
+            if (results.none { it.contains('{') && it.contains(',') }) return results
+        }
+        return results
+    }
+
+    private fun splitBraceAlternatives(inner: String): List<String> {
+        val parts = mutableListOf<String>()
+        var depth = 0
+        var last = 0
+        for (i in inner.indices) {
+            when (inner[i]) {
+                '{' -> depth++
+                '}' -> depth--
+                ',' -> if (depth == 0) {
+                    parts += inner.substring(last, i)
+                    last = i + 1
+                }
+            }
+        }
+        parts += inner.substring(last)
+        return parts
     }
 
     /**
@@ -132,13 +320,31 @@ object PermissionFileGuard {
             if (decoded == s) return@repeat
             s = decoded
         }
-        // 去掉引号与反斜杠转义，合并 'permissions.jso''n'、permissions\.json 等拼接形态。
+        // ANSI-C 引用与转义：$'\x70ermissions'、\x2e、\056 等先解码再判定。
+        s = decodeEscapes(s)
+        // 去掉引号、反斜杠转义与字符串拼接符，合并 'per'+'missions'、
+        // ''.join(['per','missions'])（逗号/括号保留给 brace 展开，join 碎片由
+        // hasPermissionsFragment 兜底）、permissions\.json 等拼接形态。
         s = s.replace("\\", "").replace("'", "").replace("\"", "").replace("`", "")
+            .replace("+", "")
         s = s.lowercase()
         // 对命令中每个路径状 token 做词法规范化（折叠 //、/./、x/../）。
         return s.split(Regex("""([\s;|&<>()]+)""")).joinToString(" ") { token ->
             if (token.contains('/')) normalizePath(token) else token
         }
+    }
+
+    private fun decodeEscapes(s: String): String {
+        var out = Regex("""\\x([0-9a-fA-F]{2})""").replace(s) { m ->
+            m.groupValues[1].toInt(16).toChar().toString()
+        }
+        out = Regex("""\\u([0-9a-fA-F]{4})""").replace(out) { m ->
+            m.groupValues[1].toInt(16).toChar().toString()
+        }
+        out = Regex("""\\([0-7]{3})""").replace(out) { m ->
+            m.groupValues[1].toInt(8).toChar().toString()
+        }
+        return out
     }
 
     private fun percentDecode(s: String): String {

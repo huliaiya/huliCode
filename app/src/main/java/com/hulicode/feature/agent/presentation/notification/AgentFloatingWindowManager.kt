@@ -72,6 +72,8 @@ class AgentFloatingWindowManager @Inject constructor(
     private var retryJob: Job? = null
     private var permissionRecheckJob: Job? = null
     private var retryAttempt = 0
+    /** 拖动中：渲染不得把窗口拽回旧坐标、不得重排贴边计时打断拖动。 */
+    private var dragging = false
     private var collapsed = false
     private var dockRight = true
     private var expandedX = -1
@@ -266,11 +268,15 @@ class AgentFloatingWindowManager @Inject constructor(
         } else {
             params?.let { lp ->
                 configureView(existing, s, c, sizePx, lp)
-                if (lp.width != widthPx || lp.height != heightPx || lp.x != x || lp.y != y) {
+                // 拖动中坐标归手指所有：状态刷新触发的渲染只更新内容/尺寸，
+                // 把 lp.x/y 写回展开旧坐标会让窗口在手指下跳回去。
+                val targetX = if (dragging) lp.x else x
+                val targetY = if (dragging) lp.y else y
+                if (lp.width != widthPx || lp.height != heightPx || lp.x != targetX || lp.y != targetY) {
                     lp.width = widthPx
                     lp.height = heightPx
-                    lp.x = x
-                    lp.y = y
+                    lp.x = targetX
+                    lp.y = targetY
                     val updated = runCatching { wm.updateViewLayout(existing, lp) }
                         .onFailure { FileLogger.w(TAG, "悬浮窗更新布局失败", it) }
                         .isSuccess
@@ -281,7 +287,7 @@ class AgentFloatingWindowManager @Inject constructor(
                     }
                 }
             }
-            if (s.edgeDockEnabled && !collapsed && collapseJob?.isActive != true) {
+            if (s.edgeDockEnabled && !collapsed && !dragging && collapseJob?.isActive != true) {
                 scheduleCollapse(s)
             }
         }
@@ -326,6 +332,7 @@ class AgentFloatingWindowManager @Inject constructor(
             }
         }
         fox.onDragStart = {
+            dragging = true
             collapseJob?.cancel()
             if (collapsed) {
                 collapsed = false
@@ -343,39 +350,50 @@ class AgentFloatingWindowManager @Inject constructor(
             }
         }
         fox.onDragEnd = { x, y ->
+            dragging = false
             expandedX = x
             expandedY = y
-            scope.launch { preferences.saveFloatingWindowPosition(x, y) }
-            if (settings.edgeDockEnabled) {
-                val (screenWidth, _) = screenSize()
-                val density = context.resources.displayMetrics.density
-                val side = floatingWindowDockSide(
-                    x = x,
-                    viewWidth = lp.width,
-                    screenWidth = screenWidth,
-                    edgeThresholdPx = (48 * density).toInt()
-                )
-                if (side != null) {
+            val (screenWidth, _) = screenSize()
+            val density = context.resources.displayMetrics.density
+            val side = floatingWindowDockSide(
+                x = x,
+                viewWidth = lp.width,
+                screenWidth = screenWidth,
+                edgeThresholdPx = (48 * density).toInt()
+            )
+            when (floatingWindowDragEndAction(settings.edgeDockEnabled, side)) {
+                FloatingDragEndAction.DOCK_NOW -> {
                     // 一直拖到屏幕边缘松手就立即自动贴边（完整小狐狸），不等定时收起。
                     // 展开态位置与边缘齐平，点击展开时不跳回 12dp 内侧。
-                    dockRight = side
-                    expandedX = floatingWindowDockedExpandedX(side, lp.width, screenWidth)
-                    scope.launch { preferences.saveFloatingWindowPosition(expandedX, expandedY) }
+                    val dockSide = side!!
+                    dockRight = dockSide
+                    expandedX = floatingWindowDockedExpandedX(dockSide, lp.width, screenWidth)
                     collapseJob?.cancel()
                     collapsed = true
                     render(settings, content.value, foreground.value)
                 }
+                FloatingDragEndAction.SCHEDULE_DOCK -> {
+                    // 拖到中间松手：拖动开始时贴边计时已被取消，必须重新排，
+                    // 否则状态不变时没有渲染再排计时，窗口永远停在中间不贴边。
+                    scheduleCollapse(settings)
+                }
+                FloatingDragEndAction.STAY -> Unit
             }
+            // 只保存最终位置一次：两次并发保存的落盘顺序不保证，
+            // 先发的旧坐标可能后落盘覆盖贴边坐标。
+            val finalX = expandedX
+            val finalY = expandedY
+            scope.launch { preferences.saveFloatingWindowPosition(finalX, finalY) }
         }
     }
 
     /** 贴边模式下展开几秒后自动收成完整小狐狸贴在最近一侧边缘。 */
     private fun scheduleCollapse(s: FloatingWindowSettings) {
         collapseJob?.cancel()
-        if (!s.edgeDockEnabled || collapsed) return
+        if (!s.edgeDockEnabled || collapsed || dragging) return
         collapseJob = scope.launch {
             delay(3000)
-            if (settings.edgeDockEnabled && content.value != null) {
+            if (settings.edgeDockEnabled && content.value != null && !dragging) {
                 val (screenWidth, _) = screenSize()
                 val density = context.resources.displayMetrics.density
                 val expandedWidthPx =
@@ -390,6 +408,7 @@ class AgentFloatingWindowManager @Inject constructor(
     }
 
     private fun removeView() {
+        dragging = false
         val v = view ?: return
         view = null
         params = null

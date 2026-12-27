@@ -54,6 +54,32 @@ class FloatingWindowPolicyTest {
     }
 
     @Test
+    fun dragEndInMiddleReschedulesDock() {
+        // 拖到中间松手必须重排贴边计时（拖动开始时已取消），否则永远停中间。
+        assertEquals(
+            FloatingDragEndAction.SCHEDULE_DOCK,
+            floatingWindowDragEndAction(edgeDockEnabled = true, dockSide = null)
+        )
+        assertEquals(
+            FloatingDragEndAction.DOCK_NOW,
+            floatingWindowDragEndAction(edgeDockEnabled = true, dockSide = true)
+        )
+        assertEquals(
+            FloatingDragEndAction.DOCK_NOW,
+            floatingWindowDragEndAction(edgeDockEnabled = true, dockSide = false)
+        )
+        // 未开贴边收起时停在松手位置，拖到边缘也不强制贴边。
+        assertEquals(
+            FloatingDragEndAction.STAY,
+            floatingWindowDragEndAction(edgeDockEnabled = false, dockSide = null)
+        )
+        assertEquals(
+            FloatingDragEndAction.STAY,
+            floatingWindowDragEndAction(edgeDockEnabled = false, dockSide = true)
+        )
+    }
+
+    @Test
     fun dockedFoxFullyVisibleOnScreen() {
         // 贴边宽度与图标同宽，完整显示小狐狸。
         assertEquals(56, floatingWindowDockedWidthDp(FloatingWindowSettings(sizeDp = 56)))

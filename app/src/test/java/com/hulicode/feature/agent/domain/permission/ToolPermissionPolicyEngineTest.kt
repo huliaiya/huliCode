@@ -59,6 +59,15 @@ class ToolPermissionPolicyEngineTest {
         val t = mockk<AgentTool>(relaxed = true)
         every { t.capabilities } returns caps.toSet()
         every { t.effectiveCapabilities(any()) } returns caps.toSet()
+        every { t.permissionPolicy } returns
+            com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy.ASK
+        return t
+    }
+
+    private fun autoTool(vararg caps: ToolCapability): AgentTool {
+        val t = tool(*caps)
+        every { t.permissionPolicy } returns
+            com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy.AUTO_APPROVE
         return t
     }
 
@@ -948,5 +957,76 @@ class ToolPermissionPolicyEngineTest {
         assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
         assertEquals("resource:${R.string.tool_project_rules_untrusted}", r.askTitle)
         assertEquals(listOf("*"), r.rememberablePatterns)
+    }
+
+    // ── 第二轮审查：AUTO_APPROVE 敏感读 / 存量解释器 ALLOW / DENY 变体 / ack pager ──
+
+    @Test
+    fun autoApproveRead_workspaceAllowed_sensitiveAsksNonRememberable() = runTest {
+        val e = engine()
+        val ok = e.evaluate(
+            autoTool(ToolCapability.READ_WORKSPACE), "readFile",
+            mapOf("path" to JsonPrimitive("~/workspace/src/Main.kt")), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, ok.verdict)
+        for (path in listOf("~/.ssh/id_rsa", "/etc/passwd", ".env", "../secret.txt", "~/workspace/.hulicode/permissions.json")) {
+            val r = e.evaluate(
+                autoTool(ToolCapability.READ_WORKSPACE), "readFile",
+                mapOf("path" to JsonPrimitive(path)), AgentMode.BUILD
+            )
+            assertEquals(path, ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+            assertTrue(path, r.rememberablePatterns.isEmpty())
+        }
+        val search = e.evaluate(
+            autoTool(ToolCapability.READ_WORKSPACE), "search",
+            mapOf("args" to JsonPrimitive("-n token ~/.ssh")), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, search.verdict)
+    }
+
+    @Test
+    fun storedInterpreterAllow_noLongerAllows() = runTest {
+        val e = engine(
+            PermissionRule("Bash", "python3"),
+            PermissionRule("Bash", "sh"),
+            PermissionRule("Bash", "git")
+        )
+        for (cmd in listOf("python3 -c 'import os'", "sh -c 'id'", "git push origin main")) {
+            val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.BUILD)
+            assertEquals(cmd, ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+            assertTrue(cmd, r.rememberablePatterns.isEmpty())
+        }
+    }
+
+    @Test
+    fun denyRule_matchesWrapperPathAndFlagVariants() = runTest {
+        val e = engine(
+            PermissionRule("Bash", "rm -rf /tmp/x", PermissionDecision.DENY),
+            PermissionRule("Bash", "git push", PermissionDecision.DENY)
+        )
+        for (cmd in listOf(
+            "/bin/rm -r -f /tmp/x", "command rm --recursive --force /tmp/x",
+            "env rm -fr /tmp/x", "git -C . push origin main"
+        )) {
+            val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.BUILD)
+            assertEquals(cmd, ToolPermissionPolicyEngine.Verdict.DENY, r.verdict)
+        }
+    }
+
+    @Test
+    fun safeCommands_ackPagerAndSensitivePathsNotAutoAllowed() = runTest {
+        val e = engine()
+        for (cmd in listOf(
+            "ack --pager=less pattern", "ack --output='x' pattern",
+            "cat ~/.ssh/id_rsa", "grep -r token .hulicode", "history -w /tmp/h",
+            "ls /root/.ssh"
+        )) {
+            val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.BUILD)
+            assertEquals(cmd, ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+        }
+        val ok = e.evaluate(
+            tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash("cat src/Main.kt"), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, ok.verdict)
     }
 }

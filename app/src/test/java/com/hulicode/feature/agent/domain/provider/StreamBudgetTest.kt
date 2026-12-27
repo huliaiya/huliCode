@@ -49,4 +49,25 @@ class StreamBudgetTest {
 
         assertThrows(StreamApiException::class.java) { budget.add("123456") }
     }
+
+    @Test
+    fun signatureBudget_cappedSeparately() {
+        val budget = StreamBudget(maxChars = 10, maxSignatureChars = 5)
+        budget.addSignature("12345")
+        assertThrows(StreamApiException::class.java) { budget.addSignature("6") }
+        // 签名不占正文预算
+        budget.add("1234567890")
+    }
+
+    @Test
+    fun concurrentAdds_doNotLoseCount() {
+        val budget = StreamBudget(maxChars = 1000)
+        val threads = (1..10).map {
+            Thread { repeat(10) { budget.add("0123456789") } }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        // 已恰好用满 1000，再加任意字符必超限（计数未因并发丢失）。
+        assertThrows(StreamApiException::class.java) { budget.add("x") }
+    }
 }

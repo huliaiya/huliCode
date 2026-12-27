@@ -8,6 +8,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import com.hulicode.feature.agent.domain.preferences.ToolSafetyPreferences
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ToolCapability
+import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import javax.inject.Inject
@@ -95,6 +96,15 @@ class ToolPermissionPolicyEngine @Inject constructor(
          * 写操作（create/stop）走正常规则评估；del（删除子会话及全部消息）不可逆，
          * 只支持单次放行，不落入「始终允许」记忆——否则一次 ALWAYS 会让后续删除全部静默。
          */
+        /** 只读但可读任意路径的工具：指向工作区外/敏感路径时强制 ASK。 */
+        val SENSITIVE_READ_TOOLS = setOf(
+            "readFile", "list", "search", "glob", "sendFile", "viewImage"
+        )
+        val SENSITIVE_PATH_FRAGMENTS = listOf(
+            ".ssh", ".gnupg", ".aws", ".hulicode", ".env", "id_rsa", "id_ed25519",
+            "credentials", "permissions.json", ".pem", ".key", "keystore", ".netrc"
+        )
+
         const val TASK_TOOL = "task"
         private val TASK_AUTO_ACTIONS = setOf("read", "list", "send")
         private const val TASK_DELETE_ACTION = "del"
@@ -247,6 +257,18 @@ class ToolPermissionPolicyEngine @Inject constructor(
             return EvalResult(Verdict.ALLOW, emptyList())
         }
 
+        // 只读工具（readFile/list/search/sendFile 等 AUTO_APPROVE）指向工作区外或
+        // 敏感路径时强制逐次确认且不可记忆：此前 AUTO_APPROVE 在管线层绕过引擎 ASK，
+        // 桥接等非所有者驱动的会话可直接读任意文件。此 ASK 不得被桥接自动批准
+        // （rememberablePatterns 为空即信号）。
+        if (isSensitiveRead(toolName, args)) {
+            return EvalResult(
+                Verdict.ASK,
+                rememberablePatterns = emptyList(),
+                rememberDisabledReason = appContext.getString(R.string.tool_sensitive_read_reason)
+            )
+        }
+
         if (toolName == TASK_TOOL) {
             val action = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase() ?: "create"
             // 只读与发消息动作（read/list/send）：DENY 已在上方统一处理，其余直接放行。
@@ -274,6 +296,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
 
         val rules = effective.rules.filter { it.toolName == toolName }
         val untrusted = effective.untrustedProjectAllow.filter { it.toolName == toolName }
+        val autoApprove = tool?.permissionPolicy == ToolPermissionPolicy.AUTO_APPROVE
         return if (isShellTool(toolName, args)) {
             val forceAskReasonRes = when (toolName) {
                 SHIZUKU_TOOL -> R.string.tool_shizuku_confirmation_reason
@@ -282,7 +305,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
             }
             evaluateShell(rules, args, forceAskReasonRes = forceAskReasonRes, untrustedAllow = untrusted)
         } else {
-            evaluateGeneric(toolName, rules, capabilities, untrusted)
+            evaluateGeneric(toolName, rules, capabilities, untrusted, autoApprove)
         }
     }
 
@@ -318,9 +341,9 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val command = ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content ?: return null
         val analysis = ShellCommandParser.analyze(command)
         val segments = analysis.segments + ShellCommandParser.expandDeepSegments(analysis.segments)
-        val hit = deny.firstOrNull { rule -> segments.any { ShellCommandParser.matches(rule.pattern, it) } }
+        val hit = deny.firstOrNull { rule -> segments.any { ShellCommandParser.matchesDeny(rule.pattern, it) } }
             ?: return null
-        val segment = segments.first { ShellCommandParser.matches(hit.pattern, it) }
+        val segment = segments.first { ShellCommandParser.matchesDeny(hit.pattern, it) }
         return EvalResult(
             Verdict.DENY,
             emptyList(),
@@ -506,11 +529,36 @@ class ToolPermissionPolicyEngine @Inject constructor(
         }
     }
 
+    /** 只读探索/取文件工具是否指向工作区外或敏感路径。 */
+    private fun isSensitiveRead(toolName: String, args: Map<String, JsonElement>): Boolean {
+        if (toolName !in SENSITIVE_READ_TOOLS) return false
+        val rawValues = listOf("path", "args", "file_path", "filePath", "output_path")
+            .mapNotNull { (args[it] as? JsonPrimitive)?.content }
+        if (rawValues.isEmpty()) return false
+        val tokens = rawValues.flatMap { it.split(Regex("\\s+")) }
+            .map { it.trim('"', '\'', ',', ';') }.filter { it.isNotEmpty() }
+        return tokens.any { token ->
+            val lower = token.lowercase()
+            val sensitiveFragment = SENSITIVE_PATH_FRAGMENTS.any { lower.contains(it) } &&
+                !lower.endsWith(".env.example") && !lower.endsWith(".env.sample")
+            sensitiveFragment || when {
+                token.startsWith("~/workspace/") || token == "~/workspace" -> false
+                token.startsWith("/root/workspace/") || token == "/root/workspace" -> false
+                token.startsWith("/") -> true
+                token.startsWith("~/") || token == "~" -> true
+                token.startsWith(HOME_TOKEN) || token.startsWith(HOME_BRACED) -> true
+                token == ".." || token.startsWith("../") || token.contains("/../") -> true
+                else -> false
+            }
+        }
+    }
+
     private fun evaluateGeneric(
         toolName: String,
         rules: List<PermissionRule>,
         capabilities: Set<ToolCapability>,
-        untrustedAllow: List<PermissionRule> = emptyList()
+        untrustedAllow: List<PermissionRule> = emptyList(),
+        autoApprove: Boolean = false
     ): EvalResult {
         val whole = rules.filter { it.pattern == PermissionRule.WHOLE_TOOL }
         if (whole.any { it.decision == PermissionDecision.DENY }) return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_permission_rule_denied))
@@ -518,6 +566,11 @@ class ToolPermissionPolicyEngine @Inject constructor(
             capabilities.any { it in NON_REMEMBERABLE_CAPABILITIES }
         // 敏感/配置类工具的存量整工具 ALLOW 不再生效：一次「始终允许」不得长期放行持久化提权。
         if (!nonRememberable && whole.any { it.decision == PermissionDecision.ALLOW }) {
+            return EvalResult(Verdict.ALLOW, emptyList())
+        }
+        // AUTO_APPROVE 工具由引擎直接 ALLOW（敏感读已在上方强制 ASK、DENY 已优先）：
+        // 管线层不再凭 AUTO_APPROVE 绕过 ASK，引擎结论即最终结论。
+        if (autoApprove && !nonRememberable) {
             return EvalResult(Verdict.ALLOW, emptyList())
         }
         if (nonRememberable) {
@@ -695,11 +748,11 @@ class ToolPermissionPolicyEngine @Inject constructor(
 
         // 1) DENY 优先（含对内置安全白名单的覆盖）：任一段命中 DENY 即拒。
         val deniedByPattern = deny.firstOrNull { rule ->
-            analysis.segments.any { seg -> ShellCommandParser.matches(rule.pattern, seg) }
+            analysis.segments.any { seg -> ShellCommandParser.matchesDeny(rule.pattern, seg) }
         }
         if (deniedByPattern != null) {
             // 回显命中规则与被拦的段：AI 才知道是哪一段越界，而不是整条命令反复重试。
-            val segment = analysis.segments.first { ShellCommandParser.matches(deniedByPattern.pattern, it) }
+            val segment = analysis.segments.first { ShellCommandParser.matchesDeny(deniedByPattern.pattern, it) }
             return EvalResult(
                 Verdict.DENY,
                 emptyList(),
@@ -745,9 +798,19 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 if (ShellCommandParser.hasLeadingEnvAssignment(seg)) return@all false
                 // 危险程序/子命令的存量记忆规则不再放行（与下方不可记忆清单一致）。
                 if (isNeverRememberSegment(seg)) return@all false
+                // 存量解释器/包装器 ALLOW（Bash(python3)/Bash(sh)/Bash(xargs)）不再放行：
+                // 记程序名等于放行任意内层命令，历史误记不能继续生效。
+                if (ShellCommandParser.isInterpreterOrWrapper(seg)) return@all false
                 val rmInfo = ShellCommandParser.parseRmInfo(seg)
                 allow.any { rule ->
-                    if (!ShellCommandParser.matches(rule.pattern, seg)) {
+                    // 存量裸分发器规则（Bash(git)）不再放行：它会连 push/reset 一起放行，
+                    // 只能靠子命令级规则（Bash(git status)）或内置白名单。
+                    val patternTokens = rule.pattern.trim().split(Regex("\\s+"))
+                    if (patternTokens.size == 1 &&
+                        ShellCommandParser.isDispatcherProgram(patternTokens[0])
+                    ) {
+                        false
+                    } else if (!ShellCommandParser.matches(rule.pattern, seg)) {
                         false
                     } else if (rmInfo.isRm) {
                         val ruleRmInfo = ShellCommandParser.parseRmInfo(rule.pattern.split(Regex("\\s+")))
@@ -801,8 +864,15 @@ class ToolPermissionPolicyEngine @Inject constructor(
 
     /** 段首程序或「程序 子命令」是否在永不记忆清单内。 */
     private fun isNeverRememberSegment(segment: List<String>): Boolean {
+        if (ShellCommandParser.isInterpreterOrWrapper(segment)) return true
         val program = segment.firstOrNull()?.substringAfterLast('/') ?: return false
         if (program in NEVER_REMEMBER_PROGRAMS || program.startsWith("mkfs")) return true
+        // 分发器带全局 flag 时子命令位置不定（git -C . push）：不可记忆。
+        if (ShellCommandParser.isDispatcherProgram(program) &&
+            segment.getOrNull(1)?.startsWith("-") == true
+        ) {
+            return true
+        }
         val sub = segment.getOrNull(1)?.takeIf { !it.startsWith("-") } ?: return false
         return "$program $sub" in NEVER_REMEMBER_SUBCOMMANDS
     }

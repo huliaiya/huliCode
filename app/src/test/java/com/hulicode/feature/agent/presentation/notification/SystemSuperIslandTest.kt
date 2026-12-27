@@ -83,6 +83,53 @@ class SystemSuperIslandTest {
     }
 
     @Test
+    fun islandSequenceUsesLastIssuedWithinProcess() {
+        // 同秒内连续发包/时钟回拨时以本进程已发最大值为准，序号严格递增不重复。
+        assertEquals(102L, nextIslandSequence(persisted = 100, nowEpochSeconds = 100, lastIssued = 101))
+        assertEquals(1002L, nextIslandSequence(persisted = 0, nowEpochSeconds = 10, lastIssued = 1001))
+    }
+
+    @Test
+    fun notificationChannelBlockedAndSilent() {
+        // 渠道被单独关掉（IMPORTANCE_NONE=0）视为拦截，应用级开关查不到。
+        assertTrue(notificationChannelBlocked(0))
+        assertFalse(notificationChannelBlocked(2))
+        assertFalse(notificationChannelBlocked(4))
+        assertFalse(notificationChannelBlocked(null))
+        // 降到 LOW/MIN 为无声：发出占位但不算提醒过；DEFAULT 及以上有声。
+        assertTrue(approvalChannelSilent(1))
+        assertTrue(approvalChannelSilent(2))
+        assertFalse(approvalChannelSilent(0))
+        assertFalse(approvalChannelSilent(3))
+        assertFalse(approvalChannelSilent(4))
+        assertFalse(approvalChannelSilent(null))
+        // 权限/渠道复查要明显快于长周期续期，恢复后及时补发。
+        assertTrue(NOTIFICATION_PERMISSION_RECHECK_MS < NOTIFICATION_REFRESH_INTERVAL_MS)
+    }
+
+    @Test
+    fun vivoEndingCancelSurvivesRunningSessions() {
+        // 前台关超级岛时任务还在跑：延迟撤销只看代次与岛是否重显，不看列表。
+        assertTrue(shouldCancelEndingNotification(3, 3, islandShowing = false))
+        // 期间重新上岛（代次递增/岛已显示）不得误撤新通知。
+        assertFalse(shouldCancelEndingNotification(3, 4, islandShowing = false))
+        assertFalse(shouldCancelEndingNotification(3, 3, islandShowing = true))
+    }
+
+    @Test
+    fun islandExtrasRedactedOnLockscreen() {
+        // 锁屏 extras 换脱敏文案，会话名/状态细节不外露；解锁恢复原文。
+        assertEquals(
+            "HuliCode 有新动态" to "HuliCode 有新动态",
+            islandExtrasText(true, "写入文件 · Secret.kt", "私密会话", "HuliCode 有新动态")
+        )
+        assertEquals(
+            "写入文件 · Secret.kt" to "私密会话",
+            islandExtrasText(false, "写入文件 · Secret.kt", "私密会话", "HuliCode 有新动态")
+        )
+    }
+
+    @Test
     fun refreshIntervalBeatsIslandTimeout() {
         // 周期刷新必须在小米岛 timeout 与通知过期之前续期，长任务岛不消失。
         assertTrue(NOTIFICATION_REFRESH_INTERVAL_MS < XIAOMI_FOCUS_TIMEOUT_MINUTES * 60_000L)

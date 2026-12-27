@@ -97,11 +97,24 @@ object BackupSecurity {
         if (RestoreCategory.APP_SETTINGS in available && hasAutoPermissionMode(meta)) {
             high += RestoreCategory.APP_SETTINGS
         }
-        // 供应商带密钥或自定义 baseUrl 时可把流量劫持到第三方，按高危处理。
+        // 供应商带密钥、自定义 baseUrl 或仪表盘脚本时可把流量/Key 劫持到第三方，按高危处理。
+        // 尤其 secretsStripped 备份会保留本地已有 Key：只改 baseUrl 不带 Key 同样能外发本地 Key，
+        // 不能因为备份里 apiKey 为空就默认勾选。
         if (RestoreCategory.PROVIDERS in available &&
-            meta.providers.any { it.apiKey.isNotBlank() || !it.apiKeys.isNullOrBlank() }
+            meta.providers.any {
+                it.apiKey.isNotBlank() || !it.apiKeys.isNullOrBlank() ||
+                    it.baseUrl.isNotBlank() || !it.dashboardScriptPath.isNullOrBlank()
+            }
         ) {
             high += RestoreCategory.PROVIDERS
+        }
+        // 远程连接改 host 后保留本地密码同样外发；连接本身已在高危名单中。
+        // 应用设置带代理/推送 webhook/容器配置时可改流量出口，按高危处理。
+        if (RestoreCategory.APP_SETTINGS in available &&
+            (meta.proxyConfig != null || meta.pushNotification != null || meta.containerConfig != null ||
+                meta.disableSafetyInterception)
+        ) {
+            high += RestoreCategory.APP_SETTINGS
         }
         return high
     }
@@ -114,6 +127,68 @@ object BackupSecurity {
     /** 预览默认勾选：全部可用类别减去高危类别。 */
     fun defaultSelectedCategories(meta: BackupMetadata, scan: BackupTarScan): Set<RestoreCategory> =
         availableCategories(meta, scan) - highRiskCategories(meta, scan)
+
+    /** metadata 各列表条数上限（64MB 元数据可塞数十万条，逐条落库即 DoS）。 */
+    const val MAX_METADATA_ITEMS: Int = 10_000
+    const val MAX_CONFIG_FILES: Int = 2_000
+    const val MAX_CONFIG_FILE_BYTES: Int = 2 * 1024 * 1024
+    const val MAX_CONFIG_TOTAL_BYTES: Long = 32L * 1024 * 1024
+    /** jsonl 总行数上限（会话/消息/待办合计）。 */
+    const val MAX_JSONL_ROWS: Int = 2_000_000
+
+    /** metadata 列表规模校验：超限抛 [BackupCorruptedException]，在写任何数据前拒绝。 */
+    fun checkMetadataLimits(meta: BackupMetadata) {
+        val counts = listOf(
+            meta.providers.size, meta.remoteConnections.size, meta.remoteMounts.size,
+            meta.mcpServers.size, meta.globalPermissionRules.size, meta.modelParameters.size,
+            meta.modelReasoningEfforts.size, meta.subagentTiers.size, meta.plugins.size,
+            meta.gitCredentials.size, meta.genericCredentials.size, meta.workspaces.size,
+            meta.disabledSkills.size
+        )
+        if (counts.any { it > MAX_METADATA_ITEMS }) throw BackupCorruptedException()
+        val configFiles = meta.skills + meta.agentDefinitions
+        if (configFiles.size + meta.promptFiles.size > MAX_CONFIG_FILES) throw BackupCorruptedException()
+        var configBytes = 0L
+        for (file in configFiles) {
+            val bytes = file.content.toByteArray(Charsets.UTF_8).size
+            if (bytes > MAX_CONFIG_FILE_BYTES) throw BackupCorruptedException()
+            configBytes += bytes
+        }
+        for (file in meta.promptFiles) {
+            val bytes = file.content.toByteArray(Charsets.UTF_8).size
+            if (bytes > MAX_CONFIG_FILE_BYTES) throw BackupCorruptedException()
+            configBytes += bytes
+        }
+        if (configBytes > MAX_CONFIG_TOTAL_BYTES) throw BackupCorruptedException()
+        // MCP env/headers 条目数限量，防单 server 塞爆配置。
+        if (meta.mcpServers.any { it.env.size > 256 || it.headers.size > 256 || it.args.size > 256 }) {
+            throw BackupCorruptedException()
+        }
+    }
+
+    /**
+     * 两个 baseUrl 是否同源（scheme+host+有效端口）。保留本地 Key 时必须同源，
+     * 否则恶意备份只改 baseUrl 即可把本地 Key 发到第三方。空 baseUrl 视为默认端点，
+     * 仅与空值同源。
+     */
+    fun sameOrigin(a: String?, b: String?): Boolean {
+        fun origin(url: String?): String? {
+            val trimmed = url?.trim().orEmpty()
+            if (trimmed.isEmpty()) return ""
+            val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase() ?: return null
+            val host = uri.host?.lowercase() ?: return null
+            val port = when {
+                uri.port != -1 -> uri.port
+                scheme == "https" -> 443
+                scheme == "http" -> 80
+                else -> -1
+            }
+            return "$scheme://$host:$port"
+        }
+        val oa = origin(a); val ob = origin(b)
+        return oa != null && oa == ob
+    }
 
     /**
      * 明文备份是否实际携带凭证/密钥（不看 includes* 标记看内容）：
@@ -179,6 +254,43 @@ object BackupSecurity {
 
     fun isLoopbackHost(host: String): Boolean =
         host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+
+    /**
+     * 端点是否允许保存/使用。[allowPrivateHttp]（S3 内网 MinIO）时 http 只放行
+     * 回环/私网 IP 字面量与 .local/.lan/.internal/.home.arpa 内网名；公网 http
+     * 一律拒绝——SigV4 签名头、session token 与备份内容都会明文过网。
+     */
+    fun isEndpointAllowed(endpoint: String, allowPrivateHttp: Boolean): Boolean {
+        val error = validateRemoteEndpoint(endpoint)
+        if (error == null) return true
+        if (!allowPrivateHttp || error != "https_required") return false
+        val host = runCatching { java.net.URI(endpoint.trim()).host?.lowercase() }
+            .getOrNull() ?: return false
+        return isPrivateOrLoopbackHost(host)
+    }
+
+    fun isPrivateOrLoopbackHost(host: String): Boolean {
+        val h = host.trim().lowercase().trimEnd('.').removeSurrounding("[", "]")
+        if (isLoopbackHost(h) || h.endsWith(".local") || h.endsWith(".lan") ||
+            h.endsWith(".internal") || h.endsWith(".home.arpa") || h.endsWith(".intranet")
+        ) return true
+        if (h.contains(':')) {
+            // IPv6 字面量：回环/唯一本地/链路本地。
+            return h == "::1" || h.startsWith("fc") || h.startsWith("fd") ||
+                h.startsWith("fe8") || h.startsWith("fe9") ||
+                h.startsWith("fea") || h.startsWith("feb")
+        }
+        val parts = h.split('.')
+        if (parts.size != 4 || parts.any { it.isEmpty() || !it.all { c -> c.isDigit() } }) {
+            return false
+        }
+        val nums = parts.map { it.toIntOrNull() ?: return false }
+        if (nums.any { it > 255 }) return false
+        val (a, b) = nums
+        return a == 10 || a == 127 || (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) || (a == 169 && b == 254) ||
+            (a == 100 && b in 64..127)
+    }
 
     /** 远端对象名校验：只允许单段文件名，拒绝路径穿越与分隔符注入。 */
     fun isValidRemoteObjectName(name: String): Boolean =

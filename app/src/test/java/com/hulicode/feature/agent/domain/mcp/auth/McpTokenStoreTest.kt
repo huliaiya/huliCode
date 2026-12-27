@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
@@ -13,7 +14,22 @@ class McpTokenStoreTest {
     private fun tempStore(): Pair<McpTokenStore, File> {
         val file = File.createTempFile("mcp-oauth", ".json")
         file.delete()
-        return McpTokenStore(file) to file
+        return fakeCipherStore(file) to file
+    }
+
+    /** JVM 无 Android Keystore，注入带密文前缀的替身加解密。 */
+    private fun fakeCipherStore(file: File): McpTokenStore = McpTokenStore(file).apply {
+        encryptor = { plain ->
+            "HULICODEENC1:" + java.util.Base64.getEncoder()
+                .encodeToString(plain.toByteArray(Charsets.UTF_8).reversedArray())
+        }
+        decryptor = { encrypted ->
+            String(
+                java.util.Base64.getDecoder()
+                    .decode(encrypted.removePrefix("HULICODEENC1:")).reversedArray(),
+                Charsets.UTF_8
+            )
+        }
     }
 
     @Test
@@ -39,8 +55,9 @@ class McpTokenStoreTest {
         val (store, file) = tempStore()
         store.putTokens("issuer", OAuthTokens("secret-token"))
         assertFalse("文件不应明文包含令牌", file.readText().contains("secret-token"))
+        assertTrue("文件应为密文格式", file.readText().startsWith("HULICODEENC1:"))
 
-        val reopened = McpTokenStore(file)
+        val reopened = fakeCipherStore(file)
         assertEquals("secret-token", reopened.getTokens("issuer")?.accessToken)
     }
 

@@ -203,19 +203,25 @@ class AnthropicAdapter @Inject constructor(
         var contentText = ""
         var thinkingText = ""
         var signature: String? = null
+        val budget = StreamBudget()
         val toolCalls = mutableListOf<ToolCall>()
         // thinking / redacted_thinking 块按返回原序原样留存，回传时不得修改也不得重排。
         val thinkingBlocks = mutableListOf<AnthropicContentBlock>()
 
         for (block in response.content) {
             when (block.type) {
-                "text" -> contentText += block.text ?: ""
+                "text" -> { budget.add(block.text ?: ""); contentText += block.text ?: "" }
                 "thinking" -> {
+                    budget.add(block.thinking ?: "")
+                    budget.addSignature(block.signature)
                     thinkingText += block.thinking ?: ""
                     signature = block.signature ?: signature
                     thinkingBlocks.add(block)
                 }
-                "redacted_thinking" -> thinkingBlocks.add(block)
+                "redacted_thinking" -> {
+                    budget.addSignature(block.data)
+                    thinkingBlocks.add(block)
+                }
                 "tool_use" -> {
                     val arguments = block.input?.let { mapToJson(it) } ?: JsonObject(emptyMap())
                     toolCalls.add(
@@ -387,10 +393,12 @@ class AnthropicAdapter @Inject constructor(
                                                 onContent()
                                             }
                                             acc.signature = block.get("signature")?.takeIf { !it.isJsonNull }?.asString
+                                            budget.addSignature(acc.signature)
                                         }
                                         // redacted_thinking 的 data 在 start 事件一次性给全，没有对应 delta。
                                         "redacted_thinking" -> thinkingBlocks[index] = ThinkingBlockAcc(type = "redacted_thinking").also { acc ->
                                             acc.data = block.get("data")?.takeIf { !it.isJsonNull }?.asString
+                                            budget.addSignature(acc.data)
                                             if (!acc.data.isNullOrEmpty()) {
                                                 firstContent.receivedContent()
                                                 onContent()
@@ -428,6 +436,7 @@ class AnthropicAdapter @Inject constructor(
                                         "signature_delta" -> {
                                             val sig = delta.get("signature")?.asString ?: ""
                                             if (sig.isNotEmpty()) {
+                                                budget.addSignature(sig)
                                                 signature = sig
                                                 obj.get("index")?.asInt?.let { idx ->
                                                     thinkingBlocks.getOrPut(idx) { ThinkingBlockAcc(type = "thinking") }

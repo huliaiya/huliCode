@@ -35,6 +35,12 @@ class TerminalKeepaliveService : Service() {
     /** 用户在设置页开启的常驻保活：为 true 时即便没有后台会话也保持前台通知。 */
     private var persistent = false
 
+    /** 已收到显式启停常驻的动作：onCreate 的异步恢复不得覆盖其后的显式关闭。 */
+    private var explicitPersistentAction = false
+
+    /** 任务已被划掉：异步恢复不得在 onTaskRemoved 之后把服务重新拉起。 */
+    private var taskRemoved = false
+
     @Inject
     lateinit var keepaliveSettings: KeepalivePreferences
 
@@ -54,7 +60,7 @@ class TerminalKeepaliveService : Service() {
         // 进程被系统回收后 START_STICKY 重建：persistent 是内存态会丢失。
         // 从持久化开关恢复常驻前台，否则服务空转后 stopSelf，保活形同虚设。
         serviceScope.launch {
-            if (keepaliveSettings.isEnabled()) {
+            if (keepaliveSettings.isEnabled() && !explicitPersistentAction && !taskRemoved) {
                 persistent = true
                 ensureForeground()
                 FileLogger.i(TAG, "Restored persistent keepalive after restart")
@@ -75,9 +81,11 @@ class TerminalKeepaliveService : Service() {
         // 用户从最近任务划掉 app = 明确不要后台运行：停掉前台服务并取消 WorkManager 周期兜底，
         // 否则进程被杀后服务会被 START_STICKY 或 KeepaliveWorker 重新拉起并弹通知。
         // 开关本身保持不变，下次打开 app 时由 MainActivity / AIEditorApp 自动恢复。
+        taskRemoved = true
         KeepaliveWorker.cancel(this)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         inForeground = false
+        releaseWifiLocks()
         stopSelf()
         FileLogger.i(TAG, "Task removed, keepalive stopped")
     }
@@ -100,11 +108,13 @@ class TerminalKeepaliveService : Service() {
                 }
             }
             ACTION_ENABLE_PERSISTENT -> {
+                explicitPersistentAction = true
                 persistent = true
                 ensureForeground()
                 FileLogger.i(TAG, "Persistent keepalive enabled")
             }
             ACTION_DISABLE_PERSISTENT -> {
+                explicitPersistentAction = true
                 persistent = false
                 if (sessionCount == 0) {
                     stopSelf(startId)
@@ -152,6 +162,8 @@ class TerminalKeepaliveService : Service() {
             .setContentText(text)
             .setContentIntent(openAppIntent)
             .setOngoing(true)
+            // 锁屏只显示应用名与脱敏提示，不暴露会话数量等细节。
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
             .build()

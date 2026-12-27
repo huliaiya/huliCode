@@ -41,8 +41,8 @@ internal suspend fun BackupManagerImpl.prepareImportFile(
             if (pw == null) {
                 copyCapped(source, output, BackupSecurity.MAX_PREPARED_BYTES)
             } else {
-                BackupCrypto.decryptStream(source, output, pw)
-                if (temp.length() > BackupSecurity.MAX_PREPARED_BYTES) throw BackupCorruptedException()
+                // 解密边写边限量：不能等写完才查长度，恶意包可先撑爆缓存。
+                BackupCrypto.decryptStream(source, CappedOutputStream(output, BackupSecurity.MAX_PREPARED_BYTES), pw)
             }
         }
         onProgress(100)
@@ -75,7 +75,8 @@ internal fun BackupManagerImpl.cleanupStaleBackupTemps() {
     runCatching {
         val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
         context.cacheDir.listFiles { f ->
-            f.isFile && f.name.startsWith("backup") && f.name.endsWith(".tmp") &&
+            (f.isFile || java.nio.file.Files.isSymbolicLink(f.toPath())) &&
+                f.name.startsWith("backup") && f.name.endsWith(".tmp") &&
                 f.lastModified() < cutoff
         }?.forEach { it.delete() }
     }
@@ -94,9 +95,10 @@ internal fun BackupManagerImpl.openTar(input: InputStream, pw: CharArray?): TarS
     val temp = createTempFile()
     try {
         BufferedInputStream(input).use { src ->
-            FileOutputStream(temp).buffered().use { dst -> BackupCrypto.decryptStream(src, dst, pw) }
+            FileOutputStream(temp).buffered().use { dst ->
+                BackupCrypto.decryptStream(src, CappedOutputStream(dst, BackupSecurity.MAX_PREPARED_BYTES), pw)
+            }
         }
-        if (temp.length() > BackupSecurity.MAX_PREPARED_BYTES) throw BackupCorruptedException()
         val p = FileInputStream(temp).buffered()
         val gz = GzipCompressorInputStream(p)
         return TarSource(TarArchiveInputStream(gz), temp)
@@ -144,17 +146,27 @@ internal fun scanTarEntries(
     var hasLegacy = false
     var unknown = 0
     val lineCounts = mutableMapOf<String, Int>()
+    var metadataSeen = false
     var entry = tar.nextEntry
     while (entry != null) {
         entryCount++
-        val size = entry.size.coerceAtLeast(0)
+        // 链接/设备/FIFO 条目一律拒绝：还原时跟随符号链接可覆盖宿主文件，
+        // 硬链接可把私有文件带进工作区。正常备份只写普通文件与目录。
+        if (entry.isSymbolicLink || entry.isLink || entry.isCharacterDevice ||
+            entry.isBlockDevice || entry.isFIFO
+        ) throw BackupCorruptedException()
+        if (entry.size < 0) throw BackupCorruptedException()
+        val size = entry.size
         totalBytes += size
         BackupSecurity.checkTarBudget(entryCount, totalBytes)
         when {
             entry.name == FILE_METADATA || entry.name == FILE_LEGACY_SNAPSHOT -> {
                 if (size > BackupSecurity.MAX_METADATA_BYTES) throw BackupCorruptedException()
+                // 重复 metadata：预览看一份、还原用另一份的混淆攻击，直接拒绝。
+                if (metadataSeen) throw BackupCorruptedException()
+                metadataSeen = true
                 if (entry.name == FILE_LEGACY_SNAPSHOT) hasLegacy = true
-                onMetadata(entry.name, tar.readBytes())
+                onMetadata(entry.name, readEntryCapped(tar, BackupSecurity.MAX_METADATA_BYTES))
             }
             entry.name == FILE_SESSIONS -> {
                 hasSessions = true
@@ -207,6 +219,7 @@ internal fun countJsonlLinesCapped(tar: TarArchiveInputStream): Int {
         for (i in 0 until n) {
             if (buffer[i] == '\n'.code.toByte()) {
                 count++
+                if (count > BackupSecurity.MAX_JSONL_ROWS) throw BackupCorruptedException()
                 lineBytes = 0
             } else {
                 lineBytes++
@@ -215,4 +228,38 @@ internal fun countJsonlLinesCapped(tar: TarArchiveInputStream): Int {
         }
     }
     return count
+}
+
+/** 带总量上限的输出流：超限抛 [BackupCorruptedException]。 */
+internal class CappedOutputStream(
+    private val delegate: OutputStream,
+    private val maxBytes: Long
+) : OutputStream() {
+    private var total = 0L
+    override fun write(b: Int) {
+        if (++total > maxBytes) throw BackupCorruptedException()
+        delegate.write(b)
+    }
+    override fun write(bytes: ByteArray, offset: Int, length: Int) {
+        total += length
+        if (total > maxBytes) throw BackupCorruptedException()
+        delegate.write(bytes, offset, length)
+    }
+    override fun flush() = delegate.flush()
+    override fun close() = delegate.close()
+}
+
+/** 限量读取当前 tar 条目内容（不信任声明 size，实际读取同样封顶）。 */
+internal fun readEntryCapped(tar: TarArchiveInputStream, maxBytes: Long): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (true) {
+        val n = tar.read(buffer)
+        if (n < 0) break
+        total += n
+        if (total > maxBytes) throw BackupCorruptedException()
+        out.write(buffer, 0, n)
+    }
+    return out.toByteArray()
 }

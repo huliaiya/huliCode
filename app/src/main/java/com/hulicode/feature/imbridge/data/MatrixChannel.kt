@@ -57,6 +57,19 @@ class MatrixChannel(
                 running = false
                 return@launch
             }
+            if (userId.isBlank()) {
+                // 直接填 access_token 时没有登录响应，用 whoami 补齐自身 MXID（回声判定依赖它）。
+                runCatching {
+                    val req = Request.Builder()
+                        .url("$homeserver/_matrix/client/v3/account/whoami")
+                        .header("Authorization", "Bearer $token").get().build()
+                    client.newCall(req).await().use { resp ->
+                        if (resp.isSuccessful) {
+                            userId = JSONObject(resp.body?.string().orEmpty()).optString("user_id")
+                        }
+                    }
+                }
+            }
             onStatus("connected", null)
             pollLoop()
         }
@@ -136,16 +149,23 @@ class MatrixChannel(
             userId = "matrix:$roomId:$sender",
             text = body,
             messageId = eventId,
-            isBot = sender.isNotBlank() && sender == user
+            // sender 是完整 MXID（@user:server）；登录填的 user 可能只是 localpart，
+            // 必须与登录返回的 userId 比对，否则自己的回声会被当新消息循环处理。
+            isBot = sender.isNotBlank() && (sender == userId || sender == user)
         )
     }
 
     suspend fun sendText(target: String, text: String) {
-        val roomId = target.substringAfterLast(':').ifBlank { target }
+        // target 形如 matrix:!room:server:@user:server：房间 ID 本身含冒号，
+        // 不能按末段截取（会截成服务器名）；以 ":@" 为界切出房间段并做 URL 编码。
+        val roomId = target.removePrefix("matrix:")
+            .substringBefore(":@")
+            .ifBlank { target }
+        val encodedRoom = java.net.URLEncoder.encode(roomId, "UTF-8").replace("+", "%20")
         val txnId = UUID.nameUUIDFromBytes("$text:${System.currentTimeMillis()}".toByteArray()).toString()
         val body = JSONObject().put("msgtype", "m.text").put("body", text)
         val request = Request.Builder()
-            .url("$homeserver/_matrix/client/v3/rooms/$roomId/send/m.room.message/$txnId")
+            .url("$homeserver/_matrix/client/v3/rooms/$encodedRoom/send/m.room.message/$txnId")
             .header("Authorization", "Bearer $token")
             .put(body.toString().toRequestBody(JSON))
             .build()

@@ -16,7 +16,9 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import javax.inject.Inject
 
-class WebFetchTool @Inject constructor() : AgentTool() {
+class WebFetchTool @Inject constructor(
+    private val httpClient: okhttp3.OkHttpClient
+) : AgentTool() {
 
     private companion object {
         const val TAG = "WebFetchTool"
@@ -89,9 +91,17 @@ class WebFetchTool @Inject constructor() : AgentTool() {
         return try {
             var current = url
             for (hop in 0..MAX_REDIRECTS) {
-                UrlSafety.rejectReason(current)?.let { throw FetchException(it) }
-                val response = Jsoup.connect(current)
-                    .userAgent(USER_AGENT)
+                // DNS 钉住校验时地址集（防 rebinding TOCTOU）；不自动跟随重定向，
+                // 每一跳重新校验+钉住，阻断 "公网 302 -> 内网" 的 SSRF。
+                val pinned = try {
+                    UrlSafety.pinnedClient(httpClient, current)
+                } catch (e: java.io.IOException) {
+                    throw FetchException(e.message ?: "URL 非法")
+                }.newBuilder()
+                    .callTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val request = okhttp3.Request.Builder().url(current)
+                    .header("User-Agent", USER_AGENT)
                     .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
                     .header("Accept-Language", "en-US,en;q=0.9")
                     // 真桌面 Chrome 一定会发送的 sec-ch-ua 系列客户端提示
@@ -104,33 +114,43 @@ class WebFetchTool @Inject constructor() : AgentTool() {
                     .header("Sec-Fetch-Site", "none")
                     .header("Sec-Fetch-User", "?1")
                     .header("Upgrade-Insecure-Requests", "1")
-                    // 不自动跟随重定向：每一跳都重新做目标地址校验，阻断 "公网 302 -> 内网" 的 SSRF
-                    .followRedirects(false)
-                    .maxBodySize(5 * 1024 * 1024) // 5MB
-                    .timeout(15000) // 15秒超时
-                    .ignoreContentType(true)
-                    .execute()
-                val code = response.statusCode()
-                if (code in 300..399) {
-                    val location = response.header("Location")
-                        ?: throw FetchException("HTTP $code 重定向缺少 Location")
-                    current = try {
-                        java.net.URI(current).resolve(location).toString()
-                    } catch (e: Exception) {
-                        throw FetchException("重定向地址非法：$location")
+                    .get().build()
+                pinned.newCall(request).execute().use { response ->
+                    val code = response.code
+                    if (code in 300..399) {
+                        val location = response.header("Location")
+                            ?: throw FetchException("HTTP $code 重定向缺少 Location")
+                        current = try {
+                            java.net.URI(current).resolve(location).toString()
+                        } catch (e: Exception) {
+                            throw FetchException("重定向地址非法：$location")
+                        }
+                        return@use
                     }
-                    continue
+                    if (!response.isSuccessful) {
+                        throw FetchException("HTTP $code：${response.message}")
+                    }
+                    val body = response.body ?: throw FetchException("响应体为空")
+                    // 流式限长 5MB，与此前 Jsoup maxBodySize 一致。
+                    val out = java.io.ByteArrayOutputStream()
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (out.size() + read > 5 * 1024 * 1024) {
+                                throw FetchException("网页内容超过 5MB 限制")
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                    }
+                    val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                    return Jsoup.parse(String(out.toByteArray(), charset), current)
                 }
-                return response.parse()
             }
             throw FetchException("重定向次数过多")
-        } catch (e: org.jsoup.HttpStatusException) {
-            FileLogger.e(TAG, "HTTP 状态码异常: ${e.statusCode} - ${e.getUrl()}", e)
-            // 把真实状态码和原始异常描述回传给 AI，不做任何模糊化处理
-            throw FetchException("HTTP ${e.statusCode}：${e.message ?: "无状态描述"}")
-        } catch (e: org.jsoup.UnsupportedMimeTypeException) {
-            FileLogger.e(TAG, "不支持的响应类型: ${e.getMimeType()} - ${e.getUrl()}", e)
-            throw FetchException("不支持的响应 MIME 类型：${e.getMimeType()}")
+        } catch (e: FetchException) {
+            throw e
         } catch (e: java.net.SocketTimeoutException) {
             FileLogger.e(TAG, "请求超时: $url", e)
             throw FetchException("请求超时（15 秒内无响应）")

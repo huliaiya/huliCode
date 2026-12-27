@@ -23,6 +23,8 @@ import com.hulicode.feature.agent.presentation.notification.AgentLiveNotificatio
 import com.hulicode.feature.agent.presentation.notification.FloatingStatusKind
 import com.hulicode.feature.agent.presentation.notification.NotificationSessionIntent
 import com.hulicode.feature.agent.presentation.notification.VisibleSessionTracker
+import com.hulicode.feature.agent.presentation.notification.notificationChannelBlocked
+import com.hulicode.feature.agent.presentation.notification.notificationChannelImportance
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,8 +72,8 @@ class RunNotifier @Inject constructor(
         val approvals: Set<String>
     )
 
-    /** 会话标题短时缓存，避免每次状态刷新都查库；子代理会话缓存为 null 标题。 */
-    private val titleCache = mutableMapOf<String, Pair<String?, Long>>()
+    /** 会话标题短时缓存，避免每次状态刷新都查库；子代理会话缓存为 null 标题。多协程并发读写用并发容器。 */
+    private val titleCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, Long>>()
 
     private suspend fun sessionTitle(sessionId: String): String? {
         val now = System.currentTimeMillis()
@@ -89,21 +91,20 @@ class RunNotifier @Inject constructor(
     /** 订阅通知开关与待审批会话；由 [AgentRunManager.start] 的幂等入口调用一次。 */
     fun start() {
         scope.launch {
-            // 超级岛/实时通知任一开关变化都按当前运行态重渲染：关超级岛且实时通知也关时撤销，
-            // 只关其一时 render 内部按前后台决定去留。
+            // 超级岛/实时通知任一开关变化都按当前运行态重渲染：关时 render
+            // 内部隐藏/降级、开时立即恢复。绝不能在关时清空运行列表——
+            // 运行态按状态去重，状态不变不会重推，再开开关岛就恢复不了。
             combine(
                 agentNotificationPreferences.superIslandEnabled,
                 agentNotificationPreferences.liveNotificationEnabled
             ) { island, live -> island to live }
-                .collectLatest { (island, live) ->
-                    if (!island && !live) agentLiveNotificationManager.dismiss()
-                    else agentLiveNotificationManager.refresh()
-                }
+                .collectLatest { agentLiveNotificationManager.refresh() }
         }
 
         scope.launch {
-            agentNotificationPreferences.approvalNotificationEnabled.collectLatest { enabled ->
-                if (!enabled) agentApprovalNotificationManager.dismiss()
+            // 同理：审批开关关只隐藏不清空待审批列表，再开立即恢复。
+            agentNotificationPreferences.approvalNotificationEnabled.collectLatest {
+                agentApprovalNotificationManager.refresh()
             }
         }
 
@@ -305,8 +306,12 @@ class RunNotifier @Inject constructor(
 
     private fun showResultNotification(sessionId: String?, title: String, body: String) {
         val manager = NotificationManagerCompat.from(context)
-        if (!manager.areNotificationsEnabled()) {
-            FileLogger.w(TAG, "系统通知未开启，结果通知无法弹出，请在设置中开启通知权限")
+        if (!manager.areNotificationsEnabled() ||
+            notificationChannelBlocked(notificationChannelImportance(context, AGENT_COMPLETE_CHANNEL))
+        ) {
+            // 渠道被单独关掉时 areNotificationsEnabled 仍为 true、notify 被
+            // 静默丢弃，必须连渠道一起查并留日志，不能误以为已提醒。
+            FileLogger.w(TAG, "系统通知/完成通知渠道未开启，结果通知无法弹出，请在设置中开启")
             return
         }
         val publicVersion = NotificationCompat.Builder(context, AGENT_COMPLETE_CHANNEL)

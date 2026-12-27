@@ -23,9 +23,16 @@ import java.time.format.DateTimeFormatter
  * [BackupTarget.endpoint] 是基础 URL（可含路径），[BackupTarget.basePath] 是远端子目录。
  */
 class WebDavBackupStorage(
-    private val client: OkHttpClient,
+    baseClient: OkHttpClient,
     private val target: BackupTarget
 ) : BackupRemoteStorage {
+
+    // 禁止重定向：https->http 降级会明文外发 Basic 密码/签名头与备份内容，
+    // 跨主机重定向也会把凭据带到第三方。3xx 一律按失败处理。
+    private val client: OkHttpClient = baseClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     private val baseUrl: String = target.endpoint.trim().trimEnd('/')
     private val dir: String = target.basePath.trim().trim('/', ' ')
@@ -103,7 +110,19 @@ class WebDavBackupStorage(
                 if (!response.isSuccessful && response.code != 207) {
                     error("读取远端备份列表失败：HTTP ${response.code}")
                 }
-                response.body?.byteStream()?.readBytes() ?: ByteArray(0)
+                response.body?.byteStream()?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        if (total > 8L * 1024 * 1024) error("远端备份列表过大")
+                        out.write(buffer, 0, n)
+                    }
+                    out.toByteArray()
+                } ?: ByteArray(0)
             }
             parseMultiStatus(body)
                 .filter { it.name.endsWith(SUFFIX) }
@@ -117,7 +136,19 @@ class WebDavBackupStorage(
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) error("下载失败：HTTP ${response.code}")
                 val body = response.body ?: error("下载失败：响应为空")
-                target.outputStream().use { out -> body.byteStream().use { it.copyTo(out) } }
+                target.outputStream().use { out ->
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            total += n
+                            if (total > BackupSecurity.MAX_PREPARED_BYTES) error("远端备份文件过大")
+                            out.write(buffer, 0, n)
+                        }
+                    }
+                }
             }
             Unit
         }

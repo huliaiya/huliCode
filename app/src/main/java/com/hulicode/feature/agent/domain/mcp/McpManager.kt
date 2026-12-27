@@ -70,7 +70,54 @@ class McpManager @Inject constructor(
     private var lastReloadTarget: ReloadTarget? = null
 
     private val activeClients = mutableMapOf<String, McpClient>()
-    private val registeredToolNames = mutableSetOf<String>()
+    /** 每 server 当前已注册的工具名（重连换工具表时按此 diff 反注册旧工具）。 */
+    private val registeredToolsByServer = mutableMapOf<String, Set<String>>()
+    /** 工具名 -> 属主 server：清洗后重名时后到者跳过，注销不误伤他人。 */
+    private val registeredToolOwners = mutableMapOf<String, String>()
+    /** 每 server 最近一次生效配置（重连重注册时仍要尊重 disabledTools）。 */
+    private val activeConfigs = mutableMapOf<String, McpServerConfig>()
+
+    /**
+     * 按当前 client.tools 重注册某 server 的工具（调用方须持有 activeClients 锁）。
+     * 先反注册该 server 旧工具名，再注册新表（过滤 disabledTools）；
+     * 与其他 server 清洗后重名的工具跳过并告警。
+     */
+    private fun registerToolsLocked(cfg: McpServerConfig, client: McpClient): Int {
+        registeredToolsByServer.remove(cfg.name)?.forEach { name ->
+            if (registeredToolOwners[name] == cfg.name) {
+                toolRegistry.unregister(name)
+                registeredToolOwners.remove(name)
+            }
+        }
+        val enabled = client.tools
+            .map { McpTool(client, it) }
+            .filter { it.remoteName !in cfg.disabledTools }
+        val names = mutableSetOf<String>()
+        enabled.forEach { tool ->
+            val owner = registeredToolOwners[tool.name]
+            if (owner != null && owner != cfg.name) {
+                FileLogger.w(TAG, "MCP 工具名冲突跳过: ${tool.name}（已属 $owner）")
+                return@forEach
+            }
+            toolRegistry.register(tool.name, tool)
+            registeredToolOwners[tool.name] = cfg.name
+            names += tool.name
+        }
+        registeredToolsByServer[cfg.name] = names
+        return names.size
+    }
+
+    /** 更新某 server 的状态显示（重连/失效/工具表变化时同步，不再假报已连接）。 */
+    private fun updateStatus(name: String, state: McpServerStatus.State, toolCount: Int? = null, error: String? = null) {
+        _statuses.value = _statuses.value.map { status ->
+            if (status.name != name) status
+            else status.copy(
+                state = state,
+                toolCount = toolCount ?: status.toolCount,
+                error = error
+            )
+        }
+    }
 
     private val _statuses = MutableStateFlow<List<McpServerStatus>>(emptyList())
     val statuses: StateFlow<List<McpServerStatus>> = _statuses.asStateFlow()
@@ -235,19 +282,39 @@ class McpManager @Inject constructor(
                 backendInstanceId = backendInstanceId
             )
             closeClient = client
-            client.connect()
-
-            val tools = client.tools.map { McpTool(client, it) }
-            val enabledTools = tools.filter { it.remoteName !in cfg.disabledTools }
-            synchronized(activeClients) {
-                activeClients[cfg.name] = client
-                enabledTools.forEach { tool ->
-                    toolRegistry.register(tool.name, tool)
-                    registeredToolNames.add(tool.name)
+            // 重连后工具表/连接状态变化同步到注册表与状态显示（二轮审查）。
+            client.onToolsChanged = { _ ->
+                synchronized(activeClients) {
+                    if (activeClients[cfg.name] === client) {
+                        val count = registerToolsLocked(activeConfigs[cfg.name] ?: cfg, client)
+                        updateStatus(cfg.name, McpServerStatus.State.CONNECTED, toolCount = count)
+                        FileLogger.i(TAG, "[${cfg.name}] 工具表已更新，重注册 $count 个工具")
+                    }
                 }
             }
-            FileLogger.i(TAG, "[${cfg.name}] 连接成功，注册 ${enabledTools.size}/${tools.size} 个工具（${System.currentTimeMillis() - t0}ms）")
-            McpServerStatus(cfg.name, McpServerStatus.State.CONNECTED, toolCount = enabledTools.size)
+            client.onConnectionChanged = { connected, error ->
+                synchronized(activeClients) {
+                    if (activeClients[cfg.name] === client) {
+                        if (connected) {
+                            val count = registeredToolsByServer[cfg.name]?.size ?: 0
+                            updateStatus(cfg.name, McpServerStatus.State.CONNECTED, toolCount = count)
+                        } else {
+                            updateStatus(cfg.name, McpServerStatus.State.FAILED, error = error)
+                        }
+                    }
+                }
+            }
+            client.connect()
+
+            val registeredCount = synchronized(activeClients) {
+                // 同名 server 并发连接时旧 client 不能泄漏：先关旧的再登记新的。
+                activeClients.put(cfg.name, client)?.takeIf { it !== client }
+                    ?.let { old -> runCatching { old.close() } }
+                activeConfigs[cfg.name] = cfg
+                registerToolsLocked(cfg, client)
+            }
+            FileLogger.i(TAG, "[${cfg.name}] 连接成功，注册 $registeredCount/${client.tools.size} 个工具（${System.currentTimeMillis() - t0}ms）")
+            McpServerStatus(cfg.name, McpServerStatus.State.CONNECTED, toolCount = registeredCount)
         } catch (e: McpAuthRequiredException) {
             runCatching { closeClient?.close() ?: closeTransport?.close() }
             FileLogger.i(TAG, "[${cfg.name}] 需要 OAuth 授权（${System.currentTimeMillis() - t0}ms）")
@@ -293,8 +360,15 @@ class McpManager @Inject constructor(
      * 提示「下次会话生效」；本方法让新会话真正连上未连接的 server，不打断已连接的工具。
      */
     suspend fun reconnectUnconnected() = reloadMutex.withLock {
-        val servers = effectiveServers().filter { it.enabled }
-        for (cfg in servers) {
+        val all = effectiveServers()
+        // 已删除/已禁用的 server 若还挂着连接与工具，一并断开清理状态。
+        val keepNames = all.filter { it.enabled }.map { it.name }.toSet()
+        val stale = synchronized(activeClients) { activeClients.keys.filter { it !in keepNames } }
+        stale.forEach { name ->
+            teardownServer(name)
+            _statuses.value = _statuses.value.filterNot { it.name == name }
+        }
+        for (cfg in all.filter { it.enabled }) {
             val connected = synchronized(activeClients) { activeClients.containsKey(cfg.name) }
             if (connected) continue
             reconnectOne(cfg)
@@ -399,24 +473,32 @@ class McpManager @Inject constructor(
         if (conflicts.isNotEmpty()) {
             FileLogger.w(TAG, "插件 MCP server 与用户配置同名，跳过插件项: ${conflicts.joinToString { it.name }}")
         }
-        return userServers + pluginServers.filter { it.name !in userNames }
+        // 同名配置只保留首个：重复连接会互相覆盖 activeClients 并泄漏旧连接。
+        return (userServers + pluginServers.filter { it.name !in userNames })
+            .distinctBy { it.name }
     }
 
     private fun teardownServer(name: String) {
         synchronized(activeClients) {
-            val client = activeClients.remove(name) ?: return
-            runCatching { client.close() }
-            client.tools.forEach { tool ->
-                toolRegistry.unregister(tool.name)
-                registeredToolNames.remove(tool.name)
+            val client = activeClients.remove(name)
+            activeConfigs.remove(name)
+            // 按登记表反注册（工具表重连变更后 client.tools 已不是注册时的表）。
+            registeredToolsByServer.remove(name)?.forEach { toolName ->
+                if (registeredToolOwners[toolName] == name) {
+                    toolRegistry.unregister(toolName)
+                    registeredToolOwners.remove(toolName)
+                }
             }
+            if (client != null) runCatching { client.close() }
         }
     }
 
     private fun teardown() {
         synchronized(activeClients) {
-            registeredToolNames.forEach { toolRegistry.unregister(it) }
-            registeredToolNames.clear()
+            registeredToolOwners.keys.forEach { toolRegistry.unregister(it) }
+            registeredToolOwners.clear()
+            registeredToolsByServer.clear()
+            activeConfigs.clear()
             activeClients.values.forEach { runCatching { it.close() } }
             activeClients.clear()
         }

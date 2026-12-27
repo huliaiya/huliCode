@@ -63,7 +63,8 @@ class GitOAuthClient @Inject constructor() {
         const val CALLBACK_READ_TIMEOUT_MS = 5_000
         const val MAX_REQUEST_LINE_CHARS = 8_192
         val SHARED_CLIENT: OkHttpClient by lazy {
-            OkHttpClient.Builder().proxyAuthenticator(AppProxy.okHttpAuthenticator).build()
+            OkHttpClient.Builder().proxyAuthenticator(AppProxy.okHttpAuthenticator)
+                .followRedirects(false).followSslRedirects(false).build()
         }
     }
 
@@ -133,7 +134,8 @@ class GitOAuthClient @Inject constructor() {
                     builder.add("client_secret", clientSecret)
                     "https://gitee.com/oauth/token"
                 }
-                else -> "https://gitlab.com/oauth/token"
+                "gitlab" -> "https://gitlab.com/oauth/token"
+                else -> throw IllegalStateException("unsupported_oauth_platform")
             }
             val obj = postForm(url, builder.build())
             val tokens = obj.tokensOrNull() ?: throw IllegalStateException(obj.errorCode() ?: "unknown_error")
@@ -149,11 +151,12 @@ class GitOAuthClient @Inject constructor() {
                 .url("https://gitee.com/api/v5/user?access_token=$accessToken")
                 .header("Accept", "application/json")
                 .build()
-            else -> Request.Builder()
+            "gitlab" -> Request.Builder()
                 .url("https://gitlab.com/api/v4/user")
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer $accessToken")
                 .build()
+            else -> throw IllegalStateException("unsupported_oauth_platform")
         }
         SHARED_CLIENT.newCall(req).execute().use { resp ->
             val obj = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject

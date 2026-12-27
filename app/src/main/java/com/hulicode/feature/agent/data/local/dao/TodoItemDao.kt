@@ -37,6 +37,13 @@ interface TodoItemDao {
     @Query("DELETE FROM todo_items WHERE id = :id")
     suspend fun delete(id: String)
 
+    /** 备份还原回滚日志：批量取将被覆盖的原行 / 删除还原新增行。 */
+    @Query("SELECT * FROM todo_items WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<String>): List<TodoItemEntity>
+
+    @Query("DELETE FROM todo_items WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
     @Query("DELETE FROM todo_items WHERE sessionId = :sessionId")
     suspend fun deleteBySession(sessionId: String)
 

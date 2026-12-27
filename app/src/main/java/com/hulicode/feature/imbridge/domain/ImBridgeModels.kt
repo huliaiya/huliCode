@@ -63,10 +63,19 @@ object BridgeSenderPolicy {
     fun isManagementCommand(commandName: String): Boolean =
         commandName != "/help" && commandName.startsWith("/")
 
-    /** 发送者 ID 的可比对形态：完整 userId 与末段裸 ID（部分通道 userId 含会话段）。 */
+    /**
+     * 发送者 ID 的可比对形态：完整 userId 与末段裸 ID（部分通道 userId 含会话段）。
+     * Matrix 的 sender 本身形如 `@alice:example.org`、userId 形如
+     * `matrix:!room:example.org:@alice:example.org`，末段只是服务器名——按末段匹配会让
+     * 同服务器所有用户都冒充所有者（碰撞），故 Matrix 形态只取完整 sender，绝不取末段。
+     */
     fun idForms(userId: String): Set<String> {
         val trimmed = userId.trim()
         if (trimmed.isEmpty()) return emptySet()
+        val matrixSender = trimmed.substringAfter(":@", missingDelimiterValue = "")
+            .takeIf { it.isNotEmpty() }?.let { "@$it" }
+        if (matrixSender != null) return setOf(trimmed, matrixSender)
+        if (trimmed.startsWith("@")) return setOf(trimmed)
         val tail = trimmed.substringAfterLast(':')
         return setOf(trimmed, tail).filter { it.isNotEmpty() }.toSet()
     }

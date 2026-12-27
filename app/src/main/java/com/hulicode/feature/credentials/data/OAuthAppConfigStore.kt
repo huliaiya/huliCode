@@ -42,11 +42,11 @@ class OAuthAppConfigStore @Inject constructor(
         if (config.clientSecret.isBlank()) {
             editor.remove("client_secret_enc_${config.platformId}")
         } else {
-            val encrypted = runCatching { KeystoreCipher.encryptString(config.clientSecret.trim()) }
+            val encrypted = runCatching { KeystoreCipher.encryptStringStrict(config.clientSecret.trim()) }
                 .getOrElse { throw IllegalStateException("无法加密保存 client_secret", it) }
             editor.putString("client_secret_enc_${config.platformId}", encrypted)
         }
-        editor.apply()
+        check(editor.commit()) { "无法保存 OAuth 应用配置" }
         FileLogger.i(TAG, "已保存 OAuth 应用配置 platform=${config.platformId} hasSecret=${config.clientSecret.isNotBlank()}")
     }
 }

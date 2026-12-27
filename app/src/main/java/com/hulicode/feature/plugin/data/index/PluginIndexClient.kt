@@ -27,7 +27,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -37,15 +36,10 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 
 data class PluginIndexSnapshot(
     val index: PluginIndexDocument,
@@ -421,55 +415,56 @@ class PluginIndexClient @Inject constructor(
         expectedSize: Long? = null,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
         client: OkHttpClient = http
-    ): ByteArray = suspendCancellableCoroutine { cont ->
-        val builder = Request.Builder().url(url).header("User-Agent", "hulicode-plugin-index")
-        if (noCache) builder.cacheControl(CacheControl.Builder().noCache().build())
-        val call = client.newCall(builder.build())
-        cont.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (!cont.isCancelled) cont.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                try {
-                    val bytes = response.use { currentResponse ->
-                        if (!currentResponse.isSuccessful) {
-                            throw HttpStatusException(currentResponse.code, url)
-                        }
-                        val body = currentResponse.body ?: throw IOException("空响应: $url")
-                        val declared = body.contentLength()
-                        if (declared > maxBytes) throw IOException("响应超过大小限制: $url")
-                        if (expectedSize != null && declared > 0 && declared != expectedSize) {
-                            throw IOException("响应大小 $declared 与声明 $expectedSize 不一致")
-                        }
-                        val output = java.io.ByteArrayOutputStream(
-                            if (declared in 1..maxBytes) declared.toInt() else 8192
-                        )
-                        val buffer = ByteArray(64 * 1024)
-                        var total = 0L
-                        body.byteStream().use { stream ->
-                            while (true) {
-                                if (cont.isCancelled) return
-                                val read = stream.read(buffer)
-                                if (read < 0) break
-                                total += read
-                                if (total > maxBytes) throw IOException("响应超过大小限制: $url")
-                                output.write(buffer, 0, read)
-                                onProgress(total, expectedSize ?: declared)
-                            }
-                        }
-                        if (expectedSize != null && total != expectedSize) {
-                            throw IOException("响应大小 $total 与声明 $expectedSize 不一致")
-                        }
-                        output.toByteArray()
+    ): ByteArray = withContext(Dispatchers.IO) {
+        // 商店索引/资产/图标 URL 可由自定义索引源与镜像改写：逐跳做 SSRF 校验并手动
+        // 跟随重定向，禁止重定向到内网/本机（此前 OkHttp 自动跟随且无校验）。
+        val noRedirect = client.newBuilder().followRedirects(false).build()
+        var current = url
+        repeat(6) { hop ->
+            val pinned = com.hulicode.core.util.UrlSafety.pinnedClient(noRedirect, current)
+            val builder = Request.Builder().url(current).header("User-Agent", "hulicode-plugin-index")
+            if (noCache) builder.cacheControl(CacheControl.Builder().noCache().build())
+            pinned.newCall(builder.build()).execute().use { response ->
+                if (response.code in 300..399) {
+                    val location = response.header("Location")
+                        ?: throw IOException("重定向缺少 Location: $current")
+                    current = try {
+                        URI(current).resolve(location).toString()
+                    } catch (e: Exception) {
+                        throw IOException("重定向地址非法: $location")
                     }
-                    if (!cont.isCancelled) cont.resume(bytes)
-                } catch (e: Exception) {
-                    if (!cont.isCancelled) cont.resumeWithException(e)
+                    if (hop == 5) throw IOException("重定向次数过多: $url")
+                    return@use
                 }
+                if (!response.isSuccessful) throw HttpStatusException(response.code, current)
+                val body = response.body ?: throw IOException("空响应: $current")
+                val declared = body.contentLength()
+                if (declared > maxBytes) throw IOException("响应超过大小限制: $current")
+                if (expectedSize != null && declared > 0 && declared != expectedSize) {
+                    throw IOException("响应大小 $declared 与声明 $expectedSize 不一致")
+                }
+                val output = java.io.ByteArrayOutputStream(
+                    if (declared in 1..maxBytes) declared.toInt() else 8192
+                )
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                body.byteStream().use { stream ->
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > maxBytes) throw IOException("响应超过大小限制: $current")
+                        output.write(buffer, 0, read)
+                        onProgress(total, expectedSize ?: declared)
+                    }
+                }
+                if (expectedSize != null && total != expectedSize) {
+                    throw IOException("响应大小 $total 与声明 $expectedSize 不一致")
+                }
+                return@withContext output.toByteArray()
             }
-        })
+        }
+        throw IOException("重定向次数过多: $url")
     }
 
     private fun logoCacheFile(url: String): File? {

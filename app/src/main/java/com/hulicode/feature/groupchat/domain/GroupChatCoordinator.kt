@@ -426,9 +426,17 @@ class GroupChatCoordinator @Inject constructor(
                 // 空闲看门狗：模型/网络挂死时不再等满 15 分钟总上限——
                 // 超过 IDLE_TIMEOUT_MS 没有任何增量/工具活动即取消本成员。
                 val lastActivityAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+                // 工具执行中暂停空闲判定：webfetch/search 等长工具本身可跑数分钟，
+                // 期间没有模型增量是正常的，240 秒空闲上限会误杀。工具总时长仍受
+                // RUN_TIMEOUT_MS 整轮上限兜底，不会无限挂住群锁。
+                val toolRunning = java.util.concurrent.atomic.AtomicBoolean(false)
                 val idleWatchdog = launch {
                     while (isActive) {
                         delay(IDLE_CHECK_MS)
+                        if (toolRunning.get()) {
+                            lastActivityAt.set(System.currentTimeMillis())
+                            continue
+                        }
                         if (System.currentTimeMillis() - lastActivityAt.get() > IDLE_TIMEOUT_MS) {
                             throw GroupIdleTimeoutException()
                         }
@@ -439,16 +447,19 @@ class GroupChatCoordinator @Inject constructor(
                     lastActivityAt.set(System.currentTimeMillis())
                 when (event) {
                     is GroupAgentRunEvent.Delta -> {
+                        toolRunning.set(false)
                         content = event.content
                         reasoning = event.reasoning
                         activity = null
                         onStreaming(agent, content, reasoning, activity)
                     }
                     is GroupAgentRunEvent.Activity -> {
-                        activity = event.toolName
+                        toolRunning.set(event.running)
+                        activity = event.toolName.takeIf { it.isNotEmpty() && event.running }
                         onStreaming(agent, content, reasoning, activity)
                     }
                     is GroupAgentRunEvent.Finished -> {
+                        toolRunning.set(false)
                         content = event.content
                         reasoning = event.reasoning
                         activity = null

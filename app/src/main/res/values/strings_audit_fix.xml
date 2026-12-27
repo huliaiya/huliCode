@@ -10,4 +10,5 @@
     <string name="backup_plaintext_credentials_rejected">明文备份包含凭证或密钥，已拒绝导入；请使用加密备份。</string>
     <string name="backup_webdav_https_required">WebDAV 地址必须使用 https（本机回环地址除外），避免密码与备份明文传输。</string>
     <string name="backup_endpoint_invalid">备份目标地址无效，请检查协议与主机名。</string>
+    <string name="tool_sensitive_read_reason">该只读调用指向工作区外或敏感路径，需要逐次确认，无法保存为始终允许。</string>
 </resources>

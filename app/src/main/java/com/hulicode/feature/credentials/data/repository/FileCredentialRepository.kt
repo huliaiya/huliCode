@@ -6,6 +6,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.hulicode.core.security.KeystoreCipher
+import com.hulicode.core.security.SecureFileIo
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.credentials.data.CredentialPrivateDir
 import com.hulicode.feature.credentials.domain.model.GitCredential
@@ -102,6 +103,10 @@ class FileCredentialRepository @Inject constructor(
         val host = credential.host.trim().lowercase()
         require(isValidHost(host)) { "invalid credential host" }
         require(credential.port == null || credential.port in 1..65535) { "invalid credential port" }
+        require(credential.username.trim().matches(Regex("^[A-Za-z0-9._@+\\-]{1,128}$"))) {
+            "invalid credential username"
+        }
+        require(credential.token.none { it == '\n' || it == '\r' }) { "invalid credential token" }
         if (!readable) {
             FileLogger.w(TAG, "git-credentials 启动时无法读取，已拒绝保存以免覆盖磁盘内容")
             return@withLock
@@ -346,7 +351,7 @@ class FileCredentialRepository @Inject constructor(
 
     private fun encryptField(value: String, strict: Boolean): String {
         if (value.isEmpty()) return ""
-        val encrypted = runCatching { KeystoreCipher.encryptString(value) }
+        val encrypted = runCatching { KeystoreCipher.encryptStringStrict(value) }
         if (encrypted.isSuccess) return encrypted.getOrThrow()
         if (strict) throw IllegalStateException("无法加密敏感凭据", encrypted.exceptionOrNull())
         FileLogger.w(TAG, "令牌元数据加密不可用，仅写入混淆凭据文件: ${encrypted.exceptionOrNull()?.message}")
@@ -372,15 +377,7 @@ class FileCredentialRepository @Inject constructor(
                     .append('@').append(hostPart)
                     .append('\n')
             }
-        credentialsFile.parentFile?.mkdirs()
-        val tmp = File(credentialsFile.parentFile, "${credentialsFile.name}.tmp")
-        val encoded = encode(sb.toString())
-        tmp.writeText(encoded)
-        if (credentialsFile.exists()) credentialsFile.delete()
-        if (!tmp.renameTo(credentialsFile)) {
-            credentialsFile.writeText(encoded)
-            tmp.delete()
-        }
+        SecureFileIo.writeAtomically(credentialsFile, encode(sb.toString()))
     }
 
     private fun writeMeta(list: List<GitCredential>) {
@@ -394,29 +391,21 @@ class FileCredentialRepository @Inject constructor(
             cred.port?.let { obj.addProperty("port", it) }
             obj.addProperty("email", cred.email)
             obj.addProperty("authType", cred.authType.name)
-            obj.addProperty("tokenEnc", encryptField(cred.token, strict = false))
+            obj.addProperty("tokenEnc", encryptField(cred.token, strict = true))
             obj.addProperty("sshPrivateKeyEnc", encryptField(cred.sshPrivateKey, strict = true))
             obj.addProperty("sshPublicKey", cred.sshPublicKey)
             cred.lastVerifiedAt?.let { obj.addProperty("lastVerifiedAt", it) }
             cred.lastVerifiedOk?.let { obj.addProperty("lastVerifiedOk", it) }
             cred.lastVerifiedMessage?.let { obj.addProperty("lastVerifiedMessage", it) }
-            obj.addProperty("oauthRefreshTokenEnc", encryptField(cred.oauthRefreshToken, strict = false))
+            obj.addProperty("oauthRefreshTokenEnc", encryptField(cred.oauthRefreshToken, strict = true))
             cred.oauthExpiresAt?.let { obj.addProperty("oauthExpiresAt", it) }
             obj.addProperty("oauthClientId", cred.oauthClientId)
             array.add(obj)
         }
         val root = JsonObject().apply { add("credentials", array) }
-        metaFile.parentFile?.mkdirs()
-        val tmp = File(metaFile.parentFile, "${metaFile.name}.tmp")
         try {
-            tmp.writeText(root.toString())
-            if (metaFile.exists()) metaFile.delete()
-            if (!tmp.renameTo(metaFile)) {
-                metaFile.writeText(root.toString())
-                tmp.delete()
-            }
+            SecureFileIo.writeAtomically(metaFile, root.toString())
         } catch (e: Exception) {
-            tmp.delete()
             FileLogger.e(TAG, "写入凭据元数据失败", e)
             throw IllegalStateException("无法写入凭据元数据", e)
         }

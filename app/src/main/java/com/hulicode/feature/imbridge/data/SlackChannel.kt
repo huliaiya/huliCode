@@ -130,9 +130,16 @@ class SlackChannel(
         val channel = message.optString("channel")
         val user = message.optString("user")
         if (channel.isBlank() || user.isBlank()) return null
+        // 只处理真人发言类子类型：channel_join/topic 等系统事件带 text+user，
+        // 不过滤会被当成用户指令驱动 Agent；message_changed/deleted 亦非新指令。
+        val subtype = message.optString("subtype")
+        if (subtype.isNotEmpty() && subtype !in setOf("file_share", "thread_broadcast", "bot_message")) {
+            return null
+        }
         val text = message.optString("text").ifBlank { message.optString("text_plain") }
         val ts = message.optString("ts")
-        if (ts.isNotBlank() && !seen.add("slack:$ts")) return null
+        // ts 只在单个 channel 内唯一，去重键带 channel 防跨频道同 ts 误杀。
+        if (ts.isNotBlank() && !seen.add("slack:$channel:$ts")) return null
         if (seen.size > 2_000) seen.clear()
         val attachments = parseAttachments(message)
         if (text.isBlank() && attachments.isEmpty()) return null
@@ -152,16 +159,53 @@ class SlackChannel(
         val files = message.optJSONArray("files") ?: return out
         for (i in 0 until files.length()) {
             val file = files.optJSONObject(i) ?: continue
-            val id = file.optString("id")
             val name = file.optString("name").ifBlank { "file" }
+            // 私有文件只能经 url_private_download + Bot Token 拉取；此前只存 file id，
+            // 桥接层无从下载，Slack 附件恒失败。此处把下载地址编码进 slackfile: 前缀，
+            // 由 downloadAttachment 带鉴权头拉取（不走通用 SSRF 下载路径）。
+            val downloadUrl = file.optString("url_private_download")
+                .ifBlank { file.optString("url_private") }
+            if (downloadUrl.isBlank()) continue
             out += InboundAttachment(
                 kind = attachmentKindFor(name, file.optString("mimetype")),
                 name = name,
-                url = "slackfile:$id",
+                url = "slackfile:$downloadUrl",
                 size = file.optLong("size", 0L)
             )
         }
         return out
+    }
+
+    /** 带 Bot Token 下载 Slack 私有附件；只允许 Slack 自有域名，流式限长。 */
+    suspend fun downloadAttachment(downloadUrl: String): ByteArray? {
+        val uri = runCatching { java.net.URI(downloadUrl) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase().orEmpty()
+        if (uri.scheme != "https" ||
+            host != "files.slack.com"
+        ) {
+            return null
+        }
+        val request = Request.Builder().url(downloadUrl).get()
+            .header("Authorization", "Bearer $botToken").build()
+        val pinned = runCatching {
+            com.hulicode.core.util.UrlSafety.pinnedClient(client, downloadUrl)
+        }.getOrNull() ?: return null
+        return pinned.newCall(request).await().use { response ->
+            if (!response.isSuccessful) return@use null
+            val body = response.body ?: return@use null
+            if (body.contentLength() > MAX_ATTACHMENT_BYTES) return@use null
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            body.byteStream().use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (out.size() + read > MAX_ATTACHMENT_BYTES) return@use null
+                    out.write(buffer, 0, read)
+                }
+            }
+            out.toByteArray()
+        }
     }
 
     suspend fun sendText(target: String, text: String) {
@@ -211,5 +255,6 @@ class SlackChannel(
 
     private companion object {
         val JSON = "application/json; charset=utf-8".toMediaType()
+        const val MAX_ATTACHMENT_BYTES = 50L * 1024 * 1024
     }
 }

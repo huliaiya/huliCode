@@ -53,8 +53,21 @@ object BuiltInSafeCommands {
     /** 搜索类程序的可执行参数：`rg --pre=cmd` 会对每个文件执行外部命令，必须拒绝自动放行。 */
     private val SEARCH_DANGEROUS_TOKENS = setOf("--pre", "--pre-glob", "--search-zip", "-z", "--hostname-bin", "--type-add")
 
+    /** ack 的可执行参数：--pager=<cmd> 以外部命令分页、--output=<perl 表达式> 直接求值、
+     *  --ackrc=<file> 可加载含 pager 的配置、--filter 读 stdin 过滤执行。 */
+    private val ACK_DANGEROUS_PREFIXES = listOf("--pager", "--output", "--ackrc", "--filter")
+
     /** git 只读子命令中能写文件的选项：`git diff/log/show --output=<file>`。 */
-    private val GIT_DANGEROUS_TOKENS = setOf("--output", "--ext-diff")
+    private val GIT_DANGEROUS_TOKENS = setOf("--output", "--ext-diff", "--open-files-in-pager")
+
+    /** history 的写参数：-c 清空、-w/-a 写文件、-r/-n 读文件、-s 注入历史。 */
+    private val HISTORY_WRITE_FLAGS = setOf("-c", "-w", "-a", "-r", "-n", "-p", "-s", "-d")
+
+    /** 敏感路径片段：命中即不自动放行（改走弹窗），防 `cat ~/.ssh/id_rsa`、`grep -r . ~/.hulicode`。 */
+    private val SENSITIVE_PATH_FRAGMENTS = listOf(
+        ".ssh", ".gnupg", ".aws", ".hulicode", ".env", "id_rsa", "id_ed25519",
+        "credentials", "permissions.json", ".pem", ".key", "keystore", ".netrc"
+    )
 
     /** 该段是否命中任一内置安全前缀。 */
     fun isSafe(segmentTokens: List<String>): Boolean {
@@ -66,9 +79,51 @@ object BuiltInSafeCommands {
                 return false
             }
         }
-        if (program == "git") {
-            if (segmentTokens.any { t -> t in GIT_DANGEROUS_TOKENS || t.startsWith("--output=") }) return false
+        if (program == "ack" && segmentTokens.any { t ->
+                ACK_DANGEROUS_PREFIXES.any { p -> t == p || t.startsWith("$p=") }
+            }
+        ) {
+            return false
         }
+        if (program == "git") {
+            if (segmentTokens.any { t ->
+                    t in GIT_DANGEROUS_TOKENS || t.startsWith("--output=") ||
+                        t.startsWith("--open-files-in-pager=")
+                }
+            ) {
+                return false
+            }
+        }
+        if (program == "history" && segmentTokens.drop(1).any { t ->
+                t in HISTORY_WRITE_FLAGS ||
+                    (t.startsWith("-") && !t.startsWith("--") && t.drop(1).any { it.toString() in HISTORY_WRITE_FLAGS.map { f -> f.drop(1) } })
+            }
+        ) {
+            return false
+        }
+        // 参数指向工作区外绝对路径/家目录/上级目录/敏感片段：只读也不自动放行，
+        // 否则桥接等非所有者驱动的会话可借 cat/grep 读任意文件。工作区内相对路径与
+        // ~/workspace、/root/workspace 前缀仍自动放行。
+        if (segmentTokens.drop(1).any { isOutsideOrSensitiveArg(it) }) return false
         return SAFE_PREFIXES.any { ShellCommandParser.matches(it, segmentTokens) }
+    }
+
+    private fun isOutsideOrSensitiveArg(token: String): Boolean {
+        val t = token.trim('"', '\'')
+        val lower = t.lowercase()
+        if (SENSITIVE_PATH_FRAGMENTS.any { lower.contains(it) }) {
+            // .env.example 等模板文件放行，避免误伤常见只读查看。
+            if (!lower.endsWith(".env.example") && !lower.endsWith(".env.sample")) return true
+        }
+        return when {
+            t == "/dev/null" || t == "/dev/stdout" || t == "/dev/stderr" -> false
+            t.startsWith("~/workspace/") || t == "~/workspace" -> false
+            t.startsWith("/root/workspace/") || t == "/root/workspace" -> false
+            t.startsWith("/") -> true
+            t.startsWith("~/") || t == "~" || t.startsWith("~+") || t.startsWith("~-") -> true
+            t.startsWith("\$HOME") || t.startsWith("\${HOME}") -> true
+            t == ".." || t.startsWith("../") || t.contains("/../") -> true
+            else -> false
+        }
     }
 }

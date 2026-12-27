@@ -92,8 +92,22 @@ class GroupChatRunManager @Inject constructor(
 
     private fun enqueueLocked(task: PendingTask) {
         val queue = pendingQueues.getOrPut(task.groupId) { ArrayDeque() }
+        // 公告只保留最新一份：队列里已有待处理公告时原地替换内容（保留位置与
+        // 全部 onDone 回调），队列满也不能把公告丢掉——公告是状态不是消息。
+        if (task is PendingAnnouncement) {
+            val index = queue.indexOfFirst { it is PendingAnnouncement }
+            if (index >= 0) {
+                val old = queue[index] as PendingAnnouncement
+                queue[index] = task.copy(
+                    onDone = { old.onDone(); task.onDone() }
+                )
+                refreshQueueCountsLocked()
+                return
+            }
+        }
         // 排队上限：运行中无限发送会让队列（及每条的整轮模型调用）无界堆积。
-        if (queue.size >= MAX_QUEUED_PER_GROUP) {
+        // 公告不受上限拒绝（每群至多一份，已在上方合并）。
+        if (task !is PendingAnnouncement && queue.size >= MAX_QUEUED_PER_GROUP) {
             _message.value = context.getString(R.string.group_chat_queue_full)
             refreshQueueCountsLocked()
             return
@@ -147,13 +161,17 @@ class GroupChatRunManager @Inject constructor(
                             onStreamingEnd = ::endStreaming
                         )
                     }
-                    is PendingAnnouncement -> runTurn(groupId) {
-                        coordinator.updateAnnouncement(
-                            groupId = next.groupId,
-                            announcement = next.announcement,
-                            onStreaming = { a, c, r, act -> updateStreaming(groupId, a, c, r, act) },
-                            onStreamingEnd = ::endStreaming
-                        )
+                    is PendingAnnouncement -> try {
+                        runTurn(groupId) {
+                            coordinator.updateAnnouncement(
+                                groupId = next.groupId,
+                                announcement = next.announcement,
+                                onStreaming = { a, c, r, act -> updateStreaming(groupId, a, c, r, act) },
+                                onStreamingEnd = ::endStreaming
+                            )
+                        }
+                    } finally {
+                        // 失败/超时/停止也要回调，UI 草稿状态不能悬空。
                         next.onDone()
                     }
                 }
@@ -182,18 +200,37 @@ class GroupChatRunManager @Inject constructor(
         }
     }
 
-    /** 停止指定群当前轮并清空其排队；不传则停全部。 */
+    /**
+     * 停止指定群当前轮并清空其排队；不传则停全部。
+     * 排队中的公告不能随队列一起丢：停止只取消成员回复轮，公告本身先落盘
+     * （不触发成员确认回复），onDone 照常回调。
+     */
     fun stop(groupId: String? = null) {
+        val droppedAnnouncements = mutableListOf<PendingAnnouncement>()
         val jobs = synchronized(queueLock) {
             if (groupId == null) {
+                pendingQueues.values.forEach { q ->
+                    q.filterIsInstance<PendingAnnouncement>().forEach { droppedAnnouncements += it }
+                }
                 pendingQueues.clear()
                 groupJobs.values.toList().also { groupJobs.clear() }
             } else {
                 pendingQueues.remove(groupId)
+                    ?.filterIsInstance<PendingAnnouncement>()
+                    ?.forEach { droppedAnnouncements += it }
                 listOfNotNull(groupJobs.remove(groupId))
             }.also { refreshQueueCountsLocked() }
         }
         jobs.forEach { it.cancel() }
+        droppedAnnouncements.forEach { announcement ->
+            scope.launch {
+                runCatching {
+                    repository.ensureLoaded()
+                    repository.updateAnnouncement(announcement.groupId, announcement.announcement)
+                }
+                announcement.onDone()
+            }
+        }
         if (groupId != null) {
             _streaming.update { current -> current.filterValues { it.groupId != groupId } }
         } else {

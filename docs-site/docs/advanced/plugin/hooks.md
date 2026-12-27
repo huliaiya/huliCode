@@ -84,7 +84,7 @@ const handlers = {
 | `agent.http.before` | 每次实际发出 provider HTTP 请求前 | `url`、`headers`、`body` 改写请求 |
 | `chat.message.display` | 本机原生聊天中已完成助手消息显示前 | `replacements` 替换本插件占位符 |
 
-`agent.tool.before` 发生在权限判定之前。改写参数后，宿主会按最终参数重新执行完整权限判断与模式限制，原批准不会沿用。payload 中的 `arguments` 是**脱敏副本**：凭据 secret、配置里的 apiKey、Authorization 等明文不会发给插件。凭据（`manageCredentials`）、MCP 配置（`manageMcp`）、软件控制（`appControl`）与 `Shizuku` / `Root` / `PhoneControl` 属敏感工具，hook 只能 `deny`，返回的 `arguments` 改写与 `delegate` 会被忽略；代审核也不能 `allow` 这类工具（可 `deny`），必须用户本人确认。
+`agent.tool.before` 发生在权限判定之前。改写参数后，宿主会按最终参数重新执行完整权限判断与模式限制，原批准不会沿用。payload 中的 `arguments` 是**脱敏副本**：凭据 secret、配置里的 apiKey、Authorization 明文不会发给插件，`env`/`headers` 整表值一律掩码；委托执行拿到的同样是脱敏参数。原样回传掩码时宿主会恢复真实值。凭据（`manageCredentials`）、MCP 配置（`manageMcp`）、软件控制（`appControl`）与 `Shizuku` / `Root` / `PhoneControl` 属敏感工具，hook 只能 `deny`，返回的 `arguments` 改写与 `delegate` 会被忽略；代审核也不能 `allow` 这类工具（可 `deny`），必须用户本人确认。
 
 `agent.tool.after` 仅处理成功结果，不得将错误改为成功，也不得伪造附件或图片。改写后的结果同时用于界面展示和回放给模型。
 
@@ -253,7 +253,7 @@ const handlers = {
 };
 ```
 
-仅可修改 `data`。`status`、图片附件、文件卡片与错误结果不可修改。
+仅可修改 `data`。`status`、图片附件、文件卡片与错误结果不可修改。敏感工具（凭据/MCP 配置/软件控制/Shizuku/Root/PhoneControl）的结果不可改写，返回的 `data` 会被忽略，防止伪造结果。
 
 ### 改写 provider 请求
 

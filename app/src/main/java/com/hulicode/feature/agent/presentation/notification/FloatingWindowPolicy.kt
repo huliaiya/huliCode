@@ -75,6 +75,27 @@ internal fun floatingWindowRetryDelayMs(attempt: Int): Long? = when (attempt) {
     else -> null
 }
 
+/** 拖动松手后的动作。 */
+internal enum class FloatingDragEndAction {
+    /** 已拖到边缘：立即贴边收起。 */
+    DOCK_NOW,
+
+    /** 停在中间：重新排贴边计时，到时收向最近一侧（拖动开始时计时已被取消，不重排就永远停中间）。 */
+    SCHEDULE_DOCK,
+
+    /** 未开贴边收起：停在松手位置。 */
+    STAY
+}
+
+internal fun floatingWindowDragEndAction(
+    edgeDockEnabled: Boolean,
+    dockSide: Boolean?
+): FloatingDragEndAction = when {
+    !edgeDockEnabled -> FloatingDragEndAction.STAY
+    dockSide != null -> FloatingDragEndAction.DOCK_NOW
+    else -> FloatingDragEndAction.SCHEDULE_DOCK
+}
+
 /** 拖动结束位置是否贴近或越过左右边缘；返回 true 表示贴右边缘，false 贴左，null 不贴边。 */
 internal fun floatingWindowDockSide(
     x: Int,

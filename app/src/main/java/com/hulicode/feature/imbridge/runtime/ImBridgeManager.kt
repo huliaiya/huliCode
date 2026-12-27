@@ -1232,12 +1232,12 @@ class ImBridgeManager @Inject constructor(
             val uploadedGroupFiles = mutableListOf<GroupChatFile>()
             for (attachment in message.attachments.take(MAX_BRIDGE_ATTACHMENTS)) {
                 val savedItem = if (uploadTargetGroup != null) {
-                    saveGroupAttachment(uploadTargetGroup.id, attachment, senderLabel)?.let { file ->
+                    saveGroupAttachment(account, uploadTargetGroup.id, attachment, senderLabel)?.let { file ->
                         uploadedGroupFiles += file
                         Triple(file.containerPath, attachment.kind, attachment.name.ifBlank { file.name })
                     }
                 } else {
-                    saveAttachment(attachment)
+                    saveAttachment(account, attachment)
                 }
                 if (savedItem != null) saved += savedItem
             }
@@ -1270,10 +1270,30 @@ class ImBridgeManager @Inject constructor(
         }
     }
 
-    private suspend fun saveAttachment(attachment: com.hulicode.feature.imbridge.domain.InboundAttachment): Triple<String, AttachmentKind, String>? {
+    /** 入站附件字节：tgfile:/slackfile: 是通道私有引用，必须经对应通道带鉴权下载，
+     *  不能走通用 URL 下载（此前恒失败，Telegram/Slack 附件全被误杀）。 */
+    private suspend fun inboundAttachmentBytes(
+        account: ChannelAccount,
+        attachment: com.hulicode.feature.imbridge.domain.InboundAttachment
+    ): ByteArray? {
+        attachment.bytes?.let { return it }
+        val url = attachment.url ?: return null
+        return when {
+            url.startsWith("tgfile:") ->
+                telegramChannels[account.id]?.downloadAttachment(url.removePrefix("tgfile:"))
+            url.startsWith("slackfile:") ->
+                slackChannels[account.id]?.downloadAttachment(url.removePrefix("slackfile:"))
+            else -> downloadBytes(url)
+        }
+    }
+
+    private suspend fun saveAttachment(
+        account: ChannelAccount,
+        attachment: com.hulicode.feature.imbridge.domain.InboundAttachment
+    ): Triple<String, AttachmentKind, String>? {
         return try {
             if (attachment.size > MAX_INBOUND_ATTACHMENT_BYTES) return null
-            val bytes = attachment.bytes ?: attachment.url?.let { downloadBytes(it) } ?: return null
+            val bytes = inboundAttachmentBytes(account, attachment) ?: return null
             if (bytes.isEmpty() || bytes.size > MAX_INBOUND_ATTACHMENT_BYTES) return null
             val name = uniqueAttachmentName(safeAttachmentName(attachment.name))
             val relPath = ".hulicode/inbox/$name"
@@ -1285,12 +1305,14 @@ class ImBridgeManager @Inject constructor(
     }
 
     private suspend fun saveGroupAttachment(
+        account: ChannelAccount,
         groupId: String,
         attachment: com.hulicode.feature.imbridge.domain.InboundAttachment,
         uploader: String
     ): GroupChatFile? {
         return try {
-            val bytes = attachment.bytes ?: attachment.url?.let { downloadBytes(it) } ?: return null
+            if (attachment.size > MAX_GROUP_FILE_BYTES) return null
+            val bytes = inboundAttachmentBytes(account, attachment) ?: return null
             if (bytes.isEmpty() || bytes.size > MAX_GROUP_FILE_BYTES) return null
             val safeName = safeAttachmentName(attachment.name)
             val dir = groupChatRepository.groupFilesDir(groupId).apply { mkdirs() }
@@ -1382,8 +1404,8 @@ class ImBridgeManager @Inject constructor(
         val client = httpClient.newBuilder().followRedirects(false).build()
         var current = url
         repeat(6) { hop ->
-            com.hulicode.core.util.UrlSafety.rejectReason(current)?.let { throw IOException(it) }
-            val response = client.newCall(Request.Builder().url(current).get().build()).await()
+            val pinned = com.hulicode.core.util.UrlSafety.pinnedClient(client, current)
+            val response = pinned.newCall(Request.Builder().url(current).get().build()).await()
             response.use {
                 if (it.code in 300..399) {
                     val location = it.header("Location") ?: throw IOException("重定向缺少 Location")
@@ -2403,6 +2425,36 @@ class ImBridgeManager @Inject constructor(
         return sent
     }
 
+    /** 桥接回传可发送的容器路径：工作区内或群文件目录，且不含敏感文件名。 */
+    private fun isBridgeSendableContainerPath(raw: String): Boolean {
+        var path = raw.trim().replace('\\', '/')
+        path = when {
+            path.startsWith("~/") -> "/root/" + path.removePrefix("~/")
+            path == "~" -> "/root"
+            else -> path
+        }
+        val parts = ArrayDeque<String>()
+        for (part in path.split('/')) {
+            when (part) {
+                "", "." -> Unit
+                ".." -> if (parts.isNotEmpty()) parts.removeLast() else return false
+                else -> parts.addLast(part)
+            }
+        }
+        val normalized = "/" + parts.joinToString("/")
+        val inWorkspace = normalized.startsWith("/root/workspace/")
+        val inGroupFiles = normalized.startsWith("/root/.hulicode/group_chat_files/")
+        if (!inWorkspace && !inGroupFiles) return false
+        val name = parts.lastOrNull()?.lowercase().orEmpty()
+        if (name == ".env" || name.startsWith(".env.") || name == "permissions.json" ||
+            name.startsWith("id_rsa") || name.startsWith("id_ed25519") ||
+            name.endsWith(".pem") || name.endsWith(".key") || name.contains("credential")
+        ) {
+            return false
+        }
+        return parts.none { it == ".ssh" || it == ".gnupg" }
+    }
+
     private suspend fun sendAttachmentToPeer(
         account: ChannelAccount,
         message: IncomingMessage,
@@ -2420,6 +2472,13 @@ class ImBridgeManager @Inject constructor(
                 path.isBlank() -> ""
                 else -> "~/workspace/${path.removePrefix("./").trimStart('/')}"
             }
+            // 回传文件只允许工作区内与群文件目录：本轮产出附件是模型可控的，
+            // 若放行 ~/、/ 等任意路径，非所有者（allowAll）驱动的会话可借 sendFile
+            // 把 ~/.ssh、凭据等任意文件自动外发到聊天对端。fallback 本地路径同理收窄
+            // （只认群文件目录与工作区宿主路径，见下方校验）。
+            if (containerPath.isNotBlank() && !isBridgeSendableContainerPath(containerPath)) {
+                return false to "只能发送工作区内的文件"
+            }
             val containerReadable = containerPath.isNotBlank() && runCatching {
                 fileAccessProvider.exists(containerPath) && fileAccessProvider.isFile(containerPath)
             }.getOrDefault(false)
@@ -2429,7 +2488,19 @@ class ImBridgeManager @Inject constructor(
                 if (size > maxBytes) return false to "文件超过 ${maxBytes / 1024 / 1024} MB"
                 bytes = fileAccessProvider.readBytes(containerPath)
             } else {
-                val local = fallbackLocalPath?.let(::File) ?: File(path)
+                // 无 fallback 时不再按宿主绝对路径直读（那等于任意文件外发通道）。
+                val local = fallbackLocalPath?.let(::File)
+                    ?: return false to "读不到这个文件，检查路径是否正确（相对工作区）"
+                val canonical = runCatching { local.canonicalPath }.getOrDefault("")
+                val groupRoot = runCatching {
+                    groupChatRepository.groupFilesDir("").canonicalPath
+                }.getOrDefault("")
+                val workspaceRoot = workspaceRepository.currentPath()
+                val inGroup = groupRoot.isNotBlank() &&
+                    (canonical == groupRoot || canonical.startsWith("$groupRoot/"))
+                val inWorkspace = workspaceRoot.isNotBlank() &&
+                    (canonical == workspaceRoot || canonical.startsWith("${workspaceRoot.trimEnd('/')}/"))
+                if (!inGroup && !inWorkspace) return false to "只能发送工作区内的文件"
                 if (!local.isFile) return false to "读不到这个文件，检查路径是否正确（相对工作区）"
                 if (local.length() > maxBytes) return false to "文件超过 ${maxBytes / 1024 / 1024} MB"
                 bytes = local.readBytes()
@@ -2541,8 +2612,11 @@ class ImBridgeManager @Inject constructor(
         // 自动批准双重收窄：工具必须在只读硬上限内，且会话对端必须是所有者——
         // 非所有者驱动的会话不得借桥接自动批准任何工具。
         val peer = resolvePeerBySession(pending.sessionId)
+        // rememberablePatterns 为空 = 强制逐次确认（如读工作区外/敏感路径）：桥接自动批准
+        // 绝不能替用户批掉这类 ASK，否则只读工具可被用来读任意文件并回传。
         if (pending.toolName in config.autoAllowTools &&
             pending.toolName in BRIDGE_AUTO_ALLOW_CAP &&
+            pending.rememberablePatterns.isNotEmpty() &&
             peer != null &&
             BridgeSenderPolicy.isOwner(peer.first, config.allowList, peer.second)
         ) {

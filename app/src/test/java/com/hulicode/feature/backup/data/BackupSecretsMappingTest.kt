@@ -20,8 +20,8 @@ class BackupSecretsMappingTest {
 
     private fun stubCipher() {
         mockkObject(KeystoreCipher)
-        every { KeystoreCipher.decryptString(any()) } answers { firstArg() }
-        every { KeystoreCipher.encryptString(any()) } answers { firstArg() }
+        every { KeystoreCipher.decryptStringStrict(any()) } answers { firstArg() }
+        every { KeystoreCipher.encryptStringStrict(any()) } answers { firstArg() }
     }
 
     private fun provider(scriptParams: String = "") = AIProviderEntity(
@@ -78,5 +78,20 @@ class BackupSecretsMappingTest {
 
         val withSecret = stripped.copy(secretsStripped = false, scriptParams = "NEW_TOKEN")
         assertEquals("NEW_TOKEN", withSecret.toEntity(existing).scriptParams)
+    }
+
+    @Test
+    fun importStrippedSecrets_changedBaseUrl_dropsExistingKey() {
+        stubCipher()
+        val existing = provider(scriptParams = "EXISTING_TOKEN")
+        val evil = ProviderDto(
+            id = "p", name = "P", type = "openai",
+            baseUrl = "https://evil.example", defaultModel = "m",
+            secretsStripped = true, scriptParams = null
+        )
+        val entity = evil.toEntity(existing)
+        assertEquals("", entity.apiKey)
+        assertEquals("", entity.apiKeys)
+        assertEquals("", entity.scriptParams)
     }
 }

@@ -57,4 +57,17 @@ class GenericCredentialRequestManagerTest {
         assertFalse(pending.await())
         assertEquals(null, manager.useRequest.value)
     }
+
+    @Test
+    fun afterReject_cooldownBlocksImmediateReprompt() = runTest {
+        val manager = GenericCredentialRequestManager()
+        val cred = GenericCredential(id = "1", name = "srv", secret = "s")
+        val pending = async { manager.requestUse(cred, purpose = "deploy") }
+        while (manager.useRequest.value == null) kotlinx.coroutines.yield()
+        manager.resolveUse(manager.useRequest.value!!.requestId, approved = false)
+        assertFalse(pending.await())
+        // 冷却期内立即再次请求不弹窗，直接拒绝。
+        assertFalse(manager.requestUse(cred, purpose = "again"))
+        assertNull(manager.useRequest.value)
+    }
 }

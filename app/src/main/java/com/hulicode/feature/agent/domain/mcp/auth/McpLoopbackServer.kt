@@ -2,14 +2,15 @@ package com.hulicode.feature.agent.domain.mcp.auth
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URLDecoder
+import java.security.MessageDigest
 
 /** loopback 回调解析结果。 */
 data class LoopbackCallback(
@@ -22,9 +23,11 @@ data class LoopbackCallback(
 
 /**
  * 监听 127.0.0.1 的 OAuth 回调服务器。授权完成后浏览器重定向到
- * `http://127.0.0.1:<port>/callback?code=...&state=...`，这里接收一次请求、解析查询串并回一个提示页。
+ * `http://127.0.0.1:<port>/callback?code=...&state=...`，这里接收请求、解析查询串并回一个提示页。
  *
- * 只接受单个连接，用完即关；规范要求 redirect URI 为 localhost 或 https，loopback 是移动端的合规做法。
+ * 回环端口任何本机进程/网页都可连接：垃圾连接、favicon、伪造 state 的请求只回 400
+ * 并继续等待（总尝试次数、单连接读超时、请求行长度三重上限），单个杂散连接
+ * 不能打死授权流程（回环 DoS），伪造 code 也过不了 state 常量时间校验。
  * 端口用 [bind] 绑定（传 0 时由系统分配），便于上层在固定端口被占用时回退随机端口。
  */
 class McpLoopbackServer(
@@ -40,81 +43,138 @@ class McpLoopbackServer(
     fun bind(): McpLoopbackServer {
         val socket = ServerSocket()
         socket.reuseAddress = true
-        socket.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 1)
+        socket.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 8)
         serverSocket = socket
         return this
     }
 
-    suspend fun awaitCallback(timeoutMs: Long): LoopbackCallback = withContext(Dispatchers.IO) {
-        val socket = serverSocket ?: throw McpOAuthException("回调服务器未启动")
-        socket.soTimeout = timeoutMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        try {
-            socket.accept().use { conn ->
-                val reader = BufferedReader(InputStreamReader(conn.getInputStream(), Charsets.US_ASCII))
-                val requestLine = reader.readLine().orEmpty()
-                val query = parseQuery(requestLine)
-                val body = resultHtml(query["error"])
-                val bytes = body.toByteArray(Charsets.UTF_8)
-                val response = buildString {
-                    append("HTTP/1.1 200 OK\r\n")
-                    append("Content-Type: text/html; charset=utf-8\r\n")
-                    append("Content-Length: ").append(bytes.size).append("\r\n")
-                    append("Connection: close\r\n\r\n")
-                }.toByteArray(Charsets.US_ASCII)
-                conn.getOutputStream().apply {
-                    write(response)
-                    write(bytes)
-                    flush()
+    /**
+     * 等待合法回调：路径精确匹配且 state 与 [expectedState] 常量时间相等、
+     * 且带 code 或 error 的请求才返回；其余连接回 400 后继续等，直到超时/尝试上限。
+     * [expectedState] 为空时不校验 state（仅兼容旧调用方，新代码必须传入）。
+     */
+    suspend fun awaitCallback(timeoutMs: Long, expectedState: String? = null): LoopbackCallback =
+        withContext(Dispatchers.IO) {
+            val socket = serverSocket ?: throw McpOAuthException("回调服务器未启动")
+            val deadline = System.currentTimeMillis() + timeoutMs
+            try {
+                var attempts = 0
+                while (true) {
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining <= 0 || attempts >= MAX_ATTEMPTS) {
+                        throw McpOAuthException("等待授权回调超时")
+                    }
+                    socket.soTimeout = remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    val conn = try {
+                        socket.accept()
+                    } catch (e: SocketTimeoutException) {
+                        throw McpOAuthException("等待授权回调超时", e)
+                    } catch (e: SocketException) {
+                        // 上层主动 close 会打断 accept，视作用户取消。
+                        throw McpOAuthCancelledException(e)
+                    }
+                    attempts++
+                    val callback = conn.use { handleConnection(it, expectedState) }
+                    if (callback != null) return@withContext callback
                 }
-                LoopbackCallback(
-                    code = query["code"],
-                    state = query["state"],
-                    error = query["error"],
-                    errorDescription = query["error_description"],
-                    iss = query["iss"]
-                )
+                @Suppress("UNREACHABLE_CODE")
+                throw McpOAuthException("等待授权回调超时")
+            } finally {
+                runCatching { socket.close() }
+                serverSocket = null
             }
-        } catch (e: SocketTimeoutException) {
-            throw McpOAuthException("等待授权回调超时", e)
-        } catch (e: SocketException) {
-            // 上层主动 close 会打断 accept，视作用户取消。
-            throw McpOAuthCancelledException(e)
-        } finally {
-            runCatching { socket.close() }
-            serverSocket = null
         }
-    }
 
     fun close() {
         runCatching { serverSocket?.close() }
         serverSocket = null
     }
 
-    /** 从 `GET /callback?... HTTP/1.1` 的请求行里取查询参数；路径不匹配时返回空。 */
-    private fun parseQuery(requestLine: String): Map<String, String> {
-        val target = requestLine.split(' ').getOrNull(1) ?: return emptyMap()
-        if (!target.startsWith(path)) return emptyMap()
+    /** 处理一条连接：合法回调返回结果，其余回 400 并返回 null 继续等待。 */
+    private fun handleConnection(conn: Socket, expectedState: String?): LoopbackCallback? {
+        conn.soTimeout = READ_TIMEOUT_MS
+        val reader = java.io.BufferedReader(InputStreamReader(conn.getInputStream(), Charsets.US_ASCII))
+        val requestLine = runCatching { readCappedLine(reader) }.getOrNull().orEmpty()
+        val parts = requestLine.split(' ')
+        val query = if (parts.size >= 2 && parts[0] == "GET") parseQuery(parts[1]) else emptyMap()
+        val stateOk = expectedState.isNullOrEmpty() || stateMatches(expectedState, query["state"])
+        val hasResult = !query["code"].isNullOrBlank() || !query["error"].isNullOrBlank()
+        val ok = query.isNotEmpty() && stateOk && hasResult
+        val body = resultHtml(if (ok) query["error"] else "invalid_request")
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        runCatching {
+            conn.getOutputStream().apply {
+                write(
+                    ("HTTP/1.1 ${if (ok) "200 OK" else "400 Bad Request"}\r\n" +
+                        "Content-Type: text/html; charset=utf-8\r\n" +
+                        "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
+                        .toByteArray(Charsets.US_ASCII)
+                )
+                write(bytes)
+                flush()
+            }
+        }
+        if (!ok) return null
+        return LoopbackCallback(
+            code = query["code"],
+            state = query["state"],
+            error = query["error"],
+            errorDescription = query["error_description"],
+            iss = query["iss"]
+        )
+    }
+
+    private fun readCappedLine(reader: java.io.BufferedReader): String {
+        val sb = StringBuilder()
+        while (sb.length < MAX_REQUEST_LINE_CHARS) {
+            val c = reader.read()
+            if (c < 0 || c == '\n'.code) break
+            if (c != '\r'.code) sb.append(c.toChar())
+        }
+        return sb.toString()
+    }
+
+    /** 从请求目标里取查询参数；路径必须精确匹配（拒绝 /callbackevil 前缀混淆）。 */
+    private fun parseQuery(target: String): Map<String, String> {
         val queryStart = target.indexOf('?')
-        if (queryStart < 0) return emptyMap()
+        val requestPath = if (queryStart < 0) target else target.substring(0, queryStart)
+        if (requestPath != path || queryStart < 0) return emptyMap()
         return target.substring(queryStart + 1)
             .split('&')
             .mapNotNull { pair ->
                 val idx = pair.indexOf('=')
                 if (idx < 0) null
-                else URLDecoder.decode(pair.substring(0, idx), "UTF-8") to
-                    URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                else runCatching {
+                    URLDecoder.decode(pair.substring(0, idx), "UTF-8") to
+                        URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                }.getOrNull()
             }
             .toMap()
     }
 
     private fun resultHtml(error: String?): String {
+        // error 来自回调参数，必须转义后再拼 HTML，防回环页面注入。
+        val safeError = error.orEmpty()
+            .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace("\"", "&quot;").take(200)
         val message = if (error.isNullOrBlank()) {
             "Authorization complete. You can return to HuliCode.<br>授权完成，可以返回 HuliCode。"
         } else {
-            "Authorization failed: $error<br>授权失败，请返回 HuliCode 重试。"
+            "Authorization failed: $safeError<br>授权失败，请返回 HuliCode 重试。"
         }
         return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>HuliCode</title></head>" +
             "<body style=\"font-family:sans-serif;padding:24px;line-height:1.6\">" +
             "<h3>$message</h3></body></html>"
+    }
+
+    private companion object {
+        const val MAX_ATTEMPTS = 32
+        const val READ_TIMEOUT_MS = 5_000
+        const val MAX_REQUEST_LINE_CHARS = 8_192
+
+        fun stateMatches(expected: String, actual: String?): Boolean =
+            actual != null && MessageDigest.isEqual(
+                expected.toByteArray(Charsets.UTF_8), actual.toByteArray(Charsets.UTF_8)
+            )
     }
 }

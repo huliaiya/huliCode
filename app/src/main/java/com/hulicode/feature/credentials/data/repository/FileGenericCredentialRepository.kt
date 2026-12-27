@@ -5,6 +5,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.hulicode.core.security.KeystoreCipher
+import com.hulicode.core.security.SecureFileIo
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.credentials.data.CredentialPrivateDir
 import com.hulicode.feature.credentials.domain.model.GenericCredential
@@ -137,15 +138,8 @@ class FileGenericCredentialRepository @Inject constructor(
     }
 
     private fun writeAll(list: List<GenericCredential>) {
-        val encrypted = KeystoreCipher.encryptString(GenericCredentialCodec.encode(list))
+        val encrypted = KeystoreCipher.encryptStringStrict(GenericCredentialCodec.encode(list))
         check(KeystoreCipher.isEncryptedString(encrypted)) { "encryption unavailable" }
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, "$FILE_NAME.tmp")
-        tmp.writeText(encrypted)
-        if (file.exists()) file.delete()
-        if (!tmp.renameTo(file)) {
-            file.writeText(encrypted)
-            tmp.delete()
-        }
+        SecureFileIo.writeAtomically(file, encrypted)
     }
 }

@@ -40,6 +40,15 @@ class RunKeepalive @Inject constructor(
 
     private var wakeLockRenewJob: Job? = null
 
+    /**
+     * 保活代次与期望状态（由 [lock] 守护）：续期协程在 delay 后、重新
+     * acquire 前必须核对代次未变，否则 release 之后它会把唤醒锁重新
+     * 拿回来且无人释放（泄漏到超时）。acquire/release 可来自不同线程。
+     */
+    private val lock = Any()
+    private var generation = 0L
+    private var desired = false
+
     /** 订阅用户保活开关；由 [AgentRunManager.start] 的幂等入口调用一次。 */
     fun start() {
         scope.launch {
@@ -49,33 +58,48 @@ class RunKeepalive @Inject constructor(
 
     fun acquire(hasActiveSessions: () -> Boolean) {
         TerminalKeepaliveService.enablePersistent(context)
-        if (!wakeLock.isHeld) {
+        synchronized(lock) {
+            desired = true
+            val gen = ++generation
+            // 每次 acquire 都重新延长超时（非引用计数锁重复 acquire 只续期）：
+            // 只在未持有时 acquire 的话，续期协程一旦异常退出，
+            // 新会话也续不上，锁会在旧超时点被系统收回。
             runCatching { wakeLock.acquire(KEEPALIVE_TIMEOUT_MS) }
                 .onFailure { FileLogger.e(TAG, "acquire wakeLock failed", it) }
+            startWakeLockRenewalLocked(gen, hasActiveSessions)
         }
-        startWakeLockRenewal(hasActiveSessions)
     }
 
     fun release() {
-        wakeLockRenewJob?.cancel()
-        wakeLockRenewJob = null
-        if (wakeLock.isHeld) {
-            runCatching { wakeLock.release() }
-                .onFailure { FileLogger.e(TAG, "release wakeLock failed", it) }
+        synchronized(lock) {
+            desired = false
+            generation++
+            wakeLockRenewJob?.cancel()
+            wakeLockRenewJob = null
+            if (wakeLock.isHeld) {
+                runCatching { wakeLock.release() }
+                    .onFailure { FileLogger.e(TAG, "release wakeLock failed", it) }
+            }
         }
         if (!userKeepaliveEnabled && !terminalSessionManager.hasBackgroundTabs()) {
             TerminalKeepaliveService.disablePersistent(context)
         }
     }
 
-    private fun startWakeLockRenewal(hasActiveSessions: () -> Boolean) {
-        if (wakeLockRenewJob?.isActive == true) return
+    /** 须在 [lock] 内调用；新代次直接取代旧续期协程，避免旧闭包/旧节奏续期。 */
+    private fun startWakeLockRenewalLocked(gen: Long, hasActiveSessions: () -> Boolean) {
+        wakeLockRenewJob?.cancel()
         wakeLockRenewJob = scope.launch {
             while (isActive) {
                 delay(KEEPALIVE_TIMEOUT_MS - WAKE_LOCK_RENEW_MARGIN_MS)
                 if (!hasActiveSessions()) break
-                runCatching { wakeLock.acquire(KEEPALIVE_TIMEOUT_MS) }
-                    .onFailure { FileLogger.e(TAG, "renew wakeLock failed", it) }
+                synchronized(lock) {
+                    // release/新 acquire 已递增代次时旧协程不得再拿锁。
+                    if (desired && gen == generation) {
+                        runCatching { wakeLock.acquire(KEEPALIVE_TIMEOUT_MS) }
+                            .onFailure { FileLogger.e(TAG, "renew wakeLock failed", it) }
+                    }
+                }
             }
         }
     }

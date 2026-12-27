@@ -90,8 +90,14 @@ class HttpSseTransport(
 
         try {
             post(json.encodeToString(JsonRpcRequest.serializer(), payload), ensureEndpoint(), method)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            pending.remove(id)
+            throw e
         } catch (e: Exception) {
             pending.remove(id)
+            // POST 失败说明 endpoint 已失效（会话过期/流已死）：失效后下次重连，
+            // 不再对着死 endpoint 反复 POST。鉴权失败除外，重连也解决不了。
+            if (e !is McpAuthRequiredException) invalidate()
             throw e
         }
 
@@ -103,6 +109,9 @@ class HttpSseTransport(
         }
         if (response == null) {
             pending.remove(id)
+            // 半开事件流（NAT 静默断开、无 EOF）postUrl 仍非空会让每次调用
+            // 都等满超时；超时即失效整条流，下次调用重建+重新握手。
+            invalidate()
             throw McpException(message = "$method 等待 SSE 响应超时（${REQUEST_TIMEOUT_MS}ms）")
         }
         response.error?.let {
@@ -116,6 +125,16 @@ class HttpSseTransport(
         FileLogger.d(TAG, "→ notify [$method]")
         runCatching { post(json.encodeToString(JsonRpcNotification.serializer(), payload), ensureEndpoint(), method) }
             .onFailure { FileLogger.w(TAG, "发送通知 $method 失败: ${it.message}") }
+    }
+
+    /** 失效当前事件流：取消长连接并清 endpoint，下一次调用重新建流+握手。 */
+    override fun invalidate() {
+        if (closed) return
+        val call = eventStreamCall
+        eventStreamCall = null
+        postUrl = null
+        runCatching { call?.cancel() }
+        failAllPending("SSE 连接已失效")
     }
 
     override fun close() {
@@ -183,7 +202,8 @@ class HttpSseTransport(
                 }
                 if (!closed && eventStreamCall === myCall) {
                     // 复位可重连：清 postUrl，下次调用重新建流 + 重新握手。
-                    // 仅当登记的仍是本流时复位，避免旧流收尾误清新流状态。
+                    // 仅当登记的仍是本流时复位，避免旧流收尾误清新流状态，
+                    // 也避免旧流收尾误杀新流的在途请求。
                     postUrl = null
                     eventStreamCall = null
                     failAllPending("server 关闭了 SSE 事件流")
@@ -191,13 +211,14 @@ class HttpSseTransport(
             } catch (e: Exception) {
                 if (closed) return@launch
                 FileLogger.w(TAG, "SSE 事件流异常结束: ${e.message}")
-                if (eventStreamCall === myCall) {
+                val wasCurrent = eventStreamCall === myCall
+                if (wasCurrent) {
                     postUrl = null
                     eventStreamCall = null
+                    startDeferred?.completeExceptionally(e)
+                    startDeferred = null
+                    failAllPending("SSE 事件流中断: ${e.message}")
                 }
-                startDeferred?.completeExceptionally(e)
-                startDeferred = null
-                failAllPending("SSE 事件流中断: ${e.message}")
             }
         }
     }

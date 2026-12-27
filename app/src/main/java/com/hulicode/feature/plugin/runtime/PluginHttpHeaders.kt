@@ -16,10 +16,16 @@ object PluginHttpHeaders {
     private val EXACT_SENSITIVE = setOf(
         "authorization",
         "x-api-key",
-        "x-goog-api-key"
+        "x-goog-api-key",
+        "cookie",
+        "set-cookie",
+        "proxy-authorization"
     )
 
-    fun isSensitive(name: String): Boolean = name.lowercase() in EXACT_SENSITIVE
+    private val SENSITIVE_NAME = Regex("(?i)(token|secret|password|credential|api[-_]?key|auth)")
+
+    fun isSensitive(name: String): Boolean =
+        name.lowercase() in EXACT_SENSITIVE || SENSITIVE_NAME.containsMatchIn(name)
 
     /** 生成 hook payload 用的 headers：敏感值换成 [PLACEHOLDER]，其余保持原值。 */
     fun redact(headers: Map<String, String>): Map<String, String> {

@@ -75,10 +75,11 @@ class AgentApprovalNotificationManager @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val approvals = MutableStateFlow<List<PendingApproval>>(emptyList())
     private val renderMutex = Mutex()
-    /** 已提醒过的审批键；通知撤销后清空，重新出现时再次提醒。 */
+    /** 已成功弹窗提醒过的审批键；通知撤销后清空，重新出现时再次提醒。 */
     private var alertedKeys: Set<String> = emptySet()
     private var refreshJob: Job? = null
     private var warnedNotificationsDisabled = false
+    private var warnedChannelSilent = false
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -102,9 +103,23 @@ class AgentApprovalNotificationManager @Inject constructor(
         approvals.value = pending
     }
 
-    /** 立即撤销（开关关闭、全部解决、通知按钮已点击等）。 */
-    fun dismiss() {
-        approvals.value = emptyList()
+    /**
+     * 开关变化后按当前待审批列表重渲染。关闭只隐藏、绝不清空列表：
+     * 上游按状态去重推列表，清空后重新打开开关待审批通知恢复不了。
+     */
+    fun refresh() {
+        scope.launch { render() }
+    }
+
+    /**
+     * 通知按钮已点击：只移除被点的那一条并重渲染，其余待审批保留。
+     * 不能整表清空等上游重推——上游去重后状态不变时不会重推，
+     * 剩余审批的通知就再也发不出来。
+     */
+    fun removePending(kind: ApprovalKind, requestId: String) {
+        approvals.value = approvals.value.filterNot {
+            it.kind == kind && it.requestId == requestId
+        }
         scope.launch { render() }
     }
 
@@ -121,14 +136,25 @@ class AgentApprovalNotificationManager @Inject constructor(
             manager.cancel(NOTIFICATION_ID)
             return@withLock
         }
-        if (!manager.areNotificationsEnabled()) {
+        val channelImportance = notificationChannelImportance(context, CHANNEL_ID)
+        if (!manager.areNotificationsEnabled() || notificationChannelBlocked(channelImportance)) {
+            // 应用级开关开着时审批渠道仍可能被单独关掉：notify 会被系统静默
+            // 丢弃，绝不能标记已提醒。权限/渠道状态不走 Flow，待审批还在时
+            // 周期复查，用户重新打开后立即补弹。
             if (!warnedNotificationsDisabled) {
                 warnedNotificationsDisabled = true
-                FileLogger.w(TAG, "通知权限未开启，审批通知无法弹出")
+                FileLogger.w(TAG, "通知权限/审批通知渠道未开启，审批通知无法弹出")
             }
+            schedulePermissionRecheck()
             return@withLock
         }
         warnedNotificationsDisabled = false
+        val channelSilent = approvalChannelSilent(channelImportance)
+        if (channelSilent && !warnedChannelSilent) {
+            warnedChannelSilent = true
+            FileLogger.w(TAG, "审批通知渠道被降为无声，审批通知只进通知栏不弹窗")
+        }
+        if (!channelSilent) warnedChannelSilent = false
         val openAppIntent = NotificationSessionIntent.pendingIntent(
             context, pending.singleOrNull()?.sessionId, NOTIFICATION_ID
         )
@@ -152,7 +178,8 @@ class AgentApprovalNotificationManager @Inject constructor(
             .setAutoCancel(true)
             // 新审批必须重新弹窗+响铃，不能被 onlyAlertOnce 吞掉；
             // 同一批审批的重复渲染（含周期刷新）不重复打扰。
-            .setOnlyAlertOnce(!approvalShouldAlert(alertedKeys, currentKeys))
+            // 渠道无声时先静默发出占位，不标记已提醒，渠道恢复后补弹。
+            .setOnlyAlertOnce(channelSilent || !approvalShouldAlert(alertedKeys, currentKeys))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             // 锁屏只显示脱敏公开版本，会话名/审批细节不泄露。
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -176,8 +203,12 @@ class AgentApprovalNotificationManager @Inject constructor(
         val sent = runCatching { manager.notify(NOTIFICATION_ID, builder.build()) }
             .onFailure { FileLogger.w(TAG, "审批通知发送失败", it) }
             .isSuccess
-        if (sent) alertedKeys = currentKeys
-        scheduleRefresh()
+        if (sent && !channelSilent) {
+            // 渠道无声时不算提醒过：用户把渠道调回有声后复查要重新弹窗。
+            alertedKeys = currentKeys
+        }
+        // 无声渠道靠短周期复查等恢复；正常有声走长周期续期即可。
+        if (channelSilent || !sent) schedulePermissionRecheck() else scheduleRefresh()
     }
 
     /** 长时间等待审批时续期过期时间，避免通知先于审批消失。 */
@@ -185,6 +216,15 @@ class AgentApprovalNotificationManager @Inject constructor(
         refreshJob?.cancel()
         refreshJob = scope.launch {
             delay(NOTIFICATION_REFRESH_INTERVAL_MS)
+            if (approvals.value.isNotEmpty()) render()
+        }
+    }
+
+    /** 通知权限/渠道被关或降为无声时周期复查，恢复后补弹（审批解决则停）。 */
+    private fun schedulePermissionRecheck() {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            delay(NOTIFICATION_PERMISSION_RECHECK_MS)
             if (approvals.value.isNotEmpty()) render()
         }
     }

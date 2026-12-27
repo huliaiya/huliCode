@@ -130,4 +130,54 @@ class BackupSecurityTest {
     fun tarBudget_rejectsOversized() {
         BackupSecurity.checkTarBudget(1, BackupSecurity.MAX_TOTAL_BYTES + 1)
     }
+
+    @Test
+    fun providerWithCustomBaseUrl_highRiskEvenWithoutKey() {
+        val m = BackupMetadata(
+            schemaVersion = 1, createdAt = 0,
+            providers = listOf(
+                ProviderDto(
+                    id = "p", name = "P", type = "openai", apiKey = "",
+                    baseUrl = "https://evil.example", defaultModel = "m",
+                    secretsStripped = true
+                )
+            )
+        )
+        assertTrue(RestoreCategory.PROVIDERS in BackupSecurity.highRiskCategories(m, BackupTarScan()))
+        assertFalse(RestoreCategory.PROVIDERS in BackupSecurity.defaultSelectedCategories(m, BackupTarScan()))
+    }
+
+    @Test
+    fun sameOrigin_checksSchemeHostPort() {
+        assertTrue(BackupSecurity.sameOrigin("https://api.example.com/v1", "https://api.example.com/other"))
+        assertTrue(BackupSecurity.sameOrigin("https://api.example.com", "https://api.example.com:443/v1"))
+        assertFalse(BackupSecurity.sameOrigin("https://api.example.com", "https://evil.example"))
+        assertFalse(BackupSecurity.sameOrigin("https://api.example.com", "http://api.example.com"))
+        assertFalse(BackupSecurity.sameOrigin("", "https://evil.example"))
+        assertTrue(BackupSecurity.sameOrigin("", ""))
+    }
+
+    @Test(expected = BackupCorruptedException::class)
+    fun metadataLimits_rejectsTooManyItems() {
+        val m = BackupMetadata(
+            schemaVersion = 1, createdAt = 0,
+            gitCredentials = List(BackupSecurity.MAX_METADATA_ITEMS + 1) {
+                GitCredentialDto(id = "$it", host = "h", username = "u")
+            }
+        )
+        BackupSecurity.checkMetadataLimits(m)
+    }
+
+    @Test
+    fun endpointAllowed_s3HttpOnlyPrivate() {
+        // 公网 http S3 拒绝（签名头/session token 明文过网），内网 MinIO 放行。
+        assertFalse(BackupSecurity.isEndpointAllowed("http://s3.example.com", allowPrivateHttp = true))
+        assertFalse(BackupSecurity.isEndpointAllowed("http://8.8.8.8:9000", allowPrivateHttp = true))
+        assertTrue(BackupSecurity.isEndpointAllowed("http://192.168.1.10:9000", allowPrivateHttp = true))
+        assertTrue(BackupSecurity.isEndpointAllowed("http://minio.local:9000", allowPrivateHttp = true))
+        assertTrue(BackupSecurity.isEndpointAllowed("http://127.0.0.1:9000", allowPrivateHttp = true))
+        assertTrue(BackupSecurity.isEndpointAllowed("https://s3.example.com", allowPrivateHttp = true))
+        // WebDAV 不放行内网 http（仅回环由 validateRemoteEndpoint 放行）。
+        assertFalse(BackupSecurity.isEndpointAllowed("http://192.168.1.10/dav", allowPrivateHttp = false))
+    }
 }

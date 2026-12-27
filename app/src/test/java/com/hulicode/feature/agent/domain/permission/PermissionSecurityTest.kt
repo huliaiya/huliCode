@@ -97,4 +97,50 @@ class PermissionSecurityTest {
         assertFalse(PermissionFileGuard.commandTouchesPermissionFile("ls .hulicode"))
         assertFalse(PermissionFileGuard.commandTouchesPermissionFile("cat src/permissions.json"))
     }
+
+    @Test
+    fun redact_envAndHeadersAllValuesMasked() {
+        val args = buildJsonObject {
+            put("action", "add_http")
+            put("env", buildJsonObject { put("FOO", "sk-live-secret"); put("BAR", "plain") })
+            put("headers", buildJsonObject { put("X-Custom", "Bearer abc123456") })
+            put("command", "curl -H 'Authorization: Bearer abc123456' https://x.example")
+        }
+        val redacted = SensitiveToolArguments.redact("manageMcp", args).toString()
+        assertFalse(redacted.contains("sk-live-secret"))
+        assertFalse(redacted.contains("plain"))
+        assertFalse(redacted.contains("abc123456"))
+        // 任意工具的 env/headers 同样整表掩码。
+        val bash = SensitiveToolArguments.redact("Bash", args).toString()
+        assertFalse(bash.contains("sk-live-secret"))
+    }
+
+    @Test
+    fun restoreMasked_recoversOriginalValues() {
+        val original = buildJsonObject {
+            put("secret", "hunter2")
+            put("name", "srv")
+        }
+        val mutated = buildJsonObject {
+            put("secret", SensitiveToolArguments.MASK)
+            put("name", "renamed")
+        }
+        val restored = SensitiveToolArguments.restoreMasked(original, mutated) as JsonObject
+        assertEquals("hunter2", (restored["secret"] as JsonPrimitive).content)
+        assertEquals("renamed", (restored["name"] as JsonPrimitive).content)
+    }
+
+    @Test
+    fun permissionFileCommand_braceGlobAndInterpreterConcat() {
+        val hits = listOf(
+            "echo x > {.hulicode,other}/permissions.json",
+            "echo x > .hulicode/permissions.{json,txt}",
+            "echo x > .hulicode/[p]ermissions.json",
+            "echo x > .hulicode/permissio?.json",
+            "python3 -c \"open('.hulicode/per'+'missions.json','w')\"",
+            "f=permissions; echo x > .hulicode/\$f.json",
+            "echo x > .hulicode/\$'\\x70ermissions.json'"
+        )
+        hits.forEach { assertTrue(it, PermissionFileGuard.commandTouchesPermissionFile(it)) }
+    }
 }

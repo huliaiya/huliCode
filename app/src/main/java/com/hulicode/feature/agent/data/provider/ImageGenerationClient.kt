@@ -24,6 +24,12 @@ import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.feature.agent.domain.provider.model.bearerAuthorization
 import com.hulicode.feature.agent.domain.provider.resolveCustomHeaders
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
@@ -45,6 +51,22 @@ class ImageGenerationClient @Inject constructor(
 ) : ImageGenerationPort {
 
     override suspend fun generate(request: ImageGenerationRequest): ImageGenerationResult {
+        // 总预算：单次生图（含 Gemini 多张串行调用与 URL 下载）必须有界，
+        // 全局 OkHttp readTimeout=0 不兜底，挂死上游不能无限占住工具轮次。
+        val bounded = request.copy(n = request.n.coerceIn(1, MAX_IMAGES_PER_REQUEST))
+        return try {
+            withTimeout(TOTAL_TIMEOUT_MS) { generateBounded(bounded) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            ImageGenerationResult(
+                images = emptyList(),
+                failedCount = bounded.n,
+                failureReason = "生图超时（${TOTAL_TIMEOUT_MS / 60_000} 分钟），已中断"
+            )
+        }
+    }
+
+    private suspend fun generateBounded(request: ImageGenerationRequest): ImageGenerationResult {
         val provider = request.provider
         val key = if (provider.effectiveApiKeys.isEmpty()) {
             if (!provider.hasUsableApiKey) throw IllegalStateException("「${provider.name}」未填写 API Key")
@@ -114,21 +136,39 @@ class ImageGenerationClient @Inject constructor(
     }
 
     /** 把每条结果解析为 base64：优先 b64_json，否则下载 url；单条失败计入 failedCount。 */
-    private fun collectOpenAiImages(response: ImageGenerationResponse): ImageGenerationResult {
+    private suspend fun collectOpenAiImages(response: ImageGenerationResponse): ImageGenerationResult {
         val images = mutableListOf<GeneratedImage>()
         var failedCount = 0
-        response.data.forEachIndexed { index, item ->
+        var totalBase64Chars = 0L
+        // 上游返回条数不可信：只取请求上限内的，多余的直接计失败不下载。
+        response.data.take(MAX_IMAGES_PER_REQUEST).forEachIndexed { index, item ->
             try {
                 val base64 = when {
                     !item.b64_json.isNullOrBlank() -> item.b64_json
-                    !item.url.isNullOrBlank() -> Base64.encodeToString(downloadImageBytes(item.url), Base64.NO_WRAP)
+                    !item.url.isNullOrBlank() -> Base64.encodeToString(
+                        withContext(Dispatchers.IO) { downloadImageBytes(item.url) },
+                        Base64.NO_WRAP
+                    )
                     else -> throw IOException("结果中缺少 base64 与 URL")
                 }
+                // 单张与总量双封顶：b64_json 此前不经任何大小校验直接进内存/落盘。
+                if (base64.length > MAX_IMAGE_BASE64_CHARS) {
+                    throw IOException("生成图片超过 ${MAX_IMAGE_BYTES / 1024 / 1024}MB 限制")
+                }
+                totalBase64Chars += base64.length
+                if (totalBase64Chars > MAX_TOTAL_BASE64_CHARS) {
+                    throw IOException("生成图片总量超过上限")
+                }
                 images += GeneratedImage(base64)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 failedCount++
                 FileLogger.w(TAG, "处理第 ${index + 1} 张生图结果失败", e)
             }
+        }
+        if (response.data.size > MAX_IMAGES_PER_REQUEST) {
+            failedCount += response.data.size - MAX_IMAGES_PER_REQUEST
         }
         return ImageGenerationResult(
             images = images,
@@ -193,8 +233,8 @@ class ImageGenerationClient @Inject constructor(
                     return ImageGenerationResult(images, failedCount, reason)
                 }
                 val parsed = parseInteractionSteps(response.get("steps")?.takeIf { it.isJsonArray }?.asJsonArray)
-                    .images.map { GeneratedImage(it.base64Data) }
-                images += parsed
+                    .images.filter { it.base64Data.length <= MAX_IMAGE_BASE64_CHARS }.map { GeneratedImage(it.base64Data) }
+                images += parsed.take(MAX_IMAGES_PER_REQUEST - images.size)
                 if (parsed.isEmpty()) failedCount++
                 if (index == 0 && parsed.isEmpty() && request.n > 1) break
             }
@@ -240,8 +280,8 @@ class ImageGenerationClient @Inject constructor(
                     )
                 }
                 AILogger.logResponse(sessionId, provider.id, response, lastSeq)
-                val parsed = extractGenerateContentImageData(response).map { GeneratedImage(it) }
-                images += parsed
+                val parsed = extractGenerateContentImageData(response).filter { it.length <= MAX_IMAGE_BASE64_CHARS }.map { GeneratedImage(it) }
+                images += parsed.take(MAX_IMAGES_PER_REQUEST - images.size)
                 if (parsed.isEmpty()) failedCount++
                 if (index == 0 && parsed.isEmpty() && request.n > 1) break
             }
@@ -293,12 +333,17 @@ class ImageGenerationClient @Inject constructor(
 
     private fun downloadImageBytes(url: String): ByteArray {
         // 不自动跟随重定向：逐跳校验目标地址，阻止响应里的图片 URL / 3xx 指向内网服务。
-        val client = httpClient.newBuilder().followRedirects(false).build()
+        val client = httpClient.newBuilder()
+            .followRedirects(false)
+            .callTimeout(DOWNLOAD_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(DOWNLOAD_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
         var current = url
         for (hop in 0..3) {
-            UrlSafety.rejectReason(current)?.let { throw IOException(it) }
+            // DNS 钉住校验时地址集，防 rebinding TOCTOU（逐跳重新校验+钉住）。
+            val pinned = UrlSafety.pinnedClient(client, current)
             val req = Request.Builder().url(current).build()
-            client.newCall(req).execute().use { resp ->
+            pinned.newCall(req).execute().use { resp ->
                 if (resp.code in 300..399) {
                     val location = resp.header("Location")
                         ?: throw IOException("下载图片重定向缺少 Location: $current")
@@ -340,5 +385,13 @@ class ImageGenerationClient @Inject constructor(
         // 日志标签沿用拆分前的名字，既有日志过滤仍能命中。
         const val TAG = "GenerateImageTool"
         const val MAX_IMAGE_BYTES = ImageGenerationPort.MAX_IMAGE_BYTES
+        /** 单次请求图片张数上限（工具层通常 ≤4，这里做硬封顶）。 */
+        const val MAX_IMAGES_PER_REQUEST = 10
+        /** 生图总时限（含多张串行与下载）。 */
+        const val TOTAL_TIMEOUT_MS = 10L * 60_000L
+        const val DOWNLOAD_TIMEOUT_MS = 60_000L
+        /** 单张 base64 字符上限（≈ MAX_IMAGE_BYTES 字节）。 */
+        val MAX_IMAGE_BASE64_CHARS = (MAX_IMAGE_BYTES / 3 * 4 + 4).toInt()
+        const val MAX_TOTAL_BASE64_CHARS = 64L * 1024 * 1024
     }
 }

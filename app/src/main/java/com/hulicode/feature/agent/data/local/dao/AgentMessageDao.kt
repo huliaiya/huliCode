@@ -26,6 +26,23 @@ interface AgentMessageDao {
     @Query("SELECT EXISTS(SELECT 1 FROM chat_sessions WHERE id = :sessionId)")
     suspend fun sessionExists(sessionId: String): Boolean
 
+    /**
+     * 会话仍存在才插入，检查与插入同一事务：此前仓储先查存在再插入，
+     * 删除恰好落在两步之间会写入孤儿消息（删后复活的残留）。
+     */
+    @Transaction
+    suspend fun insertIfSessionExists(message: AgentMessageEntity) {
+        if (sessionExists(message.sessionId)) insert(message)
+    }
+
+    @Transaction
+    suspend fun insertAllIfSessionExists(messages: List<AgentMessageEntity>) {
+        val existing = messages.map { it.sessionId }.distinct()
+            .filter { sessionExists(it) }.toSet()
+        val kept = messages.filter { it.sessionId in existing }
+        if (kept.isNotEmpty()) insertAll(kept)
+    }
+
     @Query("SELECT * FROM agent_messages WHERE sessionId = :sessionId ORDER BY timestamp ASC")
     fun getMessagesBySession(sessionId: String): Flow<List<AgentMessageEntity>>
 
@@ -363,6 +380,13 @@ interface AgentMessageDao {
 
     @Query("SELECT * FROM agent_messages ORDER BY timestamp ASC")
     suspend fun getAllOnce(): List<AgentMessageEntity>
+
+    /** 备份还原回滚日志：批量取将被覆盖的原行 / 删除还原新增行。 */
+    @Query("SELECT * FROM agent_messages WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<String>): List<AgentMessageEntity>
+
+    @Query("DELETE FROM agent_messages WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
 
     /** 分页读取（keyset：按 timestamp,id 字典序取 [limit] 条），供备份流式导出。 */
     @Query("SELECT * FROM agent_messages WHERE timestamp > :lastTimestamp OR (timestamp = :lastTimestamp AND id > :lastId) ORDER BY timestamp ASC, id ASC LIMIT :limit")

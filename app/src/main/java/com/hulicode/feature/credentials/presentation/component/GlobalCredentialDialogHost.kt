@@ -25,13 +25,34 @@ fun GlobalCredentialDialogHost(
 ) {
     val request by bridge.request.collectAsStateWithLifecycle()
     request?.let { req ->
-        CredentialPromptDialog(
-            host = req.host,
-            onConfirm = { username, token ->
-                bridge.respond(req.requestId, req.host, username, token)
-            },
-            onDismiss = { bridge.cancel(req.requestId) }
-        )
+        val savedUsername = req.savedUsername
+        if (savedUsername != null) {
+            AlertDialog(
+                onDismissRequest = { bridge.cancel(req.requestId) },
+                title = { Text(stringResource(R.string.git_credential_approve_title)) },
+                text = {
+                    Text(stringResource(R.string.git_credential_approve_body, req.host, savedUsername))
+                },
+                confirmButton = {
+                    TextButton(onClick = { bridge.approve(req.requestId) }) {
+                        Text(stringResource(R.string.git_credential_approve))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { bridge.cancel(req.requestId) }) {
+                        Text(stringResource(R.string.generic_credential_reject))
+                    }
+                }
+            )
+        } else {
+            CredentialPromptDialog(
+                host = req.host,
+                onConfirm = { username, token ->
+                    bridge.respond(req.requestId, req.host, username, token)
+                },
+                onDismiss = { bridge.cancel(req.requestId) }
+            )
+        }
     }
 
     val manager = genericRequestManager ?: return
