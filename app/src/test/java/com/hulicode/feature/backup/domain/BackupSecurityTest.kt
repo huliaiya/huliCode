@@ -559,4 +559,26 @@ class BackupSecurityTest {
         )
         BackupSecurity.checkMetadataLimits(m)
     }
+
+    @Test
+    fun plaintextChatRedaction_masksSecrets() {
+        val dto = AgentMessageDto(
+            id = "m1", sessionId = "s1", role = "ASSISTANT",
+            content = "key is sk-abcdefgh12345678 ok",
+            timestamp = 0,
+            toolCallsJson = """[{"id":"c1","name":"manageCredentials","arguments":{"action":"add","name":"srv","secret":"hunter2-secret"}}]""",
+            toolName = "manageCredentials",
+            toolArgs = """{"action":"add","secret":"hunter2-secret"}""",
+            reasoning = "token sk-abcdefgh12345678",
+            signature = "sig",
+            thinkingBlocksJson = "[]"
+        )
+        val redacted = BackupSecurity.redactMessageForPlaintext(dto)
+        assertFalse(redacted.content.contains("sk-abcdefgh12345678"))
+        assertFalse(redacted.toolCallsJson!!.contains("hunter2-secret"))
+        assertFalse(redacted.toolArgs!!.contains("hunter2-secret"))
+        assertFalse(redacted.reasoning!!.contains("sk-abcdefgh12345678"))
+        assertNull(redacted.signature)
+        assertNull(redacted.thinkingBlocksJson)
+    }
 }

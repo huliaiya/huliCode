@@ -94,6 +94,9 @@ class ContainerProfileSafetyTest {
             mapOf(
                 "LD_PRELOAD" to "/sdcard/evil.so",
                 "PROOT_LOADER" to "/sdcard/loader",
+                "PATH" to "/sdcard/bin",
+                "HOME" to "/sdcard",
+                "path" to "/sdcard/bin2",
                 "MY_TOKEN" to "x",
                 "bad-key" to "y"
             )

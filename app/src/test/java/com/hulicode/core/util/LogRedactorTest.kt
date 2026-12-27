@@ -36,4 +36,16 @@ class LogRedactorTest {
         val text = "构建完成，耗时 12 秒，输出文件 app-release.apk"
         assertTrue(LogRedactor.redact(text) == text)
     }
+
+    @Test
+    fun redactsBareTokens() {
+        val bare = "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0hJ"
+        val out = LogRedactor.redact("value $bare end")
+        assertFalse(out.contains(bare))
+        val huli = "huli_aB3dE6gH9jK2mN5pQ8sT1vW4"
+        assertFalse(LogRedactor.redact("token $huli").contains(huli))
+        // git SHA（纯小写 hex）不误伤。
+        val sha = "0123456789abcdef0123456789abcdef01234567"
+        assertTrue(LogRedactor.redact("commit $sha").contains(sha))
+    }
 }

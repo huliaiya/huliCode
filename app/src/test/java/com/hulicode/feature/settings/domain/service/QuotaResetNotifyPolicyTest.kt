@@ -124,21 +124,21 @@ class QuotaResetNotifyPolicyTest {
     }
 
     @Test
-    fun missedResetAtTooOldDoesNotCatchUp() {
+    fun missedResetAtSameDayAfternoonStillCatchesUp() {
         val plan = QuotaResetNotifyPolicy.plan(
             enabled = true,
             nowMs = resetAtMs + QuotaResetNotifyPolicy.CATCH_UP_WINDOW_MS + 1,
             resetAtMs = resetAtMs,
             lastNotifiedResetAtMs = 0L
         )
-        assertEquals(Action.SKIP_TO_NEXT, plan.action)
-        assertNull(plan.notifyResetAtMs)
+        assertEquals(Action.NOTIFY_NOW, plan.action)
+        assertEquals(resetAtMs, plan.notifyResetAtMs)
         assertEquals(resetAtMs + dayMs, plan.scheduleAtMs)
     }
 
     @Test
     fun staleResetAtAdvancesByWholeDaysToFuture() {
-        // 缓存的 reset_at 已是 3 天前：不补发，排到下一个未来午夜。
+        // 缓存的 reset_at 已是 3 天前：只补最近一次（今晨午夜），排到下一个未来午夜。
         val now = resetAtMs + 3 * dayMs + 5 * hourMs
         val plan = QuotaResetNotifyPolicy.plan(
             enabled = true,
@@ -146,7 +146,8 @@ class QuotaResetNotifyPolicyTest {
             resetAtMs = resetAtMs,
             lastNotifiedResetAtMs = 0L
         )
-        assertEquals(Action.SKIP_TO_NEXT, plan.action)
+        assertEquals(Action.NOTIFY_NOW, plan.action)
+        assertEquals(resetAtMs + 3 * dayMs, plan.notifyResetAtMs)
         assertEquals(resetAtMs + 4 * dayMs, plan.scheduleAtMs)
     }
 

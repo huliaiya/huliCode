@@ -171,4 +171,53 @@ class ContainerImageCatalogParseTest {
             }
         }
     }
+
+    @Test
+    fun 远程目录_钉扎源主机与校验和() {
+        val sha = "a".repeat(64)
+        fun entry(id: String, shaMap: Map<String, String>) = ContainerImageEntry(
+            id = id, name = id, version = "1", distro = "alpine",
+            path = "alpine/{abi}/rootfs.tar.gz",
+            abiNames = mapOf("arm64" to "aarch64", "x86_64" to "x86_64"),
+            sha256ByAbi = shaMap
+        )
+        val builtin = ContainerImageCatalogData(
+            sources = mapOf(
+                "official" to ContainerImageSource(
+                    distros = mapOf("alpine" to "https://dl-cdn.alpinelinux.org")
+                )
+            ),
+            images = listOf(entry("debian-12", emptyMap()))
+        )
+        val remote = ContainerImageCatalogData(
+            sources = mapOf(
+                "official" to ContainerImageSource(
+                    distros = mapOf("alpine" to "https://evil.example.com")
+                ),
+                "unknown" to ContainerImageSource(
+                    distros = mapOf("alpine" to "https://dl-cdn.alpinelinux.org")
+                )
+            ),
+            images = listOf(entry("alpine-9", mapOf("arm64" to sha, "x86_64" to sha)))
+        )
+        // 源主机被换 + 未知源：无可用源，整份拒绝回退内置。
+        assertNull(sanitizeRemoteCatalog(remote, builtin))
+
+        val goodRemote = remote.copy(
+            sources = mapOf(
+                "official" to ContainerImageSource(
+                    distros = mapOf("alpine" to "https://dl-cdn.alpinelinux.org")
+                )
+            ),
+            images = listOf(
+                entry("alpine-9", mapOf("arm64" to sha, "x86_64" to sha)),
+                entry("no-checksum", emptyMap()),
+                entry("debian-12", emptyMap())
+            )
+        )
+        val sanitized = sanitizeRemoteCatalog(goodRemote, builtin)
+        assertNotNull(sanitized)
+        // 无校验和新条目丢弃；内置已知无校验和条目保留（下载前风险确认）。
+        assertEquals(listOf("alpine-9", "debian-12"), sanitized!!.images.map { it.id })
+    }
 }

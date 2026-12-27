@@ -10,6 +10,8 @@
 // - 都没绑定时退回单 isolate 内存计数（多 isolate 下实际限额会放大，
 //   部署时应绑 D1，或在 Cloudflare 面板加 Rate Limiting / WAF 规则兜底）。
 // 限流维度：同 IP 每分钟、同一 code/refresh_token 哈希每分钟、全局每分钟。
+// 请求先做格式/回调校验再扣限流，无效请求不烧全局/IP 配额；rate_limits
+// 过期行机会式清理（概率触发），防轮换凭证制造海量行只增不删。
 
 const GITEE_TOKEN_URL = "https://gitee.com/oauth/token";
 const EXPECTED_REDIRECT_URI = "http://127.0.0.1:53682/oauth/gitee/callback";
@@ -149,6 +151,19 @@ async function claimRateLimit(env, scope, identifier, limit) {
   return { ok, retryAfterSec };
 }
 
+// 机会式清理过期限流行（D1 路径；KV 靠 TTL、内存靠窗口淘汰）。
+function scheduleRateLimitCleanup(env, ctx) {
+  if (!env.DB || typeof env.DB.prepare !== "function") return;
+  if (!ctx || typeof ctx.waitUntil !== "function") return;
+  if (Math.random() >= 0.01) return;
+  ctx.waitUntil(
+    env.DB.prepare("DELETE FROM rate_limits WHERE window_start < ?")
+      .bind(Date.now() - 2 * 60 * 60 * 1000)
+      .run()
+      .catch(() => {}),
+  );
+}
+
 function rateLimitedResponse(claim) {
   return json(
     429,
@@ -211,13 +226,37 @@ async function exchange(env, params) {
       signal: controller.signal,
     });
   } catch {
+    clearTimeout(timer);
+    return timedOut
+      ? json(504, { error: "upstream_timeout" })
+      : json(502, { error: "upstream_unavailable" });
+  }
+  // 上游响应体有界读取（64KB + 同一超时计时），不无限缓冲。
+  let text = "";
+  try {
+    if (resp.body) {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > 64 * 1024) {
+          await reader.cancel().catch(() => {});
+          return json(502, { error: "upstream_error" });
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    }
+  } catch {
     return timedOut
       ? json(504, { error: "upstream_timeout" })
       : json(502, { error: "upstream_unavailable" });
   } finally {
     clearTimeout(timer);
   }
-  const text = await resp.text().catch(() => "");
   // Gitee 的 JSON（access_token / refresh_token / error）原样透传状态码与正文；
   // 非 JSON 正文不透传，归一化为明确错误码。
   let parsed = null;
@@ -241,7 +280,7 @@ async function exchange(env, params) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (
       request.method !== "POST" ||
@@ -256,26 +295,8 @@ export default {
     if (!env.GITEE_CLIENT_ID || !env.GITEE_CLIENT_SECRET) {
       return json(500, { error: "proxy_not_configured" });
     }
-    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-    try {
-      const ipClaim = await claimRateLimit(
-        env,
-        "gitee_ip_minute",
-        ip,
-        ipLimitPerMinute(env),
-      );
-      if (!ipClaim.ok) return rateLimitedResponse(ipClaim);
-      const globalClaim = await claimRateLimit(
-        env,
-        "gitee_global_minute",
-        "global",
-        globalLimitPerMinute(env),
-      );
-      if (!globalClaim.ok) return rateLimitedResponse(globalClaim);
-    } catch {
-      // 限流存储故障 fail-closed，不无限制放行代换。
-      return json(503, { error: "rate_limit_unavailable" });
-    }
+    // 先校验请求格式/凭证/回调地址，再扣限流：无效请求不烧全局/IP 配额，
+    // 防用垃圾请求 DoS 正常登录。请求体已按 4KB 限长，校验成本低。
     const bodyBytes = await readBodyBytes(request, MAX_BODY_BYTES).catch(
       () => null,
     );
@@ -302,8 +323,26 @@ export default {
         error: isTokenExchange ? "invalid_code" : "invalid_refresh_token",
       });
     }
-    // 同一授权码/refresh token 每分钟尝试上限，防重放锤击（只存哈希）。
+    if (isTokenExchange && body.redirect_uri !== EXPECTED_REDIRECT_URI) {
+      return json(400, { error: "invalid_redirect_uri" });
+    }
+    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
     try {
+      const ipClaim = await claimRateLimit(
+        env,
+        "gitee_ip_minute",
+        ip,
+        ipLimitPerMinute(env),
+      );
+      if (!ipClaim.ok) return rateLimitedResponse(ipClaim);
+      const globalClaim = await claimRateLimit(
+        env,
+        "gitee_global_minute",
+        "global",
+        globalLimitPerMinute(env),
+      );
+      if (!globalClaim.ok) return rateLimitedResponse(globalClaim);
+      // 同一授权码/refresh token 每分钟尝试上限，防重放锤击（只存哈希）。
       const tokenClaim = await claimRateLimit(
         env,
         isTokenExchange ? "gitee_code_minute" : "gitee_refresh_minute",
@@ -312,13 +351,11 @@ export default {
       );
       if (!tokenClaim.ok) return rateLimitedResponse(tokenClaim);
     } catch {
+      // 限流存储故障 fail-closed，不无限制放行代换。
       return json(503, { error: "rate_limit_unavailable" });
     }
+    scheduleRateLimitCleanup(env, ctx);
     if (isTokenExchange) {
-      // 回调地址固定校验，防把代换当成任意应用的换码通道。
-      if (body.redirect_uri !== EXPECTED_REDIRECT_URI) {
-        return json(400, { error: "invalid_redirect_uri" });
-      }
       return exchange(env, {
         grant_type: "authorization_code",
         code: credential,

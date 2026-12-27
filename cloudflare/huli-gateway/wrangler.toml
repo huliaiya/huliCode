@@ -7,8 +7,9 @@ workers_dev = true
 # 密钥清单：
 #   UPSTREAM_API_KEY       上游 API 密钥（必填）
 #   MAIL_API_KEY           邮件服务密钥（邮箱登录必填）
-#   EMAIL_CODE_PEPPER      验证码哈希 pepper（可选，强烈建议设置一段随机长串；
-#                          更换后已发出的验证码失效，用户重新获取即可）
+#   EMAIL_CODE_PEPPER      验证码哈希 pepper（部署前必须设置一段随机长串；
+#                          更换后已发出的验证码失效，用户重新获取即可；
+#                          同时用作绑定审计邮箱哈希 pepper，/health 会标示）
 #   TURNSTILE_SECRET_KEY   Turnstile secret（可选；配置后发码/GitHub 登录必须带
 #                          turnstile_token，App 支持传 token 前不要配置，见 README）
 [vars]
@@ -39,6 +40,17 @@ TOKEN_TTL_DAYS = "30"
 TOKEN_MAX_ACTIVE = "1"
 # 同 IP 每日新建账号上限（已有账号登录不受影响）。
 REGISTRATION_IP_DAILY_LIMIT = "10"
+# 全站日预算熔断：全站每日对话次数 / token 上限（多开也烧不过此上限）。
+GLOBAL_DAILY_REQUEST_LIMIT = "10000"
+GLOBAL_DAILY_TOKEN_LIMIT = "100000000"
+# 全站每日新建账号上限 / 每日验证码发送上限。
+GLOBAL_REGISTRATION_DAILY_LIMIT = "200"
+EMAIL_CODE_GLOBAL_DAILY_LIMIT = "1000"
+# 并发上限：单账号 / 全站同时进行的对话数。
+MAX_CONCURRENT_PER_ACCOUNT = "3"
+MAX_CONCURRENT_GLOBAL = "50"
+# 一次性邮箱域名追加黑名单（逗号分隔，内置常见域名之外再加）。
+DISPOSABLE_EMAIL_DOMAINS = ""
 
 [[d1_databases]]
 binding = "DB"

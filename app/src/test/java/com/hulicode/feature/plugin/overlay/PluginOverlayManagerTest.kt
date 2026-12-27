@@ -92,7 +92,7 @@ class PluginOverlayManagerTest {
             }
             val webView = (current.getChildAt(0) as FrameLayout).getChildAt(0) as WebView
             assertEquals(
-                "https://appassets.androidplatform.net/plugin/updated.html?v=1.1.1",
+                "https://p5722f4b09c36b5aa0992cc1e720f319.plugin.hulicode.invalid/plugin/updated.html?v=1.1.1",
                 shadowOf(webView).lastLoadedUrl
             )
 

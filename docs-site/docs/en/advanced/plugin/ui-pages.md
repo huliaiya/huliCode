@@ -82,9 +82,9 @@ Create routers via `VueRouter.createRouter({history: VueRouter.createWebHashHist
 
 ## Security Boundaries and Resource Caching
 
-Plugin pages run under virtual domain `https://appassets.androidplatform.net`; the host restricts script sources and bridge visibility:
+Each plugin page runs under its own virtual domain `https://p<plugin-id digest>.plugin.hulicode.invalid` (per-plugin origin; storage and same-origin requests do not cross plugins); the host restricts script sources and bridge visibility:
 
-- Page scripts should ship in plugin packages. HTML responses carry `Content-Security-Policy`: `script-src` allows only the virtual domain and inline scripts; remote scripts, `<iframe>` and `<object>` are blocked outright; for networking use `fetch` / `XMLHttpRequest` (`connect-src` allows http/https) or `hulicode.http.request`.
+- Page scripts should ship in plugin packages. HTML responses carry `Content-Security-Policy`: `script-src` allows only the virtual domain and inline scripts; remote scripts, `<iframe>` and `<object>` are blocked outright; for networking use `fetch` / `XMLHttpRequest` (`connect-src` allows https only, targets resolving to private/loopback addresses are blocked, and `wss:` is not allowed) or `hulicode.http.request`. WebView DOM storage is disabled; persist via host secrets / data directories.
 - The `window.hulicode` bridge works only for virtual-domain main frames. With WebView WebMessageListener support, the host validates `isMainFrame` and origin scheme/host in callbacks, discarding sub-frame/other-origin calls; without system support it falls back to `addJavascriptInterface`, making the bridge visible to all frames — security then relies on the CSP allowing only in-package scripts.
 - Plugin-package and host `/__hulicode/` resources cache bytes in-process, avoiding disk reads per intercepted request: plugin resources by canonical path + mtime + size, host resources by path, LRU cap ~64 entries / 8 MiB. Response headers remain `Cache-Control: no-store`; same-version plugin overwrites and APK updates never hit stale browser caches; `/__hulicode/theme.css` generates dynamically per theme, uncached.
 

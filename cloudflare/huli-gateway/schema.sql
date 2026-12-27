@@ -1,23 +1,30 @@
 -- huli 公益站账号网关 D1 表结构。
 -- 时间字段均为毫秒级 Unix 时间戳；usage_daily.day 为北京时间日期（YYYY-MM-DD）。
 --
--- 已有库迁移（部署新代码前先执行本文件；全部语句可重复执行）：
---   npx wrangler d1 execute huli-gateway --remote --file=./schema.sql
--- 本文件对已有表只新增 rate_limits / bind_requests / account_bind_audit
--- 表与索引，不改已有列；双向绑定两步确认依赖后两张表，未迁移时绑定接口
--- 返回 503 bind_unavailable（fail-closed，不退回立即合并），登录不受影响。
--- usage_daily.tokens 是新增列，已有库还需单独执行一次（SQLite 不支持
--- ADD COLUMN IF NOT EXISTS，重复执行报 duplicate column 可忽略）：
---   npx wrangler d1 execute huli-gateway --remote \
---     --command "ALTER TABLE usage_daily ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0;"
--- 未加此列前新代码自动退回只计请求次数的旧额度模式，不会报错，但 token 计费不生效。
--- email_codes.code_hash 改为 v2 加盐格式存于原字段（v2:<salt>:<hash>），无需改表；
+-- 已有库迁移顺序（部署新代码前完成；新代码迁移未完成时 fail-closed 503，
+-- /health 暴露 migrations 状态，ok=true 才部署/放量）：
+--   0. 先备份并跑存量审计：wrangler d1 export 备份后执行
+--      audit-legacy-accounts.sql，处理 github_id+email 双绑可疑行与
+--      规范化邮箱重复行（旧版未验证邮箱合并的污染关系不会被新代码修正）。
+--   1. 补列（SQLite 不支持 ADD COLUMN IF NOT EXISTS，重复执行报
+--      duplicate column 可忽略）：
+--        ALTER TABLE usage_daily ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0;
+--        ALTER TABLE accounts ADD COLUMN email_canonical TEXT;
+--        ALTER TABLE bind_requests ADD COLUMN confirm_nonce TEXT;
+--      bind_requests 表还不存在时跳过第三条，schema.sql 建表已含该列。
+--   2. 回填 email_canonical（文件末尾注释里的 UPDATE；先处理审计查出的
+--      规范化重复，否则唯一索引建不上/回填后仍多开）。
+--   3. 执行本文件建新表与索引（唯一索引在文件末尾，失败不中断建表）：
+--        npx wrangler d1 execute huli-gateway --remote --file=./schema.sql
+--      唯一部分索引 idx_email_codes_one_active 要求同邮箱至多一个未消费
+--      验证码；若建索引失败，先执行：
+--        UPDATE email_codes SET consumed_at = strftime('%s','now') * 1000
+--         WHERE consumed_at IS NULL;
+--      再重跑本文件（当时未用的验证码失效，用户重新获取即可）。
+--   4. 设置 EMAIL_CODE_PEPPER secret、显式填写 ALLOWED_MODELS，部署后
+--      curl /health 确认 ok=true 且 email_canonical_missing=0。
+-- email_codes.code_hash 为 v2 加盐格式存于原字段（v2:<salt>:<hash>），无需改表；
 -- 部署前已发出的旧码最长 10 分钟内仍可校验，之后自然过期。
--- 唯一部分索引 idx_email_codes_one_active 要求同邮箱至多一个未消费验证码；
--- 若已有库里存在同邮箱多个未消费码，建索引会失败，先执行：
---   UPDATE email_codes SET consumed_at = strftime('%s','now') * 1000
---    WHERE consumed_at IS NULL;
--- 再重跑本文件（会让当时未用的验证码失效，用户重新获取即可）。
 
 -- accounts.github_id / email 为绑定关系：双向绑定两步确认（发起只落
 -- bind_requests 待确认单，确认后才合并）；合并时被合并账号整行删除、
@@ -26,6 +33,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY,
   github_id INTEGER UNIQUE,
   email TEXT UNIQUE,
+  -- 规范化邮箱（+tag/Gmail 点号剥离后）：身份去重唯一键，索引在文件末尾。
+  email_canonical TEXT,
   display_name TEXT,
   avatar_url TEXT,
   provider TEXT NOT NULL,
@@ -66,13 +75,10 @@ CREATE INDEX IF NOT EXISTS idx_email_codes_email_created
   ON email_codes(email, created_at);
 CREATE INDEX IF NOT EXISTS idx_email_codes_ip_created
   ON email_codes(request_ip, created_at);
--- 同邮箱同时至多一个有效验证码（防并发发码产生多码并存、放大爆破面）。
-CREATE UNIQUE INDEX IF NOT EXISTS idx_email_codes_one_active
-  ON email_codes(email) WHERE consumed_at IS NULL;
-
 -- 按账号、按北京时间自然日统计对话请求次数与 token 用量。
--- tokens 为预扣/结算后的净用量：请求先预扣（输入估算+输出上限），
--- 成功按上游 usage 结算差额，上游失败/超时退还。
+-- tokens 为预扣/结算后的净用量：请求先预扣（输入估算+输出上限），成功按
+-- 上游 usage 结算（超日限额部分记次日行债务）；上游已接受后失败/超时扣
+-- 次数+输入估算，明确 4xx 才全额退还。
 CREATE TABLE IF NOT EXISTS usage_daily (
   account_id TEXT NOT NULL REFERENCES accounts(id),
   day TEXT NOT NULL,
@@ -115,7 +121,9 @@ CREATE TABLE IF NOT EXISTS bind_requests (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   confirmed_at INTEGER,
-  keep_account_id TEXT
+  keep_account_id TEXT,
+  -- 确认抢占随机 nonce：同毫秒并发双确认只有一个能抢占，守卫不靠时间戳。
+  confirm_nonce TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_bind_requests_initiator_status
@@ -150,6 +158,58 @@ CREATE INDEX IF NOT EXISTS idx_account_bind_audit_created_at
 CREATE INDEX IF NOT EXISTS idx_account_bind_audit_survivor
   ON account_bind_audit(survivor_account_id, created_at);
 
--- ===== 已有库迁移（新库跳过；重复执行报错可忽略） =====
--- usage_daily 新增 tokens 列（新库上面的建表已包含此列）：
+-- 全站日预算熔断：按北京时间自然日统计全站对话次数与 token（预扣/结算
+-- 与账号额度同步增减），多开账号也烧不过全站上限。
+CREATE TABLE IF NOT EXISTS global_usage_daily (
+  day TEXT PRIMARY KEY,
+  count INTEGER NOT NULL DEFAULT 0,
+  tokens INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+-- 在途对话并发槽位：单账号/全站并发上限原子抢占，带过期自动释放。
+CREATE TABLE IF NOT EXISTS chat_in_flight (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_in_flight_account_expires
+  ON chat_in_flight(account_id, expires_at);
+CREATE INDEX IF NOT EXISTS idx_chat_in_flight_expires
+  ON chat_in_flight(expires_at);
+
+-- ===== 唯一索引（文件末尾：建索引失败不中断前面建表） =====
+-- 同邮箱同时至多一个有效验证码（防并发发码产生多码并存、放大爆破面）。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_email_codes_one_active
+  ON email_codes(email) WHERE consumed_at IS NULL;
+-- 一个规范化邮箱至多一个账号（防 +tag/Gmail 点号多开）；NULL 不受限，
+-- 存量未回填行靠审计脚本处理后回填。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_email_canonical
+  ON accounts(email_canonical) WHERE email_canonical IS NOT NULL;
+
+-- ===== 已有库补列与回填（新库跳过；重复执行报错可忽略） =====
 -- ALTER TABLE usage_daily ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0;
+-- ALTER TABLE accounts ADD COLUMN email_canonical TEXT;
+-- ALTER TABLE bind_requests ADD COLUMN confirm_nonce TEXT;
+-- 回填规范化邮箱（与代码 canonicalEmail 同规则：剥 +tag、googlemail->gmail、
+-- gmail 去点号；先用 audit-legacy-accounts.sql 处理规范化重复行）：
+-- UPDATE accounts SET email_canonical = (
+--   SELECT (CASE WHEN d.domain1 = 'gmail.com'
+--                THEN replace(d.local1, '.', '') ELSE d.local1 END)
+--          || '@' || d.domain1
+--     FROM (SELECT
+--             CASE WHEN instr(c.local0, '+') > 0
+--                  THEN substr(c.local0, 1, instr(c.local0, '+') - 1)
+--                  ELSE c.local0 END AS local1,
+--             CASE WHEN c.domain0 = 'googlemail.com'
+--                  THEN 'gmail.com' ELSE c.domain0 END AS domain1
+--           FROM (SELECT
+--                   substr(lower(trim(accounts.email)), 1,
+--                          instr(lower(trim(accounts.email)), '@') - 1) AS local0,
+--                   substr(lower(trim(accounts.email)),
+--                          instr(lower(trim(accounts.email)), '@') + 1) AS domain0
+--                ) AS c
+--          ) AS d
+-- ) WHERE email IS NOT NULL AND email_canonical IS NULL;

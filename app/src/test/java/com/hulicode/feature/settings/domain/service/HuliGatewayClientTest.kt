@@ -496,6 +496,88 @@ class HuliGatewayClientTest {
         assertEquals(emptyList<Any>(), config.apiKeys)
     }
 
+    @Test
+    fun parseMeReadsTokenQuotaAndLocalizesResetAt() {
+        val me = HuliGatewayClient.parseMe(
+            """
+            {"account":{"id":"a","provider":"email"},
+             "quota":{"daily_limit":500,"used_today":3,"remaining":497,
+                      "daily_token_limit":5000000,"tokens_used_today":12345,
+                      "tokens_remaining":4987655,
+                      "reset_at":"2026-12-28T16:00:00.000Z"}}
+            """.trimIndent()
+        )
+        assertEquals(5000000L, me.quota?.dailyTokenLimit)
+        assertEquals(12345L, me.quota?.tokensUsedToday)
+        assertEquals(4987655L, me.quota?.tokensRemaining)
+        // UTC 16:00 = 北京时间次日 00:00，展示转本机时区而非裸 UTC 文本。
+        assertEquals(
+            "2026-12-29 00:00",
+            me.quota?.localizedResetAt(
+                java.util.TimeZone.getTimeZone("Asia/Shanghai"),
+                java.util.Locale.US
+            )
+        )
+        assertEquals(
+            "2026-12-28 16:00",
+            HuliGatewayClient.formatResetAtLocal(
+                "2026-12-28T16:00:00Z",
+                java.util.TimeZone.getTimeZone("UTC"),
+                java.util.Locale.US
+            )
+        )
+    }
+
+    @Test
+    fun avatarUrlWhitelistRejectsSsrfTargets() {
+        assertTrue(
+            HuliGatewayClient.isTrustedAvatarUrl(
+                "https://avatars.githubusercontent.com/u/1?v=4"
+            )
+        )
+        assertFalse(HuliGatewayClient.isTrustedAvatarUrl("http://avatars.githubusercontent.com/u/1"))
+        assertFalse(HuliGatewayClient.isTrustedAvatarUrl("https://127.0.0.1/admin"))
+        assertFalse(HuliGatewayClient.isTrustedAvatarUrl("https://localhost/x.png"))
+        assertFalse(
+            HuliGatewayClient.isTrustedAvatarUrl(
+                "https://avatars.githubusercontent.com.evil.com/u/1"
+            )
+        )
+        assertFalse(
+            HuliGatewayClient.isTrustedAvatarUrl(
+                "https://user@avatars.githubusercontent.com/u/1"
+            )
+        )
+        // 污染头像在解析层即清空，UI 不会下载。
+        val me = HuliGatewayClient.parseMe(
+            """{"account":{"id":"a","avatar_url":"https://169.254.169.254/latest"}}"""
+        )
+        assertEquals("", me.account.avatarUrl)
+    }
+
+    @Test
+    fun parseBindPreviewRejectsNonCompletedWithoutPreview() {
+        // pending_confirmation 无 preview（版本错位）不得假成功。
+        for (body in listOf(
+            """{"ok":true,"status":"pending_confirmation","bind_id":"b1","account":{"id":"a"}}""",
+            """{"ok":true,"account":{"id":"a"}}""",
+            """{"ok":true,"status":"cancelled","account":{"id":"a"}}""",
+            """{"ok":true,"merged":false,"already_bound":false,"account":{"id":"a"}}"""
+        )) {
+            try {
+                HuliGatewayClient.parseBindPreview(HuliBindKind.GITHUB, body)
+                fail("非完成态无 preview 应抛异常: $body")
+            } catch (e: HuliGatewayException) {
+                assertEquals("gateway_invalid_response", e.message)
+            }
+        }
+        val confirmed = HuliGatewayClient.parseBindPreview(
+            HuliBindKind.EMAIL,
+            """{"ok":true,"status":"confirmed","merged":false,"account":{"id":"a"}}"""
+        )
+        assertEquals("a", confirmed.completedResult?.account?.id)
+    }
+
     private fun provider(id: String, baseUrl: String): AIProviderConfig = AIProviderConfig(
         id = id,
         name = "provider-$id",

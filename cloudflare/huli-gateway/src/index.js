@@ -5,8 +5,13 @@
 //   （冲突只返回 bind_hint 提示走绑定流程）；公开资料邮箱永不作任何依据；
 // - 邮箱验证码存 v2 格式哈希：随机盐 + 可选 EMAIL_CODE_PEPPER（secret），明文不落库；
 // - 验证码尝试/消费、发送与各类限流、额度预扣都用 D1 条件更新并检查 changes，防并发绕过；
-// - 对话按 token 预扣（输入估算 + 输出上限），成功后按上游 usage 结算差额，
-//   上游失败/超时退还预扣；模型走白名单，max_tokens 有上限；
+// - 对话按 token 预扣（输入估算 + 输出上限），成功后按上游 usage 结算差额
+//   （结算超日限额部分记次日债务）；上游已接受后失败/超时至少扣次数与输入
+//   估算，不全额退款；单账号/全站并发与全站日预算熔断；模型走白名单，
+//   输出字段归一化为单一字段并钳制上限；
+// - 邮箱身份按规范化地址（+tag/Gmail 点号等）去重，一次性域名拒绝发码；
+// - 头像只接受 https + *.githubusercontent.com；迁移未完成时 fail-closed 503，
+//   /health 暴露迁移状态（先跑 schema.sql + 存量审计再部署）；
 // - 双向绑定两步确认：邮箱账号绑 GitHub（已登录 + GitHub 令牌）、GitHub 账号绑
 //   邮箱（已登录 + 邮箱验证码）发起时只建待确认单并返回合并预览（两账号今日
 //   用量、保留方向选项），/auth/bind/confirm 确认后才在 D1 batch 事务里合并并
@@ -31,8 +36,9 @@ const DAY_MS = 24 * HOUR_MS;
 // 待确认绑定单有效期：与邮箱验证码同为 10 分钟，过期未确认不合并、需重新发起。
 const BIND_REQUEST_TTL_MS = 10 * 60 * 1000;
 
-// D1 rate_limits 表未迁移时的内存兜底（单 isolate）；正常部署应先跑 schema.sql。
-const memoryRateBuckets = new Map();
+// 迁移状态缓存（10 秒）：未迁移时 /auth 与 /v1 fail-closed，不退回内存限流
+// 或只计次数的旧额度模式。部署顺序：存量审计 -> ALTER -> schema.sql -> /health。
+let migrationCache = null; // { at: number, state: object }
 // 上游模型白名单缓存（未配置 ALLOWED_MODELS 时从上游 /models 拉取）。
 let upstreamModelsCache = null; // { ids: Set<string>, fetchedAt: number }
 const UPSTREAM_MODELS_CACHE_MS = 5 * 60 * 1000;
@@ -97,6 +103,27 @@ function upstreamTimeoutMs(env) {
 
 function registrationIpDailyLimit(env) {
   return parsePositiveInt(env.REGISTRATION_IP_DAILY_LIMIT, 10);
+}
+
+// 全站日预算熔断：多开账号再多也烧不过全站上限（env 可调）。
+function globalDailyRequestLimit(env) {
+  return parsePositiveInt(env.GLOBAL_DAILY_REQUEST_LIMIT, 10_000);
+}
+
+function globalDailyTokenLimit(env) {
+  return parsePositiveInt(env.GLOBAL_DAILY_TOKEN_LIMIT, 100_000_000);
+}
+
+function globalRegistrationDailyLimit(env) {
+  return parsePositiveInt(env.GLOBAL_REGISTRATION_DAILY_LIMIT, 200);
+}
+
+function maxConcurrentPerAccount(env) {
+  return parsePositiveInt(env.MAX_CONCURRENT_PER_ACCOUNT, 3);
+}
+
+function maxConcurrentGlobal(env) {
+  return parsePositiveInt(env.MAX_CONCURRENT_GLOBAL, 50);
 }
 
 function mailConfigured(env) {
@@ -290,12 +317,93 @@ function isValidEmail(email) {
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
+// 邮箱身份规范化（防 +tag / Gmail 点号多开刷额度）：
+// - 所有域名剥离 +tag 子地址；
+// - gmail.com / googlemail.com 再去掉本地部分点号并统一为 gmail.com。
+// 验证码仍发到用户填写的原始地址（投递地址），账号身份/限流/绑定一律用
+// 规范化地址；存量账号靠 audit-legacy-accounts.sql 审计 + 回填 email_canonical。
+function canonicalEmail(value) {
+  const email = normalizeEmail(value);
+  const at = email.lastIndexOf("@");
+  if (at <= 0) return email;
+  let local = email.slice(0, at);
+  let domain = email.slice(at + 1);
+  const plus = local.indexOf("+");
+  if (plus >= 0) local = local.slice(0, plus);
+  if (domain === "googlemail.com") domain = "gmail.com";
+  if (domain === "gmail.com") local = local.replaceAll(".", "");
+  if (!local) return email;
+  return `${local}@${domain}`;
+}
+
+// 一次性邮箱域名黑名单（常见临时邮箱；env DISPOSABLE_EMAIL_DOMAINS 可追加，
+// 逗号分隔，支持子域名匹配）。命中直接拒绝发码/绑邮箱，不给多开留口。
+const DISPOSABLE_EMAIL_DOMAINS = new Set([
+  "10minutemail.com", "10minutemail.net", "burnermail.io", "disposablemail.com",
+  "dropmail.me", "emailondeck.com", "fakeinbox.com", "getairmail.com",
+  "getnada.com", "guerrillamail.biz", "guerrillamail.com", "guerrillamail.de",
+  "guerrillamail.info", "guerrillamail.net", "guerrillamail.org",
+  "guerrillamailblock.com", "inboxkitten.com", "mailcatch.com", "maildrop.cc",
+  "mailinator.com", "mailinator.net", "mailinator.org", "mintmail.com",
+  "moakt.com", "mohmal.com", "mytemp.email", "pokemail.net", "sharklasers.com",
+  "spam4.me", "temp-mail.org", "tempinbox.com", "tempmail.com", "tempmail.net",
+  "tempmailo.com", "throwawaymail.com", "trashmail.com", "trashmail.de",
+  "trashmail.net", "yopmail.com", "yopmail.fr", "yopmail.net",
+]);
+
+function isDisposableEmail(env, email) {
+  const domain = normalizeEmail(email).split("@").pop() || "";
+  if (!domain) return false;
+  const extra = typeof env.DISPOSABLE_EMAIL_DOMAINS === "string"
+    ? env.DISPOSABLE_EMAIL_DOMAINS.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean)
+    : [];
+  for (const blocked of [...DISPOSABLE_EMAIL_DOMAINS, ...extra]) {
+    if (domain === blocked || domain.endsWith(`.${blocked}`)) return true;
+  }
+  return false;
+}
+
+function assertEmailAllowed(env, email) {
+  if (isDisposableEmail(env, email)) {
+    throw new ApiError(
+      400,
+      "不支持一次性邮箱，请使用常用邮箱或 GitHub 登录",
+      "invalid_request_error",
+      "disposable_email_not_allowed",
+    );
+  }
+}
+
+// 头像白名单：只接受 https + githubusercontent.com 及其子域名（GitHub 头像
+// 实际域名 avatars.githubusercontent.com），防污染 avatar_url 让 App 向
+// 内网/localhost 发请求（SSRF）。存量污染行在 publicAccount 出口也被过滤。
+function sanitizeAvatarUrl(value) {
+  if (typeof value !== "string" || value.length > 2048) return null;
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    (url.port && url.port !== "443") ||
+    !(host === "githubusercontent.com" || host.endsWith(".githubusercontent.com"))
+  ) {
+    return null;
+  }
+  return url.toString();
+}
+
 function publicAccount(account) {
   return {
     id: account.id,
     display_name: account.display_name || null,
     email: account.email || null,
-    avatar_url: account.avatar_url || null,
+    avatar_url: sanitizeAvatarUrl(account.avatar_url),
     provider: account.provider,
     github_bound: Boolean(account.github_id),
     email_bound: Boolean(account.email),
@@ -334,9 +442,133 @@ function isUniqueConstraintError(error) {
   return /unique constraint/i.test(String((error && error.message) || error || ""));
 }
 
+// ===== 迁移核验（fail-closed） =====
+// 必需表/列/索引缺任一，/auth 与 /v1 一律 503 migration_required，绝不退回
+// 内存限流或只计次数模式静默放行；/health 暴露同一状态供部署核验。
+const REQUIRED_TABLES = [
+  "accounts", "tokens", "email_codes", "usage_daily", "rate_limits",
+  "bind_requests", "account_bind_audit", "global_usage_daily", "chat_in_flight",
+];
+const REQUIRED_COLUMNS = {
+  accounts: ["email_canonical"],
+  usage_daily: ["tokens"],
+  bind_requests: ["confirm_nonce"],
+};
+const REQUIRED_INDEXES = [
+  "idx_email_codes_one_active",
+  "idx_accounts_email_canonical",
+];
+
+async function checkMigrations(env) {
+  const now = Date.now();
+  if (migrationCache && now - migrationCache.at < 10_000) {
+    return migrationCache.state;
+  }
+  const state = {
+    ok: false,
+    tables: {},
+    columns: {},
+    indexes: {},
+    email_canonical_missing: null,
+  };
+  try {
+    if (!env.DB || typeof env.DB.prepare !== "function") {
+      migrationCache = { at: now, state };
+      return state;
+    }
+    const { results: objects } = await env.DB.prepare(
+      "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+    ).all();
+    const tables = new Set();
+    const indexes = new Set();
+    for (const row of objects || []) {
+      if (row.type === "table") tables.add(row.name);
+      if (row.type === "index") indexes.add(row.name);
+    }
+    for (const table of REQUIRED_TABLES) state.tables[table] = tables.has(table);
+    for (const index of REQUIRED_INDEXES) state.indexes[index] = indexes.has(index);
+    for (const [table, columns] of Object.entries(REQUIRED_COLUMNS)) {
+      state.columns[table] = {};
+      if (!tables.has(table)) {
+        for (const column of columns) state.columns[table][column] = false;
+        continue;
+      }
+      const { results } = await env.DB.prepare(
+        `PRAGMA table_info(${table})`,
+      ).all();
+      const present = new Set((results || []).map((row) => row.name));
+      for (const column of columns) {
+        state.columns[table][column] = present.has(column);
+      }
+    }
+    if (state.columns.accounts.email_canonical) {
+      const row = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM accounts
+          WHERE email IS NOT NULL AND email_canonical IS NULL`,
+      ).first();
+      state.email_canonical_missing = row ? Number(row.n) || 0 : null;
+    }
+    state.ok =
+      Object.values(state.tables).every(Boolean) &&
+      Object.values(state.indexes).every(Boolean) &&
+      Object.values(state.columns).every((cols) =>
+        Object.values(cols).every(Boolean),
+      );
+  } catch {
+    state.ok = false;
+  }
+  migrationCache = { at: now, state };
+  return state;
+}
+
+async function ensureMigrated(env) {
+  const state = await checkMigrations(env);
+  if (!state.ok) {
+    throw new ApiError(
+      503,
+      "服务维护中，请稍后重试",
+      "api_error",
+      "migration_required",
+    );
+  }
+  return state;
+}
+
+// 机会式清理（概率触发、waitUntil 后台执行）：过期限流计数、旧验证码
+// （含 request_ip 明文）、终态待确认单（目标邮箱明文先清空再删）。
+function scheduleCleanup(env, ctx) {
+  if (!ctx || typeof ctx.waitUntil !== "function") return;
+  const now = Date.now();
+  const statements = [
+    env.DB.prepare("DELETE FROM rate_limits WHERE window_start < ?")
+      .bind(now - 2 * DAY_MS),
+    env.DB.prepare("DELETE FROM email_codes WHERE created_at < ?")
+      .bind(now - 7 * DAY_MS),
+    env.DB.prepare(
+      `UPDATE bind_requests
+          SET status = 'expired', target_email = NULL, target_avatar_url = NULL
+        WHERE status = 'pending' AND expires_at <= ?`,
+    ).bind(now),
+    env.DB.prepare(
+      `UPDATE bind_requests SET target_email = NULL, target_avatar_url = NULL
+        WHERE status <> 'pending' AND target_email IS NOT NULL`,
+    ),
+    env.DB.prepare(
+      "DELETE FROM bind_requests WHERE status <> 'pending' AND created_at < ?",
+    ).bind(now - 30 * DAY_MS),
+    env.DB.prepare("DELETE FROM chat_in_flight WHERE expires_at <= ?").bind(now),
+  ];
+  const run = (async () => {
+    for (const statement of statements) {
+      await statement.run().catch(() => {});
+    }
+  })();
+  ctx.waitUntil(run);
+}
+
 // 原子限流：D1 条件 upsert（count<limit 才 +1），并发下只有一个能抢到最后一个名额。
 // 固定窗口（窗口边界最多 2 倍突发，可接受）；标识符只存哈希，不落邮箱/IP 明文。
-// rate_limits 表未迁移时退回单 isolate 内存计数（部署顺序应先跑 schema.sql）。
+// rate_limits 表未迁移时 fail-closed 503（ensureMigrated 已先行拦截）。
 async function claimRateLimit(env, ctx, scope, identifier, limit, windowMs) {
   const now = Date.now();
   const windowStart = Math.floor(now / windowMs) * windowMs;
@@ -365,42 +597,21 @@ async function claimRateLimit(env, ctx, scope, identifier, limit, windowMs) {
         .first();
       return { ok: Boolean(row) && Number(row.count) <= limit, retryAfterSec };
     }
-    if (ctx && typeof ctx.waitUntil === "function" && Math.random() < 0.005) {
-      ctx.waitUntil(
-        env.DB.prepare("DELETE FROM rate_limits WHERE window_start < ?")
-          .bind(now - 2 * DAY_MS)
-          .run()
-          .catch(() => {}),
-      );
-    }
+    if (Math.random() < 0.005) scheduleCleanup(env, ctx);
     return { ok: changes > 0, retryAfterSec };
   } catch (error) {
-    if (!isMissingTableError(error, "rate_limits")) {
-      // 限流存储故障时 fail-closed，避免无限制放行。
-      throw new ApiError(
-        503,
-        "服务暂时不可用，请稍后重试",
-        "api_error",
-        "rate_limit_unavailable",
-      );
-    }
-    const bucketKey = `${key}:${windowStart}`;
-    if (memoryRateBuckets.size > 10000) {
-      for (const [k, bucket] of memoryRateBuckets) {
-        if (bucket.windowStart < windowStart) memoryRateBuckets.delete(k);
-      }
-    }
-    let bucket = memoryRateBuckets.get(bucketKey);
-    if (!bucket) {
-      bucket = { windowStart, count: 0 };
-      memoryRateBuckets.set(bucketKey, bucket);
-    }
-    if (bucket.count >= limit) return { ok: false, retryAfterSec };
-    bucket.count += 1;
-    return { ok: true, retryAfterSec };
+    if (error instanceof ApiError) throw error;
+    // 限流表未迁移或存储故障一律 fail-closed，不退回内存计数放大限额。
+    throw new ApiError(
+      503,
+      "服务暂时不可用，请稍后重试",
+      "api_error",
+      isMissingTableError(error, "rate_limits")
+        ? "migration_required"
+        : "rate_limit_unavailable",
+    );
   }
 }
-
 async function enforceRateLimit(env, ctx, scope, identifier, limit, windowMs, error) {
   const claim = await claimRateLimit(env, ctx, scope, identifier, limit, windowMs);
   if (!claim.ok) {
@@ -411,8 +622,19 @@ async function enforceRateLimit(env, ctx, scope, identifier, limit, windowMs, er
   return claim;
 }
 
-// 新账号注册门槛：同 IP 每日新建账号上限（已有账号登录不受影响）。
+// 新账号注册门槛：同 IP 每日新建账号上限 + 全站每日新建账号熔断
+// （已有账号登录不受影响）。
 async function enforceRegistrationLimit(env, ctx, request) {
+  await enforceRateLimit(
+    env, ctx, "register_global_day", "global",
+    globalRegistrationDailyLimit(env), DAY_MS,
+    {
+      status: 429,
+      message: "今日注册账号过多，请明天再试",
+      type: "rate_limit_error",
+      code: "registration_rate_limited",
+    },
+  );
   const ip = clientIp(request);
   if (!ip) return;
   await enforceRateLimit(
@@ -735,13 +957,13 @@ async function getUsageToday(env, accountId, day) {
       tokens: row ? Number(row.tokens) || 0 : 0,
     };
   } catch (error) {
-    if (!isMissingColumnError(error, "tokens")) throw error;
-    const row = await env.DB.prepare(
-      "SELECT count FROM usage_daily WHERE account_id = ? AND day = ?",
-    )
-      .bind(accountId, day)
-      .first();
-    return { count: row ? Number(row.count) || 0 : 0, tokens: 0 };
+    // tokens 列未迁移时 fail-closed，不退回只计次数误导额度展示。
+    if (isMissingColumnError(error, "tokens")) {
+      throw new ApiError(
+        503, "服务维护中，请稍后重试", "api_error", "migration_required",
+      );
+    }
+    throw error;
   }
 }
 
@@ -764,7 +986,8 @@ function bindUnavailableError() {
 function isMissingBindTableError(error) {
   return (
     isMissingTableError(error, "bind_requests") ||
-    isMissingTableError(error, "account_bind_audit")
+    isMissingTableError(error, "account_bind_audit") ||
+    isMissingColumnError(error, "confirm_nonce")
   );
 }
 
@@ -772,6 +995,20 @@ async function getAccountById(env, accountId) {
   if (!accountId) return null;
   return env.DB.prepare("SELECT * FROM accounts WHERE id = ?")
     .bind(accountId)
+    .first();
+}
+
+// 按规范化邮箱查号；存量未回填行（email_canonical IS NULL）按原始邮箱兜底，
+// 回填完成后唯一索引保证一个规范化邮箱至多一个账号。
+async function getAccountByCanonicalEmail(env, canonical) {
+  if (!canonical) return null;
+  return env.DB.prepare(
+    `SELECT * FROM accounts
+      WHERE email_canonical = ?
+         OR (email_canonical IS NULL AND email = ?)
+      LIMIT 1`,
+  )
+    .bind(canonical, canonical)
     .first();
 }
 
@@ -817,17 +1054,20 @@ function buildBindPreview(env, { kind, initiator, other, initiatorUsage, otherUs
   const targetEmail = kind === "email" ? target.email : null;
   const targetGithubId = kind === "github" ? target.github_id : null;
   const keepCandidates = other ? [initiator, other] : [initiator];
+  const initiatorCanonical = initiator.email
+    ? canonicalEmail(initiator.email)
+    : null;
   const emailConflict = Boolean(
     other &&
-      initiator.email &&
+      initiatorCanonical &&
       other.email &&
-      initiator.email !== other.email,
+      initiatorCanonical !== canonicalEmail(other.email),
   ) || Boolean(
     kind === "github" &&
-      initiator.email &&
+      initiatorCanonical &&
       target.verified_email &&
-      target.verified_email !== initiator.email &&
-      !(target.verified_emails || []).includes(initiator.email),
+      target.verified_email !== initiatorCanonical &&
+      !(target.verified_emails || []).includes(initiatorCanonical),
   );
   return {
     kind,
@@ -865,38 +1105,47 @@ function buildBindPreview(env, { kind, initiator, other, initiatorUsage, otherUs
   };
 }
 
-// 落待确认单：同一发起账号旧的待确认单先作废，避免多张预览并存被逐个确认。
+// 落待确认单：作废旧单与插入新单同一 batch 原子执行；作废范围覆盖发起/对方
+// 两账号任一角色（initiator 或 other）的 pending 单，防过期预览在合并后仍被确认。
 async function createBindRequest(env, { initiator, kind, targetGithubId, targetEmail, other, targetDisplayName, targetAvatarUrl }) {
   const now = Date.now();
   const bindId = crypto.randomUUID();
   const expiresAt = now + BIND_REQUEST_TTL_MS;
+  const involved = other ? [initiator.id, other.id] : [initiator.id];
+  const placeholders = involved.map(() => "?").join(", ");
   try {
-    await env.DB.prepare(
-      `UPDATE bind_requests SET status = 'cancelled'
-        WHERE initiator_account_id = ? AND status = 'pending'`,
-    )
-      .bind(initiator.id)
-      .run();
-    await env.DB.prepare(
+    const cancelOld = env.DB.prepare(
+      `UPDATE bind_requests
+          SET status = 'cancelled', target_email = NULL, target_avatar_url = NULL
+        WHERE status = 'pending'
+          AND (initiator_account_id IN (${placeholders})
+               OR other_account_id IN (${placeholders}))`,
+    ).bind(...involved, ...involved);
+    const insertNew = env.DB.prepare(
       `INSERT INTO bind_requests
          (id, initiator_account_id, kind, target_github_id, target_email,
           other_account_id, target_display_name, target_avatar_url,
-          status, created_at, expires_at, confirmed_at, keep_account_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL, NULL)`,
-    )
-      .bind(
-        bindId,
-        initiator.id,
-        kind,
-        targetGithubId || null,
-        targetEmail || null,
-        other ? other.id : null,
-        targetDisplayName || null,
-        targetAvatarUrl || null,
-        now,
-        expiresAt,
-      )
-      .run();
+          status, created_at, expires_at, confirmed_at, keep_account_id,
+          confirm_nonce)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL, NULL, NULL)`,
+    ).bind(
+      bindId,
+      initiator.id,
+      kind,
+      targetGithubId || null,
+      targetEmail ? canonicalEmail(targetEmail) : null,
+      other ? other.id : null,
+      targetDisplayName || null,
+      sanitizeAvatarUrl(targetAvatarUrl),
+      now,
+      expiresAt,
+    );
+    if (typeof env.DB.batch === "function") {
+      await env.DB.batch([cancelOld, insertNew]);
+    } else {
+      await cancelOld.run();
+      await insertNew.run();
+    }
   } catch (error) {
     if (isMissingBindTableError(error)) throw bindUnavailableError();
     throw error;
@@ -931,7 +1180,7 @@ function alreadyBoundResponse(account) {
 // 只认 GitHub 已验证邮箱：/user 的公开资料邮箱可能未验证（甚至填的是别人邮箱），
 // 绝不拿它合并/接管账号；令牌无邮箱权限时返回空，按 github_id 独立建号。
 // 已验证邮箱仅用于：新账号填邮箱（未被占用时）、冲突提示、绑定预览展示。
-async function fetchGithubVerifiedEmailInfo(githubToken) {
+async function fetchGithubVerifiedEmailInfo(env, githubToken) {
   const empty = { emails: [], primaryEmail: null };
   try {
     const response = await fetchWithTimeout(
@@ -952,14 +1201,19 @@ async function fetchGithubVerifiedEmailInfo(githubToken) {
       (item) =>
         item && item.verified === true && isValidEmail(normalizeEmail(item.email)),
     );
+    // 一次性域名已验证邮箱不作账号邮箱（发码会被拒，绑了也登不进）。
     const normalized = [
-      ...new Set(verified.map((item) => normalizeEmail(item.email))),
+      ...new Set(
+        verified
+          .map((item) => canonicalEmail(item.email))
+          .filter((email) => !isDisposableEmail(env, email)),
+      ),
     ];
     const primary = verified.find((item) => item.primary);
     return {
       emails: normalized,
       primaryEmail: primary
-        ? normalizeEmail(primary.email)
+        ? canonicalEmail(primary.email)
         : normalized[0] || null,
     };
   } catch {
@@ -1055,9 +1309,9 @@ async function handleGithubAuth(request, env, ctx) {
   const user = await fetchGithubUser(githubToken);
   const githubId = Number(user.id);
   // 邮箱只取 verified 的；user.email（公开资料）一律不用。
-  const verifiedInfo = await fetchGithubVerifiedEmailInfo(githubToken);
+  const verifiedInfo = await fetchGithubVerifiedEmailInfo(env, githubToken);
   const displayName = user.name || user.login || "huli 用户";
-  const avatarUrl = typeof user.avatar_url === "string" ? user.avatar_url : null;
+  const avatarUrl = sanitizeAvatarUrl(user.avatar_url);
   const now = Date.now();
 
   let account = await env.DB.prepare(
@@ -1073,11 +1327,18 @@ async function handleGithubAuth(request, env, ctx) {
   if (verifiedInfo.emails.length) {
     const placeholders = verifiedInfo.emails.map(() => "?").join(", ");
     const { results } = await env.DB.prepare(
-      `SELECT id, email FROM accounts WHERE email IN (${placeholders})`,
+      `SELECT id, email, email_canonical FROM accounts
+        WHERE email_canonical IN (${placeholders})
+           OR (email_canonical IS NULL AND email IN (${placeholders}))`,
     )
-      .bind(...verifiedInfo.emails)
+      .bind(...verifiedInfo.emails, ...verifiedInfo.emails)
       .all();
-    const owners = new Map((results || []).map((row) => [row.email, row.id]));
+    const owners = new Map(
+      (results || []).map((row) => [
+        row.email_canonical || canonicalEmail(row.email),
+        row.id,
+      ]),
+    );
     // 优先主邮箱判断冲突与填邮箱，其次其他已验证邮箱。
     const ordered = [
       ...(verifiedInfo.primaryEmail ? [verifiedInfo.primaryEmail] : []),
@@ -1107,16 +1368,22 @@ async function handleGithubAuth(request, env, ctx) {
     // 普通登录不覆盖）；邮箱仅在本账号为空且已验证邮箱未被占用时填入，
     // 已有邮箱与 GitHub 已验证邮箱不同也不改绑。
     const nextDisplayName = account.display_name || displayName;
-    const nextAvatarUrl = account.avatar_url || avatarUrl;
+    // 存量污染头像不保留：白名单外一律用本次 GitHub 头像（或清空）。
+    const nextAvatarUrl = sanitizeAvatarUrl(account.avatar_url) || avatarUrl;
     const nextEmail = account.email || freeVerifiedEmail || null;
     let appliedEmail = nextEmail;
     try {
       await env.DB.prepare(
         `UPDATE accounts
-            SET email = ?, display_name = ?, avatar_url = ?, updated_at = ?
+            SET email = ?, email_canonical = ?, display_name = ?,
+                avatar_url = ?, updated_at = ?
           WHERE id = ?`,
       )
-        .bind(nextEmail, nextDisplayName, nextAvatarUrl, now, account.id)
+        .bind(
+          nextEmail,
+          nextEmail ? canonicalEmail(nextEmail) : null,
+          nextDisplayName, nextAvatarUrl, now, account.id,
+        )
         .run();
     } catch (error) {
       if (!isUniqueConstraintError(error)) throw error;
@@ -1149,13 +1416,14 @@ async function handleGithubAuth(request, env, ctx) {
     };
     try {
       await env.DB.prepare(
-        `INSERT INTO accounts (id, github_id, email, display_name, avatar_url, provider, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'github', ?, ?)`,
+        `INSERT INTO accounts (id, github_id, email, email_canonical, display_name, avatar_url, provider, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'github', ?, ?)`,
       )
         .bind(
           account.id,
           account.github_id,
           account.email,
+          account.email ? canonicalEmail(account.email) : null,
           account.display_name,
           account.avatar_url,
           now,
@@ -1177,8 +1445,8 @@ async function handleGithubAuth(request, env, ctx) {
         if (!conflictEmail) conflictEmail = account.email;
         account = { ...account, id: crypto.randomUUID(), email: null };
         await env.DB.prepare(
-          `INSERT INTO accounts (id, github_id, email, display_name, avatar_url, provider, created_at, updated_at)
-           VALUES (?, ?, NULL, ?, ?, 'github', ?, ?)`,
+          `INSERT INTO accounts (id, github_id, email, email_canonical, display_name, avatar_url, provider, created_at, updated_at)
+           VALUES (?, ?, NULL, NULL, ?, ?, 'github', ?, ?)`,
         )
           .bind(
             account.id,
@@ -1268,7 +1536,7 @@ async function handleBindGithub(request, env, ctx) {
     );
   }
 
-  const verifiedInfo = await fetchGithubVerifiedEmailInfo(githubToken);
+  const verifiedInfo = await fetchGithubVerifiedEmailInfo(env, githubToken);
   const other = await env.DB.prepare(
     "SELECT * FROM accounts WHERE github_id = ?",
   )
@@ -1278,8 +1546,7 @@ async function handleBindGithub(request, env, ctx) {
   const initiatorUsage = await getUsageToday(env, primary.id, day);
   const otherUsage = other ? await getUsageToday(env, other.id, day) : null;
   const targetDisplayName = user.name || user.login || null;
-  const targetAvatarUrl =
-    typeof user.avatar_url === "string" ? user.avatar_url : null;
+  const targetAvatarUrl = sanitizeAvatarUrl(user.avatar_url);
   const preview = buildBindPreview(env, {
     kind: "github",
     initiator: primary,
@@ -1311,16 +1578,14 @@ async function handleBindGithub(request, env, ctx) {
   });
 }
 
-// 绑定邮箱前的冲突预检（发码与验码共用，预检失败不发码、不烧验证码）：
+// 绑定邮箱冲突检查（只在验码通过后执行，防验码前 409/200 枚举邮箱是否
+// 已注册/绑 GitHub；发码阶段一律按正常流程发码，不泄露目标账号状态）：
 // - 目标邮箱已有账号且两账号绑了不同 GitHub：合并会丢一个 GitHub，拒绝；
 // - 目标邮箱无账号但当前账号已有不同邮箱：属换绑邮箱，拒绝（不提供换绑）；
 // - 目标邮箱已有账号（邮箱冲突）：允许发起，预览里由用户选保留方向。
 async function checkBindEmailConflicts(env, primary, email) {
-  const other = await env.DB.prepare(
-    "SELECT * FROM accounts WHERE email = ?",
-  )
-    .bind(email)
-    .first();
+  const canonical = canonicalEmail(email);
+  const other = await getAccountByCanonicalEmail(env, canonical);
   if (other && other.id !== primary.id) {
     if (
       primary.github_id &&
@@ -1336,7 +1601,7 @@ async function checkBindEmailConflicts(env, primary, email) {
     }
     return other;
   }
-  if (!other && primary.email && primary.email !== email) {
+  if (!other && primary.email && canonicalEmail(primary.email) !== canonical) {
     throw new ApiError(
       409,
       "当前账号已绑定其他邮箱，不能换绑",
@@ -1362,7 +1627,9 @@ async function handleBindEmailRequest(request, env, ctx) {
       "invalid_email",
     );
   }
-  if (primary.email === email) {
+  assertEmailAllowed(env, email);
+  const canonical = canonicalEmail(email);
+  if (primary.email && canonicalEmail(primary.email) === canonical) {
     return alreadyBoundResponse(primary);
   }
   if (!mailConfigured(env)) {
@@ -1373,7 +1640,7 @@ async function handleBindEmailRequest(request, env, ctx) {
       "mail_not_configured",
     );
   }
-  await checkBindEmailConflicts(env, primary, email);
+  // 不做冲突预检：响应与目标邮箱是否已注册无关，防枚举预言机。
   await enforceRateLimit(
     env, ctx, "bind_email_account_hour", primary.id, 10, HOUR_MS,
     {
@@ -1383,7 +1650,9 @@ async function handleBindEmailRequest(request, env, ctx) {
       code: "auth_rate_limited",
     },
   );
-  return jsonResponse(await sendEmailCode(env, ctx, request, email));
+  return jsonResponse(
+    await sendEmailCode(env, ctx, request, email, canonical),
+  );
 }
 
 // 发起绑定邮箱（两步确认第一步）：已登录账号 + 邮箱验证码验证后只落
@@ -1409,11 +1678,12 @@ async function handleBindEmail(request, env, ctx) {
       "invalid_code",
     );
   }
-  if (primary.email === email) {
+  assertEmailAllowed(env, email);
+  const canonical = canonicalEmail(email);
+  if (primary.email && canonicalEmail(primary.email) === canonical) {
     return alreadyBoundResponse(primary);
   }
-  // 冲突预检在验码前：冲突时不消费验证码，用户改选后可复用（有效期内）。
-  await checkBindEmailConflicts(env, primary, email);
+  // 冲突检查移到验码后：验码前不泄露目标邮箱注册/绑定状态（防枚举）。
   const rateError = {
     status: 429,
     message: "绑定尝试过于频繁，请稍后再试",
@@ -1432,10 +1702,10 @@ async function handleBindEmail(request, env, ctx) {
     env, ctx, "bind_email_account_hour", primary.id, 10, HOUR_MS, rateError,
   );
 
-  await verifyAndConsumeEmailCode(env, email, code);
+  await verifyAndConsumeEmailCode(env, canonical, code);
 
-  // 验码后重查对方账号（并发下可能刚被创建/合并），以最新状态生成预览。
-  const other = await checkBindEmailConflicts(env, primary, email);
+  // 验码后才查对方账号与冲突（并发下可能刚被创建/合并），以最新状态生成预览。
+  const other = await checkBindEmailConflicts(env, primary, canonical);
   const { day } = beijingDay();
   const initiatorUsage = await getUsageToday(env, primary.id, day);
   const otherUsage = other ? await getUsageToday(env, other.id, day) : null;
@@ -1445,12 +1715,12 @@ async function handleBindEmail(request, env, ctx) {
     other,
     initiatorUsage,
     otherUsage,
-    target: { email },
+    target: { email: canonical },
   });
   const { bindId, expiresAt } = await createBindRequest(env, {
     initiator: primary,
     kind: "email",
-    targetEmail: email,
+    targetEmail: canonical,
     other,
   });
   return pendingBindResponse({
@@ -1618,7 +1888,7 @@ async function handleBindConfirm(request, env, ctx) {
       }
     }
   } else {
-    if (other && other.email !== bindRow.target_email) {
+    if (other && canonicalEmail(other.email || "") !== canonicalEmail(bindRow.target_email || "")) {
       throw new ApiError(
         409,
         "对方账号状态已变化，请重新发起绑定",
@@ -1640,11 +1910,9 @@ async function handleBindConfirm(request, env, ctx) {
       );
     }
     if (!other) {
-      const appeared = await env.DB.prepare(
-        "SELECT id FROM accounts WHERE email = ?",
-      )
-        .bind(bindRow.target_email)
-        .first();
+      const appeared = await getAccountByCanonicalEmail(
+        env, canonicalEmail(bindRow.target_email || ""),
+      );
       if (appeared) {
         throw new ApiError(
           409,
@@ -1653,7 +1921,7 @@ async function handleBindConfirm(request, env, ctx) {
           "bind_conflict",
         );
       }
-      if (initiator.email && initiator.email !== bindRow.target_email) {
+      if (initiator.email && canonicalEmail(initiator.email) !== canonicalEmail(bindRow.target_email || "")) {
         throw new ApiError(
           409,
           "当前账号已绑定其他邮箱，不能换绑",
@@ -1669,11 +1937,12 @@ async function handleBindConfirm(request, env, ctx) {
     other,
     bindRow.kind === "github" ? Number(bindRow.target_github_id) : null,
   );
-  const finalEmail = resultingEmail(
+  const finalEmailRaw = resultingEmail(
     survivor,
     merged,
     bindRow.kind === "email" ? bindRow.target_email : null,
   );
+  const finalEmail = finalEmailRaw ? canonicalEmail(finalEmailRaw) : null;
   // 资料保留 survivor 优先（本地头像优先由 App 侧保证，服务端不拿对方/
   // GitHub 头像覆盖保留账号已有头像），缺失时才用对方或 GitHub 资料补。
   const finalDisplayName =
@@ -1682,118 +1951,144 @@ async function handleBindConfirm(request, env, ctx) {
     bindRow.target_display_name ||
     null;
   const finalAvatarUrl =
-    survivor.avatar_url ||
-    (merged ? merged.avatar_url : null) ||
-    bindRow.target_avatar_url ||
-    null;
+    sanitizeAvatarUrl(survivor.avatar_url) ||
+    sanitizeAvatarUrl(merged ? merged.avatar_url : null) ||
+    sanitizeAvatarUrl(bindRow.target_avatar_url);
 
   const { day } = beijingDay();
   const initiatorUsage = await getUsageToday(env, initiator.id, day);
   const otherUsage = other ? await getUsageToday(env, other.id, day) : null;
-  const mergedUsage = mergedUsagePreview(env, initiatorUsage, otherUsage);
+  // 审计目标邮箱哈希混入 pepper（EMAIL_CODE_PEPPER / AUDIT_HASH_PEPPER），
+  // 库泄露时不能用无盐 SHA-256 字典反查邮箱；pepper 未配置时 health 会标示。
+  const auditPepper =
+    (typeof env.AUDIT_HASH_PEPPER === "string" && env.AUDIT_HASH_PEPPER) ||
+    (typeof env.EMAIL_CODE_PEPPER === "string" && env.EMAIL_CODE_PEPPER) ||
+    "";
   const targetEmailHash = bindRow.target_email
-    ? await sha256Hex(`bind-target-email:${bindRow.target_email}`)
+    ? await sha256Hex(
+        `bind-target-email:${auditPepper}:${canonicalEmail(bindRow.target_email)}`,
+      )
     : null;
+  // 本次确认的随机 nonce 守卫：同毫秒并发双确认只有一个 nonce 能抢占成功，
+  // 落败批次的守卫（confirm_nonce = 本次 nonce）恒假，整批无副作用。
+  const confirmNonce = crypto.randomUUID();
   const limit = dailyLimit(env);
   const tokenLimit = dailyTokenLimit(env);
 
-  const buildBatch = (legacy) => {
+  const buildBatch = () => {
     // 抢占守卫：待确认单仍 pending 未过期，且两账号 github_id/邮箱与
     // 确认时复核的一致（无对方账号时目标身份仍无人占用）。
     const otherGuard = other
       ? "AND EXISTS (SELECT 1 FROM accounts WHERE id = ? AND github_id IS ? AND email IS ?)"
       : bindRow.kind === "github"
         ? "AND NOT EXISTS (SELECT 1 FROM accounts WHERE github_id = ?)"
-        : "AND NOT EXISTS (SELECT 1 FROM accounts WHERE email = ?)";
+        : `AND NOT EXISTS (SELECT 1 FROM accounts
+                            WHERE email_canonical = ?
+                               OR (email_canonical IS NULL AND email = ?))`;
     const claimBinds = other
-      ? [now, keepId, bindId, initiator.id, now,
+      ? [now, keepId, confirmNonce, bindId, initiator.id, now,
          initiator.id, initiator.github_id || null, initiator.email || null,
          other.id, other.github_id || null, other.email || null]
-      : [now, keepId, bindId, initiator.id, now,
-         initiator.id, initiator.github_id || null, initiator.email || null,
-         bindRow.kind === "github"
-           ? Number(bindRow.target_github_id)
-           : bindRow.target_email];
+      : bindRow.kind === "github"
+        ? [now, keepId, confirmNonce, bindId, initiator.id, now,
+           initiator.id, initiator.github_id || null, initiator.email || null,
+           Number(bindRow.target_github_id)]
+        : [now, keepId, confirmNonce, bindId, initiator.id, now,
+           initiator.id, initiator.github_id || null, initiator.email || null,
+           canonicalEmail(bindRow.target_email || ""),
+           canonicalEmail(bindRow.target_email || "")];
     const claim = env.DB.prepare(
       `UPDATE bind_requests
-          SET status = 'confirmed', confirmed_at = ?, keep_account_id = ?
+          SET status = 'confirmed', confirmed_at = ?, keep_account_id = ?,
+              confirm_nonce = ?
         WHERE id = ? AND initiator_account_id = ?
           AND status = 'pending' AND expires_at > ?
           AND EXISTS (SELECT 1 FROM accounts
                        WHERE id = ? AND github_id IS ? AND email IS ?)
           ${otherGuard}`,
     ).bind(...claimBinds);
-    // 后续语句守卫：只在本次确认抢占成功时执行（confirmed_at 为本次时间）。
+    // 后续语句守卫：只在本次确认（随机 nonce）抢占成功时执行。
     const guard =
-      "EXISTS (SELECT 1 FROM bind_requests WHERE id = ? AND status = 'confirmed' AND confirmed_at = ?)";
+      "EXISTS (SELECT 1 FROM bind_requests WHERE id = ? AND status = 'confirmed' AND confirm_nonce = ?)";
     const statements = [claim];
     if (merged) {
       // 用量按天相加并封顶每日额度（请求数 500 / token 500 万，env 可调）。
-      const mergeUsage = legacy
-        ? env.DB.prepare(
-            `INSERT INTO usage_daily (account_id, day, count, updated_at)
-             SELECT ?, day, MIN(count, ?), ? FROM usage_daily
-              WHERE account_id = ? AND ${guard}
-             ON CONFLICT(account_id, day) DO UPDATE
-                SET count = MIN(count + excluded.count, ?),
-                    updated_at = excluded.updated_at`,
-          ).bind(survivor.id, limit, now, merged.id, bindId, now, limit)
-        : env.DB.prepare(
-            `INSERT INTO usage_daily (account_id, day, count, tokens, updated_at)
-             SELECT ?, day, MIN(count, ?), MIN(tokens, ?), ? FROM usage_daily
-              WHERE account_id = ? AND ${guard}
-             ON CONFLICT(account_id, day) DO UPDATE
-                SET count = MIN(count + excluded.count, ?),
-                    tokens = MIN(tokens + excluded.tokens, ?),
-                    updated_at = excluded.updated_at`,
-          ).bind(
-            survivor.id, limit, tokenLimit, now, merged.id, bindId, now,
-            limit, tokenLimit,
-          );
       statements.push(
-        mergeUsage,
+        env.DB.prepare(
+          `INSERT INTO usage_daily (account_id, day, count, tokens, updated_at)
+           SELECT ?, day, MIN(count, ?), MIN(tokens, ?), ? FROM usage_daily
+            WHERE account_id = ? AND ${guard}
+           ON CONFLICT(account_id, day) DO UPDATE
+              SET count = MIN(count + excluded.count, ?),
+                  tokens = MIN(tokens + excluded.tokens, ?),
+                  updated_at = excluded.updated_at`,
+        ).bind(
+          survivor.id, limit, tokenLimit, now, merged.id, bindId, confirmNonce,
+          limit, tokenLimit,
+        ),
         env.DB.prepare(
           `DELETE FROM usage_daily WHERE account_id = ? AND ${guard}`,
-        ).bind(merged.id, bindId, now),
+        ).bind(merged.id, bindId, confirmNonce),
         // 撤销被合并账号全部令牌后删除其令牌与账号行，释放唯一约束。
         env.DB.prepare(
           `UPDATE tokens SET revoked_at = ?
             WHERE account_id = ? AND revoked_at IS NULL AND ${guard}`,
-        ).bind(now, merged.id, bindId, now),
+        ).bind(now, merged.id, bindId, confirmNonce),
         env.DB.prepare(
           `DELETE FROM tokens WHERE account_id = ? AND ${guard}`,
-        ).bind(merged.id, bindId, now),
+        ).bind(merged.id, bindId, confirmNonce),
         env.DB.prepare(
           `DELETE FROM accounts WHERE id = ? AND ${guard}`,
-        ).bind(merged.id, bindId, now),
+        ).bind(merged.id, bindId, confirmNonce),
+        // 被合并账号在途对话槽位一并清掉，防结算落到已删账号后槽位残留。
+        env.DB.prepare(
+          `DELETE FROM chat_in_flight WHERE account_id = ? AND ${guard}`,
+        ).bind(merged.id, bindId, confirmNonce),
       );
     }
+    const involvedIds = [
+      ...new Set(
+        [initiator.id, other ? other.id : null, survivor.id,
+         merged ? merged.id : null].filter(Boolean),
+      ),
+    ];
+    const involvedPlaceholders = involvedIds.map(() => "?").join(", ");
     statements.push(
-      // 作废涉及发起/被合并账号的其他待确认单，防旧预览再被确认。
+      // 作废涉及两账号任一角色的其他待确认单，防旧预览再被确认；
+      // 同时清空其目标邮箱明文。
       env.DB.prepare(
-        `UPDATE bind_requests SET status = 'cancelled'
+        `UPDATE bind_requests
+            SET status = 'cancelled', target_email = NULL,
+                target_avatar_url = NULL
           WHERE id <> ? AND status = 'pending'
-            AND (initiator_account_id = ? OR other_account_id = ?)
+            AND (initiator_account_id IN (${involvedPlaceholders})
+                 OR other_account_id IN (${involvedPlaceholders}))
             AND ${guard}`,
-      ).bind(bindId, initiator.id, merged ? merged.id : initiator.id, bindId, now),
+      ).bind(bindId, ...involvedIds, ...involvedIds, bindId, confirmNonce),
       env.DB.prepare(
         `UPDATE accounts
-            SET github_id = ?, email = ?, display_name = ?, avatar_url = ?,
-                updated_at = ?
+            SET github_id = ?, email = ?, email_canonical = ?,
+                display_name = ?, avatar_url = ?, updated_at = ?
           WHERE id = ? AND ${guard}`,
       ).bind(
-        finalGithubId, finalEmail, finalDisplayName, finalAvatarUrl, now,
-        survivor.id, bindId, now,
+        finalGithubId, finalEmail, finalEmail, finalDisplayName,
+        finalAvatarUrl, now, survivor.id, bindId, confirmNonce,
       ),
       // 审计：谁发起、保留谁、合并谁、目标身份、两账号与合并后今日用量、
-      // 时间；不记任何令牌/验证码，目标邮箱只记哈希。bind_id 唯一防重记。
+      // 时间；不记令牌/验证码，目标邮箱只记加 pepper 哈希。合并后用量取
+      // batch 内合并完成后的 usage_daily 实值，不用确认前快照。bind_id 唯一防重记。
       env.DB.prepare(
         `INSERT INTO account_bind_audit
            (id, bind_id, kind, initiator_account_id, survivor_account_id,
             merged_account_id, target_github_id, target_email_hash,
             initiator_count, initiator_tokens, other_count, other_tokens,
             merged_count, merged_tokens, created_at)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                COALESCE((SELECT count FROM usage_daily
+                           WHERE account_id = ? AND day = ?), 0),
+                COALESCE((SELECT tokens FROM usage_daily
+                           WHERE account_id = ? AND day = ?), 0),
+                ?
           WHERE ${guard}
             AND EXISTS (SELECT 1 FROM accounts
                          WHERE id = ? AND github_id IS ? AND email IS ?)`,
@@ -1805,17 +2100,22 @@ async function handleBindConfirm(request, env, ctx) {
         initiatorUsage.count, initiatorUsage.tokens,
         otherUsage ? otherUsage.count : 0,
         otherUsage ? otherUsage.tokens : 0,
-        mergedUsage.count, mergedUsage.tokens, now,
-        bindId, now,
+        survivor.id, day, survivor.id, day, now,
+        bindId, confirmNonce,
         survivor.id, finalGithubId, finalEmail,
       ),
+      // 确认完成后清空本单目标邮箱/头像明文，审计只留哈希。
+      env.DB.prepare(
+        `UPDATE bind_requests
+            SET target_email = NULL, target_avatar_url = NULL
+          WHERE id = ? AND confirm_nonce = ?`,
+      ).bind(bindId, confirmNonce),
     );
     return statements;
   };
-
   let results;
   try {
-    results = await env.DB.batch(buildBatch(false));
+    results = await env.DB.batch(buildBatch());
   } catch (error) {
     if (isMissingBindTableError(error)) throw bindUnavailableError();
     if (isUniqueConstraintError(error)) {
@@ -1826,22 +2126,7 @@ async function handleBindConfirm(request, env, ctx) {
         "bind_conflict",
       );
     }
-    if (!isMissingColumnError(error, "tokens")) throw error;
-    // usage_daily.tokens 未迁移时按旧结构合并（只加请求次数，仍封顶）。
-    try {
-      results = await env.DB.batch(buildBatch(true));
-    } catch (legacyError) {
-      if (isMissingBindTableError(legacyError)) throw bindUnavailableError();
-      if (isUniqueConstraintError(legacyError)) {
-        throw new ApiError(
-          409,
-          "账号状态已变化，请重新发起绑定",
-          "invalid_request_error",
-          "bind_conflict",
-        );
-      }
-      throw legacyError;
-    }
+    throw error;
   }
   if (!results || changesOf(results[0]) !== 1) {
     // 抢占失败：整批守卫使合并语句全部无副作用，按最新状态给明确错误。
@@ -1968,13 +2253,26 @@ async function handleBindCancel(request, env, ctx) {
 // 冷却（同时串行化同邮箱并发发码，防多码并存）、同邮箱每小时上限、同 IP
 // 每小时上限；抢占失败直接 429，不发码。调用方负责 mailConfigured 检查
 // 与 Turnstile（登录）/已登录态（绑邮箱）校验。
-async function sendEmailCode(env, ctx, request, email) {
+// deliveryEmail 为投递地址（用户填写的原始邮箱），canonical 为身份地址：
+// 限流、验证码行与哈希都按 canonical，+tag/点号变体共用同一冷却与验证码池。
+async function sendEmailCode(env, ctx, request, deliveryEmail, canonical) {
+  const email = canonical || canonicalEmail(deliveryEmail);
   const rateError = {
     status: 429,
     message: "验证码发送过于频繁，请稍后再试",
     type: "rate_limit_error",
     code: "email_rate_limited",
   };
+  await enforceRateLimit(
+    env, ctx, "email_code_global_day", "global",
+    parsePositiveInt(env.EMAIL_CODE_GLOBAL_DAILY_LIMIT, 1000), DAY_MS,
+    {
+      status: 429,
+      message: "今日验证码发送过多，请明天再试或改用 GitHub 登录",
+      type: "rate_limit_error",
+      code: "email_rate_limited",
+    },
+  );
   await enforceRateLimit(
     env, ctx, "email_code_cooldown", email, 1, EMAIL_RESEND_COOLDOWN_MS, rateError,
   );
@@ -2033,7 +2331,7 @@ async function sendEmailCode(env, ctx, request, email) {
         },
         body: JSON.stringify({
           from: env.MAIL_FROM,
-          to: email,
+          to: deliveryEmail,
           subject: mail.subject,
           text: mail.text,
           html: mail.html,
@@ -2078,6 +2376,7 @@ async function handleEmailRequest(request, env, ctx) {
       "invalid_email",
     );
   }
+  assertEmailAllowed(env, email);
   if (!mailConfigured(env)) {
     throw new ApiError(
       501,
@@ -2087,7 +2386,9 @@ async function handleEmailRequest(request, env, ctx) {
     );
   }
   await verifyTurnstileIfConfigured(env, body, request);
-  return jsonResponse(await sendEmailCode(env, ctx, request, email));
+  return jsonResponse(
+    await sendEmailCode(env, ctx, request, email, canonicalEmail(email)),
+  );
 }
 
 // 校验并原子消费邮箱验证码（邮箱登录与绑邮箱共用）：尝试次数原子抢占，
@@ -2219,47 +2520,48 @@ async function handleEmailVerify(request, env, ctx) {
     );
   }
 
+  assertEmailAllowed(env, email);
+  const canonical = canonicalEmail(email);
   const now = Date.now();
   // 先确认账号/注册限流，再消费验证码，避免限流把码烧掉。
   let account = null;
-  await verifyAndConsumeEmailCode(env, email, code, async () => {
-    account = await env.DB.prepare(
-      "SELECT * FROM accounts WHERE email = ?",
-    )
-      .bind(email)
-      .first();
+  await verifyAndConsumeEmailCode(env, canonical, code, async () => {
+    account = await getAccountByCanonicalEmail(env, canonical);
     if (!account) {
       await enforceRegistrationLimit(env, ctx, request);
     }
   });
 
   if (account) {
-    await env.DB.prepare("UPDATE accounts SET updated_at = ? WHERE id = ?")
-      .bind(now, account.id)
-      .run();
+    // 存量行顺手回填 email_canonical（唯一冲突时忽略，留待审计处理）。
+    await env.DB.prepare(
+      `UPDATE accounts SET updated_at = ?, email_canonical = ?
+        WHERE id = ?`,
+    )
+      .bind(now, canonical, account.id)
+      .run()
+      .catch(() => {});
   } else {
     account = {
       id: crypto.randomUUID(),
       github_id: null,
-      email,
-      display_name: email.split("@")[0],
+      email: canonical,
+      display_name: canonical.split("@")[0],
       avatar_url: null,
       provider: "email",
     };
     try {
       await env.DB.prepare(
-        `INSERT INTO accounts (id, github_id, email, display_name, avatar_url, provider, created_at, updated_at)
-         VALUES (?, NULL, ?, ?, NULL, 'email', ?, ?)`,
+        `INSERT INTO accounts (id, github_id, email, email_canonical, display_name, avatar_url, provider, created_at, updated_at)
+         VALUES (?, NULL, ?, ?, ?, NULL, 'email', ?, ?)`,
       )
-        .bind(account.id, account.email, account.display_name, now, now)
+        .bind(
+          account.id, account.email, canonical, account.display_name, now, now,
+        )
         .run();
     } catch (error) {
       if (!isUniqueConstraintError(error)) throw error;
-      const existing = await env.DB.prepare(
-        "SELECT * FROM accounts WHERE email = ?",
-      )
-        .bind(email)
-        .first();
+      const existing = await getAccountByCanonicalEmail(env, canonical);
       if (!existing) throw error;
       account = existing;
     }
@@ -2353,12 +2655,75 @@ async function resolveAllowedModels(env) {
   }
 }
 
-// 原子预扣：请求次数 + 预估 token（输入估算 + 输出上限）一次条件 upsert 完成。
-// INSERT 分支也用 SELECT ... WHERE 守卫，单请求预估超日限额时不会先插入再超限。
-// usage_daily.tokens 列未迁移时退回旧的只计次数模式（部署应先跑 schema.sql）。
-async function reserveQuota(env, accountId, day, reservedTokens, resetAtMs) {
+function nextDayString(day) {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
+// 单账号 + 全站并发槽位：chat_in_flight 条件插入原子抢占，超限 429。
+// 槽位带过期时间，Worker 异常/客户端断开未释放时自动失效，不永久占位。
+async function claimChatSlot(env, accountId) {
+  const now = Date.now();
+  const slotId = crypto.randomUUID();
+  const ttlMs = parsePositiveInt(env.CHAT_SLOT_TTL_MS, 30 * 60 * 1000);
+  let result;
+  try {
+    result = await env.DB.prepare(
+      `INSERT INTO chat_in_flight (id, account_id, created_at, expires_at)
+       SELECT ?, ?, ?, ?
+        WHERE (SELECT COUNT(*) FROM chat_in_flight
+                WHERE account_id = ? AND expires_at > ?) < ?
+          AND (SELECT COUNT(*) FROM chat_in_flight
+                WHERE expires_at > ?) < ?`,
+    )
+      .bind(
+        slotId, accountId, now, now + ttlMs,
+        accountId, now, maxConcurrentPerAccount(env),
+        now, maxConcurrentGlobal(env),
+      )
+      .run();
+  } catch (error) {
+    if (isMissingTableError(error, "chat_in_flight")) {
+      throw new ApiError(
+        503, "服务维护中，请稍后重试", "api_error", "migration_required",
+      );
+    }
+    throw error;
+  }
+  if (changesOf(result) !== 1) {
+    throw new ApiError(
+      429,
+      "同时进行的对话过多，请等当前对话完成后再试",
+      "rate_limit_error",
+      "concurrent_limit_exceeded",
+      { "Retry-After": "5" },
+    );
+  }
+  let released = false;
+  return {
+    id: slotId,
+    async release() {
+      if (released) return;
+      released = true;
+      await env.DB.prepare("DELETE FROM chat_in_flight WHERE id = ?")
+        .bind(slotId)
+        .run()
+        .catch(() => {});
+    },
+  };
+}
+
+// 原子预扣：先扣全站日预算（global_usage_daily 熔断），再扣账号额度；
+// 任一失败回滚已扣部分。INSERT 分支也用 SELECT ... WHERE 守卫，单请求
+// 预估超日限额时不会先插入再超限。迁移缺失 fail-closed，不退回旧模式。
+async function reserveQuota(
+  env, accountId, day, reservedTokens, resetAtMs, estimatedInputTokens,
+) {
   const requestLimit = dailyLimit(env);
   const tokenLimit = dailyTokenLimit(env);
+  const globalRequestLimit = globalDailyRequestLimit(env);
+  const globalTokenLimit = globalDailyTokenLimit(env);
   const now = Date.now();
   const retryAfter = Math.max(1, Math.ceil((resetAtMs - now) / 1000));
   if (reservedTokens > tokenLimit) {
@@ -2370,7 +2735,48 @@ async function reserveQuota(env, accountId, day, reservedTokens, resetAtMs) {
       { "Retry-After": String(retryAfter) },
     );
   }
-  let legacy = false;
+  let globalResult;
+  try {
+    globalResult = await env.DB.prepare(
+      `INSERT INTO global_usage_daily (day, count, tokens, updated_at)
+       SELECT ?, 1, ?, ? WHERE ? <= ? AND 1 <= ?
+       ON CONFLICT(day) DO UPDATE
+          SET count = count + 1,
+              tokens = tokens + excluded.tokens,
+              updated_at = excluded.updated_at
+        WHERE global_usage_daily.count < ?
+          AND global_usage_daily.tokens + excluded.tokens <= ?`,
+    )
+      .bind(
+        day, reservedTokens, now,
+        reservedTokens, globalTokenLimit, globalRequestLimit,
+        globalRequestLimit, globalTokenLimit,
+      )
+      .run();
+  } catch (error) {
+    if (isMissingTableError(error, "global_usage_daily")) {
+      throw new ApiError(
+        503, "服务维护中，请稍后重试", "api_error", "migration_required",
+      );
+    }
+    throw error;
+  }
+  if (changesOf(globalResult) !== 1) {
+    throw new ApiError(
+      429,
+      "今日公益站总用量已达上限，请明天再来",
+      "rate_limit_error",
+      "global_quota_exceeded",
+      { "Retry-After": String(retryAfter) },
+    );
+  }
+  const reservation = {
+    accountId,
+    day,
+    reservedTokens,
+    estimatedInputTokens: estimatedInputTokens || 0,
+    settled: false,
+  };
   let result;
   try {
     result = await env.DB.prepare(
@@ -2389,24 +2795,21 @@ async function reserveQuota(env, accountId, day, reservedTokens, resetAtMs) {
       )
       .run();
   } catch (error) {
-    if (!isMissingColumnError(error, "tokens")) throw error;
-    legacy = true;
-    result = await env.DB.prepare(
-      `INSERT INTO usage_daily (account_id, day, count, updated_at)
-       VALUES (?, ?, 1, ?)
-       ON CONFLICT(account_id, day) DO UPDATE
-          SET count = count + 1, updated_at = excluded.updated_at
-        WHERE usage_daily.count < ?`,
-    )
-      .bind(accountId, day, now, requestLimit)
-      .run();
+    await refundGlobalQuota(env, reservation);
+    if (isMissingColumnError(error, "tokens")) {
+      throw new ApiError(
+        503, "服务维护中，请稍后重试", "api_error", "migration_required",
+      );
+    }
+    throw error;
   }
   if (changesOf(result) !== 1) {
+    await refundGlobalQuota(env, reservation);
     const used = await getUsageToday(env, accountId, day).catch(() => ({
       count: requestLimit,
       tokens: tokenLimit,
     }));
-    if (!legacy && used.count < requestLimit) {
+    if (used.count < requestLimit) {
       throw new ApiError(
         429,
         "今日公益 token 额度已用完，请明天再来",
@@ -2423,49 +2826,164 @@ async function reserveQuota(env, accountId, day, reservedTokens, resetAtMs) {
       { "Retry-After": String(retryAfter) },
     );
   }
-  return { accountId, day, reservedTokens, legacy, settled: false };
+  return reservation;
 }
 
-// 上游失败/超时退还预扣（次数 + token）；只退一次。
+async function refundGlobalQuota(env, reservation) {
+  await env.DB.prepare(
+    `UPDATE global_usage_daily
+        SET count = MAX(count - 1, 0),
+            tokens = MAX(tokens - ?, 0),
+            updated_at = ?
+      WHERE day = ?`,
+  )
+    .bind(reservation.reservedTokens, Date.now(), reservation.day)
+    .run()
+    .catch(() => {});
+}
+
+// 账号 + 全站同步调整（次数增量、token 增量），结算/退款/失败扣费共用。
+async function adjustQuota(env, reservation, countDelta, tokenDelta) {
+  const now = Date.now();
+  const statements = [
+    env.DB.prepare(
+      `UPDATE usage_daily
+          SET count = MAX(count + ?, 0),
+              tokens = MAX(tokens + ?, 0),
+              updated_at = ?
+        WHERE account_id = ? AND day = ?`,
+    ).bind(countDelta, tokenDelta, now, reservation.accountId, reservation.day),
+    env.DB.prepare(
+      `UPDATE global_usage_daily
+          SET count = MAX(count + ?, 0),
+              tokens = MAX(tokens + ?, 0),
+              updated_at = ?
+        WHERE day = ?`,
+    ).bind(countDelta, tokenDelta, now, reservation.day),
+  ];
+  try {
+    if (typeof env.DB.batch === "function") await env.DB.batch(statements);
+    else for (const statement of statements) await statement.run();
+  } catch {
+    // 结算失败不影响已生成的响应；预扣本身已封顶，偏差至多一次请求量级。
+  }
+}
+
+// 上游未接受请求（明确 4xx 参数错误）时全额退还预扣（次数 + token）；只退一次。
 async function refundQuota(env, reservation) {
   if (!reservation || reservation.settled) return;
   reservation.settled = true;
-  const sql = reservation.legacy
-    ? `UPDATE usage_daily SET count = MAX(count - 1, 0), updated_at = ?
-        WHERE account_id = ? AND day = ?`
-    : `UPDATE usage_daily
-          SET count = MAX(count - 1, 0),
-              tokens = MAX(tokens - ?, 0),
-              updated_at = ?
-        WHERE account_id = ? AND day = ?`;
-  const statement = env.DB.prepare(sql);
-  const bound = reservation.legacy
-    ? statement.bind(Date.now(), reservation.accountId, reservation.day)
-    : statement.bind(
-        reservation.reservedTokens,
-        Date.now(),
-        reservation.accountId,
-        reservation.day,
-      );
-  await bound.run().catch(() => {});
+  await adjustQuota(env, reservation, -1, -reservation.reservedTokens);
 }
 
-// 成功后按实际 usage 结算：退回多预扣的差额（实际超预估时补扣，可超日限额，
-// 下一请求会被拦）。拿不到 usage 时保留预扣估算，不免费放行。
+// 上游已接受/可能已推理后失败（超时、连接错误、5xx、客户端断开）：
+// 保留次数扣费，token 按 chargeTokens 结算（通常为输入估算），不全额退款，
+// 防构造易超时长上下文无限重试免费消耗上游。只结算一次。
+async function failQuota(env, reservation, chargeTokens) {
+  if (!reservation || reservation.settled) return;
+  reservation.settled = true;
+  const charge = Math.max(
+    0,
+    Math.min(Math.round(chargeTokens) || 0, reservation.reservedTokens),
+  );
+  await adjustQuota(env, reservation, 0, charge - reservation.reservedTokens);
+}
+
+// 结算补扣封顶：今日 tokens 不超过日限额，超出部分记次日债务（次日
+// usage 行预置 tokens，次日额度相应减少）。条件更新防并发结算互相超限。
+async function applyCappedDelta(env, readCurrent, tryAdd, delta, limit) {
+  let remaining = delta;
+  for (let attempt = 0; attempt < 3 && remaining > 0; attempt += 1) {
+    const current = await readCurrent();
+    const allowed = Math.min(remaining, Math.max(0, limit - current));
+    if (allowed <= 0) break;
+    if (await tryAdd(allowed)) remaining -= allowed;
+  }
+  return remaining;
+}
+
+// 成功后按实际 usage 结算：多预扣退回；实际超预估时补扣但今日封顶、
+// 超额记次日债务。拿不到 usage 时保留预扣估算，不免费放行。
 async function settleQuota(env, reservation, actualTokens) {
   if (!reservation || reservation.settled) return;
   reservation.settled = true;
-  if (reservation.legacy) return;
   if (!Number.isFinite(actualTokens) || actualTokens < 0) return;
   const delta = Math.round(actualTokens) - reservation.reservedTokens;
   if (delta === 0) return;
-  await env.DB.prepare(
-    `UPDATE usage_daily SET tokens = MAX(tokens + ?, 0), updated_at = ?
-      WHERE account_id = ? AND day = ?`,
-  )
-    .bind(delta, Date.now(), reservation.accountId, reservation.day)
-    .run()
-    .catch(() => {});
+  if (delta < 0) {
+    await adjustQuota(env, reservation, 0, delta);
+    return;
+  }
+  const now = Date.now();
+  const tokenLimit = dailyTokenLimit(env);
+  const globalTokenLimit = globalDailyTokenLimit(env);
+  const accountDebt = await applyCappedDelta(
+    env,
+    async () => {
+      const row = await env.DB.prepare(
+        "SELECT tokens FROM usage_daily WHERE account_id = ? AND day = ?",
+      ).bind(reservation.accountId, reservation.day).first().catch(() => null);
+      return row ? Number(row.tokens) || 0 : tokenLimit;
+    },
+    async (amount) => {
+      const result = await env.DB.prepare(
+        `UPDATE usage_daily SET tokens = tokens + ?, updated_at = ?
+          WHERE account_id = ? AND day = ? AND tokens + ? <= ?`,
+      )
+        .bind(amount, now, reservation.accountId, reservation.day, amount, tokenLimit)
+        .run()
+        .catch(() => null);
+      return result !== null && changesOf(result) === 1;
+    },
+    delta,
+    tokenLimit,
+  );
+  const globalDebt = await applyCappedDelta(
+    env,
+    async () => {
+      const row = await env.DB.prepare(
+        "SELECT tokens FROM global_usage_daily WHERE day = ?",
+      ).bind(reservation.day).first().catch(() => null);
+      return row ? Number(row.tokens) || 0 : globalTokenLimit;
+    },
+    async (amount) => {
+      const result = await env.DB.prepare(
+        `UPDATE global_usage_daily SET tokens = tokens + ?, updated_at = ?
+          WHERE day = ? AND tokens + ? <= ?`,
+      )
+        .bind(amount, now, reservation.day, amount, globalTokenLimit)
+        .run()
+        .catch(() => null);
+      return result !== null && changesOf(result) === 1;
+    },
+    delta,
+    globalTokenLimit,
+  );
+  const tomorrow = nextDayString(reservation.day);
+  if (accountDebt > 0) {
+    await env.DB.prepare(
+      `INSERT INTO usage_daily (account_id, day, count, tokens, updated_at)
+       VALUES (?, ?, 0, ?, ?)
+       ON CONFLICT(account_id, day) DO UPDATE
+          SET tokens = tokens + excluded.tokens,
+              updated_at = excluded.updated_at`,
+    )
+      .bind(reservation.accountId, tomorrow, accountDebt, now)
+      .run()
+      .catch(() => {});
+  }
+  if (globalDebt > 0) {
+    await env.DB.prepare(
+      `INSERT INTO global_usage_daily (day, count, tokens, updated_at)
+       VALUES (?, 0, ?, ?)
+       ON CONFLICT(day) DO UPDATE
+          SET tokens = tokens + excluded.tokens,
+              updated_at = excluded.updated_at`,
+    )
+      .bind(tomorrow, globalDebt, now)
+      .run()
+      .catch(() => {});
+  }
 }
 
 function usageTotalTokens(usage) {
@@ -2561,6 +3079,12 @@ async function upstreamErrorResponse(response) {
 // 流式透传并旁路解析末尾 usage chunk 做结算；不改动、不缓冲正文给客户端。
 // 客户端中途断开导致流异常时 flush 不触发，保留预扣估算（防断开白嫖）。
 function tapStreamUsage(body, onUsage) {
+  let finished = false;
+  const finish = (usage) => {
+    if (finished) return;
+    finished = true;
+    onUsage(usage);
+  };
   const decoder = new TextDecoder();
   let buffer = "";
   let usage = null;
@@ -2593,7 +3117,11 @@ function tapStreamUsage(body, onUsage) {
     flush() {
       buffer += decoder.decode();
       if (buffer) scanLine(buffer);
-      onUsage(usage);
+      finish(usage);
+    },
+    // 客户端中途断开：按已见 usage 结算（无 usage 时保留预扣），并释放并发槽。
+    cancel() {
+      finish(usage);
     },
   });
   return body.pipeThrough(transform);
@@ -2687,32 +3215,74 @@ async function handleModels(request, env, ctx) {
 }
 
 
-// 输入 token 粗估：文本按 UTF-8 字节/3（中文约 1 字 1 token，英文偏保守），
-// 图片按每张 2000 token 估算，data URL 的 base64 本体不按字节计，
-// 避免大图请求预扣直接超过日限额被误杀；实际以 usage 结算为准。
+// 输入 token 保守估算：文本按 UTF-8 字节/2（宁可多预扣、结算退回，不可
+// 低估突破日限额）；图片每张 4000、音频/文件每份 20000；data URL 本体不按
+// 字节计（按媒体类型计份数）；messages/tools 之外的未知字段字符串也计入，
+// 防把高成本内容塞进扩展字段绕过预扣。实际以 usage 结算为准。
 function estimateInputTokens(payload) {
   const encoder = new TextEncoder();
   let textBytes = 0;
-  let images = 0;
-  const walk = (value) => {
+  let mediaTokens = 0;
+  const walk = (value, key) => {
     if (typeof value === "string") {
       if (value.startsWith("data:")) {
-        images += 1;
+        const mime = value.slice(5, value.indexOf(";") > 0 ? value.indexOf(";") : 32);
+        mediaTokens += mime.startsWith("image/") ? 4000 : 20000;
         return;
+      }
+      if (key === "image_url" || key === "url") {
+        // 图片 URL 本体不按字节计，份数在键名处已计。
+        if (key === "image_url") return;
       }
       textBytes += encoder.encode(value).length;
     } else if (Array.isArray(value)) {
-      for (const item of value) walk(item);
+      for (const item of value) walk(item, key);
     } else if (value && typeof value === "object") {
-      for (const [key, item] of Object.entries(value)) {
-        if (key === "image_url") images += 1;
-        walk(item);
+      for (const [childKey, item] of Object.entries(value)) {
+        if (childKey === "image_url") mediaTokens += 4000;
+        else if (
+          childKey === "input_audio" || childKey === "audio_url" ||
+          childKey === "input_file" || childKey === "file" ||
+          childKey === "file_id" || childKey === "video_url"
+        ) {
+          mediaTokens += 20000;
+        }
+        walk(item, childKey);
       }
     }
   };
-  walk(payload.messages);
-  if (payload.tools) walk(payload.tools);
-  return Math.ceil(textBytes / 3) + images * 2000 + 16;
+  walk(payload.messages, "messages");
+  if (payload.tools) walk(payload.tools, "tools");
+  // 未知/扩展字段：除已计与纯控制字段外，字符串一律计入估算。
+  const counted = new Set([
+    "messages", "tools", "model", "max_tokens", "max_completion_tokens",
+    "stream", "stream_options", "temperature", "top_p", "n", "best_of",
+    "frequency_penalty", "presence_penalty", "seed", "stop", "user",
+  ]);
+  for (const [key, value] of Object.entries(payload)) {
+    if (!counted.has(key)) walk(value, key);
+  }
+  return Math.ceil(textBytes / 2) + mediaTokens + 16;
+}
+
+// 未知高成本能力直接拒绝，不给未计价字段留口（音频输出/联网搜索等上游
+// 单独计费，公益站不开放）。
+function rejectUnpricedFields(payload) {
+  const modalities = Array.isArray(payload.modalities) ? payload.modalities : [];
+  if (
+    payload.audio !== undefined ||
+    modalities.some((item) => String(item).toLowerCase() === "audio") ||
+    payload.web_search_options !== undefined ||
+    payload.search_parameters !== undefined ||
+    payload.file_search !== undefined
+  ) {
+    throw new ApiError(
+      400,
+      "公益站暂不支持音频输出/联网搜索等能力",
+      "invalid_request_error",
+      "unsupported_capability",
+    );
+  }
 }
 
 async function handleChat(request, env, ctx) {
@@ -2760,12 +3330,19 @@ async function handleChat(request, env, ctx) {
     );
   }
 
-  // 输出上限钳制：max_tokens / max_completion_tokens 都不能超过上限，
-  // 未传时显式写入上限，避免上游默认无限生成；n 固定为 1 防倍增计费。
+  rejectUnpricedFields(payload);
+
+  // 输出字段归一化：max_tokens / max_completion_tokens 双传时取较大值钳制，
+  // 只保留一个字段转发（优先 max_completion_tokens），预扣按该值计。
+  // 防双字段传 1 与 16384 时只预扣 1、上游按大者生成突破额度。
   const cap = maxOutputTokens(env);
+  const presentFields = ["max_tokens", "max_completion_tokens"].filter(
+    (field) => payload[field] !== undefined && payload[field] !== null,
+  );
   let outputReserve = cap;
-  for (const field of ["max_tokens", "max_completion_tokens"]) {
-    if (payload[field] !== undefined && payload[field] !== null) {
+  if (presentFields.length) {
+    let effective = 0;
+    for (const field of presentFields) {
       const value = Number(payload[field]);
       if (!Number.isFinite(value) || value <= 0) {
         throw new ApiError(
@@ -2775,16 +3352,25 @@ async function handleChat(request, env, ctx) {
           "invalid_max_tokens",
         );
       }
-      payload[field] = Math.min(Math.floor(value), cap);
-      outputReserve = Math.min(outputReserve, payload[field]);
+      effective = Math.max(effective, Math.floor(value));
     }
-  }
-  if (payload.max_tokens === undefined && payload.max_completion_tokens === undefined) {
+    outputReserve = Math.min(effective, cap);
+    const keepField = presentFields.includes("max_completion_tokens")
+      ? "max_completion_tokens"
+      : "max_tokens";
+    for (const field of presentFields) {
+      if (field === keepField) payload[field] = outputReserve;
+      else delete payload[field];
+    }
+  } else {
     payload.max_tokens = cap;
     outputReserve = cap;
   }
   if (payload.n !== undefined && Number(payload.n) !== 1) {
     payload.n = 1;
+  }
+  if (payload.best_of !== undefined && Number(payload.best_of) !== 1) {
+    payload.best_of = 1;
   }
   const isStream = payload.stream === true;
   if (isStream) {
@@ -2795,115 +3381,140 @@ async function handleChat(request, env, ctx) {
     payload.stream_options = { ...streamOptions, include_usage: true };
   }
 
-  // 输入 token 粗估与输出上限一起预扣，成功后按实际 usage 结算差额。
-  const estimatedInputTokens = estimateInputTokens(payload);
-  const reservedTokens = estimatedInputTokens + outputReserve;
-  const { day, resetAtMs } = beijingDay();
-  const reservation = await reserveQuota(
-    env,
-    account.id,
-    day,
-    reservedTokens,
-    resetAtMs,
-  );
-
-  let upstreamResponse;
+  // 并发槽先抢占（单账号/全站），再预扣；任一失败释放已抢占资源。
+  const slot = await claimChatSlot(env, account.id);
+  let reservation;
   try {
-    upstreamResponse = await fetchWithTimeout(
-      upstreamUrl(env, "/chat/completions"),
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${env.UPSTREAM_API_KEY}`,
-          Accept: request.headers.get("Accept") || "application/json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      },
-      upstreamTimeoutMs(env),
-      request.signal,
+    const estimatedInputTokens = estimateInputTokens(payload);
+    const reservedTokens = estimatedInputTokens + outputReserve;
+    const { day, resetAtMs } = beijingDay();
+    reservation = await reserveQuota(
+      env, account.id, day, reservedTokens, resetAtMs, estimatedInputTokens,
     );
   } catch (error) {
-    await refundQuota(env, reservation);
-    if (error && error.kind === "timeout") {
-      // 504 + 明确 code，触发 App 的 504 瘦身重试与退避。
+    await slot.release();
+    throw error;
+  }
+
+  let streamTransferred = false;
+  try {
+    let upstreamResponse;
+    try {
+      upstreamResponse = await fetchWithTimeout(
+        upstreamUrl(env, "/chat/completions"),
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${env.UPSTREAM_API_KEY}`,
+            Accept: request.headers.get("Accept") || "application/json",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        },
+        upstreamTimeoutMs(env),
+        request.signal,
+      );
+    } catch (error) {
+      // 超时/断开：上游可能已推理，扣次数 + 输入估算；连接错误扣次数。
+      if (error && (error.kind === "timeout" || error.kind === "aborted")) {
+        await failQuota(env, reservation, reservation.estimatedInputTokens);
+      } else {
+        await failQuota(env, reservation, 0);
+      }
+      if (error && error.kind === "timeout") {
+        // 504 + 明确 code，触发 App 的 504 瘦身重试与退避。
+        throw new ApiError(
+          504,
+          "上游模型响应超时，请稍后重试或缩短上下文",
+          "api_error",
+          "upstream_timeout",
+        );
+      }
+      if (error && error.kind === "aborted") {
+        throw new ApiError(
+          499,
+          "请求已取消",
+          "api_error",
+          "client_aborted",
+        );
+      }
       throw new ApiError(
-        504,
-        "上游模型响应超时，请稍后重试或缩短上下文",
+        502,
+        "上游服务连接失败，请稍后重试",
         "api_error",
-        "upstream_timeout",
+        "upstream_unavailable",
       );
     }
-    if (error && error.kind === "aborted") {
-      throw new ApiError(
-        499,
-        "请求已取消",
-        "api_error",
-        "client_aborted",
-      );
+
+    if (!upstreamResponse.ok) {
+      // 失败扣费口径：明确 4xx 参数错误全额退；429 扣次数；408/504/5xx
+      // 上游可能已推理，扣次数 + 输入估算。不再全额退款可无限重试。
+      const status = upstreamResponse.status;
+      if (status === 429) {
+        await failQuota(env, reservation, 0);
+      } else if (status === 408 || status === 504 || status >= 500) {
+        await failQuota(env, reservation, reservation.estimatedInputTokens);
+      } else {
+        await refundQuota(env, reservation);
+      }
+      return upstreamErrorResponse(upstreamResponse);
     }
-    throw new ApiError(
-      502,
-      "上游服务连接失败，请稍后重试",
-      "api_error",
-      "upstream_unavailable",
+
+    const responseHeaders = new Headers();
+    const contentType = upstreamResponse.headers.get("Content-Type");
+    if (contentType) responseHeaders.set("Content-Type", contentType);
+    const requestId = upstreamResponse.headers.get("x-request-id");
+    if (requestId) responseHeaders.set("x-request-id", requestId);
+    responseHeaders.set("Cache-Control", "no-store");
+
+    const isSse =
+      isStream && (contentType || "").toLowerCase().includes("text/event-stream");
+    if (isSse && upstreamResponse.body) {
+      streamTransferred = true;
+      const tapped = tapStreamUsage(upstreamResponse.body, (actualTokens) => {
+        const done = (async () => {
+          await settleQuota(env, reservation, actualTokens);
+          await slot.release();
+        })();
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(done);
+      });
+      return new Response(tapped, {
+        status: upstreamResponse.status,
+        headers: responseHeaders,
+      });
+    }
+
+    // 非流式：读完正文解析 usage 结算后原样返回。
+    const { text, truncated } = await readResponseTextBounded(
+      upstreamResponse,
+      20 * 1024 * 1024,
+      upstreamTimeoutMs(env),
     );
-  }
-
-  if (!upstreamResponse.ok) {
-    // 上游失败不扣额度：先退还预扣，再归一化错误返回。
-    await refundQuota(env, reservation);
-    return upstreamErrorResponse(upstreamResponse);
-  }
-
-  const responseHeaders = new Headers();
-  const contentType = upstreamResponse.headers.get("Content-Type");
-  if (contentType) responseHeaders.set("Content-Type", contentType);
-  const requestId = upstreamResponse.headers.get("x-request-id");
-  if (requestId) responseHeaders.set("x-request-id", requestId);
-  responseHeaders.set("Cache-Control", "no-store");
-
-  const isSse =
-    isStream && (contentType || "").toLowerCase().includes("text/event-stream");
-  if (isSse && upstreamResponse.body) {
-    const tapped = tapStreamUsage(upstreamResponse.body, (actualTokens) => {
-      const settle = settleQuota(env, reservation, actualTokens);
-      if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(settle);
-    });
-    return new Response(tapped, {
+    if (truncated) {
+      // 正文异常过大/超时：保留预扣（上游已生成），返回明确错误。
+      reservation.settled = true;
+      throw new ApiError(
+        502,
+        "上游响应异常，请稍后重试",
+        "api_error",
+        "upstream_error",
+      );
+    }
+    let actualTokens = null;
+    try {
+      const parsed = JSON.parse(text);
+      actualTokens = usageTotalTokens(parsed && parsed.usage);
+    } catch {
+      actualTokens = null;
+    }
+    await settleQuota(env, reservation, actualTokens);
+    return new Response(text, {
       status: upstreamResponse.status,
       headers: responseHeaders,
     });
+  } finally {
+    if (!streamTransferred) await slot.release();
   }
-
-  // 非流式：读完正文解析 usage 结算后原样返回。
-  const { text, truncated } = await readResponseTextBounded(
-    upstreamResponse,
-    20 * 1024 * 1024,
-    upstreamTimeoutMs(env),
-  );
-  if (truncated) {
-    // 正文异常过大/超时：保留预扣（上游已生成），返回明确错误。
-    reservation.settled = true;
-    throw new ApiError(
-      502,
-      "上游响应异常，请稍后重试",
-      "api_error",
-      "upstream_error",
-    );
-  }
-  let actualTokens = null;
-  try {
-    const parsed = JSON.parse(text);
-    actualTokens = usageTotalTokens(parsed && parsed.usage);
-  } catch {
-    actualTokens = null;
-  }
-  await settleQuota(env, reservation, actualTokens);
-  return new Response(text, {
-    status: upstreamResponse.status,
-    headers: responseHeaders,
-  });
 }
 
 const ROUTES = new Map([
@@ -2953,17 +3564,25 @@ async function handleRequest(request, env, ctx) {
     );
   }
 
+  // 迁移未完成时业务接口 fail-closed；/health 本身可达并暴露迁移状态。
+  if (path !== "/health") await ensureMigrated(env);
+
   switch (path) {
-    case "/health":
-      return jsonResponse({
-        ok: true,
-        configured: {
-          upstream: upstreamConfigured(env),
-          mail: mailConfigured(env),
-          turnstile: Boolean(env.TURNSTILE_SECRET_KEY),
-          allowed_models: Boolean(allowedModelsFromEnv(env)),
-        },
-      });
+    case "/health": {
+      const migrations = await checkMigrations(env);
+      const configured = {
+        upstream: upstreamConfigured(env),
+        mail: mailConfigured(env),
+        turnstile: Boolean(env.TURNSTILE_SECRET_KEY),
+        allowed_models: Boolean(allowedModelsFromEnv(env)),
+        email_code_pepper: Boolean(env.EMAIL_CODE_PEPPER),
+      };
+      const ok = migrations.ok && configured.upstream;
+      return jsonResponse(
+        { ok, configured, migrations },
+        ok ? 200 : 503,
+      );
+    }
     case "/auth/github":
       return handleGithubAuth(request, env, ctx);
     case "/auth/bind/github":
