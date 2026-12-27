@@ -78,7 +78,8 @@ class McpSettingsStateHolder @Inject constructor(
         initialScope: McpScope?,
         config: McpServerConfig,
         scope: McpScope,
-        explicitTrust: Boolean = true
+        explicitTrust: Boolean = true,
+        connectAfterSave: Boolean = false
     ) {
         // 作用域迁移：仅当保存作用域与原来不同时，从原作用域移除旧条目，
         // 避免残留条目在合并时（项目优先）继续覆盖新作用域的配置。
@@ -98,13 +99,19 @@ class McpSettingsStateHolder @Inject constructor(
         if (!saveServers(scope, updated)) return
         _mcpReloading.value = true
         try {
-            // 仅重连被改动的 server，其他 server 不受影响；重命名时先断开旧名。
             if (originalName != null && originalName != config.name) {
                 mcpManager.removeServer(originalName)
             }
-            // 用户亲自在编辑器保存自己填写/审阅的配置 = 显式确认，可记信任；
-            // 保存后立即授权的路径传 false，信任延后到授权成功（取消不残留）。
-            mcpManager.reloadServer(config.name, explicitTrust = explicitTrust)
+            if (connectAfterSave) {
+                // 仅「保存并授权」这类显式连接动作才在保存后重连；
+                // 信任延后到授权成功（explicitTrust=false，取消不残留）。
+                mcpManager.reloadServer(config.name, explicitTrust = explicitTrust)
+            } else {
+                // 保存不自动连接：断开可能在跑的旧配置进程，新配置等用户
+                // 点启用/重连（项目级还须信任）后再连，避免改完即执行新 command。
+                mcpManager.removeServer(config.name)
+                Toast.makeText(context, R.string.mcp_saved_not_connected, Toast.LENGTH_LONG).show()
+            }
         } finally {
             _mcpReloading.value = false
         }
@@ -119,7 +126,7 @@ class McpSettingsStateHolder @Inject constructor(
     ) {
         if (_mcpAuthState.value.inProgress) return
         viewModelScope.launch {
-            saveMcpServerInternal(originalName, initialScope, config, scope, explicitTrust = false)
+            saveMcpServerInternal(originalName, initialScope, config, scope, explicitTrust = false, connectAfterSave = true)
             _mcpAuthState.value = McpAuthUiState(serverName = config.name, inProgress = true)
             val result = mcpManager.authorize(config.name)
             _mcpAuthState.value = when {
@@ -264,16 +271,16 @@ class McpSettingsStateHolder @Inject constructor(
                 }
                 val merged = LinkedHashMap<String, McpServerConfig>()
                 existing.forEach { merged[it.name] = it }
-                valid.forEach { merged[it.name] = it }
+                // 导入保存不自动连接：条目落为停用、不记信任、不重连，
+                // 用户逐条审阅后手动启用（项目级点「信任并连接」）。
+                valid.forEach { merged[it.name] = it.copy(enabled = false) }
                 val list = merged.values.toList()
                 check(saveServers(scope, list)) { context.getString(R.string.mcp_save_rejected) }
+                // 断开同名旧进程，避免旧配置继续跑；不信任、不重连新条目。
+                valid.forEach { mcpManager.removeServer(it.name) }
             }.onSuccess {
                 _mcpImportState.value = McpImportUiState(importedCount = valid.size)
-                // 用户亲自导入即对这些条目的确认；仓库原有的未信任条目不连带放行。
-                if (scope == McpScope.PROJECT) {
-                    mcpManager.trustProjectServers(valid.map { it.name })
-                }
-                mcpManager.reload()
+                Toast.makeText(context, R.string.mcp_saved_not_connected, Toast.LENGTH_LONG).show()
             }.onFailure {
                 _mcpImportState.value = McpImportUiState(error = it.message)
             }

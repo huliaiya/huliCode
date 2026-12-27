@@ -213,7 +213,8 @@ class UpdateCheckStateHolder @Inject constructor(
                             previous = target,
                             apk = result.file,
                             needPermission = !ApkInstaller.canInstall(context) &&
-                                !updateApkInstaller.hasReadySilentInstaller()
+                                !updateApkInstaller.hasReadySilentInstaller(),
+                            sha256 = result.sha256
                         )
                         _updateCheckState.value = ready
                         // 已授权就直接拉起安装器；未授权则停在「就绪」态，授权后回来再点一次即可
@@ -247,6 +248,22 @@ class UpdateCheckStateHolder @Inject constructor(
 
     private suspend fun performInstall(ready: UpdateCheckUiState.ReadyToInstall) {
         _updateCheckVisible.value = true
+        // 安装前复检：ready.apk 落在 cacheDir，等待授权期间可能被其它
+        // 进程/容器换包。重算 SHA-256 与下载时实测值比对，并重跑包名/
+        // 签名/版本自检，任一不符删包并要求重新下载，绝不装未复检的包。
+        val recheckOk = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            ready.apk.isFile &&
+                (ready.sha256.isBlank() || sha256Of(ready.apk) == ready.sha256) &&
+                apkVerifier.verify(ready.apk, expectedTag = ready.previous.latestTag) is ApkVerifyResult.Ok
+        }
+        if (!recheckOk) {
+            runCatching { ready.apk.delete() }
+            _updateCheckState.value = UpdateCheckUiState.DownloadFailed(
+                previous = ready.previous,
+                message = context.getString(R.string.about_update_verify_signature)
+            )
+            return
+        }
         _updateCheckState.value = UpdateCheckUiState.Installing(ready.previous)
         when (val silent = updateApkInstaller.install(ready.apk)) {
             is UpdateApkInstaller.Result.Installed -> {
@@ -282,6 +299,19 @@ class UpdateCheckStateHolder @Inject constructor(
                 )
             }
         }
+    }
+
+    private fun sha256Of(file: java.io.File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun verifyFailureMessage(result: ApkVerifyResult): String = when (result) {

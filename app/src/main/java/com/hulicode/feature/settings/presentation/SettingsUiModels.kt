@@ -89,7 +89,9 @@ sealed interface UpdateCheckUiState {
     data class ReadyToInstall(
         val previous: NewVersion,
         val apk: File,
-        val needPermission: Boolean
+        val needPermission: Boolean,
+        /** 下载完成时实测的 SHA-256；安装前复检比对，防落盘后被换包。 */
+        val sha256: String = ""
     ) : UpdateCheckUiState
 
     /** 正在通过 Root / Shizuku 静默安装更新包。 */

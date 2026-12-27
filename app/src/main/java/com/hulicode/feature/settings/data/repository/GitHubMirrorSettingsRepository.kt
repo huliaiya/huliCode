@@ -70,7 +70,7 @@ class GitHubMirrorSettingsRepository @Inject constructor(
     override val mirror: Flow<String> = context.githubMirrorDataStore.data
         .map(::resolveMirror)
 
-    val mode: Flow<GitHubMirrorMode> = context.githubMirrorDataStore.data
+    override val mode: Flow<GitHubMirrorMode> = context.githubMirrorDataStore.data
         .map(::resolveMode)
 
     private val _speedTestState = MutableStateFlow(MirrorSpeedTestState())

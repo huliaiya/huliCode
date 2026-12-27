@@ -65,6 +65,7 @@ import com.hulicode.feature.plugin.domain.PluginInstallOrigin
 import com.hulicode.feature.plugin.domain.PluginInstallResult
 import com.hulicode.feature.plugin.domain.PluginManager
 import com.hulicode.feature.plugin.domain.PluginPreviewResult
+import com.hulicode.feature.plugin.presentation.PluginGrantsState
 import com.hulicode.feature.settings.data.repository.AgentSoundSettingsRepository
 import com.hulicode.feature.settings.data.repository.ApprovalNotificationSettingsRepository
 import com.hulicode.feature.settings.data.repository.BackgroundSettingsRepository
@@ -174,7 +175,8 @@ class AppControlTool @Inject constructor(
     private val autoBackupSettings: AutoBackupSettingsRepository,
     private val pluginDevSettings: PluginDevSettingsRepository,
     private val groupChatRepository: GroupChatRepository,
-    private val agentDefinitionRepository: dagger.Lazy<AgentDefinitionRepository>
+    private val agentDefinitionRepository: dagger.Lazy<AgentDefinitionRepository>,
+    private val pluginGrants: dagger.Lazy<PluginGrantsState>
 ) : AgentTool() {
 
     override val name = "appControl"
@@ -747,7 +749,10 @@ class AppControlTool @Inject constructor(
                     append("\n仓库：${displaySafeValue(manifest.repository, 120).ifBlank { "未声明" }}")
                     append("\n来源：$sourceLabel")
                     append("\n贡献/权限面：${pluginContributionSummary(manifest)}")
-                    append("\n安装后启用：$enable")
+                    append("\n安装后启用：${enable && preview.installedVersion == null}")
+                    if (preview.installedVersion != null) {
+                        append("\n同 ID 替换：新包默认停用，旧包全部授权（Shizuku/悬浮窗/备份/聊天显示）将被撤销")
+                    }
                 }
             }
         }
@@ -2068,9 +2073,14 @@ class AppControlTool @Inject constructor(
             is PluginInstallResult.Failed ->
                 ToolResult.Error("安装失败：${pluginErrorText(installed.error)}")
             is PluginInstallResult.Installed -> {
+                if (approved.installedVersion != null) {
+                    // 同 ID 替换换包：清旧包全部授权且不自动启用（审批已明示）。
+                    pluginGrants.get().revokeAll(installed.pluginId)
+                }
+                val effectiveEnable = enable && approved.installedVersion == null
                 // 启用结果必须核对：此前忽略 setEnabled 返回值、回执报请求值，
                 // 插件未真正启用/未生效也报成功（假成功）。
-                val enableOk = if (enable) pluginManager.setEnabled(installed.pluginId, true) else true
+                val enableOk = if (effectiveEnable) pluginManager.setEnabled(installed.pluginId, true) else true
                 pluginManager.ensureLoaded()
                 val plugin = pluginManager.plugins.value.firstOrNull { it.id == installed.pluginId }
                 val actualEnabled = plugin?.record?.enabled == true
@@ -2088,14 +2098,14 @@ class AppControlTool @Inject constructor(
                     plugin == null -> ToolResult.Partial(
                         data, "插件已安装但回读不到记录，请 list_plugins 核对"
                     )
-                    enable && (!enableOk || !actualEnabled) -> ToolResult.Partial(
+                    effectiveEnable && (!enableOk || !actualEnabled) -> ToolResult.Partial(
                         data, "插件已安装但启用失败（状态 ${plugin.status.name}），请在插件页处理"
                     )
-                    enable && !active -> ToolResult.Partial(
+                    effectiveEnable && !active -> ToolResult.Partial(
                         data, "插件已安装并启用但尚未生效（状态 ${plugin.status.name}），可能需处理依赖或重启"
                     )
-                    !enable && actualEnabled -> ToolResult.Partial(
-                        data, "插件已安装，但因替换旧版本保留了启用状态，与请求的不启用不一致"
+                    !effectiveEnable && actualEnabled -> ToolResult.Partial(
+                        data, "插件已安装，但启用状态与请求不一致，请在插件页核对"
                     )
                     else -> ToolResult.Success(data)
                 }
@@ -2176,6 +2186,7 @@ class AppControlTool @Inject constructor(
         if (pluginManager.plugins.value.none { it.id == id }) return ToolResult.Error("未找到插件：$id")
         val ok = pluginManager.uninstall(id)
         val stillPresent = pluginManager.plugins.value.any { it.id == id }
+        if (!stillPresent) pluginGrants.get().revokeAll(id)
         return if (ok && !stillPresent) {
             ToolResult.Success(JsonPrimitive("已卸载插件：$id"))
         } else {

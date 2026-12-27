@@ -3,6 +3,7 @@ package com.hulicode.feature.settings.domain.service
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.hulicode.core.net.AppProxy
+import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URI
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 /**
@@ -57,13 +62,26 @@ data class HuliGatewayAccount(
     val emailBound: Boolean = provider.equals("email", ignoreCase = true) || email.isNotBlank()
 )
 
-/** 今日额度（quota 字段）。resetAt 为服务端给出的重置时间文本，原样展示。 */
+/**
+ * 今日额度（quota 字段）：次数与 token 两组。resetAt 为服务端原始 ISO 文本
+ * （重置通知排程用），展示走 [localizedResetAt] 转本机时区，不直接展示 UTC。
+ * token 字段旧网关可能缺失，为 0 时 UI 不展示 token 行。
+ */
 data class HuliGatewayQuota(
     val dailyLimit: Int,
     val usedToday: Int,
     val remaining: Int,
-    val resetAt: String
-)
+    val resetAt: String,
+    val dailyTokenLimit: Long = 0L,
+    val tokensUsedToday: Long = 0L,
+    val tokensRemaining: Long = 0L
+) {
+    /** reset_at 本地化展示（本机时区 yyyy-MM-dd HH:mm）；解析失败回退原文。 */
+    fun localizedResetAt(
+        timeZone: TimeZone = TimeZone.getDefault(),
+        locale: Locale = Locale.getDefault()
+    ): String = HuliGatewayClient.formatResetAtLocal(resetAt, timeZone, locale)
+}
 
 /** 登录成功返回的账号令牌会话：token 即写入供应商 apiKey 的凭据。 */
 data class HuliGatewaySession(
@@ -197,7 +215,9 @@ class HuliGatewayException(
  *   邮箱冲突由保留账号决定合并后邮箱），用量相加封顶、被合并账号令牌撤销；
  *   保留当前账号时响应无 token、当前令牌继续有效，保留对方账号时响应带新
  *   token 须替换保存。取消走 POST auth/bind/cancel {"bind_id"}。
- *   容错旧响应：发起接口若直接返回 merged/already_bound 最终结果，按已完成处理。
+ *   完成态判定严格：无 preview 时仅 status=already_bound/confirmed 或
+ *   already_bound/merged=true 才算已完成，其余（版本错位/未知形态）抛
+ *   gateway_invalid_response，绝不假成功清绑定提示。
  * - POST auth/bind/email/request 带 Bearer 向目标邮箱发绑邮箱验证码；
  *   POST auth/email/request 发送登录邮箱验证码（邮件未配置时 501）。
  * - GET auth/me、POST auth/logout、GET v1/models 均带 Bearer 账号令牌
@@ -254,7 +274,8 @@ class HuliGatewayClient(
             com.google.gson.JsonParser.parseString(text).asJsonObject
         }.getOrNull() ?: return null
         val alreadyBound = runCatching { obj.get("already_bound")?.asBoolean }
-            .getOrNull() == true
+            .getOrNull() == true ||
+            runCatching { obj.get("status")?.asString }.getOrNull() == "already_bound"
         return if (alreadyBound) parseBindResult(text) else null
     }
 
@@ -458,6 +479,7 @@ class HuliGatewayClient(
         private val SHARED_CLIENT: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .proxyAuthenticator(AppProxy.okHttpAuthenticator)
+                .addSensitiveRedirectProtection()
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(20, TimeUnit.SECONDS)
@@ -515,7 +537,10 @@ class HuliGatewayClient(
                         dailyLimit = it.intOrZero("daily_limit"),
                         usedToday = it.intOrZero("used_today"),
                         remaining = it.intOrZero("remaining"),
-                        resetAt = it.stringOrEmpty("reset_at")
+                        resetAt = it.stringOrEmpty("reset_at"),
+                        dailyTokenLimit = it.longOrNull("daily_token_limit") ?: 0L,
+                        tokensUsedToday = it.longOrNull("tokens_used_today") ?: 0L,
+                        tokensRemaining = it.longOrNull("tokens_remaining") ?: 0L
                     )
                 }
             )
@@ -526,8 +551,9 @@ class HuliGatewayClient(
          * initiator:{account,usage_today}, other:{account,usage_today}|null,
          * target, email_conflict, requires_keep_choice, merged_usage_today,
          * keep_options:[{account_id,role,resulting_email,new_token_issued}]}}。
-         * 容错旧响应：无 preview 且带 merged/already_bound + account 时识别为
-         * [HuliBindPreview.completedResult]（已绑幂等或旧一步绑定），无需确认。
+         * 无 preview 时仅明确完成态（status=already_bound/confirmed 或
+         * already_bound/merged=true）识别为 [HuliBindPreview.completedResult]；
+         * pending_confirmation 无 preview、未知形态一律抛异常，防假成功。
          */
         fun parseBindPreview(
             kind: HuliBindKind,
@@ -537,6 +563,9 @@ class HuliGatewayClient(
             val root = parseObject(body)
             val previewObj = root.getAsJsonObject("preview")
             if (previewObj == null) {
+                if (!isBindCompletedResponse(root)) {
+                    throw HuliGatewayException("gateway_invalid_response")
+                }
                 val result = parseBindResult(body)
                 return HuliBindPreview(
                     kind = kind,
@@ -610,6 +639,75 @@ class HuliGatewayClient(
                 alreadyBound = root.boolOrNull("already_bound") ?: false,
                 token = root.stringOrEmpty("token").takeIf { it.isNotBlank() }
             )
+        }
+
+        /** 绑定响应是否明确完成态：status 或 already_bound/merged 标志。 */
+        fun isBindCompletedResponse(root: JsonObject): Boolean {
+            val status = root.stringOrEmpty("status")
+            if (status == "already_bound" || status == "confirmed") return true
+            if (status.isNotBlank()) return false
+            return (root.boolOrNull("already_bound") ?: false) ||
+                (root.boolOrNull("merged") ?: false)
+        }
+
+        /**
+         * 头像白名单：仅 https + githubusercontent.com 及其子域名（无用户信息、
+         * 标准端口）。污染的 avatar_url 指向内网/localhost 时一律拒绝下载。
+         */
+        fun isTrustedAvatarUrl(raw: String): Boolean {
+            val parsed = runCatching { URI(raw.trim()) }.getOrNull() ?: return false
+            val host = parsed.host?.lowercase()?.trimEnd('.') ?: return false
+            return parsed.scheme.equals("https", ignoreCase = true) &&
+                (host == "githubusercontent.com" ||
+                    host.endsWith(".githubusercontent.com")) &&
+                parsed.userInfo == null &&
+                (parsed.port == -1 || parsed.port == 443)
+        }
+
+        /** 不可信头像地址归一化为空串，UI 走本地头像/首字占位。 */
+        fun sanitizeAvatarUrl(raw: String): String =
+            raw.trim().takeIf { isTrustedAvatarUrl(it) }.orEmpty()
+
+        /**
+         * reset_at（ISO-8601 带时区或 epoch 秒/毫秒）转本机时区展示文本；
+         * 解析失败回退原文，不展示裸 UTC 文本误导用户。
+         */
+        fun formatResetAtLocal(
+            raw: String,
+            timeZone: TimeZone = TimeZone.getDefault(),
+            locale: Locale = Locale.getDefault()
+        ): String {
+            val text = raw.trim()
+            if (text.isEmpty()) return text
+            val epochMs = text.toLongOrNull()?.let {
+                if (it in 1_000_000_000L..9_999_999_999L) it * 1000 else it
+            }
+            val date = epochMs?.let { Date(it) } ?: parseIsoDate(text, locale)
+                ?: return text
+            return SimpleDateFormat("yyyy-MM-dd HH:mm", locale)
+                .apply { this.timeZone = timeZone }
+                .format(date)
+        }
+
+        private fun parseIsoDate(text: String, locale: Locale): Date? {
+            val normalized = when {
+                text.endsWith("Z", ignoreCase = true) ->
+                    text.dropLast(1) + "+00:00"
+                else -> text
+            }
+            val patterns = listOf(
+                "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+                "yyyy-MM-dd'T'HH:mm:ssXXX",
+                "yyyy-MM-dd'T'HH:mmXXX"
+            )
+            for (pattern in patterns) {
+                runCatching {
+                    SimpleDateFormat(pattern, locale).apply {
+                        isLenient = false
+                    }.parse(normalized)
+                }.getOrNull()?.let { return it }
+            }
+            return null
         }
 
         /** 绑定后生效的令牌：服务端下发新令牌才换，否则保留当前令牌不覆盖。 */
@@ -739,7 +837,7 @@ class HuliGatewayClient(
                 id = obj.stringOrEmpty("id"),
                 displayName = obj.stringOrEmpty("display_name"),
                 email = email,
-                avatarUrl = obj.stringOrEmpty("avatar_url"),
+                avatarUrl = sanitizeAvatarUrl(obj.stringOrEmpty("avatar_url")),
                 provider = provider,
                 githubBound = githubBound,
                 emailBound = emailBound

@@ -270,7 +270,7 @@ private class PluginSettingsControllerImpl(
                         runCatching { webView.evaluateJavascript(script, null) }
                     }
                 )
-                PluginWebBridgeInstaller.install(webView, bridge) { message ->
+                PluginWebBridgeInstaller.install(webView, bridge, target.pluginId) { message ->
                     bridge.postMessage(message)
                 }
                 PluginWebViewCache.put(target.cacheKey, webView)

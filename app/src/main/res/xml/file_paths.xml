@@ -1,10 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 供 sendFile 文件卡片点击打开（ACTION_VIEW + FileProvider 授权 URI）使用。
-     files-path 覆盖 filesDir/projects（workspace 根）、filesDir/hulicode（~/.hulicode）与 rootfs；
-     cache-path 覆盖远程模式 SFTP 下载的临时缓存与无法直接授权的文件的二次拷贝；
-     external-path 覆盖外部本地目录工作区（设备存储上的目录）。 -->
+<!-- FileProvider 授权范围收窄到具体子目录，不再整根放行 files/cache/external：
+     - files/projects：内部工作区 sendFile 文件卡片；
+     - files/hulicode/group_chat_files：群聊文件打开；
+     - cache/update：更新包安装；cache/shared-logs：日志分享；
+       cache/sent_files：无法直接授权文件的二次拷贝分享；
+       cache/camera：拍照输出。
+     外部本地目录/自定义挂载/rootfs 等不在此列的文件由调用方先拷进
+     cache/sent_files 再授权（见 MessageAttachmentComponents）。 -->
 <paths>
-    <files-path name="files" path="." />
-    <cache-path name="cache" path="." />
-    <external-path name="external" path="." />
+    <files-path name="projects" path="projects/" />
+    <files-path name="group_chat_files" path="hulicode/group_chat_files/" />
+    <cache-path name="update" path="update/" />
+    <cache-path name="shared_logs" path="shared-logs/" />
+    <cache-path name="sent_files" path="sent_files/" />
+    <cache-path name="camera" path="camera/" />
 </paths>

@@ -3,6 +3,7 @@ package com.hulicode.feature.settings.data.repository
 import android.content.Context
 import android.net.Uri
 import com.hulicode.feature.settings.domain.service.HuliGatewayAccount
+import com.hulicode.feature.settings.domain.service.HuliGatewayClient
 import com.hulicode.feature.settings.domain.service.HuliGatewayQuota
 import java.io.File
 import java.security.MessageDigest
@@ -42,7 +43,10 @@ class HuliAccountProfileStore(context: Context) {
             accountId = accountId,
             displayName = prefs.getString(KEY_DISPLAY_NAME, "").orEmpty(),
             email = email,
-            avatarUrl = prefs.getString(KEY_AVATAR_URL, "").orEmpty(),
+            // 存量缓存的污染头像同样过白名单，不可信则不下载。
+            avatarUrl = HuliGatewayClient.sanitizeAvatarUrl(
+                prefs.getString(KEY_AVATAR_URL, "").orEmpty()
+            ),
             provider = prefs.getString(KEY_PROVIDER, "").orEmpty(),
             githubBound = prefs.getBoolean(
                 KEY_GITHUB_BOUND,
@@ -58,7 +62,10 @@ class HuliAccountProfileStore(context: Context) {
                     dailyLimit = dailyLimit,
                     usedToday = prefs.getInt(KEY_QUOTA_USED, 0),
                     remaining = prefs.getInt(KEY_QUOTA_REMAINING, 0),
-                    resetAt = prefs.getString(KEY_QUOTA_RESET, "").orEmpty()
+                    resetAt = prefs.getString(KEY_QUOTA_RESET, "").orEmpty(),
+                    dailyTokenLimit = prefs.getLong(KEY_QUOTA_TOKEN_LIMIT, 0L),
+                    tokensUsedToday = prefs.getLong(KEY_QUOTA_TOKENS_USED, 0L),
+                    tokensRemaining = prefs.getLong(KEY_QUOTA_TOKENS_REMAINING, 0L)
                 )
             } else {
                 null
@@ -71,7 +78,10 @@ class HuliAccountProfileStore(context: Context) {
             .putString(KEY_ACCOUNT_ID, account.id)
             .putString(KEY_DISPLAY_NAME, account.displayName)
             .putString(KEY_EMAIL, account.email)
-            .putString(KEY_AVATAR_URL, account.avatarUrl)
+            .putString(
+                KEY_AVATAR_URL,
+                HuliGatewayClient.sanitizeAvatarUrl(account.avatarUrl)
+            )
             .putString(KEY_PROVIDER, account.provider)
             .putBoolean(KEY_GITHUB_BOUND, account.githubBound)
             .putBoolean(KEY_EMAIL_BOUND, account.emailBound)
@@ -81,6 +91,9 @@ class HuliAccountProfileStore(context: Context) {
                     putInt(KEY_QUOTA_USED, quota.usedToday)
                     putInt(KEY_QUOTA_REMAINING, quota.remaining)
                     putString(KEY_QUOTA_RESET, quota.resetAt)
+                    putLong(KEY_QUOTA_TOKEN_LIMIT, quota.dailyTokenLimit)
+                    putLong(KEY_QUOTA_TOKENS_USED, quota.tokensUsedToday)
+                    putLong(KEY_QUOTA_TOKENS_REMAINING, quota.tokensRemaining)
                 }
             }
             .apply()
@@ -146,6 +159,9 @@ class HuliAccountProfileStore(context: Context) {
         private const val KEY_QUOTA_USED = "quota_used"
         private const val KEY_QUOTA_REMAINING = "quota_remaining"
         private const val KEY_QUOTA_RESET = "quota_reset"
+        private const val KEY_QUOTA_TOKEN_LIMIT = "quota_token_limit"
+        private const val KEY_QUOTA_TOKENS_USED = "quota_tokens_used"
+        private const val KEY_QUOTA_TOKENS_REMAINING = "quota_tokens_remaining"
 
         /** 头像文件名：账号标识的哈希，不把邮箱明文写进文件名。 */
         fun avatarFileName(accountId: String, email: String): String {

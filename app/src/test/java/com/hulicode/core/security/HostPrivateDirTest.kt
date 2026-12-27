@@ -70,4 +70,43 @@ class HostPrivateDirTest {
         assertTrue(File(outside, "secret.md").isFile)
         assertFalse(Files.isSymbolicLink(File(bound, "memory").toPath()))
     }
+
+    @Test
+    fun migrateDirDropsNestedSymlinks() {
+        val bound = boundDir()
+        val outside = File(temp.root, "outside2").apply { mkdirs() }
+        File(outside, "secret.md").writeText("secret")
+        val legacy = File(bound, "skills").apply { mkdirs() }
+        File(legacy, "ok.md").writeText("ok")
+        val nested = File(legacy, "nested").apply { mkdirs() }
+        Files.createSymbolicLink(File(nested, "link.md").toPath(), File(outside, "secret.md").toPath())
+        Files.createSymbolicLink(File(legacy, "dirlink").toPath(), outside.toPath())
+        val target = HostPrivateDir.migrateDir(bound, "skills")
+        assertEquals("ok", File(target, "ok.md").readText())
+        assertFalse(File(target, "nested/link.md").exists())
+        assertFalse(Files.isSymbolicLink(File(target, "dirlink").toPath()))
+        assertFalse(File(target, "dirlink").exists())
+        assertEquals("secret", File(outside, "secret.md").readText())
+    }
+
+    @Test
+    fun syncBoundCopiesMirrorsAndDropsTampering() {
+        val bound = boundDir()
+        // 旧绑定数据首次迁入真源并镜像回绑定侧。
+        val legacySkills = File(bound, "skills/demo").apply { mkdirs() }
+        File(legacySkills, "SKILL.md").writeText("real")
+        HostPrivateDir.syncBoundCopies(bound)
+        val privateSkill = File(temp.root, "host-private/skills/demo/SKILL.md")
+        assertEquals("real", privateSkill.readText())
+        assertEquals("real", File(bound, "skills/demo/SKILL.md").readText())
+        // 容器篡改副本 + 私自新增：下次同步被真源覆盖/清除，真源不受影响。
+        File(bound, "skills/demo/SKILL.md").writeText("tampered")
+        File(bound, "skills/evil").mkdirs()
+        File(bound, "skills/evil/SKILL.md").writeText("evil")
+        HostPrivateDir.syncBoundCopies(bound)
+        assertEquals("real", privateSkill.readText())
+        assertEquals("real", File(bound, "skills/demo/SKILL.md").readText())
+        assertFalse(File(bound, "skills/evil").exists())
+        assertFalse(File(temp.root, "host-private/skills/evil").exists())
+    }
 }

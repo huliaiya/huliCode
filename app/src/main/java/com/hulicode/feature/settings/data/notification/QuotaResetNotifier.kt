@@ -37,7 +37,7 @@ class QuotaResetNotificationStore(context: Context) {
     fun isEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, false)
 
     fun setEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
+        prefs.edit().putBoolean(KEY_ENABLED, enabled).commit()
     }
 
     fun scheduledResetAtMs(): Long = prefs.getLong(KEY_SCHEDULED, 0L)
@@ -87,6 +87,7 @@ class QuotaResetNotificationStore(context: Context) {
 object QuotaResetNotifier {
 
     const val CHANNEL_ID = "huli_quota_reset"
+    const val EXTRA_OPEN_ACCOUNT_SETTINGS = "open_account_settings"
     private const val UNIQUE_WORK_NAME = "huli-quota-reset-notify"
     private const val NOTIFICATION_ID = 1004
     private const val KEY_RESET_AT_MS = "reset_at_ms"
@@ -163,15 +164,18 @@ object QuotaResetNotifier {
             store.setPendingMissedResetAtMs(0L)
             return
         }
-        if (nowMs - candidate > QuotaResetNotifyPolicy.CATCH_UP_WINDOW_MS) {
-            FileLogger.i(TAG, "错过的额度重置已超过补发窗口，不补发：$candidate")
+        // 跨多天只补最近一次：把旧候选推进到最近的午夜。
+        val latest = QuotaResetNotifyPolicy.nextAfter(candidate, nowMs) -
+            QuotaResetNotifyPolicy.DAY_MS
+        if (store.lastNotifiedResetAtMs() >= latest) {
             store.setPendingMissedResetAtMs(0L)
             return
         }
-        if (notifyNow(context, store, candidate)) {
+        val candidate2 = latest
+        if (notifyNow(context, store, candidate2)) {
             store.setPendingMissedResetAtMs(0L)
         } else {
-            store.setPendingMissedResetAtMs(candidate)
+            store.setPendingMissedResetAtMs(candidate2)
         }
     }
 
@@ -238,9 +242,18 @@ object QuotaResetNotifier {
         // 先记去重键再发：宁可极端情况下少发一次，也不重复打扰。
         store.markNotified(resetAtMs)
         val title = context.getString(R.string.huli_quota_reset_notification_title)
-        val body = context.getString(R.string.huli_quota_reset_notification_body)
+        val quota = HuliAccountProfileStore(context).load()?.quota
+        val body = if (quota != null && quota.dailyLimit > 0) {
+            context.getString(
+                R.string.huli_quota_reset_notification_body_fmt,
+                quota.dailyLimit, quota.dailyTokenLimit
+            )
+        } else {
+            context.getString(R.string.huli_quota_reset_notification_body)
+        }
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_ACCOUNT_SETTINGS, true)
         }
         val contentIntent = PendingIntent.getActivity(
             context,
@@ -305,7 +318,7 @@ class QuotaResetWorker @AssistedInject constructor(
         val store = QuotaResetNotificationStore(context)
         val resetAtMs = QuotaResetNotifier.resetAtFromInput(this)
         if (resetAtMs <= 0) return Result.success()
-        if (!store.isEnabled()) {
+        if (!store.isEnabled() || HuliAccountProfileStore(context).load() == null) {
             QuotaResetNotifier.cancel(context)
             return Result.success()
         }

@@ -155,6 +155,20 @@ internal fun SettingsAccountEntry(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (loggedIn && profile!!.quota != null &&
+                profile!!.quota!!.dailyTokenLimit > 0
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.huli_gateway_token_quota_line,
+                        profile!!.quota!!.tokensUsedToday,
+                        profile!!.quota!!.dailyTokenLimit,
+                        profile!!.quota!!.tokensRemaining
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             if (loggedIn) {
                 Text(
                     text = stringResource(
@@ -240,7 +254,11 @@ internal fun AccountAvatar(
             } else {
                 null
             }
-            local ?: profile.avatarUrl.takeIf { it.isNotBlank() }?.let { url ->
+            // 远程头像只下载白名单地址（https + githubusercontent.com），
+            // 污染地址指向内网/localhost 时不发请求。
+            local ?: profile.avatarUrl
+                .takeIf { HuliGatewayClient.isTrustedAvatarUrl(it) }
+                ?.let { url ->
                 runCatching {
                     val request = Request.Builder().url(url).build()
                     AVATAR_CLIENT.newCall(request).execute().use { response ->
@@ -304,5 +322,8 @@ private val AVATAR_CLIENT: OkHttpClient by lazy {
     OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        // 禁重定向：白名单地址 302 到内网也不能跟随。
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 }

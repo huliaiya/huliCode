@@ -28,11 +28,13 @@ import java.io.File
  */
 internal object PluginWebViewFactory {
 
-    const val PAGE_BASE_URL = "https://appassets.androidplatform.net/plugin/"
+    /** 每插件独立 origin 的页面基址（见 PluginWebBridgeInstaller.virtualHost）。 */
+    fun pageBaseUrl(pluginId: String): String =
+        "https://${PluginWebBridgeInstaller.virtualHost(pluginId)}/plugin/"
 
     fun pageUrl(page: PluginPage): String {
         val version = page.pluginVersion.takeIf { it.isNotBlank() }?.let { "?v=$it" }.orEmpty()
-        return PAGE_BASE_URL + page.pageFile + version
+        return pageBaseUrl(page.pluginId) + page.pageFile + version
     }
 
     /** 插件浮层：透明 WebView，禁用滚动条与外部导航，页面资源仍只走虚拟域。 */
@@ -53,7 +55,8 @@ internal object PluginWebViewFactory {
         onRenderProcessGone = onRenderProcessGone
     ).apply {
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
-        settings.domStorageEnabled = true
+        // domStorage 全关：插件持久化走宿主 secrets/数据目录，不用 WebView 存储。
+        settings.domStorageEnabled = false
         isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
         overScrollMode = android.view.View.OVER_SCROLL_NEVER
@@ -71,7 +74,9 @@ internal object PluginWebViewFactory {
         onMainFrameError: () -> Unit,
         onRenderProcessGone: (WebView) -> Unit = {}
     ): WebView {
+        val ownHost = PluginWebBridgeInstaller.virtualHost(page.pluginId)
         val assetLoader = WebViewAssetLoader.Builder()
+            .setDomain(ownHost)
             .addPathHandler("/plugin/", PluginPageAssetHandler(page.installDir.canonicalFile))
             .addPathHandler("/__hulicode/", HostUiAssetHandler(context) { themeVariables() })
             .build()
@@ -106,19 +111,25 @@ internal object PluginWebViewFactory {
                     request: WebResourceRequest
                 ): WebResourceResponse? {
                     assetLoader.shouldInterceptRequest(request.url)?.let { return it }
-                    // 远程子资源收紧：插件页在 appassets 同源下运行，远程脚本/样式/
-                    // iframe/worker 一律拦截（CSP 之外的第二道），http 明文全拦；
-                    // https 图片/媒体与 fetch/XHR（dest=empty）保留插件联网能力。
+                    // 本插件虚拟域未被 assetLoader 应答（路径不存在/越界）或其它插件的
+                    // 虚拟域：一律 403，不让请求落到真实 DNS，也不跨插件读资源。
+                    val requestHost = request.url.host?.lowercase().orEmpty()
+                    if (requestHost == ownHost || requestHost.endsWith(".plugin.hulicode.invalid")) {
+                        return forbidden()
+                    }
+                    // 远程子资源收紧：远程脚本/样式/iframe/worker 一律拦截（CSP 之外的
+                    // 第二道），http 明文全拦；https 图片/媒体与 fetch/XHR（dest=empty）
+                    // 保留联网能力，但目标必须过私网校验（connect-src 私网拦截）：
+                    // 解析到 loopback/私网/链路本地等一律拒绝，DNS 失败同样拒绝。
+                    // 注：校验与 WebView 实际连接是两次解析，rebinding 的 TOCTOU 窗口
+                    // 仍在（WebView 无 DNS 钉住接口），属残留。
                     val dest = request.requestHeaders.entries
                         .firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }?.value?.lowercase()
                     val allowed = request.url.scheme.equals("https", ignoreCase = true) &&
-                        dest in setOf("image", "video", "audio", "empty")
+                        dest in setOf("image", "video", "audio", "empty") &&
+                        com.hulicode.core.util.UrlSafety.rejectReason(request.url.toString()) == null
                     if (allowed) return null
-                    return WebResourceResponse(
-                        "text/plain", "utf-8", 403, "Forbidden",
-                        mapOf("Cache-Control" to "no-store"),
-                        ByteArrayInputStream(ByteArray(0))
-                    )
+                    return forbidden()
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -160,6 +171,12 @@ internal object PluginWebViewFactory {
             }
         }
     }
+
+    private fun forbidden(): WebResourceResponse = WebResourceResponse(
+        "text/plain", "utf-8", 403, "Forbidden",
+        mapOf("Cache-Control" to "no-store"),
+        ByteArrayInputStream(ByteArray(0))
+    )
 
     fun clearResourceCache() {
         ResourceCache.clear()
@@ -294,13 +311,15 @@ internal object PluginWebViewFactory {
 
 /** 插件页 HTML 的 CSP：脚本只允许包内与内联，远程脚本、iframe、object 全部阻断。 */
 internal const val HTML_CONTENT_SECURITY_POLICY: String =
-    "default-src 'self' appassets.androidplatform.net data: blob:; " +
-        "script-src 'self' appassets.androidplatform.net 'unsafe-inline' 'unsafe-eval'; " +
-        "style-src 'self' appassets.androidplatform.net 'unsafe-inline' data:; " +
-        "img-src 'self' appassets.androidplatform.net data: blob: https:; " +
-        "font-src 'self' appassets.androidplatform.net data:; " +
-        "media-src 'self' appassets.androidplatform.net data: blob: https:; " +
-        "connect-src 'self' appassets.androidplatform.net https: wss:; " +
+    "default-src 'self' data: blob:; " +
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
+        "style-src 'self' 'unsafe-inline' data:; " +
+        "img-src 'self' data: blob: https:; " +
+        "font-src 'self' data:; " +
+        "media-src 'self' data: blob: https:; " +
+        // wss: 不放行：WebSocket 不经 shouldInterceptRequest，无法做私网拦截；
+        // https fetch 由拦截器逐请求做私网校验。插件实时通道走宿主 API。
+        "connect-src 'self' https:; " +
         "frame-src 'none'; " +
         "object-src 'none'; " +
         "base-uri 'none'; " +

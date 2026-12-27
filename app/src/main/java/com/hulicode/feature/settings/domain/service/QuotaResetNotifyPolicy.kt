@@ -88,13 +88,12 @@ object QuotaResetNotifyPolicy {
             return Plan(Action.SCHEDULE, scheduleAtMs = resetAtMs)
         }
         val next = nextAfter(resetAtMs, nowMs)
-        return when {
-            lastNotifiedResetAtMs == resetAtMs ->
-                Plan(Action.SKIP_TO_NEXT, scheduleAtMs = next)
-            nowMs - resetAtMs <= CATCH_UP_WINDOW_MS ->
-                Plan(Action.NOTIFY_NOW, notifyResetAtMs = resetAtMs, scheduleAtMs = next)
-            else ->
-                Plan(Action.SKIP_TO_NEXT, scheduleAtMs = next)
+        // 定版补发：只补最近一次重置（今晨午夜），同日打开必补，跨多天也只补最近一次。
+        val latest = next - DAY_MS
+        return if (lastNotifiedResetAtMs >= latest) {
+            Plan(Action.SKIP_TO_NEXT, scheduleAtMs = next)
+        } else {
+            Plan(Action.NOTIFY_NOW, notifyResetAtMs = latest, scheduleAtMs = next)
         }
     }
 

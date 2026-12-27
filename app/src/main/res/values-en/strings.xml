@@ -678,12 +678,14 @@
     <string name="huli_gateway_logged_in_title">Signed in to Huli Public Site</string>
     <string name="huli_gateway_account_line">Account: %1$s</string>
     <string name="huli_gateway_quota_line">Today\'s quota: %1$d / %2$d used (%3$d left)</string>
+    <string name="huli_gateway_token_quota_line">Today\'s tokens: %1$d / %2$d used (%3$d left)</string>
     <string name="huli_gateway_quota_reset">Quota resets at: %1$s</string>
     <string name="huli_gateway_refresh_quota">Refresh quota</string>
     <string name="huli_quota_reset_notify_title">Quota reset notifications</string>
     <string name="huli_quota_reset_notify_desc">Send a local notification when the daily request and token quota resets (midnight Beijing time). Off by default</string>
     <string name="huli_quota_reset_notify_permission_desc">Notification permission is off, so reset notifications cannot be delivered. Tap to enable</string>
     <string name="huli_quota_reset_notification_title">Quota reset</string>
+    <string name="huli_quota_reset_notification_body_fmt">Your Huli quota has reset: %1$d requests and %2$d tokens today.</string>
     <string name="huli_quota_reset_notification_body">Your Huli Public Station daily request and token quota has reset and is ready to use.</string>
     <string name="huli_gateway_login_success">Signed in. Huli Public Site vendor configured (%1$d models)</string>
     <string name="huli_gateway_login_success_no_models">Signed in, but the gateway returned no models yet. Fetch models later on the edit page</string>
@@ -1727,6 +1729,9 @@
     <string name="container_download_done">Downloaded</string>
     <string name="container_download_newer_available">Update available</string>
     <string name="container_download_checksum_failed">Checksum mismatch — the file may be truncated or tampered with. Please retry.</string>
+    <string name="container_download_no_checksum_title">No official checksum</string>
+    <string name="container_download_no_checksum_confirm">Upstream provides no SHA-256 checksum for %1$s, so the download cannot be verified against truncation or tampering. Download anyway?</string>
+    <string name="container_download_no_checksum_continue">Download anyway</string>
     <string name="container_download_eol_soon">Support ending soon</string>
     <string name="container_download_eol_ended">No longer supported</string>
     <string name="container_download_eol_extended">In %1$s extended support</string>
@@ -2869,6 +2874,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="plugins_install">Install</string>
     <string name="plugins_install_replace">Replace</string>
     <string name="plugins_install_source_changed">The source has changed. Replacing the plugin revokes its existing Shizuku and overlay permissions and closes any open overlays.</string>
+    <string name="plugins_install_replace_disabled">This replaces an installed plugin with the same ID: the new package stays disabled after install, and all permissions granted to the old package (Shizuku, overlay, backup, chat display) are revoked. You will need to enable and grant them again.</string>
 
     <string name="plugins_store_install">Install</string>
     <string name="plugins_store_update">Update</string>
@@ -3533,6 +3539,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="agent_failed_notification_title">Task interrupted</string>
     <string name="agent_failed_notification_body">Session "%1$s" was interrupted: %2$s</string>
     <string name="mcp_save_rejected">MCP config could not be parsed; save rejected, nothing changed</string>
+    <string name="mcp_saved_not_connected">Saved without connecting: review it, then enable it manually (project servers also need Trust and connect)</string>
     <string name="tool_confirm_execute_title">Confirm tool execution</string>
     <string name="tool_confirm_execute_summary">AI requests to run %1$s</string>
     <string name="tool_confirm_mcp_title">Confirm MCP tool call</string>
@@ -3564,7 +3571,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="tool_confirm_remote_summary_use_local">Switch back to the local container</string>
     <string name="tool_confirm_remote_summary_status">Read current execution environment status</string>
     <string name="tool_confirm_remote_summary_list">List remote connections</string>
-    <string name="tool_confirm_remote_details">Action: %1$s\nAfter switching, commands and file access go to the target server; connection config is unchanged.</string>
+    <string name="tool_confirm_remote_details">Action: %1$s\n%2$s\nAfter switching, commands and file access go to the target server; connection config is unchanged.</string>
     <string name="tool_confirm_manage_mcp_title">Confirm MCP config change</string>
     <string name="tool_confirm_manage_mcp_summary_add_stdio">Add local MCP server: %1$s (%2$s)</string>
     <string name="tool_confirm_manage_mcp_summary_add_http">Add HTTP MCP server: %1$s (%2$s)</string>
@@ -3572,7 +3579,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="tool_confirm_manage_mcp_summary_import">Import MCP config (%1$s)</string>
     <string name="tool_confirm_manage_mcp_summary_list">List MCP servers (%1$s)</string>
     <string name="tool_confirm_manage_mcp_summary_manage">Manage MCP servers</string>
-    <string name="tool_confirm_manage_mcp_details">Action: %1$s\nServer: %2$s\nScope: %3$s\nThis changes the agent MCP config; new config takes effect next session.</string>
+    <string name="tool_confirm_manage_mcp_details">Action: %1$s\nServer: %2$s\nScope: %3$s\n%4$s\nThis changes the agent MCP config. Added or overwritten servers are saved disabled and do not connect automatically; review and enable them in Settings (project servers also need trust).</string>
     <string name="tool_confirm_terminal_start_title">Confirm background command</string>
     <string name="tool_confirm_terminal_start_details">Background tab: %1$s\nThe command keeps running until it exits or is stopped.</string>
     <string name="tool_confirm_terminal_start_details_auto">Background tab: auto-named\nThe command keeps running until it exits or is stopped.</string>

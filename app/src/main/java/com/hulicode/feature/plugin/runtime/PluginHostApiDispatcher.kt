@@ -3,6 +3,7 @@ package com.hulicode.feature.plugin.runtime
 import com.hulicode.feature.execution.domain.CommandEngine
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.feature.plugin.domain.PluginHostPaths
+import com.hulicode.feature.plugin.domain.PluginManager
 import com.hulicode.feature.plugin.overlay.PluginOverlayException
 import com.hulicode.feature.plugin.overlay.PluginOverlayManager
 import com.hulicode.core.workspace.FileAccessProvider
@@ -34,6 +35,7 @@ enum class PluginHostApiOrigin {
  */
 @Singleton
 class PluginHostApiDispatcher @Inject constructor(
+    private val pluginManager: PluginManager,
     private val fileAccess: FileAccessProvider,
     private val homeResolver: PathHomeResolver,
     private val commandEngine: CommandEngine,
@@ -93,10 +95,26 @@ class PluginHostApiDispatcher @Inject constructor(
         modelOrigin: String
     ): JsonElement {
         val name = method.removePrefix("host.")
+        // 能力分级（中央门禁，各服务自身的 ensureActive/授权校验仍保留）：
+        // 1) 停用/卸载后常驻进程与缓存页面不得再调任何宿主 API；
+        // 2) OVERLAY 只给最低档；3) PAGE（WebView JS）不得自批审批、不得写
+        //    provider API key——这两类只允许插件进程（其代码本就在容器内执行）
+        //    或使用者在 App 内操作。启用插件的其余能力面（bash/fs/chat/model/
+        //    tools.execute 等）仍是全信任，逐能力授权 UI 未落地，属已知残留。
+        pluginManager.ensureLoaded()
+        if (pluginManager.plugins.value.none { it.id == pluginId && it.isActive }) {
+            throw PluginHostException("PLUGIN_INACTIVE", "plugin is not active: $pluginId")
+        }
         if (origin == PluginHostApiOrigin.OVERLAY &&
             name !in setOf("app.isForeground", "permissions.request", "permissions.cancel")
         ) {
             throw PluginHostException("METHOD_UNKNOWN", "method is not available to overlay pages: $method")
+        }
+        if (origin == PluginHostApiOrigin.PAGE && name in PAGE_FORBIDDEN_METHODS) {
+            throw PluginHostException(
+                "METHOD_FORBIDDEN",
+                "method is not available to plugin pages: $method"
+            )
         }
         val paths = PluginHostPaths(fileAccess, homeResolver, workspaceRoot, pluginId)
         return when (name) {
@@ -376,6 +394,14 @@ class PluginHostApiDispatcher @Inject constructor(
     }
 
     private companion object {
+        /** 页面 JS 不可调用的最高危方法：自批工具/计划/问题审批、代决工具审批、写 provider key。 */
+        val PAGE_FORBIDDEN_METHODS = setOf(
+            "chat.resolveToolApproval",
+            "chat.resolveQuestion",
+            "chat.resolvePlanApproval",
+            "tools.resolve",
+            "providers.setApiKey"
+        )
         const val MAX_TERMINAL_TITLE_CHARS = 120
         const val DEFAULT_SHIZUKU_TIMEOUT_SECONDS = 120L
     }

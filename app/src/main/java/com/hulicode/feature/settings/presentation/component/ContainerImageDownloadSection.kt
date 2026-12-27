@@ -115,6 +115,8 @@ internal fun ContainerImageDownloadSection(
 ) {
     val context = LocalContext.current
     var detailEntry by remember { mutableStateOf<ContainerImageEntry?>(null) }
+    // 无官方校验和的条目（Debian 滚动 artifact）下载前风险确认。
+    var noChecksumEntry by remember { mutableStateOf<ContainerImageEntry?>(null) }
     var deleteEntry by remember { mutableStateOf<ContainerImageEntry?>(null) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     // 只显示当前源下可用的镜像；切源后列表自动过滤
@@ -221,7 +223,9 @@ internal fun ContainerImageDownloadSection(
             isDownloaded = entry.id in downloadedIdsWithFile,
             sourceUnavailable = entry.id in sourceUnavailableIds,
             sourceName = selectedSourceName,
-            onDownload = { onDownload(entry) },
+            onDownload = {
+                if (entry.sha256ByAbi.isEmpty()) noChecksumEntry = entry else onDownload(entry)
+            },
             onCancel = onCancel,
             onImport = { fileUri ->
                 onImport(entry.id, fileUri)
@@ -232,6 +236,32 @@ internal fun ContainerImageDownloadSection(
                 ).show()
             },
             onDismiss = { detailEntry = null }
+        )
+    }
+
+    noChecksumEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { noChecksumEntry = null },
+            title = { Text(stringResource(R.string.container_download_no_checksum_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.container_download_no_checksum_confirm,
+                        entry.displayLabel(imageVersions[entry.id])
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    noChecksumEntry = null
+                    onDownload(entry)
+                }) { Text(stringResource(R.string.container_download_no_checksum_continue)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { noChecksumEntry = null }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
         )
     }
 

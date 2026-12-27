@@ -1032,11 +1032,23 @@ internal fun HuliGatewayLoginSheet(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (quota.dailyTokenLimit > 0) {
+                            Text(
+                                text = stringResource(
+                                    R.string.huli_gateway_token_quota_line,
+                                    quota.tokensUsedToday,
+                                    quota.dailyTokenLimit,
+                                    quota.tokensRemaining
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         if (quota.resetAt.isNotBlank()) {
                             Text(
                                 text = stringResource(
                                     R.string.huli_gateway_quota_reset,
-                                    quota.resetAt
+                                    quota.localizedResetAt()
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -437,7 +437,7 @@ class PluginStoreViewModel @Inject constructor(
         )
     }
 
-    fun install(item: PluginStoreItem, confirmedUnofficial: Boolean = false) {
+    fun install(item: PluginStoreItem, @Suppress("UNUSED_PARAMETER") confirmedUnofficial: Boolean = false) {
         if (!item.compatible) return
         if (_state.value.installingItemKey != null) return
         _state.update {
@@ -499,7 +499,9 @@ class PluginStoreViewModel @Inject constructor(
                                     expectedRepository = if (official) null else item.plugin.repository,
                                     sourceLabel = item.source.name,
                                     officialSource = official,
-                                    installImmediately = official || confirmedUnofficial
+                                    // 官方插件同样走预览确认：包内 manifest 可伪造，
+                                    // 官方标记只跳过手输仓库，不跳过内容/权限预览。
+                                    installImmediately = false
                                 )
                             )
                         }

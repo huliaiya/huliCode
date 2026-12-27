@@ -5,6 +5,7 @@ import com.hulicode.R
 import com.hulicode.core.net.AppProxy
 import com.hulicode.core.net.FREE_GITHUB_MIRRORS
 import com.hulicode.core.net.GitHubMirrorLookup
+import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.net.applyGitHubMirror
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -94,9 +95,15 @@ class ApkDownloader @Inject constructor(
         val mirrors = if (expectedSha256.isNullOrBlank()) {
             emptyList()
         } else {
-            buildList {
-                add(mirrorLookup.mirror.first())
-                addAll(FREE_GITHUB_MIRRORS)
+            // 尊重用户镜像策略：DIRECT 只直连、CUSTOM 只用其填写的镜像，
+            // 不得擅自轮换免费镜像；只有 AUTO 才轮换免费节点兜底。
+            when (mirrorLookup.mode.first()) {
+                GitHubMirrorMode.DIRECT -> emptyList()
+                GitHubMirrorMode.CUSTOM -> listOf(mirrorLookup.mirror.first())
+                GitHubMirrorMode.AUTO -> buildList {
+                    add(mirrorLookup.mirror.first())
+                    addAll(FREE_GITHUB_MIRRORS)
+                }
             }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         }
         val candidates = apkDownloadCandidates(url, mirrors)

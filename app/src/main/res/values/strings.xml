@@ -677,12 +677,14 @@
     <string name="huli_gateway_logged_in_title">已登录公益站账号</string>
     <string name="huli_gateway_account_line">账号：%1$s</string>
     <string name="huli_gateway_quota_line">今日额度：已用 %1$d / %2$d（剩余 %3$d）</string>
+    <string name="huli_gateway_token_quota_line">今日 Token：已用 %1$d / %2$d（剩余 %3$d）</string>
     <string name="huli_gateway_quota_reset">额度重置时间：%1$s</string>
     <string name="huli_gateway_refresh_quota">刷新额度</string>
     <string name="huli_quota_reset_notify_title">额度重置通知</string>
     <string name="huli_quota_reset_notify_desc">每日次数与 token 额度重置（北京时间午夜）时发一条本地通知，默认关闭</string>
     <string name="huli_quota_reset_notify_permission_desc">通知权限未开启，重置通知发不出来，点这里去开启</string>
     <string name="huli_quota_reset_notification_title">额度已重置</string>
+    <string name="huli_quota_reset_notification_body_fmt">公益站今日额度已重置：%1$d 次、%2$d token，可以继续使用了。</string>
     <string name="huli_quota_reset_notification_body">公益站今日次数与 token 额度已重置，可以继续使用了。</string>
     <string name="huli_gateway_login_success">登录成功，已自动配置公益站供应商（%1$d 个模型）</string>
     <string name="huli_gateway_login_success_no_models">登录成功，但网关暂未返回可用模型，可稍后在编辑页拉取模型</string>
@@ -1726,6 +1728,9 @@
     <string name="container_download_done">已下载</string>
     <string name="container_download_newer_available">有新版可下载</string>
     <string name="container_download_checksum_failed">文件校验失败，可能被截断或篡改，请重试</string>
+    <string name="container_download_no_checksum_title">无官方校验和</string>
+    <string name="container_download_no_checksum_confirm">%1$s 的上游不提供 SHA-256 校验和，下载后无法验证文件是否被截断或篡改。仍要下载吗？</string>
+    <string name="container_download_no_checksum_continue">仍要下载</string>
     <string name="container_download_eol_soon">即将停止支持</string>
     <string name="container_download_eol_ended">已停止支持</string>
     <string name="container_download_eol_extended">已进入 %1$s 延长支持</string>
@@ -2867,6 +2872,7 @@
     <string name="plugins_install">安装</string>
     <string name="plugins_install_replace">替换安装</string>
     <string name="plugins_install_source_changed">来源已变化。替换安装会撤销该插件已有的 Shizuku 与悬浮窗授权，并关闭已打开的悬浮窗。</string>
+    <string name="plugins_install_replace_disabled">这是同 ID 替换安装：新包安装后默认停用，且旧包的全部授权（Shizuku、悬浮窗、备份、聊天显示）会被撤销，需要重新启用与授权。</string>
 
     <string name="plugins_store_install">安装</string>
     <string name="plugins_store_update">更新</string>
@@ -3530,6 +3536,7 @@
     <string name="agent_failed_notification_title">任务中断</string>
     <string name="agent_failed_notification_body">会话「%1$s」异常中断：%2$s</string>
     <string name="mcp_save_rejected">MCP 配置无法解析，保存被拒绝，未做任何修改</string>
+    <string name="mcp_saved_not_connected">已保存，未自动连接：请审阅后手动启用（项目级还须点「信任并连接」）</string>
     <string name="tool_confirm_execute_title">确认执行工具</string>
     <string name="tool_confirm_execute_summary">AI 请求执行 %1$s</string>
     <string name="tool_confirm_mcp_title">确认调用 MCP 工具</string>
@@ -3561,7 +3568,7 @@
     <string name="tool_confirm_remote_summary_use_local">切回本地容器</string>
     <string name="tool_confirm_remote_summary_status">读取当前执行环境状态</string>
     <string name="tool_confirm_remote_summary_list">读取远程连接列表</string>
-    <string name="tool_confirm_remote_details">操作：%1$s\n切换执行环境后，后续命令与文件读写会走目标服务器；不会修改连接配置。</string>
+    <string name="tool_confirm_remote_details">操作：%1$s\n%2$s\n切换执行环境后，后续命令与文件读写会走目标服务器；不会修改连接配置。</string>
     <string name="tool_confirm_manage_mcp_title">确认修改 MCP 配置</string>
     <string name="tool_confirm_manage_mcp_summary_add_stdio">添加本地 MCP server：%1$s（%2$s）</string>
     <string name="tool_confirm_manage_mcp_summary_add_http">添加 HTTP MCP server：%1$s（%2$s）</string>
@@ -3569,7 +3576,7 @@
     <string name="tool_confirm_manage_mcp_summary_import">导入 MCP 配置（%1$s）</string>
     <string name="tool_confirm_manage_mcp_summary_list">列出 MCP server（%1$s）</string>
     <string name="tool_confirm_manage_mcp_summary_manage">管理 MCP server</string>
-    <string name="tool_confirm_manage_mcp_details">操作：%1$s\n服务：%2$s\n作用域：%3$s\n该操作会修改 Agent 的 MCP 配置，新增配置将在下一次会话生效。</string>
+    <string name="tool_confirm_manage_mcp_details">操作：%1$s\n服务：%2$s\n作用域：%3$s\n%4$s\n该操作会修改 Agent 的 MCP 配置；新增/覆盖的配置保存为停用且不自动连接，须在设置页审阅后手动启用（项目级还须信任）。</string>
     <string name="tool_confirm_terminal_start_title">确认启动后台命令</string>
     <string name="tool_confirm_terminal_start_details">后台标签：%1$s\n命令会持续运行，直到进程退出或手动停止。</string>
     <string name="tool_confirm_terminal_start_details_auto">后台标签：自动命名\n命令会持续运行，直到进程退出或手动停止。</string>

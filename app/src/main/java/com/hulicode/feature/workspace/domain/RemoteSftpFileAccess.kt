@@ -327,7 +327,7 @@ class RemoteSftpFileAccess @Inject constructor(
             if (sftp.statExistence(remote) != null && !overwrite) throw FileAlreadyExistsException(File(remote))
             ensureParent(sftp, remote)
             try {
-                sftp.open(tmp, EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.TRUNC)).use { rf ->
+                sftp.open(tmp, EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL)).use { rf ->
                     writeAll(rf, bytes)
                 }
                 replaceVia(sftp, tmp, remote)
@@ -363,7 +363,7 @@ class RemoteSftpFileAccess @Inject constructor(
             if (sftp.statExistence(remote) != null && !overwrite) throw FileAlreadyExistsException(File(remote))
             ensureParent(sftp, remote)
             val written = try {
-                sftp.open(tmp, EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.TRUNC)).use { rf ->
+                sftp.open(tmp, EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.EXCL)).use { rf ->
                     val buf = ByteArray(IO_CHUNK)
                     var offset = 0L
                     while (true) {
@@ -573,15 +573,13 @@ class RemoteSftpFileAccess @Inject constructor(
     }
 
     /**
-     * 原子写的临时文件路径。与 [LocalFileAccess] 的 `.hulicode-tmp-*` 命名区分开：
-     * 远端只能在目标旁生成名字，所以用「目标名 + 后缀」的形式，且固定后缀便于异常
-     * 残留时被识别清理。
+     * 原子写的临时文件路径：目标名 + 随机后缀，配合 OpenMode.EXCL 新建。
+     * 固定临时名可被远端预埋符号链接，TRUNC 打开即跟随链接写到别处；
+     * 随机名 + EXCL 使预埋链接无法命中（已存在即失败而非跟随）。
      */
-    private fun tmpPathFor(remote: String) = "$remote$TMP_FILE_SUFFIX"
-
-    private companion object {
-        /** 原子写临时文件后缀（远端用「目标名 + 后缀」，与本地 `File.createTempFile` 策略不同）。 */
-        const val TMP_FILE_SUFFIX = ".hulicode-part"
+    private fun tmpPathFor(remote: String): String {
+        val random = java.util.UUID.randomUUID().toString().replace("-", "")
+        return "$remote.hulicode-part-$random"
     }
 }
 

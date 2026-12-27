@@ -24,10 +24,21 @@ internal object PluginWebBridgeInstaller {
 
     const val JS_OBJECT_NAME = "__hulicodeBridge"
     const val VIRTUAL_SCHEME = "https"
-    const val VIRTUAL_HOST = "appassets.androidplatform.net"
-    const val VIRTUAL_ORIGIN = "$VIRTUAL_SCHEME://$VIRTUAL_HOST"
 
-    val ALLOWED_ORIGINS: Set<String> = setOf(VIRTUAL_ORIGIN)
+    /**
+     * 每插件独立虚拟域：`p<sha256(pluginId) 前 31 位>.plugin.hulicode.invalid`。
+     * 此前所有插件页共享 appassets 同一 origin，跨插件 localStorage / 同源 fetch 互通；
+     * 独立 origin 后 WebView 的同源策略、存储分区与桥的 allowedOrigins 都按插件隔离。
+     * `.invalid` 永不解析到真实主机，资源只由 WebViewAssetLoader 在进程内应答。
+     */
+    fun virtualHost(pluginId: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(pluginId.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return "p${digest.take(31)}.plugin.hulicode.invalid"
+    }
+
+    fun virtualOrigin(pluginId: String): String = "$VIRTUAL_SCHEME://${virtualHost(pluginId)}"
 
     private const val TAG = "PluginWebBridge"
 
@@ -44,7 +55,7 @@ internal object PluginWebBridgeInstaller {
     // WebView 会持有 Activity Context，用弱键避免缓存淘汰后的实例被安装表拖住。
     private val registrations = WeakHashMap<WebView, Registration>()
 
-    fun install(webView: WebView, bridge: Any, onMessage: (String) -> Unit) {
+    fun install(webView: WebView, bridge: Any, pluginId: String, onMessage: (String) -> Unit) {
         synchronized(registrations) {
             val current = registrations[webView]
             if (current != null) {
@@ -65,7 +76,8 @@ internal object PluginWebBridgeInstaller {
                                 isMainFrame = isMainFrame,
                                 scheme = sourceOrigin.scheme,
                                 host = sourceOrigin.host,
-                                port = sourceOrigin.port
+                                port = sourceOrigin.port,
+                                expectedHost = virtualHost(pluginId)
                             )
                         ) {
                             FileLogger.w(TAG, "忽略非插件页主 frame 的桥调用: $sourceOrigin")
@@ -80,7 +92,7 @@ internal object PluginWebBridgeInstaller {
                     WebViewCompat.addWebMessageListener(
                         webView,
                         JS_OBJECT_NAME,
-                        ALLOWED_ORIGINS,
+                        setOf(virtualOrigin(pluginId)),
                         listener
                     )
                 }.onFailure {
@@ -123,10 +135,12 @@ internal fun isTrustedBridgeFrame(
     isMainFrame: Boolean,
     scheme: String?,
     host: String?,
-    port: Int
+    port: Int,
+    expectedHost: String
 ): Boolean {
     if (!isMainFrame) return false
     if (!PluginWebBridgeInstaller.VIRTUAL_SCHEME.equals(scheme, ignoreCase = true)) return false
-    if (!PluginWebBridgeInstaller.VIRTUAL_HOST.equals(host, ignoreCase = true)) return false
+    // 只认本插件的独立虚拟域：其它插件的 origin 同样拒绝，跨插件冒用桥不成立。
+    if (!expectedHost.equals(host, ignoreCase = true)) return false
     return port == -1 || port == 443
 }

@@ -319,9 +319,43 @@ class FileChangeHub internal constructor(
         batchWindowMs: Int = DEFAULT_BATCH_WINDOW_MS
     ): Flow<FileChangeBatch> {
         val sub = containerSubPath.trim('/')
+        // 已迁出绑定的条目（skills/agents/prompts 等）真源在宿主私有目录：
+        // 监听真源而非绑定镜像副本，外部编辑真源（App 界面/文件工具）才触发
+        // 重载，容器改副本不触发。根订阅同时监听绑定根与私有根（全局
+        // permissions/mcp/skills.json 等真源都在私有根下）。
+        val bound = containerInstaller.hulicodeDir
+        val privateRoot = com.hulicode.core.security.HostPrivateDir.fromBoundDir(bound)
+        if (sub.isEmpty()) {
+            return merge(
+                watchHostDir(
+                    hostDir = bound,
+                    containerRootPath = HULICODE_ROOT,
+                    root = ChangeRoot.HULICODE,
+                    recursive = recursive,
+                    filter = filter,
+                    fallbackPoll = fallbackPoll,
+                    batchWindowMs = batchWindowMs
+                ),
+                watchHostDir(
+                    hostDir = privateRoot,
+                    containerRootPath = HULICODE_ROOT,
+                    root = ChangeRoot.HULICODE,
+                    recursive = recursive,
+                    filter = filter,
+                    fallbackPoll = fallbackPoll,
+                    batchWindowMs = batchWindowMs
+                )
+            )
+        }
+        val first = sub.substringBefore('/')
+        val hostDir = if (com.hulicode.core.security.HostPrivateDir.isPrivateEntry(first)) {
+            File(privateRoot, sub)
+        } else {
+            File(bound, sub)
+        }
         return watchHostDir(
-            hostDir = if (sub.isEmpty()) containerInstaller.hulicodeDir else File(containerInstaller.hulicodeDir, sub),
-            containerRootPath = if (sub.isEmpty()) HULICODE_ROOT else "$HULICODE_ROOT/$sub",
+            hostDir = hostDir,
+            containerRootPath = "$HULICODE_ROOT/$sub",
             root = ChangeRoot.HULICODE,
             recursive = recursive,
             filter = filter,
