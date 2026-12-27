@@ -77,6 +77,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -106,6 +107,18 @@ import kotlin.math.sign
 
 private val LocalLiquidTabScale = staticCompositionLocalOf { { 1f } }
 
+/** 液态玻璃栏本体高度与上下外边距，内容留距必须与这里保持一致。 */
+internal val LiquidGlassBottomBarHeight = 64.dp
+internal val LiquidGlassBottomBarVerticalMargin = 10.dp
+
+/**
+ * 悬浮栏占用的底部总高度（含系统导航条与 8dp 间隔）。
+ * 页面内容视口按此留距，最后一项/输入框才不会被玻璃栏挡住。
+ */
+internal fun liquidGlassBottomClearance(navigationBarInset: Dp) =
+    LiquidGlassBottomBarHeight + LiquidGlassBottomBarVerticalMargin * 2 +
+        8.dp + navigationBarInset
+
 /**
  * 液态玻璃底栏。[backdrop] 必须是页面内容录入的 LayerBackdrop
  * （调用方在内容层挂 Modifier.layerBackdrop），否则玻璃无背景可折射。
@@ -134,7 +147,7 @@ internal fun LiquidGlassBottomBar(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 10.dp),
+            .padding(horizontal = 24.dp, vertical = LiquidGlassBottomBarVerticalMargin),
         contentAlignment = Alignment.Center
     ) {
         BoxWithConstraints(
@@ -267,7 +280,7 @@ internal fun LiquidGlassBottomBar(
                         onDrawSurface = { drawRect(containerColor) }
                     )
                     .then(interactiveHighlight.modifier)
-                    .height(64.dp)
+                    .height(LiquidGlassBottomBarHeight)
                     .fillMaxWidth()
                     .padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically,

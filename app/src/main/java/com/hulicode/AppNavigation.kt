@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -600,10 +601,14 @@ fun AppNavigation(
     val navBody: @Composable () -> Unit = {
       // 液态玻璃：内容层录入 backdrop，底栏悬浮覆盖在内容上真折射背景
       // （Kyant0/AndroidLiquidGlass 的 layerBackdrop + drawBackdrop 配对用法）；
-      // 其它风格保持布局流内贴边栏。对话页给内容留底距，输入框不被玻璃栏挡住，
-      // 首页/文件/设置内容可从玻璃栏下穿过被折射。
+      // 其它风格保持布局流内贴边栏。液态玻璃是悬浮覆盖层，四栏页面统一按
+      // 栏高 + 系统导航条留底距，否则首页/文件/设置最后一项会被栏挡住点不到。
       val showBottomBar = currentTab != null && !imeVisible && !onboardingUiState.active
       val liquidGlass = showBottomBar && navBarStyle == NavBarStyle.LIQUID_GLASS
+      val density = LocalDensity.current
+      val navigationBarInset = with(density) {
+          WindowInsets.navigationBars.getBottom(density).toDp()
+      }
       val pageBackground = MaterialTheme.colorScheme.background
       val backdrop = rememberLayerBackdrop {
           drawRect(pageBackground)
@@ -616,7 +621,13 @@ fun AppNavigation(
       ) {
         Box(
             modifier = Modifier.weight(1f)
-                .padding(bottom = if (liquidGlass && currentTab == MainTab.CHAT) 84.dp else 0.dp)
+                .padding(
+                    bottom = if (liquidGlass) {
+                        liquidGlassBottomClearance(navigationBarInset)
+                    } else {
+                        0.dp
+                    }
+                )
         ) {
         NavHost(
             navController = navController,

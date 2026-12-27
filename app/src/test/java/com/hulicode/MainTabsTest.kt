@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import androidx.compose.ui.unit.dp
 import org.junit.Test
 
 class MainTabsTest {
@@ -46,6 +47,13 @@ class MainTabsTest {
         )
         val recent = selectRecentSessions(listOf(g1, g2), limit = 2)
         assertEquals(listOf("b", "c"), recent.map { it.session.id })
+    }
+
+    @Test
+    fun liquid_glass_clearance_covers_bar_margin_and_navigation_inset() {
+        // 64 栏高 + 10*2 外边距 + 8 间隔，系统导航条另加。
+        assertEquals(92.dp, liquidGlassBottomClearance(0.dp))
+        assertEquals(116.dp, liquidGlassBottomClearance(24.dp))
     }
 
     @Test
