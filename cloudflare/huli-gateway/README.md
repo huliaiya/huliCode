@@ -47,7 +47,24 @@ npx wrangler secret put UPSTREAM_API_KEY
 npx wrangler secret put MAIL_API_KEY
 ```
 
-邮件接口约定：Worker 向 `MAIL_API_URL` 发送 `POST` JSON `{from, to, subject, text}`，请求头带 `Authorization: Bearer <MAIL_API_KEY>`；接口返回 2xx 视为发送成功。若邮件服务商的接口格式不同，需要在中间加一层适配转发。
+邮件接口约定：Worker 向 `MAIL_API_URL` 发送 `POST` JSON `{from, to, subject, text, html}`（HTML 版验证码邮件 + 纯文本兜底，Resend 接口原生支持），请求头带 `Authorization: Bearer <MAIL_API_KEY>`；接口返回 2xx 视为发送成功。若邮件服务商的接口格式不同，需要在中间加一层适配转发。
+
+#### 自定义发信域名 / 二级域名
+
+`MAIL_FROM` 可以填任意已验证域名下的地址，也可以带显示名，例如：
+
+- `noreply@huliaiya.icu`（根域名，当前配置）
+- `noreply@mail.huliaiya.icu`（二级域名）
+- `huli <noreply@auth.huliaiya.icu>`（带显示名的二级域名）
+
+注意：Resend 里每个域名/二级域名都要**单独添加并验证**，验证了根域名不自动覆盖二级域名，反过来也一样。换成二级域名发信的步骤：
+
+1. 在 Resend 控制台 **Domains → Add Domain** 添加二级域名（如 `mail.huliaiya.icu`）。
+2. 把 Resend 给出的 DKIM / SPF 记录原样加到 Cloudflare DNS；CNAME 记录必须选「仅 DNS」（灰色云朵，不要开代理），值不要截断。
+3. 等 Resend 里该二级域名状态变成 **Verified**（通常几分钟，DNS 慢时可达数小时）。
+4. 把 `wrangler.toml` 里的 `MAIL_FROM` 改成该二级域名下的地址，提交推送（Workers Builds 自动部署），或在 Cloudflare 控制台改 Worker 变量后重新部署。
+
+在二级域名验证通过之前不要先改 `MAIL_FROM`，否则 Resend 会拒绝发送（403 域名未验证），接口返回 `mail_send_failed`。只改发件地址不需要改代码。
 
 ### 4. 部署
 

@@ -101,6 +101,86 @@ function randomEmailCode() {
   return String(values[0] % 1000000).padStart(6, "0");
 }
 
+// 验证码邮件：HTML 版用表格布局 + 内联样式（兼容各邮箱客户端，不依赖外部图片/字体），
+// 小狐狸品牌橙色调；同时保留纯文本版兜底，不支持 HTML 的客户端也能读。
+function buildVerificationEmail(code) {
+  const safeCode = String(code).replace(/[^0-9]/g, "");
+  const subject = "huli 登录验证码";
+  const text = [
+    "你好，",
+    "",
+    `你的 huli 登录验证码是：${safeCode}`,
+    "",
+    "验证码 10 分钟内有效，请勿转发给任何人。",
+    "如非本人操作，请忽略本邮件，你的账号不会受到影响。",
+    "",
+    "—— huli 公益站",
+  ].join("\n");
+  const html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>${subject}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#fdf3e7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;">
+<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">你的 huli 登录验证码是 ${safeCode}，10 分钟内有效。</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#fdf3e7;padding:32px 16px;">
+  <tr>
+    <td align="center">
+      <table role="presentation" width="560" cellpadding="0" cellspacing="0" style="max-width:560px;width:100%;background-color:#ffffff;border-radius:20px;overflow:hidden;box-shadow:0 12px 32px rgba(154,52,18,0.12);">
+        <tr>
+          <td style="background-color:#ea580c;background-image:linear-gradient(135deg,#f59e0b 0%,#f97316 45%,#ea580c 100%);padding:28px 36px;">
+            <table role="presentation" cellpadding="0" cellspacing="0">
+              <tr>
+                <td style="width:44px;height:44px;background-color:#ffffff;border-radius:12px;text-align:center;vertical-align:middle;font-size:24px;font-weight:800;color:#ea580c;line-height:44px;">h</td>
+                <td style="padding-left:14px;vertical-align:middle;">
+                  <div style="font-size:22px;font-weight:800;color:#ffffff;letter-spacing:0.5px;line-height:1.2;">huli</div>
+                  <div style="font-size:12px;color:#ffedd5;line-height:1.4;">公益站账号</div>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:34px 36px 8px 36px;">
+            <div style="font-size:20px;font-weight:700;color:#292524;line-height:1.4;">登录验证码</div>
+            <p style="margin:12px 0 0 0;font-size:14px;color:#78716c;line-height:1.7;">你好，你正在登录 huli 公益站账号。请在登录页面输入下面的验证码完成验证：</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:22px 36px 6px 36px;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+              <tr>
+                <td align="center" style="background-color:#fff7ed;border:1.5px dashed #fdba74;border-radius:16px;padding:24px 12px;">
+                  <div style="font-family:'SF Mono',Consolas,'Courier New',monospace;font-size:42px;font-weight:800;letter-spacing:12px;color:#9a3412;line-height:1.1;text-indent:12px;">${safeCode}</div>
+                  <div style="margin-top:10px;font-size:12px;color:#c2703d;">10 分钟内有效 · 请勿转发给任何人</div>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:18px 36px 30px 36px;">
+            <p style="margin:0;font-size:13px;color:#a8a29e;line-height:1.7;">如果这不是你本人的操作，请直接忽略本邮件，你的账号不会受到影响。huli 工作人员不会向你索要验证码。</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="background-color:#fafaf9;border-top:1px solid #f5f5f4;padding:18px 36px;">
+            <div style="font-size:12px;color:#a8a29e;line-height:1.6;">此邮件由 huli 公益站系统自动发送，请勿直接回复。</div>
+          </td>
+        </tr>
+      </table>
+      <div style="margin-top:18px;font-size:12px;color:#d6c7b8;">huli · 让免费模型触手可及</div>
+    </td>
+  </tr>
+</table>
+</body>
+</html>`;
+  return { subject, text, html };
+}
+
 function constantTimeEqual(a, b) {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -506,6 +586,7 @@ async function handleEmailRequest(request, env) {
     .bind(codeId, email, codeHash, ip, now, now + EMAIL_CODE_TTL_MS)
     .run();
 
+  const mail = buildVerificationEmail(code);
   let mailResponse;
   try {
     mailResponse = await fetch(env.MAIL_API_URL, {
@@ -517,8 +598,9 @@ async function handleEmailRequest(request, env) {
       body: JSON.stringify({
         from: env.MAIL_FROM,
         to: email,
-        subject: "huli 登录验证码",
-        text: `你的 huli 登录验证码是 ${code}，10 分钟内有效。如非本人操作，请忽略本邮件。`,
+        subject: mail.subject,
+        text: mail.text,
+        html: mail.html,
       }),
     });
   } catch {
