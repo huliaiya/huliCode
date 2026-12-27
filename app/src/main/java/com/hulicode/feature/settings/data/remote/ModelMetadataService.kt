@@ -321,6 +321,15 @@ class ModelMetadataService @Inject constructor(
                 lookup(catalog.byProvider, preferred, strippedCandidates(name).drop(1))?.let { return it }
                 lookup(catalog.lowerByProvider, preferred, strippedCandidates(name.lowercase()).drop(1))?.let { return it }
             }
+            // 中转站常给模型名加渠道前缀（bai-deepseek-v4.1-flash-1214、bu-glm-...）。
+            // 原名与已知后缀都匹配不到时，再剥一层短前缀；只接受剥后以已知模型家族开头
+            // 且能精确命中的候选，避免把未知模型误认成目录里的其他模型。匹配不到会回退
+            // 128k 默认窗口，导致 1M 窗口的模型在约 274k 时就被误判超限并提前压缩。
+            for (name in names) {
+                val candidate = relayPrefixStrippedCandidate(name) ?: continue
+                lookup(catalog.byProvider, preferred, listOf(candidate))?.let { return it }
+                lookup(catalog.lowerByProvider, preferred, listOf(candidate.lowercase()))?.let { return it }
+            }
             for (name in names) {
                 val lastDash = name.lastIndexOf('-')
                 if (lastDash <= name.lastIndexOf('/') + 1) continue
@@ -369,6 +378,26 @@ class ModelMetadataService @Inject constructor(
                 candidates.add(current)
             }
             return candidates
+        }
+
+        private val KNOWN_MODEL_FAMILY_PREFIXES = listOf(
+            "deepseek-", "glm-", "qwen", "kimi-", "minimax-", "gemini-", "claude-",
+            "gpt-", "llama-", "mistral-", "grok-", "doubao-", "hunyuan-", "ernie-",
+            "phi-", "command-", "nova-"
+        )
+
+        /** 剥离一层中转站渠道前缀，如 `bai-deepseek-v4.1-flash-1214` -> `deepseek-v4.1-flash-1214`。 */
+        private fun relayPrefixStrippedCandidate(modelId: String): String? {
+            val base = modelId.substringAfterLast('/')
+            val dash = base.indexOf('-')
+            if (dash !in 2..16) return null
+            val prefix = base.substring(0, dash)
+            if (!prefix.all { it.isLetterOrDigit() }) return null
+            val candidate = base.substring(dash + 1)
+            val lower = candidate.lowercase()
+            return candidate.takeIf {
+                '-' in it && KNOWN_MODEL_FAMILY_PREFIXES.any(lower::startsWith)
+            }
         }
 
         /** 生成匹配候选：原始 id 在前，随后迭代剥离常见后缀（能力后缀、日期、版本、OpenRouter 冒号后缀及括号形式）。 */

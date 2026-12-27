@@ -61,7 +61,11 @@ class ModelMetadataServiceTest {
                   "glm-5.3": {"id": "glm-5.3"},
                   "priority-model": {"id": "priority-model"},
                   "priority-model-preview": {"id": "priority-model-preview"},
-                  "relay-model": {"id": "relay-model"}
+                  "relay-model": {"id": "relay-model"},
+                  "deepseek-v4.1-flash-1214": {
+                    "id": "deepseek-v4.1-flash-1214",
+                    "limit": {"context": 1000000, "output": 393216}
+                  }
                 }
               },
               "zhipuai": {
@@ -196,6 +200,18 @@ class ModelMetadataServiceTest {
     @Test
     fun fallbackCandidateIgnoringCase_winsOverShorterKnownSuffixMatch() {
         assertEquals("zhipuai", matchedProvider("RELAY-MODEL-PREVIEW-CHANNEL-custom"))
+    }
+
+    @Test
+    fun relayChannelPrefix_matchesKnownModelAndWindow() {
+        val meta = ModelMetadataService.findMetadata(
+            catalog,
+            ProviderType.OPENAI,
+            "bai-deepseek-v4.1-flash-1214"
+        )
+        assertEquals("deepseek-v4.1-flash-1214", meta?.id)
+        assertEquals(1_000_000, meta?.contextTokens)
+        assertEquals("openrouter", matchedProvider("bu-deepseek-v4.1-flash-1214"))
     }
 
     @Test
