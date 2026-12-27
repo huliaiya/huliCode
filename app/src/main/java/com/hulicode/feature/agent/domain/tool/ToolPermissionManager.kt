@@ -14,16 +14,19 @@ import kotlinx.coroutines.flow.asStateFlow
 @Singleton
 class ToolPermissionManager private constructor(
     private val observationEvents: ChatObservationEvents,
-    private val appContext: Context?
+    private val appContext: Context?,
+    // 仅用于区分 JVM 签名：Context? 与 Context 擦除后相同，
+    // 无此参数主构造与 @Inject 次构造签名冲突（Platform declaration clash）。
+    @Suppress("UNUSED_PARAMETER") signatureMarker: Boolean
 ) {
     @Inject
     constructor(
         observationEvents: ChatObservationEvents,
         @ApplicationContext appContext: Context
-    ) : this(observationEvents, appContext as Context?)
+    ) : this(observationEvents, appContext, true)
 
     /** 单测用：无 Context 时不解析 titleRes 等本地化资源。 */
-    constructor(observationEvents: ChatObservationEvents) : this(observationEvents, null)
+    constructor(observationEvents: ChatObservationEvents) : this(observationEvents, null, true)
     /**
      * 所有待决授权请求，按插入顺序保存（key = 请求 id）。多会话并行时每个会话可各自挂起一个请求，
      * 互不阻塞——这样侧边栏才能同时点亮所有等待授权的会话。同一会话内的权限请求由 workflow 串行处理，
