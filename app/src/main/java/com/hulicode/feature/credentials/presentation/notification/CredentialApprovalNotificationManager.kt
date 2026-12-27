@@ -1,5 +1,6 @@
 package com.hulicode.feature.credentials.presentation.notification
 
+import android.app.ActivityManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -44,13 +45,59 @@ internal fun credentialShouldNotify(inForeground: Boolean, approvalEnabled: Bool
     approvalEnabled && !inForeground
 
 /**
+ * 「用户正看着 App」判定：进程已 STARTED 还不够——分屏/自由窗口里
+ * App 可见但未聚焦（另一窗格在操作、或被其他窗口遮挡）时生命周期仍是
+ * STARTED，旧判定会把凭证通知压掉、用户根本没注意到弹窗。故再要求
+ * 进程 importance 到 FOREGROUND 档：分屏未聚焦窗格一般是 VISIBLE 档，
+ * 此时照常发通知。个别 ROM 分屏双窗格都报 FOREGROUND、或系统弹窗
+ * （权限框等）短暂压低 importance 时，判定可能偏松/偏紧一档，
+ * 后果只是少弹或多弹一条，不影响审批本身。
+ */
+internal fun credentialVisiblyForeground(processStarted: Boolean, processImportance: Int): Boolean =
+    processStarted && processImportance <= ActivityManager.IMPORTANCE_FOREGROUND
+
+/**
+ * 通知文案清洗：通用凭证的名称/服务器/账号/用途由 AI 填写，可含换行、
+ * 控制字符、双向文本覆盖（U+202E 等）与零宽字符，能在通知里伪造
+ * 「已批准」假行或把主机名视觉重排成另一个域名。统一把控制/格式/
+ * 分隔类字符换成空格并折叠空白，通知只剩单行可读文本；[maxLength]
+ * 截断长字段（用途类），防其把关键字段挤出可视区。
+ */
+internal fun sanitizeCredentialNotificationText(raw: String, maxLength: Int = Int.MAX_VALUE): String {
+    val cleaned = buildString(raw.length) {
+        for (ch in raw) {
+            val misleading = ch.category in setOf(
+                CharCategory.CONTROL,
+                CharCategory.FORMAT,
+                CharCategory.LINE_SEPARATOR,
+                CharCategory.PARAGRAPH_SEPARATOR
+            )
+            append(if (misleading || ch.isWhitespace()) ' ' else ch)
+        }
+    }.replace(Regex(" +"), " ").trim()
+    return if (cleaned.length > maxLength) {
+        cleaned.take((maxLength - 1).coerceAtLeast(0)).trimEnd() + "…"
+    } else {
+        cleaned
+    }
+}
+
+/**
+ * 通知正文组装：主机/账号或服务器/名称等关键信息在最前（折叠态通知
+ * 只露一行，先被截断的只能是后面的），会话标题置于末行标注归属。
+ */
+internal fun credentialNotificationBody(detail: String, sessionLine: String?): String =
+    if (sessionLine.isNullOrBlank()) detail else "$detail\n$sessionLine"
+
+/**
  * 凭证类审批的后台通知：容器请求 Git 凭证（批准/填写）、AI 请求添加/使用通用凭证。
  *
  * 此前这些请求只有前台全局弹窗，用户切后台后完全不知道 AI 在等批准，git 操作
  * 挂到 5 分钟超时才失败。现在与工具审批共用 agent_approval 高优先级渠道：
- * 后台逐条发通知（会话名 + 请求摘要，不含密钥明文），点击直达对应会话，
- * 全局弹窗随即在眼前；请求被处理/超时后自动撤销对应通知。
- * 前台时弹窗本身可见，不发通知打扰。
+ * 后台逐条发通知（主机/账号或服务器/名称在前、会话名置后，不含密钥明文），
+ * 点击直达对应会话，全局弹窗随即在眼前；请求被处理/超时后自动撤销对应通知。
+ * 用户正看着 App（聚焦前台）时弹窗本身可见，不发通知打扰；分屏未聚焦
+ * 仍发。锁屏完全不显示（VISIBILITY_SECRET），解锁后才可见可批准。
  */
 @Singleton
 class CredentialApprovalNotificationManager @Inject constructor(
@@ -109,11 +156,18 @@ class CredentialApprovalNotificationManager @Inject constructor(
     private suspend fun currentItems(): List<Item> {
         val items = mutableListOf<Item>()
         bridge.request.value?.let { req ->
-            val host = if (req.port != null && req.port != 443) "${req.host}:${req.port}" else req.host
+            // 主机/账号是批准决策的关键信息，放正文最前且先清洗，
+            // 防异常字符把主机名伪装成别的域名。
+            val rawHost = if (req.port != null && req.port != 443) "${req.host}:${req.port}" else req.host
+            val host = sanitizeCredentialNotificationText(rawHost)
             // Git 请求来自容器、无会话归属：用最近查看的会话标注并作为点击落点。
             val sessionId = activeSessionStore.current.value
             val body = if (req.savedUsername != null) {
-                context.getString(R.string.notification_credential_git_approve_body, host, req.savedUsername)
+                context.getString(
+                    R.string.notification_credential_git_approve_body,
+                    host,
+                    sanitizeCredentialNotificationText(req.savedUsername)
+                )
             } else {
                 context.getString(R.string.notification_credential_git_fill_body, host)
             }
@@ -134,8 +188,14 @@ class CredentialApprovalNotificationManager @Inject constructor(
         }
         genericRequestManager.addRequest.value?.let { req ->
             val sessionId = req.sessionId.ifBlank { activeSessionStore.current.value }
-            val detail = listOf(req.name, req.server, req.reason)
-                .filter { it.isNotBlank() }.joinToString(" · ")
+            // 服务器/账号/名称在前（决策关键信息），AI 写的理由截断置后；
+            // 全部清洗控制/双向字符，防伪造文案误导批准。
+            val detail = listOf(
+                sanitizeCredentialNotificationText(req.server),
+                sanitizeCredentialNotificationText(req.username),
+                sanitizeCredentialNotificationText(req.name),
+                sanitizeCredentialNotificationText(req.reason, MAX_REASON_LENGTH)
+            ).filter { it.isNotBlank() }.joinToString(" · ")
             items += Item(
                 key = "generic-add:${req.requestId}",
                 sessionId = sessionId,
@@ -149,8 +209,12 @@ class CredentialApprovalNotificationManager @Inject constructor(
         }
         genericRequestManager.useRequest.value?.let { req ->
             val sessionId = req.sessionId.ifBlank { activeSessionStore.current.value }
-            val detail = listOf(req.name, req.server, req.purpose)
-                .filter { it.isNotBlank() }.joinToString(" · ")
+            val detail = listOf(
+                sanitizeCredentialNotificationText(req.server),
+                sanitizeCredentialNotificationText(req.username),
+                sanitizeCredentialNotificationText(req.name),
+                sanitizeCredentialNotificationText(req.purpose, MAX_REASON_LENGTH)
+            ).filter { it.isNotBlank() }.joinToString(" · ")
             items += Item(
                 key = "generic-use:${req.requestId}",
                 sessionId = sessionId,
@@ -165,21 +229,31 @@ class CredentialApprovalNotificationManager @Inject constructor(
         return items
     }
 
+    /** 会话标题置于正文末行：长标题不再把主机/服务器挤出折叠态可视区。 */
     private suspend fun withSessionTitle(sessionId: String?, body: String): String {
         val title = sessionId?.let { sid ->
             runCatching { sessionUseCase.getSessionById(sid) }.getOrNull()
                 ?.takeIf { it.parentId == null }?.title
                 ?.ifBlank { context.getString(R.string.chat_default_session_title) }
         }
-        return if (title.isNullOrBlank()) body else "$title · $body"
+        val sessionLine = title
+            ?.let { sanitizeCredentialNotificationText(it, MAX_SESSION_TITLE_LENGTH) }
+            ?.takeIf { it.isNotBlank() }
+            ?.let { context.getString(R.string.notification_credential_session_line, it) }
+        return credentialNotificationBody(body, sessionLine)
     }
 
     private suspend fun render() = renderMutex.withLock {
         val manager = NotificationManagerCompat.from(context)
         val items = currentItems()
+        val processInfo = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(processInfo)
         val shouldNotify = credentialShouldNotify(
-            inForeground = ProcessLifecycleOwner.get().lifecycle.currentState
-                .isAtLeast(Lifecycle.State.STARTED),
+            inForeground = credentialVisiblyForeground(
+                processStarted = ProcessLifecycleOwner.get().lifecycle.currentState
+                    .isAtLeast(Lifecycle.State.STARTED),
+                processImportance = processInfo.importance
+            ),
             approvalEnabled = settings.approvalNotificationEnabled.first()
         )
         if (!shouldNotify || items.isEmpty()) {
@@ -203,10 +277,6 @@ class CredentialApprovalNotificationManager @Inject constructor(
         posted.keys.filter { it !in currentKeys }.forEach { key ->
             posted.remove(key)?.let { manager.cancel(it) }
         }
-        val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_info_details)
-            .setContentTitle(context.getString(R.string.notification_public_title))
-            .build()
         items.forEach { item ->
             val id = credentialNotificationId(item.key)
             val isNew = item.key !in posted
@@ -227,9 +297,13 @@ class CredentialApprovalNotificationManager @Inject constructor(
                 .setOnlyAlertOnce(!isNew)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
-                // 锁屏只显示脱敏公开版本，主机/账号/用途不外露。
-                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                .setPublicVersion(publicVersion)
+                // 锁屏完全不显示（VISIBILITY_SECRET）：主机/账号/用途不外露，
+                // 批准/拒绝按钮在锁屏也不可见、不可点，须解锁后才能操作；
+                // 代价是锁屏没有任何待审批提示。个别 ROM 仍可能在锁屏露出
+                // 应用图标/通知计数，或用户在系统设置里把渠道锁屏可见性
+                // 改高后覆盖此设置——接收器侧另有锁态拦截批准兜底
+                // （见 CredentialApprovalActionReceiver）。
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             builder.addAction(
                 0, context.getString(R.string.notification_approval_action_reject),
                 actionIntent(item, allow = false, notificationId = id)
@@ -300,5 +374,8 @@ class CredentialApprovalNotificationManager @Inject constructor(
         const val CHANNEL_ID = "agent_approval"
         const val GROUP = "agent_approvals"
         const val RECHECK_MS = 30_000L
+        /** 理由/用途在通知里的截断长度，防长文案挤掉关键字段。 */
+        const val MAX_REASON_LENGTH = 160
+        const val MAX_SESSION_TITLE_LENGTH = 80
     }
 }

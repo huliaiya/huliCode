@@ -44,7 +44,17 @@ data class PluginRecord(
     /** 每次安装独立生成，区分同版本、同清单甚至相同 ZIP 的重装。 */
     val installRevision: String? = null,
     /** 即使包文件已损坏，停用、卸载或替换时仍要撤销主题选择。 */
-    val hasThemes: Boolean = false
+    val hasThemes: Boolean = false,
+    /**
+     * 逐能力授权（PluginCapability.key 列表）。与 [capabilityArchiveSha256]、
+     * [capabilityInstallRevision] 一起绑定当前包：换包/重装后旧授权自动不匹配，
+     * 不靠安装后异步撤销。安装时一律写空，启用确认时才写入。
+     */
+    val grantedCapabilities: List<String> = emptyList(),
+    val capabilityArchiveSha256: String? = null,
+    val capabilityInstallRevision: String? = null,
+    /** 数据/secrets 的来源身份（见 pluginSourceIdentity）；换来源安装时据此清旧数据。 */
+    val dataSourceIdentity: String? = null
 )
 
 @Serializable

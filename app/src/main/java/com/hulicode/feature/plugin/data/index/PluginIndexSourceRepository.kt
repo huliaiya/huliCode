@@ -91,6 +91,8 @@ class PluginIndexSourceRepository @Inject constructor(
         val next = linkedMapOf<String, PluginIndexSource>()
         lines.forEach { raw ->
             val url = runCatching { normalizeIndexUrl(raw) }.getOrNull() ?: return@forEach
+            // 官方地址只能以宿主内置源出现，自定义列表里重复添加不产生第二个“官方”源。
+            if (url == PluginIndexDefaults.OFFICIAL_URL) return@forEach
             if (url in next) return@forEach
             next[url] = existing[url] ?: PluginIndexSource(
                 id = sourceId(url),

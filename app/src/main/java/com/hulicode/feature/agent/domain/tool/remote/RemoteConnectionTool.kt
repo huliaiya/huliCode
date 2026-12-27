@@ -49,6 +49,13 @@ class RemoteConnectionTool @Inject constructor(
     @Volatile private var cachedConnections: List<com.hulicode.feature.execution.domain.SavedRemoteConnection> =
         emptyList()
 
+    /**
+     * 审批快照（argsKey → 快照）：审批展示什么，执行就复核什么；
+     * 审批后 host/user/workspace 被改则拒绝执行，要求重新审批。
+     */
+    private val approvalSnapshots =
+        java.util.concurrent.ConcurrentHashMap<String, RemoteApprovalSnapshot>()
+
     init {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope.launch {
@@ -98,12 +105,62 @@ class RemoteConnectionTool @Inject constructor(
         )
     )
 
+    override suspend fun buildPermissionRequestAsync(
+        callId: String,
+        args: Map<String, JsonElement>,
+        argsPreview: String
+    ): PendingToolPermission {
+        // 异步审批读实时配置做快照，展示与执行复核用同一份解析结果。
+        val action = args["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (action == "use" || action == "use_local") {
+            val profiles = runCatching {
+                containerSettings.customProfilesFlow.first() + listOf(ContainerProfile.BUILTIN_ALPINE)
+            }.getOrDefault(cachedProfiles + listOf(ContainerProfile.BUILTIN_ALPINE))
+            val connections = runCatching { remoteConnections.connections().first() }
+                .getOrDefault(cachedConnections)
+            val snapshot = resolveRemoteApprovalSnapshot(
+                action = action,
+                profileId = args["profile_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                connectionId = args["connection_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                profiles = profiles,
+                connections = connections,
+                nowMs = System.currentTimeMillis()
+            )
+            approvalSnapshots[argsKey(action, args)] = snapshot
+            return permissionRequest(callId, action, argsPreview, snapshot.details())
+        }
+        return permissionRequest(callId, action, argsPreview, "-")
+    }
+
     override fun buildPermissionRequest(
         callId: String,
         args: Map<String, JsonElement>,
         argsPreview: String
     ): PendingToolPermission {
         val action = args["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val details = if (action == "use" || action == "use_local") {
+            val snapshot = resolveRemoteApprovalSnapshot(
+                action = action,
+                profileId = args["profile_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                connectionId = args["connection_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                profiles = cachedProfiles + listOf(ContainerProfile.BUILTIN_ALPINE),
+                connections = cachedConnections,
+                nowMs = System.currentTimeMillis()
+            )
+            approvalSnapshots[argsKey(action, args)] = snapshot
+            snapshot.details()
+        } else {
+            "-"
+        }
+        return permissionRequest(callId, action, argsPreview, details)
+    }
+
+    private fun permissionRequest(
+        callId: String,
+        action: String,
+        argsPreview: String,
+        details: String
+    ): PendingToolPermission {
         val summaryRes = when (action) {
             "use" -> com.hulicode.R.string.tool_confirm_remote_summary_use
             "use_local" -> com.hulicode.R.string.tool_confirm_remote_summary_use_local
@@ -116,45 +173,51 @@ class RemoteConnectionTool @Inject constructor(
             titleRes = com.hulicode.R.string.tool_confirm_remote_title,
             summaryRes = summaryRes,
             detailsRes = com.hulicode.R.string.tool_confirm_remote_details,
-            detailsArgs = listOf(action, approvalTargetDetails(action, args)),
+            detailsArgs = listOf(action, details),
             argsPreview = argsPreview,
             // 切换执行环境必须在 App 内看完目标 host/user/workspace 才能批准。
             requiresInAppConfirmation = action == "use" || action == "use_local"
         )
     }
 
-    /** use 审批的目标详情：profile/connection id + 解析到的 host:port、user、远程工作区。 */
-    private fun approvalTargetDetails(action: String, args: Map<String, JsonElement>): String {
-        if (action != "use") return "-"
-        val profileId = args["profile_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val connectionId = args["connection_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val remoteProfiles = (cachedProfiles + listOf(ContainerProfile.BUILTIN_ALPINE))
-            .filter { it.mode == ExecutionMode.REMOTE_SSH }
-        val target = when {
-            profileId.isNotEmpty() -> remoteProfiles.firstOrNull { it.id == profileId }
-            connectionId.isNotEmpty() -> remoteProfiles.filter {
-                (it.rootfsSource as? RootfsSource.RemoteSsh)?.connectionId == connectionId
-            }.singleOrNull()
-            else -> null
+    private fun argsKey(action: String, args: Map<String, JsonElement>): String = listOf(
+        action,
+        args["profile_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+        args["connection_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+    ).joinToString("|")
+
+    /**
+     * 执行复核：有未过期审批快照时，实时解析结果必须与快照一致
+     * （host/port/user/auth/workspace/profile/connection），否则拒绝。
+     * 无快照表示未经审批构建（AUTO 模式使用者自选最高权限），不额外拦截。
+     */
+    private suspend fun verifyApprovalSnapshot(
+        action: String,
+        args: Map<String, JsonElement>
+    ): String? {
+        val snapshot = approvalSnapshots.remove(argsKey(action, args)) ?: return null
+        if (System.currentTimeMillis() - snapshot.createdAtMs > APPROVAL_SNAPSHOT_TTL_MS) {
+            return "远程切换审批已过期，请重新发起并确认目标 host/user/workspace"
         }
-        val ssh = target?.rootfsSource as? RootfsSource.RemoteSsh
-        val connection = cachedConnections.firstOrNull {
-            it.id == (ssh?.connectionId ?: connectionId)
+        if (!snapshot.resolved) {
+            return "审批时远程目标未解析（host 为空），拒绝执行；请在设置里确认连接后重新发起"
         }
-        fun clip(value: String): String =
-            value.map { if (it.isISOControl()) ' ' else it }.joinToString("").take(200)
-        return buildList {
-            add("profile: ${clip(target?.let { "${it.name} (${it.id})" } ?: profileId.ifBlank { "(by connection)" })}")
-            add("connection: ${clip(ssh?.connectionId ?: connectionId)}")
-            if (connection != null) {
-                add("host: ${clip(connection.host)}:${connection.port}")
-                add("user: ${clip(connection.username)}")
-                add("auth: ${clip(connection.authType)}")
-            } else {
-                add("host: (unresolved, verify in Settings before approving)")
-            }
-            add("workspace: ${clip(ssh?.remoteWorkspacePath.orEmpty().ifBlank { "(default)" })}")
-        }.joinToString("\n")
+        val profiles = containerSettings.customProfilesFlow.first() +
+            listOf(ContainerProfile.BUILTIN_ALPINE)
+        val connections = remoteConnections.connections().first()
+        val current = resolveRemoteApprovalSnapshot(
+            action = action,
+            profileId = args["profile_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+            connectionId = args["connection_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+            profiles = profiles,
+            connections = connections,
+            nowMs = System.currentTimeMillis()
+        )
+        return if (snapshot.matches(current)) {
+            null
+        } else {
+            "远程目标已在审批后变化（host/user/workspace 与审批快照不一致），拒绝执行；请重新发起并确认"
+        }
     }
 
     override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
@@ -164,8 +227,10 @@ class RemoteConnectionTool @Inject constructor(
         return when (action) {
             "list" -> listConnections()
             "status" -> status()
-            "use" -> useRemote(args)
-            "use_local" -> useLocal()
+            "use", "use_local" -> {
+                verifyApprovalSnapshot(action, args)?.let { return ToolResult.Error(it) }
+                if (action == "use") useRemote(args) else useLocal()
+            }
             else -> ToolResult.Error("未知的 action：$action")
         }
     }
@@ -291,5 +356,9 @@ class RemoteConnectionTool @Inject constructor(
                 put("message", "已切回本地容器执行环境")
             }
         )
+    }
+
+    private companion object {
+        const val APPROVAL_SNAPSHOT_TTL_MS = 10 * 60 * 1000L
     }
 }

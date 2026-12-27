@@ -56,7 +56,7 @@ data class InstalledPlugin(
 ) {
     val id: String get() = record.id
 
-    /** 启用且状态正常、清单可读时，它声明的全部贡献都生效。 */
+    /** 启用且状态正常、清单可读。逐能力授权另见 [hasCapability]，高危能力不随启用自动生效。 */
     val isActive: Boolean
         get() = record.enabled && status == PluginStatus.OK && manifest != null
 }
@@ -71,7 +71,9 @@ data class PluginPreview(
     /** 被替换安装的来源信息；新装时为 null，供界面判断来源是否变化。 */
     val installedSourceId: String? = null,
     val installedRepository: String? = null,
-    val installedOfficial: Boolean? = null
+    val installedOfficial: Boolean? = null,
+    /** 被替换安装的来源身份；与新包来源身份不同表示换来源，旧 secrets/数据须先清。 */
+    val installedSourceIdentity: String? = null
 )
 
 sealed interface PluginPreviewResult {
@@ -140,7 +142,10 @@ class PluginManager internal constructor(
     override val changes: Flow<Unit> = plugins.map { Unit }
 
     override val activeServerConfigChanges: Flow<List<McpServerConfig>> = plugins
-        .map { list -> list.filter { it.isActive }.flatMap { it.content.mcp }.map { it.config } }
+        .map { list ->
+            list.filter { it.hasCapability(PluginCapability.MCP) }
+                .flatMap { it.content.mcp }.map { it.config }
+        }
         .distinctUntilChanged()
 
     internal val _isLoaded = MutableStateFlow(false)
@@ -254,6 +259,22 @@ class PluginManager internal constructor(
     suspend fun uninstall(id: String): Boolean = removeInstalled(id)
 
     suspend fun setEnabled(id: String, enabled: Boolean): Boolean = setPluginEnabled(id, enabled)
+
+    /**
+     * 启用并写入逐能力授权（启用确认清单的结果，与 enabled 同一次 registry 落盘）。
+     * [capabilities] 为 null 时只授低危能力，高危一律默认关。
+     */
+    suspend fun setEnabledWithCapabilities(
+        id: String,
+        capabilities: Set<PluginCapability>?
+    ): Boolean = setPluginEnabled(id, true, capabilities)
+
+    /** 单独开关一项已声明能力（插件详情）；授权绑定当前包摘要与安装代际。 */
+    suspend fun setCapabilityGranted(
+        id: String,
+        capability: PluginCapability,
+        granted: Boolean
+    ): Boolean = setPluginCapabilityGranted(id, capability, granted)
 
     suspend fun applyTheme(theme: PluginTheme, slots: Set<ThemePackSlot>): Boolean =
         applyPluginTheme(theme, slots)

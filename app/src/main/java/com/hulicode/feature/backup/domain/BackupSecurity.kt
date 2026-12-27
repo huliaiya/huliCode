@@ -326,6 +326,25 @@ object BackupSecurity {
         )
     }
 
+    /**
+     * 明文备份的配置文件脱敏：skills / prompts（含子代理定义）/ memory
+     * 文件正文里内嵌的令牌一律掩码后写出，不再因一个文件里有令牌就整包
+     * 拒绝明文导出。路径不动（还原靠路径定位，路径本身不是密钥载体）；
+     * 加密备份不走这里，保留原文。脱敏后仍由 [plaintextSecretsPresent]
+     * 复扫兜底，其余类别（凭证/供应商密钥等）命中仍拒绝明文导出。
+     */
+    fun redactConfigFilesForPlaintext(meta: BackupMetadata): BackupMetadata {
+        val redact = com.hulicode.core.util.LogRedactor::redactInlineSecrets
+        return meta.copy(
+            skills = meta.skills.map { it.copy(content = redact(it.content)) },
+            promptFiles = meta.promptFiles.map { it.copy(content = redact(it.content)) },
+            agentDefinitions = meta.agentDefinitions.map {
+                it.copy(content = redact(it.content))
+            },
+            memoryFiles = meta.memoryFiles.map { it.copy(content = redact(it.content)) }
+        )
+    }
+
     fun plaintextSecretsPresent(meta: BackupMetadata): Boolean {
         if (meta.gitCredentials.any {
                 it.token.isNotBlank() || it.sshPrivateKey.isNotBlank() || it.oauthRefreshToken.isNotBlank()
@@ -351,8 +370,9 @@ object BackupSecurity {
             }
         ) return true
         // 配置文件内容（记忆/技能/提示词/子代理定义）里内嵌的令牌同样算密钥：
-        // 明文备份不得携带，须设口令加密。工作区代码文件不在此列（用户代码
-        // 自行负责，且导出界面已提示明文风险）。
+        // 明文导出先经 redactConfigFilesForPlaintext 脱敏，这里复扫兜底；
+        // 明文导入命中则拒绝（旧包/手工构造包）。工作区代码文件不在此列
+        // （用户代码自行负责，且导出界面已提示明文风险）。
         val configContents = meta.memoryFiles.map { it.content } +
             meta.skills.map { it.content } + meta.promptFiles.map { it.content } +
             meta.agentDefinitions.map { it.content }

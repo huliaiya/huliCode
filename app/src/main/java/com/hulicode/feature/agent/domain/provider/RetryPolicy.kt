@@ -38,23 +38,36 @@ private const val TAG = "RetryPolicy"
 const val MAX_NETWORK_RETRIES = 6
 
 /**
- * 网关类错误（502/504）原样重发的上限：大上下文请求首字节前被网关掐断后，
- * 原样重发同一大包只会反复撞同一拥堵窗口（用户把重试次数设到 1000 时就是
- * 1/1000 无限重发）。超过此数把错误抛给上层，由工作流裁剪工具输出/
- * 压缩上下文/降思考档后再发。
+ * 大上下文网关错误（502/504）每一瘦身阶段内原样重发的次数：原样重发同一大包
+ * 只会反复撞同一拥堵窗口，故每阶段先原样试这么多次，仍失败就把错误抛给上层，
+ * 由工作流裁剪工具输出/压缩上下文/降思考档后再发。
+ *
+ * 这只是「何时触发下一级瘦身」的阶段预算，**不是总重试上限**：总次数始终尊重
+ * 用户在「偏好设置 → 网络」填的值（填 1000 就是 1000，不再被封顶成 2 或 20），
+ * 两级瘦身用完后以瘦身后的请求继续用剩余次数重试。仅当上层明确传入阶段预算
+ * （见 retryStaircase/streamWithStaircaseRetry 的 gatewayStageRetries）时才生效；
+ * 小上下文与非对话调用不传，网关错误同样按用户次数原样重试。
  */
-const val MAX_GATEWAY_TIMEOUT_RETRIES = 2
+const val GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE = 2
 
-// 用户配置的重试次数绝对上限：设置里填再大也封顶，防无限重发烧额度。
-const val MAX_CONFIGURED_NETWORK_RETRIES = 20
-
-// 本次失败实际允许的重试上限：网关类封顶 2 次，其余尊重用户配置但不超过绝对上限。
-internal fun effectiveMaxRetries(error: Throwable, configuredMaxRetries: Int): Int {
-    val configured = configuredMaxRetries.coerceIn(0, MAX_CONFIGURED_NETWORK_RETRIES)
-    return if (isGatewayTimeoutError(error)) {
-        min(configured, MAX_GATEWAY_TIMEOUT_RETRIES)
+/**
+ * 本次调用实际允许的重试次数：用户配置的总次数减去本轮已用次数（[alreadyUsedRetries]，
+ * 含此前阶段的原样重试与瘦身重发），不设任何额外封顶。仅当上层传入
+ * [gatewayStageRetries] 且本次是网关类错误时，再按阶段预算收紧，以便及时触发
+ * 下一级瘦身；阶段预算只提前瘦身，不减少总次数。
+ */
+internal fun effectiveMaxRetries(
+    error: Throwable,
+    configuredMaxRetries: Int,
+    gatewayStageRetries: Int? = null,
+    alreadyUsedRetries: Int = 0
+): Int {
+    val remaining = (configuredMaxRetries.coerceAtLeast(0) - alreadyUsedRetries.coerceAtLeast(0))
+        .coerceAtLeast(0)
+    return if (gatewayStageRetries != null && isGatewayTimeoutError(error)) {
+        min(remaining, gatewayStageRetries.coerceAtLeast(0))
     } else {
-        configured
+        remaining
     }
 }
 
@@ -699,12 +712,20 @@ private fun Throwable.describeForRetryLog(): String {
  * @param onRetry 重试前回调，参数为 (当前重试次数, 最大重试次数)；用于通知上层"正在重试"。
  *                置于 [block] 之前以保证 `retryStaircase { ... }` 的 trailing lambda 仍绑定到 [block]。
  * @param maxRetries 最大重试次数（不含首次请求），由调用方按「偏好设置 → 网络」传入；0 表示不重试。
+ *        这是用户设置的总次数，原样尊重、不另设封顶（填 1000 即最多重试 1000 次）。
+ * @param gatewayStageRetries 大上下文网关错误（502/504）本阶段原样重发预算：达到后把错误
+ *        抛给上层做下一级瘦身（见 [GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE]）。null 表示
+ *        不分阶段，网关错误也按 [maxRetries] 原样重试。阶段预算不减少总次数。
+ * @param alreadyUsedRetries 本轮此前阶段已消耗的重试次数（原样重试 + 瘦身重发）：
+ *        与 [maxRetries] 一起算剩余次数，退避序号与 UI 展示的第几次也从此续数。
  * @param backoff 重试退避参数（首次等待与单次上限），同样来自「偏好设置 → 网络」。
  * @param jitterRandom 退避 jitter 随机源，见 [exponentialDelayMillis]；测试注入固定值断言精确等待。
  */
 suspend fun <T> retryStaircase(
     maxRetries: Int = MAX_NETWORK_RETRIES,
     backoff: RetryBackoff = DEFAULT_RETRY_BACKOFF,
+    gatewayStageRetries: Int? = null,
+    alreadyUsedRetries: Int = 0,
     onKeyFailure: (suspend (Throwable, Boolean) -> Boolean)? = null,
     onRetry: (suspend (attempt: Int, maxRetries: Int, error: RetryErrorInfo) -> Unit)? = null,
     jitterRandom: () -> Double = { Random.nextDouble() },
@@ -725,11 +746,14 @@ suspend fun <T> retryStaircase(
                     continue
                 }
             }
-            val effectiveMax = effectiveMaxRetries(e, maxRetries)
+            val effectiveMax = effectiveMaxRetries(e, maxRetries, gatewayStageRetries, alreadyUsedRetries)
             if (attempt >= effectiveMax) throw e
-            val wait = retryDelayMillis(attempt, e, backoff, jitterRandom)
-            FileLogger.w(TAG, "网络请求失败，第 ${attempt + 1}/$effectiveMax 次重试（等待 ${wait}ms）: ${e.describeForRetryLog()}")
-            onRetry?.invoke(attempt + 1, effectiveMax, e.toRetryErrorInfo())
+            // 退避序号跨阶段续数：瘦身后不从头等，单次等待仍按退避上限封顶。
+            val wait = retryDelayMillis(alreadyUsedRetries.coerceAtLeast(0) + attempt, e, backoff, jitterRandom)
+            val totalMax = maxRetries.coerceAtLeast(0)
+            val displayAttempt = alreadyUsedRetries.coerceAtLeast(0) + attempt + 1
+            FileLogger.w(TAG, "网络请求失败，第 $displayAttempt/$totalMax 次重试（等待 ${wait}ms）: ${e.describeForRetryLog()}")
+            onRetry?.invoke(displayAttempt, totalMax, e.toRetryErrorInfo())
             awaitNetworkIfOffline()
             attempt++
             if (wait > 0) delay(wait)
@@ -750,12 +774,20 @@ suspend fun <T> retryStaircase(
  *                调用方在其中通过 Flow 的 emit() 推送重试事件。
  * @param attemptOnce 单次流式请求；收到内容后调用 onContent，以判定 Key 切换时是否允许重发。
  * @param maxRetries 最大重试次数（不含首次请求），由调用方按「偏好设置 → 网络」传入；0 表示不重试。
+ *        这是用户设置的总次数，原样尊重、不另设封顶（填 1000 即最多重试 1000 次）。
+ * @param gatewayStageRetries 大上下文网关错误（502/504）本阶段原样重发预算：达到后把错误
+ *        抛给上层做下一级瘦身（见 [GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE]）。null 表示
+ *        不分阶段，网关错误也按 [maxRetries] 原样重试。阶段预算不减少总次数。
+ * @param alreadyUsedRetries 本轮此前阶段已消耗的重试次数（原样重试 + 瘦身重发）：
+ *        与 [maxRetries] 一起算剩余次数，退避序号与 UI 展示的第几次也从此续数。
  * @param backoff 重试退避参数（首次等待与单次上限），同样来自「偏好设置 → 网络」。
  * @param jitterRandom 退避 jitter 随机源，见 [exponentialDelayMillis]；测试注入固定值断言精确等待。
  */
 suspend fun streamWithStaircaseRetry(
     maxRetries: Int = MAX_NETWORK_RETRIES,
     backoff: RetryBackoff = DEFAULT_RETRY_BACKOFF,
+    gatewayStageRetries: Int? = null,
+    alreadyUsedRetries: Int = 0,
     onKeyFailure: (suspend (Throwable, Boolean) -> Boolean)? = null,
     attemptOnce: suspend (onContent: () -> Unit) -> Unit,
     onRetry: (suspend (attempt: Int, maxRetries: Int, error: RetryErrorInfo) -> Unit)? = null,
@@ -781,11 +813,14 @@ suspend fun streamWithStaircaseRetry(
             // 已吐字后绝不重发：重发会让用户看到重复正文/思考、重复计费，
             // 且工具调用片段可能已展示。断流以错误收尾，交用户决定是否重发整轮。
             if (receivedContent) throw e
-            val effectiveMax = effectiveMaxRetries(e, maxRetries)
+            val effectiveMax = effectiveMaxRetries(e, maxRetries, gatewayStageRetries, alreadyUsedRetries)
             if (attempt >= effectiveMax) throw e
-            val wait = retryDelayMillis(attempt, e, backoff, jitterRandom)
-            FileLogger.w(TAG, "流式请求失败，第 ${attempt + 1}/$effectiveMax 次重试（等待 ${wait}ms）: ${e.describeForRetryLog()}")
-            onRetry?.invoke(attempt + 1, effectiveMax, e.toRetryErrorInfo())
+            // 退避序号跨阶段续数：瘦身后不从头等，单次等待仍按退避上限封顶。
+            val wait = retryDelayMillis(alreadyUsedRetries.coerceAtLeast(0) + attempt, e, backoff, jitterRandom)
+            val totalMax = maxRetries.coerceAtLeast(0)
+            val displayAttempt = alreadyUsedRetries.coerceAtLeast(0) + attempt + 1
+            FileLogger.w(TAG, "流式请求失败，第 $displayAttempt/$totalMax 次重试（等待 ${wait}ms）: ${e.describeForRetryLog()}")
+            onRetry?.invoke(displayAttempt, totalMax, e.toRetryErrorInfo())
             awaitNetworkIfOffline()
             attempt++
             if (wait > 0) delay(wait)

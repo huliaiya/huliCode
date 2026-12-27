@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.hulicode.core.datastore.preferencesCorruptionHandler
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.plugin.domain.InstalledPlugin
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -26,7 +27,12 @@ private val Context.pluginOverlayDataStore by preferencesDataStore(
 
 /** 使用者对某个插件的系统悬浮窗授权。 */
 @Serializable
-data class PluginOverlayGrant(val grantedAt: Long)
+data class PluginOverlayGrant(
+    val grantedAt: Long,
+    /** 授权绑定的包摘要与安装代际；旧记录缺失时视为未授权（换包不继承）。 */
+    val archiveSha256: String? = null,
+    val installRevision: String? = null
+)
 
 /**
  * 插件级悬浮窗授权。
@@ -43,11 +49,16 @@ class PluginOverlayPermissionRepository @Inject constructor(
     val grants: Flow<Map<String, PluginOverlayGrant>> =
         context.pluginOverlayDataStore.data.map { prefs -> decode(prefs[KEY]) ?: emptyMap() }
 
-    suspend fun grant(pluginId: String, now: Long = System.currentTimeMillis()) {
+    suspend fun grant(plugin: InstalledPlugin, now: Long = System.currentTimeMillis()) {
+        val pluginId = plugin.id
         context.pluginOverlayDataStore.edit { prefs ->
             val current = decode(prefs[KEY]) ?: return@edit
             val next = current.toMutableMap()
-            next[pluginId] = PluginOverlayGrant(grantedAt = now)
+            next[pluginId] = PluginOverlayGrant(
+                grantedAt = now,
+                archiveSha256 = plugin.record.archiveSha256,
+                installRevision = plugin.record.installRevision
+            )
             prefs[KEY] = json.encodeToString(next)
         }
     }
@@ -60,8 +71,9 @@ class PluginOverlayPermissionRepository @Inject constructor(
         }
     }
 
-    suspend fun isGranted(pluginId: String): Boolean =
-        grants.first().containsKey(pluginId)
+    /** 授权必须与当前包摘要、安装代际一致；换包/重装后旧授权自动失效。 */
+    suspend fun isGranted(plugin: InstalledPlugin): Boolean =
+        grants.first()[plugin.id]?.matches(plugin) == true
 
     /** 键不存在视为空 Map；解析失败返回 null，写路径必须中止，否则会把旧授权覆盖掉。 */
     private fun decode(raw: String?): Map<String, PluginOverlayGrant>? {
@@ -78,3 +90,8 @@ class PluginOverlayPermissionRepository @Inject constructor(
         val KEY = stringPreferencesKey("grants")
     }
 }
+
+/** 悬浮窗授权是否仍属于这个实际安装实例。 */
+fun PluginOverlayGrant.matches(plugin: InstalledPlugin): Boolean =
+    archiveSha256 != null && archiveSha256 == plugin.record.archiveSha256 &&
+        installRevision == plugin.record.installRevision

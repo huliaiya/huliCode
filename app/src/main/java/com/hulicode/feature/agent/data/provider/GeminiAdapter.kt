@@ -82,6 +82,8 @@ class GeminiAdapter @Inject constructor(
     override var firstByteTimeoutMs: Long = FIRST_BYTE_TIMEOUT_MS
     override var streamIdleTimeoutMs: Long = 0L
     override var maxNetworkRetries: Int = MAX_NETWORK_RETRIES
+    override var gatewayStageRetries: Int? = null
+    override var alreadyUsedRetries: Int = 0
     override var retryBackoff: RetryBackoff = DEFAULT_RETRY_BACKOFF
 
     /** 自定义请求头：占位符替换后写出，完全覆盖同名默认头。 */
@@ -164,6 +166,8 @@ class GeminiAdapter @Inject constructor(
             retryStaircase(
                 maxRetries = maxNetworkRetries,
                 backoff = retryBackoff,
+                gatewayStageRetries = gatewayStageRetries,
+                alreadyUsedRetries = alreadyUsedRetries,
                 onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
             ) {
                 withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
@@ -309,6 +313,8 @@ class GeminiAdapter @Inject constructor(
             streamWithStaircaseRetry(
                 maxRetries = maxNetworkRetries,
                 backoff = retryBackoff,
+                gatewayStageRetries = gatewayStageRetries,
+                alreadyUsedRetries = alreadyUsedRetries,
                 onKeyFailure = { e, canRetry ->
                     val outcome = switchKeyOnFailure(e, triedKeys)
                     if (outcome != null && canRetry) {
@@ -583,6 +589,8 @@ class GeminiAdapter @Inject constructor(
             retryStaircase(
                 maxRetries = maxNetworkRetries,
                 backoff = retryBackoff,
+                gatewayStageRetries = gatewayStageRetries,
+                alreadyUsedRetries = alreadyUsedRetries,
                 onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
             ) {
                 withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
@@ -643,6 +651,8 @@ class GeminiAdapter @Inject constructor(
             streamWithStaircaseRetry(
                 maxRetries = maxNetworkRetries,
                 backoff = retryBackoff,
+                gatewayStageRetries = gatewayStageRetries,
+                alreadyUsedRetries = alreadyUsedRetries,
                 onKeyFailure = { e, canRetry ->
                     val outcome = switchKeyOnFailure(e, triedKeys)
                     if (outcome != null && canRetry) {

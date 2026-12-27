@@ -100,6 +100,8 @@ class OpenAIAdapter @Inject constructor(
     override var firstByteTimeoutMs: Long = FIRST_BYTE_TIMEOUT_MS
     override var streamIdleTimeoutMs: Long = 0L
     override var maxNetworkRetries: Int = MAX_NETWORK_RETRIES
+    override var gatewayStageRetries: Int? = null
+    override var alreadyUsedRetries: Int = 0
     override var retryBackoff: RetryBackoff = DEFAULT_RETRY_BACKOFF
 
     /**
@@ -213,6 +215,8 @@ class OpenAIAdapter @Inject constructor(
             retryStaircase(
                 maxRetries = maxNetworkRetries,
                 backoff = retryBackoff,
+                gatewayStageRetries = gatewayStageRetries,
+                alreadyUsedRetries = alreadyUsedRetries,
                 onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
             ) {
                 // 地址按当次取用的 Key 现算：切 Key 可能带出该 Key 自己的 Base URL 覆盖。
@@ -388,6 +392,8 @@ class OpenAIAdapter @Inject constructor(
             streamWithStaircaseRetry(
                 maxRetries = maxNetworkRetries,
                 backoff = retryBackoff,
+                gatewayStageRetries = gatewayStageRetries,
+                alreadyUsedRetries = alreadyUsedRetries,
                 onKeyFailure = { e, canRetry ->
                     val outcome = switchKeyOnFailure(e, triedKeys)
                     if (outcome != null && canRetry) {

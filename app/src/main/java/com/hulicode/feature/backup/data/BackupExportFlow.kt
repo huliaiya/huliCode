@@ -221,9 +221,14 @@ internal suspend fun BackupManagerImpl.writeTarGz(
         GzipCompressorOutputStream(fos).use { gz ->
             TarArchiveOutputStream(gz).use { tar ->
                 tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_GNU)
-                val metadata = buildMetadata(options)
-                // 明文导出前扫密钥：剥离逻辑之外的残留（如记忆/技能文件里
-                // 内嵌的令牌）一旦命中直接拒绝，要求设口令加密，不静默带出。
+                val built = buildMetadata(options)
+                // 明文导出：skills/prompts/memory 正文先脱敏再写出；
+                // 其余类别的密钥残留复扫命中仍直接拒绝，要求设口令加密。
+                val metadata = if (plaintextExport) {
+                    BackupSecurity.redactConfigFilesForPlaintext(built)
+                } else {
+                    built
+                }
                 if (plaintextExport && BackupSecurity.plaintextSecretsPresent(metadata)) {
                     throw IllegalArgumentException(
                         context.getString(R.string.backup_plaintext_export_secrets)

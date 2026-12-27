@@ -15,6 +15,7 @@ import com.hulicode.feature.agent.domain.provider.AIStreamChunk
 import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
 import com.hulicode.feature.agent.domain.provider.RepetitionPenalty
 import com.hulicode.feature.agent.domain.provider.EnrichedHttpException
+import com.hulicode.feature.agent.domain.provider.GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE
 import com.hulicode.feature.agent.domain.provider.StreamApiException
 import com.hulicode.feature.agent.domain.provider.ThinkingSignatureInvalidException
 import com.hulicode.feature.agent.domain.provider.extractRawErrorBody
@@ -24,6 +25,7 @@ import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowError
 import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowText
 import com.hulicode.feature.agent.domain.provider.isContextOverflowError
 import com.hulicode.feature.agent.domain.provider.isGatewayTimeoutError
+import com.hulicode.feature.agent.domain.provider.toRetryErrorInfo
 import com.hulicode.feature.agent.domain.provider.clampedFrom
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
 import com.hulicode.feature.agent.domain.preferences.ReasoningLoopPreferences
@@ -408,6 +410,11 @@ class LlmRequestPipeline @Inject constructor(
             }
             var autoRetriesUsed = 0
             var gatewayRecoveriesUsed = 0
+            // 用户设置的重试总次数（不含首次请求）：瘦身阶段只决定何时换更小的请求，
+            // 不覆盖总次数——两级瘦身后继续用剩余次数重试，填 1000 就是 1000。
+            val userMaxRetries = provider.maxNetworkRetries.coerceAtLeast(0)
+            // 本轮已消耗的重试次数：重试层的原样重试（Retrying 事件）+ 瘦身重发。
+            var retriesConsumed = 0
             var retryPrefixText = ""
             var attemptContext = context
             var attemptMessages = messagesToSend
@@ -423,6 +430,16 @@ class LlmRequestPipeline @Inject constructor(
                 presencePenalty = attemptContext.loopGuard.presencePenalty ?: basePenalty.presencePenalty
             )
             provider.clampOutputTokensForInput(predictedInput, contextWindow, outputLimit)
+            // 大上下文且瘦身级别未用完时给重试层阶段预算：原样试满后抛回这里瘦身；
+            // 瘦身用完（或小上下文）不设阶段预算，按用户总次数的剩余次数继续重试。
+            provider.gatewayStageRetries = if (
+                GatewayTimeoutRecovery.shouldRecover(predictedInput, gatewayRecoveriesUsed)
+            ) {
+                GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE
+            } else {
+                null
+            }
+            provider.alreadyUsedRetries = retriesConsumed
             try {
                 try {
                     provider.completeStream(
@@ -434,7 +451,10 @@ class LlmRequestPipeline @Inject constructor(
                         httpContext = httpContext
                     ).collect { chunk ->
                         val now = SystemClock.elapsedRealtime()
-                        if (chunk is AIStreamChunk.Retrying || chunk is AIStreamChunk.KeySwitched) {
+                        if (chunk is AIStreamChunk.Retrying) {
+                            retriesConsumed++
+                            loopGuard.resetForRetry()
+                        } else if (chunk is AIStreamChunk.KeySwitched) {
                             loopGuard.resetForRetry()
                         } else if (loopSettings.detectionEnabled) {
                             val abort = when (chunk) {
@@ -474,6 +494,10 @@ class LlmRequestPipeline @Inject constructor(
                 } finally {
                     provider.restoreOutputTokens()
                     provider.repetitionPenalty = basePenalty
+                    // 阶段预算/已用次数只对本次流式尝试有效，清掉防污染复用的 provider
+                    // （压缩摘要、下一轮调用都应从用户总次数重新算）。
+                    provider.gatewayStageRetries = null
+                    provider.alreadyUsedRetries = 0
                 }
                 break
             } catch (interrupted: ReasoningLoopInterrupted) {
@@ -588,11 +612,14 @@ class LlmRequestPipeline @Inject constructor(
                     snapshotRecoveryTried = snapshotRecoveryTriedState
                 )
             } catch (gatewayError: Exception) {
-                // 大上下文网关错误（502/504）：原样重发已在重试层封顶，这里逐级瘦身再发——
-                // 先裁旧工具输出+降思考档，仍失败再强制压缩上下文+再降一档。
-                // 已吐字不重发（防重复内容/计费），小上下文网关错误按瞬时拥堵直接报错。
+                // 大上下文网关错误（502/504）：本阶段原样重发预算用满后逐级瘦身再发——
+                // 先裁旧工具输出+降思考档，仍失败再强制压缩上下文+再降一档；两级用完后
+                // 以瘦身后的请求继续用用户总次数的剩余次数重试（见上方阶段预算设置）。
+                // 已吐字不重发（防重复内容/计费）；小上下文不瘦身、由重试层按用户次数
+                // 原样重试；用户总次数已用完（或填 0）时不再瘦身重发。
                 if (gatewayError is CancellationException || !isGatewayTimeoutError(gatewayError) ||
                     stream.text.isNotEmpty() || stream.reasoning.isNotEmpty() ||
+                    retriesConsumed >= userMaxRetries ||
                     !GatewayTimeoutRecovery.shouldRecover(predictedInput, gatewayRecoveriesUsed)
                 ) {
                     throw gatewayError
@@ -636,6 +663,16 @@ class LlmRequestPipeline @Inject constructor(
                             "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
                     )
                 }
+                // 瘦身重发本身也是一次重试，计入用户总次数并通知 UI 续数展示
+                // （第 retriesConsumed/userMaxRetries 次），不另开一份次数。
+                retriesConsumed++
+                stream.onChunk(
+                    AIStreamChunk.Retrying(
+                        retriesConsumed,
+                        userMaxRetries,
+                        gatewayError.toRetryErrorInfo()
+                    )
+                )
                 continue
             }
             }

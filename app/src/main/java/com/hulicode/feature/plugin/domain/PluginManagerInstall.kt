@@ -20,6 +20,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+internal class PluginRollbackException(val installed: String, val candidate: String) : Exception()
+
 internal class StagedPackage(
     val pkg: ExtractedPackage,
     val manifest: PluginManifest,
@@ -134,7 +136,8 @@ private fun PluginManager.previewExtracted(token: String, pkg: ExtractedPackage,
         is ContentLoadResult.Ok -> loadedContent.content
     }
     staged[token] = StagedPackage(pkg, manifest, content)
-    val existing = _plugins.value.firstOrNull { it.id == manifest.id }?.record
+    val existingPlugin = _plugins.value.firstOrNull { it.id == manifest.id }
+    val existing = existingPlugin?.record
     return PluginPreviewResult.Ready(
         PluginPreview(
             token = token,
@@ -143,7 +146,10 @@ private fun PluginManager.previewExtracted(token: String, pkg: ExtractedPackage,
             installedVersion = existing?.version,
             installedSourceId = existing?.sourceId,
             installedRepository = existing?.repository,
-            installedOfficial = existing?.official
+            installedOfficial = existing?.official,
+            installedSourceIdentity = existing?.let {
+                it.dataSourceIdentity ?: it.sourceIdentity(existingPlugin.manifest?.repository)
+            }
         )
     )
 }
@@ -191,6 +197,10 @@ internal suspend fun PluginManager.commitStagedInstall(
             try {
                 commitInstall(token, pending, origin)
                 PluginInstallResult.Installed(manifest.id)
+            } catch (e: PluginRollbackException) {
+                PluginInstallResult.Failed(
+                    PluginError(PluginErrorCode.VERSION_ROLLBACK, "${e.installed} -> ${e.candidate}")
+                )
             } catch (e: IOException) {
                 FileLogger.e(PluginManager.TAG, "安装插件失败: ${manifest.id}", e)
                 PluginInstallResult.Failed(PluginError(PluginErrorCode.STORAGE_FAILED, e.javaClass.simpleName))
@@ -209,6 +219,22 @@ private suspend fun PluginManager.commitInstall(token: String, pending: StagedPa
     deleteTree(backup)
 
     val existing = _plugins.value.firstOrNull { it.id == manifest.id }
+    // 索引防回滚：在线来源不得把已安装插件降到更低版本（旧漏洞版重放）。
+    // 本地导入保留使用者显式降级路径，仍走预览确认与换包清授权。
+    if (existing != null && origin.kind == PluginInstallOrigin.KIND_INDEX) {
+        val installedVersion = SemVer.parse(existing.record.version)
+        if (installedVersion != null && manifest.version < installedVersion) {
+            throw PluginRollbackException(existing.record.version, manifest.version.toString())
+        }
+    }
+    val newSourceIdentity = pluginSourceIdentity(
+        origin.kind, origin.sourceId, origin.indexUrl, origin.repository,
+        origin.official, manifest.repository
+    )
+    val existingSourceIdentity = existing?.record?.let {
+        it.dataSourceIdentity ?: it.sourceIdentity(existing.manifest?.repository)
+    }
+    val sourceChanged = existing != null && existingSourceIdentity != newSourceIdentity
     if (existing == null) deleteTree(dataDirFor(manifest.id))
     val installRevision = UUID.randomUUID().toString()
     val preservedDependency = preserveExistingDependencies(existing, pending)
@@ -233,7 +259,12 @@ private suspend fun PluginManager.commitInstall(token: String, pending: StagedPa
         sourceKind = SOURCE_PACKAGE,
         devDirName = null,
         installRevision = installRevision,
-        hasThemes = hasThemes
+        hasThemes = hasThemes,
+        // 换包清授权原子化：新记录落盘即无任何能力授权，旧授权绑旧摘要/代际自动失效。
+        grantedCapabilities = emptyList(),
+        capabilityArchiveSha256 = null,
+        capabilityInstallRevision = null,
+        dataSourceIdentity = newSourceIdentity
     )
     val themePluginId = manifest.id.takeIf { record.hasThemes || existing?.record?.hasThemes == true }
     val prepared = if (record.hasThemes) {
@@ -267,6 +298,9 @@ private suspend fun PluginManager.commitInstall(token: String, pending: StagedPa
         if (themePluginId != null && installed.status != PluginStatus.OK) {
             throw IOException("无法读取将要安装的插件: ${manifest.id}")
         }
+        // 同 ID 换来源：先清旧数据再落新记录；崩溃/回滚时宁可数据已清，
+        // 也不让新来源包读到旧来源的数据（secrets 由调用方在安装前先清）。
+        if (sourceChanged) deleteTree(dataDirFor(manifest.id))
         saveRecords(others.map { it.record } + record, themePluginId, if (record.enabled) prepared else emptyMap())
     } catch (e: IOException) {
         // 只在 registry 提交前回滚；恢复失败时保留私有事务与备份供下次重试。
@@ -323,7 +357,17 @@ internal suspend fun PluginManager.bindDevDirectory(id: String, dirName: String)
             manifestSha256 = PluginPackageReader.sha256Hex(File(dir, PluginPackageReader.MANIFEST_FILE).readBytes()),
             archiveSha256 = directoryFingerprint(dir),
             installRevision = UUID.randomUUID().toString()
-        )
+        ).let { bound ->
+            // 开发目录是使用者自己的代码：绑定时把已有能力授权重绑到新摘要/代际。
+            bound.copy(
+                capabilityArchiveSha256 = bound.archiveSha256.takeIf {
+                    current.record.capabilityArchiveSha256 != null
+                },
+                capabilityInstallRevision = bound.installRevision.takeIf {
+                    current.record.capabilityArchiveSha256 != null
+                }
+            )
+        }
         val loaded = loadDevelopment(updated, dir)
         if (loaded.status != PluginStatus.OK) return@withLock false
         val effectiveRecord = loaded.record
@@ -351,7 +395,16 @@ internal suspend fun PluginManager.reloadDevDirectory(dirName: String): Boolean 
             dependenciesHash = current.record.dependenciesHash,
             dependencyFingerprint = current.record.dependencyFingerprint,
             installRevision = UUID.randomUUID().toString()
-        )
+        ).let { bound ->
+            bound.copy(
+                capabilityArchiveSha256 = bound.archiveSha256.takeIf {
+                    current.record.capabilityArchiveSha256 != null
+                },
+                capabilityInstallRevision = bound.installRevision.takeIf {
+                    current.record.capabilityArchiveSha256 != null
+                }
+            )
+        }
         val loaded = loadDevelopment(updated, dir)
         if (loaded.status != PluginStatus.OK) return@withLock false
         val effectiveRecord = loaded.record

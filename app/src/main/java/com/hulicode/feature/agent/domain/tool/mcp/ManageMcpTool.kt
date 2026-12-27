@@ -33,9 +33,37 @@ class ManageMcpTool @Inject constructor(
     private val mcpManager: Lazy<McpManager>,
     @param:ApplicationContext private val appContext: Context
 ) : AgentTool() {
-    private companion object {
+    internal companion object {
         const val TAG = "ManageMcpTool"
         val HTTP_URL = Regex("https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
+
+        // 审批详情与执行共用上限：展示不截断隐藏参数，超限直接拒绝写入。
+        const val MAX_ARGS = 64
+        const val MAX_ARG_CHARS = 512
+        const val MAX_COMMAND_CHARS = 512
+        const val MAX_MAP_ENTRIES = 64
+        const val MAX_KEY_CHARS = 128
+        const val MAX_DETAILS_CHARS = 8192
+
+        /**
+         * 审批展示转义：双引号包裹，控制字符 / bidi 覆盖 / 零宽 / 行分隔符
+         * 一律写成 \uXXXX，杜绝伪造行、视觉欺骗与 args 边界混淆。
+         */
+        internal fun quoteForApproval(value: String): String = buildString {
+            append('"')
+            for (ch in value) {
+                when {
+                    ch == '"' -> append("\\\"")
+                    ch == '\\' -> append("\\\\")
+                    ch.isISOControl() || ch in '\u202A'..'\u202E' ||
+                        ch in '\u2066'..'\u2069' || ch in '\u200B'..'\u200F' ||
+                        ch == '\uFEFF' || ch == '\u2028' || ch == '\u2029' ->
+                        append("\\u%04x".format(ch.code))
+                    else -> append(ch)
+                }
+            }
+            append('"')
+        }
     }
 
     override val name = "manageMcp"
@@ -124,7 +152,7 @@ class ManageMcpTool @Inject constructor(
         argsPreview: String
     ): PendingToolPermission {
         val action = resolveAction(args)
-        val server = args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val server = quoteForApproval(args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty()).trim('"')
         val scope = resolveScope(args)
         val scopeLabel = appContext.getString(if (scope == McpScope.PROJECT) R.string.mcp_scope_project else R.string.mcp_scope_global)
         val summaryRes = when (action) {
@@ -324,7 +352,20 @@ class ManageMcpTool @Inject constructor(
     private fun invalidNameMessage(name: String): String =
         appContext.getString(R.string.tool_mcp_invalid_name, name)
 
+    /** 写入前上限校验：与审批详情展示口径一致，超限不落盘。 */
+    private fun validateServerLimits(server: McpServerConfig): String? = when {
+        server.args.size > MAX_ARGS -> "args 超过上限 $MAX_ARGS 个，拒绝添加"
+        server.args.any { it.length > MAX_ARG_CHARS } -> "单个 arg 超过上限 $MAX_ARG_CHARS 字符，拒绝添加"
+        (server.command?.length ?: 0) > MAX_COMMAND_CHARS -> "command 超过上限 $MAX_COMMAND_CHARS 字符，拒绝添加"
+        server.env.size > MAX_MAP_ENTRIES || server.headers.size > MAX_MAP_ENTRIES ->
+            "env/headers 条目超过上限 $MAX_MAP_ENTRIES，拒绝添加"
+        (server.env.keys + server.headers.keys).any { it.length > MAX_KEY_CHARS } ->
+            "env/headers 键名超过上限 $MAX_KEY_CHARS 字符，拒绝添加"
+        else -> null
+    }
+
     private suspend fun addServer(scope: McpScope, scopeLabel: String, name: String, server: McpServerConfig) {
+        validateServerLimits(server)?.let { throw IllegalArgumentException(it) }
         val current = if (scope == McpScope.PROJECT) mcpConfigRepository.getProjectServers() else mcpConfigRepository.getGlobalServers()
         val existing = current.firstOrNull { it.name == name }
         // 同名覆盖时保留未在本次工具参数里出现的高级字段，避免丢掉 OAuth / 禁用工具 / 已停用状态。
@@ -346,23 +387,37 @@ class ManageMcpTool @Inject constructor(
         mcpManager.get().removeServer(name)
     }
 
-    /** 审批详情：逐项列出将写入的 command/args/url/transport 与 env/header 键名（不含值）。 */
+    /**
+     * 审批详情：逐项列出将写入的 command/args/url/transport 与 env/header 键名（不含值）。
+     * 每个值都经清洗（控制字符、bidi 覆盖、零宽字符一律转义）并加引号，
+     * args 边界不可伪造（"a b"+"c" 与 "a"+"b c" 可区分），条数/长度有上限且超限明示。
+     */
     private fun approvalDetails(action: String, args: Map<String, JsonElement>): String {
-        fun clip(value: String, max: Int = 300): String =
-            value.map { if (it.isISOControl()) ' ' else it }.joinToString("").let {
-                if (it.length > max) it.take(max) + "…" else it
-            }
         fun serverLines(server: McpServerConfig): List<String> = buildList {
-            add("server: ${clip(server.name, 80)}")
+            add("server: ${quoteForApproval(server.name)}")
             if (server.isStdio) {
-                add("command: ${clip(server.command.orEmpty())}")
-                add("args: ${server.args.joinToString(" ") { clip(it, 120) }.ifBlank { "(none)" }}")
+                add("command: ${quoteForApproval(server.command.orEmpty())}")
+                if (server.args.isEmpty()) {
+                    add("args: (none)")
+                } else {
+                    val shown = server.args.take(MAX_ARGS)
+                    add("args[${server.args.size}]: " + shown.joinToString(" ") { quoteForApproval(it) })
+                    if (server.args.size > MAX_ARGS) {
+                        add("args: …另有 ${server.args.size - MAX_ARGS} 个超出上限，执行将被拒绝")
+                    }
+                }
             } else {
-                add("url: ${clip(safeUrlForApproval(server.url.orEmpty()))}")
+                add("url: ${quoteForApproval(safeUrlForApproval(server.url.orEmpty()))}")
                 add("transport: ${server.type.name}")
             }
-            if (server.env.isNotEmpty()) add("env keys: ${server.env.keys.joinToString(", ")}")
-            if (server.headers.isNotEmpty()) add("header keys: ${server.headers.keys.joinToString(", ")}")
+            if (server.env.isNotEmpty()) {
+                add("env keys: " + server.env.keys.take(MAX_MAP_ENTRIES)
+                    .joinToString(", ") { quoteForApproval(it) })
+            }
+            if (server.headers.isNotEmpty()) {
+                add("header keys: " + server.headers.keys.take(MAX_MAP_ENTRIES)
+                    .joinToString(", ") { quoteForApproval(it) })
+            }
         }
         val lines = when (action) {
             "add_stdio", "add_http" -> {
@@ -394,16 +449,20 @@ class ManageMcpTool @Inject constructor(
                 if (parsed.isEmpty()) {
                     listOf("config: (unparseable, import will fail)")
                 } else {
-                    // 全部逐条列出；执行时多于一个会被拒绝，要求逐条调用逐条审批。
                     parsed.flatMap { serverLines(it) }
                 }
             }
             "remove" -> listOf(
-                "server: ${clip(args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty(), 80)}"
+                "server: ${quoteForApproval(args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty())}"
             )
             else -> emptyList()
         }
-        return lines.joinToString("\n").ifBlank { "-" }
+        val joined = lines.joinToString("\n").ifBlank { "-" }
+        return if (joined.length > MAX_DETAILS_CHARS) {
+            joined.take(MAX_DETAILS_CHARS) + "\n…(details truncated, execution limits still apply)"
+        } else {
+            joined
+        }
     }
 
     /** 审批展示用 URL：去掉 userinfo 与 query/fragment（可能含 token），只留 scheme/host/port/path。 */

@@ -8,9 +8,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
@@ -37,9 +37,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -51,6 +51,13 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.hulicode.R
+import com.hulicode.core.plugin.PluginEntryContext
+import com.hulicode.core.plugin.PluginPage
+import com.hulicode.core.plugin.PluginUiActionResult
+import com.hulicode.core.plugin.PluginUiEntry
+import com.hulicode.core.plugin.PluginUiEntryKind
+import com.hulicode.core.plugin.PluginUiSlots
 import com.hulicode.core.ui.EndModalDrawer
 import com.hulicode.core.ui.ImageViewerHost
 import com.hulicode.core.ui.LocalImageViewer
@@ -62,9 +69,10 @@ import com.hulicode.core.ui.pageExit
 import com.hulicode.core.ui.rememberEndDrawerState
 import com.hulicode.core.ui.rememberImageViewerState
 import com.hulicode.core.ui.rememberViewerDecodeSpec
+import com.hulicode.core.ui.settingsPageBackground
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
-import com.hulicode.feature.agent.presentation.notification.VisibleSessionTracker
 import com.hulicode.feature.agent.presentation.component.chatImageLoader
+import com.hulicode.feature.agent.presentation.notification.VisibleSessionTracker
 import com.hulicode.feature.editor.presentation.CodeEditorViewModel
 import com.hulicode.feature.editor.presentation.EditorDocumentDialogs
 import com.hulicode.feature.editor.presentation.EditorEditSessionRegistry
@@ -73,20 +81,18 @@ import com.hulicode.feature.onboarding.domain.OnboardingCoordinator
 import com.hulicode.feature.onboarding.domain.OnboardingStateHolder
 import com.hulicode.feature.onboarding.presentation.LocalOnboardingTargetRegistry
 import com.hulicode.feature.onboarding.presentation.OnboardingTargetRegistry
-import com.hulicode.core.plugin.PluginEntryContext
-import com.hulicode.core.plugin.PluginPage
-import com.hulicode.core.plugin.PluginUiActionResult
-import com.hulicode.core.plugin.PluginUiEntry
-import com.hulicode.core.plugin.PluginUiEntryKind
-import com.hulicode.core.plugin.PluginUiSlots
 import com.hulicode.feature.plugin.presentation.PluginPageHost
 import com.hulicode.feature.plugin.presentation.PluginsViewModel
 import com.hulicode.feature.plugin.presentation.currentLanguageTag
 import com.hulicode.feature.plugin.presentation.displayName
 import com.hulicode.feature.plugin.presentation.drawer.ProjectToolsViewModel
+import com.hulicode.feature.settings.data.notification.QuotaResetNotifier
+import com.hulicode.feature.settings.domain.service.DEFAULT_HULI_GATEWAY_URL
+import com.hulicode.feature.settings.domain.service.findHuliGatewayProvider
 import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.settings.presentation.UpdateCheckUiState
-import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.feature.settings.presentation.component.HULI_PUBLIC_BASE_URL
+import com.hulicode.feature.settings.presentation.component.HuliGatewayLoginSheet
 import com.hulicode.feature.starprompt.domain.StarPromptCoordinator
 import com.hulicode.feature.workspace.presentation.WorkspaceViewModel
 import com.hulicode.feature.workspace.presentation.component.WorkspaceSidebarDialogHost
@@ -96,7 +102,6 @@ import com.hulicode.navigation.groupChatNavGraph
 import com.hulicode.navigation.pluginNavGraph
 import com.hulicode.navigation.settingsNavGraph
 import com.hulicode.navigation.toolsNavGraph
-import com.hulicode.R
 import kotlinx.coroutines.launch
 
 /**
@@ -163,6 +168,8 @@ fun AppNavigation(
         }
         visibleSessionTracker.consumePendingOpen()
     }
+    // 额度重置通知点击直达账号弹层（看今日额度），不只跳设置页让用户再点入口。
+    var showAccountSheetFromNotification by remember { mutableStateOf(false) }
     val pendingOpenAccountSettings by visibleSessionTracker.pendingOpenAccountSettings.collectAsStateWithLifecycle()
     LaunchedEffect(pendingOpenAccountSettings) {
         if (!pendingOpenAccountSettings) return@LaunchedEffect
@@ -173,6 +180,7 @@ fun AppNavigation(
                 restoreState = true
             }
         }
+        showAccountSheetFromNotification = true
         visibleSessionTracker.consumePendingOpenAccountSettings()
     }
     val settingsViewModel: SettingsViewModel = hiltViewModel()
@@ -243,10 +251,14 @@ fun AppNavigation(
     }
     // App 从后台回到前台时再检查一次：间隔与并发由 UpdateCheckStateHolder 控制，避免只在进程首次启动时检查。
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, agreementAccepted) {
+    val resumeContext = LocalContext.current
+    DisposableEffect(lifecycleOwner, agreementAccepted, resumeContext) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && agreementAccepted) {
                 settingsViewModel.checkUpdate(manual = false)
+                // 通知权限刚授予（弹窗允许/系统设置打开后返回）时补发错过的
+                // 额度重置通知并重排；无待补发且权限无变化时内部直接返回。
+                QuotaResetNotifier.onAppResumed(resumeContext)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -845,6 +857,21 @@ fun AppNavigation(
         state = updateCheckState,
         showing = updateDialogShowing
     )
+
+    // 额度重置通知点击直达的账号弹层（额度/开关都在里面），覆盖当前页面之上。
+    val accountProviders by settingsViewModel.providers.collectAsStateWithLifecycle()
+    if (showAccountSheetFromNotification) {
+        HuliGatewayLoginSheet(
+            existingProvider = findHuliGatewayProvider(
+                providers = accountProviders,
+                gatewayUrl = DEFAULT_HULI_GATEWAY_URL,
+                legacyPublicBaseUrl = HULI_PUBLIC_BASE_URL
+            ),
+            onLoginSuccess = { config -> settingsViewModel.saveProvider(config) },
+            onLoggedOut = { cleared -> cleared?.let { settingsViewModel.saveProvider(it) } },
+            onDismiss = { showAccountSheetFromNotification = false }
+        )
+    }
 
     StarPromptDialogHost(
         starPromptCoordinator = starPromptCoordinator,

@@ -64,11 +64,11 @@ internal fun PluginManager.collectAllWorkspaceTools(): List<PluginWorkspaceTool>
     return _plugins.value.flatMap { it.content.workspaceTools }
 }
 
-/** 当前生效的插件 AI 工具：插件启用即可用。 */
+/** 当前生效的插件 AI 工具：启用且运行时能力已确认。 */
 internal fun PluginManager.collectActiveTools(): List<PluginTool> {
     ensureLoaded()
     return _plugins.value
-        .filter { it.isActive }
+        .filter { it.hasCapability(PluginCapability.RUNTIME) }
         .flatMap { it.content.tools }
 }
 
@@ -78,12 +78,20 @@ internal fun PluginManager.collectAllTools(): List<PluginTool> {
     return _plugins.value.flatMap { it.content.tools }
 }
 
-/** 当前生效的插件生命周期 hook：插件启用即可用。 */
+/**
+ * 当前生效的插件生命周期 hook：observe 随启用生效；
+ * transform/review 高危 hook 须单独授权，未授权的直接不进入派发集合。
+ */
 internal fun PluginManager.collectActiveHooks(): List<PluginHook> {
     ensureLoaded()
     return _plugins.value
         .filter { it.isActive }
-        .flatMap { it.content.hooks }
+        .flatMap { plugin ->
+            plugin.content.hooks.filter { hook ->
+                hook.mode == PluginHookModes.OBSERVE ||
+                    plugin.hasCapability(PluginCapability.HOOK_TRANSFORM)
+            }
+        }
 }
 
 /** 全部插件声明的生命周期 hook，不论插件是否启用或已授权；供设置页与调试展示。 */
@@ -92,11 +100,11 @@ internal fun PluginManager.collectAllHooks(): List<PluginHook> {
     return _plugins.value.flatMap { it.content.hooks }
 }
 
-/** 当前生效的插件 MCP server：插件启用即可用。 */
+/** 当前生效的插件 MCP server：高危能力，须单独授权（默认关）。 */
 internal fun PluginManager.collectActiveMcpServers(): List<PluginMcpServer> {
     ensureLoaded()
     return _plugins.value
-        .filter { it.isActive }
+        .filter { it.hasCapability(PluginCapability.MCP) }
         .flatMap { it.content.mcp }
 }
 

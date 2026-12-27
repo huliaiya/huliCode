@@ -137,7 +137,8 @@ object HostPrivateDir {
     fun privateDir(boundDir: File, dirName: String): File {
         val target = File(fromBoundDir(boundDir), dirName)
         if (target.isDirectory && !Files.isSymbolicLink(target.toPath())) {
-            sweepSymlinks(target)
+            // 真源已建立后不在每次访问时全量扫删：使用者合法的内部链接
+            // （如 skills 内相对链接）不应被反复删除；越界链接只在迁移时扫。
             return target
         }
         return migrateDir(boundDir, dirName)
@@ -150,22 +151,38 @@ object HostPrivateDir {
         return migrateFile(boundDir, fileName)
     }
 
-    /** 删除 [root] 下全部符号链接（不跟随），返回删除个数。 */
+    /**
+     * 删除 [root] 下指向 root 之外的符号链接（不跟随），返回删除个数。
+     * 收窄口径：指向 root 内部的相对/绝对链接保留（合法的技能/工具链接），
+     * 只有越界链接（可能指向宿主其它私有文件）才删；无法解析目标的链接也删。
+     * 只在迁移合并时调用，不在每次访问真源时全量扫删。
+     */
     fun sweepSymlinks(root: File): Int {
         if (Files.isSymbolicLink(root.toPath())) {
             return if (root.delete()) 1 else 0
         }
         if (!root.isDirectory) return 0
+        val rootPath = runCatching { root.canonicalFile.toPath() }.getOrNull() ?: return 0
         var removed = 0
-        root.listFiles()?.forEach { child ->
-            removed += if (Files.isSymbolicLink(child.toPath())) {
-                if (child.delete()) 1 else 0
-            } else if (child.isDirectory) {
-                sweepSymlinks(child)
-            } else {
-                0
+        fun sweep(dir: File) {
+            dir.listFiles()?.forEach { child ->
+                when {
+                    Files.isSymbolicLink(child.toPath()) -> {
+                        val target = runCatching {
+                            val raw = Files.readSymbolicLink(child.toPath())
+                            val resolved = if (raw.isAbsolute) raw
+                            else child.parentFile.toPath().resolve(raw)
+                            resolved.normalize()
+                        }.getOrNull()
+                        if (target == null || !target.startsWith(rootPath)) {
+                            if (child.delete()) removed++
+                        }
+                    }
+                    child.isDirectory -> sweep(child)
+                }
             }
         }
+        sweep(root)
         return removed
     }
 

@@ -50,7 +50,7 @@ data class ContainerImageEntry(
     val abiNames: Map<String, String> = emptyMap(),
     /**
      * 标准架构键（arm64/x86_64）→ 官方公布的 SHA-256。下载完成后据此校验，避免镜像被截断或投毒。
-     * 留空表示上游不提供校验和（如 Debian 的 Jenkins artifact），此时跳过校验。
+     * 远程目录必须双架构齐全（Debian 由同步脚本下载 artifact 计算）；内置基线 Debian 可能留空。
      */
     val sha256ByAbi: Map<String, String> = emptyMap()
 )
@@ -174,55 +174,80 @@ internal fun parseContainerImageCatalog(raw: String?): ContainerImageCatalogData
 /**
  * 远程/磁盘缓存目录的钉扎校验：目录经 GitHub 镜像拉取，镜像被攻陷时
  * 可同时改下载源与 checksum。故远程目录只接受：
- * - 源 id 与发行版组合必须在内置目录中出现过，且前缀为 https、host 与
- *   内置同源同发行版一致、无 userinfo/查询串（下载 host 不可被目录换掉）；
- * - 条目 path 为相对路径（无 scheme、无 `..`），abiNames 为安全字符；
- * - 除内置已知的无校验和条目（Debian 滚动 artifact，下载前另有风险
- *   确认）外，每条必须带 arm64+x86_64 双架构 SHA-256（64 位 hex），
- *   缺校验和的新条目直接丢弃，不给「无校验下载」留入口。
+ * - 源 id 与发行版组合必须在内置目录中出现过，且前缀与内置**完全一致**
+ *   （https、host、路径都钉扎，下载地址不可被目录换掉）；
+ * - 条目 id 必须在内置目录中出现过，distro / abiNames 与内置一致；
+ * - 条目 path 模板钉扎：把版本号段通配后必须与内置 path 完全一致，
+ *   只允许补丁版本滚动，不允许指向同 host 的其它文件；字符白名单，
+ *   无 scheme / `..` / 查询串 / 百分号编码 / 反斜杠；
+ * - versionPath 与内置完全一致（为空也必须为空），同样过字符白名单；
+ * - 每条（含 Debian）必须带 arm64+x86_64 双架构 SHA-256（64 位 hex），
+ *   缺校验和直接丢弃，不给「无校验下载」留入口（内置基线里的 Debian
+ *   无校验条目只在回退内置时出现，下载前另有风险确认）；
+ * - 版本不得低于内置基线（防目录回滚到旧漏洞版）。
  * 校验后无条目返回 null，调用方回退内置目录。
  */
 internal fun sanitizeRemoteCatalog(
     remote: ContainerImageCatalogData,
     builtin: ContainerImageCatalogData
 ): ContainerImageCatalogData? {
-    fun hostOf(url: String): String? =
-        runCatching { java.net.URI(url) }.getOrNull()
-            ?.takeIf { it.scheme == "https" && it.userInfo == null && it.query == null }
-            ?.host?.lowercase()
     val sources = remote.sources.mapNotNull { (sourceId, source) ->
         val builtinSource = builtin.sources[sourceId] ?: return@mapNotNull null
         val distros = source.distros.filter { (distro, prefix) ->
-            if (prefix.isBlank()) return@filter false
             val builtinPrefix = builtinSource.distros[distro]
                 ?.takeIf { it.isNotBlank() } ?: return@filter false
-            val host = hostOf(prefix) ?: return@filter false
-            host == hostOf(builtinPrefix)
+            prefix.trimEnd('/') == builtinPrefix.trimEnd('/')
         }
         if (distros.isEmpty()) null else sourceId to source.copy(distros = distros)
     }.toMap()
     if (sources.isEmpty()) return null
-    val builtinNoChecksumIds = builtin.images
-        .filter { it.sha256ByAbi.isEmpty() }
-        .map { it.id }
-        .toSet()
+    val builtinById = builtin.images.associateBy { it.id }
     val shaPattern = Regex("^[0-9a-fA-F]{64}$")
-    val abiNamePattern = Regex("^[A-Za-z0-9._-]+$")
     val images = remote.images.filter { entry ->
-        val pathOk = entry.path.isNotBlank() &&
-            !entry.path.startsWith("/") &&
-            !entry.path.contains("://") &&
-            entry.path.split('/').none { it == ".." || it.isBlank() }
-        val abiOk = entry.abiNames.isNotEmpty() &&
-            entry.abiNames.values.all { abiNamePattern.matches(it) }
-        val shaOk = entry.id in builtinNoChecksumIds ||
+        val base = builtinById[entry.id] ?: return@filter false
+        entry.distro == base.distro &&
+            entry.abiNames == base.abiNames &&
+            isSafeCatalogPath(entry.path) &&
+            catalogPathTemplate(entry.path) == catalogPathTemplate(base.path) &&
+            // 内置 path 含版本号时，远程 path 必须含其声明的版本号，防版本与文件不一致。
+            (base.version !in base.path || entry.version in entry.path) &&
+            entry.versionPath == base.versionPath &&
+            (entry.versionPath.isEmpty() || isSafeCatalogPath(entry.versionPath)) &&
             listOf("arm64", "x86_64").all { abi ->
                 entry.sha256ByAbi[abi]?.let { shaPattern.matches(it) } == true
-            }
-        pathOk && abiOk && shaOk
+            } &&
+            !isCatalogVersionRollback(entry.version, base.version)
     }
     if (images.isEmpty()) return null
     return ContainerImageCatalogData(sources = sources, images = images)
+}
+
+/** 目录相对路径白名单：只允许安全字符与 {abi} 占位符，段不能为空或为 . / ..。 */
+internal fun isSafeCatalogPath(path: String): Boolean =
+    path.isNotBlank() &&
+        path.length <= 512 &&
+        !path.startsWith("/") &&
+        path.none { it in "?#%\\" || it.isISOControl() || it.isWhitespace() } &&
+        path.replace("{abi}", "abi").all { it.isLetterOrDigit() || it in "._/-" } &&
+        path.split('/').none { it.isBlank() || it == "." || it == ".." }
+
+/** path 模板：版本号段（数字与点）通配，其余字符必须与内置逐字一致。 */
+internal fun catalogPathTemplate(path: String): String =
+    path.replace(Regex("\\d+(\\.\\d+)+"), "{version}")
+        .replace(Regex("(?<=/)v\\d+(?=/)"), "v{version}")
+
+/** 远程版本是否低于内置基线；任一解析不出数字段时按不回滚处理（path 模板已钉扎）。 */
+internal fun isCatalogVersionRollback(remoteVersion: String, builtinVersion: String): Boolean {
+    fun parts(version: String): List<Int>? =
+        version.trim().split('.').map { it.toIntOrNull() ?: return null }
+    val remote = parts(remoteVersion) ?: return false
+    val builtin = parts(builtinVersion) ?: return false
+    for (i in 0 until maxOf(remote.size, builtin.size)) {
+        val r = remote.getOrElse(i) { 0 }
+        val b = builtin.getOrElse(i) { 0 }
+        if (r != b) return r < b
+    }
+    return false
 }
 
 /**
@@ -330,8 +355,8 @@ class ContainerImageCatalog @Inject constructor(
         buildUrl(sourceId, entry.distro, entry.versionPath, entry.abiNames, abi)
 
     /**
-     * 当前设备架构下该条目官方给出的 SHA-256；目录未提供（如 Debian 的 Jenkins artifact）返回 null，
-     * 调用方据此跳过校验而不是当成失败。
+     * 当前设备架构下该条目官方给出的 SHA-256；远程目录条目（含 Debian）必须双架构齐全，
+     * 只有内置基线回退时 Debian 可能为空，调用方据此走无校验风险确认而不是静默跳过。
      */
     fun sha256For(entry: ContainerImageEntry, abi: String): String? =
         entry.sha256ByAbi[abi]?.takeIf { it.isNotBlank() }

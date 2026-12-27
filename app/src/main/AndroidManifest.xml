@@ -18,6 +18,9 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 开机/更新后检查无障碍是否被系统关闭，掉线时提醒重新开启（不能自行开启）。 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 额度重置通知精确闹钟（北京时间午夜）：targetSdk 锁定 28 时默认可用，
+         用户在系统设置关闭时代码回落 WorkManager，不强求。 -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <application
         android:name=".AIEditorApp"
@@ -130,6 +133,22 @@
         <receiver
             android:name=".feature.credentials.presentation.notification.CredentialApprovalActionReceiver"
             android:exported="false" />
+        <!-- 额度重置通知精确闹钟到点（不导出，仅本应用 PendingIntent 触发）。 -->
+        <receiver
+            android:name=".feature.settings.data.notification.QuotaResetAlarmReceiver"
+            android:exported="false" />
+
+        <!-- 开机/更新/改时间后重排额度重置闹钟（闹钟不跨重启）。 -->
+        <receiver
+            android:name=".feature.settings.data.notification.QuotaResetBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

@@ -133,6 +133,8 @@ internal suspend fun OpenAIAdapter.completeViaResponses(
         retryStaircase(
             maxRetries = maxNetworkRetries,
             backoff = retryBackoff,
+            gatewayStageRetries = gatewayStageRetries,
+            alreadyUsedRetries = alreadyUsedRetries,
             onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
         ) {
             withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
@@ -194,6 +196,8 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponses(
         streamWithStaircaseRetry(
             maxRetries = maxNetworkRetries,
             backoff = retryBackoff,
+            gatewayStageRetries = gatewayStageRetries,
+            alreadyUsedRetries = alreadyUsedRetries,
             onKeyFailure = { e, canRetry ->
                 val outcome = switchKeyOnFailure(e, triedKeys)
                 if (outcome != null && canRetry) {
@@ -396,10 +400,22 @@ private suspend fun ProducerScope<AIStreamChunk>.openResponsesSocket(
                     continue
                 }
             }
-            val effectiveMax = effectiveMaxRetries(e, adapter.maxNetworkRetries)
+            val effectiveMax = effectiveMaxRetries(
+                e, adapter.maxNetworkRetries, adapter.gatewayStageRetries, adapter.alreadyUsedRetries
+            )
             if (attempt >= effectiveMax) throw e
-            send(AIStreamChunk.Retrying(attempt + 1, effectiveMax, e.toRetryErrorInfo()))
-            delay(retryDelayMillis(attempt, e, adapter.retryBackoff))
+            send(
+                AIStreamChunk.Retrying(
+                    adapter.alreadyUsedRetries.coerceAtLeast(0) + attempt + 1,
+                    adapter.maxNetworkRetries.coerceAtLeast(0),
+                    e.toRetryErrorInfo()
+                )
+            )
+            delay(
+                retryDelayMillis(
+                    adapter.alreadyUsedRetries.coerceAtLeast(0) + attempt, e, adapter.retryBackoff
+                )
+            )
             attempt++
         }
     }

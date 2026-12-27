@@ -50,7 +50,7 @@ class LspPluginRegistry @Inject constructor(
         val localId = spec.id.substringAfter(':', missingDelimiterValue = "")
         if (pluginId.isEmpty() || localId.isEmpty() || spec.id.count { it == ':' } != 1) return false
         val plugin = pluginManager.plugins.value.firstOrNull { it.id == pluginId } ?: return false
-        if (!plugin.isActive) return false
+        if (!plugin.hasCapability(PluginCapability.LANGUAGE_SERVER)) return false
         val revision = plugin.record.installRevision?.takeIf { it.isNotBlank() } ?: return false
         if (spec.pluginRevision != revision) return false
         val server = plugin.content.languageServers.firstOrNull { it.localId == localId } ?: return false
@@ -66,7 +66,7 @@ class LspPluginRegistry @Inject constructor(
         val languageTag = Locale.getDefault().toLanguageTag()
         val result = mutableListOf<LspServerSpec>()
         for (plugin in plugins) {
-            if (!plugin.isActive) continue
+            if (!plugin.hasCapability(PluginCapability.LANGUAGE_SERVER)) continue
             val revision = plugin.record.installRevision?.takeIf { it.isNotBlank() } ?: continue
             for (server in plugin.content.languageServers) {
                 result += LspServerSpec(

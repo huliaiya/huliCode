@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,17 +17,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -38,22 +42,25 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -130,7 +137,7 @@ internal fun MainBottomBar(
                 NavigationBarItem(
                     selected = tab == current,
                     onClick = { onSelect(tab) },
-                    icon = { TabIcon(tab, chatRunning) },
+                    icon = { TabIcon(tab, chatRunning, decorative = true) },
                     label = { Text(stringResource(tab.labelRes)) }
                 )
             }
@@ -224,30 +231,50 @@ internal fun MainBottomBar(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .fillMaxWidth()
-                            .height(76.dp),
+                            .height(76.dp)
+                            .selectableGroup(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MainTab.entries.forEach { tab ->
                             val selected = tab == current
                             val interaction = remember(tab) { MutableInteractionSource() }
+                            val pressed by interaction.collectIsPressedAsState()
+                            val pressScale by animateFloatAsState(
+                                targetValue = if (pressed) 0.9f else 1f,
+                                label = "liquid-tab-press"
+                            )
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clickable(
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(31.dp))
+                                    // Tab 语义 + 选中态供读屏播报；涟漪裁在胶囊内，
+                                    // 按压再叠一层缩放反馈，不再是无反馈的裸 clickable。
+                                    .selectable(
+                                        selected = selected,
                                         interactionSource = interaction,
-                                        indication = null
+                                        indication = ripple(bounded = true),
+                                        role = Role.Tab
                                     ) { onSelect(tab) }
+                                    .semantics(mergeDescendants = true) {}
                                     .padding(vertical = 8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
+                                Box(modifier = Modifier.graphicsLayer {
+                                    scaleX = pressScale
+                                    scaleY = pressScale
+                                }) {
                                 TabIcon(
                                     tab,
                                     chatRunning,
                                     size = 24,
+                                    decorative = true,
                                     tint = if (selected) primary
                                     else MaterialTheme.colorScheme.onSurface
                                 )
+                                }
                                 Text(
                                     stringResource(tab.labelRes),
                                     style = MaterialTheme.typography.labelSmall,
@@ -270,25 +297,42 @@ internal fun MainBottomBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(vertical = 6.dp),
+                        .padding(vertical = 6.dp)
+                        .selectableGroup(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
                     MainTab.entries.forEach { tab ->
                         val selected = tab == current
                         val interaction = remember(tab) { MutableInteractionSource() }
+                        val pressed by interaction.collectIsPressedAsState()
+                        val pressScale by animateFloatAsState(
+                            targetValue = if (pressed) 0.9f else 1f,
+                            label = "miui-tab-press"
+                        )
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                // 无涟漪：默认方形涟漪会盖住整格形成黑灰方块。
-                                .clickable(
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                // Tab 语义 + 选中态；涟漪裁成圆角不再盖成黑灰方块，
+                                // 按压叠缩放反馈。
+                                .selectable(
+                                    selected = selected,
                                     interactionSource = interaction,
-                                    indication = null
+                                    indication = ripple(bounded = true),
+                                    role = Role.Tab
                                 ) { onSelect(tab) }
+                                .semantics(mergeDescendants = true) {}
                                 .padding(vertical = 2.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
                             Box(
                                 modifier = Modifier
+                                    .graphicsLayer {
+                                        scaleX = pressScale
+                                        scaleY = pressScale
+                                    }
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(
                                         if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
@@ -297,7 +341,7 @@ internal fun MainBottomBar(
                                     .padding(horizontal = 16.dp, vertical = 3.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                TabIcon(tab, chatRunning, size = 24)
+                                TabIcon(tab, chatRunning, size = 24, decorative = true)
                             }
                             Text(
                                 stringResource(tab.labelRes),
@@ -315,11 +359,18 @@ internal fun MainBottomBar(
 }
 
 @Composable
-private fun TabIcon(tab: MainTab, chatRunning: Boolean, size: Int = 22, tint: Color = Color.Unspecified) {
+private fun TabIcon(
+    tab: MainTab,
+    chatRunning: Boolean,
+    size: Int = 22,
+    tint: Color = Color.Unspecified,
+    decorative: Boolean = false
+) {
     Box {
         Icon(
             tab.icon,
-            contentDescription = stringResource(tab.labelRes),
+            // Tab 已有文字标签时图标作装饰，避免读屏把名称念两遍。
+            contentDescription = if (decorative) null else stringResource(tab.labelRes),
             tint = tint,
             modifier = Modifier.size(size.dp)
         )

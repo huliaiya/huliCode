@@ -279,6 +279,25 @@ interface AIProvider {
     var maxNetworkRetries: Int
 
     /**
+     * 大上下文网关错误（502/504）本阶段原样重发预算，由工作流在瘦身恢复期间写入：
+     * 达到后错误抛回工作流做下一级瘦身，瘦身后继续用 [maxNetworkRetries] 的剩余
+     * 次数重试。null（默认）表示不分阶段，网关错误按 [maxNetworkRetries] 原样重试。
+     * 这只是触发瘦身的阶段预算，不是总重试上限；总次数始终是 [maxNetworkRetries]。
+     */
+    var gatewayStageRetries: Int?
+        get() = null
+        set(value) {}
+
+    /**
+     * 本轮此前阶段已消耗的重试次数（原样重试 + 瘦身重发），由工作流写入：
+     * 剩余次数、退避序号与 UI 展示的第几次都从此续数，保证跨瘦身阶段总次数
+     * 不超过 [maxNetworkRetries]。默认 0。
+     */
+    var alreadyUsedRetries: Int
+        get() = 0
+        set(value) {}
+
+    /**
      * 网络重试的指数退避参数（毫秒）：首次重试的等待与单次等待上限，调用前由工作流按「偏好设置 → 网络」写入。
      * 默认首次 1 秒、逐次翻倍、单次最长 10 秒。
      */
