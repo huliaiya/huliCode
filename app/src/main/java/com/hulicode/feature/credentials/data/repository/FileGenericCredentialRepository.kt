@@ -64,7 +64,7 @@ object GenericCredentialCodec {
 /**
  * 通用凭据仓储：`filesDir/hulicode/generic-credentials.json` 整文件经 [KeystoreCipher]
  * （AES-256-GCM + Android Keystore）加密落盘。加密不可用时拒绝保存，绝不退化明文；
- * 文件读不出来时拒绝写回，避免覆盖磁盘内容。不进 git-credentials 注入文件、不进备份。
+ * 文件读不出来时拒绝写回，避免覆盖磁盘内容。不进 git-credentials 注入文件；仅勾选「包含凭证」的加密备份才带走。
  */
 @Singleton
 class FileGenericCredentialRepository @Inject constructor(

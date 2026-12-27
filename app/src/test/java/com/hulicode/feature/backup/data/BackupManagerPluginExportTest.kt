@@ -56,7 +56,8 @@ class BackupManagerPluginExportTest {
         imageGenModelSettingsRepository = mockk(),
         modelReasoningEffortRepository = mockk(),
         subagentTierSettingsRepository = mockk(),
-        credentialRepository = mockk(relaxed = true)
+        credentialRepository = mockk(relaxed = true),
+        genericCredentialRepository = mockk(relaxed = true)
     )
 
     private fun writeSections(vararg sections: PluginBackupArchiveService.Section) {

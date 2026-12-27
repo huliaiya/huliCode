@@ -135,6 +135,11 @@ data class ImportPreview(
     val pluginCount: Int = 0,
     val includesAppSettings: Boolean = false,
     val includesSecrets: Boolean = false,
+    /** 备份中的凭证总数（通用凭证 + Git 凭据），预览时展示。 */
+    val credentialCount: Int = 0,
+    val gitCredentialCount: Int = 0,
+    val genericCredentialCount: Int = 0,
+    val includesCredentials: Boolean = false,
     /** 备份包含的类别；预览对话框按它展示并默认勾选。 */
     val availableCategories: Set<RestoreCategory> = emptySet(),
     /** 与当前配置冲突的类别（供预览提示）。 */
@@ -154,6 +159,7 @@ enum class RestoreCategory {
     PROMPTS,
     PLUGINS,
     APP_SETTINGS,
+    CREDENTIALS,
     CHAT_HISTORY,
     WORKSPACE_FILES
 }
@@ -211,7 +217,9 @@ data class BackupOptions(
     /** 模型参数（自定义窗口/单价/能力/思考档位）。 */
     val modelParameters: Boolean = true,
     /** 是否包含密钥（API Key、SSH 密码/私钥口令、代理密码等）；为 true 时必须加密导出。 */
-    val includeSecrets: Boolean = false
+    val includeSecrets: Boolean = false,
+    /** 是否包含凭证（通用凭证 + Git 凭据）；默认不勾，为 true 时必须加密导出，绝不明文进备份。 */
+    val includeCredentials: Boolean = false
 )
 
 /** 自动备份周期。 */
@@ -249,7 +257,11 @@ data class RestoreStats(
     val skills: Int = 0,
     val promptFiles: Int = 0,
     val plugins: Int = 0,
-    val appSettingsRestored: Int = 0
+    val appSettingsRestored: Int = 0,
+    /** 实际恢复的凭证数（通用 + Git），及分项。 */
+    val credentials: Int = 0,
+    val gitCredentials: Int = 0,
+    val genericCredentials: Int = 0
 ) {
     operator fun plus(other: RestoreStats) = RestoreStats(
         providers = providers + other.providers,
@@ -265,6 +277,9 @@ data class RestoreStats(
         skills = skills + other.skills,
         promptFiles = promptFiles + other.promptFiles,
         plugins = plugins + other.plugins,
-        appSettingsRestored = appSettingsRestored + other.appSettingsRestored
+        appSettingsRestored = appSettingsRestored + other.appSettingsRestored,
+        credentials = credentials + other.credentials,
+        gitCredentials = gitCredentials + other.gitCredentials,
+        genericCredentials = genericCredentials + other.genericCredentials
     )
 }

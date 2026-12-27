@@ -7,6 +7,7 @@ import com.hulicode.feature.agent.data.local.entity.TodoItemEntity
 import com.hulicode.feature.backup.domain.AgentMessageDto
 import com.hulicode.feature.backup.domain.ChatSessionDto
 import com.hulicode.feature.backup.domain.ModelParameterDto
+import com.hulicode.feature.backup.domain.GenericCredentialDto
 import com.hulicode.feature.backup.domain.GitCredentialDto
 import com.hulicode.feature.backup.domain.ProviderDto
 import com.hulicode.feature.backup.domain.RemoteConnectionDto
@@ -51,6 +52,30 @@ internal fun GitCredentialDto.toDomain() = com.hulicode.feature.credentials.doma
     }.getOrDefault(com.hulicode.feature.credentials.domain.model.GitCredentialAuthType.TOKEN),
     sshPrivateKey = sshPrivateKey,
     sshPublicKey = sshPublicKey
+)
+
+// ── 通用凭证 ↔ DTO ──────────────────────────────────────
+
+internal fun com.hulicode.feature.credentials.domain.model.GenericCredential.toDto() = GenericCredentialDto(
+    id = id,
+    name = name,
+    server = server,
+    username = username,
+    secret = secret,
+    note = note,
+    type = type.name,
+    createdAt = createdAt
+)
+
+internal fun GenericCredentialDto.toDomain() = com.hulicode.feature.credentials.domain.model.GenericCredential(
+    id = id,
+    name = name,
+    server = server,
+    username = username,
+    secret = secret,
+    note = note,
+    type = com.hulicode.feature.credentials.domain.model.GenericCredentialType.fromName(type),
+    createdAt = createdAt
 )
 
 // ── Entity ↔ DTO 转换 ──────────────────────────────────────
@@ -293,4 +318,7 @@ internal fun RestoreStats.toJson(): JsonObject = buildJsonObject {
     put("promptFiles", promptFiles)
     put("plugins", plugins)
     put("appSettingsRestored", appSettingsRestored)
+    put("credentials", credentials)
+    put("gitCredentials", gitCredentials)
+    put("genericCredentials", genericCredentials)
 }

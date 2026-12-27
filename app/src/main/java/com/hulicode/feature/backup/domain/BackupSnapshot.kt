@@ -249,7 +249,11 @@ data class BackupSnapshot(
     /** 全局技能禁用名单（skills.json），还原时与技能文件一起恢复。 */
     val disabledSkills: List<String> = emptyList(),
     /** 代理（子代理）定义文件，来自全局 agents 目录。 */
-    val agentDefinitions: List<SkillFileDto> = emptyList()
+    val agentDefinitions: List<SkillFileDto> = emptyList(),
+    /** 是否勾选包含凭证（通用 + Git）；仅加密备份允许为 true。 */
+    val includesCredentials: Boolean = false,
+    val gitCredentials: List<GitCredentialDto> = emptyList(),
+    val genericCredentials: List<GenericCredentialDto> = emptyList()
 )
 
 /**
@@ -334,12 +338,16 @@ data class BackupMetadata(
     val agentDefinitions: List<SkillFileDto> = emptyList(),
     val workspaces: List<WorkspaceBackupMeta> = emptyList(),
     val includesAppSettings: Boolean = themeMode != null,
-    /** 勾选包含密钥且备份加密时导出的 Git 凭据（含令牌/SSH 私钥）；未勾选时为空。 */
-    val gitCredentials: List<GitCredentialDto> = emptyList()
+    /** 勾选「包含凭证」且备份加密时导出的 Git 凭据（含令牌/SSH 私钥）；未勾选时为空。旧备份可能由「包含密钥」带入。 */
+    val gitCredentials: List<GitCredentialDto> = emptyList(),
+    /** 勾选「包含凭证」且备份加密时导出的通用凭证（含密码/密钥）；未勾选时为空。 */
+    val genericCredentials: List<GenericCredentialDto> = emptyList(),
+    /** 是否勾选包含凭证；旧备份无此字段，按 gitCredentials 非空 + includesSecrets 兼容判断。 */
+    val includesCredentials: Boolean = false
 )
 
 /** 备份元数据中的一个工作区段：名称 + 备份的文件数（用于导入摘要）。 */
-/** 备份中的一条 Git 凭据（仅 includeSecrets=true 时导出并随外层加密保护）。 */
+/** 备份中的一条 Git 凭据（仅勾选包含凭证、或旧备份勾选包含密钥时导出并随外层加密保护）。 */
 @Serializable
 data class GitCredentialDto(
     val id: String,
@@ -352,6 +360,19 @@ data class GitCredentialDto(
     val authType: String = "TOKEN",
     val sshPrivateKey: String = "",
     val sshPublicKey: String = ""
+)
+
+/** 备份中的一条通用凭证（仅 includeCredentials=true 时导出并随外层加密保护）。 */
+@Serializable
+data class GenericCredentialDto(
+    val id: String,
+    val name: String,
+    val server: String = "",
+    val username: String = "",
+    val secret: String = "",
+    val note: String = "",
+    val type: String = "PASSWORD",
+    val createdAt: Long = 0
 )
 
 @Serializable
@@ -434,7 +455,10 @@ fun BackupSnapshot.toMetadata() = BackupMetadata(
     includesPermissionRules = includesPermissionRules,
     includesRemoteConnections = includesRemoteConnections,
     includesProviders = includesProviders,
-    includesPlugins = includesPlugins
+    includesPlugins = includesPlugins,
+    gitCredentials = gitCredentials,
+    genericCredentials = genericCredentials,
+    includesCredentials = includesCredentials
 )
 
 @Serializable

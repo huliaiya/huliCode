@@ -34,6 +34,7 @@ import com.hulicode.core.workspace.model.WorkspaceRef
 import com.hulicode.core.workspace.model.WorkspaceType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
@@ -99,7 +100,9 @@ internal data class RollbackSnapshot(
     val modelParameters: Map<String, ModelMetadata>,
     val skillsFiles: Map<String, String>,
     val promptFiles: Map<String, String>,
-    val agentFiles: Map<String, String>
+    val agentFiles: Map<String, String>,
+    val gitCredentials: List<com.hulicode.feature.credentials.domain.model.GitCredential> = emptyList(),
+    val genericCredentials: List<com.hulicode.feature.credentials.domain.model.GenericCredential> = emptyList()
 )
 
 internal suspend fun BackupManagerImpl.captureRollbackSnapshot(): RollbackSnapshot = RollbackSnapshot(
@@ -111,7 +114,9 @@ internal suspend fun BackupManagerImpl.captureRollbackSnapshot(): RollbackSnapsh
     modelParameters = customModelMetadataStore.all(),
     skillsFiles = readConfigDirFiles(File(containerInstaller.hulicodeDir, SKILLS_DIR)),
     promptFiles = readConfigDirFiles(File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR)),
-    agentFiles = readConfigDirFiles(File(containerInstaller.hulicodeDir, AGENTS_DIR))
+    agentFiles = readConfigDirFiles(File(containerInstaller.hulicodeDir, AGENTS_DIR)),
+    gitCredentials = credentialRepository.getAll().first(),
+    genericCredentials = genericCredentialRepository.getAll().first()
 )
 
 internal suspend fun BackupManagerImpl.rollbackRestore(snapshot: RollbackSnapshot): String {
@@ -137,6 +142,18 @@ internal suspend fun BackupManagerImpl.rollbackRestore(snapshot: RollbackSnapsho
         writeConfigDirFiles(File(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR), snapshot.promptFiles)
         writeConfigDirFiles(File(containerInstaller.hulicodeDir, AGENTS_DIR), snapshot.agentFiles)
         rolled += "技能/提示词/子代理文件"
+        // 凭证回滚：删掉还原新增的、写回快照原有（覆盖过的恢复原值）。
+        val gitSnapshotIds = snapshot.gitCredentials.map { it.id }.toSet()
+        credentialRepository.getAll().first()
+            .filter { it.id !in gitSnapshotIds }
+            .forEach { runCatching { credentialRepository.delete(it.id) } }
+        snapshot.gitCredentials.forEach { runCatching { credentialRepository.save(it) } }
+        val genericSnapshotIds = snapshot.genericCredentials.map { it.id }.toSet()
+        genericCredentialRepository.getAll().first()
+            .filter { it.id !in genericSnapshotIds }
+            .forEach { runCatching { genericCredentialRepository.delete(it.id) } }
+        snapshot.genericCredentials.forEach { runCatching { genericCredentialRepository.save(it) } }
+        rolled += "凭证"
     }
     return rolled.joinToString("、").ifBlank { "无（尚未写入）" }
 }
@@ -209,6 +226,10 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
                     pluginCount = meta.plugins.size,
                     includesAppSettings = meta.includesAppSettings,
                     includesSecrets = meta.includesSecrets,
+                    credentialCount = meta.gitCredentials.size + meta.genericCredentials.size,
+                    gitCredentialCount = meta.gitCredentials.size,
+                    genericCredentialCount = meta.genericCredentials.size,
+                    includesCredentials = meta.includesCredentials || meta.gitCredentials.isNotEmpty() || meta.genericCredentials.isNotEmpty(),
                     availableCategories = availableCategories(meta),
                     conflictingCategories = conflictingCategories(meta)
                 )
@@ -228,6 +249,12 @@ internal fun BackupManagerImpl.checkFormat(meta: BackupMetadata) {
     if (meta.includesSecrets && meta.strippedSecrets) {
         throw BackupCorruptedException()
     }
+    // 备份里有凭证却既没勾「包含凭证」也不是旧版「包含密钥」带入：按损坏/篡改拒绝，不把明文凭证当配置导入。
+    if ((meta.gitCredentials.isNotEmpty() || meta.genericCredentials.isNotEmpty()) &&
+        !meta.includesCredentials && !meta.includesSecrets
+    ) {
+        throw BackupCorruptedException()
+    }
 }
 
 /** 备份中实际存在数据的类别。 */
@@ -244,6 +271,9 @@ internal fun BackupManagerImpl.availableCategories(meta: BackupMetadata): Set<Re
     if (meta.promptFiles.isNotEmpty() || meta.agentDefinitions.isNotEmpty()) categories += RestoreCategory.PROMPTS
     if (meta.includesPlugins && meta.plugins.isNotEmpty()) categories += RestoreCategory.PLUGINS
     if (meta.includesAppSettings) categories += RestoreCategory.APP_SETTINGS
+    if (meta.gitCredentials.isNotEmpty() || meta.genericCredentials.isNotEmpty()) {
+        categories += RestoreCategory.CREDENTIALS
+    }
     if (meta.includesWorkspaceFiles && meta.workspaces.isNotEmpty()) categories += RestoreCategory.WORKSPACE_FILES
     return categories
 }
@@ -255,6 +285,10 @@ internal suspend fun BackupManagerImpl.conflictingCategories(meta: BackupMetadat
     if (meta.modelParameters.isNotEmpty() && customModelMetadataStore.all().isNotEmpty()) conflicts += RestoreCategory.MODEL_PARAMETERS
     if (meta.mcpServers.isNotEmpty() && mcpConfigRepository.getGlobalServers().isNotEmpty()) conflicts += RestoreCategory.MCP_SERVERS
     if (meta.plugins.isNotEmpty() && pluginManager.plugins.value.isNotEmpty()) conflicts += RestoreCategory.PLUGINS
+    if ((meta.gitCredentials.isNotEmpty() || meta.genericCredentials.isNotEmpty()) &&
+        (credentialRepository.getAll().first().isNotEmpty() ||
+            genericCredentialRepository.getAll().first().isNotEmpty())
+    ) conflicts += RestoreCategory.CREDENTIALS
     return conflicts
 }
 
@@ -353,18 +387,6 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                     val meta = json.decodeFromString(BackupMetadata.serializer(), String(plain, Charsets.UTF_8))
                     checkVersion(meta.schemaVersion)
                     checkFormat(meta)
-                    val restoreCredentials = meta.gitCredentials.isNotEmpty() &&
-                        (selected == null || RestoreCategory.APP_SETTINGS in selected || RestoreCategory.PROVIDERS in selected)
-                    if (restoreCredentials) {
-                        meta.gitCredentials.forEach { dto ->
-                            if (conflictPolicy == ConflictPolicy.MERGE &&
-                                credentialRepository.findById(dto.id) != null
-                            ) return@forEach
-                            runCatching { credentialRepository.save(dto.toDomain()) }
-                                .onFailure { FileLogger.w(TAG, "恢复 Git 凭据失败: ${it.message}") }
-                        }
-                        FileLogger.i(TAG, "恢复 Git 凭据 ${meta.gitCredentials.size} 条")
-                    }
                     metadata = meta
                     workspaceTotal = meta.workspaces
                         .filter { selectedWorkspaces == null || it.name in selectedWorkspaces }
@@ -660,6 +682,30 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         }
     }
 
+    var restoredGitCredentials = 0
+    var restoredGenericCredentials = 0
+    if (selected == null || RestoreCategory.CREDENTIALS in selected) {
+        meta.gitCredentials.forEach { dto ->
+            if (conflictPolicy == ConflictPolicy.MERGE &&
+                credentialRepository.findById(dto.id) != null
+            ) return@forEach
+            runCatching { credentialRepository.save(dto.toDomain()) }
+                .onSuccess { restoredGitCredentials++ }
+                .onFailure { FileLogger.w(TAG, "恢复 Git 凭据失败: ${it.message}") }
+        }
+        meta.genericCredentials.forEach { dto ->
+            if (conflictPolicy == ConflictPolicy.MERGE &&
+                genericCredentialRepository.findById(dto.id) != null
+            ) return@forEach
+            runCatching { genericCredentialRepository.save(dto.toDomain()) }
+                .onSuccess { restoredGenericCredentials++ }
+                .onFailure { FileLogger.w(TAG, "恢复通用凭证失败: ${it.message}") }
+        }
+        if (restoredGitCredentials > 0 || restoredGenericCredentials > 0) {
+            FileLogger.i(TAG, "恢复凭证：Git $restoredGitCredentials 条，通用 $restoredGenericCredentials 条")
+        }
+    }
+
     return RestoreStats(
         providers = meta.providers.size,
         remoteConnections = meta.remoteConnections.size,
@@ -670,7 +716,10 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         skills = meta.skills.size,
         promptFiles = meta.promptFiles.size,
         plugins = meta.plugins.size,
-        appSettingsRestored = if (meta.includesAppSettings) 1 else 0
+        appSettingsRestored = if (meta.includesAppSettings) 1 else 0,
+        credentials = restoredGitCredentials + restoredGenericCredentials,
+        gitCredentials = restoredGitCredentials,
+        genericCredentials = restoredGenericCredentials
     )
 }
 

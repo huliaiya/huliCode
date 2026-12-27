@@ -111,7 +111,9 @@ class BackupRoundTripTest {
         val restoredMessages: MutableList<AgentMessageEntity>,
         val restoredTodos: MutableList<TodoItemEntity>,
         val credentialRepository: com.hulicode.feature.credentials.domain.repository.CredentialRepository,
-        val restoredCredentials: MutableList<com.hulicode.feature.credentials.domain.model.GitCredential>
+        val restoredCredentials: MutableList<com.hulicode.feature.credentials.domain.model.GitCredential>,
+        val genericCredentialRepository: com.hulicode.feature.credentials.domain.repository.GenericCredentialRepository,
+        val restoredGenericCredentials: MutableList<com.hulicode.feature.credentials.domain.model.GenericCredential>
     ) {
         var sessionPages: List<List<ChatSessionEntity>> = listOf(emptyList())
         var messagePages: List<List<AgentMessageEntity>> = listOf(emptyList())
@@ -149,7 +151,8 @@ class BackupRoundTripTest {
             R.string.backup_import_version_too_new_hint to "TOO_NEW",
             R.string.backup_import_not_hulicode_backup_hint to "NOT_BACKUP",
             R.string.backup_export_self_check_failed to "SELF_CHECK_FAILED",
-            R.string.backup_secrets_require_password to "SECRETS_NEED_PASSWORD"
+            R.string.backup_secrets_require_password to "SECRETS_NEED_PASSWORD",
+            R.string.backup_credentials_require_password to "CREDENTIALS_NEED_PASSWORD"
         )
         val context = mockk<Context>(relaxed = true)
         every { context.cacheDir } returns cacheDir
@@ -188,6 +191,10 @@ class BackupRoundTripTest {
         every { credentialRepository.getAll() } returns MutableStateFlow(emptyList<com.hulicode.feature.credentials.domain.model.GitCredential>())
         val restoredCredentials = mutableListOf<com.hulicode.feature.credentials.domain.model.GitCredential>()
         coEvery { credentialRepository.save(any()) } answers { restoredCredentials += firstArg<com.hulicode.feature.credentials.domain.model.GitCredential>() }
+        val genericCredentialRepository = mockk<com.hulicode.feature.credentials.domain.repository.GenericCredentialRepository>(relaxed = true)
+        every { genericCredentialRepository.getAll() } returns MutableStateFlow(emptyList<com.hulicode.feature.credentials.domain.model.GenericCredential>())
+        val restoredGenericCredentials = mutableListOf<com.hulicode.feature.credentials.domain.model.GenericCredential>()
+        coEvery { genericCredentialRepository.save(any()) } answers { restoredGenericCredentials += firstArg<com.hulicode.feature.credentials.domain.model.GenericCredential>() }
 
         val manager = BackupManagerImpl(
             context = context,
@@ -232,12 +239,14 @@ class BackupRoundTripTest {
             imageGenModelSettingsRepository = mockk<ImageGenModelSettingsRepository>(relaxed = true),
             modelReasoningEffortRepository = mockk<ModelReasoningEffortRepository>(relaxed = true),
             subagentTierSettingsRepository = mockk<SubagentTierSettingsRepository>(relaxed = true),
-            credentialRepository = credentialRepository
+            credentialRepository = credentialRepository,
+            genericCredentialRepository = genericCredentialRepository
         )
         val harness = Harness(
             manager, chatSessionDao, agentMessageDao, todoItemDao,
             aiProviderDao, mcpConfigRepository, pluginArchive,
-            restoredSessions, restoredMessages, restoredTodos, credentialRepository, restoredCredentials
+            restoredSessions, restoredMessages, restoredTodos, credentialRepository, restoredCredentials,
+            genericCredentialRepository, restoredGenericCredentials
         )
         coEvery { chatSessionDao.getPageAfter(any(), any(), any()) } answers { harness.nextSessionPage() }
         coEvery { agentMessageDao.getPageAfter(any(), any(), any()) } answers { harness.nextMessagePage() }
@@ -558,7 +567,7 @@ class BackupRoundTripTest {
     }
 
     @Test
-    fun secretsExport_includesGitCredentialsAndRestoresThem() = runBlocking {
+    fun credentialsExport_includesGitAndGenericCredentialsAndRestoresThem() = runBlocking {
         val harness = newHarness()
         harness.setExportData(listOf(session()), messages(1), emptyList())
         val cred = com.hulicode.feature.credentials.domain.model.GitCredential(
@@ -569,23 +578,84 @@ class BackupRoundTripTest {
             platformId = "gitee"
         )
         every { harness.credentialRepository.getAll() } returns MutableStateFlow(listOf(cred))
+        val generic = com.hulicode.feature.credentials.domain.model.GenericCredential(
+            id = "gen-1",
+            name = "cloudflare-api-token",
+            server = "api.cloudflare.com",
+            username = "alice",
+            secret = "cf-secret-456",
+            note = "worker deploy",
+            type = com.hulicode.feature.credentials.domain.model.GenericCredentialType.TOKEN,
+            createdAt = 42
+        )
+        every { harness.genericCredentialRepository.getAll() } returns MutableStateFlow(listOf(generic))
         val out = ByteArrayOutputStream()
 
-        harness.manager.export("pw".toCharArray(), chatOnlyOptions.copy(includeSecrets = true), out, emptySet())
+        harness.manager.export("pw".toCharArray(), chatOnlyOptions.copy(includeCredentials = true), out, emptySet())
+        val preview = harness.manager.previewImport(ByteArrayInputStream(out.toByteArray()), "pw".toCharArray())
+        assertTrue(preview.exceptionOrNull()?.message, preview.isSuccess)
+        assertEquals(2, preview.getOrThrow().credentialCount)
+        assertEquals(1, preview.getOrThrow().gitCredentialCount)
+        assertEquals(1, preview.getOrThrow().genericCredentialCount)
+        assertTrue(RestoreCategory.CREDENTIALS in preview.getOrThrow().availableCategories)
+
         val result = harness.manager.importSelected(
             ByteArrayInputStream(out.toByteArray()),
             "pw".toCharArray(),
-            setOf(RestoreCategory.CHAT_HISTORY, RestoreCategory.APP_SETTINGS),
+            setOf(RestoreCategory.CHAT_HISTORY, RestoreCategory.CREDENTIALS),
             ConflictPolicy.OVERWRITE
         )
 
         assertTrue(result.exceptionOrNull()?.message, result.isSuccess)
+        assertEquals(2, result.getOrThrow().credentials)
         assertEquals("tok-123", harness.restoredCredentials.single().token)
         assertEquals("gitee", harness.restoredCredentials.single().platformId)
+        assertEquals("cf-secret-456", harness.restoredGenericCredentials.single().secret)
+        assertEquals("cloudflare-api-token", harness.restoredGenericCredentials.single().name)
     }
 
     @Test
-    fun exportWithoutSecrets_doesNotIncludeGitCredentials() = runBlocking {
+    fun credentialsExportWithoutPassword_failsWithoutWritingOutput() = runBlocking {
+        val harness = newHarness()
+        val out = ByteArrayOutputStream()
+        val result = runCatching {
+            harness.manager.export(null, chatOnlyOptions.copy(includeCredentials = true), out, emptySet())
+        }
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+        assertEquals("CREDENTIALS_NEED_PASSWORD", result.exceptionOrNull()?.message)
+        assertEquals(0, out.size())
+    }
+
+    @Test
+    fun credentialsRestore_mergeSkipsExistingIds() = runBlocking {
+        val harness = newHarness()
+        harness.setExportData(listOf(session()), messages(1), emptyList())
+        val cred = com.hulicode.feature.credentials.domain.model.GitCredential(
+            id = "gitee|gitee.com|alice", host = "gitee.com", username = "alice",
+            token = "tok-new", platformId = "gitee"
+        )
+        val generic = com.hulicode.feature.credentials.domain.model.GenericCredential(
+            id = "gen-1", name = "srv", secret = "new-secret"
+        )
+        every { harness.credentialRepository.getAll() } returns MutableStateFlow(listOf(cred))
+        every { harness.genericCredentialRepository.getAll() } returns MutableStateFlow(listOf(generic))
+        val out = ByteArrayOutputStream()
+        harness.manager.export("pw".toCharArray(), chatOnlyOptions.copy(includeCredentials = true), out, emptySet())
+        // 本地已有同 id：合并保留时跳过，不覆盖。
+        coEvery { harness.credentialRepository.findById(cred.id) } returns cred.copy(token = "tok-old")
+        coEvery { harness.genericCredentialRepository.findById(generic.id) } returns generic.copy(secret = "old-secret")
+        val result = harness.manager.importSelected(
+            ByteArrayInputStream(out.toByteArray()), "pw".toCharArray(),
+            setOf(RestoreCategory.CREDENTIALS), ConflictPolicy.MERGE
+        )
+        assertTrue(result.exceptionOrNull()?.message, result.isSuccess)
+        assertEquals(0, result.getOrThrow().credentials)
+        assertTrue(harness.restoredCredentials.isEmpty())
+        assertTrue(harness.restoredGenericCredentials.isEmpty())
+    }
+
+    @Test
+    fun exportWithoutCredentials_doesNotIncludeGitOrGenericCredentials() = runBlocking {
         val harness = newHarness()
         harness.setExportData(listOf(session()), messages(1), emptyList())
         val cred = com.hulicode.feature.credentials.domain.model.GitCredential(
@@ -596,6 +666,9 @@ class BackupRoundTripTest {
             platformId = "gitee"
         )
         every { harness.credentialRepository.getAll() } returns MutableStateFlow(listOf(cred))
+        every { harness.genericCredentialRepository.getAll() } returns MutableStateFlow(
+            listOf(com.hulicode.feature.credentials.domain.model.GenericCredential(id = "gen-1", name = "srv", secret = "s3cret"))
+        )
         val out = ByteArrayOutputStream()
 
         harness.export(null, out)
@@ -608,5 +681,6 @@ class BackupRoundTripTest {
 
         assertTrue(result.exceptionOrNull()?.message, result.isSuccess)
         assertTrue(harness.restoredCredentials.isEmpty())
+        assertTrue(harness.restoredGenericCredentials.isEmpty())
     }
 }

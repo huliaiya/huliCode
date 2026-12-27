@@ -811,6 +811,17 @@ private fun LocalBackupTab(
                     )
                 }
             )
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_data_credentials),
+                subtitle = stringResource(R.string.backup_data_credentials_hint),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.includeCredentials,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(includeCredentials = it)) }
+                    )
+                }
+            )
             WorkspaceBackupHint()
         }
 
@@ -1101,6 +1112,7 @@ private fun RestorePreviewDialog(
         RestoreCategory.PROMPTS to R.string.backup_data_prompts,
         RestoreCategory.PLUGINS to R.string.backup_data_plugins,
         RestoreCategory.APP_SETTINGS to R.string.backup_data_app_settings,
+        RestoreCategory.CREDENTIALS to R.string.backup_data_credentials,
         RestoreCategory.CHAT_HISTORY to R.string.backup_data_chat_history,
         RestoreCategory.WORKSPACE_FILES to R.string.backup_data_workspace
     )
@@ -1121,6 +1133,19 @@ private fun RestorePreviewDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (preview.credentialCount > 0) {
+                    Spacer(Modifier.height(Spacing.xs))
+                    Text(
+                        text = stringResource(
+                            R.string.backup_restore_preview_credentials,
+                            preview.credentialCount,
+                            preview.genericCredentialCount,
+                            preview.gitCredentialCount
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Spacer(Modifier.height(Spacing.md))
                 Text(stringResource(R.string.backup_restore_categories), style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.height(Spacing.xs))
@@ -1504,6 +1529,7 @@ private fun buildImportSummary(context: android.content.Context, stats: RestoreS
     if (stats.promptFiles > 0) appendLine(context.getString(R.string.backup_stat_prompt_files, stats.promptFiles))
     if (stats.plugins > 0) appendLine(context.getString(R.string.backup_stat_plugins, stats.plugins))
     if (stats.appSettingsRestored > 0) appendLine(context.getString(R.string.backup_stat_app_settings, stats.appSettingsRestored))
+    if (stats.credentials > 0) appendLine(context.getString(R.string.backup_stat_credentials, stats.credentials))
     append(context.getString(R.string.backup_settings_covered))
 }
 

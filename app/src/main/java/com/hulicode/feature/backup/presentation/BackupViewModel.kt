@@ -191,6 +191,7 @@ class BackupViewModel @Inject constructor(
             .putBoolean(KEY_PLUGINS, options.plugins)
             .putBoolean(KEY_MODEL_PARAMETERS, options.modelParameters)
             .putBoolean(KEY_INCLUDE_SECRETS, options.includeSecrets)
+            .putBoolean(KEY_INCLUDE_CREDENTIALS, options.includeCredentials)
             .apply()
     }
 
@@ -206,13 +207,18 @@ class BackupViewModel @Inject constructor(
         prompts = prefs.getBoolean(KEY_PROMPTS, true),
         plugins = prefs.getBoolean(KEY_PLUGINS, true),
         modelParameters = prefs.getBoolean(KEY_MODEL_PARAMETERS, true),
-        includeSecrets = prefs.getBoolean(KEY_INCLUDE_SECRETS, false)
+        includeSecrets = prefs.getBoolean(KEY_INCLUDE_SECRETS, false),
+        includeCredentials = prefs.getBoolean(KEY_INCLUDE_CREDENTIALS, false)
     )
 
     /** 流式导出到 [output]（调用方打开，本方法负责关闭）。[pluginIds] 是勾选的插件数据区段。 */
     fun export(password: String, options: BackupOptions, output: OutputStream, pluginIds: Set<String>) {
         if (options.includeSecrets && password.isEmpty()) {
             _state.value = BackupState.Error(context.getString(R.string.backup_secrets_require_password))
+            return
+        }
+        if (options.includeCredentials && password.isEmpty()) {
+            _state.value = BackupState.Error(context.getString(R.string.backup_credentials_require_password))
             return
         }
         startWorking(0)
@@ -900,6 +906,7 @@ class BackupViewModel @Inject constructor(
         private const val KEY_PLUGINS = "plugins"
         private const val KEY_MODEL_PARAMETERS = "model_parameters"
         private const val KEY_INCLUDE_SECRETS = "include_secrets"
+        private const val KEY_INCLUDE_CREDENTIALS = "include_credentials"
         private const val KEY_PLUGIN_DISABLED = "plugin_disabled"
     }
 }

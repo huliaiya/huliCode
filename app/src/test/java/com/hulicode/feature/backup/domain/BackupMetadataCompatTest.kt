@@ -22,6 +22,9 @@ class BackupMetadataCompatTest {
         assertTrue(legacy.skills.isEmpty())
         assertTrue(legacy.promptFiles.isEmpty())
         assertTrue(legacy.plugins.isEmpty())
+        assertFalse(legacy.includesCredentials)
+        assertTrue(legacy.gitCredentials.isEmpty())
+        assertTrue(legacy.genericCredentials.isEmpty())
         assertEquals("STABLE", legacy.updateChannel)
         assertEquals(3, legacy.sftpChannelLimit)
         assertTrue(legacy.sandboxKeepaliveEnabled)
@@ -50,7 +53,11 @@ class BackupMetadataCompatTest {
             promptFiles = listOf(PromptFileDto(path = "01-custom.md", content = "custom rules")),
             plugins = listOf(PluginConfigDto(id = "demo", version = "1.0", enabled = true, installedAt = 0, origin = "local", archiveSha256 = "a", manifestSha256 = "b")),
             includesSecrets = false,
-            strippedSecrets = true
+            strippedSecrets = true,
+            includesCredentials = true,
+            genericCredentials = listOf(
+                GenericCredentialDto(id = "g1", name = "srv", server = "example.com", secret = "s3cret", type = "TOKEN", createdAt = 7)
+            )
         )
         val restored = json.decodeFromString<BackupMetadata>(json.encodeToString(BackupMetadata.serializer(), metadata))
 

@@ -3432,8 +3432,12 @@
     <string name="backup_data_prompts">Custom prompts</string>
     <string name="backup_data_plugins">Plugin configuration</string>
     <string name="backup_data_include_secrets">Include secrets</string>
-    <string name="backup_data_include_secrets_hint">API Keys / SSH credentials / proxy password are included only in encrypted backups</string>
+    <string name="backup_data_include_secrets_hint">API Keys / SSH passwords / proxy password are included only in encrypted backups</string>
     <string name="backup_secrets_require_password">A backup password is required when including secrets</string>
+    <string name="backup_data_credentials">Include credentials</string>
+    <string name="backup_data_credentials_hint">Generic and Git credentials; encrypted backups only, off by default</string>
+    <string name="backup_credentials_require_password">A backup password is required when including credentials</string>
+    <string name="backup_restore_preview_credentials">%1$d credentials (%2$d generic · %3$d Git)</string>
     <string name="backup_restore_preview_title">Restore preview</string>
     <string name="backup_restore_preview_info">Created: %1$s\nApp version: %2$s\n%3$d providers · %4$d models · %5$d sessions</string>
     <string name="backup_restore_categories">Select content to restore</string>
@@ -3446,6 +3450,7 @@
     <string name="backup_stat_prompt_files">· %1$s prompt files</string>
     <string name="backup_stat_plugins">· %1$s plugin configs</string>
     <string name="backup_stat_app_settings">· %1$s app settings</string>
+    <string name="backup_stat_credentials">· %1$s credentials</string>
     <string name="backup_auto_backup_section">Automatic backup</string>
     <string name="backup_auto_backup_enabled">Enable automatic backup</string>
     <string name="backup_auto_backup_frequency">Backup frequency</string>

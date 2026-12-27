@@ -75,6 +75,9 @@ internal suspend fun BackupManagerImpl.exportToOutput(
         if (pw == null && options.includeSecrets) {
             throw IllegalArgumentException(context.getString(R.string.backup_secrets_require_password))
         }
+        if (pw == null && options.includeCredentials) {
+            throw IllegalArgumentException(context.getString(R.string.backup_credentials_require_password))
+        }
         val sections = pluginArchive.prepareExport(pluginIds)
         try {
             if (pw == null) {
@@ -299,9 +302,13 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
         syncSettings = if (options.appSettings) syncSettingsRepository.snapshot() else null,
         workspaces = if (options.workspaceFiles) collectWorkspaceMetas() else emptyList(),
         includesAppSettings = options.appSettings,
-        gitCredentials = if (includeSecrets) {
+        gitCredentials = if (options.includeCredentials) {
             credentialRepository.getAll().first().map { it.toDto() }
         } else emptyList(),
+        genericCredentials = if (options.includeCredentials) {
+            genericCredentialRepository.getAll().first().map { it.toDto() }
+        } else emptyList(),
+        includesCredentials = options.includeCredentials,
         formatVersion = BACKUP_FORMAT_VERSION,
         includesSecrets = includeSecrets,
         strippedSecrets = !includeSecrets,
