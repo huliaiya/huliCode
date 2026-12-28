@@ -142,7 +142,7 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 | `GET /v1/models` | `Authorization: Bearer <huli_令牌>` | 上游模型列表（配了 `ALLOWED_MODELS` 时按白名单过滤） |
 | `POST /v1/chat/completions` | `Authorization: Bearer <huli_令牌>` | 上游对话代理，支持流式；模型白名单 + token 预扣/结算 |
 | `GET /admin` | 无（页面内登录） | 管理后台页面（概览/用户/模型/设置/用量/审计） |
-| `/admin/api/*` | `Authorization: Bearer <ADMIN_TOKEN 或白名单账号令牌>` | 管理后台接口，见下「管理后台」 |
+| `/admin/api/*` | `Authorization: Bearer <账号密码登录会话令牌 / ADMIN_TOKEN / 白名单账号令牌>` | 管理后台接口，见下「管理后台」 |
 
 登录成功（GitHub / 邮箱）统一返回：
 
@@ -166,7 +166,7 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 
 ## 管理后台
 
-部署后打开 `https://gateway.huliaiya.icu/admin`（或 workers.dev 入口的 `/admin`）即是管理后台页面，手机浏览器也能用。功能：
+部署后打开 `https://gateway.huliaiya.icu/admin`（或 workers.dev 入口的 `/admin`）即是管理后台页面，手机浏览器也能用。页面外观默认跟随系统深色/浅色模式，右上角可切换「跟随系统 / 浅色 / 深色」（选择存浏览器 localStorage）。功能：
 
 - **概览**：总用户/今日新增/今日活跃、今日与近 7 天全站请求与 token、进行中对话、今日 Top 用户与 Top 模型、当前生效设置。
 - **用户**：按邮箱/名字/用户 ID/GitHub ID 搜索，按今日/累计用量、注册、最近使用排序分页；点开用户看最近 30 天每日用量、累计、令牌状态，可**停用/解除停用**（停用立即撤销令牌且不能再登录）、**单独日额度**（次数/token，留空恢复全站默认）、备注、**重置今日用量**（同时退还全站今日用量）、**踢下线**、**删除账号**。
@@ -177,7 +177,7 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 
 启用步骤：
 
-1. 设置管理员令牌（二选一或同时）：`npx wrangler secret put ADMIN_TOKEN`（至少 16 位、建议 32 位以上随机串，后台页输入它登录）；或在 `wrangler.toml` 填 `ADMIN_EMAILS` / `ADMIN_GITHUB_IDS` 白名单（逗号分隔），管理员账号在 App 登录后用自己的 huli 令牌进后台。两者都没配时后台接口 503 `admin_not_configured`，业务不受影响。令牌只存浏览器 sessionStorage，关闭标签页失效；接口带 IP 限流。
+1. 登录方式（可同时用）：**账号密码**——`wrangler.toml` 的 `ADMIN_USERNAME` + `ADMIN_PASSWORD_HASH`（密码的 PBKDF2-SHA256 哈希，明文不进仓库），后台页输账号密码登录，服务端签发 12 小时会话令牌；改密码时重新生成哈希替换该行，或用 secret `ADMIN_PASSWORD_HASH_OVERRIDE` 覆盖（哈希不进仓库，优先于 toml 值；换哈希会作废已签发会话）。也可用令牌：`npx wrangler secret put ADMIN_TOKEN`（至少 16 位、建议 32 位以上随机串，登录页「使用令牌登录」）；或在 `wrangler.toml` 填 `ADMIN_EMAILS` / `ADMIN_GITHUB_IDS` 白名单（逗号分隔），管理员账号在 App 登录后用自己的 huli 令牌进后台。都没配时后台接口 503 `admin_not_configured`，业务不受影响。登录状态只存浏览器 sessionStorage，关闭标签页失效；接口带 IP 限流（登录同 IP 每小时 30 次）。
 2. 后台表自动建：`admin_settings` / `account_admin` / `model_usage_daily` / `admin_audit` 已加入在线自动迁移，部署后首次请求（业务或后台）即幂等建齐，无需手动跑 D1。这四张表**故意不进强制迁移清单**：万一建表失败，业务接口也照常（设置回退 env、禁用/单独额度暂不生效），后台只读统计可用、写操作返回 503 `admin_migration_required` 并在页面顶部提示手动迁移命令（`npx wrangler d1 execute huli-gateway --remote --file=./schema.sql`，可重复执行）。
 
 说明：模型维度用量从后台上线后开始记账（预扣记、结算按实际 usage 调整），历史用量只有用户/全站维度不回填；后台设置与单独额度在 `/auth/me`、模型列表、对话预扣/结算中一致生效；停用检查在每次鉴权与签发令牌时执行。

@@ -1423,3 +1423,44 @@ test("admin: missing admin tables self-heal online, business unaffected", async 
   assert.equal(put.status, 200);
   assert.equal(put.json.settings.effective.daily_request_limit, 7);
 });
+
+test("admin: username/password login issues session, page adapts theme", async (t) => {
+  // 夹具哈希对应测试密码 test-admin-password（1000 迭代，仅测试用）。
+  const h = makeHarness(t, {
+    ADMIN_USERNAME: "huli",
+    ADMIN_PASSWORD_HASH:
+      "pbkdf2-sha256$1000$MDEyMzQ1Njc4OWFiY2RlZg==$inGITOex53dGs1OkaBKy6WWfcnM1kFrU924QG8EEp6A=",
+  });
+  const page = await h.call("GET", "/admin");
+  assert.equal(page.status, 200);
+  assert.match(page.text, /prefers-color-scheme:dark/);
+  assert.match(page.text, /id="login-username"/);
+  assert.match(page.text, /id="login-password"/);
+
+  const wrongPassword = await h.call("POST", "/admin/api/login", {
+    body: { username: "huli", password: "wrong" },
+  });
+  assert.equal(wrongPassword.status, 401);
+  const wrongUser = await h.call("POST", "/admin/api/login", {
+    body: { username: "nobody", password: "test-admin-password" },
+  });
+  assert.equal(wrongUser.status, 401);
+
+  const login = await h.call("POST", "/admin/api/login", {
+    body: { username: "huli", password: "test-admin-password" },
+  });
+  assert.equal(login.status, 200);
+  assert.match(login.json.session_token, /^adm1\.\d+\.[0-9a-f]{64}$/);
+  const overview = await h.call("GET", "/admin/api/overview", {
+    token: login.json.session_token,
+  });
+  assert.equal(overview.status, 200);
+  assert.equal(overview.json.configured.admin_password, true);
+
+  const tampered = login.json.session_token.replace(/.$/, (c) =>
+    c === "0" ? "1" : "0");
+  const denied = await h.call("GET", "/admin/api/overview", {
+    token: tampered,
+  });
+  assert.equal(denied.status, 401);
+});

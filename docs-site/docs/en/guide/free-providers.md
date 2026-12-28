@@ -33,7 +33,7 @@ Available models follow the account page's fetched list and QQ group announcemen
 
 ### Operators: admin console
 
-The site operator can open the gateway's `/admin` page to manage the model allowlist, per-user and site-wide quotas and concurrency, pause the service, inspect each user's daily usage, and disable, individually limit, reset usage for, or delete users. Enabling it requires setting the `ADMIN_TOKEN` secret (admin tables are created automatically after deploy); see "管理后台" in `cloudflare/huli-gateway/README.md` in the repo. After admin adjustments, the default quotas and available models above follow what the account page actually shows.
+The site operator can open the gateway's `/admin` page and sign in with the operator username and password (an admin token or allowlisted account token also works) to manage the model allowlist, per-user and site-wide quotas and concurrency, pause the service, inspect each user's daily usage, and disable, individually limit, reset usage for, or delete users. The page follows the system light/dark mode by default and can be switched manually. See "管理后台" in `cloudflare/huli-gateway/README.md` in the repo for setup (admin tables are created automatically after deploy). After admin adjustments, the default quotas and available models above follow what the account page actually shows.
 
 ## Huli Public Site limits
 
