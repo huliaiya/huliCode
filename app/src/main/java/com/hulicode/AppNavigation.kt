@@ -614,10 +614,10 @@ fun AppNavigation(
 
     // 页面主体（NavHost）：大屏放进 Row 的右侧，窄窗放进 modal 抽屉容器里。
     val navBody: @Composable () -> Unit = {
-      // 液态玻璃：内容层录入 backdrop，底栏悬浮覆盖在内容上真折射背景
-      // （Kyant0/AndroidLiquidGlass 的 layerBackdrop + drawBackdrop 配对用法）；
-      // 其它风格保持布局流内贴边栏。液态玻璃是悬浮覆盖层，四栏页面统一按
-      // 栏高 + 系统导航条留底距，否则首页/文件/设置最后一项会被栏挡住点不到。
+      // 三种风格统一悬浮居中胶囊覆盖在内容上（液态玻璃另在内容层录入 backdrop
+      // 真折射背景，Kyant0/AndroidLiquidGlass 的 layerBackdrop + drawBackdrop 配对用法）。
+      // 悬浮覆盖层下四栏页面统一按栏高 + 系统导航条留底距，
+      // 否则首页/文件/设置最后一项会被栏挡住点不到。
       val showBottomBar = currentTab != null && !imeVisible && !onboardingUiState.active &&
           // 自带子导航栏的页面（供应商编辑「配置 / 模型」、连接与同步
           // 「连接配置 / 挂载目录 / 内置FTP」）窄窗下隐藏主导航，避免两栏叠挡；
@@ -637,13 +637,13 @@ fun AppNavigation(
       // 键盘弹出时玻璃栏隐藏、底距收回：留距必须随键盘动画渐变收回，
       // 一帧清零会让内容先跳一截再被键盘顶起。录入层仍保持挂载（见上）。
       val bottomClearance by animateDpAsState(
-          targetValue = if (liquidGlass) {
-              liquidGlassBottomClearance(navigationBarInset)
+          targetValue = if (showBottomBar) {
+              floatingBottomBarClearance(navigationBarInset)
           } else {
               0.dp
           },
           animationSpec = tween(durationMillis = 250),
-          label = "liquid-glass-bottom-clearance"
+          label = "floating-bottom-bar-clearance"
       )
       val pageBackground = MaterialTheme.colorScheme.background
       val backdrop = rememberLayerBackdrop {
@@ -755,25 +755,18 @@ fun AppNavigation(
             groupChatNavGraph(navController)
         }
         }
-        // 底部栏只在四栏主页面显示，键盘弹起时收起不挤输入框。
-        // 引导期间隐藏底栏：首页/文件在引导期不可达，避免跳出引导流程。
-        if (showBottomBar && !liquidGlass) {
-            MainBottomBar(
-                current = currentTab,
-                chatRunning = isChatRunning(agentStates),
-                style = navBarStyle,
-                onSelect = selectTab
-            )
-        }
       }
-      if (liquidGlass) {
+      // 底部栏只在四栏主页面显示，键盘弹起时收起不挤输入框。
+      // 引导期间隐藏底栏：首页/文件在引导期不可达，避免跳出引导流程。
+      // 三种风格都是悬浮覆盖层，内容从胶囊两侧/下方透出。
+      if (showBottomBar) {
           Box(modifier = Modifier.align(Alignment.BottomCenter)) {
               MainBottomBar(
                   current = currentTab,
                   chatRunning = isChatRunning(agentStates),
                   style = navBarStyle,
                   onSelect = selectTab,
-                  backdrop = backdrop
+                  backdrop = if (liquidGlass) backdrop else null
               )
           }
       }

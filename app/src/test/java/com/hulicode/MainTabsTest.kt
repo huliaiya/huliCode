@@ -31,10 +31,19 @@ class MainTabsTest {
     }
 
     @Test
-    fun liquid_glass_clearance_covers_bar_margin_and_navigation_inset() {
+    fun floating_bar_clearance_covers_bar_margin_and_navigation_inset() {
         // 64 栏高 + 10*2 外边距 + 8 间隔，系统导航条另加。
-        assertEquals(92.dp, liquidGlassBottomClearance(0.dp))
-        assertEquals(116.dp, liquidGlassBottomClearance(24.dp))
+        assertEquals(92.dp, floatingBottomBarClearance(0.dp))
+        assertEquals(116.dp, floatingBottomBarClearance(24.dp))
+    }
+
+    @Test
+    fun floating_bar_width_is_centered_capsule_not_edge_to_edge() {
+        // 手机约占七成多、大屏封顶、小屏留边距。
+        assertEquals(288.dp, floatingNavBarWidth(411.dp))
+        assertEquals(280.8f, floatingNavBarWidth(360.dp).value, 0.01f)
+        assertEquals(288.dp, floatingNavBarWidth(800.dp))
+        assertEquals(232.dp, floatingNavBarWidth(280.dp))
     }
 
     @Test

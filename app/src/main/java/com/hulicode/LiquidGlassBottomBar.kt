@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -115,7 +116,7 @@ internal val LiquidGlassBottomBarVerticalMargin = 10.dp
  * 悬浮栏占用的底部总高度（含系统导航条与 8dp 间隔）。
  * 页面内容视口按此留距，最后一项/输入框才不会被玻璃栏挡住。
  */
-internal fun liquidGlassBottomClearance(navigationBarInset: Dp) =
+internal fun floatingBottomBarClearance(navigationBarInset: Dp) =
     LiquidGlassBottomBarHeight + LiquidGlassBottomBarVerticalMargin * 2 +
         8.dp + navigationBarInset
 
@@ -133,9 +134,10 @@ internal fun LiquidGlassBottomBar(
     // 深浅色跟随应用主题（用户可强制深/浅），不能看系统：与其它页面同一判定。
     val isLightTheme = MaterialTheme.colorScheme.background.luminance() >= 0.5f
     val accentColor = MaterialTheme.colorScheme.primary
+    // 白雾面更不透明些（参考视频的悬浮胶囊），背景只在边缘透出折射。
     val containerColor =
-        if (isLightTheme) Color(0xFFFAFAFA).copy(0.4f)
-        else Color(0xFF121212).copy(0.4f)
+        if (isLightTheme) Color(0xFFFAFAFA).copy(0.55f)
+        else Color(0xFF121212).copy(0.55f)
     val contentColor = MaterialTheme.colorScheme.onSurface
     val tabsCount = MainTab.entries.size
     val selectedIndex = MainTab.entries.indexOf(current).coerceAtLeast(0)
@@ -144,15 +146,16 @@ internal fun LiquidGlassBottomBar(
 
     val tabsBackdrop = rememberLayerBackdrop()
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = LiquidGlassBottomBarVerticalMargin),
+            .padding(vertical = LiquidGlassBottomBarVerticalMargin),
         contentAlignment = Alignment.Center
     ) {
+        // 与默认/MIUI 同宽的居中窄胶囊，不再贴近屏幕两侧。
         BoxWithConstraints(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.width(floatingNavBarWidth(maxWidth)),
             contentAlignment = Alignment.CenterStart
         ) {
             val density = LocalDensity.current
@@ -252,16 +255,16 @@ internal fun LiquidGlassBottomBar(
                         TabIcon(
                             tab,
                             chatRunning,
-                            size = 24,
+                            size = 23,
                             decorative = true,
-                            tint = contentColor
+                            tint = if (tab == current) accentColor else contentColor
                         )
                         Text(
                             stringResource(tab.labelRes),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (tab == current) FontWeight.SemiBold
                             else FontWeight.Normal,
-                            color = contentColor
+                            color = if (tab == current) accentColor else contentColor
                         )
                     }
                 }

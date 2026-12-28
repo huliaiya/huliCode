@@ -1,22 +1,26 @@
 package com.hulicode
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -26,11 +30,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -50,6 +52,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.core.plugin.PluginEntryContext
@@ -96,7 +99,14 @@ internal enum class MainTab(val route: String, val labelRes: Int, val icon: Imag
 internal fun isChatRunning(states: Map<String, AgentUIState>): Boolean =
     states.values.any { it is AgentUIState.Loading || it is AgentUIState.Streaming }
 
-/** 底部导航栏，按外观设置切换默认 / 液态玻璃 / MIUI 三种风格。 */
+/**
+ * 悬浮胶囊栏宽度：居中收窄、不贴边（参考视频里约占屏宽七成多的小胶囊），
+ * 大屏封顶避免拉成一条长栏，小屏至少留 16dp 两侧边距。
+ */
+internal fun floatingNavBarWidth(screenWidth: Dp): Dp =
+    (screenWidth * 0.78f).coerceIn(232.dp, 288.dp).coerceAtMost(screenWidth - 32.dp)
+
+/** 底部导航栏：三种风格统一悬浮居中胶囊，材质/选中态按外观设置区分。 */
 @Composable
 internal fun MainBottomBar(
     current: MainTab?,
@@ -106,19 +116,9 @@ internal fun MainBottomBar(
     backdrop: com.kyant.backdrop.Backdrop? = null
 ) {
     when (style) {
-        NavBarStyle.DEFAULT -> NavigationBar {
-            MainTab.entries.forEach { tab ->
-                NavigationBarItem(
-                    selected = tab == current,
-                    onClick = { onSelect(tab) },
-                    icon = { TabIcon(tab, chatRunning, decorative = true) },
-                    label = { Text(stringResource(tab.labelRes)) }
-                )
-            }
-        }
         NavBarStyle.LIQUID_GLASS -> {
             // 真液态玻璃：Backdrop 库采样页面背景折射（见 LiquidGlassBottomBar）。
-            // backdrop 由 AppNavigation 在内容层录入；为空时退回默认栏不假装玻璃。
+            // backdrop 由 AppNavigation 在内容层录入；为空时退回普通胶囊不假装玻璃。
             if (backdrop != null) {
                 LiquidGlassBottomBar(
                     current = current,
@@ -127,81 +127,106 @@ internal fun MainBottomBar(
                     onSelect = onSelect
                 )
             } else {
-                NavigationBar {
-                    MainTab.entries.forEach { tab ->
-                        NavigationBarItem(
-                            selected = tab == current,
-                            onClick = { onSelect(tab) },
-                            icon = { TabIcon(tab, chatRunning, decorative = true) },
-                            label = { Text(stringResource(tab.labelRes)) }
-                        )
-                    }
-                }
+                FloatingCapsuleBottomBar(current, chatRunning, miui = false, onSelect)
             }
         }
-        NavBarStyle.MIUI -> {
-            // MIUI 风格：贴边白底、选中图标落在浅色胶囊里、标签加粗。
-            Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                Row(
+        NavBarStyle.DEFAULT ->
+            FloatingCapsuleBottomBar(current, chatRunning, miui = false, onSelect)
+        NavBarStyle.MIUI ->
+            FloatingCapsuleBottomBar(current, chatRunning, miui = true, onSelect)
+    }
+}
+
+/**
+ * 默认 / MIUI 悬浮胶囊：居中窄胶囊悬在页面内容上，白雾面 + 柔和阴影，
+ * 选中项落在整格灰色椭圆 pill 里（图标+标签同在 pill 内），未选中为深色图标。
+ * MIUI 差异：pill 用主题色浅底、标签加粗。点击无涟漪灰黑覆盖，只做按压缩放。
+ */
+@Composable
+private fun FloatingCapsuleBottomBar(
+    current: MainTab?,
+    chatRunning: Boolean,
+    miui: Boolean,
+    onSelect: (MainTab) -> Unit
+) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .width(floatingNavBarWidth(maxWidth))
+                .height(62.dp)
+                .shadow(
+                    elevation = 14.dp,
+                    shape = RoundedCornerShape(50),
+                    ambientColor = Color.Black.copy(alpha = 0.18f),
+                    spotColor = Color.Black.copy(alpha = 0.18f)
+                )
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+                .border(
+                    width = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(50)
+                )
+                .padding(4.dp)
+                .selectableGroup(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MainTab.entries.forEach { tab ->
+                val selected = tab == current
+                val interaction = remember(tab) { MutableInteractionSource() }
+                val pressed by interaction.collectIsPressedAsState()
+                val pressScale by animateFloatAsState(
+                    targetValue = if (pressed) 0.92f else 1f,
+                    label = "capsule-tab-press"
+                )
+                val pillColor by animateColorAsState(
+                    targetValue = when {
+                        !selected -> Color.Transparent
+                        miui -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                    },
+                    label = "capsule-tab-pill"
+                )
+                val contentColor =
+                    if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(vertical = 6.dp)
-                        .selectableGroup(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    MainTab.entries.forEach { tab ->
-                        val selected = tab == current
-                        val interaction = remember(tab) { MutableInteractionSource() }
-                        val pressed by interaction.collectIsPressedAsState()
-                        val pressScale by animateFloatAsState(
-                            targetValue = if (pressed) 0.9f else 1f,
-                            label = "miui-tab-press"
-                        )
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                // Tab 语义 + 选中态；无涟漪（indication=null），
-                                // 避免整格灰黑覆盖，按压只叠缩放反馈。
-                                .selectable(
-                                    selected = selected,
-                                    interactionSource = interaction,
-                                    indication = null,
-                                    role = Role.Tab
-                                ) { onSelect(tab) }
-                                .semantics(mergeDescendants = true) {}
-                                .padding(vertical = 2.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .graphicsLayer {
-                                        scaleX = pressScale
-                                        scaleY = pressScale
-                                    }
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                        else Color.Transparent
-                                    )
-                                    .padding(horizontal = 16.dp, vertical = 3.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                TabIcon(tab, chatRunning, size = 24, decorative = true)
-                            }
-                            Text(
-                                stringResource(tab.labelRes),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        .weight(1f)
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = pressScale
+                            scaleY = pressScale
                         }
-                    }
+                        .clip(RoundedCornerShape(50))
+                        .background(pillColor)
+                        .selectable(
+                            selected = selected,
+                            interactionSource = interaction,
+                            indication = null,
+                            role = Role.Tab
+                        ) { onSelect(tab) }
+                        .semantics(mergeDescendants = true) {},
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically)
+                ) {
+                    TabIcon(tab, chatRunning, size = 23, tint = contentColor, decorative = true)
+                    Text(
+                        stringResource(tab.labelRes),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = when {
+                            selected && miui -> FontWeight.Bold
+                            selected -> FontWeight.SemiBold
+                            else -> FontWeight.Normal
+                        },
+                        color = contentColor
+                    )
                 }
             }
         }
