@@ -27,6 +27,7 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.isDynamicColorSupported
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.R
+import com.hulicode.core.ui.LoginNotOpenEntry
 import com.hulicode.core.ui.McpPill
 import com.hulicode.core.ui.ModelSearchField
 import com.hulicode.feature.settings.domain.model.AppThemeMode
@@ -128,6 +129,7 @@ internal fun SettingsMenu(
             .padding(bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
+        LoginNotOpenEntry(modifier = Modifier.padding(top = Spacing.sm))
         ModelSearchField(
             query = searchQuery,
             onQueryChange = { searchQuery = it },

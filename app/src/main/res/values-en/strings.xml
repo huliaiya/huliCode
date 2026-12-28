@@ -77,6 +77,8 @@
     <string name="agent_request_too_large">The request exceeds %1$s. Reduce attachments or compact the context, then try again.</string>
 
     <!-- Settings menu titles -->
+    <string name="login_entry_title">Sign in</string>
+    <string name="login_not_open">Not yet available</string>
     <string name="settings_search_placeholder">Search settings and options</string>
     <string name="settings_search_results">Search results</string>
     <string name="settings_search_empty">No matching settings</string>

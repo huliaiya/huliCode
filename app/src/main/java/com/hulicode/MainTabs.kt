@@ -71,6 +71,7 @@ import com.hulicode.feature.agent.presentation.component.FileTreeTab
 import com.hulicode.feature.agent.presentation.component.FileTreeTabState
 import com.hulicode.feature.agent.presentation.component.openSentAttachment
 import com.hulicode.feature.settings.domain.model.NavBarStyle
+import com.hulicode.core.ui.LoginNotOpenEntry
 import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.workspace.presentation.WorkspaceViewModel
 import com.hulicode.feature.workspace.presentation.component.WorkspaceChip
@@ -300,6 +301,7 @@ internal fun HomeScreen(
             contentPadding = PaddingValues(Spacing.lg),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
+            item { LoginNotOpenEntry() }
             item { HomeEnvironmentCard(settingsViewModel) }
             item { HomeRecentSessionsCard(agentViewModel, onOpenSession) }
         }

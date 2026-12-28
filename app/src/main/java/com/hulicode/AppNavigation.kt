@@ -640,7 +640,7 @@ fun AppNavigation(
       // 设置页例外：菜单视口直达屏幕最底部，选项从底边（胶囊后方）滑出，
       // 不再像从导航栏上沿冒出来；底距改传进设置页作菜单末尾内容内边距，
       // 滚到底时「关于」仍能滑到胶囊上方完整露出。
-      val showBottomBar = currentTab != null && !imeVisible && !onboardingUiState.active &&
+      val showBottomBar = currentTab != null && currentRoute != "chat" && !imeVisible && !onboardingUiState.active &&
           // 自带子导航栏的页面（供应商编辑「配置 / 模型」、连接与同步
           // 「连接配置 / 挂载目录 / 内置FTP」）窄窗下隐藏主导航，避免两栏叠挡；
           // 大屏双栏详情区不在主导航正上方，保持导航可见。
