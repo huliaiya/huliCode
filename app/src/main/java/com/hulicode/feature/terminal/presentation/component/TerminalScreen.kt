@@ -94,6 +94,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlin.coroutines.coroutineContext
 
 /** 键盘弹起后可用高度低于该值时，收起终端页的顶栏与标签栏（横屏手机、窄分屏）。 */
 internal const val TERMINAL_COMPACT_HEIGHT_THRESHOLD_DP = 320f

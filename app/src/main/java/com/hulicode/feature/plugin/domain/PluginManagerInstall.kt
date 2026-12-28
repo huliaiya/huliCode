@@ -484,9 +484,8 @@ private fun PluginManager.directoryFingerprint(dir: File): String {
         // .cache/.git/嵌套 node_modules 等一律纳入，运行时入口藏进排除
         // 目录篡改必须报警。
         .filter {
-            it.isFile &&
-                it.relativeTo(dir).invariantSeparatorsPath.split('/').firstOrNull()
-                    !in setOf("node_modules", ".venv")
+            val firstPart = it.relativeTo(dir).invariantSeparatorsPath.split('/').firstOrNull()
+            it.isFile && firstPart !in setOf("node_modules", ".venv")
         }
         .sortedBy { it.relativeTo(dir).invariantSeparatorsPath }
         .forEach { file ->
