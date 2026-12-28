@@ -16,6 +16,7 @@ internal enum class SettingsSection(@param:StringRes val titleRes: Int) {
     ProviderEditor(R.string.settings_provider_editor),
     DefaultModels(R.string.settings_default_models),
     Mcp(R.string.settings_mcp),
+    Credentials(R.string.settings_credentials_management),
     ImBridge(R.string.settings_im_bridge),
     GroupChat(R.string.settings_group_chat),
     Skills(R.string.settings_skills),

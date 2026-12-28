@@ -4,9 +4,9 @@ The site operator can open the gateway's `/admin` page and sign in with the oper
 
 ## What you can manage
 
-- **Models**: pick which models the allowlist opens; optionally enable upstream auto-sync — new upstream models open automatically and removed ones are dropped; "restore env default" filters against the upstream list, so env models that no longer exist upstream are not added back;
+- **Models**: pick which models the allowlist opens, each row showing open/closed; there is also a **models master switch** — closing it disables every model (the app's model list becomes empty and chat returns `models_closed`) while keeping the allowlist, so reopening restores it; optionally enable upstream auto-sync — new upstream models open automatically and removed ones are dropped; "restore env default" filters against the upstream list, so env models that no longer exist upstream are not added back;
 - **Quotas & concurrency**: per-user and site-wide daily quotas and concurrency limits;
-- **Open-registration switch**: open or close new-user registration. When closed, new users cannot register in the app (new emails cannot request a code, first GitHub sign-in creates no account) while existing accounts can still sign in;
+- **Open-registration switch**: open or close new-user registration. When closed, the app's sign-in page immediately shows "registration is closed, existing accounts can still sign in"; new users cannot register (new emails cannot request a code, first GitHub sign-in creates no account) while existing accounts can still sign in;
 - **Pause service**: pause chat during maintenance;
 - **Users**: inspect each user's daily usage, and disable, individually limit, reset usage for, or delete users;
 - **Usage & audit**: site-wide usage statistics and the admin action log.

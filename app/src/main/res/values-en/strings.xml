@@ -235,6 +235,8 @@
     <string name="settings_title_model">Title Model</string>
     <string name="settings_image_gen_model">Image Generation Model</string>
     <string name="settings_mcp">MCP Servers</string>
+    <string name="settings_credentials_management">Credential Management</string>
+    <string name="settings_credentials_management_desc">GitHub, GitLab and Gitee one-tap authorization and general credentials</string>
     <string name="settings_im_bridge">Message Bridge</string>
     <string name="im_bridge_accounts_title">Bot Accounts</string>
     <string name="im_bridge_no_accounts">No accounts yet. Tap a button above to add one</string>
@@ -621,7 +623,15 @@
     <string name="huli_gateway_login_title">Huli Public Site sign-in</string>
     <string name="huli_gateway_not_configured">Huli Public Site sign-in is not available yet</string>
     <string name="huli_gateway_not_configured_desc">Once the gateway service is deployed, you can sign in with GitHub or an email code and the vendor and models will be set up automatically. For now, use Get Key to add it the usual way.</string>
-    <string name="huli_gateway_login_desc">Sign in with GitHub or an email code. On success the Huli Public Site vendor is added automatically with its available models, no manual key needed.</string>
+    <string name="huli_gateway_login_desc">Sign in with GitHub or an email code. Your first sign-in creates your account automatically, and you can link the other sign-in method later on the account page. On success the Huli Public Site vendor is added automatically with its available models, no manual key needed.</string>
+    <string name="huli_gateway_registration_closed">Registration is closed and new accounts are not being accepted for now. Existing accounts can still sign in.</string>
+    <string name="huli_gateway_models_closed">Models are currently closed and none are available. You can still sign in; refresh on the account page once they reopen.</string>
+    <string name="huli_gateway_service_paused">Huli Public Site is under maintenance and chat is paused. You can still sign in; please try again later.</string>
+    <string name="huli_gateway_new_account_created">Account created</string>
+    <string name="huli_gateway_new_account_bind_github">This is your first sign-in and your account was created automatically. Link GitHub so both methods sign in to the same account.</string>
+    <string name="huli_gateway_new_account_bind_email">This is your first sign-in and your account was created automatically. Link an email so both methods sign in to the same account.</string>
+    <string name="huli_gateway_models_synced">Model list synced (%1$d available)</string>
+    <string name="huli_gateway_models_sync_failed">Model list sync failed; showing the previous list. Please retry later</string>
     <string name="huli_gateway_github_login">Sign in with GitHub</string>
     <string name="huli_gateway_email_login">Email code sign-in</string>
     <string name="huli_gateway_email_label">Email</string>

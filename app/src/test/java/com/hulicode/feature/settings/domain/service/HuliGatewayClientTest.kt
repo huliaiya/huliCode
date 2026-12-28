@@ -334,7 +334,8 @@ class HuliGatewayClientTest {
     fun buildHuliGatewayProviderKeepsModelsWhenGatewayReturnsNone() {
         val existing = provider(id = HULI_GATEWAY_PROVIDER_ID, baseUrl = "https://gateway.example.com")
             .copy(defaultModel = "model-a", selectedModel = "model-a", models = listOf("model-a"))
-        // 拉模型失败时调用方传入已有模型；这里验证空列表不清空默认/选中模型字段。
+        // 服务端返回空清单 = 模型全关：清空默认/选中，不留悬空引用。
+        // （拉模型失败时调用方传入已有模型，不会走到空列表。）
         val config = buildHuliGatewayProvider(
             existing = existing,
             publicName = "Huli公益站",
@@ -342,8 +343,56 @@ class HuliGatewayClientTest {
             token = "tok-new",
             modelIds = emptyList()
         )
-        assertEquals("model-a", config.defaultModel)
-        assertEquals("model-a", config.selectedModel)
+        assertEquals("", config.defaultModel)
+        assertEquals("", config.selectedModel)
+        assertEquals(emptyList<String>(), config.models)
+    }
+
+    @Test
+    fun buildHuliGatewayProviderKeepsSelectedWhenStillAllowed() {
+        val existing = provider(id = HULI_GATEWAY_PROVIDER_ID, baseUrl = "https://gateway.example.com")
+            .copy(defaultModel = "model-b", selectedModel = "model-b", models = listOf("model-a", "model-b"))
+        val config = buildHuliGatewayProvider(
+            existing = existing,
+            publicName = "Huli公益站",
+            gatewayUrl = "https://gateway.example.com",
+            token = "tok-new",
+            modelIds = listOf("model-a", "model-b")
+        )
+        assertEquals("model-b", config.defaultModel)
+        assertEquals("model-b", config.selectedModel)
+    }
+
+    @Test
+    fun parseSessionNewAccountAndBindSuggestion() {
+        val session = HuliGatewayClient.parseSession(
+            "{\"token\":\"tok\",\"expires_at\":\"2027-01-01T00:00:00Z\"," +
+                "\"account\":{\"id\":\"a\",\"provider\":\"email\"}," +
+                "\"is_new_account\":true," +
+                "\"bind_suggestion\":{\"kind\":\"github\",\"message\":\"x\"}}"
+        )
+        assertTrue(session.isNewAccount)
+        assertEquals("github", session.bindSuggestion)
+        val old = HuliGatewayClient.parseSession(
+            "{\"token\":\"tok\",\"account\":{\"id\":\"a\",\"provider\":\"github\"}}"
+        )
+        assertFalse(old.isNewAccount)
+        assertEquals("", old.bindSuggestion)
+    }
+
+    @Test
+    fun parsePublicConfigClosedSwitches() {
+        val config = HuliGatewayClient.parsePublicConfig(
+            "{\"registration_enabled\":false,\"models_enabled\":false," +
+                "\"chat_enabled\":true,\"email_login_enabled\":true}"
+        )
+        assertFalse(config.registrationEnabled)
+        assertFalse(config.modelsEnabled)
+        assertTrue(config.chatEnabled)
+        // 旧网关缺字段按开放处理。
+        val legacy = HuliGatewayClient.parsePublicConfig("{}")
+        assertTrue(legacy.registrationEnabled)
+        assertTrue(legacy.modelsEnabled)
     }
 
     @Test

@@ -82,6 +82,7 @@ import com.hulicode.feature.settings.domain.service.HuliGatewayBindResult
 import com.hulicode.feature.settings.domain.service.HuliGatewayClient
 import com.hulicode.feature.settings.domain.service.HuliGatewayException
 import com.hulicode.feature.settings.domain.service.HuliGatewayMe
+import com.hulicode.feature.settings.domain.service.HuliGatewayPublicConfig
 import com.hulicode.feature.settings.domain.service.HuliGatewaySession
 import com.hulicode.feature.settings.domain.service.HuliGitHubDeviceCode
 import com.hulicode.feature.settings.domain.service.HuliGitHubPollResult
@@ -177,6 +178,11 @@ internal fun HuliGatewayAccountContent(
     var keepAccountId by remember { mutableStateOf<String?>(null) }
     // 普通 GitHub 登录 bind_hint：已验证邮箱已有邮箱账号、未自动合并时的提示邮箱。
     var bindHintEmail by remember { mutableStateOf("") }
+    // 公开状态（注册/模型/维护开关）：打开时拉取，关闭时提前横幅提示；
+    // 拉取失败保持 null（未知，不显示横幅，仍走服务端报错）。
+    var publicConfig by remember { mutableStateOf<HuliGatewayPublicConfig?>(null) }
+    // 首登建号提示：本次登录新建账号时建议绑定的另一边（github/email）。
+    var newAccountBindSuggestion by remember { mutableStateOf("") }
     var showBindEmailForm by remember { mutableStateOf(false) }
     var bindEmail by remember { mutableStateOf("") }
     var bindEmailCode by remember { mutableStateOf("") }
@@ -210,6 +216,22 @@ internal fun HuliGatewayAccountContent(
         }
     }
 
+    // 带错误码的映射：注册关闭/模型关闭/维护给本地化文案，
+    // 不透传服务端中文（英文界面也正确）；其余走通用 showError。
+    fun showError(error: Exception) {
+        val code = (error as? HuliGatewayException)?.code
+        errorText = when (code) {
+            "registration_closed" ->
+                context.getString(R.string.huli_gateway_registration_closed)
+            "models_closed", "model_not_allowed" ->
+                context.getString(R.string.huli_gateway_models_closed)
+            "service_paused" ->
+                context.getString(R.string.huli_gateway_service_paused)
+            else -> null
+        }
+        if (errorText == null) showError(error.message)
+    }
+
     fun clearBindPending() {
         bindPreview = null
         keepAccountId = null
@@ -230,7 +252,7 @@ internal fun HuliGatewayAccountContent(
                 context.getString(R.string.huli_gateway_bind_expired_or_changed)
             else -> null
         }
-        if (errorText == null) showError(error.message)
+        if (errorText == null) showError(error)
     }
 
     // 登录成功收尾：拉模型组装供应商并交回调用方，再查一次 me 展示账号与额度。
@@ -253,6 +275,8 @@ internal fun HuliGatewayAccountContent(
         codeSent = false
         code = ""
         bindHintEmail = session.bindHintEmail
+        newAccountBindSuggestion =
+            if (session.isNewAccount) session.bindSuggestion else ""
         clearBindPending()
         // 登录后强制刷新资料与额度，不吃旧缓存；先落资料再回调，
         // 设置页账号入口在 onLoginSuccess 里重读缓存即可显示最新状态。
@@ -263,13 +287,16 @@ internal fun HuliGatewayAccountContent(
         QuotaResetNotifier.onQuotaRefreshed(context, me!!.quota?.resetAt)
         avatarVersion++
         latestOnLoginSuccess(config)
-        modelsResult.exceptionOrNull()?.let { showError(it.message) }
+        modelsResult.exceptionOrNull()?.let { showError(it) }
         Toast.makeText(
             context,
-            if (models.isEmpty()) {
-                context.getString(R.string.huli_gateway_login_success_no_models)
-            } else {
-                context.getString(R.string.huli_gateway_login_success, models.size)
+            when {
+                session.isNewAccount ->
+                    context.getString(R.string.huli_gateway_new_account_created)
+                models.isEmpty() ->
+                    context.getString(R.string.huli_gateway_login_success_no_models)
+                else ->
+                    context.getString(R.string.huli_gateway_login_success, models.size)
             },
             Toast.LENGTH_SHORT
         ).show()
@@ -327,6 +354,7 @@ internal fun HuliGatewayAccountContent(
         currentToken = effectiveToken
         device = null
         bindHintEmail = ""
+        newAccountBindSuggestion = ""
         showBindEmailForm = false
         bindEmailCode = ""
         bindEmailCodeSent = false
@@ -545,7 +573,7 @@ internal fun HuliGatewayAccountContent(
             } catch (e: Exception) {
                 if (generation == pollGeneration) {
                     device = null
-                    showError(e.message)
+                    showError(e)
                 }
             } finally {
                 if (generation == pollGeneration) {
@@ -589,7 +617,7 @@ internal fun HuliGatewayAccountContent(
                 throw e
             } catch (e: Exception) {
                 // 含网关未配置邮件服务的 501，message 由服务端给出。
-                showError(e.message)
+                showError(e)
             } finally {
                 busy = false
             }
@@ -611,7 +639,7 @@ internal fun HuliGatewayAccountContent(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showError(e.message)
+                showError(e)
             } finally {
                 busy = false
             }
@@ -722,7 +750,7 @@ internal fun HuliGatewayAccountContent(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showError(e.message)
+                showError(e)
             } finally {
                 busy = false
             }
@@ -740,11 +768,43 @@ internal fun HuliGatewayAccountContent(
                 if (currentToken != token) return@launch
                 me = refreshed
                 profileStore.save(me!!.account, me!!.quota, currentToken)
-        QuotaResetNotifier.onQuotaRefreshed(context, me!!.quota?.resetAt)
+                QuotaResetNotifier.onQuotaRefreshed(context, me!!.quota?.resetAt)
+                // 顺带同步模型开放清单：后台关/开模型后不用重登，
+                // 刷新额度即对齐（被关模型移除、选中仍开放则保留）。
+                val modelsResult = runCatching { client.fetchModelIds(token) }
+                if (currentToken != token) return@launch
+                val models = modelsResult.getOrNull()
+                if (models != null) {
+                    val config = buildHuliGatewayProvider(
+                        existing = lastLoginConfig ?: latestExisting,
+                        publicName = publicName,
+                        gatewayUrl = client.lastSuccessfulBaseUrl
+                            ?: client.gatewayUrl,
+                        token = token,
+                        modelIds = models
+                    )
+                    lastLoginConfig = config
+                    latestOnLoginSuccess(config)
+                    Toast.makeText(
+                        context,
+                        context.getString(
+                            R.string.huli_gateway_models_synced, models.size
+                        ),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        R.string.huli_gateway_models_sync_failed,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                publicConfig = runCatching { client.fetchPublicConfig() }
+                    .getOrNull() ?: publicConfig
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showError(e.message)
+                showError(e)
             } finally {
                 busy = false
             }
@@ -779,6 +839,7 @@ internal fun HuliGatewayAccountContent(
                 code = ""
                 clearBindPending()
                 bindHintEmail = ""
+                newAccountBindSuggestion = ""
                 showBindEmailForm = false
                 bindEmailCode = ""
                 bindEmailCodeSent = false
@@ -791,6 +852,17 @@ internal fun HuliGatewayAccountContent(
                 busy = false
             }
         }
+    }
+
+    // 打开时拉公开状态：注册关闭/模型关闭/维护提前横幅提示，
+    // 新用户不用走完 GitHub 授权或发码才报错。失败按未知处理。
+    LaunchedEffect(Unit) {
+        if (!client.isConfigured) return@LaunchedEffect
+        publicConfig = runCatching { client.fetchPublicConfig() }
+            .getOrElse { e ->
+                if (e is CancellationException) throw e
+                null
+            }
     }
 
     // 打开时已有令牌先查 me：成功显示已登录态。providers 冷启动异步加载，
@@ -814,6 +886,7 @@ internal fun HuliGatewayAccountContent(
                 currentToken = null
                 clearBindPending()
                 bindHintEmail = ""
+                newAccountBindSuggestion = ""
             }
             checking = false
             return@LaunchedEffect
@@ -877,7 +950,7 @@ internal fun HuliGatewayAccountContent(
                     me = null
                     currentToken = null
                 }
-                showError(error.message)
+                showError(error)
             }
         if (latestExistingToken == token) checking = false
     }
@@ -992,6 +1065,40 @@ internal fun HuliGatewayAccountContent(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    if (newAccountBindSuggestion == "github" ||
+                        newAccountBindSuggestion == "email"
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (newAccountBindSuggestion == "github") {
+                                    R.string.huli_gateway_new_account_bind_github
+                                } else {
+                                    R.string.huli_gateway_new_account_bind_email
+                                }
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    publicConfig?.let { config ->
+                        if (!config.modelsEnabled) {
+                            Text(
+                                text = stringResource(
+                                    R.string.huli_gateway_models_closed
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        } else if (!config.chatEnabled) {
+                            Text(
+                                text = stringResource(
+                                    R.string.huli_gateway_service_paused
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(Spacing.md)
@@ -1415,6 +1522,35 @@ internal fun HuliGatewayAccountContent(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    // 注册关闭提前显示（按钮保持可用，已有账号正常登录）。
+                    publicConfig?.let { config ->
+                        if (!config.registrationEnabled) {
+                            Text(
+                                text = stringResource(
+                                    R.string.huli_gateway_registration_closed
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        if (!config.modelsEnabled) {
+                            Text(
+                                text = stringResource(
+                                    R.string.huli_gateway_models_closed
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        } else if (!config.chatEnabled) {
+                            Text(
+                                text = stringResource(
+                                    R.string.huli_gateway_service_paused
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                     Button(
                         onClick = { startGitHubLogin() },
                         enabled = !busy,

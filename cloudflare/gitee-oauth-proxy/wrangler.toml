@@ -2,6 +2,9 @@ name = "hulicode-gitee-oauth"
 main = "src/index.js"
 compatibility_date = "2026-01-01"
 workers_dev = true
+# 自有域名入口：workers.dev 在部分移动网络会被重置，App 优先走此域名、
+# workers.dev 兜底，两入口轮换重试（见 GitOAuth.proxyBaseUrls）。
+routes = [{ pattern = "gitee-oauth.huliaiya.icu", custom_domain = true }]
 
 # GITEE_CLIENT_ID 是公开标识，可放 vars；GITEE_CLIENT_SECRET 绝不写在这里，
 # 用 `wrangler secret put GITEE_CLIENT_SECRET` 加密存入。

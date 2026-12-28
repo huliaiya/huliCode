@@ -206,6 +206,15 @@ internal fun SettingsSectionContent(
                         onNavigateBack = { section = SettingsSection.Menu }
                     )
 
+                // 凭证管理自带顶栏（与备份同理不嵌 Scaffold），只显示凭证页。
+                current == SettingsSection.Credentials ->
+                    com.hulicode.feature.credentials.presentation.component.CredentialScreen(
+                        viewModel = androidx.hilt.navigation.compose.hiltViewModel(),
+                        onNavigateBack = { section = SettingsSection.Menu },
+                        credentialsOnly = true,
+                        titleRes = R.string.settings_credentials_management
+                    )
+
                 current == SettingsSection.Backup ->
                     BackupScreen(
                         viewModel = androidx.hilt.navigation.compose.hiltViewModel(),
@@ -365,6 +374,7 @@ internal fun SettingsSectionContent(
                                     SettingsSection.SkillEditor,
                                     SettingsSection.SubAgentEditor,
                                     SettingsSection.RemoteServers,
+                                    SettingsSection.Credentials,
                                     SettingsSection.Backup -> {}
                                 }
                             }

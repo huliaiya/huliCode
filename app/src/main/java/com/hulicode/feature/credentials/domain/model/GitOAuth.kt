@@ -24,8 +24,12 @@ object GitOAuth {
     /**
      * Gitee OAuth 代换 Worker 地址（cloudflare/gitee-oauth-proxy，已部署）。
      * 代换可用时换 token 不需本机填 Secret；不可用时回退本机 Secret 流程。
+     * 双入口：自有域名优先（workers.dev 在部分移动网络会被重置），
+     * workers.dev 兜底；换 token 时两入口轮换重试，单入口抖动不判死。
      */
-    const val DEFAULT_GITEE_PROXY_URL = "https://hulicode-gitee-oauth.huli-1ec.workers.dev"
+    const val DEFAULT_GITEE_PROXY_URL = "https://gitee-oauth.huliaiya.icu"
+    const val FALLBACK_GITEE_PROXY_URL =
+        "https://hulicode-gitee-oauth.huli-1ec.workers.dev"
 
     /**
      * 代换地址是否可用：只认内置官方 Worker 基址（可带尾斜杠）。
@@ -33,7 +37,17 @@ object GitOAuth {
      * 配置被备份/外部改写时即可窃取令牌；自建代换不再支持。
      */
     fun isValidProxyUrl(url: String): Boolean =
-        url.trim().trimEnd('/') == DEFAULT_GITEE_PROXY_URL
+        url.trim().trimEnd('/') in setOf(
+            DEFAULT_GITEE_PROXY_URL, FALLBACK_GITEE_PROXY_URL
+        )
+
+    /** 代换入口轮换顺序（自有域名优先）；配置无效返回空表。 */
+    fun proxyBaseUrls(url: String): List<String> =
+        if (isValidProxyUrl(url)) {
+            listOf(DEFAULT_GITEE_PROXY_URL, FALLBACK_GITEE_PROXY_URL)
+        } else {
+            emptyList()
+        }
 
     /** 本机一次性秘密的 SHA-256 十六进制摘要（代换意图登记用，只发摘要）。 */
     fun localSecretHash(secret: String): String =

@@ -1525,6 +1525,13 @@ test("admin: registration switch blocks new accounts, existing login ok", async 
     ip: "5.5.5.1",
   });
   assert.equal(first.status, 200);
+  // 邮箱首登建号标记 + 建议绑 GitHub；公开状态默认开放。
+  assert.equal(first.json.is_new_account, true);
+  assert.equal(first.json.bind_suggestion.kind, "github");
+  const cfgOpen = await h.call("GET", "/auth/config", { ip: "5.5.5.9" });
+  assert.equal(cfgOpen.status, 200);
+  assert.equal(cfgOpen.json.registration_enabled, true);
+  assert.equal(cfgOpen.json.models_enabled, true);
 
   // 后台关闭注册。
   const put = await h.call("PUT", "/admin/api/settings", {
@@ -1533,6 +1540,9 @@ test("admin: registration switch blocks new accounts, existing login ok", async 
   });
   assert.equal(put.status, 200);
   assert.equal(put.json.settings.effective.registration_enabled, false);
+  // 软件打开登录页即可看到注册关闭（公开状态），不用先尝试。
+  const cfgClosed = await h.call("GET", "/auth/config", { ip: "5.5.5.9" });
+  assert.equal(cfgClosed.json.registration_enabled, false);
 
   // 新邮箱连验证码都发不了，明确报注册关闭。
   const blocked = await h.call("POST", "/auth/email/request", {
@@ -1557,6 +1567,9 @@ test("admin: registration switch blocks new accounts, existing login ok", async 
   });
   assert.equal(relogin.status, 200);
   assert.equal(relogin.json.account.id, "gh-acct");
+  // 已有账号复登不是新账号；未绑邮箱建议绑邮箱。
+  assert.equal(relogin.json.is_new_account, false);
+  assert.equal(relogin.json.bind_suggestion.kind, "email");
   const again = await h.call("POST", "/auth/email/request", {
     body: { email: "old@example.com" }, ip: "5.5.5.1",
   });
@@ -1572,6 +1585,40 @@ test("admin: registration switch blocks new accounts, existing login ok", async 
     body: { email: "new@example.com" }, ip: "5.5.5.2",
   });
   assert.equal(allowed.status, 200);
+});
+
+test("admin: models switch closes all models, whitelist kept on reopen", async (t) => {
+  const h = makeHarness(t, { ADMIN_TOKEN });
+  await h.seedAccount({ id: "m-acct", email: "m@example.com", token: "huli_m" });
+  const put = (values) => h.call("PUT", "/admin/api/settings", {
+    token: ADMIN_TOKEN, body: { values },
+  });
+
+  // 关闭模型使用：公开状态、模型列表、对话都明确关闭，白名单保留。
+  const closed = await put({ models_enabled: false });
+  assert.equal(closed.status, 200);
+  assert.equal(closed.json.settings.effective.models_enabled, false);
+  assert.ok(closed.json.settings.effective.allowed_models.length > 0);
+  const cfg = await h.call("GET", "/auth/config", { ip: "5.5.6.1" });
+  assert.equal(cfg.json.models_enabled, false);
+  assert.equal(cfg.json.allowed_model_count, 0);
+  const models = await h.call("GET", "/v1/models", { token: "huli_m" });
+  assert.equal(models.status, 200);
+  assert.equal(models.json.models_enabled, false);
+  assert.deepEqual(models.json.data, []);
+  const chat = await h.call("POST", "/v1/chat/completions", {
+    token: "huli_m",
+    body: { model: "test-model", messages: [{ role: "user", content: "hi" }] },
+  });
+  assert.equal(chat.status, 403);
+  assert.equal(chat.json.error.code, "models_closed");
+
+  // 重新开放恢复原白名单。
+  const reopened = await put({ models_enabled: true });
+  assert.equal(reopened.json.settings.effective.models_enabled, true);
+  const cfg2 = await h.call("GET", "/auth/config", { ip: "5.5.6.1" });
+  assert.equal(cfg2.json.models_enabled, true);
+  assert.ok(cfg2.json.allowed_model_count > 0);
 });
 
 test("admin: model auto-sync adds new and removes deleted upstream models", async (t) => {

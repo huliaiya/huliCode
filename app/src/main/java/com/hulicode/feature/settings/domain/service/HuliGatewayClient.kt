@@ -105,7 +105,26 @@ data class HuliGatewaySession(
     // 普通 GitHub 登录未自动合并的提示：已验证邮箱已有邮箱账号时网关带
     // bind_hint {type,email,suggested_action,message}，引导走绑定两步确认。
     val bindHintEmail: String = "",
-    val bindHintMessage: String = ""
+    val bindHintMessage: String = "",
+    // 本次登录是否新建账号（GitHub/邮箱首登建号）；UI 据此提示
+    // 「账号已创建」并引导绑定另一种登录方式。
+    val isNewAccount: Boolean = false,
+    // 网关 bind_suggestion：建议下一步绑定的方式（"github"/"email"，
+    // 两边都已绑或旧网关无此字段为空串）。
+    val bindSuggestion: String = ""
+)
+
+/**
+ * 公开状态（GET /auth/config，未鉴权）：登录页打开时先拉，
+ * 注册关闭/模型关闭/维护时提前显示横幅。旧网关无此接口时
+ * 拉取失败，UI 按未知处理（不显示横幅，错误仍走服务端报错）。
+ */
+data class HuliGatewayPublicConfig(
+    val registrationEnabled: Boolean = true,
+    val chatEnabled: Boolean = true,
+    val modelsEnabled: Boolean = true,
+    val emailLoginEnabled: Boolean = true,
+    val githubLoginEnabled: Boolean = true
 )
 
 /** 已登录态查询结果：账号 + 今日额度（quota 可能缺失）。 */
@@ -484,6 +503,13 @@ class HuliGatewayClient(
         parseModelIds(getJson("v1/models", token))
 
     /**
+     * 拉取公开状态（注册/模型/维护开关，未鉴权）：登录页打开时提前
+     * 显示横幅。失败由调用方按未知处理，不阻断登录。
+     */
+    suspend fun fetchPublicConfig(): HuliGatewayPublicConfig =
+        parsePublicConfig(getJson("auth/config"))
+
+    /**
      * 申请 GitHub 设备码（复用 hulicode-app 的 client_id，设备码流不需要 client_secret）。
      * verification_uri 必须校验为 github.com 的 https 地址，否则拒绝打开。
      */
@@ -547,14 +573,18 @@ class HuliGatewayClient(
             }
         }
 
-    private suspend fun getJson(path: String, token: String): String =
+    private suspend fun getJson(path: String, token: String? = null): String =
         withContext(Dispatchers.IO) {
             executeGateway(idempotent = true, retryOnlyIfNotSent = false, readTimeoutSeconds = 20) { base ->
                 Request.Builder()
                     .url("$base/$path")
                     .header("Accept", "application/json")
                     .header("User-Agent", "hulicode-android")
-                    .header("Authorization", "Bearer $token")
+                    .apply {
+                        if (!token.isNullOrBlank()) {
+                            header("Authorization", "Bearer $token")
+                        }
+                    }
                     .build()
             }
         }
@@ -976,7 +1006,32 @@ class HuliGatewayClient(
                 expiresAt = obj.stringOrEmpty("expires_at"),
                 account = parseAccount(obj.getAsJsonObject("account")),
                 bindHintEmail = hint?.stringOrEmpty("email").orEmpty(),
-                bindHintMessage = hint?.stringOrEmpty("message").orEmpty()
+                bindHintMessage = hint?.stringOrEmpty("message").orEmpty(),
+                isNewAccount = obj.booleanOrFalse("is_new_account"),
+                // bind_suggestion 为 {kind,message} 对象（kind=github/email）。
+                bindSuggestion = obj.getAsJsonObject("bind_suggestion")
+                    ?.stringOrEmpty("kind").orEmpty()
+                    .ifBlank { obj.stringOrEmpty("bind_suggestion") }
+            )
+        }
+
+        /** 解析公开状态响应（/auth/config）；缺失字段按开放处理。 */
+        fun parsePublicConfig(body: String): HuliGatewayPublicConfig {
+            val obj = parseObject(body)
+            fun flag(name: String): Boolean {
+                val el = obj.get(name) ?: return true
+                return if (el.isJsonPrimitive && el.asJsonPrimitive.isBoolean) {
+                    el.asBoolean
+                } else {
+                    true
+                }
+            }
+            return HuliGatewayPublicConfig(
+                registrationEnabled = flag("registration_enabled"),
+                chatEnabled = flag("chat_enabled"),
+                modelsEnabled = flag("models_enabled"),
+                emailLoginEnabled = flag("email_login_enabled"),
+                githubLoginEnabled = flag("github_login_enabled")
             )
         }
 
@@ -1329,6 +1384,12 @@ class HuliGatewayClient(
             return runCatching { element.asString }.getOrDefault("")
         }
 
+        private fun JsonObject.booleanOrFalse(key: String): Boolean {
+            val element = get(key) ?: return false
+            if (element.isJsonNull) return false
+            return runCatching { element.asBoolean }.getOrDefault(false)
+        }
+
         private fun JsonObject.intOrZero(key: String): Int {
             val element = get(key) ?: return 0
             if (element.isJsonNull) return 0
@@ -1384,7 +1445,9 @@ fun findHuliGatewayProvider(
  * 组装登录成功后落库的供应商配置：
  * - 已有公益站供应商时复用其 id 与其它设置（代理、请求头等），只更新令牌 / 地址 / 模型；
  * - 没有时新建固定 id 配置。名称用公益站名（已有配置保留用户改过的名称）。
- * - type 固定 OPENAI，apiKey 为账号令牌，default / selected 取第一个模型（无模型时保留原值）。
+ * - type 固定 OPENAI，apiKey 为账号令牌；default / selected 若仍在开放
+ *   清单里保留用户原选择，被关闭/下线才回退第一个；清单为空（模型
+ *   全关）时清空，不留悬空引用。
  */
 fun buildHuliGatewayProvider(
     existing: AIProviderConfig?,
@@ -1415,8 +1478,16 @@ fun buildHuliGatewayProvider(
         apiKeys = emptyList(),
         baseUrl = HuliGatewayClient.normalizeGatewayUrl(gatewayUrl),
         models = models,
-        defaultModel = firstModel ?: base.defaultModel,
-        selectedModel = firstModel ?: base.selectedModel,
+        defaultModel = when {
+            models.isEmpty() -> ""
+            base.defaultModel in models -> base.defaultModel
+            else -> firstModel.orEmpty()
+        },
+        selectedModel = when {
+            models.isEmpty() -> ""
+            base.selectedModel in models -> base.selectedModel
+            else -> firstModel.orEmpty()
+        },
         isEnabled = true,
         useFullUrl = false
     )

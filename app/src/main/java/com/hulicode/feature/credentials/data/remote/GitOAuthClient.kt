@@ -93,6 +93,17 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
                 .callTimeout(45, TimeUnit.SECONDS)
                 .build()
         }
+
+        // 代换/换 token 单次尝试的短超时：弱网下连接挂死时尽快失败，
+        // 好轮换到另一入口重试，而不是一次卡满 45 秒让用户以为死了。
+        val FAST_CLIENT: OkHttpClient by lazy {
+            SHARED_CLIENT.newBuilder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(10, TimeUnit.SECONDS)
+                .callTimeout(25, TimeUnit.SECONDS)
+                .build()
+        }
     }
 
     // ---------- GitLab 设备码 ----------
@@ -161,8 +172,8 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             // 无秘密的代换请求与窃取者无区别。秘密由上层每次授权随机生成。
             check(localSecret.isNotBlank() && state.isNotBlank()) { "local_secret_required" }
             try {
-                return@withContext withNetworkRetry(attempts = 3) {
-                    val obj = postProxyWithIntent(proxyUrl, "/gitee/token", localSecret, state) {
+                return@withContext withProxyRetry(proxyUrl) { base ->
+                    val obj = postProxyWithIntent(base, "/gitee/token", localSecret, state) {
                         addProperty("code", code)
                         addProperty("redirect_uri", GitOAuth.GITEE_REDIRECT_URI)
                     }
@@ -207,10 +218,10 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             val proxy = GitOAuth.proxyEndpoint(proxyUrl, "/gitee/refresh")
             if (proxy != null) {
                 try {
-                    val tokens = withNetworkRetry(attempts = 3) {
+                    val tokens = withProxyRetry(proxyUrl) { base ->
                         // 刷新同样登记一次性意图并带本机秘密，Worker 校验后才代换。
                         val obj = postProxyWithIntent(
-                            proxyUrl, "/gitee/refresh", GitOAuth.randomToken(32), ""
+                            base, "/gitee/refresh", GitOAuth.randomToken(32), ""
                         ) {
                             addProperty("refresh_token", refreshToken)
                         }
@@ -578,6 +589,37 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         throw normalize(last ?: IllegalStateException("unknown_error"))
     }
 
+    /**
+     * 代换双入口轮换重试：自有域名与 workers.dev 交替尝试（意图登记与
+     * 代换必须同入口，故整步按入口重试），共 6 次、退避封顶 3 秒。
+     * workers.dev 在部分移动网络会被重置、单入口重试救不回来；
+     * 业务错误（invalid_grant 等）立即抛出不轮换。
+     */
+    private suspend fun <T> withProxyRetry(
+        proxyUrl: String,
+        block: (String) -> T
+    ): T {
+        val bases = GitOAuth.proxyBaseUrls(proxyUrl)
+        check(bases.isNotEmpty()) { "proxy_not_configured" }
+        var last: Exception? = null
+        repeat(6) { attempt ->
+            currentCoroutineContext().ensureActive()
+            try {
+                return block(bases[attempt % bases.size])
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                last = e
+                if (!isRetryable(e) || attempt == 5) throw normalize(e)
+                delay(
+                    (400L shl (attempt / bases.size)).coerceAtMost(3_000L) +
+                        Random.nextLong(0L, 250L)
+                )
+            }
+        }
+        throw normalize(last ?: IllegalStateException("unknown_error"))
+    }
+
     private fun isRetryable(e: Exception): Boolean {
         if (e is IOException) return true
         val code = e.message.orEmpty()
@@ -627,7 +669,7 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             .header("Accept", "application/json")
             .post(form)
             .build()
-        SHARED_CLIENT.newCall(req).execute().use { resp ->
+        FAST_CLIENT.newCall(req).execute().use { resp ->
             return parseJsonObject(resp.readBoundedString())
                 ?: throw IllegalStateException("http_${resp.code}")
         }
@@ -639,7 +681,7 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             .header("Accept", "application/json")
             .post(json.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
-        SHARED_CLIENT.newCall(req).execute().use { resp ->
+        FAST_CLIENT.newCall(req).execute().use { resp ->
             val obj = parseJsonObject(resp.readBoundedString())
             if (resp.code >= 500) {
                 // 优先透出 Worker 的具体错误码（upstream_unavailable 等，可重试判定用）。

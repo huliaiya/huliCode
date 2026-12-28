@@ -975,7 +975,11 @@ class CredentialViewModel @Inject constructor(
             oauthClientId = config.clientId
         )
         val verify = credentialVerifier.verify(credential)
-        if (!verify.ok) {
+        // 网络不通时不丢令牌：授权码已消费、重走授权代价大，令牌本身
+        // 是刚从官方换到的，先保存为未验证，网络恢复后可在凭据页复测。
+        val verifyNetworkFailed =
+            !verify.ok && verify.error == CredentialVerifyError.NETWORK
+        if (!verify.ok && !verifyNetworkFailed) {
             setQuickLogin(
                 generation,
                 QuickLoginUiState.Failed(
@@ -992,7 +996,14 @@ class CredentialViewModel @Inject constructor(
         if (generation != quickLoginGeneration) return
         try {
             credentialRepository.save(
-                credential.copy(lastVerifiedAt = System.currentTimeMillis(), lastVerifiedOk = true)
+                if (verifyNetworkFailed) {
+                    credential.copy(lastVerifiedOk = null)
+                } else {
+                    credential.copy(
+                        lastVerifiedAt = System.currentTimeMillis(),
+                        lastVerifiedOk = true
+                    )
+                }
             )
         } catch (e: CancellationException) {
             throw e

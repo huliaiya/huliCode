@@ -48,6 +48,7 @@ import compose.icons.feathericons.HardDrive
 import compose.icons.feathericons.Heart
 import compose.icons.feathericons.Image
 import compose.icons.feathericons.Info
+import compose.icons.feathericons.Key
 import compose.icons.feathericons.Lock
 import compose.icons.feathericons.Moon
 import compose.icons.feathericons.MessageSquare
@@ -287,6 +288,14 @@ internal fun SettingsMenu(
                 iconKey = "settings.mcp",
                 title = stringResource(SettingsSection.Mcp.titleRes),
                 onClick = { onOpen(SettingsSection.Mcp) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Key,
+                iconKey = "settings.credentials",
+                title = stringResource(SettingsSection.Credentials.titleRes),
+                subtitle = stringResource(R.string.settings_credentials_management_desc),
+                onClick = { onOpen(SettingsSection.Credentials) }
             )
             SettingsDivider()
             SettingsRow(

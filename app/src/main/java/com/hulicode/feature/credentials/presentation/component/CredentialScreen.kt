@@ -84,7 +84,8 @@ import compose.icons.feathericons.User
 fun CredentialScreen(
     viewModel: CredentialViewModel,
     onNavigateBack: () -> Unit,
-    credentialsOnly: Boolean = false
+    credentialsOnly: Boolean = false,
+    titleRes: Int? = null
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -125,7 +126,7 @@ fun CredentialScreen(
         containerColor = settingsPageBackground(),
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(if (credentialsOnly) R.string.git_tab_credentials else R.string.git_credentials_and_identity)) },
+                title = { Text(stringResource(titleRes ?: if (credentialsOnly) R.string.git_tab_credentials else R.string.git_credentials_and_identity)) },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = settingsPageBackground(),
                     titleContentColor = MaterialTheme.colorScheme.onBackground

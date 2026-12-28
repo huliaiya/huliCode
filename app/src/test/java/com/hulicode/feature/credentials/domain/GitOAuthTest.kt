@@ -37,6 +37,13 @@ class GitOAuthTest {
         assertFalse(GitOAuth.isValidProxyUrl("https://user@example.workers.dev"))
         assertFalse(GitOAuth.isValidProxyUrl("https://example.workers.dev/?x=1"))
         assertEquals("$proxy/gitee/token", GitOAuth.proxyEndpoint("$proxy/", "/gitee/token"))
+        // 双入口：自有域名优先、workers.dev 兜底；存量 workers.dev 配置也轮换。
+        assertTrue(GitOAuth.isValidProxyUrl(GitOAuth.FALLBACK_GITEE_PROXY_URL))
+        assertEquals(
+            listOf(GitOAuth.DEFAULT_GITEE_PROXY_URL, GitOAuth.FALLBACK_GITEE_PROXY_URL),
+            GitOAuth.proxyBaseUrls(GitOAuth.FALLBACK_GITEE_PROXY_URL)
+        )
+        assertEquals(emptyList<String>(), GitOAuth.proxyBaseUrls("https://example.com"))
         assertNull(GitOAuth.proxyEndpoint("http://example.workers.dev", "/gitee/token"))
         // 内置应用 + 代换地址：无 Secret 也可授权；自有应用不能用代换。
         assertTrue(
