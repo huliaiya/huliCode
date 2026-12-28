@@ -119,7 +119,7 @@ class RoomMessageRepository @Inject constructor(
         toolRole: String,
         pendingPrefix: String,
         interruptedContent: String
-    ): Int = dao.markPendingToolsInterrupted(toolRole, pendingPrefix, interruptedContent)
+    ): Int = dao.markPendingToolsInterrupted(toolRole, pendingPrefix, interruptedContent, beforeMs)
 
     override suspend fun searchInBackendWorkspaces(
         backendInstanceId: String,

@@ -58,9 +58,9 @@ System permissions (install unknown apps, storage, battery optimization, autosta
 
 Backgrounding the app, even if the system recycles the chat UI under memory pressure, does not interrupt running AI tasks; reopening auto-returns to the original session and reattaches to in-progress replies and tool progress.
 
-If the whole process is killed by the system (e.g. swiping the app away in recents), tasks do interrupt and do not auto-resume; follow the next section to reduce the odds.
+Swiping the app away in recents while a task is running no longer drops keepalive — the task keeps running in the background; with nothing running, swiping stops persistent keepalive. If the whole process is still killed by OEM power management, tasks do interrupt and do not auto-resume; follow the next section to reduce the odds.
 
-If backgrounding gets the link reclaimed by the system or a network switch breaks a streaming reply midway, the round no longer just dies: the app clears the partial text/thinking and resends the whole request per the retry count in Preferences (this may bill once more; set retries to 0 to disable). Structured server errors and certificate/local-policy rejections are still not resent, and tools that never ran are not re-executed. While offline it waits up to 120 seconds before continuing retries, so the retry budget is not burned during an outage.
+If backgrounding gets the link reclaimed by the system or a network switch breaks a streaming reply midway, the round no longer just dies: the app clears the partial text/thinking and resends the whole request per the retry count in Preferences (this may bill once more; set retries to 0 to disable). Structured server errors and certificate/local-policy rejections are still not resent, and tools that never ran are not re-executed. While offline it keeps waiting for the network to return before continuing retries (longer waits in the background), sending nothing and burning no retry budget meanwhile; the post-content resend limit is also wider in the background than in the foreground.
 
 ## Network Drops After Backgrounding
 
@@ -94,4 +94,4 @@ Brand paths change across system versions; your phone's actual UI wins.
 - Some systems **separately restrict background networking** beyond power policies; confirm this app is not banned from background network.
 - Two or three days after boot, background management tightens; rebooting the phone often improves things markedly.
 - **Long AI replies interrupting in background is expected**: when the model outputs nothing for long, intermediate gateways may cut idle connections, which the app cannot fully prevent; returning to foreground auto-retries.
-- After swiping the app away from Recents, keepalive is not revived by watchdogs or periodic work; it resumes next time you open the app. A dismissed approval notification silently returns to the shade after about 90 seconds while approval is still pending.
+- Swiping the app away from Recents while a task runs keeps keepalive and the task continues; with nothing running, keepalive stops and is not revived by watchdogs or periodic work until you open the app again. A dismissed approval notification silently returns to the shade after about 90 seconds while approval is still pending.

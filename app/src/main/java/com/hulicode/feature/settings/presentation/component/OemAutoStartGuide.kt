@@ -44,7 +44,7 @@ object OemAutoStartGuide {
 
     /** 尝试跳转厂商自启动管理页；无匹配或跳转失败时回退到应用详情页。 */
     fun openAutoStartSettings(context: Context) {
-        val manufacturer = Build.MANUFACTURER.lowercase()
+        val manufacturer = (Build.MANUFACTURER + " " + Build.BRAND).lowercase()
         val entry = vendorEntries.firstOrNull { vendor ->
             vendor.keywords.any { manufacturer.contains(it) }
         }

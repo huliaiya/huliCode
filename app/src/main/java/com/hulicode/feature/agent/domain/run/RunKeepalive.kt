@@ -90,15 +90,19 @@ class RunKeepalive @Inject constructor(
                 delay(WATCHDOG_INTERVAL_MS)
                 val stillHeld = synchronized(lock) { holdCount > 0 && gen == generation }
                 if (!stillHeld) break
-                val serviceRunning = TerminalKeepaliveService.isRunning(context)
                 synchronized(lock) {
                     // 复查与重启同锁：探测期间若已 release 归零（或新一轮已
                     // acquire 换了 generation），不能再把 owner 登记回去，
                     // 否则计数为 0 而服务常驻、或摘掉新一轮的登记。
                     if (holdCount <= 0 || gen != generation) return@synchronized
-                    if (!serviceRunning) {
-                        FileLogger.i(TAG, "保活服务不在运行，尝试重新拉起")
-                        TerminalKeepaliveService.startSession(context, OWNER, gen)
+                    // 每周期幂等重登记，不以 isRunning 为前提：服务被厂商杀后
+                    // 以新实例重建（常驻/终端 owner 恢复）时服务「在运行」但
+                    // agent-run owner 已不在登记表，只查 isRunning 补不回来，
+                    // 等其它 owner 结束服务停掉，运行出现保活空档被冻结。
+                    // 重登记同时让服务 ensureForeground 续期其 WakeLock/WiFiLock。
+                    val delivered = TerminalKeepaliveService.startSession(context, OWNER, gen)
+                    if (!delivered) {
+                        FileLogger.w(TAG, "保活登记投递失败（后台启动被拒/划掉抑制），下周期重试")
                     }
                     // 每周期续期而非等过期再补拿，避免超时点附近 CPU 睡眠空档。
                     acquireWakeLockLocked()

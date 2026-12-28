@@ -82,14 +82,22 @@ class SessionUseCase @Inject constructor(
         const val MAX_LATE_FAMILY_ROUNDS = 8
     }
 
-    /** 冷启动收尾：上次进程被杀时若有工具正在执行，其占位行会永久显示「执行中」。 */
+    /**
+     * 冷启动收尾：上次进程被杀时若有工具正在执行，其占位行会永久显示「执行中」。
+     * 只收尾本进程启动之前落库的占位行：进程先被 IM 桥/插件/保活在后台拉起
+     * 并已开始跑工具、用户随后打开聊天页时，无截断的清理会把正在执行的
+     * 工具误标「已中断」，假错误结果还会配对进历史上下文。
+     */
     suspend fun initColdStartCleanup() {
         runCatching {
+            val processStartWallMs = System.currentTimeMillis() -
+                (android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
             val n = listOf(PENDING_TOOL_MARKER, LEGACY_PENDING_TOOL_MARKER).sumOf { marker ->
                 messageRepository.markPendingToolsInterrupted(
                     toolRole = MessageRole.TOOL.name,
                     pendingPrefix = "$marker%",
-                    interruptedContent = appContext.getString(R.string.chat_tool_interrupted)
+                    interruptedContent = appContext.getString(R.string.chat_tool_interrupted),
+                    beforeMs = processStartWallMs
                 )
             }
             if (n > 0) FileLogger.i(TAG, "冷启动收尾 $n 条残留「执行中」工具行为已中断")

@@ -733,6 +733,7 @@
     <string name="settings_permission_granted">已允许</string>
     <string name="settings_permission_denied">未允许</string>
     <string name="settings_permission_notification_title">需要通知权限</string>
+    <string name="settings_permission_notification_desc">后台保活与任务完成/中断通知需要通知权限，点按去系统设置开启</string>
     <string name="settings_permission_notification_denied_desc">后台保活与 Agent 完成通知需要通知权限才能生效，当前无法弹出系统授权框，请在系统设置中手动开启</string>
     <string name="settings_permission_storage_denied_desc">存储权限已被拒绝且无法再次申请，请在系统设置中手动开启</string>
     <!-- Settings category titles -->

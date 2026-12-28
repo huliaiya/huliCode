@@ -734,6 +734,7 @@
     <string name="settings_permission_granted">Allowed</string>
     <string name="settings_permission_denied">Not allowed</string>
     <string name="settings_permission_notification_title">Notification permission required</string>
+    <string name="settings_permission_notification_desc">Keepalive and task completion/interruption alerts need the notification permission; tap to enable it in system settings</string>
     <string name="settings_permission_notification_denied_desc">Background keepalive and agent completion notifications need the notification permission, but the system prompt cannot be shown. Please enable it manually in system settings</string>
     <string name="settings_permission_storage_denied_desc">Storage permission was denied and can no longer be requested. Please enable it manually in system settings</string>
     <!-- Settings category titles -->

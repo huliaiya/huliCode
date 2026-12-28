@@ -55,7 +55,7 @@ class TerminalKeepaliveService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    /** 前台保活期间持有的单把 Wi-Fi 锁（API 29+ 用低延迟锁，低版本回退兼容锁），避免双锁并持触发厂商功耗治理。 */
+    /** 前台保活期间持有的单把 Wi-Fi 锁（模式按 API 版本选有效档，见 acquireWifiLocks）。 */
     private var wifiLock: WifiManager.WifiLock? = null
     private var wifiLockInitialized = false
 
@@ -69,6 +69,16 @@ class TerminalKeepaliveService : Service() {
     override fun onCreate() {
         super.onCreate()
         FileLogger.i(TAG, "Service created")
+        // 服务内统一心跳：只要还有 owner/常驻，每分钟重申前台并续期
+        // WakeLock/WiFiLock。此前服务锁 6 小时到期无人续期（仅常驻/终端/
+        // SSH 长跑会静默失去唤醒锁），服务被厂商杀后重建 owner 登记丢失
+        // 也靠心跳+RunKeepalive 看门狗补登记。
+        serviceScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(HEARTBEAT_INTERVAL_MS)
+                if (persistent || !sessionOwners.isEmpty) ensureForeground()
+            }
+        }
         // 进程被系统回收后 START_STICKY 重建：persistent 是内存态会丢失。
         // 从持久化开关恢复常驻前台，否则服务空转后 stopSelf，保活形同虚设。
         serviceScope.launch {
@@ -111,6 +121,14 @@ class TerminalKeepaliveService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
+        // 有活跃 owner（Agent 运行/后台终端/SSH）时划掉任务/一键清理不撤保活：
+        // 任务还在进程里跑却失去前台服务保护，正是部分机型后台异常中断的主因。
+        // 只在仅常驻保活、无活跃 owner 时才按「划掉即停」处理。
+        if (!sessionOwners.isEmpty) {
+            FileLogger.i(TAG, "Task removed but sessions active, keepalive retained owners=${sessionOwners.snapshot()}")
+            ensureForeground()
+            return
+        }
         // 用户从最近任务划掉 app = 明确不要后台运行：停掉前台服务并取消 WorkManager 周期兜底，
         // 否则进程被杀后服务会被 START_STICKY 或 KeepaliveWorker 重新拉起并弹通知。
         // 开关本身保持不变，下次打开 app 时由 MainActivity / AIEditorApp 自动恢复。
@@ -276,21 +294,26 @@ class TerminalKeepaliveService : Service() {
     }
 
     /**
-     * 获取单把 Wi-Fi 锁，保持 Wi-Fi 连接不休眠。使用普通 FULL 模式而非低延迟/高性能模式，
-     * 避免保活或 Agent 运行时把 Wi-Fi 固定在高功耗状态。
+     * 获取单把 Wi-Fi 锁。WIFI_MODE_FULL 自 API 29 起废弃且无实际作用
+     * （息屏后 Wi-Fi 照样休眠断流），按版本选有效模式：29-33 高性能、
+     * 34+ 低延迟（仅亮屏前台有效，后台可靠性仍靠 FGS+唤醒锁+电池无限制）、
+     * 低版本 FULL。带超时获取、每次 ensureForeground/心跳续期。
      */
     private fun acquireWifiLocks() {
         runCatching {
             if (!wifiLockInitialized) {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
                 @Suppress("DEPRECATION")
-                wifiLock = wm.createWifiLock(
-                    WifiManager.WIFI_MODE_FULL,
-                    "HuliCode:Keepalive"
-                ).apply { setReferenceCounted(false) }
+                val mode = when {
+                    Build.VERSION.SDK_INT >= 34 -> WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    else -> WifiManager.WIFI_MODE_FULL
+                }
+                wifiLock = wm.createWifiLock(mode, "HuliCode:Keepalive")
+                    .apply { setReferenceCounted(false) }
                 wifiLockInitialized = true
             }
-            wifiLock?.let { lock -> if (!lock.isHeld) lock.acquire() }
+            wifiLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
         }.onFailure { FileLogger.w(TAG, "acquireWifiLock failed", it) }
     }
 
@@ -319,6 +342,7 @@ class TerminalKeepaliveService : Service() {
     companion object {
         private const val TAG = "TerminalKeepaliveService"
         private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60 * 60 * 1000
+        private const val HEARTBEAT_INTERVAL_MS = 60_000L
         private const val NOTIFICATION_ID = 1
         private const val CHANNEL_ID = "terminal_service"
         const val ACTION_START_SESSION = "com.hulicode.action.START_SESSION"

@@ -59,6 +59,10 @@ const val GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE = 2
  */
 const val POST_CONTENT_RESEND_LIMIT = 2
 
+/** 退后台时已吐字断流重发上限：后台链路被收回/切换更频繁，长回复多次
+ * 断流时 2 次很快耗尽整轮中断；前台保持 2 次防重复计费。仍与用户次数取小。 */
+const val BACKGROUND_POST_CONTENT_RESEND_LIMIT = 5
+
 /**
  * 本次调用实际允许的重试次数：用户配置的总次数减去本轮已用次数（[alreadyUsedRetries]，
  * 含此前阶段的原样重试与瘦身重发），不设任何额外封顶。仅当上层传入
@@ -277,14 +281,28 @@ class StreamIdleWatchdog(
     private val close: () -> Unit
 ) {
     private var timer: Job? = null
+    @Volatile private var lastTouchElapsedMs: Long = 0L
 
     fun touch() {
         if (timeoutMs <= 0) return
+        lastTouchElapsedMs = android.os.SystemClock.elapsedRealtime()
         timer?.cancel()
         timer = scope.launch {
             delay(timeoutMs)
+            // 冻结/深睡解冻宽限：delay 在进程冻结期间不走、解冻瞬间齐爆，
+            // 若实际间隔远超 timeout（中间被冻结），先给一档宽限等数据
+            // 到达（touch 会取消本计时），避免把本可恢复的流误杀重发烧次数。
+            val overshoot = android.os.SystemClock.elapsedRealtime() - lastTouchElapsedMs - timeoutMs
+            if (overshoot > FREEZE_OVERSHOOT_THRESHOLD_MS) {
+                delay(FREEZE_GRACE_MS)
+            }
             runCatching { close() }
         }
+    }
+
+    private companion object {
+        const val FREEZE_OVERSHOOT_THRESHOLD_MS = 60_000L
+        const val FREEZE_GRACE_MS = 45_000L
     }
 
     fun cancel() {
@@ -295,7 +313,10 @@ class StreamIdleWatchdog(
 
 /** 在当前协程下创建 [StreamIdleWatchdog]；[timeoutMs] <= 0 时创建的实例不做任何事。 */
 suspend fun launchStreamIdleWatchdog(timeoutMs: Long, close: () -> Unit): StreamIdleWatchdog =
+    // 创建即武装：首行前也计时。此前只在读到行才 touch，用户把首字超时
+    // 设 0、空闲超时设非零时，响应头已到首行永不到达会无限挂起。
     StreamIdleWatchdog(CoroutineScope(coroutineContext[Job]!!), timeoutMs, close)
+        .also { it.touch() }
 
 private val TRANSIENT_MESSAGES = listOf(
     // OkHttp HTTP/2 流重置（stream was reset: INTERNAL_ERROR / REFUSED_STREAM /
@@ -372,14 +393,19 @@ private suspend fun awaitNetworkIfOffline() {
     // 退后台时系统收回网络/Doze 的恢复常以分钟计：等待窗口放宽，
     // 否则有限的重试次数会在断网窗口里被逐个烧掉、回前台时轮次已中断。
     // 等待期间不消耗重试次数（attempt 在等待之后才递增）。
-    val timeoutMs = if (NetworkStatus.wasRecentlyBackgrounded()) {
-        BACKGROUND_NETWORK_WAIT_TIMEOUT_MS
-    } else {
-        NETWORK_WAIT_TIMEOUT_MS
-    }
     withPermitReleased {
-        withTimeoutOrNull(timeoutMs) {
-            while (!NetworkStatus.isOnline) delay(500)
+        // 分片等待、档位动态判定：前台开始等、随后退后台自动升级到后台档；
+        // 等满一档仍离线就继续等（可被用户取消），不发请求、不烧重试次数——
+        // 此前等满 120s/600s 后照常发一次，长断网仍把次数逐个烧完中断。
+        while (!NetworkStatus.isOnline) {
+            val timeoutMs = if (NetworkStatus.wasRecentlyBackgrounded()) {
+                BACKGROUND_NETWORK_WAIT_TIMEOUT_MS
+            } else {
+                NETWORK_WAIT_TIMEOUT_MS
+            }
+            withTimeoutOrNull(timeoutMs) {
+                while (!NetworkStatus.isOnline) delay(500)
+            }
         }
     }
 }
@@ -1287,7 +1313,12 @@ suspend fun streamWithStaircaseRetry(
             // 用户次数取小（已生成部分可能已计费，防多次整请求重发重复计费）；
             // 用户填 0 即不重发、填 1000 已吐字也最多重发 POST_CONTENT_RESEND_LIMIT 次。
             if (receivedContent && !isPostContentResendable(e)) throw e
-            if (receivedContent && postContentResends >= POST_CONTENT_RESEND_LIMIT) throw e
+            val postContentLimit = if (NetworkStatus.wasRecentlyBackgrounded()) {
+                BACKGROUND_POST_CONTENT_RESEND_LIMIT
+            } else {
+                POST_CONTENT_RESEND_LIMIT
+            }
+            if (receivedContent && postContentResends >= postContentLimit) throw e
             val effectiveMax = effectiveMaxRetries(e, maxRetries, gatewayStageRetries, alreadyUsedRetries)
             if (attempt >= effectiveMax) throw e
             if (receivedContent) {

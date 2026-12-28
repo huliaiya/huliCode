@@ -69,7 +69,8 @@ interface MessageRepository {
     suspend fun markPendingToolsInterrupted(
         toolRole: String,
         pendingPrefix: String,
-        interruptedContent: String
+        interruptedContent: String,
+        beforeMs: Long
     ): Int
 
     /**

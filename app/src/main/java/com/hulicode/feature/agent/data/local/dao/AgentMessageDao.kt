@@ -300,11 +300,12 @@ interface AgentMessageDao {
      * 用于冷启动：上次进程被杀时正在执行的工具不可能仍在跑，否则其占位行会永久显示转圈。
      * 返回受影响的行数。
      */
-    @Query("UPDATE agent_messages SET content = :interruptedContent, isError = 1 WHERE role = :toolRole AND content LIKE :pendingPrefix")
+    @Query("UPDATE agent_messages SET content = :interruptedContent, isError = 1 WHERE role = :toolRole AND content LIKE :pendingPrefix AND timestamp < :beforeMs")
     suspend fun markPendingToolsInterrupted(
         toolRole: String,
         pendingPrefix: String,
-        interruptedContent: String
+        interruptedContent: String,
+        beforeMs: Long
     ): Int
 
     @Query("SELECT * FROM agent_messages WHERE content LIKE '%' || :query || '%' ORDER BY timestamp ASC")

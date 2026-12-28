@@ -163,18 +163,7 @@ internal fun AppPermissionsSection(
                 icon = FeatherIcons.Zap,
                 title = stringResource(R.string.settings_permission_battery),
                 subtitle = stringResource(R.string.settings_permission_battery_desc),
-                onClick = {
-                    if (!batteryExempt) {
-                        runCatching {
-                            context.startActivity(
-                                Intent(
-                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                    Uri.parse("package:${context.packageName}")
-                                )
-                            )
-                        }
-                    }
-                },
+                onClick = { openBatteryOptimizationSettings(context) },
                 trailing = { PermissionStatusText(allowed = batteryExempt) }
             )
             SettingsDivider()
@@ -305,13 +294,24 @@ internal fun BackgroundRunSection(
     // 审批渠道状态不走 Flow：渠道被单独关掉/降为无声时审批通知静默失效，
     // 从系统设置返回时刷新并常驻引导行（应用级通知开关查不到渠道级关闭）。
     var approvalChannelBlocked by remember { mutableStateOf(approvalChannelBlocked(context)) }
+    var notificationsOn by remember { mutableStateOf(notificationsGranted(context)) }
+    var batteryExempt by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+    var showNotificationDeniedDialog by remember { mutableStateOf(false) }
+    // 通知权限申请成功后要打开的目标开关回调。去系统设置开通知期间保留，
+    // 回来 resume 时若已授予自动打开目标开关，不用用户再拨一次。
+    var pendingNotificationToggle by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
     LifecycleResumeEffect(Unit) {
         approvalChannelBlocked = approvalChannelBlocked(context)
+        notificationsOn = notificationsGranted(context)
+        batteryExempt = isIgnoringBatteryOptimizations(context)
+        if (notificationsOn) {
+            pendingNotificationToggle?.let { pending ->
+                pendingNotificationToggle = null
+                pending.invoke(true)
+            }
+        }
         onPauseOrDispose { }
     }
-    var showNotificationDeniedDialog by remember { mutableStateOf(false) }
-    // 通知权限申请成功后要打开的目标开关回调。
-    var pendingNotificationToggle by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
     var showNetworkGuide by remember { mutableStateOf(false) }
 
     // targetSdk 28 在 Android 13+ 上申请通知权限系统不弹框、直接回调 denied，
@@ -319,11 +319,13 @@ internal fun BackgroundRunSection(
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        val pending = pendingNotificationToggle
-        pendingNotificationToggle = null
         if (granted) {
+            val pending = pendingNotificationToggle
+            pendingNotificationToggle = null
+            notificationsOn = true
             pending?.invoke(true)
         } else {
+            // pending 保留：弹窗去系统设置开启后，resume 时自动打开目标开关。
             showNotificationDeniedDialog = true
         }
     }
@@ -345,6 +347,32 @@ internal fun BackgroundRunSection(
             .padding(bottom = Spacing.xl),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
+        // 后台三件套状态清单：通知权限/电池无限制/自启动此前拆在两页且
+        // 后台页无状态，用户开关全开仍被厂商杀且无从自查。
+        SettingsGroup {
+            SettingsRow(
+                icon = FeatherIcons.Bell,
+                title = stringResource(R.string.settings_permission_notification_title),
+                subtitle = stringResource(R.string.settings_permission_notification_desc),
+                onClick = { openAppNotificationSettings(context) },
+                trailing = { PermissionStatusText(allowed = notificationsOn) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Zap,
+                title = stringResource(R.string.settings_permission_battery),
+                subtitle = stringResource(R.string.settings_permission_battery_desc),
+                onClick = { openBatteryOptimizationSettings(context) },
+                trailing = { PermissionStatusText(allowed = batteryExempt) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Power,
+                title = stringResource(R.string.settings_autostart_title),
+                subtitle = stringResource(R.string.settings_autostart_subtitle),
+                onClick = { OemAutoStartGuide.openAutoStartSettings(context) }
+            )
+        }
         SettingsGroup {
             SettingsRow(
                 icon = FeatherIcons.RefreshCw,
@@ -440,8 +468,13 @@ internal fun BackgroundRunSection(
         PermissionDeniedDialog(
             title = stringResource(R.string.settings_permission_notification_title),
             message = stringResource(R.string.settings_permission_notification_denied_desc),
-            onGoToSettings = { OemAutoStartGuide.openAppDetails(context) },
-            onDismiss = { showNotificationDeniedDialog = false }
+            onGoToSettings = { openAppNotificationSettings(context) },
+            onDismiss = { showNotificationDeniedDialog = false },
+            onCancel = {
+                showNotificationDeniedDialog = false
+                // 点取消才放弃待打开的开关；去设置路径 pending 保留等 resume。
+                pendingNotificationToggle = null
+            }
         )
     }
 }
@@ -488,10 +521,11 @@ private fun PermissionDeniedDialog(
     title: String,
     message: String,
     onGoToSettings: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onCancel: () -> Unit = onDismiss
 ) {
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = onCancel,
         title = { Text(title) },
         text = { Text(message) },
         confirmButton = {
@@ -505,7 +539,7 @@ private fun PermissionDeniedDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onCancel) {
                 Text(stringResource(R.string.common_cancel))
             }
         }
@@ -561,6 +595,33 @@ private fun PermissionStatusText(allowed: Boolean) {
 private fun checkStorageGranted(context: android.content.Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+/**
+ * 打开电池优化设置：先直达本应用豁免请求框，厂商拦截/失败时回退到
+ * 电池优化列表页，再失败回退应用详情。此前 runCatching 吞掉失败、
+ * 已豁免点不动，用户无法核对厂商自己的「无限制」档位。
+ */
+private fun openBatteryOptimizationSettings(context: android.content.Context) {
+    val request = Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.parse("package:${context.packageName}")
+    )
+    if (runCatching { context.startActivity(request) }.isSuccess) return
+    if (runCatching {
+            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }.isSuccess
+    ) return
+    OemAutoStartGuide.openAppDetails(context)
+}
+
+/** 打开应用通知设置页（比应用详情少一层，用户不用再找通知入口）。 */
+private fun openAppNotificationSettings(context: android.content.Context) {
+    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    if (runCatching { context.startActivity(intent) }.isFailure) {
+        OemAutoStartGuide.openAppDetails(context)
+    }
+}
 
 private fun isIgnoringBatteryOptimizations(context: android.content.Context): Boolean {
     val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as PowerManager
