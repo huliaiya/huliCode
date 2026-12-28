@@ -83,15 +83,19 @@ import compose.icons.feathericons.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/** 底部导航四栏：首页 / 对话 / 文件 / 设置。 */
+/** 底部导航四栏：首页 / 对话 / 文件 / 设置。对话 tab 落地页是选择对话页，详情页仍归对话 tab。 */
 internal enum class MainTab(val route: String, val labelRes: Int, val icon: ImageVector) {
     HOME("home", R.string.main_tab_home, FeatherIcons.Home),
-    CHAT("chat", R.string.main_tab_chat, FeatherIcons.MessageCircle),
+    CHAT("chat_picker", R.string.main_tab_chat, FeatherIcons.MessageCircle),
     FILES("files", R.string.main_tab_files, FeatherIcons.Folder),
     SETTINGS("settings", R.string.main_tab_settings, FeatherIcons.Settings);
 
     companion object {
-        fun fromRoute(route: String?): MainTab? = entries.firstOrNull { it.route == route }
+        fun fromRoute(route: String?): MainTab? = when (route) {
+            // 对话详情页不在 tab 路由表里，但底部栏仍高亮「对话」、点它回选择页。
+            "chat" -> CHAT
+            else -> entries.firstOrNull { it.route == route }
+        }
     }
 }
 

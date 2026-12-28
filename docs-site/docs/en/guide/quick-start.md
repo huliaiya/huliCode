@@ -71,6 +71,6 @@ Type in the input box and hit send. The mode button on the left of the input box
 
 ## Current navigation and no-key path
 
-- The app opens on Home; the bottom bar is Home / Chat / Files / Settings.
+- The app opens on Home; the bottom bar is Home / Chat / Files / Settings. Tapping Chat opens the chat picker first: search and open existing chats from all workspaces (pinned first, with running and current chats marked), or tap "New chat" to start one in the current workspace; inside a chat, tapping Chat in the bottom bar returns to the picker.
 - Without your own key, sign in to Huli Public Site at the top of Home (GitHub or email code); provider and models are added automatically.
 - The Home quota card shows today's free model calls and tokens used/total/remaining, progress bars and reset time; signed out it prompts you to sign in, and on network hiccups it keeps the last cached quota instead of falsely reporting signed-out. The local container card shows the current container name and CPU/memory/load (refreshed about every 2 seconds; on devices that restrict system usage reads it falls back to app/container process usage instead of staying on "sampling"); with SSH it shows connected/connecting/failed/not-connected plus remote usage. Below it, "Recent sessions" lists the 3 most recently updated sessions in the current workspace; tap one to open it.

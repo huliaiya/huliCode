@@ -579,37 +579,70 @@ fun AppNavigation(
         }
     }
 
-    // 底部导航四栏：打开默认首页，点对话才进对话页；切换保状态不丢对话运行。
+    // 底部导航四栏：打开默认首页，点对话进选择对话页（选已有或新建后进详情）；
+    // 切换保状态不丢对话运行。
     val currentTab = MainTab.fromRoute(currentRoute)
     val agentStates by agentViewModel.agentStates.collectAsStateWithLifecycle()
     val navBarStyle by settingsViewModel.navBarStyle.collectAsStateWithLifecycle()
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var homeReselectSignal by remember { mutableStateOf(0) }
+    var chatPickerReselectSignal by remember { mutableStateOf(0) }
     var subTabBarPageOpen by remember { mutableStateOf(false) }
     var settingsReselectSignal by remember { mutableStateOf(0) }
-    val selectTab: (MainTab) -> Unit = { tab ->
-        if (tab != currentTab) {
-            navController.navigate(tab.route) {
-                popUpTo("home") { saveState = true }
-                launchSingleTop = true
-                // 文件页不恢复保存栈：旧版本打开文件曾把 chat 压在 files 之上，
-                // 保存栈里可能残留 files+chat，恢复会让点「文件」跳回对话。
-                // 文件树状态都在 ViewModel 里，文件页本身无须恢复。
-                restoreState = tab != MainTab.FILES
-            }
-        } else {
-            // 重选当前 tab：对话开侧栏、文件刷新、首页滚顶、设置回菜单根。
-            when (tab) {
-                MainTab.CHAT -> openFileDrawer()
-                MainTab.FILES -> agentViewModel.refreshBrowse()
-                MainTab.HOME -> homeReselectSignal++
-                MainTab.SETTINGS -> settingsReselectSignal++
+    // 进对话详情：栈里已有 chat 就退回它（不堆叠），否则压在当前页之上
+    // （从选择页进时返回键回选择页，从首页最近会话进时返回键回首页）。
+    val openChatDetail: () -> Unit = {
+        // 手机上详情页与编辑器二选一：从选择页/首页进对话要露聊天面，不能还停在编辑器。
+        editorSurface.revealChatOnPhone()
+        if (navController.currentDestination?.route != "chat") {
+            if (!navController.popBackStack("chat", inclusive = false)) {
+                navController.navigate("chat") {
+                    launchSingleTop = true
+                    restoreState = true
+                }
             }
         }
     }
-    // 首次引导的目标在对话/设置页：引导激活时若停在首页，先进对话页。
+    val selectTab: (MainTab) -> Unit = { tab ->
+        when {
+            // 对话 tab 永远落在选择页：在详情页点它退回选择页，
+            // 在其他 tab 点它切到选择页（不恢复保存栈，免得恢复出选择页+详情整栈），
+            // 已在选择页则滚回顶部。
+            tab == MainTab.CHAT -> {
+                if (currentRoute == "chat_picker") {
+                    chatPickerReselectSignal++
+                } else if (!navController.popBackStack("chat_picker", inclusive = false)) {
+                    navController.navigate("chat_picker") {
+                        popUpTo("home") { saveState = true }
+                        launchSingleTop = true
+                        restoreState = false
+                    }
+                }
+            }
+            tab != currentTab -> {
+                navController.navigate(tab.route) {
+                    popUpTo("home") { saveState = true }
+                    launchSingleTop = true
+                    // 文件页不恢复保存栈：旧版本打开文件曾把 chat 压在 files 之上，
+                    // 保存栈里可能残留 files+chat，恢复会让点「文件」跳回对话。
+                    // 文件树状态都在 ViewModel 里，文件页本身无须恢复。
+                    restoreState = tab != MainTab.FILES
+                }
+            }
+            else -> {
+                // 重选当前 tab：文件刷新、首页滚顶、设置回菜单根（对话已在上面处理）。
+                when (tab) {
+                    MainTab.CHAT -> Unit
+                    MainTab.FILES -> agentViewModel.refreshBrowse()
+                    MainTab.HOME -> homeReselectSignal++
+                    MainTab.SETTINGS -> settingsReselectSignal++
+                }
+            }
+        }
+    }
+    // 首次引导的目标在对话详情/设置页：引导激活时若停在首页，直接进对话详情（不经选择页）。
     LaunchedEffect(onboardingUiState.active, currentRoute) {
-        if (onboardingUiState.active && currentRoute == "home") selectTab(MainTab.CHAT)
+        if (onboardingUiState.active && currentRoute == "home") openChatDetail()
     }
 
     // 页面主体（NavHost）：大屏放进 Row 的右侧，窄窗放进 modal 抽屉容器里。
@@ -684,7 +717,45 @@ fun AppNavigation(
                     },
                     onOpenSession = { sessionId ->
                         agentViewModel.selectSession(sessionId)
-                        selectTab(MainTab.CHAT)
+                        openChatDetail()
+                    }
+                )
+            }
+            // 对话 tab 落地页：选择已有对话或新建对话，选中后才进对话详情。
+            composable("chat_picker") {
+                val isLoadingSessions by agentViewModel.isLoadingSessions
+                    .collectAsStateWithLifecycle()
+                ChatPickerScreen(
+                    workspaceGroups = workspaceGroups,
+                    currentSessionId = currentSessionId,
+                    agentStates = agentStates,
+                    sessionsLoading = isLoadingSessions,
+                    reselectSignal = chatPickerReselectSignal,
+                    onOpenSession = { session ->
+                        val group = workspaceNavigation.groupForSession(session)
+                        if (group != null) {
+                            // 跨工作区先切工作区（可能弹停会话/脏文件确认），
+                            // 确认放行后才跳详情，取消就留在选择页。
+                            workspaceNavigation.requestWorkspaceNavigation(
+                                WorkspaceNavigation(group.ref, group.path, sessionId = session.id)
+                            ) { openChatDetail() }
+                        } else {
+                            agentViewModel.selectSession(session.id)
+                            openChatDetail()
+                        }
+                    },
+                    onNewSession = {
+                        val group = workspaceGroups.firstOrNull {
+                            it.ref == currentWorkspace?.ref
+                        }
+                        if (group != null) {
+                            workspaceNavigation.requestWorkspaceNavigation(
+                                WorkspaceNavigation(group.ref, group.path, newSession = true)
+                            ) { openChatDetail() }
+                        } else {
+                            agentViewModel.newSession()
+                            openChatDetail()
+                        }
                     }
                 )
             }

@@ -730,6 +730,12 @@
     <string name="main_tab_chat">Chat</string>
     <string name="main_tab_files">Files</string>
     <string name="main_tab_settings">Settings</string>
+    <string name="chat_picker_new">New chat</string>
+    <string name="chat_picker_search_hint">Search chats</string>
+    <string name="chat_picker_empty_hint">No chats yet. Tap New chat to start one.</string>
+    <string name="chat_picker_no_results">No matching chats</string>
+    <string name="chat_picker_current">Current</string>
+    <string name="chat_picker_running">Running</string>
     <string name="home_quota_title">Today\'s free model quota</string>
     <string name="home_quota_calls">Calls</string>
     <string name="home_quota_tokens">Tokens</string>

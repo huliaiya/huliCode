@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.hulicode.ChatPickerScreen
 import com.hulicode.MainBottomBar
 import com.hulicode.MainTab
 import com.hulicode.R
@@ -146,6 +147,55 @@ fun SettingsBottomClearancePreview() {
             MainBottomBar(
                 current = MainTab.SETTINGS,
                 chatRunning = false,
+                style = NavBarStyle.DEFAULT,
+                onSelect = {}
+            )
+        }
+    }
+}
+
+@Preview(name = "Chat picker", widthDp = 411, heightDp = 760, showBackground = true)
+@Composable
+fun ChatPickerPreview() {
+    fun session(id: String, title: String, updatedAt: Long, pinned: Boolean = false) =
+        com.hulicode.feature.agent.domain.model.ChatSession(
+            id = id,
+            title = title,
+            createdAt = updatedAt,
+            updatedAt = updatedAt,
+            isPinned = pinned
+        )
+    PreviewScaffold {
+        ChatPickerScreen(
+            workspaceGroups = listOf(
+                com.hulicode.feature.agent.presentation.WorkspaceSessionGroup(
+                    ref = com.hulicode.core.workspace.model.WorkspaceRef("preview", "w1"),
+                    name = "hulicode",
+                    path = "/preview/w1",
+                    sessions = listOf(
+                        session("1", "修复登录和仓库绑定问题", 1_700_000_000_000, pinned = true),
+                        session("2", "插件与图库", 1_699_000_000_000)
+                    )
+                ),
+                com.hulicode.feature.agent.presentation.WorkspaceSessionGroup(
+                    ref = com.hulicode.core.workspace.model.WorkspaceRef("preview", "w2"),
+                    name = "hulibot",
+                    path = "/preview/w2",
+                    sessions = listOf(session("3", "OneBot 连接排查", 1_698_000_000_000))
+                )
+            ),
+            currentSessionId = "2",
+            agentStates = mapOf(
+                "1" to com.hulicode.feature.agent.presentation.AgentUIState.Streaming
+            ),
+            sessionsLoading = false,
+            onOpenSession = {},
+            onNewSession = {}
+        )
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            MainBottomBar(
+                current = MainTab.CHAT,
+                chatRunning = true,
                 style = NavBarStyle.DEFAULT,
                 onSelect = {}
             )

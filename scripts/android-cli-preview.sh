@@ -90,6 +90,7 @@ PREVIEWS=(
   MainBottomBarMiuiPreview
   MainBottomBarDarkPreview
   SettingsBottomClearancePreview
+  ChatPickerPreview
 )
 
 if [ "${1:-}" = "list" ]; then
