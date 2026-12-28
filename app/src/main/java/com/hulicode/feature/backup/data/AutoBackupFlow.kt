@@ -34,13 +34,25 @@ private const val AUTO_BACKUP_NAME_SUFFIX = ".tar.gz"
 
 /**
  * 把一次备份写入用户选择的 SAF 目录（文件名带日期），并按保留份数清理旧文件。
- * 自动备份不收集密钥：无法交互输入密码，统一按剥离密钥导出。
+ * 自动备份不收集密钥，统一按剥离密钥导出；[password] 非空时加密，
+ * 为空且用户未明确确认明文风险时拒绝——不再静默把含聊天/记忆的
+ * 明文备份写进 SAF 目录。存量用户升级后需设置口令或确认明文，
+ * 旧备份文件不受影响。
  */
 internal suspend fun BackupManagerImpl.runAutoBackupToDirectory(
     settings: AutoBackupSettings,
+    password: CharArray?,
     onProgress: (Int) -> Unit
 ): Result<AutoBackupRecord> {
     if (!settings.enabled) return Result.failure(IllegalStateException("自动备份未启用"))
+    val pw = password?.takeIf { it.isNotEmpty() }
+    if (pw == null && !settings.plaintextAcknowledged) {
+        return Result.failure(
+            IllegalStateException(
+                "自动备份尚未设置口令：请在备份页设置自动备份口令加密，或明确确认明文备份风险后再运行"
+            )
+        )
+    }
     val uri = settings.directoryUri?.let { android.net.Uri.parse(it) }
         ?: return Result.failure(IllegalStateException("未选择自动备份目录"))
     return withContext(Dispatchers.IO) {
@@ -58,8 +70,9 @@ internal suspend fun BackupManagerImpl.runAutoBackupToDirectory(
                     error("无法写入备份文件")
                 }
             try {
-                export(
-                    password = null,
+                // 内部直调 exportToOutput：公开 export 会重复取全局互斥死锁。
+                exportToOutput(
+                    password = pw,
                     options = BackupOptions(
                         providers = true,
                         remoteConnections = true,
@@ -88,7 +101,9 @@ internal suspend fun BackupManagerImpl.runAutoBackupToDirectory(
             }
             output.close()
             pruneAutoBackups(tree, settings.keepCount)
-            val record = AutoBackupRecord(fileName = fileName, createdAt = now, encrypted = false)
+            val record = AutoBackupRecord(
+                fileName = fileName, createdAt = now, encrypted = pw != null
+            )
             FileLogger.i(TAG, "自动备份完成：$fileName")
             record
         }.fold({ record -> Result.success(record) }, { e ->
@@ -143,10 +158,19 @@ class AutoBackupWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         val settings = settingsRepository.settings.first()
         if (!settings.enabled || settings.directoryUri == null) return Result.success()
-        return backupManager.runAutoBackupToDirectory(settings, onProgress = {}).fold(
-            { Result.success() },
-            { e -> FileLogger.e(TAG, "自动备份任务失败", e); if (runAttemptCount >= 3) Result.failure() else Result.retry() }
-        )
+        val password = runCatching { settingsRepository.loadPassword() }.getOrElse { e ->
+            FileLogger.e(TAG, "自动备份口令解密失败", e)
+            return Result.failure()
+        }
+        try {
+            // 走公开入口取全局互斥，与手动导入/导出不交错。
+            return backupManager.runAutoBackup(settings, password, onProgress = {}).fold(
+                { Result.success() },
+                { e -> FileLogger.e(TAG, "自动备份任务失败", e); if (runAttemptCount >= 3) Result.failure() else Result.retry() }
+            )
+        } finally {
+            password?.fill('\u0000')
+        }
     }
 
 

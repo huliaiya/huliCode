@@ -76,6 +76,7 @@ function makeHarness(t, envOverrides = {}) {
     audienceStatus: 200,
     chatUsage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 },
     chatBodies: [],
+    chatResponse: null,
     turnstile: { success: true, hostname: "app.example.com", action: "login" },
   };
   const originalFetch = globalThis.fetch;
@@ -107,6 +108,7 @@ function makeHarness(t, envOverrides = {}) {
     }
     if (target.endsWith("/chat/completions")) {
       state.chatBodies.push(JSON.parse(options.body));
+      if (state.chatResponse) return state.chatResponse();
       return Response.json({
         id: "chat-1",
         choices: [{ message: { role: "assistant", content: "hi" } }],
@@ -131,6 +133,10 @@ function makeHarness(t, envOverrides = {}) {
     MAIL_FROM: "huli <noreply@example.com>",
     EMAIL_CODE_PEPPER: "test-pepper",
     ALLOWED_MODELS: "test-model",
+    // audience 默认强制：测试默认配齐 client id + secret（mock
+    // check-a-token 返回 app.client_id=test-client-id）。
+    GITHUB_OAUTH_CLIENT_ID: "test-client-id",
+    GITHUB_OAUTH_CLIENT_SECRET: "test-client-secret",
     ...envOverrides,
   };
   const pending = [];
@@ -150,14 +156,21 @@ function makeHarness(t, envOverrides = {}) {
       ctx,
     );
     await Promise.allSettled(pending.splice(0));
-    const text = await response.text();
+    let text = "";
+    let streamError = null;
+    try {
+      text = await response.text();
+    } catch (error) {
+      streamError = error;
+    }
+    await Promise.allSettled(pending.splice(0));
     let json = null;
     try {
       json = JSON.parse(text);
     } catch {
       json = null;
     }
-    return { status: response.status, json, text };
+    return { status: response.status, json, text, streamError };
   }
 
   function rows(sql, ...params) {
@@ -945,4 +958,263 @@ test("bind confirm reproof enforced when REQUIRE_BIND_CONFIRM_REPROOF=true", asy
     token: "huli_init",
   });
   assert.equal(ok.status, 200);
+});
+
+// ================= 审查修复回归 =================
+
+test("github audience required by default: missing secret fail-closed even REQUIRE=false", async (t) => {
+  const h = makeHarness(t, {
+    GITHUB_OAUTH_CLIENT_SECRET: "",
+    REQUIRE_GITHUB_AUDIENCE: "false",
+  });
+  const res = await h.call("POST", "/auth/github", {
+    body: { github_token: "gho_other_app" }, ip: "9.9.8.1",
+  });
+  assert.equal(res.status, 503);
+  assert.equal(res.json.error.code, "github_audience_not_configured");
+  const health = await h.call("GET", "/health");
+  assert.equal(health.status, 503);
+  assert.equal(health.json.ok, false);
+  assert.equal(health.json.configured.github_token_audience_check, false);
+  assert.equal(health.json.configured.github_audience_required, true);
+  // 邮箱登录不受 audience 配置影响。
+  const mail = await h.call("POST", "/auth/email/request", {
+    body: { email: "a@example.com" }, ip: "9.9.8.1",
+  });
+  assert.equal(mail.status, 200);
+});
+
+test("email codes isolated by purpose: login and bind codes do not invalidate each other", async (t) => {
+  const h = makeHarness(t);
+  await h.seedAccount({
+    id: "acct", githubId: 555, provider: "github", token: "huli_tok",
+  });
+  const loginReq = await h.call("POST", "/auth/email/request", {
+    body: { email: "new@example.com" }, ip: "6.6.7.1",
+  });
+  assert.equal(loginReq.status, 200);
+  const loginCode = h.lastMailCode();
+  const bindReq = await h.call("POST", "/auth/bind/email/request", {
+    body: { email: "new@example.com" }, token: "huli_tok", ip: "6.6.7.1",
+  });
+  assert.equal(bindReq.status, 200);
+  const bindCode = h.lastMailCode();
+  assert.deepEqual(
+    h.rows(
+      "SELECT purpose FROM email_codes WHERE consumed_at IS NULL ORDER BY purpose",
+    ).map((r) => r.purpose),
+    ["bind", "login"],
+  );
+  // 绑邮箱码可用（登录码未被它失效，反之亦然）。
+  const bind = await h.call("POST", "/auth/bind/email", {
+    body: { email: "new@example.com", code: bindCode },
+    token: "huli_tok", ip: "6.6.7.1",
+  });
+  assert.equal(bind.status, 200);
+  const login = await h.call("POST", "/auth/email/verify", {
+    body: { email: "new@example.com", code: loginCode }, ip: "6.6.7.1",
+  });
+  assert.equal(login.status, 200);
+});
+
+test("email code cooldown is sliding: based on last send time, not fixed window", async (t) => {
+  const h = makeHarness(t);
+  const first = await h.call("POST", "/auth/email/request", {
+    body: { email: "a@example.com" }, ip: "6.6.8.1",
+  });
+  assert.equal(first.status, 200);
+  // 把上次发送时刻挪到 59 秒前：固定窗口边界已跨过也仍在冷却内。
+  h.exec(
+    "UPDATE rate_limits SET window_start = ? WHERE key LIKE 'email_code_cooldown:%'",
+    Date.now() - 59_000,
+  );
+  const blocked = await h.call("POST", "/auth/email/request", {
+    body: { email: "a@example.com" }, ip: "6.6.8.1",
+  });
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.json.error.code, "email_code_cooldown");
+  // 61 秒前则可再发。
+  h.exec(
+    "UPDATE rate_limits SET window_start = ? WHERE key LIKE 'email_code_cooldown:%'",
+    Date.now() - 61_000,
+  );
+  const ok = await h.call("POST", "/auth/email/request", {
+    body: { email: "a@example.com" }, ip: "6.6.8.1",
+  });
+  assert.equal(ok.status, 200);
+});
+
+test("quota: data URL media precharged by decoded size; remote image rejected", async (t) => {
+  const h = await chatHarness(t);
+  h.state.chatUsage = null; // 保留预扣便于断言
+  const bigImage = `data:image/png;base64,${"A".repeat(400_000)}`;
+  const res = await h.call("POST", "/v1/chat/completions", {
+    body: chatBody({
+      max_tokens: 100,
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: "hi" },
+          { type: "image_url", image_url: { url: bigImage } },
+        ],
+      }],
+    }),
+    token: "huli_testtoken",
+  });
+  assert.equal(res.status, 200);
+  const usage = h.row("SELECT tokens FROM usage_daily WHERE account_id='acct'");
+  // 400k base64 ≈ 300KB 解码，按体积/2 预扣约 15 万，远超旧的每张 4000。
+  assert.ok(usage.tokens >= 140_000, `reserve ${usage.tokens}`);
+
+  const remote = await h.call("POST", "/v1/chat/completions", {
+    body: chatBody({
+      messages: [{
+        role: "user",
+        content: [{
+          type: "image_url",
+          image_url: { url: "https://example.com/huge.png" },
+        }],
+      }],
+    }),
+    token: "huli_testtoken",
+  });
+  assert.equal(remote.status, 400);
+  assert.equal(remote.json.error.code, "unsupported_capability");
+});
+
+test("quota: multiple thinking budgets keep one forwarded; reserve aligned", async (t) => {
+  const h = await chatHarness(t);
+  h.state.chatUsage = null;
+  const res = await h.call("POST", "/v1/chat/completions", {
+    body: chatBody({
+      max_tokens: 100,
+      thinking: { type: "enabled", budget_tokens: 50 },
+      reasoning: { max_tokens: 999999 },
+      output_config: { max_tokens: 8888 },
+      generation_config: { maxOutputTokens: 7777 },
+    }),
+    token: "huli_testtoken",
+  });
+  assert.equal(res.status, 200);
+  const forwarded = h.state.chatBodies[0];
+  assert.equal(forwarded.max_tokens, 100);
+  assert.equal(forwarded.thinking.budget_tokens, 50);
+  assert.equal(forwarded.reasoning.max_tokens, undefined);
+  assert.equal(forwarded.output_config.max_tokens, undefined);
+  assert.equal(forwarded.generation_config.maxOutputTokens, undefined);
+  const usage = h.row("SELECT tokens FROM usage_daily WHERE account_id='acct'");
+  assert.ok(usage.tokens >= 150 && usage.tokens < 1000, `reserve ${usage.tokens}`);
+
+  // 思考启用但无预算字段：按 cap 预扣思考部分，结算退回。
+  const h2 = await chatHarness(t);
+  h2.state.chatUsage = null;
+  const res2 = await h2.call("POST", "/v1/chat/completions", {
+    body: chatBody({ max_tokens: 100, reasoning_effort: "high" }),
+    token: "huli_testtoken",
+  });
+  assert.equal(res2.status, 200);
+  assert.equal(h2.state.chatBodies[0].max_tokens, 100);
+  const usage2 = h2.row("SELECT tokens FROM usage_daily WHERE account_id='acct'");
+  assert.ok(usage2.tokens > 16000, `reserve ${usage2.tokens}`);
+});
+
+test("quota: settlement debt spreads over future days capped per day", async (t) => {
+  const h = await chatHarness(t, { DAILY_TOKEN_LIMIT: "1000" });
+  h.state.chatUsage = { total_tokens: 3500 };
+  const res = await h.call("POST", "/v1/chat/completions", {
+    body: chatBody({ max_tokens: 100 }),
+    token: "huli_testtoken",
+  });
+  assert.equal(res.status, 200);
+  const rows = h.rows(
+    "SELECT day, tokens FROM usage_daily WHERE account_id='acct' ORDER BY day",
+  );
+  assert.ok(rows.length >= 3, JSON.stringify(rows));
+  for (const row of rows) {
+    assert.ok(row.tokens <= 1000, `day ${row.day} tokens ${row.tokens}`);
+  }
+  const total = rows.reduce((sum, row) => sum + row.tokens, 0);
+  assert.equal(total, 3500);
+});
+
+test("stream: byte/duration limits truncate, keep reserve, release slot", async (t) => {
+  const sse = (chunks, hang = false) => () => new Response(
+    new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+        if (!hang) controller.close();
+      },
+    }),
+    { headers: { "Content-Type": "text/event-stream" } },
+  );
+
+  const h = await chatHarness(t, { STREAM_MAX_BYTES: "10" });
+  h.state.chatResponse = sse(['data: {"choices":[{"delta":{"content":"hello world"}}]}\n\n']);
+  const res = await h.call("POST", "/v1/chat/completions", {
+    body: chatBody({ max_tokens: 100, stream: true }),
+    token: "huli_testtoken",
+  });
+  assert.ok(res.streamError, "stream truncated by byte limit");
+  const usage = h.row("SELECT count, tokens FROM usage_daily WHERE account_id='acct'");
+  assert.equal(usage.count, 1);
+  assert.ok(usage.tokens > 100, `reserve kept ${usage.tokens}`);
+  assert.equal(h.row("SELECT COUNT(*) AS n FROM chat_in_flight").n, 0);
+
+  const h2 = await chatHarness(t, { STREAM_MAX_DURATION_MS: "50" });
+  h2.state.chatResponse = sse(['data: {"choices":[]}\n\n'], true);
+  const res2 = await h2.call("POST", "/v1/chat/completions", {
+    body: chatBody({ max_tokens: 100, stream: true }),
+    token: "huli_testtoken",
+  });
+  assert.ok(res2.streamError, "stream truncated by duration limit");
+  assert.equal(h2.row("SELECT COUNT(*) AS n FROM chat_in_flight").n, 0);
+});
+
+test("tombstone consume is atomic: batch failure keeps tombstone for next login", async (t) => {
+  const h = await bindHarness(t);
+  const confirm = await h.call("POST", "/auth/bind/confirm", {
+    body: { bind_id: "bind-1", keep_account_id: "initiator" },
+    token: "huli_init", ip: "7.7.8.1",
+  });
+  assert.equal(confirm.status, 200);
+  const tombstones = () => h.row(
+    "SELECT COUNT(*) AS n FROM rate_limits WHERE key LIKE 'released_email_%'",
+  ).n;
+  assert.ok(tombstones() > 0);
+
+  // 注入 batch 故障：消费失败时墓碑必须保留、用量不种回也不丢失。
+  const realBatch = h.env.DB.batch.bind(h.env.DB);
+  h.env.DB.batch = async (statements) => {
+    if (statements.some((s) => String(s._sql).includes("FROM rate_limits"))) {
+      throw new Error("d1 down");
+    }
+    return realBatch(statements);
+  };
+  await h.call("POST", "/auth/email/request", {
+    body: { email: "other@example.com" }, ip: "7.7.8.2",
+  });
+  const verify = await h.call("POST", "/auth/email/verify", {
+    body: { email: "other@example.com", code: h.lastMailCode() }, ip: "7.7.8.2",
+  });
+  assert.equal(verify.status, 200);
+  assert.ok(tombstones() > 0, "tombstone kept after failed consume");
+
+  // 故障恢复后再次登录：墓碑被消费、用量种回。
+  h.env.DB.batch = realBatch;
+  h.exec("DELETE FROM rate_limits WHERE key LIKE 'email_code_cooldown:%'");
+  await h.call("POST", "/auth/email/request", {
+    body: { email: "other@example.com" }, ip: "7.7.8.3",
+  });
+  const verify2 = await h.call("POST", "/auth/email/verify", {
+    body: { email: "other@example.com", code: h.lastMailCode() }, ip: "7.7.8.3",
+  });
+  assert.equal(verify2.status, 200);
+  const usage = h.row(
+    "SELECT count, tokens FROM usage_daily WHERE account_id = ?",
+    verify2.json.account.id,
+  );
+  assert.equal(usage.count, 300);
+  assert.equal(usage.tokens, 3000000);
+  assert.equal(tombstones(), 0);
 });

@@ -20,6 +20,7 @@ import com.hulicode.feature.terminal.domain.TerminalSessionManager
 import com.hulicode.feature.execution.domain.TerminalSessionProvider
 import com.hulicode.feature.terminal.domain.TerminalTab
 import com.hulicode.feature.terminal.presentation.component.TerminalKeyModifiers
+import com.hulicode.feature.terminal.presentation.component.applyAuxKeyModifiers
 import com.termux.terminal.SessionBackend
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
@@ -46,6 +47,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.io.OutputStream
@@ -106,6 +109,12 @@ class TerminalViewModel @Inject constructor(
     private var pluginMirrorGeneration = 0L
     private var prepareJob: Job? = null
     private var createJob: Job? = null
+
+    /** 插件标签同步互斥：prepare 与 newTab 并发同步会互相覆盖标签列表。 */
+    private val pluginSyncMutex = Mutex()
+
+    /** 新建标签代次：旧任务收尾不得清掉新任务的 busy 状态。 */
+    private var createGeneration = 0L
 
     private fun activePluginOwner(): PluginTerminalMirrorOwner? =
         pluginMirrorOwner?.takeIf { it.matches(currentBackend()) }
@@ -280,12 +289,14 @@ class TerminalViewModel @Inject constructor(
                     if (backendChanged) {
                         prepareJob?.cancel()
                         createJob?.cancel()
+                        createGeneration++
                         _creatingTab.value = false
                         clearPluginMirrors()
                     } else if (workspaceChanged && isPluginBackend(backend)) {
                         // 插件后端不支持跨工作区并发：离开工作区时镜像与底层标签一起收起。
                         prepareJob?.cancel()
                         createJob?.cancel()
+                        createGeneration++
                         _creatingTab.value = false
                         clearPluginMirrors(closeRemote = true)
                     }
@@ -345,7 +356,10 @@ class TerminalViewModel @Inject constructor(
         val owner = activePluginOwner()
         val generation = pluginMirrorGeneration
         prepareJob = viewModelScope.launch {
-            _prepareState.value = PrepareState.Loading
+            // 已有标签（插件后端同步新标签）时不切回 Loading 闪屏。
+            if (_prepareState.value !is PrepareState.Ready) {
+                _prepareState.value = PrepareState.Loading
+            }
             try {
                 when (backend.id) {
                     ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID -> {
@@ -386,6 +400,7 @@ class TerminalViewModel @Inject constructor(
         _creatingTab.value = true
         val owner = activePluginOwner()
         val generation = pluginMirrorGeneration
+        val myCreateGeneration = ++createGeneration
         createJob = viewModelScope.launch {
             try {
                 when (backend.id) {
@@ -412,7 +427,8 @@ class TerminalViewModel @Inject constructor(
             } catch (e: Exception) {
                 FileLogger.e(TAG, "新建标签失败", e)
             } finally {
-                _creatingTab.value = false
+                // 旧任务（切后端被取消等）收尾不清新任务的 busy。
+                if (myCreateGeneration == createGeneration) _creatingTab.value = false
             }
         }
     }
@@ -475,8 +491,10 @@ class TerminalViewModel @Inject constructor(
         }
     }
 
-    /** 向当前工作区活动标签写入文本（额外按键行：方向键/Tab 等）。 */
-    fun write(text: String) {
+    /** 向当前工作区活动标签写入文本（额外按键行：方向键/Tab 等）。预置的 CTRL/ALT 在此套用并消费。 */
+    fun write(rawText: String) {
+        val text = applyAuxKeyModifiers(rawText, modifiers.ctrl, modifiers.alt)
+        modifiers.consume()
         val ref = currentWorkspaceRef() ?: return
         when {
             isRemoteSsh() -> remoteManager.writeToActive(ref, text)
@@ -492,8 +510,10 @@ class TerminalViewModel @Inject constructor(
         }
     }
 
-    /** 向当前工作区活动标签写入原始字节（发送控制字符，如 Ctrl-C=0x03、Ctrl-D=0x04）。 */
-    fun writeBytes(vararg bytes: Int) {
+    /** 向当前工作区活动标签写入原始字节（发送控制字符，如 Ctrl-C=0x03、Ctrl-D=0x04）。ALT 预置时加 ESC 前缀并消费修饰键。 */
+    fun writeBytes(vararg rawBytes: Int) {
+        val bytes = if (modifiers.alt) intArrayOf(0x1B, *rawBytes) else rawBytes
+        modifiers.consume()
         val ref = currentWorkspaceRef() ?: return
         when {
             isRemoteSsh() -> remoteManager.writeBytesToActive(ref, *bytes)
@@ -510,6 +530,15 @@ class TerminalViewModel @Inject constructor(
     }
 
     private suspend fun syncPluginTabs(
+        owner: PluginTerminalMirrorOwner,
+        workspaceRef: WorkspaceRef,
+        workspacePath: String,
+        preferredActiveRemoteId: String? = null
+    ) = pluginSyncMutex.withLock {
+        syncPluginTabsLocked(owner, workspaceRef, workspacePath, preferredActiveRemoteId)
+    }
+
+    private suspend fun syncPluginTabsLocked(
         owner: PluginTerminalMirrorOwner,
         workspaceRef: WorkspaceRef,
         workspacePath: String,

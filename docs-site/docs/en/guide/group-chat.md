@@ -20,8 +20,9 @@ The commander coordinates the group:
 
 ## Continuing in the Background
 
-- After sending a message or updating the group announcement, the current task keeps executing in the background even if you leave the group UI (app process must stay alive).
+- After sending a message or updating the group announcement, the current task keeps executing in the background even if you leave the group UI; group turns auto-keep-alive like regular sessions (foreground notice + CPU wake lock), so backgrounding or screen-off does not interrupt the turn.
 - Returning to the group UI auto-attaches to in-progress reply progress; messages and system notices generated meanwhile show in the group record.
+- If a member reply fails or times out midway, the partial content already written is kept in the group record before the failure notice; when collaboration rounds run out, the commander summarizes the last round's member results.
 
 ## Group Announcements
 

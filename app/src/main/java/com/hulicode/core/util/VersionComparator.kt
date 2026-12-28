@@ -33,14 +33,15 @@ internal fun compareVersions(v1: String, v2: String): Int {
     val (base1, pre1) = splitVersion(v1)
     val (base2, pre2) = splitVersion(v2)
 
-    val parts1 = base1.split('.').mapNotNull { it.toIntOrNull() }
-    val parts2 = base2.split('.').mapNotNull { it.toIntOrNull() }
+    // 数字段按任意精度比较：超大段（如 99999999999999999999）用 toIntOrNull
+    // 会被丢弃，导致后续段整体错位误判。非数字段按 0 处理但保留位置。
+    val parts1 = base1.split('.')
+    val parts2 = base2.split('.')
 
     val maxLen = maxOf(parts1.size, parts2.size)
     for (i in 0 until maxLen) {
-        val p1 = parts1.getOrElse(i) { 0 }
-        val p2 = parts2.getOrElse(i) { 0 }
-        if (p1 != p2) return p1.compareTo(p2)
+        val diff = compareNumericSegment(parts1.getOrElse(i) { "0" }, parts2.getOrElse(i) { "0" })
+        if (diff != 0) return diff
     }
 
     if (pre1.isEmpty() && pre2.isNotEmpty()) return 1
@@ -61,20 +62,33 @@ private fun comparePreRelease(a: String, b: String): Int {
         val x = segA.getOrElse(i) { "" }
         val y = segB.getOrElse(i) { "" }
         if (x == y) continue
-        val xn = x.toLongOrNull()
-        val yn = y.toLongOrNull()
+        val xNumeric = x.isNotEmpty() && x.all { it.isDigit() }
+        val yNumeric = y.isNotEmpty() && y.all { it.isDigit() }
         val diff = when {
-            xn != null && yn != null -> xn.compareTo(yn)
+            xNumeric && yNumeric -> compareNumericSegment(x, y)
             // SemVer：数字段小于标识段；缺段（更短的预发布链）小于更长者
             x.isEmpty() -> -1
             y.isEmpty() -> 1
-            xn != null -> -1
-            yn != null -> 1
+            xNumeric -> -1
+            yNumeric -> 1
             else -> x.compareTo(y, ignoreCase = true)
         }
         if (diff != 0) return diff
     }
     return 0
+}
+
+/**
+ * 任意精度数字段比较：去前导零后先比长度、再字典序，避免超大段溢出或被丢弃错位。
+ * 非纯数字段按 0 处理。
+ */
+private fun compareNumericSegment(a: String, b: String): Int {
+    fun normalize(s: String): String =
+        if (s.isNotEmpty() && s.all { it.isDigit() }) s.trimStart('0').ifEmpty { "0" } else "0"
+    val na = normalize(a)
+    val nb = normalize(b)
+    if (na.length != nb.length) return na.length.compareTo(nb.length)
+    return na.compareTo(nb)
 }
 
 internal fun splitVersion(v: String): Pair<String, String> {

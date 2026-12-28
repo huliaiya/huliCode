@@ -11,18 +11,26 @@
 --        ALTER TABLE usage_daily ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0;
 --        ALTER TABLE accounts ADD COLUMN email_canonical TEXT;
 --        ALTER TABLE bind_requests ADD COLUMN confirm_nonce TEXT;
---      bind_requests 表还不存在时跳过第三条，schema.sql 建表已含该列。
+--        ALTER TABLE email_codes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'login';
+--      bind_requests / email_codes 表还不存在时跳过对应条，schema.sql
+--      建表已含该列。purpose 列补上后还须换唯一索引（旧索引只按 email，
+--      登录码与绑邮箱码会互相失效）：
+--        DROP INDEX IF EXISTS idx_email_codes_one_active;
+--      再执行本文件重建 (email, purpose) 唯一索引；部署前已发出的
+--      绑邮箱码会被标成 login 而失效（最长 10 分钟，用户重新获取）。
 --   2. 回填 email_canonical（文件末尾注释里的 UPDATE；先处理审计查出的
 --      规范化重复，否则唯一索引建不上/回填后仍多开）。
 --   3. 执行本文件建新表与索引（唯一索引在文件末尾，失败不中断建表）：
 --        npx wrangler d1 execute huli-gateway --remote --file=./schema.sql
---      唯一部分索引 idx_email_codes_one_active 要求同邮箱至多一个未消费
---      验证码；若建索引失败，先执行：
+--      唯一部分索引 idx_email_codes_one_active 要求同邮箱同 purpose
+--      至多一个未消费验证码；若建索引失败，先执行：
 --        UPDATE email_codes SET consumed_at = strftime('%s','now') * 1000
 --         WHERE consumed_at IS NULL;
 --      再重跑本文件（当时未用的验证码失效，用户重新获取即可）。
---   4. 设置 EMAIL_CODE_PEPPER secret、显式填写 ALLOWED_MODELS，部署后
---      curl /health 确认 ok=true 且 email_canonical_missing=0。
+--   4. 设置 EMAIL_CODE_PEPPER 与 GITHUB_OAUTH_CLIENT_SECRET 两个 secret
+--      （后者缺失时 GitHub 登录 fail-closed、/health ok=false）、显式
+--      填写 ALLOWED_MODELS，部署后 curl /health 确认 ok=true 且
+--      email_canonical_missing=0，再自己 GitHub 登录一次确认不误杀。
 -- email_codes.code_hash 为 v2 加盐格式存于原字段（v2:<salt>:<hash>），无需改表；
 -- 部署前已发出的旧码最长 10 分钟内仍可校验，之后自然过期。
 
@@ -64,6 +72,8 @@ CREATE INDEX IF NOT EXISTS idx_tokens_account_active
 CREATE TABLE IF NOT EXISTS email_codes (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL,
+  -- 用途隔离：login（登录）/ bind（绑邮箱），两池互不失效、各自一个有效码。
+  purpose TEXT NOT NULL DEFAULT 'login',
   code_hash TEXT NOT NULL,
   request_ip TEXT,
   attempts INTEGER NOT NULL DEFAULT 0,
@@ -78,8 +88,8 @@ CREATE INDEX IF NOT EXISTS idx_email_codes_ip_created
   ON email_codes(request_ip, created_at);
 -- 按账号、按北京时间自然日统计对话请求次数与 token 用量。
 -- tokens 为预扣/结算后的净用量：请求先预扣（输入估算+输出上限），成功按
--- 上游 usage 结算（超日限额部分记次日行债务）；上游已接受后失败/超时扣
--- 次数+输入估算，明确 4xx 才全额退还。
+-- 上游 usage 结算（超日限额部分逐日摊入未来行债务、单日封顶）；上游已
+-- 接受后失败/超时扣次数+输入估算，明确 4xx 才全额退还。
 CREATE TABLE IF NOT EXISTS usage_daily (
   account_id TEXT NOT NULL REFERENCES accounts(id),
   day TEXT NOT NULL,
@@ -182,9 +192,10 @@ CREATE INDEX IF NOT EXISTS idx_chat_in_flight_expires
   ON chat_in_flight(expires_at);
 
 -- ===== 唯一索引（文件末尾：建索引失败不中断前面建表） =====
--- 同邮箱同时至多一个有效验证码（防并发发码产生多码并存、放大爆破面）。
+-- 同邮箱同 purpose 同时至多一个有效验证码（防并发发码产生多码并存、
+-- 放大爆破面；login/bind 两池隔离互不失效）。
 CREATE UNIQUE INDEX IF NOT EXISTS idx_email_codes_one_active
-  ON email_codes(email) WHERE consumed_at IS NULL;
+  ON email_codes(email, purpose) WHERE consumed_at IS NULL;
 -- 一个规范化邮箱至多一个账号（防已知子地址域名 +tag/Gmail 点号多开）；
 -- NULL 不受限，
 -- 存量未回填行靠审计脚本处理后回填。
@@ -195,6 +206,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_email_canonical
 -- ALTER TABLE usage_daily ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0;
 -- ALTER TABLE accounts ADD COLUMN email_canonical TEXT;
 -- ALTER TABLE bind_requests ADD COLUMN confirm_nonce TEXT;
+-- ALTER TABLE email_codes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'login';
+-- DROP INDEX IF EXISTS idx_email_codes_one_active; -- 再跑本文件重建 (email, purpose) 索引
 -- 回填规范化邮箱（与代码 canonicalEmail 同规则：域名剥单个尾点；仅已知
 -- 支持子地址的域名剥 +tag；googlemail->gmail、gmail 去点号；先用
 -- audit-legacy-accounts.sql 处理规范化重复行。封停占位行

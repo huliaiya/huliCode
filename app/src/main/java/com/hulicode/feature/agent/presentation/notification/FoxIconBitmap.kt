@@ -39,6 +39,9 @@ internal object FoxIconBitmap {
         }
     }
 
+    /** 只取已缓存的通知图标，不解码：主线程同步构建（息屏脱敏）时用，避免资产读+解码阻塞。 */
+    fun cachedForNotification(): Bitmap? = cachedNotification ?: cached
+
     /** 通知专用缩小版（缓存复用）；原图已不大于目标尺寸时直接返回原图。 */
     fun loadForNotification(context: Context): Bitmap? {
         cachedNotification?.let { return it }

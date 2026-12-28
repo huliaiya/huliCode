@@ -95,6 +95,8 @@ class AgentApprovalNotificationManager @Inject constructor(
         private const val MAX_NOTIFICATION_DETAIL_CHARS = 1200
         private const val TAG = "ApprovalNotification"
         private const val CHANNEL_ID = "agent_approval"
+        /** 划掉审批通知后的重发延迟：给用户喘息，但远短于 25 分钟周期刷新。 */
+        private const val DISMISS_REPOST_DELAY_MS = 90_000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -155,6 +157,17 @@ class AgentApprovalNotificationManager @Inject constructor(
             it.kind == kind && it.requestId == requestId
         }
         scope.launch { render() }
+    }
+
+    /**
+     * 用户划掉了某条审批通知：审批仍在阻塞等待，短延迟后静默重发回通知栏
+     * （不重新响铃），而不是等 25 分钟周期刷新。期间审批已解决则不重发。
+     */
+    fun onNotificationDismissed(alertKey: String) {
+        scope.launch {
+            delay(DISMISS_REPOST_DELAY_MS)
+            if (approvals.value.any { it.alertKey == alertKey }) render()
+        }
     }
 
     /** 每条审批的独立通知 ID：按 alertKey 派生，多条互不覆盖。 */
@@ -236,6 +249,7 @@ class AgentApprovalNotificationManager @Inject constructor(
                 .setContentIntent(
                     NotificationSessionIntent.pendingIntent(context, item.sessionId, id)
                 )
+                .setDeleteIntent(dismissIntent(item))
                 .setAutoCancel(true)
                 .setGroup(GROUP)
                 // 新审批必须重新弹窗+响铃；同一条重复渲染（含周期刷新）不重复打扰。
@@ -327,6 +341,22 @@ class AgentApprovalNotificationManager @Inject constructor(
         return PendingIntent.getBroadcast(
             context,
             requestCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
+    /** 划掉通知的回调：data 带 alertKey 区分每条审批（PendingIntent 等价忽略 extras）。 */
+    private fun dismissIntent(item: PendingApproval): PendingIntent {
+        val intent = Intent(context, AgentApprovalActionReceiver::class.java).apply {
+            action = AgentApprovalActionReceiver.ACTION_DISMISSED
+            data = Uri.Builder().scheme("hulicode").authority("approval-dismissed")
+                .appendPath(item.alertKey).build()
+            putExtra(AgentApprovalActionReceiver.EXTRA_ALERT_KEY, item.alertKey)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            notificationIdFor(item),
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )

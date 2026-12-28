@@ -36,6 +36,11 @@ internal class StreamAccumulator(
     private var requestStartElapsed = callStartElapsed
     var retryAttempts = 0
 
+    // 循环重试截断后保留的前缀：续跑段 Final 只含续跑部分，合并时须拼回前缀，
+    // 否则 mergeFinal 分叉以 Final 为准会丢掉保留的正文/思考前缀。
+    private var baseText = ""
+    private var baseReasoning = ""
+
     private var textDirty = false
     private var reasoningDirty = false
     private var lastTextSentAt = 0L
@@ -85,12 +90,12 @@ internal class StreamAccumulator(
                 finalResponse = chunk.response
                 // delta 丢帧时累积文本只是完整内容的前缀：用 Final 补齐尾部，
                 // 否则 UI 展示/落库的文本比模型实际产出少一截。
-                mergeFinal(text, chunk.response.content)?.let {
+                mergeFinal(text, chunk.response.content, baseText)?.let {
                     text.setLength(0)
                     text.append(it)
                     textDirty = true
                 }
-                mergeFinal(reasoning, chunk.response.reasoning.orEmpty())?.let {
+                mergeFinal(reasoning, chunk.response.reasoning.orEmpty(), baseReasoning)?.let {
                     reasoning.setLength(0)
                     reasoning.append(it)
                     reasoningDirty = true
@@ -119,6 +124,8 @@ internal class StreamAccumulator(
             textDirty = true
         }
         finalResponse = null
+        baseText = text.toString()
+        baseReasoning = reasoning.toString()
         flush()
     }
 
@@ -134,11 +141,20 @@ internal class StreamAccumulator(
         return (duration - ttfb.toInt()).takeIf { it > 0 }
     }
 
-    /** 累积与 Final 完整文本合并；无变化返回 null。分叉时以 Final 为准。 */
-    private fun mergeFinal(accumulated: StringBuilder, final: String): String? {
+    /** 累积与 Final 完整文本合并；无变化返回 null。分叉时以 Final 为准。
+     * [base] 非空（循环重试保留前缀）时 Final 只含续跑段，合并结果拼回前缀。 */
+    private fun mergeFinal(accumulated: StringBuilder, final: String, base: String = ""): String? {
         val current = accumulated.toString()
         val merged = when {
             final.isEmpty() || current == final -> current
+            base.isNotEmpty() && !final.startsWith(base) -> {
+                val continuation = current.removePrefix(base)
+                when {
+                    final.startsWith(continuation) -> base + final
+                    continuation.startsWith(final) -> current
+                    else -> base + final
+                }
+            }
             current.isEmpty() -> final
             final.startsWith(current) -> final
             current.startsWith(final) -> current
@@ -157,6 +173,8 @@ internal class StreamAccumulator(
     private fun reset() {
         text.setLength(0)
         reasoning.setLength(0)
+        baseText = ""
+        baseReasoning = ""
         // 上一尝试的 Final 不能留给重试后的记录：否则用量按旧响应重复/错记。
         finalResponse = null
         textDirty = false

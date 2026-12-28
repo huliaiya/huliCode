@@ -1,6 +1,7 @@
 package com.hulicode.feature.groupchat.presentation
 
 import android.content.Context
+import com.hulicode.feature.agent.domain.run.RunKeepalive
 import com.hulicode.feature.groupchat.data.GroupChatRepository
 import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupAgentRunEvent
@@ -39,7 +40,7 @@ class GroupChatRunManagerTest {
 
     private val agent = GroupAgentProfile(id = "a1", name = "Alice", colorArgb = 1)
 
-    private fun newManager() = GroupChatRunManager(repository, coordinator, engine, context)
+    private fun newManager() = GroupChatRunManager(repository, coordinator, engine, mockk<RunKeepalive>(relaxed = true), context)
 
     @Test
     fun `对话轮运行期间 busy 置位且流式回调写入状态，结束后清空`() = runBlocking {

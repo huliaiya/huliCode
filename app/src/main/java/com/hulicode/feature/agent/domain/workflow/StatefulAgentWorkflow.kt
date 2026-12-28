@@ -15,6 +15,7 @@ import com.hulicode.feature.agent.domain.provider.AIResponse
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
 import com.hulicode.feature.agent.domain.provider.toReasoningCapability
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
+import com.hulicode.feature.agent.domain.session.attachmentContextText
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.tool.ToolResult
@@ -117,7 +118,7 @@ class StatefulAgentWorkflow @Inject constructor(
                     messages = state.messages + assistantMsg,
                     iterations = state.iterations + 1
                 )
-                
+
                 if (action.response.isAborted || action.response.isTruncated) {
                     // 截断/中止时 toolCalls 可能残缺（参数未写完）或不可信，绝不能执行：
                     // 与用户拒绝整批同理，为每个调用补合成错误结果保持 assistant(toolCalls)
@@ -431,7 +432,9 @@ class StatefulAgentWorkflow @Inject constructor(
                                     messages = state.messages + fresh.map { item ->
                                         AgentMessage.UserMessage(
                                             id = item.dbId,
-                                            content = item.modelMessage,
+                                            // 插话附件与普通发送一致进上下文（文本清单），
+                                            // 只带图片会让模型看不到插话附带的文件路径。
+                                            content = attachmentContextText(item.modelMessage, item.inputAttachments),
                                             images = item.inputImages
                                         )
                                     }

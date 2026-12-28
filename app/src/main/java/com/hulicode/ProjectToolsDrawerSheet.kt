@@ -1,5 +1,6 @@
 package com.hulicode
 
+import android.net.Uri
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.ModalDrawerSheet
@@ -48,11 +49,15 @@ internal fun ProjectToolsDrawerSheet(
                 onToolDetailOpened()
                 scope.launch { rightDrawerState.close() }
                 projectToolsViewModel.selectTool(tool)
-                navController.navigate("plugin_tool_detail/${tool.key}")
+                navController.navigate(
+                    "plugin_tool_detail/${Uri.encode(tool.key)}"
+                ) { launchSingleTop = true }
             },
             onOpenAllTools = {
                 scope.launch { rightDrawerState.close() }
-                navController.navigate("plugin_all_tools")
+                if (navController.currentDestination?.route != "plugin_all_tools") {
+                    navController.navigate("plugin_all_tools") { launchSingleTop = true }
+                }
             }
         )
     }

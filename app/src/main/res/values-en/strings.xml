@@ -3190,7 +3190,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="generic_credential_approve">Approve injection</string>
     <string name="generic_credential_reject">Reject</string>
     <string name="git_credential_approve_title">Container requests Git credential</string>
-    <string name="git_credential_approve_body">A container process requested the saved credential for %1$s (account %2$s). Approving auto-allows the same host for 10 minutes; reject if this is not your Git operation.</string>
+    <string name="git_credential_approve_body">A container process requested the saved credential for %1$s (account %2$s). Approving auto-allows the same host for 1 minute; reject if this is not your Git operation.</string>
     <string name="git_credential_approve">Approve</string>
     <string name="touch_lock_active_title">Touch lock active</string>
     <string name="touch_lock_hold_hint">Hold %1$d s to exit</string>

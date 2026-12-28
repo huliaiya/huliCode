@@ -101,10 +101,14 @@ class UpdateCheckService @Inject constructor(
                 onSuccess = { releases -> resolveUpdates(releases, currentVersion, channel) },
                 onFailure = { e -> errorResult(e) }
             )
-            if (apiResult !is UpdateCheckResult.Error) return@withContext apiResult
+            if (apiResult !is UpdateCheckResult.Error) {
+                recordHighestSeen(apiResult)
+                return@withContext apiResult
+            }
             val atomReleases = runCatching { fetchReleasesViaAtom() }.getOrNull()
             if (!atomReleases.isNullOrEmpty()) {
                 resolveUpdates(atomReleases, currentVersion, channel)
+                    .also { recordHighestSeen(it) }
             } else {
                 apiResult
             }
@@ -180,22 +184,45 @@ class UpdateCheckService @Inject constructor(
 
     /**
      * GitHub API 不可用/限流时的回退：读取仓库 Releases Atom 源（可走 GitHub 加速镜像）。
-     * Atom 不含资产大小与摘要，按 CI 产物命名生成 arm64 更新包地址；下载后仍由 [ApkVerifier]
+     * Atom 不含资产大小与摘要，按 CI 产物命名生成更新包地址；下载后仍由 [ApkVerifier]
      * 校验包名、签名与版本，摘要缺失时跳过 digest 校验。
+     *
+     * 镜像是不可信源：它能回滚到旧版、也能伪造更新说明。故镜像结果
+     * ①说明一律清空（不展示镜像给的文案）；②最新版本低于本机已见过的
+     * 最高版本（单调记录）时整份丢弃、改走直连。直连 GitHub 的 Atom 视为可信。
      */
     private suspend fun fetchReleasesViaAtom(): List<ReleaseInfo>? {
         val mode = runCatching { mirrorLookup.mode.first() }.getOrDefault(GitHubMirrorMode.DIRECT)
         val mirror = if (mode == GitHubMirrorMode.DIRECT) "" else runCatching { mirrorLookup.mirror.first() }.getOrDefault("")
         val mirrored = applyGitHubMirror(RELEASES_ATOM_URL, mirror)
         val candidates = buildList {
-            if (mirrored != RELEASES_ATOM_URL) add(mirrored)
-            add(RELEASES_ATOM_URL)
+            if (mirrored != RELEASES_ATOM_URL) add(mirrored to false)
+            add(RELEASES_ATOM_URL to true)
         }
-        for (url in candidates) {
+        for ((url, trusted) in candidates) {
             val xml = runCatching { fetchText(url) }.getOrNull() ?: continue
-            parseAtomReleases(xml)?.let { return it }
+            val releases = parseAtomReleases(xml) ?: continue
+            if (trusted) return releases
+            if (isMirrorRollback(releases.map { it.version }, highestSeenVersion())) continue
+            return releases.map { it.copy(notes = "") }
         }
         return null
+    }
+
+    /** 本机已见过的最高更新版本（单调记录，防镜像回滚）；无记录为 null。 */
+    private fun highestSeenVersion(): String? =
+        context.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_HIGHEST_SEEN, null)?.takeIf { it.isNotBlank() }
+
+    /** 检查到新版本时把单调记录抬高到该版本（只升不降）。 */
+    private fun recordHighestSeen(result: UpdateCheckResult) {
+        val latest = (result as? UpdateCheckResult.NewVersion)?.info?.latestTag ?: return
+        val version = parseVersionTag(latest) ?: return
+        val seen = highestSeenVersion()
+        if (seen == null || compareVersions(version, seen) > 0) {
+            context.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_HIGHEST_SEEN, version).apply()
+        }
     }
 
     private fun fetchText(url: String): String {
@@ -336,6 +363,8 @@ class UpdateCheckService @Inject constructor(
         const val GITHUB_RELEASES_API = "https://api.github.com/repos/huliaiya/huliCode/releases"
         const val RELEASES_ATOM_URL = "https://github.com/huliaiya/huliCode/releases.atom"
         const val RELEASES_DOWNLOAD_BASE = "https://github.com/huliaiya/huliCode/releases/download"
+        const val UPDATE_PREFS = "update_check"
+        const val KEY_HIGHEST_SEEN = "highest_seen_version"
         const val SHA256_PREFIX = "sha256:"
         const val MAX_ATOM_BYTES = 2L * 1024 * 1024
         val ENTRY_REGEX = Regex("<entry>(.*?)</entry>", RegexOption.DOT_MATCHES_ALL)
@@ -350,6 +379,16 @@ class UpdateCheckService @Inject constructor(
  * 设备主 ABI 对应的资产名架构段：按 [supportedAbis] 的优先顺序取第一个支持的架构
  * （`arm64-v8a` → `arm64`，`x86_64` → `x86_64`）。都不支持时返回 null，调用方退回 universal 包。
  */
+/**
+ * 镜像 Atom 是否在回滚：镜像给出的最高版本低于本机已见过的最高版本即判定回滚。
+ * 无单调记录或镜像无版本时不判定（首次检查只能靠签名/tag 一致兜底）。
+ */
+internal fun isMirrorRollback(mirrorVersions: List<String>, highestSeen: String?): Boolean {
+    if (highestSeen.isNullOrBlank() || mirrorVersions.isEmpty()) return false
+    val mirrorMax = mirrorVersions.maxWithOrNull { a, b -> compareVersions(a, b) } ?: return false
+    return compareVersions(mirrorMax, highestSeen) < 0
+}
+
 internal fun preferredAbiToken(supportedAbis: List<String>): String? =
     supportedAbis.firstNotNullOfOrNull { abi ->
         when (abi.lowercase()) {
@@ -363,19 +402,17 @@ internal fun preferredAbiToken(supportedAbis: List<String>): String? =
  * 从 Release 资产里挑出更新包。
  *
  * 资产命名有两种历史顺序：`hulicode-<tag>-<架构>.apk`（当前双架构工作流）与
- * `hulicode-<架构>-<tag>.apk`（旧工作流），两种都认；精确名没命中时退让为
- * 「文件名含架构段」→ `universal`，都不命中返回 null。一律按 API 返回的资产名
- * 匹配，不自己拼下载 URL。
+ * `hulicode-<架构>-<tag>.apk`（旧工作流），两种都认；只做精确名匹配，
+ * 绝不退让为「文件名含架构段/universal」——退让会选中同 Release 里的
+ * debug/test/beta 变体包。精确名没命中返回 null（等正式包补齐后再提示）。
+ * 一律按 API 返回的资产名匹配，不自己拼下载 URL。
  */
 internal fun selectUpdateAsset(assets: List<UpdateAsset>, rawTag: String, abiToken: String?): UpdateAsset? {
     val apks = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
-    if (abiToken != null) {
-        apks.firstOrNull { it.name.equals("hulicode-$rawTag-$abiToken.apk", ignoreCase = true) }?.let { return it }
-        apks.firstOrNull { it.name.equals("hulicode-$abiToken-$rawTag.apk", ignoreCase = true) }?.let { return it }
-        apks.firstOrNull {
-            it.name.contains("-$abiToken-", ignoreCase = true) ||
-                it.name.contains("-$abiToken.", ignoreCase = true)
-        }?.let { return it }
+    val tokens = listOfNotNull(abiToken, "universal").distinct()
+    for (token in tokens) {
+        apks.firstOrNull { it.name.equals("hulicode-$rawTag-$token.apk", ignoreCase = true) }?.let { return it }
+        apks.firstOrNull { it.name.equals("hulicode-$token-$rawTag.apk", ignoreCase = true) }?.let { return it }
     }
-    return apks.firstOrNull { it.name.contains("universal", ignoreCase = true) }
+    return null
 }

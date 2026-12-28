@@ -75,7 +75,13 @@ class AgentFloatingWindowManager @Inject constructor(
     /** 拖动中：渲染不得把窗口拽回旧坐标、不得重排贴边计时打断拖动。 */
     private var dragging = false
     private var collapsed = false
+
+    /** 收起态是否贴在边缘（定时自动贴边/拖到边缘）；收起态拖到中间停住时为 false。 */
+    private var collapsedAtEdge = false
     private var dockRight = true
+
+    /** 无悬浮窗权限时的复查次数（退避用，授权/内容消失后清零）。 */
+    private var permissionRecheckAttempt = 0
     private var expandedX = -1
     private var expandedY = -1
     /** 上次见到的持久化位置；与新设置不同即外部写入（appControl/设置页），须采纳。 */
@@ -192,10 +198,12 @@ class AgentFloatingWindowManager @Inject constructor(
                 schedulePermissionRecheck()
             } else {
                 permissionRecheckJob?.cancel()
+                permissionRecheckAttempt = 0
             }
             return
         }
         permissionRecheckJob?.cancel()
+        permissionRecheckAttempt = 0
         if (!s.edgeDockEnabled) {
             collapseJob?.cancel()
             collapsed = false
@@ -258,10 +266,16 @@ class AgentFloatingWindowManager @Inject constructor(
         )
         expandedX = clampedX
         expandedY = clampedY
-        val x = if (collapsed) {
-            // 贴边整窗完整在屏内，完整显示小狐狸；收起态拖到中间停在松手处。
-            floatingWindowCollapsedX(expandedX, expandedWidthPx, widthPx, screenWidth)
-        } else expandedX
+        val x = when {
+            collapsed && collapsedAtEdge ->
+                // 定时自动贴边只动收起态窗口，不改 expandedX/持久化位置，
+                // 点击展开仍回到用户放的位置。
+                floatingWindowDockedX(dockRight, widthPx, screenWidth)
+            collapsed ->
+                // 贴边整窗完整在屏内，完整显示小狐狸；收起态拖到中间停在松手处。
+                floatingWindowCollapsedX(expandedX, expandedWidthPx, widthPx, screenWidth)
+            else -> expandedX
+        }
         val y = expandedY
         val existing = view
         if (existing == null) {
@@ -338,8 +352,16 @@ class AgentFloatingWindowManager @Inject constructor(
 
     private fun schedulePermissionRecheck() {
         if (permissionRecheckJob?.isActive == true) return
+        // 退避复查：无权限时每 3 秒无限复查浪费电量。3s → 15s → 60s 封顶，
+        // 用户刚去设置授权时仍能较快补上，长期无权限则低频探测。
+        val delayMs = when (permissionRecheckAttempt) {
+            0 -> 3_000L
+            1 -> 15_000L
+            else -> 60_000L
+        }
+        permissionRecheckAttempt++
         permissionRecheckJob = scope.launch {
-            delay(3000)
+            delay(delayMs)
             // 先清引用再渲染，否则 render 里的 isActive 判断会以为已有复查在排队。
             permissionRecheckJob = null
             render(settings, content.value, foreground.value)
@@ -358,11 +380,18 @@ class AgentFloatingWindowManager @Inject constructor(
         fox.onTap = {
             if (collapsed) {
                 collapsed = false
+                collapsedAtEdge = false
                 render(settings, content.value, foreground.value)
                 scheduleCollapse(settings)
             } else {
                 openSession(content.value?.sessionId)
             }
+        }
+        fox.onDragCancel = {
+            // 手势被系统取消（来电/手势冲突）：恢复拖动前位置，不贴边、不保存。
+            dragging = false
+            render(settings, content.value, foreground.value)
+            if (settings.edgeDockEnabled && !collapsed) scheduleCollapse(settings)
         }
         fox.onDragStart = {
             // 贴边小狐狸长按/拖动不展开：保持收起尺寸拖动，松手贴边；
@@ -412,11 +441,13 @@ class AgentFloatingWindowManager @Inject constructor(
                     expandedX = floatingWindowDockedExpandedX(dockSide, expandedWidthPx, screenWidth)
                     collapseJob?.cancel()
                     collapsed = true
+                    collapsedAtEdge = true
                     render(settings, content.value, foreground.value)
                 }
                 FloatingDragEndAction.SCHEDULE_DOCK -> {
                     if (collapsed) {
                         // 收起态拖到中间松手：保持小狐狸停在松手位置，不展开也不贴边计时。
+                        collapsedAtEdge = false
                         render(settings, content.value, foreground.value)
                     } else {
                         // 展开态拖到中间松手：拖动开始时贴边计时已被取消，必须重新排，
@@ -450,13 +481,10 @@ class AgentFloatingWindowManager @Inject constructor(
                 val expandedWidthPx =
                     (floatingWindowExpandedWidthDp(settings) * density).toInt()
                 dockRight = expandedX + expandedWidthPx / 2 >= screenWidth / 2
-                expandedX = floatingWindowDockedExpandedX(dockRight, expandedWidthPx, screenWidth)
-                lastPersistedX = expandedX
-                lastPersistedY = expandedY
-                val dockX = expandedX
-                val dockY = expandedY
-                scope.launch { preferences.saveFloatingWindowPosition(dockX, dockY) }
+                // 自动贴边不覆盖用户位置：expandedX 与持久化坐标保持用户放的
+                // 位置，只把收起态窗口贴到边缘；展开后回到原位。
                 collapsed = true
+                collapsedAtEdge = true
                 render(settings, content.value, foreground.value)
             }
         }
@@ -495,6 +523,7 @@ internal class FoxFloatingView(context: Context) : View(context) {
     var onTap: (() -> Unit)? = null
     var onDragStart: (() -> Unit)? = null
     var onDragEnd: ((Int, Int) -> Unit)? = null
+    var onDragCancel: (() -> Unit)? = null
 
     private var content: AgentFloatingWindowManager.FloatingContent? = null
     private var iconSizePx: Int = 0
@@ -621,7 +650,8 @@ internal class FoxFloatingView(context: Context) : View(context) {
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     activePointerId = MotionEvent.INVALID_POINTER_ID
-                    if (moved) onDragEnd?.invoke(lp.x, lp.y)
+                    // 取消不是松手：不走 onDragEnd（会贴边并保存取消瞬间坐标）。
+                    if (moved) onDragCancel?.invoke()
                     moved = false
                     true
                 }
@@ -686,13 +716,22 @@ internal class FoxFloatingView(context: Context) : View(context) {
     private fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {
         if (maxWidth <= 0) return ""
         if (paint.measureText(text) <= maxWidth) return text
-        var low = 1
-        var high = text.length
+        // 只在字素簇边界截断：按 Char 二分会把 emoji 代理对/ZWJ 序列切坏。
+        val boundaries = mutableListOf<Int>()
+        val iterator = java.text.BreakIterator.getCharacterInstance()
+        iterator.setText(text)
+        var boundary = iterator.first()
+        while (boundary != java.text.BreakIterator.DONE) {
+            boundaries += boundary
+            boundary = iterator.next()
+        }
+        var low = 0
+        var high = boundaries.size - 1
         while (low < high) {
             val mid = (low + high + 1) / 2
-            if (paint.measureText(text.substring(0, mid) + "…") <= maxWidth) low = mid
+            if (paint.measureText(text.substring(0, boundaries[mid]) + "…") <= maxWidth) low = mid
             else high = mid - 1
         }
-        return text.substring(0, low) + "…"
+        return text.substring(0, boundaries[low]) + "…"
     }
 }

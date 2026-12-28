@@ -35,8 +35,12 @@ class OAuthAppConfigStore @Inject constructor(
             else -> GitOAuth.defaultClientId(platformId)
         }
         val secretEnc = prefs.getString("client_secret_enc_$platformId", null).orEmpty()
-        val secret = if (secretEnc.isBlank()) "" else
+        // 非密文不接受：明文 secret 被外部塞入时原样返回等于注入。
+        val secret = if (secretEnc.isBlank() || !KeystoreCipher.isEncryptedString(secretEnc)) {
+            ""
+        } else {
             runCatching { KeystoreCipher.decryptString(secretEnc) }.getOrDefault("")
+        }
         val storedProxy = prefs.getString("proxy_url_$platformId", null)?.trim().orEmpty()
         val proxyUrl = storedProxy.ifBlank {
             if (platformId == "gitee") GitOAuth.DEFAULT_GITEE_PROXY_URL else ""

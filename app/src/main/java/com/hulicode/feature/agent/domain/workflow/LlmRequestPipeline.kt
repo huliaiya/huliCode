@@ -154,6 +154,8 @@ class LlmRequestPipeline @Inject constructor(
         const val MAX_COMPACTION_FAILURES = 3
         /** 上下文超限最多恢复几轮，每轮目标预算逐轮收紧，保证 InitRequest 循环有界。 */
         const val MAX_OVERFLOW_RECOVERIES = 3
+        /** 等收集方落库完成信号的上限；正常落库远快于此，超时说明收集方漏完成。 */
+        const val PERSISTED_AWAIT_TIMEOUT_MS = 30_000L
     }
 
     suspend fun call(
@@ -524,6 +526,9 @@ class LlmRequestPipeline @Inject constructor(
                             retriesConsumed++
                             loopGuard.resetForRetry()
                         } else if (chunk is AIStreamChunk.KeySwitched) {
+                            // Key 切换也是一次实际重发：计入用户重试总次数，
+                            // 否则跨瘦身阶段 alreadyUsedRetries 漏计、实际请求超设置。
+                            retriesConsumed++
                             loopGuard.resetForRetry()
                         } else if (loopSettings.detectionEnabled) {
                             val abort = when (chunk) {
@@ -856,9 +861,9 @@ class LlmRequestPipeline @Inject constructor(
             }
             callCompleted = true
 
-            if (aiResponse.stopReason == "model_context_window_exceeded" &&
-                overflowRecoveries < MAX_OVERFLOW_RECOVERIES
-            ) {
+            var contextExceededUnrecovered = false
+            if (aiResponse.stopReason == "model_context_window_exceeded") {
+              if (overflowRecoveries < MAX_OVERFLOW_RECOVERIES) {
                 overflowRecoveries++
                 val recovery = runCompactor.recoverFromOverflow(
                     currentState.messages,
@@ -880,12 +885,20 @@ class LlmRequestPipeline @Inject constructor(
                     currentBaselineEstimate = 0
                     nextAction = AgentAction.InitRequest(recovery.messages)
                 }
+              }
+              // 恢复失败/次数用完仍按成功收尾会把截断回复当完整结论且清零恢复计数：
+              // 改按错误收尾（部分内容照常落库），reasonCode 由 UI 本地化提示压缩/新会话。
+              if (nextAction == null) {
+                  contextExceededUnrecovered = true
+                  callCompleted = false
+                  callError = "model_context_window_exceeded"
+              }
             }
 
             if (nextAction == null) {
                 val messageUsage = resolveUsageForMessage(
                     reported = aiResponse,
-                    status = "success",
+                    status = if (contextExceededUnrecovered) "error" else "success",
                     content = aiResponse.content,
                     reasoning = stream.reasoning.toString(),
                     toolCalls = aiResponse.toolCalls,
@@ -895,7 +908,7 @@ class LlmRequestPipeline @Inject constructor(
                     provider = provider
                 )
                 messageUsageForEvent = messageUsage
-                messageUsageStatus = "success"
+                messageUsageStatus = if (contextExceededUnrecovered) "error" else "success"
                 currentBaselineEstimate = requestEstimate
                 currentBaselineUsage = aiResponse.inputTokens
                 sendEvent(
@@ -930,17 +943,27 @@ class LlmRequestPipeline @Inject constructor(
                             generationWindowMillis = stream.generationWindowMillis(callDurationMillis)
                         )
                     )
-                    persisted.await()
+                    // 收集方漏完成信号时不能永久卡死整轮：超时后继续，
+                    // 落库保序由收集方正常完成信号保证，超时仅作防死锁兜底。
+                    withTimeoutOrNull(PERSISTED_AWAIT_TIMEOUT_MS) { persisted.await() }
                 }
-                nextAction = AgentAction.LlmResponse(
-                    if (persistedImages.isNotEmpty()) responseWithReasoning.copy(images = persistedImages)
-                    else responseWithReasoning,
-                    messageId = responseMessageId
-                )
-                // 本次调用已成功，允许后续轮次再次发生超限时重新走强制压缩。
-                overflowRecoveries = 0
-                compactionFailures = 0
-                snapshotRecoveryTriedState = false
+                if (contextExceededUnrecovered) {
+                    nextAction = AgentAction.LlmError(
+                        error = aiResponse.stopDetail?.takeIf { it.isNotBlank() }
+                            ?: "model_context_window_exceeded",
+                        reasonCode = "model_context_window_exceeded"
+                    )
+                } else {
+                    nextAction = AgentAction.LlmResponse(
+                        if (persistedImages.isNotEmpty()) responseWithReasoning.copy(images = persistedImages)
+                        else responseWithReasoning,
+                        messageId = responseMessageId
+                    )
+                    // 本次调用已成功，允许后续轮次再次发生超限时重新走强制压缩。
+                    overflowRecoveries = 0
+                    compactionFailures = 0
+                    snapshotRecoveryTriedState = false
+                }
             }
         } catch (error: CancellationException) {
             throw error

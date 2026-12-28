@@ -112,11 +112,9 @@ class PluginDependencyStore(private val rootDir: File) {
             if (path == root.toPath()) continue
             if (++entries > MAX_FINGERPRINT_ENTRIES) return null
             val rel = root.toPath().relativize(path).toString()
-            // 运行时生成的字节码/缓存不入指纹，否则正常运行即造成漂移误判。
-            val segments = rel.split('/')
-            if (segments.any { it == "__pycache__" || it == ".cache" } ||
-                rel.endsWith(".pyc") || rel.endsWith(".pyo")
-            ) continue
+            // __pycache__/.cache/.pyc 一律纳入指纹：插件进程已设
+            // PYTHONDONTWRITEBYTECODE=1，正常运行不生成字节码；
+            // 缓存目录里藏运行时入口篡改必须报警。
             digest.update(rel.toByteArray(Charsets.UTF_8))
             digest.update(0)
             when {

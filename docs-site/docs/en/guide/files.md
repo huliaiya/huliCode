@@ -93,3 +93,4 @@ You can also run `cd ~/.hulicode` in the local terminal to view configuration, o
 - Entry: the Files tab in the bottom bar, or the file tree in the chat sidebar; both share the same tree.
 - Tap the current workspace name at the top right of the Files page to switch workspaces, create an internal workspace, or add an external workspace (local mode); the file tree refreshes to the new workspace after switching.
 - Upload files/folders and add local folders are supported; editor tabs support close others/left/right/all, and unsaved drafts are restored.
+- A multi-file upload containing duplicate names is rejected as a batch (no silent overwrite), and the tree refreshes after partial uploads; unreadable directories are marked as errors instead of looking empty.

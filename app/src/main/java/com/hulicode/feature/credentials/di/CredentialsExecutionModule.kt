@@ -24,24 +24,35 @@ class RepositorySshCredentialSource @Inject constructor(
     private val oauthRefresher: OAuthTokenRefresher
 ) : SshCredentialSource {
 
-    override suspend fun gitCredentials(): List<SshGitCredential> =
-        repository.getAll().first()
-            .filter { it.token.isNotBlank() }
-            // 注入远程前先刷新过期 OAuth token，避免把过期 token 写到服务器。
-            .map { oauthRefresher.refreshIfExpired(it) }
-            .map { SshGitCredential(host = it.hostKey, username = it.username, token = it.token) }
+    /** 不再提供全量凭据：远程注入必须有明确 host 范围，禁止整库上传。 */
+    override suspend fun gitCredentials(): List<SshGitCredential> = emptyList()
 
     override suspend fun gitCredentialsFor(platformId: String?, host: String?): List<SshGitCredential> {
-        val normalizedHost = host?.trim()?.lowercase()?.substringBefore(':').orEmpty()
-        return repository.getAll().first()
-            .map { oauthRefresher.refreshIfExpired(it) }
+        // host 形如 host 或 host:port：端口参与精确匹配，平台给定也须一致；
+        // 无明确 host 时不注入任何凭据（不按平台整批上传全部账号）。
+        val raw = host?.trim()?.lowercase().orEmpty()
+        if (raw.isBlank()) return emptyList()
+        val targetHost = raw.substringBefore(':')
+        val targetPort = raw.substringAfter(':', "").toIntOrNull() ?: 443
+        if (targetHost.isBlank()) return emptyList()
+        val matched = repository.getAll().first()
             .filter { cred ->
-                if (cred.token.isBlank()) return@filter false
-                val hostMatches = normalizedHost.isNotBlank() && cred.host.equals(normalizedHost, ignoreCase = true)
-                val platformMatches = !platformId.isNullOrBlank() && cred.platformId.equals(platformId, ignoreCase = true)
-                if (normalizedHost.isNotBlank()) hostMatches else platformMatches
+                cred.token.isNotBlank() &&
+                    cred.authType != com.hulicode.feature.credentials.domain.model.GitCredentialAuthType.SSH &&
+                    cred.host.equals(targetHost, ignoreCase = true) &&
+                    (cred.port ?: 443) == targetPort &&
+                    (platformId.isNullOrBlank() ||
+                        cred.platformId.equals(platformId, ignoreCase = true))
             }
-            .map { SshGitCredential(host = it.hostKey, username = it.username, token = it.token) }
+            // 同 host 多账号只注入确定的一条（按 username 排序取首），
+            // 其余账号令牌不上传远程。
+            .sortedBy { it.username.lowercase() }
+            .firstOrNull() ?: return emptyList()
+        val refreshed = oauthRefresher.refreshIfExpired(matched)
+        if (refreshed.token.isBlank()) return emptyList()
+        return listOf(
+            SshGitCredential(host = refreshed.hostKey, username = refreshed.username, token = refreshed.token)
+        )
     }
 }
 

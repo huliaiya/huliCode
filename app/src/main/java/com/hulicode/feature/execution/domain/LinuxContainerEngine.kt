@@ -866,12 +866,14 @@ class LinuxContainerEngine @Inject constructor(
     ): MutableList<String> {
         val rootfs = containerInstaller.rootfsDirFor(profile).absolutePath
         val tawcrootBin = containerInstaller.tawcrootBin.absolutePath
+        // 不绑定宿主 /proc（同 UID 可读其他进程 environ 里的 IPC token /
+        // MCP 密钥）；rootfs 内静态 fake-proc 快照代替。
+        FakeProc.ensure(containerInstaller.rootfsDirFor(profile))
         val argv = mutableListOf(
             tawcrootBin,
             "-s",
             "-r", rootfs,
             "-b", "/dev:/dev",
-            "-b", "/proc:/proc",
             "-b", "/sys:/sys",
             "-b", "/system:/system"
         )
@@ -909,11 +911,13 @@ class LinuxContainerEngine @Inject constructor(
             // 丢了，此时 nativeLibraryDir 为空，proot 报 ENOENT 而看不出真因。
             FileLogger.e(TAG, "proot 不在 nativeLibraryDir：$prootBin（检查 jniLibs 与 useLegacyPackaging）")
         }
+        // 不绑定宿主 /proc（同 UID 可读其他进程 environ 里的 IPC token /
+        // MCP 密钥）；rootfs 内静态 fake-proc 快照代替。
+        FakeProc.ensure(containerInstaller.rootfsDirFor(profile))
         val argv = mutableListOf(
             prootBin,
             "-r", rootfs,
             "-b", "/dev",
-            "-b", "/proc",
             "-b", "/sys",
             "-b", "/system",  // 绑定 /system 让宿主动态库可用
             "-0"              // 伪 root，apk 等需要

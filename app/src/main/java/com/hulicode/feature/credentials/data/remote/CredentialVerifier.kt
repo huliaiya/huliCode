@@ -43,6 +43,14 @@ class CredentialVerifierImpl @Inject constructor() : CredentialVerifier {
         if (credential.authType == GitCredentialAuthType.SSH) return@withContext verifySsh(credential)
         val token = credential.token.trim()
         if (token.isBlank()) return@withContext CredentialVerifyResult(false, "令牌不能为空", error = CredentialVerifyError.INVALID_TOKEN)
+        // 80 端口明文 HTTP：除回环外拒绝发送令牌，避免局域网窃听。
+        val hostLower = credential.host.trim().lowercase()
+        if (credential.port == 80 && hostLower !in setOf("localhost", "127.0.0.1", "::1")) {
+            return@withContext CredentialVerifyResult(
+                false, "拒绝通过明文 HTTP（80 端口）发送令牌，请改用 HTTPS 端口",
+                error = CredentialVerifyError.UNKNOWN
+            )
+        }
         val base = baseUrl(credential)
         val platform = credential.platform
         val request = buildRequest(platform, base, credential, token)
@@ -51,7 +59,7 @@ class CredentialVerifierImpl @Inject constructor() : CredentialVerifier {
         }
         try {
             CLIENT.newCall(request).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
+                val body = resp.readBoundedString()
                 when {
                     resp.isSuccessful -> {
                         val username = parseUsername(body)
@@ -81,9 +89,11 @@ class CredentialVerifierImpl @Inject constructor() : CredentialVerifier {
         val builder = Request.Builder().header("Accept", "application/json")
         return when (platform) {
             GitPlatform.GITHUB -> {
-                val url = if (credential.host.equals("github.com", ignoreCase = true) || credential.host.isBlank()) {
-                    "https://api.github.com/user"
-                } else "$base/api/v3/user"
+                // 自定义端口的 github.com 凭据不得把令牌发往官方 API。
+                val official = (credential.host.equals("github.com", ignoreCase = true) ||
+                    credential.host.isBlank()) &&
+                    (credential.port == null || credential.port == 443)
+                val url = if (official) "https://api.github.com/user" else "$base/api/v3/user"
                 builder.url(url).header("Authorization", "Bearer $token").build()
             }
             // 令牌走 Authorization 头，不进 URL（URL 会进代理/服务端访问日志）。
@@ -101,7 +111,17 @@ class CredentialVerifierImpl @Inject constructor() : CredentialVerifier {
                 .build()
             GitPlatform.BITBUCKET -> {
                 val user = credential.username.ifBlank { "x-token-auth" }
-                builder.url("https://api.bitbucket.org/2.0/user")
+                // 只有官方 bitbucket.org（默认端口）走官方 API；自建实例走
+                // 该 host:port 的 Bitbucket Server API，令牌不发往官方域名。
+                val official = (credential.host.equals("bitbucket.org", ignoreCase = true) ||
+                    credential.host.isBlank()) &&
+                    (credential.port == null || credential.port == 443)
+                val url = if (official) {
+                    "https://api.bitbucket.org/2.0/user"
+                } else {
+                    "$base/rest/api/1.0/users/${java.net.URLEncoder.encode(user, "UTF-8")}"
+                }
+                builder.url(url)
                     .header("Authorization", Credentials.basic(user, token))
                     .build()
             }
@@ -116,7 +136,14 @@ class CredentialVerifierImpl @Inject constructor() : CredentialVerifier {
     private fun verifyReachable(base: String): CredentialVerifyResult {
         return try {
             CLIENT.newCall(Request.Builder().url(base).build()).execute().use { resp ->
-                CredentialVerifyResult(true, message = "网络可达（该平台无公开用户接口，未校验令牌权限）")
+                resp.readBoundedString()
+                // 任意 HTTP 响应（含 404/500）不能证明令牌有效：如实报告
+                // 未校验，不误报成功。
+                CredentialVerifyResult(
+                    false,
+                    message = "服务器可达（HTTP ${resp.code}），但该平台无公开用户接口，未校验令牌权限",
+                    error = CredentialVerifyError.UNKNOWN
+                )
             }
         } catch (e: IOException) {
             CredentialVerifyResult(false, e.message ?: "network error", error = CredentialVerifyError.NETWORK)
@@ -129,10 +156,23 @@ class CredentialVerifierImpl @Inject constructor() : CredentialVerifier {
         val host = credential.host.trim().ifBlank { return CredentialVerifyResult(false, "主机不能为空", error = CredentialVerifyError.UNKNOWN) }
         val port = credential.port ?: 22
         return try {
-            Socket().use { socket ->
+            val banner = Socket().use { socket ->
                 socket.connect(InetSocketAddress(host, port), 8000)
+                socket.soTimeout = 5000
+                val buffer = ByteArray(255)
+                val read = socket.getInputStream().read(buffer)
+                if (read <= 0) "" else String(buffer, 0, read, Charsets.US_ASCII)
             }
-            CredentialVerifyResult(true, message = "SSH 端口 $host:$port 可达")
+            if (!banner.startsWith("SSH-")) {
+                return CredentialVerifyResult(
+                    false, "$host:$port 不是 SSH 服务（无 SSH 横幅），未校验密钥认证",
+                    error = CredentialVerifyError.UNKNOWN
+                )
+            }
+            CredentialVerifyResult(
+                true,
+                message = "SSH 服务 $host:$port 可达（仅验证服务横幅，未校验密钥认证）"
+            )
         } catch (e: IOException) {
             CredentialVerifyResult(false, e.message ?: "network error", error = CredentialVerifyError.NETWORK)
         }

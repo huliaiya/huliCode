@@ -30,35 +30,57 @@ internal fun NavGraphBuilder.toolsNavGraph(
             }
         )
     }
-    composable("browser") {
+    // 以下各页与终端页同一守卫：退场期间的重复返回/点击不能弹出下层页面，
+    // 前进导航 launchSingleTop 防连点重复入栈。
+    composable("browser") { entry ->
         val browserViewModel: BrowserViewModel = hiltViewModel()
         BrowserScreen(
             browserManager = browserViewModel.browserManager,
-            onNavigateBack = { navController.popBackStack() }
+            onNavigateBack = {
+                if (navController.currentBackStackEntry === entry) {
+                    navController.popBackStack()
+                }
+            }
         )
     }
-    composable("git") {
+    composable("git") { entry ->
         val gitViewModel: GitViewModel = hiltViewModel()
         GitScreen(
             viewModel = gitViewModel,
-            onNavigateToCredentials = { navController.navigate("credentials") },
-            onNavigateBack = { navController.popBackStack() },
+            onNavigateToCredentials = {
+                if (navController.currentBackStackEntry === entry) {
+                    navController.navigate("credentials") { launchSingleTop = true }
+                }
+            },
+            onNavigateBack = {
+                if (navController.currentBackStackEntry === entry) {
+                    navController.popBackStack()
+                }
+            },
             onOpenFile = { path -> openFile(path, 0) }
         )
     }
-    composable("credentials") {
+    composable("credentials") { entry ->
         val credentialViewModel: CredentialViewModel = hiltViewModel()
         CredentialScreen(
             viewModel = credentialViewModel,
-            onNavigateBack = { navController.popBackStack() }
+            onNavigateBack = {
+                if (navController.currentBackStackEntry === entry) {
+                    navController.popBackStack()
+                }
+            }
         )
     }
     // 聊天页三点菜单「凭证」入口：只显示凭证页，不显示署名。
-    composable("credentialsOnly") {
+    composable("credentialsOnly") { entry ->
         val credentialViewModel: CredentialViewModel = hiltViewModel()
         CredentialScreen(
             viewModel = credentialViewModel,
-            onNavigateBack = { navController.popBackStack() },
+            onNavigateBack = {
+                if (navController.currentBackStackEntry === entry) {
+                    navController.popBackStack()
+                }
+            },
             credentialsOnly = true
         )
     }

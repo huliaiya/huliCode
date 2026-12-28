@@ -88,16 +88,24 @@ class UpdateAssetSelectorTest {
     }
 
     @Test
-    fun selectUpdateAsset_toleratesNameVariation() {
-        // 精确名没命中（例如 CI 改了资产命名）时按「含架构段」退让
+    fun selectUpdateAsset_exactNameOnly_noDebugOrTestVariant() {
+        // 只认精确名：退让「含架构段」会选中 debug/test 变体包，必须返回 null
         val assets = listOf(
+            asset("hulicode-v1.12.0-rc4-arm64-debug.apk"),
+            asset("hulicode-v1.12.0-rc4-arm64-test.apk"),
             asset("hulicode-arm64-1.12.0-rc4.apk"),
-            asset("hulicode-universal-1.12.0-rc4.apk")
+            asset("hulicode-universal-debug-v1.12.0-rc4.apk")
         )
-        assertEquals(
-            "hulicode-arm64-1.12.0-rc4.apk",
-            selectUpdateAsset(assets, "v1.12.0-rc4", "arm64")?.name
-        )
+        assertNull(selectUpdateAsset(assets, "v1.12.0-rc4", "arm64"))
+    }
+
+    @Test
+    fun isMirrorRollback_detectsOlderThanSeen() {
+        org.junit.Assert.assertTrue(isMirrorRollback(listOf("1.22.1", "1.22.0"), "1.22.2"))
+        org.junit.Assert.assertFalse(isMirrorRollback(listOf("1.22.2"), "1.22.2"))
+        org.junit.Assert.assertFalse(isMirrorRollback(listOf("1.22.3"), "1.22.2"))
+        org.junit.Assert.assertFalse(isMirrorRollback(listOf("1.22.1"), null))
+        org.junit.Assert.assertFalse(isMirrorRollback(emptyList(), "1.22.2"))
     }
 
     @Test

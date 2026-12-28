@@ -17,6 +17,7 @@ import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.feature.plugin.domain.PluginHostPaths
 import com.hulicode.feature.plugin.domain.PluginManager
+import com.hulicode.feature.plugin.domain.hasCapability
 import com.hulicode.feature.execution.domain.ExecutionModeHolder
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import java.util.UUID
@@ -85,7 +86,7 @@ class PluginToolService @Inject constructor(
      * `TOOL_USER_REJECTED` / `TOOL_NOT_FOUND`。
      */
     suspend fun execute(pluginId: String, params: JsonObject): JsonElement {
-        ensureActive(pluginId)
+        val plugin = ensureActive(pluginId)
         val name = PluginHostPaths.requireString(params, "name").trim()
         if (name.isEmpty()) throw paramInvalid("name is blank")
         if (name.startsWith(PLUGIN_TOOL_PREFIX)) {
@@ -112,6 +113,15 @@ class PluginToolService @Inject constructor(
             )
         }
         requireShizukuGrant(name, pluginId)
+        // tool_execution 不得越过未授能力：命令类需 runtime、写文件需
+        // file_access、MCP 工具需 mcp，未授直接拒绝，不进自批审批链。
+        val required = requiredCapability(name)
+        if (required != null && !plugin.hasCapability(required)) {
+            throw PluginHostException(
+                "CAPABILITY_NOT_GRANTED",
+                "tool $name requires ${required.key} capability"
+            )
+        }
         val arguments = readArguments(params)
         val sessionId = resolveSessionId(pluginId, params)
         val timeoutMs = readTimeoutMs(params)
@@ -132,10 +142,13 @@ class PluginToolService @Inject constructor(
             // AUTO_APPROVE 不绕过 ASK：引擎对敏感读（工作区外/敏感路径）给强制 ASK，
             // 插件读任意文件必须经审批呈现，不能凭工具默认策略直通。
             val needsApproval = eval.verdict == ToolPermissionPolicyEngine.Verdict.ASK
-            // 强制逐次确认（不可记忆 ASK：敏感读、灾难 rm 提权、不可静态判定命令、
-            // 递归删除等）不能交给插件自批：直接拒绝，由用户在聊天页亲自发起。
+            // 插件自批只限低危白名单：非低危工具（Bash/写文件/终端/MCP 等）
+            // 只要策略判定 ASK 就直接拒绝，由用户在聊天页亲自确认；
             // Shizuku 例外——它另有清单声明 + 用户逐插件授权作为真实边界。
-            if (needsApproval && eval.rememberablePatterns.isEmpty() && name != SHIZUKU_TOOL) {
+            if (needsApproval && name != SHIZUKU_TOOL &&
+                !com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+                    .isPluginApprovable(name)
+            ) {
                 throw PluginHostException(
                     "TOOL_DENIED",
                     "this call requires user confirmation in chat: $name"
@@ -191,10 +204,13 @@ class PluginToolService @Inject constructor(
             ?.takeIf { it.id == requestId && it.origin == PendingToolPermission.ORIGIN_PLUGIN }
             ?: throw PluginHostException("APPROVAL_NOT_FOUND", "tool approval not found: $requestId")
         val rawChoice = PluginHostPaths.requireString(params, "choice").trim().lowercase()
-        // 纵深防御：强制逐次确认（不可记忆）与强确认不得由插件回传批准（Shizuku 授权例外）。
-        if (rawChoice != "reject" && (pending.requiresInAppConfirmation ||
-                pending.rememberablePatterns.isEmpty()) &&
-            pending.toolName != SHIZUKU_TOOL
+        // 纵深防御：非低危白名单工具不得由插件回传批准（Shizuku 授权例外），
+        // 强确认/不可记忆同样不得代批。
+        if (rawChoice != "reject" && pending.toolName != SHIZUKU_TOOL &&
+            (pending.requiresInAppConfirmation ||
+                pending.rememberablePatterns.isEmpty() ||
+                !com.hulicode.feature.agent.domain.permission.SensitiveToolArguments
+                    .isPluginApprovable(pending.toolName))
         ) {
             throw PluginHostException(
                 "APPROVAL_FORBIDDEN",
@@ -477,10 +493,23 @@ class PluginToolService @Inject constructor(
         pending.rememberDisabledReason?.let { put("rememberDisabledReason", it) }
     }
 
-    private fun ensureActive(pluginId: String) {
+    private fun ensureActive(pluginId: String): com.hulicode.feature.plugin.domain.InstalledPlugin {
         pluginManager.ensureLoaded()
-        pluginManager.plugins.value.firstOrNull { it.id == pluginId && it.isActive }
+        return pluginManager.plugins.value.firstOrNull { it.id == pluginId && it.isActive }
             ?: throw PluginHostException("PLUGIN_INACTIVE", "plugin is not active: $pluginId")
+    }
+
+    /** 工具所需的额外插件能力（tool_execution 之外）；null 表示不额外要求。 */
+    private fun requiredCapability(
+        name: String
+    ): com.hulicode.feature.plugin.domain.PluginCapability? = when {
+        name in setOf("Bash", "terminal") ->
+            com.hulicode.feature.plugin.domain.PluginCapability.RUNTIME
+        name in setOf("writeFile", "editFile", "generateImage", "deleteFile", "moveFile") ->
+            com.hulicode.feature.plugin.domain.PluginCapability.FILE_ACCESS
+        name.startsWith("mcp__") ->
+            com.hulicode.feature.plugin.domain.PluginCapability.MCP
+        else -> null
     }
 
     private fun optionalString(params: JsonObject, key: String): String? {

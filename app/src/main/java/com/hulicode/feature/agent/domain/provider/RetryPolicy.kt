@@ -196,6 +196,16 @@ class FirstContentGuard {
         runCatching { cancelCall?.invoke() }
         runCatching { close?.invoke() }
     }
+
+    /** 流结束（成功/失败）后取消首内容 timer（含 keepalive 替换出的新 timer），
+     * 防泄漏的 timer 在成功后触发、把已完成请求误判超时并取消父协程。 */
+    fun finish() {
+        synchronized(this) {
+            closed = true
+            timer?.cancel()
+            timer = null
+        }
+    }
 }
 
 @OptIn(InternalCoroutinesApi::class)
@@ -230,6 +240,7 @@ suspend fun withFirstContentTimeout(
                 block(guard)
             } finally {
                 timer.cancel()
+                guard.finish()
                 handle.dispose()
             }
         }
@@ -345,9 +356,24 @@ fun exponentialDelayMillis(
  */
 private suspend fun awaitNetworkIfOffline() {
     if (NetworkStatus.isOnline) return
-    withTimeoutOrNull(NETWORK_WAIT_TIMEOUT_MS) {
-        while (!NetworkStatus.isOnline) delay(500)
+    withPermitReleased {
+        withTimeoutOrNull(NETWORK_WAIT_TIMEOUT_MS) {
+            while (!NetworkStatus.isOnline) delay(500)
+        }
     }
+}
+
+/** 退避/等网络期间临时释放并发许可：等待不占名额，排队请求可先行；
+ * 等待结束重新排队获取。取消时不重新获取（许可已释放，收尾统一清理）。 */
+private suspend fun withPermitReleased(block: suspend () -> Unit) {
+    val suspension = coroutineContext[RequestPermitSuspension] ?: run {
+        block()
+        return
+    }
+    suspension.release()
+    block()
+    coroutineContext.ensureActive()
+    suspension.reacquire()
 }
 
 /**
@@ -548,10 +574,14 @@ fun isDeterministicClientError(t: Throwable): Boolean {
             is java.security.cert.CertificateException -> return true
             is EnrichedHttpException -> {
                 val code = current.statusCode
+                // 2xx/3xx 以异常形式到达（重定向未跟随/网关改写）原样重发必然同样结果，
+                // 不进退避重试烧次数。
+                if (code in 200..399) return true
                 if (code in 400..499 && code != 408 && code != 429) return true
             }
             is HttpException -> {
                 val code = current.code()
+                if (code in 200..399) return true
                 if (code in 400..499 && code != 408 && code != 429) return true
             }
             is StreamApiException -> {
@@ -985,7 +1015,7 @@ suspend fun <T> retryStaircase(
             onRetry?.invoke(displayAttempt, totalMax, e.toRetryErrorInfo())
             awaitNetworkIfOffline()
             attempt++
-            if (wait > 0) delay(wait)
+            if (wait > 0) withPermitReleased { delay(wait) }
         }
     }
 }
@@ -1059,7 +1089,7 @@ suspend fun streamWithStaircaseRetry(
             onRetry?.invoke(displayAttempt, totalMax, e.toRetryErrorInfo())
             awaitNetworkIfOffline()
             attempt++
-            if (wait > 0) delay(wait)
+            if (wait > 0) withPermitReleased { delay(wait) }
         }
     }
 }

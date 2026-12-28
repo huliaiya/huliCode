@@ -500,9 +500,11 @@ internal class HookTransformHandlers(
                 continue
             }
             if (review.decision == PermissionReviewDecision.PASS) continue
-            // 凭据/配置/设备类工具不接受插件代批放行（可代拒绝）：必须用户本人确认。
+            // 插件代批放行只限低危白名单工具（可代拒绝不受限）：Bash/写文件/
+            // 终端/MCP 等不得借 hook_transform 越过未授 runtime/file_access，
+            // 强确认工具更不得代批，必须用户本人确认。
             if (review.decision == PermissionReviewDecision.ALLOW &&
-                SensitiveToolArguments.isImmutable(toolName)
+                !SensitiveToolArguments.isPluginApprovable(toolName)
             ) {
                 FileLogger.w(TAG, "忽略敏感工具的插件代批: ${hook.pluginId}/$toolName")
                 continue

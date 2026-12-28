@@ -60,10 +60,14 @@ class CredentialEnvFileManager(
     /** id -> 该条注入的过期时刻（逐条计时，新注入不延长其他条目）。 */
     private var expiresAtById: MutableMap<String, Long> = mutableMapOf()
 
+    /** id -> 批准时 secret 的 SHA-256：secret 被修改后注入自动撤销，需重新批准。 */
+    private var secretHashById: MutableMap<String, String> = mutableMapOf()
+
     init {
-        val (loadedInjected, loadedExpiry) = loadState()
+        val (loadedInjected, loadedExpiry, loadedHashes) = loadState()
         injected = loadedInjected
         expiresAtById = loadedExpiry
+        secretHashById = loadedHashes
         // 启动即清理过期注入的明文，不等下一次 refresh。
         val removedExpired = purgeExpired()
         if (injected.isEmpty()) {
@@ -99,6 +103,7 @@ class CredentialEnvFileManager(
                         // 剩余注入需重新批准，绝不让过期明文继续驻留。
                         injected.clear()
                         expiresAtById.clear()
+                        secretHashById.clear()
                         envFile.delete()
                         stateFile.delete()
                     }
@@ -115,6 +120,7 @@ class CredentialEnvFileManager(
         expired.forEach {
             injected.remove(it)
             expiresAtById.remove(it)
+            secretHashById.remove(it)
         }
         return expired.isNotEmpty()
     }
@@ -126,6 +132,7 @@ class CredentialEnvFileManager(
         injected.getOrPut(credential.id) { mutableSetOf() } += effectiveEnvVarName(credential, all)
         // 只给本条计时，不延长其他条目的驻留期限。
         expiresAtById[credential.id] = nowMs() + INJECT_TTL_MS
+        secretHashById[credential.id] = secretHash(credential.secret)
         refreshLocked(all)
     }
 
@@ -140,6 +147,7 @@ class CredentialEnvFileManager(
         val existed = envFile.exists() || injected.isNotEmpty()
         injected.clear()
         expiresAtById.clear()
+        secretHashById.clear()
         envFile.delete()
         stateFile.delete()
         scheduleExpiryCleanup()
@@ -176,7 +184,18 @@ class CredentialEnvFileManager(
         purgeExpired()
         val byId = all.associateBy { it.id }
         injected.keys.retainAll(byId.keys)
+        // secret 已被修改的条目撤销注入：新明文不自动刷新进绑定目录，
+        // 必须重新批准 use 才注入。
+        val changed = injected.keys.filter { id ->
+            secretHashById[id] != byId[id]?.let { secretHash(it.secret) }
+        }
+        changed.forEach {
+            injected.remove(it)
+            expiresAtById.remove(it)
+            secretHashById.remove(it)
+        }
         expiresAtById.keys.retainAll(injected.keys)
+        secretHashById.keys.retainAll(injected.keys)
         if (injected.isEmpty()) {
             envFile.delete()
             stateFile.delete()
@@ -211,55 +230,54 @@ class CredentialEnvFileManager(
     }
 
     /**
-     * 读取注入状态：v4 为逐条过期（entries[id] = {aliases, expiresAt}）；
-     * v3 为全局过期，迁移时把全局时刻原样套到每条（不延长）。
-     * 只认带 HMAC 的格式；旧版无签名/无过期 state 不接管。
+     * 读取注入状态：v5 为逐条过期 + 批准时 secret 摘要
+     * （entries[id] = {aliases, expiresAt, secretHash}）。
+     * 只认带 HMAC 的 v5；旧版 state 不接管（需重新批准，避免旧明文
+     * 在新策略下继续驻留或 secret 修改后自动刷新）。
      */
-    private fun loadState(): Pair<MutableMap<String, MutableSet<String>>, MutableMap<String, Long>> {
-        val empty = mutableMapOf<String, MutableSet<String>>() to mutableMapOf<String, Long>()
+    private fun loadState(): Triple<
+        MutableMap<String, MutableSet<String>>,
+        MutableMap<String, Long>,
+        MutableMap<String, String>
+        > {
+        val empty = Triple(
+            mutableMapOf<String, MutableSet<String>>(),
+            mutableMapOf<String, Long>(),
+            mutableMapOf<String, String>()
+        )
         if (!stateFile.isFile) return empty
         return runCatching {
             val root = JsonParser.parseString(stateFile.readText()).asJsonObject
-            val version = root.get("v")?.asInt
+            if (root.get("v")?.asInt != 5) return@runCatching empty
             val entries = root.getAsJsonObject("entries") ?: return@runCatching empty
             val mac = root.get("hmac")?.asString.orEmpty()
+            if (!MessageDigest.isEqual(
+                    mac.toByteArray(Charsets.UTF_8),
+                    hmacHex("v5|$entries").toByteArray(Charsets.UTF_8)
+                )
+            ) return@runCatching empty
             val injected = mutableMapOf<String, MutableSet<String>>()
             val expiry = mutableMapOf<String, Long>()
-            when (version) {
-                4 -> {
-                    if (!MessageDigest.isEqual(
-                            mac.toByteArray(Charsets.UTF_8),
-                            hmacHex("v4|$entries").toByteArray(Charsets.UTF_8)
-                        )
-                    ) return@runCatching empty
-                    entries.entrySet().forEach { (id, value) ->
-                        val obj = value.asJsonObject
-                        val expiresAt = obj.get("expiresAt")?.asLong ?: return@forEach
-                        injected[id] = obj.getAsJsonArray("aliases").map { it.asString }
-                            .filter { isValidEnvVarName(it) }
-                            .toMutableSet()
-                        expiry[id] = expiresAt
-                    }
-                }
-                3 -> {
-                    val expiresAt = root.get("expiresAt")?.asLong ?: return@runCatching empty
-                    if (!MessageDigest.isEqual(
-                            mac.toByteArray(Charsets.UTF_8),
-                            hmacHex("$expiresAt|${entries}").toByteArray(Charsets.UTF_8)
-                        )
-                    ) return@runCatching empty
-                    entries.entrySet().forEach { (id, value) ->
-                        injected[id] = value.asJsonArray.map { it.asString }
-                            .filter { isValidEnvVarName(it) }
-                            .toMutableSet()
-                        expiry[id] = expiresAt
-                    }
-                }
-                else -> return@runCatching empty
+            val hashes = mutableMapOf<String, String>()
+            entries.entrySet().forEach { (id, value) ->
+                val obj = value.asJsonObject
+                val expiresAt = obj.get("expiresAt")?.asLong ?: return@forEach
+                val hash = obj.get("secretHash")?.asString.orEmpty()
+                if (hash.isBlank()) return@forEach
+                injected[id] = obj.getAsJsonArray("aliases").map { it.asString }
+                    .filter { isValidEnvVarName(it) }
+                    .toMutableSet()
+                expiry[id] = expiresAt
+                hashes[id] = hash
             }
-            injected to expiry
+            Triple(injected, expiry, hashes)
         }.getOrDefault(empty)
     }
+
+    private fun secretHash(secret: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(secret.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 
     private fun saveState() {
         val entries = JsonObject()
@@ -267,12 +285,13 @@ class CredentialEnvFileManager(
             entries.add(id, JsonObject().apply {
                 add("aliases", JsonArray().apply { aliases.sorted().forEach { add(it) } })
                 addProperty("expiresAt", expiresAtById[id] ?: 0L)
+                addProperty("secretHash", secretHashById[id].orEmpty())
             })
         }
         val root = JsonObject().apply {
-            addProperty("v", 4)
+            addProperty("v", 5)
             add("entries", entries)
-            addProperty("hmac", hmacHex("v4|$entries"))
+            addProperty("hmac", hmacHex("v5|$entries"))
         }
         writeAtomically(stateFile, root.toString())
     }
@@ -302,8 +321,8 @@ class CredentialEnvFileManager(
     }
 
     companion object {
-        /** 批准注入的明文驻留上限：1 小时，过期自动删除需重新批准。 */
-        const val INJECT_TTL_MS = 60 * 60 * 1000L
+        /** 批准注入的明文驻留上限：15 分钟，过期自动删除需重新批准。 */
+        const val INJECT_TTL_MS = 15 * 60 * 1000L
 
         /** 导出变量名白名单：固定前缀 + 大写字母/数字/下划线，杜绝拼 shell。 */
         val ENV_VAR_REGEX = Regex("^HULICODE_CRED_[A-Z0-9_]{1,80}$")
@@ -313,7 +332,7 @@ class CredentialEnvFileManager(
         fun render(entries: List<Pair<GenericCredential, Set<String>>>): String {
             fun quoted(value: String) = "'" + value.replace("'", "'\\''") + "'"
             return buildString {
-                appendLine("# 由 HuliCode 凭据审批注入，请勿打印或提交此文件；凭据修改后自动刷新，重新 source 即为最新值")
+                appendLine("# 由 HuliCode 凭据审批注入，请勿打印或提交此文件；15 分钟后自动删除，凭据修改后需重新批准")
                 entries.forEach { (credential, aliases) ->
                     aliases.sorted().filter { isValidEnvVarName(it) }.forEach { envVar ->
                         appendLine("export $envVar=${quoted(credential.secret)}")

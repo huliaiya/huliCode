@@ -13,7 +13,9 @@ class ApkVerifierTest {
     @Test
     fun higherVersionCode_isNewer() {
         assertTrue(isNewerInstall(1185, "1.13.1", 1184, "1.13.0"))
-        assertTrue(isNewerInstall(1185, null, 1184, null))
+        // versionCode 高但 versionName 更低/缺失：与检查侧口径一致，不判更新
+        assertFalse(isNewerInstall(1185, "1.12.0", 1184, "1.13.0"))
+        assertFalse(isNewerInstall(1185, null, 1184, null))
     }
 
     @Test

@@ -166,7 +166,7 @@ definePlugin({ handlers: {
 - `deny` 仅拒绝当前工具调用，返回错误码 `PLUGIN_REVIEW_DENIED`，其他工具继续审批与执行；
 - `pass` 继续询问下一个代审核插件，全部不处理才进入原有用户确认界面；
 - 插件不得修改工具参数，也不得覆盖宿主已做出的 DENY、ALLOW/自动放行或 PLAN 模式限制；
-- 全部 ASK 均已开放：Shizuku、`elevate` 提权、配置修改、删除子代理、危险 rm 均可代审；`planMode` 模式切换仍由使用者本人处理；插件不得代审自身提供的工具，也不得代审已委托给自身执行的原生工具调用。
+- 代审 `allow` 只限低危工具（todo、goalStatus、askUserQuestion、loadSkill、messageParent、readFile、list、search、glob、viewImage）；Bash、写文件、终端、MCP、Shizuku、`elevate` 提权、配置修改等返回的 `allow` 会被忽略，必须用户本人确认（`deny` 不受限）；`planMode` 模式切换仍由使用者本人处理；插件不得代审自身提供的工具，也不得代审已委托给自身执行的原生工具调用。
 
 ## 事件内容
 

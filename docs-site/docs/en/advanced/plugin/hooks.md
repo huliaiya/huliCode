@@ -166,7 +166,7 @@ Non-SDK implementations use the same handler's `start` / `next` / `cancel` opera
 - `deny` rejects only the current tool call with error `PLUGIN_REVIEW_DENIED`; other tools continue review/execution;
 - `pass` asks the next review plugin; only if none handle does the original user confirmation appear;
 - Plugins must not modify tool parameters or override host DENY, ALLOW/auto-pass or PLAN mode limits;
-- All ASKs are open: Shizuku, `elevate` elevation, config changes, subagent deletion, dangerous rm can be delegated-reviewed; `planMode` switching stays with users personally; plugins must not review own-provided tools or native calls delegated to themselves.
+- Review `allow` is limited to low-risk tools (todo, goalStatus, askUserQuestion, loadSkill, messageParent, readFile, list, search, glob, viewImage); `allow` for Bash, file writes, terminal, MCP, Shizuku, `elevate` elevation, or config changes is ignored and requires the user personally (`deny` is unrestricted); `planMode` switching stays with users personally; plugins must not review own-provided tools or native calls delegated to themselves.
 
 ## Event Contents
 

@@ -3187,7 +3187,7 @@
     <string name="generic_credential_approve">批准注入</string>
     <string name="generic_credential_reject">拒绝</string>
     <string name="git_credential_approve_title">容器请求 Git 凭证</string>
-    <string name="git_credential_approve_body">容器内进程请求 %1$s 的已保存凭证（账号 %2$s）。批准后 10 分钟内同主机请求自动放行；不是你发起的 Git 操作请拒绝。</string>
+    <string name="git_credential_approve_body">容器内进程请求 %1$s 的已保存凭证（账号 %2$s）。批准后 1 分钟内同主机请求自动放行；不是你发起的 Git 操作请拒绝。</string>
     <string name="git_credential_approve">批准</string>
     <string name="touch_lock_active_title">防误触模式已开启</string>
     <string name="touch_lock_hold_hint">长按 %1$d 秒退出</string>

@@ -39,6 +39,9 @@ class WebDavBackupStorage(
     private val auth: String = Credentials.basic(target.username, target.password)
 
     init {
+        require(BackupSecurity.isValidRemoteBasePath(target.basePath)) {
+            "backup_endpoint_invalid"
+        }
         // Basic 密码与备份内容不得明文传输：http 一律拒绝（本机回环除外）。
         when (BackupSecurity.validateRemoteEndpoint(baseUrl)) {
             "https_required" -> throw IllegalArgumentException("backup_webdav_https_required")
@@ -199,8 +202,15 @@ class WebDavBackupStorage(
                 if (!isCollection && path != null) {
                     // href 是百分号编码的路径：必须解码成真实文件名，
                     // 否则下载/删除时再编码一次（%20 → %2520）必然 404。
-                    val name = decodeHrefSegment(path.trimEnd('/').substringAfterLast('/'))
-                    if (name.isNotEmpty() && '/' !in name && '\\' !in name) {
+                    // 同时校验 href 确属目标目录/主机：列表混入其它目录
+                    // 条目时，下载/删除会操作到目标目录下的同名文件。
+                    val name = BackupSecurity.remoteObjectNameFromWebDavHref(
+                        href = path,
+                        endpoint = baseUrl,
+                        basePath = dir,
+                        decodeSegment = ::decodeHrefSegment
+                    )
+                    if (name != null) {
                         result += RemoteBackup(name, length ?: 0L, modified ?: 0L)
                     }
                 }

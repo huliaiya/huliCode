@@ -63,8 +63,8 @@ internal fun shouldAttachIslandExtras(
 /**
  * 下一个岛序号：进程重启后内存序号归零会让系统把更新当旧包丢弃（序号回退），
  * 故取持久化值、本进程已发出的最大值与当前秒级时间戳的较大者再加一，
- * 保证跨进程单调递增。持久化必须同步落盘（commit）：apply 异步写在进程被杀时
- * 可能丢失，同秒重启就会发出与上一包相同的序号被系统当旧包丢弃。
+ * 保证跨进程单调递增。持久化用 apply 异步落盘（息屏脱敏在主线程构建，
+ * 同步 commit 有 ANR 风险）；apply 丢失时同秒重启最多丢一包，下次渲染恢复。
  */
 internal fun nextIslandSequence(
     persisted: Long,
@@ -130,7 +130,24 @@ internal const val NOTIFICATION_PERMISSION_RECHECK_MS = 30_000L
 
 /** 状态栏芯片/流体云胶囊短文本：只留状态主干并截断，避免超宽被系统丢弃。 */
 internal fun shortCriticalText(title: String): String =
-    title.substringBefore(" · ").trim().take(12).ifBlank { title.take(12) }
+    truncateGraphemes(title.substringBefore(" · ").trim(), 12)
+        .ifBlank { truncateGraphemes(title, 12) }
+
+/** 按字素簇截断（emoji 代理对/ZWJ 序列/组合符不切坏），最多 [maxClusters] 簇。 */
+internal fun truncateGraphemes(text: String, maxClusters: Int): String {
+    if (maxClusters <= 0) return ""
+    val iterator = java.text.BreakIterator.getCharacterInstance()
+    iterator.setText(text)
+    var end = iterator.first()
+    var count = 0
+    while (count < maxClusters) {
+        val next = iterator.next()
+        if (next == java.text.BreakIterator.DONE) return text
+        end = next
+        count++
+    }
+    return text.substring(0, end)
+}
 
 internal const val XIAOMI_FOCUS_PARAM_KEY = "miui.focus.param"
 internal const val XIAOMI_FOCUS_PICS_KEY = "miui.focus.pics"
@@ -223,11 +240,19 @@ internal fun truncateIslandText(text: String, maxUnits: Int): String {
     if (maxUnits <= 0) return ""
     var units = 0
     val out = StringBuilder()
-    for (c in text) {
-        val width = if (c.code > 0xFF) 2 else 1
+    // 按字素簇走：逐 Char 会把 emoji 代理对/ZWJ 序列切成乱码半截。
+    val iterator = java.text.BreakIterator.getCharacterInstance()
+    iterator.setText(text)
+    var start = iterator.first()
+    while (true) {
+        val end = iterator.next()
+        if (end == java.text.BreakIterator.DONE) break
+        val cluster = text.substring(start, end)
+        val width = if (cluster.any { it.code > 0xFF }) 2 else 1
         if (units + width > maxUnits) break
         units += width
-        out.append(c)
+        out.append(cluster)
+        start = end
     }
     return out.toString().trimEnd()
 }

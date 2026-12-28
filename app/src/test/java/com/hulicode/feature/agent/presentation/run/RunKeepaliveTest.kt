@@ -2,6 +2,7 @@ package com.hulicode.feature.agent.presentation.run
 
 import android.content.Context
 import android.os.PowerManager
+import com.hulicode.feature.agent.domain.run.RunKeepalive
 import com.hulicode.feature.terminal.service.TerminalKeepaliveService
 import io.mockk.every
 import io.mockk.mockk

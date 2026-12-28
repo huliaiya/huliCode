@@ -81,6 +81,15 @@ internal class RunStreamState(
         _loopInterruptions.update { it - sessionId }
     }
 
+    /** 原子认领防循环重试：连点/并发调用只有一方拿到中断状态，防重复触发两轮重试。 */
+    fun claimLoopInterruption(sessionId: String): LoopInterruptionUiState? {
+        while (true) {
+            val current = _loopInterruptions.value
+            val interruption = current[sessionId] ?: return null
+            if (_loopInterruptions.compareAndSet(current, current - sessionId)) return interruption
+        }
+    }
+
     private val _contextUsages = MutableStateFlow<Map<String, AgentEvent.ContextUsage>>(emptyMap())
     val contextUsages: StateFlow<Map<String, AgentEvent.ContextUsage>> = _contextUsages.asStateFlow()
 

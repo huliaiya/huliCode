@@ -27,13 +27,19 @@ object GitOAuth {
      */
     const val DEFAULT_GITEE_PROXY_URL = "https://hulicode-gitee-oauth.huli-1ec.workers.dev"
 
-    /** 代换地址是否可用：必须是 https、无 userinfo/query/fragment 的干净基址。 */
-    fun isValidProxyUrl(url: String): Boolean {
-        val parsed = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
-        return parsed.scheme.equals("https", ignoreCase = true) &&
-            !parsed.host.isNullOrBlank() && parsed.userInfo == null &&
-            parsed.query == null && parsed.fragment == null
-    }
+    /**
+     * 代换地址是否可用：只认内置官方 Worker 基址（可带尾斜杠）。
+     * 任意 HTTPS 地址都接受等于把授权码/refresh token 发给任意服务器，
+     * 配置被备份/外部改写时即可窃取令牌；自建代换不再支持。
+     */
+    fun isValidProxyUrl(url: String): Boolean =
+        url.trim().trimEnd('/') == DEFAULT_GITEE_PROXY_URL
+
+    /** 本机一次性秘密的 SHA-256 十六进制摘要（代换意图登记用，只发摘要）。 */
+    fun localSecretHash(secret: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(secret.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 
     /** 代换端点：基址去尾斜杠后拼路径；基址无效返回 null。 */
     fun proxyEndpoint(baseUrl: String, path: String): String? =

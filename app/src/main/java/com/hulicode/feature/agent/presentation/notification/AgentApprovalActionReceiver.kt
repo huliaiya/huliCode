@@ -39,6 +39,13 @@ class AgentApprovalActionReceiver : BroadcastReceiver() {
     lateinit var askUserQuestionManager: AskUserQuestionManager
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_DISMISSED) {
+            // 用户划掉审批通知：审批还在等，安排短延迟重发而不是等 25 分钟周期刷新。
+            intent.getStringExtra(EXTRA_ALERT_KEY)?.let {
+                approvalNotificationManager.onNotificationDismissed(it)
+            }
+            return
+        }
         if (intent.action != ACTION) return
         val kind = intent.getStringExtra(EXTRA_KIND)?.let { value -> ApprovalKind.entries.find { it.name == value } } ?: return
         val choice = intent.getStringExtra(EXTRA_CHOICE) ?: return
@@ -64,15 +71,17 @@ class AgentApprovalActionReceiver : BroadcastReceiver() {
             ApprovalKind.PLAN -> {
                 val planChoice = PlanApprovalChoice.entries.find { it.name == choice } ?: return
                 // 强确认计划旧通知的批准广播也不得放行（拒绝/调整不受限）。
+                // 被拦时绝不能 removePending：审批还在等、上游去重不会重推，
+                // 通知被移除后就永久消失。只重渲染确保通知仍在（无批准按钮版）。
                 val pending = planApprovalManager.pendingApprovals.value
                     .firstOrNull { it.id == requestId }
                 if (planChoice == PlanApprovalChoice.APPROVE &&
                     pending?.requiresInAppConfirmation() == true
                 ) {
-                    ({})
-                } else {
-                    ({ planApprovalManager.resolve(requestId, planChoice) })
+                    approvalNotificationManager.refresh()
+                    return
                 }
+                ({ planApprovalManager.resolve(requestId, planChoice) })
             }
             ApprovalKind.QUESTION -> {
                 // choice 为选项下标；按当前待决问题校验，过期通知不作答。
@@ -98,8 +107,10 @@ class AgentApprovalActionReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION = "com.hulicode.action.AGENT_APPROVAL"
+        const val ACTION_DISMISSED = "com.hulicode.action.AGENT_APPROVAL_DISMISSED"
         const val EXTRA_REQUEST_ID = "extra_request_id"
         const val EXTRA_KIND = "extra_kind"
         const val EXTRA_CHOICE = "extra_choice"
+        const val EXTRA_ALERT_KEY = "extra_alert_key"
     }
 }

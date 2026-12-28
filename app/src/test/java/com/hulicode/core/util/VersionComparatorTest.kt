@@ -133,6 +133,16 @@ class VersionComparatorTest {
     }
 
     @Test
+    fun compareVersions_hugeNumericSegmentsDoNotShift() {
+        // 超大数字段不得被丢弃错位：99999999999999999999 > 2，后续段不参与
+        assertTrue(compareVersions("1.99999999999999999999.0", "1.2.999") > 0)
+        assertTrue(compareVersions("1.2.999", "1.99999999999999999999.0") < 0)
+        assertEquals(0, compareVersions("1.00099999999999999999999", "1.99999999999999999999"))
+        // 预发布超大序号同样任意精度
+        assertTrue(compareVersions("1.0.0-rc.99999999999999999999", "1.0.0-rc.2") > 0)
+    }
+
+    @Test
     fun hasPrereleaseSuffix_detectsRcAndStable() {
         assertTrue(hasPrereleaseSuffix("1.22.2-rc.112"))
         assertTrue(hasPrereleaseSuffix("v1.22.2-beta.1"))

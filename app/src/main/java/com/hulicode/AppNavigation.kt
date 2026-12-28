@@ -276,7 +276,9 @@ fun AppNavigation(
             drawerState.snapTo(DrawerValue.Closed)
         }
     }
-    BackHandler(enabled = rightDrawerState.isOpen) {
+    // 打开动画中（current 仍 Closed、target 已 Open）返回也要先关抽屉；
+    // 关闭动画中 target 已 Closed，不再吞返回。
+    BackHandler(enabled = rightDrawerState.isOpenOrOpening) {
         scope.launch { rightDrawerState.close() }
     }
 
@@ -321,7 +323,7 @@ fun AppNavigation(
     val homeStateHolder = rememberSaveableStateHolder()
     // 编辑器左上角「文件」入口：只发一次性请求，ChatDrawer 消费后清空，不在重进时反复强制切 Tab。
     var drawerFilesRequest by remember { mutableStateOf<Int?>(null) }
-    val drawerBlocksEditorBack = leftDrawerBlocking || rightDrawerState.isOpen
+    val drawerBlocksEditorBack = leftDrawerBlocking || rightDrawerState.isOpenOrOpening
     // 右栏插件页只存 key，页面对象从插件快照重新解析；插件更新或卸载后不会继续用旧页面。
     val panePluginEntry = remember(pluginSlotEntries, editorSurface.panePluginKey) {
         pluginSlotEntries.firstOrNull { it.key == editorSurface.panePluginKey }
@@ -375,9 +377,12 @@ fun AppNavigation(
 
     // 大屏常驻侧栏展开时，返回键先收起侧栏而不是直接退出应用（与窄窗抽屉的返回键行为对齐）。
     // 右抽屉/左抽屉打开时让位给抽屉关闭，不能抢返回事件。
+    // 优先级：右抽屉 > 右栏 pane > 常驻侧栏。pane 打开时侧栏不抢返回，
+    // 否则一次返回先收侧栏、pane 还留着，与视觉层级相反。
     BackHandler(
         enabled = permanentDrawer && currentRoute == "chat" &&
-            !rightDrawerState.isOpen && !drawerState.isOpen
+            editorSurface.paneKind == WorkbenchPaneKind.NONE &&
+            !rightDrawerState.isOpenOrOpening && !drawerState.isOpen
     ) {
         sidebarCollapsed = true
     }
@@ -438,7 +443,11 @@ fun AppNavigation(
                 WorkbenchPaneKind.BROWSER -> "browser"
                 else -> "chat"
             }
-            navController.navigate(route)
+            // 连点/退场期重复点击不能把同一工具页叠两层（返回会误弹下层）：
+            // 已在该页直接忽略，并 launchSingleTop 兜底。
+            if (navController.currentDestination?.route != route) {
+                navController.navigate(route) { launchSingleTop = true }
+            }
         }
     }
 
@@ -558,11 +567,14 @@ fun AppNavigation(
 
     // 从右侧工具抽屉进入详情时，返回后恢复抽屉与列表位置；从全部工具页进入则不恢复。
     val returnFromToolDetail: () -> Unit = {
-        if (reopenRightDrawerOnDetailBack) {
-            reopenRightDrawerOnDetailBack = false
-            scope.launch { rightDrawerState.open() }
+        // 退场期重复返回只处理一次，不能误弹详情页下层。
+        if (navController.currentDestination?.route?.startsWith("plugin_tool_detail") == true) {
+            if (reopenRightDrawerOnDetailBack) {
+                reopenRightDrawerOnDetailBack = false
+                scope.launch { rightDrawerState.open() }
+            }
+            navController.popBackStack()
         }
-        navController.popBackStack()
     }
 
     // 底部导航四栏：打开默认首页，点对话才进对话页；切换保状态不丢对话运行。
@@ -615,6 +627,17 @@ fun AppNavigation(
       val navigationBarInset = with(density) {
           WindowInsets.navigationBars.getBottom(density).toDp()
       }
+      // 键盘弹出时玻璃栏隐藏、底距收回：留距必须随键盘动画渐变收回，
+      // 一帧清零会让内容先跳一截再被键盘顶起。录入层仍保持挂载（见上）。
+      val bottomClearance by animateDpAsState(
+          targetValue = if (liquidGlass) {
+              liquidGlassBottomClearance(navigationBarInset)
+          } else {
+              0.dp
+          },
+          animationSpec = tween(durationMillis = 250),
+          label = "liquid-glass-bottom-clearance"
+      )
       val pageBackground = MaterialTheme.colorScheme.background
       val backdrop = rememberLayerBackdrop {
           drawRect(pageBackground)
@@ -627,13 +650,7 @@ fun AppNavigation(
       ) {
         Box(
             modifier = Modifier.weight(1f)
-                .padding(
-                    bottom = if (liquidGlass) {
-                        liquidGlassBottomClearance(navigationBarInset)
-                    } else {
-                        0.dp
-                    }
-                )
+                .padding(bottom = bottomClearance)
         ) {
         NavHost(
             navController = navController,
@@ -651,20 +668,24 @@ fun AppNavigation(
                     workspaceGroups = workspaceGroups,
                     reselectSignal = homeReselectSignal,
                     onOpenAccount = {
-                        navController.navigate("account") { launchSingleTop = true }
+                        if (navController.currentDestination?.route != "account") {
+                            navController.navigate("account") { launchSingleTop = true }
+                        }
                     },
                     onNewSession = {
                         agentViewModel.newSession()
                         selectTab(MainTab.CHAT)
                     },
                     onOpenSession = { recent ->
+                        // 切换真正放行后才进聊天页：停会话/脏文件任一确认
+                        // 被取消都留在首页，不预先跳页。
                         workspaceNavigation.requestWorkspaceNavigation(
                             WorkspaceNavigation(
                                 recent.group.ref, recent.group.path,
                                 sessionId = recent.session.id
-                            )
+                            ),
+                            onApplied = { selectTab(MainTab.CHAT) }
                         )
-                        selectTab(MainTab.CHAT)
                     }
                 )
             }

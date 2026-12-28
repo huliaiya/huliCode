@@ -64,3 +64,4 @@ After 3 cumulative hours of foreground use, the app pops an open-source support 
 
 - If the GitHub API is unavailable or rate-limited, updates fall back to the Releases Atom feed; Atom entries have no size/sha256, so downloads go direct and rely on package name, signature and version checks.
 - During the dual-architecture publishing window, a version is not offered until your architecture APK is present.
+- Atom feeds fetched through a mirror never show mirror-supplied release notes, and rollback results below the highest version already seen are discarded; only exactly named release assets are selected, never debug/test variants. Switching update channel invalidates an in-flight check from the old channel.

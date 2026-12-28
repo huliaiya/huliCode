@@ -194,6 +194,18 @@ class SystemSuperIslandTest {
     }
 
     @Test
+    fun truncation_neverSplitsEmoji() {
+        val family = "👨‍👩‍👧‍👦"
+        assertEquals(family, truncateGraphemes(family + "abc", 1))
+        assertEquals("a😀", truncateGraphemes("a😀b", 2))
+        // 岛文案按单位截断时 emoji 整簇保留或整簇丢弃，不留半截代理对
+        val truncated = truncateIslandText("ab😀cd", 3)
+        assertEquals("ab", truncated)
+        assertEquals("ab😀", truncateIslandText("ab😀cd", 4))
+        assertEquals("😀".repeat(12), shortCriticalText("😀".repeat(20)))
+    }
+
+    @Test
     fun xiaomiCancelParamEndsIsland() {
         val param = xiaomiFocusCancelParam(9)
         assertTrue(param.contains("\"cancel\":true"))

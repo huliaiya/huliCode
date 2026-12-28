@@ -25,7 +25,9 @@ data class BackupTarScan(
     val hasTodos: Boolean = false,
     val hasLegacySnapshot: Boolean = false,
     /** 不认识的条目数（忽略但计入总量限制与预览提示）。 */
-    val unknownEntries: Int = 0
+    val unknownEntries: Int = 0,
+    /** 工作区区段中按名判定为秘密文件（.env/.npmrc/id_* 等）的条目数；明文导入据此拒绝。 */
+    val sensitiveWorkspaceFiles: Int = 0
 ) {
     val hasChatHistory: Boolean get() = hasSessions || hasMessages || hasTodos
 }
@@ -113,14 +115,38 @@ object BackupSecurity {
             high += RestoreCategory.PROVIDERS
         }
         // 远程连接改 host 后保留本地密码同样外发；连接本身已在高危名单中。
-        // 应用设置带代理/推送 webhook/容器配置时可改流量出口，按高危处理。
+        // 应用设置带代理/推送 webhook/容器配置时可改流量出口，按高危处理；
+        // 执行模式/激活后端决定命令在哪里执行（本地容器 vs 远程 SSH），
+        // 与容器 profile 的 extraArgs/extraBindings 同属执行面，同样高危：
+        // 此前只看容器配置，恶意备份只改 executionMode/activeBackendId
+        // 即可在默认勾选下把后续命令切到远程后端执行。
         if (RestoreCategory.APP_SETTINGS in available &&
             (meta.proxyConfig != null || meta.pushNotification != null || meta.containerConfig != null ||
-                meta.disableSafetyInterception)
+                meta.disableSafetyInterception ||
+                meta.executionMode != null || !meta.activeBackendId.isNullOrBlank())
         ) {
             high += RestoreCategory.APP_SETTINGS
         }
         return high
+    }
+
+    /**
+     * 还原后无法靠回滚完全退回的类别（副作用在备份数据之外）：
+     * 插件区段由插件在 import.finished 自行写回真实路径；凭证还原前
+     * 撤销的容器 env 注入不会自动恢复；MCP OAuth 令牌按授权服务器绑定、
+     * 不随配置回滚；应用设置新增的容器 profile 与后端切换只能部分退回；
+     * 工作区还原可能新建工作区目录。预览须在还原前明确提示并确认，
+     * 不能只在失败日志里说「已回滚」。
+     */
+    fun nonRollbackableCategories(meta: BackupMetadata, scan: BackupTarScan): Set<RestoreCategory> {
+        val available = availableCategories(meta, scan)
+        return available intersect setOf(
+            RestoreCategory.PLUGINS,
+            RestoreCategory.CREDENTIALS,
+            RestoreCategory.MCP_SERVERS,
+            RestoreCategory.APP_SETTINGS,
+            RestoreCategory.WORKSPACE_FILES
+        )
     }
 
     /**
@@ -161,8 +187,12 @@ object BackupSecurity {
         (if (mode.equals("AUTO", ignoreCase = true)) "BUILD" else mode) to
             modeBeforePlan?.takeUnless { it.equals("AUTO", ignoreCase = true) }
 
-    /** 导出口令长度下限/上限（字符数，NFC 规范化后计）；导入旧备份不受下限限制。 */
-    const val MIN_EXPORT_PASSWORD_LENGTH: Int = 8
+    /**
+     * 导出口令长度下限/上限（字符数，NFC 规范化后计）；导入旧备份不受下限限制。
+     * 文件头带 key-check 可离线确认口令，8 位在 600k 迭代下仍可被字典/
+     * 暴力攻破，新备份下限提升到 12 位。
+     */
+    const val MIN_EXPORT_PASSWORD_LENGTH: Int = 12
     const val MAX_EXPORT_PASSWORD_LENGTH: Int = 1024
 
     /** 非空导出口令是否合规：太短易被离线爆破，太长放大 PBKDF2/NFC 处理成本。 */
@@ -198,7 +228,7 @@ object BackupSecurity {
             meta.mcpServers.size, meta.globalPermissionRules.size, meta.modelParameters.size,
             meta.modelReasoningEfforts.size, meta.subagentTiers.size, meta.plugins.size,
             meta.gitCredentials.size, meta.genericCredentials.size, meta.workspaces.size,
-            meta.disabledSkills.size
+            meta.disabledSkills.size, meta.exportWarnings.size
         )
         if (counts.any { it > MAX_METADATA_ITEMS }) throw BackupCorruptedException()
         val configFiles = meta.skills + meta.agentDefinitions
@@ -292,13 +322,63 @@ object BackupSecurity {
             },
             reasoning = dto.reasoning?.let(redact),
             signature = null,
-            thinkingBlocksJson = null
+            thinkingBlocksJson = null,
+            // 附件元数据同样是密钥/路径载体：localPath 是设备绝对路径且
+            // 附件文件本身不进备份（还原后无用），externalSelectionToken
+            // 是外部会话选择令牌，明文备份一律清掉；其余字符串脱敏。
+            attachmentsJson = dto.attachmentsJson?.let(::redactAttachmentsJsonForPlaintext)
         )
     }
 
-    /** 会话标题同样可能含用户粘贴的令牌，明文备份时脱敏。 */
-    fun redactSessionForPlaintext(dto: ChatSessionDto): ChatSessionDto =
-        dto.copy(title = com.hulicode.core.util.LogRedactor.redactInlineSecrets(dto.title))
+    /** 附件 JSON 明文脱敏：清 localPath/外部选择令牌，其余字符串值内嵌令牌掩码。 */
+    internal fun redactAttachmentsJsonForPlaintext(raw: String): String {
+        val redact = com.hulicode.core.util.LogRedactor::redactInlineSecrets
+        val element = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(raw)
+        }.getOrNull() ?: return redact(raw)
+        if (element !is kotlinx.serialization.json.JsonArray) return redact(raw)
+        val cleared = element.map { item ->
+            if (item !is kotlinx.serialization.json.JsonObject) {
+                item
+            } else {
+                kotlinx.serialization.json.JsonObject(
+                    item.mapValues { (key, value) ->
+                        when {
+                            key == "localPath" ->
+                                kotlinx.serialization.json.JsonPrimitive("")
+                            key == "externalSelectionToken" ->
+                                kotlinx.serialization.json.JsonNull
+                            value is kotlinx.serialization.json.JsonPrimitive &&
+                                value.isString ->
+                                kotlinx.serialization.json.JsonPrimitive(redact(value.content))
+                            else -> value
+                        }
+                    }
+                )
+            }
+        }
+        return kotlinx.serialization.json.Json.encodeToString(
+            kotlinx.serialization.json.JsonArray.serializer(),
+            kotlinx.serialization.json.JsonArray(cleared)
+        )
+    }
+
+    /**
+     * 会话明文脱敏：标题、路径与 workflowState 都可能含用户粘贴的令牌
+     * （路径段里嵌 token、workflow 状态 JSON 里存工具参数）。
+     * 普通路径不含令牌形态时原样保留，还原的工作区归位不受影响。
+     */
+    fun redactSessionForPlaintext(dto: ChatSessionDto): ChatSessionDto {
+        val redact = com.hulicode.core.util.LogRedactor::redactInlineSecrets
+        return dto.copy(
+            title = redact(dto.title),
+            workspacePath = redactIncidentalSecrets(dto.workspacePath),
+            repoPath = dto.repoPath?.let(::redactIncidentalSecrets),
+            workflowState = dto.workflowState?.let(redact),
+            providerId = dto.providerId?.let(::redactIncidentalSecrets),
+            model = dto.model?.let(::redactIncidentalSecrets)
+        )
+    }
 
     /** 待办标题/描述明文备份时脱敏。 */
     fun redactTodoForPlaintext(dto: TodoItemDto): TodoItemDto = dto.copy(
@@ -333,15 +413,170 @@ object BackupSecurity {
      * 加密备份不走这里，保留原文。脱敏后仍由 [plaintextSecretsPresent]
      * 复扫兜底，其余类别（凭证/供应商密钥等）命中仍拒绝明文导出。
      */
+    /**
+     * 附带字符串字段（名称/路径/主机/模型名等）里的明确令牌形态：
+     * 已知前缀、Bearer、键值赋值、URL 凭据、私钥头。用窄模式而非
+     * LogRedactor 的裸高熵规则，避免把长模型名/路径段误判成令牌掩掉。
+     */
+    private val INCIDENTAL_SECRET_PATTERNS = listOf(
+        Regex("(?i)\\b(?:bearer|basic)\\s+[A-Za-z0-9._~+/=-]{8,}"),
+        Regex("(?i)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|passphrase|token|private[_-]?key|client[_-]?secret)\\s*[:=]\\s*[^\\s\"',}&]+"),
+        Regex("\\b(?:sk|gh[pousr]|github_pat|xox[baprs]|glpat|AIza|hf|npm|pypi|ibssh|huli)_[A-Za-z0-9_-]{8,}\\b"),
+        Regex("\\bsk-[A-Za-z0-9_-]{8,}\\b"),
+        Regex("\\bAKIA[A-Z0-9]{16}\\b"),
+        Regex("\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{5,}\\b"),
+        Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----")
+    )
+
+    /** 附带字段脱敏：明确令牌形态掩码 + URL 凭据剥离；普通名称/路径原样。 */
+    internal fun redactIncidentalSecrets(text: String): String {
+        var out = stripUrlSecrets(text)
+        for (pattern in INCIDENTAL_SECRET_PATTERNS) {
+            out = pattern.replace(out, "••••")
+        }
+        return out
+    }
+
+    private fun String?.redactedIncidental(): String? = this?.let(::redactIncidentalSecrets)
+
+    /**
+     * 明文备份的 metadata 全量脱敏：配置文件正文（LogRedactor）之外，
+     * 多类设置的附带字符串字段（供应商/连接/挂载/插件/模型参数/同步/
+     * 推送/代理/容器 profile/应用设置 id 与模型名/凭证附带字段/授权
+     * 规则 pattern）同样可能嵌令牌，一并掩码。已知秘密字段（apiKey、
+     * 密码、webhook、env 值等）不在此掩码——由 [plaintextSecretsPresent]
+     * 复扫命中后拒绝明文导出/导入，不能靠脱敏悄悄放行。
+     */
     fun redactConfigFilesForPlaintext(meta: BackupMetadata): BackupMetadata {
         val redact = com.hulicode.core.util.LogRedactor::redactInlineSecrets
+        val incidental = ::redactIncidentalSecrets
         return meta.copy(
-            skills = meta.skills.map { it.copy(content = redact(it.content)) },
-            promptFiles = meta.promptFiles.map { it.copy(content = redact(it.content)) },
-            agentDefinitions = meta.agentDefinitions.map {
-                it.copy(content = redact(it.content))
+            skills = meta.skills.map {
+                it.copy(path = incidental(it.path), content = redact(it.content))
             },
-            memoryFiles = meta.memoryFiles.map { it.copy(content = redact(it.content)) }
+            promptFiles = meta.promptFiles.map {
+                it.copy(path = incidental(it.path), content = redact(it.content))
+            },
+            agentDefinitions = meta.agentDefinitions.map {
+                it.copy(path = incidental(it.path), content = redact(it.content))
+            },
+            memoryFiles = meta.memoryFiles.map {
+                it.copy(path = incidental(it.path), content = redact(it.content))
+            },
+            providers = meta.providers.map {
+                it.copy(
+                    name = incidental(it.name),
+                    baseUrl = incidental(it.baseUrl),
+                    defaultModel = incidental(it.defaultModel),
+                    models = incidental(it.models),
+                    selectedModel = incidental(it.selectedModel),
+                    dashboardScriptPath = it.dashboardScriptPath.redactedIncidental(),
+                    proxyHost = it.proxyHost.redactedIncidental(),
+                    proxyUsername = it.proxyUsername.redactedIncidental(),
+                    vendorProfileId = it.vendorProfileId.redactedIncidental()
+                )
+            },
+            remoteConnections = meta.remoteConnections.map {
+                it.copy(
+                    name = incidental(it.name),
+                    host = incidental(it.host),
+                    username = incidental(it.username)
+                )
+            },
+            remoteMounts = meta.remoteMounts.map {
+                it.copy(
+                    remotePath = incidental(it.remotePath),
+                    localMountPath = incidental(it.localMountPath)
+                )
+            },
+            globalPermissionRules = meta.globalPermissionRules.map {
+                it.copy(pattern = incidental(it.pattern))
+            },
+            plugins = meta.plugins.map {
+                it.copy(
+                    sourceName = it.sourceName.redactedIncidental(),
+                    indexUrl = it.indexUrl.redactedIncidental(),
+                    repository = it.repository.redactedIncidental(),
+                    devDirName = it.devDirName.redactedIncidental()
+                )
+            },
+            modelParameters = meta.modelParameters.map {
+                it.copy(
+                    key = incidental(it.key),
+                    id = incidental(it.id),
+                    displayName = incidental(it.displayName)
+                )
+            },
+            modelReasoningEfforts = meta.modelReasoningEfforts.map {
+                it.copy(key = incidental(it.key))
+            },
+            subagentTiers = meta.subagentTiers.map {
+                it.copy(
+                    providerId = incidental(it.providerId),
+                    model = incidental(it.model)
+                )
+            },
+            disabledSkills = meta.disabledSkills.map(incidental),
+            workspaces = meta.workspaces.map { it.copy(name = incidental(it.name)) },
+            syncSettings = meta.syncSettings?.copy(
+                ignoredPatterns = incidental(meta.syncSettings.ignoredPatterns)
+            ),
+            pushNotification = meta.pushNotification?.copy(
+                smtpHost = incidental(meta.pushNotification.smtpHost),
+                smtpUsername = incidental(meta.pushNotification.smtpUsername),
+                smtpFrom = incidental(meta.pushNotification.smtpFrom),
+                smtpTo = incidental(meta.pushNotification.smtpTo)
+            ),
+            proxyConfig = meta.proxyConfig?.copy(
+                host = incidental(meta.proxyConfig.host),
+                username = incidental(meta.proxyConfig.username),
+                noProxy = incidental(meta.proxyConfig.noProxy)
+            ),
+            containerConfig = meta.containerConfig?.copy(
+                customProfiles = meta.containerConfig.customProfiles.map { profile ->
+                    profile.copy(
+                        name = incidental(profile.name),
+                        shellPath = profile.shellPath.redactedIncidental(),
+                        extraBindings = profile.extraBindings.map(incidental),
+                        rootfsSource = when (val source = profile.rootfsSource) {
+                            is com.hulicode.feature.execution.domain.RootfsSource.Asset ->
+                                source.copy(path = incidental(source.path))
+                            is com.hulicode.feature.execution.domain.RootfsSource.LocalFile ->
+                                source.copy(uri = incidental(source.uri))
+                            is com.hulicode.feature.execution.domain.RootfsSource.RemoteSsh ->
+                                source.copy(
+                                    remoteWorkspacePath = incidental(source.remoteWorkspacePath)
+                                )
+                        }
+                    )
+                }
+            ),
+            gitCredentials = meta.gitCredentials.map {
+                it.copy(
+                    host = incidental(it.host),
+                    username = incidental(it.username),
+                    email = incidental(it.email)
+                )
+            },
+            genericCredentials = meta.genericCredentials.map {
+                it.copy(
+                    name = incidental(it.name),
+                    server = incidental(it.server),
+                    username = incidental(it.username),
+                    note = redact(it.note)
+                )
+            },
+            visionProviderId = incidental(meta.visionProviderId),
+            visionModel = incidental(meta.visionModel),
+            compactionProviderId = incidental(meta.compactionProviderId),
+            compactionModel = incidental(meta.compactionModel),
+            defaultProviderId = incidental(meta.defaultProviderId),
+            defaultModel = incidental(meta.defaultModel),
+            titleProviderId = incidental(meta.titleProviderId),
+            titleModel = incidental(meta.titleModel),
+            imageGenProviderId = incidental(meta.imageGenProviderId),
+            imageGenModel = incidental(meta.imageGenModel),
+            activeBackendId = meta.activeBackendId.redactedIncidental()
         )
     }
 
@@ -389,6 +624,65 @@ object BackupSecurity {
         ) return true
         val push = meta.pushNotification
         if (push != null && (!push.smtpPassword.isNullOrBlank() || push.webhookUrl.isNotBlank())) return true
+        // 附带字符串字段（名称/路径/主机/模型名/绑定/rootfs/凭证 note 等）
+        // 嵌明确令牌形态同样算密钥：此前只扫已知秘密字段，把令牌塞进
+        // dashboardScriptPath、extraBindings、generic note、mount 路径等
+        // 即可绕过明文扫描。明文导出先脱敏再复扫，导入命中直接拒绝。
+        val incidentalFields = buildList {
+            meta.providers.forEach {
+                add(it.name); add(it.defaultModel); add(it.models); add(it.selectedModel)
+                it.dashboardScriptPath?.let(::add); it.proxyHost?.let(::add)
+                it.proxyUsername?.let(::add); it.vendorProfileId?.let(::add)
+            }
+            meta.remoteConnections.forEach { add(it.name); add(it.host); add(it.username) }
+            meta.remoteMounts.forEach { add(it.remotePath); add(it.localMountPath) }
+            meta.globalPermissionRules.forEach { add(it.pattern) }
+            meta.plugins.forEach {
+                it.sourceName?.let(::add); it.devDirName?.let(::add)
+            }
+            meta.modelParameters.forEach { add(it.key); add(it.id); add(it.displayName) }
+            meta.modelReasoningEfforts.forEach { add(it.key) }
+            meta.subagentTiers.forEach { add(it.providerId); add(it.model) }
+            addAll(meta.disabledSkills)
+            meta.workspaces.forEach { add(it.name) }
+            meta.syncSettings?.let { add(it.ignoredPatterns) }
+            push?.let {
+                add(it.smtpHost); add(it.smtpUsername); add(it.smtpFrom); add(it.smtpTo)
+            }
+            meta.proxyConfig?.let { add(it.host); add(it.username); add(it.noProxy) }
+            meta.containerConfig?.customProfiles.orEmpty().forEach { profile ->
+                add(profile.name)
+                profile.shellPath?.let(::add)
+                addAll(profile.extraBindings)
+                when (val source = profile.rootfsSource) {
+                    is com.hulicode.feature.execution.domain.RootfsSource.Asset ->
+                        add(source.path)
+                    is com.hulicode.feature.execution.domain.RootfsSource.LocalFile ->
+                        add(source.uri)
+                    is com.hulicode.feature.execution.domain.RootfsSource.RemoteSsh ->
+                        add(source.remoteWorkspacePath)
+                }
+            }
+            meta.gitCredentials.forEach { add(it.host); add(it.username); add(it.email) }
+            meta.genericCredentials.forEach {
+                add(it.name); add(it.server); add(it.username)
+                // note 是自由文本，按正文口径全量扫描。
+                if (com.hulicode.core.util.LogRedactor.redactInlineSecrets(it.note) != it.note) {
+                    return true
+                }
+            }
+            add(meta.visionProviderId); add(meta.visionModel)
+            add(meta.compactionProviderId); add(meta.compactionModel)
+            add(meta.defaultProviderId); add(meta.defaultModel)
+            add(meta.titleProviderId); add(meta.titleModel)
+            add(meta.imageGenProviderId); add(meta.imageGenModel)
+            meta.activeBackendId?.let(::add)
+            meta.skills.forEach { add(it.path) }
+            meta.promptFiles.forEach { add(it.path) }
+            meta.agentDefinitions.forEach { add(it.path) }
+            meta.memoryFiles.forEach { add(it.path) }
+        }
+        if (incidentalFields.any { redactIncidentalSecrets(it) != it }) return true
         return false
     }
 
@@ -596,6 +890,71 @@ object BackupSecurity {
         )
 
     /**
+     * 还原的容器 profile 能否继承本地同 id profile 的 env 秘密：
+     * 同 id 不是身份证明——恶意备份可复用本地 id、改 extraBindings/
+     * extraArgs/rootfs 后借继承把本地 env 令牌注入它控制的容器。
+     * 仅当除 env 外全部字段与本地完全一致（同一 profile 的剥离版
+     * 备份）时才允许继承，否则 env 保持剥离的空值待用户回填。
+     */
+    fun canInheritProfileEnv(
+        existing: com.hulicode.feature.execution.domain.ContainerProfile,
+        incoming: com.hulicode.feature.execution.domain.ContainerProfile
+    ): Boolean =
+        existing.id == incoming.id &&
+            existing.copy(env = incoming.env) == incoming
+
+    /**
+     * 工作区相对路径按文件名/路径判定是否为秘密文件（不看内容、大小）：
+     * 明文/自动备份扫描时大文件与二进制无法靠内容扫描兜底，必须按名
+     * 拦截。此前只认 .env/.pem/.key/id_rsa/id_ed25519/credentials.json，
+     * .npmrc、.aws/credentials、id_ecdsa、.p12/.pfx、kubeconfig 等
+     * 全部可绕过。公钥（.pub）与示例文件（.example/.sample/.template）
+     * 不算秘密。
+     */
+    fun isSensitiveWorkspacePath(parts: List<String>): Boolean {
+        if (parts.isEmpty()) return false
+        val lower = parts.map { it.lowercase() }
+        val name = lower.last()
+        if (name.endsWith(".pub")) return false
+        val parent = lower.getOrNull(lower.size - 2)
+        // 目录级：.ssh/.gnupg/.aws/.azure/.kube 下文件默认按秘密处理。
+        if (lower.any { it in setOf(".ssh", ".gnupg", ".aws", ".azure", ".kube") }) {
+            return true
+        }
+        if (parent == ".docker" && name == "config.json") return true
+        if (parent == ".cargo" && (name == "credentials" || name == "credentials.toml")) return true
+        if (parent == ".gem" && name == "credentials") return true
+        if (parent == "gh" && name == "hosts.yml") return true
+        if (lower.windowed(2).any { it == listOf(".config", "gcloud") }) return true
+        val exampleSuffixes = listOf(".example", ".sample", ".template", ".dist")
+        if (name == ".env" ||
+            (name.startsWith(".env.") && exampleSuffixes.none { name.endsWith(it) })
+        ) return true
+        val sensitiveNames = setOf(
+            ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmrc", ".netrc",
+            ".git-credentials", ".dockercfg", ".terraformrc", ".vault-token",
+            ".my.cnf", ".pgpass", ".s3cfg", ".boto", ".pypirc",
+            "kubeconfig", "credentials", "auth.json",
+            "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+            "id_ecdsa_sk", "id_ed25519_sk", "identity",
+            "key.properties", "signing.properties", "keystore.properties",
+            ".credentials", "service-account.json", "service_account.json"
+        )
+        if (name in sensitiveNames) return true
+        if (name.endsWith(".kubeconfig")) return true
+        if ((name.startsWith("credentials.") || name.startsWith("credential.")) &&
+            name.substringAfterLast('.') in setOf("json", "xml", "yaml", "yml", "toml", "ini")
+        ) return true
+        if (name.startsWith("service-account") && name.endsWith(".json")) return true
+        val sensitiveExtensions = setOf(
+            "pem", "key", "p12", "pfx", "pkcs12", "jks", "keystore",
+            "kdbx", "ppk", "ovpn"
+        )
+        if (name.substringAfterLast('.', "") in sensitiveExtensions) return true
+        return false
+    }
+
+    /**
      * 工作区相对路径是否为 `.git/hooks` 下文件（任意层级仓库）：
      * hooks 在 git 操作时自动执行，备份导出不带、还原不写，
      * 否则恶意备份/明文备份可借 hooks 在还原后执行任意命令。
@@ -780,6 +1139,68 @@ object BackupSecurity {
             !name.contains('/') && !name.contains('\\') &&
             name != "." && name != ".." &&
             name.none { it.isISOControl() }
+
+    /**
+     * 网络备份目标的远端目录/前缀校验：拒绝 `..`/`.` 段、反斜杠与控制
+     * 字符。此前 WebDAV 侧静默过滤 `..` 段，列表来源与实际操作目录
+     * 可不一致；保存时直接拒绝，让用户改对。
+     */
+    fun isValidRemoteBasePath(basePath: String): Boolean {
+        val trimmed = basePath.trim().trim('/')
+        if (trimmed.isEmpty()) return true
+        if (trimmed.contains('\\') || trimmed.any { it.isISOControl() }) return false
+        return trimmed.split('/').all { it.isNotEmpty() && it != "." && it != ".." }
+    }
+
+    /**
+     * S3 列表 Key 是否属于目标前缀：返回单段对象名，否则 null。
+     * 此前用 removePrefix 剥前缀，不带前缀的 Key 会被原样列出，
+     * 下载/删除时却拼上前缀操作到另一个对象（列表来源与操作目标不一致）。
+     */
+    fun remoteObjectNameFromS3Key(key: String, prefix: String): String? {
+        val normalizedPrefix = prefix.trim().trim('/')
+        val name = if (normalizedPrefix.isEmpty()) {
+            key
+        } else {
+            if (!key.startsWith("$normalizedPrefix/")) return null
+            key.removePrefix("$normalizedPrefix/")
+        }
+        return name.takeIf { isValidRemoteObjectName(it) }
+    }
+
+    /**
+     * WebDAV PROPFIND href 是否属于目标目录：返回解码后的单段文件名，
+     * 否则 null。href 可能是绝对 URL 或带服务端路径前缀的绝对路径，
+     * 要求主机与 endpoint 一致（绝对 URL 时）、路径段以
+     * 「basePath 段 + 文件名」结尾，防止列表混入其它目录/主机的条目后
+     * 下载/删除却操作到目标目录下的同名文件。
+     */
+    fun remoteObjectNameFromWebDavHref(
+        href: String,
+        endpoint: String,
+        basePath: String,
+        decodeSegment: (String) -> String
+    ): String? {
+        val trimmed = href.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return null
+        val path = if (trimmed.contains("://")) {
+            val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+            val endpointUri = runCatching { java.net.URI(endpoint.trim()) }.getOrNull()
+                ?: return null
+            if (!uri.host.equals(endpointUri.host, ignoreCase = true)) return null
+            if (!uri.scheme.equals(endpointUri.scheme, ignoreCase = true)) return null
+            uri.rawPath ?: return null
+        } else {
+            trimmed.substringBefore('?').substringBefore('#')
+        }
+        val segments = path.split('/').filter { it.isNotEmpty() }.map(decodeSegment)
+        if (segments.isEmpty()) return null
+        val dirSegments = basePath.trim().trim('/')
+            .split('/').filter { it.isNotEmpty() && it != "." && it != ".." }
+        if (segments.size < dirSegments.size + 1) return null
+        if (segments.takeLast(dirSegments.size + 1).dropLast(1) != dirSegments) return null
+        return segments.last().takeIf { isValidRemoteObjectName(it) }
+    }
 }
 
 /**

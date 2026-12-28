@@ -125,6 +125,25 @@ class ContainerProfileSafetyTest {
     }
 
     @Test
+    fun guestSensitivePathsAndProcSourceRejected() {
+        assertFalse(ContainerProfileSafety.isSafeBinding("/sdcard/x:/root/workspace"))
+        assertFalse(ContainerProfileSafety.isSafeBinding("/sdcard/x:/root/.ssh"))
+        assertFalse(ContainerProfileSafety.isSafeBinding("/sdcard/x:/root/.gnupg"))
+        assertFalse(ContainerProfileSafety.isSafeBinding("/proc:/mnt/proc"))
+        assertTrue(ContainerProfileSafety.isSafeBinding("/sdcard/x:/mnt/x"))
+    }
+
+    @Test
+    fun executionInfluencingEnvKeysForbidden() {
+        for (key in listOf(
+            "GIT_PAGER", "EDITOR", "NODE_PATH", "GOFLAGS", "LESSOPEN",
+            "MANPAGER", "BROWSER", "RUSTFLAGS", "CLASSPATH", "OPENSSL_CONF"
+        )) {
+            assertTrue(key, ContainerProfileSafety.isForbiddenEnvKey(key))
+        }
+    }
+
+    @Test
     fun restoredProfile_traversalIdAndBuiltinImpersonationDropped() {
         assertNull(ContainerProfileSafety.sanitizeRestoredProfile(profile(id = "../../credentials-private")))
         assertNull(ContainerProfileSafety.sanitizeRestoredProfile(profile(id = ContainerProfile.BUILTIN_ID)))

@@ -30,12 +30,15 @@ internal class RemoteGitCredentials(
             val home = connection.remoteHome ?: return@withLock false
             val hulicodeDir = home.trimEnd('/') + "/.hulicode"
             val wsRoot = workspaceRoot.trimEnd('/').ifEmpty { return@withLock false }
+            // 无明确 host 范围不触碰远程文件：禁止整库上传/空列表覆盖清空。
+            val targetHost = host?.trim()?.lowercase().orEmpty()
+            if (targetHost.isBlank()) return@withLock false
             val credentials = credentialSource.gitCredentialsFor(platformId, host)
             withContext(Dispatchers.IO) {
                 try {
-                    val creds = credentials.joinToString("\n") { c ->
+                    val newLines = credentials.map { c ->
                         "https://${enc(c.username)}:${enc(c.token)}@${c.host}"
-                    }.let { if (it.isNotEmpty()) "$it\n" else "" }
+                    }
 
                     // 上传 credential helper 脚本（本地由 ContainerInstaller 提取），配置为唯一 helper；
                     // 服务器上没有 App，用 HULICODE_CRED_NO_PROMPT 让未命中时直接空退出而非等待弹窗。
@@ -50,7 +53,17 @@ internal class RemoteGitCredentials(
                     connection.withSftpChannel { sftp ->
                         sftp.mkdirs(hulicodeDir)
                         fileWriter.write(sftp, "$hulicodeDir/git-credential-hulicode", remoteHelperScript.toByteArray(Charsets.UTF_8), executable = true)
-                        fileWriter.write(sftp, "$hulicodeDir/git-credentials", encodeCreds(creds).toByteArray(Charsets.UTF_8))
+                        // 按 host 合并：只替换目标 host 的行，保留其他 host；
+                        // 目标无匹配凭据时只移除该 host 行，不清空整个文件。
+                        val existing = readRemoteCreds(sftp, "$hulicodeDir/git-credentials")
+                        val kept = existing.lineSequence()
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .filter { lineHost(it) != targetHost }
+                            .toList()
+                        val merged = (kept + newLines).joinToString("\n")
+                            .let { if (it.isNotEmpty()) "$it\n" else "" }
+                        fileWriter.write(sftp, "$hulicodeDir/git-credentials", encodeCreds(merged).toByteArray(Charsets.UTF_8))
 
                         val credentialConfig = buildString {
                             append("[credential]\n")
@@ -117,7 +130,36 @@ internal class RemoteGitCredentials(
         }
     }
 
-    private fun enc(part: String): String = java.net.URLEncoder.encode(part, "UTF-8")
+    /** URLEncoder 把空格编成 +，helper 的 URL 解码不还原 +；改编 %20。 */
+    private fun enc(part: String): String =
+        java.net.URLEncoder.encode(part, "UTF-8").replace("+", "%20")
+
+    private fun lineHost(line: String): String =
+        line.substringAfterLast('@', "").trim().lowercase()
+
+    /** 读回远程已有凭据（混淆编码逆过程）；不存在/损坏返回空。 */
+    private fun readRemoteCreds(sftp: net.schmizz.sshj.sftp.SFTPClient, path: String): String {
+        if (sftp.statExistence(path) == null) return ""
+        val size = sftp.size(path)
+        if (size <= 0 || size > 256 * 1024) return ""
+        val bytes = ByteArray(size.toInt())
+        sftp.open(path).use { file ->
+            var offset = 0
+            while (offset < bytes.size) {
+                val read = file.read(offset.toLong(), bytes, offset, bytes.size - offset)
+                if (read <= 0) break
+                offset += read
+            }
+        }
+        val encoded = String(bytes, Charsets.UTF_8).trim()
+        if (encoded.isEmpty()) return ""
+        return runCatching {
+            String(
+                android.util.Base64.decode(encoded.reversed(), android.util.Base64.NO_WRAP),
+                Charsets.UTF_8
+            )
+        }.getOrDefault("")
+    }
 
     /** 与 app 侧一致的编码：base64 后整体反转（属混淆，非加密）。 */
     private fun encodeCreds(plain: String): String =

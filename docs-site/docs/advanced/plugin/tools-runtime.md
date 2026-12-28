@@ -444,6 +444,7 @@ handler 返回 `{ data, offset, size, eof, mimeType? }`，规则与 `host.workfl
 | 工具范围 | 只允许内置与 MCP 工具；`plugin__` 前缀返回 `TOOL_NOT_ALLOWED`，未知工具返回 `TOOL_NOT_FOUND` |
 | 会话型工具 | `askUserQuestion`、`planMode`、`goalStatus`、`todo`、`task`、`messageParent` 依赖聊天会话，经此执行返回 `TOOL_NOT_ALLOWED` |
 | 敏感工具 | `manageCredentials`、`manageMcp`、`appControl`、`Root`、`PhoneControl`、`ImBridgeSend`、`remoteConnection`、`browser` 不可经此执行（审批由插件回传，自批不构成边界），返回 `TOOL_NOT_ALLOWED`；读工作区外/敏感路径的强制确认返回 `TOOL_DENIED` |
+| 能力边界 | `tool_execution` 不越过未授能力：`Bash`/`terminal` 需 `runtime`，`writeFile`/`editFile` 等写文件需 `file_access`，MCP 工具需 `mcp`，未授返回 `CAPABILITY_NOT_GRANTED`；非低危工具判定 ASK 时不挂起自批，直接返回 `TOOL_DENIED`，须用户在聊天页确认 |
 | Shizuku | 执行 `Shizuku` 工具与 `host.shizuku.exec` 走同一道插件级授权：清单未声明 `contributes.shizuku` 返回 `SHIZUKU_NOT_DECLARED`，使用者未在插件详情中授权返回 `SHIZUKU_NOT_AUTHORIZED`；不会进入策略评估，也不会挂起审批 |
 | 会话命名空间 | `sessionId` 缺省 `plugin:<插件ID>`，只能使用该会话或它的 `:` 子会话，其它值返回 `SESSION_FORBIDDEN` |
 | 上下文 | `context` 支持 `path`、`selection`、`language`；`projectRoot` 始终是当前工作区 |

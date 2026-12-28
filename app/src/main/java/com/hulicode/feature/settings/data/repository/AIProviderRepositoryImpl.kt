@@ -6,6 +6,7 @@ import com.hulicode.core.net.ProxyType
 import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.data.local.database.AgentDatabase
+import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimiter
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.KeyRotationStrategy
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
@@ -31,6 +32,7 @@ import kotlinx.serialization.json.Json
 class AIProviderRepositoryImpl @Inject constructor(
     private val aiProviderDao: AIProviderDao,
     private val agentDatabase: AgentDatabase,
+    private val requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter,
     @param:ApplicationContext private val context: Context
 ) : AIProviderRepository {
 
@@ -52,6 +54,7 @@ class AIProviderRepositoryImpl @Inject constructor(
 
     private companion object {
         const val TAG = "AIProviderRepo"
+        /** 整行写互斥：保存/删除/改 Key 共用，防删除与保存竞态把已删供应商写回。 */
         private val saveMutex = kotlinx.coroutines.sync.Mutex()
         fun encodeModels(models: List<String>): String = json.encodeToString(models)
         fun decodeModels(raw: String): List<String> =
@@ -72,8 +75,32 @@ class AIProviderRepositoryImpl @Inject constructor(
          */
         private fun keepUnreadableColumn(stored: String?, incoming: Map<String, String>): String? {
             if (incoming.isNotEmpty()) return null
-            val decrypted = stored?.let { KeystoreCipher.decryptString(it) } ?: return null
-            return if (decrypted.isNotBlank() && decodeMap(decrypted) == null) stored else null
+            if (stored.isNullOrBlank()) return null
+            val decrypted = KeystoreCipher.decryptString(stored)
+            // 解密失败（密文非空却解出空串）或解出内容不是合法 map：
+            // 编辑页以空 map 为基底回写时保留原列，不能覆盖成空。
+            val unreadable = decrypted.isBlank() ||
+                (decrypted.isNotBlank() && decodeMap(decrypted) == null)
+            return if (unreadable) stored else null
+        }
+
+        /**
+         * 秘密列同理：空明文落库就是空串（encryptString 不加密空串），
+         * 故库里是非空密文却解出空串 = 解密失败。此时传入空值多半是
+         * 「读出为空」的回写，保留原密文；可正常解密时传入空值是用户
+         * 主动清空，照常写入。
+         */
+        private fun keepUnreadableSecret(stored: String?, incoming: String): String? {
+            if (incoming.isNotEmpty() || stored.isNullOrBlank()) return null
+            return if (KeystoreCipher.decryptString(stored).isBlank()) stored else null
+        }
+
+        private fun keepUnreadableKeys(
+            stored: String?,
+            incoming: List<*>
+        ): String? {
+            if (incoming.isNotEmpty() || stored.isNullOrBlank()) return null
+            return if (KeystoreCipher.decryptString(stored).isBlank()) stored else null
         }
     }
 
@@ -106,6 +133,8 @@ class AIProviderRepositoryImpl @Inject constructor(
             aiProviderDao.insertProvider(provider.copy(sortOrder = sortOrder).sanitized().toEntity(current))
         }
         if (touchesHuliAccount) cancelQuotaResetIfNoAccountToken()
+        // 并发上限调高立即放行排队请求，不等当前请求结束。
+        requestConcurrencyLimiter.updateLimit(provider.id, provider.maxConcurrentRequests)
     }
 
     /**
@@ -119,7 +148,7 @@ class AIProviderRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun deleteProvider(id: String) {
+    override suspend fun deleteProvider(id: String): Unit = saveMutex.withLock {
         FileLogger.i(TAG, "删除提供商 id=$id")
         val existing = aiProviderDao.getProviderById(id)
         aiProviderDao.deleteProvider(id)
@@ -131,15 +160,18 @@ class AIProviderRepositoryImpl @Inject constructor(
     }
 
     /** 批量删除：单事务提交，任一条失败整体回滚，避免删一半留下脏列表。 */
-    override suspend fun deleteProviders(ids: Collection<String>): Unit = withContext(Dispatchers.IO) {
-        if (ids.isEmpty()) return@withContext
-        FileLogger.i(TAG, "批量删除提供商 ${ids.size} 个: ${ids.joinToString()}")
-        val touchesHuliAccount = aiProviderDao.getAllProvidersOnce().any {
-            it.id in ids && isHuliGatewayProviderIdentity(it.id, it.baseUrl)
+    override suspend fun deleteProviders(ids: Collection<String>): Unit =
+        saveMutex.withLock {
+            withContext(Dispatchers.IO) {
+                if (ids.isEmpty()) return@withContext
+                FileLogger.i(TAG, "批量删除提供商 ${ids.size} 个: ${ids.joinToString()}")
+                val touchesHuliAccount = aiProviderDao.getAllProvidersOnce().any {
+                    it.id in ids && isHuliGatewayProviderIdentity(it.id, it.baseUrl)
+                }
+                agentDatabase.withTransaction { aiProviderDao.deleteProviders(ids) }
+                if (touchesHuliAccount) cancelQuotaResetIfNoAccountToken()
+            }
         }
-        agentDatabase.withTransaction { aiProviderDao.deleteProviders(ids) }
-        if (touchesHuliAccount) cancelQuotaResetIfNoAccountToken()
-    }
 
     override suspend fun setProvidersEnabled(ids: Collection<String>, isEnabled: Boolean): Unit = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext
@@ -152,16 +184,17 @@ class AIProviderRepositoryImpl @Inject constructor(
         aiProviderDao.setSelectedModel(id, model)
     }
 
-    override suspend fun setProviderApiKey(id: String, apiKey: String) {
-        FileLogger.i(TAG, "更新提供商 API Key id=$id")
-        val existing = aiProviderDao.getProviderById(id)
-        aiProviderDao.setProviderApiKey(id, KeystoreCipher.encryptString(apiKey))
-        if (existing != null &&
-            isHuliGatewayProviderIdentity(existing.id, existing.baseUrl)
-        ) {
-            cancelQuotaResetIfNoAccountToken()
+    override suspend fun setProviderApiKey(id: String, apiKey: String): Unit =
+        saveMutex.withLock {
+            FileLogger.i(TAG, "更新提供商 API Key id=$id")
+            val existing = aiProviderDao.getProviderById(id)
+            aiProviderDao.setProviderApiKey(id, KeystoreCipher.encryptString(apiKey))
+            if (existing != null &&
+                isHuliGatewayProviderIdentity(existing.id, existing.baseUrl)
+            ) {
+                cancelQuotaResetIfNoAccountToken()
+            }
         }
-    }
 
     override suspend fun updateModels(id: String, models: List<String>) {
         FileLogger.d(TAG, "更新模型列表 provider=$id 共 ${models.size} 个")
@@ -219,9 +252,11 @@ class AIProviderRepositoryImpl @Inject constructor(
             id = id,
             name = name,
             type = type.name,
-            apiKey = KeystoreCipher.encryptString(apiKey),
+            apiKey = keepUnreadableSecret(current?.apiKey, apiKey)
+                ?: KeystoreCipher.encryptString(apiKey),
             multiKeyEnabled = multiKeyEnabled,
-            apiKeys = KeystoreCipher.encryptString(encodeProviderKeys(apiKeys)),
+            apiKeys = keepUnreadableKeys(current?.apiKeys, apiKeys)
+                ?: KeystoreCipher.encryptString(encodeProviderKeys(apiKeys)),
             keyRotationStrategy = keyRotationStrategy.name,
             keyFailoverThreshold = keyFailoverThreshold,
             keyCooldownMinutes = keyCooldownMinutes,
@@ -245,7 +280,8 @@ class AIProviderRepositoryImpl @Inject constructor(
             proxyHost = proxyHost,
             proxyPort = proxyPort,
             proxyUsername = proxyUsername,
-            proxyPassword = KeystoreCipher.encryptString(proxyPassword),
+            proxyPassword = keepUnreadableSecret(current?.proxyPassword, proxyPassword)
+                ?: KeystoreCipher.encryptString(proxyPassword),
             customHeaders = keepUnreadableColumn(current?.customHeaders, customHeaders)
                 ?: KeystoreCipher.encryptString(encodeMap(customHeaders)),
             scriptParams = keepUnreadableColumn(current?.scriptParams, scriptParams)

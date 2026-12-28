@@ -426,6 +426,9 @@ class PluginRuntimeManager @Inject constructor(
             put("HULICODE_PLUGIN_VERSION", version)
             put("HULICODE_DATA_DIR", dataDir)
             put("HULICODE_WORKSPACE", wsRoot)
+            // 禁止写 __pycache__：依赖指纹纳入缓存目录后，运行时生成
+            // 字节码会误报篡改；同时避免缓存里藏运行时入口绕过指纹。
+            put("PYTHONDONTWRITEBYTECODE", "1")
             if (ipc != null) {
                 put("HULICODE_IPC_SOCKET", ipc.containerSockPath)
                 put("HULICODE_IPC_TOKEN", ipc.token)

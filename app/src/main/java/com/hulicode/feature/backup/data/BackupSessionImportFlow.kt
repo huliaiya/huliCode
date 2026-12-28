@@ -131,7 +131,8 @@ internal suspend fun BackupManagerImpl.importSessionsFromStream(
                 FileLogger.i(TAG, "会话包导入完成：$result")
                 result
             } finally {
-                temp.delete()
+                // 物化的会话包可能是解密明文，覆写后删。
+                deleteTempSecurely(temp)
             }
         }
             .onFailure { FileLogger.e(TAG, "会话包导入失败", it) }

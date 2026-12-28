@@ -116,11 +116,12 @@ internal class LspProcessLauncher(
         // 所有失败可能发生在创建 guest 占位目录之前；成功路径才写空 /root/workspace。
         ensureGuestWorkspaceTarget(rootfs)
 
+        // 不绑定宿主 /proc，避免 LSP 进程读其他进程 environ 密钥。
+        FakeProc.ensure(rootfs)
         val argv = mutableListOf(
             containerInstaller.prootBin.absolutePath,
             "-r", rootfs.absolutePath,
             "-b", "/dev",
-            "-b", "/proc",
             "-b", "/sys",
             "-b", "/system",
             "-0",

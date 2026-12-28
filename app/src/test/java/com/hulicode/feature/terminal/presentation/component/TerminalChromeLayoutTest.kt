@@ -1,5 +1,6 @@
 package com.hulicode.feature.terminal.presentation.component
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +21,23 @@ class TerminalChromeLayoutTest {
     @Test
     fun imeHidden_keepsChrome() {
         assertFalse(shouldCollapseTerminalChrome(screenHeightDp = 360, imeHeightDp = 0f))
+    }
+
+    @Test
+    fun embeddedContainer_collapsesByContainerNotScreen() {
+        // 嵌入/分屏容器只有 280dp：整屏再大也要收起；容器够高则不收起
+        assertTrue(shouldCollapseTerminalChromeForContainer(280f, 192f))
+        assertFalse(shouldCollapseTerminalChromeForContainer(500f, 192f))
+        assertFalse(shouldCollapseTerminalChromeForContainer(280f, 0f))
+    }
+
+    @Test
+    fun auxKeyModifiers_ctrlAltApplied() {
+        assertEquals("\u001b[1;5D", applyAuxKeyModifiers("\u001b[D", ctrl = true, alt = false))
+        assertEquals("\u001b\u001b[D", applyAuxKeyModifiers("\u001b[D", ctrl = false, alt = true))
+        assertEquals("\u001f", applyAuxKeyModifiers("/", ctrl = true, alt = false))
+        assertEquals("\u001ba", applyAuxKeyModifiers("a", ctrl = false, alt = true))
+        assertEquals("\t", applyAuxKeyModifiers("\t", ctrl = false, alt = false))
     }
 
     @Test

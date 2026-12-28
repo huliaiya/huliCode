@@ -144,7 +144,12 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
     // ---------- Gitee 授权码 ----------
 
     override suspend fun exchangeGiteeCode(
-        clientId: String, clientSecret: String, code: String, proxyUrl: String
+        clientId: String,
+        clientSecret: String,
+        code: String,
+        proxyUrl: String,
+        localSecret: String,
+        state: String
     ): OAuthTokens = withContext(Dispatchers.IO) {
         // 代换优先：Worker 存内置应用 Secret，本机无需填 Secret。
         // 代换先退避重试（连接重置多为瞬时），仍不可用且本机有 Secret 时回退直连；
@@ -152,12 +157,15 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         val proxy = GitOAuth.proxyEndpoint(proxyUrl, "/gitee/token")
             ?.takeIf { clientId == GitOAuth.DEFAULT_GITEE_CLIENT_ID }
         if (proxy != null) {
+            // 无本机秘密不走代换：回环 code 可能已被抢占端口的本机应用窃取，
+            // 无秘密的代换请求与窃取者无区别。秘密由上层每次授权随机生成。
+            check(localSecret.isNotBlank() && state.isNotBlank()) { "local_secret_required" }
             try {
                 return@withContext withNetworkRetry(attempts = 3) {
-                    val obj = postJson(proxy, JsonObject().apply {
+                    val obj = postProxyWithIntent(proxyUrl, "/gitee/token", localSecret, state) {
                         addProperty("code", code)
                         addProperty("redirect_uri", GitOAuth.GITEE_REDIRECT_URI)
-                    })
+                    }
                     obj.tokensOrNull()
                         ?: throw IllegalStateException(obj.errorCode() ?: "unknown_error")
                 }
@@ -200,9 +208,12 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             if (proxy != null) {
                 try {
                     val tokens = withNetworkRetry(attempts = 3) {
-                        val obj = postJson(proxy, JsonObject().apply {
+                        // 刷新同样登记一次性意图并带本机秘密，Worker 校验后才代换。
+                        val obj = postProxyWithIntent(
+                            proxyUrl, "/gitee/refresh", GitOAuth.randomToken(32), ""
+                        ) {
                             addProperty("refresh_token", refreshToken)
-                        })
+                        }
                         obj.tokensOrNull()
                             ?: throw IllegalStateException(obj.errorCode() ?: "unknown_error")
                     }
@@ -258,7 +269,7 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
                 .build()
             SHARED_CLIENT.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("http_${resp.code}")
-                val obj = parseJsonObject(resp.body?.string().orEmpty())
+                val obj = parseJsonObject(resp.readBoundedString())
                     ?: throw IllegalStateException("http_${resp.code}")
                 listOf("login", "username", "name")
                     .firstNotNullOfOrNull { obj.string(it).takeIf { v -> v.isNotBlank() } }
@@ -579,6 +590,37 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
 
     // ---------- 内部 ----------
 
+    /**
+     * 代换两步：先向 Worker 登记一次性意图（只发本机秘密与 state 的摘要，
+     * Worker 存摘要+过期时刻），再带 intent_id + 本机秘密原文 + state 请求
+     * 代换；Worker 校验摘要一致且意图未用/未过期后消费意图才换令牌。
+     * 窃取回环 code 的本机应用没有本机秘密，无法通过校验。
+     */
+    private fun postProxyWithIntent(
+        proxyUrl: String,
+        path: String,
+        localSecret: String,
+        state: String,
+        fill: JsonObject.() -> Unit
+    ): JsonObject {
+        val intentEndpoint = GitOAuth.proxyEndpoint(proxyUrl, "/gitee/intent")
+            ?: throw IllegalStateException("proxy_not_configured")
+        val endpoint = GitOAuth.proxyEndpoint(proxyUrl, path)
+            ?: throw IllegalStateException("proxy_not_configured")
+        val intent = postJson(intentEndpoint, JsonObject().apply {
+            addProperty("secret_hash", GitOAuth.localSecretHash(localSecret))
+            if (state.isNotBlank()) addProperty("state_hash", GitOAuth.localSecretHash(state))
+        })
+        val intentId = intent.string("intent_id").takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException(intent.errorCode() ?: "intent_failed")
+        return postJson(endpoint, JsonObject().apply {
+            fill()
+            addProperty("intent_id", intentId)
+            addProperty("local_secret", localSecret)
+            if (state.isNotBlank()) addProperty("state", state)
+        })
+    }
+
     private fun postForm(url: String, form: FormBody): JsonObject {
         val req = Request.Builder()
             .url(url)
@@ -586,7 +628,7 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             .post(form)
             .build()
         SHARED_CLIENT.newCall(req).execute().use { resp ->
-            return parseJsonObject(resp.body?.string().orEmpty())
+            return parseJsonObject(resp.readBoundedString())
                 ?: throw IllegalStateException("http_${resp.code}")
         }
     }
@@ -598,7 +640,7 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             .post(json.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         SHARED_CLIENT.newCall(req).execute().use { resp ->
-            val obj = parseJsonObject(resp.body?.string().orEmpty())
+            val obj = parseJsonObject(resp.readBoundedString())
             if (resp.code >= 500) {
                 // 优先透出 Worker 的具体错误码（upstream_unavailable 等，可重试判定用）。
                 throw IllegalStateException(obj?.errorCode() ?: "proxy_http_${resp.code}")
@@ -611,7 +653,8 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
 
     private fun JsonObject.string(key: String): String =
-        get(key)?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+        get(key)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+            ?.let { runCatching { it.asString }.getOrNull() }.orEmpty()
 
     private fun JsonObject.longOrNull(key: String): Long? =
         get(key)?.takeIf { !it.isJsonNull }?.let { runCatching { it.asLong }.getOrNull() }

@@ -67,9 +67,10 @@ class CredentialRequestBridge @Inject constructor(
          * 避免 git 操作挂 25 分钟才失败、队列被伪造请求长期占满。
          */
         const val PROMPT_TIMEOUT_MS = 5 * 60 * 1000L
-        const val RESP_CLEANUP_MS = 60 * 1000L
+        const val RESP_CLEANUP_MS = 15 * 1000L
         /** 用户批准后同 host+端口+账号的自动放行窗口。 */
-        const val APPROVAL_WINDOW_MS = 3 * 60 * 1000L
+        /** 批准后同主机自动放行窗口：1 分钟（与 UI 文案一致）。 */
+        const val APPROVAL_WINDOW_MS = 60 * 1000L
         val REQUEST_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
         val HOST_REGEX = Regex(
             "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"

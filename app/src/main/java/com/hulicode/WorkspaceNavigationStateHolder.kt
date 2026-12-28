@@ -46,6 +46,7 @@ internal class WorkspaceNavigationStateHolder(
     private val revealChatOnPhone: () -> Unit
 ) {
     var pendingWorkspaceNavigation by mutableStateOf<WorkspaceNavigation?>(null)
+    private var pendingOnApplied: (() -> Unit)? = null
     var workspaceSidebarDialog by mutableStateOf<WorkspaceSidebarDialog?>(null)
 
     fun groupForSession(session: ChatSession): WorkspaceSessionGroup? {
@@ -54,7 +55,11 @@ internal class WorkspaceNavigationStateHolder(
         return workspaceGroups().filter { it.path == session.workspacePath }.singleOrNull()
     }
 
-    fun applyWorkspaceNavigation(nav: WorkspaceNavigation, stopBeforeSwitch: Boolean = false) {
+    fun applyWorkspaceNavigation(
+        nav: WorkspaceNavigation,
+        stopBeforeSwitch: Boolean = false,
+        onApplied: () -> Unit = {}
+    ) {
         val targetRef = nav.ref ?: return
         if (workspaceViewModel.workspaces.value.none { it.ref == targetRef && it.available }) {
             Toast.makeText(context, R.string.chat_workspace_unavailable, Toast.LENGTH_SHORT).show()
@@ -72,18 +77,30 @@ internal class WorkspaceNavigationStateHolder(
                 agentViewModel.prepareNewSessionInWorkspace(targetRef, nav.path)
             }
             if (switching) workspaceViewModel.selectWorkspace(targetRef)
+            onApplied()
         }
         if (switching) codeEditorViewModel.requestWorkspaceChange(apply) else apply()
     }
 
-    fun requestWorkspaceNavigation(nav: WorkspaceNavigation) {
+    /**
+     * [onApplied] 只在切换真正放行后调用（停会话确认与编辑器脏文件确认都通过后）；
+     * 任一确认被取消都不调用，调用方据此跳页就不会出现「取消仍跳聊天页」。
+     */
+    fun requestWorkspaceNavigation(nav: WorkspaceNavigation, onApplied: () -> Unit = {}) {
         val targetRef = nav.ref ?: return
         val switching = currentWorkspace()?.ref != targetRef
         if (switching && agentViewModel.requiresWorkspaceSwitchStop()) {
             pendingWorkspaceNavigation = nav
+            pendingOnApplied = onApplied
         } else {
-            applyWorkspaceNavigation(nav)
+            applyWorkspaceNavigation(nav, onApplied = onApplied)
         }
+    }
+
+    fun consumePendingOnApplied(): () -> Unit {
+        val callback = pendingOnApplied ?: {}
+        pendingOnApplied = null
+        return callback
     }
 }
 
@@ -92,17 +109,27 @@ internal class WorkspaceNavigationStateHolder(
 internal fun WorkspaceSwitchConfirmDialog(workspaceNavigation: WorkspaceNavigationStateHolder) {
     workspaceNavigation.pendingWorkspaceNavigation?.let { nav ->
         AlertDialog(
-            onDismissRequest = { workspaceNavigation.pendingWorkspaceNavigation = null },
+            onDismissRequest = {
+                workspaceNavigation.pendingWorkspaceNavigation = null
+                workspaceNavigation.consumePendingOnApplied()
+            },
             title = { Text(stringResource(R.string.workspace_switch)) },
             text = { Text(stringResource(R.string.workspace_switch_confirm)) },
             confirmButton = {
                 TextButton(onClick = {
                     workspaceNavigation.pendingWorkspaceNavigation = null
-                    workspaceNavigation.applyWorkspaceNavigation(nav, stopBeforeSwitch = true)
+                    workspaceNavigation.applyWorkspaceNavigation(
+                        nav,
+                        stopBeforeSwitch = true,
+                        onApplied = workspaceNavigation.consumePendingOnApplied()
+                    )
                 }) { Text(stringResource(R.string.workspace_confirm)) }
             },
             dismissButton = {
-                TextButton(onClick = { workspaceNavigation.pendingWorkspaceNavigation = null }) {
+                TextButton(onClick = {
+                    workspaceNavigation.pendingWorkspaceNavigation = null
+                    workspaceNavigation.consumePendingOnApplied()
+                }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }

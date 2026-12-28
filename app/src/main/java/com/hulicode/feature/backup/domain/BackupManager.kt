@@ -68,8 +68,23 @@ interface BackupManager {
         alreadyDecrypted: Boolean = false
     ): Result<RestoreStats> = import(input, password, selectedWorkspaces, onProgress, alreadyDecrypted)
 
-    /** 自动备份：按配置导出到目标目录并清理旧文件（未启用或无目录时直接返回失败）。 */
-    suspend fun runAutoBackup(settings: AutoBackupSettings, onProgress: (Int) -> Unit = {}): Result<AutoBackupRecord>
+    /**
+     * 自动备份：按配置导出到目标目录并清理旧文件（未启用或无目录时直接返回失败）。
+     * [password] 非空时加密导出（口令由用户设置、Keystore 加密保存）；
+     * 为空且未明确确认明文风险（[AutoBackupSettings.plaintextAcknowledged]）
+     * 时拒绝执行，不再静默把明文备份写进 SAF 目录。
+     */
+    suspend fun runAutoBackup(
+        settings: AutoBackupSettings,
+        password: CharArray? = null,
+        onProgress: (Int) -> Unit = {}
+    ): Result<AutoBackupRecord>
+
+    /**
+     * 清理进程被杀残留的备份临时文件（解密明文 tar 等）：与导入/导出/
+     * 自动备份共用全局互斥，正在执行备份操作时跳过。进入备份页时调用。
+     */
+    suspend fun cleanupStaleTemps() {}
 
     /**
      * 导入前预览：校验口令/格式/版本，并读出备份中包含的工作区列表（名称 + 文件数）。
@@ -179,7 +194,11 @@ data class ImportPreview(
     /** 备份中 stdio MCP 数（还原后默认禁用）与 ALLOW 授权规则数、是否含 AUTO 权限模式。 */
     val mcpStdioCount: Int = 0,
     val allowRuleCount: Int = 0,
-    val hasAutoPermissionMode: Boolean = false
+    val hasAutoPermissionMode: Boolean = false,
+    /** 还原后无法靠回滚完全退回的类别（插件副作用/凭证注入撤销等），还原前须明确确认。 */
+    val nonRollbackableCategories: Set<RestoreCategory> = emptySet(),
+    /** 导出时跳过单个文件的报告条数（备份不完整），预览展示。 */
+    val exportWarningCount: Int = 0
 ) {
     val hasWorkspaceData: Boolean get() = workspaces.isNotEmpty()
 }
@@ -271,9 +290,16 @@ data class AutoBackupSettings(
     val keepCount: Int = 7,
     /** 目标目录（SAF tree uri 字符串）；null 表示未选择。 */
     val directoryUri: String? = null,
-    // 自动备份无法交互输入口令，固定剥离密钥导出，故无 includeSecrets 开关；
-    // 含密钥备份只能手动导出并设口令。存量 prefs 里的旧键直接忽略。
-    val lastBackupAt: Long = 0
+    // 自动备份固定剥离密钥导出，故无 includeSecrets 开关；含密钥备份
+    // 只能手动导出并设口令。存量 prefs 里的旧键直接忽略。
+    val lastBackupAt: Long = 0,
+    /** 是否已设置自动备份口令（口令本身 Keystore 加密保存，不在此模型里）。 */
+    val encrypted: Boolean = false,
+    /**
+     * 用户是否已明确确认无口令明文自动备份的风险。存量用户升级后为
+     * false：自动备份暂停并提示设置口令或确认明文，旧备份文件不动。
+     */
+    val plaintextAcknowledged: Boolean = false
 )
 
 /** 一次自动备份的记录（用于界面展示/清理旧文件）。 */

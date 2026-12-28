@@ -310,7 +310,18 @@ private suspend fun PluginManager.commitInstall(token: String, pending: StagedPa
         moveDirectory(pending.pkg.dir, target)
         movedNew = true
         // 内容指纹在落位后计算并随记录落盘，加载时复核防文件漂移。
-        record = record.copy(contentFingerprint = directoryFingerprint(target))
+        // 包内自带根级 node_modules/.venv（未声明依赖）同样捕获依赖内容
+        // 指纹，否则自带依赖是内容指纹盲区。
+        val bundledOutput = listOf("node_modules", ".venv")
+            .map { File(target, it) }
+            .firstOrNull { it.exists() && !Files.isSymbolicLink(it.toPath()) }
+        record = record.copy(
+            contentFingerprint = directoryFingerprint(target),
+            dependencyContentFingerprint = record.dependencyContentFingerprint
+                ?: bundledOutput?.let {
+                    runCatching { dependencyStore.contentFingerprint(it) }.getOrNull()
+                }
+        )
         if (preservedDependency != null) {
             dependencyStore.link(target, preservedDependency, manifest.id)
         }
@@ -469,7 +480,14 @@ private fun PluginManager.readDevelopmentManifest(dir: File): PluginManifest? {
 private fun PluginManager.directoryFingerprint(dir: File): String {
     val digest = java.security.MessageDigest.getInstance("SHA-256")
     dir.walkTopDown()
-        .filter { it.isFile && it.relativeTo(dir).invariantSeparatorsPath.split('/').none { part -> part in setOf(".git", "node_modules", ".venv", "__pycache__", ".idea", ".cache", ".gradle") } }
+        // 只排除根级依赖输出（node_modules/.venv，由依赖内容指纹单独复核）；
+        // .cache/.git/嵌套 node_modules 等一律纳入，运行时入口藏进排除
+        // 目录篡改必须报警。
+        .filter {
+            it.isFile &&
+                it.relativeTo(dir).invariantSeparatorsPath.split('/').firstOrNull()
+                    !in setOf("node_modules", ".venv")
+        }
         .sortedBy { it.relativeTo(dir).invariantSeparatorsPath }
         .forEach { file ->
             digest.update(file.relativeTo(dir).invariantSeparatorsPath.toByteArray(Charsets.UTF_8))
@@ -569,11 +587,11 @@ internal fun PluginManager.verifyContentFingerprint(plugin: InstalledPlugin): Bo
     return true
 }
 
-// 依赖代码复核：声明了依赖且输出已存在时必须有宿主记录的内容指纹且一致；
-// 无指纹（旧版准备的依赖）要求重新准备，不直接信任现有目录。
+// 依赖代码复核：只要根级依赖输出存在（声明依赖准备的或包内自带的）
+// 就必须有宿主记录的内容指纹且一致；无指纹（旧版准备/自带依赖）
+// 要求重新准备或重装，不直接信任现有目录。
 internal fun PluginManager.verifyDependencyFingerprint(plugin: InstalledPlugin): Boolean {
     val runtime = plugin.content.runtime ?: return true
-    if (runtime.dependencies == null) return true
     val output = dependencyStore.dependencyOutput(runtime.installDir)
     if (!output.exists()) return true
     val expected = plugin.record.dependencyContentFingerprint ?: return false

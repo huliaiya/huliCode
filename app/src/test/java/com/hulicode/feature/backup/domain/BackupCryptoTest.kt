@@ -169,13 +169,13 @@ class BackupCryptoTest {
         assertArrayEquals(magic, encryptedBytes.copyOfRange(0, magic.size))
         assertEquals(3, encryptedBytes[magic.size].toInt())
         assertEquals(1, encryptedBytes[magic.size + 1].toInt()) // PBKDF2WithHmacSHA256
-        assertEquals(210_000, encryptedBytes.intAt(12))
+        assertEquals(600_000, encryptedBytes.intAt(12))
         assertEquals(BackupCrypto.SALT_LEN, encryptedBytes[16].toInt())
         assertEquals(8, encryptedBytes[33].toInt())
         assertEquals(plain.size.toLong(), encryptedBytes.longAt(42))
         assertArrayEquals(sha256(plain), encryptedBytes.copyOfRange(50, 82))
         val salt = encryptedBytes.copyOfRange(17, 33)
-        assertArrayEquals(keyCheck(password, salt, 210_000), encryptedBytes.copyOfRange(82, 98))
+        assertArrayEquals(keyCheck(password, salt, 600_000), encryptedBytes.copyOfRange(82, 98))
     }
 
     @Test

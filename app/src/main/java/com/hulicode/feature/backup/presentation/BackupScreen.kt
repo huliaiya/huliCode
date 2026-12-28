@@ -296,7 +296,9 @@ internal fun BackupScreen(
                         autoBackupSettings = autoBackupSettings,
                         onUpdateAutoBackupSettings = viewModel::saveAutoBackupSettings,
                         onChooseAutoBackupDirectory = { autoBackupDirLauncher.launch(null) },
-                        onRunAutoBackupNow = viewModel::runAutoBackupNow
+                        onRunAutoBackupNow = viewModel::runAutoBackupNow,
+                        onSetAutoBackupPassword = viewModel::setAutoBackupPassword,
+                        onClearAutoBackupPassword = viewModel::clearAutoBackupPassword
                     )
                 } else {
                     NetworkBackupTab(
@@ -534,7 +536,9 @@ internal fun BackupScreen(
             targetName = remoteList.targetName,
             items = remoteList.items,
             onRestore = { item ->
-                val target = targets.firstOrNull { it.id == remoteList.targetId }
+                // 操作列表拉取时的目标快照，不按 id 查当前配置。
+                val target = remoteList.target
+                    ?: targets.firstOrNull { it.id == remoteList.targetId }
                 if (target != null) {
                     restoreTarget = target
                     restoreName = item.name
@@ -544,7 +548,8 @@ internal fun BackupScreen(
                 }
             },
             onDelete = { item ->
-                val target = targets.firstOrNull { it.id == remoteList.targetId }
+                val target = remoteList.target
+                    ?: targets.firstOrNull { it.id == remoteList.targetId }
                 if (target != null) {
                     networkWorkingTextRes = R.string.backup_net_loading
                     viewModel.deleteRemoteBackup(target, item.name)
@@ -676,8 +681,12 @@ private fun LocalBackupTab(
     autoBackupSettings: AutoBackupSettings,
     onUpdateAutoBackupSettings: (AutoBackupSettings) -> Unit,
     onChooseAutoBackupDirectory: () -> Unit,
-    onRunAutoBackupNow: () -> Unit
+    onRunAutoBackupNow: () -> Unit,
+    onSetAutoBackupPassword: (String) -> Unit,
+    onClearAutoBackupPassword: () -> Unit
 ) {
+    var showAutoPasswordDialog by remember { mutableStateOf(false) }
+    var autoPassword by remember { mutableStateOf("") }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -893,12 +902,82 @@ private fun LocalBackupTab(
                 onClick = onChooseAutoBackupDirectory
             )
             SettingsDivider()
+            // 自动备份默认应加密：设置口令后加密写出；无口令必须明确
+            // 确认明文风险后才运行，存量用户升级后在此二选一恢复运行。
+            SettingsRow(
+                title = stringResource(
+                    if (autoBackupSettings.encrypted) {
+                        R.string.backup_auto_backup_change_password
+                    } else {
+                        R.string.backup_auto_backup_set_password
+                    }
+                ),
+                subtitle = stringResource(
+                    when {
+                        autoBackupSettings.encrypted ->
+                            R.string.backup_auto_backup_encrypted_hint
+                        autoBackupSettings.plaintextAcknowledged ->
+                            R.string.backup_auto_backup_plaintext_hint
+                        else -> R.string.backup_auto_backup_unprotected_hint
+                    }
+                ),
+                enabled = !working,
+                onClick = {
+                    autoPassword = ""
+                    showAutoPasswordDialog = true
+                }
+            )
+            if (autoBackupSettings.encrypted) {
+                SettingsDivider()
+                SettingsRow(
+                    title = stringResource(R.string.backup_auto_backup_clear_password),
+                    subtitle = stringResource(R.string.backup_auto_backup_clear_password_hint),
+                    enabled = !working,
+                    onClick = onClearAutoBackupPassword
+                )
+            } else if (!autoBackupSettings.plaintextAcknowledged) {
+                SettingsDivider()
+                SettingsRow(
+                    title = stringResource(R.string.backup_auto_backup_ack_plaintext),
+                    subtitle = stringResource(R.string.backup_auto_backup_plaintext_hint),
+                    enabled = !working,
+                    onClick = {
+                        onUpdateAutoBackupSettings(
+                            autoBackupSettings.copy(plaintextAcknowledged = true)
+                        )
+                    }
+                )
+            }
+            SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.Download,
                 title = stringResource(R.string.backup_auto_backup_run_now),
                 subtitle = stringResource(R.string.backup_auto_backup_hint),
                 enabled = !working && autoBackupSettings.enabled && autoBackupSettings.directoryUri != null,
                 onClick = onRunAutoBackupNow
+            )
+        }
+        if (showAutoPasswordDialog) {
+            PasswordDialog(
+                title = stringResource(R.string.backup_auto_backup_set_password),
+                subtitle = stringResource(
+                    R.string.backup_auto_backup_password_hint,
+                    BackupSecurity.MIN_EXPORT_PASSWORD_LENGTH
+                ),
+                confirmText = stringResource(R.string.common_confirm),
+                password = autoPassword,
+                onPasswordChange = { autoPassword = it },
+                confirmEnabled = BackupSecurity.isValidExportPassword(autoPassword.toCharArray()),
+                requireConfirmation = true,
+                onConfirm = {
+                    onSetAutoBackupPassword(autoPassword)
+                    autoPassword = ""
+                    showAutoPasswordDialog = false
+                },
+                onDismiss = {
+                    autoPassword = ""
+                    showAutoPasswordDialog = false
+                }
             )
         }
 
@@ -1119,9 +1198,12 @@ private fun RestorePreviewDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    // 高危类别二次确认：第一次点还原只展示警告，第二次才真正执行。
+    // 高危/不可回滚类别二次确认：第一次点还原只展示警告，第二次才执行。
     var highRiskConfirmed by remember(selected) { mutableStateOf(false) }
     val selectedHighRisk = selected intersect preview.highRiskCategories
+    val selectedNonRollbackable = selected intersect preview.nonRollbackableCategories
+    val needsExtraConfirm =
+        selectedHighRisk.isNotEmpty() || selectedNonRollbackable.isNotEmpty()
     val dateText = remember(preview.createdAt) {
         if (preview.createdAt > 0)
             SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(preview.createdAt))
@@ -1175,6 +1257,17 @@ private fun RestorePreviewDialog(
                         MaterialTheme.colorScheme.error
                     }
                 )
+                if (preview.exportWarningCount > 0) {
+                    Spacer(Modifier.height(Spacing.xs))
+                    Text(
+                        text = stringResource(
+                            R.string.backup_restore_preview_export_warnings,
+                            preview.exportWarningCount
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 if (preview.credentialCount > 0) {
                     Spacer(Modifier.height(Spacing.xs))
                     Text(
@@ -1218,25 +1311,41 @@ private fun RestorePreviewDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (selectedHighRisk.isNotEmpty() && highRiskConfirmed) {
+                if (needsExtraConfirm && highRiskConfirmed) {
                     Spacer(Modifier.height(Spacing.md))
                     Text(
                         text = stringResource(R.string.backup_restore_high_risk_title),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.error
                     )
-                    val highRiskNames = mutableListOf<String>()
-                    for (category in selectedHighRisk) {
-                        highRiskNames += stringResource(categoryLabelRes.getValue(category))
+                    if (selectedHighRisk.isNotEmpty()) {
+                        val highRiskNames = mutableListOf<String>()
+                        for (category in selectedHighRisk) {
+                            highRiskNames += stringResource(categoryLabelRes.getValue(category))
+                        }
+                        Text(
+                            text = stringResource(
+                                R.string.backup_restore_high_risk_body,
+                                highRiskNames.joinToString("、")
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
                     }
-                    Text(
-                        text = stringResource(
-                            R.string.backup_restore_high_risk_body,
-                            highRiskNames.joinToString("、")
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
+                    if (selectedNonRollbackable.isNotEmpty()) {
+                        val names = mutableListOf<String>()
+                        for (category in selectedNonRollbackable) {
+                            names += stringResource(categoryLabelRes.getValue(category))
+                        }
+                        Text(
+                            text = stringResource(
+                                R.string.backup_restore_non_rollbackable_body,
+                                names.joinToString("、")
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
                 Spacer(Modifier.height(Spacing.md))
                 Text(stringResource(R.string.backup_restore_conflict_policy), style = MaterialTheme.typography.labelLarge)
@@ -1256,7 +1365,7 @@ private fun RestorePreviewDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (selectedHighRisk.isNotEmpty() && !highRiskConfirmed) {
+                    if (needsExtraConfirm && !highRiskConfirmed) {
                         highRiskConfirmed = true
                     } else {
                         onConfirm()
@@ -1266,7 +1375,7 @@ private fun RestorePreviewDialog(
             ) {
                 Text(
                     stringResource(
-                        if (selectedHighRisk.isNotEmpty() && highRiskConfirmed) {
+                        if (needsExtraConfirm && highRiskConfirmed) {
                             R.string.backup_restore_high_risk_confirm
                         } else {
                             R.string.backup_restore_workspaces_confirm

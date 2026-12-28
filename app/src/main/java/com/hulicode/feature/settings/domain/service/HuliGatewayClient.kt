@@ -268,7 +268,11 @@ class HuliGatewayClient(
     /** 用 GitHub access token 换公益站账号令牌。 */
     suspend fun githubLogin(githubToken: String): HuliGatewaySession {
         val body = JsonObject().apply { addProperty("github_token", githubToken) }
-        return parseSession(postJson("auth/github", body, readTimeoutSeconds = 60))
+        // 非幂等：登录签发新令牌并撤销旧令牌，响应丢失后无差别重试
+        // 可能把刚签发的令牌撤销，只重试确定未发出的错误。
+        return parseSession(
+            postJson("auth/github", body, retryOnlyIfNotSent = true, readTimeoutSeconds = 60)
+        )
     }
 
     /**
@@ -284,7 +288,11 @@ class HuliGatewayClient(
         val body = JsonObject().apply { addProperty("github_token", githubToken) }
         return parseBindPreview(
             HuliBindKind.GITHUB,
-            postJson("auth/bind/github", body, currentToken, readTimeoutSeconds = 60),
+            // 非幂等：每次发起都建一张待确认单，只重试确定未发出的错误。
+            postJson(
+                "auth/bind/github", body, currentToken,
+                retryOnlyIfNotSent = true, readTimeoutSeconds = 60
+            ),
             currentAccount
         ).also { invalidateMeCache(currentToken, it.completedResult?.token) }
     }
@@ -300,7 +308,12 @@ class HuliGatewayClient(
     ): HuliGatewayBindResult? {
         val body = JsonObject().apply { addProperty("email", email.trim()) }
         val text = try {
-            postJson("auth/bind/email/request", body, currentToken)
+            // 非幂等发码：只重试确定未发出的错误；已发出但响应丢失时
+            // 用户手动重试撞冷却即按已发送处理（见下方 catch）。
+            postJson(
+                "auth/bind/email/request", body, currentToken,
+                retryOnlyIfNotSent = true
+            )
         } catch (e: HuliGatewayException) {
             // 同登录发码：重试撞冷却说明码已发出，按已发送处理。
             if (isEmailCodeCooldown(e)) return null
@@ -336,7 +349,12 @@ class HuliGatewayClient(
         }
         return parseBindPreview(
             HuliBindKind.EMAIL,
-            postJson("auth/bind/email", body, currentToken),
+            // 非幂等：验证码一次性消费，成功但响应丢失时重试同一码只会
+            // 报验证码无效，只重试确定未发出的错误。
+            postJson(
+                "auth/bind/email", body, currentToken,
+                retryOnlyIfNotSent = true
+            ),
             currentAccount
         ).also { invalidateMeCache(currentToken, it.completedResult?.token) }
     }
@@ -388,7 +406,8 @@ class HuliGatewayClient(
         // 说明验证码其实已发出，按发送成功处理让用户直接填码。全局/IP/
         // 小时限流是 email_rate_limited，本次并未发码，必须如实报错。
         val text = try {
-            postJson("auth/email/request", body)
+            // 非幂等发码：只重试确定未发出的错误（见 requestBindEmailCode）。
+            postJson("auth/email/request", body, retryOnlyIfNotSent = true)
         } catch (e: HuliGatewayException) {
             if (isEmailCodeCooldown(e)) return
             throw e
@@ -531,15 +550,18 @@ class HuliGatewayClient(
     /**
      * 执行网关请求：多入口多线路兜底。workers.dev 在部分移动网络会被重置，
      * 故自有域名与 workers.dev 两入口轮换；每入口依次试配置代理、配置代理
-     * 仅 IPv4（移动 IPv6 路由坏时常见重置）、直连仅 IPv4、直连。
+     * 仅 IPv4（移动 IPv6 路由坏时常见重置）、直连仅 IPv4、直连。已配置
+     * 代理时绝不静默直连兜底（会暴露源 IP、绕过用户代理意图），只试
+     * 两条代理线路，失败如实报错。
      * 业务错误（4xx/邮件失败等）不换线，只有瞬时网络错误与 502/503/504 换线重试。
      *
-     * [retryOnlyIfNotSent] 用于非幂等请求（confirmBind / verifyEmail）：
-     * 只在确定请求未发出时才换入口/线路重试（DNS、连接、TLS 握手失败，
-     * 见 [isDefinitelyNotSentError]）；已收到 HTTP 响应（含 502/503/504）、
-     * 连接重置/读超时等「可能已处理」的情况一律不重试，避免合并已完成
-     * 却报 409、验证码已消费却报无效。协程取消会 cancel 在途 OkHttp
-     * call，重试等待走可取消的 delay，不再 Thread.sleep 硬等。
+     * [retryOnlyIfNotSent] 用于一切非幂等请求（登录、发码、验码、绑定
+     * 发起/确认）：只在确定请求未发出时才换入口/线路重试（DNS、连接、
+     * TLS 握手失败，见 [isDefinitelyNotSentError]）；已收到 HTTP 响应
+     * （含 502/503/504）、连接重置/读超时等「可能已处理」的情况一律
+     * 不重试，避免合并已完成却报 409、验证码已消费却报无效、登录令牌
+     * 被重试撤销。协程取消会 cancel 在途 OkHttp call，重试等待走可
+     * 取消的 delay，不再 Thread.sleep 硬等。
      */
     private suspend fun executeGateway(
         idempotent: Boolean,
@@ -548,8 +570,10 @@ class HuliGatewayClient(
         build: (String) -> Request
     ): String {
         val bases = gatewayBaseUrls(gatewayUrl)
-        val allRoutes = listOf(
-            Route.CONFIGURED, Route.CONFIGURED_IPV4, Route.DIRECT_IPV4, Route.DIRECT
+        // 任一入口命中已配置代理就不走直连线路（保守取并集，防某入口
+        // 在 NO_PROXY 名单内时把另一入口的请求也直连暴露源 IP）。
+        val allRoutes = routesFor(
+            proxyConfigured = bases.any { isProxyConfiguredFor(it) }
         )
         // GitHub 授权刚走通的线路大概率也能到网关：优先它，避免先在
         // 已知不通的代理/直连线路上逐个超时，等很久才报网络不稳定。
@@ -637,11 +661,14 @@ class HuliGatewayClient(
      * 到下一条，单次轮询失败后下一轮自动换线。
      */
     private suspend fun executeText(req: Request, maxAttempts: Int): String {
-        val routes = listOf(
-            Route.CONFIGURED, Route.CONFIGURED_IPV4, Route.DIRECT_IPV4, Route.DIRECT
+        // 同网关请求：已配置代理时不静默直连 GitHub 暴露源 IP。
+        val routes = routesFor(
+            proxyConfigured = isProxyConfiguredFor(req.url.toString())
         )
+        // 每条可用线路至多试一次（配代理时只有两条代理线路）。
+        val attemptLimit = minOf(maxAttempts, routes.size)
         var attempt = 0
-        while (attempt < maxAttempts) {
+        while (attempt < attemptLimit) {
             currentCoroutineContext().ensureActive()
             val routeIndex = githubRouteIndex % routes.size
             val route = routes[routeIndex]
@@ -662,7 +689,7 @@ class HuliGatewayClient(
                 return text
             } catch (e: java.io.IOException) {
                 githubRouteIndex = (routeIndex + 1) % routes.size
-                if (!isTransientNetworkError(e) || attempt >= maxAttempts) {
+                if (!isTransientNetworkError(e) || attempt >= attemptLimit) {
                     throw networkError(e)
                 }
                 runCatching { clientFor(route).connectionPool.evictAll() }
@@ -783,15 +810,39 @@ class HuliGatewayClient(
         internal enum class Route { CONFIGURED, CONFIGURED_IPV4, DIRECT_IPV4, DIRECT }
 
         /**
+         * 线路列表：已配置代理时只走代理线路，绝不静默直连兜底暴露
+         * 源 IP；未配置代理时配置线路本身即直连，再加 IPv4/直连兜底。
+         */
+        internal fun routesFor(proxyConfigured: Boolean): List<Route> =
+            if (proxyConfigured) {
+                listOf(Route.CONFIGURED, Route.CONFIGURED_IPV4)
+            } else {
+                listOf(
+                    Route.CONFIGURED, Route.CONFIGURED_IPV4,
+                    Route.DIRECT_IPV4, Route.DIRECT
+                )
+            }
+
+        /** 目标地址是否命中已配置代理（全局或 provider 级，NO_PROXY 除外）。 */
+        internal fun isProxyConfiguredFor(url: String): Boolean {
+            val uri = runCatching { URI(url) }.getOrNull() ?: return false
+            val proxies = runCatching { AppProxy.selector.select(uri) }
+                .getOrNull() ?: return false
+            return proxies.any { it.type() != java.net.Proxy.Type.DIRECT }
+        }
+
+        /**
          * 网关入口列表：已知可用的 workers.dev 永远第一，自有域名兜底。
-         * 自有域名未绑定时先试它只会白等一次重置、还会把死入口落库；
-         * 自定义配置（非已知入口）则尊重配置排第一。
+         * 自有域名未绑定时先试它只会白等一次重置、还会把死入口落库。
+         * 自定义入口（非已知官方入口）只用它自己：请求带账号令牌/
+         * GitHub 令牌/验证码，追加官方入口会在自定义入口失败后把本应
+         * 只发给自定义入口的凭证跨源发给官方入口（反之亦然），一律不混。
          */
         internal fun gatewayBaseUrls(configured: String): List<String> {
             val primary = normalizeGatewayUrl(configured)
             if (primary.isEmpty()) return listOf(primary)
             val known = listOf(DEFAULT_HULI_GATEWAY_URL, HULI_GATEWAY_CUSTOM_URL)
-            val all = if (primary in known) known else listOf(primary) + known
+            val all = if (primary in known) known else listOf(primary)
             return all.map { normalizeGatewayUrl(it) }.filter { it.isNotEmpty() }.distinct()
         }
 
@@ -807,7 +858,9 @@ class HuliGatewayClient(
                 .connectTimeout(12, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
                 .writeTimeout(12, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
+                // 关 OkHttp 内部自动重发：重试口径由 executeGateway /
+                // executeText 统一控制，非幂等请求不能被底层悄悄重发。
+                .retryOnConnectionFailure(false)
                 .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
                 .followRedirects(false)
                 .followSslRedirects(false)

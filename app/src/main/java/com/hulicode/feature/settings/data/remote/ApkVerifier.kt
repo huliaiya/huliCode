@@ -135,10 +135,12 @@ class ApkVerifier @Inject constructor(
 }
 
 /**
- * 更新包是否值得安装：versionCode 更高，或 versionCode 相同但 versionName 更高。
+ * 更新包是否值得安装：versionCode 不低于已装且 versionName 严格更高，两者须一致。
  *
  * 同一 commit 上先打 rc、后打正式 tag 时两者 versionCode 相等（versionCode = git 提交数），
- * 只比 versionCode 会把「rc 升正式版」误判成不更新。版本名缺失时无法证明更新，按不更新处理。
+ * 只比 versionCode 会把「rc 升正式版」误判成不更新；反之 versionCode 高但
+ * versionName 更低（镜像串包/回滚包套了高 code）也不能判更新——检查侧按
+ * versionName 判新版，安装侧必须同口径。版本名缺失时无法证明更新，按不更新处理。
  */
 internal fun isNewerInstall(
     archiveCode: Long,
@@ -146,7 +148,6 @@ internal fun isNewerInstall(
     installedCode: Long,
     installedVersionName: String?
 ): Boolean {
-    if (archiveCode > installedCode) return true
     if (archiveCode < installedCode) return false
     if (archiveVersionName.isNullOrBlank() || installedVersionName.isNullOrBlank()) return false
     return compareVersions(archiveVersionName, installedVersionName) > 0

@@ -48,6 +48,10 @@ data class CompactionResult(
     val compacted: Boolean
 )
 
+/** 摘要调用本地超时：服务端可能已生成并计费，换参/换模型重发同一材料等于重复计费，直接转本地兜底。 */
+private class SummaryTimeoutException(timeoutMs: Long, cause: Throwable) :
+    IllegalStateException("Summary timed out after ${timeoutMs}ms", cause)
+
 /** 压缩长时间无进展的告警阈值（毫秒）：超过后进度事件的 detail 附带 warning 文案。 */
 internal const val COMPACTION_NO_PROGRESS_WARN_MS = 30_000L
 
@@ -214,6 +218,8 @@ class ContextCompactor @Inject constructor(
 
         var tail: List<AgentMessage> = messages.drop(splitIndex)
         var tailTransformed = false
+        // 保留段瘦身截断/丢弃的原文：并入摘要材料，截断不等于丢失。
+        var tailAlteredOriginals: List<AgentMessage> = emptyList()
         // 最新一条本身超预算：原文进摘要材料，保留段只放截断副本，保证结果能塞进预算。
         val extraMaterial = if (ContextTokenEstimator.estimate(messages.last()) > tailRoom) {
             listOf(messages.last())
@@ -221,7 +227,9 @@ class ContextCompactor @Inject constructor(
             emptyList()
         }
         if (ContextTokenEstimator.estimate(systemPrompt, tail, tools) > tailFitLimit || extraMaterial.isNotEmpty()) {
-            tail = sanitizeTail(tail, tailRoom)
+            val sanitized = sanitizeTailWithAltered(tail, tailRoom)
+            tail = sanitized.first
+            tailAlteredOriginals = sanitized.second
             tailTransformed = true
         }
         if (tail.isEmpty() && extraMaterial.isNotEmpty()) {
@@ -303,10 +311,13 @@ class ContextCompactor @Inject constructor(
                             splitIndex = clamped
                             tail = messages.drop(splitIndex)
                             tailTransformed = false
+                            tailAlteredOriginals = emptyList()
                             if (ContextTokenEstimator.estimate(systemPrompt, tail, tools) > tailFitLimit ||
                                 extraMaterial.isNotEmpty()
                             ) {
-                                tail = sanitizeTail(tail, tailRoom)
+                                val sanitized = sanitizeTailWithAltered(tail, tailRoom)
+                                tail = sanitized.first
+                                tailAlteredOriginals = sanitized.second
                                 tailTransformed = true
                             }
                             tailTokens = ContextTokenEstimator.estimate(systemPrompt, tail, tools)
@@ -317,7 +328,7 @@ class ContextCompactor @Inject constructor(
 
             val head = messages.take(splitIndex)
             val previousSummary = extractPreviousSummary(head)
-            val material = (removeCompactionPairs(head) + extraMaterial)
+            val material = (removeCompactionPairs(head) + extraMaterial + tailAlteredOriginals)
                 .distinctBy { it.id }
             if (material.isEmpty() && previousSummary == null) {
                 // 头部只有旧摘要对且无前序摘要可复用：确实没有新的历史可摘要。
@@ -436,7 +447,7 @@ class ContextCompactor @Inject constructor(
             }
             if (compactedTokens > inputBudget) {
                 for (divisor in listOf(2, 4, 8)) {
-                    resultTail = sanitizeTail(resultTail, (tailRoom / divisor).coerceAtLeast(128))
+                    resultTail = sanitizeTail(resultTail, (tailRoom / divisor).coerceAtLeast(128), dropOldest = false)
                     compacted = buildResult(storedSummary, resultTail)
                     compactedTokens = ContextTokenEstimator.estimate(systemPrompt, compacted, tools)
                     if (compactedTokens <= inputBudget) break
@@ -448,7 +459,7 @@ class ContextCompactor @Inject constructor(
                     material, previousSummary, (localBudget / 2).coerceAtLeast(128)
                 )
                 usedLocalFallback = true
-                resultTail = sanitizeTail(resultTail, (tailRoom / 2).coerceAtLeast(128))
+                resultTail = sanitizeTail(resultTail, (tailRoom / 2).coerceAtLeast(128), dropOldest = false)
                 compacted = buildResult(storedSummary, resultTail)
                 compactedTokens = ContextTokenEstimator.estimate(systemPrompt, compacted, tools)
             }
@@ -470,9 +481,20 @@ class ContextCompactor @Inject constructor(
                     )
                 )
             }
-            // 自动压缩无收益时不覆盖历史；预测超限仍可用内存结果继续恢复。
-            if (!force && (compactedTokens >= estimatedTotal || compactedTokens > inputBudget)) {
-                FileLogger.i(TAG, "自动压缩未缩减或仍超预算（$estimatedTotal → $compactedTokens），保留原历史")
+            // 压缩无收益（没变短）时不覆盖历史、也不报成功：此前 aggressive 路径
+            // 把无收益结果当 compacted 返回，上层每轮/每恢复轮都重复调用摘要模型。
+            // 报 CompactionFailed 让请求前压缩计入失败次数并在上限后跳过；
+            // 超限恢复拿到 compacted=false 也会停下，不再换预算反复摘要同一材料。
+            if (compactedTokens >= estimatedTotal) {
+                val reason = "上下文压缩无收益（$estimatedTotal → $compactedTokens tokens），保留原历史"
+                FileLogger.i(TAG, reason)
+                tracker.failed(reason)
+                onEvent(AgentEvent.CompactionFailed(reason))
+                return unchanged
+            }
+            // 自动压缩仍超预算但已变短时不覆盖历史；预测超限仍可用内存结果继续恢复。
+            if (!force && compactedTokens > inputBudget) {
+                FileLogger.i(TAG, "自动压缩仍超预算（$estimatedTotal → $compactedTokens），保留原历史")
                 if (!aggressive) return unchanged
                 emitCompleted()
                 return CompactionResult(compacted, compacted = true)
@@ -575,12 +597,19 @@ class ContextCompactor @Inject constructor(
     ): CompactionResult? {
         if (messages.isEmpty()) return null
         val head = if (messages.size > 1) messages.dropLast(1) else messages
-        val material = removeCompactionPairs(head)
+        var material = removeCompactionPairs(head)
         val previousSummary = extractPreviousSummary(head)
         if (material.isEmpty() && previousSummary == null) return null
         val summaryReserve = (inputBudget / 8).coerceIn(MIN_SUMMARY_ROOM_TOKENS, 1_024)
         val tailRoom = (inputBudget - fixedTokens - summaryReserve).coerceAtLeast(MIN_SUMMARY_ROOM_TOKENS)
-        val tail = if (messages.size > 1) sanitizeTail(listOf(messages.last()), tailRoom) else emptyList()
+        val sanitizedTail = if (messages.size > 1) {
+            sanitizeTailWithAltered(listOf(messages.last()), tailRoom)
+        } else {
+            emptyList<AgentMessage>() to emptyList()
+        }
+        val tail = sanitizedTail.first
+        // 最新一条被截断时原文并入材料，不因兜底压缩丢失。
+        material = (material + sanitizedTail.second).distinctBy { it.id }
         val summary = LocalFallbackSummary.build(
             material, previousSummary, summaryReserve.coerceAtLeast(MIN_SUMMARY_ROOM_TOKENS)
         )
@@ -709,8 +738,24 @@ class ContextCompactor @Inject constructor(
      * 保留段瘦身：剥离图片、截断超长工具结果与消息正文、把孤儿工具结果转成文本说明、
      * 清掉没有配对结果的 toolCalls，保证结果塞进 [roomTokens] 且配对完整、切任何协议都能发。
      */
-    private fun sanitizeTail(tail: List<AgentMessage>, roomTokens: Int): List<AgentMessage> {
-        if (tail.isEmpty()) return tail
+    private fun sanitizeTail(
+        tail: List<AgentMessage>,
+        roomTokens: Int,
+        dropOldest: Boolean = true
+    ): List<AgentMessage> = sanitizeTailWithAltered(tail, roomTokens, dropOldest).first
+
+    /**
+     * 同 [sanitizeTail]，另返回被截断/丢弃的原文：保留段瘦身丢掉的内容此前
+     * 不在摘要材料里（材料只有头部），截断即永久丢失；调用方把原文并入材料。
+     * [dropOldest]=false 用于摘要已生成后的二次瘦身：只逐条截短、不整条丢弃，
+     * 因为此时被丢内容已来不及进摘要。
+     */
+    private fun sanitizeTailWithAltered(
+        tail: List<AgentMessage>,
+        roomTokens: Int,
+        dropOldest: Boolean = true
+    ): Pair<List<AgentMessage>, List<AgentMessage>> {
+        if (tail.isEmpty()) return tail to emptyList()
         val room = roomTokens.coerceAtLeast(64)
         val perItemCap = (room / tail.size).coerceAtLeast(64)
         var result = tail.map { message ->
@@ -765,9 +810,19 @@ class ContextCompactor @Inject constructor(
                 }
             }
         }
+        val altered = tail.filterIndexed { index, original -> result.getOrNull(index) != original }
+            .toMutableList()
         result = fixToolPairing(result)
-        // 仍超房间就从头丢（被丢的已在摘要材料里或可由摘要覆盖），最后只剩一条时硬截断。
-        while (result.size > 1 && ContextTokenEstimator.estimate("", result, emptyList()) > room) {
+        if (!dropOldest && room > 128 && result.size > 1 &&
+            ContextTokenEstimator.estimate("", result, emptyList()) > room
+        ) {
+            // 摘要后瘦身不整条丢弃：按更小房间逐条再截一轮（仍不丢条目）。
+            result = sanitizeTail(result, (room * 0.6).toInt().coerceAtLeast(64), dropOldest = false)
+        }
+        // 仍超房间就从头丢，被丢原文经 altered 返回并入摘要材料；最后只剩一条时硬截断。
+        while (dropOldest && result.size > 1 && ContextTokenEstimator.estimate("", result, emptyList()) > room) {
+            val dropped = result.first()
+            tail.firstOrNull { it.id == dropped.id }?.let { altered.add(it) }
             result = fixToolPairing(result.drop(1))
         }
         if (result.size == 1 && ContextTokenEstimator.estimate("", result, emptyList()) > room) {
@@ -796,7 +851,7 @@ class ContextCompactor @Inject constructor(
                 }
             )
         }
-        return result
+        return result to altered.distinctBy { it.id }
     }
 
     /**
@@ -922,8 +977,9 @@ class ContextCompactor @Inject constructor(
             } catch (e: Exception) {
                 val errorText = (e.message ?: e.javaClass.simpleName).take(120)
                 tracker?.chunkRetry(chunkIndex, "分块 $chunkIndex 第 $attemptNumber 次尝试失败：$errorText")
-                // 会话被上游拦截时不再做保守重试/备用模型重发，直接交给外层转本地兜底摘要。
-                if (isConversationBlocked(e)) throw e
+                // 会话被上游拦截/摘要超时时不再做保守重试/备用模型重发同一材料，
+                // 直接交给外层转本地兜底摘要（超时重发可能重复计费）。
+                if (isConversationBlocked(e) || e is SummaryTimeoutException) throw e
                 lastError = e
                 FileLogger.w(
                     TAG,
@@ -968,7 +1024,7 @@ class ContextCompactor @Inject constructor(
             } catch (e: TimeoutCancellationException) {
                 // 摘要超时是普通失败（走重试/本地兜底），不能当成用户取消整轮对话。
                 if (currentCoroutineContext().isActive) {
-                    throw IllegalStateException("Summary timed out after ${SUMMARY_TIMEOUT_MS}ms", e)
+                    throw SummaryTimeoutException(SUMMARY_TIMEOUT_MS, e)
                 }
                 throw e
             }

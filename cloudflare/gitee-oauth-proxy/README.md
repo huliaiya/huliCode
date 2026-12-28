@@ -8,13 +8,16 @@ Worker 不记录任何 code/token 日志。
 
 ## 接口
 
-- `POST /gitee/token`，JSON：`{"code": "...", "redirect_uri": "http://127.0.0.1:53682/oauth/gitee/callback"}`
-- `POST /gitee/refresh`，JSON：`{"refresh_token": "..."}`
+- `POST /gitee/intent`，JSON：`{"secret_hash": "<本机一次性秘密的 SHA-256>", "state_hash": "<授权 state 的 SHA-256，可选>"}`，返回 `{"intent_id": "...", "expires_in": 600}`；意图 10 分钟过期、只能消费一次，只存哈希。
+- `POST /gitee/token`，JSON：`{"code": "...", "redirect_uri": "http://127.0.0.1:53682/oauth/gitee/callback", "state": "...", "intent_id": "...", "local_secret": "..."}`；Worker 校验秘密/state 摘要与登记意图一致并消费意图后才代换，无秘密或不符返回 403。
+- `POST /gitee/refresh`，JSON：`{"refresh_token": "...", "intent_id": "...", "local_secret": "..."}`，同样必须先登记意图。
 - `GET /health`：`{ok, rate_backend, d1_required, turnstile}`，部署后核验 D1 绑定是否生效（`rate_backend` 应为 `d1`）
 
-**设计残留（明示）**：这是无鉴权口，任何人拿到被盗的 code/refresh token 都可经此代换成
-access token——代换口本身即独立凭证通道，无法区分 App 与攻击者。防线只有 code 一次性+
-短时效、refresh token 保密、多维限流与面板 WAF。
+**设计残留（明示）**：本机恶意应用抢占回环端口窃取 code 时没有 App 的一次性秘密，
+无法直接经代换口换 token。但意图登记本身无鉴权，攻击者窃取后自行登记新意图仍可代换——
+Gitee 无 PKCE，服务端无法把 code 与原授权请求密码学绑定。防线还包括 code 一次性+
+短时效、refresh token 保密、多维限流与面板 WAF。部署顺序：先部署本 Worker 并临时设
+`ALLOW_LEGACY_EXCHANGE=true` 兼容旧 App，新 App 全量后必须关闭该变量（默认关闭）。
 
 只接受无 `Origin` 的原生请求（浏览器跨站拒绝 403 `origin_not_allowed`），回调地址固定校验，
 请求体按实际字节数限长 4KB（413 `body_too_large`）。Gitee 返回的 JSON 原样透传状态码与正文；

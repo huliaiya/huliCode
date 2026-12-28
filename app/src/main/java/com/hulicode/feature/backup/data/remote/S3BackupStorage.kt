@@ -44,6 +44,9 @@ class S3BackupStorage(
     private val prefix: String = target.basePath.trim().trim('/')
 
     init {
+        require(BackupSecurity.isValidRemoteBasePath(target.basePath)) {
+            "backup_endpoint_invalid"
+        }
         require(bucket.isNotEmpty()) { "S3 存储桶不能为空" }
         // bucket 会拼进虚拟主机名，严格校验防 host 注入；endpoint 拒绝 userinfo/无主机名。
         require(BUCKET_REGEX.matches(bucket)) { "S3 存储桶名称无效" }
@@ -277,10 +280,11 @@ class S3BackupStorage(
                 event == XmlPullParser.END_TAG && parser.name == "Contents" -> {
                     val fullKey = key
                     if (fullKey != null) {
-                        val name = fullKey.removePrefix(listPrefix())
-                        // 只认单段文件名：前缀下子目录里的对象不是本应用的备份，
-                        // 列出来下载/删除时会因对象名校验失败。
-                        if (name.isNotEmpty() && '/' !in name) {
+                        // 只认目标前缀下的单段文件名：不带前缀的 Key 列出来
+                        // 后下载/删除会拼上前缀操作到另一个对象，子目录里的
+                        // 对象也不是本应用的备份。
+                        val name = BackupSecurity.remoteObjectNameFromS3Key(fullKey, prefix)
+                        if (name != null) {
                             result += RemoteBackup(name, size, modified)
                         }
                     }

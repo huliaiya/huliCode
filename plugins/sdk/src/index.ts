@@ -506,6 +506,10 @@ export function definePlugin(definition: PluginDefinition): void {
 
   const socketPath = process.env.HULICODE_IPC_SOCKET;
   const token = process.env.HULICODE_IPC_TOKEN;
+  // 读取后立即从 env 删除：子进程不再继承 IPC token，避免经
+  // /proc/<pid>/environ 或子进程环境泄露给其他插件/进程冒充宿主。
+  delete process.env.HULICODE_IPC_SOCKET;
+  delete process.env.HULICODE_IPC_TOKEN;
   if (socketPath && token) {
     const server = new PluginIpcServer({
       socketPath,

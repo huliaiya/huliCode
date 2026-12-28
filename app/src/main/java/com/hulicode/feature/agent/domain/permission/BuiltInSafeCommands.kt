@@ -84,6 +84,45 @@ object BuiltInSafeCommands {
             if (segmentTokens.any { t -> t in SEARCH_DANGEROUS_TOKENS || t.startsWith("--pre=") || t.startsWith("--pre-glob=") || t.startsWith("--hostname-bin=") || t.startsWith("--type-add=") }) {
                 return false
             }
+            // 组合短 flag：rg -nz 的 z 即 --search-zip（解压读压缩包内容）。
+            if (program == "rg" && segmentTokens.drop(1).any { t ->
+                    t.startsWith("-") && !t.startsWith("--") && t.length > 1 &&
+                        t.drop(1).contains('z')
+                }
+            ) {
+                return false
+            }
+        }
+        // ack 组合短 flag：-la 的 a 即 --all、u 即 --unrestricted，读隐藏文件。
+        if (program == "ack" && segmentTokens.drop(1).any { t ->
+                t.startsWith("-") && !t.startsWith("--") && t.length > 1 &&
+                    t.drop(1).any { it == 'a' || it == 'u' }
+            }
+        ) {
+            return false
+        }
+        // grep -d recurse / --directories=recurse 等价递归读目录（含隐藏文件）。
+        if (program in setOf("grep", "egrep", "fgrep", "zgrep")) {
+            val args = segmentTokens.drop(1)
+            val directoriesRecurse = args.indices.any { i ->
+                val t = args[i]
+                t == "--directories=recurse" || t == "-drecurse" ||
+                    ((t == "-d" || t == "--directories") &&
+                        args.getOrNull(i + 1) == "recurse") ||
+                    (t.startsWith("-") && !t.startsWith("--") && t.length > 2 &&
+                        t.drop(1).contains('d') && t.endsWith("recurse"))
+            }
+            if (directoriesRecurse) return false
+        }
+        // git stash list/show -p 输出补丁（含历史敏感内容），不自动放行。
+        if (program == "git" && segmentTokens.getOrNull(1) == "stash" &&
+            segmentTokens.drop(2).any { t ->
+                t == "--patch" || t.startsWith("--patch=") ||
+                    (t.startsWith("-") && !t.startsWith("--") && t.length > 1 &&
+                        t.drop(1).contains('p'))
+            }
+        ) {
+            return false
         }
         if (program == "ack" && segmentTokens.any { t ->
                 ACK_DANGEROUS_PREFIXES.any { p -> t == p || t.startsWith("$p=") }

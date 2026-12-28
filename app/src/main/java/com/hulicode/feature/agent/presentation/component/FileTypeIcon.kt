@@ -75,8 +75,11 @@ private val SPECIAL_TEXT_FILES = setOf(
 
 /** 图片格式。 */
 private val IMAGE_EXTS = setOf(
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico",
-    "heic", "heif", "avif", "tif", "tiff"
+    "png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "dib", "svg", "svgz",
+    "ico", "cur", "heic", "heics", "heif", "heifs", "avif", "tif", "tiff",
+    "jxl", "qoi", "tga", "psd", "ai", "eps", "emf", "wmf",
+    "ppm", "pgm", "pbm", "pnm", "xbm", "xpm",
+    "raw", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "srw"
 )
 
 /** 视频媒体格式。 */

@@ -25,6 +25,7 @@ import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
 import com.hulicode.feature.agent.domain.repository.TodoRepository
 import com.hulicode.feature.agent.domain.repository.MessageRepository
 import com.hulicode.feature.agent.domain.prompt.SessionSkills
+import com.hulicode.feature.agent.domain.run.RunKeepalive
 import com.hulicode.feature.agent.domain.session.AgentChatRequest
 import com.hulicode.feature.agent.domain.session.AgentChatRequestBus
 import com.hulicode.feature.agent.domain.session.AgentRunStateStore
@@ -145,6 +146,9 @@ class AgentRunManager @Inject constructor(
     val cancellingSessions: StateFlow<Set<String>> = _cancellingSessions.asStateFlow()
 
     private val requestQueue = RequestQueue()
+
+    /** 忙时请求的手动压缩：当前占用结束后执行，不静默丢弃。 */
+    private val pendingCompactionSessions: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** 最近一次用户请求的参数，供防循环打断后的重试复用（不重复落库用户消息）。 */
     private data class LastTurnRequest(
@@ -495,7 +499,7 @@ class AgentRunManager @Inject constructor(
                 dbId = id
             )
         )
-        scope.launch {
+        val persistJob = scope.launch(start = CoroutineStart.LAZY) {
             runCatching {
                 messagePersistenceUseCase.persist(
                     sessionId = sessionId,
@@ -510,6 +514,9 @@ class AgentRunManager @Inject constructor(
                 FileLogger.w(TAG, "插话落库失败: sid=$sessionId", e)
             }
         }
+        // 登记为本地 job：删会话/回滚会取消并等待 localJobs，插话落库不再游离，
+        // 不会在删除/截断之后迟到写回。
+        synchronized(sessionJobs) { trackLocalJob(sessionId, persistJob); persistJob.start() }
         // 忙时由当前轮下一次模型请求注入（或收尾续跑）；已空闲（命令/排队条目插入、
         // 运行刚结束）则立即补发一轮，不能只入队干等下一次发送。
         flushPendingInterjections(sessionId)
@@ -550,8 +557,8 @@ class AgentRunManager @Inject constructor(
         return true
     }
 
-    private fun processNextInQueue(sessionId: String) = synchronized(sessionJobs) {
-        val next = requestQueue.head(sessionId) ?: return@synchronized
+    private fun processNextInQueue(sessionId: String): Boolean = synchronized(sessionJobs) {
+        val next = requestQueue.head(sessionId) ?: return@synchronized false
         // 先准入再出队：会话仍被占用时请求留在队列里，由占用方结束时的 finally/finishCommand 继续消费。
         executeAgentRequestStream(
             request = next.request,
@@ -565,8 +572,22 @@ class AgentRunManager @Inject constructor(
             isAutoTrigger = next.isAutoTrigger,
             persistUserMessage = next.persistUserMessage,
             loopGuard = next.loopGuard
-        ) ?: return@synchronized
+        ) ?: return@synchronized false
         requestQueue.remove(sessionId, next.id)
+        true
+    }
+
+    /** 占用结束后的统一接续：插话 → 通知 → 待压缩 → 排队请求，任一启动即停。 */
+    private fun flushPendingWork(sessionId: String): Boolean =
+        flushPendingInterjections(sessionId) || flushPendingNotifications(sessionId) ||
+            tryStartPendingCompaction(sessionId) || processNextInQueue(sessionId)
+
+    private fun tryStartPendingCompaction(sessionId: String): Boolean {
+        if (sessionId !in pendingCompactionSessions) return false
+        if (isSessionBusy(sessionId)) return false
+        pendingCompactionSessions.remove(sessionId)
+        compactSession(sessionId)
+        return true
     }
 
     /** 命令执行结束后的接续：清理命令占用并按需启动后续动作或消费队列。 */
@@ -597,16 +618,15 @@ class AgentRunManager @Inject constructor(
             if (owner != null && !commandJobs.remove(sessionId, owner)) return
             _runningCommandSessions.update { it - sessionId }
             stream.setCommandRunning(sessionId, false)
-            if (cancelled || sessionId in rewindingSessions.value) return
-            if (followUp != null) {
+            if (sessionId in rewindingSessions.value) return
+            if (!cancelled && followUp != null) {
                 followUp()
                 return
             }
         }
-        // 插话优先：命令占用期间插入的消息先补发，再通知/队列，避免干等。
-        if (!flushPendingInterjections(sessionId) && !flushPendingNotifications(sessionId)) {
-            processNextInQueue(sessionId)
-        }
+        // 取消命令同样接续：命令占用期间插入的插话/排队请求不能因取消而滞留
+        // （停止/回滚场景的插话已被丢弃水位过滤，队列已清，不会复活）。
+        flushPendingWork(sessionId)
     }
 
     suspend fun withSessionRewind(sessionId: String, rewind: suspend () -> Unit): Boolean {
@@ -640,9 +660,7 @@ class AgentRunManager @Inject constructor(
             }
         } finally {
             synchronized(sessionJobs) { rewindingSessions.update { it - sessionId } }
-            if (!flushPendingInterjections(sessionId) && !flushPendingNotifications(sessionId)) {
-                processNextInQueue(sessionId)
-            }
+            flushPendingWork(sessionId)
         }
     }
 
@@ -689,9 +707,10 @@ class AgentRunManager @Inject constructor(
 
     /** 防循环打断后的重试：带防循环指令、思考档位降一档、重试档重复惩罚，同一轮最多重试一次。 */
     fun retryAfterLoop(sessionId: String) {
+        // 同步原子认领：异步 launch 里再读再清时连点会两边都读到、重复重试。
+        val interruption = stream.claimLoopInterruption(sessionId) ?: return
+        if (!interruption.canRetry) return
         scope.launch {
-            val interruption = stream.loopInterruptions.value[sessionId] ?: return@launch
-            if (!interruption.canRetry) return@launch
             val last = lastTurnRequests[sessionId] ?: return@launch
             val attempt = interruption.attempt.coerceAtLeast(1)
             val session = sessionUseCase.getSessionById(sessionId)
@@ -704,7 +723,6 @@ class AgentRunManager @Inject constructor(
                 frequencyPenalty = RepetitionPenalty.RETRY_FREQUENCY_PENALTY,
                 presencePenalty = RepetitionPenalty.RETRY_PRESENCE_PENALTY
             )
-            stream.clearLoopInterruption(sessionId)
             enqueueAgentRequest(
                 request = last.request,
                 modelRequest = last.modelRequest,
@@ -722,6 +740,7 @@ class AgentRunManager @Inject constructor(
 
     /** 取消当前会话正在进行的上下文压缩（手动命令直接取消任务；自动压缩则停止本轮，原历史不受影响）。 */
     fun cancelCompaction(sessionId: String) {
+        pendingCompactionSessions.remove(sessionId)
         val command = commandJobs[sessionId]
         if (command != null && command.isActive) {
             // 与点停止一致：命令占用期间插入的插话随取消丢弃，
@@ -735,8 +754,12 @@ class AgentRunManager @Inject constructor(
         }
     }
 
-    /** /compress：手动压缩当前会话上下文；结束后续跑队列。 */
+    /** /compress：手动压缩当前会话上下文；忙时排队等占用结束后执行，不静默丢弃；结束后续跑队列。 */
     fun compactSession(sessionId: String) {
+        if (isSessionBusy(sessionId)) {
+            pendingCompactionSessions.add(sessionId)
+            return
+        }
         scope.launch {
             val runContext = runContextResolver.resolve(sessionId)
             if (runContext == null) {
@@ -757,7 +780,10 @@ class AgentRunManager @Inject constructor(
                     finishCommand(sessionId, cancelled, followUp = null, owner = requireNotNull(coroutineContext[Job]))
                 }
             }
-            startCommand(sessionId, job)
+            if (!startCommand(sessionId, job)) {
+                // 解析上下文期间会话被占用：转待压缩，占用结束时由 flushPendingWork 拉起。
+                pendingCompactionSessions.add(sessionId)
+            }
         }
     }
 
@@ -956,11 +982,11 @@ class AgentRunManager @Inject constructor(
     }
 
     fun stopAllAgents() {
-        val jobs = sessionJobs.values.filter { it.isActive }
         agentNotificationCenter.clearAll()
         interjectionQueue.clearAll()
         stoppedAtMs.clear()
         requestQueue.clearAll()
+        pendingCompactionSessions.clear()
         goalCoordinator.clearGoalEmptyTurns()
         goalCoordinator.cancelAllProRetries()
         val activeSubIds = subAgentEventBus.activeSubSessionIds.value.toList()
@@ -971,13 +997,15 @@ class AgentRunManager @Inject constructor(
             }
             subAgentEventCoordinator.forgetSubAgent(id)
         }
-        jobs.forEach { it.cancel() }
-        sessionJobs.clear()
-        _cancellingSessions.value = emptySet()
-        externalSessionIds.clear()
-        commandJobs.values.forEach { it.cancel() }
-        commandJobs.clear()
-        _runningCommandSessions.value = emptySet()
+        // 只取消、不清登记：旧 job 的 finally 还在落库，立刻清登记会让紧随的
+        // 新发送误判空闲与旧运行并发落库、互相覆盖状态。登记由各 job 完成
+        // 回调/finally 按身份移除；这段真空期新请求照常入队，旧 job 退出时消费。
+        val sessionJobSnapshot = synchronized(sessionJobs) {
+            _cancellingSessions.update { it + sessionJobs.keys }
+            sessionJobs.values.toList() to commandJobs.values.toList()
+        }
+        sessionJobSnapshot.first.forEach { it.cancel() }
+        sessionJobSnapshot.second.forEach { it.cancel() }
         stream.resetAll()
         // 保活引用计数随各 job 完成回调配对释放，不在此强行清零，
         // 免得旧 job 的迟到 release 扣掉停止后新启动运行的保活。
@@ -993,6 +1021,7 @@ class AgentRunManager @Inject constructor(
         requestQueue.clear(sessionId)
         agentNotificationCenter.clear(sessionId)
         interjectionQueue.clear(sessionId)
+        pendingCompactionSessions.remove(sessionId)
         stoppedAtMs.remove(sessionId)
         val jobs = synchronized(sessionJobs) {
             listOfNotNull(sessionJobs[sessionId], commandJobs[sessionId]) +
@@ -1034,6 +1063,7 @@ class AgentRunManager @Inject constructor(
         subAgentEventCoordinator.forgetSubAgent(sessionId)
         agentNotificationCenter.clear(sessionId)
         interjectionQueue.clear(sessionId)
+        pendingCompactionSessions.remove(sessionId)
         stoppedAtMs.remove(sessionId)
         requestQueue.clear(sessionId)
         sessionJobs[sessionId]?.cancel()
@@ -1100,11 +1130,19 @@ class AgentRunManager @Inject constructor(
         tailOutput = tailOutput
     )
 
-    /** 补发待通知（含用户插话）；返回是否实际启动了运行。忙时不启动，交给后续 finish 再补发。 */
-    private fun flushPendingNotifications(sessionId: String): Boolean {
+    /** 通知补发启动中标记：防多条收尾路径并发重复启动同一批通知。 */
+    private val notificationFlushInFlight: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * 补发待通知；返回是否已认领启动。忙时不启动，交给后续 finish 再补发。
+     * 异步启动失败（解析异常/登记被拒且会话已空闲）时有界重试，不假报成功后滞留；
+     * 登记被拒且会话忙时由占用方收尾的 flushPendingWork 再次补发。
+     */
+    private fun flushPendingNotifications(sessionId: String, attempt: Int = 0): Boolean {
         if (isSessionBusy(sessionId)) return false
         val items = agentNotificationCenter.peek(sessionId)
         if (items.isEmpty()) return false
+        if (!notificationFlushInFlight.add(sessionId)) return true
         FileLogger.d(
             TAG,
             "flushPendingNotifications: sid=$sessionId items=${items.size} state=${stream.stateOf(sessionId)}"
@@ -1112,18 +1150,32 @@ class AgentRunManager @Inject constructor(
         // 异步启动空档先持有保活：旧轮次释放后服务撤下，退后台再拉起会被系统拒绝。
         runKeepalive.acquire()
         scope.launch {
+            var started = false
             try {
-            val workspacePath = sessionUseCase.getSessionById(sessionId)?.workspacePath.orEmpty()
-            executeAgentRequestStream(
-                request = AgentNotificationFormatter.buildMessage(items),
-                projectRoot = workspacePath,
-                inputImages = items.flatMap { it.inputImages },
-                inputAttachments = items.flatMap { it.inputAttachments },
-                targetSessionId = sessionId,
-                notificationSeqs = items.map { it.seq }
-            )
+                val workspacePath = sessionUseCase.getSessionById(sessionId)?.workspacePath.orEmpty()
+                started = executeAgentRequestStream(
+                    request = AgentNotificationFormatter.buildMessage(items),
+                    projectRoot = workspacePath,
+                    inputImages = items.flatMap { it.inputImages },
+                    inputAttachments = items.flatMap { it.inputAttachments },
+                    targetSessionId = sessionId,
+                    notificationSeqs = items.map { it.seq }
+                ) != null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FileLogger.w(TAG, "通知补发启动失败: sid=$sessionId attempt=$attempt", e)
             } finally {
+                notificationFlushInFlight.remove(sessionId)
                 runKeepalive.release()
+                if (!started && attempt < 2 && !isSessionBusy(sessionId) &&
+                    agentNotificationCenter.peek(sessionId).isNotEmpty()
+                ) {
+                    flushPendingNotifications(sessionId, attempt + 1)
+                } else if (!started && !isSessionBusy(sessionId)) {
+                    // 通知已不存在/重试用完：继续接续待压缩与队列，不让它们陪滞留。
+                    if (!tryStartPendingCompaction(sessionId)) processNextInQueue(sessionId)
+                }
             }
         }
         return true
@@ -1248,7 +1300,16 @@ class AgentRunManager @Inject constructor(
             start()
         }
         // 插话补发轮次同样不落库，但它是用户输入而非目标续跑，不能按目标轮次计空转。
-        val isGoalTurn = !persistUserMessage && !isInterjectionFlush
+        val isGoalTurn = isAutoTrigger && !persistUserMessage && !isInterjectionFlush
+        if (isGoalTurn) {
+            // 目标续跑入队后、真正启动前复查：期间用户暂停/清除/目标完成时
+            // 不再拉起这一轮（入队时检查与启动之间隔着排队与异步解析）。
+            val latest = sessionUseCase.getSessionById(sessionId)
+            if (latest?.goal.isNullOrBlank() || latest?.goalStatus != GoalStatus.ACTIVE) {
+                stream.setState(sessionId, AgentUIState.Idle)
+                return@withContext
+            }
+        }
         val tracker = TurnReasoningTracker(stream, sessionId)
         val collector = RoomTurnCollector(
             sessionId = sessionId,
@@ -1418,7 +1479,9 @@ class AgentRunManager @Inject constructor(
                             )
                         }
                     }
-                    processNextInQueue(sessionId)
+                    if (!tryStartPendingCompaction(sessionId)) {
+                        processNextInQueue(sessionId)
+                    }
                 }
             }
         }
@@ -1444,7 +1507,10 @@ class AgentRunManager @Inject constructor(
                 val removed = sessionJobs.remove(sessionId, job)
                 _cancellingSessions.update { it - sessionId }
                 stream.finishRun(sessionId, runToken)
-                if (removed) processNextInQueue(sessionId)
+                // finally 收尾状态异常（canContinue=false）时插话/通知/待压缩/队列
+                // 不能滞留：登记确由本 job 移除时在此统一接续（finally 已接续并
+                // 登记新 job 时 removed=false，不重复）。
+                if (removed) flushPendingWork(sessionId)
                 runKeepalive.release()
             }
             job.start()
@@ -1474,12 +1540,13 @@ class AgentRunManager @Inject constructor(
         onCommittedEvent: suspend (AgentEvent) -> Unit = {},
         onFinished: suspend (succeeded: Boolean) -> Unit = {}
     ): Job {
-        sessionJobs[externalSessionId]?.takeIf { it.isActive }?.let { return it }
+        // LAZY job 启动前 isActive=false：以未完成判定占用，防登记空档登记第二个运行互相覆盖。
+        sessionJobs[externalSessionId]?.takeIf { !it.isCompleted }?.let { return it }
         val runToken = Any()
         val runContext = runContextResolver.resolveExternal(workspacePath, workspaceId, backendId)
             ?: return rejectRun(externalSessionId)
         val job: Job = synchronized(sessionJobs) {
-            sessionJobs[externalSessionId]?.takeIf { it.isActive }?.let { return it }
+            sessionJobs[externalSessionId]?.takeIf { !it.isCompleted }?.let { return it }
             externalSessionIds.add(externalSessionId)
             stream.startRun(externalSessionId, runToken)
             stream.setState(externalSessionId, AgentUIState.Streaming)
@@ -1588,9 +1655,10 @@ class AgentRunManager @Inject constructor(
                     stream.finishRun(externalSessionId, runToken)
                     runKeepalive.release()
                 }
+                // 登记与启动同锁：锁外 start 的空档里第二个调用会误判空闲再登记一个。
+                created.start()
             }
         }
-        job.start()
         return job
     }
 

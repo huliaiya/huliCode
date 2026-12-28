@@ -92,6 +92,7 @@ import compose.icons.feathericons.Settings
 import compose.icons.feathericons.X
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 
 /** 键盘弹起后可用高度低于该值时，收起终端页的顶栏与标签栏（横屏手机、窄分屏）。 */
@@ -106,6 +107,14 @@ internal const val TERMINAL_COMPACT_HEIGHT_THRESHOLD_DP = 320f
  */
 internal fun shouldCollapseTerminalChrome(screenHeightDp: Int, imeHeightDp: Float): Boolean =
     imeHeightDp > 0f && screenHeightDp - imeHeightDp < TERMINAL_COMPACT_HEIGHT_THRESHOLD_DP
+
+/**
+ * 按实际容器高度判紧凑：嵌入/分屏时容器远小于整屏，用 screenHeight 会误判不收起、
+ * 内容区被固定栏挤没；容器高度已是 adjustResize 后的可用高度，不再减 IME。
+ */
+internal fun shouldCollapseTerminalChromeForContainer(containerHeightDp: Float, imeHeightDp: Float): Boolean =
+    imeHeightDp > 0f && containerHeightDp > 0f &&
+        containerHeightDp < TERMINAL_COMPACT_HEIGHT_THRESHOLD_DP
 
 /** Loading 提示延迟显示：环境已就绪时打开终端通常几百毫秒内完成，先空白等待避免提示闪现。 */
 internal const val TERMINAL_LOADING_DELAY_MS = 400L
@@ -125,11 +134,21 @@ fun TerminalScreen(
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val imeHeightPx = WindowInsets.ime.getBottom(density)
+    val imeHeightDp = with(density) { imeHeightPx.toDp().value }
+    // 实际容器高度（嵌入/分屏时小于整屏）；未测到前退回整屏估算。
+    var containerHeightPx by remember { mutableIntStateOf(0) }
     // 键盘弹起后留给终端的高度不够时收起顶栏与标签栏，避免终端内容区被挤成 0 高（横屏手机常见）。
-    val compactForIme = shouldCollapseTerminalChrome(
-        screenHeightDp = configuration.screenHeightDp,
-        imeHeightDp = with(density) { imeHeightPx.toDp().value }
-    )
+    val compactForIme = if (containerHeightPx > 0) {
+        shouldCollapseTerminalChromeForContainer(
+            containerHeightDp = with(density) { containerHeightPx.toDp().value },
+            imeHeightDp = imeHeightDp
+        )
+    } else {
+        shouldCollapseTerminalChrome(
+            screenHeightDp = configuration.screenHeightDp,
+            imeHeightDp = imeHeightDp
+        )
+    }
     val containerInit by viewModel.containerInit.collectAsStateWithLifecycle()
     val allTabs by viewModel.tabs.collectAsStateWithLifecycle()
     val activeTabId by viewModel.activeTabId.collectAsStateWithLifecycle()
@@ -174,7 +193,11 @@ fun TerminalScreen(
         )
     }
 
+    // 进入终端页时同步一次（插件后端已有标签时也要同步新标签，不等状态变化）。
+    LaunchedEffect(Unit) { viewModel.prepare() }
+
     Scaffold(
+        modifier = Modifier.onSizeChanged { containerHeightPx = it.height },
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -261,7 +284,9 @@ fun TerminalScreen(
                                     tab = active,
                                     viewModel = viewModel,
                                     settings = terminalSettings,
-                                    effectiveTheme = effectiveTheme
+                                    effectiveTheme = effectiveTheme,
+                                    // 切标签前键盘开着就恢复：新视图只 restartInput 会把键盘收掉。
+                                    restoreKeyboard = imeHeightPx > 0
                                 )
                             }
                         }
@@ -479,12 +504,17 @@ private fun TerminalSurface(
     tab: TerminalTab,
     viewModel: TerminalViewModel,
     settings: TerminalSettings,
-    effectiveTheme: TerminalThemePreset = settings.theme
+    effectiveTheme: TerminalThemePreset = settings.theme,
+    restoreKeyboard: Boolean = false
 ) {
     val preset = effectiveTheme
     val bgColor = Color(preset.background)
     var liveFontSizeSp by remember { mutableIntStateOf(settings.fontSizeSp) }
     LaunchedEffect(settings.fontSizeSp) { liveFontSizeSp = settings.fontSizeSp }
+    // 已应用到该会话的主题：重组时不重复写 mCurrentColors，
+    // 否则程序用 OSC 4/10/11 改的颜色每次重组都被主题覆盖回去。
+    var appliedPreset by remember(tab.id) { mutableStateOf<TerminalThemePreset?>(null) }
+    var appliedCursorStyle by remember(tab.id) { mutableIntStateOf(Int.MIN_VALUE) }
 
     AndroidView(
         modifier = Modifier
@@ -517,11 +547,16 @@ private fun TerminalSurface(
             view.attachSession(tab.session)
 
             applyTerminalColors(view, tab, settings, effectiveTheme)
+            appliedPreset = preset
+            appliedCursorStyle = settings.cursorStyle
             view.post {
                 if (view.isAttachedToWindow) {
                     view.requestFocus()
                     val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                     imm?.restartInput(view)
+                    if (restoreKeyboard) {
+                        imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+                    }
                 }
             }
             view
@@ -535,7 +570,18 @@ private fun TerminalSurface(
                 view.tag = settings.fontPath
             }
 
-            applyTerminalColors(view, tab, settings, effectiveTheme)
+            // 只有主题真变了才重写当前颜色（覆盖 OSC 是用户换主题的预期）；
+            // 光标样式变化只更新光标，不碰颜色。
+            if (appliedPreset != preset) {
+                applyTerminalColors(view, tab, settings, effectiveTheme)
+                appliedPreset = preset
+                appliedCursorStyle = settings.cursorStyle
+            } else if (appliedCursorStyle != settings.cursorStyle) {
+                (tab.client as? AppTerminalSessionClient)?.cursorStyle = settings.cursorStyle
+                tab.session.emulator?.setCursorStyle()
+                appliedCursorStyle = settings.cursorStyle
+                view.onScreenUpdated()
+            }
         },
         onRelease = { view ->
             if (tab.view === view) tab.view = null
@@ -665,20 +711,6 @@ private fun KeyChip(
     }
     val fg = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
 
-    var pressed by remember { mutableStateOf(false) }
-    var sentRepeated by remember { mutableStateOf(false) }
-
-    LaunchedEffect(pressed) {
-        if (!pressed) return@LaunchedEffect
-        sentRepeated = false
-        delay(KEY_REPEAT_INITIAL_DELAY_MS)
-        while (pressed) {
-            onClick()
-            sentRepeated = true
-            delay(KEY_REPEAT_INTERVAL_MS)
-        }
-    }
-
     Box(
         modifier = Modifier
             .height(34.dp)
@@ -691,10 +723,22 @@ private fun KeyChip(
                     Modifier.pointerInput(onClick) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
-                            pressed = true
-                            waitForUpOrCancellation()
-                            pressed = false
-                            if (!sentRepeated) onClick()
+                            // 重复发送与手势同协程：松手/取消立即 cancel，
+                            // 不再有 LaunchedEffect 状态竞态（松手后补发、重复计数）。
+                            var sentRepeated = false
+                            val repeatJob = kotlinx.coroutines.CoroutineScope(coroutineContext).launch {
+                                delay(KEY_REPEAT_INITIAL_DELAY_MS)
+                                while (true) {
+                                    sentRepeated = true
+                                    onClick()
+                                    delay(KEY_REPEAT_INTERVAL_MS)
+                                }
+                            }
+                            val up = waitForUpOrCancellation()
+                            repeatJob.cancel()
+                            // 横滑滚动夺走手势（取消）时绝不发送方向键；
+                            // 只有真抬起且未进入重复才补发一次单击。
+                            if (up != null && !sentRepeated) onClick()
                         }
                     }
                 } else {

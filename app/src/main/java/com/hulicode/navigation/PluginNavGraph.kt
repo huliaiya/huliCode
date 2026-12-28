@@ -1,5 +1,6 @@
 package com.hulicode.navigation
 
+import android.net.Uri
 import androidx.compose.material3.MaterialTheme
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.LaunchedEffect
@@ -24,7 +25,7 @@ internal fun NavGraphBuilder.pluginNavGraph(
     pluginsViewModel: PluginsViewModel,
     returnFromToolDetail: () -> Unit
 ) {
-    composable("plugin_all_tools") {
+    composable("plugin_all_tools") { entry ->
         val allTools by projectToolsViewModel.activePluginTools.collectAsStateWithLifecycle()
         val tools by projectToolsViewModel.projectTools.collectAsStateWithLifecycle()
         val enabledKeys = remember(tools) { tools.map { it.toolKey }.toSet() }
@@ -32,12 +33,21 @@ internal fun NavGraphBuilder.pluginNavGraph(
         AllToolsScreen(
             availableTools = allTools,
             enabledToolKeys = enabledKeys,
-            onBack = { navController.popBackStack() },
+            onBack = {
+                if (navController.currentBackStackEntry === entry) {
+                    navController.popBackStack()
+                }
+            },
             onAddTool = { tool -> projectToolsViewModel.addToolToProject(tool) },
             onRemoveTool = { tool -> projectToolsViewModel.removeToolFromProject(tool.key) },
             onViewDetail = { tool ->
-                projectToolsViewModel.selectTool(tool)
-                navController.navigate("plugin_tool_detail/${tool.key}")
+                if (navController.currentBackStackEntry === entry) {
+                    projectToolsViewModel.selectTool(tool)
+                    // key 含 / ? # % 等字符时不编码会截断路由串到别的工具。
+                    navController.navigate(
+                        "plugin_tool_detail/${Uri.encode(tool.key)}"
+                    ) { launchSingleTop = true }
+                }
             }
         )
     }

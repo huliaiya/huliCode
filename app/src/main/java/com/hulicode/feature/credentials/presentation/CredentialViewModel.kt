@@ -136,6 +136,9 @@ class CredentialViewModel @Inject constructor(
         /** 拿到令牌后拉取用户名的重试次数与间隔，避开瞬时断网。 */
         const val USER_FETCH_ATTEMPTS = 5
         const val USER_FETCH_RETRY_DELAY_MS = 3000L
+
+        /** Gitee 授权 state 有效期（与回环等待超时一致）。 */
+        const val GITEE_STATE_TTL_MS = 10 * 60 * 1000L
     }
 
     data class UiState(
@@ -478,7 +481,7 @@ class CredentialViewModel @Inject constructor(
         return remoteSshConnection.uploadGitCredentialConfig(
             workspaceRoot = workspaceRoot,
             platformId = ref?.platform?.id,
-            host = ref?.host
+            host = ref?.hostKey
         )
     }
 
@@ -604,7 +607,10 @@ class CredentialViewModel @Inject constructor(
             )
             return
         }
+        // 用户已取消/重启授权时旧代次结果直接丢弃，不落盘凭据。
+        if (generation != quickLoginGeneration) return
         val replacedPat = hasExistingManualToken(GITHUB_HOST, login)
+        if (generation != quickLoginGeneration) return
         try {
             val now = System.currentTimeMillis()
             credentialRepository.save(
@@ -671,7 +677,13 @@ class CredentialViewModel @Inject constructor(
     /** 拉取用户名：网络抖动时重试若干次，避免刚拿到令牌就因瞬时断网判失败。 */
     private suspend fun fetchLoginWithRetry(accessToken: String): String? {
         repeat(USER_FETCH_ATTEMPTS) { attempt ->
-            runCatching { gitHubDeviceFlow.fetchUserLogin(accessToken) }.getOrNull()?.let { return it }
+            try {
+                return gitHubDeviceFlow.fetchUserLogin(accessToken)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 瞬时网络失败重试，取消不吞。
+            }
             if (attempt < USER_FETCH_ATTEMPTS - 1) delay(USER_FETCH_RETRY_DELAY_MS)
         }
         return null
@@ -680,7 +692,7 @@ class CredentialViewModel @Inject constructor(
     /** 取消快速登录：递增代次使在途结果失效，停止轮询/回环等待并复位状态。 */
     fun cancelQuickLogin() {
         nextQuickLoginGeneration()
-        giteeState = null
+        clearGiteePending()
         _quickLogin.value = QuickLoginUiState.Idle
     }
 
@@ -694,6 +706,22 @@ class CredentialViewModel @Inject constructor(
 
     /** Gitee 进行中的授权 state（回环回调与手动粘贴共用校验）。 */
     private var giteeState: String? = null
+
+    /** 本次 Gitee 授权的本机一次性秘密（代换意图校验用，不落盘）。 */
+    private var giteeLocalSecret: String? = null
+
+    /** Gitee state 生成时刻：手动粘贴兜底同样受过期约束，不无限有效。 */
+    private var giteeStateIssuedAtMs: Long = 0L
+
+    private fun clearGiteePending() {
+        giteeState = null
+        giteeLocalSecret = null
+        giteeStateIssuedAtMs = 0L
+    }
+
+    private fun giteeStateExpired(): Boolean =
+        giteeState == null ||
+            System.currentTimeMillis() - giteeStateIssuedAtMs > GITEE_STATE_TTL_MS
 
     /** 发起 GitLab/Gitee 一键授权：未配置自有 OAuth 应用时先进入配置引导态。 */
     fun startOAuthLogin(platformId: String) {
@@ -719,7 +747,11 @@ class CredentialViewModel @Inject constructor(
         platformId: String, clientId: String, clientSecret: String, proxyUrl: String = ""
     ) {
         val existing = oauthAppConfigStore.load(platformId)
-        val secret = clientSecret.trim().ifBlank { existing.clientSecret }
+        // client_id 变了就不能沿用旧 secret：secret 与 client_id 必须成对，
+        // 错配会把旧应用的 secret 发给新应用的换 token 请求。
+        val secret = clientSecret.trim().ifBlank {
+            if (clientId.trim() == existing.clientId) existing.clientSecret else ""
+        }
         try {
             oauthAppConfigStore.save(
                 OAuthAppConfig(platformId, clientId.trim(), secret, proxyUrl.trim())
@@ -807,8 +839,10 @@ class CredentialViewModel @Inject constructor(
 
     private fun startGiteeLogin(config: OAuthAppConfig) {
         val generation = nextQuickLoginGeneration()
-        val state = GitOAuth.randomToken()
+        val state = GitOAuth.randomToken(32)
         giteeState = state
+        giteeLocalSecret = GitOAuth.randomToken(32)
+        giteeStateIssuedAtMs = System.currentTimeMillis()
         val authorizeUri = GitOAuth.giteeAuthorizeUrl(config.clientId, state)
         // 先停在准备态，等回环端口真正监听成功（onListening）才进等待态并
         // 由界面自动打开浏览器。先开浏览器再监听时，已登录 Gitee 的授权页
@@ -860,7 +894,10 @@ class CredentialViewModel @Inject constructor(
         // 必须粘贴带 state 的完整回调 URL 且与本次授权 state 匹配。
         // 裸 code 无 state 可校验，接受它等于绕过 CSRF 防护（攻击者可诱导粘贴其 code
         // 把受害者账号绑到攻击者凭据上），一律拒绝。
-        if (state == null || giteeState == null || !GitOAuth.stateMatches(giteeState!!, state)) {
+        if (state == null || giteeStateExpired() ||
+            !GitOAuth.stateMatches(giteeState!!, state)
+        ) {
+            clearGiteePending()
             _quickLogin.value = QuickLoginUiState.Failed(context.getString(R.string.credential_oauth_state_mismatch), "gitee")
             return
         }
@@ -877,8 +914,12 @@ class CredentialViewModel @Inject constructor(
         )
         try {
             val tokens = gitOAuthClient.exchangeGiteeCode(
-                config.clientId, config.clientSecret, code, config.proxyUrl
+                config.clientId, config.clientSecret, code, config.proxyUrl,
+                localSecret = giteeLocalSecret.orEmpty(),
+                state = giteeState.orEmpty()
             )
+            // state 与本机秘密一次性使用，换到令牌后立即清除。
+            clearGiteePending()
             onOAuthTokens("gitee", config, tokens, generation)
         } catch (e: CancellationException) {
             throw e
@@ -948,6 +989,7 @@ class CredentialViewModel @Inject constructor(
         // 用户已取消/重启授权时旧代次结果直接丢弃，不落盘凭据。
         if (generation != quickLoginGeneration) return
         val replacedPat = hasExistingManualToken(host, username)
+        if (generation != quickLoginGeneration) return
         try {
             credentialRepository.save(
                 credential.copy(lastVerifiedAt = System.currentTimeMillis(), lastVerifiedOk = true)

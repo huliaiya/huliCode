@@ -86,7 +86,15 @@ class BackupExportSelfCheckException(message: String, cause: Throwable? = null) 
  * 导出与导入走同一函数。口令不落盘、不记忆。
  */
 object BackupCrypto {
-    private const val DEFAULT_ITERATIONS = 210_000
+    /**
+     * 新备份 PBKDF2 迭代次数：文件头可被离线爆破确认口令（key-check），
+     * 210k 对现代 GPU 太低，提升到 OWASP 建议的 600k。v3 文件头自描述
+     * 迭代次数，旧版 App（上限 1,000,000）仍可解密新备份。
+     */
+    internal const val DEFAULT_ITERATIONS = 600_000
+
+    /** v2/旧格式文件头不带迭代次数，固定按导出时的 210k 兼容解密，不得随新备份提升。 */
+    private const val LEGACY_ITERATIONS = 210_000
     private const val KEY_LEN_BITS = 256
     private const val GCM_TAG_BITS = 128
     private const val TAG_BYTES = GCM_TAG_BITS / 8
@@ -105,7 +113,7 @@ object BackupCrypto {
     private const val MIN_ITERATIONS = 100_000
 
     /**
-     * 文件头迭代次数上限：导出固定 210k，上限留约 4.7 倍余量给未来提升；
+     * 文件头迭代次数上限：导出固定 600k，上限留余量给未来提升；
      * 再高则恶意备份光靠文件头就能让导入端在 PBKDF2 上烧数分钟（DoS）。
      */
     private const val MAX_ITERATIONS = 1_000_000
@@ -125,7 +133,7 @@ object BackupCrypto {
     internal fun deriveKey(
         password: CharArray,
         salt: ByteArray,
-        iterations: Int = DEFAULT_ITERATIONS
+        iterations: Int = LEGACY_ITERATIONS
     ): SecretKey {
         val normalized = normalizePassword(password)
         try {
@@ -327,7 +335,7 @@ object BackupCrypto {
     private fun decryptV2(input: InputStream, output: OutputStream, password: CharArray) {
         val salt = readBytesOrCorrupt(input, SALT_LEN)
         val nonceBase = readBytesOrCorrupt(input, NONCE_BASE_LEN)
-        val key = deriveKey(password, salt, DEFAULT_ITERATIONS)
+        val key = deriveKey(password, salt, LEGACY_ITERATIONS)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         var index = 0L
         while (true) {

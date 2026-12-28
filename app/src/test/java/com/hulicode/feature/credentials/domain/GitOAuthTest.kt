@@ -29,8 +29,10 @@ class GitOAuthTest {
 
     @Test
     fun giteeProxy_readyWithoutSecretOnlyForBuiltinApp() {
-        val proxy = "https://hulicode-gitee-oauth.example.workers.dev"
+        val proxy = GitOAuth.DEFAULT_GITEE_PROXY_URL
         assertTrue(GitOAuth.isValidProxyUrl(proxy))
+        // 任意其它 HTTPS 代换地址一律拒绝（防授权码/refresh 被发往任意服务器）。
+        assertFalse(GitOAuth.isValidProxyUrl("https://hulicode-gitee-oauth.example.workers.dev"))
         assertFalse(GitOAuth.isValidProxyUrl("http://example.workers.dev"))
         assertFalse(GitOAuth.isValidProxyUrl("https://user@example.workers.dev"))
         assertFalse(GitOAuth.isValidProxyUrl("https://example.workers.dev/?x=1"))

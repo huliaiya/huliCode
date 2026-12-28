@@ -74,8 +74,19 @@ const val GITHUB_APP_INSTALL_URL = "https://github.com/apps/$GITHUB_APP_SLUG/ins
 interface GitOAuthPort {
     suspend fun requestGitLabDeviceCode(clientId: String): GitLabDeviceCode
     suspend fun pollGitLabToken(clientId: String, deviceCode: String): OAuthPollResult
+    /**
+     * [localSecret] 为本次授权的本机一次性秘密、[state] 为授权 state：
+     * 经代换 Worker 换令牌时先登记秘密摘要意图，代换请求带秘密与 state，
+     * Worker 校验后才带 client_secret 向 Gitee 换取（防回环端口被本机
+     * 恶意应用抢占窃取 code 后直接经无鉴权代换口换 token）。
+     */
     suspend fun exchangeGiteeCode(
-        clientId: String, clientSecret: String, code: String, proxyUrl: String = ""
+        clientId: String,
+        clientSecret: String,
+        code: String,
+        proxyUrl: String = "",
+        localSecret: String = "",
+        state: String = ""
     ): OAuthTokens
     /** [endpoint] 须先经 GitOAuth.refreshEndpoint 校验（官方或本机信任的自建实例）。 */
     suspend fun refresh(

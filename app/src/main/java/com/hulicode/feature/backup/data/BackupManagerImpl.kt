@@ -59,6 +59,8 @@ import com.hulicode.feature.settings.data.repository.ProxySettingsRepository
 import com.hulicode.feature.workspace.data.local.dao.RemoteConnectionDao
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.InputStream
@@ -130,6 +132,25 @@ class BackupManagerImpl @Inject constructor(
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
     }.getOrDefault("")
 
+    /**
+     * 全局互斥：导入/导出/自动备份/预览/会话包共用同一把进程级锁，
+     * 任意两项不得交错执行（交错会让还原快照、临时文件清理、插件
+     * 区段互相踩踏）。内部流程（exportToOutput 等）不再重复取锁，
+     * 自动备份内部直接调 exportToOutput 而非公开 export。
+     */
+    internal suspend fun <T> withBackupLock(block: suspend () -> T): T =
+        OPERATION_MUTEX.withLock { block() }
+
+    override suspend fun cleanupStaleTemps() {
+        // 正在执行备份操作时跳过：残留清理不得删掉在用临时文件。
+        if (!OPERATION_MUTEX.tryLock()) return
+        try {
+            cleanupStaleBackupTemps(force = true)
+        } finally {
+            OPERATION_MUTEX.unlock()
+        }
+    }
+
     override suspend fun export(
         password: CharArray?,
         options: BackupOptions,
@@ -137,24 +158,28 @@ class BackupManagerImpl @Inject constructor(
         pluginIds: Set<String>,
         onProgress: (Int) -> Unit
     ) {
-        exportToOutput(password, options, output, pluginIds, onProgress)
+        withBackupLock { exportToOutput(password, options, output, pluginIds, onProgress) }
     }
 
     override suspend fun prepareImport(
         input: InputStream,
         password: CharArray?,
         onProgress: (Int) -> Unit
-    ): PreparedBackupImport = PreparedBackupImport(
-        file = prepareImportFile(input, password, onProgress),
-        wasEncrypted = !(password == null || password.isEmpty())
-    )
+    ): PreparedBackupImport = withBackupLock {
+        PreparedBackupImport(
+            file = prepareImportFile(input, password, onProgress),
+            wasEncrypted = !(password == null || password.isEmpty())
+        )
+    }
 
     override suspend fun exportAllSessions(
         password: CharArray?,
         output: OutputStream,
         onProgress: (Int) -> Unit
     ) {
-        exportToOutput(password, SESSIONS_ONLY_OPTIONS, output, emptySet(), onProgress)
+        withBackupLock {
+            exportToOutput(password, SESSIONS_ONLY_OPTIONS, output, emptySet(), onProgress)
+        }
     }
 
     override suspend fun previewSessionImport(
@@ -162,18 +187,21 @@ class BackupManagerImpl @Inject constructor(
         password: CharArray?,
         onProgress: (Int) -> Unit,
         alreadyDecrypted: Boolean
-    ): Result<SessionImportPreview> =
+    ): Result<SessionImportPreview> = withBackupLock {
         previewSessionImportFromStream(input, password, onProgress, alreadyDecrypted)
+    }
 
     override suspend fun importSessions(
         input: InputStream,
         password: CharArray?,
         onProgress: (Int) -> Unit,
         alreadyDecrypted: Boolean
-    ): Result<SessionImportResult> = importSessionsFromStream(input, password, onProgress, alreadyDecrypted)
+    ): Result<SessionImportResult> = withBackupLock {
+        importSessionsFromStream(input, password, onProgress, alreadyDecrypted)
+    }
 
     override suspend fun exportSession(sessionId: String, output: OutputStream) {
-        exportSessionToOutput(sessionId, output)
+        withBackupLock { exportSessionToOutput(sessionId, output) }
     }
 
     override suspend fun import(
@@ -182,13 +210,15 @@ class BackupManagerImpl @Inject constructor(
         selectedWorkspaces: Set<String>?,
         onProgress: (Int) -> Unit,
         alreadyDecrypted: Boolean
-    ): Result<RestoreStats> = importFromStream(
-        input = input,
-        password = password,
-        selectedWorkspaces = selectedWorkspaces,
-        onProgress = onProgress,
-        alreadyDecrypted = alreadyDecrypted
-    )
+    ): Result<RestoreStats> = withBackupLock {
+        importFromStream(
+            input = input,
+            password = password,
+            selectedWorkspaces = selectedWorkspaces,
+            onProgress = onProgress,
+            alreadyDecrypted = alreadyDecrypted
+        )
+    }
 
     override suspend fun importSelected(
         input: InputStream,
@@ -198,27 +228,34 @@ class BackupManagerImpl @Inject constructor(
         selectedWorkspaces: Set<String>?,
         onProgress: (Int) -> Unit,
         alreadyDecrypted: Boolean
-    ): Result<RestoreStats> = importFromStream(
-        input = input,
-        password = password,
-        selected = selected,
-        conflictPolicy = conflictPolicy,
-        selectedWorkspaces = selectedWorkspaces,
-        onProgress = onProgress,
-        alreadyDecrypted = alreadyDecrypted
-    )
+    ): Result<RestoreStats> = withBackupLock {
+        importFromStream(
+            input = input,
+            password = password,
+            selected = selected,
+            conflictPolicy = conflictPolicy,
+            selectedWorkspaces = selectedWorkspaces,
+            onProgress = onProgress,
+            alreadyDecrypted = alreadyDecrypted
+        )
+    }
 
     override suspend fun runAutoBackup(
         settings: AutoBackupSettings,
+        password: CharArray?,
         onProgress: (Int) -> Unit
-    ): Result<AutoBackupRecord> = runAutoBackupToDirectory(settings, onProgress)
+    ): Result<AutoBackupRecord> = withBackupLock {
+        runAutoBackupToDirectory(settings, password, onProgress)
+    }
 
     override suspend fun previewImport(
         input: InputStream,
         password: CharArray?,
         onProgress: (Int) -> Unit,
         alreadyDecrypted: Boolean
-    ): Result<ImportPreview> = previewImportFromStream(input, password, onProgress, alreadyDecrypted)
+    ): Result<ImportPreview> = withBackupLock {
+        previewImportFromStream(input, password, onProgress, alreadyDecrypted)
+    }
 
     private fun writePluginSections(
         tar: TarArchiveOutputStream,
@@ -234,37 +271,15 @@ class BackupManagerImpl @Inject constructor(
      * 降低进程被杀/取证恢复残留内容的概率。目录递归同理（还原 journal）。
      */
     internal fun deleteTempSecurely(file: File) {
-        runCatching {
-            if (java.nio.file.Files.isSymbolicLink(file.toPath()) || !file.exists()) {
-                file.delete()
-                return@runCatching
-            }
-            if (file.isDirectory) {
-                file.listFiles()?.forEach { deleteTempSecurely(it) }
-                file.delete()
-                return@runCatching
-            }
-            val length = file.length()
-            if (length in 1..MAX_SECURE_DELETE_BYTES) {
-                java.io.RandomAccessFile(file, "rw").use { raf ->
-                    val zeros = ByteArray(64 * 1024)
-                    var remaining = length
-                    raf.seek(0)
-                    while (remaining > 0) {
-                        val chunk = minOf(remaining, zeros.size.toLong()).toInt()
-                        raf.write(zeros, 0, chunk)
-                        remaining -= chunk
-                    }
-                    raf.fd.sync()
-                }
-            }
-            file.delete()
-        }
+        com.hulicode.feature.backup.domain.BackupTempFiles.secureDelete(file)
     }
 
     internal companion object {
         const val TAG = "BackupManager"
         const val PAGE_SIZE = 500
+
+        /** 备份操作全局互斥（进程级，Worker 与界面共用）。 */
+        val OPERATION_MUTEX = Mutex()
 
         /** 「仅会话导出」的数据范围：只开聊天记录，其余段显式关闭，不影响普通备份偏好。 */
         val SESSIONS_ONLY_OPTIONS = BackupOptions(
@@ -295,7 +310,5 @@ class BackupManagerImpl @Inject constructor(
         const val PLUGIN_PREFIX = "plugins/"
         const val MAX_PLUGIN_FILE_BYTES = 8L * 1024 * 1024
         const val MAX_PLUGIN_TOTAL_BYTES = 64L * 1024 * 1024
-        /** 覆写删除的上限：超大临时文件只删不覆写，避免清理本身卡死。 */
-        const val MAX_SECURE_DELETE_BYTES = 512L * 1024 * 1024
     }
 }

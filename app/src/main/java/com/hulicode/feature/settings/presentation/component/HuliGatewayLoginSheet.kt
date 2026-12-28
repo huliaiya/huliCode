@@ -791,6 +791,7 @@ internal fun HuliGatewayAccountContent(
     // 否则已登录账号会被误判成未登录且不再恢复。非 401 失败（断网/5xx）
     // 回落本机缓存资料保持已登录态，只有 401 才认定令牌失效。
     val existingToken = existingProvider?.apiKey?.takeIf { it.isNotBlank() }
+    val latestExistingToken by rememberUpdatedState(existingToken)
     LaunchedEffect(existingToken) {
         if (!client.isConfigured) {
             checking = false
@@ -798,7 +799,16 @@ internal fun HuliGatewayAccountContent(
         }
         val token = existingToken
         if (token == null) {
-            if (currentToken == null) checking = false
+            // 持久令牌被外部清掉/供应商被删（token 由有到无）时同步清 UI，
+            // 不能还显示已登录；刚登录未落库时 existingToken 未变化、
+            // 本 effect 不重跑，不会误清。
+            if (currentToken != null && lastLoginConfig?.apiKey != currentToken) {
+                me = null
+                currentToken = null
+                clearBindPending()
+                bindHintEmail = ""
+            }
+            checking = false
             return@LaunchedEffect
         }
         if (currentToken == token && me != null) {
@@ -806,14 +816,20 @@ internal fun HuliGatewayAccountContent(
             return@LaunchedEffect
         }
         checking = true
+        // 快速切号：旧请求取消异常会被 runCatching 吞掉，必须重抛并
+        // 核对令牌仍最新，旧账号结果不得覆盖新账号显示/资料缓存。
         runCatching { client.me(token) }
             .onSuccess {
+                currentCoroutineContext().ensureActive()
+                if (latestExistingToken != token) return@onSuccess
                 me = it
                 currentToken = token
                 profileStore.save(it.account, it.quota, token)
                 QuotaResetNotifier.onQuotaRefreshed(context, it.quota?.resetAt)
             }
             .onFailure { error ->
+                if (error is CancellationException) throw error
+                if (latestExistingToken != token) return@onFailure
                 val status = (error as? HuliGatewayException)?.httpStatus
                 val cached = profileStore.load(token)
                 if (status != 401 && cached != null) {
@@ -831,12 +847,32 @@ internal fun HuliGatewayAccountContent(
                     )
                     currentToken = token
                 } else if (status == 401) {
+                    // 令牌失效：UI 回未登录的同时清掉持久令牌，
+                    // 否则供应商里还留着失效令牌、重开页面反复 401，
+                    // 与登录 UI 不一致。
                     profileStore.clear()
                     QuotaResetNotifier.onLoggedOut(context)
+                    me = null
+                    currentToken = null
+                    lastLoginConfig = null
+                    latestExisting?.let { existing ->
+                        latestOnLoggedOut(
+                            existing.copy(
+                                apiKey = "",
+                                multiKeyEnabled = false,
+                                apiKeys = emptyList()
+                            )
+                        )
+                    }
+                } else if (currentToken != token) {
+                    // 切到新令牌却查不到资料（断网且无缓存）：清掉旧账号
+                    // 显示，不能拿旧账号冒充新令牌的登录态。
+                    me = null
+                    currentToken = null
                 }
                 showError(error.message)
             }
-        checking = false
+        if (latestExistingToken == token) checking = false
     }
 
     DisposableEffect(Unit) {

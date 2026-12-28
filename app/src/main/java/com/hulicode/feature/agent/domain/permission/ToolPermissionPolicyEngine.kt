@@ -38,7 +38,10 @@ import javax.inject.Singleton
 class ToolPermissionPolicyEngine @Inject constructor(
     private val rulesRepo: PermissionRulesRepository,
     private val toolSafetySettings: ToolSafetyPreferences,
-    @param:ApplicationContext private val appContext: Context
+    @param:ApplicationContext private val appContext: Context,
+    // 浏览器当前页 URL 查询（私网页面读取确认用）；Lazy 避免构造期拉起 WebView，
+    // 单测可不传。
+    private val browserManager: dagger.Lazy<com.hulicode.feature.agent.domain.tool.browser.BrowserManager>? = null
 ) {
     private companion object {
         /** Shizuku 工具：以 adb shell 身份直接操作宿主 Android 系统，按高危处理（一律弹窗、不可记忆）。 */
@@ -71,8 +74,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val SENSITIVE_READ_ACTIONS = mapOf(
             "manageCredentials" to setOf("list"),
             "manageMcp" to setOf("list"),
-            // 与工具侧共用单一事实源，新增只读 action 不会在 AUTO 白名单漏登记。
-            "appControl" to AppControlActions.READ_ONLY
+            // fetch_model_config 带密钥发网络请求，不是纯只读：AUTO 下也逐次确认。
+            "appControl" to (AppControlActions.READ_ONLY - "fetch_model_config")
         )
 
         /** 永不记忆「始终允许」的程序：本身可写盘/联网/提权/杀进程，记前缀等于长期放行。 */
@@ -217,10 +220,17 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 """(?:sh|bash|zsh|dash|ash|python3?|perl|ruby|node)\b"""
         )
 
-        // 下载内容经命令替换/进程替换直接执行（eval "$(curl …)"、bash <(curl …)）。
+        // 下载内容经命令替换/进程替换直接执行（eval "$(curl …)"、bash <(curl …)、
+        // bash -c "$(curl …)"、sh -c '`wget …`'）。
         val DOWNLOAD_EXEC = Regex(
             """(?:\b(?:eval|source)\b[^;&|]*\$\(\s*(?:curl|wget)\b|""" +
-                """(?:^|[;&|]\s*)(?:[^\s;|]*/)?(?:sh|bash|zsh|dash|ash|source|\.)\s+<\(\s*(?:curl|wget)\b)"""
+                """(?:^|[;&|]\s*)(?:[^\s;|]*/)?(?:sh|bash|zsh|dash|ash|source|\.)\s+<\(\s*(?:curl|wget)\b|""" +
+                """\b(?:sh|bash|zsh|dash|ash)\s+-[a-z]*c[a-z]*\s+['"][^'"]*(?:\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b))"""
+        )
+
+        /** 解释器代码直写系统文件（open('/etc/passwd','w')、fs.writeFileSync('/etc/…')）。 */
+        val INTERPRETER_SYSTEM_WRITE = Regex(
+            """(?:open|writeFileSync|writeFile|createWriteStream|Path|write_text|write_bytes|os\.open|fopen)\s*\(\s*['"](?:/etc/|/boot/|/usr/(?:local/)?(?:bin|sbin|lib)/|/root/\.ssh/|~/\.ssh/)"""
         )
 
         /** 输出重定向直写系统配置目录或 SSH 授权键文件。 */
@@ -330,8 +340,16 @@ class ToolPermissionPolicyEngine @Inject constructor(
             return EvalResult(Verdict.DENY, emptyList(), denyReason = reason)
         }
 
-        if (capabilities == setOf(ToolCapability.READ_AGENT_CONFIG)) {
-            return EvalResult(Verdict.ALLOW, emptyList())
+        if (capabilities == setOf(ToolCapability.READ_AGENT_CONFIG) && toolName != "loadSkill") {
+            // 配置读取可枚举凭据元数据/末 4 位、全局记忆、MCP/远程连接：
+            // 引擎无法区分桥接非所有者与本地所有者，统一逐次强确认不可记忆，
+            // 桥接 allowAll 不得自动批准（rememberablePatterns 为空即信号）。
+            return EvalResult(
+                Verdict.ASK,
+                rememberablePatterns = emptyList(),
+                rememberDisabledReason = appContext.getString(R.string.tool_sensitive_read_reason),
+                requiresInAppConfirmation = true
+            )
         }
 
         // 只读工具（readFile/list/search/sendFile 等 AUTO_APPROVE）指向工作区外或
@@ -388,7 +406,21 @@ class ToolPermissionPolicyEngine @Inject constructor(
             val action = (args["action"] as? JsonPrimitive)?.content?.trim()
             // 只读动作直接放行；写动作（navigate/click/evaluate/fill 等）必须询问——
             // 此前 BrowserTool 默认 AUTO_APPROVE，引擎整工具放行，写操作从不弹窗。
+            // 例外：当前页是私网/本地管理页时读取同样逐次确认不可记忆，
+            // 防 navigate 私网后 getText 免确认读走内网页面（读取型 SSRF）。
             if (action in BROWSER_READ_ONLY_ACTIONS) {
+                val tabId = (args["tab_id"] as? JsonPrimitive)?.content
+                    ?: (args["tabId"] as? JsonPrimitive)?.content
+                val currentUrl = runCatching { browserManager?.get()?.getUrl(tabId) }
+                    .getOrNull().orEmpty()
+                if (currentUrl.isNotBlank() && isLocalOrSensitiveBrowserUrl(currentUrl)) {
+                    return EvalResult(
+                        Verdict.ASK,
+                        rememberablePatterns = emptyList(),
+                        rememberDisabledReason = appContext.getString(R.string.tool_browser_write_remember_disabled_reason),
+                        requiresInAppConfirmation = true
+                    )
+                }
                 return EvalResult(Verdict.ALLOW, emptyList())
             }
             if (action in BROWSER_NEVER_REMEMBER_ACTIONS) {
@@ -412,6 +444,25 @@ class ToolPermissionPolicyEngine @Inject constructor(
                         requiresInAppConfirmation = true
                     )
                 }
+            }
+        }
+
+        // 终端 send：目标标签可能是 SSH/REPL/密码提示，按本地 shell 审批
+        // （安全白名单/记忆规则）会误放行。非 AUTO 一律逐次确认不可记忆。
+        // terminal read full=true 读完整历史、省略 tab_id 列全部标签同样逐次确认。
+        if (toolName == TERMINAL_TOOL) {
+            val terminalAction = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+            val fullRead = terminalAction == "read" && (
+                (args["full"] as? JsonPrimitive)?.content?.trim()?.lowercase() == "true" ||
+                    (args["tab_id"] as? JsonPrimitive)?.content.isNullOrBlank()
+                )
+            if (terminalAction == "send" || fullRead) {
+                return EvalResult(
+                    Verdict.ASK,
+                    rememberablePatterns = emptyList(),
+                    rememberDisabledReason = appContext.getString(R.string.tool_action_remember_disabled_reason),
+                    requiresInAppConfirmation = true
+                )
             }
         }
 
@@ -445,13 +496,14 @@ class ToolPermissionPolicyEngine @Inject constructor(
         if (project == null) rulesRepo.loadEffectiveRulesForCurrentProject()
         else rulesRepo.loadEffectiveRulesForProject(project)
 
-    /** 浏览器导航目标是否为本地文件/特殊协议/敏感路径（非普通 http(s) 网页）。 */
+    /** 浏览器导航目标是否为本地文件/特殊协议/私网地址/敏感路径。 */
     private fun isLocalOrSensitiveBrowserUrl(url: String): Boolean {
         if (url.isEmpty()) return false
         val lower = url.lowercase()
         if (lower.startsWith("http://") || lower.startsWith("https://")) {
-            // http(s) URL 里也可能带本机管理端点，交给普通导航确认即可。
-            return false
+            // 私网/本地管理页（路由器、NAS、云 metadata、localhost 服务）
+            // 导航与读取都逐次确认不可记忆，防读取型 SSRF。
+            return isPrivateOrLocalHost(browserHostOf(lower))
         }
         // file:/javascript:/data:/intent:/about:/chrome:/blob:/view-source: 等特殊协议，
         // 以及裸容器路径（/etc/...、~/...、./...、../...）。
@@ -462,6 +514,72 @@ class ToolPermissionPolicyEngine @Inject constructor(
             return true
         }
         return BuiltInSafeCommands.isOutsideOrSensitiveArg(url)
+    }
+
+    /** 从 http(s) URL 提取 host（去 userinfo/端口/IPv6 括号）。 */
+    private fun browserHostOf(lowerUrl: String): String {
+        val authority = lowerUrl.substringAfter("://")
+            .substringBefore('/').substringBefore('?').substringBefore('#')
+            .substringAfterLast('@')
+        return if (authority.startsWith("[")) {
+            authority.substringBefore(']').trim('[', ']')
+        } else {
+            authority.substringBefore(':')
+        }.trimEnd('.')
+    }
+
+    /** host 是否私网/本地/链路本地/metadata（含十进制/十六进制/八进制数字 IP 变体）。 */
+    private fun isPrivateOrLocalHost(host: String): Boolean {
+        if (host.isBlank()) return true
+        if (host == "localhost" || host.endsWith(".localhost") ||
+            host.endsWith(".local") || host.endsWith(".internal") ||
+            host.endsWith(".lan") || host.endsWith(".home") ||
+            host == "metadata.google.internal"
+        ) {
+            return true
+        }
+        if (host == "::1" || host == "::" ||
+            host.startsWith("fe80:") || host.startsWith("fc") && host.contains(':') ||
+            host.startsWith("fd") && host.contains(':')
+        ) {
+            return true
+        }
+        val ipv4 = parseIpv4Variant(host) ?: return false
+        val (a, b) = ipv4
+        return a == 0 || a == 10 || a == 127 ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            (a == 169 && b == 254) ||
+            (a == 100 && b in 64..127) ||
+            a >= 224
+    }
+
+    /** 解析点分/单整数/十六进制/八进制 IPv4 变体，返回前两段。 */
+    private fun parseIpv4Variant(host: String): Pair<Int, Int>? {
+        fun partValue(part: String): Long? = when {
+            part.startsWith("0x") -> part.drop(2).toLongOrNull(16)
+            part.length > 1 && part.startsWith("0") && part.all { it.isDigit() } ->
+                part.toLongOrNull(8)
+            part.all { it.isDigit() } && part.isNotEmpty() -> part.toLongOrNull()
+            else -> null
+        }
+        val parts = host.split('.')
+        if (parts.size == 1) {
+            val value = partValue(parts[0]) ?: return null
+            if (value !in 0..0xFFFFFFFFL) return null
+            return ((value shr 24) and 0xFF).toInt() to ((value shr 16) and 0xFF).toInt()
+        }
+        if (parts.size !in 2..4) return null
+        val values = parts.map { partValue(it) ?: return null }
+        if (values.any { it !in 0..0xFFFFFFFFL }) return null
+        val first = values[0].toInt()
+        val second = if (parts.size == 2) {
+            ((values[1] shr 16) and 0xFF).toInt()
+        } else {
+            values[1].toInt()
+        }
+        if (first !in 0..255 || second !in 0..255) return null
+        return first to second
     }
 
     /**
@@ -668,15 +786,21 @@ class ToolPermissionPolicyEngine @Inject constructor(
         }
         // 下载内容直接管道进 shell 执行（curl | sh、base64 -d | bash）：远程代码执行，确认一次。
         if (PIPE_TO_SHELL.containsMatchIn(command) || DOWNLOAD_EXEC.containsMatchIn(command) ||
-            INTERPRETER_DESTRUCTIVE.containsMatchIn(command)
+            INTERPRETER_DESTRUCTIVE.containsMatchIn(command) ||
+            INTERPRETER_SYSTEM_WRITE.containsMatchIn(command)
         ) {
             return appContext.getString(R.string.tool_reason_destructive_command, "| sh")
+        }
+        // cd 进系统目录后相对重定向写文件（cd /etc && echo x > passwd）。
+        if (cdThenRelativeRedirectToSystem(command)) {
+            return appContext.getString(R.string.tool_reason_destructive_command, "> /etc/*")
         }
         // 重定向直写系统配置/SSH 授权键：持久化后门形态，确认一次。
         if (REDIRECT_TO_SYSTEM_CONFIG.containsMatchIn(command)) {
             return appContext.getString(R.string.tool_reason_destructive_command, "> /etc/*")
         }
         var cwd = "$HOME_DIR/workspace"
+        val downloadedFiles = mutableSetOf<String>()
         for (seg in deepSegments) {
             val program = seg.firstOrNull()?.substringAfterLast('/') ?: continue
             if (program == "cd" || program == "pushd") {
@@ -684,6 +808,29 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 continue
             }
             val args = seg.drop(1)
+            // curl -o x && sh x：下载落盘后执行同一文件，远程代码执行确认一次。
+            if (program in setOf("curl", "wget")) {
+                downloadOutputOf(program, args)?.let {
+                    downloadedFiles += resolveAgainstCwd(it, cwd)
+                }
+            }
+            if (program in setOf("sh", "bash", "zsh", "dash", "ash", "source", ".") ||
+                seg.firstOrNull()?.startsWith("./") == true ||
+                seg.firstOrNull()?.startsWith("/") == true
+            ) {
+                val executed = when {
+                    program in setOf("sh", "bash", "zsh", "dash", "ash", "source", ".") ->
+                        args.firstOrNull { !it.startsWith("-") }
+                    else -> seg.firstOrNull()
+                }
+                if (executed != null &&
+                    resolveAgainstCwd(executed, cwd) in downloadedFiles
+                ) {
+                    return appContext.getString(
+                        R.string.tool_reason_destructive_command, "curl -o; sh"
+                    )
+                }
+            }
             val hit = when {
                 program.startsWith("mkfs") || program in FORMAT_PROGRAMS -> program
                 program in POWER_PROGRAMS -> program
@@ -716,6 +863,9 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 // tee/cp/mv/install/ln 直写系统配置、SSH 目录或块设备：与重定向直写同级，
                 // 此前 `echo x | tee /etc/cron.d/x` 在 AUTO 下静默放行。
                 program == "tee" && args.any { isSystemWritePath(it, cwd) } -> program
+                // cp/mv/install/ln -t/--target-directory 指定目标目录（cp -t /etc x）。
+                program in setOf("cp", "mv", "install", "ln") &&
+                    targetDirectoryOf(args)?.let { isSystemWritePath(it, cwd) } == true -> program
                 // cp/mv/install/ln 只看目标（最后一个非 flag 参数），读系统文件不算写。
                 program in setOf("cp", "mv", "install", "ln") &&
                     args.lastOrNull { !it.startsWith("-") }
@@ -737,6 +887,58 @@ class ToolPermissionPolicyEngine @Inject constructor(
             }
         }
         return null
+    }
+
+    /** cp/mv/install/ln 的 -t/--target-directory 目标目录（组合 flag 形态一并认）。 */
+    private fun targetDirectoryOf(args: List<String>): String? {
+        for (i in args.indices) {
+            val arg = args[i]
+            when {
+                arg == "-t" || arg == "--target-directory" ->
+                    return args.getOrNull(i + 1)
+                arg.startsWith("--target-directory=") ->
+                    return arg.substringAfter('=')
+                arg.startsWith("-") && !arg.startsWith("--") && arg.length > 2 &&
+                    arg.drop(1).contains('t') -> {
+                    val afterT = arg.substringAfter('t')
+                    return afterT.ifEmpty { args.getOrNull(i + 1) }
+                }
+            }
+        }
+        return null
+    }
+
+    /** curl/wget 下载落盘目标（-o/-O/--output/--output-document）。 */
+    private fun downloadOutputOf(program: String, args: List<String>): String? {
+        for (i in args.indices) {
+            val arg = args[i]
+            when {
+                arg in setOf("-o", "--output", "--output-document") ->
+                    return args.getOrNull(i + 1)
+                arg.startsWith("--output=") -> return arg.substringAfter('=')
+                arg.startsWith("--output-document=") -> return arg.substringAfter('=')
+                program == "curl" && arg.startsWith("-o") && arg.length > 2 ->
+                    return arg.drop(2)
+                program == "wget" && arg.startsWith("-O") && arg.length > 2 ->
+                    return arg.drop(2)
+                program == "wget" && arg == "-O" -> return args.getOrNull(i + 1)
+            }
+        }
+        return null
+    }
+
+    /** cd 进系统目录后相对路径输出重定向（cd /etc && echo x > passwd）。 */
+    private fun cdThenRelativeRedirectToSystem(command: String): Boolean {
+        val cdPattern = Regex(
+            """\bcd\s+['"]?(/etc|/boot|/usr(?:/local)?/(?:bin|sbin|lib)|/root/\.ssh|~/\.ssh)(?:/[^;&|\s'"]*)?['"]?\s*(?:&&|;|\|\|)"""
+        )
+        val match = cdPattern.find(command) ?: return false
+        val rest = command.substring(match.range.last + 1)
+        // 后续段出现相对目标输出重定向（非 /dev/null 等安全设备、非 fd 复制）。
+        val redirect = Regex(""">>?\s*['"]?([A-Za-z0-9._][A-Za-z0-9._/-]*)""")
+            .find(rest) ?: return false
+        val target = redirect.groupValues[1]
+        return !target.startsWith("/") && target !in setOf("dev/null")
     }
 
     /** AUTO 高危确认：弹一次确认、不可记忆，不硬拒绝（用户确认即可执行）。 */

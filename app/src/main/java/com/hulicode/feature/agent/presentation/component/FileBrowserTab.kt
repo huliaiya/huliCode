@@ -7,6 +7,8 @@ import android.net.Uri
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -45,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -129,7 +132,8 @@ internal fun FileBrowserTab(
     var pendingRename by remember { mutableStateOf<FileTreeNode?>(null) }
     var pendingDelete by remember { mutableStateOf<FileTreeNode?>(null) }
     // 上传时记住长按的目标目录；系统选择器回调时目标目录行可能已被刷新，不能用菜单节点。
-    var uploadTarget by remember { mutableStateOf<String?>(null) }
+    // rememberSaveable：选择器期间进程被杀/重建后回调仍能拿到目标，不丢上传。
+    var uploadTarget by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
 
     val localFolderLauncher = rememberLauncherForActivityResult(
@@ -315,6 +319,7 @@ internal fun FileBrowserTab(
         val uploadFileAction: (() -> Unit)? = if (node.entry.isDirectory && !isLocalFolderPath) {
             {
                 menuNode = null
+                if (node.path !in expandedPaths) onToggleExpand(node.path)
                 uploadTarget = node.path
                 uploadFileLauncher.launch(arrayOf("*/*"))
             }
@@ -322,6 +327,7 @@ internal fun FileBrowserTab(
         val uploadFolderAction: (() -> Unit)? = if (node.entry.isDirectory && !isLocalFolderPath) {
             {
                 menuNode = null
+                if (node.path !in expandedPaths) onToggleExpand(node.path)
                 uploadTarget = node.path
                 uploadFolderLauncher.launch(null)
             }
@@ -340,12 +346,13 @@ internal fun FileBrowserTab(
             onRemoveLocalFolder = removeFolderAction,
             onNewFile = {
                 menuNode = null
-                if (node.root == null && node.path !in expandedPaths) onToggleExpand(node.path)
+                // 折叠的根/目录里新建后要能看见：先展开（含根节点，此前根被排除）。
+                if (node.path !in expandedPaths) onToggleExpand(node.path)
                 creating = CreateTarget(node.path, CreateKind.FILE)
             },
             onNewFolder = {
                 menuNode = null
-                if (node.root == null && node.path !in expandedPaths) onToggleExpand(node.path)
+                if (node.path !in expandedPaths) onToggleExpand(node.path)
                 creating = CreateTarget(node.path, CreateKind.FOLDER)
             },
             onRename = {
@@ -367,6 +374,7 @@ internal fun FileBrowserTab(
             onPasteHere = {
                 val target = node.path
                 menuNode = null
+                if (target !in expandedPaths) onToggleExpand(target)
                 onPasteEntry(target) { /* 结果由调用方决定是否提示，这里保持静默 */ }
             },
             pluginEntries = filePluginEntries,
@@ -512,6 +520,8 @@ private fun FileTreeActionSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // 插件条目多时菜单会溢出屏幕且够不到底部动作：整列可纵滚。
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = Spacing.xl)
         ) {
             Text(

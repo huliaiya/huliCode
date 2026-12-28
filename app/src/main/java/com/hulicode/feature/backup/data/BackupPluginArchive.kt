@@ -44,25 +44,26 @@ internal suspend fun BackupManagerImpl.restorePluginEntry(
     imported: MutableSet<String>,
     dirs: MutableMap<String, String?>,
     bytesByPlugin: MutableMap<String, Long>
-) {
-    if (entry.isDirectory) return
+): Boolean {
+    if (entry.isDirectory) return true
     val segments = entry.name.split("/", limit = 3)
-    if (segments.size != 3) return
+    if (segments.size != 3) return false
     val pluginId = segments[1]
     val relative = segments[2]
-    if (!pluginArchive.isValidSectionPath(relative)) return
+    if (!pluginArchive.isValidSectionPath(relative)) return false
     val dir = if (dirs.containsKey(pluginId)) {
         dirs[pluginId]
     } else {
         pluginArchive.importTarget(pluginId).also { dirs[pluginId] = it }
-    } ?: return
+    } ?: return false
     val size = entry.size
-    if (size < 0 || size > MAX_PLUGIN_FILE_BYTES) return
+    if (size < 0 || size > MAX_PLUGIN_FILE_BYTES) return false
     val used = bytesByPlugin[pluginId] ?: 0L
-    if (used + size > MAX_PLUGIN_TOTAL_BYTES) return
+    if (used + size > MAX_PLUGIN_TOTAL_BYTES) return false
     val bytes = readEntryCapped(tar, MAX_PLUGIN_FILE_BYTES)
-    if (bytes.size.toLong() != size) return
+    if (bytes.size.toLong() != size) return false
     pluginArchive.writeImportFile(dir, relative, bytes)
     bytesByPlugin[pluginId] = used + bytes.size
     imported += pluginId
+    return true
 }

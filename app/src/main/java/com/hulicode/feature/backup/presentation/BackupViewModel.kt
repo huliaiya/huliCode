@@ -19,6 +19,7 @@ import com.hulicode.feature.backup.domain.BackupUnsupportedVersionException
 import com.hulicode.feature.backup.domain.BackupWrongPasswordException
 import com.hulicode.feature.backup.domain.BackupOptions
 import com.hulicode.feature.backup.domain.BackupSecurity
+import com.hulicode.feature.backup.domain.BackupTempFiles
 import com.hulicode.feature.backup.domain.ConflictPolicy
 import com.hulicode.feature.backup.domain.ImportPreview
 import com.hulicode.feature.backup.domain.RestoreCategory
@@ -39,6 +40,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -95,7 +97,12 @@ sealed class NetworkBackupState {
     data class RemoteList(
         val targetId: String,
         val targetName: String,
-        val items: List<RemoteBackup>
+        val items: List<RemoteBackup>,
+        /**
+         * 拉取列表时的目标快照：后续下载/删除必须操作同一目标，
+         * 不能按 id 重新查当前配置（列表后编辑目标会把操作打到新地址）。
+         */
+        val target: BackupTarget? = null
     ) : NetworkBackupState()
     data class Error(val message: String) : NetworkBackupState()
 }
@@ -141,6 +148,15 @@ class BackupViewModel @Inject constructor(
     var pendingSessionsExportPassword: String = ""
 
     val targets: StateFlow<List<BackupTarget>> = targetRepository.targets
+        .catch { e ->
+            // 目标密钥解密失败等异常不得让收集协程崩溃，也不得静默
+            // 展示空列表误导用户重建覆盖；明确报错，磁盘数据不动。
+            FileLogger.e(TAG, "读取网络备份目标失败", e)
+            _networkState.value = NetworkBackupState.Error(
+                e.message ?: context.getString(R.string.backup_net_list_failed)
+            )
+            emit(emptyList())
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     @Volatile
@@ -170,21 +186,10 @@ class BackupViewModel @Inject constructor(
     private var pendingSelectedWorkspaces: Set<String>? = null
 
     init {
-        // 清理进程被杀时残留的解密备份临时文件（明文 tar 不应长期留在缓存）。
+        // 启动清理进程被杀残留的解密备份临时文件（明文 tar 不应长期
+        // 留在缓存）：经全局互斥，正在执行备份操作时跳过，覆写后删。
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
-                context.cacheDir.listFiles { f ->
-                    f.lastModified() < cutoff && (
-                        (f.name.startsWith("backup") && f.name.endsWith(".tmp")) ||
-                            (f.name.startsWith("netbackup") && f.name.endsWith(".tar.gz")) ||
-                            (f.name.startsWith("netrestore") && f.name.endsWith(".tar.gz")) ||
-                            f.name.startsWith("restore-journal-")
-                        )
-                }?.forEach { stale ->
-                    if (stale.isDirectory) stale.deleteRecursively() else stale.delete()
-                }
-            }
+            runCatching { backupManager.cleanupStaleTemps() }
         }
     }
 
@@ -441,11 +446,52 @@ class BackupViewModel @Inject constructor(
     // ── 网络备份目标 ──────────────────────────────────────────
 
     fun saveTarget(target: BackupTarget) {
-        viewModelScope.launch { targetRepository.save(target) }
+        viewModelScope.launch {
+            // 保存校验/加密/落盘异常必须捕获展示，未捕获会直接崩溃且
+            // 用户以为已保存（地址不合法、Keystore 不可用等）。
+            runCatching { withContext(Dispatchers.IO) { targetRepository.save(target) } }
+                .onFailure { e ->
+                    if (e is CancellationException) throw e
+                    FileLogger.e(TAG, "保存网络备份目标失败", e)
+                    _networkState.value = NetworkBackupState.Error(
+                        when (e.message) {
+                            "backup_webdav_https_required" ->
+                                context.getString(R.string.backup_webdav_https_required)
+                            "backup_endpoint_invalid" ->
+                                context.getString(R.string.backup_endpoint_invalid)
+                            else -> e.message
+                                ?: context.getString(R.string.backup_operation_failed)
+                        }
+                    )
+                }
+        }
     }
 
     fun deleteTarget(id: String) {
-        viewModelScope.launch { targetRepository.delete(id) }
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { targetRepository.delete(id) } }
+                .onFailure { e ->
+                    if (e is CancellationException) throw e
+                    FileLogger.e(TAG, "删除网络备份目标失败", e)
+                    _networkState.value = NetworkBackupState.Error(
+                        e.message ?: context.getString(R.string.backup_operation_failed)
+                    )
+                }
+        }
+    }
+
+    /**
+     * 列表来源与操作目标一致性校验：当前列表状态存在时，下载/删除的
+     * 目标必须与拉取列表时的快照一致（id/类型/地址/目录/桶），
+     * 否则拒绝操作，避免列表后编辑目标把删除打到新地址。
+     */
+    private fun isListedTarget(target: BackupTarget): Boolean {
+        val listed = (_networkState.value as? NetworkBackupState.RemoteList)?.target
+            ?: return true
+        return listed.id == target.id && listed.type == target.type &&
+            listed.endpoint == target.endpoint &&
+            listed.basePath == target.basePath &&
+            listed.bucket == target.bucket
     }
 
     /** 测试任意目标（可未保存）的连通性，结果通过 [onResult] 回调（成功布尔 + 文案）。 */
@@ -513,7 +559,7 @@ class BackupViewModel @Inject constructor(
                 _backupProgress.value = null
                 pw?.fill('\u0000')
                 val file = temp
-                if (file != null) withContext(Dispatchers.IO + NonCancellable) { runCatching { java.io.RandomAccessFile(file, "rw").use { it.setLength(0) } }; file.delete() }
+                if (file != null) withContext(Dispatchers.IO + NonCancellable) { BackupTempFiles.secureDelete(file) }
             }
         }
     }
@@ -528,7 +574,8 @@ class BackupViewModel @Inject constructor(
             }
             result
                 .onSuccess { items ->
-                    _networkState.value = NetworkBackupState.RemoteList(target.id, target.name, items)
+                    _networkState.value =
+                    NetworkBackupState.RemoteList(target.id, target.name, items, target)
                 }
                 .onFailure {
                     _networkState.value = NetworkBackupState.Error(
@@ -540,6 +587,12 @@ class BackupViewModel @Inject constructor(
 
     /** 删除远端某个备份后刷新列表。 */
     fun deleteRemoteBackup(target: BackupTarget, name: String) {
+        if (!isListedTarget(target)) {
+            _networkState.value = NetworkBackupState.Error(
+                context.getString(R.string.backup_net_target_changed)
+            )
+            return
+        }
         _backupProgress.value = null
         _networkState.value = NetworkBackupState.Working
         viewModelScope.launch {
@@ -558,6 +611,12 @@ class BackupViewModel @Inject constructor(
 
     /** 从 [target] 下载 [name] 并进入导入流程。 */
     fun restoreFromRemote(target: BackupTarget, name: String, password: String) {
+        if (!isListedTarget(target)) {
+            _networkState.value = NetworkBackupState.Error(
+                context.getString(R.string.backup_net_target_changed)
+            )
+            return
+        }
         startWorking(0)
         _networkState.value = NetworkBackupState.Idle
         viewModelScope.launch {
@@ -577,7 +636,7 @@ class BackupViewModel @Inject constructor(
                         startImport(ImportSource.Local(temp), pw, progressStart = 20)
                     }
                     .onFailure {
-                        withContext(Dispatchers.IO + NonCancellable) { temp.delete() }
+                        withContext(Dispatchers.IO + NonCancellable) { BackupTempFiles.secureDelete(temp) }
                         pw?.fill('\u0000')
                         _backupProgress.value = null
                         _state.value = BackupState.Error(describeImportError(it))
@@ -740,7 +799,7 @@ class BackupViewModel @Inject constructor(
             _backupProgress.value = null
             viewModelScope.launch(Dispatchers.IO + NonCancellable) {
                 clearPreparedImport()
-                (source as? ImportSource.Local)?.file?.delete()
+                (source as? ImportSource.Local)?.file?.let { BackupTempFiles.secureDelete(it) }
             }
         }
     }
@@ -794,7 +853,7 @@ class BackupViewModel @Inject constructor(
             _backupProgress.value = null
             viewModelScope.launch(Dispatchers.IO + NonCancellable) {
                 clearPreparedImport()
-                (source as? ImportSource.Local)?.file?.delete()
+                (source as? ImportSource.Local)?.file?.let { BackupTempFiles.secureDelete(it) }
             }
         }
     }
@@ -863,25 +922,32 @@ class BackupViewModel @Inject constructor(
     /** 删除下载到本地的临时文件（SAF 来源无副作用）。 */
     private suspend fun discardLocalSource(source: ImportSource) {
         val file = (source as? ImportSource.Local)?.file ?: return
-        withContext(Dispatchers.IO + NonCancellable) { file.delete() }
+        withContext(Dispatchers.IO + NonCancellable) { BackupTempFiles.secureDelete(file) }
     }
 
     private suspend fun clearPreparedImport() {
         val file = preparedImport
         preparedImport = null
         preparedWasEncrypted = false
-        withContext(Dispatchers.IO + NonCancellable) { file?.delete() }
+        withContext(Dispatchers.IO + NonCancellable) { file?.let { BackupTempFiles.secureDelete(it) } }
     }
 
     override fun onCleared() {
-        preparedImport?.delete()
+        // 解密明文临时文件覆写后删除；覆写大文件不能堵主线程，后台
+        // 线程执行，进程被杀的残留由下次启动清理兜底。
+        val temps = listOfNotNull(
+            preparedImport,
+            (pendingSource as? ImportSource.Local)?.file,
+            (retryImportSource as? ImportSource.Local)?.file
+        )
         preparedImport = null
         preparedWasEncrypted = false
-        (pendingSource as? ImportSource.Local)?.file?.delete()
         pendingSource = null
-        (retryImportSource as? ImportSource.Local)?.file?.delete()
         retryImportSource = null
         retrySessionImportUri = null
+        if (temps.isNotEmpty()) {
+            Thread { temps.forEach { BackupTempFiles.secureDelete(it) } }.start()
+        }
         super.onCleared()
     }
 
@@ -949,11 +1015,55 @@ class BackupViewModel @Inject constructor(
     /** 保存自动备份配置并同步调度周期任务。 */
     fun saveAutoBackupSettings(settings: AutoBackupSettings) {
         viewModelScope.launch {
-            autoBackupSettingsRepository.save(settings)
-            if (settings.enabled && settings.directoryUri != null) {
-                AutoBackupScheduler.schedule(context, settings.frequency)
-            } else {
-                AutoBackupScheduler.cancel(context)
+            runCatching {
+                autoBackupSettingsRepository.save(settings)
+                if (settings.enabled && settings.directoryUri != null) {
+                    AutoBackupScheduler.schedule(context, settings.frequency)
+                } else {
+                    AutoBackupScheduler.cancel(context)
+                }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                FileLogger.e(TAG, "保存自动备份设置失败", e)
+                _state.value = BackupState.Error(describeImportError(e))
+            }
+        }
+    }
+
+    /** 设置/更改自动备份口令（Keystore 加密保存，之后自动备份加密写出）。 */
+    fun setAutoBackupPassword(password: String) {
+        if (!BackupSecurity.isValidExportPassword(password.toCharArray())) {
+            _state.value = BackupState.Error(
+                context.getString(
+                    R.string.backup_password_too_short,
+                    BackupSecurity.MIN_EXPORT_PASSWORD_LENGTH
+                )
+            )
+            return
+        }
+        viewModelScope.launch {
+            val chars = password.toCharArray()
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    autoBackupSettingsRepository.savePassword(chars)
+                }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                FileLogger.e(TAG, "保存自动备份口令失败", e)
+                _state.value = BackupState.Error(describeImportError(e))
+            }
+        }
+    }
+
+    /** 清除自动备份口令；之后自动备份暂停，直到重新设置口令或确认明文。 */
+    fun clearAutoBackupPassword() {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { autoBackupSettingsRepository.clearPassword() }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                FileLogger.e(TAG, "清除自动备份口令失败", e)
+                _state.value = BackupState.Error(describeImportError(e))
             }
         }
     }
@@ -967,9 +1077,15 @@ class BackupViewModel @Inject constructor(
         }
         startWorking(0)
         viewModelScope.launch {
+            var password: CharArray? = null
             try {
+                password = withContext(Dispatchers.IO) {
+                    autoBackupSettingsRepository.loadPassword()
+                }
                 val result = withContext(Dispatchers.IO) {
-                    backupManager.runAutoBackup(settings) { progress -> updateProgress(progress) }
+                    backupManager.runAutoBackup(settings, password) { progress ->
+                        updateProgress(progress)
+                    }
                 }
                 result.onSuccess {
                     FileLogger.i(TAG, "立即自动备份成功：${it.fileName}")
@@ -982,6 +1098,7 @@ class BackupViewModel @Inject constructor(
                 FileLogger.e(TAG, "立即自动备份异常", e)
                 _state.value = BackupState.Error(describeImportError(e))
             } finally {
+                password?.fill('\u0000')
                 _backupProgress.value = null
             }
         }

@@ -65,16 +65,20 @@ class WorkflowModelResolver @Inject constructor(
     suspend fun effectiveProvider(context: AgentContext): AIProvider =
         standaloneProvider(providerConfig(context), context.sessionId)
 
-    /** 本轮显式指定的 provider/model 优先；缺失、禁用或无 Key 时回退会话绑定与全局默认。 */
+    /** 本轮显式指定的 provider/model 优先；缺失、禁用、无 Key 或指定模型已不在列表时回退会话绑定与全局默认。 */
     suspend fun providerConfig(context: AgentContext): AIProviderConfig {
         val turn = context.turn
-        val config = if (turn?.providerId.isNullOrBlank()) {
-            providerConfig(context.sessionId)
+        val specified = if (turn?.providerId.isNullOrBlank()) {
+            null
         } else {
             val selected = findProviderConfig(turn.providerId!!)
-            selected?.takeIf { it.isEnabled && it.hasUsableApiKey }
-                ?.copy(selectedModel = turn.model?.takeIf { it.isNotBlank() } ?: selected.effectiveModel)
-        } ?: throw IllegalStateException("当前会话未配置模型，请先选择一个模型")
+            val model = turn.model?.takeIf { it.isNotBlank() }
+            selected?.takeIf {
+                it.isEnabled && it.hasUsableApiKey && (model == null || model in it.models)
+            }?.copy(selectedModel = model ?: selected.effectiveModel)
+        }
+        val config = specified ?: providerConfig(context.sessionId)
+            ?: throw IllegalStateException("当前会话未配置模型，请先选择一个模型")
         if (config.effectiveModel.isBlank()) throw IllegalStateException("「${config.name}」未选择模型")
         return config
     }
@@ -160,16 +164,9 @@ class WorkflowModelResolver @Inject constructor(
         return standaloneProvider(config.copy(selectedModel = judgeModel), sessionId)
     }
 
-    /** 本轮实际使用的模型是否支持图片输入；取不到配置时按不支持处理。 */
+    /** 本轮实际使用的模型是否支持图片输入；与实际装配同源解析（含失效回退），取不到配置时按不支持处理。 */
     suspend fun supportsVision(context: AgentContext): Boolean {
-        val turn = context.turn
-        val config = if (turn?.providerId.isNullOrBlank()) {
-            providerConfig(context.sessionId)
-        } else {
-            findProviderConfig(turn.providerId!!)?.copy(
-                selectedModel = turn.model?.takeIf { it.isNotBlank() } ?: turn.model.orEmpty()
-            )
-        } ?: return false
+        val config = runCatching { providerConfig(context) }.getOrNull() ?: return false
         val metadata = metadataFor(config)
         return metadata.supportsVision
     }

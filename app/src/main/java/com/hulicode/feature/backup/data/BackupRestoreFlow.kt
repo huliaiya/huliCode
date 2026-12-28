@@ -91,7 +91,10 @@ internal suspend fun BackupManagerImpl.importFromStream(
             val file = prepareImportFile(input, pw)
             prepared = file
             val (meta, scan) = scanAndParseMetadata(file)
-            if (pw == null && !alreadyDecrypted && BackupSecurity.plaintextSecretsPresent(meta)) {
+            if (pw == null && !alreadyDecrypted &&
+                (BackupSecurity.plaintextSecretsPresent(meta) ||
+                    scan.sensitiveWorkspaceFiles > 0)
+            ) {
                 throw BackupImportException(
                     context.getString(R.string.backup_plaintext_credentials_rejected)
                 )
@@ -197,7 +200,9 @@ internal data class RollbackSnapshot(
     /** 应用设置段快照（主题/字体/模式/同步等 restoreMeta 实际会改的字段）。 */
     val appSettingsMeta: BackupMetadata? = null,
     val disabledSkills: Set<String> = emptySet(),
-    val pluginEnabled: Map<String, Boolean> = emptyMap()
+    val pluginEnabled: Map<String, Boolean> = emptyMap(),
+    /** 还原前已有的容器 profile id：回滚删除还原新增的 profile。 */
+    val containerProfileIds: Set<String> = emptySet()
 )
 
 internal suspend fun BackupManagerImpl.captureRollbackSnapshot(journalDir: File): RollbackSnapshot = RollbackSnapshot(
@@ -232,7 +237,10 @@ internal suspend fun BackupManagerImpl.captureRollbackSnapshot(journalDir: File)
         )
     }.getOrNull(),
     disabledSkills = skillConfigRepository.disabledNames(),
-    pluginEnabled = pluginManager.plugins.value.associate { it.id to it.record.enabled }
+    pluginEnabled = pluginManager.plugins.value.associate { it.id to it.record.enabled },
+    containerProfileIds = runCatching {
+        containerSettings.customProfilesFlow.first().map { it.id }.toSet()
+    }.getOrDefault(emptySet())
 )
 
 /**
@@ -259,7 +267,7 @@ internal class RestoreJournal(val dir: File) {
                         FileOutputStream(copy).use { output -> input.copyTo(output) }
                     }
                 }.onSuccess { workspaceFiles[key] = copy }
-                    .onFailure { runCatching { copy.delete() } }
+                    .onFailure { secureDeleteTemp(copy) }
                 return key in workspaceFiles
             }
             !target.exists() && !java.nio.file.Files.isSymbolicLink(target.toPath()) -> {
@@ -425,6 +433,14 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
     snapshot.appSettingsMeta?.let { meta ->
         rollbackSection("应用设置") {
             restoreMeta(meta, selected = setOf(RestoreCategory.APP_SETTINGS))
+            // 删除还原新增的容器 profile：只写回快照设置不会移除新增
+            // profile，其 extraArgs/extraBindings 会继续生效。
+            containerSettings.customProfilesFlow.first()
+                .filter { it.id !in snapshot.containerProfileIds }
+                .forEach { profile ->
+                    runCatching { containerSettings.deleteCustomProfile(profile.id) }
+                        .onFailure { sectionFailures++ }
+                }
         }
     }
     rollbackSection("技能禁用/插件启停") {
@@ -496,7 +512,7 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
                                 java.nio.file.StandardCopyOption.REPLACE_EXISTING
                             )
                         } finally {
-                            if (tmp.exists()) tmp.delete()
+                            if (tmp.exists()) secureDeleteTemp(tmp)
                         }
                     } else {
                         workspaceFailures++
@@ -549,7 +565,7 @@ internal fun captureConfigDir(dir: File, destDir: File): ConfigDirSnapshot {
             }.onSuccess {
                 copies[rel] = copy
                 totalBytes += file.length()
-            }.onFailure { runCatching { copy.delete() } }
+            }.onFailure { secureDeleteTemp(copy) }
         }
     return ConfigDirSnapshot(copies = copies, existingPaths = existing)
 }
@@ -594,7 +610,7 @@ internal fun restoreConfigDir(dir: File, snapshot: ConfigDirSnapshot): Int {
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING
                 )
             } finally {
-                if (tmp.exists()) tmp.delete()
+                if (tmp.exists()) secureDeleteTemp(tmp)
             }
         }.onFailure { failures++ }
     }
@@ -641,7 +657,10 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
                 }
                 checkLegacyScanShape(rawScan)
                 val meta = metadata ?: throw BackupNotBackupException()
-                if (pw == null && !alreadyDecrypted && BackupSecurity.plaintextSecretsPresent(meta)) {
+                if (pw == null && !alreadyDecrypted &&
+                    (BackupSecurity.plaintextSecretsPresent(meta) ||
+                        rawScan.sensitiveWorkspaceFiles > 0)
+                ) {
                     throw BackupImportException(
                         context.getString(R.string.backup_plaintext_credentials_rejected)
                     )
@@ -687,7 +706,10 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
                     unknownEntryCount = scan.unknownEntries,
                     mcpStdioCount = meta.mcpServers.count { it.isStdio },
                     allowRuleCount = BackupSecurity.allowRuleCount(meta),
-                    hasAutoPermissionMode = BackupSecurity.hasAutoPermissionMode(meta)
+                    hasAutoPermissionMode = BackupSecurity.hasAutoPermissionMode(meta),
+                    nonRollbackableCategories =
+                        BackupSecurity.nonRollbackableCategories(meta, scan),
+                    exportWarningCount = meta.exportWarnings.size
                 )
             }
         }
@@ -887,15 +909,24 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                         entry = tar.nextEntry
                         continue
                     }
-                    val count = restoreJsonl(tar, ChatSessionDto.serializer(), jsonlBudget) { dtos ->
-                        val entities = dtos.map { dto ->
+                    var inserted = 0
+                    restoreJsonl(tar, ChatSessionDto.serializer(), jsonlBudget) { dtos ->
+                        var entities = dtos.map { dto ->
                             restoreSessionWorkspace(dto, restoreMapping).toEntity()
                         }
+                        if (conflictPolicy == ConflictPolicy.MERGE) {
+                            // MERGE 只补充缺失：已有会话不被备份覆盖。
+                            val existing = chatSessionDao.getByIds(
+                                entities.map { it.id }.distinct()
+                            ).map { it.id }.toSet()
+                            entities = entities.filter { it.id !in existing }
+                        }
                         recordPriorSessions(journal, entities.map { it.id })
-                        chatSessionDao.upsertAll(entities)
+                        if (entities.isNotEmpty()) chatSessionDao.upsertAll(entities)
+                        inserted += entities.size
                     }
-                    FileLogger.i(TAG, "恢复会话 $count 条")
-                    stats += RestoreStats(chatSessions = count)
+                    FileLogger.i(TAG, "恢复会话 $inserted 条")
+                    stats += RestoreStats(chatSessions = inserted)
                     onProgress(15)
                 }
                 FILE_MESSAGES -> {
@@ -904,13 +935,21 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                         entry = tar.nextEntry
                         continue
                     }
-                    val count = restoreJsonl(tar, AgentMessageDto.serializer(), jsonlBudget) { dtos ->
-                        val entities = dtos.map { it.toEntity() }
+                    var inserted = 0
+                    restoreJsonl(tar, AgentMessageDto.serializer(), jsonlBudget) { dtos ->
+                        var entities = dtos.map { it.toEntity() }
+                        if (conflictPolicy == ConflictPolicy.MERGE) {
+                            val existing = agentMessageDao.getByIds(
+                                entities.map { it.id }.distinct()
+                            ).map { it.id }.toSet()
+                            entities = entities.filter { it.id !in existing }
+                        }
                         recordPriorMessages(journal, entities.map { it.id })
-                        agentMessageDao.insertAll(entities)
+                        if (entities.isNotEmpty()) agentMessageDao.insertAll(entities)
+                        inserted += entities.size
                     }
-                    FileLogger.i(TAG, "恢复消息 $count 条")
-                    stats += RestoreStats(agentMessages = count)
+                    FileLogger.i(TAG, "恢复消息 $inserted 条")
+                    stats += RestoreStats(agentMessages = inserted)
                     onProgress(35)
                 }
                 FILE_TODOS -> {
@@ -919,13 +958,21 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                         entry = tar.nextEntry
                         continue
                     }
-                    val count = restoreJsonl(tar, TodoItemDto.serializer(), jsonlBudget) { dtos ->
-                        val entities = dtos.map { it.toEntity() }
+                    var inserted = 0
+                    restoreJsonl(tar, TodoItemDto.serializer(), jsonlBudget) { dtos ->
+                        var entities = dtos.map { it.toEntity() }
+                        if (conflictPolicy == ConflictPolicy.MERGE) {
+                            val existing = todoItemDao.getByIds(
+                                entities.map { it.id }.distinct()
+                            ).map { it.id }.toSet()
+                            entities = entities.filter { it.id !in existing }
+                        }
                         recordPriorTodos(journal, entities.map { it.id })
-                        todoItemDao.upsertAll(entities)
+                        if (entities.isNotEmpty()) todoItemDao.upsertAll(entities)
+                        inserted += entities.size
                     }
-                    FileLogger.i(TAG, "恢复待办 $count 条")
-                    stats += RestoreStats(todoItems = count)
+                    FileLogger.i(TAG, "恢复待办 $inserted 条")
+                    stats += RestoreStats(todoItems = inserted)
                     onProgress(45)
                 }
                 else -> {
@@ -936,7 +983,10 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                         entry = tar.nextEntry
                         continue
                     }
-                            val delta = restoreWorkspaceEntry(tar, entry.name, selectedWorkspaces, restoreMapping, journal)
+                            val delta = restoreWorkspaceEntry(
+                                tar, entry.name, selectedWorkspaces, restoreMapping, journal,
+                                conflictPolicy
+                            )
                             stats += delta
                             if (delta.workspaceFiles > 0) {
                                 workspaceDone++
@@ -951,7 +1001,12 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                                 entry = tar.nextEntry
                                 continue
                             }
-                            restorePluginEntry(tar, entry, importedPlugins, pluginDirs, pluginBytes)
+                            if (!restorePluginEntry(
+                                    tar, entry, importedPlugins, pluginDirs, pluginBytes
+                                )
+                            ) {
+                                stats += RestoreStats(failures = 1)
+                            }
                             pluginEntries++
                             onProgress((80 + pluginEntries.coerceAtMost(10)).coerceAtMost(90))
                         }
@@ -1054,29 +1109,50 @@ internal suspend fun BackupManagerImpl.restoreLegacy(
     var stats = restoreMeta(snapshot.toMetadata(), selected, conflictPolicy)
     val importChatHistory = selected == null || RestoreCategory.CHAT_HISTORY in selected
     if (!importChatHistory) return stats
+    var sessionCount = 0
+    var messageCount = 0
+    var todoCount = 0
     if (snapshot.chatSessions.isNotEmpty()) {
         // 按备份中的工作区路径逐个解析到目标工作区（不存在则自动创建空工作区），不再全部塞进当前工作区。
         val restoreMapping = mutableMapOf<String, Workspace>()
-        val entities = snapshot.chatSessions.map {
+        var entities = snapshot.chatSessions.map {
             restoreSessionWorkspace(it, restoreMapping).toEntity()
         }
+        if (conflictPolicy == ConflictPolicy.MERGE) {
+            val existing = entities.map { it.id }.distinct().chunked(500)
+                .flatMap { chatSessionDao.getByIds(it) }.map { it.id }.toSet()
+            entities = entities.filter { it.id !in existing }
+        }
         recordPriorSessions(journal, entities.map { it.id })
-        chatSessionDao.upsertAll(entities)
+        if (entities.isNotEmpty()) chatSessionDao.upsertAll(entities)
+        sessionCount = entities.size
     }
     if (snapshot.agentMessages.isNotEmpty()) {
-        val entities = snapshot.agentMessages.map { it.toEntity() }
+        var entities = snapshot.agentMessages.map { it.toEntity() }
+        if (conflictPolicy == ConflictPolicy.MERGE) {
+            val existing = entities.map { it.id }.distinct().chunked(500)
+                .flatMap { agentMessageDao.getByIds(it) }.map { it.id }.toSet()
+            entities = entities.filter { it.id !in existing }
+        }
         recordPriorMessages(journal, entities.map { it.id })
-        agentMessageDao.insertAll(entities)
+        if (entities.isNotEmpty()) agentMessageDao.insertAll(entities)
+        messageCount = entities.size
     }
     if (snapshot.todoItems.isNotEmpty()) {
-        val entities = snapshot.todoItems.map { it.toEntity() }
+        var entities = snapshot.todoItems.map { it.toEntity() }
+        if (conflictPolicy == ConflictPolicy.MERGE) {
+            val existing = entities.map { it.id }.distinct().chunked(500)
+                .flatMap { todoItemDao.getByIds(it) }.map { it.id }.toSet()
+            entities = entities.filter { it.id !in existing }
+        }
         recordPriorTodos(journal, entities.map { it.id })
-        todoItemDao.upsertAll(entities)
+        if (entities.isNotEmpty()) todoItemDao.upsertAll(entities)
+        todoCount = entities.size
     }
     return stats + RestoreStats(
-        chatSessions = snapshot.chatSessions.size,
-        agentMessages = snapshot.agentMessages.size,
-        todoItems = snapshot.todoItems.size
+        chatSessions = sessionCount,
+        agentMessages = messageCount,
+        todoItems = todoCount
     )
 }
 
@@ -1108,6 +1184,16 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     var restoreFailures = 0
     var restoredGitCredentials = 0
     var restoredGenericCredentials = 0
+    // 统计按实际写入计，不按 metadata 自报条数（MERGE 跳过、非法条目
+    // 丢弃、未安装插件等都不算恢复成功）。
+    var restoredProviders = 0
+    var restoredRemoteConnections = 0
+    var restoredRemoteMounts = 0
+    var restoredMcpServers = 0
+    var restoredPermissionRules = 0
+    var restoredModelParameters = 0
+    var restoredPlugins = 0
+    var restoredAppSettings = 0
     // 新设备/未装容器时配置目录可能不存在，技能/记忆/MCP/权限等文件写入会 IO 失败；
     // 还原前先建好目录，避免整包在元数据段失败回滚。
     runCatching { containerInstaller.hulicodeDir.mkdirs() }
@@ -1115,38 +1201,56 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     val importProviders = selected == null || RestoreCategory.PROVIDERS in selected
     if (importProviders && meta.providers.isNotEmpty()) {
         val providers = if (conflictPolicy == ConflictPolicy.MERGE) {
-            meta.providers.filter { it.id !in existingProviderIds }
+            // 以还原当下本地实际 id 为准（旧格式路径未预传 existing 集合）。
+            val existing = existingProviderIds +
+                aiProviderDao.getAllProvidersOnce().map { it.id }
+            meta.providers.filter { it.id !in existing }
         } else {
             meta.providers
         }
-        aiProviderDao.insertAllProviders(providers.map { it.toEntity(aiProviderDao.getProviderById(it.id)) })
+        val entities = providers.map { it.toEntity(aiProviderDao.getProviderById(it.id)) }
+        if (entities.isNotEmpty()) aiProviderDao.insertAllProviders(entities)
+        restoredProviders = entities.map { it.id }.distinct().size
     }
     restoreStage = context.getString(R.string.backup_restore_stage_remote)
     val importRemote = selected == null || RestoreCategory.REMOTE_CONNECTIONS in selected
     if (importRemote && meta.remoteConnections.isNotEmpty()) {
         val connections = if (conflictPolicy == ConflictPolicy.MERGE) {
-            meta.remoteConnections.filter { it.id !in existingConnectionIds }
+            val existing = existingConnectionIds +
+                remoteConnectionDao.getAllConnectionsOnce().map { it.id }
+            meta.remoteConnections.filter { it.id !in existing }
         } else {
             meta.remoteConnections
         }
-        remoteConnectionDao.insertAllConnections(connections.mapNotNull { it.toEntity(remoteConnectionDao.getConnectionById(it.id)) })
+        val entities = connections.mapNotNull {
+            it.toEntity(remoteConnectionDao.getConnectionById(it.id))
+        }
+        if (entities.isNotEmpty()) remoteConnectionDao.insertAllConnections(entities)
+        restoredRemoteConnections = entities.map { it.id }.distinct().size
+        restoreFailures += connections.size - entities.size
     }
     if (importRemote && meta.remoteMounts.isNotEmpty()) {
         // 指向已移除协议（旧版本的本地通道）的挂载一并跳过，避免外键约束失败。
+        // MERGE 时已有挂载不被覆盖（此前挂载无条件 upsert）。
         val connectionIds = remoteConnectionDao.getAllConnectionsOnce().map { it.id }.toSet()
-        remoteConnectionDao.insertAllMounts(
-            meta.remoteMounts.map { it.toEntity() }.filter { it.connectionId in connectionIds }
-        )
+        val existingMountIds = if (conflictPolicy == ConflictPolicy.MERGE) {
+            remoteConnectionDao.getAllMountsOnce().map { it.id }.toSet()
+        } else {
+            emptySet()
+        }
+        val mounts = meta.remoteMounts.map { it.toEntity() }
+            .filter { it.connectionId in connectionIds && it.id !in existingMountIds }
+        if (mounts.isNotEmpty()) remoteConnectionDao.insertAllMounts(mounts)
+        restoredRemoteMounts = mounts.map { it.id }.distinct().size
     }
     restoreStage = context.getString(R.string.backup_restore_stage_mcp)
     val importMcp = selected == null || RestoreCategory.MCP_SERVERS in selected
     if (importMcp && meta.mcpServers.isNotEmpty()) {
         // 还原的 MCP 一律禁用：stdio command 不得因还原备份被 reload 自动执行，用户手动启用。
         // MERGE 时只追加本地没有的 server，本地已有配置不被冲掉。
+        val existingServers = mcpConfigRepository.getGlobalServers()
         val servers = if (conflictPolicy == ConflictPolicy.MERGE) {
-            BackupSecurity.mergeRestoredMcpServers(
-                mcpConfigRepository.getGlobalServers(), meta.mcpServers
-            )
+            BackupSecurity.mergeRestoredMcpServers(existingServers, meta.mcpServers)
         } else {
             BackupSecurity.disableRestoredMcpServers(meta.mcpServers)
         }
@@ -1154,27 +1258,43 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             "MCP 配置无法解析，还原写入被拒绝"
         }
         mcpManager.reload()
+        restoredMcpServers = if (conflictPolicy == ConflictPolicy.MERGE) {
+            (servers.size - existingServers.size).coerceAtLeast(0)
+        } else {
+            servers.map { it.name }.distinct().size
+        }
     }
     restoreStage = context.getString(R.string.backup_restore_stage_rules)
     val importRules = selected == null || RestoreCategory.PERMISSION_RULES in selected
     if (importRules && meta.globalPermissionRules.isNotEmpty()) {
         // MERGE 时本地规则保留、只追加不重复的，本地决定不被备份 ALLOW 覆盖。
+        val existingRules = permissionRulesRepository.getGlobalRulesOnce()
         val rules = if (conflictPolicy == ConflictPolicy.MERGE) {
             BackupSecurity.mergeRestoredPermissionRules(
-                permissionRulesRepository.getGlobalRulesOnce(), meta.globalPermissionRules
+                existingRules, meta.globalPermissionRules
             )
         } else {
             meta.globalPermissionRules
         }
         permissionRulesRepository.setGlobalRules(rules)
+        restoredPermissionRules = if (conflictPolicy == ConflictPolicy.MERGE) {
+            (rules.size - existingRules.size).coerceAtLeast(0)
+        } else {
+            rules.distinctBy { it.toolName to it.pattern }.size
+        }
     }
     // 应用设置以实际内容为准（不信 includesAppSettings 自报）：标记为假但塞了
     // 代理/AUTO 等字段时类别已在预览暴露、用户勾选后才到这里；标记为假且全是
     // 默认值（未勾选应用设置的导出）不得拿默认值覆盖本地设置。
     restoreStage = context.getString(R.string.backup_restore_stage_app_settings)
+    // MERGE 语义是只补充缺失、不覆盖已有；应用设置是单例且无法区分
+    // 「本地未设置」与「本地就是默认值」，MERGE 时整段跳过保留本地，
+    // 需要应用备份设置时选覆盖策略（此前 MERGE 仍全量覆盖）。
     if ((selected == null || RestoreCategory.APP_SETTINGS in selected) &&
+        conflictPolicy != ConflictPolicy.MERGE &&
         BackupSecurity.hasAppSettings(meta)
     ) {
+        restoredAppSettings = 1
         // 全量设置备份（includesAppSettings=true）才按备份值全覆盖（含默认值）；
         // 只是部分字段非默认触发类别时，只应用实际携带的非默认字段，
         // 其余字段的默认值不得把本地设置冲回默认。
@@ -1340,11 +1460,15 @@ internal suspend fun BackupManagerImpl.restoreMeta(
                     }
             }
             sanitizedProfiles.forEach { profile ->
-                // 未含密钥导出时 env 值被剥离为空：同 id 保留本地已有 env 值。
+                // 未含密钥导出时 env 值被剥离为空：仅当除 env 外与本地
+                // 同 id profile 完全一致时才继承本地 env 秘密。同 id 不是
+                // 身份证明，改过 bindings/args/rootfs 的 profile 不得借
+                // 继承把本地令牌注入它控制的容器。
                 val existing = existingProfiles[profile.id]
                 val restored = if (existing != null &&
                     profile.env.values.all { it.isBlank() } &&
-                    existing.env.values.any { it.isNotBlank() }
+                    existing.env.values.any { it.isNotBlank() } &&
+                    BackupSecurity.canInheritProfileEnv(existing, profile)
                 ) {
                     profile.copy(
                         env = profile.env.mapValues { (key, value) ->
@@ -1393,21 +1517,45 @@ internal suspend fun BackupManagerImpl.restoreMeta(
                 com.hulicode.feature.execution.domain.ExecutionMode.valueOf(mode)
             }.getOrNull()?.let { executionModeStore.setExecutionMode(it) }
         }
-        meta.activeBackendId?.takeIf { it.isNotBlank() }?.let {
-            executionModeStore.setActiveBackendId(it)
+        // 激活后端只接受本机已注册的后端 id，任意字符串不得落盘
+        // （未知 id 会让后续命令执行目标不可预测）。
+        meta.activeBackendId?.takeIf { it.isNotBlank() }?.let { backendId ->
+            if (executionBackendRegistry.backends.value.any { it.id == backendId }) {
+                executionModeStore.setActiveBackendId(backendId)
+            } else {
+                restoreFailures++
+                FileLogger.w(TAG, "还原的 activeBackendId 未注册，已忽略：$backendId")
+            }
         }
     }
     restoreStage = context.getString(R.string.backup_restore_stage_model_parameters)
     if (selected == null || RestoreCategory.MODEL_PARAMETERS in selected) {
+        val existingKeys = if (conflictPolicy == ConflictPolicy.MERGE) {
+            customModelMetadataStore.all().keys
+        } else {
+            emptySet()
+        }
         meta.modelParameters.forEach { dto ->
+            // MERGE 只补充缺失的模型参数，已有自定义参数不被覆盖。
+            if (dto.key in existingKeys) return@forEach
             customModelMetadataStore.put(dto.providerId ?: "", dto.id, dto.toModelMetadata())
+            restoredModelParameters++
         }
         meta.modelReasoningEfforts.forEach { dto ->
             val (providerId, model) = dto.key.split(":", limit = 2).let { it[0] to (it.getOrNull(1) ?: "") }
+            if (conflictPolicy == ConflictPolicy.MERGE &&
+                modelReasoningEffortRepository.get(providerId, model) != null
+            ) return@forEach
             modelReasoningEffortRepository.set(providerId, model, dto.effort)
         }
-        subagentTierSettingsRepository.snapshot().keys.forEach { tier ->
+        val tierSnapshot = subagentTierSettingsRepository.snapshot()
+        tierSnapshot.keys.forEach { tier ->
             val dto = meta.subagentTiers.firstOrNull { it.tier == tier.apiValue } ?: return@forEach
+            val existing = tierSnapshot[tier]
+            if (conflictPolicy == ConflictPolicy.MERGE &&
+                existing != null &&
+                (existing.providerId.isNotBlank() || existing.model.isNotBlank())
+            ) return@forEach
             subagentTierSettingsRepository.setSelection(tier, dto.providerId, dto.model)
         }
     }
@@ -1416,21 +1564,37 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         val skillsDir = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, SKILLS_DIR)
         meta.skills.forEach { dto ->
             val target = safeRestoreTarget(skillsDir, dto.path.removePrefix("$SKILLS_DIR/")) ?: run { restoreFailures++; return@forEach }
+            // MERGE 只补充缺失文件，已有技能文件不被覆盖。
+            if (conflictPolicy == ConflictPolicy.MERGE &&
+                (target.exists() || java.nio.file.Files.isSymbolicLink(target.toPath()))
+            ) return@forEach
             runCatching { SecureFileIo.writeAtomically(target, dto.content) }
                 .onSuccess { restoredSkills++ }.onFailure { restoreFailures++ }
         }
-        meta.disabledSkills.forEach { name -> skillConfigRepository.setDisabled(name, true, SkillScope.GLOBAL) }    }
+        // 禁用名单是状态变更而非补充：MERGE 时不把本地启用技能改成禁用。
+        if (conflictPolicy != ConflictPolicy.MERGE) {
+            meta.disabledSkills.forEach { name ->
+                skillConfigRepository.setDisabled(name, true, SkillScope.GLOBAL)
+            }
+        }
+    }
     restoreStage = context.getString(R.string.backup_restore_stage_prompts)
     if (selected == null || RestoreCategory.PROMPTS in selected) {
         val promptsDir = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR)
         meta.promptFiles.forEach { dto ->
             val target = safeRestoreTarget(promptsDir, dto.path) ?: run { restoreFailures++; return@forEach }
+            if (conflictPolicy == ConflictPolicy.MERGE &&
+                (target.exists() || java.nio.file.Files.isSymbolicLink(target.toPath()))
+            ) return@forEach
             runCatching { SecureFileIo.writeAtomically(target, dto.content) }
                 .onSuccess { restoredPrompts++ }.onFailure { restoreFailures++ }
         }
         val agentsDir = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, AGENTS_DIR)
         meta.agentDefinitions.forEach { dto ->
             val target = safeRestoreTarget(agentsDir, dto.path.removePrefix("$AGENTS_DIR/")) ?: run { restoreFailures++; return@forEach }
+            if (conflictPolicy == ConflictPolicy.MERGE &&
+                (target.exists() || java.nio.file.Files.isSymbolicLink(target.toPath()))
+            ) return@forEach
             runCatching { SecureFileIo.writeAtomically(target, dto.content) }
                 .onSuccess { restoredPrompts++ }.onFailure { restoreFailures++ }
         }
@@ -1450,9 +1614,11 @@ internal suspend fun BackupManagerImpl.restoreMeta(
                 else -> false
             }
             if (!shapeOk || segments.any { it.isBlank() || it == "." || it == ".." }) {
+                restoreFailures++
                 return@forEach
             }
-            val target = safeRestoreTarget(memoryDir, dto.path) ?: return@forEach
+            val target = safeRestoreTarget(memoryDir, dto.path)
+                ?: run { restoreFailures++; return@forEach }
             if (conflictPolicy == ConflictPolicy.MERGE &&
                 (target.exists() ||
                     java.nio.file.Files.isSymbolicLink(target.toPath()))
@@ -1473,7 +1639,11 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         meta.plugins.forEach { dto ->
             val installed = pluginManager.plugins.value.firstOrNull { it.id == dto.id }
             if (installed == null) return@forEach
-            if (installed.record.enabled != dto.enabled) {
+            restoredPlugins++
+            // 启停是状态变更：MERGE 时不切换本地插件启停状态。
+            if (conflictPolicy != ConflictPolicy.MERGE &&
+                installed.record.enabled != dto.enabled
+            ) {
                 pluginManager.setEnabled(dto.id, dto.enabled)
             }
         }
@@ -1519,22 +1689,19 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             e
         )
     }
-    fun countIf(category: RestoreCategory, count: Int): Int =
-        if (selected == null || category in selected) count else 0
+    // 统计按实际写入计（上方各 restored* 计数器），不按 metadata 条数。
     return RestoreStats(
-        providers = countIf(RestoreCategory.PROVIDERS, meta.providers.size),
-        remoteConnections = countIf(RestoreCategory.REMOTE_CONNECTIONS, meta.remoteConnections.size),
-        remoteMounts = countIf(RestoreCategory.REMOTE_CONNECTIONS, meta.remoteMounts.size),
-        mcpServers = countIf(RestoreCategory.MCP_SERVERS, meta.mcpServers.size),
-        globalPermissionRules = countIf(RestoreCategory.PERMISSION_RULES, meta.globalPermissionRules.size),
-        modelParameters = countIf(RestoreCategory.MODEL_PARAMETERS, meta.modelParameters.size),
+        providers = restoredProviders,
+        remoteConnections = restoredRemoteConnections,
+        remoteMounts = restoredRemoteMounts,
+        mcpServers = restoredMcpServers,
+        globalPermissionRules = restoredPermissionRules,
+        modelParameters = restoredModelParameters,
         skills = restoredSkills,
         memoryFiles = restoredMemoryFiles,
         promptFiles = restoredPrompts,
-        plugins = countIf(RestoreCategory.PLUGINS, meta.plugins.size),
-        appSettingsRestored = if (BackupSecurity.hasAppSettings(meta) &&
-            (selected == null || RestoreCategory.APP_SETTINGS in selected)
-        ) 1 else 0,
+        plugins = restoredPlugins,
+        appSettingsRestored = restoredAppSettings,
         credentials = restoredGitCredentials + restoredGenericCredentials,
         gitCredentials = restoredGitCredentials,
         genericCredentials = restoredGenericCredentials,
@@ -1552,30 +1719,36 @@ internal suspend fun BackupManagerImpl.restoreWorkspaceEntry(
     entryName: String,
     selectedWorkspaces: Set<String>?,
     restoreMapping: MutableMap<String, Workspace>,
-    journal: RestoreJournal? = null
+    journal: RestoreJournal? = null,
+    conflictPolicy: ConflictPolicy = ConflictPolicy.OVERWRITE
 ): RestoreStats {
     val segments = entryName.split("/", limit = 3)
-    if (segments.size != 3) return RestoreStats()
+    if (segments.size != 3) return RestoreStats(failures = 1)
     val wsName = segments[1]
     if (selectedWorkspaces != null && wsName !in selectedWorkspaces) return RestoreStats()
 
     // hooks 可执行、gitdir 指针可指向工作区外、凭据文件含明文令牌：
-    // 恶意备份塞入也一律不写（与导出侧排除规则对称）。
+    // 恶意备份塞入也一律不写（与导出侧排除规则对称），计入失败数报告。
     val relParts = segments[2].split('/').filter { it.isNotEmpty() }
     if (com.hulicode.feature.backup.domain.BackupSecurity.isGitHooksPath(relParts) ||
         com.hulicode.feature.backup.domain.BackupSecurity.isGitDirPointerPath(relParts) ||
         relParts.lastOrNull() == ".git-credentials" || relParts.lastOrNull() == ".netrc"
-    ) return RestoreStats()
+    ) return RestoreStats(failures = 1)
 
-    val ws = resolveWorkspaceForRestore(wsName, restoreMapping) ?: return RestoreStats()
+    val ws = resolveWorkspaceForRestore(wsName, restoreMapping)
+        ?: return RestoreStats(failures = 1)
 
     val wsDir = File(ws.path)
-    if (!isPathInsideWorkspace(wsDir, segments[2])) return RestoreStats()
+    if (!isPathInsideWorkspace(wsDir, segments[2])) return RestoreStats(failures = 1)
     val target = File(wsDir, segments[2])
+    // MERGE 只补充缺失文件：已有文件不被备份覆盖。
+    if (conflictPolicy == ConflictPolicy.MERGE &&
+        (target.exists() || java.nio.file.Files.isSymbolicLink(target.toPath()))
+    ) return RestoreStats()
     // 目标路径任一组件是预埋符号链接时拒绝：跟随写入可覆盖工作区外宿主文件。
-    if (SecureFileIo.hasSymlinkComponent(wsDir, target)) return RestoreStats()
+    if (SecureFileIo.hasSymlinkComponent(wsDir, target)) return RestoreStats(failures = 1)
     target.parentFile?.mkdirs()
-    if (SecureFileIo.hasSymlinkComponent(wsDir, target)) return RestoreStats()
+    if (SecureFileIo.hasSymlinkComponent(wsDir, target)) return RestoreStats(failures = 1)
     if (journal != null && !journal.recordWorkspaceFile(target)) return RestoreStats(failures = 1)
     // 先写同目录随机临时文件再 rename，rename 不跟随目标链接；实际字节限量封顶。
     val parent = target.parentFile ?: return RestoreStats()
@@ -1602,7 +1775,7 @@ internal suspend fun BackupManagerImpl.restoreWorkspaceEntry(
             if (!tmp.renameTo(target)) return RestoreStats()
         }
     } finally {
-        if (tmp.exists()) tmp.delete()
+        if (tmp.exists()) secureDeleteTemp(tmp)
     }
     FileLogger.i(TAG, "恢复工作区文件：${ws.name}/${segments[2]}")
     return RestoreStats(workspaceFiles = 1)

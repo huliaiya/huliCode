@@ -2,6 +2,7 @@ package com.hulicode.feature.groupchat.presentation
 
 import android.content.Context
 import com.hulicode.R
+import com.hulicode.feature.agent.domain.run.RunKeepalive
 import com.hulicode.feature.groupchat.data.GroupChatRepository
 import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupAgentRunEvent
@@ -47,9 +48,22 @@ class GroupChatRunManager @Inject constructor(
     private val repository: GroupChatRepository,
     private val coordinator: GroupChatCoordinator,
     private val engine: GroupChatEngine,
+    private val runKeepalive: RunKeepalive,
     @param:ApplicationContext private val context: Context
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * 群聊轮次与普通会话共用运行保活（前台服务 + 唤醒锁，引用计数）：
+     * 退后台/息屏时整轮不被系统冻结中断。登记时同步 acquire、job 完成配对
+     * release；接续新 drain 先 acquire 后旧 job 才 release，无保活空档。
+     */
+    private fun launchDrain(groupId: String): Job {
+        runKeepalive.acquire()
+        val job = scope.launch { drainQueue(groupId) }
+        job.invokeOnCompletion { runKeepalive.release() }
+        return job
+    }
 
     private val _streaming = MutableStateFlow<Map<String, GroupAgentStreamingState>>(emptyMap())
     val streaming: StateFlow<Map<String, GroupAgentStreamingState>> = _streaming.asStateFlow()
@@ -120,7 +134,7 @@ class GroupChatRunManager @Inject constructor(
         queue.addLast(task)
         val existing = groupJobs[task.groupId]
         if (existing?.isActive != true) {
-            groupJobs[task.groupId] = scope.launch { drainQueue(task.groupId) }
+            groupJobs[task.groupId] = launchDrain(task.groupId)
         }
         // 排队数不含正在处理的一条：队列里首条即待处理，展示时减一由 UI 语义决定，这里报待处理总数-运行中
         refreshQueueCountsLocked()
@@ -193,7 +207,7 @@ class GroupChatRunManager @Inject constructor(
                 if (groupJobs[groupId] == self) {
                     val queue = pendingQueues[groupId]
                     if (!queue.isNullOrEmpty()) {
-                        groupJobs[groupId] = scope.launch { drainQueue(groupId) }
+                        groupJobs[groupId] = launchDrain(groupId)
                     } else {
                         groupJobs.remove(groupId)
                     }
@@ -243,6 +257,7 @@ class GroupChatRunManager @Inject constructor(
             }
         }
         droppedAnnouncements.forEach { announcement ->
+            runKeepalive.acquire()
             val job = scope.launch {
                 runCatching {
                     repository.ensureLoaded()
@@ -254,6 +269,7 @@ class GroupChatRunManager @Inject constructor(
                 announcementPersistJobs[announcement.groupId] = job
             }
             job.invokeOnCompletion {
+                runKeepalive.release()
                 synchronized(queueLock) {
                     if (announcementPersistJobs[announcement.groupId] == job) {
                         announcementPersistJobs.remove(announcement.groupId)
@@ -281,6 +297,7 @@ class GroupChatRunManager @Inject constructor(
         // 按群+成员登记：同群多成员同时进群时后登记者不得覆盖先登记者，
         // 否则 stop/删群只能取消最后一个，其余介绍任务游离继续跑。
         val introKey = "${group.id}:${agent.id}"
+        runKeepalive.acquire()
         val job = scope.launch {
             // 一次性占位：模型生成期间 UI 先显示正在介绍，避免进群后长时间无消息。
             // 占位在锁外发出，其他群的介绍生成不会让本群长时间无反馈。
@@ -322,6 +339,7 @@ class GroupChatRunManager @Inject constructor(
         }
         synchronized(queueLock) { joinIntroJobs[introKey]?.cancel(); joinIntroJobs[introKey] = job }
         job.invokeOnCompletion {
+            runKeepalive.release()
             synchronized(queueLock) {
                 if (joinIntroJobs[introKey] == job) joinIntroJobs.remove(introKey)
             }

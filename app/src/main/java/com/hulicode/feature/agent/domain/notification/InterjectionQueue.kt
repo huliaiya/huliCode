@@ -54,13 +54,12 @@ class InterjectionQueue @Inject constructor() {
     /** clearAll 的全局丢弃水位，与会话水位取较大者。 */
     private var discardThroughSeqAll = 0L
 
-    /** 入队一条插话，返回其序号。 */
-    fun enqueue(sessionId: String, item: AgentInterjection): Long {
+    /** 入队一条插话，返回其序号。序号在锁内生成：与停止丢弃水位同锁串行，
+     * 停止前开始入队但锁外生成序号的插话不会拿到水位之后的新序号复活已停运行。 */
+    fun enqueue(sessionId: String, item: AgentInterjection): Long = synchronized(lock) {
         val seq = seqGenerator.incrementAndGet()
-        synchronized(lock) {
-            queue.getOrPut(sessionId) { mutableListOf() }.add(item.copy(seq = seq))
-        }
-        return seq
+        queue.getOrPut(sessionId) { mutableListOf() }.add(item.copy(seq = seq))
+        seq
     }
 
     private fun watermarkLocked(sessionId: String): Long =

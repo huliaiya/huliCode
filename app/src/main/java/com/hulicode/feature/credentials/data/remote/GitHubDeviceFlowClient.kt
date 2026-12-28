@@ -62,17 +62,22 @@ class GitHubDeviceFlowClient @Inject constructor() : GitHubDeviceFlowPort {
             .post(form)
             .build()
         SHARED_CLIENT.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            val obj = JsonParser.parseString(body).asJsonObject
-            obj.get("error")?.asString?.let { throw IllegalStateException(it) }
-            val verificationUri = obj.get("verification_uri").asString
+            val obj = parseObject(resp.readBoundedString())
+                ?: throw IllegalStateException("invalid_response")
+            obj.str("error").takeIf { it.isNotBlank() }?.let { throw IllegalStateException(it) }
+            val verificationUri = obj.str("verification_uri")
             check(GitOAuth.isTrustedVerificationUri("github", verificationUri)) { "untrusted_verification_uri" }
+            val deviceCode = obj.str("device_code")
+            val userCode = obj.str("user_code")
+            if (deviceCode.isBlank() || userCode.isBlank()) {
+                throw IllegalStateException("invalid_response")
+            }
             GitHubDeviceCode(
-                deviceCode = obj.get("device_code").asString,
-                userCode = obj.get("user_code").asString,
+                deviceCode = deviceCode,
+                userCode = userCode,
                 verificationUri = verificationUri,
-                expiresInSeconds = obj.get("expires_in").asInt,
-                intervalSeconds = obj.get("interval").asInt
+                expiresInSeconds = obj.intOr("expires_in", 900),
+                intervalSeconds = obj.intOr("interval", 5)
             )
         }
     }
@@ -90,23 +95,21 @@ class GitHubDeviceFlowClient @Inject constructor() : GitHubDeviceFlowPort {
             .post(form)
             .build()
         SHARED_CLIENT.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            val obj = JsonParser.parseString(body).asJsonObject
-            obj.get("access_token")?.asString?.takeIf { it.isNotBlank() }?.let {
+            val obj = parseObject(resp.readBoundedString())
+                ?: return@withContext GitHubTokenPollResult.Error("invalid_response")
+            obj.str("access_token").takeIf { it.isNotBlank() }?.let {
                 return@withContext GitHubTokenPollResult.Success(
                     accessToken = it,
-                    refreshToken = obj.get("refresh_token")?.asString.orEmpty(),
-                    expiresInSeconds = obj.get("expires_in")?.let { v ->
-                        runCatching { v.asLong }.getOrNull()
-                    }
+                    refreshToken = obj.str("refresh_token"),
+                    expiresInSeconds = obj.longOrNull("expires_in")
                 )
             }
-            when (obj.get("error")?.asString) {
+            when (val error = obj.str("error")) {
                 "authorization_pending" -> GitHubTokenPollResult.Pending
                 "slow_down" -> GitHubTokenPollResult.SlowDown
                 "expired_token", "token_expired" -> GitHubTokenPollResult.Expired
                 "access_denied" -> GitHubTokenPollResult.Denied
-                else -> GitHubTokenPollResult.Error(obj.get("error")?.asString ?: "unknown_error")
+                else -> GitHubTokenPollResult.Error(error.ifBlank { "unknown_error" })
             }
         }
     }
@@ -124,13 +127,14 @@ class GitHubDeviceFlowClient @Inject constructor() : GitHubDeviceFlowPort {
             .post(form)
             .build()
         SHARED_CLIENT.newCall(req).execute().use { resp ->
-            val obj = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
-            val access = obj.get("access_token")?.asString?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException(obj.get("error")?.asString ?: "refresh_failed")
+            val obj = parseObject(resp.readBoundedString())
+                ?: throw IllegalStateException("invalid_response")
+            val access = obj.str("access_token").takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException(obj.str("error").ifBlank { "refresh_failed" })
             OAuthTokens(
                 accessToken = access,
-                refreshToken = obj.get("refresh_token")?.asString.orEmpty().ifBlank { refreshToken },
-                expiresInSeconds = obj.get("expires_in")?.let { runCatching { it.asLong }.getOrNull() }
+                refreshToken = obj.str("refresh_token").ifBlank { refreshToken },
+                expiresInSeconds = obj.longOrNull("expires_in")
             )
         }
     }
@@ -143,8 +147,9 @@ class GitHubDeviceFlowClient @Inject constructor() : GitHubDeviceFlowPort {
             .header("Authorization", "Bearer $accessToken")
             .build()
         SHARED_CLIENT.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            JsonParser.parseString(body).asJsonObject.get("login").asString
+            val login = parseObject(resp.readBoundedString())?.str("login").orEmpty()
+            if (login.isBlank()) throw IllegalStateException("username_not_found")
+            login
         }
     }
 
@@ -159,15 +164,31 @@ class GitHubDeviceFlowClient @Inject constructor() : GitHubDeviceFlowPort {
             .header("Authorization", "Bearer $accessToken")
             .build()
         SHARED_CLIENT.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) return@withContext false
-            val installations = JsonParser.parseString(body).asJsonObject.getAsJsonArray("installations")
+            val installations = parseObject(resp.readBoundedString())
+                ?.get("installations")?.takeIf { it.isJsonArray }?.asJsonArray
                 ?: return@withContext false
-            installations.any {
-                val obj = it.asJsonObject
-                obj.get("app_slug")?.asString == GITHUB_APP_SLUG &&
+            installations.any { element ->
+                val obj = element.takeIf { it.isJsonObject }?.asJsonObject
+                obj != null && obj.str("app_slug") == GITHUB_APP_SLUG &&
                     obj.get("suspended_at")?.isJsonNull != false
             }
         }
     }
+
+    /** 非 JSON/非对象响应归一化为 null，不把解析异常抛给上层。 */
+    private fun parseObject(body: String): com.google.gson.JsonObject? =
+        runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
+
+    private fun com.google.gson.JsonObject.str(key: String): String =
+        get(key)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }
+            ?.let { runCatching { it.asString }.getOrNull() }.orEmpty()
+
+    private fun com.google.gson.JsonObject.intOr(key: String, fallback: Int): Int =
+        get(key)?.takeIf { !it.isJsonNull }
+            ?.let { runCatching { it.asInt }.getOrNull() } ?: fallback
+
+    private fun com.google.gson.JsonObject.longOrNull(key: String): Long? =
+        get(key)?.takeIf { !it.isJsonNull }
+            ?.let { runCatching { it.asLong }.getOrNull() }
 }

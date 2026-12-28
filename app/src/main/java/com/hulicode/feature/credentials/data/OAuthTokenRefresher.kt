@@ -53,8 +53,14 @@ class OAuthTokenRefresher @Inject constructor(
         if (refreshEndpointFor(credential) == null) return credential
         val lock = locks.getOrPut(credential.id) { Mutex() }
         return lock.withLock {
-            // 锁内重读：并发调用可能已刷新过。
-            val latest = repository.findById(credential.id) ?: credential
+            // 锁内重读：并发调用可能已刷新过。凭据已被删除时清理 journal
+            // 并原样返回，绝不靠 journal/刷新把已删凭据复活落盘。
+            val latest = repository.findById(credential.id)
+            if (latest == null) {
+                journal.clear(credential.id)
+                pendingRotations.remove(credential.id)
+                return@withLock credential
+            }
             // 先恢复未落盘的轮换：journal/内存里有新令牌时，仓储里的旧
             // refresh token 已被服务端作废，必须先把新令牌落盘再谈刷新。
             recoverPendingRotation(latest)?.let { return@withLock it }
@@ -65,13 +71,16 @@ class OAuthTokenRefresher @Inject constructor(
                     "github" -> gitHubClient.refreshAccessToken(latest.oauthRefreshToken)
                     else -> {
                         val appConfig = oauthAppConfigStore.load(latest.platformId)
+                        // secret/代换只属于登记的那个 client_id：凭据 client 与
+                        // 本机配置不一致时绝不把 secret 发给错配的应用。
+                        val clientMatches = appConfig.clientId == latest.oauthClientId
                         gitOAuthClient.refresh(
                             platformId = latest.platformId,
                             clientId = latest.oauthClientId,
-                            clientSecret = appConfig.clientSecret,
+                            clientSecret = if (clientMatches) appConfig.clientSecret else "",
                             refreshToken = latest.oauthRefreshToken,
                             endpoint = endpoint,
-                            proxyUrl = appConfig.proxyUrl
+                            proxyUrl = if (clientMatches) appConfig.proxyUrl else ""
                         )
                     }
                 }
@@ -88,7 +97,9 @@ class OAuthTokenRefresher @Inject constructor(
                     username = updated.username,
                     accessToken = updated.token,
                     refreshToken = updated.oauthRefreshToken,
-                    expiresAt = updated.oauthExpiresAt
+                    expiresAt = updated.oauthExpiresAt,
+                    credentialId = updated.id,
+                    oauthClientId = updated.oauthClientId
                 )
                 if (!journal.write(updated.id, entry)) {
                     pendingRotations[updated.id] = entry
@@ -116,7 +127,9 @@ class OAuthTokenRefresher @Inject constructor(
      */
     private suspend fun recoverPendingRotation(latest: GitCredential): GitCredential? {
         val entry = pendingRotations[latest.id] ?: journal.read(latest.id) ?: return null
-        val stale = entry.host != latest.host || entry.username != latest.username ||
+        val stale = entry.credentialId != latest.id ||
+            entry.oauthClientId != latest.oauthClientId ||
+            entry.host != latest.host || entry.username != latest.username ||
             (entry.expiresAt != null && latest.oauthExpiresAt != null &&
                 entry.expiresAt < latest.oauthExpiresAt) ||
             (entry.accessToken == latest.token && entry.refreshToken == latest.oauthRefreshToken)
@@ -144,6 +157,14 @@ class OAuthTokenRefresher @Inject constructor(
     /** 回写仓储重试 3 次：轮换令牌丢失代价是重新授权，值得多试。 */
     private suspend fun saveWithRetry(credential: GitCredential): Boolean {
         repeat(3) { attempt ->
+            // 保存前复查：凭据已被删除/改指时不复活、不覆盖新账号。
+            val current = repository.findById(credential.id)
+            if (current == null || current.host != credential.host ||
+                current.username != credential.username ||
+                current.platformId != credential.platformId
+            ) {
+                return false
+            }
             val ok = runCatching { repository.save(credential) }.isSuccess
             if (ok) return true
             if (attempt < 2) kotlinx.coroutines.delay(200L * (attempt + 1))

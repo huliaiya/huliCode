@@ -27,6 +27,22 @@ import javax.inject.Singleton
 
 private val snapshotJson = Json { ignoreUnknownKeys = true }
 
+/** 附件进模型上下文的文本清单（历史回放与运行中插话注入共用同一格式）。 */
+internal fun attachmentContextText(content: String, attachments: List<AgentAttachment>): String {
+    if (attachments.isEmpty()) return content
+    val attachmentText = buildString {
+        append("附件：")
+        attachments.forEach { att ->
+            append('\n')
+            append("- ")
+            append(att.fileName)
+            append("：")
+            append(att.containerPath)
+        }
+    }
+    return if (content.isBlank()) attachmentText else "${content.trimEnd()}\n\n$attachmentText"
+}
+
 private enum class SnapshotShape { ANTHROPIC, GEMINI_PARTS, INTERACTIONS_STEPS, RESPONSES_REASONING }
 
 private val SNAPSHOT_ANTHROPIC_TYPES = setOf("thinking", "redacted_thinking")
@@ -216,21 +232,7 @@ internal fun assembleHistoryMessages(
                 val rawContent = if (e.isCompactionMarker) CONTEXT_COMPACTION_MARKER else e.content
                 val attachments = if (!e.isCompactionMarker) e.attachments else emptyList()
 
-                val finalContent = if (attachments.isNotEmpty()) {
-                    val attachmentText = buildString {
-                        append("附件：")
-                        attachments.forEach { att ->
-                            append('\n')
-                            append("- ")
-                            append(att.fileName)
-                            append("：")
-                            append(att.containerPath)
-                        }
-                    }
-                    if (rawContent.isBlank()) attachmentText else "${rawContent.trimEnd()}\n\n$attachmentText"
-                } else {
-                    rawContent
-                }
+                val finalContent = attachmentContextText(rawContent, attachments)
 
                 result.add(
                     AgentMessage.UserMessage(

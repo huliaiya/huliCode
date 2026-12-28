@@ -220,14 +220,20 @@ class FileBrowseController(
      * 读目录本地是阻塞 IO、远程是网络调用，整个循环跑 IO 调度器。
      */
     private suspend fun browseCommandLoop() {
+        // 合并时遇到异作用域命令不能丢弃：切工作区后的整树刷新常排在旧命令
+        // 后面被一并 tryReceive 吞掉，丢了新工作区就永远停在 Loading/旧树。
+        val deferred = ArrayDeque<BrowseReload>()
         while (true) {
-            val first = browseCommands.receive()
+            val first = if (deferred.isNotEmpty()) deferred.removeFirst() else browseCommands.receive()
             if (first.scope == null || first.scope != browseScope) continue
             var full = first.full
             val paths = first.paths.toMutableSet()
             while (true) {
                 val next = browseCommands.tryReceive().getOrNull() ?: break
-                if (next.scope != first.scope) continue
+                if (next.scope != first.scope) {
+                    deferred.addLast(next)
+                    continue
+                }
                 full = full || next.full
                 paths += next.paths
             }
@@ -443,7 +449,10 @@ class FileBrowseController(
         val wanted = if (!browseSubscribed || !scope.fileWatch) {
             emptySet()
         } else {
-            _expandedPaths.value + WorkspacePathMapper.CONTAINER_ROOT
+            // 三个根恒监听（哪怕折叠）：容器根/本机文件夹只在展开时监听的话，
+            // 折叠期间的外部变更不刷新缓存与错误态，展开看到的是旧列表。
+            _expandedPaths.value + WorkspacePathMapper.CONTAINER_ROOT + CONTAINER_FS_ROOT +
+                _localFolders.value.map { WorkspacePathMapper.toLocalFolderContainerPath(it.hostPath) }
         }
         for ((path, job) in browseWatchJobs.toList()) {
             if (path !in wanted || !job.isActive) {
@@ -553,13 +562,35 @@ class FileBrowseController(
      * [busyPaths] 为本次操作涉及的条目路径，操作期间加入 [fileOpPaths] 让 UI 显示等待动画。
      * [block] 返回 false 表示名称非法或同名已存在，抛异常表示 IO 失败，两者均回报失败。
      */
+    /** 当前写操作的作用域（长操作逐项复查用）；ThreadLocal 防并发写操作互相覆盖。 */
+    private val activeMutationScope = ThreadLocal<BrowseScope?>()
+
+    /**
+     * 长操作（多文件上传/跨后端复制）逐项调用：期间切了工作区就中止，
+     * 不再继续往旧工作区写。单次阻塞 IO 无法打断，但逐项检查能止损。
+     */
+    private fun ensureMutationScopeCurrent() {
+        val active = activeMutationScope.get() ?: return
+        if (!sameBrowseScope(active, browseScope)) {
+            throw IllegalStateException("workspace switched during file operation")
+        }
+    }
+
     private fun mutateBrowse(
         busyPaths: Set<String> = emptySet(),
         expectedScope: BrowseScope? = browseScope,
         onResult: (Boolean) -> Unit,
         block: () -> Boolean
     ) = scope.launch {
-        if (busyPaths.isNotEmpty()) _fileOpPaths.value = _fileOpPaths.value + busyPaths
+        // 操作中可重复操作会互相踩（同路径删除+重命名、重复上传覆盖）：
+        // 涉及路径与在途操作重叠时直接拒绝。
+        synchronized(_fileOpPaths) {
+            if (busyPaths.any { it in _fileOpPaths.value }) {
+                onResult(false)
+                return@launch
+            }
+            if (busyPaths.isNotEmpty()) _fileOpPaths.value = _fileOpPaths.value + busyPaths
+        }
         try {
             val scopeAtStart = expectedScope
             val success = withContext(Dispatchers.IO) io@{
@@ -572,12 +603,19 @@ class FileBrowseController(
                         if (touchesWorkspace) scope.workspaceModel else null
                     )
                 ) {
-                    runCatching(block)
-                        .onFailure { FileLogger.w(TAG, "文件操作失败", it) }
-                        .getOrDefault(false)
+                    activeMutationScope.set(if (touchesWorkspace) scope else null)
+                    try {
+                        runCatching(block)
+                            .onFailure { FileLogger.w(TAG, "文件操作失败", it) }
+                            .getOrDefault(false)
+                    } finally {
+                        activeMutationScope.remove()
+                    }
                 }
             }
-            if (success) refreshBrowseDirs(busyPaths.mapNotNull { parentDirOf(it) }.toSet())
+            // 部分成功（多文件上传中途失败）也要刷新，否则已写入的文件不显示、
+            // 用户重试又撞同名。无论成败都重读受影响父目录。
+            refreshBrowseDirs(busyPaths.mapNotNull { parentDirOf(it) }.toSet())
             onResult(success)
         } finally {
             if (busyPaths.isNotEmpty()) _fileOpPaths.value = _fileOpPaths.value - busyPaths
@@ -628,11 +666,13 @@ class FileBrowseController(
     fun renameBrowseEntry(path: String, newName: String, onResult: (Boolean) -> Unit) {
         val scope = browseScope
         mutateBrowse(busyPaths = setOf(path), expectedScope = scope, onResult = onResult) {
-            val parent = path.substringBeforeLast('/', "")
-            if (parent.isEmpty() || !isValidFileEntryName(newName)) {
+            // 根目录下的条目（/foo）父目录是 "/"，substringBeforeLast 给空串，
+            // 此前直接判失败导致根目录条目无法重命名。
+            val parent = parentDirOf(path)
+            if (parent == null || !isValidFileEntryName(newName)) {
                 false
             } else {
-                val target = "$parent/${newName.trim()}"
+                val target = childPathPrefix(parent) + newName.trim()
                 fileAccess.rename(path, target)
                 if (sameBrowseScope(scope, browseScope)) remapExpandedPath(path, target)
                 true
@@ -697,11 +737,20 @@ class FileBrowseController(
         if (clip.sourcePath == targetDir) return@launch onResult(false)
         val name = clip.sourceName
         if (!isValidFileEntryName(name)) return@launch onResult(false)
-        val target = "$targetDir/$name"
+        val target = childPathPrefix(targetDir) + name
         if (target == clip.sourcePath || target.startsWith("${clip.sourcePath.trimEnd('/')}/")) {
             return@launch onResult(false)
         }
-        if (withContext(Dispatchers.IO) { fileAccess.exists(target) }) {
+        // 冲突检查必须绑发起时的工作区执行环境：未绑时按当前前台工作区解析，
+        // 切区瞬间会查到另一个工作区的同名文件（误报/漏报覆盖）。
+        val scopeAtStart = browseScope
+        val targetExists = withContext(Dispatchers.IO) {
+            val scope = scopeAtStart ?: return@withContext false
+            withContext(BackendExecutionContext.bind(scope.backend, scope.workspaceModel)) {
+                runCatching { fileAccess.exists(target) }.getOrDefault(false)
+            }
+        }
+        if (targetExists) {
             _pasteConflict.value = clip.sourcePath to target
             return@launch
         }
@@ -764,6 +813,7 @@ class FileBrowseController(
                 // 本机文件夹 ↔ 容器/远程：两端不是同一个文件系统，逐项读写中转。
                 copyAcrossBackends(sourceAccess, clip.sourcePath, targetAccess, target, overwrite)
                 if (clip.isCut) {
+                    ensureMutationScopeCurrent()
                     sourceAccess.deleteRecursively(clip.sourcePath)
                     if (sameBrowseScope(scope, browseScope)) remapExpandedPath(clip.sourcePath, target)
                 }
@@ -783,6 +833,7 @@ class FileBrowseController(
         targetPath: String,
         overwrite: Boolean
     ) {
+        ensureMutationScopeCurrent()
         if (source.isDirectory(sourcePath)) {
             if (target.exists(targetPath)) {
                 if (!overwrite) throw FileAlreadyExistsException(File(targetPath))
@@ -821,8 +872,18 @@ class FileBrowseController(
             }
         }
         if (files.isEmpty()) return@launch onResult(false)
+        // 多选里同名文件（不同目录选的同名项）会静默互相覆盖：整批拒绝，
+        // 让用户分开上传，而不是后一个悄悄盖掉前一个。
+        if (files.distinctBy { it.name }.size != files.size) return@launch onResult(false)
+        val scopeAtStart = browseScope
         val conflict = withContext(Dispatchers.IO) {
-            files.firstOrNull { fileAccess.exists(childPathPrefix(targetDir) + it.name) }
+            val scope = scopeAtStart ?: return@withContext null
+            withContext(BackendExecutionContext.bind(scope.backend, scope.workspaceModel)) {
+                files.firstOrNull {
+                    runCatching { fileAccess.exists(childPathPrefix(targetDir) + it.name) }
+                        .getOrDefault(false)
+                }
+            }
         }
         val upload: (Boolean) -> Unit = { overwrite ->
             performUpload(targetDir, files, folder = null, overwrite = overwrite, onResult = onResult)
@@ -844,7 +905,13 @@ class FileBrowseController(
         }
         if (folder == null || folder.name.isBlank()) return@launch onResult(false)
         val target = childPathPrefix(targetDir) + folder.name
-        val exists = withContext(Dispatchers.IO) { fileAccess.exists(target) }
+        val scopeAtStart = browseScope
+        val exists = withContext(Dispatchers.IO) {
+            val scope = scopeAtStart ?: return@withContext false
+            withContext(BackendExecutionContext.bind(scope.backend, scope.workspaceModel)) {
+                runCatching { fileAccess.exists(target) }.getOrDefault(false)
+            }
+        }
         val upload: (Boolean) -> Unit = { overwrite ->
             performUpload(targetDir, emptyList(), folder, overwrite, onResult)
         }
@@ -867,6 +934,7 @@ class FileBrowseController(
             listOfNotNull(folder?.let { childPathPrefix(targetDir) + it.name })
         mutateBrowse(busyPaths = busyPaths, onResult = onResult) {
             for (file in files) {
+                ensureMutationScopeCurrent()
                 val target = childPathPrefix(targetDir) + file.name
                 val input = context.contentResolver.openInputStream(file.uri) ?: return@mutateBrowse false
                 input.use { fileAccess.writeStream(target, it, overwrite) }
@@ -878,8 +946,11 @@ class FileBrowseController(
 
     /** 递归把宿主目录写到 [targetDir]；目标在远程模式下经 SFTP 上传。 */
     private fun uploadHostDirectory(source: File, targetDir: String, overwrite: Boolean) {
+        ensureMutationScopeCurrent()
         fileAccess.mkdirs(targetDir)
-        source.listFiles().orEmpty().forEach { child ->
+        val children = source.listFiles()
+            ?: throw java.io.IOException("listFiles failed: ${source.absolutePath}")
+        children.forEach { child ->
             val target = childPathPrefix(targetDir) + child.name
             if (child.isDirectory) {
                 uploadHostDirectory(child, target, overwrite)

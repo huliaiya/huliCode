@@ -381,7 +381,9 @@ class BackupSecurityTest {
     fun exportPassword_lengthBounds() {
         assertFalse(BackupSecurity.isValidExportPassword(CharArray(0)))
         assertFalse(BackupSecurity.isValidExportPassword("1234567".toCharArray()))
-        assertTrue(BackupSecurity.isValidExportPassword("12345678".toCharArray()))
+        assertFalse(BackupSecurity.isValidExportPassword("12345678".toCharArray()))
+        assertFalse(BackupSecurity.isValidExportPassword("12345678901".toCharArray()))
+        assertTrue(BackupSecurity.isValidExportPassword("123456789012".toCharArray()))
         assertTrue(
             BackupSecurity.isValidExportPassword(
                 CharArray(BackupSecurity.MAX_EXPORT_PASSWORD_LENGTH) { 'a' }

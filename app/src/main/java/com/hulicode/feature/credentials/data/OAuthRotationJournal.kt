@@ -25,7 +25,10 @@ class OAuthRotationJournal(private val context: Context) {
         val username: String,
         val accessToken: String,
         val refreshToken: String,
-        val expiresAt: Long?
+        val expiresAt: Long?,
+        /** 绑定凭据 ID 与 OAuth client：同 ID 重建/换 client 时旧 journal 不得复活。 */
+        val credentialId: String = "",
+        val oauthClientId: String = ""
     )
 
     private fun journalFile(credentialId: String): File {
@@ -42,6 +45,8 @@ class OAuthRotationJournal(private val context: Context) {
             addProperty("username", entry.username)
             addProperty("accessToken", entry.accessToken)
             addProperty("refreshToken", entry.refreshToken)
+            addProperty("credentialId", entry.credentialId)
+            addProperty("oauthClientId", entry.oauthClientId)
             entry.expiresAt?.let { addProperty("expiresAt", it) }
         }
         val encrypted = KeystoreCipher.encryptStringStrict(json.toString())
@@ -66,7 +71,9 @@ class OAuthRotationJournal(private val context: Context) {
             username = str("username"),
             accessToken = access,
             refreshToken = refresh,
-            expiresAt = obj.get("expiresAt")?.takeIf { !it.isJsonNull }?.asLong
+            expiresAt = obj.get("expiresAt")?.takeIf { !it.isJsonNull }?.asLong,
+            credentialId = str("credentialId"),
+            oauthClientId = str("oauthClientId")
         )
     }.onFailure {
         FileLogger.w(TAG, "OAuth 轮换 journal 读取失败: ${it.message}")

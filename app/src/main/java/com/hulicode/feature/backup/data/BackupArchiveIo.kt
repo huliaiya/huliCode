@@ -70,22 +70,20 @@ internal fun copyCapped(input: InputStream, output: OutputStream, maxBytes: Long
 
 /**
  * 清理缓存里残留的备份临时文件（解密后的明文 tar、网络备份/还原临时包、
- * 还原 journal 目录、分享日志副本）：进程被杀时来不及删，超过 1 小时
- * 的残留 在下次导入/导出前安全删除（覆写后删）。
+ * 还原 journal 目录、分享日志副本）：进程被杀时来不及删，明文残留不得
+ * 长期留在 cache。操作内清理只删超过 1 小时的（防误删预览与确认之间
+ * 保留的解密包）；[force] 为启动/进入备份页清理（已持全局互斥、无备份
+ * 操作在跑），不看年龄全部安全删除。
  */
-internal fun BackupManagerImpl.cleanupStaleBackupTemps() {
+internal fun BackupManagerImpl.cleanupStaleBackupTemps(force: Boolean = false) {
     runCatching {
         val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
         context.cacheDir.listFiles { f ->
-            f.lastModified() < cutoff && (
-                (f.name.startsWith("backup") && f.name.endsWith(".tmp")) ||
-                    (f.name.startsWith("netbackup") && f.name.endsWith(".tar.gz")) ||
-                    (f.name.startsWith("netrestore") && f.name.endsWith(".tar.gz")) ||
-                    f.name.startsWith("restore-journal-")
-                )
+            (force || f.lastModified() < cutoff) &&
+                com.hulicode.feature.backup.domain.BackupTempFiles.isBackupTempName(f.name)
         }?.forEach { deleteTempSecurely(it) }
         val sharedLogs = File(context.cacheDir, "shared-logs")
-        sharedLogs.listFiles { f -> f.isFile && f.lastModified() < cutoff }
+        sharedLogs.listFiles { f -> f.isFile && (force || f.lastModified() < cutoff) }
             ?.forEach { deleteTempSecurely(it) }
     }
 }
@@ -153,6 +151,7 @@ internal fun scanTarEntries(
     var hasTodos = false
     var hasLegacy = false
     var unknown = 0
+    var sensitiveWorkspaceFiles = 0
     val lineCounts = mutableMapOf<String, Int>()
     val jsonlBudget = JsonlRowBudget()
     var metadataSeen = false
@@ -193,6 +192,12 @@ internal fun scanTarEntries(
                 val segments = entry.name.split("/", limit = 3)
                 if (segments.size == 3 && !entry.isDirectory) {
                     workspaceFiles[segments[1]] = (workspaceFiles[segments[1]] ?: 0) + 1
+                    // 明文导入扫描：工作区里的秘密文件按名计数，内容不读
+                    // （大文件/二进制同样按名拦截，与导出侧同一规则）。
+                    val relParts = segments[2].split('/').filter { it.isNotEmpty() }
+                    if (BackupSecurity.isSensitiveWorkspacePath(relParts)) {
+                        sensitiveWorkspaceFiles++
+                    }
                 }
             }
             entry.name.startsWith(PLUGIN_PREFIX) -> {
@@ -213,7 +218,8 @@ internal fun scanTarEntries(
         hasMessages = hasMessages,
         hasTodos = hasTodos,
         hasLegacySnapshot = hasLegacy,
-        unknownEntries = unknown
+        unknownEntries = unknown,
+        sensitiveWorkspaceFiles = sensitiveWorkspaceFiles
     ) to lineCounts
 }
 
@@ -278,25 +284,5 @@ internal fun readEntryCapped(tar: TarArchiveInputStream, maxBytes: Long): ByteAr
 
 /** 覆写后删除临时文件（TarSource 关闭解密临时文件用）。 */
 internal fun secureDeleteTemp(file: File) {
-    runCatching {
-        if (java.nio.file.Files.isSymbolicLink(file.toPath()) || !file.isFile) {
-            file.delete()
-            return@runCatching
-        }
-        val length = file.length()
-        if (length in 1..512L * 1024 * 1024) {
-            java.io.RandomAccessFile(file, "rw").use { raf ->
-                val zeros = ByteArray(64 * 1024)
-                var remaining = length
-                raf.seek(0)
-                while (remaining > 0) {
-                    val chunk = minOf(remaining, zeros.size.toLong()).toInt()
-                    raf.write(zeros, 0, chunk)
-                    remaining -= chunk
-                }
-                raf.fd.sync()
-            }
-        }
-        file.delete()
-    }
+    com.hulicode.feature.backup.domain.BackupTempFiles.secureDelete(file)
 }

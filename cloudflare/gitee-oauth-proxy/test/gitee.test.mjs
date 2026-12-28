@@ -1,7 +1,10 @@
 // gitee 代换 Worker 测试：内存限流路径 + mock fetch（不连真实 Gitee）。
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
 import worker from "../src/index.js";
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 function makeHarness(t, envOverrides = {}) {
   const state = {
@@ -33,7 +36,29 @@ function makeHarness(t, envOverrides = {}) {
     ...envOverrides,
   };
   const ctx = { waitUntil: () => {} };
-  async function call(method, pathname, { body, ip, origin } = {}) {
+  async function call(method, pathname, { body, ip, origin, raw } = {}) {
+    // 代换请求默认自动登记本机秘密意图（raw 时原样发送，测窃取场景）。
+    if (
+      !raw && method === "POST" &&
+      (pathname === "/gitee/token" || pathname === "/gitee/refresh") &&
+      body && !body.intent_id
+    ) {
+      const secret = `secret-${Math.random()}`;
+      const stateValue = body.state || "state-1";
+      const intent = await call("POST", "/gitee/intent", {
+        body: { secret_hash: sha256(secret), state_hash: sha256(stateValue) },
+        ip,
+        raw: true,
+      });
+      if (intent.status === 200) {
+        body = {
+          ...body,
+          state: stateValue,
+          intent_id: intent.json.intent_id,
+          local_secret: secret,
+        };
+      }
+    }
     const headers = { "Content-Type": "application/json" };
     if (ip) headers["CF-Connecting-IP"] = ip;
     if (origin) headers.Origin = origin;
@@ -55,7 +80,26 @@ function makeHarness(t, envOverrides = {}) {
     }
     return { status: response.status, json };
   }
-  return { env, state, call };
+  // 走完整本机秘密流程：登记意图后带秘密代换。
+  async function exchange(pathname, body, ip) {
+    const secret = `secret-${Math.random()}`;
+    const stateValue = body.state || "state-1";
+    const intent = await call("POST", "/gitee/intent", {
+      body: { secret_hash: sha256(secret), state_hash: sha256(stateValue) },
+      ip,
+    });
+    assert.equal(intent.status, 200);
+    return call("POST", pathname, {
+      body: {
+        ...body,
+        state: stateValue,
+        intent_id: intent.json.intent_id,
+        local_secret: secret,
+      },
+      ip,
+    });
+  }
+  return { env, state, call, exchange };
 }
 
 const REDIRECT = "http://127.0.0.1:53682/oauth/gitee/callback";
@@ -192,4 +236,45 @@ test("upstream reset exhausted after retries returns 502", async (t) => {
   assert.equal(res.status, 502);
   assert.equal(res.json.error, "upstream_unavailable");
   assert.equal(h.state.calls.length, 3);
+});
+
+test("stolen code without local secret cannot exchange; wrong secret and replay rejected", async (t) => {
+  const h = makeHarness(t);
+  const stolen = await h.call("POST", "/gitee/token", {
+    body: { code: "stolen", redirect_uri: REDIRECT, state: "s1" },
+    ip: "1.2.3.20",
+    raw: true,
+  });
+  assert.equal(stolen.status, 403);
+  assert.equal(stolen.json.error, "local_secret_required");
+  assert.equal(h.state.calls.length, 0);
+
+  const intent = await h.call("POST", "/gitee/intent", {
+    body: { secret_hash: sha256("right-secret"), state_hash: sha256("s1") },
+    ip: "1.2.3.20",
+    raw: true,
+  });
+  assert.equal(intent.status, 200);
+  const wrong = await h.call("POST", "/gitee/token", {
+    body: {
+      code: "stolen", redirect_uri: REDIRECT, state: "s1",
+      intent_id: intent.json.intent_id, local_secret: "wrong-secret",
+    },
+    ip: "1.2.3.20",
+    raw: true,
+  });
+  assert.equal(wrong.status, 403);
+  assert.equal(h.state.calls.length, 0);
+
+  // 意图已被消费（校验失败也消费），正确秘密重放同样拒绝。
+  const replay = await h.call("POST", "/gitee/token", {
+    body: {
+      code: "stolen", redirect_uri: REDIRECT, state: "s1",
+      intent_id: intent.json.intent_id, local_secret: "right-secret",
+    },
+    ip: "1.2.3.20",
+    raw: true,
+  });
+  assert.equal(replay.status, 403);
+  assert.equal(h.state.calls.length, 0);
 });

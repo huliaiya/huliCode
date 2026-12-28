@@ -26,4 +26,16 @@
     <string name="backup_restore_preview_secrets_included">Secrets included: API Keys / SSH passwords will be restored too.</string>
     <string name="backup_restore_preview_secrets_excluded">No secrets included: provider API Keys will be empty after restore and must be re-entered. To include them, enable \"Include secrets\" and set a password when exporting.</string>
     <string name="backup_export_no_secrets_hint">\"Include secrets\" is off: API Keys / SSH passwords will not be backed up and must be re-entered after restore. Leave empty for no encryption; enter a password to encrypt.</string>
+    <string name="backup_auto_backup_set_password">Set auto-backup password</string>
+    <string name="backup_auto_backup_change_password">Change auto-backup password</string>
+    <string name="backup_auto_backup_encrypted_hint">Auto backups are written encrypted; restoring needs this password.</string>
+    <string name="backup_auto_backup_unprotected_hint">No password and plaintext not confirmed: auto backup is paused until you set a password or confirm plaintext.</string>
+    <string name="backup_auto_backup_plaintext_hint">Plaintext auto backup: files contain chats and settings (secrets stripped); anyone who can read the folder can read them.</string>
+    <string name="backup_auto_backup_clear_password">Clear auto-backup password</string>
+    <string name="backup_auto_backup_clear_password_hint">Auto backup pauses after clearing, until you set a password again or confirm plaintext.</string>
+    <string name="backup_auto_backup_ack_plaintext">Confirm plaintext auto backup</string>
+    <string name="backup_auto_backup_password_hint">At least %1$d characters, stored encrypted with the system keystore. Auto backups will be encrypted; restoring needs the same password, and a forgotten password cannot be recovered.</string>
+    <string name="backup_net_target_changed">The backup target changed and this list is stale. Reload the list before operating.</string>
+    <string name="backup_restore_preview_export_warnings">Export skipped %1$d file(s) (single file too large, binary, or unreadable); this backup is incomplete.</string>
+    <string name="backup_restore_non_rollbackable_body">Restore side effects for these categories cannot be fully rolled back: %1$s. Plugin finish callbacks, MCP OAuth bindings, credential-injection revocation and newly created workspaces may remain after restore. Confirm before continuing.</string>
 </resources>

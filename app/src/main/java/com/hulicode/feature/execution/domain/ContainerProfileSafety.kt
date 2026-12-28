@@ -21,12 +21,14 @@ object ContainerProfileSafety {
     /** 绑定源允许的宿主前缀（公共存储 + 系统只读目录）。 */
     private val ALLOWED_SOURCE_PREFIXES = listOf(
         "/sdcard", "/storage/", "/mnt/sdcard", "/mnt/media_rw/",
-        "/dev", "/proc", "/sys", "/system", "/apex", "/vendor", "/product"
+        "/dev", "/sys", "/system", "/apex", "/vendor", "/product"
     )
 
     /** 绑定目标（容器内）禁止覆盖的路径：覆盖它们可劫持宿主注入的配置/技能或系统目录。 */
     private val FORBIDDEN_GUEST_PREFIXES = listOf(
-        "/root/.hulicode", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/proc", "/sys", "/dev"
+        "/root/.hulicode", "/root/workspace", "/root/.ssh", "/root/.gnupg",
+        "/root/.config", "/root/.local", "/etc", "/usr", "/bin", "/sbin",
+        "/lib", "/lib64", "/proc", "/sys", "/dev"
     )
 
     /** 环境变量键名白名单形态。 */
@@ -48,7 +50,20 @@ object ContainerProfileSafety {
         "GIT_CONFIG_SYSTEM", "GIT_DIR", "GIT_WORK_TREE",
         "NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME",
         "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS",
-        "BASH_ENV", "ENV", "ZDOTDIR", "RUBYOPT", "PERL5OPT", "PERL5LIB"
+        "BASH_ENV", "ENV", "ZDOTDIR", "RUBYOPT", "PERL5OPT", "PERL5LIB",
+        // 执行影响型：pager/editor/browser 可在 git/less/man 时执行任意命令，
+        // 工具链变量可改编译/运行搜索路径与注入参数。
+        "GIT_PAGER", "PAGER", "MANPAGER", "EDITOR", "VISUAL", "BROWSER",
+        "LESSOPEN", "LESSCLOSE", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
+        "GIT_TEMPLATE_DIR", "GIT_EXEC_PATH", "GIT_EXTERNAL_DIFF", "GIT_MERGE_AUTOEDIT",
+        "NODE_PATH", "GOFLAGS", "GOROOT", "GOPATH",
+        "CC", "CXX", "LD", "AR", "RANLIB", "MAKEFLAGS", "MFLAGS",
+        "RUSTC", "RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_HOME",
+        "GRADLE_OPTS", "MAVEN_OPTS", "JAVA_OPTS", "CLASSPATH",
+        "LUA_PATH", "LUA_CPATH", "RUBYLIB", "GEM_PATH", "GEM_HOME",
+        "PYTHONBREAKPOINT", "PYTHONINSPECT", "OPENSSL_CONF",
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_HOME", "WGETRC",
+        "HULICODE_IPC_TOKEN", "HULICODE_IPC_SOCKET"
     )
 
     /** 该 env 键是否被黑名单拦截（供 MCP 等入口在保存/连接前提示被丢弃的键）。 */

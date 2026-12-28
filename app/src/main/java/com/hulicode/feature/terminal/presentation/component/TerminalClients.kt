@@ -39,6 +39,41 @@ class TerminalKeyModifiers {
 }
 
 /**
+ * 辅助按键行发出文本时套用已预置的 CTRL/ALT 并消费之：
+ * - ALT：前缀 ESC（Alt+← = ESC ESC[D 的等价 Meta 序列由终端按 ESC 前缀解析）；
+ * - CTRL+单字符：控制码（Ctrl+/ = 0x1F 等）；CTRL+方向键：CSI 1;5 序列；
+ * - CTRL+ESC/TAB 等已是控制序列的原样发送。
+ * 此前辅助键直写文本、完全不看修饰键，预置 CTRL 后点方向键/符号修饰键残留到下一个字符。
+ */
+internal fun applyAuxKeyModifiers(text: String, ctrl: Boolean, alt: Boolean): String {
+    var result = text
+    if (ctrl) {
+        result = when {
+            result.length == 1 -> {
+                val c = result[0]
+                val code = when (c) {
+                    ' ' -> 0
+                    '[' -> 0x1B
+                    '\\' -> 0x1C
+                    ']' -> 0x1D
+                    '^' -> 0x1E
+                    '_', '-' -> 0x1F
+                    '?' -> 0x7F
+                    '/' -> 0x1F
+                    else -> if (c.isLetter()) c.uppercaseChar().code and 0x1F else null
+                }
+                if (code != null) code.toChar().toString() else result
+            }
+            result.length == 3 && result.startsWith("\u001b[") ->
+                "\u001b[1;5${result[2]}"
+            else -> result
+        }
+    }
+    if (alt) result = "\u001b$result"
+    return result
+}
+
+/**
  * [TerminalViewClient]：视图层的输入/手势/缩放回调。
  * 用合理默认值实现，并把 Ctrl/Alt 等虚拟修饰键交给 [TerminalKeyModifiers]。
  */

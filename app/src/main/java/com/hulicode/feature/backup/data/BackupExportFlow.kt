@@ -307,6 +307,12 @@ internal suspend fun BackupManagerImpl.writeTarGz(
     }
 }
 
+/**
+ * 明文/自动备份工作区秘密扫描：按名拦截秘密文件（不看大小/二进制，
+ * .npmrc/.aws/credentials/id_ecdsa/.p12/kubeconfig 等），文本文件
+ * 再扫内容内嵌令牌（上限 8MiB；更大文件与二进制只靠按名拦截，
+ * 无法逐字节证明无令牌——明文带工作区文件本就要求可信位置）。
+ */
 internal fun BackupManagerImpl.workspaceSecretsPresent(): Boolean {
     var found = false
     backupLocalWorkspaces().forEach { ws ->
@@ -314,21 +320,42 @@ internal fun BackupManagerImpl.workspaceSecretsPresent(): Boolean {
         val root = File(ws.path)
         walkWorkspaceFiles(ws) { file, parts ->
             if (found) return@walkWorkspaceFiles
-            val name = parts.lastOrNull()?.lowercase().orEmpty()
-            val sensitiveName = (name == ".env" || name.startsWith(".env.") && !name.endsWith(".example") && !name.endsWith(".sample")) ||
-                name.endsWith(".pem") || name.endsWith(".key") || name == "id_rsa" || name == "id_ed25519" ||
-                name.contains("credentials") && (name.endsWith(".json") || name.endsWith(".xml"))
-            if (sensitiveName) { found = true; return@walkWorkspaceFiles }
-            if (file.length() in 1..(1024L * 1024)) {
-                val bytes = com.hulicode.core.security.SecureFileIo.readBytesNoFollow(root, file, 1024L * 1024)
+            if (BackupSecurity.isSensitiveWorkspacePath(parts)) {
+                found = true
+                return@walkWorkspaceFiles
+            }
+            // .git 内部对象/引用是二进制与哈希，内容扫描只会误报；
+            // .git/config 已在写入时净化，hooks/凭据文件已排除。
+            if (parts.firstOrNull() == ".git") return@walkWorkspaceFiles
+            if (file.length() in 1..WORKSPACE_CONTENT_SCAN_BYTES) {
+                val bytes = com.hulicode.core.security.SecureFileIo.readBytesNoFollow(
+                    root, file, WORKSPACE_CONTENT_SCAN_BYTES
+                )
                 if (bytes != null && bytes.none { it == 0.toByte() }) {
                     val text = bytes.toString(Charsets.UTF_8)
-                    if (com.hulicode.core.util.LogRedactor.redactInlineSecrets(text) != text) found = true
+                    if (com.hulicode.core.util.LogRedactor.redactInlineSecrets(text) != text) {
+                        found = true
+                    }
                 }
             }
         }
     }
     return found
+}
+
+private const val WORKSPACE_CONTENT_SCAN_BYTES: Long = 8L * 1024 * 1024
+
+/**
+ * 导出条目数上限校验：超限显式取消导出并说明（用户可分批/清理后重试），
+ * 绝不静默 take() 截断——截断的备份还原后缺数据且无任何提示。
+ */
+internal fun requireBackupItemLimit(section: String, size: Int) {
+    if (size > BackupSecurity.MAX_METADATA_ITEMS) {
+        throw IllegalStateException(
+            "备份条目超过上限：$section 有 $size 条（上限 ${BackupSecurity.MAX_METADATA_ITEMS}），" +
+                "已取消导出以免静默截断，请清理后重试或分批导出"
+        )
+    }
 }
 
 internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): BackupMetadata {
@@ -343,30 +370,74 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
     val promptFiles = if (options.prompts) collectPromptFiles(configBudget) else emptyList()
     val agentFiles = if (options.prompts) collectAgentDefinitionFiles(configBudget) else emptyList()
     val memoryFiles = if (options.memory) collectMemoryFiles(configBudget) else emptyList()
+    // 总量预算超限（文件数/总字节）显式取消：继续导出会得到自己导入
+    // 时被限量拒绝的备份。单个二进制/超限/不可读文件则跳过并报告
+    // （exportWarnings），不让一个坏文件毁掉整包。
     if (configBudget.skipped > 0) throw IllegalStateException("配置文件超过备份上限（跳过 ${configBudget.skipped} 个），已取消导出以免静默截断")
+    val exportWarnings = configBudget.warnings.toMutableList()
+    // 各列表超导入上限一律显式取消，绝不静默 take() 截断。
+    val remoteConnections = if (options.remoteConnections) {
+        remoteConnectionDao.getAllConnectionsOnce().also {
+            requireBackupItemLimit("远程连接", it.size)
+        }.map { it.toDto(includeSecrets) }
+    } else emptyList()
+    val remoteMounts = if (options.remoteConnections) {
+        remoteConnectionDao.getAllMountsOnce().also {
+            requireBackupItemLimit("远程挂载", it.size)
+        }.map { it.toDto() }
+    } else emptyList()
+    val mcpServers = if (options.mcpServers) {
+        val servers = mcpConfigRepository.getGlobalServers().also {
+            requireBackupItemLimit("MCP 服务器", it.size)
+        }
+        // 未勾「包含密钥」时剥离 MCP 密钥（env/headers/args/url），明文备份不带令牌。
+        if (includeSecrets) servers else BackupSecurity.stripMcpSecrets(servers)
+    } else emptyList()
+    val permissionRules = if (options.permissionRules) {
+        permissionRulesRepository.getGlobalRulesOnce().also {
+            requireBackupItemLimit("授权规则", it.size)
+        }
+    } else emptyList()
+    val workspaceMetas = if (options.workspaceFiles) {
+        collectWorkspaceMetas(exportWarnings).also {
+            requireBackupItemLimit("工作区", it.size)
+        }
+    } else emptyList()
+    val gitCredentials = if (options.includeCredentials) {
+        credentialRepository.getAll().first().also {
+            requireBackupItemLimit("Git 凭据", it.size)
+        }.map { it.toDto() }
+    } else emptyList()
+    val genericCredentials = if (options.includeCredentials) {
+        genericCredentialRepository.getAll().first().also {
+            requireBackupItemLimit("通用凭证", it.size)
+        }.map { it.toDto() }
+    } else emptyList()
+    val pluginConfigs = if (options.plugins) {
+        collectPluginConfigs(includeSecrets).also {
+            requireBackupItemLimit("插件", it.size)
+        }
+    } else emptyList()
+    val disabledSkills = if (options.skills) {
+        skillConfigRepository.disabledNames().also {
+            requireBackupItemLimit("禁用技能", it.size)
+        }.toList()
+    } else emptyList()
+    if (exportWarnings.isNotEmpty()) {
+        com.hulicode.core.util.FileLogger.w(
+            BackupManagerImpl.TAG,
+            "导出跳过 ${exportWarnings.size} 个文件：${exportWarnings.take(20)}"
+        )
+    }
     return BackupMetadata(
         schemaVersion = currentSchemaVersion(),
         appVersion = appVersionName(),
         createdAt = System.currentTimeMillis(),
-        // 各列表截断到导入上限：导出自己导不回来的备份比少带尾部条目更糟。
-        providers = if (options.providers) providers.take(BackupSecurity.MAX_METADATA_ITEMS).map { it.toDto(includeSecrets) } else emptyList(),
-        remoteConnections = if (options.remoteConnections) {
-            remoteConnectionDao.getAllConnectionsOnce()
-                .take(BackupSecurity.MAX_METADATA_ITEMS).map { it.toDto(includeSecrets) }
-        } else emptyList(),
-        remoteMounts = if (options.remoteConnections) {
-            remoteConnectionDao.getAllMountsOnce()
-                .take(BackupSecurity.MAX_METADATA_ITEMS).map { it.toDto() }
-        } else emptyList(),
-        mcpServers = if (options.mcpServers) {
-            val servers = mcpConfigRepository.getGlobalServers()
-                .take(BackupSecurity.MAX_METADATA_ITEMS)
-            // 未勾「包含密钥」时剥离 MCP 密钥（env/headers/args/url），明文备份不带令牌。
-            if (includeSecrets) servers else BackupSecurity.stripMcpSecrets(servers)
-        } else emptyList(),
-        globalPermissionRules = if (options.permissionRules) {
-            permissionRulesRepository.getGlobalRulesOnce().take(BackupSecurity.MAX_METADATA_ITEMS)
-        } else emptyList(),
+        providers = if (options.providers) providers.map { it.toDto(includeSecrets) } else emptyList(),
+        remoteConnections = remoteConnections,
+        remoteMounts = remoteMounts,
+        mcpServers = mcpServers,
+        globalPermissionRules = permissionRules,
         themeMode = if (options.appSettings) themeSettingsRepository.snapshot() else null,
         themePresetId = if (options.appSettings) themeSettingsRepository.presetSnapshot() else null,
         dynamicColorEnabled = if (options.appSettings) themeSettingsRepository.dynamicColorSnapshot() else false,
@@ -396,18 +467,10 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
         compactionProviderId = if (options.appSettings) compactionModelSettingsRepository.getCompactionProviderId() else "",
         compactionModel = if (options.appSettings) compactionModelSettingsRepository.getCompactionModel() else "",
         syncSettings = if (options.appSettings) syncSettingsRepository.snapshot() else null,
-        workspaces = if (options.workspaceFiles) {
-            collectWorkspaceMetas().take(BackupSecurity.MAX_METADATA_ITEMS)
-        } else emptyList(),
+        workspaces = workspaceMetas,
         includesAppSettings = options.appSettings,
-        gitCredentials = if (options.includeCredentials) {
-            credentialRepository.getAll().first()
-                .take(BackupSecurity.MAX_METADATA_ITEMS).map { it.toDto() }
-        } else emptyList(),
-        genericCredentials = if (options.includeCredentials) {
-            genericCredentialRepository.getAll().first()
-                .take(BackupSecurity.MAX_METADATA_ITEMS).map { it.toDto() }
-        } else emptyList(),
+        gitCredentials = gitCredentials,
+        genericCredentials = genericCredentials,
         includesCredentials = options.includeCredentials,
         formatVersion = BACKUP_FORMAT_VERSION,
         includesSecrets = includeSecrets,
@@ -415,9 +478,7 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
         modelParameters = if (options.modelParameters) collectModelParameters(providers) else emptyList(),
         skills = skillFiles,
         promptFiles = promptFiles,
-        plugins = if (options.plugins) {
-            collectPluginConfigs(includeSecrets).take(BackupSecurity.MAX_METADATA_ITEMS)
-        } else emptyList(),
+        plugins = pluginConfigs,
         defaultProviderId = if (options.appSettings) defaultModelSettingsRepository.getDefaultProviderId() else "",
         defaultModel = if (options.appSettings) defaultModelSettingsRepository.getDefaultModel() else "",
         titleProviderId = if (options.appSettings) titleModelSettingsRepository.getTitleProviderId() else "",
@@ -462,9 +523,7 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
             if (includeSecrets) config else BackupSecurity.stripContainerSecrets(config)
         } else null,
         proxyConfig = if (options.appSettings) collectProxyConfig(includeSecrets) else null,
-        disabledSkills = if (options.skills) {
-            skillConfigRepository.disabledNames().take(BackupSecurity.MAX_METADATA_ITEMS)
-        } else emptyList(),
+        disabledSkills = disabledSkills,
         agentDefinitions = agentFiles,
         memoryFiles = memoryFiles,
         includesWorkspaceFiles = options.workspaceFiles,
@@ -472,7 +531,8 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
         includesPermissionRules = options.permissionRules,
         includesRemoteConnections = options.remoteConnections,
         includesProviders = options.providers,
-        includesPlugins = options.plugins
+        includesPlugins = options.plugins,
+        exportWarnings = exportWarnings
     )
 }
 
@@ -492,7 +552,8 @@ internal suspend fun BackupManagerImpl.collectModelParameters(providers: List<AI
             )).toParameterDto(key)
         }
     }
-    return result.take(BackupSecurity.MAX_METADATA_ITEMS)
+    requireBackupItemLimit("模型参数", result.size)
+    return result
 }
 
 /** 收集模型级思考强度记忆（仅导出存在记忆的条目）。 */
@@ -511,7 +572,8 @@ internal suspend fun BackupManagerImpl.collectModelReasoningEfforts(
             }
         }
     }
-    return result.take(BackupSecurity.MAX_METADATA_ITEMS)
+    requireBackupItemLimit("模型思考强度", result.size)
+    return result
 }
 
 /** 子代理模型档位（light/standard/strong）。 */
@@ -520,19 +582,29 @@ internal suspend fun BackupManagerImpl.collectSubagentTiers(): List<com.hulicode
         com.hulicode.feature.backup.domain.SubagentTierDto(tier.apiValue, selection.providerId, selection.model)
     }
 
-/** 配置文件收集预算：技能/提示词/子代理三目录共享导入侧的文件数与总字节上限。 */
+/**
+ * 配置文件收集预算：技能/提示词/子代理/记忆共享导入侧的文件数与总字节上限。
+ * [skipped] 是总量预算超限（显式取消导出）；[warnings] 是单个文件
+ * 二进制/超限/不可读被跳过的报告（不毁整包，写入 metadata）。
+ */
 internal class ConfigCollectBudget {
     var files: Int = 0
     var bytes: Long = 0
     var skipped: Int = 0
+    val warnings = mutableListOf<String>()
 
-    /** 尝试计入一个文件；超限返回 false（调用方跳过该文件）。 */
+    /** 尝试计入一个文件；总量超限返回 false（调用方跳过该文件）。 */
     fun tryAdd(byteCount: Int): Boolean {
         if (files >= BackupSecurity.MAX_CONFIG_FILES) { skipped++; return false }
         if (bytes + byteCount > BackupSecurity.MAX_CONFIG_TOTAL_BYTES) { skipped++; return false }
         files++
         bytes += byteCount
         return true
+    }
+
+    /** 记录单个文件跳过（路径脱敏后进报告，避免警告本身带令牌）。 */
+    fun warnSkipped(path: String, reason: String) {
+        warnings += "跳过文件 ${BackupSecurity.redactIncidentalSecrets(path)}：$reason"
     }
 }
 
@@ -599,7 +671,12 @@ internal suspend fun BackupManagerImpl.collectMemoryFiles(
         val bytes = com.hulicode.core.security.SecureFileIo.readBytesNoFollow(
             memoryRoot, file,
             com.hulicode.feature.backup.domain.BackupSecurity.MAX_MEMORY_FILE_BYTES.toLong()
-        ) ?: continue
+        )
+        if (bytes == null) {
+            // 单个记忆文件超限/不可读：跳过并报告，不毁整包（此前静默丢弃）。
+            budget.warnSkipped("memory/$rel", "超过单文件上限或不可读")
+            continue
+        }
         if (!budget.tryAdd(bytes.size)) continue
         result += com.hulicode.feature.backup.domain.NamedFileDto(
             path = rel, content = bytes.toString(Charsets.UTF_8)
@@ -643,21 +720,26 @@ internal suspend fun BackupManagerImpl.collectPluginConfigs(
     }
 }
 
-/** 容器配置（含 InstaBox 远程工作区的容器 profile）；条目截断到导入上限。 */
-internal suspend fun BackupManagerImpl.collectContainerConfig(): ContainerConfigDto =
-    ContainerConfigDto(
+/** 容器配置（含 InstaBox 远程工作区的容器 profile）；超导入上限显式取消，不静默截断。 */
+internal suspend fun BackupManagerImpl.collectContainerConfig(): ContainerConfigDto {
+    val profiles = containerSettings.customProfilesFlow.first()
+    requireBackupItemLimit("容器 profile", profiles.size)
+    profiles.forEach { profile ->
+        if (profile.env.size > 256 || profile.extraArgs.size > 256 ||
+            profile.extraBindings.size > 256
+        ) {
+            throw IllegalStateException(
+                "容器 profile「${profile.name}」的 env/参数/绑定超过 256 条，" +
+                    "已取消导出以免静默截断，请精简后重试"
+            )
+        }
+    }
+    return ContainerConfigDto(
         activeProfileId = containerSettings.activeProfileIdFlow.first(),
         defaultContainerId = containerSettings.defaultContainerIdFlow.first(),
-        customProfiles = containerSettings.customProfilesFlow.first()
-            .take(BackupSecurity.MAX_METADATA_ITEMS)
-            .map { profile ->
-                profile.copy(
-                    env = profile.env.entries.take(256).associate { it.key to it.value },
-                    extraArgs = profile.extraArgs.take(256),
-                    extraBindings = profile.extraBindings.take(256)
-                )
-            }
+        customProfiles = profiles
     )
+}
 
 /** 全局代理配置；未勾选「包含密钥」时密码留空。 */
 internal fun BackupManagerImpl.collectProxyConfig(includeSecrets: Boolean): ProxyConfigDto {
@@ -693,17 +775,30 @@ private suspend fun BackupManagerImpl.collectDirFiles(
             // 检查与读取必须原子：walk 后容器进程可把文件/父目录换成指向
             // credentials-private 的符号链接，普通 readText 会把令牌带进
             // 明文/自动备份。dirfd O_NOFOLLOW 打开，任一组件是链接即跳过。
+            val rel = file.relativeTo(absolute).invariantSeparatorsPath
             val bytes = com.hulicode.core.security.SecureFileIo.readBytesNoFollow(
                 absolute, file, BackupSecurity.MAX_CONFIG_FILE_BYTES.toLong()
-            ) ?: return@forEach
-            if (bytes.any { it == 0.toByte() }) { budget.skipped++; return@forEach }
+            )
+            if (bytes == null) {
+                // 单个文件超限/不可读/链接：跳过并报告，不毁整包。
+                budget.warnSkipped(rel, "超过单文件上限或不可读")
+                return@forEach
+            }
+            if (bytes.any { it == 0.toByte() }) {
+                // 二进制配置文件无法以文本备份：跳过并报告，此前整包导出失败。
+                budget.warnSkipped(rel, "二进制文件")
+                return@forEach
+            }
             val content = runCatching {
                 Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
                     .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
                     .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-            }.getOrElse { budget.skipped++; return@forEach }
+            }.getOrElse {
+                budget.warnSkipped(rel, "非 UTF-8 文本")
+                return@forEach
+            }
             if (!budget.tryAdd(content.toByteArray(Charsets.UTF_8).size)) return@forEach
-            result += file.relativeTo(absolute).invariantSeparatorsPath to content
+            result += rel to content
         }
     return result
 }
@@ -734,7 +829,8 @@ internal suspend fun BackupManagerImpl.writeJsonlFileEntry(
         FileInputStream(tmp).use { fis -> fis.copyTo(tar) }
         tar.closeArchiveEntry()
     } finally {
-        tmp.delete()
+        // jsonl 临时文件含聊天明文，覆写后删。
+        deleteTempSecurely(tmp)
     }
 }
 
@@ -744,11 +840,34 @@ internal suspend fun BackupManagerImpl.writeJsonlFileEntry(
 internal fun BackupManagerImpl.backupLocalWorkspaces(): List<Workspace> =
     workspaceRepository.workspaces.value.filter { it.type != WorkspaceType.EXTERNAL_LOCAL }
 
-/** 第一遍：统计每个本地工作区将备份的文件数（写 metadata 用）。 */
-internal fun BackupManagerImpl.collectWorkspaceMetas(): List<WorkspaceBackupMeta> =
+/**
+ * 第一遍：统计每个本地工作区将备份的文件数（写 metadata 用），并预检
+ * 可读性：单个不可读文件跳过并写入 [warnings] 报告，不毁整包；
+ * 写入阶段竞态失败再由 writeWorkspaceEntries 日志兜底。
+ */
+internal fun BackupManagerImpl.collectWorkspaceMetas(
+    warnings: MutableList<String> = mutableListOf()
+): List<WorkspaceBackupMeta> =
     backupLocalWorkspaces().mapNotNull { ws ->
         var count = 0
-        walkWorkspaceFiles(ws) { _, _ -> count++ }
+        val root = File(ws.path)
+        walkWorkspaceFiles(ws) { file, parts ->
+            val readable = if (BackupSecurity.isGitConfigPath(parts)) {
+                com.hulicode.core.security.SecureFileIo.readBytesNoFollow(
+                    root, file, 1024L * 1024
+                ) != null
+            } else {
+                com.hulicode.core.security.SecureFileIo.openNoFollow(root, file)
+                    ?.also { it.close() } != null
+            }
+            if (readable) {
+                count++
+            } else {
+                warnings += "跳过文件 ${BackupSecurity.redactIncidentalSecrets(
+                    "${ws.name}/${parts.joinToString("/")}"
+                )}：不可读"
+            }
+        }
         if (count > 0) WorkspaceBackupMeta(ws.name, count) else null
     }
 
@@ -774,7 +893,7 @@ internal fun BackupManagerImpl.writeWorkspaceEntries(
         }
         walkWorkspaceFiles(ws) { file, parts ->
             val entryName = "workspaces/${ws.name}/${parts.joinToString("/")}"
-            if (BackupSecurity.isGitConfigPath(parts)) {
+            val written = if (BackupSecurity.isGitConfigPath(parts)) {
                 // .git/config 可能带远程 URL 令牌与 hooksPath 等可执行配置：
                 // 净化后写入，明文/自动备份不带 token，还原不带可执行键。
                 val bytes = com.hulicode.core.security.SecureFileIo.readBytesNoFollow(
@@ -783,9 +902,19 @@ internal fun BackupManagerImpl.writeWorkspaceEntries(
                 if (bytes != null) {
                     val sanitized = BackupSecurity.sanitizeGitConfig(bytes.toString(Charsets.UTF_8))
                     writeTarEntry(tar, entryName, sanitized.toByteArray(Charsets.UTF_8))
+                    true
+                } else {
+                    false
                 }
             } else {
                 writeTarFileEntry(tar, entryName, root, file)
+            }
+            if (!written) {
+                // 单个文件写入失败跳过并记录，不毁整包；预检阶段已把
+                // 不可读文件写入 metadata 的 exportWarnings 报告。
+                com.hulicode.core.util.FileLogger.w(
+                    BackupManagerImpl.TAG, "导出跳过工作区文件：$entryName"
+                )
             }
             done++
             if (totalFiles > 0) onProgress(5 + (done * 30 / totalFiles))
@@ -853,8 +982,8 @@ internal fun BackupManagerImpl.writeTarFileEntry(
     name: String,
     root: File,
     file: File
-) {
-    val opened = com.hulicode.core.security.SecureFileIo.openNoFollow(root, file) ?: return
+): Boolean {
+    val opened = com.hulicode.core.security.SecureFileIo.openNoFollow(root, file) ?: return false
     opened.use { input ->
         val entry = TarArchiveEntry(name).apply { size = opened.size; if (file.canExecute()) mode = 0b111101101 }
         tar.putArchiveEntry(entry)
@@ -863,7 +992,17 @@ internal fun BackupManagerImpl.writeTarFileEntry(
         while (remaining > 0) {
             val n = input.stream.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
             if (n < 0) {
-                throw java.io.IOException("文件在备份期间被截断：$name")
+                // 文件在备份期间被截断：tar 条目已声明大小，补零保持
+                // 归档结构完整并记录，不让单个文件毁掉整包导出。
+                com.hulicode.core.util.FileLogger.w(
+                    BackupManagerImpl.TAG, "文件在备份期间被截断，已补零：$name"
+                )
+                val zeros = ByteArray(64 * 1024)
+                while (remaining > 0) {
+                    val chunk = minOf(remaining, zeros.size.toLong()).toInt()
+                    tar.write(zeros, 0, chunk)
+                    remaining -= chunk
+                }
             } else {
                 tar.write(buffer, 0, n)
                 remaining -= n
@@ -871,6 +1010,7 @@ internal fun BackupManagerImpl.writeTarFileEntry(
         }
         tar.closeArchiveEntry()
     }
+    return true
 }
 
 /** 带内部缓冲的 jsonl 写入器：行缓冲满 64KB 时刷入 tar 流，避免逐行写系统调用。 */

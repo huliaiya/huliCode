@@ -90,7 +90,11 @@ internal fun NavGraphBuilder.settingsNavGraph(
             },
             onShowStarPrompt = { starPromptCoordinator.showManual() },
             reselectSignal = reselectSignal,
-            onOpenAccount = { navController.navigate("account") { launchSingleTop = true } },
+            onOpenAccount = {
+                if (navController.currentDestination?.route != "account") {
+                    navController.navigate("account") { launchSingleTop = true }
+                }
+            },
             onboardingStep = onboardingUiState.step.takeIf { onboardingUiState.active },
             onOnboardingModelAdded = {
                 if (onboardingUiState.active && onboardingUiState.step == OnboardingStep.SIMULATE_FETCH_DIALOG) {
@@ -105,12 +109,19 @@ internal fun NavGraphBuilder.settingsNavGraph(
             }
         )
     }
-    composable("account") {
+    composable("account") { entry ->
         val providers by settingsViewModel.providers.collectAsStateWithLifecycle()
         HuliAccountScreen(
             providers = providers,
             onSaveProvider = { settingsViewModel.saveProvider(it) },
-            onBack = { if (!navController.popBackStack()) navController.navigate("home") { launchSingleTop = true } }
+            onBack = {
+                // 退场期重复返回不能再弹下层；栈空才回首页。
+                if (navController.currentBackStackEntry === entry &&
+                    !navController.popBackStack()
+                ) {
+                    navController.navigate("home") { launchSingleTop = true }
+                }
+            }
         )
     }
 }

@@ -92,3 +92,4 @@ Brand paths change across system versions; your phone's actual UI wins.
 - Some systems **separately restrict background networking** beyond power policies; confirm this app is not banned from background network.
 - Two or three days after boot, background management tightens; rebooting the phone often improves things markedly.
 - **Long AI replies interrupting in background is expected**: when the model outputs nothing for long, intermediate gateways may cut idle connections, which the app cannot fully prevent; returning to foreground auto-retries.
+- After swiping the app away from Recents, keepalive is not revived by watchdogs or periodic work; it resumes next time you open the app. A dismissed approval notification silently returns to the shade after about 90 seconds while approval is still pending.

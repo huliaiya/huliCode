@@ -889,6 +889,9 @@ class RetryPolicyTest {
             assertEquals(1, attempts)
         }
         assertEquals(true, isDeterministicClientError(httpError(400)))
+        // 2xx/3xx 以异常到达原样重发无意义，不进退避重试。
+        assertEquals(true, isDeterministicClientError(rawHttpError(302)))
+        assertEquals(true, isDeterministicClientError(HttpException(Response.success<Any>(null))))
         assertEquals(false, isDeterministicClientError(httpError(429)))
         assertEquals(false, isDeterministicClientError(httpError(503)))
     }

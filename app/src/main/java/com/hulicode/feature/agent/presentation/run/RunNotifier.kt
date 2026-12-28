@@ -376,7 +376,8 @@ class RunNotifier @Inject constructor(
                     body = context.getString(
                         R.string.agent_failed_notification_body,
                         title,
-                        error.replace(WHITESPACE_REGEX, " ").take(120)
+                        com.hulicode.feature.agent.presentation.notification
+                            .truncateGraphemes(error.replace(WHITESPACE_REGEX, " "), 120)
                     )
                 )
             }
@@ -397,11 +398,22 @@ class RunNotifier @Inject constructor(
         }
     }
 
-    /** 后台必弹；前台只在没看该会话时弹，正在看不打扰。 */
+    /**
+     * 后台必弹；前台只在没看该会话时弹，正在看不打扰。
+     * 「正在看」须收窄：进程 STARTED 只说明有 Activity 可见（分屏/被其它
+     * Activity 盖住/息屏未锁都算），据此抑制会把完成通知吞掉。要求
+     * RESUMED 且屏幕亮着未锁定，才认定用户真在看该会话。
+     */
     private fun shouldNotifyResult(sessionId: String?): Boolean {
-        val inForeground = ProcessLifecycleOwner.get().lifecycle.currentState
-            .isAtLeast(Lifecycle.State.STARTED)
-        return !inForeground || !visibleSessionTracker.isVisible(sessionId)
+        val resumed = ProcessLifecycleOwner.get().lifecycle.currentState
+            .isAtLeast(Lifecycle.State.RESUMED)
+        val screenOn = context.getSystemService(android.os.PowerManager::class.java)
+            ?.isInteractive != false
+        val locked = context.getSystemService(android.app.KeyguardManager::class.java)
+            ?.isKeyguardLocked == true
+        val actuallyViewing = resumed && screenOn && !locked &&
+            visibleSessionTracker.isVisible(sessionId)
+        return !actuallyViewing
     }
 
     private fun showResultNotification(sessionId: String?, title: String, body: String) {

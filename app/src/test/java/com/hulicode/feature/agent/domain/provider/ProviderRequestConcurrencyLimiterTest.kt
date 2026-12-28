@@ -88,4 +88,56 @@ class ProviderRequestConcurrencyLimiterTest {
         second.await()
         assertTrue(secondEntered.isCompleted)
     }
+
+    @Test
+    fun raisingLimitAdmitsQueuedRequestsImmediately() = runTest {
+        val limiter = ProviderRequestConcurrencyLimiter()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            limiter.withPermit("provider-a", maxConcurrentRequests = 1) { releaseFirst.await() }
+        }
+        val second = async(start = CoroutineStart.UNDISPATCHED) {
+            limiter.withPermit("provider-a", maxConcurrentRequests = 1) {
+                secondEntered.complete(Unit)
+            }
+        }
+        assertFalse(secondEntered.isCompleted)
+        limiter.updateLimit("provider-a", 2)
+        second.await()
+        assertTrue(secondEntered.isCompleted)
+        releaseFirst.complete(Unit)
+        first.await()
+    }
+
+    @Test
+    fun backoffReleasesPermitForQueuedRequest() = runTest {
+        val limiter = ProviderRequestConcurrencyLimiter()
+        val secondEntered = CompletableDeferred<Unit>()
+        var attempts = 0
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            limiter.withPermit("provider-a", maxConcurrentRequests = 1) {
+                retryStaircase(
+                    maxRetries = 1,
+                    backoff = RetryBackoff(baseDelayMs = 10_000, maxDelayMs = 10_000),
+                    jitterRandom = { 0.0 }
+                ) {
+                    attempts++
+                    if (attempts == 1) throw java.io.IOException("reset")
+                    "ok"
+                }
+            }
+        }
+        val second = async(start = CoroutineStart.UNDISPATCHED) {
+            limiter.withPermit("provider-a", maxConcurrentRequests = 1) {
+                secondEntered.complete(Unit)
+            }
+        }
+        // 退避等待期间许可已释放：第二个请求不等退避结束即可进入。
+        second.await()
+        assertTrue(secondEntered.isCompleted)
+        assertEquals(1, attempts)
+        testScheduler.advanceTimeBy(10_000)
+        assertEquals("ok", first.await())
+    }
 }

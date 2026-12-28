@@ -22,7 +22,6 @@ import androidx.compose.foundation.MutatorMutex
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -60,6 +59,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
@@ -130,7 +130,8 @@ internal fun LiquidGlassBottomBar(
     backdrop: Backdrop,
     onSelect: (MainTab) -> Unit
 ) {
-    val isLightTheme = !isSystemInDarkTheme()
+    // 深浅色跟随应用主题（用户可强制深/浅），不能看系统：与其它页面同一判定。
+    val isLightTheme = MaterialTheme.colorScheme.background.luminance() >= 0.5f
     val accentColor = MaterialTheme.colorScheme.primary
     val containerColor =
         if (isLightTheme) Color(0xFFFAFAFA).copy(0.4f)
@@ -159,10 +160,14 @@ internal fun LiquidGlassBottomBar(
                 (constraints.maxWidth.toFloat() - 8f.dp.toPx()) / tabsCount
             }
 
+            // 旋转/分屏后宽度变化：拖动闭包与派生偏移都必须读最新宽度，
+            // remember 里捕获首帧 tabWidth/maxWidth 会让拖动比例与滑块位置过期。
+            val latestTabWidth by rememberUpdatedState(tabWidth)
+            val latestMaxWidth by rememberUpdatedState(constraints.maxWidth)
             val offsetAnimation = remember { Animatable(0f) }
             val panelOffset by remember(density) {
                 derivedStateOf {
-                    val fraction = (offsetAnimation.value / constraints.maxWidth)
+                    val fraction = (offsetAnimation.value / latestMaxWidth)
                         .fastCoerceIn(-1f, 1f)
                     with(density) {
                         4f.dp.toPx() * fraction.sign * EaseOut.transform(abs(fraction))
@@ -170,7 +175,10 @@ internal fun LiquidGlassBottomBar(
                 }
             }
 
-            val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
+            val isLtrState = rememberUpdatedState(
+                LocalLayoutDirection.current == LayoutDirection.Ltr
+            )
+            val isLtr by isLtrState
             val animationScope = rememberCoroutineScope()
             var currentIndex by remember { mutableIntStateOf(selectedIndex) }
             val dampedDragAnimation = remember(animationScope) {
@@ -193,7 +201,7 @@ internal fun LiquidGlassBottomBar(
                     },
                     onDrag = { _, dragAmount ->
                         updateValue(
-                            (targetValue + dragAmount.x / tabWidth * if (isLtr) 1f else -1f)
+                            (targetValue + dragAmount.x / latestTabWidth * if (isLtr) 1f else -1f)
                                 .fastCoerceIn(0f, (tabsCount - 1).toFloat())
                         )
                         animationScope.launch {
@@ -224,10 +232,10 @@ internal fun LiquidGlassBottomBar(
                     position = { size, offset ->
                         Offset(
                             if (isLtr) {
-                                (dampedDragAnimation.value + 0.5f) * tabWidth + panelOffset
+                                (dampedDragAnimation.value + 0.5f) * latestTabWidth + panelOffset
                             } else {
                                 size.width -
-                                    (dampedDragAnimation.value + 0.5f) * tabWidth + panelOffset
+                                    (dampedDragAnimation.value + 0.5f) * latestTabWidth + panelOffset
                             },
                             size.height / 2f
                         )

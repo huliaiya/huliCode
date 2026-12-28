@@ -390,6 +390,8 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // 用户前台打开 app：清除划掉任务的保活抑制，保活恢复正常。
+        TerminalKeepaliveService.clearTaskRemovedSuppression(this)
         // 此时处于前台，启动前台服务一定被允许：若用户曾开启常驻保活，补上通知。
         lifecycleScope.launch {
             if (keepaliveSettings.isEnabled()) {

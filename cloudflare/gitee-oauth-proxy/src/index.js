@@ -4,10 +4,14 @@
 // 发到这里，Worker 带 secret 向 Gitee 换令牌并原样返回。
 // 不记录 code / token / secret 日志。
 //
-// 设计残留（明示）：这是无鉴权口，任何人拿到被盗的 code/refresh token
-// 都可经此代换成 access token——代换口本身即独立凭证通道，无法区分
-// App 与攻击者。防线只有：code 一次性+短时效、refresh token 保密、
-// 下方多维限流与面板 WAF。限流是主要防线（防刷 Gitee 配额）：
+// 本机秘密意图：App 每次授权随机生成一次性秘密，先登记秘密与 state 的
+// SHA-256 摘要（POST /gitee/intent，10 分钟过期），代换请求必须带
+// intent_id + 秘密原文（+ state），校验摘要一致并原子消费意图后才代换。
+// 本机恶意应用抢占回环端口窃取 code 时没有秘密，无法直接经代换口换 token。
+// 残留（明示）：意图登记本身无鉴权，攻击者若在窃取 code 后自行登记新意图
+// 仍可代换——Gitee 无 PKCE 时服务端无法把 code 与原授权请求密码学绑定；
+// 本机制消除的是「拿到 code 即可无条件代换」，并配合 code 一次性+短时效、
+// refresh token 保密、下方多维限流与面板 WAF。限流防刷 Gitee 配额：
 // - 优先 D1 原子条件更新限流（绑定名 DB，见 README；表不存在会自动建）；
 // - 其次 KV（绑定名 RATE_LIMIT_KV，读-改-写非原子、最终一致，只作次选）；
 // - 都没绑定时退回单 isolate 内存计数（多 isolate 下实际限额会放大，
@@ -25,6 +29,9 @@ const MAX_BODY_BYTES = 4096;
 const RATE_WINDOW_MS = 60_000;
 
 const memoryBuckets = new Map();
+const memoryIntents = new Map();
+const INTENT_TTL_MS = 10 * 60_000;
+const MEMORY_INTENT_CAP = 10_000;
 
 function parsePositiveInt(value, fallback) {
   const parsed = Number.parseInt(String(value ?? ""), 10);
@@ -99,6 +106,106 @@ async function sha256Hex(text) {
   return [...new Uint8Array(digest)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
+}
+
+function isHexHash(value) {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
+function allowLegacyExchange(env) {
+  return String(env.ALLOW_LEGACY_EXCHANGE || "").toLowerCase() === "true";
+}
+
+async function ensureIntentTable(env) {
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS oauth_intents (
+       id_hash TEXT PRIMARY KEY,
+       secret_hash TEXT NOT NULL,
+       state_hash TEXT NOT NULL DEFAULT '',
+       expires_at INTEGER NOT NULL,
+       used INTEGER NOT NULL DEFAULT 0
+     )`,
+  ).run();
+}
+
+// 登记一次性意图：只存 intent_id/秘密/state 的哈希，不落明文。
+async function storeIntent(env, idHash, secretHash, stateHash, expiresAt) {
+  if (env.DB && typeof env.DB.prepare === "function") {
+    const insert = () =>
+      env.DB.prepare(
+        `INSERT INTO oauth_intents (id_hash, secret_hash, state_hash, expires_at, used)
+         VALUES (?, ?, ?, ?, 0)`,
+      ).bind(idHash, secretHash, stateHash, expiresAt).run();
+    try {
+      await insert();
+    } catch (error) {
+      const message = String((error && error.message) || error || "");
+      if (!/no such table/i.test(message) || !message.includes("oauth_intents")) throw error;
+      await ensureIntentTable(env);
+      await insert();
+    }
+    return;
+  }
+  if (env.RATE_LIMIT_KV && typeof env.RATE_LIMIT_KV.put === "function") {
+    await env.RATE_LIMIT_KV.put(
+      `intent:${idHash}`,
+      JSON.stringify({ secretHash, stateHash, expiresAt }),
+      { expirationTtl: Math.ceil(INTENT_TTL_MS / 1000) },
+    );
+    return;
+  }
+  const now = Date.now();
+  for (const [key, value] of memoryIntents) {
+    if (value.expiresAt <= now) memoryIntents.delete(key);
+  }
+  if (memoryIntents.size >= MEMORY_INTENT_CAP) {
+    throw new Error("intent_capacity");
+  }
+  memoryIntents.set(idHash, { secretHash, stateHash, expiresAt });
+}
+
+// 原子消费意图：摘要一致、未过期、未使用才放行，且只能用一次。
+async function consumeIntent(env, intentId, secretHash, stateHash) {
+  const idHash = await sha256Hex(intentId);
+  const now = Date.now();
+  if (env.DB && typeof env.DB.prepare === "function") {
+    const update = () =>
+      env.DB.prepare(
+        `UPDATE oauth_intents SET used = 1
+          WHERE id_hash = ? AND secret_hash = ? AND used = 0 AND expires_at > ?
+            AND (state_hash = '' OR state_hash = ?)`,
+      ).bind(idHash, secretHash, now, stateHash).run();
+    try {
+      return changesOf(await update()) === 1;
+    } catch (error) {
+      const message = String((error && error.message) || error || "");
+      if (!/no such table/i.test(message) || !message.includes("oauth_intents")) throw error;
+      await ensureIntentTable(env);
+      return changesOf(await update()) === 1;
+    }
+  }
+  if (env.RATE_LIMIT_KV && typeof env.RATE_LIMIT_KV.get === "function") {
+    const key = `intent:${idHash}`;
+    const raw = await env.RATE_LIMIT_KV.get(key);
+    if (!raw) return false;
+    // KV 非原子：先删再校验，缩小并发重放窗口（D1 才是原子方案）。
+    if (typeof env.RATE_LIMIT_KV.delete === "function") {
+      await env.RATE_LIMIT_KV.delete(key);
+    }
+    let record = null;
+    try {
+      record = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+    return record.secretHash === secretHash && record.expiresAt > now &&
+      (!record.stateHash || record.stateHash === stateHash);
+  }
+  const record = memoryIntents.get(idHash);
+  if (!record) return false;
+  memoryIntents.delete(idHash);
+  return record.secretHash === secretHash && record.expiresAt > now &&
+    (!record.stateHash || record.stateHash === stateHash);
 }
 
 function changesOf(result) {
@@ -540,7 +647,7 @@ export default {
     }
     if (
       request.method !== "POST" ||
-      !["/gitee/token", "/gitee/refresh"].includes(url.pathname)
+      !["/gitee/token", "/gitee/refresh", "/gitee/intent"].includes(url.pathname)
     ) {
       return json(404, { error: "not_found" });
     }
@@ -579,6 +686,40 @@ export default {
     } catch {
       return json(400, { error: "invalid_json" });
     }
+    if (url.pathname === "/gitee/intent") {
+      const secretHash = typeof body.secret_hash === "string" ? body.secret_hash.trim().toLowerCase() : "";
+      const stateHash = typeof body.state_hash === "string" ? body.state_hash.trim().toLowerCase() : "";
+      if (!isHexHash(secretHash) || (stateHash && !isHexHash(stateHash))) {
+        return json(400, { error: "invalid_intent" });
+      }
+      const turnstileError = await verifyTurnstileIfConfigured(env, body, request);
+      if (turnstileError) return turnstileError;
+      try {
+        const ipClaim = await claimRateLimit(
+          env,
+          "gitee_intent_ip_minute",
+          normalizeIp(request.headers.get("CF-Connecting-IP")),
+          ipLimitPerMinute(env) * 3,
+        );
+        if (!ipClaim.ok) return rateLimitedResponse(ipClaim);
+        const intentBytes = new Uint8Array(32);
+        crypto.getRandomValues(intentBytes);
+        const intentId = [...intentBytes]
+          .map((byte) => byte.toString(16).padStart(2, "0"))
+          .join("");
+        await storeIntent(
+          env,
+          await sha256Hex(intentId),
+          secretHash,
+          stateHash,
+          Date.now() + INTENT_TTL_MS,
+        );
+        logEvent(url.pathname, 200, env);
+        return json(200, { intent_id: intentId, expires_in: INTENT_TTL_MS / 1000 });
+      } catch {
+        return json(503, { error: "intent_unavailable" });
+      }
+    }
     const isTokenExchange = url.pathname === "/gitee/token";
     const credential = isTokenExchange
       ? typeof body.code === "string"
@@ -600,6 +741,36 @@ export default {
     }
     const turnstileError = await verifyTurnstileIfConfigured(env, body, request);
     if (turnstileError) return turnstileError;
+    // 本机秘密校验：无意图/秘密不符/意图已用或过期一律拒绝代换。
+    // ALLOW_LEGACY_EXCHANGE=true 仅供新旧 App 与 Worker 协调部署过渡期，
+    // 过渡完成后必须关闭，否则代换口回到无鉴权状态。
+    const intentId = typeof body.intent_id === "string" ? body.intent_id.trim() : "";
+    const localSecret = typeof body.local_secret === "string" ? body.local_secret : "";
+    if (!intentId && !localSecret && allowLegacyExchange(env)) {
+      // 过渡期旧 App 无秘密代换。
+    } else {
+      const state = typeof body.state === "string" ? body.state : "";
+      if (
+        !/^[0-9a-f]{64}$/.test(intentId) ||
+        !localSecret || localSecret.length > 256 ||
+        /[\s\u0000-\u001f\u007f]/.test(localSecret) ||
+        (isTokenExchange && !state)
+      ) {
+        return json(403, { error: "local_secret_required" });
+      }
+      let consumed = false;
+      try {
+        consumed = await consumeIntent(
+          env,
+          intentId,
+          await sha256Hex(localSecret),
+          state ? await sha256Hex(state) : "",
+        );
+      } catch {
+        return json(503, { error: "intent_unavailable" });
+      }
+      if (!consumed) return json(403, { error: "local_secret_mismatch" });
+    }
     const ip = normalizeIp(request.headers.get("CF-Connecting-IP"));
     const perClaims = [];
     // token/refresh 全局额度分池（互不烧对方），且全局小时熔断兜底

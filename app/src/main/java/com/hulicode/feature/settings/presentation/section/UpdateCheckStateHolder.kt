@@ -112,6 +112,15 @@ class UpdateCheckStateHolder @Inject constructor(
     private var checkJob: Job? = null
     private var lastAutoCheckAtMs: Long = 0L
 
+    /** 检查代次：切通道递增，旧通道检查的结果回来后按代次丢弃、不弹窗。 */
+    private var checkGeneration = 0L
+
+    /** 旧检查在途时切了通道/手动点了检查：旧检查收尾后按新通道重查一次。 */
+    private var pendingRecheck = false
+
+    /** 在途检查所属代次；与 [checkGeneration] 不符即旧通道的检查。 */
+    private var activeCheckGeneration = -1L
+
     /** 检查/下载/安装互斥门：三者并发会互相覆盖更新状态，必须串行。 */
     private val operationGate = UpdateOperationGate()
 
@@ -168,6 +177,9 @@ class UpdateCheckStateHolder @Inject constructor(
                 if (manual) {
                     _updateCheckVisible.value = true
                     _updateCheckState.value = UpdateCheckUiState.Checking
+                    // 在途的是切通道前的旧检查（已被代次作废）：收尾后按新通道重查，
+                    // 不能只把弹窗亮回来等一份注定被丢弃的结果。
+                    if (activeCheckGeneration != checkGeneration) pendingRecheck = true
                 }
                 return
             }
@@ -190,6 +202,9 @@ class UpdateCheckStateHolder @Inject constructor(
             if (manual) _updateCheckVisible.value = true
             return
         }
+        val generation = checkGeneration
+        val channel = updateCheckSettingsRepository.channel
+        activeCheckGeneration = generation
         checkJob = viewModelScope.launch {
             try {
                 // 更新装好后自动清理旧包：版本不高于当前版本的下载包已无用（系统安装器装完回 App 时在此清掉）。
@@ -201,8 +216,10 @@ class UpdateCheckStateHolder @Inject constructor(
                 }
                 val result = updateCheckService.checkForUpdate(
                     currentVersion = currentVersionName(),
-                    channel = updateCheckSettingsRepository.channel
+                    channel = channel
                 )
+                // 检查期间切了通道：这份结果是旧通道的，丢弃不弹窗、不写 update-info。
+                if (generation != checkGeneration) return@launch
                 // 自动检查途中用户手动点了「版本」行（状态被点成 Checking）也按手动处理
                 val effectiveManual = manual || _updateCheckState.value == UpdateCheckUiState.Checking
                 when (result) {
@@ -267,13 +284,22 @@ class UpdateCheckStateHolder @Inject constructor(
                     }
                 }
                 // 无论结果如何，都刷新 ~/.hulicode/update-info.json 供 AI 读取
-                updateCheckSettingsRepository.writeUpdateInfo(
-                    currentVersion = currentVersionName(),
-                    channel = updateCheckSettingsRepository.channel,
-                    result = result
-                )
+                if (generation == checkGeneration) {
+                    updateCheckSettingsRepository.writeUpdateInfo(
+                        currentVersion = currentVersionName(),
+                        channel = channel,
+                        result = result
+                    )
+                }
             } finally {
                 operationGate.end(UpdateOperation.CHECK)
+                if (pendingRecheck) {
+                    pendingRecheck = false
+                    if (_updateCheckState.value == UpdateCheckUiState.Checking) {
+                        _updateCheckState.value = UpdateCheckUiState.Idle
+                    }
+                    checkUpdate(manual = true)
+                }
             }
         }
     }
@@ -552,27 +578,60 @@ class UpdateCheckStateHolder @Inject constructor(
             )
             return
         }
+        // 复检与安装器真正读包之间仍有换包窗口（cacheDir 可被同 uid 的容器进程写）：
+        // 把复检通过的包复制到私有 filesDir 子目录，对副本再验 sha+签名，只装副本。
+        // 副本名随机且目录私有，外部进程无从预置/替换；旧副本先清掉不堆积。
+        val installFile = withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = File(context.filesDir, "update-install").apply { mkdirs() }
+                dir.listFiles()?.forEach { runCatching { it.delete() } }
+                val copy = File(dir, "${java.util.UUID.randomUUID()}.apk")
+                ready.apk.inputStream().use { input ->
+                    java.io.FileOutputStream(copy).use { output ->
+                        input.copyTo(output)
+                        output.channel.force(true)
+                    }
+                }
+                copy.setReadOnly()
+                val ok = sha256OfFile(copy) == actualSha256 &&
+                    apkVerifier.verify(copy, expectedTag = ready.previous.latestTag) is ApkVerifyResult.Ok
+                if (ok) copy else {
+                    runCatching { copy.delete() }
+                    null
+                }
+            }.getOrNull()
+        }
+        if (installFile == null) {
+            _updateCheckState.value = UpdateCheckUiState.DownloadFailed(
+                previous = ready.previous,
+                message = context.getString(R.string.about_update_verify_signature)
+            )
+            return
+        }
         _updateCheckState.value = UpdateCheckUiState.Installing(ready.previous)
-        when (val silent = updateApkInstaller.install(ready.apk)) {
+        when (val silent = updateApkInstaller.install(installFile)) {
             is UpdateApkInstaller.Result.Installed -> {
                 FileLogger.i("SettingsViewModel", "已通过 ${silent.method} 安装更新：${ready.apk.name}")
-                // 静默安装已完成，立即删掉更新包不占空间。
+                // 静默安装已完成，立即删掉更新包与副本不占空间。
                 runCatching { ready.apk.delete() }
+                runCatching { installFile.delete() }
                 _updateCheckVisible.value = false
                 _updateCheckState.value = UpdateCheckUiState.Idle
                 return
             }
             UpdateApkInstaller.Result.Unavailable -> Unit
         }
-        when (ApkInstaller.install(context, ready.apk)) {
+        when (ApkInstaller.install(context, installFile)) {
             ApkInstaller.Result.STARTED -> {
                 FileLogger.i("SettingsViewModel", "已拉起系统安装器：${ready.apk.name}")
-                // 只是拉起了系统安装器，用户可能取消或安装失败：包保留不删，
-                // 下次手动检查会直接复用它安装；装成功后下次检查的旧包清理会删掉。
+                // 只是拉起了系统安装器，用户可能取消或安装失败：原包保留不删，
+                // 下次手动检查会直接复用它安装；私有副本也保留（安装器正在读），
+                // 下次安装前复制时统一清掉旧副本。
                 _updateCheckVisible.value = false
                 _updateCheckState.value = UpdateCheckUiState.Idle
             }
             ApkInstaller.Result.NEED_PERMISSION -> {
+                runCatching { installFile.delete() }
                 _updateCheckState.value = ready.copy(needPermission = true)
                 _updateCheckVisible.value = true
                 if (!ApkInstaller.openInstallPermissionSettings(context)) {
@@ -587,6 +646,7 @@ class UpdateCheckStateHolder @Inject constructor(
                 // （静默安装失败在 UpdateApkInstaller 内被吞成 Unavailable、系统安装器
                 // STARTED 后用户取消与安装失败也无法区分，这两类不在可行标记范围内。）
                 markApkInstallFailed(ready.apk, ready.sha256)
+                runCatching { installFile.delete() }
                 _updateCheckState.value = UpdateCheckUiState.DownloadFailed(
                     previous = ready.previous,
                     message = context.getString(R.string.about_update_install_failed)
@@ -622,10 +682,24 @@ class UpdateCheckStateHolder @Inject constructor(
         }
     }
 
-    /** 更新通道：稳定版 / 最新版。 */
+    /**
+     * 更新通道：稳定版 / 最新版。切通道作废在途检查（代次递增 + 取消协程），
+     * 旧通道的结果回来后丢弃、不弹窗；已展示的旧通道结论一并清掉。
+     * 下载/安装中不打断（包已在落盘/安装，通道只影响下一次检查）。
+     */
     fun setUpdateCheckChannel(channel: UpdateChannel) {
+        if (channel == _updateCheckChannel.value) return
         updateCheckSettingsRepository.channel = channel
         _updateCheckChannel.value = channel
+        checkGeneration++
+        checkJob?.cancel()
+        when (_updateCheckState.value) {
+            is UpdateCheckUiState.Downloading, is UpdateCheckUiState.Installing -> Unit
+            else -> {
+                _updateCheckState.value = UpdateCheckUiState.Idle
+                _updateCheckVisible.value = false
+            }
+        }
     }
 
     private fun currentVersionName(): String = runCatching {

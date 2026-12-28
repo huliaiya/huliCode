@@ -17,6 +17,8 @@ import androidx.compose.material3.DrawerDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,6 +31,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -78,6 +81,10 @@ class EndDrawerState internal constructor(
     val isOpen: Boolean
         get() = anchored.currentValue == DrawerValue.Open
 
+    /** 已打开或打开动画中：返回键/遮罩点击都应能关闭；关闭动画中为 false，不吞返回。 */
+    val isOpenOrOpening: Boolean
+        get() = anchored.targetValue == DrawerValue.Open
+
     suspend fun open() {
         anchored.animateTo(DrawerValue.Open, tween(durationMillis = DRAWER_SETTLE_DURATION_MS))
     }
@@ -123,7 +130,17 @@ fun EndModalDrawer(
     val density = LocalDensity.current
     val widthPx = with(density) { drawerWidth.toPx() }
     val scope = rememberCoroutineScope()
-    val isOpen = state.isOpen
+    val isOpenOrOpening = state.isOpenOrOpening
+    // 完全收起（停在关闭锚点）后把抽屉移出语义树，否则 TalkBack 仍能
+    // 聚焦到屏幕外的抽屉内容；动画中仍可见则保留。用 derivedStateOf
+    // 只在布尔翻转时重组，不在组合期逐帧读 offset 拖累内容重组。
+    val settledClosed by remember(state, widthPx) {
+        derivedStateOf {
+            val offset = state.anchored.offset
+            state.anchored.targetValue != DrawerValue.Open &&
+                !offset.isNaN() && offset >= widthPx
+        }
+    }
     val scrimColor = DrawerDefaults.scrimColor
     val paneTitleText = stringResource(R.string.project_tools_drawer_title)
 
@@ -223,7 +240,7 @@ fun EndModalDrawer(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (isOpen) {
+                    if (isOpenOrOpening) {
                         Modifier.pointerInput(state) {
                             detectTapGestures { scope.launch { state.close() } }
                         }
@@ -252,15 +269,21 @@ fun EndModalDrawer(
                     IntOffset((if (offset.isNaN()) widthPx else offset).roundToInt(), 0)
                 }
                 .width(drawerWidth)
-                .semantics {
-                    paneTitle = paneTitleText
-                    if (isOpen) {
-                        dismiss {
-                            scope.launch { state.close() }
-                            true
+                .then(
+                    if (settledClosed) {
+                        Modifier.clearAndSetSemantics {}
+                    } else {
+                        Modifier.semantics {
+                            paneTitle = paneTitleText
+                            if (isOpenOrOpening) {
+                                dismiss {
+                                    scope.launch { state.close() }
+                                    true
+                                }
+                            }
                         }
                     }
-                }
+                )
         ) {
             drawerContent()
         }

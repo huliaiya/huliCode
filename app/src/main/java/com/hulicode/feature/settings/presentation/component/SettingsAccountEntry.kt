@@ -21,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Alignment
@@ -48,7 +49,10 @@ import com.hulicode.core.net.addCleartextPolicy
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.User
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -80,6 +84,8 @@ internal fun SettingsAccountEntry(
     // 头像文件变更（上传/删除）后靠这个计数触发重读。
     var avatarVersion by remember { mutableStateOf(0) }
 
+    val latestToken by rememberUpdatedState(token)
+    val latestGatewayProvider by rememberUpdatedState(gatewayProvider)
     LaunchedEffect(token, resumeTick) {
         if (token == null) {
             profile = null
@@ -89,12 +95,18 @@ internal fun SettingsAccountEntry(
         // 否则 me() 成功前（或非 401 失败时）会误显示未登录。
         profile = store.load(token)
         if (!client.isConfigured) return@LaunchedEffect
+        // 快速切号：旧令牌的请求被取消后 runCatching 会吞取消异常，
+        // 必须显式重抛并核对令牌仍是最新，否则旧账号资料覆盖新账号。
         runCatching { client.me(token) }
             .onSuccess { me ->
+                currentCoroutineContext().ensureActive()
+                if (latestToken != token) return@onSuccess
                 store.save(me.account, me.quota, token)
                 profile = store.load(token)
             }
             .onFailure { error ->
+                if (error is CancellationException) throw error
+                if (latestToken != token) return@onFailure
                 // 只有 401 是令牌失效；403 可能是额度/权限限制，误判会把已登录
                 // 账号显示成未登录。403 时保留缓存资料展示。
                 if (error is HuliGatewayException && error.httpStatus == 401) {
@@ -103,6 +115,17 @@ internal fun SettingsAccountEntry(
                     profile = null
                     store.clear()
                     QuotaResetNotifier.onLoggedOut(context)
+                    // 同步清持久令牌：只清 UI/缓存会让供应商里留着失效
+                    // 令牌继续被调用，与未登录显示不一致。
+                    latestGatewayProvider?.let { provider ->
+                        onSaveProvider(
+                            provider.copy(
+                                apiKey = "",
+                                multiKeyEnabled = false,
+                                apiKeys = emptyList()
+                            )
+                        )
+                    }
                 }
             }
     }
@@ -227,7 +250,7 @@ internal fun SettingsAccountEntry(
                 // 登录与绑定确认都先落资料再回调：绑定后令牌可能不变
                 // （LaunchedEffect(token) 不会重跑），靠这里重读缓存刷新
                 // 绑定状态与合并后额度。
-                profile = store.load()
+                profile = store.load(config.apiKey)
                 avatarVersion++
             },
             onLoggedOut = { cleared ->
@@ -237,7 +260,7 @@ internal fun SettingsAccountEntry(
             },
             onDismiss = {
                 showSheet = false
-                profile = if (token != null) store.load() else null
+                profile = if (token != null) store.load(token) else null
                 avatarVersion++
             }
         )

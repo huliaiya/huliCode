@@ -106,12 +106,13 @@ class FileCredentialRepository @Inject constructor(
         val (meta, metaOk) = loadMeta()
         metaReadable = metaOk
         rawSecretEnc = meta.mapNotNull { entry ->
+            // 只保留真正的密文：明文字段不进原始密文保留，写回时不会再落盘。
+            fun encOnly(value: String, plain: String): String =
+                value.takeIf { plain.isBlank() && KeystoreCipher.isEncryptedString(it) }.orEmpty()
             val raw = RawSecretEnc(
-                tokenEnc = entry.tokenEnc.takeIf { entry.token.isBlank() }.orEmpty(),
-                sshPrivateKeyEnc = entry.sshPrivateKeyEnc
-                    .takeIf { entry.sshPrivateKey.isBlank() }.orEmpty(),
-                oauthRefreshTokenEnc = entry.oauthRefreshTokenEnc
-                    .takeIf { entry.oauthRefreshToken.isBlank() }.orEmpty()
+                tokenEnc = encOnly(entry.tokenEnc, entry.token),
+                sshPrivateKeyEnc = encOnly(entry.sshPrivateKeyEnc, entry.sshPrivateKey),
+                oauthRefreshTokenEnc = encOnly(entry.oauthRefreshTokenEnc, entry.oauthRefreshToken)
             )
             if (raw.tokenEnc.isBlank() && raw.sshPrivateKeyEnc.isBlank() &&
                 raw.oauthRefreshTokenEnc.isBlank()
@@ -160,21 +161,43 @@ class FileCredentialRepository @Inject constructor(
     override fun getAll(): Flow<List<GitCredential>> = _credentials
 
     override suspend fun findForHost(host: String): GitCredential? {
-        val normalized = host.trim().lowercase().substringBefore(':')
-        if (normalized.isEmpty()) return null
-        return _credentials.value.firstOrNull { it.host == normalized && it.token.isNotBlank() }
-            ?: _credentials.value.firstOrNull { it.host == normalized }
+        // host 可带端口：端口是凭据身份的一部分，自定义端口的 token
+        // 绝不能因为只比 host 就被发往官方 api.github.com 等默认端口端点。
+        val trimmed = host.trim().lowercase()
+        val normalized = trimmed.substringBefore(':')
+        if (normalized.isEmpty() || !isValidHost(normalized)) return null
+        val port = if (':' in trimmed) {
+            trimmed.substringAfter(':').toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        } else {
+            443
+        }
+        // 官方 host 只认对应平台的凭据；SSH 凭据不参与 token 查找。
+        val detected = GitPlatform.detect(normalized)
+        return _credentials.value.firstOrNull { cred ->
+            cred.host == normalized && (cred.port ?: 443) == port &&
+                cred.token.isNotBlank() &&
+                cred.authType != GitCredentialAuthType.SSH &&
+                (detected == null || cred.platform == detected)
+        }
     }
 
     override suspend fun findForRemote(url: String): List<GitCredential> {
         val ref = GitRemoteUrlParser.parse(url) ?: return emptyList()
+        // 按传输协议分型：https 只给 token 类凭据、ssh 只给 SSH 凭据；
+        // 端口精确匹配（https 默认 443、ssh 默认 22），平台已知时精确匹配。
+        val isSsh = ref.scheme == "ssh" || ref.scheme == "git"
+        val expectedPort = ref.port ?: if (isSsh) 22 else 443
         return _credentials.value.filter { cred ->
             val hostMatches = cred.host.equals(ref.host, ignoreCase = true) &&
-                (ref.port == null || cred.port == null || cred.port == ref.port)
-            val platformMatches = cred.platform == GitPlatform.GENERIC ||
-                ref.platform == GitPlatform.GENERIC ||
+                (cred.port ?: if (isSsh) 22 else 443) == expectedPort
+            val platformMatches = ref.platform == GitPlatform.GENERIC ||
                 cred.platform == ref.platform
-            hostMatches && platformMatches
+            val typeMatches = if (isSsh) {
+                cred.authType == GitCredentialAuthType.SSH && cred.sshPrivateKey.isNotBlank()
+            } else {
+                cred.authType != GitCredentialAuthType.SSH && cred.token.isNotBlank()
+            }
+            hostMatches && platformMatches && typeMatches
         }
     }
 
@@ -193,12 +216,31 @@ class FileCredentialRepository @Inject constructor(
         val platform = credential.platformId.takeIf { it.isNotBlank() && it != GitPlatform.GENERIC.id }
             ?: detectedPlatform
             ?: GitPlatform.GENERIC.id
-        val clean = credential.copy(
+        var clean = credential.copy(
             host = host,
             username = credential.username.trim(),
             platformId = platform,
             email = credential.email.trim()
         )
+        // 按 ID 替换但 host/平台/端口/账号变了：旧 OAuth refresh token 属于
+        // 原 host 的原账号，绝不随编辑迁移到新目标（否则刷新会把令牌发往
+        // 新 host）。编辑器携带的旧 oauth 字段在此统一剥离。
+        val byId = _credentials.value.firstOrNull { it.id == clean.id && clean.id.isNotBlank() }
+        if (byId != null && (byId.host != host || byId.platformId != platform ||
+                (byId.port ?: 443) != (clean.port ?: 443) ||
+                byId.username != clean.username)
+        ) {
+            clean = clean.copy(
+                oauthRefreshToken = "",
+                oauthExpiresAt = null,
+                oauthClientId = "",
+                authType = if (clean.authType == GitCredentialAuthType.OAUTH) {
+                    GitCredentialAuthType.TOKEN
+                } else {
+                    clean.authType
+                }
+            )
+        }
         val existing = _credentials.value
         val replaceIndex = existing.indexOfFirst { it.id == clean.id && clean.id.isNotBlank() }
             .takeIf { it >= 0 }
@@ -214,8 +256,11 @@ class FileCredentialRepository @Inject constructor(
         val replaced = replaceIndex.takeIf { it >= 0 }?.let { existing[it] }
         val replacedKey = replaced?.let { credentialKey(it.host, it.username, it.port) }
         val cleanKey = credentialKey(host, clean.username, clean.port)
-        // 改 username/host 覆盖时原始密文跟随迁移到新键，否则按旧键保留等于丢失。
-        if (replacedKey != null && replacedKey != cleanKey) {
+        // 改 username 覆盖时原始密文跟随迁移到新键（同 host/平台才迁移）；
+        // host/平台变了说明换了目标，旧密文绝不跟随到新 host。
+        if (replacedKey != null && replacedKey != cleanKey && replaced != null &&
+            replaced.host == host && replaced.platformId == platform
+        ) {
             rawSecretEnc[replacedKey]?.let { raw ->
                 rawSecretEnc = rawSecretEnc + (cleanKey to raw)
             }
@@ -244,10 +289,29 @@ class FileCredentialRepository @Inject constructor(
 
     override suspend fun delete(id: String) = mutex.withLock {
         checkWritable("删除")
+        val removed = _credentials.value.filter { it.id == id }
         val updated = _credentials.value.filterNot { it.id == id }
         writeAll(updated)
         _credentials.value = updated
+        // 删除即清理该凭据的 OAuth 轮换 journal 与内存原始密文：
+        // 同 ID 重建时不得把已删除凭据的旧令牌合并复活。
+        removed.forEach { cred ->
+            rawSecretEnc = rawSecretEnc - credentialKey(cred.host, cred.username, cred.port)
+            clearRotationJournal(cred.id)
+        }
         FileLogger.i(TAG, "删除凭据 id=$id")
+    }
+
+    /** 删除 OAuth 轮换 journal 文件（与 OAuthRotationJournal 同一命名规则）。 */
+    private fun clearRotationJournal(credentialId: String) {
+        runCatching {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(credentialId.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            java.io.File(
+                CredentialPrivateDir.dir(context), "oauth-rotation-$digest.enc"
+            ).delete()
+        }
     }
 
     override suspend fun markVerified(id: String, ok: Boolean, message: String?) = mutex.withLock {
@@ -477,7 +541,13 @@ class FileCredentialRepository @Inject constructor(
         get(key)?.takeIf { !it.isJsonNull }?.asString.orEmpty()
 
     private fun decryptField(value: String): String =
-        if (value.isBlank()) "" else runCatching { KeystoreCipher.decryptString(value) }.getOrDefault("")
+        // 非密文（明文）字段一律不接受：元数据被外部塞入明文 secret 时
+        // 原样返回等于注入攻击者令牌。按解不出处理（secretUnreadable）。
+        if (value.isBlank() || !KeystoreCipher.isEncryptedString(value)) {
+            ""
+        } else {
+            runCatching { KeystoreCipher.decryptString(value) }.getOrDefault("")
+        }
 
     private fun encryptField(value: String, strict: Boolean): String {
         if (value.isEmpty()) return ""

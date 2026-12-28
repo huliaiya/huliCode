@@ -21,6 +21,15 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.withContext
 
+/** 已定稿段与当前段拼接：当前段是延续/重复时不重复拼，新段则以空行接在后面。 */
+internal fun mergeGroupSegment(base: String, segment: String): String = when {
+    segment.isBlank() -> base
+    base.isBlank() -> segment
+    segment.startsWith(base) -> segment
+    base.endsWith(segment) -> base
+    else -> base.trimEnd() + "\n\n" + segment
+}
+
 sealed interface GroupAgentRunEvent {
     data class Delta(val content: String, val reasoning: String = "") : GroupAgentRunEvent
     /**
@@ -73,8 +82,14 @@ class GroupChatEngine @Inject constructor(
         val backend = executionBackendRegistry.currentBackend()
         val tools = toolRegistry.getAvailableTools().filter { it.name in SAFE_TOOLS }
         val output = this
-        var lastContent = ""
-        var lastReasoning = ""
+        // 多段工具循环：每段增量是本段累积而非全轮累积。已定稿段与当前段分开记，
+        // 新段增量只替换当前段，展示/收尾时拼接，避免后段覆盖前段结论。
+        var baseContent = ""
+        var segmentContent = ""
+        var baseReasoning = ""
+        var segmentReasoning = ""
+        fun mergedContent(): String = mergeGroupSegment(baseContent, segmentContent)
+        fun mergedReasoning(): String = mergeGroupSegment(baseReasoning, segmentReasoning)
         var failure: String? = null
         try {
             val systemPrompt = buildSystemPrompt(group, profile, members)
@@ -105,32 +120,42 @@ class GroupChatEngine @Inject constructor(
             val userRequest = buildUserRequest(transcript, task)
             withContext(BackendExecutionContext.bind(backend, workspace)) {
                 workflow.executeEvents(userRequest, context, tools).collect { event ->
-                    if (lastContent.length > MAX_CONTENT_CHARS || lastReasoning.length > MAX_CONTENT_CHARS) {
+                    if (mergedContent().length > MAX_CONTENT_CHARS ||
+                        mergedReasoning().length > MAX_CONTENT_CHARS
+                    ) {
                         throw IllegalStateException("group agent output too large")
                     }
+                    // AssistantText/ToolCallFinished 带 persisted 完成信号：管线发出事件后
+                    // await 它才继续（落库保序）。群聊不写普通会话表，也必须完成信号，
+                    // 否则成员回复在首段正文/首个工具结果后永久卡死，直到看门狗误杀。
+                    try {
                     when (event) {
                         is AgentEvent.AssistantDelta -> {
-                            lastContent = event.accumulated
-                            output.send(GroupAgentRunEvent.Delta(lastContent, lastReasoning))
+                            segmentContent = event.accumulated
+                            output.send(GroupAgentRunEvent.Delta(mergedContent(), mergedReasoning()))
                         }
                         is AgentEvent.ReasoningDelta -> {
-                            lastReasoning = event.accumulated
-                            output.send(GroupAgentRunEvent.Delta(lastContent, lastReasoning))
+                            segmentReasoning = event.accumulated
+                            output.send(GroupAgentRunEvent.Delta(mergedContent(), mergedReasoning()))
                         }
                         is AgentEvent.AssistantText -> {
-                            if (event.content.isNotBlank()) {
-                                // 多段工具循环：新段不是已有内容的延续时拼接，避免前段结论丢失。
-                                lastContent = when {
-                                    lastContent.isBlank() -> event.content
-                                    event.content.startsWith(lastContent) -> event.content
-                                    lastContent.contains(event.content) -> lastContent
-                                    else -> lastContent.trimEnd() + "\n\n" + event.content
-                                }
-                            }
-                            if (event.reasoning.isNotBlank()) lastReasoning = event.reasoning
-                            output.send(GroupAgentRunEvent.Delta(lastContent, lastReasoning))
+                            if (event.content.isNotBlank()) segmentContent = event.content
+                            if (event.reasoning.isNotBlank()) segmentReasoning = event.reasoning
+                            // 本段定稿并入已定稿段，下一段增量从空段重新累积。
+                            baseContent = mergedContent()
+                            segmentContent = ""
+                            baseReasoning = mergedReasoning()
+                            segmentReasoning = ""
+                            output.send(GroupAgentRunEvent.Delta(baseContent, baseReasoning))
                         }
-                        is AgentEvent.ToolCallStarted -> output.send(GroupAgentRunEvent.Activity(event.toolName, true, GroupAgentRunEvent.Activity.Kind.TOOL_STARTED))
+                        is AgentEvent.ToolCallStarted -> {
+                            // 无 AssistantText 定稿就进工具时，当前段同样先定稿防被下段覆盖。
+                            baseContent = mergedContent()
+                            segmentContent = ""
+                            baseReasoning = mergedReasoning()
+                            segmentReasoning = ""
+                            output.send(GroupAgentRunEvent.Activity(event.toolName, true, GroupAgentRunEvent.Activity.Kind.TOOL_STARTED))
+                        }
                         is AgentEvent.ToolCallPreparing -> output.send(GroupAgentRunEvent.Activity(event.toolName, true, GroupAgentRunEvent.Activity.Kind.HEARTBEAT))
                         is AgentEvent.ToolCallProgress -> output.send(GroupAgentRunEvent.Activity(event.toolName, true, GroupAgentRunEvent.Activity.Kind.HEARTBEAT))
                         is AgentEvent.ToolCallFinished -> output.send(GroupAgentRunEvent.Activity(event.toolName, false, GroupAgentRunEvent.Activity.Kind.TOOL_FINISHED))
@@ -140,18 +165,33 @@ class GroupChatEngine @Inject constructor(
                         is AgentEvent.Retrying -> output.send(GroupAgentRunEvent.Activity("", running = false))
                         is AgentEvent.CompactionStarted -> output.send(GroupAgentRunEvent.Activity("", true, GroupAgentRunEvent.Activity.Kind.COMPACTION_STARTED))
                         is AgentEvent.CompactionProgress -> output.send(GroupAgentRunEvent.Activity("", true, GroupAgentRunEvent.Activity.Kind.COMPACTION_STARTED))
-                        is AgentEvent.CompactionFinished -> output.send(GroupAgentRunEvent.Activity("", false, GroupAgentRunEvent.Activity.Kind.COMPACTION_FINISHED))
+                        // 压缩任一终态都必须解除看门狗的压缩暂停：只认 Finished 时，
+                        // 失败/取消路径漏发 Finished 会让空闲判定永久关闭、群锁占满总上限。
+                        is AgentEvent.CompactionFinished,
+                        is AgentEvent.CompactionFailed,
+                        is AgentEvent.CompactionCancelled,
+                        is AgentEvent.CompactionCompleted ->
+                            output.send(GroupAgentRunEvent.Activity("", false, GroupAgentRunEvent.Activity.Kind.COMPACTION_FINISHED))
                         is AgentEvent.KeySwitched -> output.send(GroupAgentRunEvent.Activity("", running = false))
                         is AgentEvent.RequestStarted -> output.send(GroupAgentRunEvent.Activity("", running = false))
                         is AgentEvent.Failed -> failure = event.error
                         else -> Unit
+                    }
+                    } finally {
+                        when (event) {
+                            is AgentEvent.AssistantText -> event.persisted?.complete(Unit)
+                            is AgentEvent.ToolCallFinished -> event.persisted?.complete(Unit)
+                            else -> Unit
+                        }
                     }
                 }
             }
             if (failure != null) {
                 output.send(GroupAgentRunEvent.Failed(failure!!))
             } else {
-                output.send(GroupAgentRunEvent.Finished(lastContent.trim(), lastReasoning.trim()))
+                output.send(
+                    GroupAgentRunEvent.Finished(mergedContent().trim(), mergedReasoning().trim())
+                )
             }
         } catch (e: CancellationException) {
             throw e

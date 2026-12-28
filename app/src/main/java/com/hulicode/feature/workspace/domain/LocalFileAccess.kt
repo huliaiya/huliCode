@@ -114,7 +114,12 @@ class LocalFileAccess @Inject constructor(
 
     override fun listFiles(path: String): List<FileEntry> {
         val dir = resolve(path)
-        return dir.listFiles().orEmpty().map { entry ->
+        // 读失败必须抛错，不能伪装成空目录：文件树会把「无权限/已删除」画成
+        // 空文件夹，用户据此新建/粘贴会误判同名冲突与内容丢失。
+        if (!dir.exists()) throw NoSuchFileException(dir)
+        if (!dir.isDirectory) throw java.nio.file.NotDirectoryException(dir.absolutePath)
+        val children = dir.listFiles() ?: throw IOException("listFiles failed: $path")
+        return children.map { entry ->
             val child = resolveEntry(entry)
             FileEntry(
                 name = entry.name,
@@ -322,7 +327,9 @@ class LocalFileAccess @Inject constructor(
                 Files.copy(source.toPath(), target.toPath(), LinkOption.NOFOLLOW_LINKS)
             source.isDirectory -> {
                 if (!target.mkdirs() && !target.isDirectory) throw IOException("mkdir failed: $target")
-                source.listFiles().orEmpty().forEach { copyNoFollow(it, File(target, it.name)) }
+                val children = source.listFiles()
+                    ?: throw IOException("listFiles failed: ${source.absolutePath}")
+                children.forEach { copyNoFollow(it, File(target, it.name)) }
             }
             else -> {
                 source.copyTo(target, overwrite = false)

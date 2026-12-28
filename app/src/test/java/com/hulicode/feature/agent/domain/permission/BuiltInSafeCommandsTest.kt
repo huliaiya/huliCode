@@ -117,6 +117,16 @@ class BuiltInSafeCommandsTest {
     }
 
     @Test
+    fun combinedFlagBypasses_areNotSafe() {
+        assertFalse(safe("rg -nz secret"))
+        assertFalse(safe("ack -la secret"))
+        assertFalse(safe("grep -d recurse secret ."))
+        assertFalse(safe("grep --directories=recurse secret ."))
+        assertFalse(safe("git stash list -p"))
+        assertTrue(safe("git stash list"))
+    }
+
+    @Test
     fun leadingFlagOnGit_isNotSafe() {
         // git --version 不匹配任何只读子命令前缀 → 不内置放行（无害但不在白名单，弹窗一次）。
         assertFalse(safe("git --version"))

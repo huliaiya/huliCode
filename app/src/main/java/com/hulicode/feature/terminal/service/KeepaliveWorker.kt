@@ -27,6 +27,10 @@ class KeepaliveWorker @AssistedInject constructor(
 ) : CoroutineWorker(context, workerParameters) {
 
     override suspend fun doWork(): Result {
+        // 用户划掉任务后抑制期内不拉回（周期任务已被取消，这里兜底在途的一次）。
+        if (TerminalKeepaliveService.isTaskRemovedSuppressed(applicationContext)) {
+            return Result.success()
+        }
         if (!keepaliveSettings.isEnabled()) return Result.success()
         if (!TerminalKeepaliveService.isRunning(applicationContext)) {
             TerminalKeepaliveService.enablePersistent(applicationContext)

@@ -72,7 +72,9 @@ class TerminalKeepaliveService : Service() {
         // 进程被系统回收后 START_STICKY 重建：persistent 是内存态会丢失。
         // 从持久化开关恢复常驻前台，否则服务空转后 stopSelf，保活形同虚设。
         serviceScope.launch {
-            if (keepaliveSettings.isEnabled() && !explicitPersistentAction && !taskRemoved) {
+            if (keepaliveSettings.isEnabled() && !explicitPersistentAction && !taskRemoved &&
+                !isTaskRemovedSuppressed(this@TerminalKeepaliveService)
+            ) {
                 persistent = true
                 ensureForeground()
                 FileLogger.i(TAG, "Restored persistent keepalive after restart")
@@ -112,13 +114,22 @@ class TerminalKeepaliveService : Service() {
         // 用户从最近任务划掉 app = 明确不要后台运行：停掉前台服务并取消 WorkManager 周期兜底，
         // 否则进程被杀后服务会被 START_STICKY 或 KeepaliveWorker 重新拉起并弹通知。
         // 开关本身保持不变，下次打开 app 时由 MainActivity / AIEditorApp 自动恢复。
+        // 抑制标记持久化：进程存活时 RunKeepalive 看门狗、进程重启后 START_STICKY/
+        // Worker/初始化恢复都不得把服务拉回，直到用户下次前台打开 app 清除标记。
         taskRemoved = true
+        setTaskRemovedSuppression(this, true)
         KeepaliveWorker.cancel(this)
         stopForegroundAndSelf()
         FileLogger.i(TAG, "Task removed, keepalive stopped")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (taskRemoved || isTaskRemovedSuppressed(this)) {
+            // 划掉任务后任何拉起（看门狗 startSession、START_STICKY 重建、
+            // Worker/初始化恢复）一律拒绝且不粘性重启，用户前台打开 app 后才恢复。
+            stopForegroundAndSelf()
+            return START_NOT_STICKY
+        }
         if (intent == null) {
             // START_STICKY 重建：立即进前台满足启动时限，常驻与否由 onCreate
             // 异步核对开关后决定（无人持有时在那里撤下）。
@@ -258,7 +269,9 @@ class TerminalKeepaliveService : Service() {
                 ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HuliCode:KeepaliveService")
                 ?.apply { setReferenceCounted(false) }
                 .also { wakeLock = it }
-            if (lock != null && !lock.isHeld) lock.acquire()
+            // 带超时获取、每次 ensureForeground 续期：owner 泄漏/服务异常时
+            // 唤醒锁不会无界持有耗电；正常保活期间命令与看门狗会持续续期。
+            lock?.acquire(WAKE_LOCK_TIMEOUT_MS)
         }.onFailure { FileLogger.w(TAG, "acquireWakeLock failed", it) }
     }
 
@@ -268,6 +281,7 @@ class TerminalKeepaliveService : Service() {
 
     companion object {
         private const val TAG = "TerminalKeepaliveService"
+        private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60 * 60 * 1000
         private const val NOTIFICATION_ID = 1
         private const val CHANNEL_ID = "terminal_service"
         const val ACTION_START_SESSION = "com.hulicode.action.START_SESSION"
@@ -283,8 +297,27 @@ class TerminalKeepaliveService : Service() {
         @Volatile
         private var startRequested = false
 
-        /** 开启常驻保活（幂等）。返回是否成功投递启动请求。 */
+        private const val SUPPRESSION_PREFS = "keepalive_suppression"
+        private const val KEY_TASK_REMOVED = "task_removed"
+
+        /** 划掉任务后的保活抑制是否生效（持久化，跨进程重启有效）。 */
+        fun isTaskRemovedSuppressed(context: Context): Boolean =
+            context.getSharedPreferences(SUPPRESSION_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_TASK_REMOVED, false)
+
+        internal fun setTaskRemovedSuppression(context: Context, suppressed: Boolean) {
+            context.getSharedPreferences(SUPPRESSION_PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_TASK_REMOVED, suppressed).commit()
+        }
+
+        /** 用户前台打开 app 时清除划掉抑制，保活恢复正常启停。 */
+        fun clearTaskRemovedSuppression(context: Context) {
+            if (isTaskRemovedSuppressed(context)) setTaskRemovedSuppression(context, false)
+        }
+
+        /** 开启常驻保活（幂等）。返回是否成功投递启动请求。划掉抑制期直接拒绝。 */
         fun enablePersistent(context: Context): Boolean {
+            if (isTaskRemovedSuppressed(context)) return false
             val intent = Intent(context, TerminalKeepaliveService::class.java).apply {
                 action = ACTION_ENABLE_PERSISTENT
             }
@@ -323,6 +356,8 @@ class TerminalKeepaliveService : Service() {
          * 同一 owner 的 start/stop 须用单调递增的 generation，stop 大于其 start。
          */
         fun startSession(context: Context, owner: String, generation: Long? = null): Boolean {
+            // 划掉抑制期看门狗不得拉回服务（agent 侧 RunKeepalive 同样经此入口被挡）。
+            if (isTaskRemovedSuppressed(context)) return false
             val intent = Intent(context, TerminalKeepaliveService::class.java).apply {
                 action = ACTION_START_SESSION
                 putExtra(EXTRA_OWNER, owner)

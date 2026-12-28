@@ -347,7 +347,12 @@ data class BackupMetadata(
     /** 勾选「包含凭证」且备份加密时导出的通用凭证（含密码/密钥）；未勾选时为空。 */
     val genericCredentials: List<GenericCredentialDto> = emptyList(),
     /** 是否勾选包含凭证；旧备份无此字段，按 gitCredentials 非空 + includesSecrets 兼容判断。 */
-    val includesCredentials: Boolean = false
+    val includesCredentials: Boolean = false,
+    /**
+     * 导出时跳过单个文件（二进制/超限/不可读配置文件、工作区不可读文件）
+     * 的显式报告：备份不完整但可用，导入预览展示条数。旧备份无此字段。
+     */
+    val exportWarnings: List<String> = emptyList()
 )
 
 /** 备份元数据中的一个工作区段：名称 + 备份的文件数（用于导入摘要）。 */

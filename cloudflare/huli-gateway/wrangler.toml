@@ -19,8 +19,11 @@ routes = [{ pattern = "gateway.huliaiya.icu", custom_domain = true }]
 #                          用 EMAIL_CODE_PEPPER）
 #   TURNSTILE_SECRET_KEY   Turnstile secret（可选；配置后发码/GitHub 登录必须带
 #                          turnstile_token，App 支持传 token 前不要配置，见 README）
-#   GITHUB_OAUTH_CLIENT_SECRET  GitHub OAuth client secret（可选；与下方
-#                          GITHUB_OAUTH_CLIENT_ID 同时配置后校验令牌 audience）
+#   GITHUB_OAUTH_CLIENT_SECRET  GitHub OAuth client secret（GitHub 登录
+#                          必填：audience 默认强制校验，未配置时 GitHub
+#                          登录 503 github_audience_not_configured
+#                          fail-closed、/health ok=false；部署本版前
+#                          必须先 wrangler secret put 配置）
 [vars]
 # 上游 OpenAI 兼容服务地址，带或不带 /v1 结尾均可，例如 https://api.example.com 或 https://api.example.com/v1
 UPSTREAM_BASE_URL = "https://aiapi.huliaiya.icu"
@@ -45,8 +48,12 @@ MAX_OUTPUT_TOKENS = "16384"
 # 每账号每分钟请求上限（/v1 接口，D1 原子计数）。
 RATE_LIMIT_PER_MINUTE = "20"
 # 上游响应头超时（毫秒）；超时返回 504 upstream_timeout 触发 App 瘦身重试。
-# 流式正文不受此限。长思考模型首字节慢时可调大。
+# 流式正文不受此限（另有下方流式总时长/总字节上限）。长思考模型首字节慢时可调大。
 UPSTREAM_TIMEOUT_MS = "240000"
+# 流式响应总时长（毫秒）/ 总字节上限：超限截断流并保留预扣，防慢速
+# 无限流占并发槽。默认 30 分钟 / 20MB，与代码默认一致。
+STREAM_MAX_DURATION_MS = "1800000"
+STREAM_MAX_BYTES = "20971520"
 # 账号令牌有效期（天）。
 TOKEN_TTL_DAYS = "30"
 # 每账号同时有效令牌数；新登录撤销超出数量的旧令牌（1 = 只保留最新登录）。
@@ -80,14 +87,16 @@ TURNSTILE_EXPECTED_ACTIONS = ""
 # 与 "offline_access" 不是只读权限，不要加进清单。
 GITHUB_TOKEN_ALLOWED_SCOPES = "read:user,user:email"
 # GitHub App hulicode-app 的 client id（公开标识，与 App 内置一致）：
-# 与 secret GITHUB_OAUTH_CLIENT_SECRET（wrangler secret put 设置，
-# 值取 GitHub App 设置页的 client secret）同时配置后，校验 GitHub
-# 令牌确由本应用签发（audience），防其他应用的同用户令牌登录。
+# 必须与 secret GITHUB_OAUTH_CLIENT_SECRET（wrangler secret put 设置，
+# 值取 GitHub App 设置页的 client secret）同时配置，校验 GitHub 令牌
+# 确由本应用签发（audience），防其他应用的同用户令牌登录。audience
+# 默认强制：secret 未配置时 GitHub 登录 503 fail-closed（邮箱登录
+# 不受影响），/health ok=false；部署前先配 secret 并自己登录一次
+# 确认 check-a-token 与 GitHub App token 兼容、不误杀。
 GITHUB_OAUTH_CLIENT_ID = "Iv23lirqBv55N7kHJNZR"
-# audience 强制开关：先配 secret 灰度验证 check-a-token 与 GitHub App
-# token 兼容（自己登录一次确认不误杀），再改 "true"；为 true 且
-# secret 未配置时 GitHub 登录 503 fail-closed。
-REQUIRE_GITHUB_AUDIENCE = "false"
+# 旧开关已废弃：audience 无条件强制，改 "false" 也不能关闭校验；
+# 保留 "true" 仅为兼容存量配置读取。
+REQUIRE_GITHUB_AUDIENCE = "true"
 # 绑定确认二次证明开关：App 确认请求支持带 github_token/code 后再
 # 改 "true"；为 true 时确认合并前必须重新证明目标身份。
 REQUIRE_BIND_CONFIRM_REPROOF = "false"

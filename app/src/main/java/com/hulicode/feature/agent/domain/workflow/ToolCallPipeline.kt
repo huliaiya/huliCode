@@ -40,6 +40,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -440,7 +441,8 @@ class ToolCallPipeline @Inject constructor(
                     persisted = persisted
                 )
             )
-            persisted.await()
+            // 同 LlmRequestPipeline：收集方漏完成信号时超时继续，不永久卡死整轮。
+            withTimeoutOrNull(30_000L) { persisted.await() }
         }
         if (notifySessionId != null && notifications.isNotEmpty()) {
             agentNotificationCenter.ack(notifySessionId, notifications.map { it.seq })

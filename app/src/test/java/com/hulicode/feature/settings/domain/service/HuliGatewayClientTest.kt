@@ -717,6 +717,43 @@ class HuliGatewayClientTest {
     }
 
     @Test
+    fun customGatewayUrlDoesNotAppendOfficialEntries() {
+        // 自定义入口只用它自己：凭证不跨源发给官方入口。
+        assertEquals(
+            listOf("https://gateway.example.com"),
+            HuliGatewayClient.gatewayBaseUrls("https://gateway.example.com/")
+        )
+        // 官方入口仍双入口兜底。
+        assertEquals(
+            listOf(
+                "https://huli-gateway.huli-1ec.workers.dev",
+                "https://gateway.huliaiya.icu"
+            ),
+            HuliGatewayClient.gatewayBaseUrls("https://huli-gateway.huli-1ec.workers.dev")
+        )
+    }
+
+    @Test
+    fun proxyConfiguredRoutesNeverFallBackToDirect() {
+        assertEquals(
+            listOf(
+                HuliGatewayClient.Route.CONFIGURED,
+                HuliGatewayClient.Route.CONFIGURED_IPV4
+            ),
+            HuliGatewayClient.routesFor(proxyConfigured = true)
+        )
+        assertEquals(
+            listOf(
+                HuliGatewayClient.Route.CONFIGURED,
+                HuliGatewayClient.Route.CONFIGURED_IPV4,
+                HuliGatewayClient.Route.DIRECT_IPV4,
+                HuliGatewayClient.Route.DIRECT
+            ),
+            HuliGatewayClient.routesFor(proxyConfigured = false)
+        )
+    }
+
+    @Test
     fun githubPollSingleRequestDeviceCodeLimitedRetry() {
         // 轮询单次只发一个请求（外层按 interval 轮询），申请可有限重试。
         assertEquals(1, HuliGatewayClient.GITHUB_POLL_MAX_ATTEMPTS)
