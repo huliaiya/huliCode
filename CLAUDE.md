@@ -38,6 +38,12 @@
 - release 签名凭据读 `app/keystore.properties`（`storeFile` / `storePassword` / `keyAlias` / `keyPassword`）；本地通常不存放签名文件，CI 从 GitHub secret 还原到 `app/hulicode.jks`。
 - **`targetSdk` 锁定 28**（`minSdk = 26`）：升级前必须先解决两件事——外部工作区目前用 File API 直读 `/storage/emulated/0`（29+ 需改走 `MANAGE_EXTERNAL_STORAGE`），以及 `TerminalKeepaliveService` 的 `dataSync` 前台服务在 35+ 有 6 小时/24 小时累计上限（需换 `specialUse`）。PRoot 已改由 jniLibs 装到 `nativeLibraryDir`，W^X 不再挡容器启动。代价是不能上 Google Play。
 
+## Android CLI 与官方技能
+
+- 仓库 `.skills/` 已接入 Google Android 官方技能：`android-cli`、`jetpack-compose-performance`、`android-permissions-security`、`android-jni-security`、`anr-audit-and-fix`、`adaptive`。改 Compose 性能、权限、JNI、ANR、自适应布局前先读对应 `SKILL.md`。
+- UI 改动先用 Compose Preview 自查：预览入口在 `app/src/debug/java/com/hulicode/preview/HulicodePreviews.kt`（仅 debug，不进正式包），运行 `scripts/android-cli-preview.sh` 把底部导航 / 设置底部留距等预览渲染成 PNG + 组件树 JSON 到 `build/android-cli-previews/`。新增关键静态界面时补无 ViewModel / 无网络依赖的 `@Preview`。
+- Android CLI 本体不入库；脚本按 `ANDROID_CLI`、PATH 里的 `android`、`~/workspace/tools/android-cli/android`、`~/.local/bin/android` 顺序查找。Merlin 环境已装在 `~/workspace/tools/android-cli/android`。
+
 ## 架构地图
 
 feature-based 分层 + DDD。入口 `AIEditorApp` 初始化日志 / 保活、MCP、插件工具与 hooks（`PluginToolManager` / `PluginHookDispatcher`）、配置热加载监听，并常驻进程级 `AgentRunManager`（Activity 回收后任务继续）。

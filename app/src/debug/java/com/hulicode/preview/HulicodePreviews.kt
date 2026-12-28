@@ -1,0 +1,154 @@
+package com.hulicode.preview
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.hulicode.MainBottomBar
+import com.hulicode.MainTab
+import com.hulicode.R
+import com.hulicode.core.theme.AIEditorTheme
+import com.hulicode.core.theme.Spacing
+import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.SettingsDivider
+import com.hulicode.core.ui.SettingsGroup
+import com.hulicode.core.ui.SettingsGroupHeader
+import com.hulicode.core.ui.SettingsRow
+import com.hulicode.feature.settings.domain.model.NavBarStyle
+import compose.icons.FeatherIcons
+import compose.icons.feathericons.Info
+import compose.icons.feathericons.Settings
+import compose.icons.feathericons.Sliders
+
+/**
+ * Android CLI Compose Preview 入口（仅 debug 源码集，不进正式包）。
+ *
+ * 渲染：`scripts/android-cli-preview.sh`
+ * 或：`android preview render :app --fqn=com.hulicode.preview.HulicodePreviewsKt.MainBottomBarDefaultPreview`
+ *
+ * 这里只放无 ViewModel / 无网络 / 无容器依赖的静态界面，方便 AI 改 UI 后
+ * 先渲染 PNG 自查遮挡、间距和选中态，再决定是否构建 APK 真机验证。
+ */
+@Composable
+private fun PreviewScaffold(
+    darkTheme: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    AIEditorTheme(darkTheme = darkTheme) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.semanticColors.pageBackground)
+        ) {
+            content()
+        }
+    }
+}
+
+@Preview(name = "Bottom bar - default", widthDp = 411, heightDp = 180, showBackground = true)
+@Composable
+fun MainBottomBarDefaultPreview() {
+    PreviewScaffold {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            MainBottomBar(
+                current = MainTab.SETTINGS,
+                chatRunning = false,
+                style = NavBarStyle.DEFAULT,
+                onSelect = {}
+            )
+        }
+    }
+}
+
+@Preview(name = "Bottom bar - MIUI", widthDp = 411, heightDp = 180, showBackground = true)
+@Composable
+fun MainBottomBarMiuiPreview() {
+    PreviewScaffold {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            MainBottomBar(
+                current = MainTab.CHAT,
+                chatRunning = true,
+                style = NavBarStyle.MIUI,
+                onSelect = {}
+            )
+        }
+    }
+}
+
+@Preview(name = "Bottom bar - dark", widthDp = 411, heightDp = 180, showBackground = true)
+@Composable
+fun MainBottomBarDarkPreview() {
+    PreviewScaffold(darkTheme = true) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            MainBottomBar(
+                current = MainTab.HOME,
+                chatRunning = false,
+                style = NavBarStyle.DEFAULT,
+                onSelect = {}
+            )
+        }
+    }
+}
+
+@Preview(name = "Settings bottom clearance", widthDp = 411, heightDp = 760, showBackground = true)
+@Composable
+fun SettingsBottomClearancePreview() {
+    PreviewScaffold {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = Spacing.lg),
+            verticalArrangement = Arrangement.Bottom
+        ) {
+            SettingsGroupHeader(stringResource(R.string.main_tab_settings))
+            SettingsGroup {
+                SettingsRow(
+                    icon = FeatherIcons.Sliders,
+                    title = stringResource(R.string.main_tab_settings),
+                    onClick = {}
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = FeatherIcons.Settings,
+                    title = stringResource(R.string.settings_about),
+                    onClick = {}
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = FeatherIcons.Info,
+                    title = stringResource(R.string.settings_about),
+                    onClick = {}
+                )
+            }
+            Spacer(Modifier.height(96.dp))
+            Text(
+                text = stringResource(R.string.settings_about),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = Spacing.sm),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            MainBottomBar(
+                current = MainTab.SETTINGS,
+                chatRunning = false,
+                style = NavBarStyle.DEFAULT,
+                onSelect = {}
+            )
+        }
+    }
+}
