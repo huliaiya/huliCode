@@ -1257,8 +1257,11 @@ test("admin: not configured 503, page served, wrong token 401", async (t) => {
   const page = await h.call("GET", "/admin");
   assert.equal(page.status, 200);
   assert.match(page.text, /管理后台/);
-  // 侧边栏布局 + 点击不出现蓝色覆盖（tap highlight 关闭）。
-  assert.match(page.text, /<aside class="sidebar">/);
+  // 左上角三条杠弹出抽屉式侧边栏（不常驻）+ 点击不出现蓝色覆盖。
+  assert.match(page.text, /id="menu-btn"[^>]*aria-controls="sidebar"/);
+  assert.match(page.text, /<aside class="sidebar" id="sidebar" aria-hidden="true">/);
+  assert.match(page.text, /transform:translateX\(-105%\)/);
+  assert.match(page.text, /id="drawer-backdrop"/);
   assert.match(page.text, /-webkit-tap-highlight-color:transparent/);
   const noConfig = await h.call("GET", "/admin/api/overview", {
     token: ADMIN_TOKEN,
@@ -1654,7 +1657,7 @@ test("admin: extra settings token ttl/registration/email/upstream timeout", asyn
   const expires = Date.parse(verify.json.expires_at);
   const days = (expires - Date.now()) / 86400000;
   assert.ok(days > 1.9 && days < 2.1, `ttl days=${days}`);
-  // 页面侧边栏手机端不在顶部（左侧窄栏）。
+  // 页面侧边栏为左上角三条杠弹出抽屉，不常驻。
   const page = await h.call("GET", "/admin");
-  assert.match(page.text, /手机上侧边栏仍在左侧/);
+  assert.match(page.text, /手机上同样点左上角三条杠弹出抽屉/);
 });
