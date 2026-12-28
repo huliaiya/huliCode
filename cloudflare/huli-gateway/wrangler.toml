@@ -116,6 +116,10 @@ ADMIN_PASSWORD_HASH = "pbkdf2-sha256$100000$xUf689EO2yXeTsd6Jyp5Uw==$qC4X7bL246Q
 # 用自己的 huli 令牌也能进 /admin；留空则不用白名单登录。
 ADMIN_EMAILS = ""
 ADMIN_GITHUB_IDS = ""
+# 开放注册默认开关（后台「设置」页可随时改，覆盖此默认值，约 10 秒生效）：
+# "false" 时新用户无法在软件里注册（邮箱/GitHub 首登建号均拒绝），
+# 已有账号登录不受影响。
+REGISTRATION_ENABLED = "true"
 
 [[d1_databases]]
 binding = "DB"

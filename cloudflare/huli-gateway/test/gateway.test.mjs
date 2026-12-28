@@ -1464,3 +1464,63 @@ test("admin: username/password login issues session, page adapts theme", async (
   });
   assert.equal(denied.status, 401);
 });
+
+test("admin: registration switch blocks new accounts, existing login ok", async (t) => {
+  const h = makeHarness(t, { ADMIN_TOKEN });
+  // 先注册一个已有账号。
+  await h.call("POST", "/auth/email/request", {
+    body: { email: "old@example.com" }, ip: "5.5.5.1",
+  });
+  const first = await h.call("POST", "/auth/email/verify", {
+    body: { email: "old@example.com", code: h.lastMailCode() },
+    ip: "5.5.5.1",
+  });
+  assert.equal(first.status, 200);
+
+  // 后台关闭注册。
+  const put = await h.call("PUT", "/admin/api/settings", {
+    token: ADMIN_TOKEN,
+    body: { values: { registration_enabled: false } },
+  });
+  assert.equal(put.status, 200);
+  assert.equal(put.json.settings.effective.registration_enabled, false);
+
+  // 新邮箱连验证码都发不了，明确报注册关闭。
+  const blocked = await h.call("POST", "/auth/email/request", {
+    body: { email: "new@example.com" }, ip: "5.5.5.2",
+  });
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.json.error.code, "registration_closed");
+
+  // GitHub 首登建号同样拒绝。
+  const github = await h.call("POST", "/auth/github", {
+    body: { github_token: "gh-token" }, ip: "5.5.5.3",
+  });
+  assert.equal(github.status, 403);
+  assert.equal(github.json.error.code, "registration_closed");
+
+  // 已有账号登录不受影响（GitHub 已有账号 + 邮箱已有账号发码不被拦）。
+  await h.seedAccount({
+    id: "gh-acct", githubId: 424242, provider: "github", token: "huli_gh",
+  });
+  const relogin = await h.call("POST", "/auth/github", {
+    body: { github_token: "gh-token" }, ip: "5.5.5.3",
+  });
+  assert.equal(relogin.status, 200);
+  assert.equal(relogin.json.account.id, "gh-acct");
+  const again = await h.call("POST", "/auth/email/request", {
+    body: { email: "old@example.com" }, ip: "5.5.5.1",
+  });
+  assert.notEqual(again.status, 403); // 冷却 429 可以，注册关闭拦截不行
+
+  // 重新开放后新邮箱可注册。
+  const reopen = await h.call("PUT", "/admin/api/settings", {
+    token: ADMIN_TOKEN,
+    body: { values: { registration_enabled: true } },
+  });
+  assert.equal(reopen.json.settings.effective.registration_enabled, true);
+  const allowed = await h.call("POST", "/auth/email/request", {
+    body: { email: "new@example.com" }, ip: "5.5.5.2",
+  });
+  assert.equal(allowed.status, 200);
+});
