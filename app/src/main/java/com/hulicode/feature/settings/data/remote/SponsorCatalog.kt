@@ -182,7 +182,7 @@ class SponsorCatalog @Inject constructor(
         private val AFDIAN_USER_ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,64}$")
         private val SPONSOR_LINK_PATH_PATTERN = Regex("^/(a|u)/[A-Za-z0-9_-]{1,64}$")
         private val IMAGE_PATH_PATTERN =
-            Regex("^/[A-Za-z0-9_\-./]+\.(png|jpg|jpeg|webp|gif)$", RegexOption.IGNORE_CASE)
+            Regex("^/[A-Za-z0-9_\\-./]+\\.(png|jpg|jpeg|webp|gif)$", RegexOption.IGNORE_CASE)
         /** 赞助数据全部候选节点总时限。 */
         private const val TOTAL_TIMEOUT_MS = 30_000L
         private val SPONSOR_ID_PATTERN = Regex("^[a-z0-9][a-z0-9_-]*$")
