@@ -21,6 +21,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Date
 import java.util.EnumSet
 import java.util.UUID
 
@@ -249,7 +250,7 @@ internal suspend fun BackupManagerImpl.writeRemoteWorkspaceEntries(
             }
             val entry = TarArchiveEntry(entryName).apply {
                 size = file.size
-                if (file.mtimeSec > 0) modTime = file.mtimeSec * 1000L
+                if (file.mtimeSec > 0) modTime = Date(file.mtimeSec * 1000L)
                 if (file.executable) mode = 0b111101101
             }
             tar.putArchiveEntry(entry)

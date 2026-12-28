@@ -15,6 +15,7 @@ import com.hulicode.feature.backup.data.local.entity.BackupTargetEntity
 import kotlinx.coroutines.flow.first
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import java.io.File
+import java.util.Date
 
 /**
  * 备份新增数据段：AI 群聊、外观素材（背景图/自定义字体）、网络备份目标、
@@ -285,7 +286,7 @@ private fun BackupManagerImpl.writeLocalFileEntry(
 ) {
     val entry = org.apache.commons.compress.archivers.tar.TarArchiveEntry(name).apply {
         size = file.length()
-        modTime = file.lastModified()
+        modTime = Date(file.lastModified())
     }
     tar.putArchiveEntry(entry)
     file.inputStream().buffered().use { input ->
