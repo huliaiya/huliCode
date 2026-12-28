@@ -49,6 +49,7 @@ import com.hulicode.feature.execution.domain.SshLoginKey
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsRow
 import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.core.ui.LocalBottomBarClearance
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.Check
@@ -118,6 +119,7 @@ fun LoginKeyEditorScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg)
                 .padding(top = Spacing.md)
+                .padding(bottom = Spacing.xl + LocalBottomBarClearance.current)
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {

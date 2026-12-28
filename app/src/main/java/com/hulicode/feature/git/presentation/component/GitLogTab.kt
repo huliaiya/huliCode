@@ -86,6 +86,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.graphics.RectangleShape
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.dialogTextFieldColors
+import com.hulicode.core.ui.FloatingTabBarClearance
 import kotlinx.coroutines.launch
 
 @Composable
@@ -182,7 +183,7 @@ internal fun LogTab(
                 .fillMaxSize()
                 .padding(horizontal = Spacing.lg),
             state = listState,
-            contentPadding = PaddingValues(bottom = 70.dp)
+            contentPadding = PaddingValues(bottom = FloatingTabBarClearance)
         ) {
             itemsIndexed(commits, key = { _, c -> c.hash }) { index, c ->
                 val shape = when {

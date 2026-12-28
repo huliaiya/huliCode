@@ -46,6 +46,7 @@ import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.SwipeToDeleteRow
 import com.hulicode.feature.plugin.domain.PluginWorkspaceTool
 import com.hulicode.feature.plugin.presentation.drawer.resolveToolIcon
+import androidx.compose.foundation.layout.imePadding
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.Check
@@ -155,7 +156,7 @@ fun AllToolsScreen(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().imePadding(),
                     contentPadding = PaddingValues(bottom = Spacing.xl),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {

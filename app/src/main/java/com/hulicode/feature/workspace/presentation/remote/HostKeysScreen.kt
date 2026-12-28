@@ -56,6 +56,7 @@ import com.hulicode.core.ui.SettingsRow
 import com.hulicode.core.ui.settingsLightMode
 import com.hulicode.core.ui.settingsPageBackground
 import com.hulicode.R
+import com.hulicode.core.ui.FloatingTabBarClearance
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.ChevronRight
@@ -160,7 +161,7 @@ fun HostKeysScreen(
                                 .fillMaxSize()
                                 .verticalScroll(keysScrollState)
                                 .padding(horizontal = Spacing.lg)
-                                .padding(bottom = 70.dp)
+                                .padding(bottom = FloatingTabBarClearance)
                         ) {
                             SettingsGroup {
                                 loginKeys.sortedBy { it.name }.forEachIndexed { index, key ->
@@ -185,7 +186,7 @@ fun HostKeysScreen(
                                 .fillMaxSize()
                                 .verticalScroll(fingerprintsScrollState)
                                 .padding(horizontal = Spacing.lg)
-                                .padding(bottom = 70.dp)
+                                .padding(bottom = FloatingTabBarClearance)
                         ) {
                             SettingsGroup {
                                 hostKeys.toSortedMap().entries.toList().forEachIndexed { index, (address, fingerprint) ->

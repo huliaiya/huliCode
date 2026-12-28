@@ -48,6 +48,7 @@ import com.hulicode.core.ui.SectionHeader
 import com.hulicode.feature.git.domain.model.GitFileChange
 import com.hulicode.feature.git.domain.model.GitStatus
 import com.hulicode.core.ui.SettingsDivider
+import com.hulicode.core.ui.FloatingTabBarClearance
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.GitBranch
 import compose.icons.feathericons.Minus
@@ -103,7 +104,7 @@ internal fun StatusListSection(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         state = listState,
-        contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = 70.dp)
+        contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = FloatingTabBarClearance)
     ) {
         item(key = "overview") { StatusOverview(status = s, clean = clean) }
 

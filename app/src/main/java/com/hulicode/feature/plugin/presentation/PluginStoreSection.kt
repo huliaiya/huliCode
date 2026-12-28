@@ -48,6 +48,8 @@ import com.hulicode.feature.plugin.data.index.nextPluginStorePeriod
 import com.hulicode.core.ui.LazyGroupItem
 import com.hulicode.core.ui.ModelSearchField
 import com.hulicode.core.ui.SettingsEmptyState
+import com.hulicode.core.ui.FloatingTabBarClearance
+import androidx.compose.foundation.layout.imePadding
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.CloudOff
 import compose.icons.feathericons.ShoppingBag
@@ -145,8 +147,8 @@ internal fun PluginStoreSection(
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = 70.dp),
+            modifier = Modifier.fillMaxSize().imePadding(),
+            contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = FloatingTabBarClearance),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             when {

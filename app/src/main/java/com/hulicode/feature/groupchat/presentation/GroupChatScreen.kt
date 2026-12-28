@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -502,13 +503,18 @@ private fun GroupChatList(
         }
         return
     }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val navigationBarInset = with(density) {
+        WindowInsets.navigationBars.getBottom(density).toDp()
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = Spacing.lg,
             end = Spacing.lg,
             top = Spacing.sm,
-            bottom = Spacing.xl
+            // 本页 Scaffold 清零了 contentWindowInsets，末项须自带系统导航条避让。
+            bottom = Spacing.xl + navigationBarInset
         ),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {

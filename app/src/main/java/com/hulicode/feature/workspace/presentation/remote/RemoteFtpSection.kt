@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -45,6 +46,7 @@ import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
 import com.hulicode.core.ui.settingsLightMode
 import com.hulicode.R
+import com.hulicode.core.ui.FloatingTabBarClearance
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Copy
 import compose.icons.feathericons.Info
@@ -78,9 +80,10 @@ fun WiFiFtpServerSection(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(scrollState)
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = 70.dp),
+            .padding(bottom = FloatingTabBarClearance),
         verticalArrangement = Arrangement.spacedBy(Spacing.md)
     ) {
         SettingsGroupHeader(text = stringResource(R.string.ftp_usage_title))

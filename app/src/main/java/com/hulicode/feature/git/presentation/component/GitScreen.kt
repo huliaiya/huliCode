@@ -82,6 +82,7 @@ import com.hulicode.feature.git.domain.model.GitRemoteUrlParser
 import com.hulicode.feature.git.domain.model.GitStatus
 import com.hulicode.feature.git.domain.model.GitTab
 import com.hulicode.feature.git.presentation.GitViewModel
+import com.hulicode.core.ui.FloatingTabBarClearance
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Activity
 import compose.icons.feathericons.ArrowLeft
@@ -222,7 +223,7 @@ fun GitScreen(
                 }
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        snackbarHost = { SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = FloatingTabBarClearance)) }
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             Column(modifier = Modifier.fillMaxSize()) {

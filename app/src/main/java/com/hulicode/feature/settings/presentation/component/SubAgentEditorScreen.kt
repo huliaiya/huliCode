@@ -69,6 +69,7 @@ import com.hulicode.core.ui.SettingsGroupHeader
 import com.hulicode.core.ui.SettingsRow
 import com.hulicode.core.ui.rememberSheetFlingFix
 import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.core.ui.LocalBottomBarClearance
 
 /**
  * 子代理新建/编辑页：自带顶栏（与 [ProviderEditorScreen] 一致，不能嵌进设置页的 Scaffold）。
@@ -196,7 +197,7 @@ internal fun SubAgentEditorScreen(
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg)
-                .padding(bottom = Spacing.xl),
+                .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             (saveState as? SubAgentSaveState.Failed)?.let { failed ->

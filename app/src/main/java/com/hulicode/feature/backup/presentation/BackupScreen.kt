@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -90,6 +91,7 @@ import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
 import com.hulicode.core.ui.SettingsRow
 import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.core.ui.FloatingTabBarClearance
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.AlertCircle
 import compose.icons.feathericons.ArrowLeft
@@ -690,9 +692,10 @@ private fun LocalBackupTab(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(scrollState)
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = 70.dp)
+            .padding(bottom = FloatingTabBarClearance)
     ) {
         SettingsGroupHeader(text = stringResource(R.string.backup_select_data))
         SettingsGroup {
@@ -1032,9 +1035,10 @@ private fun NetworkBackupTab(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(scrollState)
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = 70.dp)
+            .padding(bottom = FloatingTabBarClearance)
     ) {
         if (targets.isEmpty()) {
             // 空态与 MCP / 凭据页统一：图标 + 标题 + 提示，新增入口收在右上角「+」。

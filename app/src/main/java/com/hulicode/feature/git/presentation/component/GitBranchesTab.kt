@@ -66,6 +66,7 @@ import com.hulicode.feature.git.domain.model.GitBranch
 import com.hulicode.feature.git.domain.model.GitTag
 import com.hulicode.core.ui.ChevronRotationStyle
 import com.hulicode.core.ui.ExpandableChevronIcon
+import com.hulicode.core.ui.FloatingTabBarClearance
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.Cloud
@@ -420,7 +421,7 @@ internal fun BranchesTab(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         state = listState,
-        contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = 70.dp),
+        contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = FloatingTabBarClearance),
         verticalArrangement = Arrangement.spacedBy(Spacing.md)
     ) {
         item { BranchesOverview(currentBranch, localBranches.size, remoteBranches.size, tags.size, hasCurrentBranch) }

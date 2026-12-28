@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -62,6 +63,7 @@ import com.hulicode.core.ui.settingsPageBackground
 import com.hulicode.feature.workspace.domain.model.RemoteConnection
 import com.hulicode.feature.workspace.domain.model.RemoteMount
 import com.hulicode.R
+import com.hulicode.core.ui.FloatingTabBarClearance
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.Folder
@@ -175,9 +177,10 @@ fun RemoteServerScreen(
                             state = connListState,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .imePadding()
                                 .padding(horizontal = Spacing.lg),
                             // 底部预留 tab 栏高度，最后一行可完全滚到悬浮 tab 栏之上
-                            contentPadding = PaddingValues(top = Spacing.sm, bottom = 70.dp),
+                            contentPadding = PaddingValues(top = Spacing.sm, bottom = FloatingTabBarClearance),
                             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
                         ) {
                             itemsIndexed(
@@ -289,7 +292,7 @@ fun RemoteServerScreen(
 
             uiState.error?.let { error ->
                 Snackbar(
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = 76.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = FloatingTabBarClearance),
                     action = {
                         TextButton(onClick = { viewModel.clearError() }) {
                             Text(stringResource(R.string.common_close))
@@ -478,9 +481,10 @@ private fun SettingsList(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(scrollState)
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = 70.dp)
+            .padding(bottom = FloatingTabBarClearance)
     ) {
         SettingsGroup(content = content)
     }

@@ -74,6 +74,7 @@ import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
 import com.hulicode.core.ui.SettingsRow
 import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.core.ui.LocalBottomBarClearance
 
 @Composable
 internal fun keyRotationStrategyLabel(strategy: KeyRotationStrategy): String = stringResource(
@@ -153,7 +154,7 @@ internal fun ProviderKeysPage(
                 .fillMaxSize()
                 .padding(padding)
                 .imePadding(),
-            contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = Spacing.xl),
+            contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = Spacing.xl + LocalBottomBarClearance.current),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             item {

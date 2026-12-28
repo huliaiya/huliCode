@@ -51,6 +51,8 @@ import com.hulicode.core.ui.SettingsEmptyState
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
 import com.hulicode.core.ui.SettingsRow
+import com.hulicode.core.ui.FloatingTabBarClearance
+import androidx.compose.foundation.layout.imePadding
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.Code
@@ -79,8 +81,8 @@ internal fun DevPluginsPage(
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = 70.dp),
+            modifier = Modifier.fillMaxSize().imePadding(),
+            contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = FloatingTabBarClearance),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             if (projects.isEmpty()) {

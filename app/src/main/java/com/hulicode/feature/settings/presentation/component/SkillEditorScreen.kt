@@ -46,6 +46,7 @@ import compose.icons.feathericons.ArrowLeft
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
 import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.core.ui.LocalBottomBarClearance
 
 /**
  * 技能新建/编辑页：自带顶栏（与 [SubAgentEditorScreen] 一致，不能嵌进设置页的 Scaffold）。
@@ -135,7 +136,7 @@ internal fun SkillEditorScreen(
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg)
-                .padding(bottom = Spacing.xl),
+                .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             (saveState as? SkillSaveState.Failed)?.let { failed ->

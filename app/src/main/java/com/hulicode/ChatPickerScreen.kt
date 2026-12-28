@@ -47,6 +47,7 @@ import com.hulicode.core.ui.settingsPageBackground
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.presentation.AgentUIState
 import com.hulicode.feature.agent.presentation.WorkspaceSessionGroup
+import androidx.compose.foundation.layout.imePadding
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.Plus
@@ -190,7 +191,7 @@ internal fun ChatPickerScreen(
                 }
                 else -> LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().imePadding(),
                     contentPadding = PaddingValues(
                         start = Spacing.lg,
                         end = Spacing.lg,

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +50,7 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.plugin.PluginEntryContext
 import com.hulicode.core.plugin.PluginPage
+import com.hulicode.core.ui.LocalBottomBarClearance
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -257,9 +257,16 @@ fun PluginWebPanelScreen(
             }
             .then(
                 if (applySystemBarInsets) {
-                    Modifier.statusBarsPadding().navigationBarsPadding()
+                    // 底部取系统导航条与主导航胶囊占高的较大者，插件页固定底栏不被胶囊盖住。
+                    Modifier.statusBarsPadding().padding(
+                        bottom = maxOf(
+                            LocalBottomBarClearance.current,
+                            with(density) { navigationBarHeight.toDp() }
+                        )
+                    )
                 } else {
-                    Modifier
+                    // 宿主已处理系统栏时只补主胶囊避让（无胶囊的路由为 0）。
+                    Modifier.padding(bottom = LocalBottomBarClearance.current)
                 }
             )
     ) {

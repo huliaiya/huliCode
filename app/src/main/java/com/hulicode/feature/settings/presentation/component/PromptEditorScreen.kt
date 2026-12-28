@@ -40,6 +40,7 @@ import compose.icons.feathericons.ArrowLeft
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
 import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.core.ui.LocalBottomBarClearance
 
 /**
  * 提示词片段新建/编辑页：自带顶栏（返回 + 右上角保存），与 [SubAgentEditorScreen] 一致，
@@ -118,7 +119,7 @@ internal fun PromptEditorScreen(
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg)
-                .padding(bottom = Spacing.xl),
+                .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             SettingsGroupHeader(text = stringResource(R.string.prompts_field_basic))

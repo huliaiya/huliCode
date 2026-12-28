@@ -643,9 +643,10 @@ fun AppNavigation(
       // 滚到底时「关于」仍能滑到胶囊上方完整露出。
       val showBottomBar = currentTab != null && currentRoute != "chat" && !imeVisible && !onboardingUiState.active &&
           // 自带子导航栏的页面（供应商编辑「配置 / 模型」、连接与同步
-          // 「连接配置 / 挂载目录 / 内置FTP」）窄窗下隐藏主导航，避免两栏叠挡；
-          // 大屏双栏详情区不在主导航正上方，保持导航可见。
-          !(subTabBarPageOpen && !expanded)
+          // 「连接配置 / 挂载目录 / 内置FTP」）隐藏主导航，避免两栏叠挡；
+          // 大屏双栏下主胶囊居中于全宽、子胶囊居中于详情区，几何上仍重叠，
+          // 故不分宽窄一律隐藏。
+          !subTabBarPageOpen
       // backdrop 录入层只跟导航栏风格走，键盘弹起时不摘：摘掉全屏 layerBackdrop 与
       // 玻璃栏卸载、视口留距跳变挤在键盘动画同一帧，暂停结算/列表重建再撞上来时
       // 容易触发 backdrop 的 RenderThread 崩溃（表现为点输入框弹键盘瞬间闪退）。
@@ -654,7 +655,7 @@ fun AppNavigation(
       // 否则长思考流式输出时整屏每帧离屏重录，弹键盘逐帧位移时最容易卡死/闪退。
       // 摘层发生在导航切换帧而非键盘动画帧，不触碰上面「键盘时不摘层」的防崩口径。
       val liquidGlassBackdrop = currentTab != null && currentRoute != "chat" &&
-          !(subTabBarPageOpen && !expanded) && !onboardingUiState.active &&
+          !subTabBarPageOpen && !onboardingUiState.active &&
           navBarStyle == NavBarStyle.LIQUID_GLASS
       val liquidGlass = showBottomBar && liquidGlassBackdrop
       val density = LocalDensity.current

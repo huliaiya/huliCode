@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -65,6 +66,7 @@ import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsRow
 import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.core.ui.FloatingTabBarClearance
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.ChevronRight
@@ -144,7 +146,7 @@ fun CredentialScreen(
                 }
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        snackbarHost = { SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = maxOf(FloatingTabBarClearance, LocalBottomBarClearance.current))) }
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             HorizontalPager(
@@ -155,11 +157,12 @@ fun CredentialScreen(
                     !credentialsOnly && tab == 0 -> Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .imePadding()
                             .verticalScroll(identityScrollState)
                             .padding(horizontal = Spacing.lg)
                             // 底部留出悬浮 tab 栏高度：滚动时内容可滚过 tab 区域被蒙版渐隐，
                             // 滚到底时最后一项停在 tab 上方不被遮挡。
-                            .padding(bottom = 70.dp)
+                            .padding(bottom = FloatingTabBarClearance)
                     ) {
                         GitUserIdentityCard(
                             state = state,
@@ -186,9 +189,9 @@ fun CredentialScreen(
                         }
                     }
                     else -> LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().imePadding(),
                         state = credentialListState,
-                        contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = if (credentialsOnly) Spacing.lg + LocalBottomBarClearance.current else 70.dp),
+                        contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = if (credentialsOnly) Spacing.lg + LocalBottomBarClearance.current else FloatingTabBarClearance),
                         verticalArrangement = Arrangement.spacedBy(Spacing.md)
                     ) {
                         item(key = "generic-header") {

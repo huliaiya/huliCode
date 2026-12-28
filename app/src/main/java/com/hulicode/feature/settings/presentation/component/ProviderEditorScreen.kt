@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -119,6 +120,7 @@ import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
 import com.hulicode.core.ui.SettingsRow
 import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.core.ui.FloatingTabBarClearance
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -339,9 +341,10 @@ fun ProviderEditorScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .imePadding()
                             .verticalScroll(configScrollState)
                             .padding(horizontal = Spacing.lg)
-                            .padding(bottom = 70.dp),
+                            .padding(bottom = FloatingTabBarClearance),
                         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
                     ) {
                     // ── 基本信息 ──
@@ -732,7 +735,7 @@ fun ProviderEditorScreen(
                         LazyColumn(
                             state = modelsListState,
                             modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(bottom = if (isSelectionMode) 88.dp else 70.dp)
+                            contentPadding = PaddingValues(bottom = if (isSelectionMode) 104.dp else FloatingTabBarClearance)
                         ) {
                             itemsIndexed(
                                 items = editorState.models,

@@ -12,3 +12,10 @@ import androidx.compose.ui.unit.dp
  * 主导航隐藏（对话详情、自带子导航栏的页面、键盘弹起）时为 0。
  */
 val LocalBottomBarClearance = compositionLocalOf<Dp> { 0.dp }
+
+/**
+ * 自带子导航栏页面（主导航隐藏）的底部留距：子胶囊高 54dp 随 fontScale
+ * 放大到 1.3 倍（70.2dp）+ 底部边距 6dp + 间隔，固定 70dp 在大字体下
+ * 会被子栏吃穿，统一按 84dp 留。
+ */
+val FloatingTabBarClearance: Dp = 84.dp

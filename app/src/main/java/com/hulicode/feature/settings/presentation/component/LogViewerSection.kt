@@ -45,6 +45,8 @@ import compose.icons.feathericons.FileText
 import compose.icons.feathericons.X
 import com.hulicode.core.ui.ModelSearchField
 import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.core.ui.FloatingTabBarClearance
+import androidx.compose.foundation.layout.imePadding
 
 /**
  * 诊断工作台式日志页：
@@ -132,7 +134,8 @@ internal fun LogViewerSection(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = Spacing.lg, end = Spacing.lg, top = Spacing.xs, bottom = 70.dp),
+                .imePadding()
+                .padding(start = Spacing.lg, end = Spacing.lg, top = Spacing.xs, bottom = FloatingTabBarClearance),
             verticalArrangement = Arrangement.spacedBy(Spacing.xs)
         ) {
             // ── 1. 文件选择 + 记录等级药丸 ──
