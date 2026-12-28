@@ -13,11 +13,7 @@ const zhDeploySidebarGroup = {
   text: '部署',
   items: [
     { text: '部署总览', link: '/deploy/' },
-    { text: '复刻部署自己的公益站', link: '/deploy/gateway' },
-    { text: '邮箱注册与发信配置', link: '/deploy/email-registration' },
-    { text: 'GitHub 登录配置', link: '/deploy/github-login' },
     { text: 'Gitee 一键授权配置', link: '/deploy/gitee-auth' },
-    { text: '管理后台', link: '/deploy/admin' }
   ]
 }
 
@@ -25,11 +21,7 @@ const enDeploySidebarGroup = {
   text: 'Deployment',
   items: [
     { text: 'Deployment Overview', link: '/en/deploy/' },
-    { text: 'Self-host Your Own Public Station', link: '/en/deploy/gateway' },
-    { text: 'Email Registration & Sending Setup', link: '/en/deploy/email-registration' },
-    { text: 'GitHub Sign-in Setup', link: '/en/deploy/github-login' },
     { text: 'Gitee One-tap Authorization', link: '/en/deploy/gitee-auth' },
-    { text: 'Admin Console', link: '/en/deploy/admin' }
   ]
 }
 

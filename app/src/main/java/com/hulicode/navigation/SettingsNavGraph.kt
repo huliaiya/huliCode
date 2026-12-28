@@ -11,10 +11,7 @@ import com.hulicode.feature.onboarding.data.OnboardingRepository
 import com.hulicode.feature.onboarding.domain.OnboardingCoordinator
 import com.hulicode.feature.onboarding.domain.OnboardingStep
 import com.hulicode.feature.onboarding.domain.OnboardingUiState
-import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.feature.settings.presentation.SettingsViewModel
-import com.hulicode.feature.settings.presentation.component.HuliAccountScreen
 import com.hulicode.feature.settings.presentation.component.SettingsScreen
 import com.hulicode.feature.starprompt.domain.StarPromptCoordinator
 import androidx.compose.ui.unit.Dp
@@ -98,11 +95,6 @@ internal fun NavGraphBuilder.settingsNavGraph(
             reselectSignal = reselectSignal,
             bottomBarClearance = bottomBarClearance,
             onSubTabBarPageVisibleChanged = onSubTabBarPageVisibleChanged,
-            onOpenAccount = {
-                if (navController.currentDestination?.route != "account") {
-                    navController.navigate("account") { launchSingleTop = true }
-                }
-            },
             onboardingStep = onboardingUiState.step.takeIf { onboardingUiState.active },
             onOnboardingModelAdded = {
                 if (onboardingUiState.active && onboardingUiState.step == OnboardingStep.SIMULATE_FETCH_DIALOG) {
@@ -113,21 +105,6 @@ internal fun NavGraphBuilder.settingsNavGraph(
             onOnboardingDismissFetchDialog = {
                 if (onboardingUiState.active && onboardingUiState.step == OnboardingStep.SIMULATE_FETCH_DIALOG) {
                     onboardingCoordinator.goToStep(OnboardingStep.PROVIDER_FETCH_MODELS)
-                }
-            }
-        )
-    }
-    composable("account") { entry ->
-        val providers by settingsViewModel.providers.collectAsStateWithLifecycle()
-        HuliAccountScreen(
-            providers = providers,
-            onSaveProvider = { settingsViewModel.saveProvider(it) },
-            onBack = {
-                // 退场期重复返回不能再弹下层；栈空才回首页。
-                if (navController.currentBackStackEntry === entry &&
-                    !navController.popBackStack()
-                ) {
-                    navController.navigate("home") { launchSingleTop = true }
                 }
             }
         )

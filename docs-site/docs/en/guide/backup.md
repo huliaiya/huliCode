@@ -6,7 +6,6 @@
 
 Check the export scope at the page top: AI vendors, connections & sync, chat history, MCP servers, authorization rules, app settings, workspace files, skills, memory, prompts, plugins, include secrets, include credentials. Check states are remembered for next time. "Memory" is checked by default and includes global memory plus remote/private project memory (symlinks are not followed); local project memory lives in the workspace `.hulicode/memory/` and travels with workspace files when those are checked. Session-only packages never include memory.
 
-Note: Huli Public Site sign-in state, its account token and the local avatar are never included in backups; sign in again after restoring.
 
 If plugins declaring backup data are installed (e.g. "Backup Assistant"), a plugin-data switch appears at the scope's end. When on, plugins write extra data — memory, skills, MCP config, subagents, etc. — into the backup package on export, restored from the same package on import. The plugin-data switch requires "Backup & restore events" authorization in plugin details first; unauthorized it cannot turn on. The switch affects export only; import restores per plugin sections actually present in the package.
 

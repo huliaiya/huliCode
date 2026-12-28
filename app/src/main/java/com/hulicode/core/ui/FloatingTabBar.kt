@@ -99,7 +99,7 @@ internal fun floatingSubTabBarWidth(screenWidth: Dp, itemCount: Int): Dp =
  * 默认 / MIUI 风格子导航栏：与主导航栏同款悬浮居中胶囊
  * （白雾面 + 柔和阴影，选中整格 pill；默认灰色 pill，
  * MIUI 主题色浅底 pill + 加粗标签；点击无涟漪灰黑覆盖，只做按压缩放）。
- * 总高与液态玻璃版一致（68dp），各页面原有底部留距不用改。
+ * 总高与液态玻璃版一致（60dp），各页面原有底部留距不用改。
  */
 @Composable
 private fun StyledFloatingTabBar(
@@ -110,11 +110,11 @@ private fun StyledFloatingTabBar(
     onSelect: (Int) -> Unit
 ) {
     val miui = style == FloatingTabBarStyle.MIUI
-    val capsuleHeight = 62.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
+    val capsuleHeight = 54.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 68.dp),
+            .heightIn(min = 60.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
         Row(
@@ -182,7 +182,7 @@ private fun StyledFloatingTabBar(
                     Icon(
                         imageVector = item.icon,
                         contentDescription = null,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(20.dp),
                         tint = contentColor
                     )
                     Text(
@@ -300,13 +300,13 @@ fun FloatingTabBar(
     // 果冻拉伸：在位移时根据 offsetFraction 产生平滑微拉伸
     val stretchScaleX = 1f + 0.14f * (1f - abs(fraction - 0.5f) * 2f)
 
-    val capsuleHeight = 62.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
+    val capsuleHeight = 54.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
     // 不再垫 maskColor 渐变遮罩：胶囊悬在内容上，背景从两侧/下方透出，
     // 与主导航悬浮胶囊一致（maskColor 参数保留兼容调用方，不再使用）。
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 68.dp),
+            .heightIn(min = 60.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
         Box(
@@ -566,13 +566,13 @@ fun FloatingTabBar(
         )
     }
 
-    val capsuleHeight = 62.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
+    val capsuleHeight = 54.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
     // 不再垫 maskColor 渐变遮罩：胶囊悬在内容上，背景从两侧/下方透出，
     // 与主导航悬浮胶囊一致（maskColor 参数保留兼容调用方，不再使用）。
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 68.dp),
+            .heightIn(min = 60.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
         Box(

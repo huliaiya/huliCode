@@ -1,6 +1,5 @@
 package com.hulicode.feature.settings.data.repository
 
-import android.content.Context
 import androidx.room.withTransaction
 import com.hulicode.core.net.ProxyType
 import com.hulicode.core.security.KeystoreCipher
@@ -14,9 +13,6 @@ import com.hulicode.feature.agent.domain.provider.model.sanitized
 import com.hulicode.feature.agent.domain.repository.AIProviderRepository
 import com.hulicode.feature.settings.data.local.dao.AIProviderDao
 import com.hulicode.feature.settings.data.local.entity.AIProviderEntity
-import com.hulicode.feature.settings.data.notification.QuotaResetNotifier
-import com.hulicode.feature.settings.domain.service.isHuliGatewayProviderIdentity
-import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -32,25 +28,8 @@ import kotlinx.serialization.json.Json
 class AIProviderRepositoryImpl @Inject constructor(
     private val aiProviderDao: AIProviderDao,
     private val agentDatabase: AgentDatabase,
-    private val requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter,
-    @param:ApplicationContext private val context: Context
+    private val requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter
 ) : AIProviderRepository {
-
-    /**
-     * 公益站账号令牌已不在任何供应商上（删供应商/清令牌/改地址离开网关）时，
-     * 取消额度重置通知排程并清资料缓存，避免令牌撤销后午夜还发通知。
-     * 仅在本次变更触及公益站供应商时调用；仍有带令牌的公益站供应商则不动。
-     */
-    private suspend fun cancelQuotaResetIfNoAccountToken() {
-        val hasToken = aiProviderDao.getAllProvidersOnce().any { provider ->
-            isHuliGatewayProviderIdentity(provider.id, provider.baseUrl) &&
-                KeystoreCipher.decryptString(provider.apiKey).isNotBlank()
-        }
-        if (!hasToken) {
-            HuliAccountProfileStore(context).clear()
-            QuotaResetNotifier.onLoggedOut(context)
-        }
-    }
 
     private companion object {
         const val TAG = "AIProviderRepo"
@@ -120,19 +99,12 @@ class AIProviderRepositoryImpl @Inject constructor(
      */
     override suspend fun saveProvider(provider: AIProviderConfig): Unit = saveMutex.withLock { saveProviderLocked(provider) }
     private suspend fun saveProviderLocked(provider: AIProviderConfig): Unit = withContext(Dispatchers.IO) {
-        var touchesHuliAccount = isHuliGatewayProviderIdentity(provider.id, provider.baseUrl)
         agentDatabase.withTransaction {
             val current = aiProviderDao.getProviderById(provider.id)
-            if (current != null &&
-                isHuliGatewayProviderIdentity(current.id, current.baseUrl)
-            ) {
-                touchesHuliAccount = true
-            }
             val sortOrder = current?.sortOrder ?: (aiProviderDao.getMaxSortOrder() + 1)
             FileLogger.i(TAG, "保存提供商 id=${provider.id} name=${provider.name} sortOrder=$sortOrder")
             aiProviderDao.insertProvider(provider.copy(sortOrder = sortOrder).sanitized().toEntity(current))
         }
-        if (touchesHuliAccount) cancelQuotaResetIfNoAccountToken()
         // 并发上限调高立即放行排队请求，不等当前请求结束。
         requestConcurrencyLimiter.updateLimit(provider.id, provider.maxConcurrentRequests)
     }
@@ -150,15 +122,9 @@ class AIProviderRepositoryImpl @Inject constructor(
 
     override suspend fun deleteProvider(id: String): Unit = saveMutex.withLock {
         FileLogger.i(TAG, "删除提供商 id=$id")
-        val existing = aiProviderDao.getProviderById(id)
         aiProviderDao.deleteProvider(id)
         // 清权威并发上限：同 id 重建不继承已删供应商的旧上限。
         requestConcurrencyLimiter.removeLimit(id)
-        if (existing != null &&
-            isHuliGatewayProviderIdentity(existing.id, existing.baseUrl)
-        ) {
-            cancelQuotaResetIfNoAccountToken()
-        }
     }
 
     /** 批量删除：单事务提交，任一条失败整体回滚，避免删一半留下脏列表。 */
@@ -167,12 +133,8 @@ class AIProviderRepositoryImpl @Inject constructor(
             withContext(Dispatchers.IO) {
                 if (ids.isEmpty()) return@withContext
                 FileLogger.i(TAG, "批量删除提供商 ${ids.size} 个: ${ids.joinToString()}")
-                val touchesHuliAccount = aiProviderDao.getAllProvidersOnce().any {
-                    it.id in ids && isHuliGatewayProviderIdentity(it.id, it.baseUrl)
-                }
                 agentDatabase.withTransaction { aiProviderDao.deleteProviders(ids) }
                 requestConcurrencyLimiter.removeLimits(ids)
-                if (touchesHuliAccount) cancelQuotaResetIfNoAccountToken()
             }
         }
 
@@ -190,13 +152,7 @@ class AIProviderRepositoryImpl @Inject constructor(
     override suspend fun setProviderApiKey(id: String, apiKey: String): Unit =
         saveMutex.withLock {
             FileLogger.i(TAG, "更新提供商 API Key id=$id")
-            val existing = aiProviderDao.getProviderById(id)
             aiProviderDao.setProviderApiKey(id, KeystoreCipher.encryptString(apiKey))
-            if (existing != null &&
-                isHuliGatewayProviderIdentity(existing.id, existing.baseUrl)
-            ) {
-                cancelQuotaResetIfNoAccountToken()
-            }
         }
 
     override suspend fun updateModels(id: String, models: List<String>) {

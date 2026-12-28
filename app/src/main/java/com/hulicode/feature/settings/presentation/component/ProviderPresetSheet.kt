@@ -1,10 +1,6 @@
 package com.hulicode.feature.settings.presentation.component
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,27 +30,21 @@ import com.hulicode.feature.agent.domain.provider.model.ProviderGroup
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
-import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.McpPill
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfile
 import com.hulicode.feature.settings.data.local.ProviderPreset
-import com.hulicode.feature.settings.data.local.ProviderPresetLibrary
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ExternalLink
 
-internal const val HULI_PUBLIC_PRESET_ID = "hulicode"
-
-// 预设搜索匹配：名称/地址/类型/标签/徽标任一包含查询词（公益站与自定义入口同样受筛）。
+// 预设搜索匹配：名称/地址/类型/标签/徽标任一包含查询词（自定义入口同样受筛）。
 internal fun presetMatchesQuery(preset: ProviderPreset, query: String): Boolean {
     val q = query.trim().lowercase()
     if (q.isEmpty()) return true
@@ -67,30 +57,8 @@ internal fun textMatchesQuery(text: String, query: String): Boolean {
     val q = query.trim().lowercase()
     return q.isEmpty() || text.lowercase().contains(q)
 }
-internal const val HULI_PUBLIC_BASE_URL = "https://aiapi.huliaiya.icu"
-
 /**
- * Huli 公益站预设：名称与 Base URL 以本版本为准，兼容旧缓存中的旧预设；
- * 获取 Key 地址（QQ 群分享链接）不在代码里硬编码，走 providers.json 的
- * websiteUrl（远程配置可更新，群链接失效时改 data/providers.json 即可，
- * 不用发版）。
- */
-@Composable
-internal fun rememberHuliPublicPreset(): ProviderPreset? {
-    val context = LocalContext.current
-    val huliPublicName = stringResource(R.string.provider_huli_public_name)
-    return remember(context, huliPublicName) {
-        ProviderPresetLibrary.loadOfficial(context)
-            .firstOrNull { it.id == HULI_PUBLIC_PRESET_ID }
-            ?.copy(
-                name = huliPublicName,
-                baseUrl = HULI_PUBLIC_BASE_URL
-            )
-    }
-}
-
-/**
- * 供应商预设选择弹层：Huli 公益站预设（最上方）、自定义入口与厂商档案分组。
+ * 供应商预设选择弹层：自定义入口与厂商档案分组。
  * 高度随内容自适应，超出上限时列表内部滚动。
  */
 @Composable
@@ -101,13 +69,10 @@ internal fun ProviderPresetSheet(
     onSelectCustom: () -> Unit,
     onSelectOfficial: (ProviderPreset) -> Unit,
     onSelectProfile: (ProviderProfile) -> Unit,
-    /** 公益站卡片上的账号登录入口；为 null 时不显示（未接登录弹层的调用处）。 */
-    onHuliGatewayLogin: (() -> Unit)? = null
 ) {
     val uriHandler = LocalUriHandler.current
-    val huliPublicPreset = rememberHuliPublicPreset()
-    var query by remember { mutableStateOf("") }
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    var query by remember { mutableStateOf("") }
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -145,123 +110,6 @@ internal fun ProviderPresetSheet(
                     visualTransformation = VisualTransformation.None,
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                // Huli 公益站（排在自定义供应商之前，列表最上方；搜索时同样受筛）
-                huliPublicPreset?.takeIf { presetMatchesQuery(it, query) }?.let { preset ->
-                    PresetEntryCard(onClick = { onSelectOfficial(preset) }) {
-                        Column {
-                            Row(
-                                modifier = Modifier.padding(horizontal = Spacing.md, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                ModelLogoIcon(
-                                    modelName = preset.name,
-                                    size = 28.dp
-                                )
-                                Spacer(Modifier.width(Spacing.md))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = preset.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        if (!preset.badge.isNullOrBlank()) {
-                                            Spacer(Modifier.width(Spacing.xs))
-                                            McpPill(
-                                                text = preset.badge,
-                                                textColor = MaterialTheme.colorScheme.primary,
-                                                backgroundColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.height(2.dp))
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
-                                    ) {
-                                        McpPill(
-                                            text = preset.type.lowercase(),
-                                            textColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                                        )
-                                        preset.tags.forEach { tag ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .border(
-                                                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                                                        RoundedCornerShape(Radius.pill)
-                                                    )
-                                                    .background(
-                                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                                                        RoundedCornerShape(Radius.pill)
-                                                    )
-                                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                                            ) {
-                                                Text(
-                                                    text = tag,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                if (!preset.websiteUrl.isNullOrBlank() && preset.websiteUrl.startsWith("https://")) {
-                                    Surface(
-                                        onClick = {
-                                            runCatching { uriHandler.openUri(preset.websiteUrl) }
-                                        },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                FeatherIcons.ExternalLink,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(12.dp),
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                            Text(
-                                                text = stringResource(R.string.provider_register_now),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            if (onHuliGatewayLogin != null) {
-                                Surface(
-                                    onClick = onHuliGatewayLogin,
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = Spacing.md)
-                                        .padding(bottom = 10.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.provider_huli_gateway_login_entry),
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 8.dp, vertical = 8.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
 
                 // 自定义供应商（搜索时按名称受筛）
                 if (textMatchesQuery(stringResource(R.string.provider_custom), query)) {

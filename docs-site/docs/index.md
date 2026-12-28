@@ -28,7 +28,6 @@ hero:
 
 features:
   - title: AI Agent
-    details: 协议层支持 OpenAI Chat Completions / Responses、Anthropic Messages、Gemini generateContent，配合 GLM、DeepSeek、豆包、通义千问、Kimi、MiniMax、xAI、Mistral 等厂商适配与共 24 项分组可搜索预设（23 家厂商加 Huli公益站）；多供应商随时切换；内置文件读写、Shell 执行、后台终端、搜索与图片识别等工具，流式输出，长对话自动压缩上下文。
   - title: 内置终端与 Linux 容器
     details: 基于 Termux 组件与 PRoot 的本地容器，内置 Alpine 镜像，可导入自定义 rootfs、挂载宿主目录，终端支持后台常驻。
   - title: 远程 SSH 与 InstaBox 保活

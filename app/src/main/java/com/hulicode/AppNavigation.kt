@@ -91,7 +91,6 @@ import com.hulicode.feature.plugin.presentation.PluginsViewModel
 import com.hulicode.feature.plugin.presentation.currentLanguageTag
 import com.hulicode.feature.plugin.presentation.displayName
 import com.hulicode.feature.plugin.presentation.drawer.ProjectToolsViewModel
-import com.hulicode.feature.settings.data.notification.QuotaResetNotifier
 import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.settings.presentation.UpdateCheckUiState
 import com.hulicode.feature.starprompt.domain.StarPromptCoordinator
@@ -172,15 +171,6 @@ fun AppNavigation(
         }
         visibleSessionTracker.consumePendingOpen()
     }
-    // 额度重置通知点击直达独立账号页面（看今日额度）。
-    val pendingOpenAccountSettings by visibleSessionTracker.pendingOpenAccountSettings.collectAsStateWithLifecycle()
-    LaunchedEffect(pendingOpenAccountSettings) {
-        if (!pendingOpenAccountSettings) return@LaunchedEffect
-        if (currentRoute != "account") {
-            navController.navigate("account") { launchSingleTop = true }
-        }
-        visibleSessionTracker.consumePendingOpenAccountSettings()
-    }
     val settingsViewModel: SettingsViewModel = hiltViewModel()
     val workspaceViewModel: WorkspaceViewModel = hiltViewModel()
     val projectToolsViewModel: ProjectToolsViewModel = hiltViewModel()
@@ -255,14 +245,10 @@ fun AppNavigation(
     }
     // App 从后台回到前台时再检查一次：间隔与并发由 UpdateCheckStateHolder 控制，避免只在进程首次启动时检查。
     val lifecycleOwner = LocalLifecycleOwner.current
-    val resumeContext = LocalContext.current
-    DisposableEffect(lifecycleOwner, agreementAccepted, resumeContext) {
+    DisposableEffect(lifecycleOwner, agreementAccepted) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && agreementAccepted) {
                 settingsViewModel.checkUpdate(manual = false)
-                // 通知权限刚授予（弹窗允许/系统设置打开后返回）时补发错过的
-                // 额度重置通知并重排；无待补发且权限无变化时内部直接返回。
-                QuotaResetNotifier.onAppResumed(resumeContext)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -710,11 +696,6 @@ fun AppNavigation(
                     settingsViewModel = settingsViewModel,
                     agentViewModel = agentViewModel,
                     reselectSignal = homeReselectSignal,
-                    onOpenAccount = {
-                        if (navController.currentDestination?.route != "account") {
-                            navController.navigate("account") { launchSingleTop = true }
-                        }
-                    },
                     onOpenSession = { sessionId ->
                         agentViewModel.selectSession(sessionId)
                         openChatDetail()

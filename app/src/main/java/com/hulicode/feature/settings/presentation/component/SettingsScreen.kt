@@ -92,7 +92,6 @@ fun SettingsScreen(
     // 悬浮导航栏占用的底部高度（外层不再给设置页留底距，菜单铺到屏幕最底部）：
     // 菜单把它作末尾内容内边距，详情页仍按它留底距，底部按钮不被胶囊挡。
     bottomBarClearance: Dp = 0.dp,
-    onOpenAccount: (() -> Unit)? = null,
     onSubTabBarPageVisibleChanged: (Boolean) -> Unit = {}
 ) {
     val providers by viewModel.providers.collectAsStateWithLifecycle()
@@ -462,7 +461,6 @@ fun SettingsScreen(
             pluginPages = pluginPages,
             providers = providers,
             onSaveProvider = { viewModel.saveProvider(it) },
-            onOpenAccount = onOpenAccount,
             onOpenPluginPage = { page ->
                 if (!ui.appearanceBusy) {
                     ui.activePluginPage = page

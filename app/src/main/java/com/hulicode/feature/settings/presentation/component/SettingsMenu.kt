@@ -97,7 +97,6 @@ internal fun SettingsMenu(
     onOpenPluginPage: (PluginPage) -> Unit,
     providers: List<AIProviderConfig> = emptyList(),
     onSaveProvider: (AIProviderConfig) -> Unit = {},
-    onOpenAccount: (() -> Unit)? = null,
     onOpen: (SettingsSection) -> Unit,
     onOpenFocused: (SettingsSection, String) -> Unit = { section, _ -> onOpen(section) }
 ) {
@@ -129,13 +128,6 @@ internal fun SettingsMenu(
             .padding(bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
-        // 账号入口固定在设置最顶部：未登录「登录账号」，已登录显示头像/额度。
-        SettingsAccountEntry(
-            providers = providers,
-            onSaveProvider = onSaveProvider,
-            modifier = Modifier.padding(top = Spacing.sm),
-            onOpenAccount = onOpenAccount
-        )
         ModelSearchField(
             query = searchQuery,
             onQueryChange = { searchQuery = it },

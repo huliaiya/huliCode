@@ -14,13 +14,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,134 +47,15 @@ import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
 import com.hulicode.feature.execution.domain.ExecutionMode
 import com.hulicode.feature.execution.domain.RemoteSystemStats
 import com.hulicode.feature.execution.domain.RemoteSystemStatsParser
-import com.hulicode.feature.settings.data.repository.HuliAccountProfileStore
-import com.hulicode.feature.settings.domain.service.DEFAULT_HULI_GATEWAY_URL
-import com.hulicode.feature.settings.domain.service.HuliGatewayClient
-import com.hulicode.feature.settings.domain.service.HuliGatewayQuota
-import com.hulicode.feature.settings.domain.service.findHuliGatewayProvider
 import com.hulicode.feature.settings.presentation.SettingsViewModel
-import com.hulicode.feature.settings.presentation.component.HULI_PUBLIC_BASE_URL
 import java.io.File
-import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-
-/** 首页今日免费模型配额卡：公益站次数 + Token 额度，未登录时提示登录后查看。 */
-@Composable
-internal fun HomeQuotaCard(settingsViewModel: SettingsViewModel) {
-    val context = LocalContext.current
-    val providers by settingsViewModel.providers.collectAsStateWithLifecycle()
-    val gatewayProvider = remember(providers) {
-        findHuliGatewayProvider(providers, DEFAULT_HULI_GATEWAY_URL, HULI_PUBLIC_BASE_URL)
-    }
-    val token = gatewayProvider?.apiKey?.takeIf { it.isNotBlank() }
-    val store = remember(context) { HuliAccountProfileStore(context) }
-    val client = remember { HuliGatewayClient() }
-    var quota by remember { mutableStateOf<HuliGatewayQuota?>(null) }
-    var quotaLoadFailed by remember { mutableStateOf(false) }
-    var resumeTick by remember { mutableStateOf(0) }
-    LifecycleResumeEffect(Unit) { resumeTick++; onPauseOrDispose { } }
-    LaunchedEffect(token, resumeTick) {
-        if (token == null) {
-            quota = null
-            quotaLoadFailed = false
-            return@LaunchedEffect
-        }
-        // 先展示本机缓存，再刷新；me() 有 60 秒缓存，与账号入口共用不会重复打网关。
-        quota = store.load(token)?.quota
-        quotaLoadFailed = false
-        if (!client.isConfigured) {
-            // 无缓存又无法刷新时不能永久停在「正在读取」。
-            quotaLoadFailed = quota == null
-            return@LaunchedEffect
-        }
-        try {
-            val me = client.me(token)
-            store.save(me.account, me.quota, token)
-            quota = me.quota
-            quotaLoadFailed = false
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // 网络波动保留缓存额度展示，不把已登录误报成未登录；
-            // 无缓存时明确显示读取失败（回首页 resume 会重试），不停在 loading。
-            quotaLoadFailed = quota == null
-        }
-    }
-    DashboardCard(title = stringResource(R.string.home_quota_title)) {
-        val current = quota
-        when {
-            token == null -> DashboardLine(stringResource(R.string.home_quota_login_hint))
-            current == null -> DashboardLine(
-                stringResource(
-                    if (quotaLoadFailed) R.string.home_quota_unavailable
-                    else R.string.home_quota_loading
-                )
-            )
-            else -> {
-                if (current.dailyLimit > 0) {
-                    QuotaRow(
-                        label = stringResource(R.string.home_quota_calls),
-                        used = current.usedToday.toLong(),
-                        limit = current.dailyLimit.toLong(),
-                        remaining = current.remaining.toLong()
-                    )
-                }
-                if (current.dailyTokenLimit > 0) {
-                    QuotaRow(
-                        label = stringResource(R.string.home_quota_tokens),
-                        used = current.tokensUsedToday,
-                        limit = current.dailyTokenLimit,
-                        remaining = current.tokensRemaining
-                    )
-                }
-                if (current.resetAt.isNotBlank()) {
-                    DashboardLine(
-                        stringResource(
-                            R.string.huli_gateway_quota_reset,
-                            current.localizedResetAt()
-                        )
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuotaRow(label: String, used: Long, limit: Long, remaining: Long) {
-    val format = remember { NumberFormat.getIntegerInstance() }
-    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                stringResource(
-                    R.string.home_quota_used_remaining,
-                    format.format(used),
-                    format.format(limit),
-                    format.format(remaining)
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        LinearProgressIndicator(
-            progress = { if (limit > 0) (used.toFloat() / limit).coerceIn(0f, 1f) else 0f },
-            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
-        )
-    }
-}
 
 /** 首页执行环境卡：本地容器显示容器与本机 CPU/内存/负载，SSH 显示连接状态与远端占用。 */
 @Composable

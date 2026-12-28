@@ -132,14 +132,14 @@ HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 
 
 需要 JDK 17 与 Android SDK（compileSdk 36）。克隆后在仓库根目录执行 `./gradlew :app:assembleDebug` 构建调试包，`./gradlew :app:testDebugUnitTest` 跑单元测试；正式发版由 GitHub Actions 双架构工作流（arm64 / x86_64 各一个）构建签名 APK 并发布 Release，签名密钥配置见 [.github/workflows/README.md](.github/workflows/README.md)。注意：发版工作流按既定策略跳过单元测试只打包，提交前请本地跑通测试与 `scripts/` 下的 check 脚本。
 
-## 公益站网关 / Gitee 代换（Cloudflare）
+## Gitee 代换（Cloudflare）
 
-公益站网关与 Gitee OAuth 代换 Worker 在 `cloudflare/huli-gateway`、`cloudflare/gitee-oauth-proxy`，部署说明见各自 README 与文档站「部署」页。后台密码哈希、会话密钥、上游/邮件/GitHub/Gitee 密钥一律用 `wrangler secret put` 设置、绝不进仓库；模型自动同步只保留已批准∩上游（新增待审），Gitee 代换默认要求 D1 限流且关闭 legacy 无意图代换。
+Gitee OAuth 代换 Worker 在 `cloudflare/gitee-oauth-proxy`，部署说明见其 README 与文档站「部署」页。Gitee 密钥一律用 `wrangler secret put` 设置、绝不进仓库；Gitee 代换默认要求 D1 限流且关闭 legacy 无意图代换。
+
 
 ## Known Limitations
 
 - 每个 Release 只挂 arm64 与 x86_64 两个 APK，没有 universal 通用包；下错架构无法安装。
-- Huli公益站为免费服务，额度、模型白名单与可用性可调整，不保证长期可用；账号暂无自助注销/解绑。
 - 插件系统为预览功能，启用插件即授予其声明式/运行时能力（含页面宿主桥的文件与配置操作），只安装可信插件。
 
 ## 致谢

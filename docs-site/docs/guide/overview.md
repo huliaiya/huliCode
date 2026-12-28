@@ -26,7 +26,6 @@
 
 ## 接入模型和查看用量
 
-- [添加供应商和模型](/guide/providers)，或给同一个供应商配置多把 Key（1.11.0 起）。还没有 API Key？加入 HuliCode QQ 群（992913382）使用[免费供应商 Huli公益站](/guide/free-providers)。
 - [设置默认和专用模型](/guide/default-models)，分别选择识图、压缩、标题和生图使用的模型，聊天默认模型在空会话里切换时记住。
 - [查看 Token 用量与费用](/guide/token-stats)。如果想调节模型的思考强度，先查[模型支持哪些档位](/advanced/reasoning-modes)。
 
@@ -65,4 +64,3 @@
 - 调试设备与网页：[adb 无线调试](/advanced/adb-wireless-debug)和 [Playwright 浏览器自动化](/advanced/playwright-mcp)。
 - 自己开发扩展：[自定义面板](/advanced/dashboard-cards)和[插件开发](/advanced/plugin/)。
 
-近期新增：底部四栏导航与首页今日免费配额/容器/SSH 状态卡、公益站账号体系（GitHub/邮箱登录、绑定合并、500 次/500 万 token 日额度）、导航栏液态玻璃/MIUI 风格、状态栏避让。

@@ -95,9 +95,6 @@ import com.hulicode.feature.agent.domain.provider.model.mergeModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.modelMetadataKey
 import com.hulicode.feature.settings.presentation.FetchState
 import com.hulicode.feature.settings.presentation.SettingsViewModel
-import com.hulicode.feature.settings.domain.service.DEFAULT_HULI_GATEWAY_URL
-import com.hulicode.feature.settings.domain.service.findHuliGatewayProvider
-import com.hulicode.feature.settings.domain.service.isHuliGatewayProviderIdentity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import compose.icons.FeatherIcons
@@ -161,7 +158,6 @@ fun ProviderEditorScreen(
     }
     var showTypeSheet by remember { mutableStateOf(false) }
     var showVendorPresetSheet by remember { mutableStateOf(false) }
-    var showHuliGatewayLoginSheet by remember { mutableStateOf(false) }
     val allProviders by viewModel.providers.collectAsStateWithLifecycle()
     var showAddModelSheet by remember { mutableStateOf(false) }
     var showFetchDialog by remember { mutableStateOf(false) }
@@ -258,13 +254,8 @@ fun ProviderEditorScreen(
     }
 
     val selectedProfile = ProviderProfiles.byId(editorState.vendorProfileId)
-    val huliPublicName = stringResource(R.string.provider_huli_public_name)
     val vendorPresetLabel = selectedProfile?.displayName
-        ?: if (editorState.baseUrl.trim().trimEnd('/') == HULI_PUBLIC_BASE_URL) {
-            huliPublicName
-        } else {
-            stringResource(R.string.provider_vendor_preset_custom)
-        }
+        ?: stringResource(R.string.provider_vendor_preset_custom)
 
     fun saveAndNavigateBack() {
         val profile = ProviderCatalog.byId(editorState.vendorProfileId)
@@ -914,48 +905,9 @@ fun ProviderEditorScreen(
                 showVendorPresetSheet = false
                 editorState.applyVendorProfile(profile)
             },
-            onHuliGatewayLogin = {
-                showVendorPresetSheet = false
-                showHuliGatewayLoginSheet = true
-            }
         )
     }
 
-    if (showHuliGatewayLoginSheet) {
-        HuliGatewayLoginSheet(
-            existingProvider = findHuliGatewayProvider(
-                providers = allProviders,
-                gatewayUrl = DEFAULT_HULI_GATEWAY_URL,
-                legacyPublicBaseUrl = HULI_PUBLIC_BASE_URL
-            ) ?: initialProvider?.takeIf {
-                it.baseUrl.trim().trimEnd('/') == HULI_PUBLIC_BASE_URL
-            },
-            onLoginSuccess = { config ->
-                // 正在编辑其他供应商时，公益站令牌只写公益站那条配置，
-                // 不得回填进当前表单污染其他供应商（id/baseUrl 都会被改）。
-                val editingOther = initialProvider != null &&
-                    !isHuliGatewayProviderIdentity(initialProvider.id, initialProvider.baseUrl)
-                if (editingOther) {
-                    onSave(config)
-                } else {
-                    editorState.applyHuliGatewayLogin(config)
-                }
-            },
-            onLoggedOut = { cleared ->
-                val editingOther = initialProvider != null &&
-                    !isHuliGatewayProviderIdentity(initialProvider.id, initialProvider.baseUrl)
-                if (editingOther) {
-                    cleared?.let { onSave(it) }
-                } else {
-                    // 编辑页退出只清表单令牌（含多 Key 残留），配置与模型保留。
-                    editorState.apiKey = ""
-                    editorState.multiKeyEnabled = false
-                    editorState.apiKeys.clear()
-                }
-            },
-            onDismiss = { showHuliGatewayLoginSheet = false }
-        )
-    }
 
     if (showTypeSheet) {
         ProviderTypeSelectionSheet(

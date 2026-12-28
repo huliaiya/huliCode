@@ -78,20 +78,6 @@ class NotificationInitStep : AppInitStep {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             notificationManager.createNotificationChannel(pluginChannel)
-
-            // 公益站额度重置通知：开关默认关，用户在账号设置里开启后，
-            // 每日北京时间午夜额度（次数+token）重置时弹一条，可单独关闭。
-            val quotaResetChannel = NotificationChannel(
-                "huli_quota_reset",
-                app.getString(R.string.notification_channel_huli_quota_reset),
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description =
-                    app.getString(R.string.notification_channel_huli_quota_reset_desc)
-                setShowBadge(false)
-                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-            }
-            notificationManager.createNotificationChannel(quotaResetChannel)
         }
     }
 }

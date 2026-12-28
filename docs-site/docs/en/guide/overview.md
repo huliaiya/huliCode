@@ -27,7 +27,6 @@ Under "**Settings → General → Super Island**" in the app (in the General gro
 
 ## Connecting Models and Viewing Usage
 
-- [Add vendors and models](/en/guide/providers), or configure multiple keys for one vendor (since 1.11.0). No API key yet? Join the HuliCode QQ group (992913382) for the [free vendor Huli Public Station](/en/guide/free-providers).
 - [Set default and dedicated models](/en/guide/default-models) for vision, compaction, titles and image generation separately; the chat default is remembered when you switch models in an empty session.
 - [View token usage and cost](/en/guide/token-stats). To adjust model reasoning effort, check [which tiers models support](/en/advanced/reasoning-modes).
 
@@ -66,4 +65,3 @@ Under "**Settings → General → Super Island**" in the app (in the General gro
 - Debugging devices and web pages: [adb wireless debugging](/en/advanced/adb-wireless-debug) and [Playwright browser automation](/en/advanced/playwright-mcp).
 - Developing extensions yourself: [custom dashboard cards](/en/advanced/dashboard-cards) and [plugin development](/en/advanced/plugin/).
 
-Recent additions: four-tab bottom navigation and the Home today's-free-quota and container/SSH status cards, Huli Public Site accounts (GitHub/email sign-in, binding/merge, 500 requests / 5M tokens daily), Liquid Glass/MIUI navigation styles, status-bar insets.

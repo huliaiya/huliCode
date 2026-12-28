@@ -28,7 +28,6 @@ hero:
 
 features:
   - title: AI Agent
-    details: Protocol layer supports OpenAI Chat Completions / Responses, Anthropic Messages and Gemini generateContent, with vendor adapters for GLM, DeepSeek, Doubao, Qwen, Kimi, MiniMax, xAI and Mistral plus 24 searchable grouped presets in total (23 vendors plus Huli Public Station). Built-in tools cover file read/write, shell execution, background terminal, web search and image recognition, with streaming output and automatic context compression for long conversations.
   - title: Built-in Terminal & Linux Container
     details: A local container built on Termux components and PRoot, shipping with an Alpine image. Import custom rootfs, mount host directories, and keep terminals running in the background.
   - title: Remote SSH & InstaBox Keepalive
