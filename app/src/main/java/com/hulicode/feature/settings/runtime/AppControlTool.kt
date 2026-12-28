@@ -1487,6 +1487,15 @@ class AppControlTool @Inject constructor(
         put("themePack.terminal", themeSelection.packs[ThemePackSlot.TERMINAL]?.key ?: "builtin")
         put("themePack.background", themeSelection.packs[ThemePackSlot.BACKGROUND]?.key ?: "builtin")
         put("appearance.personalBackgroundHidden", themePacks.personalBackgroundHiddenFlow.first())
+        val personalization = themePacks.appearanceFlow.first()
+        put("appearance.cardAlpha", personalization.cardAlpha)
+        put("appearance.backgroundBlurDp", personalization.backgroundBlurDp)
+        put("appearance.navBarAlpha", personalization.navBarAlpha)
+        put("appearance.cardCornerRadiusDp", personalization.cardCornerRadiusDp)
+        put("appearance.customPrimary", personalization.customPrimary)
+        put("appearance.customSecondary", personalization.customSecondary)
+        put("appearance.customTertiary", personalization.customTertiary)
+        put("appearance.customBackground", personalization.customBackground)
 
         // 自动备份口令/明文确认只读状态：口令设置与明文风险确认只能用户在
         // 备份页完成，AI 不得代设口令或代确认明文。
@@ -1649,12 +1658,13 @@ class AppControlTool @Inject constructor(
 
             "theme.mode" -> themeSettings.setThemeMode(enumValue<AppThemeMode>(value))
             "theme.presetid" -> {
-                if (value.isNotBlank() &&
+                if (value.isNotBlank() && value != com.hulicode.core.theme.CUSTOM_THEME_PRESET_ID &&
                     com.hulicode.core.theme.AppThemePreset.ALL_PRESETS.none { it.id == value }
                 ) {
                     throw IllegalArgumentException(
                         "未知主题预设：$value，可选：" +
-                            com.hulicode.core.theme.AppThemePreset.ALL_PRESETS.joinToString("/") { it.id }
+                            (com.hulicode.core.theme.AppThemePreset.ALL_PRESETS.map { it.id } +
+                                com.hulicode.core.theme.CUSTOM_THEME_PRESET_ID).joinToString("/")
                     )
                 }
                 themeSettings.setThemePresetId(value)
@@ -1686,6 +1696,28 @@ class AppControlTool @Inject constructor(
             "appearance.backgroundalpha" -> backgroundSettings.setBackgroundAlpha(
                 finiteFloat().also { require(it in 0f..0.2f) { "appearance.backgroundAlpha 需在 0~0.2" } }
             )
+            "appearance.cardalpha" -> backgroundSettings.setCardAlpha(
+                finiteFloat().also { require(it in 0.3f..1f) { "appearance.cardAlpha 需在 0.3~1" } }
+            )
+            "appearance.backgroundblurdp" -> backgroundSettings.setBackgroundBlurDp(
+                finiteFloat().also { require(it in 0f..24f) { "appearance.backgroundBlurDp 需在 0~24" } }
+            )
+            "appearance.navbaralpha" -> backgroundSettings.setNavBarAlpha(
+                finiteFloat().also { require(it in 0.4f..1f) { "appearance.navBarAlpha 需在 0.4~1" } }
+            )
+            "appearance.cardcornerradiusdp" -> backgroundSettings.setCardCornerRadiusDp(
+                finiteFloat().also { require(it in 0f..28f) { "appearance.cardCornerRadiusDp 需在 0~28" } }
+            )
+            "appearance.customprimary", "appearance.customsecondary",
+            "appearance.customtertiary", "appearance.custombackground" -> {
+                val hex = com.hulicode.core.theme.normalizeHexColor(value)
+                    ?: throw IllegalArgumentException(
+                        "色值无效：$value，支持 #RGB/#RGBA/#RRGGBB/#AARRGGBB，如 #ffff"
+                    )
+                backgroundSettings.setCustomThemeColor(
+                    key.removePrefix("appearance.custom"), hex
+                )
+            }
             "terminal.themeid" -> terminalSettings.setThemeId(value)
             "terminal.fontsizesp" -> terminalSettings.setFontSizeSp(int())
             "terminal.cursorstyle" -> terminalSettings.setCursorStyle(int())

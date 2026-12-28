@@ -40,13 +40,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -60,8 +63,11 @@ import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.AppTextField
+import com.hulicode.core.ui.EndModalDrawer
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.MarkdownContent
 import com.hulicode.core.ui.MarkdownRenderCache
+import com.hulicode.core.ui.rememberEndDrawerState
 import com.hulicode.feature.groupchat.data.isPathUnderRoot
 import com.hulicode.feature.groupchat.domain.GroupAgentProfile
 import com.hulicode.feature.groupchat.domain.GroupChat
@@ -79,20 +85,27 @@ import compose.icons.feathericons.Menu
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Square
 import java.io.File
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 @Composable
 internal fun GroupChatRoute(
     onNavigateBack: () -> Unit,
+    onDetailOpenChanged: (Boolean) -> Unit = {},
     viewModel: GroupChatViewModel = hiltViewModel()
 ) {
-    GroupChatScreen(viewModel = viewModel, onNavigateBack = onNavigateBack)
+    GroupChatScreen(
+        viewModel = viewModel,
+        onNavigateBack = onNavigateBack,
+        onDetailOpenChanged = onDetailOpenChanged
+    )
 }
 
 @Composable
 internal fun GroupChatScreen(
     viewModel: GroupChatViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onDetailOpenChanged: (Boolean) -> Unit = {}
 ) {
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val selectedGroupId by viewModel.selectedGroupId.collectAsStateWithLifecycle()
@@ -114,7 +127,9 @@ internal fun GroupChatScreen(
     var showAnnouncementSheet by remember { mutableStateOf(false) }
     var announcementDraft by remember { mutableStateOf("") }
     var showGroupFilesSheet by remember { mutableStateOf(false) }
-    var showGroupMenuSheet by remember { mutableStateOf(false) }
+    // 右上角群信息面板走右侧抽屉（全高页从右往左滑入），不再从底部弹出。
+    val groupMenuDrawerState = rememberEndDrawerState()
+    val groupMenuScope = rememberCoroutineScope()
     var showCommanderSheet by remember { mutableStateOf(false) }
     var showRemoveMemberSheet by remember { mutableStateOf(false) }
     var pendingFileUploadGroupId by remember { mutableStateOf<String?>(null) }
@@ -134,15 +149,85 @@ internal fun GroupChatScreen(
             viewModel.clearMessage()
         }
     }
+    // 群聊详情打开状态上报主导航：详情隐藏主底部栏（与对话详情同规则），列表显示。
+    LaunchedEffect(selectedGroup?.id) {
+        onDetailOpenChanged(selectedGroup != null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onDetailOpenChanged(false) }
+    }
     LaunchedEffect(snapshot.groups, selectedGroupId) {
         if (selectedGroupId != null && selectedGroup == null && snapshot.groups.isNotEmpty()) {
             viewModel.selectGroup(null)
         }
     }
     BackHandler(enabled = selectedGroup != null) {
-        viewModel.selectGroup(null)
+        if (groupMenuDrawerState.isOpenOrOpening) {
+            groupMenuScope.launch { groupMenuDrawerState.close() }
+        } else {
+            viewModel.selectGroup(null)
+        }
     }
 
+    // 群信息右侧抽屉：手势滑开禁用（避免与全局右抽屉/文本选择抢手势），
+    // 只由右上角菜单按钮打开；打开后可拖拽/点遮罩/返回键关闭。
+    val groupMenuDrawerWidth = minOf(
+        (LocalConfiguration.current.screenWidthDp * 0.92f).dp,
+        440.dp
+    )
+    EndModalDrawer(
+        state = groupMenuDrawerState,
+        gesturesEnabled = false,
+        drawerWidth = groupMenuDrawerWidth,
+        drawerContent = {
+            selectedGroup?.let { group ->
+                GroupChatMenuDrawer(
+                    group = group,
+                    agents = snapshot.agents,
+                    busyAgentIds = streaming.values.filter { it.groupId == group.id }
+                        .map { it.agentId }.toSet(),
+                    onOpenSettings = {
+                        groupMenuScope.launch {
+                            groupMenuDrawerState.close()
+                            editingGroup = group
+                        }
+                    },
+                    onOpenAnnouncement = {
+                        groupMenuScope.launch {
+                            groupMenuDrawerState.close()
+                            announcementDraft = group.announcement
+                            showAnnouncementSheet = true
+                        }
+                    },
+                    onOpenFiles = {
+                        groupMenuScope.launch {
+                            groupMenuDrawerState.close()
+                            showGroupFilesSheet = true
+                        }
+                    },
+                    onOpenCommander = {
+                        groupMenuScope.launch {
+                            groupMenuDrawerState.close()
+                            showCommanderSheet = true
+                        }
+                    },
+                    onOpenRemoveMember = {
+                        groupMenuScope.launch {
+                            groupMenuDrawerState.close()
+                            showRemoveMemberSheet = true
+                        }
+                    },
+                    onOpenAddMember = {
+                        groupMenuScope.launch {
+                            groupMenuDrawerState.close()
+                            showAddMemberSheet = true
+                        }
+                    },
+                    onDismiss = { groupMenuScope.launch { groupMenuDrawerState.close() } }
+                )
+            }
+        }
+    ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -156,7 +241,7 @@ internal fun GroupChatScreen(
                     avatarImagePath = selectedGroup.avatarImagePath,
                     onBack = { viewModel.selectGroup(null) },
                     actions = {
-                        IconButton(onClick = { showGroupMenuSheet = true }) {
+                        IconButton(onClick = { groupMenuScope.launch { groupMenuDrawerState.open() } }) {
                             Icon(
                                 imageVector = FeatherIcons.Menu,
                                 contentDescription = stringResource(R.string.group_chat_manage_menu),
@@ -217,6 +302,7 @@ internal fun GroupChatScreen(
                 )
             }
         }
+    }
     }
 
     editingGroup?.let { group ->
@@ -302,42 +388,6 @@ internal fun GroupChatScreen(
                 agents = snapshot.agents,
                 onAdd = { agent -> viewModel.addMemberToGroup(group.id, agent.id) },
                 onDismiss = { showAddMemberSheet = false }
-            )
-        }
-    }
-
-    if (showGroupMenuSheet) {
-        selectedGroup?.let { group ->
-            GroupChatMenuSheet(
-                group = group,
-                agents = snapshot.agents,
-                busyAgentIds = streaming.values.filter { it.groupId == group.id }.map { it.agentId }.toSet(),
-                onOpenSettings = {
-                    showGroupMenuSheet = false
-                    editingGroup = group
-                },
-                onOpenAnnouncement = {
-                    showGroupMenuSheet = false
-                    announcementDraft = group.announcement
-                    showAnnouncementSheet = true
-                },
-                onOpenFiles = {
-                    showGroupMenuSheet = false
-                    showGroupFilesSheet = true
-                },
-                onOpenCommander = {
-                    showGroupMenuSheet = false
-                    showCommanderSheet = true
-                },
-                onOpenRemoveMember = {
-                    showGroupMenuSheet = false
-                    showRemoveMemberSheet = true
-                },
-                onOpenAddMember = {
-                    showGroupMenuSheet = false
-                    showAddMemberSheet = true
-                },
-                onDismiss = { showGroupMenuSheet = false }
             )
         }
     }
@@ -513,8 +563,9 @@ private fun GroupChatList(
             start = Spacing.lg,
             end = Spacing.lg,
             top = Spacing.sm,
-            // 本页 Scaffold 清零了 contentWindowInsets，末项须自带系统导航条避让。
-            bottom = Spacing.xl + navigationBarInset
+            // 本页 Scaffold 清零了 contentWindowInsets：列表页主底部胶囊可见，
+            // 末项按胶囊占高避让（已含系统导航条）；栏隐藏时退回系统导航条避让。
+            bottom = Spacing.xl + maxOf(navigationBarInset, LocalBottomBarClearance.current)
         ),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {

@@ -245,4 +245,20 @@ class AppearanceSettingsStateHolder @Inject constructor(
             backgroundSettingsRepository.setBackgroundAlpha(alpha)
         }
     }
+
+    // ── 个性化调节 / 自定义配色：与背景透明度同款防抖落盘，拖动实时预览靠 appearanceFlow 回读 ──
+    private var personalizationWriteJob: Job? = null
+    private fun writePersonalization(block: suspend () -> Unit) {
+        personalizationWriteJob?.cancel()
+        personalizationWriteJob = viewModelScope.launch {
+            delay(BACKGROUND_ALPHA_WRITE_DEBOUNCE_MS)
+            block()
+        }
+    }
+    fun setCardAlpha(alpha: Float) = writePersonalization { backgroundSettingsRepository.setCardAlpha(alpha) }
+    fun setBackgroundBlurDp(dp: Float) = writePersonalization { backgroundSettingsRepository.setBackgroundBlurDp(dp) }
+    fun setNavBarAlpha(alpha: Float) = writePersonalization { backgroundSettingsRepository.setNavBarAlpha(alpha) }
+    fun setCardCornerRadiusDp(dp: Float) = writePersonalization { backgroundSettingsRepository.setCardCornerRadiusDp(dp) }
+    fun setCustomThemeColor(slot: String, hex: String) =
+        writePersonalization { backgroundSettingsRepository.setCustomThemeColor(slot, hex) }
 }

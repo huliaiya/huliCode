@@ -566,8 +566,8 @@ fun AppNavigation(
         }
     }
 
-    // 底部导航四栏：打开默认首页，点对话进选择对话页（选已有或新建后进详情）；
-    // 切换保状态不丢对话运行。
+    // 底部导航五栏（首页/对话/群聊/文件/设置）：打开默认首页，点对话进选择对话页
+    // （选已有或新建后进详情），点群聊进群聊列表；切换保状态不丢对话运行。
     val currentTab = MainTab.fromRoute(currentRoute)
     val agentStates by agentViewModel.agentStates.collectAsStateWithLifecycle()
     val navBarStyle by settingsViewModel.navBarStyle.collectAsStateWithLifecycle()
@@ -575,6 +575,8 @@ fun AppNavigation(
     var homeReselectSignal by remember { mutableStateOf(0) }
     var chatPickerReselectSignal by remember { mutableStateOf(0) }
     var subTabBarPageOpen by remember { mutableStateOf(false) }
+    // 群聊详情打开时隐藏主底部栏，与对话详情同规则；群聊列表页显示并高亮「群聊」。
+    var groupChatDetailOpen by remember { mutableStateOf(false) }
     val settingsReselectSignalState = remember { mutableStateOf(0) }
     // 进对话详情：栈里已有 chat 就退回它（不堆叠），否则压在当前页之上
     // （从选择页进时返回键回选择页，从首页最近会话进时返回键回首页）。
@@ -620,6 +622,8 @@ fun AppNavigation(
                 // 重选当前 tab：文件刷新、首页滚顶、设置回菜单根（对话已在上面处理）。
                 when (tab) {
                     MainTab.CHAT -> Unit
+                    // 群聊详情页主栏隐藏点不到；列表页重选不做额外动作（不丢已选群状态）。
+                    MainTab.GROUP_CHAT -> Unit
                     MainTab.FILES -> agentViewModel.refreshBrowse()
                     MainTab.HOME -> homeReselectSignal++
                     MainTab.SETTINGS -> settingsReselectSignalState.value++
@@ -636,12 +640,13 @@ fun AppNavigation(
     val navBody: @Composable () -> Unit = {
       // 三种风格统一悬浮居中胶囊覆盖在内容上（液态玻璃另在内容层录入 backdrop
       // 真折射背景，Kyant0/AndroidLiquidGlass 的 layerBackdrop + drawBackdrop 配对用法）。
-      // 悬浮覆盖层下四栏页面统一按栏高 + 系统导航条留底距，
+      // 悬浮覆盖层下五栏页面统一按栏高 + 系统导航条留底距，
       // 否则首页/文件最后一项、对话输入框会被栏挡住点不到。
       // 设置页例外：菜单视口直达屏幕最底部，选项从底边（胶囊后方）滑出，
       // 不再像从导航栏上沿冒出来；底距改传进设置页作菜单末尾内容内边距，
       // 滚到底时「关于」仍能滑到胶囊上方完整露出。
-      val showBottomBar = currentTab != null && currentRoute != "chat" && !imeVisible && !onboardingUiState.active &&
+      val groupChatDetail = currentRoute == "group_chat" && groupChatDetailOpen
+      val showBottomBar = currentTab != null && currentRoute != "chat" && !groupChatDetail && !imeVisible && !onboardingUiState.active &&
           // 自带子导航栏的页面（供应商编辑「配置 / 模型」、连接与同步
           // 「连接配置 / 挂载目录 / 内置FTP」）隐藏主导航，避免两栏叠挡；
           // 大屏双栏下主胶囊居中于全宽、子胶囊居中于详情区，几何上仍重叠，
@@ -654,7 +659,7 @@ fun AppNavigation(
       // 对话详情与自带子导航栏的页面不显示主底栏，backdrop 无人采样：不再挂全屏录入层，
       // 否则长思考流式输出时整屏每帧离屏重录，弹键盘逐帧位移时最容易卡死/闪退。
       // 摘层发生在导航切换帧而非键盘动画帧，不触碰上面「键盘时不摘层」的防崩口径。
-      val liquidGlassBackdrop = currentTab != null && currentRoute != "chat" &&
+      val liquidGlassBackdrop = currentTab != null && currentRoute != "chat" && !groupChatDetail &&
           !subTabBarPageOpen && !onboardingUiState.active &&
           navBarStyle == NavBarStyle.LIQUID_GLASS
       val liquidGlass = showBottomBar && liquidGlassBackdrop
@@ -813,11 +818,14 @@ fun AppNavigation(
                 pluginsViewModel = pluginsViewModel,
                 returnFromToolDetail = returnFromToolDetail
             )
-            groupChatNavGraph(navController)
+            groupChatNavGraph(
+                navController,
+                onDetailOpenChanged = { groupChatDetailOpen = it }
+            )
         }
         }
       }
-      // 底部栏只在四栏主页面显示，键盘弹起时收起不挤输入框。
+      // 底部栏只在五栏主页面显示（对话/群聊详情隐藏），键盘弹起时收起不挤输入框。
       // 引导期间隐藏底栏：首页/文件在引导期不可达，避免跳出引导流程。
       // 三种风格都是悬浮覆盖层，内容从胶囊两侧/下方透出。
       if (showBottomBar) {

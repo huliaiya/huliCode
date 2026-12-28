@@ -108,7 +108,20 @@ internal data class AppearanceConfiguration(
     val backgroundAlpha: Float,
     val startupBackgroundPath: String?,
     val terminalThemeId: String? = null,
-    val personalBackgroundPath: String? = null
+    val personalBackgroundPath: String? = null,
+    /** 卡片不透明度 0.3~1（1=完全不透明，默认）。 */
+    val cardAlpha: Float = 1f,
+    /** 背景图模糊半径 dp，0~24（默认 0 不模糊；Android 12 以下系统不支持时无效果）。 */
+    val backgroundBlurDp: Float = 0f,
+    /** 导航栏不透明度 0.4~1（默认 1）。 */
+    val navBarAlpha: Float = 1f,
+    /** 卡片圆角 dp，0~28（默认 14，与原设置分组卡一致）。 */
+    val cardCornerRadiusDp: Float = 14f,
+    /** 自定义配色（#RRGGBB），presetId="custom" 时生效。 */
+    val customPrimary: String = "#2563EB",
+    val customSecondary: String = "#0284C7",
+    val customTertiary: String = "#16A34A",
+    val customBackground: String = "#F4F5F7"
 ) {
     fun wholeThemePack(dynamicColorActive: Boolean): PreparedThemePack? {
         val appPack = selection.packs[ThemePackSlot.APP] ?: return null
@@ -195,7 +208,15 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
             } else personalAlpha,
             startupBackgroundPath = if (packagedImage != null) background?.let { asset(it, STARTUP_BACKGROUND_FILE)?.absolutePath } else null,
             terminalThemeId = prefs[TERMINAL_THEME_KEY],
-            personalBackgroundPath = personalImage
+            personalBackgroundPath = personalImage,
+            cardAlpha = (prefs[CARD_ALPHA_KEY] ?: 1f).coerceIn(0.3f, 1f),
+            backgroundBlurDp = (prefs[BACKGROUND_BLUR_KEY] ?: 0f).coerceIn(0f, 24f),
+            navBarAlpha = (prefs[NAV_BAR_ALPHA_KEY] ?: 1f).coerceIn(0.4f, 1f),
+            cardCornerRadiusDp = (prefs[CARD_CORNER_RADIUS_KEY] ?: 14f).coerceIn(0f, 28f),
+            customPrimary = prefs[CUSTOM_PRIMARY_KEY] ?: "#2563EB",
+            customSecondary = prefs[CUSTOM_SECONDARY_KEY] ?: "#0284C7",
+            customTertiary = prefs[CUSTOM_TERTIARY_KEY] ?: "#16A34A",
+            customBackground = prefs[CUSTOM_BACKGROUND_KEY] ?: "#F4F5F7"
         )
     }
 

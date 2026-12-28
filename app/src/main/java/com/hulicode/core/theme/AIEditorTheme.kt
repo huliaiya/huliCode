@@ -74,6 +74,12 @@ data class AppSemanticColors(
 
 val LocalAppSemanticColors = staticCompositionLocalOf { AppThemePreset.DEFAULT.light.semanticColors }
 
+/** 导航栏不透明度（外观个性化调节，0.4~1，默认 1）。 */
+val LocalNavBarAlpha = staticCompositionLocalOf { 1f }
+
+/** 卡片圆角 dp（外观个性化调节，0~28，默认 14）。 */
+val LocalCardCornerRadiusDp = staticCompositionLocalOf { 14f }
+
 val MaterialTheme.semanticColors: AppSemanticColors
     @Composable
     @ReadOnlyComposable
@@ -184,6 +190,9 @@ fun AIEditorTheme(
     fontFamily: FontFamily? = null,
     fontScale: Float = 1f,
     lineHeightScale: Float = 1f,
+    cardAlpha: Float = 1f,
+    navBarAlpha: Float = 1f,
+    cardCornerRadiusDp: Float = 14f,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -201,9 +210,21 @@ fun AIEditorTheme(
         }
     }
 
+    // 卡片透明度：语义卡面色统一乘不透明度，全站用 cardSurface/muted/capsule 的卡片同步生效。
+    val semanticColors = remember(themeColors, cardAlpha) {
+        val a = cardAlpha.coerceIn(0.3f, 1f)
+        if (a >= 1f) themeColors.semanticColors else themeColors.semanticColors.copy(
+            cardSurface = themeColors.semanticColors.cardSurface.copy(alpha = a),
+            mutedSurface = themeColors.semanticColors.mutedSurface.copy(alpha = a),
+            capsuleSurface = themeColors.semanticColors.capsuleSurface.copy(alpha = a),
+            buttonMutedBg = themeColors.semanticColors.buttonMutedBg.copy(alpha = a)
+        )
+    }
     CompositionLocalProvider(
-        LocalAppSemanticColors provides themeColors.semanticColors,
-        LocalThemeIcons provides icons
+        LocalAppSemanticColors provides semanticColors,
+        LocalThemeIcons provides icons,
+        LocalNavBarAlpha provides navBarAlpha.coerceIn(0.4f, 1f),
+        LocalCardCornerRadiusDp provides cardCornerRadiusDp.coerceIn(0f, 28f)
     ) {
         MaterialTheme(
             colorScheme = themeColors.colorScheme,

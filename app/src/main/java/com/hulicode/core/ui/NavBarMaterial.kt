@@ -33,7 +33,8 @@ fun navBarIsLight(): Boolean = MaterialTheme.colorScheme.background.luminance() 
 @Composable
 fun navBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Color {
     val light = navBarIsLight()
-    return when (style) {
+    val navAlpha = com.hulicode.core.theme.LocalNavBarAlpha.current
+    val base = when (style) {
         FloatingTabBarStyle.LIQUID_GLASS ->
             if (light) Color(0xFFFAFAFA).copy(alpha = 0.55f)
             else Color(0xFF121212).copy(alpha = 0.55f)
@@ -42,6 +43,7 @@ fun navBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Color
                 .compositeOver(defaultColor)
         FloatingTabBarStyle.DEFAULT -> defaultColor
     }
+    return if (navAlpha >= 1f) base else base.copy(alpha = base.alpha * navAlpha)
 }
 
 /** 选中 pill 底色：默认中性灰，MIUI 主题色浅底，液态玻璃水滴低透明。 */

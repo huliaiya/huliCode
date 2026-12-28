@@ -26,6 +26,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
@@ -48,6 +49,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.hulicode.core.theme.AIEditorTheme
 import com.hulicode.core.theme.AppThemePreset
+import com.hulicode.core.theme.CUSTOM_THEME_PRESET_ID
+import com.hulicode.core.theme.CustomThemeColors
+import com.hulicode.core.theme.customThemePreset
 import com.hulicode.core.theme.ThemeIconSet
 import com.hulicode.core.theme.ThemePackSlot
 import com.hulicode.core.ui.TouchLockOverlay
@@ -336,7 +340,21 @@ class MainActivity : ComponentActivity() {
                 fontFamily = appFontFamily,
                 fontScale = fontSettings.fontScale,
                 lineHeightScale = fontSettings.lineHeightScale,
-                preset = AppThemePreset.findById(appearance.settings.presetId),
+                preset = if (appearance.settings.presetId == CUSTOM_THEME_PRESET_ID) {
+                    customThemePreset(
+                        CustomThemeColors(
+                            primary = appearance.settings.customPrimary,
+                            secondary = appearance.settings.customSecondary,
+                            tertiary = appearance.settings.customTertiary,
+                            background = appearance.settings.customBackground
+                        )
+                    )
+                } else {
+                    AppThemePreset.findById(appearance.settings.presetId)
+                },
+                cardAlpha = appearance.settings.cardAlpha,
+                navBarAlpha = appearance.settings.navBarAlpha,
+                cardCornerRadiusDp = appearance.settings.cardCornerRadiusDp,
                 dynamicColor = appearance.settings.dynamicColor,
                 packedColors = appearance.settings.selection.packs[ThemePackSlot.APP]?.spec?.app,
                 icons = appearance.icons
@@ -374,6 +392,7 @@ class MainActivity : ComponentActivity() {
                         BackgroundImageOverlay(
                             path = appearance.settings.backgroundPath,
                             imageAlpha = appearance.settings.backgroundAlpha,
+                            blurDp = appearance.settings.backgroundBlurDp,
                             startupBitmap = appearance.background,
                             width = screenWidth,
                             height = screenHeight
@@ -541,7 +560,7 @@ private data class PreparedAppearance(
 )
 
 @Composable
-private fun BackgroundImageOverlay(path: String?, imageAlpha: Float, startupBitmap: ImageBitmap?, width: Int, height: Int) {
+private fun BackgroundImageOverlay(path: String?, imageAlpha: Float, blurDp: Float = 0f, startupBitmap: ImageBitmap?, width: Int, height: Int) {
     val imagePath = path ?: return
     if (imageAlpha <= 0f) return
     val overlayState by PluginOverlayController.state.collectAsStateWithLifecycle()
@@ -561,6 +580,8 @@ private fun BackgroundImageOverlay(path: String?, imageAlpha: Float, startupBitm
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
+                // 背景图模糊（个性化调节）；Compose blur 在 Android 12 以下自动无效果。
+                .then(if (blurDp > 0f) Modifier.blur(blurDp.dp) else Modifier)
                 .backgroundWithOverlayHoles(overlayState.bounds, imageAlpha)
         )
     }

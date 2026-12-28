@@ -12,12 +12,13 @@ One of three: follow system, always dark, always light.
 
 ### Color Schemes
 
-Four presets, each tuned for light and dark:
+Four presets plus a custom scheme, each tuned for light and dark:
 
 - **Default blue**: cool gray page background and white cards in light mode; blue mainly for selected states and primary actions.
 - **Coffee**: warm terracotta + off-white paper feel.
 - **Graphite**: neutral cool gray, minimal color interference.
 - **Forest**: low-saturation green.
+- **Custom**: pick primary, accent, tertiary and background colors to generate the whole scheme. Tap a swatch or enter a hex value; `#RGB` / `#RGBA` / `#RRGGBB` / `#AARRGGBB` are all accepted (e.g. `#fff`, `#ffff`, `#2563EB`), with any alpha channel ignored. Input previews live and is saved; invalid values show a clear error and do not apply. Light and dark schemes are derived automatically from the four colors.
 
 The swatch outer ring is the theme's page background, the inner ring its primary color; previews follow the current light/dark mode.
 
@@ -34,7 +35,17 @@ Requires Android 12+; on older devices the switch is unavailable with an explana
 
 Under "Settings → Appearance theme → Navigation bar style" you can switch between three styles, applied and saved immediately: Default floating capsule (a centered, narrowed frosted-white capsule hovering over page content with a soft shadow; the selected tab sits in a full-cell grey oval pill with its icon and label in the theme color, unselected tabs use dark icons; the lists on Home, Files, the chat picker and every Settings section (menu, AI group chat, Appearance theme, etc.) extend to the very bottom of the screen so options slide out from the bottom edge, behind the capsule, with end-of-list padding equal to the bar height plus its vertical margins and the system navigation bar so the last item can scroll fully above the capsule; no such clearance is reserved while the keyboard is up or the bottom bar is hidden), iOS Liquid Glass (the same centered narrow capsule, using the open-source Kyant0/AndroidLiquidGlass Backdrop library to truly sample the background with blur and lens refraction; the selected slider has chromatic-aberration refraction, highlight and inner shadow, can be pressed and dragged, and springs to the nearest tab on release; refraction needs Android 13+, blur needs Android 12+, older versions degrade to a translucent capsule), and MIUI style (the same floating capsule, with a light theme-tinted selected pill, bold label, and no dark tap overlay). Every navigation control follows the same style setting globally: the main capsule, in-page sub-navigation bars (provider editor Config / Models, Connections & Sync, Git, Backup, Credentials & Signing, Plugins, Logs, SSH host keys, etc.), all segmented controls (the drawer's Chats / Files switch, the MCP editor, and more), the floating selection bar, the browser top and bottom bars, the editor shortcut bar and its group tabs, editor file tabs and terminal tabs, and the backup target-type and remote protocol/auth segmented controls; Settings sections with their own sub-navigation bar (Plugins, Backup, Logs, Connections & Sync, provider editor) hide the main bar while open at any window width, leaving only the sub-bar instead of stacking both; skill/sub-agent/prompt editors, plugin WebView pages and the AI group-chat list likewise reserve bottom padding for the capsule/system navigation bar, sub-bar lists keep enough clearance at large font sizes, and list viewports shrink with the keyboard instead of being covered by it, and all three styles are the same floating centered capsule as the main bar (narrowed to the item count, with content showing through on both sides and below): Default uses a neutral grey pill, MIUI a theme-tinted surface with a light theme-tinted pill and bold label, and Liquid Glass a translucent frosted-white surface with a gradient highlight border and a droplet slider (the main bar additionally has true Backdrop sampling refraction; in-page sub-bars and segmented controls live inside the content layer and use the same frosted highlight material, with capsule-shaped sliders and no shadow-bleed grey block).
 
-The chat detail page does not show the bottom navigation bar; it returns on the chat picker page.
+Chat detail and group chat detail pages do not show the bottom navigation bar; it returns on the chat picker and group list pages respectively (with "Groups" highlighted on the group list; bottom bar order is Home / Chat / Groups / Files / Settings).
+
+### Personalization
+
+Under "Settings → Appearance theme → Personalization" (sliders show percentages/values, preview live while dragging, and are saved; search Settings for "card transparency" etc. to jump straight there):
+
+- **Card transparency**: 0%–70%, default 0% (fully opaque). Applies to semantic card surfaces across the app (settings groups, list cards, etc.).
+- **Navigation bar transparency**: 0%–60%, default 0%. Applies to the main bottom capsule and sub-navigation/segmented containers.
+- **Background image blur**: 0–24dp, default 0. Applies to the global custom background image (no effect below Android 12, where the system does not support it).
+- **Card corner radius**: 0–28dp, default 14dp. Applies to card containers such as settings groups, with a live preview card.
+
 
 The app does not hide the status bar full-screen: Home, Files and other pages keep content clear of the status bar so it never overlaps the clock, signal or battery icons; after leaving a full-screen state such as anti-mistouch mode, the status bar is shown again automatically.
 

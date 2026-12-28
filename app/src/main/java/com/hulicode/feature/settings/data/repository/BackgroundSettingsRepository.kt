@@ -99,6 +99,25 @@ class BackgroundSettingsRepository @Inject constructor(
         themePacks.editAppearance { themePacks.setBackgroundOpacity(it, alpha.coerceIn(MIN_ALPHA, MAX_ALPHA)) }
     }
 
+    // ── 个性化调节（外观主题） ──
+    suspend fun setCardAlpha(alpha: Float) =
+        themePacks.editAppearance { it[CARD_ALPHA_KEY] = alpha.coerceIn(0.3f, 1f) }
+    suspend fun setBackgroundBlurDp(dp: Float) =
+        themePacks.editAppearance { it[BACKGROUND_BLUR_KEY] = dp.coerceIn(0f, 24f) }
+    suspend fun setNavBarAlpha(alpha: Float) =
+        themePacks.editAppearance { it[NAV_BAR_ALPHA_KEY] = alpha.coerceIn(0.4f, 1f) }
+    suspend fun setCardCornerRadiusDp(dp: Float) =
+        themePacks.editAppearance { it[CARD_CORNER_RADIUS_KEY] = dp.coerceIn(0f, 28f) }
+    suspend fun setCustomThemeColor(slot: String, hex: String) =
+        themePacks.editAppearance {
+            when (slot) {
+                "primary" -> it[CUSTOM_PRIMARY_KEY] = hex
+                "secondary" -> it[CUSTOM_SECONDARY_KEY] = hex
+                "tertiary" -> it[CUSTOM_TERTIARY_KEY] = hex
+                "background" -> it[CUSTOM_BACKGROUND_KEY] = hex
+            }
+        }
+
     private fun extensionFor(uri: Uri): String = when (context.contentResolver.getType(uri)) {
         "image/png" -> "png"
         "image/webp" -> "webp"

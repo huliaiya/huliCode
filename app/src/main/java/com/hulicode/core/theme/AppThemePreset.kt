@@ -328,3 +328,74 @@ private fun Color.container(seed: AppThemeSeed, dark: Boolean): Color =
 /** 容器底之上的文字：浅色模式压深、深色模式提亮，保证与 [container] 的对比度。 */
 private fun Color.onContainer(dark: Boolean): Color =
     if (dark) lerp(this, Color.White, 0.30f) else lerp(this, Color.Black, 0.45f)
+
+/** 自定义配色：用户自选主色/强调色/点缀色/背景色（十六进制字符串）。 */
+data class CustomThemeColors(
+    val primary: String = "#2563EB",
+    val secondary: String = "#0284C7",
+    val tertiary: String = "#16A34A",
+    val background: String = "#F4F5F7"
+)
+
+const val CUSTOM_THEME_PRESET_ID = "custom"
+
+/**
+ * 解析十六进制色值，兼容 #RGB / #RGBA / #RRGGBB / #AARRGGBB（# 可省略，
+ * 大小写不限，如 #ffff、#fff、#2563EB、#FF2563EB）。带 alpha 的写法
+ * alpha 通道忽略（主题色须不透明）。非法返回 null，调用方提示不崩。
+ */
+fun parseHexColor(text: String): Color? {
+    val hex = text.trim().removePrefix("#")
+    if (hex.isEmpty() || hex.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) return null
+    fun dup(c: Char) = "$c$c".toInt(16)
+    val (r, g, b) = when (hex.length) {
+        3, 4 -> Triple(dup(hex[0]), dup(hex[1]), dup(hex[2]))
+        6 -> Triple(hex.substring(0, 2).toInt(16), hex.substring(2, 4).toInt(16), hex.substring(4, 6).toInt(16))
+        8 -> Triple(hex.substring(2, 4).toInt(16), hex.substring(4, 6).toInt(16), hex.substring(6, 8).toInt(16))
+        else -> return null
+    }
+    return Color(r, g, b)
+}
+
+/** 规范化为 #RRGGBB（大写），非法返回 null。 */
+fun normalizeHexColor(text: String): String? = parseHexColor(text)?.let { c ->
+    "#%02X%02X%02X".format(
+        (c.red * 255).toInt().coerceIn(0, 255),
+        (c.green * 255).toInt().coerceIn(0, 255),
+        (c.blue * 255).toInt().coerceIn(0, 255)
+    )
+}
+
+/** 由自定义四色生成与预设并列的配色方案（浅/深两套种子自动推导）。 */
+fun customThemePreset(colors: CustomThemeColors): AppThemePreset {
+    val primary = parseHexColor(colors.primary) ?: Brand.Blue
+    val secondary = parseHexColor(colors.secondary) ?: Color(0xFF0284C7)
+    val tertiary = parseHexColor(colors.tertiary) ?: Color(0xFF16A34A)
+    val background = parseHexColor(colors.background) ?: Color(0xFFF4F5F7)
+    val lightBg = if (background.luminance() > 0.5f) background
+        else lerp(background, Color.White, 0.85f)
+    val darkBg = lerp(background, Color.Black, 0.82f)
+    fun seed(dark: Boolean): AppThemeSeed {
+        val bg = if (dark) darkBg else lightBg
+        val surface = if (dark) lerp(bg, Color.White, 0.06f) else lerp(bg, Color.White, 0.65f)
+        val onSurface = if (dark) Color(0xFFF2F5F9) else Color(0xFF14181F)
+        return AppThemeSeed(
+            primary = if (dark) lerp(primary, Color.White, 0.22f) else primary,
+            secondary = if (dark) lerp(secondary, Color.White, 0.22f) else secondary,
+            tertiary = if (dark) lerp(tertiary, Color.White, 0.22f) else tertiary,
+            background = bg,
+            surface = surface,
+            surfaceVariant = lerp(surface, primary, if (dark) 0.14f else 0.08f),
+            onSurface = onSurface,
+            onSurfaceVariant = lerp(onSurface, bg, 0.38f),
+            outline = lerp(onSurface, bg, 0.62f),
+            outlineVariant = lerp(onSurface, bg, 0.82f)
+        )
+    }
+    return AppThemePreset(
+        id = CUSTOM_THEME_PRESET_ID,
+        nameRes = R.string.theme_preset_custom,
+        light = deriveThemeColors(seed(false), dark = false),
+        dark = deriveThemeColors(seed(true), dark = true)
+    )
+}

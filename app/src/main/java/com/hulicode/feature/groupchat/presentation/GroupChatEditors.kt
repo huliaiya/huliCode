@@ -23,11 +23,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -65,6 +68,9 @@ import androidx.compose.ui.unit.sp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
+import com.hulicode.core.ui.LocalFloatingTabBarStyle
+import com.hulicode.core.ui.navBarBorder
+import com.hulicode.core.ui.navBarContainerColor
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.SettingsDivider
@@ -90,6 +96,7 @@ import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Settings
 import compose.icons.feathericons.Trash2
 import compose.icons.feathericons.Users
+import compose.icons.feathericons.X
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -424,9 +431,14 @@ internal fun GroupEditorSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 群信息右侧抽屉页：由群聊页右上角菜单按钮打开，从右侧往左滑入的全高页面
+ * （不再是底部 sheet）。容器材质跟随外观主题导航栏风格（默认 / MIUI /
+ * iOS 液态玻璃，见 NavBarMaterial）；液态玻璃为半透明白雾面叠在实心底色上，
+ * 保证成员列表文字可读，不冒充主胶囊的真折射采样。
+ */
 @Composable
-internal fun GroupChatMenuSheet(
+internal fun GroupChatMenuDrawer(
     group: GroupChat,
     agents: List<GroupAgentProfile>,
     busyAgentIds: Set<String> = emptySet(),
@@ -438,19 +450,48 @@ internal fun GroupChatMenuSheet(
     onOpenAddMember: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState()
     val commanderName = agents.firstOrNull { it.id == group.commanderId }?.name.orEmpty()
     val announcementPreview = group.announcement.trim().take(32).ifBlank {
         stringResource(R.string.group_chat_menu_announcement_empty)
     }
-    AdaptiveModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
+    val navStyle = LocalFloatingTabBarStyle.current
+    val drawerShape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .clip(drawerShape)
+            .background(MaterialTheme.colorScheme.surface)
+            .background(
+                navBarContainerColor(navStyle, MaterialTheme.colorScheme.surface)
+            )
+            .navBarBorder(navStyle, drawerShape)
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 640.dp)
+                .padding(start = Spacing.lg, end = Spacing.sm, top = Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.group_chat_manage_menu),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onDismiss) {
+                Icon(
+                    imageVector = FeatherIcons.X,
+                    contentDescription = stringResource(R.string.common_close),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg)
                 .padding(bottom = Spacing.xl),

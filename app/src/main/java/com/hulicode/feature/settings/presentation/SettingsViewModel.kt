@@ -141,6 +141,11 @@ class SettingsViewModel @Inject constructor(
     fun setBackgroundImage(uri: Uri) = appearanceHolder.setBackgroundImage(uri)
     fun clearBackgroundImage() = appearanceHolder.clearBackgroundImage()
     fun setBackgroundAlpha(alpha: Float) = appearanceHolder.setBackgroundAlpha(alpha)
+    fun setCardAlpha(alpha: Float) = appearanceHolder.setCardAlpha(alpha)
+    fun setBackgroundBlurDp(dp: Float) = appearanceHolder.setBackgroundBlurDp(dp)
+    fun setNavBarAlpha(alpha: Float) = appearanceHolder.setNavBarAlpha(alpha)
+    fun setCardCornerRadiusDp(dp: Float) = appearanceHolder.setCardCornerRadiusDp(dp)
+    fun setCustomThemeColor(slot: String, hex: String) = appearanceHolder.setCustomThemeColor(slot, hex)
 
     // ── 全局代理 ──
 

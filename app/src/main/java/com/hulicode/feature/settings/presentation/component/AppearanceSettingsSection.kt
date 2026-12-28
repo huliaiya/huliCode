@@ -13,11 +13,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState as rememberHScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,6 +33,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
@@ -36,6 +45,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.AppThemePreset
+import com.hulicode.core.theme.CUSTOM_THEME_PRESET_ID
+import com.hulicode.core.theme.normalizeHexColor
+import com.hulicode.core.theme.parseHexColor
+import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.isDynamicColorSupported
 import com.hulicode.core.ui.AppSwitch
@@ -76,7 +89,20 @@ internal fun AppearanceSettingsSection(
     onNavBarStyleSelected: (NavBarStyle) -> Unit = {},
     backgroundAlpha: Float = BackgroundSettingsRepository.DEFAULT_ALPHA,
     hasBackgroundImage: Boolean = false,
-    onBackgroundAlphaChanged: (Float) -> Unit = {}
+    onBackgroundAlphaChanged: (Float) -> Unit = {},
+    cardAlpha: Float = 1f,
+    onCardAlphaChanged: (Float) -> Unit = {},
+    backgroundBlurDp: Float = 0f,
+    onBackgroundBlurChanged: (Float) -> Unit = {},
+    navBarAlpha: Float = 1f,
+    onNavBarAlphaChanged: (Float) -> Unit = {},
+    cardCornerRadiusDp: Float = 14f,
+    onCardCornerRadiusChanged: (Float) -> Unit = {},
+    customPrimary: String = "#2563EB",
+    customSecondary: String = "#0284C7",
+    customTertiary: String = "#16A34A",
+    customBackground: String = "#F4F5F7",
+    onCustomThemeColorChanged: (String, String) -> Unit = { _, _ -> }
 ) {
     val useDynamicColor = isDynamicColorSupported && dynamicColorEnabled
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -138,7 +164,7 @@ internal fun AppearanceSettingsSection(
                 AppThemePreset.ALL_PRESETS.forEachIndexed { index, preset ->
                     if (index > 0) SettingsDivider()
                     val (accent, background) = preset.previewColors(dark)
-                    val selected = !useDynamicColor && !appThemePackActive && preset.id == activePreset.id
+                    val selected = !useDynamicColor && !appThemePackActive && presetId != CUSTOM_THEME_PRESET_ID && preset.id == activePreset.id
                     SettingsRow(
                         title = stringResource(preset.nameRes),
                         enabled = !useDynamicColor,
@@ -167,6 +193,76 @@ internal fun AppearanceSettingsSection(
                             }
                         }
                     )
+                }
+            }
+
+            SettingsGroup {
+                val customSelected = !useDynamicColor && !appThemePackActive &&
+                    presetId == CUSTOM_THEME_PRESET_ID
+                SettingsRow(
+                    title = stringResource(R.string.theme_preset_custom),
+                    subtitle = stringResource(R.string.theme_custom_desc),
+                    enabled = !useDynamicColor,
+                    modifier = Modifier.selectable(
+                        selected = customSelected,
+                        enabled = !useDynamicColor,
+                        role = Role.RadioButton
+                    ) { onPresetSelected(CUSTOM_THEME_PRESET_ID) },
+                    trailing = {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .background(
+                                        parseHexColor(customBackground) ?: MaterialTheme.colorScheme.background,
+                                        CircleShape
+                                    )
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    Modifier.size(12.dp).background(
+                                        parseHexColor(customPrimary) ?: MaterialTheme.colorScheme.primary,
+                                        CircleShape
+                                    )
+                                )
+                            }
+                            Box(Modifier.size(20.dp)) {
+                                if (customSelected) SelectedAppearanceOption()
+                            }
+                        }
+                    }
+                )
+                if (customSelected) {
+                    SettingsDivider()
+                    Column(
+                        modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.md)
+                    ) {
+                        CustomColorEditor(
+                            label = stringResource(R.string.theme_custom_primary),
+                            value = customPrimary,
+                            onChanged = { onCustomThemeColorChanged("primary", it) }
+                        )
+                        CustomColorEditor(
+                            label = stringResource(R.string.theme_custom_secondary),
+                            value = customSecondary,
+                            onChanged = { onCustomThemeColorChanged("secondary", it) }
+                        )
+                        CustomColorEditor(
+                            label = stringResource(R.string.theme_custom_tertiary),
+                            value = customTertiary,
+                            onChanged = { onCustomThemeColorChanged("tertiary", it) }
+                        )
+                        CustomColorEditor(
+                            label = stringResource(R.string.theme_custom_background),
+                            value = customBackground,
+                            onChanged = { onCustomThemeColorChanged("background", it) }
+                        )
+                    }
                 }
             }
 
@@ -240,6 +336,79 @@ internal fun AppearanceSettingsSection(
                 }
             }
 
+            SettingsGroupHeader(stringResource(R.string.appearance_personalization_section))
+            SettingsGroup {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.lg)
+                        .padding(top = Spacing.md, bottom = Spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+                ) {
+                    PersonalizationSlider(
+                        label = stringResource(R.string.appearance_card_transparency),
+                        value = (1f - cardAlpha) * 100f,
+                        valueRange = 0f..70f,
+                        valueText = { "${it.toInt()}%" },
+                        onChanged = { onCardAlphaChanged(1f - it / 100f) }
+                    )
+                    Text(
+                        text = stringResource(R.string.appearance_card_transparency_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    PersonalizationSlider(
+                        label = stringResource(R.string.appearance_nav_bar_transparency),
+                        value = (1f - navBarAlpha) * 100f,
+                        valueRange = 0f..60f,
+                        valueText = { "${it.toInt()}%" },
+                        onChanged = { onNavBarAlphaChanged(1f - it / 100f) }
+                    )
+                    PersonalizationSlider(
+                        label = stringResource(R.string.appearance_background_blur),
+                        value = backgroundBlurDp,
+                        valueRange = 0f..24f,
+                        valueText = { "${it.toInt()}dp" },
+                        onChanged = onBackgroundBlurChanged
+                    )
+                    PersonalizationSlider(
+                        label = stringResource(R.string.appearance_card_corner),
+                        value = cardCornerRadiusDp,
+                        valueRange = 0f..28f,
+                        valueText = { "${it.toInt()}dp" },
+                        onChanged = onCardCornerRadiusChanged
+                    )
+                    // 实时预览卡：直接吃当前语义卡面（已含卡片透明度）与圆角设置。
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(cardCornerRadiusDp.dp))
+                            .background(MaterialTheme.semanticColors.cardSurface)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant,
+                                RoundedCornerShape(cardCornerRadiusDp.dp)
+                            )
+                            .padding(Spacing.md)
+                    ) {
+                        Column {
+                            Text(
+                                text = stringResource(R.string.appearance_preview_card),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.appearance_preview_card_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(Spacing.sm))
+                }
+            }
+
             FontSettingsSection(
                 fontSettings = fontSettings,
                 onModeSelected = onFontModeSelected,
@@ -272,4 +441,109 @@ internal fun SelectedAppearanceOption() {
         tint = MaterialTheme.colorScheme.primary,
         modifier = Modifier.size(20.dp)
     )
+}
+
+
+@Composable
+private fun PersonalizationSlider(
+    label: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    valueText: (Float) -> String,
+    onChanged: (Float) -> Unit
+) {
+    var local by remember { mutableFloatStateOf(value) }
+    LaunchedEffect(value) {
+        if (kotlin.math.abs(value - local) > 1f) local = value
+    }
+    Column {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = valueText(local),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        Slider(
+            value = local.coerceIn(valueRange.start, valueRange.endInclusive),
+            onValueChange = { local = it; onChanged(it) },
+            valueRange = valueRange
+        )
+    }
+}
+
+private val CustomColorPalette = listOf(
+    "#2563EB", "#0284C7", "#16A34A", "#C15F3C", "#7C3AED", "#DB2777",
+    "#DC2626", "#EA580C", "#CA8A04", "#0F766E", "#334155", "#F4F5F7",
+    "#FFFFFF", "#111827", "#000000"
+)
+
+@Composable
+private fun CustomColorEditor(
+    label: String,
+    value: String,
+    onChanged: (String) -> Unit
+) {
+    var text by remember(label) { mutableStateOf(value) }
+    val parsed = parseHexColor(text)
+    val invalid = text.isNotBlank() && parsed == null
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .background(parsed ?: Color.Transparent, CircleShape)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+            )
+            Spacer(Modifier.size(Spacing.sm))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = text,
+                onValueChange = { input ->
+                    text = input
+                    normalizeHexColor(input)?.let(onChanged)
+                },
+                singleLine = true,
+                isError = invalid,
+                placeholder = { Text("#RRGGBB") },
+                modifier = Modifier.widthIn(max = 150.dp)
+            )
+        }
+        Row(
+            modifier = Modifier.horizontalScroll(rememberHScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
+            CustomColorPalette.forEach { hex ->
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .background(parseHexColor(hex) ?: Color.Transparent, CircleShape)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                        .clickable {
+                            text = hex
+                            onChanged(hex)
+                        }
+                )
+            }
+        }
+        if (invalid) {
+            Text(
+                text = stringResource(R.string.theme_custom_hex_invalid),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
 }

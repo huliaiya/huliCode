@@ -12,15 +12,16 @@ import org.junit.Test
 class MainTabsTest {
 
     @Test
-    fun tab_routes_are_home_chat_picker_files_settings() {
+    fun tab_routes_are_home_chat_picker_group_chat_files_settings() {
         assertEquals(
-            listOf("home", "chat_picker", "files", "settings"),
+            listOf("home", "chat_picker", "group_chat", "files", "settings"),
             MainTab.entries.map { it.route }
         )
         assertEquals(MainTab.HOME, MainTab.fromRoute("home"))
         assertEquals(MainTab.CHAT, MainTab.fromRoute("chat_picker"))
         // 对话详情页仍归对话 tab，底部栏保持高亮。
         assertEquals(MainTab.CHAT, MainTab.fromRoute("chat"))
+        assertEquals(MainTab.GROUP_CHAT, MainTab.fromRoute("group_chat"))
         assertNull(MainTab.fromRoute("terminal"))
         assertNull(MainTab.fromRoute(null))
     }
@@ -90,10 +91,10 @@ class MainTabsTest {
     @Test
     fun floating_bar_width_is_centered_capsule_not_edge_to_edge() {
         // 手机约占七成多、大屏封顶、小屏留边距。
-        assertEquals(288.dp, floatingNavBarWidth(411.dp))
-        assertEquals(280.8f, floatingNavBarWidth(360.dp).value, 0.01f)
-        assertEquals(288.dp, floatingNavBarWidth(800.dp))
-        assertEquals(232.dp, floatingNavBarWidth(280.dp))
+        assertEquals(340.dp, floatingNavBarWidth(411.dp))
+        assertEquals(309.6f, floatingNavBarWidth(360.dp).value, 0.01f)
+        assertEquals(340.dp, floatingNavBarWidth(800.dp))
+        assertEquals(248.dp, floatingNavBarWidth(280.dp))
         // 极窄容器宽度钳到 0，绝不为负。
         assertEquals(0.dp, floatingNavBarWidth(32.dp))
         assertEquals(0.dp, floatingNavBarWidth(20.dp))

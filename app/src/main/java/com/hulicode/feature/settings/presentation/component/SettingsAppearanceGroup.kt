@@ -60,7 +60,20 @@ internal fun SettingsAppearanceGroupBody(
                     onNavBarStyleSelected = viewModel::setNavBarStyle,
                     backgroundAlpha = viewModel.backgroundAlpha.collectAsStateWithLifecycle().value,
                     hasBackgroundImage = appearance.backgroundPath != null,
-                    onBackgroundAlphaChanged = viewModel::setBackgroundAlpha
+                    onBackgroundAlphaChanged = viewModel::setBackgroundAlpha,
+                    cardAlpha = appearance.cardAlpha,
+                    onCardAlphaChanged = viewModel::setCardAlpha,
+                    backgroundBlurDp = appearance.backgroundBlurDp,
+                    onBackgroundBlurChanged = viewModel::setBackgroundBlurDp,
+                    navBarAlpha = appearance.navBarAlpha,
+                    onNavBarAlphaChanged = viewModel::setNavBarAlpha,
+                    cardCornerRadiusDp = appearance.cardCornerRadiusDp,
+                    onCardCornerRadiusChanged = viewModel::setCardCornerRadiusDp,
+                    customPrimary = appearance.customPrimary,
+                    customSecondary = appearance.customSecondary,
+                    customTertiary = appearance.customTertiary,
+                    customBackground = appearance.customBackground,
+                    onCustomThemeColorChanged = viewModel::setCustomThemeColor
                 )
                 SettingsSection.ThemePacks -> {
                     val themes by viewModel.availableThemePacks.collectAsStateWithLifecycle()

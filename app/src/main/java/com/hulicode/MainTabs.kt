@@ -80,13 +80,15 @@ import compose.icons.feathericons.Folder
 import compose.icons.feathericons.Home
 import compose.icons.feathericons.MessageCircle
 import compose.icons.feathericons.Settings
+import compose.icons.feathericons.Users
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/** 底部导航四栏：首页 / 对话 / 文件 / 设置。对话 tab 落地页是选择对话页，详情页仍归对话 tab。 */
+/** 底部导航五栏：首页 / 对话 / 群聊 / 文件 / 设置。对话 tab 落地页是选择对话页，详情页仍归对话 tab；群聊 tab 落地页是群聊列表，群聊详情仍归群聊 tab。 */
 internal enum class MainTab(val route: String, val labelRes: Int, val icon: ImageVector) {
     HOME("home", R.string.main_tab_home, FeatherIcons.Home),
     CHAT("chat_picker", R.string.main_tab_chat, FeatherIcons.MessageCircle),
+    GROUP_CHAT("group_chat", R.string.main_tab_group_chat, FeatherIcons.Users),
     FILES("files", R.string.main_tab_files, FeatherIcons.Folder),
     SETTINGS("settings", R.string.main_tab_settings, FeatherIcons.Settings);
 
@@ -109,8 +111,9 @@ internal fun isChatRunning(states: Map<String, AgentUIState>): Boolean =
  */
 internal fun floatingNavBarWidth(screenWidth: Dp): Dp =
     // 极窄容器（分屏/小窗 <32dp）时可用宽钳到 0，宽度绝不为负。
+    // 五栏后适当放宽：每栏仍留得下图标+两字标签，小屏仍留两侧边距。
     minOf(
-        (screenWidth * 0.78f).coerceIn(232.dp, 288.dp),
+        (screenWidth * 0.86f).coerceIn(272.dp, 340.dp),
         (screenWidth - 32.dp).coerceAtLeast(0.dp)
     )
 
@@ -175,7 +178,7 @@ private fun FloatingCapsuleBottomBar(
                     spotColor = Color.Black.copy(alpha = 0.18f)
                 )
                 .clip(RoundedCornerShape(50))
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f * com.hulicode.core.theme.LocalNavBarAlpha.current))
                 .border(
                     width = 0.5.dp,
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),

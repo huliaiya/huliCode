@@ -23,7 +23,7 @@ On first launch, the app automatically starts an interactive spotlight onboardin
 
 HuliCode does not provide models itself; you need to connect a model service first.
 
-1. Tap Settings in the bottom bar (Home / Chat / Files / Settings).
+1. Tap Settings in the bottom bar (Home / Chat / Groups / Files / Settings).
 2. Go to "Settings → AI Config → AI Vendors" and tap + at the top-right to create one.
 3. Fill in four fields:
    - **Name**: an alias, e.g. "OpenAI Official".
@@ -71,5 +71,5 @@ Type in the input box and hit send. The mode button on the left of the input box
 
 ## Current navigation and no-key path
 
-- The app opens on Home; the bottom bar is Home / Chat / Files / Settings. Tapping Chat opens the chat picker first: search and open existing chats from all workspaces (pinned first, with running and current chats marked), or tap "New chat" to start one in the current workspace; inside a chat, tapping Chat in the bottom bar returns to the picker.
+- The app opens on Home; the bottom bar is Home / Chat / Groups / Files / Settings (Groups opens the AI group chat list; the main bottom bar hides inside a group detail and returns on the list). Tapping Chat opens the chat picker first: search and open existing chats from all workspaces (pinned first, with running and current chats marked), or tap "New chat" to start one in the current workspace; inside a chat, tapping Chat in the bottom bar returns to the picker.
 - The sign-in entry at the top of Home currently shows "Not yet available"; the free model needs no sign-up or sign-in — add the "Huli公益站" preset under Settings, AI configuration, AI vendors to use it without a key. The local container card shows the current container name and usage from inside the container: memory is the total of container processes (absolute value plus its share of total device memory) and CPU is the container processes' share of all device cores, refreshed about every 5 seconds; it reads 0 when the container is not running and never substitutes whole-phone usage. No usage line is shown while the container is not installed; with SSH it shows connected/connecting/failed/not-connected plus remote usage. Below it, "Recent sessions" lists the 3 most recently updated sessions in the current workspace; tap one to open it.

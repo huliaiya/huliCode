@@ -125,7 +125,7 @@ internal fun SettingsGroup(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(com.hulicode.core.theme.LocalCardCornerRadiusDp.current.dp),
         color = MaterialTheme.semanticColors.cardSurface,
         shadowElevation = 0.dp
     ) {
@@ -148,7 +148,7 @@ internal fun LazyGroupItem(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(com.hulicode.core.theme.LocalCardCornerRadiusDp.current.dp))
             .background(MaterialTheme.semanticColors.cardSurface)
     ) {
         content()

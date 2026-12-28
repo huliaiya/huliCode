@@ -288,12 +288,15 @@ class GroupChatCoordinator @Inject constructor(
             return
         }
 
+        // @全体默认由指挥官先回复：其他成员不抢答，只有指挥官在回复里
+        // 点名派发（派发 @成员名：任务）后才发言；同时 @了具体成员也一样，
+        // 由指挥官决定派给谁。仅 @具体成员（不带 @全体）仍由被 @ 成员直接回复。
         val directTargets: List<GroupAgentProfile>
         val directTaskPrefix: String
         when {
             mention.all -> {
-                directTargets = members.filter { it.id != commander.id }
-                directTaskPrefix = "用户在群里 @全体 发言：\n$text\n\n请作为"
+                directTargets = emptyList()
+                directTaskPrefix = ""
             }
             explicit.isNotEmpty() && explicit.any { it.id != commander.id } -> {
                 directTargets = explicit.filter { it.id != commander.id }
@@ -319,10 +322,9 @@ class GroupChatCoordinator @Inject constructor(
             }
             return
         }
-        if (settings.replyMode == GroupReplyMode.FREE && !forceCommander) {
+        if (settings.replyMode == GroupReplyMode.FREE && !forceCommander && !mention.all) {
             val spoken = mutableSetOf<String>()
             val first = when {
-                mention.all -> members.filter { it.id != commander.id }
                 explicit.isNotEmpty() -> explicit.filter { it.id != commander.id }
                 else -> members.filter { it.id != commander.id && it.proactive && it.speakFrequency != GroupSpeakFrequency.LOW }
             }
@@ -354,12 +356,7 @@ class GroupChatCoordinator @Inject constructor(
         val initialOutcomes = if (directTargets.isNotEmpty()) {
             directTargets.map { member ->
                 val transcript = currentMessages(group.id)
-                val task = buildString {
-                    appendLine(directTaskPrefix + "「${member.name}」回复。")
-                    if (directTaskPrefix.startsWith("用户在群里 @全体")) {
-                        appendLine("请直接给出你的专业回复。")
-                    }
-                }
+                val task = directTaskPrefix + "「${member.name}」回复。"
                 runOne(group, member, members, transcript, task, onStreaming, onStreamingEnd, onMessage)
             }
         } else {
@@ -372,6 +369,7 @@ class GroupChatCoordinator @Inject constructor(
             userText = text,
             initialOutcomes = initialOutcomes,
             isForced = forceCommander,
+            mentionAll = mention.all,
             onStreaming = onStreaming,
             onStreamingEnd = onStreamingEnd,
             onMessage = onMessage
@@ -386,6 +384,7 @@ class GroupChatCoordinator @Inject constructor(
         userText: String,
         initialOutcomes: List<AgentOutcome>,
         isForced: Boolean,
+        mentionAll: Boolean = false,
         onStreaming: (GroupAgentProfile, String, String, String?) -> Unit,
         onStreamingEnd: (String) -> Unit,
         onMessage: suspend (GroupChatMessage) -> Unit
@@ -394,7 +393,7 @@ class GroupChatCoordinator @Inject constructor(
         var round = 0
         while (round < repository.snapshot.value.settings.normalized().maxRounds) {
             round++
-            val task = buildCommanderTask(userText, currentOutcomes, round, isForced, members, commander)
+            val task = buildCommanderTask(userText, currentOutcomes, round, isForced, members, commander, mentionAll && round == 1)
             val outcome = runOne(
                 group = group,
                 agent = commander,
@@ -475,7 +474,8 @@ class GroupChatCoordinator @Inject constructor(
         round: Int,
         isForced: Boolean,
         members: List<GroupAgentProfile>,
-        commander: GroupAgentProfile
+        commander: GroupAgentProfile,
+        mentionAllFirst: Boolean = false
     ): String {
         val outcomeText = if (outcomes.isEmpty()) {
             ""
@@ -496,6 +496,9 @@ class GroupChatCoordinator @Inject constructor(
         }
         return buildString {
             appendLine("你是本群指挥官。当前是第 $round 轮协作，用户需求如下：")
+            if (mentionAllFirst) {
+                appendLine("用户在群里 @全体 发言。按群规则由你先回复：先接话说明你的判断/安排，需要成员参与时再逐行派发 @成员名：具体任务；其他成员不会抢答，只会在你点名派发后发言。简单问题可直接答复，不必为了 @全体 就派发所有人。")
+            }
             appendLine(userText)
             appendLine(outcomeText)
             appendLine()
