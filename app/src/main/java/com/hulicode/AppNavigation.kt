@@ -62,7 +62,9 @@ import com.hulicode.core.plugin.PluginUiEntry
 import com.hulicode.core.plugin.PluginUiEntryKind
 import com.hulicode.core.plugin.PluginUiSlots
 import com.hulicode.core.ui.EndModalDrawer
+import com.hulicode.core.ui.FloatingTabBarStyle
 import com.hulicode.core.ui.ImageViewerHost
+import com.hulicode.core.ui.LocalFloatingTabBarStyle
 import com.hulicode.core.ui.LocalImageViewer
 import com.hulicode.core.ui.PAGE_MOTION_MS
 import com.hulicode.core.ui.drawerWidth
@@ -583,7 +585,7 @@ fun AppNavigation(
     val navBarStyle by settingsViewModel.navBarStyle.collectAsStateWithLifecycle()
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var homeReselectSignal by remember { mutableStateOf(0) }
-    var providerEditorOpen by remember { mutableStateOf(false) }
+    var subTabBarPageOpen by remember { mutableStateOf(false) }
     var settingsReselectSignal by remember { mutableStateOf(0) }
     val selectTab: (MainTab) -> Unit = { tab ->
         if (tab != currentTab) {
@@ -617,9 +619,10 @@ fun AppNavigation(
       // 其它风格保持布局流内贴边栏。液态玻璃是悬浮覆盖层，四栏页面统一按
       // 栏高 + 系统导航条留底距，否则首页/文件/设置最后一项会被栏挡住点不到。
       val showBottomBar = currentTab != null && !imeVisible && !onboardingUiState.active &&
-          // 供应商编辑页自带「配置 / 模型」浮动栏，窄窗下隐藏主导航避免两栏叠挡；
-          // 大屏双栏编辑区不在主导航正上方，保持导航可见。
-          !(providerEditorOpen && !expanded)
+          // 自带子导航栏的页面（供应商编辑「配置 / 模型」、连接与同步
+          // 「连接配置 / 挂载目录 / 内置FTP」）窄窗下隐藏主导航，避免两栏叠挡；
+          // 大屏双栏详情区不在主导航正上方，保持导航可见。
+          !(subTabBarPageOpen && !expanded)
       // backdrop 录入层只跟导航栏风格走，键盘弹起时不摘：摘掉全屏 layerBackdrop 与
       // 玻璃栏卸载、视口留距跳变挤在键盘动画同一帧，暂停结算/列表重建再撞上来时
       // 容易触发 backdrop 的 RenderThread 崩溃（表现为点输入框弹键盘瞬间闪退）。
@@ -732,7 +735,7 @@ fun AppNavigation(
                 drawerState = drawerState,
                 revealChatOnPhone = { editorSurface.revealChatOnPhone() },
                 reselectSignal = settingsReselectSignal,
-                onProviderEditorVisibleChanged = { providerEditorOpen = it }
+                onSubTabBarPageVisibleChanged = { subTabBarPageOpen = it }
             )
             toolsNavGraph(
                 navController = navController,
@@ -787,7 +790,13 @@ fun AppNavigation(
 
     CompositionLocalProvider(
         LocalOnboardingTargetRegistry provides onboardingRegistry,
-        LocalImageViewer provides drawerImageViewerState
+        LocalImageViewer provides drawerImageViewerState,
+        // 页面内子导航栏（供应商编辑、连接与同步等）跟随外观设置的导航栏风格。
+        LocalFloatingTabBarStyle provides when (navBarStyle) {
+            NavBarStyle.DEFAULT -> FloatingTabBarStyle.DEFAULT
+            NavBarStyle.LIQUID_GLASS -> FloatingTabBarStyle.LIQUID_GLASS
+            NavBarStyle.MIUI -> FloatingTabBarStyle.MIUI
+        }
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
     // 文件树里点开的图片走这个查看器；聊天面板自带一个，两层互不影响。

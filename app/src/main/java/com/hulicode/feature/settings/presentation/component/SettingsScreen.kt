@@ -87,7 +87,7 @@ fun SettingsScreen(
     onOnboardingDismissFetchDialog: (() -> Unit)? = null,
     reselectSignal: Int = 0,
     onOpenAccount: (() -> Unit)? = null,
-    onProviderEditorVisibleChanged: (Boolean) -> Unit = {}
+    onSubTabBarPageVisibleChanged: (Boolean) -> Unit = {}
 ) {
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val logLevel by viewModel.logLevel.collectAsStateWithLifecycle()
@@ -209,13 +209,17 @@ fun SettingsScreen(
     val ui = remember(context, appearanceScope) {
         SettingsUiState(context, appearanceScope, resetAppearanceState)
     }
-    // 供应商编辑页自带「配置 / 模型」浮动栏，与主底部导航同处屏幕底部会互相遮挡；
+    // 自带子导航栏的页面（供应商编辑「配置 / 模型」、连接与同步
+    // 「连接配置 / 挂载目录 / 内置FTP」）与主底部导航同处屏幕底部会互相遮挡；
     // 打开时通知上层隐藏主导航，离开设置页时复位，避免切到其它 tab 后导航仍不见。
     LaunchedEffect(ui.section) {
-        onProviderEditorVisibleChanged(ui.section == SettingsSection.ProviderEditor)
+        onSubTabBarPageVisibleChanged(
+            ui.section == SettingsSection.ProviderEditor ||
+                ui.section == SettingsSection.RemoteServers
+        )
     }
     DisposableEffect(Unit) {
-        onDispose { onProviderEditorVisibleChanged(false) }
+        onDispose { onSubTabBarPageVisibleChanged(false) }
     }
     // 底部栏重选「设置」回菜单根（信号变化才触发，初次进入不重置）。
     var lastReselectSignal by remember { mutableStateOf(reselectSignal) }

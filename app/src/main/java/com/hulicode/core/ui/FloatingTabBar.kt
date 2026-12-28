@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -25,11 +26,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -53,6 +58,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -69,6 +76,166 @@ data class FloatingTabItem(
     val label: String
 )
 
+/** 页面内子导航栏风格，与外观设置里的主导航栏风格一一对应。 */
+enum class FloatingTabBarStyle { DEFAULT, LIQUID_GLASS, MIUI }
+
+/**
+ * 子导航栏当前风格，由 AppNavigation 按外观设置注入；
+ * 未注入时保持原有悬浮液态玻璃胶囊外观。
+ */
+val LocalFloatingTabBarStyle = compositionLocalOf { FloatingTabBarStyle.LIQUID_GLASS }
+
+/**
+ * 默认 / MIUI 风格子导航栏：与主导航栏同款贴边栏
+ * （默认 = M3 NavigationBar 的 surfaceContainer 底 + secondaryContainer 指示胶囊；
+ * MIUI = 白底 + 分隔线 + 选中浅色胶囊 + 加粗标签 + 无涟漪按压缩放）。
+ * 总高与悬浮胶囊版一致（68dp），各页面原有底部留距不用改。
+ */
+@Composable
+private fun StyledFloatingTabBar(
+    style: FloatingTabBarStyle,
+    selected: Int,
+    items: List<FloatingTabItem>,
+    modifier: Modifier = Modifier,
+    onSelect: (Int) -> Unit
+) {
+    when (style) {
+        FloatingTabBarStyle.DEFAULT -> Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(68.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .selectableGroup()
+        ) {
+            items.forEachIndexed { index, item ->
+                val isSelected = index == selected
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.Tab
+                        ) { onSelect(index) }
+                        .semantics(mergeDescendants = true) {},
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(64.dp)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(Radius.pill))
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.secondaryContainer
+                                else Color.Transparent
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                            tint = if (isSelected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = item.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isSelected) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        FloatingTabBarStyle.MIUI -> Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+        ) {
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(67.dp)
+                    .padding(vertical = 6.dp)
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                items.forEachIndexed { index, item ->
+                    val isSelected = index == selected
+                    val interaction = remember(index) { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
+                    val pressScale by animateFloatAsState(
+                        targetValue = if (pressed) 0.9f else 1f,
+                        label = "miui-subtab-press"
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(14.dp))
+                            // 与主导航 MIUI 风格一致：无涟漪，避免整格灰黑覆盖。
+                            .selectable(
+                                selected = isSelected,
+                                interactionSource = interaction,
+                                indication = null,
+                                role = Role.Tab
+                            ) { onSelect(index) }
+                            .semantics(mergeDescendants = true) {},
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = pressScale
+                                    scaleY = pressScale
+                                }
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (isSelected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    } else {
+                                        Color.Transparent
+                                    }
+                                )
+                                .padding(horizontal = 16.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp),
+                                tint = if (isSelected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold
+                            else FontWeight.Normal,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+        FloatingTabBarStyle.LIQUID_GLASS -> Unit
+    }
+}
+
 /**
  * 底部悬浮液态玻璃 Tab 栏（PagerState 联动版）：
  * - 滑动页面主体时，底栏指示器 100% 毫秒级跟手同步平移；
@@ -84,6 +251,24 @@ fun FloatingTabBar(
     isScrolling: Boolean = false
 ) {
     val coroutineScope = rememberCoroutineScope()
+    // 子导航栏跟随外观设置的导航栏风格：默认 / MIUI 走贴边栏，液态玻璃走悬浮胶囊。
+    val tabBarStyle = LocalFloatingTabBarStyle.current
+    if (tabBarStyle != FloatingTabBarStyle.LIQUID_GLASS) {
+        StyledFloatingTabBar(
+            style = tabBarStyle,
+            selected = pagerState.currentPage,
+            items = items,
+            modifier = modifier
+        ) { index ->
+            coroutineScope.launch {
+                pagerState.animateScrollToPage(
+                    page = index,
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f)
+                )
+            }
+        }
+        return
+    }
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
 
     val contentAlpha by animateFloatAsState(
@@ -369,6 +554,17 @@ fun FloatingTabBar(
     modifier: Modifier = Modifier,
     isScrolling: Boolean = false
 ) {
+    val tabBarStyle = LocalFloatingTabBarStyle.current
+    if (tabBarStyle != FloatingTabBarStyle.LIQUID_GLASS) {
+        StyledFloatingTabBar(
+            style = tabBarStyle,
+            selected = selected,
+            items = items,
+            modifier = modifier,
+            onSelect = onSelect
+        )
+        return
+    }
     val contentAlpha by animateFloatAsState(
         targetValue = if (isScrolling) 0.35f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),

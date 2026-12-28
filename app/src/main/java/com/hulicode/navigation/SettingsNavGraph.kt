@@ -35,7 +35,7 @@ internal fun NavGraphBuilder.settingsNavGraph(
     drawerState: DrawerState,
     revealChatOnPhone: () -> Unit,
     reselectSignal: Int = 0,
-    onProviderEditorVisibleChanged: (Boolean) -> Unit = {}
+    onSubTabBarPageVisibleChanged: (Boolean) -> Unit = {}
 ) {
     composable("settings") {
         // 复用 Activity 级 settingsViewModel（MainActivity 顶部已创建并 init），
@@ -91,7 +91,7 @@ internal fun NavGraphBuilder.settingsNavGraph(
             },
             onShowStarPrompt = { starPromptCoordinator.showManual() },
             reselectSignal = reselectSignal,
-            onProviderEditorVisibleChanged = onProviderEditorVisibleChanged,
+            onSubTabBarPageVisibleChanged = onSubTabBarPageVisibleChanged,
             onOpenAccount = {
                 if (navController.currentDestination?.route != "account") {
                     navController.navigate("account") { launchSingleTop = true }
