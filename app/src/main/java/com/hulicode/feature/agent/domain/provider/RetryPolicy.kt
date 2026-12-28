@@ -457,7 +457,7 @@ fun isRetriableConversationError(t: Throwable): Boolean {
     // 原样重发必然同样失败，交上层剥图片/压输出上限/关惩罚参数后纠正重发，
     // 不在这里烧用户重试次数。
     if (t.isMultimodalNotEnabledError() || t.maxOutputTokensLimitFromError() != null ||
-        t.isUnsupportedPenaltyError()
+        t.isUnsupportedPenaltyError() || t.isUnsupportedMaxTokensFieldError()
     ) return false
     if (t is StreamApiException && t.code.normalizedStreamCode() in NON_RETRYABLE_LOCAL_SIZE_CODES) return false
     return true
@@ -649,7 +649,7 @@ private val CLOSED_STREAM_MESSAGES = setOf("closed", "socket closed", "stream cl
  */
 fun isDeterministicClientError(t: Throwable): Boolean {
     if (t.isMultimodalNotEnabledError() || t.maxOutputTokensLimitFromError() != null ||
-        t.isUnsupportedPenaltyError()
+        t.isUnsupportedPenaltyError() || t.isUnsupportedMaxTokensFieldError()
     ) return true
     // 403 响应体明确鉴权/参数错：切完 Key 快速失败，不按普通 403 退避重试。
     if (t.isExplicitNonRetryable403Error()) return true

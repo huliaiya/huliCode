@@ -10,6 +10,8 @@ import com.hulicode.feature.agent.domain.provider.AIResponse
 import com.hulicode.feature.agent.domain.provider.AIStreamChunk
 import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
 import com.hulicode.feature.agent.domain.provider.ReasoningLearning
+import com.hulicode.feature.agent.domain.provider.MaxTokensLearning
+import com.hulicode.feature.agent.domain.provider.maxOutputTokensLimitFromError
 import com.hulicode.feature.agent.domain.provider.StreamApiException
 import com.hulicode.feature.agent.domain.provider.currentKeyId
 import com.hulicode.feature.agent.domain.provider.effectiveMaxRetries
@@ -76,7 +78,7 @@ private fun OpenAIAdapter.buildResponsesRequest(
     // 与 Chat 路径对齐：温度与输出上限此前在 Responses 路径被静默丢弃，
     // 元数据给的输出上限和上下文 clamp 在这条端点上完全不生效。
     temperature?.let { request["temperature"] = it }
-    maxOutputTokens?.takeIf { it > 0 }?.let { request["max_output_tokens"] = it }
+    effectiveMaxOutputTokens()?.takeIf { it > 0 }?.let { request["max_output_tokens"] = it }
     // Responses 端点的思考字段：effort 走 reasoning.effort；厂商私有开关走 thinking / enable_thinking。
     val reasoningPlan = responsesReasoningPlan(reasoningEffort)
     when (val wire = reasoningPlan.wire) {
@@ -127,7 +129,9 @@ internal suspend fun OpenAIAdapter.completeViaResponses(
     messages: List<AgentMessage>,
     tools: List<AgentTool>,
     reasoningEffort: String?,
-    fastMode: Boolean
+    fastMode: Boolean,
+    maxTokensCorrectionTried: Boolean = false,
+    usedRetries: Int = alreadyUsedRetries
 ): AIResponse {
     val request = buildResponsesRequest(systemPrompt, messages, tools, reasoningEffort, stream = false, fastMode = fastMode)
     val seq = AILogger.logRequest(logSessionId, "OpenAI", model, "POST", resolveApiUrl(), request)
@@ -138,7 +142,7 @@ internal suspend fun OpenAIAdapter.completeViaResponses(
             maxRetries = maxNetworkRetries,
             backoff = retryBackoff,
             gatewayStageRetries = gatewayStageRetries,
-            alreadyUsedRetries = alreadyUsedRetries,
+            alreadyUsedRetries = usedRetries,
             onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
         ) {
             withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
@@ -152,6 +156,18 @@ internal suspend fun OpenAIAdapter.completeViaResponses(
         AILogger.logError(logSessionId, "OpenAI", enriched, seq)
         // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
         ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
+        MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
+        // 非流式 max_output_tokens 超限纠正：学到上限后重建请求再发一次，
+        // 计入用户重试次数，填 0 不重发（已学习，下次首发即压住）。
+        if (!maxTokensCorrectionTried && enriched.maxOutputTokensLimitFromError() != null &&
+            usedRetries < maxNetworkRetries.coerceAtLeast(0)
+        ) {
+            return completeViaResponses(
+                systemPrompt, messages, tools, reasoningEffort, fastMode,
+                maxTokensCorrectionTried = true,
+                usedRetries = usedRetries + 1
+            )
+        }
         throw enriched
     }
     AILogger.logResponse(logSessionId, "OpenAI", response, seq)
@@ -306,6 +322,7 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponses(
         AILogger.logError(logSessionId, "OpenAI", enriched, seq)
         // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
         ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
+        MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
         throw enriched
     } finally {
         sseLog.finish()
@@ -672,6 +689,7 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
         val enriched = e.enrichWithHttpErrorBody()
         AILogger.logError(logSessionId, "OpenAI", enriched, seq)
         ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
+        MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
         throw enriched
     } finally {
         watchdog.cancel()

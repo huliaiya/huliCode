@@ -30,6 +30,8 @@ import com.hulicode.feature.agent.domain.provider.isMultimodalNotEnabledError
 import com.hulicode.feature.agent.domain.provider.isUnsupportedPenaltyError
 import com.hulicode.feature.agent.domain.provider.PenaltyLearning
 import com.hulicode.feature.agent.domain.provider.maxOutputTokensLimitFromError
+import com.hulicode.feature.agent.domain.provider.MaxTokensLearning
+import com.hulicode.feature.agent.domain.provider.isUnsupportedMaxTokensFieldError
 import com.hulicode.feature.agent.domain.provider.toRetryErrorInfo
 import com.hulicode.feature.agent.domain.provider.RetryErrorInfo
 import com.hulicode.feature.agent.domain.provider.RetryErrorKind
@@ -430,6 +432,9 @@ class LlmRequestPipeline @Inject constructor(
             // 部分 Messages 端点会在生成前校验输入与 max_tokens 的总和：按本轮预测输入临时收紧输出上限。
             val contextWindow = modelMetadata.contextTokens.takeIf { it > 0 } ?: ModelContextPolicy.DEFAULT_CONTEXT_TOKENS
             var outputLimit = provider.maxOutputTokens?.takeIf { it > 0 } ?: ModelContextPolicy.outputReserveTokens(modelMetadata)
+            // 跨轮学到的部署实际上限：首发就压到该值，不再每轮先撞一次 400。
+            MaxTokensLearning.learnedLimit(provider.providerId, provider.baseUrl, provider.model)
+                ?.let { outputLimit = minOf(outputLimit, it) }
             // 辅助判定模型（深度思考设置）：未选/装配失败为 null，回退本地规则。
             val judgeProvider = if (loopSettings.detectionEnabled &&
                 LoopJudge.needsJudge(loopSettings.detectionMode, loopSettings.judgeModel.isNotBlank())
@@ -464,7 +469,8 @@ class LlmRequestPipeline @Inject constructor(
             // 与网关瘦身共用三级动作但独立计数、不限体量。
             var invalidParamsRecoveriesUsed = 0
             var multimodalStripped = false
-            var maxTokensClamped = false
+            var maxTokensCorrections = 0
+            var maxTokensFieldSwitched = false
             // 跨轮学习：此前已确认该渠道该模型不接受惩罚参数时，首发就不下发，
             // 工具循环每轮/新会话不再各撞一次 400（见 PenaltyLearning）。
             var disableRepetitionPenalty = PenaltyLearning.shouldDisable(
@@ -711,9 +717,11 @@ class LlmRequestPipeline @Inject constructor(
                     snapshotRecoveryTried = snapshotRecoveryTriedState
                 )
             } catch (gatewayError: Exception) {
-                // 确定性参数错纠正重发（各一次、已吐字不重发）：多模态未启用 ->
+                // 确定性参数错纠正重发（已吐字不重发）：多模态未启用 ->
                 // 剥本次发送的全部图片；max_tokens 超上游上限 -> 按报错明示上限
-                // 压输出上限；惩罚参数只许 0（推理模型）-> 整组不下发
+                // 压输出上限（最多 3 次逐级压低）并跨轮学习；字段名被拒 ->
+                // 换 max_tokens/max_completion_tokens 并跨轮学习；惩罚参数只许 0
+                // （推理模型）-> 整组不下发
                 // frequency/presence penalty 并跨轮学习。纠正重发与普通重试
                 // 同口径计入用户重试次数：用户填 0 表示不自动重发，纠正也不
                 // 例外（但惩罚参数仍先学习，用户手动重试整轮时首发即纠正）。
@@ -722,8 +730,15 @@ class LlmRequestPipeline @Inject constructor(
                     stream.text.isEmpty() && stream.reasoning.isEmpty()
                 ) {
                     val multimodal = !multimodalStripped && gatewayError.isMultimodalNotEnabledError()
-                    val tokenLimit = if (maxTokensClamped) null
+                    // 网关可能逐级揭示更低上限：允许最多纠正 3 次、每次必须更低。
+                    val tokenLimit = if (maxTokensCorrections >= 3) null
                         else gatewayError.maxOutputTokensLimitFromError()
+                    val unsupportedField = !maxTokensFieldSwitched &&
+                        gatewayError.isUnsupportedMaxTokensFieldError()
+                    // 先学习再判重试次数：填 0 不自动重发时，用户手动重试首发即纠正。
+                    MaxTokensLearning.observe(
+                        provider.providerId, provider.baseUrl, provider.model, gatewayError
+                    )
                     val unsupportedPenalty = !disableRepetitionPenalty &&
                         gatewayError.isUnsupportedPenaltyError()
                     if (unsupportedPenalty) {
@@ -731,7 +746,7 @@ class LlmRequestPipeline @Inject constructor(
                             provider.providerId, provider.baseUrl, provider.model, gatewayError
                         )
                     }
-                    if ((multimodal || unsupportedPenalty ||
+                    if ((multimodal || unsupportedPenalty || unsupportedField ||
                         (tokenLimit != null && tokenLimit < outputLimit)) &&
                         retriesConsumed < userMaxRetries
                     ) {
@@ -741,8 +756,11 @@ class LlmRequestPipeline @Inject constructor(
                             attemptMessages = sanitizeImagesForModel(attemptMessages, false)
                         }
                         if (tokenLimit != null && tokenLimit < outputLimit) {
-                            maxTokensClamped = true
+                            maxTokensCorrections++
                             outputLimit = tokenLimit
+                        }
+                        if (unsupportedField) {
+                            maxTokensFieldSwitched = true
                         }
                         if (unsupportedPenalty) {
                             disableRepetitionPenalty = true

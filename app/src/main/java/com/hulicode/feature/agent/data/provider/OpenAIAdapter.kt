@@ -18,6 +18,9 @@ import com.hulicode.feature.agent.domain.provider.PenaltyLearning
 import com.hulicode.feature.agent.domain.provider.ReasoningLearning
 import com.hulicode.feature.agent.domain.provider.RepetitionPenalty
 import com.hulicode.feature.agent.domain.provider.isUnsupportedPenaltyError
+import com.hulicode.feature.agent.domain.provider.MaxTokensLearning
+import com.hulicode.feature.agent.domain.provider.isUnsupportedMaxTokensFieldError
+import com.hulicode.feature.agent.domain.provider.maxOutputTokensLimitFromError
 import com.hulicode.feature.agent.domain.provider.ReasoningProtocol
 import com.hulicode.feature.agent.domain.provider.ReasoningResolver
 import com.hulicode.feature.agent.domain.provider.StreamApiException
@@ -255,10 +258,14 @@ class OpenAIAdapter @Inject constructor(
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
             PenaltyLearning.observe(providerId, baseUrl, model, enriched)
-            // 非流式惩罚参数纠正（压缩/判定等旁路不经工作流管线）：学到后
-            // 整组不下发重建请求再发一次。纠正计入用户重试次数，填 0 不重发
-            // （已学习，下次首发即纠正），与流式管线同口径。
-            if (!penaltyCorrectionTried && enriched.isUnsupportedPenaltyError() &&
+            MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
+            // 非流式参数纠正（压缩/判定等旁路不经工作流管线）：惩罚参数整组
+            // 不下发、max_tokens 压到学到的上限或换字段名，重建请求再发一次。
+            // 纠正计入用户重试次数，填 0 不重发（已学习，下次首发即纠正），
+            // 与流式管线同口径。
+            if (!penaltyCorrectionTried && (enriched.isUnsupportedPenaltyError() ||
+                enriched.isUnsupportedMaxTokensFieldError() ||
+                enriched.maxOutputTokensLimitFromError() != null) &&
                 usedRetries < maxNetworkRetries.coerceAtLeast(0)
             ) {
                 return completeRequest(
@@ -326,6 +333,15 @@ class OpenAIAdapter @Inject constructor(
             repetitionPenalty
         }
 
+    /** 已学上限封顶后的输出上限：元数据标得比部署实际高时首发就压住。 */
+    internal fun effectiveMaxOutputTokens(): Int? =
+        MaxTokensLearning.cap(providerId, baseUrl, model, maxOutputTokens)
+
+    /** 字段名先看跨轮学习（端点实测），未学到才按主机猜测。 */
+    internal fun effectiveUsesMaxCompletionTokens(): Boolean =
+        MaxTokensLearning.learnedUseCompletionTokens(providerId, baseUrl, model)
+            ?: usesMaxCompletionTokens(baseUrl, model)
+
     /** Chat Completions 请求体构造的单一入口（非流式与流式共用）。 */
     private fun buildChatCompletionRequest(
         openAIMessages: List<OpenAIChatMessage>,
@@ -351,9 +367,9 @@ class OpenAIAdapter @Inject constructor(
             stream_options = if (stream) StreamOptions(include_usage = true) else null,
             prompt_cache_key = if (chatCacheKeyEnabled) logSessionId else null,
             service_tier = "fast".takeIf { fastMode },
-            // 字段按端点主机选（见 usesMaxCompletionTokens），不按模型名误判第三方端点。
-            max_tokens = maxOutputTokens?.takeIf { it > 0 && !usesMaxCompletionTokens(baseUrl, model) },
-            max_completion_tokens = maxOutputTokens?.takeIf { it > 0 && usesMaxCompletionTokens(baseUrl, model) }
+            // 字段先看学习结果、未学到按端点主机选（见 usesMaxCompletionTokens）。
+            max_tokens = effectiveMaxOutputTokens()?.takeIf { it > 0 && !effectiveUsesMaxCompletionTokens() },
+            max_completion_tokens = effectiveMaxOutputTokens()?.takeIf { it > 0 && effectiveUsesMaxCompletionTokens() }
         )
     }
 
@@ -672,6 +688,7 @@ class OpenAIAdapter @Inject constructor(
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
             PenaltyLearning.observe(providerId, baseUrl, model, enriched)
+            MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
             throw enriched
         } finally {
             // 无论成功/失败/取消，把已收到的原始 SSE 落盘（重试时会从上次中断处续写）。

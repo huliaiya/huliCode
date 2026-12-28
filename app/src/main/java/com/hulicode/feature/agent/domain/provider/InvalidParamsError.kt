@@ -147,7 +147,7 @@ private fun Throwable.hasBadResponseWrapper(): Boolean {
     if (isConversationBlocked(this)) return false
     if (isContextOverflowError(this)) return false
     if (isMultimodalNotEnabledError() || maxOutputTokensLimitFromError() != null) return false
-    if (isUnsupportedPenaltyError()) return false
+    if (isUnsupportedPenaltyError() || isUnsupportedMaxTokensFieldError()) return false
     val statuses = mutableSetOf<Int>()
     var streamCodeHit = false
     var current: Throwable? = this
@@ -310,10 +310,43 @@ fun Throwable.isMultimodalNotEnabledError(): Boolean {
  * 解析到后把本次输出上限压到该值再发；手动原样重试只会重复撞同一上限。
  */
 fun Throwable.maxOutputTokensLimitFromError(): Int? {
+    // 输入 + max_tokens 超上下文窗口是上下文超限（走压缩），不是输出上限本身：
+    // 文案里的数字是窗口大小，拿它压输出上限只会把请求压错方向。
+    if (isContextOverflowError(this)) return null
     val text = providerErrorText()
-    val match = MAX_OUTPUT_LIMIT_REGEX.find(text) ?: return null
-    return match.groupValues[1].replace(",", "").toIntOrNull()?.takeIf { it > 0 }
+    for ((regex, strictLess) in MAX_OUTPUT_LIMIT_PATTERNS) {
+        val raw = regex.find(text)?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() } ?: continue
+        val value = raw.replace(",", "").toIntOrNull() ?: continue
+        val limit = if (strictLess) value - 1 else value
+        if (limit > 0) return limit
+    }
+    return null
 }
+
+/**
+ * Chat Completions 输出上限字段名被端点拒绝，如 OpenAI 新模型的
+ * `Unsupported parameter: 'max_tokens' is not supported with this model.
+ * Use 'max_completion_tokens' instead.`，或反过来第三方端点只认 max_tokens、
+ * 拒 max_completion_tokens。字段按主机猜测（见 usesMaxCompletionTokens）
+ * 猜错时原样重试必然同样 400；应换另一个字段名重发并跨轮记住。
+ * 只认「不支持/未知 + 字段名」邻近形态，且被拒字段取最先出现的那个——
+ * 提示里建议改用的字段名不能误判成被拒字段。
+ */
+fun Throwable.isUnsupportedMaxTokensFieldError(): Boolean =
+    unsupportedMaxTokensField() != null
+
+/** 被拒的输出上限字段名（max_tokens / max_completion_tokens），无此形态返回 null。 */
+fun Throwable.unsupportedMaxTokensField(): String? {
+    val text = providerErrorText()
+    val match = UNSUPPORTED_MAX_TOKENS_FIELD_REGEX.find(text) ?: return null
+    // 两种 alternation 分别捕获字段名，取命中的那组。
+    return match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }
+}
+
+private val UNSUPPORTED_MAX_TOKENS_FIELD_REGEX = Regex(
+    """(?:unsupported|unrecognized|unknown|not\s+supported|not\s+allowed)\s+(?:parameter|field|argument)?\s*[:=]?\s*['"']?(max_tokens|max_completion_tokens)\b""" +
+        """|['"']?(max_tokens|max_completion_tokens)['"']?\s+(?:is\s+)?(?:not\s+supported|unsupported|not\s+allowed|unrecognized|unknown)\b"""
+)
 
 /**
  * 模型不接受非零重复惩罚参数，如推理模型的
@@ -338,6 +371,26 @@ private val UNSUPPORTED_PENALTY_REGEX = Regex(
         """|(?:unsupported|unrecognized|unknown)[^.\n]{0,80}?(?:presence_?penalty|frequency_?penalty)"""
 )
 
-private val MAX_OUTPUT_LIMIT_REGEX = Regex(
-    """\b(?:max_tokens|max_output_tokens|max_completion_tokens)\b[^0-9]{0,60}?(?:exceeds?(?:\s+the)?\s+limit\s+of|must\s+be\s*(?:<=|less\s+than\s+or\s+equal\s+to|at\s+most)|maximum(?:\s+value)?\s*(?:is|of|:)?|limit\s*(?:is|of|:)?)\s*([0-9][0-9,]*)"""
+/**
+ * 输出上限解析的文案形态（按特异性排序，第二项为「严格小于」需减一）。
+ * 数字必须锚在上限措辞之后：`max_tokens is too large: 128000. This model
+ * supports at most 65536` 里第一个数字是请求值，取它等于没压。
+ */
+private val MAX_OUTPUT_LIMIT_PATTERNS: List<Pair<Regex, Boolean>> = listOf(
+    // Anthropic: max_tokens: 128000 > 64000, which is the maximum allowed...
+    Regex("""\b(?:max_tokens|max_output_tokens|max_completion_tokens|maxoutputtokens)\b\s*[:=]?\s*[0-9][0-9,]*\s*>\s*([0-9][0-9,]*)""") to false,
+    // max_tokens must be between 1 and 65536 / in range [1, 65536]
+    Regex("""\b(?:max_tokens|max_output_tokens|max_completion_tokens|maxoutputtokens)\b[^0-9]{0,40}?(?:between|range)\s*\[?\s*[0-9][0-9,]*\s*(?:and|,|-|to)\s*([0-9][0-9,]*)""") to false,
+    // 严格小于：must be less than 65536 / < 65536（不含等号时上限减一）
+    Regex("""\b(?:max_tokens|max_output_tokens|max_completion_tokens|maxoutputtokens)\b[^0-9]{0,60}?(?:must\s+be\s*(?:less\s+than|<)|<)\s*([0-9][0-9,]*)""") to true,
+    // 请求值在前：max_tokens value 128000 exceeds the limit of 65536
+    Regex("""\b(?:max_tokens|max_output_tokens|max_completion_tokens|maxoutputtokens)\b[^0-9]{0,40}?[0-9][0-9,]*[^0-9]{0,60}?(?:exceeds?|greater\s+than|too\s+large)[^0-9]{0,60}?(?:limit\s*(?:is|of|:)?|maximum(?:\s+allowed)?(?:\s+value)?\s*(?:is|of|:)?|at\s+most)\s*([0-9][0-9,]*)""") to false,
+    // 通用：字段名邻近窗口内出现上限措辞 + 数字（含中文超过/上限）
+    Regex(
+        """\b(?:max_tokens|max_output_tokens|max_completion_tokens|maxoutputtokens)\b[^0-9]{0,160}?(?:exceeds?(?:\s+the)?(?:\s+model'?s)?(?:\s+maximum)?(?:\s+output)?(?:\s+token)?\s+limit\s+of|exceeds?(?:\s+the)?\s+maximum(?:\s+allowed)?(?:\s+value)?(?:\s+of|\s+is|:)?|must\s+be\s*(?:<=|less\s+than\s+or\s+equal\s+to|at\s+most|no\s+more\s+than)|maximum(?:\s+allowed)?(?:\s+value)?\s*(?:is|of|:)?|limit\s*(?:is|of|:)?|supports?\s+at\s+most|at\s+most|no\s+more\s+than|greater\s+than\s+the\s+maximum(?:\s+of)?|too\s+large[^0-9]{0,20}?[0-9][0-9,]*[^0-9]{0,80}?(?:at\s+most|maximum(?:\s+allowed)?(?:\s+value)?\s*(?:is|of|:)?|limit\s*(?:is|of|:)?)|超过[^0-9]{0,30}?(?:最大|上限)|超出[^0-9]{0,30}?(?:最大|上限)|最大(?:输出)?(?:限制|上限)?\s*(?:为|是|:)?|上限\s*(?:为|是|:)?)\s*([0-9][0-9,]*)"""
+    ) to false,
+    // 无字段名但明说输出上限：maximum output tokens is 65536 / output token limit of 65536
+    Regex("""(?:maximum|max)\s+output\s+tokens?\s*(?:is|of|:)?\s*([0-9][0-9,]*)|output\s+token\s+limit\s*(?:is|of|:)?\s*([0-9][0-9,]*)""") to false,
+    // 中文无字段名：最大输出 token 数为 65536
+    Regex("""最大输出\s*(?:token\s*)?(?:数|量)?\s*(?:为|是|:)\s*([0-9][0-9,]*)""") to false
 )

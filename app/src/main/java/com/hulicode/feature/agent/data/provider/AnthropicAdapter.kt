@@ -28,6 +28,8 @@ import com.hulicode.feature.agent.domain.provider.MAX_NETWORK_RETRIES
 import com.hulicode.feature.agent.domain.provider.RetryBackoff
 import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimiter
 import com.hulicode.feature.agent.domain.provider.ReasoningLearning
+import com.hulicode.feature.agent.domain.provider.MaxTokensLearning
+import com.hulicode.feature.agent.domain.provider.maxOutputTokensLimitFromError
 import com.hulicode.feature.agent.domain.provider.ReasoningProtocol
 import com.hulicode.feature.agent.domain.provider.ReasoningResolver
 import com.hulicode.feature.agent.domain.provider.StreamApiException
@@ -150,7 +152,9 @@ class AnthropicAdapter @Inject constructor(
         messages: List<AgentMessage>,
         tools: List<AgentTool>,
         reasoningEffort: String?,
-        fastMode: Boolean
+        fastMode: Boolean,
+        maxTokensCorrectionTried: Boolean = false,
+        usedRetries: Int = alreadyUsedRetries
     ): AIResponse {
         val converted = convertToAnthropicMessages(messages, cacheBreakpointsEnabled)
         val anthropicMessages = converted.messages
@@ -164,7 +168,7 @@ class AnthropicAdapter @Inject constructor(
                 maxRetries = maxNetworkRetries,
                 backoff = retryBackoff,
                 gatewayStageRetries = gatewayStageRetries,
-                alreadyUsedRetries = alreadyUsedRetries,
+                alreadyUsedRetries = usedRetries,
                 onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
             ) {
                 withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
@@ -178,6 +182,18 @@ class AnthropicAdapter @Inject constructor(
             AILogger.logError(logSessionId, "Anthropic", enriched, seq)
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
+            MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
+            // 非流式 max_tokens 超限纠正：学到上限后重建请求再发一次，
+            // 计入用户重试次数，填 0 不重发（已学习，下次首发即压住）。
+            if (!maxTokensCorrectionTried && enriched.maxOutputTokensLimitFromError() != null &&
+                usedRetries < maxNetworkRetries.coerceAtLeast(0)
+            ) {
+                return completeRequest(
+                    systemPrompt, messages, tools, reasoningEffort, fastMode,
+                    maxTokensCorrectionTried = true,
+                    usedRetries = usedRetries + 1
+                )
+            }
             throw enriched
         }
         AILogger.logResponse(logSessionId, "Anthropic", response, seq)
@@ -514,6 +530,7 @@ class AnthropicAdapter @Inject constructor(
             AILogger.logError(logSessionId, "Anthropic", enriched, seq)
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
+            MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
             throw enriched
         } finally {
             // 无论成功/失败/取消，把已收到的原始 SSE 落盘（重试时会从上次中断处续写）。
@@ -596,15 +613,15 @@ class AnthropicAdapter @Inject constructor(
         if (useFullUrl) baseUrl else joinUrl(baseUrl, defaultProviderApiPath(ProviderType.ANTHROPIC))
 
     /**
-     * 最大输出 token：优先用模型元数据的输出上限，缺失时回退 [DEFAULT_MAX_TOKENS]。
-     * 开启 thinking 时思考预算计入 max_tokens，须留出正文空间，故不得低于预算 + [MIN_CONTENT_TOKENS]。
+     * 最大输出 token：优先用模型元数据的输出上限，缺失时回退 [DEFAULT_MAX_TOKENS]，
+     * 并压到跨轮学到的部署实际上限以内。
      */
     private fun resolveMaxTokens(thinking: AnthropicThinkingConfig?): Int {
-        val limit = maxOutputTokens?.takeIf { it > 0 } ?: DEFAULT_MAX_TOKENS
-        val budget = thinking?.budget_tokens ?: return limit
-        // clamp 生效时上限是上下文剩余量，为思考预算突破它会重新撞上端点的总和校验。
-        if (outputClamp.isClamped) return limit
-        return maxOf(limit, budget + MIN_CONTENT_TOKENS)
+        // 上限取元数据与已学部署上限的较小者，绝不为思考预算把 max_tokens
+        // 抬过上限——抬过必撞 400「max_tokens: X > Y maximum allowed」；
+        // 预算装不下时由 adjustThinkingBudget 压预算/关思考保正文。
+        val requested = maxOutputTokens?.takeIf { it > 0 } ?: DEFAULT_MAX_TOKENS
+        return MaxTokensLearning.cap(providerId, baseUrl, model, requested) ?: requested
     }
 
     /** thinking / redacted_thinking 块原样序列化为快照；无块时 null。 */

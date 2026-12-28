@@ -22,6 +22,8 @@ import com.hulicode.feature.agent.domain.provider.MAX_NETWORK_RETRIES
 import com.hulicode.feature.agent.domain.provider.RetryBackoff
 import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimiter
 import com.hulicode.feature.agent.domain.provider.PenaltyLearning
+import com.hulicode.feature.agent.domain.provider.MaxTokensLearning
+import com.hulicode.feature.agent.domain.provider.maxOutputTokensLimitFromError
 import com.hulicode.feature.agent.domain.provider.ReasoningLearning
 import com.hulicode.feature.agent.domain.provider.isUnsupportedPenaltyError
 import com.hulicode.feature.agent.domain.provider.ReasoningProtocol
@@ -182,7 +184,11 @@ class GeminiAdapter @Inject constructor(
         usedRetries: Int = alreadyUsedRetries
     ): AIResponse {
         if (useResponseApi) {
-            return completeViaInteractions(systemPrompt, messages, tools, reasoningEffort)
+            return completeViaInteractions(
+                systemPrompt, messages, tools, reasoningEffort,
+                maxTokensCorrectionTried = penaltyCorrectionTried,
+                usedRetries = usedRetries
+            )
         }
 
         val request = buildRequestBody(systemPrompt, messages, tools, reasoningEffort)
@@ -211,9 +217,12 @@ class GeminiAdapter @Inject constructor(
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
             PenaltyLearning.observe(providerId, baseUrl, model, enriched)
-            // 非流式惩罚参数纠正：学到后整组不下发重建请求再发一次，
-            // 计入用户重试次数、填 0 不重发（已学习），与流式管线同口径。
-            if (!penaltyCorrectionTried && enriched.isUnsupportedPenaltyError() &&
+            MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
+            // 非流式参数纠正：惩罚参数整组不下发、maxOutputTokens 压到学到
+            // 的上限，重建请求再发一次；计入用户重试次数、填 0 不重发
+            // （已学习），与流式管线同口径。
+            if (!penaltyCorrectionTried && (enriched.isUnsupportedPenaltyError() ||
+                enriched.maxOutputTokensLimitFromError() != null) &&
                 usedRetries < maxNetworkRetries.coerceAtLeast(0)
             ) {
                 return completeRequest(
@@ -566,6 +575,7 @@ class GeminiAdapter @Inject constructor(
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
             PenaltyLearning.observe(providerId, baseUrl, model, enriched)
+            MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
             throw enriched
         } finally {
             sseLog.finish()
@@ -600,7 +610,7 @@ class GeminiAdapter @Inject constructor(
         if (stream) request["stream"] = true
 
         val generationConfig = mutableMapOf<String, Any>()
-        maxOutputTokens?.takeIf { it > 0 }?.let { generationConfig["max_output_tokens"] = it }
+        effectiveMaxOutputTokens()?.takeIf { it > 0 }?.let { generationConfig["max_output_tokens"] = it }
         interactionsThinkingLevel(reasoningEffort)?.let {
             generationConfig["thinking_level"] = it
             // 不显式要摘要就只能拿到思考签名、拿不到可展示的思考文本，UI 的思考区会一直空着。
@@ -629,7 +639,9 @@ class GeminiAdapter @Inject constructor(
         systemPrompt: String,
         messages: List<AgentMessage>,
         tools: List<AgentTool>,
-        reasoningEffort: String?
+        reasoningEffort: String?,
+        maxTokensCorrectionTried: Boolean = false,
+        usedRetries: Int = alreadyUsedRetries
     ): AIResponse {
         val request = buildInteractionsRequest(systemPrompt, messages, tools, reasoningEffort, stream = false)
         val seq = AILogger.logRequest(logSessionId, "Gemini", model, "POST", resolveInteractionsUrl(stream = false), request)
@@ -640,7 +652,7 @@ class GeminiAdapter @Inject constructor(
                 maxRetries = maxNetworkRetries,
                 backoff = retryBackoff,
                 gatewayStageRetries = gatewayStageRetries,
-                alreadyUsedRetries = alreadyUsedRetries,
+                alreadyUsedRetries = usedRetries,
                 onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
             ) {
                 withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
@@ -655,6 +667,16 @@ class GeminiAdapter @Inject constructor(
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
             PenaltyLearning.observe(providerId, baseUrl, model, enriched)
+            MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
+            if (!maxTokensCorrectionTried && enriched.maxOutputTokensLimitFromError() != null &&
+                usedRetries < maxNetworkRetries.coerceAtLeast(0)
+            ) {
+                return completeViaInteractions(
+                    systemPrompt, messages, tools, reasoningEffort,
+                    maxTokensCorrectionTried = true,
+                    usedRetries = usedRetries + 1
+                )
+            }
             throw enriched
         }
         AILogger.logResponse(logSessionId, "Gemini", response, seq)
@@ -805,11 +827,16 @@ class GeminiAdapter @Inject constructor(
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
             PenaltyLearning.observe(providerId, baseUrl, model, enriched)
+            MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
             throw enriched
         } finally {
             sseLog.finish()
         }
     }
+
+    /** 已学上限封顶后的输出上限。 */
+    private fun effectiveMaxOutputTokens(): Int? =
+        MaxTokensLearning.cap(providerId, baseUrl, model, maxOutputTokens)
 
     /**
      * generateContent / streamGenerateContent 共用的请求体。
@@ -839,16 +866,23 @@ class GeminiAdapter @Inject constructor(
         }?.let { request["tools"] = listOf(mapOf("functionDeclarations" to it)) }
 
         val generationConfig = mutableMapOf<String, Any>()
-        val thinkingConfig = buildThinkingConfig(reasoningEffort)
+        val limit = effectiveMaxOutputTokens()?.takeIf { it > 0 }
+        var thinkingConfig = buildThinkingConfig(reasoningEffort)
+        // maxOutputTokens 含思考 token 且绝不能抬过上限（抬过必撞 400）：
+        // 预算装不下时压预算给正文留量，压到无可用预算就去掉 thinkingConfig。
+        val thinkingBudget = (thinkingConfig?.get("thinkingBudget") as? Int) ?: 0
+        if (limit != null && thinkingBudget > 0 && thinkingBudget + 4096 > limit) {
+            val adjusted = limit - 4096
+            thinkingConfig = if (adjusted > 0) {
+                thinkingConfig?.toMutableMap()?.apply { put("thinkingBudget", adjusted) }
+            } else {
+                null
+            }
+        }
         thinkingConfig?.let { generationConfig["thinkingConfig"] = it }
         generationConfig["candidateCount"] = 1
         temperature?.let { generationConfig["temperature"] = it }
-        // maxOutputTokens 含思考 token：预算占满时正文会被截断，非 clamp 时给正文留量。
-        val thinkingBudget = (thinkingConfig?.get("thinkingBudget") as? Int) ?: 0
-        maxOutputTokens?.takeIf { it > 0 }?.let { limit ->
-            generationConfig["maxOutputTokens"] =
-                if (thinkingBudget > 0 && !outputClamp.isClamped) maxOf(limit, thinkingBudget + 4096) else limit
-        }
+        limit?.let { generationConfig["maxOutputTokens"] = it }
         if (supportsGeminiRepetitionPenalty(model) &&
             !PenaltyLearning.shouldDisable(providerId, baseUrl, model)
         ) {

@@ -103,6 +103,128 @@ class InvalidParamsErrorTest {
             IllegalStateException("max_output_tokens must be <= 8,192").maxOutputTokensLimitFromError()
         )
         assertNull(IllegalStateException("context limit of 65536 exceeded").maxOutputTokensLimitFromError())
+        // OpenAI 形态：第一个数字是请求值，上限在 supports at most 之后。
+        assertEquals(
+            65536,
+            IllegalStateException(
+                "max_tokens is too large: 128000. This model supports at most 65536 completion tokens"
+            ).maxOutputTokensLimitFromError()
+        )
+        // Anthropic 形态：请求值 > 上限。
+        assertEquals(
+            64000,
+            IllegalStateException(
+                "max_tokens: 128000 > 64000, which is the maximum allowed number of output tokens"
+            ).maxOutputTokensLimitFromError()
+        )
+        assertEquals(
+            65536,
+            IllegalStateException("max_tokens exceeds model's maximum output token limit of 65536")
+                .maxOutputTokensLimitFromError()
+        )
+        assertEquals(
+            65536,
+            IllegalStateException("max_tokens must be between 1 and 65536")
+                .maxOutputTokensLimitFromError()
+        )
+        assertEquals(
+            8191,
+            IllegalStateException("max_output_tokens must be less than 8192")
+                .maxOutputTokensLimitFromError()
+        )
+        // Gemini 驼峰名与中文形态。
+        assertEquals(
+            65536,
+            IllegalStateException("maxOutputTokens exceeds the maximum value of 65536")
+                .maxOutputTokensLimitFromError()
+        )
+        assertEquals(
+            65536,
+            IllegalStateException("max_tokens 超过最大限制 65536").maxOutputTokensLimitFromError()
+        )
+        // 输入 + max_tokens 超上下文是上下文超限，不误判成输出上限。
+        assertNull(
+            IllegalStateException(
+                "input tokens and max_tokens exceed the context limit of 131072"
+            ).maxOutputTokensLimitFromError()
+        )
+    }
+
+    @Test
+    fun unsupported_max_tokens_field_is_deterministic() {
+        // OpenAI 新模型拒 max_tokens、建议改 max_completion_tokens：
+        // 被拒字段取 max_tokens，建议字段不能误判。
+        val e = IllegalStateException(
+            "Unsupported parameter: 'max_tokens' is not supported with this model. " +
+                "Use 'max_completion_tokens' instead."
+        )
+        assertEquals("max_tokens", e.unsupportedMaxTokensField())
+        assertTrue(e.isUnsupportedMaxTokensFieldError())
+        assertFalse(isRetriableConversationError(e))
+        assertTrue(isDeterministicClientError(e))
+        // 反向：第三方端点只认 max_tokens。
+        assertEquals(
+            "max_completion_tokens",
+            IllegalStateException("Unknown parameter: max_completion_tokens")
+                .unsupportedMaxTokensField()
+        )
+        assertEquals(
+            "max_completion_tokens",
+            IllegalStateException("'max_completion_tokens' is not supported by this endpoint")
+                .unsupportedMaxTokensField()
+        )
+        // 取值非法不是字段不支持，不换字段名。
+        assertNull(
+            IllegalStateException("Invalid parameter: max_tokens must be a positive integer")
+                .unsupportedMaxTokensField()
+        )
+    }
+
+    @Test
+    fun max_tokens_learning_is_scoped_by_provider_and_model() {
+        MaxTokensLearning.clear()
+        try {
+            val limitError = IllegalStateException(
+                "max_tokens is too large: 128000. This model supports at most 65536 completion tokens"
+            )
+            assertNull(MaxTokensLearning.learnedLimit("p1", "https://a.example", "m1"))
+            assertTrue(MaxTokensLearning.observe("p1", "https://a.example", "m1", limitError))
+            assertEquals(65536, MaxTokensLearning.learnedLimit("p1", "https://A.example/", "m1"))
+            assertEquals(65536, MaxTokensLearning.cap("p1", "https://a.example", "m1", 128000))
+            assertEquals(4096, MaxTokensLearning.cap("p1", "https://a.example", "m1", 4096))
+            // 换模型/换渠道不误压。
+            assertNull(MaxTokensLearning.learnedLimit("p1", "https://a.example", "m2"))
+            assertNull(MaxTokensLearning.learnedLimit("p2", "https://b.example", "m1"))
+            // 更低上限覆盖、更高不回升。
+            assertTrue(
+                MaxTokensLearning.observe(
+                    "p1", "https://a.example", "m1",
+                    IllegalStateException("max_tokens exceeds the limit of 32768")
+                )
+            )
+            assertEquals(32768, MaxTokensLearning.learnedLimit("p1", "https://a.example", "m1"))
+            // 字段偏好学习。
+            assertNull(MaxTokensLearning.learnedUseCompletionTokens("p1", "https://a.example", "m1"))
+            assertTrue(
+                MaxTokensLearning.observe(
+                    "p1", "https://a.example", "m1",
+                    IllegalStateException("Unsupported parameter: 'max_tokens'")
+                )
+            )
+            assertEquals(
+                true,
+                MaxTokensLearning.learnedUseCompletionTokens("p1", "https://a.example", "m1")
+            )
+            // 无关错误不学习。
+            assertFalse(
+                MaxTokensLearning.observe(
+                    "p1", "https://a.example", "m3",
+                    IllegalStateException("HTTP 500: boom")
+                )
+            )
+        } finally {
+            MaxTokensLearning.clear()
+        }
     }
 
     @Test
