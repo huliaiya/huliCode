@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -49,10 +48,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
@@ -80,9 +77,9 @@ enum class FloatingTabBarStyle { DEFAULT, LIQUID_GLASS, MIUI }
 
 /**
  * 子导航栏当前风格，由 AppNavigation 按外观设置注入；
- * 未注入时保持原有悬浮液态玻璃胶囊外观。
+ * 未注入时按默认风格渲染，不冒充用户选的液态玻璃。
  */
-val LocalFloatingTabBarStyle = compositionLocalOf { FloatingTabBarStyle.LIQUID_GLASS }
+val LocalFloatingTabBarStyle = compositionLocalOf { FloatingTabBarStyle.DEFAULT }
 
 /**
  * 子导航胶囊宽度：每项约 96dp（2 项 200dp、3 项 296dp），
@@ -129,12 +126,8 @@ private fun StyledFloatingTabBar(
                     spotColor = Color.Black.copy(alpha = 0.18f)
                 )
                 .clip(RoundedCornerShape(50))
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
-                .border(
-                    width = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                    shape = RoundedCornerShape(50)
-                )
+                .background(navBarContainerColor(style, MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)))
+                .navBarBorder(style, RoundedCornerShape(50))
                 .padding(4.dp)
                 .selectableGroup(),
             verticalAlignment = Alignment.CenterVertically
@@ -148,11 +141,7 @@ private fun StyledFloatingTabBar(
                     label = "subtab-press"
                 )
                 val pillColor by animateColorAsState(
-                    targetValue = when {
-                        !isSelected -> Color.Transparent
-                        miui -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                    },
+                    targetValue = navBarPillColor(style, isSelected),
                     label = "subtab-pill"
                 )
                 val contentColor =
@@ -219,7 +208,7 @@ fun FloatingTabBar(
     isScrolling: Boolean = false
 ) {
     val coroutineScope = rememberCoroutineScope()
-    // 子导航栏跟随外观设置的导航栏风格：默认 / MIUI 走贴边栏，液态玻璃走悬浮胶囊。
+    // 子导航栏跟随外观设置的导航栏风格：三者均为悬浮胶囊，材质见 NavBarMaterial。
     val tabBarStyle = LocalFloatingTabBarStyle.current
     if (tabBarStyle != FloatingTabBarStyle.LIQUID_GLASS) {
         StyledFloatingTabBar(
@@ -237,7 +226,6 @@ fun FloatingTabBar(
         }
         return
     }
-    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
 
     val contentAlpha by animateFloatAsState(
         targetValue = if (isScrolling) 0.35f else 1f,
@@ -246,33 +234,12 @@ fun FloatingTabBar(
     )
 
     // 与主导航液态玻璃同材质参数：半透明白雾面（0.55），背景透出；
-    // 子栏在页面内容层内、不走 Backdrop 真折射（真折射只在主栏），
-    // 靠同色值/同滑块与主栏保持一致观感。
-    val glassContainerColor =
-        if (isLight) Color(0xFFFAFAFA).copy(alpha = 0.55f)
-        else Color(0xFF121212).copy(alpha = 0.55f)
-    val glassBorderBrush = remember(isLight) {
-        Brush.verticalGradient(
-            if (isLight) {
-                listOf(
-                    Color.White.copy(alpha = 0.65f),
-                    Color.Black.copy(alpha = 0.08f),
-                    Color.Black.copy(alpha = 0.14f)
-                )
-            } else {
-                listOf(
-                    Color.White.copy(alpha = 0.28f),
-                    Color.White.copy(alpha = 0.08f),
-                    Color.Black.copy(alpha = 0.35f)
-                )
-            }
-        )
-    }
+    // 子栏在页面内容层内，采样自身录入层会形成反馈环，故用与主栏同一套
+    // 毛玻璃高光材质（NavBarMaterial），不冒充真折射。
+    val glassContainerColor = navBarContainerColor(FloatingTabBarStyle.LIQUID_GLASS, Color.Transparent)
     // 选中滑块与主栏水滴静止态一致：浅色黑 10% / 深色白 10% 灰 pill，
     // 不再用主题色容器底（旧版蓝 pill 与主栏对不上）。
-    val indicatorColor =
-        if (isLight) Color.Black.copy(alpha = 0.10f)
-        else Color.White.copy(alpha = 0.10f)
+    val indicatorColor = navBarPillColor(FloatingTabBarStyle.LIQUID_GLASS, selected = true)
 
     val tabBounds = remember { mutableStateMapOf<Int, Rect>() }
     val density = LocalDensity.current
@@ -323,7 +290,7 @@ fun FloatingTabBar(
                 )
                 .clip(RoundedCornerShape(50))
                 .background(glassContainerColor)
-                .border(1.dp, glassBorderBrush, RoundedCornerShape(50))
+                .navBarBorder(FloatingTabBarStyle.LIQUID_GLASS, RoundedCornerShape(50))
                 .padding(4.dp)
                 .pointerInput(items) {
                     detectDragGesturesAfterLongPress(
@@ -387,14 +354,13 @@ fun FloatingTabBar(
                         }
                         .width(indicatorWidthDp)
                         .height(indicatorHeightDp)
-                        .shadow(
-                            elevation = 2.dp,
-                            shape = RoundedCornerShape(Radius.pill),
-                            ambientColor = Color.Black.copy(alpha = 0.06f),
-                            spotColor = Color.Black.copy(alpha = 0.08f)
-                        )
                         .clip(RoundedCornerShape(Radius.pill))
                         .background(indicatorColor)
+                        .navBarPillBorder(
+                            FloatingTabBarStyle.LIQUID_GLASS,
+                            RoundedCornerShape(Radius.pill),
+                            selected = true
+                        )
                 )
             }
 
@@ -509,35 +475,13 @@ fun FloatingTabBar(
         label = "tabbar-content-alpha"
     )
 
-    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     // 与主导航液态玻璃同材质参数：半透明白雾面（0.55），背景透出；
-    // 子栏在页面内容层内、不走 Backdrop 真折射（真折射只在主栏），
-    // 靠同色值/同滑块与主栏保持一致观感。
-    val glassContainerColor =
-        if (isLight) Color(0xFFFAFAFA).copy(alpha = 0.55f)
-        else Color(0xFF121212).copy(alpha = 0.55f)
-    val glassBorderBrush = remember(isLight) {
-        Brush.verticalGradient(
-            if (isLight) {
-                listOf(
-                    Color.White.copy(alpha = 0.65f),
-                    Color.Black.copy(alpha = 0.08f),
-                    Color.Black.copy(alpha = 0.14f)
-                )
-            } else {
-                listOf(
-                    Color.White.copy(alpha = 0.28f),
-                    Color.White.copy(alpha = 0.08f),
-                    Color.Black.copy(alpha = 0.35f)
-                )
-            }
-        )
-    }
+    // 子栏在页面内容层内，采样自身录入层会形成反馈环，故用与主栏同一套
+    // 毛玻璃高光材质（NavBarMaterial），不冒充真折射。
+    val glassContainerColor = navBarContainerColor(FloatingTabBarStyle.LIQUID_GLASS, Color.Transparent)
     // 选中滑块与主栏水滴静止态一致：浅色黑 10% / 深色白 10% 灰 pill，
     // 不再用主题色容器底（旧版蓝 pill 与主栏对不上）。
-    val indicatorColor =
-        if (isLight) Color.Black.copy(alpha = 0.10f)
-        else Color.White.copy(alpha = 0.10f)
+    val indicatorColor = navBarPillColor(FloatingTabBarStyle.LIQUID_GLASS, selected = true)
 
     val tabBounds = remember { mutableStateMapOf<Int, Rect>() }
     val currentSelected by rememberUpdatedState(selected)
@@ -589,7 +533,7 @@ fun FloatingTabBar(
                 )
                 .clip(RoundedCornerShape(50))
                 .background(glassContainerColor)
-                .border(1.dp, glassBorderBrush, RoundedCornerShape(50))
+                .navBarBorder(FloatingTabBarStyle.LIQUID_GLASS, RoundedCornerShape(50))
                 .padding(4.dp)
                 .pointerInput(items) {
                     detectDragGesturesAfterLongPress(
@@ -634,14 +578,13 @@ fun FloatingTabBar(
                         }
                         .width(indicatorWidthDp)
                         .height(indicatorHeightDp)
-                        .shadow(
-                            elevation = 2.dp,
-                            shape = RoundedCornerShape(Radius.pill),
-                            ambientColor = Color.Black.copy(alpha = 0.06f),
-                            spotColor = Color.Black.copy(alpha = 0.08f)
-                        )
                         .clip(RoundedCornerShape(Radius.pill))
                         .background(indicatorColor)
+                        .navBarPillBorder(
+                            FloatingTabBarStyle.LIQUID_GLASS,
+                            RoundedCornerShape(Radius.pill),
+                            selected = true
+                        )
                 )
             }
 

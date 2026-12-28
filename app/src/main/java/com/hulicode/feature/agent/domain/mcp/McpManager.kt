@@ -274,7 +274,7 @@ class McpManager @Inject constructor(
         // 并行连接所有启用且已信任的 server；各自独立失败。未信任的项目级绝不自动连接。
         val results = withContext(Dispatchers.IO) {
             servers.filter { it.connectable }.map { server ->
-                async { connectOne(server.cfg) }
+                async { connectOne(server) }
             }.awaitAll()
         }
 
@@ -293,7 +293,8 @@ class McpManager @Inject constructor(
         else -> McpServerStatus.State.CONNECTING
     }
 
-    private suspend fun connectOne(cfg: McpServerConfig): McpServerStatus {
+    private suspend fun connectOne(server: EffectiveServer): McpServerStatus {
+        val cfg = server.cfg
         val t0 = System.currentTimeMillis()
         // 连接失败（含 OAuth 需授权 / 取消）时需关闭已创建的 transport，避免 stdio 子进程 / SSE 长连接泄漏。
         var closeClient: McpClient? = null
@@ -374,11 +375,13 @@ class McpManager @Inject constructor(
                 )
             }
             closeTransport = transport
+            // 只有项目级 MCP 绑当前工作区/后端；全局与插件 MCP 不打工作区归属，
+            // 任意工作区会话直接调用，不再被 WORKSPACE_MISMATCH 误拒。
             val client = McpClient(
                 serverName = cfg.name,
                 transport = transport,
-                workspacePath = projectPath,
-                backendInstanceId = backendInstanceId
+                workspacePath = projectPath.takeIf { server.scope == McpScope.PROJECT },
+                backendInstanceId = backendInstanceId.takeIf { server.scope == McpScope.PROJECT }
             )
             closeClient = client
             // 重连后工具表/连接状态变化同步到注册表与状态显示（二轮审查）。
@@ -465,7 +468,7 @@ class McpManager @Inject constructor(
             }
             return@withLock
         }
-        reconnectOne(server.cfg)
+        reconnectOne(server)
     }
 
     /** 用户在设置页审阅后信任某个项目级 server 并立即连接。 */
@@ -504,7 +507,7 @@ class McpManager @Inject constructor(
         for (server in all.filter { it.connectable }) {
             val connected = synchronized(activeClients) { activeClients.containsKey(server.name) }
             if (connected) continue
-            reconnectOne(server.cfg)
+            reconnectOne(server)
         }
     }
 
@@ -552,14 +555,15 @@ class McpManager @Inject constructor(
         }
     }
 
-    private suspend fun reconnectOne(cfg: McpServerConfig) {
+    private suspend fun reconnectOne(server: EffectiveServer) {
+        val cfg = server.cfg
         if (_statuses.value.none { it.name == cfg.name }) {
             _statuses.value = _statuses.value + McpServerStatus(cfg.name, McpServerStatus.State.CONNECTING)
         }
         _statuses.value = _statuses.value.map {
             if (it.name == cfg.name) McpServerStatus(cfg.name, McpServerStatus.State.CONNECTING) else it
         }
-        val result = withContext(Dispatchers.IO) { connectOne(cfg) }
+        val result = withContext(Dispatchers.IO) { connectOne(server) }
         _statuses.value = _statuses.value.map { if (it.name == cfg.name) result else it }
     }
 
@@ -583,7 +587,7 @@ class McpManager @Inject constructor(
         FileLogger.i(TAG, "容器配置变化，重建 ${servers.size} 个 stdio MCP server")
         for (server in servers) {
             teardownServer(server.name)
-            reconnectOne(server.cfg)
+            reconnectOne(server)
         }
     }
 

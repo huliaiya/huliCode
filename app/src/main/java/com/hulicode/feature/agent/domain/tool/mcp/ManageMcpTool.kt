@@ -147,7 +147,7 @@ class ManageMcpTool @Inject constructor(
         "scope" to ToolParameter(
             name = "scope",
             type = ParameterType.STRING,
-            description = "配置作用域：project（当前项目，默认，仅当前工作区生效）或 global（全局，所有工作区生效；仅在用户明确要求全局时才传）",
+            description = "配置作用域：project（当前项目，仅当前工作区生效）或 global（全局，所有工作区生效）。添加时缺省 project；list 缺省同时列全局与项目；set_enabled/update/remove/set_disabled_tools 缺省按 server_name 在现有条目里自动定位作用域（全局条目不会误落项目级）",
             enum = listOf("global", "project"),
             required = false
         ),
@@ -341,8 +341,8 @@ class ManageMcpTool @Inject constructor(
             return ToolResult.Error("该 action 不接受 config 原文；请用结构化参数（url/command/args/env/headers/enabled/disabled_tools）")
         }
         val action = resolveAction(args)
-        val scope = resolveScope(args)
-        val scopeLabel = appContext.getString(if (scope == McpScope.PROJECT) R.string.mcp_scope_project else R.string.mcp_scope_global)
+        var scope = resolveScope(args)
+        var scopeLabel = appContext.getString(if (scope == McpScope.PROJECT) R.string.mcp_scope_project else R.string.mcp_scope_global)
         // 项目级配置默认未信任、不自动连接：AI 写入后须用户在设置页审阅信任才生效，
         // 不能向用户宣称下次会话自动生效。
         val effectiveNote = if (scope == McpScope.PROJECT) {
@@ -364,12 +364,40 @@ class ManageMcpTool @Inject constructor(
         }
 
         return try {
+            // 操作已有条目且未显式传 scope：按名称在项目/全局里定位真实作用域，
+            // 全局条目（如已启用的 bt-panel）不再因缺省 project 查不到/误操作。
+            val explicitScope = args["scope"]?.jsonPrimitive?.contentOrNull
+                ?.trim()?.lowercase() in setOf("global", "project")
+            if (!explicitScope && action in setOf("set_enabled", "update", "remove", "set_disabled_tools")) {
+                val targetName = args["server_name"]?.jsonPrimitive?.contentOrNull
+                if (targetName != null) {
+                    val inProject = mcpConfigRepository.getProjectServers().any { it.name == targetName }
+                    val inGlobal = mcpConfigRepository.getGlobalServers().any { it.name == targetName }
+                    scope = when {
+                        inProject -> McpScope.PROJECT
+                        inGlobal -> McpScope.GLOBAL
+                        else -> scope
+                    }
+                    scopeLabel = appContext.getString(
+                        if (scope == McpScope.PROJECT) R.string.mcp_scope_project else R.string.mcp_scope_global
+                    )
+                }
+            }
             when (action) {
                 "list" -> {
-                    val servers = readServers()
                     // list 是只读自动放行，结果进模型上下文：绝不回显 headers/env/
                     // url 凭据/args 里的密钥，只给结构摘要（键名保留、值掩码）。
-                    ToolResult.Success(JsonPrimitive(redactedServerSummary(servers)))
+                    // 缺省同时列全局与项目，任意工作区都能看到全局 MCP。
+                    if (explicitScope) {
+                        ToolResult.Success(JsonPrimitive(redactedServerSummary(readServers())))
+                    } else {
+                        val global = mcpConfigRepository.getGlobalServers()
+                        val project = mcpConfigRepository.getProjectServers()
+                        ToolResult.Success(JsonPrimitive(
+                            "全局 MCP（所有工作区生效）：\n" + redactedServerSummary(global) +
+                                "\n项目 MCP（当前工作区）：\n" + redactedServerSummary(project)
+                        ))
+                    }
                 }
                 "remove" -> {
                     val name = args["server_name"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("remove 缺少必需参数：server_name")

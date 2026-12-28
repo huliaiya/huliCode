@@ -10,6 +10,8 @@ import androidx.compose.ui.unit.dp
  * 页面视口铺到屏幕最底部，内容从胶囊后方滑出；各滚动列表把这段高度
  * 加进自己的底部内容内边距，滚到底时最后一项仍能滑到胶囊上方完整露出。
  * 主导航隐藏（对话详情、自带子导航栏的页面、键盘弹起）时为 0。
+ * 禁止经 NavGraphBuilder 参数传这个值：NavHost graph 只建一次，
+ * 参数会被冻结在首帧（冷启动为 0.dp），必须在页面内读本 Local。
  */
 val LocalBottomBarClearance = compositionLocalOf<Dp> { 0.dp }
 

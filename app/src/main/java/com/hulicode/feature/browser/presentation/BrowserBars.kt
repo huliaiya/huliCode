@@ -49,7 +49,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -64,6 +63,7 @@ import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.FloatingTabBarStyle
 import com.hulicode.core.ui.LocalFloatingTabBarStyle
+import com.hulicode.core.ui.navBarContainerColor
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.ChevronLeft
@@ -137,9 +137,10 @@ internal fun BrowserTopBar(
         }
     }
 
+    val topBarStyle = LocalFloatingTabBarStyle.current
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
+        color = navBarContainerColor(topBarStyle, MaterialTheme.colorScheme.surface),
+        tonalElevation = if (topBarStyle == FloatingTabBarStyle.LIQUID_GLASS) 0.dp else 1.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -336,18 +337,12 @@ internal fun BrowserBottomBar(
     onOpenMenu: () -> Unit
 ) {
     val (canGoBack, canGoForward, tabsCount, hasActiveSettings, embedded) = state
-    // 表面材质跟随导航栏风格：液态玻璃半透明白雾面（与 FloatingTabBar 同参数，
-    // 网页内容从底栏透出），默认 / MIUI 保持实心 surface。
-    val liquidGlass = LocalFloatingTabBarStyle.current == FloatingTabBarStyle.LIQUID_GLASS
-    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    // 表面材质跟随导航栏风格三选一：液态玻璃半透明白雾（网页透出），
+    // MIUI 主题色微染面，默认实心 surface。
+    val barStyle = LocalFloatingTabBarStyle.current
     Surface(
-        color = if (liquidGlass) {
-            if (isLight) Color(0xFFFAFAFA).copy(alpha = 0.55f)
-            else Color(0xFF121212).copy(alpha = 0.55f)
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
-        tonalElevation = if (liquidGlass) 0.dp else 3.dp,
+        color = navBarContainerColor(barStyle, MaterialTheme.colorScheme.surface),
+        tonalElevation = if (barStyle == FloatingTabBarStyle.LIQUID_GLASS) 0.dp else 3.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

@@ -35,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
+import com.hulicode.core.ui.SegmentedTabs
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import com.hulicode.core.ui.AppSwitch
@@ -131,7 +132,7 @@ private fun SheetTitle(text: String) {
     }
 }
 
-/** 紧凑分段选择器：样式与 MCP 编辑弹窗的分段控件一致（无额外外边距）。 */
+/** 紧凑分段选择器：统一走 SegmentedTabs，跟随导航栏三风格。 */
 @Composable
 private fun CompactSegments(
     selected: Int,
@@ -139,37 +140,12 @@ private fun CompactSegments(
     tabs: List<String>,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    SegmentedTabs(
+        selected = selected,
+        labels = tabs,
+        onSelect = onSelect,
         modifier = modifier
-            .fillMaxWidth()
-            .background(
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                RoundedCornerShape(12.dp)
-            )
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        tabs.forEachIndexed { index, title ->
-            val isSelected = index == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent)
-                    .clickable { onSelect(index) }
-                    .padding(vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                    ),
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
+    )
 }
 
 /** 弹窗底部固定保存按钮：全宽 44dp + Check 图标 + 加粗文字，样式与 MCP 编辑弹窗一致。 */

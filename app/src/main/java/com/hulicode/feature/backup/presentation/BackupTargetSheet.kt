@@ -51,6 +51,7 @@ import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.rememberSheetFlingFix
+import com.hulicode.core.ui.SegmentedTabs
 import com.hulicode.feature.backup.domain.BackupSecurity
 import com.hulicode.feature.backup.domain.remote.BackupTarget
 import com.hulicode.feature.backup.domain.remote.BackupTargetType
@@ -335,36 +336,14 @@ private fun BackupTypeSegments(
     onSelect: (BackupTargetType) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val tabs = listOf(
-        BackupTargetType.WEBDAV to stringResource(R.string.backup_net_type_webdav),
-        BackupTargetType.S3 to stringResource(R.string.backup_net_type_s3)
-    )
-    Row(
+    val tabs = listOf(BackupTargetType.WEBDAV, BackupTargetType.S3)
+    SegmentedTabs(
+        selected = tabs.indexOf(selected).coerceAtLeast(0),
+        labels = listOf(
+            stringResource(R.string.backup_net_type_webdav),
+            stringResource(R.string.backup_net_type_s3)
+        ),
+        onSelect = { onSelect(tabs[it]) },
         modifier = modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        tabs.forEach { (value, title) ->
-            val isSelected = value == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent)
-                    .clickable { onSelect(value) }
-                    .padding(vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                    ),
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
+    )
 }

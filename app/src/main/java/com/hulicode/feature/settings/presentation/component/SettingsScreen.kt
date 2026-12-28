@@ -37,7 +37,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.core.theme.Spacing
@@ -57,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.hulicode.core.ui.settingsPageBackground
 import com.hulicode.core.ui.LocalSettingsFocusTitle
+import com.hulicode.core.ui.LocalBottomBarClearance
 import androidx.compose.runtime.CompositionLocalProvider
 import kotlinx.coroutines.delay
 
@@ -89,9 +89,6 @@ fun SettingsScreen(
     onOnboardingModelAdded: (() -> Unit)? = null,
     onOnboardingDismissFetchDialog: (() -> Unit)? = null,
     reselectSignal: Int = 0,
-    // 悬浮导航栏占用的底部高度（外层不再给设置页留底距，菜单铺到屏幕最底部）：
-    // 菜单把它作末尾内容内边距，详情页仍按它留底距，底部按钮不被胶囊挡。
-    bottomBarClearance: Dp = 0.dp,
     onSubTabBarPageVisibleChanged: (Boolean) -> Unit = {}
 ) {
     val providers by viewModel.providers.collectAsStateWithLifecycle()
@@ -445,7 +442,9 @@ fun SettingsScreen(
     val menuBody: @Composable () -> Unit = {
         SettingsMenu(
             scrollState = menuScrollState,
-            bottomContentPadding = bottomBarClearance + Spacing.xl,
+            // 必须读 Local 活值：经 NavGraphBuilder 参数传的 Dp 会被 NavHost graph
+            // 冻结在首帧 0.dp，「关于」就滑不到胶囊上方（2026-12-29 截图回归）。
+            bottomContentPadding = LocalBottomBarClearance.current + Spacing.xl,
             themeMode = themeMode,
             themePresetId = themePresetId,
             appThemePackName = appThemePackName,

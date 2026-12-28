@@ -130,20 +130,20 @@ class McpTool(
     private val serverName: String get() = client.serverName
 
     /**
-     * 前台调用没有绑定，保持原有全局 MCP 语义；后台绑定运行时只允许调用与绑定工作区/后端
-     * 完全一致的连接，否则 fail closed，避免 UI 切到别的项目后同名工具操作错项目。
+     * 全局/插件 MCP（workspacePath 为空）不绑工作区：任意工作区会话直接可用，
+     * 不需逐工作区手动信任。仅项目级 MCP 做工作区/后端绑定判定，防止
+     * UI 切到别的项目后同名项目工具操作错项目。
      */
     private fun workspaceMismatchReason(): String? {
+        val owner = client.workspacePath ?: return null
         val binding = BackendExecutionContext.binding() ?: return null
         val workspace = binding.workspace
-            ?: return "MCP 工具需要已绑定的工作区，已拒绝在后台执行"
+            ?: return "项目级 MCP 工具需要已绑定的工作区，已拒绝在后台执行"
         if (binding.instanceId != client.backendInstanceId) {
-            return "MCP 工具所属执行环境与当前会话不一致，已拒绝执行"
+            return "项目级 MCP 工具所属执行环境与当前会话不一致，已拒绝执行"
         }
-        val owner = client.workspacePath
-            ?: return "MCP 工具缺少工作区归属，已拒绝在后台执行"
         if (owner.trimEnd('/') != workspace.path.trimEnd('/')) {
-            return "MCP 工具属于其他工作区，已拒绝在当前会话执行"
+            return "项目级 MCP 工具属于其他工作区，已拒绝在当前会话执行"
         }
         return null
     }

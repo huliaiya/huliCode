@@ -74,6 +74,11 @@ import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.rememberImeBottomInset
+import com.hulicode.core.ui.FloatingTabBarStyle
+import com.hulicode.core.ui.LocalFloatingTabBarStyle
+import com.hulicode.core.ui.navBarContainerColor
+import com.hulicode.core.ui.navBarPillBorder
+import com.hulicode.core.ui.navBarPillColor
 import com.hulicode.feature.execution.domain.ContainerInitState
 import com.hulicode.feature.terminal.domain.model.TerminalSettings
 import com.hulicode.feature.execution.domain.RunState
@@ -344,8 +349,9 @@ private fun TabBar(
         scrollState.animateScrollTo(target.coerceAtLeast(0))
     }
 
+    val barStyle = LocalFloatingTabBarStyle.current
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = navBarContainerColor(barStyle, MaterialTheme.colorScheme.surface),
         modifier = Modifier
             .fillMaxWidth()
             .onSizeChanged { barWidth = it.width }
@@ -405,8 +411,9 @@ private fun TabChip(
     }
 
     // 选中态高对比度设计：醒目主色描边 + 浅主色填充 + 加粗文字
+    val tabStyle = LocalFloatingTabBarStyle.current
     val bg = when {
-        selected -> MaterialTheme.colorScheme.primary.copy(alpha = if (isLight) 0.14f else 0.22f)
+        selected -> navBarPillColor(tabStyle, selected = true)
         else -> MaterialTheme.semanticColors.capsuleSurface
     }
     val borderColor = when {
@@ -424,10 +431,16 @@ private fun TabChip(
             .height(36.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
-            .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                color = borderColor,
-                shape = RoundedCornerShape(8.dp)
+            .then(
+                if (selected && tabStyle == FloatingTabBarStyle.LIQUID_GLASS) {
+                    Modifier.navBarPillBorder(tabStyle, RoundedCornerShape(8.dp), selected = true)
+                } else {
+                    Modifier.border(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = borderColor,
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                }
             )
             .clickable(onClick = onClick)
             .padding(start = Spacing.md, end = 6.dp),

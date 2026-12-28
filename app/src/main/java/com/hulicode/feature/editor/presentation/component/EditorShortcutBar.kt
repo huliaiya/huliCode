@@ -45,7 +45,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -62,6 +61,9 @@ import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.FloatingTabBarStyle
 import com.hulicode.core.ui.LocalFloatingTabBarStyle
+import com.hulicode.core.ui.navBarContainerColor
+import com.hulicode.core.ui.navBarPillBorder
+import com.hulicode.core.ui.navBarPillColor
 import com.hulicode.feature.editor.domain.model.EditorShortcutAction
 import com.hulicode.feature.editor.domain.model.EditorShortcutBarConfig
 import com.hulicode.feature.editor.domain.model.EditorShortcutBarGroup
@@ -126,10 +128,11 @@ fun EditorShortcutBar(
         )
     }
 
+    val barStyle = LocalFloatingTabBarStyle.current
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(navBarContainerColor(barStyle, MaterialTheme.colorScheme.surface))
             .then(if (expanded) Modifier else swipeModifier)
             .animateContentSize(alignment = Alignment.BottomCenter)
     ) {
@@ -222,15 +225,10 @@ private fun ShortcutGroupTabs(
             // 分组选中态跟随导航栏风格：MIUI 主题色浅底 pill + 加粗，
             // 液态玻璃灰 pill，默认保持主题色下划线；尺寸/间距不变。
             val tabStyle = LocalFloatingTabBarStyle.current
-            val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-            val pillColor = when {
-                !selected -> Color.Transparent
-                tabStyle == FloatingTabBarStyle.MIUI ->
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                tabStyle == FloatingTabBarStyle.LIQUID_GLASS ->
-                    if (dark) Color.White.copy(alpha = 0.10f)
-                    else Color.Black.copy(alpha = 0.10f)
-                else -> Color.Transparent
+            val pillColor = if (tabStyle == FloatingTabBarStyle.DEFAULT) {
+                Color.Transparent
+            } else {
+                navBarPillColor(tabStyle, selected)
             }
             Column(
                 modifier = Modifier
@@ -240,6 +238,7 @@ private fun ShortcutGroupTabs(
                     ) { onSelectGroup(group.id) }
                     .clip(RoundedCornerShape(50))
                     .background(pillColor)
+                    .navBarPillBorder(tabStyle, RoundedCornerShape(50), selected)
                     .padding(horizontal = Spacing.md, vertical = Spacing.sm),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {

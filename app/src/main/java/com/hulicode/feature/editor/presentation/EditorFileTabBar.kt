@@ -55,6 +55,11 @@ import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.ThemeIcon
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.FloatingTabBarStyle
+import com.hulicode.core.ui.LocalFloatingTabBarStyle
+import com.hulicode.core.ui.navBarContainerColor
+import com.hulicode.core.ui.navBarPillBorder
+import com.hulicode.core.ui.navBarPillColor
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.X
 import kotlinx.coroutines.flow.filterNotNull
@@ -124,7 +129,8 @@ internal fun EditorFileTabBar(
         scrollState.animateScrollTo(target.coerceAtLeast(0))
     }
 
-    Surface(color = MaterialTheme.colorScheme.surface) {
+    val barStyle = LocalFloatingTabBarStyle.current
+    Surface(color = navBarContainerColor(barStyle, MaterialTheme.colorScheme.surface)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -189,8 +195,9 @@ private fun EditorFileTabChip(
     }
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val shape = RoundedCornerShape(Radius.sm)
+    val tabStyle = LocalFloatingTabBarStyle.current
     val background = if (selected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = if (isLight) 0.14f else 0.22f)
+        navBarPillColor(tabStyle, selected = true)
     } else {
         MaterialTheme.semanticColors.capsuleSurface
     }
@@ -208,10 +215,16 @@ private fun EditorFileTabChip(
                 .height(32.dp)
                 .clip(shape)
                 .background(background)
-                .border(
-                    width = if (selected) 1.5.dp else 1.dp,
-                    color = border,
-                    shape = shape
+                .then(
+                    if (selected && tabStyle == FloatingTabBarStyle.LIQUID_GLASS) {
+                        Modifier.navBarPillBorder(tabStyle, shape, selected = true)
+                    } else {
+                        Modifier.border(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = border,
+                            shape = shape
+                        )
+                    }
                 )
                 .combinedClickable(
                     onClick = onSelect,

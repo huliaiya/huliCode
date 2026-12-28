@@ -575,7 +575,7 @@ fun AppNavigation(
     var homeReselectSignal by remember { mutableStateOf(0) }
     var chatPickerReselectSignal by remember { mutableStateOf(0) }
     var subTabBarPageOpen by remember { mutableStateOf(false) }
-    var settingsReselectSignal by remember { mutableStateOf(0) }
+    val settingsReselectSignalState = remember { mutableStateOf(0) }
     // 进对话详情：栈里已有 chat 就退回它（不堆叠），否则压在当前页之上
     // （从选择页进时返回键回选择页，从首页最近会话进时返回键回首页）。
     val openChatDetail: () -> Unit = {
@@ -622,7 +622,7 @@ fun AppNavigation(
                     MainTab.CHAT -> Unit
                     MainTab.FILES -> agentViewModel.refreshBrowse()
                     MainTab.HOME -> homeReselectSignal++
-                    MainTab.SETTINGS -> settingsReselectSignal++
+                    MainTab.SETTINGS -> settingsReselectSignalState.value++
                 }
             }
         }
@@ -794,14 +794,13 @@ fun AppNavigation(
                 workspaceNavigation = workspaceNavigation,
                 onboardingRepository = onboardingRepository,
                 onboardingCoordinator = onboardingCoordinator,
-                onboardingUiState = onboardingUiState,
+                onboardingUiStateFlow = onboardingStateHolder.state,
                 starPromptCoordinator = starPromptCoordinator,
                 expanded = expanded,
                 scope = scope,
                 drawerState = drawerState,
                 revealChatOnPhone = { editorSurface.revealChatOnPhone() },
-                reselectSignal = settingsReselectSignal,
-                bottomBarClearance = bottomClearance,
+                reselectSignalState = settingsReselectSignalState,
                 onSubTabBarPageVisibleChanged = { subTabBarPageOpen = it }
             )
             toolsNavGraph(

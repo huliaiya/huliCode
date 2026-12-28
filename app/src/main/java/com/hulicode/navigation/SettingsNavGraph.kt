@@ -14,8 +14,10 @@ import com.hulicode.feature.onboarding.domain.OnboardingUiState
 import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.settings.presentation.component.SettingsScreen
 import com.hulicode.feature.starprompt.domain.StarPromptCoordinator
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.State
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.getValue
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -27,19 +29,19 @@ internal fun NavGraphBuilder.settingsNavGraph(
     workspaceNavigation: WorkspaceNavigationStateHolder,
     onboardingRepository: OnboardingRepository,
     onboardingCoordinator: OnboardingCoordinator,
-    onboardingUiState: OnboardingUiState,
+    onboardingUiStateFlow: StateFlow<OnboardingUiState>,
     starPromptCoordinator: StarPromptCoordinator,
     expanded: Boolean,
     scope: CoroutineScope,
     drawerState: DrawerState,
     revealChatOnPhone: () -> Unit,
-    reselectSignal: Int = 0,
-    // 悬浮导航栏占用的底部高度：设置菜单全屏铺到最底部，
-    // 这段高度在菜单内作末尾内容内边距，最后一项（关于）能滑到栏上方。
-    bottomBarClearance: Dp = 0.dp,
+    // 经 NavGraphBuilder 传的普通值会被 NavHost graph 冻结在首帧，
+    // 必须传 State/Flow 活引用、在 destination 内读取。
+    reselectSignalState: State<Int>,
     onSubTabBarPageVisibleChanged: (Boolean) -> Unit = {}
 ) {
     composable("settings") {
+        val onboardingUiState by onboardingUiStateFlow.collectAsStateWithLifecycle()
         // 复用 Activity 级 settingsViewModel（MainActivity 顶部已创建并 init），
         // 避免进入设置页时再建一个 NavBackStackEntry 级实例、重复跑 init 与 9 路 flow 订阅，
         // 这是侧边栏点设置「卡一下」的主因。
@@ -92,8 +94,7 @@ internal fun NavGraphBuilder.settingsNavGraph(
                 }
             },
             onShowStarPrompt = { starPromptCoordinator.showManual() },
-            reselectSignal = reselectSignal,
-            bottomBarClearance = bottomBarClearance,
+            reselectSignal = reselectSignalState.value,
             onSubTabBarPageVisibleChanged = onSubTabBarPageVisibleChanged,
             onboardingStep = onboardingUiState.step.takeIf { onboardingUiState.active },
             onOnboardingModelAdded = {

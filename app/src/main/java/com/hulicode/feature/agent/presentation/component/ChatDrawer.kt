@@ -253,8 +253,7 @@ fun ChatDrawerContent(
                 stringResource(R.string.subagent_tab_sessions),
                 stringResource(R.string.drawer_tab_files)
             ),
-            onSelect = onSelectTab,
-            selectedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            onSelect = onSelectTab
         )
 
         if (selectedTab == 0) {

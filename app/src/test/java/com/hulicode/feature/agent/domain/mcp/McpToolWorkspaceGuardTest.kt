@@ -90,6 +90,21 @@ class McpToolWorkspaceGuardTest {
     }
 
     @Test
+    fun globalToolWithoutWorkspaceOwnerWorksInAnyWorkspace() = runBlocking {
+        val transport = RecordingTransport()
+        // 全局 MCP 连接时不打工作区归属（workspacePath/backend 均空）。
+        val client = McpClient(serverName = "bt-panel", transport = transport)
+        val mcpTool = McpTool(client, McpToolDescriptor("echo"))
+
+        val result = withContext(BackendExecutionContext.bind(backend, workspace("/srv/other"))) {
+            mcpTool.execute(emptyMap())
+        }
+
+        assertTrue(result is ToolResult.Success)
+        assertEquals(1, transport.requests)
+    }
+
+    @Test
     fun matchingBoundWorkspaceAndBackendCanCallServer() = runBlocking {
         val transport = RecordingTransport()
         val mcpTool = tool(transport, "/srv/a")

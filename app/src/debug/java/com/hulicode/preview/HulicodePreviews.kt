@@ -29,6 +29,7 @@ import com.hulicode.core.ui.FloatingTabBar
 import com.hulicode.core.ui.FloatingTabBarStyle
 import com.hulicode.core.ui.FloatingTabItem
 import com.hulicode.core.ui.LocalFloatingTabBarStyle
+import com.hulicode.core.ui.SegmentedTabs
 import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
@@ -243,3 +244,30 @@ fun SubTabBarLiquidGlassPreview() = SubTabBarPreview(FloatingTabBarStyle.LIQUID_
 @Preview(name = "Sub tab bar - MIUI", widthDp = 411, heightDp = 180, showBackground = true)
 @Composable
 fun SubTabBarMiuiPreview() = SubTabBarPreview(FloatingTabBarStyle.MIUI)
+
+/** 分段控件（侧栏会话/文件、MCP 编辑同款）三风格预览：选中 pill 胶囊对齐、无灰块。 */
+@Composable
+private fun SegmentedTabsPreview(style: FloatingTabBarStyle, selected: Int) {
+    PreviewScaffold {
+        CompositionLocalProvider(LocalFloatingTabBarStyle provides style) {
+            SegmentedTabs(
+                selected = selected,
+                labels = listOf("会话", "文件"),
+                onSelect = {},
+                modifier = Modifier.padding(16.dp)
+            )
+        }
+    }
+}
+
+@Preview(name = "Segmented - default", widthDp = 320, heightDp = 90, showBackground = true)
+@Composable
+fun SegmentedDefaultPreview() = SegmentedTabsPreview(FloatingTabBarStyle.DEFAULT, 0)
+
+@Preview(name = "Segmented - liquid glass", widthDp = 320, heightDp = 90, showBackground = true)
+@Composable
+fun SegmentedLiquidGlassPreview() = SegmentedTabsPreview(FloatingTabBarStyle.LIQUID_GLASS, 1)
+
+@Preview(name = "Segmented - MIUI", widthDp = 320, heightDp = 90, showBackground = true)
+@Composable
+fun SegmentedMiuiPreview() = SegmentedTabsPreview(FloatingTabBarStyle.MIUI, 0)
