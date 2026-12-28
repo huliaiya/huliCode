@@ -388,7 +388,10 @@ private fun SafeMarkdownHighlightedCode(
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val dangerColor = MaterialTheme.colorScheme.error
-    val dangerRanges = dangerousCommandRanges?.invoke(code).orEmpty()
+    // 危险命令检测逐行跑 Shell 解析：remember 住且超大代码块跳过，避免流式重组每帧全量重跑。
+    val dangerRanges = remember(code) {
+        if (code.length > 32768) emptyList() else dangerousCommandRanges?.invoke(code).orEmpty()
+    }
     val useCache = dangerRanges.isEmpty()
     val cached = if (useCache) CodeHighlightCache.get(code, language, isDark) else null
     val styleKey = Triple(isDark, dangerRanges, dangerColor)
@@ -436,6 +439,8 @@ private fun buildHighlightedText(
     dangerColor: Color? = null,
 ): AnnotatedString {
     // 高亮引擎本身也可能抛错（语言解析等），失败时退回纯文本，不让它影响消息渲染。
+    // 超大代码块跳过高亮引擎（全文扫描+大量 span 全量排版），纯文本渲染保不崩。
+    if (code.length > 32768 && dangerRanges.isEmpty()) return AnnotatedString(code)
     val highlights = runCatching {
         val syntaxLanguage = normalizeSyntaxLanguage(language)
         Highlights.Builder()

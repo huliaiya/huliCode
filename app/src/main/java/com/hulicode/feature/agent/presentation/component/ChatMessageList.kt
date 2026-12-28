@@ -447,13 +447,26 @@ internal fun ChatLoadMoreEffect(
     val latestMessagesState = rememberUpdatedState(messagesState)
     LaunchedEffect(listState, messagesReady) {
         if (!messagesReady) return@LaunchedEffect
+        // 一次用户滚动手势只补一页：长轮次折叠后可见项很少、index 恒为 0，
+        // 若打开对话就自动续载，会一页页级联加载到上限（整页重查+重转换），
+        // 是打开长对话卡死/闪退的主因。手势武装一次、补一页后解除，
+        // 用户再滑一次再补下一页。
+        var armedByGesture = false
         snapshotFlow {
             val ms = latestMessagesState.value
-            Triple(listState.firstVisibleItemIndex <= 3 && ms.hasMore && !ms.isLoadingMore, ms.sessionId, ms.limit)
+            Triple(
+                listState.firstVisibleItemIndex <= 3 && ms.hasMore && !ms.isLoadingMore,
+                listState.isScrollInProgress,
+                ms.limit
+            )
         }
             .distinctUntilChanged()
-            .collect { (shouldLoad, _, _) ->
-                if (shouldLoad) viewModel.loadMoreMessages()
+            .collect { (shouldLoad, scrolling, _) ->
+                if (scrolling) armedByGesture = true
+                if (shouldLoad && armedByGesture) {
+                    armedByGesture = false
+                    viewModel.loadMoreMessages()
+                }
             }
     }
 }

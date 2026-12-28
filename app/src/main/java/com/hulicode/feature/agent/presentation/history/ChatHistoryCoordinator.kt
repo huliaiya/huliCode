@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flatMapLatest
@@ -55,7 +56,8 @@ class ChatHistoryCoordinator @Inject constructor(
      * 分页上限的天花板：整页消息（含正文 / 思考 / 工具参数）会常驻内存，每次表变更还要整页重查，
      * 上限不封顶时一次跳转到早期消息就能把几千条读进堆里。到达上限后不再补载，待定位消息找不到就放弃。
      */
-    private val maxMessageLimit = 1500
+    // 450 条已覆盖绝大多数回看需求；1500 条全字段消息常驻可达数十 MB，打开长对话易 OOM。
+    private val maxMessageLimit = 450
     private val loadedMessageLimits = mutableMapOf<String, Int>()
 
     /** 聊天记录搜索：命中条数上限、输入防抖、片段上下文宽度、定位时预留的分页余量。 */
@@ -108,6 +110,11 @@ class ChatHistoryCoordinator @Inject constructor(
                         isLoadingMore = false,
                         limit = limit
                     )
+                }.catch { e ->
+                    // 单行过大（旧数据/备份导入绕过写入上限）等读库异常不能崩进程：
+                    // 降级为空列表并停止补载，至少能进会话页看其它内容/删会话。
+                    FileLogger.e(TAG, "读取会话消息失败，已降级为空列表", e)
+                    emit(ChatMessagesState(sessionId = id, messages = emptyList(), loaded = true, hasMore = false, limit = limit))
                 }.flowOn(Dispatchers.Default)
                     .onEach { loadedMessageLimits[id] = limit }
             }

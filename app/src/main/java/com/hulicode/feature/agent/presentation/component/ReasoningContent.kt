@@ -100,7 +100,35 @@ internal fun parseReasoningBlocks(raw: String): List<ReasoningBlock> {
         paragraph.append(text)
     }
     flushParagraph()
-    return out
+    // 段落/列表项硬上限：无空行的长思考或大围栏会成单个超大 item，懒列表对其无效、
+    // BasicText 必须全量排版，打开/展开即卡死。按字符切成有界块（优先在换行处断）。
+    return out.flatMap { block ->
+        when (block) {
+            is ReasoningBlock.Paragraph ->
+                splitReasoningText(block.text).map { ReasoningBlock.Paragraph(it) }
+            is ReasoningBlock.ListItem ->
+                splitReasoningText(block.text).mapIndexed { idx, part ->
+                    if (idx == 0) block.copy(text = part) else block.copy(marker = "", text = part)
+                }
+        }
+    }
+}
+
+private const val REASONING_BLOCK_MAX_CHARS = 1500
+
+private fun splitReasoningText(text: String): List<String> {
+    if (text.length <= REASONING_BLOCK_MAX_CHARS) return listOf(text)
+    val parts = ArrayList<String>()
+    var start = 0
+    while (text.length - start > REASONING_BLOCK_MAX_CHARS) {
+        val limit = start + REASONING_BLOCK_MAX_CHARS
+        val newline = text.lastIndexOf('\n', limit - 1)
+        val cut = if (newline > start + REASONING_BLOCK_MAX_CHARS / 2) newline else limit
+        parts += text.substring(start, cut)
+        start = if (cut < text.length && text[cut] == '\n') cut + 1 else cut
+    }
+    if (start < text.length) parts += text.substring(start)
+    return parts
 }
 
 /** 思考正文：全宽、左对齐、段落间距 8dp；行内代码/加粗用轻量内联样式，不撑行高。 */
@@ -224,6 +252,13 @@ private fun AnnotatedString.Builder.appendInlineReasoning(
         if (c == '`') {
             var ticks = 1
             while (i + ticks < end && text[i + ticks] == '`') ticks++
+            // 长反引号串（围栏写法/ASCII 图）按字面整串跳过：逐个位置重数+repeat
+            // 分配是 O(n²)，无闭合长串可直接 OOM/ANR。
+            if (ticks > 3) {
+                append(text.substring(i, i + ticks))
+                i += ticks
+                continue
+            }
             val close = text.indexOf("`".repeat(ticks), i + ticks)
             if (close >= i + ticks && close < end) {
                 val content = text.substring(i + ticks, close)

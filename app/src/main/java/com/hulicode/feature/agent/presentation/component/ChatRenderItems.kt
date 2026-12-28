@@ -506,20 +506,51 @@ internal fun splitLongContent(text: String): List<String> {
     // 否则围栏闭合被破坏，后续片段会退化为普通正文、丢失高亮与复制，HTML 更会被预处理器误清洗。
     val blocks = ArrayList<String>()
     for (block in rawBlocks) {
-        val isCodeBlock = block.trimStart().let { it.startsWith("```") || it.startsWith("~~~") }
-        if (block.length <= CHUNK_BUDGET_CHARS || isCodeBlock) {
+        if (block.length <= CHUNK_BUDGET_CHARS) {
             blocks.add(block)
-        } else {
-            val piece = StringBuilder()
-            var weight = 0
-            for (ln in block.lines()) {
-                if (weight > 0 && weight + 1 + ln.length > CHUNK_BUDGET_CHARS) {
-                    blocks.add(piece.toString()); piece.setLength(0); weight = 0
-                }
-                piece.append(ln).append('\n'); weight += ln.length + 1
-            }
-            if (piece.isNotBlank()) blocks.add(piece.toString())
+            continue
         }
+        // 超预算代码块同样按行切、每片重包围栏（保留语言标记）：整块保留会让
+        // 单条 item 无界长高，打开含巨型代码块的对话即全量测量/高亮，易卡死闪退。
+        val trimmed = block.trimStart()
+        val fence = when {
+            trimmed.startsWith("```") -> "```"
+            trimmed.startsWith("~~~") -> "~~~"
+            else -> null
+        }
+        val lines = block.lines()
+        val header = if (fence != null) lines.first() else null
+        val bodyLines = if (fence != null) {
+            lines.drop(1).let { rest ->
+                if (rest.lastOrNull()?.trimStart()?.startsWith(fence) == true) rest.dropLast(1) else rest
+            }
+        } else lines
+        val wrapOverhead = if (header != null) header.length + fence!!.length + 2 else 0
+        val budget = (CHUNK_BUDGET_CHARS - wrapOverhead).coerceAtLeast(200)
+        val piece = StringBuilder()
+        var weight = 0
+        fun flushPiece() {
+            if (piece.isEmpty()) return
+            blocks.add(
+                if (header != null) header + "\n" + piece.toString().trimEnd('\n') + "\n" + fence
+                else piece.toString()
+            )
+            piece.setLength(0); weight = 0
+        }
+        for (ln in bodyLines) {
+            // 单行本身超预算（base64/压缩 JSON）时按字符硬切，不让整行塞进一个 chunk。
+            var rest = ln
+            while (rest.length > budget) {
+                if (weight > 0) flushPiece()
+                piece.append(rest.substring(0, budget)).append('\n')
+                weight = budget + 1
+                flushPiece()
+                rest = rest.substring(budget)
+            }
+            if (weight > 0 && weight + 1 + rest.length > budget) flushPiece()
+            piece.append(rest).append('\n'); weight += rest.length + 1
+        }
+        flushPiece()
     }
 
     val chunks = ArrayList<String>()

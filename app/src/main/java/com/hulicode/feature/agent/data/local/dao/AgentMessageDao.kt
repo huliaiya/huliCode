@@ -56,7 +56,10 @@ interface AgentMessageDao {
     @Transaction
     @Query(
         """
-        SELECT id, role, content, timestamp, toolName, toolArgs, isError, reasoning, attachmentsJson,
+        SELECT id, role, substr(content, 1, 120000) AS content, timestamp, toolName,
+               substr(toolArgs, 1, 40000) AS toolArgs, isError,
+               substr(reasoning, 1, 60000) AS reasoning,
+               substr(attachmentsJson, 1, 20000) AS attachmentsJson,
                isCompactionMarker, isContextSummary, inputTokens, outputTokens, cachedInputTokens,
                ttfbMillis, generationWindowMillis
         FROM (

@@ -799,14 +799,14 @@ private const val TYPEWRITER_RENDER_INTERVAL_MS = 24L
 /** 按码点数量截断字符串，避免把 emoji 等代理对截成孤立的半个字符。 */
 private fun truncateToCodePoints(text: String, codePoints: Int): String {
     if (codePoints <= 0) return ""
-    if (codePoints >= text.codePointCount(0, text.length)) return text
+    // 不先全文 codePointCount：循环本身走到目标或文末即停，省一遍全文扫描。
     var index = 0
     var count = 0
     while (index < text.length && count < codePoints) {
         index += Character.charCount(text.codePointAt(index))
         count++
     }
-    return text.substring(0, index)
+    return if (index >= text.length) text else text.substring(0, index)
 }
 
 /** 延续判据的前缀采样上限（字符）：只存指纹不存全文，避免大段流式文本进 saveable。 */
@@ -912,6 +912,9 @@ internal fun rememberTypewriterStreamingText(
     val arrivals = remember { ArrayDeque<Pair<Long, Int>>() }
     var lastArrivalNanos by remember { mutableStateOf(0L) }
     var lastText by remember { mutableStateOf(restored) }
+    var lastCodePoints by remember {
+        mutableStateOf(restored.codePointCount(0, restored.length))
+    }
     var lastSessionKey by remember { mutableStateOf(sessionKey) }
     // 渲染文本与其 saveable 指纹必须同步更新，否则恢复时会拿指纹去校验另一段文本
     val commitRender: (String) -> Unit = { snapshot ->
@@ -928,19 +931,33 @@ internal fun rememberTypewriterStreamingText(
         // 新一轮开头也走这条路径，但那时 text 只有第一个 delta 的几个字，补全与重打视觉上无差别。
         val sessionChanged = sessionKey != lastSessionKey
         lastSessionKey = sessionKey
-        if (sessionChanged || (lastText.isNotEmpty() && !text.startsWith(lastText))) {
-            shownCodePoints = text.codePointCount(0, text.length).toFloat()
+        // 延续判定只采样头尾各 64 字，不再每 delta 全文 startsWith（长思考累计 O(n²) 主线程）。
+        val sample = minOf(64, lastText.length)
+        val continuation = lastText.isEmpty() || (
+            text.length >= lastText.length &&
+                streamHeadFingerprint(text) == streamHeadFingerprint(lastText) &&
+                (sample == 0 || text.regionMatches(
+                    lastText.length - sample, lastText, lastText.length - sample, sample
+                ))
+            )
+        val codePoints: Int
+        if (sessionChanged || !continuation) {
+            codePoints = text.codePointCount(0, text.length)
+            shownCodePoints = codePoints.toFloat()
             commitRender(text)
             arrivals.clear()
             lastArrivalNanos = 0L
+        } else {
+            // 码点数增量维护：只数新增尾巴，不再每 delta 全文扫描。
+            codePoints = lastCodePoints + text.codePointCount(lastText.length, text.length)
         }
         lastText = text
+        lastCodePoints = codePoints
 
         // 上游结束进入收尾阶段：不再一帧补全（那正是「结束瞬间抽搐一下」的来源），
         // 剩余那点字按恒定速率匀速打完。此时 text 不会再变，收尾期间本协程不会被打断。
         val draining = !active
         val now = System.nanoTime()
-        val codePoints = text.codePointCount(0, text.length)
         // 收尾速率按「进入收尾时的剩余量」定，保证收尾时长恒定、且能精确打完（不残留小数）
         val drainRate = if (draining) {
             typewriterDrainRate((codePoints - shownCodePoints).coerceAtLeast(0f))
@@ -1063,7 +1080,8 @@ internal fun reasoningPreviewLine(raw: String, live: Boolean): String {
         raw.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
     }
     // 空格与 Markdown 记号在两端交替出现（`- **要点**`、`## 标题`），放同一个集合里一次剥干净
-    return line.trim(*REASONING_PREVIEW_MARKERS)
+    // 预览只显示一行：截断后再渲染，无换行巨型单行不整串进文本布局。
+    return line.trim(*REASONING_PREVIEW_MARKERS).take(240)
 }
 
 /** 折叠行预览两端要剥掉的字符：空白 + Markdown 记号（标题 `#`、列表 `-` `+` `*`、引用 `>`、加粗与行内代码的 `*` `` ` ``）。 */

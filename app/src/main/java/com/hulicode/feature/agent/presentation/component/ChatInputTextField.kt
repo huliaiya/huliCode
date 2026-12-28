@@ -263,11 +263,12 @@ internal fun ChatInputFieldArea(
         val maxTextHeightPx = with(inputDensity) {
             (INPUT_FIELD_MAX_HEIGHT - INPUT_FIELD_CONTENT_PADDING * 2).toPx()
         }
-        contentWidthPx > 0 && state.value.isNotEmpty() && textMeasurer.measure(
+        // 长草稿直接判溢出，不再每敲一字全量 measure 整段文本（与草稿落盘同帧叠加易卡）。
+        state.value.length > 2000 || (contentWidthPx > 0 && state.value.isNotEmpty() && textMeasurer.measure(
             text = AnnotatedString(state.value),
             style = inputTextStyle,
             constraints = Constraints(maxWidth = contentWidthPx)
-        ).size.height > maxTextHeightPx
+        ).size.height > maxTextHeightPx)
     }
 
     Row(
@@ -366,7 +367,8 @@ internal fun FullScreenInputDialog(
         val imeInset = rememberImeBottomInset()
         val focusRequester = remember { FocusRequester() }
         // 打开即聚焦，键盘不停，可以接着往下写。
-        LaunchedEffect(Unit) { focusRequester.requestFocus() }
+        // Dialog 快速开关时节点可能未绑定，requestFocus 会抛 IllegalState 直接闪退。
+        LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
 
         Surface(
             modifier = Modifier.fillMaxSize(),

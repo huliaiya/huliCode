@@ -650,7 +650,11 @@ fun AppNavigation(
       // 玻璃栏卸载、视口留距跳变挤在键盘动画同一帧，暂停结算/列表重建再撞上来时
       // 容易触发 backdrop 的 RenderThread 崩溃（表现为点输入框弹键盘瞬间闪退）。
       // 键盘期间只隐藏玻璃栏本体并收回留距，录入层保持挂载，键盘收起直接复用。
-      val liquidGlassBackdrop = currentTab != null && !onboardingUiState.active &&
+      // 对话详情与自带子导航栏的页面不显示主底栏，backdrop 无人采样：不再挂全屏录入层，
+      // 否则长思考流式输出时整屏每帧离屏重录，弹键盘逐帧位移时最容易卡死/闪退。
+      // 摘层发生在导航切换帧而非键盘动画帧，不触碰上面「键盘时不摘层」的防崩口径。
+      val liquidGlassBackdrop = currentTab != null && currentRoute != "chat" &&
+          !(subTabBarPageOpen && !expanded) && !onboardingUiState.active &&
           navBarStyle == NavBarStyle.LIQUID_GLASS
       val liquidGlass = showBottomBar && liquidGlassBackdrop
       val density = LocalDensity.current
