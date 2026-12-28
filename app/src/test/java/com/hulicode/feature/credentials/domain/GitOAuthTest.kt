@@ -53,6 +53,12 @@ class GitOAuthTest {
         assertFalse(
             OAuthAppConfig("gitee", GitOAuth.DEFAULT_GITEE_CLIENT_ID, "", "http://x.dev").isReady
         )
+        // 旧版 Worker 无意图接口（404）才回退无意图代换；其它错误不回退。
+        assertTrue(GitOAuth.isLegacyProxyIntentMissing("not_found"))
+        assertTrue(GitOAuth.isLegacyProxyIntentMissing("http_404"))
+        assertFalse(GitOAuth.isLegacyProxyIntentMissing("intent_unavailable"))
+        assertFalse(GitOAuth.isLegacyProxyIntentMissing("rate_limit_backend_required"))
+        assertFalse(GitOAuth.isLegacyProxyIntentMissing(null))
     }
 
     @Test

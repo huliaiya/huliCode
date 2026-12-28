@@ -1079,7 +1079,8 @@ class CredentialViewModel @Inject constructor(
     private fun mapOAuthError(code: String?): String = when {
         code == "invalid_client" || code == "incorrect_client_credentials" ->
             context.getString(R.string.credential_oauth_bad_client)
-        code == "invalid_grant" || code == "invalid_code" || code == "invalid_refresh_token" ->
+        code == "invalid_grant" || code == "invalid_code" || code == "invalid_refresh_token" ||
+            code == "authorization_code_request_invalid_grant" ->
             context.getString(R.string.credential_oauth_invalid_grant)
         code == "access_denied" ->
             context.getString(R.string.credential_device_denied)

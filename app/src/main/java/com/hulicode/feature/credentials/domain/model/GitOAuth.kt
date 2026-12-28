@@ -59,6 +59,17 @@ object GitOAuth {
     fun proxyEndpoint(baseUrl: String, path: String): String? =
         if (isValidProxyUrl(baseUrl)) baseUrl.trim().trimEnd('/') + path else null
 
+    /**
+     * 意图登记接口不存在（旧版 Worker 未部署 /gitee/intent，返回 404）。
+     *
+     * 线上 Worker 仍是意图机制上线前的旧版时，新版 App 先登记意图必吃
+     * 404，授权整单失败。此时回退旧版无意图代换（旧版 Worker 本就接受
+     * 无意图请求，回退不新增服务端暴露面）；Worker 升级到带意图版本后
+     * 登记成功、不再触发回退，届时应删除回退路径。
+     */
+    fun isLegacyProxyIntentMissing(errorCode: String?): Boolean =
+        errorCode == "not_found" || errorCode == "http_404"
+
     const val GITLAB_HOST = "gitlab.com"
     const val GITEE_HOST = "gitee.com"
 

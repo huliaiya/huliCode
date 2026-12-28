@@ -72,7 +72,12 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         const val BIND_RETRY_WINDOW_MS = 3_000L
 
         // 代换返回这些业务错误时不回退直连（回退也必然失败）。
-        val PROXY_TERMINAL_ERRORS = setOf("invalid_grant", "invalid_code", "invalid_refresh_token")
+        // authorization_code_request_invalid_grant 是 Gitee 透传的
+        // invalid_grant 变体（旧版 Worker 原样透传上游错误码）。
+        val PROXY_TERMINAL_ERRORS = setOf(
+            "invalid_grant", "invalid_code", "invalid_refresh_token",
+            "authorization_code_request_invalid_grant"
+        )
 
         // 可退避重试的错误码（网络类 IOException 另行判断）；业务错误与限流不在内。
         val RETRYABLE_ERRORS = setOf(
@@ -649,10 +654,23 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             ?: throw IllegalStateException("proxy_not_configured")
         val endpoint = GitOAuth.proxyEndpoint(proxyUrl, path)
             ?: throw IllegalStateException("proxy_not_configured")
-        val intent = postJson(intentEndpoint, JsonObject().apply {
-            addProperty("secret_hash", GitOAuth.localSecretHash(localSecret))
-            if (state.isNotBlank()) addProperty("state_hash", GitOAuth.localSecretHash(state))
-        })
+        val intent = try {
+            postJson(intentEndpoint, JsonObject().apply {
+                addProperty("secret_hash", GitOAuth.localSecretHash(localSecret))
+                if (state.isNotBlank()) addProperty("state_hash", GitOAuth.localSecretHash(state))
+            })
+        } catch (e: IllegalStateException) {
+            // 旧版 Worker 无意图接口且 404 正文非 JSON 时 postJson 抛
+            // http_404；与 JSON not_found 一样走旧版兼容回退（见下）。
+            if (!GitOAuth.isLegacyProxyIntentMissing(e.message)) throw e
+            return postJson(endpoint, JsonObject().apply { fill() })
+        }
+        if (GitOAuth.isLegacyProxyIntentMissing(intent.errorCode())) {
+            // 线上仍是旧版 Worker（无 /gitee/intent）：回退旧版无意图
+            // 代换，否则一键授权整单失败。Worker 升级后登记成功、
+            // 不再走这里，届时删除本回退（见 GitOAuth 说明）。
+            return postJson(endpoint, JsonObject().apply { fill() })
+        }
         val intentId = intent.string("intent_id").takeIf { it.isNotBlank() }
             ?: throw IllegalStateException(intent.errorCode() ?: "intent_failed")
         return postJson(endpoint, JsonObject().apply {
