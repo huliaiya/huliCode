@@ -318,7 +318,7 @@ class FtpSyncClient(
 
 /**
  * 主机是否为回环/局域网地址（明文 FTP 回落的唯一允许范围）。
- * 只认字面 IP 与 localhost/*.local；公网域名即使解析到内网也不放行
+ * 只认字面 IP 与 localhost、.local 后缀；公网域名即使解析到内网也不放行
  * （DNS 可被劫持指向任意地址时明文口令仍会外发）。
  */
 internal fun isPrivateOrLoopbackHost(host: String): Boolean {

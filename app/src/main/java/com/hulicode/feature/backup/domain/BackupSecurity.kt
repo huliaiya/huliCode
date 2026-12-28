@@ -1013,7 +1013,7 @@ object BackupSecurity {
     }
 
     /**
-     * 工作区相对路径是否为 git 历史对象（任意层级仓库的 `.git/objects/**`，
+     * 工作区相对路径是否为 git 历史对象（任意层级仓库的 `.git/objects/` 下，
      * 含 pack 与子模块 objects）：历史里可能有已删除文件中的密钥，
      * loose 对象是 zlib 压缩、pack 是 delta 编码，逐字节内容扫描证明不了
      * 无密钥。明文备份遇到 git 历史一律拒绝（要求设口令加密），
@@ -1036,7 +1036,7 @@ object BackupSecurity {
         // 中文/口语形态的裸密码：密码：xxx、口令是 xxx、password is xxx；
         // 含「登录密码/账号密码」前缀、全角空格、引号包裹与无连接词形态
         // （密码 abc123 / 密码：【abc】），此前只认 是/为/:/：/= 连接。
-        Regex("(?i)(?:登录密码|账号密码|账户密码|密码|口令|密钥|令牌|password|passwd|pwd|secret|token)(?:[\\s\\u3000]*(?:是|为|:|：|=)[\\s\\u3000]*|[\\s\\u3000]+)[「【\\"'‘“]?\\S{4,}"),
+        Regex("(?i)(?:登录密码|账号密码|账户密码|密码|口令|密钥|令牌|password|passwd|pwd|secret|token)(?:[\\s\\u3000]*(?:是|为|:|：|=)[\\s\\u3000]*|[\\s\\u3000]+)[「【\"'‘“]?\\S{4,}"),
         // 连接串形态：scheme://user:pass@host（LogRedactor 只覆盖 http/https）。
         Regex("(?i)\\b(?:postgres(?:ql)?|mysql|mongodb(?:\\+srv)?|redis|amqp|ftp|ssh)://[^\\s/@:]+:[^\\s/@]+@"),
         // AWS secret access key 形态：40 字符 base64 且邻近 aws 关键词。
