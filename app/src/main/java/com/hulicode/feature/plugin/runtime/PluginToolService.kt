@@ -17,6 +17,9 @@ import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.feature.plugin.domain.PluginHostPaths
 import com.hulicode.feature.plugin.domain.PluginManager
+import com.hulicode.feature.agent.domain.mcp.McpManager
+import com.hulicode.feature.plugin.domain.InstalledPlugin
+import com.hulicode.feature.plugin.domain.PluginCapability
 import com.hulicode.feature.plugin.domain.hasCapability
 import com.hulicode.feature.execution.domain.ExecutionModeHolder
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
@@ -72,7 +75,10 @@ class PluginToolService @Inject constructor(
     private val permissionManager: ToolPermissionManager,
     private val executionModeHolder: ExecutionModeHolder,
     private val remoteSshConnection: RemoteSshConnection,
-    private val shizukuRunner: PluginShizukuRunner
+    private val shizukuRunner: PluginShizukuRunner,
+    // 按工具所属 server 的传输形态判 MCP / MCP_STDIO；默认空仅为单测
+    // 手工构造兼容，宿主注入时必有实例，缺失时回退插件自有 server 声明。
+    private val mcpManager: McpManager? = null
 ) {
 
     /** 待审批请求 → 发起它的会话；resolve 只带 requestId，需要据此找回会话。 */
@@ -114,8 +120,10 @@ class PluginToolService @Inject constructor(
         }
         requireShizukuGrant(name, pluginId)
         // tool_execution 不得越过未授能力：命令类需 runtime、写文件需
-        // file_access、MCP 工具需 mcp，未授直接拒绝，不进自批审批链。
-        val required = requiredCapability(name)
+        // file_access、MCP 工具按所属 server 传输形态需 mcp（远程）或
+        // mcp_stdio（本地命令），未授直接拒绝，不进自批审批链。纯 stdio
+        // 插件只声明 mcp_stdio，旧判定只认 mcp 时其工具永远授不了。
+        val required = requiredCapability(name, plugin)
         if (required != null && !plugin.hasCapability(required)) {
             throw PluginHostException(
                 "CAPABILITY_NOT_GRANTED",
@@ -501,15 +509,28 @@ class PluginToolService @Inject constructor(
 
     /** 工具所需的额外插件能力（tool_execution 之外）；null 表示不额外要求。 */
     private fun requiredCapability(
-        name: String
-    ): com.hulicode.feature.plugin.domain.PluginCapability? = when {
-        name in setOf("Bash", "terminal") ->
-            com.hulicode.feature.plugin.domain.PluginCapability.RUNTIME
+        name: String,
+        plugin: InstalledPlugin
+    ): PluginCapability? = when {
+        name in setOf("Bash", "terminal") -> PluginCapability.RUNTIME
         name in setOf("writeFile", "editFile", "generateImage", "deleteFile", "moveFile") ->
-            com.hulicode.feature.plugin.domain.PluginCapability.FILE_ACCESS
+            PluginCapability.FILE_ACCESS
         name.startsWith("mcp__") ->
-            com.hulicode.feature.plugin.domain.PluginCapability.MCP
+            if (isStdioMcpTool(name, plugin)) PluginCapability.MCP_STDIO
+            else PluginCapability.MCP
         else -> null
+    }
+
+    /**
+     * mcp__ 工具所属 server 是否为本地 stdio：先查宿主注册表（覆盖用户、
+     * 项目与其它插件的 server），查不到再按本插件声明的 server 名前缀
+     * 判定；仍未知按远程处理（fail-closed 到旧的 mcp 能力，不放宽）。
+     */
+    private fun isStdioMcpTool(name: String, plugin: InstalledPlugin): Boolean {
+        mcpManager?.toolServerIsStdio(name)?.let { return it }
+        return plugin.content.mcp.any { server ->
+            server.config.isStdio && name.startsWith("mcp__${server.config.name}__")
+        }
     }
 
     private fun optionalString(params: JsonObject, key: String): String? {

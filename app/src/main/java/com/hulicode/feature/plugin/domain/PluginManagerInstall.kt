@@ -530,9 +530,15 @@ internal fun PluginManager.loadInstalled(
         return broken(PluginStatus.INVALID, listOf(PluginError(PluginErrorCode.THEME_DEV_UNSUPPORTED)))
     }
     val content = PluginContentLoader.load(dir, manifest, record.installRevision) { ref ->
-        if (prepared != null) prepared[ref.id]?.spec else record.installRevision?.let { revision ->
+        val preparedSpec = if (prepared != null) prepared[ref.id]?.spec
+        else record.installRevision?.let { revision ->
             themePackRepository?.loadPrepared(record.id, revision, ref.id)?.spec
         }
+        // prepared 数据缺失（旧版升级/被清理）时回退已装目录宽松读取，
+        // 对比度只警告不拒绝，存量主题不静默消失；硬校验失败仍判损坏。
+        preparedSpec ?: runCatching {
+            com.hulicode.core.theme.ThemePackAssetReader.read(dir, ref.file, strictContrast = false)
+        }.getOrNull()
     }
     return when (content) {
         is ContentLoadResult.Failed -> InstalledPlugin(record, PluginStatus.CORRUPTED, manifest, PluginContent(), content.errors)

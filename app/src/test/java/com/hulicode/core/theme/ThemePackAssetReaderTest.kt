@@ -131,6 +131,23 @@ class ThemePackAssetReaderTest {
         assertTrue(spec.supplies(ThemePackSlot.APP))
     }
 
+    @Test
+    fun installedPackWithUnreadableContrastIsKept() {
+        val root = temporary.newFolder()
+        val seed = { bg: String, on: String ->
+            "{\"primary\":\"#2563EB\",\"secondary\":\"#0284C7\",\"tertiary\":\"#16A34A\"," +
+                "\"background\":\"$bg\",\"surface\":\"$bg\",\"surfaceVariant\":\"$bg\"," +
+                "\"onSurface\":\"$on\",\"onSurfaceVariant\":\"$on\",\"outline\":\"$on\",\"outlineVariant\":\"$on\"}"
+        }
+        File(root, "theme.json").writeText(
+            """{"schemaVersion":1,"name":"Example","app":{"light":${seed("#FFFFFF", "#FFFFFF")},"dark":${seed("#000000", "#FFFFFF")}}}"""
+        )
+        // 导入严格拒绝；已装加载降级警告、存量包不消失。
+        assertThrows(IOException::class.java) { ThemePackAssetReader.read(root, "theme.json") }
+        val spec = ThemePackAssetReader.read(root, "theme.json", strictContrast = false)
+        assertTrue(spec.supplies(ThemePackSlot.APP))
+    }
+
     private fun editorBody(background: String) = """"editor":{"light":{"background":"$background","foreground":"#111111","comment":"#666666","string":"#008000","keyword":"#0000FF","number":"#A31515","function":"#795E26","type":"#267F99","variable":"#001080","constant":"#0070C1","operator":"#000000"}}"""
 
     private fun read(root: File, body: String): ThemePackSpec {

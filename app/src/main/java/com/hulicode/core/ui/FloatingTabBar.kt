@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -98,6 +97,9 @@ internal fun floatingSubTabBarWidth(screenWidth: Dp, itemCount: Int): Dp =
  * （白雾面 + 柔和阴影，选中整格 pill；默认灰色 pill，
  * MIUI 主题色浅底 pill + 加粗标签；点击无涟漪灰黑覆盖，只做按压缩放）。
  * 总高与液态玻璃版一致（60dp），各页面原有底部留距不用改。
+ * 不自垫 navigationBarsPadding：调用方均已在 Scaffold padding 或
+ * 设置页 bottomBarClearance 内，重复垫会把胶囊再抬高一个导航条高度，
+ * 且与 FloatingTabBarClearance（不含 inset）不一致、内容会被胶囊挡。
  */
 @Composable
 private fun StyledFloatingTabBar(
@@ -112,7 +114,6 @@ private fun StyledFloatingTabBar(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
             .heightIn(min = 60.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
@@ -270,7 +271,6 @@ fun FloatingTabBar(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
             .heightIn(min = 60.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
@@ -500,7 +500,6 @@ fun FloatingTabBar(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
             .heightIn(min = 60.dp),
         contentAlignment = Alignment.BottomCenter
     ) {

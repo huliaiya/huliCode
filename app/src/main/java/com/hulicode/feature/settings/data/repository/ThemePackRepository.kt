@@ -487,6 +487,10 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
         prefs.remove(POPUP_MENU_MATERIAL_KEY)
         prefs.remove(NAV_BAR_STYLE_KEY)
         prefs.remove(FONT_MODE_KEY)
+        // 自定义字体路径/名称一并清：只清模式时旧路径残留，
+        // 日后切回自定义会复活已重置的字体。
+        prefs.remove(CUSTOM_FONT_PATH_KEY)
+        prefs.remove(CUSTOM_FONT_NAME_KEY)
         prefs.remove(FONT_SCALE_KEY)
         prefs.remove(FONT_LINE_HEIGHT_SCALE_KEY)
         prefs.remove(THEME_MODE_KEY)

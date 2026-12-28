@@ -287,7 +287,11 @@ object PluginContentLoader {
         dir: File,
         manifest: PluginManifest,
         installRevision: String? = null,
-        readTheme: (PluginContributionRef) -> ThemePackSpec? = { ThemePackAssetReader.read(dir, it.file) }
+        // 导入/预览（无 installRevision）严格校验对比度；已安装包加载
+        // 降级警告，存量主题包升级后不因新门槛静默消失。
+        readTheme: (PluginContributionRef) -> ThemePackSpec? = {
+            ThemePackAssetReader.read(dir, it.file, strictContrast = installRevision == null)
+        }
     ): ContentLoadResult {
         val errors = mutableListOf<PluginError>()
         val icon = manifest.icon?.let { loadIcon(dir, it, errors) }

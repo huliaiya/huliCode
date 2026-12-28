@@ -118,12 +118,27 @@ class PluginHostApiDispatcher @Inject constructor(
                 (params[it] as? JsonPrimitive)?.contentOrNull
             }.let { it.isNotEmpty() && it.all(paths::isOwnDataPath) }
         }
-        requiredCapability(name)?.takeUnless { ownDataOnly }?.let { capability ->
-            if (!plugin.hasCapability(capability)) {
+        // mcp.status 是只读状态面：远程与 stdio 分开授权后，任一形态获授
+        // 即可查看；纯 stdio 插件只声明 mcp_stdio，旧映射只认 mcp 时
+        // 永远授不了、恒被拒。
+        if (name == "mcp.status") {
+            if (!plugin.hasCapability(PluginCapability.MCP) &&
+                !plugin.hasCapability(PluginCapability.MCP_STDIO)
+            ) {
                 throw PluginHostException(
                     "CAPABILITY_NOT_GRANTED",
-                    "capability not granted: ${capability.key} for $method"
+                    "capability not granted: ${PluginCapability.MCP.key} or " +
+                        "${PluginCapability.MCP_STDIO.key} for $method"
                 )
+            }
+        } else {
+            requiredCapability(name)?.takeUnless { ownDataOnly }?.let { capability ->
+                if (!plugin.hasCapability(capability)) {
+                    throw PluginHostException(
+                        "CAPABILITY_NOT_GRANTED",
+                        "capability not granted: ${capability.key} for $method"
+                    )
+                }
             }
         }
         if (name in RUNTIME_METHODS &&
@@ -444,7 +459,7 @@ class PluginHostApiDispatcher @Inject constructor(
         name.startsWith("model.") -> PluginCapability.MODEL_ACCESS
         name.startsWith("sessions.") -> PluginCapability.EXTERNAL_SESSION
         name.startsWith("workflows.") -> PluginCapability.WORKFLOW
-        name == "mcp.status" -> PluginCapability.MCP
+        // mcp.status 在分发处按 MCP / MCP_STDIO 任一获授单独判定。
         else -> null
     }
 

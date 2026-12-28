@@ -275,8 +275,14 @@ class McpManager @Inject constructor(
             // 不再因切工作区全量重连、打断在途工具调用。
             val keep = servers.filter { it.connectable }
                 .associate { it.name to identityOf(it) }
+            // 身份未变但连接已断（FAILED / NEEDS_AUTH）的也一并拆除重连：
+            // 旧逻辑只按身份保留，断开的 client 仍在 activeClients 里被
+            // 当作已连接，增量重载永远不再重连、工具挂在死连接上。
+            val broken = brokenServerNames()
             val stale = synchronized(activeClients) {
-                activeClients.keys.filter { name -> activeIdentities[name] != keep[name] }
+                activeClients.keys.filter { name ->
+                    activeIdentities[name] != keep[name] || name in broken
+                }
             }
             stale.forEach { teardownServer(it) }
         }
@@ -287,6 +293,7 @@ class McpManager @Inject constructor(
             return
         }
 
+        // 已拆除断开连接后，alreadyConnected 只剩真正 CONNECTED 的保留项。
         val alreadyConnected = synchronized(activeClients) { activeClients.keys.toSet() }
         // 先把所有 server 置为「连接中/禁用/未信任」，已保留连接的保持已连接。
         _statuses.value = servers.map { server ->
@@ -482,6 +489,27 @@ class McpManager @Inject constructor(
         }
     }
 
+    /**
+     * 已登记 client 但状态已断开的 server 名（连接后掉线 / 401）。
+     * 状态更新在 activeClients 锁内发生，读状态同样持锁保持一致。
+     */
+    private fun brokenServerNames(): Set<String> = synchronized(activeClients) {
+        val states = _statuses.value.associate { it.name to it.state }
+        activeClients.keys.filter { name ->
+            states[name] == McpServerStatus.State.FAILED ||
+                states[name] == McpServerStatus.State.NEEDS_AUTH
+        }.toSet()
+    }
+
+    /**
+     * 已注册 mcp__ 工具所属 server 是否为本地 stdio；未注册返回 null。
+     * 供插件工具执行按传输形态判 MCP / MCP_STDIO 能力。
+     */
+    fun toolServerIsStdio(toolName: String): Boolean? = synchronized(activeClients) {
+        val owner = registeredToolOwners[toolName] ?: return null
+        activeConfigs[owner]?.isStdio
+    }
+
     fun getServerTools(serverName: String): List<McpToolDescriptor> {
         return synchronized(activeClients) {
             activeClients[serverName]?.tools ?: emptyList()
@@ -569,6 +597,9 @@ class McpManager @Inject constructor(
                 }
             }
         }
+        // 连接已断（FAILED / NEEDS_AUTH）但 client 仍登记的先拆除，
+        // 否则 containsKey 误判已连接、新会话兜底重连永远跳过它。
+        brokenServerNames().forEach { teardownServer(it) }
         for (server in all.filter { it.connectable }) {
             val connected = synchronized(activeClients) { activeClients.containsKey(server.name) }
             if (connected) continue

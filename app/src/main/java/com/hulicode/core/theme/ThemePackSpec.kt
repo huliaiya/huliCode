@@ -191,8 +191,14 @@ object ThemePackAssetReader {
     private val iconExtensions = setOf("png", "webp")
     private val backgroundExtensions = setOf("png", "webp", "jpg", "jpeg")
 
+    /**
+     * 读取并校验主题包。[strictContrast] 为 true 时（导入/预览）对比度
+     * 不达标直接拒绝；false 时（已安装包加载）对比度只降级为警告不拒绝：
+     * 对比度校验是后加的门槛，存量包升级后若在每次加载时被拒会静默
+     * 消失。结构/路径/颜色格式等硬校验两种模式都照常拒绝。
+     */
     @Throws(IOException::class)
-    fun read(root: File, relativePath: String): ThemePackSpec {
+    fun read(root: File, relativePath: String, strictContrast: Boolean = true): ThemePackSpec {
         val file = asset(root, relativePath, setOf("json"), MAX_SPEC_BYTES)
         val spec = try {
             Json.decodeFromString<ThemePackSpec>(file.readText())
@@ -210,17 +216,17 @@ object ThemePackAssetReader {
             // 对比度校验防看不见字：正文 ≥4.5、次要文字与主色（图标/选中态）≥3。
             for ((label, seed) in listOf("light" to it.light, "dark" to it.dark)) {
                 for (base in listOf(seed.background, seed.surface)) {
-                    checkAsset(
+                    checkContrast(
                         colorContrastRatio(themePackColor(seed.onSurface), themePackColor(base)) >= 4.5f,
-                        "app.$label.onSurface contrast"
+                        "app.$label.onSurface contrast", strictContrast
                     )
-                    checkAsset(
+                    checkContrast(
                         colorContrastRatio(themePackColor(seed.onSurfaceVariant), themePackColor(base)) >= 3f,
-                        "app.$label.onSurfaceVariant contrast"
+                        "app.$label.onSurfaceVariant contrast", strictContrast
                     )
-                    checkAsset(
+                    checkContrast(
                         colorContrastRatio(themePackColor(seed.primary), themePackColor(base)) >= 3f,
-                        "app.$label.primary contrast"
+                        "app.$label.primary contrast", strictContrast
                     )
                 }
             }
@@ -243,9 +249,10 @@ object ThemePackAssetReader {
                     Triple("dark", it.dark, app.dark.background)
                 )) {
                     role?.values()?.forEach { value ->
-                        checkAsset(
+                        // 图标色对比度：导入严格，已装存量只警告不消失。
+                        checkContrast(
                             colorContrastRatio(themePackColor(value), themePackColor(base)) >= 3f,
-                            "iconColors.$label contrast"
+                            "iconColors.$label contrast", strictContrast
                         )
                     }
                 }
@@ -254,9 +261,9 @@ object ThemePackAssetReader {
         spec.terminal?.let {
             checkAsset(it.ansi.size == 16, "terminal.ansi: expected 16 colors")
             colors(listOf(it.background, it.foreground, it.cursor) + it.ansi)
-            checkAsset(
+            checkContrast(
                 colorContrastRatio(themePackColor(it.foreground), themePackColor(it.background)) >= 4.5f,
-                "terminal.foreground contrast"
+                "terminal.foreground contrast", strictContrast
             )
         }
         spec.editor?.let {
@@ -264,12 +271,12 @@ object ThemePackAssetReader {
             it.light?.let { palette ->
                 colors(palette.values())
                 checkAsset(themePackColor(palette.background).luminance() >= 0.5f, "editor.light.background")
-                checkEditorContrast("light", palette)
+                checkEditorContrast("light", palette, strictContrast)
             }
             it.dark?.let { palette ->
                 colors(palette.values())
                 checkAsset(themePackColor(palette.background).luminance() < 0.5f, "editor.dark.background")
-                checkEditorContrast("dark", palette)
+                checkEditorContrast("dark", palette, strictContrast)
             }
         }
         spec.background?.let {
@@ -303,15 +310,23 @@ object ThemePackAssetReader {
     internal fun iconAsset(root: File, path: String): File = asset(root, path, iconExtensions, MAX_ICON_BYTES)
     internal fun backgroundAsset(root: File, path: String): File = asset(root, path, backgroundExtensions, MAX_BACKGROUND_BYTES)
 
-    private fun checkEditorContrast(label: String, palette: ThemePackEditorColors) {
-        checkAsset(
+    private fun checkEditorContrast(label: String, palette: ThemePackEditorColors, strictContrast: Boolean) {
+        checkContrast(
             colorContrastRatio(themePackColor(palette.foreground), themePackColor(palette.background)) >= 4.5f,
-            "editor.$label.foreground contrast"
+            "editor.$label.foreground contrast", strictContrast
         )
-        checkAsset(
+        // comment 本就是弱化色、存量包普遍低于 3：已装加载只警告不拒绝。
+        checkContrast(
             colorContrastRatio(themePackColor(palette.comment), themePackColor(palette.background)) >= 3f,
-            "editor.$label.comment contrast"
+            "editor.$label.comment contrast", strictContrast
         )
+    }
+
+    /** 对比度门槛：导入时严格拒绝；已装加载降级警告，存量包不消失。 */
+    private fun checkContrast(valid: Boolean, message: String, strictContrast: Boolean) {
+        if (valid) return
+        if (strictContrast) throw IOException(message)
+        System.err.println("ThemePack contrast warning (installed pack kept): $message")
     }
 
     private fun colors(values: List<String>) = checkAsset(values.all(themePackColorPattern::matches), "color: expected #RRGGBB")
@@ -322,6 +337,12 @@ object ThemePackAssetReader {
             parts.none { it.isEmpty() || it == "." || it == ".." }, "unsafe theme path")
         val directory = root.canonicalFile
         val file = File(directory, path)
+        // 超限单独报错并给出上限，导入失败时能直接看出是图太大而非路径问题。
+        if (file.isFile && file.length() > maxBytes) {
+            throw IOException(
+                "theme asset too large: $path (${file.length()} bytes, max $maxBytes bytes)"
+            )
+        }
         checkAsset(file.canonicalFile == file && file.extension.lowercase() in extensions &&
             file.isFile && file.length() in 1..maxBytes, "invalid theme asset: $path")
         return file
