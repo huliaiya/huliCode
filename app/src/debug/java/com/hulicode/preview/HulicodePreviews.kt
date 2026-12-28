@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -24,13 +25,20 @@ import com.hulicode.R
 import com.hulicode.core.theme.AIEditorTheme
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.FloatingTabBar
+import com.hulicode.core.ui.FloatingTabBarStyle
+import com.hulicode.core.ui.FloatingTabItem
+import com.hulicode.core.ui.LocalFloatingTabBarStyle
 import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
 import com.hulicode.core.ui.SettingsRow
 import com.hulicode.feature.settings.domain.model.NavBarStyle
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Folder
 import compose.icons.feathericons.Info
+import compose.icons.feathericons.Server
+import compose.icons.feathericons.UploadCloud
 import compose.icons.feathericons.Settings
 import compose.icons.feathericons.Sliders
 
@@ -202,3 +210,36 @@ fun ChatPickerPreview() {
         }
     }
 }
+
+/** 子导航栏（连接与同步同款三项）跟随外观导航栏风格的三种预览。 */
+@Composable
+private fun SubTabBarPreview(style: FloatingTabBarStyle) {
+    PreviewScaffold {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            CompositionLocalProvider(LocalFloatingTabBarStyle provides style) {
+                FloatingTabBar(
+                    selected = 0,
+                    onSelect = {},
+                    items = listOf(
+                        FloatingTabItem(FeatherIcons.Server, stringResource(R.string.remote_tab_connections)),
+                        FloatingTabItem(FeatherIcons.Folder, stringResource(R.string.remote_tab_mounts)),
+                        FloatingTabItem(FeatherIcons.UploadCloud, stringResource(R.string.remote_tab_ftp))
+                    ),
+                    maskColor = MaterialTheme.semanticColors.pageBackground
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "Sub tab bar - default", widthDp = 411, heightDp = 180, showBackground = true)
+@Composable
+fun SubTabBarDefaultPreview() = SubTabBarPreview(FloatingTabBarStyle.DEFAULT)
+
+@Preview(name = "Sub tab bar - liquid glass", widthDp = 411, heightDp = 180, showBackground = true)
+@Composable
+fun SubTabBarLiquidGlassPreview() = SubTabBarPreview(FloatingTabBarStyle.LIQUID_GLASS)
+
+@Preview(name = "Sub tab bar - MIUI", widthDp = 411, heightDp = 180, showBackground = true)
+@Composable
+fun SubTabBarMiuiPreview() = SubTabBarPreview(FloatingTabBarStyle.MIUI)

@@ -14,6 +14,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,12 +26,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -62,11 +61,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.hulicode.core.theme.Radius
-import com.hulicode.core.theme.Spacing
-import com.hulicode.core.theme.semanticColors
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -87,10 +85,17 @@ enum class FloatingTabBarStyle { DEFAULT, LIQUID_GLASS, MIUI }
 val LocalFloatingTabBarStyle = compositionLocalOf { FloatingTabBarStyle.LIQUID_GLASS }
 
 /**
- * 默认 / MIUI 风格子导航栏：与主导航栏同款贴边栏
- * （默认 = M3 NavigationBar 的 surfaceContainer 底 + secondaryContainer 指示胶囊；
- * MIUI = 白底 + 分隔线 + 选中浅色胶囊 + 加粗标签 + 无涟漪按压缩放）。
- * 总高与悬浮胶囊版一致（68dp），各页面原有底部留距不用改。
+ * 子导航胶囊宽度：每项约 96dp（2 项 200dp、3 项 296dp），
+ * 小屏至少留 16dp 两侧边距，不贴边拉满。
+ */
+internal fun floatingSubTabBarWidth(screenWidth: Dp, itemCount: Int): Dp =
+    (itemCount.coerceAtLeast(1) * 96 + 8).dp.coerceAtMost(screenWidth - 32.dp)
+
+/**
+ * 默认 / MIUI 风格子导航栏：与主导航栏同款悬浮居中胶囊
+ * （白雾面 + 柔和阴影，选中整格 pill；默认灰色 pill，
+ * MIUI 主题色浅底 pill + 加粗标签；点击无涟漪灰黑覆盖，只做按压缩放）。
+ * 总高与液态玻璃版一致（68dp），各页面原有底部留距不用改。
  */
 @Composable
 private fun StyledFloatingTabBar(
@@ -100,142 +105,97 @@ private fun StyledFloatingTabBar(
     modifier: Modifier = Modifier,
     onSelect: (Int) -> Unit
 ) {
-    when (style) {
-        FloatingTabBarStyle.DEFAULT -> Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .heightIn(min = 68.dp)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .selectableGroup()
+    val miui = style == FloatingTabBarStyle.MIUI
+    val capsuleHeight = 62.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 68.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Row(
+            modifier = Modifier
+                .padding(bottom = 6.dp)
+                .width(floatingSubTabBarWidth(maxWidth, items.size))
+                .height(capsuleHeight)
+                .shadow(
+                    elevation = 14.dp,
+                    shape = RoundedCornerShape(50),
+                    ambientColor = Color.Black.copy(alpha = 0.18f),
+                    spotColor = Color.Black.copy(alpha = 0.18f)
+                )
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+                .border(
+                    width = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(50)
+                )
+                .padding(4.dp)
+                .selectableGroup(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEachIndexed { index, item ->
                 val isSelected = index == selected
+                val interaction = remember(index) { MutableInteractionSource() }
+                val pressed by interaction.collectIsPressedAsState()
+                val pressScale by animateFloatAsState(
+                    targetValue = if (pressed) 0.92f else 1f,
+                    label = "subtab-press"
+                )
+                val pillColor by animateColorAsState(
+                    targetValue = when {
+                        !isSelected -> Color.Transparent
+                        miui -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                    },
+                    label = "subtab-pill"
+                )
+                val contentColor =
+                    if (isSelected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .graphicsLayer {
+                            scaleX = pressScale
+                            scaleY = pressScale
+                        }
+                        .clip(RoundedCornerShape(50))
+                        .background(pillColor)
                         .selectable(
                             selected = isSelected,
+                            interactionSource = interaction,
+                            indication = null,
                             role = Role.Tab
                         ) { onSelect(index) }
-                        .semantics(mergeDescendants = true) {},
+                        .semantics(mergeDescendants = true) {}
+                        .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                    verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(64.dp)
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(Radius.pill))
-                            .background(
-                                if (isSelected) MaterialTheme.colorScheme.secondaryContainer
-                                else Color.Transparent
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp),
-                            tint = if (isSelected) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-                    Spacer(Modifier.height(2.dp))
+                    Icon(
+                        imageVector = item.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                        tint = contentColor
+                    )
                     Text(
                         text = item.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isSelected) MaterialTheme.colorScheme.onSurface
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = when {
+                            isSelected && miui -> FontWeight.Bold
+                            isSelected -> FontWeight.SemiBold
+                            else -> FontWeight.Normal
+                        },
+                        color = contentColor,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
             }
         }
-        FloatingTabBarStyle.MIUI -> Column(
-            modifier = modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-        ) {
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 67.dp)
-                    .padding(vertical = 6.dp)
-                    .selectableGroup(),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                items.forEachIndexed { index, item ->
-                    val isSelected = index == selected
-                    val interaction = remember(index) { MutableInteractionSource() }
-                    val pressed by interaction.collectIsPressedAsState()
-                    val pressScale by animateFloatAsState(
-                        targetValue = if (pressed) 0.9f else 1f,
-                        label = "miui-subtab-press"
-                    )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(14.dp))
-                            // 与主导航 MIUI 风格一致：无涟漪，避免整格灰黑覆盖。
-                            .selectable(
-                                selected = isSelected,
-                                interactionSource = interaction,
-                                indication = null,
-                                role = Role.Tab
-                            ) { onSelect(index) }
-                            .semantics(mergeDescendants = true) {},
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .graphicsLayer {
-                                    scaleX = pressScale
-                                    scaleY = pressScale
-                                }
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (isSelected) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                    } else {
-                                        Color.Transparent
-                                    }
-                                )
-                                .padding(horizontal = 16.dp, vertical = 3.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = item.icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp),
-                                tint = if (isSelected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (isSelected) FontWeight.Bold
-                            else FontWeight.Normal,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-        FloatingTabBarStyle.LIQUID_GLASS -> Unit
     }
 }
 
@@ -245,6 +205,7 @@ private fun StyledFloatingTabBar(
  * - 长按底栏左右拖拽时，上方页面 1:1 同步平滑滑动，松手弹簧吸附；
  * - 点击 Tab 项平滑滚动至对应页面。
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun FloatingTabBar(
     pagerState: PagerState,
@@ -280,50 +241,34 @@ fun FloatingTabBar(
         label = "tabbar-content-alpha"
     )
 
-    val colorScheme = MaterialTheme.colorScheme
-    val surfaceColor = colorScheme.surface
-    val surfaceVariantColor = colorScheme.surfaceVariant
-    val outlineVariantColor = colorScheme.outlineVariant
-    val primaryContainerColor = colorScheme.primaryContainer
-    val cardSurfaceColor = MaterialTheme.semanticColors.cardSurface
-    val mutedSurfaceColor = MaterialTheme.semanticColors.mutedSurface
-    val pageBackgroundColor = MaterialTheme.semanticColors.pageBackground
-
-    // 材质与描边画笔
-    val glassBackgroundBrush = remember(isLight, surfaceColor, surfaceVariantColor, cardSurfaceColor, mutedSurfaceColor) {
-        if (isLight) {
-            Brush.verticalGradient(
-                listOf(cardSurfaceColor.copy(alpha = 0.94f), mutedSurfaceColor.copy(alpha = 0.90f))
-            )
-        } else {
-            Brush.verticalGradient(
+    // 与主导航液态玻璃同材质参数：半透明白雾面（0.55），背景透出；
+    // 子栏在页面内容层内、不走 Backdrop 真折射（真折射只在主栏），
+    // 靠同色值/同滑块与主栏保持一致观感。
+    val glassContainerColor =
+        if (isLight) Color(0xFFFAFAFA).copy(alpha = 0.55f)
+        else Color(0xFF121212).copy(alpha = 0.55f)
+    val glassBorderBrush = remember(isLight) {
+        Brush.verticalGradient(
+            if (isLight) {
                 listOf(
-                    surfaceVariantColor.copy(alpha = 0.92f),
-                    surfaceColor.copy(alpha = 0.88f)
-                )
-            )
-        }
-    }
-
-    val glassBorderBrush = remember(isLight, outlineVariantColor, pageBackgroundColor) {
-        if (isLight) {
-            Brush.verticalGradient(
-                listOf(
-                    Color.Black.copy(alpha = 0.12f),
-                    Color.Black.copy(alpha = 0.06f),
+                    Color.White.copy(alpha = 0.65f),
+                    Color.Black.copy(alpha = 0.08f),
                     Color.Black.copy(alpha = 0.14f)
                 )
-            )
-        } else {
-            Brush.verticalGradient(
+            } else {
                 listOf(
-                    outlineVariantColor.copy(alpha = 0.55f),
-                    outlineVariantColor.copy(alpha = 0.20f),
-                    pageBackgroundColor.copy(alpha = 0.60f)
+                    Color.White.copy(alpha = 0.28f),
+                    Color.White.copy(alpha = 0.08f),
+                    Color.Black.copy(alpha = 0.35f)
                 )
-            )
-        }
+            }
+        )
     }
+    // 选中滑块与主栏水滴静止态一致：浅色黑 10% / 深色白 10% 灰 pill，
+    // 不再用主题色容器底（旧版蓝 pill 与主栏对不上）。
+    val indicatorColor =
+        if (isLight) Color.Black.copy(alpha = 0.10f)
+        else Color.White.copy(alpha = 0.10f)
 
     val tabBounds = remember { mutableStateMapOf<Int, Rect>() }
     val density = LocalDensity.current
@@ -351,31 +296,31 @@ fun FloatingTabBar(
     // 果冻拉伸：在位移时根据 offsetFraction 产生平滑微拉伸
     val stretchScaleX = 1f + 0.14f * (1f - abs(fraction - 0.5f) * 2f)
 
-    Box(
+    val capsuleHeight = 62.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
+    // 不再垫 maskColor 渐变遮罩：胶囊悬在内容上，背景从两侧/下方透出，
+    // 与主导航悬浮胶囊一致（maskColor 参数保留兼容调用方，不再使用）。
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 68.dp)
-            .background(
-                Brush.verticalGradient(
-                    listOf(maskColor.copy(alpha = 0f), maskColor.copy(alpha = 0.98f))
-                )
-            ),
+            .heightIn(min = 68.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
         Box(
             modifier = Modifier
                 .padding(bottom = 6.dp)
+                .width(floatingSubTabBarWidth(maxWidth, items.size))
+                .height(capsuleHeight)
                 .graphicsLayer { alpha = contentAlpha }
                 .shadow(
-                    elevation = 8.dp,
-                    shape = RoundedCornerShape(Radius.pill),
-                    ambientColor = if (isLight) Color.Black.copy(alpha = 0.08f) else Color(0xFF040A14).copy(alpha = 0.35f),
-                    spotColor = if (isLight) Color.Black.copy(alpha = 0.14f) else Color(0xFF040A14).copy(alpha = 0.50f)
+                    elevation = 14.dp,
+                    shape = RoundedCornerShape(50),
+                    ambientColor = Color.Black.copy(alpha = 0.18f),
+                    spotColor = Color.Black.copy(alpha = 0.18f)
                 )
-                .clip(RoundedCornerShape(Radius.pill))
-                .background(glassBackgroundBrush)
-                .border(1.dp, glassBorderBrush, RoundedCornerShape(Radius.pill))
-                .padding(horizontal = 6.dp, vertical = 3.dp)
+                .clip(RoundedCornerShape(50))
+                .background(glassContainerColor)
+                .border(1.dp, glassBorderBrush, RoundedCornerShape(50))
+                .padding(4.dp)
                 .pointerInput(items) {
                     detectDragGesturesAfterLongPress(
                         onDrag = { change, _ ->
@@ -427,26 +372,6 @@ fun FloatingTabBar(
                 val indicatorHeightDp = with(density) {
                     (tabBounds.values.firstOrNull()?.height ?: 44f).toDp()
                 }
-                val indicatorBrush = remember(isLight, primaryContainerColor) {
-                    if (isLight) {
-                        Brush.verticalGradient(
-                            listOf(primaryContainerColor.copy(alpha = 0.95f), primaryContainerColor.copy(alpha = 0.85f))
-                        )
-                    } else {
-                        Brush.verticalGradient(
-                            listOf(primaryContainerColor.copy(alpha = 0.90f), primaryContainerColor.copy(alpha = 0.72f))
-                        )
-                    }
-                }
-
-                val indicatorBorderBrush = remember(isLight, primaryContainerColor) {
-                    Brush.verticalGradient(
-                        listOf(
-                            if (isLight) Color.Black.copy(alpha = 0.08f) else primaryContainerColor.copy(alpha = 0.35f),
-                            if (isLight) Color.Black.copy(alpha = 0.02f) else primaryContainerColor.copy(alpha = 0.08f)
-                        )
-                    )
-                }
 
                 Box(
                     modifier = Modifier
@@ -465,14 +390,12 @@ fun FloatingTabBar(
                             spotColor = Color.Black.copy(alpha = 0.08f)
                         )
                         .clip(RoundedCornerShape(Radius.pill))
-                        .background(indicatorBrush)
-                        .border(1.dp, indicatorBorderBrush, RoundedCornerShape(Radius.pill))
+                        .background(indicatorColor)
                 )
             }
 
             Row(
-                modifier = Modifier,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                modifier = Modifier.fillMaxHeight()
             ) {
                 items.forEachIndexed { index, item ->
                     val isSelected = index == pagerState.currentPage
@@ -487,7 +410,7 @@ fun FloatingTabBar(
 
                     val fgColor by animateColorAsState(
                         targetValue = if (isSelected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        else MaterialTheme.colorScheme.onSurface,
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         label = "tab-fg-color"
                     )
@@ -501,7 +424,8 @@ fun FloatingTabBar(
                     Column(
                         modifier = Modifier
                             .onGloballyPositioned { tabBounds[index] = it.boundsInParent() }
-                            .widthIn(min = 84.dp)
+                            .weight(1f)
+                            .fillMaxHeight()
                             .graphicsLayer {
                                 scaleX = tabScale
                                 scaleY = tabScale
@@ -519,7 +443,7 @@ fun FloatingTabBar(
                                     }
                                 }
                             )
-                            .padding(horizontal = Spacing.md, vertical = 7.dp),
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
@@ -527,7 +451,7 @@ fun FloatingTabBar(
                             imageVector = item.icon,
                             contentDescription = null,
                             modifier = Modifier
-                                .size(20.dp)
+                                .size(22.dp)
                                 .graphicsLayer {
                                     scaleX = iconScale
                                     scaleY = iconScale
@@ -554,6 +478,7 @@ fun FloatingTabBar(
  * 底部悬浮液态玻璃 Tab 栏（基础选中索引版）：
  * 用于非 Pager 页面的向后兼容。
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun FloatingTabBar(
     selected: Int,
@@ -581,49 +506,34 @@ fun FloatingTabBar(
     )
 
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val colorScheme = MaterialTheme.colorScheme
-    val surfaceColor = colorScheme.surface
-    val surfaceVariantColor = colorScheme.surfaceVariant
-    val outlineVariantColor = colorScheme.outlineVariant
-    val primaryContainerColor = colorScheme.primaryContainer
-    val cardSurfaceColor = MaterialTheme.semanticColors.cardSurface
-    val mutedSurfaceColor = MaterialTheme.semanticColors.mutedSurface
-    val pageBackgroundColor = MaterialTheme.semanticColors.pageBackground
-
-    val glassBackgroundBrush = remember(isLight, surfaceColor, surfaceVariantColor, cardSurfaceColor, mutedSurfaceColor) {
-        if (isLight) {
-            Brush.verticalGradient(
-                listOf(cardSurfaceColor.copy(alpha = 0.94f), mutedSurfaceColor.copy(alpha = 0.90f))
-            )
-        } else {
-            Brush.verticalGradient(
+    // 与主导航液态玻璃同材质参数：半透明白雾面（0.55），背景透出；
+    // 子栏在页面内容层内、不走 Backdrop 真折射（真折射只在主栏），
+    // 靠同色值/同滑块与主栏保持一致观感。
+    val glassContainerColor =
+        if (isLight) Color(0xFFFAFAFA).copy(alpha = 0.55f)
+        else Color(0xFF121212).copy(alpha = 0.55f)
+    val glassBorderBrush = remember(isLight) {
+        Brush.verticalGradient(
+            if (isLight) {
                 listOf(
-                    surfaceVariantColor.copy(alpha = 0.92f),
-                    surfaceColor.copy(alpha = 0.88f)
-                )
-            )
-        }
-    }
-
-    val glassBorderBrush = remember(isLight, outlineVariantColor, pageBackgroundColor) {
-        if (isLight) {
-            Brush.verticalGradient(
-                listOf(
-                    Color.Black.copy(alpha = 0.12f),
-                    Color.Black.copy(alpha = 0.06f),
+                    Color.White.copy(alpha = 0.65f),
+                    Color.Black.copy(alpha = 0.08f),
                     Color.Black.copy(alpha = 0.14f)
                 )
-            )
-        } else {
-            Brush.verticalGradient(
+            } else {
                 listOf(
-                    outlineVariantColor.copy(alpha = 0.55f),
-                    outlineVariantColor.copy(alpha = 0.20f),
-                    pageBackgroundColor.copy(alpha = 0.60f)
+                    Color.White.copy(alpha = 0.28f),
+                    Color.White.copy(alpha = 0.08f),
+                    Color.Black.copy(alpha = 0.35f)
                 )
-            )
-        }
+            }
+        )
     }
+    // 选中滑块与主栏水滴静止态一致：浅色黑 10% / 深色白 10% 灰 pill，
+    // 不再用主题色容器底（旧版蓝 pill 与主栏对不上）。
+    val indicatorColor =
+        if (isLight) Color.Black.copy(alpha = 0.10f)
+        else Color.White.copy(alpha = 0.10f)
 
     val tabBounds = remember { mutableStateMapOf<Int, Rect>() }
     val currentSelected by rememberUpdatedState(selected)
@@ -652,31 +562,31 @@ fun FloatingTabBar(
         )
     }
 
-    Box(
+    val capsuleHeight = 62.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
+    // 不再垫 maskColor 渐变遮罩：胶囊悬在内容上，背景从两侧/下方透出，
+    // 与主导航悬浮胶囊一致（maskColor 参数保留兼容调用方，不再使用）。
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 68.dp)
-            .background(
-                Brush.verticalGradient(
-                    listOf(maskColor.copy(alpha = 0f), maskColor.copy(alpha = 0.98f))
-                )
-            ),
+            .heightIn(min = 68.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
         Box(
             modifier = Modifier
                 .padding(bottom = 6.dp)
+                .width(floatingSubTabBarWidth(maxWidth, items.size))
+                .height(capsuleHeight)
                 .graphicsLayer { alpha = contentAlpha }
                 .shadow(
-                    elevation = 8.dp,
-                    shape = RoundedCornerShape(Radius.pill),
-                    ambientColor = if (isLight) Color.Black.copy(alpha = 0.08f) else Color(0xFF040A14).copy(alpha = 0.35f),
-                    spotColor = if (isLight) Color.Black.copy(alpha = 0.14f) else Color(0xFF040A14).copy(alpha = 0.50f)
+                    elevation = 14.dp,
+                    shape = RoundedCornerShape(50),
+                    ambientColor = Color.Black.copy(alpha = 0.18f),
+                    spotColor = Color.Black.copy(alpha = 0.18f)
                 )
-                .clip(RoundedCornerShape(Radius.pill))
-                .background(glassBackgroundBrush)
-                .border(1.dp, glassBorderBrush, RoundedCornerShape(Radius.pill))
-                .padding(horizontal = 6.dp, vertical = 3.dp)
+                .clip(RoundedCornerShape(50))
+                .background(glassContainerColor)
+                .border(1.dp, glassBorderBrush, RoundedCornerShape(50))
+                .padding(4.dp)
                 .pointerInput(items) {
                     detectDragGesturesAfterLongPress(
                         onDragStart = { start ->
@@ -709,26 +619,6 @@ fun FloatingTabBar(
                 val indicatorHeightDp = with(density) {
                     (tabBounds.values.firstOrNull()?.height ?: 44f).toDp()
                 }
-                val indicatorBrush = remember(isLight, primaryContainerColor) {
-                    if (isLight) {
-                        Brush.verticalGradient(
-                            listOf(primaryContainerColor.copy(alpha = 0.95f), primaryContainerColor.copy(alpha = 0.85f))
-                        )
-                    } else {
-                        Brush.verticalGradient(
-                            listOf(primaryContainerColor.copy(alpha = 0.90f), primaryContainerColor.copy(alpha = 0.72f))
-                        )
-                    }
-                }
-
-                val indicatorBorderBrush = remember(isLight, primaryContainerColor) {
-                    Brush.verticalGradient(
-                        listOf(
-                            if (isLight) Color.Black.copy(alpha = 0.08f) else primaryContainerColor.copy(alpha = 0.35f),
-                            if (isLight) Color.Black.copy(alpha = 0.02f) else primaryContainerColor.copy(alpha = 0.08f)
-                        )
-                    )
-                }
 
                 Box(
                     modifier = Modifier
@@ -747,14 +637,12 @@ fun FloatingTabBar(
                             spotColor = Color.Black.copy(alpha = 0.08f)
                         )
                         .clip(RoundedCornerShape(Radius.pill))
-                        .background(indicatorBrush)
-                        .border(1.dp, indicatorBorderBrush, RoundedCornerShape(Radius.pill))
+                        .background(indicatorColor)
                 )
             }
 
             Row(
-                modifier = Modifier,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                modifier = Modifier.fillMaxHeight()
             ) {
                 items.forEachIndexed { index, item ->
                     val isSelected = index == selected
@@ -769,7 +657,7 @@ fun FloatingTabBar(
 
                     val fgColor by animateColorAsState(
                         targetValue = if (isSelected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        else MaterialTheme.colorScheme.onSurface,
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         label = "tab-fg-color"
                     )
@@ -783,7 +671,8 @@ fun FloatingTabBar(
                     Column(
                         modifier = Modifier
                             .onGloballyPositioned { tabBounds[index] = it.boundsInParent() }
-                            .widthIn(min = 84.dp)
+                            .weight(1f)
+                            .fillMaxHeight()
                             .graphicsLayer {
                                 scaleX = tabScale
                                 scaleY = tabScale
@@ -794,7 +683,7 @@ fun FloatingTabBar(
                                 indication = null,
                                 onClick = { onSelect(index) }
                             )
-                            .padding(horizontal = Spacing.md, vertical = 7.dp),
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
@@ -802,7 +691,7 @@ fun FloatingTabBar(
                             imageVector = item.icon,
                             contentDescription = null,
                             modifier = Modifier
-                                .size(20.dp)
+                                .size(22.dp)
                                 .graphicsLayer {
                                     scaleX = iconScale
                                     scaleY = iconScale

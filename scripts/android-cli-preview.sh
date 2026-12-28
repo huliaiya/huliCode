@@ -91,6 +91,9 @@ PREVIEWS=(
   MainBottomBarDarkPreview
   SettingsBottomClearancePreview
   ChatPickerPreview
+  SubTabBarDefaultPreview
+  SubTabBarLiquidGlassPreview
+  SubTabBarMiuiPreview
 )
 
 if [ "${1:-}" = "list" ]; then
