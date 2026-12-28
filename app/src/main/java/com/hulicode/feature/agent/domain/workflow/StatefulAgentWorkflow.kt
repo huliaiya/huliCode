@@ -24,6 +24,11 @@ import com.hulicode.feature.agent.domain.tool.toTransportString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.onCompletion
@@ -62,6 +67,7 @@ class StatefulAgentWorkflow @Inject constructor(
         const val USER_REJECTED_CODE = "USER_REJECTED"
         const val RESPONSE_TRUNCATED_CODE = "RESPONSE_TRUNCATED"
         const val RESPONSE_ABORTED_CODE = "RESPONSE_ABORTED"
+        const val INTERJECTION_INTERRUPTED_CODE = "INTERJECTION_INTERRUPTED"
         const val TITLE_GENERATOR_FILE = "agent/title-generator.md"
         const val TITLE_MAX_CHARS = 50
         const val COMMIT_GENERATOR_FILE = "agent/commit-generator.md"
@@ -273,6 +279,26 @@ class StatefulAgentWorkflow @Inject constructor(
             is AgentAction.ContinueAfterInterjection -> {
                 effects.add(AgentSideEffect.CallLlm)
             }
+            is AgentAction.InterjectionInterrupted -> {
+                // 部分正文/思考进上下文（与已落库气泡同 id），插话在 CallLlm 前
+                // 紧随其后注入，模型能看到自己说到哪、用户又补充了什么。
+                val partial = if (action.content.isNotBlank() || action.reasoning.isNotBlank()) {
+                    listOf(
+                        AgentMessage.AssistantMessage(
+                            id = action.messageId,
+                            content = action.content,
+                            reasoning = action.reasoning
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
+                newState = state.copy(
+                    messages = state.messages + partial,
+                    iterations = state.iterations + 1
+                )
+                effects.add(AgentSideEffect.CallLlm)
+            }
         }
 
         return Pair(newState, effects)
@@ -291,6 +317,31 @@ class StatefulAgentWorkflow @Inject constructor(
             }
         })
         return preview.toString().take(500)
+    }
+
+    /**
+     * 直接插入：[block]（一次模型请求或一批工具执行）运行期间有插话入队，
+     * 立即以 [InterjectionInterrupt] 取消该子协程，调用方随即带插话重新
+     * 请求模型——不等工具跑完/回复写完再多等一轮首字节。整轮父协程不取消；
+     * 用户点停止时父协程取消照常传播，捕获方以 isActive 区分。
+     */
+    private suspend fun <T> interruptOnInterjection(
+        sessionId: String?,
+        block: suspend () -> T
+    ): T {
+        if (sessionId == null) return block()
+        return coroutineScope {
+            val deferred = async { block() }
+            val watcher = launch {
+                interjectionQueue.awaitPending(sessionId)
+                deferred.cancel(InterjectionInterrupt())
+            }
+            try {
+                deferred.await()
+            } finally {
+                watcher.cancel()
+            }
+        }
     }
 
     override fun executeEvents(
@@ -415,7 +466,8 @@ class StatefulAgentWorkflow @Inject constructor(
                         }
                     }
                     is AgentSideEffect.CallLlm -> {
-                        // 运行中插入的消息在下一步请求模型前按序进入上下文，作为普通 user 消息，不重开轮、不打断工具。
+                        // 运行中插入的消息在请求模型前按序进入上下文，作为普通 user 消息；
+                        // 插入时若正在生成/执行工具，当前步骤已被直接打断（见 interruptOnInterjection）。
                         val sid = currentContext.sessionId
                         val pendingInterjections = sid?.let { interjectionQueue.peek(it) }.orEmpty()
                         if (pendingInterjections.isNotEmpty()) {
@@ -452,7 +504,9 @@ class StatefulAgentWorkflow @Inject constructor(
                             ContextTokenEstimator.breakdown(prompt, state.messages, currentTools)
                         }
                         var lastUsage: AgentEvent.ContextUsage? = null
-                        val result = llmPipeline.call(
+                        val result = try {
+                            interruptOnInterjection(sid) {
+                                llmPipeline.call(
                             state = state,
                             context = currentContext,
                             tools = currentTools,
@@ -466,11 +520,27 @@ class StatefulAgentWorkflow @Inject constructor(
                             hook = hook,
                             snapshotRecoveryTried = snapshotRecoveryTried
                         ) { event ->
-                            if (event is AgentEvent.ContextUsage) {
-                                lastUsage = event
-                                send(event.copy(breakdown = parts))
-                            } else send(event)
+                                    if (event is AgentEvent.ContextUsage) {
+                                        lastUsage = event
+                                        send(event.copy(breakdown = parts))
+                                    } else send(event)
+                                }
+                            }
+                        } catch (interrupted: CancellationException) {
+                            // 压缩等请求前阶段被插话打断（流式阶段由流水线保留部分
+                            // 输出并返回 InterjectionInterrupted）：直接带插话重发。
+                            // 取消原因在子协程链里可能被包装成普通 CancellationException，
+                            // 以「父协程活跃且确有待读插话」兜底判定，用户停止照常传播。
+                            val byInterjection = interrupted is InterjectionInterrupt ||
+                                (sid != null && interjectionQueue.pendingCount(sid) > 0)
+                            if (!currentCoroutineContext().isActive || !byInterjection) {
+                                throw interrupted
+                            }
+                            null
                         }
+                        if (result == null) {
+                            actionQueue.addLast(AgentAction.ContinueAfterInterjection)
+                        } else {
                         val usage = lastUsage
                         if (usage != null && result.state.messages !== state.messages) {
                             val compacted = withContext(Dispatchers.Default) {
@@ -488,6 +558,7 @@ class StatefulAgentWorkflow @Inject constructor(
                         snapshotRecoveryTried = result.snapshotRecoveryTried
                         hookToolCalls += result.toolCalls
                         actionQueue.addLast(result.nextAction)
+                        }
                     }
                     is AgentSideEffect.RequestPermission -> {
                         if (hook.sessionId != null) {
@@ -541,12 +612,61 @@ class StatefulAgentWorkflow @Inject constructor(
                         }
                     }
                     is AgentSideEffect.ExecuteToolBatch -> {
-                        // 工具重复调用不检测不打断：有时任务本来就只用一个工具反复调用。
-                        val (updatedContext, batchResults) = toolPipeline.executeBatch(
-                            effect.toolCalls, currentContext, delegations, hook
-                        ) { send(it) }
-                        currentContext = updatedContext
-                        actionQueue.addLast(AgentAction.ToolBatchFinished(batchResults))
+                        // 工具重复调用不检测不打断；但用户插话直接打断本批执行，
+                        // 立即带插话重新请求模型，不等长命令跑完。
+                        try {
+                            val (updatedContext, batchResults) = interruptOnInterjection(
+                                currentContext.sessionId
+                            ) {
+                                toolPipeline.executeBatch(
+                                    effect.toolCalls, currentContext, delegations, hook
+                                ) { send(it) }
+                            }
+                            currentContext = updatedContext
+                            actionQueue.addLast(AgentAction.ToolBatchFinished(batchResults))
+                        } catch (interrupted: CancellationException) {
+                            val sid = currentContext.sessionId
+                            val byInterjection = interrupted is InterjectionInterrupt ||
+                                (sid != null && interjectionQueue.pendingCount(sid) > 0)
+                            if (!currentCoroutineContext().isActive || !byInterjection) {
+                                throw interrupted
+                            }
+                            // 已完成但结果未回传的调用与未执行的调用一律合成中断结果：
+                            // 保持 assistant(toolCalls) 与 tool 消息配对，并明确告诉
+                            // 模型结果未知、勿假设已生效，需要时按插话重新决定。
+                            toolPipeline.forgetAuthorized(
+                                hook, effect.toolCalls.map { it.id }
+                            )
+                            val synthetic = effect.toolCalls.map { call ->
+                                delegations.remove(call.id)
+                                ToolBatchResult(
+                                    id = call.id,
+                                    toolName = call.name,
+                                    result = ToolResult.Error(
+                                        "用户插话打断了本批工具执行，该调用被中断、结果未知" +
+                                            "（可能已部分生效）；请先读用户插话，再决定是否重做。",
+                                        INTERJECTION_INTERRUPTED_CODE
+                                    ).toTransportString(),
+                                    isError = true
+                                )
+                            }
+                            synthetic.forEach { result ->
+                                val persisted = CompletableDeferred<Unit>()
+                                send(
+                                    AgentEvent.ToolCallFinished(
+                                        id = result.id,
+                                        toolName = result.toolName,
+                                        result = result.result,
+                                        isError = true,
+                                        persisted = persisted
+                                    )
+                                )
+                                kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                                    persisted.await()
+                                }
+                            }
+                            actionQueue.addLast(AgentAction.ToolBatchFinished(synthetic))
+                        }
                     }
                 }
             }

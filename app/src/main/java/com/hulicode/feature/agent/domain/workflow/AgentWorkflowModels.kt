@@ -42,7 +42,25 @@ sealed interface AgentAction {
 
     /** 最终回复流式期间有插话入队：不结束本轮，再请求一次模型读插话。 */
     object ContinueAfterInterjection : AgentAction
+
+    /**
+     * 模型流式生成被用户插话直接打断：保留已生成的部分正文/思考进上下文，
+     * 随即带插话重新请求模型（插话在 CallLlm 前注入），不结束本轮。
+     */
+    data class InterjectionInterrupted(
+        val content: String,
+        val reasoning: String,
+        val messageId: String
+    ) : AgentAction
 }
+
+/**
+ * 用户插话打断当前步骤的取消信号：只取消正在跑的模型流/工具批子协程，
+ * 整轮运行不取消，打断后立即带插话重新请求模型。与用户点停止的整轮
+ * 取消区分：捕获方须确认父协程仍活跃才按插话处理。
+ */
+internal class InterjectionInterrupt :
+    kotlinx.coroutines.CancellationException("interrupted by user interjection")
 
 internal data class PermissionCheckResult(
     val approved: Boolean,

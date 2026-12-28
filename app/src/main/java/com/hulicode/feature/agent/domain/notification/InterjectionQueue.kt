@@ -3,6 +3,9 @@ package com.hulicode.feature.agent.domain.notification
 import com.hulicode.feature.agent.domain.model.AgentAttachment
 import com.hulicode.feature.agent.domain.model.AgentImage
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -43,7 +46,8 @@ data class InterjectionEnqueueResult(
 
 /**
  * 会话级插话队列：运行中插入的消息按到达顺序暂存，由 [StatefulAgentWorkflow][com.hulicode.feature.agent.domain.workflow.StatefulAgentWorkflow]
- * 在下一次请求模型前逐条注入上下文，注入后才 ack。
+ * 注入上下文，注入后才 ack。插话入队即经 [version] 发信号，工作流据此立即打断
+ * 当前模型流/工具批（直接插入），不等当前步骤自然跑完再多等一轮首字节。
  *
  * 并发与 [AgentNotificationCenter] 一致：入队来自 UI 协程，peek/ack 来自工作流的 IO 协程，全部加锁。
  *
@@ -65,6 +69,10 @@ class InterjectionQueue @Inject constructor() {
 
     /** clearAll 的全局丢弃水位，与会话水位取较大者。 */
     private var discardThroughSeqAll = 0L
+
+    /** 入队信号：每次有插话真正进队列递增，工作流挂起等它来打断当前步骤。 */
+    private val _version = MutableStateFlow(0L)
+    val version: StateFlow<Long> = _version
 
     /** 已按过期舍弃过的 restore seq（有界）：同批重复 restore 不重复计数/告知。 */
     private val expiredRestoreSeqs = LinkedHashSet<Long>()
@@ -100,6 +108,7 @@ class InterjectionQueue @Inject constructor() {
                 return InterjectionEnqueueResult(seq, accepted = false, rejectReason = "queue_full")
             }
             list.add(item.copy(seq = seq))
+            _version.value += 1
             InterjectionEnqueueResult(seq, accepted = true)
         }
 
@@ -166,6 +175,15 @@ class InterjectionQueue @Inject constructor() {
     }
 
     /**
+     * 挂起等该会话出现待读插话（已有则立即返回）。以 [version] 为信号源：
+     * 先查 pendingCount 再等版本变化，入队与检查之间的竞态由 StateFlow
+     * 当前值兜底，不会漏信号干等到下一步自然结束。
+     */
+    suspend fun awaitPending(sessionId: String) {
+        version.first { pendingCount(sessionId) > 0 }
+    }
+
+    /**
      * 原子认领待补发插话（运行已结束、无下一次模型请求可注入时由运行器补发一轮）。
      * 认领即移除，避免补发轮次的首次模型请求又 peek 到同一批重复注入；
      * 启动失败时用 [restore] 原序放回。onlyAfterMs 非空时只认领该时刻之后入队的；
@@ -229,7 +247,7 @@ class InterjectionQueue @Inject constructor() {
                 list.removeAt(list.lastIndex)
                 dropped++
             }
-            if (list.isEmpty()) queue.remove(sessionId)
+            if (list.isEmpty()) queue.remove(sessionId) else _version.value += 1
             return dropped
         }
     }

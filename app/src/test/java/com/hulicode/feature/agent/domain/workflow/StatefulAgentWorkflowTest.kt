@@ -34,6 +34,7 @@ import io.mockk.unmockkStatic
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import okhttp3.ResponseBody
@@ -245,19 +246,20 @@ class StatefulAgentWorkflowTest {
     }
 
     @Test
-    fun interjectionDuringFinalReplyContinuesSameTurnAndIsRead() = runTest {
-        // 最终回复（无工具调用）流式期间插入：本轮不能直接结束，
-        // 须续跑一次模型请求把插话注入上下文，否则插话永远无人读。
+    fun interjectionDuringStreamingInterruptsImmediatelyAndKeepsPartial() = runTest {
+        // 直接插入：最终回复流式期间插话立即打断当前生成（不等回复写完），
+        // 已吐出的部分正文保留进上下文，随即带插话重新请求。
         val requests = mutableListOf<List<AgentMessage>>()
         every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returnsMany listOf(
             flow {
+                emit(AIStreamChunk.TextDelta("first-part"))
                 interjectionQueue.enqueue(
                     "session",
                     com.hulicode.feature.agent.domain.notification.AgentInterjection(
                         message = "改用 Go", modelMessage = "改用 Go", dbId = "interjection-1"
                     )
                 )
-                emit(AIStreamChunk.Final(AIResponse("first")))
+                awaitCancellation()
             },
             flowOf(AIStreamChunk.Final(AIResponse("second")))
         )
@@ -265,13 +267,65 @@ class StatefulAgentWorkflowTest {
         val events = collectEvents(context.copy(sessionId = "session"))
 
         assertEquals(2, requests.size)
-        val injected = requests[1].filterIsInstance<AgentMessage.UserMessage>()
+        val second = requests[1]
+        val injected = second.filterIsInstance<AgentMessage.UserMessage>()
         assertEquals(listOf("request", "改用 Go"), injected.map { it.content })
         assertEquals("interjection-1", injected.last().id)
+        // 部分正文在插话之前进上下文，模型知道自己说到哪。
+        val partialIndex = second.indexOfFirst {
+            it is AgentMessage.AssistantMessage && it.content == "first-part"
+        }
+        assertTrue(partialIndex in 0 until second.indexOf(injected.last()))
         assertEquals(
-            listOf("first", "second"),
+            listOf("first-part", "second"),
             events.filterIsInstance<AgentEvent.AssistantText>().map { it.content }
         )
+        assertEquals(0, interjectionQueue.pendingCount("session"))
+        assertTrue(events.last() is AgentEvent.Completed)
+    }
+
+    @Test
+    fun interjectionDuringToolExecutionInterruptsBatchAndRequeries() = runTest {
+        // 直接插入：工具（长命令）执行期间插话立即打断本批，不等命令跑完；
+        // 合成中断结果保持 tool 配对，随即带插话重新请求模型。
+        val tool = mockk<com.hulicode.feature.agent.domain.tool.AgentTool>(relaxed = true)
+        every { tool.name } returns "Bash"
+        every { tools.getTool("Bash") } returns tool
+        coEvery { hooks.beforeToolCall(any(), any(), any(), any(), any(), any(), any(), any()) } returns null
+        coEvery { policy.evaluate(tool, "Bash", any(), any()) } returns
+            com.hulicode.feature.agent.domain.permission.ToolPermissionPolicyEngine.EvalResult(
+                com.hulicode.feature.agent.domain.permission.ToolPermissionPolicyEngine.Verdict.ALLOW, emptyList()
+            )
+        coEvery { tool.executeWithContext(any(), any()) } coAnswers {
+            interjectionQueue.enqueue(
+                "session",
+                com.hulicode.feature.agent.domain.notification.AgentInterjection(
+                    message = "浏览器不是都打开了吗", modelMessage = "浏览器不是都打开了吗",
+                    dbId = "interjection-2"
+                )
+            )
+            awaitCancellation()
+        }
+        val requests = mutableListOf<List<AgentMessage>>()
+        every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returnsMany listOf(
+            flowOf(
+                AIStreamChunk.Final(
+                    AIResponse("", toolCalls = listOf(ToolCall("call", "Bash", emptyMap())))
+                )
+            ),
+            flowOf(AIStreamChunk.Final(AIResponse("done")))
+        )
+
+        val events = collectEvents(context.copy(sessionId = "session"), listOf(tool))
+
+        assertEquals(2, requests.size)
+        val second = requests[1]
+        val toolResult = second.filterIsInstance<AgentMessage.ToolResultMessage>().single()
+        assertTrue(toolResult.result.contains("INTERJECTION_INTERRUPTED"))
+        val injected = second.filterIsInstance<AgentMessage.UserMessage>().last()
+        assertEquals("浏览器不是都打开了吗", injected.content)
+        assertTrue(second.indexOf(toolResult) < second.indexOf(injected))
+        assertTrue(events.filterIsInstance<AgentEvent.ToolCallFinished>().single().isError)
         assertEquals(0, interjectionQueue.pendingCount("session"))
         assertTrue(events.last() is AgentEvent.Completed)
     }

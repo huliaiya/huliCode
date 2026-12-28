@@ -58,6 +58,7 @@ import com.hulicode.feature.agent.domain.model.AgentAttachment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1062,6 +1063,56 @@ class LlmRequestPipeline @Inject constructor(
                     snapshotRecoveryTriedState = false
                 }
             }
+        } catch (interrupted: InterjectionInterrupt) {
+            // 用户插话直接打断当前生成：保留已吐出的部分正文/思考落库并进上下文，
+            // 随即由工作流带插话重新请求；未写完的工具调用不执行（参数可能残缺），
+            // 模型读到插话后自行决定是否重发。父协程已被停止取消时不吞取消。
+            // 本协程已被 watcher 取消（isActive 必为 false），以父协程是否活跃
+            // 区分插话打断与用户停止整轮：停止时父协程一并取消，不吞取消。
+            val parentActive = kotlinx.coroutines.currentCoroutineContext()[
+                kotlinx.coroutines.Job
+            ]?.parent?.isActive ?: true
+            if (!parentActive) throw interrupted
+            callDurationMillis = (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
+            callError = "interjection_interrupt"
+            // 已取消协程里挂起发送/等落库会立刻抛 CancellationException，
+            // 部分输出落库须在 NonCancellable 里完成。
+            val (partial, reasoning) = withContext(NonCancellable) {
+            stream.flush()
+            val partial = stream.text.toString()
+            val reasoning = stream.reasoning.toString()
+            if (partial.isNotBlank() || reasoning.isNotBlank()) {
+                val messageUsage = resolveUsageForMessage(
+                    reported = stream.finalResponse,
+                    status = "cancelled",
+                    content = partial,
+                    reasoning = reasoning,
+                    toolCalls = emptyList(),
+                    systemPrompt = effectiveSystemPrompt,
+                    messages = compactedMessages,
+                    tools = tools,
+                    provider = provider
+                )
+                messageUsageForEvent = messageUsage
+                messageUsageStatus = "cancelled"
+                val persisted = CompletableDeferred<Unit>()
+                sendEvent(
+                    AgentEvent.AssistantText(
+                        content = partial,
+                        toolCalls = emptyList(),
+                        reasoning = reasoning,
+                        inputTokens = messageUsage.inputTokens,
+                        outputTokens = messageUsage.outputTokens,
+                        messageId = responseMessageId,
+                        persisted = persisted,
+                        ttfbMillis = stream.ttfbElapsed?.toInt()
+                    )
+                )
+                withTimeoutOrNull(PERSISTED_AWAIT_TIMEOUT_MS) { persisted.await() }
+            }
+            partial to reasoning
+            }
+            nextAction = AgentAction.InterjectionInterrupted(partial, reasoning, responseMessageId)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {

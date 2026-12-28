@@ -39,7 +39,7 @@ Enable GitHub acceleration mirrors under "Network proxy"; the app auto speed-tes
 
 ## Sending while the AI runs: queue or insert by default?
 
-**Queue** by default: sent in order after the current round ends. Change to "Insert into conversation" under "Settings → General → Preferences → Input → Send while running"; inserts enter the current round's next step without interrupting tool calls. Reinstalling also restores queue-by-default.
+**Queue** by default: sent in order after the current round ends. Change to "Insert into conversation" under "Settings → General → Preferences → Input → Send while running"; inserts directly interrupt the current generation/tool run and re-query the model with your message. Reinstalling also restores queue-by-default.
 
 ## Is repetition-thinking detection on or off by default? How to pick an auxiliary model?
 

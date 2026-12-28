@@ -164,7 +164,7 @@
     <string name="settings_run_message_delivery_queue">排队</string>
     <string name="settings_run_message_delivery_queue_desc">等待当前任务结束后自动发送（默认）</string>
     <string name="settings_run_message_delivery_interject">插入对话</string>
-    <string name="settings_run_message_delivery_interject_desc">立即补充给正在运行的 AI，让它读取并调整当前任务</string>
+    <string name="settings_run_message_delivery_interject_desc">立即打断当前生成/工具执行并补充给 AI，让它读取后调整当前任务</string>
     <string name="chat_queue_hint_interject">AI 正在处理中，发送将插入当前对话</string>
     <string name="chat_upload_video">上传视频</string>
     <string name="settings_super_island">超级岛</string>
