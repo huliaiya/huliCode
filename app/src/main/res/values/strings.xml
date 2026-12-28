@@ -637,6 +637,7 @@
     <string name="huli_gateway_email_hint">name@example.com</string>
     <string name="huli_gateway_send_code">发送验证码</string>
     <string name="huli_gateway_resend_code">重新发送</string>
+    <string name="huli_gateway_resend_countdown">重新发送（%1$d 秒）</string>
     <string name="huli_gateway_code_label">验证码</string>
     <string name="huli_gateway_code_hint">输入邮箱收到的验证码</string>
     <string name="huli_gateway_verify_login">验证并登录</string>

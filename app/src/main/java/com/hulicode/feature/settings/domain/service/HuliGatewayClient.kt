@@ -33,10 +33,10 @@ import java.util.concurrent.TimeUnit
  */
 const val DEFAULT_HULI_GATEWAY_URL = "https://huli-gateway.huli-1ec.workers.dev"
 
-/** 自有域名入口：绑定生效后可用；未绑定/证书未就绪时只作兜底，绝不排在已知可用入口前。 */
+/** 自有域名入口：已绑定生效且健康检查正常，排第一（workers.dev 在部分移动网络会被重置）。 */
 const val HULI_GATEWAY_CUSTOM_URL = "https://gateway.huliaiya.icu"
 
-/** 兼容旧命名：workers.dev 是当前已知可用的主入口。 */
+/** 兼容旧命名：workers.dev 作兜底入口。 */
 const val HULI_GATEWAY_FALLBACK_URL = DEFAULT_HULI_GATEWAY_URL
 
 /** 公益站账号登录落库的供应商固定 id：重复登录更新同一条配置，不产生重复供应商。 */
@@ -230,8 +230,17 @@ class HuliGatewayException(
     message: String,
     val code: String = "",
     val type: String = "",
-    val httpStatus: Int = 0
+    val httpStatus: Int = 0,
+    /** 服务端 Retry-After 秒数（发码冷却倒计时用）；无此头为 0。 */
+    val retryAfterSeconds: Int = 0
 ) : Exception(message)
+
+/** 发码结果：[cooldownSeconds] 为按钮应倒计时的秒数（服务端冷却口径）。 */
+data class HuliEmailCodeRequestResult(
+    val cooldownSeconds: Int,
+    /** 绑邮箱时目标已是当前账号邮箱的已完成结果；登录发码恒 null。 */
+    val alreadyBoundResult: HuliGatewayBindResult? = null
+)
 
 /**
  * Huli 公益站网关客户端：GitHub 设备码 / 邮箱验证码登录换账号令牌，再拉模型组装供应商。
@@ -336,18 +345,24 @@ class HuliGatewayClient(
     suspend fun requestBindEmailCode(
         currentToken: String,
         email: String
-    ): HuliGatewayBindResult? {
+    ): HuliEmailCodeRequestResult {
         val body = JsonObject().apply { addProperty("email", email.trim()) }
         val text = try {
-            // 非幂等发码：只重试确定未发出的错误；已发出但响应丢失时
-            // 用户手动重试撞冷却即按已发送处理（见下方 catch）。
+            // 发码按幂等重试全入口/线路：响应丢失后重试撞 60 秒冷却
+            // 即说明码已发出，按已发送处理（见下方 catch），不再因
+            // 一次连接重置就报网络不稳定逼用户反复点。
             postJson(
                 "auth/bind/email/request", body, currentToken,
-                retryOnlyIfNotSent = true
+                idempotent = true
             )
         } catch (e: HuliGatewayException) {
-            // 同登录发码：重试撞冷却说明码已发出，按已发送处理。
-            if (isEmailCodeCooldown(e)) return null
+            // 同登录发码：重试撞冷却说明码已发出，按已发送处理，
+            // 倒计时取服务端 Retry-After。
+            if (isEmailCodeCooldown(e)) {
+                return HuliEmailCodeRequestResult(
+                    cooldownSeconds = e.retryAfterSeconds.takeIf { it > 0 } ?: 60
+                )
+            }
             throw e
         }
         val obj = runCatching {
@@ -356,12 +371,19 @@ class HuliGatewayClient(
         val alreadyBound = runCatching { obj.get("already_bound")?.asBoolean }
             .getOrNull() == true ||
             runCatching { obj.get("status")?.asString }.getOrNull() == "already_bound"
-        if (alreadyBound) return parseBindResult(text)
+        if (alreadyBound) {
+            return HuliEmailCodeRequestResult(
+                cooldownSeconds = 0,
+                alreadyBoundResult = parseBindResult(text)
+            )
+        }
         val ok = runCatching { obj.get("ok")?.asBoolean }.getOrNull() == true ||
             runCatching { obj.get("sent")?.asBoolean }.getOrNull() == true ||
             runCatching { obj.get("status")?.asString }.getOrNull() in setOf("sent", "code_sent", "ok")
         if (!ok) throw HuliGatewayException("gateway_invalid_response")
-        return null
+        return HuliEmailCodeRequestResult(
+            cooldownSeconds = parseCooldownSeconds(text)
+        )
     }
 
     /**
@@ -377,14 +399,14 @@ class HuliGatewayClient(
         val body = JsonObject().apply {
             addProperty("email", email.trim())
             addProperty("code", code.trim())
+            // 幂等重放凭据：同 request_id 重试网关认同一请求（见 verifyEmail）。
+            addProperty("request_id", java.util.UUID.randomUUID().toString())
         }
         return parseBindPreview(
             HuliBindKind.EMAIL,
-            // 非幂等：验证码一次性消费，成功但响应丢失时重试同一码只会
-            // 报验证码无效，只重试确定未发出的错误。
             postJson(
                 "auth/bind/email", body, currentToken,
-                retryOnlyIfNotSent = true
+                idempotent = true
             ),
             currentAccount
         ).also { invalidateMeCache(currentToken, it.completedResult?.token) }
@@ -430,17 +452,22 @@ class HuliGatewayClient(
         }
     }
 
-    /** 发送邮箱验证码；网关未配置邮件服务时抛带服务端 message 的 [HuliGatewayException]。 */
-    suspend fun requestEmailCode(email: String) {
+    /**
+     * 发送邮箱验证码，返回按钮倒计时秒数（服务端冷却口径）；
+     * 网关未配置邮件服务时抛带服务端 message 的 [HuliGatewayException]。
+     */
+    suspend fun requestEmailCode(email: String): Int {
         val body = JsonObject().apply { addProperty("email", email.trim()) }
         // 发码请求响应丢失后自动重试会撞上 60 秒冷却（email_code_cooldown）：
         // 说明验证码其实已发出，按发送成功处理让用户直接填码。全局/IP/
         // 小时限流是 email_rate_limited，本次并未发码，必须如实报错。
         val text = try {
-            // 非幂等发码：只重试确定未发出的错误（见 requestBindEmailCode）。
-            postJson("auth/email/request", body, retryOnlyIfNotSent = true)
+            // 发码按幂等重试全入口/线路（见 requestBindEmailCode）。
+            postJson("auth/email/request", body, idempotent = true)
         } catch (e: HuliGatewayException) {
-            if (isEmailCodeCooldown(e)) return
+            if (isEmailCodeCooldown(e)) {
+                return e.retryAfterSeconds.takeIf { it > 0 } ?: 60
+            }
             throw e
         }
         if (text.isNotBlank()) {
@@ -451,6 +478,7 @@ class HuliGatewayClient(
                 runCatching { obj.get("status")?.asString }.getOrNull() in setOf("sent", "code_sent", "ok")
             if (!ok && obj.size() > 0) throw HuliGatewayException("gateway_invalid_response")
         }
+        return parseCooldownSeconds(text)
     }
 
     /** 用邮箱 + 验证码换公益站账号令牌。 */
@@ -458,11 +486,13 @@ class HuliGatewayClient(
         val body = JsonObject().apply {
             addProperty("email", email.trim())
             addProperty("code", code.trim())
+            // 幂等重放凭据：本次验码全入口/线路重试复用同一 request_id，
+            // 网关消费时落其哈希；响应回程被重置时重试认同一请求重新
+            // 签发，不再一次重置就报网络不稳定、码还被烧掉。
+            addProperty("request_id", java.util.UUID.randomUUID().toString())
         }
-        // 非幂等：验证码一次性消费，成功但响应丢失时重试同一码只会报
-        // 验证码无效/尝试过多，只重试确定未发出的错误，见 postJson。
         return parseSession(
-            postJson("auth/email/verify", body, retryOnlyIfNotSent = true)
+            postJson("auth/email/verify", body, idempotent = true)
         )
     }
 
@@ -635,8 +665,11 @@ class HuliGatewayClient(
             try {
                 return executeCancellable(clientFor(route, readTimeoutSeconds).newCall(build(base))) { resp ->
                     val text = readBounded(resp)
-                    if (!resp.isSuccessful) throw parseGatewayError(text, resp.code)
-                    parseGatewayErrorOrNull(text, resp.code)?.let { throw it }
+                    val retryAfter = resp.header("Retry-After")?.toIntOrNull() ?: 0
+                    if (!resp.isSuccessful) {
+                        throw parseGatewayError(text, resp.code, retryAfter)
+                    }
+                    parseGatewayErrorOrNull(text, resp.code, retryAfter)?.let { throw it }
                     lastSuccessfulBaseUrl = base
                     gatewayAttemptOffset = combo
                     text
@@ -901,8 +934,8 @@ class HuliGatewayClient(
         }
 
         /**
-         * 网关入口列表：已知可用的 workers.dev 永远第一，自有域名兜底。
-         * 自有域名未绑定时先试它只会白等一次重置、还会把死入口落库。
+         * 网关入口列表：自有域名第一（已绑定生效；workers.dev 在部分
+         * 移动网络会被重置/拦截，先试它只会白等），workers.dev 兜底。
          * 自定义入口（非已知官方入口）只用它自己：请求带账号令牌/
          * GitHub 令牌/验证码，追加官方入口会在自定义入口失败后把本应
          * 只发给自定义入口的凭证跨源发给官方入口（反之亦然），一律不混。
@@ -910,7 +943,7 @@ class HuliGatewayClient(
         internal fun gatewayBaseUrls(configured: String): List<String> {
             val primary = normalizeGatewayUrl(configured)
             if (primary.isEmpty()) return listOf(primary)
-            val known = listOf(DEFAULT_HULI_GATEWAY_URL, HULI_GATEWAY_CUSTOM_URL)
+            val known = listOf(HULI_GATEWAY_CUSTOM_URL, DEFAULT_HULI_GATEWAY_URL)
             val all = if (primary in known) known else listOf(primary)
             return all.map { normalizeGatewayUrl(it) }.filter { it.isNotEmpty() }.distinct()
         }
@@ -928,9 +961,12 @@ class HuliGatewayClient(
         private fun buildClient(route: Route): OkHttpClient {
             val builder = OkHttpClient.Builder()
                 .addSensitiveRedirectProtection()
-                .connectTimeout(12, TimeUnit.SECONDS)
+                .connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
-                .writeTimeout(12, TimeUnit.SECONDS)
+                .writeTimeout(8, TimeUnit.SECONDS)
+                // 单次尝试总时长封顶：死线路快速失败换下一条，
+                // 不让 8 次尝试在超时里拖到用户以为卡死。
+                .callTimeout(30, TimeUnit.SECONDS)
                 // 关 OkHttp 内部自动重发：重试口径由 executeGateway /
                 // executeText 统一控制，非幂等请求不能被底层悄悄重发。
                 .retryOnConnectionFailure(false)
@@ -959,6 +995,9 @@ class HuliGatewayClient(
             val base = CLIENTS.getValue(route)
             return if (readTimeoutSeconds == 20L) base else base.newBuilder()
                 .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
+                // GitHub 换令牌网关要回源 GitHub（最长约 30 秒），
+                // 总时长放宽到读超时 + 连接余量。
+                .callTimeout(readTimeoutSeconds + 15, TimeUnit.SECONDS)
                 .build()
         }
 
@@ -1270,12 +1309,34 @@ class HuliGatewayClient(
         }
 
         /** 解析网关错误响应为异常；无 error.message 时回退到 HTTP 状态文本。 */
-        fun parseGatewayError(body: String, httpStatus: Int): HuliGatewayException =
-            parseGatewayErrorOrNull(body, httpStatus)
-                ?: HuliGatewayException("gateway_http_$httpStatus", httpStatus = httpStatus)
+        fun parseGatewayError(
+            body: String,
+            httpStatus: Int,
+            retryAfterSeconds: Int = 0
+        ): HuliGatewayException =
+            parseGatewayErrorOrNull(body, httpStatus, retryAfterSeconds)
+                ?: HuliGatewayException(
+                    "gateway_http_$httpStatus",
+                    httpStatus = httpStatus,
+                    retryAfterSeconds = retryAfterSeconds
+                )
+
+        /** 发码成功响应里的 cooldown_seconds；缺失/异常回退 60。 */
+        internal fun parseCooldownSeconds(body: String): Int {
+            val obj = runCatching { JsonParser.parseString(body).asJsonObject }
+                .getOrNull() ?: return 60
+            val seconds = runCatching {
+                obj.get("cooldown_seconds")?.asInt
+            }.getOrNull() ?: return 60
+            return seconds.coerceIn(0, 600)
+        }
 
         /** 响应带 error 对象时返回对应异常，否则 null（2xx 响应也可能带 error）。 */
-        fun parseGatewayErrorOrNull(body: String, httpStatus: Int): HuliGatewayException? {
+        fun parseGatewayErrorOrNull(
+            body: String,
+            httpStatus: Int,
+            retryAfterSeconds: Int = 0
+        ): HuliGatewayException? {
             val obj = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
                 ?: return null
             val error = obj.getAsJsonObject("error") ?: return null
@@ -1285,7 +1346,8 @@ class HuliGatewayClient(
                 message = message,
                 code = error.stringOrEmpty("code"),
                 type = error.stringOrEmpty("type"),
-                httpStatus = httpStatus
+                httpStatus = httpStatus,
+                retryAfterSeconds = retryAfterSeconds
             )
         }
 

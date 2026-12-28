@@ -1754,3 +1754,39 @@ test("login: no LIMIT bind parameter (real D1 rejects it, local SQLite does not)
   assert.ok(!/LIMIT\s+\?/.test(src), "LIMIT ? bind breaks login on real D1");
   assert.ok(!/OFFSET\s+\?/.test(src), "OFFSET ? bind breaks on real D1");
 });
+
+test("email verify: same request_id replay reissues token, code alone cannot replay", async (t) => {
+  const h = makeHarness(t);
+  await h.call("POST", "/auth/email/request", {
+    body: { email: "replay@example.com" }, ip: "7.7.7.1",
+  });
+  const code = h.lastMailCode();
+  const first = await h.call("POST", "/auth/email/verify", {
+    body: { email: "replay@example.com", code, request_id: "req-replay-1234567890" },
+    ip: "7.7.7.1",
+  });
+  assert.equal(first.status, 200);
+  assert.ok(first.json.token);
+  // 响应丢失后同 request_id 重试：重新签发新令牌，旧令牌被撤销。
+  const replay = await h.call("POST", "/auth/email/verify", {
+    body: { email: "replay@example.com", code, request_id: "req-replay-1234567890" },
+    ip: "7.7.7.1",
+  });
+  assert.equal(replay.status, 200);
+  assert.ok(replay.json.token);
+  assert.notEqual(replay.json.token, first.json.token);
+  const meOld = await h.call("GET", "/auth/me", { token: first.json.token });
+  assert.equal(meOld.status, 401);
+  const meNew = await h.call("GET", "/auth/me", { token: replay.json.token });
+  assert.equal(meNew.status, 200);
+  // 只有验证码、没有或换了 request_id：一律不能重放。
+  const noId = await h.call("POST", "/auth/email/verify", {
+    body: { email: "replay@example.com", code }, ip: "7.7.7.1",
+  });
+  assert.equal(noId.status, 400);
+  const wrongId = await h.call("POST", "/auth/email/verify", {
+    body: { email: "replay@example.com", code, request_id: "req-other-1234567890" },
+    ip: "7.7.7.1",
+  });
+  assert.equal(wrongId.status, 400);
+});

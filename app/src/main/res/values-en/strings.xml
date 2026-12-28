@@ -638,6 +638,7 @@
     <string name="huli_gateway_email_hint">name@example.com</string>
     <string name="huli_gateway_send_code">Send code</string>
     <string name="huli_gateway_resend_code">Resend</string>
+    <string name="huli_gateway_resend_countdown">Resend in %1$ds</string>
     <string name="huli_gateway_code_label">Verification code</string>
     <string name="huli_gateway_code_hint">Enter the code sent to your email</string>
     <string name="huli_gateway_verify_login">Verify and sign in</string>

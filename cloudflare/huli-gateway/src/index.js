@@ -896,7 +896,7 @@ const REQUIRED_COLUMNS = {
   usage_daily: ["tokens"],
   bind_requests: ["confirm_nonce"],
   // 验证码按 purpose（login/bind）隔离：列缺失时新旧码互相失效，fail-closed。
-  email_codes: ["purpose"],
+  email_codes: ["purpose", "consumed_request_hash"],
 };
 const REQUIRED_INDEXES = [
   "idx_email_codes_one_active",
@@ -924,7 +924,7 @@ const AUTO_MIGRATION_TABLES = [
      purpose TEXT NOT NULL DEFAULT 'login', code_hash TEXT NOT NULL,
      request_ip TEXT, attempts INTEGER NOT NULL DEFAULT 0,
      created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
-     consumed_at INTEGER)`,
+     consumed_at INTEGER, consumed_request_hash TEXT)`,
   `CREATE TABLE IF NOT EXISTS usage_daily (
      account_id TEXT NOT NULL REFERENCES accounts(id), day TEXT NOT NULL,
      count INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0,
@@ -993,7 +993,12 @@ const AUTO_MIGRATION_COLUMNS = {
     updated_at: "INTEGER NOT NULL DEFAULT 0",
   },
   bind_requests: { confirm_nonce: "TEXT" },
-  email_codes: { purpose: "TEXT NOT NULL DEFAULT 'login'" },
+  email_codes: {
+    purpose: "TEXT NOT NULL DEFAULT 'login'",
+    // 验码幂等重放凭据哈希：响应丢失后同 request_id 重试可重新签发，
+    // 不把已消费验证码误报无效（见 verifyAndConsumeEmailCode）。
+    consumed_request_hash: "TEXT",
+  },
   // 后台表存量旧版缺列时同样补齐（CREATE TABLE IF NOT EXISTS 修不了
   // 已有表缺列，后台用户页曾因此整页 500）。
   admin_settings: {
@@ -2999,7 +3004,9 @@ async function handleBindEmail(request, env, ctx) {
     env, ctx, "bind_email_account_hour", primary.id, 10, HOUR_MS, rateError,
   );
 
-  await verifyAndConsumeEmailCode(env, canonical, code, null, "bind");
+  await verifyAndConsumeEmailCode(
+    env, canonical, code, null, "bind", body.request_id,
+  );
 
   // 验码后才查对方账号与冲突（并发下可能刚被创建/合并），以最新状态生成预览。
   const other = await checkBindEmailConflicts(env, primary, canonical);
@@ -3972,7 +3979,58 @@ async function handleEmailRequest(request, env, ctx) {
 // 校验并原子消费邮箱验证码（邮箱登录与绑邮箱共用）：尝试次数原子抢占，
 // 并发爆破每码最多 5 次；beforeConsume 在校验通过、消费前执行（如注册
 // 限流），其抛错时不消费验证码；消费用条件更新，并发重放只有一个成功。
-async function verifyAndConsumeEmailCode(env, email, code, beforeConsume, purpose = "login") {
+//
+// 幂等重放（request_id）：移动网络常在请求已处理、响应回程时重置连接，
+// 旧口径客户端不敢重试（码已消费，重试只会报验证码无效），一次重置就
+// 登录失败。客户端每次验码生成随机 request_id 并在多入口/线路重试时
+// 复用；消费时落其哈希，10 分钟内同 email+purpose+code+request_id 的
+// 重试视为同一请求重放、重新走签发（新令牌撤销响应丢失的那张），
+// 不计尝试次数。无 request_id 的旧客户端保持一次性语义；只有验证码、
+// 没有 request_id 仍不能重放。
+const EMAIL_VERIFY_REPLAY_WINDOW_MS = 10 * 60 * 1000;
+async function verifyAndConsumeEmailCode(
+  env, email, code, beforeConsume, purpose = "login", requestId = null,
+) {
+  const normalizedRequestId =
+    typeof requestId === "string" &&
+    /^[A-Za-z0-9_-]{16,128}$/.test(requestId.trim())
+      ? requestId.trim()
+      : null;
+  const requestHash = normalizedRequestId
+    ? await sha256Hex(
+        `email-verify-request:${purpose}:${email}:${normalizedRequestId}`,
+      )
+    : null;
+  const invalidCode = () =>
+    new ApiError(
+      400,
+      "验证码不存在或已失效，请重新获取",
+      "invalid_request_error",
+      "invalid_code",
+    );
+  // 同一请求已消费过该码：核对码哈希后按重放放行（beforeConsume 照常
+  // 执行，账号已建好时只查号、不重复扣注册额度）。
+  const replayIfConsumed = async () => {
+    if (!requestHash) return false;
+    const consumed = await env.DB.prepare(
+      `SELECT * FROM email_codes
+        WHERE email = ? AND purpose = ? AND consumed_request_hash = ?
+          AND consumed_at IS NOT NULL AND consumed_at > ?
+        ORDER BY consumed_at DESC
+        LIMIT 1`,
+    )
+      .bind(email, purpose, requestHash, Date.now() - EMAIL_VERIFY_REPLAY_WINDOW_MS)
+      .first()
+      .catch(() => null);
+    if (!consumed) return false;
+    const matched = await verifyStoredEmailCodeHash(
+      env, email, code, consumed.code_hash, purpose,
+    );
+    if (!matched) return false;
+    if (beforeConsume) await beforeConsume();
+    return true;
+  };
+
   const row = await env.DB.prepare(
     `SELECT * FROM email_codes
       WHERE email = ? AND purpose = ? AND consumed_at IS NULL
@@ -3983,12 +4041,8 @@ async function verifyAndConsumeEmailCode(env, email, code, beforeConsume, purpos
     .first();
   const now = Date.now();
   if (!row) {
-    throw new ApiError(
-      400,
-      "验证码不存在或已失效，请重新获取",
-      "invalid_request_error",
-      "invalid_code",
-    );
+    if (await replayIfConsumed()) return;
+    throw invalidCode();
   }
   if (row.expires_at <= now) {
     await env.DB.prepare(
@@ -3997,6 +4051,7 @@ async function verifyAndConsumeEmailCode(env, email, code, beforeConsume, purpos
       .bind(now, row.id)
       .run()
       .catch(() => {});
+    if (await replayIfConsumed()) return;
     throw new ApiError(
       400,
       "验证码已过期，请重新获取",
@@ -4012,6 +4067,8 @@ async function verifyAndConsumeEmailCode(env, email, code, beforeConsume, purpos
     .bind(row.id, now, EMAIL_CODE_MAX_ATTEMPTS)
     .run();
   if (changesOf(attemptClaim) !== 1) {
+    // 并发同 request_id 另一请求刚消费：按重放放行，不误报无效。
+    if (await replayIfConsumed()) return;
     const fresh = await env.DB.prepare(
       "SELECT attempts, expires_at, consumed_at FROM email_codes WHERE id = ?",
     )
@@ -4034,12 +4091,7 @@ async function verifyAndConsumeEmailCode(env, email, code, beforeConsume, purpos
         "too_many_attempts",
       );
     }
-    throw new ApiError(
-      400,
-      "验证码不存在或已失效，请重新获取",
-      "invalid_request_error",
-      "invalid_code",
-    );
+    throw invalidCode();
   }
 
   const matched = await verifyStoredEmailCodeHash(env, email, code, row.code_hash, purpose);
@@ -4054,18 +4106,14 @@ async function verifyAndConsumeEmailCode(env, email, code, beforeConsume, purpos
 
   if (beforeConsume) await beforeConsume();
   const consume = await env.DB.prepare(
-    `UPDATE email_codes SET consumed_at = ?
+    `UPDATE email_codes SET consumed_at = ?, consumed_request_hash = ?
       WHERE id = ? AND consumed_at IS NULL AND expires_at > ?`,
   )
-    .bind(Date.now(), row.id, Date.now())
+    .bind(Date.now(), requestHash, row.id, Date.now())
     .run();
   if (changesOf(consume) !== 1) {
-    throw new ApiError(
-      400,
-      "验证码不存在或已失效，请重新获取",
-      "invalid_request_error",
-      "invalid_code",
-    );
+    if (await replayIfConsumed()) return;
+    throw invalidCode();
   }
 }
 
@@ -4111,7 +4159,7 @@ async function handleEmailVerify(request, env, ctx) {
       if (!account) {
         registration = await enforceRegistrationLimit(env, ctx, request);
       }
-    });
+    }, "login", body.request_id);
   } catch (error) {
     // 验码后消费失败等：新账号未建成，退还注册额度。
     if (registration) await registration.release();

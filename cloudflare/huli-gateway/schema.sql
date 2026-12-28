@@ -79,7 +79,9 @@ CREATE TABLE IF NOT EXISTS email_codes (
   attempts INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
-  consumed_at INTEGER
+  consumed_at INTEGER,
+  -- 验码幂等重放凭据哈希（request_id）：响应丢失同请求重试重新签发。
+  consumed_request_hash TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_email_codes_email_created

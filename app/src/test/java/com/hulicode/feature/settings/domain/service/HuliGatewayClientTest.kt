@@ -684,14 +684,27 @@ class HuliGatewayClientTest {
     fun loginRetryPolicy_delaysAndCooldown() {
         assertEquals(
             listOf(
-                "https://huli-gateway.huli-1ec.workers.dev",
-                "https://gateway.huliaiya.icu"
+                "https://gateway.huliaiya.icu",
+                "https://huli-gateway.huli-1ec.workers.dev"
             ),
             HuliGatewayClient.gatewayBaseUrls("https://gateway.huliaiya.icu/")
         )
         assertEquals(400L, HuliGatewayClient.retryDelayMs(1))
         assertEquals(3_500L, HuliGatewayClient.retryDelayMs(4))
         assertEquals(3_500L, HuliGatewayClient.retryDelayMs(9))
+        // 发码冷却秒数解析：服务端 cooldown_seconds 为准，缺失回退 60。
+        assertEquals(60, HuliGatewayClient.parseCooldownSeconds("{\"cooldown_seconds\":60}"))
+        assertEquals(42, HuliGatewayClient.parseCooldownSeconds("{\"cooldown_seconds\":42}"))
+        assertEquals(60, HuliGatewayClient.parseCooldownSeconds("{}"))
+        // Retry-After 透传到异常，按钮倒计时用。
+        assertEquals(
+            37,
+            HuliGatewayClient.parseGatewayError(
+                "{\"error\":{\"message\":\"x\",\"code\":\"email_code_cooldown\"}}",
+                429,
+                retryAfterSeconds = 37
+            ).retryAfterSeconds
+        )
         // 只认同邮箱 60 秒冷却专属 code；全局/IP/小时限流未发码，不算已发送。
         assertTrue(
             HuliGatewayClient.isEmailCodeCooldown(
@@ -810,8 +823,8 @@ class HuliGatewayClientTest {
         // 官方入口仍双入口兜底。
         assertEquals(
             listOf(
-                "https://huli-gateway.huli-1ec.workers.dev",
-                "https://gateway.huliaiya.icu"
+                "https://gateway.huliaiya.icu",
+                "https://huli-gateway.huli-1ec.workers.dev"
             ),
             HuliGatewayClient.gatewayBaseUrls("https://huli-gateway.huli-1ec.workers.dev")
         )

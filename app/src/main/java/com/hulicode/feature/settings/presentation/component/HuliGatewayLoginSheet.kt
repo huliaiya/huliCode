@@ -172,6 +172,27 @@ internal fun HuliGatewayAccountContent(
     var email by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var codeSent by remember { mutableStateOf(false) }
+    // 发码冷却倒计时：服务端 60 秒冷却，按钮同步禁用并显示剩余秒数，
+    // 不再能一直点（点了也只会撞冷却）。按邮箱记，换邮箱可立即发新码。
+    var emailCooldownFor by remember { mutableStateOf("") }
+    var emailCooldownUntilMs by remember { mutableStateOf(0L) }
+    var bindCooldownFor by remember { mutableStateOf("") }
+    var bindCooldownUntilMs by remember { mutableStateOf(0L) }
+    var cooldownNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(emailCooldownUntilMs, bindCooldownUntilMs) {
+        while (System.currentTimeMillis() <
+            maxOf(emailCooldownUntilMs, bindCooldownUntilMs)
+        ) {
+            cooldownNowMs = System.currentTimeMillis()
+            delay(250L)
+        }
+        cooldownNowMs = System.currentTimeMillis()
+    }
+    fun cooldownRemainingSeconds(forEmail: String, untilMs: Long, current: String): Int {
+        if (untilMs <= cooldownNowMs) return 0
+        if (!forEmail.equals(current.trim(), ignoreCase = true)) return 0
+        return ((untilMs - cooldownNowMs + 999L) / 1000L).toInt()
+    }
     // 双向绑定两步确认：待确认单预览 + 用户选定的保留账号（keep_account_id）。
     // 对方凭据只在发起请求时用一次，预览后靠 bind_id 确认，不在本机留存。
     var bindPreview by remember { mutableStateOf<HuliBindPreview?>(null) }
@@ -187,6 +208,10 @@ internal fun HuliGatewayAccountContent(
     var bindEmail by remember { mutableStateOf("") }
     var bindEmailCode by remember { mutableStateOf("") }
     var bindEmailCodeSent by remember { mutableStateOf(false) }
+    val emailCooldownRemaining =
+        cooldownRemainingSeconds(emailCooldownFor, emailCooldownUntilMs, email)
+    val bindCooldownRemaining =
+        cooldownRemainingSeconds(bindCooldownFor, bindCooldownUntilMs, bindEmail)
     var editingName by remember { mutableStateOf("") }
     // 上次与服务端同步的名字 + 所属账号：缓存资料先到、网络 me 后到或额度刷新
     // 返回服务端改名时，只在用户没改过（editingName 仍等于同步值）或切账号时回填，
@@ -598,7 +623,7 @@ internal fun HuliGatewayAccountContent(
     }
 
     fun sendEmailCode() {
-        if (busy) return
+        if (busy || emailCooldownRemaining > 0) return
         val target = email.trim()
         if (!Patterns.EMAIL_ADDRESS.matcher(target).matches()) {
             errorText = context.getString(R.string.huli_gateway_email_invalid)
@@ -608,8 +633,11 @@ internal fun HuliGatewayAccountContent(
         errorText = null
         scope.launch {
             try {
-                client.requestEmailCode(target)
+                val cooldownSeconds = client.requestEmailCode(target)
                 codeSent = true
+                emailCooldownFor = target
+                emailCooldownUntilMs =
+                    System.currentTimeMillis() + cooldownSeconds * 1000L
                 Toast.makeText(
                     context,
                     context.getString(R.string.huli_gateway_code_sent, target),
@@ -618,6 +646,13 @@ internal fun HuliGatewayAccountContent(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // 限流带短 Retry-After 时按钮同步倒计时，不让用户连点。
+                val retryAfter = (e as? HuliGatewayException)?.retryAfterSeconds ?: 0
+                if (retryAfter in 1..120) {
+                    emailCooldownFor = target
+                    emailCooldownUntilMs =
+                        System.currentTimeMillis() + retryAfter * 1000L
+                }
                 // 含网关未配置邮件服务的 501，message 由服务端给出。
                 showError(e)
             } finally {
@@ -650,7 +685,7 @@ internal fun HuliGatewayAccountContent(
 
     /** 绑邮箱发送验证码：走 auth/bind/email/request（带当前令牌，先做冲突预检）。 */
     fun sendBindEmailCode() {
-        if (busy) return
+        if (busy || bindCooldownRemaining > 0) return
         val token = currentToken?.takeIf { it.isNotBlank() } ?: run {
             errorText = context.getString(R.string.huli_gateway_bind_requires_login)
             return
@@ -664,13 +699,17 @@ internal fun HuliGatewayAccountContent(
         errorText = null
         scope.launch {
             try {
-                val alreadyBound = client.requestBindEmailCode(token, target)
+                val sendResult = client.requestBindEmailCode(token, target)
                 currentCoroutineContext().ensureActive()
+                val alreadyBound = sendResult.alreadyBoundResult
                 if (alreadyBound != null) {
                     // 目标邮箱就是当前账号邮箱：已绑定，直接刷新资料额度收尾。
                     finishBind(HuliBindKind.EMAIL, alreadyBound, token)
                 } else {
                     bindEmailCodeSent = true
+                    bindCooldownFor = target
+                    bindCooldownUntilMs = System.currentTimeMillis() +
+                        sendResult.cooldownSeconds * 1000L
                     Toast.makeText(
                         context,
                         context.getString(R.string.huli_gateway_code_sent, target),
@@ -680,6 +719,12 @@ internal fun HuliGatewayAccountContent(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val retryAfter = (e as? HuliGatewayException)?.retryAfterSeconds ?: 0
+                if (retryAfter in 1..120) {
+                    bindCooldownFor = target
+                    bindCooldownUntilMs =
+                        System.currentTimeMillis() + retryAfter * 1000L
+                }
                 showBindError(e)
             } finally {
                 busy = false
@@ -1292,18 +1337,25 @@ internal fun HuliGatewayAccountContent(
                                 )
                                 OutlinedButton(
                                     onClick = { sendBindEmailCode() },
-                                    enabled = !busy,
+                                    enabled = !busy && bindCooldownRemaining == 0,
                                     modifier = Modifier.fillMaxWidth().height(44.dp),
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
                                     Text(
-                                        stringResource(
-                                            if (bindEmailCodeSent) {
-                                                R.string.huli_gateway_resend_code
-                                            } else {
-                                                R.string.huli_gateway_send_code
-                                            }
-                                        )
+                                        if (bindCooldownRemaining > 0) {
+                                            stringResource(
+                                                R.string.huli_gateway_resend_countdown,
+                                                bindCooldownRemaining
+                                            )
+                                        } else {
+                                            stringResource(
+                                                if (bindEmailCodeSent) {
+                                                    R.string.huli_gateway_resend_code
+                                                } else {
+                                                    R.string.huli_gateway_send_code
+                                                }
+                                            )
+                                        }
                                     )
                                 }
                                 if (bindEmailCodeSent) {
@@ -1592,15 +1644,22 @@ internal fun HuliGatewayAccountContent(
                     )
                     OutlinedButton(
                         onClick = { sendEmailCode() },
-                        enabled = !busy,
+                        enabled = !busy && emailCooldownRemaining == 0,
                         modifier = Modifier.fillMaxWidth().height(44.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(
-                            stringResource(
-                                if (codeSent) R.string.huli_gateway_resend_code
-                                else R.string.huli_gateway_send_code
-                            )
+                            if (emailCooldownRemaining > 0) {
+                                stringResource(
+                                    R.string.huli_gateway_resend_countdown,
+                                    emailCooldownRemaining
+                                )
+                            } else {
+                                stringResource(
+                                    if (codeSent) R.string.huli_gateway_resend_code
+                                    else R.string.huli_gateway_send_code
+                                )
+                            }
                         )
                     }
                     if (codeSent) {

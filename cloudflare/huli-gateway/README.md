@@ -136,7 +136,7 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 | `POST /auth/bind/confirm` | `Authorization: Bearer <huli_令牌>` + 请求体 `{"bind_id": "...", "keep_account_id": "..."}` | 确认绑定/合并（第二步）；有对方账号时 `keep_account_id` 必填（选保留哪个账号） |
 | `POST /auth/bind/cancel` | `Authorization: Bearer <huli_令牌>` + 请求体 `{"bind_id": "..."}` | 取消待确认绑定；未确认不合并 |
 | `POST /auth/email/request` | 请求体 `{"email": "..."}` | 发送 6 位邮箱验证码（10 分钟有效，60 秒冷却）；未配置邮件时 501 `mail_not_configured` |
-| `POST /auth/email/verify` | 请求体 `{"email": "...", "code": "123456"}` | 校验验证码（每码最多尝试 5 次）并签发令牌 |
+| `POST /auth/email/verify` | 请求体 `{"email": "...", "code": "123456", "request_id": "..."}` | 校验验证码（每码最多尝试 5 次）并签发令牌；`request_id` 为幂等重放凭据，响应丢失后 10 分钟内同请求重试重新签发（新令牌撤销旧的），无 `request_id` 保持一次性 |
 | `GET /auth/me` | `Authorization: Bearer <huli_令牌>` | 当前账号与今日额度（请求数与 token 两组字段） |
 | `POST /auth/logout` | `Authorization: Bearer <huli_令牌>` | 撤销当前令牌 |
 | `GET /v1/models` | `Authorization: Bearer <huli_令牌>` | 上游模型列表（配了 `ALLOWED_MODELS` 时按白名单过滤） |
