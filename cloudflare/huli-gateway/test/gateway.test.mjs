@@ -1619,3 +1619,42 @@ test("admin: users list with frontend query params", async (t) => {
     assert.equal(sorted.status, 200, sort);
   }
 });
+
+test("admin: extra settings token ttl/registration/email/upstream timeout", async (t) => {
+  const h = makeHarness(t, { ADMIN_TOKEN });
+  const put = await h.call("PUT", "/admin/api/settings", {
+    token: ADMIN_TOKEN,
+    body: { values: {
+      token_ttl_days: 2, token_max_active: 3,
+      registration_ip_daily_limit: 5,
+      global_registration_daily_limit: 50,
+      global_registration_hourly_limit: 20,
+      email_code_global_daily_limit: 60,
+      email_code_global_hourly_limit: 30,
+      upstream_timeout_ms: 60000,
+    } },
+  });
+  assert.equal(put.status, 200);
+  const eff = put.json.settings.effective;
+  assert.equal(eff.token_ttl_days, 2);
+  assert.equal(eff.token_max_active, 3);
+  assert.equal(eff.registration_ip_daily_limit, 5);
+  assert.equal(eff.global_registration_daily_limit, 50);
+  assert.equal(eff.email_code_global_daily_limit, 60);
+  assert.equal(eff.upstream_timeout_ms, 60000);
+  // 令牌有效期设置真实生效：邮箱登录签发的令牌约 2 天过期。
+  await h.call("POST", "/auth/email/request", {
+    body: { email: "ttl@example.com" }, ip: "6.6.6.1",
+  });
+  const verify = await h.call("POST", "/auth/email/verify", {
+    body: { email: "ttl@example.com", code: h.lastMailCode() },
+    ip: "6.6.6.1",
+  });
+  assert.equal(verify.status, 200);
+  const expires = Date.parse(verify.json.expires_at);
+  const days = (expires - Date.now()) / 86400000;
+  assert.ok(days > 1.9 && days < 2.1, `ttl days=${days}`);
+  // 页面侧边栏手机端不在顶部（左侧窄栏）。
+  const page = await h.call("GET", "/admin");
+  assert.match(page.text, /手机上侧边栏仍在左侧/);
+});
