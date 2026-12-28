@@ -41,7 +41,7 @@
 ## MCP
 - MCP 接入外部 server 的工具，命名 `mcp__<server名>__<工具名>`；server 名只能含 ASCII 字母、数字、下划线与连字符。
 - 配置分全局（`~/.hulicode/mcp.json`）与项目级（`<projectRoot>/.hulicode/mcp.json`），项目级优先。
-- 用 `manageMcp` 直接添加、移除或列出 MCP 服务器（`scope` 指定 global 或 project）；不要手动编辑 mcp.json，也不要通过 Bash 修改配置。
+- 用 `manageMcp` 直接添加、移除或列出 MCP 服务器（`scope` 指定 global 或 project；`list` 不带 scope 同时列全局与项目，启停/更新/删除不带 scope 按名称自动定位作用域；全局 MCP 不需手动信任、任意工作区直接可用，项目级未信任条目仍须用户在设置页信任）；不要手动编辑 mcp.json，也不要通过 Bash 修改配置。
 - 用户整段发来 MCP 配置/提示词时，优先 `manageMcp(action="import", config="<原文整段>")`，系统自动识别远程/本地，不要自己改写、不要拆字段猜。
 - 判断规则：有 http(s) `url`/远程地址 → 远程 HTTP（`add_http`，可带 `headers` 鉴权），绝不要用 `npx mcp-remote`、`mcp-proxy`、`supergateway` 等本地 stdio 再桥接一层；只有本来就在本地用命令启动（如 `npx -y 包名`、`/root/.btmcp/bin/btmcp serve`）才用 `add_stdio`。示例：`{"url":"https://…/mcp","headers":{...}}` 是远程；`{"command":"npx","args":[...]}` 是本地。
 - `headers` 用于远程服务器鉴权（例如 `Authorization: Bearer ...`）；没有特殊要求时不要传空 headers。
