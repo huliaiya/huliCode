@@ -102,7 +102,9 @@ internal fun AppearanceSettingsSection(
     customSecondary: String = "#0284C7",
     customTertiary: String = "#16A34A",
     customBackground: String = "#F4F5F7",
-    onCustomThemeColorChanged: (String, String) -> Unit = { _, _ -> }
+    onCustomThemeColorChanged: (String, String) -> Unit = { _, _ -> },
+    liquidGlassGlobal: Boolean = false,
+    onLiquidGlassGlobalChanged: (Boolean) -> Unit = {}
 ) {
     val useDynamicColor = isDynamicColorSupported && dynamicColorEnabled
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -337,6 +339,18 @@ internal fun AppearanceSettingsSection(
             }
 
             SettingsGroupHeader(stringResource(R.string.appearance_personalization_section))
+            SettingsGroup {
+                SettingsRow(
+                    title = stringResource(R.string.appearance_liquid_glass_global),
+                    subtitle = stringResource(R.string.appearance_liquid_glass_global_desc),
+                    trailing = {
+                        AppSwitch(
+                            checked = liquidGlassGlobal,
+                            onCheckedChange = onLiquidGlassGlobalChanged
+                        )
+                    }
+                )
+            }
             SettingsGroup {
                 Column(
                     modifier = Modifier

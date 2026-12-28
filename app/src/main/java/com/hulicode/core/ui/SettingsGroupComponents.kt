@@ -123,9 +123,20 @@ internal fun SettingsGroup(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val corner = com.hulicode.core.theme.LocalCardCornerRadiusDp.current.dp
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(com.hulicode.core.theme.LocalCardCornerRadiusDp.current.dp),
+        modifier = modifier.fillMaxWidth().then(
+            if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
+                Modifier.border(
+                    1.dp,
+                    com.hulicode.core.ui.navBarGlassBorderBrush(
+                        MaterialTheme.colorScheme.background.luminance() >= 0.5f
+                    ),
+                    RoundedCornerShape(corner)
+                )
+            } else Modifier
+        ),
+        shape = RoundedCornerShape(corner),
         color = MaterialTheme.semanticColors.cardSurface,
         shadowElevation = 0.dp
     ) {

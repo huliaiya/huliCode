@@ -38,6 +38,7 @@ internal val CUSTOM_PRIMARY_KEY = stringPreferencesKey("custom_theme_primary")
 internal val CUSTOM_SECONDARY_KEY = stringPreferencesKey("custom_theme_secondary")
 internal val CUSTOM_TERTIARY_KEY = stringPreferencesKey("custom_theme_tertiary")
 internal val CUSTOM_BACKGROUND_KEY = stringPreferencesKey("custom_theme_background")
+internal val LIQUID_GLASS_GLOBAL_KEY = booleanPreferencesKey("liquid_glass_global")
 
 private val APPEARANCE_MIGRATED_KEY = booleanPreferencesKey("appearance_migrated")
 

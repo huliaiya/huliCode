@@ -121,7 +121,9 @@ internal data class AppearanceConfiguration(
     val customPrimary: String = "#2563EB",
     val customSecondary: String = "#0284C7",
     val customTertiary: String = "#16A34A",
-    val customBackground: String = "#F4F5F7"
+    val customBackground: String = "#F4F5F7",
+    /** 全局液态玻璃开关（默认关）：轻量半透明毛玻璃材质，不挂全屏 backdrop 录入层。 */
+    val liquidGlassGlobal: Boolean = false
 ) {
     fun wholeThemePack(dynamicColorActive: Boolean): PreparedThemePack? {
         val appPack = selection.packs[ThemePackSlot.APP] ?: return null
@@ -216,7 +218,8 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
             customPrimary = prefs[CUSTOM_PRIMARY_KEY] ?: "#2563EB",
             customSecondary = prefs[CUSTOM_SECONDARY_KEY] ?: "#0284C7",
             customTertiary = prefs[CUSTOM_TERTIARY_KEY] ?: "#16A34A",
-            customBackground = prefs[CUSTOM_BACKGROUND_KEY] ?: "#F4F5F7"
+            customBackground = prefs[CUSTOM_BACKGROUND_KEY] ?: "#F4F5F7",
+            liquidGlassGlobal = prefs[LIQUID_GLASS_GLOBAL_KEY] == true
         )
     }
 

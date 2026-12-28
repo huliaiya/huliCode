@@ -108,6 +108,8 @@ class BackgroundSettingsRepository @Inject constructor(
         themePacks.editAppearance { it[NAV_BAR_ALPHA_KEY] = alpha.coerceIn(0.4f, 1f) }
     suspend fun setCardCornerRadiusDp(dp: Float) =
         themePacks.editAppearance { it[CARD_CORNER_RADIUS_KEY] = dp.coerceIn(0f, 28f) }
+    suspend fun setLiquidGlassGlobal(enabled: Boolean) =
+        themePacks.editAppearance { it[LIQUID_GLASS_GLOBAL_KEY] = enabled }
     suspend fun setCustomThemeColor(slot: String, hex: String) =
         themePacks.editAppearance {
             when (slot) {

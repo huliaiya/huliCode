@@ -34,7 +34,10 @@ fun navBarIsLight(): Boolean = MaterialTheme.colorScheme.background.luminance() 
 fun navBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Color {
     val light = navBarIsLight()
     val navAlpha = com.hulicode.core.theme.LocalNavBarAlpha.current
-    val base = when (style) {
+    val effectiveStyle = if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
+        FloatingTabBarStyle.LIQUID_GLASS
+    } else style
+    val base = when (effectiveStyle) {
         FloatingTabBarStyle.LIQUID_GLASS ->
             if (light) Color(0xFFFAFAFA).copy(alpha = 0.55f)
             else Color(0xFF121212).copy(alpha = 0.55f)
@@ -51,7 +54,10 @@ fun navBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Color
 fun navBarPillColor(style: FloatingTabBarStyle, selected: Boolean): Color {
     if (!selected) return Color.Transparent
     val light = navBarIsLight()
-    return when (style) {
+    val effectiveStyle = if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
+        FloatingTabBarStyle.LIQUID_GLASS
+    } else style
+    return when (effectiveStyle) {
         FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
         FloatingTabBarStyle.LIQUID_GLASS ->
             if (light) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.14f)
@@ -87,7 +93,10 @@ fun navBarGlassBorderBrush(light: Boolean): Brush = Brush.verticalGradient(
 @Composable
 fun Modifier.navBarBorder(style: FloatingTabBarStyle, shape: Shape): Modifier {
     val light = navBarIsLight()
-    return when (style) {
+    val effectiveStyle = if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
+        FloatingTabBarStyle.LIQUID_GLASS
+    } else style
+    return when (effectiveStyle) {
         FloatingTabBarStyle.LIQUID_GLASS -> border(1.dp, navBarGlassBorderBrush(light), shape)
         FloatingTabBarStyle.MIUI -> border(
             0.5.dp,
@@ -105,7 +114,8 @@ fun Modifier.navBarBorder(style: FloatingTabBarStyle, shape: Shape): Modifier {
 /** 选中 pill 描边：仅液态玻璃加高光描边，其余风格无描边。 */
 @Composable
 fun Modifier.navBarPillBorder(style: FloatingTabBarStyle, shape: Shape, selected: Boolean): Modifier {
-    if (!selected || style != FloatingTabBarStyle.LIQUID_GLASS) return this
+    if (!selected || (style != FloatingTabBarStyle.LIQUID_GLASS &&
+            !com.hulicode.core.theme.LocalLiquidGlassGlobal.current)) return this
     return border(1.dp, navBarGlassBorderBrush(navBarIsLight()), shape)
 }
 

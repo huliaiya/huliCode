@@ -73,7 +73,9 @@ internal fun SettingsAppearanceGroupBody(
                     customSecondary = appearance.customSecondary,
                     customTertiary = appearance.customTertiary,
                     customBackground = appearance.customBackground,
-                    onCustomThemeColorChanged = viewModel::setCustomThemeColor
+                    onCustomThemeColorChanged = viewModel::setCustomThemeColor,
+                    liquidGlassGlobal = appearance.liquidGlassGlobal,
+                    onLiquidGlassGlobalChanged = viewModel::setLiquidGlassGlobal
                 )
                 SettingsSection.ThemePacks -> {
                     val themes by viewModel.availableThemePacks.collectAsStateWithLifecycle()

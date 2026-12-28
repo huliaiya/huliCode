@@ -146,6 +146,7 @@ class SettingsViewModel @Inject constructor(
     fun setNavBarAlpha(alpha: Float) = appearanceHolder.setNavBarAlpha(alpha)
     fun setCardCornerRadiusDp(dp: Float) = appearanceHolder.setCardCornerRadiusDp(dp)
     fun setCustomThemeColor(slot: String, hex: String) = appearanceHolder.setCustomThemeColor(slot, hex)
+    fun setLiquidGlassGlobal(enabled: Boolean) = appearanceHolder.setLiquidGlassGlobal(enabled)
 
     // ── 全局代理 ──
 

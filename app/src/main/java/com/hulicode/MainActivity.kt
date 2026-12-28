@@ -355,6 +355,7 @@ class MainActivity : ComponentActivity() {
                 cardAlpha = appearance.settings.cardAlpha,
                 navBarAlpha = appearance.settings.navBarAlpha,
                 cardCornerRadiusDp = appearance.settings.cardCornerRadiusDp,
+                liquidGlassGlobal = appearance.settings.liquidGlassGlobal,
                 dynamicColor = appearance.settings.dynamicColor,
                 packedColors = appearance.settings.selection.packs[ThemePackSlot.APP]?.spec?.app,
                 icons = appearance.icons

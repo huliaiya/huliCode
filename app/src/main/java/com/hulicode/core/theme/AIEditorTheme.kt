@@ -80,6 +80,9 @@ val LocalNavBarAlpha = staticCompositionLocalOf { 1f }
 /** 卡片圆角 dp（外观个性化调节，0~28，默认 14）。 */
 val LocalCardCornerRadiusDp = staticCompositionLocalOf { 14f }
 
+/** 全局液态玻璃开关（默认关）：轻量毛玻璃材质，无全屏 backdrop 采样。 */
+val LocalLiquidGlassGlobal = staticCompositionLocalOf { false }
+
 val MaterialTheme.semanticColors: AppSemanticColors
     @Composable
     @ReadOnlyComposable
@@ -193,6 +196,7 @@ fun AIEditorTheme(
     cardAlpha: Float = 1f,
     navBarAlpha: Float = 1f,
     cardCornerRadiusDp: Float = 14f,
+    liquidGlassGlobal: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -211,8 +215,12 @@ fun AIEditorTheme(
     }
 
     // 卡片透明度：语义卡面色统一乘不透明度，全站用 cardSurface/muted/capsule 的卡片同步生效。
-    val semanticColors = remember(themeColors, cardAlpha) {
-        val a = cardAlpha.coerceIn(0.3f, 1f)
+    val semanticColors = remember(themeColors, cardAlpha, liquidGlassGlobal) {
+        // 全局液态玻璃：卡面压到半透明毛玻璃（与卡片透明度取更透的一档），
+        // 只改颜色 alpha + 高光描边（见 SettingsGroup/NavBarMaterial），
+        // 不挂全屏 backdrop 录入层，避免此前对话页流式重录的卡顿/闪退。
+        val glassAlpha = if (liquidGlassGlobal) 0.55f else 1f
+        val a = minOf(cardAlpha.coerceIn(0.3f, 1f), glassAlpha)
         if (a >= 1f) themeColors.semanticColors else themeColors.semanticColors.copy(
             cardSurface = themeColors.semanticColors.cardSurface.copy(alpha = a),
             mutedSurface = themeColors.semanticColors.mutedSurface.copy(alpha = a),
@@ -220,14 +228,27 @@ fun AIEditorTheme(
             buttonMutedBg = themeColors.semanticColors.buttonMutedBg.copy(alpha = a)
         )
     }
+    val colorScheme = remember(themeColors, liquidGlassGlobal) {
+        if (!liquidGlassGlobal) themeColors.colorScheme else themeColors.colorScheme.copy(
+            // 弹层/输入栏/列表容器多取 surface 系：统一半透明，文字色不变保证可读。
+            surface = themeColors.colorScheme.surface.copy(alpha = 0.72f),
+            surfaceVariant = themeColors.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+            surfaceContainerLowest = themeColors.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f),
+            surfaceContainerLow = themeColors.colorScheme.surfaceContainerLow.copy(alpha = 0.72f),
+            surfaceContainer = themeColors.colorScheme.surfaceContainer.copy(alpha = 0.72f),
+            surfaceContainerHigh = themeColors.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            surfaceContainerHighest = themeColors.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+        )
+    }
     CompositionLocalProvider(
         LocalAppSemanticColors provides semanticColors,
         LocalThemeIcons provides icons,
         LocalNavBarAlpha provides navBarAlpha.coerceIn(0.4f, 1f),
-        LocalCardCornerRadiusDp provides cardCornerRadiusDp.coerceIn(0f, 28f)
+        LocalCardCornerRadiusDp provides cardCornerRadiusDp.coerceIn(0f, 28f),
+        LocalLiquidGlassGlobal provides liquidGlassGlobal
     ) {
         MaterialTheme(
-            colorScheme = themeColors.colorScheme,
+            colorScheme = colorScheme,
             typography = remember(fontFamily, fontScale, lineHeightScale) {
                 if (fontFamily == null && fontScale == 1f && lineHeightScale == 1f) AppTypography
                 else appTypography(fontFamily, fontScale, lineHeightScale)

@@ -548,6 +548,8 @@
     <string name="theme_custom_background">Background</string>
     <string name="theme_custom_hex_invalid">Invalid color: use #RGB / #RGBA / #RRGGBB / #AARRGGBB, e.g. #ffff</string>
     <string name="appearance_personalization_section">Personalization</string>
+    <string name="appearance_liquid_glass_global">Global liquid glass</string>
+    <string name="appearance_liquid_glass_global_desc">When on, cards, sheets, input bars, list containers and navigation controls become translucent frosted glass with highlight borders. Lightweight material only, no full-screen background sampling, so it stays smooth. Off by default.</string>
     <string name="appearance_card_transparency">Card transparency</string>
     <string name="appearance_card_transparency_desc">Applies to semantic card surfaces across the app (settings groups, list cards, etc.); 0% is fully opaque.</string>
     <string name="appearance_nav_bar_transparency">Navigation bar transparency</string>

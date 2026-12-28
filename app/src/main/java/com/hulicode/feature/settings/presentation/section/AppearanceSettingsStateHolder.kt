@@ -259,6 +259,8 @@ class AppearanceSettingsStateHolder @Inject constructor(
     fun setBackgroundBlurDp(dp: Float) = writePersonalization { backgroundSettingsRepository.setBackgroundBlurDp(dp) }
     fun setNavBarAlpha(alpha: Float) = writePersonalization { backgroundSettingsRepository.setNavBarAlpha(alpha) }
     fun setCardCornerRadiusDp(dp: Float) = writePersonalization { backgroundSettingsRepository.setCardCornerRadiusDp(dp) }
+    fun setLiquidGlassGlobal(enabled: Boolean) =
+        writePersonalization { backgroundSettingsRepository.setLiquidGlassGlobal(enabled) }
     fun setCustomThemeColor(slot: String, hex: String) =
         writePersonalization { backgroundSettingsRepository.setCustomThemeColor(slot, hex) }
 }

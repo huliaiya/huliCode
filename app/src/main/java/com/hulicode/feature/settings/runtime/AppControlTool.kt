@@ -1496,6 +1496,7 @@ class AppControlTool @Inject constructor(
         put("appearance.customSecondary", personalization.customSecondary)
         put("appearance.customTertiary", personalization.customTertiary)
         put("appearance.customBackground", personalization.customBackground)
+        put("appearance.liquidGlassGlobal", personalization.liquidGlassGlobal)
 
         // 自动备份口令/明文确认只读状态：口令设置与明文风险确认只能用户在
         // 备份页完成，AI 不得代设口令或代确认明文。
@@ -1708,6 +1709,7 @@ class AppControlTool @Inject constructor(
             "appearance.cardcornerradiusdp" -> backgroundSettings.setCardCornerRadiusDp(
                 finiteFloat().also { require(it in 0f..28f) { "appearance.cardCornerRadiusDp 需在 0~28" } }
             )
+            "appearance.liquidglassglobal" -> backgroundSettings.setLiquidGlassGlobal(bool())
             "appearance.customprimary", "appearance.customsecondary",
             "appearance.customtertiary", "appearance.custombackground" -> {
                 val hex = com.hulicode.core.theme.normalizeHexColor(value)

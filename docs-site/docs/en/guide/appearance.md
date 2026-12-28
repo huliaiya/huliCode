@@ -45,6 +45,7 @@ Under "Settings → Appearance theme → Personalization" (sliders show percenta
 - **Navigation bar transparency**: 0%–60%, default 0%. Applies to the main bottom capsule and sub-navigation/segmented containers.
 - **Background image blur**: 0–24dp, default 0. Applies to the global custom background image (no effect below Android 12, where the system does not support it).
 - **Card corner radius**: 0–28dp, default 14dp. Applies to card containers such as settings groups, with a live preview card.
+- **Global liquid glass**: a switch, off by default. When on, cards, sheets, input bars, list containers and navigation controls become translucent frosted glass with highlight borders (combined with card transparency, whichever is more transparent wins). This is a lightweight material with no full-screen background-sampling layer, avoiding the jank/crashes of re-recording the whole screen during streaming; it therefore has no true refraction like the main bottom capsule, and does not cover the terminal, editor code area, images/video, or plugin WebView content.
 
 
 The app does not hide the status bar full-screen: Home, Files and other pages keep content clear of the status bar so it never overlaps the clock, signal or battery icons; after leaving a full-screen state such as anti-mistouch mode, the status bar is shown again automatically.
