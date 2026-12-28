@@ -218,7 +218,9 @@ internal fun HuliGatewayAccountContent(
 
     // 带错误码的映射：注册关闭/模型关闭/维护给本地化文案，
     // 不透传服务端中文（英文界面也正确）；其余走通用 showError。
-    fun showError(error: Exception) {
+    // 参数用 Throwable：runCatching 的 exceptionOrNull/onFailure 给的都是
+    // Throwable，只收 Exception 会让那两处调用编译不过。
+    fun showError(error: Throwable) {
         val code = (error as? HuliGatewayException)?.code
         errorText = when (code) {
             "registration_closed" ->
