@@ -82,33 +82,52 @@ class RepositoryCredentialToolPort @Inject constructor(
     override suspend fun requestAdd(
         name: String, server: String, username: String,
         note: String, type: String, reason: String, sessionId: String
-    ): CredentialToolPort.CredentialMeta? {
-        val credential = requestManager.requestAdd(
+    ): CredentialToolPort.RequestAddResult {
+        return when (val outcome = requestManager.requestAdd(
             name, server, username, GenericCredentialType.fromName(type), note, reason, sessionId
-        ) ?: return null
-        repository.save(credential)
-        return credential.toMeta()
+        )) {
+            is GenericCredentialRequestManager.AddOutcome.Added -> {
+                repository.save(outcome.credential)
+                CredentialToolPort.RequestAddResult.Added(outcome.credential.toMeta())
+            }
+            GenericCredentialRequestManager.AddOutcome.Cancelled ->
+                CredentialToolPort.RequestAddResult.Failed(CredentialToolPort.Failure.USER_CANCELLED)
+            GenericCredentialRequestManager.AddOutcome.Timeout ->
+                CredentialToolPort.RequestAddResult.Failed(CredentialToolPort.Failure.TIMEOUT)
+            GenericCredentialRequestManager.AddOutcome.Invalid ->
+                CredentialToolPort.RequestAddResult.Failed(CredentialToolPort.Failure.INVALID_REQUEST)
+        }
     }
 
     override suspend fun requestUse(
         idOrName: String, purpose: String, sessionId: String
-    ): CredentialToolPort.UseResult? {
+    ): CredentialToolPort.RequestUseResult {
         val all = repository.getAll().first()
         val credential = all.firstOrNull { it.id == idOrName }
             ?: all.firstOrNull { it.name.equals(idOrName, ignoreCase = true) }
-            ?: return null
-        if (!requestManager.requestUse(credential, purpose, sessionId)) return null
+            ?: return CredentialToolPort.RequestUseResult.Failed(CredentialToolPort.Failure.NOT_FOUND)
+        when (requestManager.requestUse(credential, purpose, sessionId)) {
+            GenericCredentialRequestManager.UseOutcome.APPROVED -> Unit
+            GenericCredentialRequestManager.UseOutcome.REJECTED ->
+                return CredentialToolPort.RequestUseResult.Failed(CredentialToolPort.Failure.USER_REJECTED)
+            GenericCredentialRequestManager.UseOutcome.TIMEOUT ->
+                return CredentialToolPort.RequestUseResult.Failed(CredentialToolPort.Failure.TIMEOUT)
+            GenericCredentialRequestManager.UseOutcome.INVALID ->
+                return CredentialToolPort.RequestUseResult.Failed(CredentialToolPort.Failure.INVALID_REQUEST)
+        }
         // 审批期间凭据可能被修改：注入前重读最新值。
         val latest = repository.findById(credential.id) ?: credential
         val latestAll = repository.getAll().first()
         val envVar = envManager.effectiveEnvVarName(latest, latestAll)
         envManager.inject(latest, latestAll)
         FileLogger.i(TAG, "凭据已批准注入 name=${credential.name} env=$envVar")
-        return CredentialToolPort.UseResult(
-            credentialId = latest.id,
-            name = latest.name,
-            envVarName = envVar,
-            sourceCommand = "source ~/.hulicode/credential-env.sh"
+        return CredentialToolPort.RequestUseResult.Approved(
+            CredentialToolPort.UseResult(
+                credentialId = latest.id,
+                name = latest.name,
+                envVarName = envVar,
+                sourceCommand = "source ~/.hulicode/credential-env.sh"
+            )
         )
     }
 

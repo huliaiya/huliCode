@@ -55,7 +55,7 @@ class ManageCredentialsTool @Inject constructor(
             required = false, enum = listOf("PASSWORD", "TOKEN", "API_KEY", "SSH_KEY", "OTHER")
         ),
         "credential_id" to ToolParameter("credential_id", ParameterType.STRING, "凭据 id（use 时优先用，list 可查）", required = false),
-        "reason" to ToolParameter("reason", ParameterType.STRING, "请求添加/使用的原因，会展示给用户", required = false)
+        "reason" to ToolParameter("reason", ParameterType.STRING, "请求添加/使用的原因（use/request_add 必填，写清具体用途，会展示给用户；不填弹窗会明示未说明用途，用户可能拒绝）", required = false)
     )
 
     override fun buildPermissionRequest(
@@ -126,21 +126,52 @@ class ManageCredentialsTool @Inject constructor(
                 "request_add" -> {
                     val credName = str("name")
                     if (credName.isBlank()) return ToolResult.Error("request_add 缺少必需参数：name")
-                    val meta = port.requestAdd(
+                    when (val outcome = port.requestAdd(
                         credName, str("server"), str("username"), str("note"),
                         str("type").ifBlank { "PASSWORD" }, str("reason"), sessionId
-                    ) ?: return ToolResult.Error("用户取消了凭据添加，或已有待处理弹窗")
-                    ToolResult.Success(JsonPrimitive("用户已添加凭据「${meta.name}」（id=${meta.id}，密钥 ${meta.maskedSecret}）。你没有拿到明文，需要使用时用 use 请求批准注入。"))
+                    )) {
+                        is CredentialToolPort.RequestAddResult.Added -> {
+                            val meta = outcome.meta
+                            ToolResult.Success(JsonPrimitive("用户已添加凭据「${meta.name}」（id=${meta.id}，密钥 ${meta.maskedSecret}）。你没有拿到明文，需要使用时用 use 请求批准注入。"))
+                        }
+                        is CredentialToolPort.RequestAddResult.Failed -> ToolResult.Error(
+                            when (outcome.failure) {
+                                CredentialToolPort.Failure.USER_CANCELLED ->
+                                    "用户取消了凭据添加。不要立即重试，先向用户确认是否还要添加。"
+                                CredentialToolPort.Failure.TIMEOUT ->
+                                    "凭据添加弹窗 5 分钟未处理已超时（不是用户拒绝）。需要时可重新发起 request_add 并提醒用户及时填写。"
+                                CredentialToolPort.Failure.INVALID_REQUEST ->
+                                    "凭据添加参数无效（名称为空或过长），修正后重试。"
+                                else -> "凭据添加未完成（${outcome.failure}）。"
+                            }
+                        )
+                    }
                 }
                 "use" -> {
                     val target = str("credential_id").ifBlank { str("name") }
                     if (target.isBlank()) return ToolResult.Error("use 缺少 credential_id 或 name，先 list 查看")
-                    val result = port.requestUse(target, str("reason"), sessionId)
-                        ?: return ToolResult.Error("用户拒绝使用该凭据，或凭据不存在（先 list 核对 id）")
-                    ToolResult.Success(JsonPrimitive(
-                        "已批准并注入凭据「${result.name}」。在 Bash 里先执行 ${result.sourceCommand}，再用 \$${result.envVarName} 引用密钥（用户名/服务器变量为 \$${result.envVarName}_USERNAME / \$${result.envVarName}_SERVER）。" +
-                            "不要 cat 环境文件、不要 echo 变量值、不要把密钥写进代码或日志。用完调用 revoke 撤销。"
-                    ))
+                    when (val outcome = port.requestUse(target, str("reason"), sessionId)) {
+                        is CredentialToolPort.RequestUseResult.Approved -> {
+                            val result = outcome.result
+                            ToolResult.Success(JsonPrimitive(
+                                "已批准并注入凭据「${result.name}」。在 Bash 里先执行 ${result.sourceCommand}，再用 \$${result.envVarName} 引用密钥（用户名/服务器变量为 \$${result.envVarName}_USERNAME / \$${result.envVarName}_SERVER）。" +
+                                    "不要 cat 环境文件、不要 echo 变量值、不要把密钥写进代码或日志。用完调用 revoke 撤销。"
+                            ))
+                        }
+                        is CredentialToolPort.RequestUseResult.Failed -> ToolResult.Error(
+                            when (outcome.failure) {
+                                CredentialToolPort.Failure.USER_REJECTED ->
+                                    "用户在弹窗里拒绝了使用该凭据。不要立即重试，先向用户确认用途。"
+                                CredentialToolPort.Failure.TIMEOUT ->
+                                    "凭据使用弹窗 5 分钟未处理已超时（不是用户拒绝）。需要时可重新发起 use 并提醒用户及时批准。"
+                                CredentialToolPort.Failure.NOT_FOUND ->
+                                    "凭据不存在：没有 id 或名称为「$target」的自定义凭据（不是用户拒绝）。先 list 核对 id/名称再重试。"
+                                CredentialToolPort.Failure.INVALID_REQUEST ->
+                                    "凭据使用参数无效，修正后重试。"
+                                else -> "凭据使用未完成（${outcome.failure}）。"
+                            }
+                        )
+                    }
                 }
                 "revoke" -> {
                     val done = port.revokeUse()

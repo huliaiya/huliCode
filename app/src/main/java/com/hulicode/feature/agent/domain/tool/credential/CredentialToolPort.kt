@@ -16,6 +16,19 @@ interface CredentialToolPort {
         val note: String
     )
 
+    /** 请求未成功的真实原因：禁止把超时/不存在/参数问题误报成「用户拒绝」。 */
+    enum class Failure { USER_CANCELLED, USER_REJECTED, TIMEOUT, NOT_FOUND, INVALID_REQUEST }
+
+    sealed interface RequestAddResult {
+        data class Added(val meta: CredentialMeta) : RequestAddResult
+        data class Failed(val failure: Failure) : RequestAddResult
+    }
+
+    sealed interface RequestUseResult {
+        data class Approved(val result: UseResult) : RequestUseResult
+        data class Failed(val failure: Failure) : RequestUseResult
+    }
+
     suspend fun list(): List<CredentialMeta>
 
     /** AI 已从用户处拿到明文时直接添加（工具层已走用户审批）。返回新凭据元数据。 */
@@ -28,7 +41,7 @@ interface CredentialToolPort {
         type: String
     ): CredentialMeta
 
-    /** 弹窗请用户填写密钥（AI 不接触明文）；用户取消返回 null。 */
+    /** 弹窗请用户填写密钥（AI 不接触明文）；取消/超时/参数无效分型返回。 */
     suspend fun requestAdd(
         name: String,
         server: String,
@@ -37,13 +50,13 @@ interface CredentialToolPort {
         type: String,
         reason: String,
         sessionId: String = ""
-    ): CredentialMeta?
+    ): RequestAddResult
 
     /**
      * 请求使用凭据：弹窗审批通过后把密钥注入容器环境文件，返回环境变量名与 source 命令；
-     * 用户拒绝或凭据不存在返回 null。明文不回传给 AI。
+     * 拒绝/超时/凭据不存在分型返回。明文不回传给 AI。
      */
-    suspend fun requestUse(idOrName: String, purpose: String, sessionId: String = ""): UseResult?
+    suspend fun requestUse(idOrName: String, purpose: String, sessionId: String = ""): RequestUseResult
 
     data class UseResult(
         val credentialId: String,

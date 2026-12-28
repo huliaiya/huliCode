@@ -5,69 +5,105 @@ import com.hulicode.feature.credentials.domain.model.GenericCredentialType
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GenericCredentialRequestManagerTest {
 
+    private fun cred() = GenericCredential(id = "1", name = "srv", secret = "s")
+
     @Test
-    fun requestAdd_withoutReason_rejectedWithoutDialog() = runTest {
+    fun requestAdd_withoutReason_stillPromptsWithUnspecifiedReason() = runTest {
         val manager = GenericCredentialRequestManager()
-        val result = manager.requestAdd(
-            name = "srv", server = "", username = "",
-            type = GenericCredentialType.PASSWORD, note = "", reason = ""
+        val pending = async {
+            manager.requestAdd(
+                name = "srv", server = "", username = "",
+                type = GenericCredentialType.PASSWORD, note = "", reason = ""
+            )
+        }
+        while (manager.addRequest.value == null) kotlinx.coroutines.yield()
+        assertEquals(
+            GenericCredentialRequestManager.UNSPECIFIED_REASON,
+            manager.addRequest.value!!.reason
         )
-        assertNull(result)
+        manager.resolveAdd(manager.addRequest.value!!.requestId, cred())
+        val outcome = pending.await()
+        assertTrue(outcome is GenericCredentialRequestManager.AddOutcome.Added)
         assertNull(manager.addRequest.value)
     }
 
     @Test
-    fun requestUse_withoutPurpose_rejectedWithoutDialog() = runTest {
+    fun requestUse_withoutPurpose_stillPromptsAndCanApprove() = runTest {
         val manager = GenericCredentialRequestManager()
-        val cred = GenericCredential(id = "1", name = "srv", secret = "s")
-        assertFalse(manager.requestUse(cred, purpose = ""))
+        val pending = async { manager.requestUse(cred(), purpose = "") }
+        while (manager.useRequest.value == null) kotlinx.coroutines.yield()
+        assertEquals(
+            GenericCredentialRequestManager.UNSPECIFIED_PURPOSE,
+            manager.useRequest.value!!.purpose
+        )
+        manager.resolveUse(manager.useRequest.value!!.requestId, approved = true)
+        assertEquals(GenericCredentialRequestManager.UseOutcome.APPROVED, pending.await())
         assertNull(manager.useRequest.value)
     }
 
     @Test
     fun resolveUse_wrongRequestId_ignored() = runTest {
         val manager = GenericCredentialRequestManager()
-        val cred = GenericCredential(id = "1", name = "srv", secret = "s")
-        val pending = async { manager.requestUse(cred, purpose = "deploy") }
-        // 等请求发布
+        val pending = async { manager.requestUse(cred(), purpose = "deploy") }
         while (manager.useRequest.value == null) kotlinx.coroutines.yield()
         val requestId = manager.useRequest.value!!.requestId
         manager.resolveUse("stale-id", approved = true)
         assertTrue(manager.useRequest.value != null)
         manager.resolveUse(requestId, approved = true)
-        assertTrue(pending.await())
+        // 批准后立即撤弹窗，后续误触拒绝不得翻转结果。
         assertNull(manager.useRequest.value)
+        manager.resolveUse(requestId, approved = false)
+        assertEquals(GenericCredentialRequestManager.UseOutcome.APPROVED, pending.await())
     }
 
     @Test
-    fun secondConcurrentRequest_rejected() = runTest {
+    fun concurrentRequests_queueInsteadOfReject() = runTest {
         val manager = GenericCredentialRequestManager()
-        val cred = GenericCredential(id = "1", name = "srv", secret = "s")
-        val pending = async { manager.requestUse(cred, purpose = "deploy") }
+        val first = async { manager.requestUse(cred(), purpose = "first") }
         while (manager.useRequest.value == null) kotlinx.coroutines.yield()
-        assertFalse(manager.requestUse(cred, purpose = "again"))
-        manager.resolveUse(manager.useRequest.value!!.requestId, approved = false)
-        assertFalse(pending.await())
-        assertEquals(null, manager.useRequest.value)
+        val second = async { manager.requestUse(cred(), purpose = "second") }
+        // 第二个排队，不弹窗也不被拒。
+        kotlinx.coroutines.yield()
+        assertEquals("first", manager.useRequest.value!!.purpose)
+        manager.resolveUse(manager.useRequest.value!!.requestId, approved = true)
+        assertEquals(GenericCredentialRequestManager.UseOutcome.APPROVED, first.await())
+        while (manager.useRequest.value == null) kotlinx.coroutines.yield()
+        assertEquals("second", manager.useRequest.value!!.purpose)
+        manager.resolveUse(manager.useRequest.value!!.requestId, approved = true)
+        assertEquals(GenericCredentialRequestManager.UseOutcome.APPROVED, second.await())
     }
 
     @Test
-    fun afterReject_cooldownBlocksImmediateReprompt() = runTest {
+    fun afterReject_immediateRetryPromptsAgain() = runTest {
         val manager = GenericCredentialRequestManager()
-        val cred = GenericCredential(id = "1", name = "srv", secret = "s")
-        val pending = async { manager.requestUse(cred, purpose = "deploy") }
+        val pending = async { manager.requestUse(cred(), purpose = "deploy") }
         while (manager.useRequest.value == null) kotlinx.coroutines.yield()
         manager.resolveUse(manager.useRequest.value!!.requestId, approved = false)
-        assertFalse(pending.await())
-        // 冷却期内立即再次请求不弹窗，直接拒绝。
-        assertFalse(manager.requestUse(cred, purpose = "again"))
-        assertNull(manager.useRequest.value)
+        assertEquals(GenericCredentialRequestManager.UseOutcome.REJECTED, pending.await())
+        // 无冷却：用户在工具层再次点允许后必须能再次弹窗。
+        val retry = async { manager.requestUse(cred(), purpose = "again") }
+        while (manager.useRequest.value == null) kotlinx.coroutines.yield()
+        manager.resolveUse(manager.useRequest.value!!.requestId, approved = true)
+        assertEquals(GenericCredentialRequestManager.UseOutcome.APPROVED, retry.await())
+    }
+
+    @Test
+    fun requestAdd_cancelledDistinctFromTimeout() = runTest {
+        val manager = GenericCredentialRequestManager()
+        val pending = async {
+            manager.requestAdd(
+                name = "srv", server = "", username = "",
+                type = GenericCredentialType.PASSWORD, note = "", reason = "deploy"
+            )
+        }
+        while (manager.addRequest.value == null) kotlinx.coroutines.yield()
+        manager.resolveAdd(manager.addRequest.value!!.requestId, null)
+        assertEquals(GenericCredentialRequestManager.AddOutcome.Cancelled, pending.await())
     }
 }

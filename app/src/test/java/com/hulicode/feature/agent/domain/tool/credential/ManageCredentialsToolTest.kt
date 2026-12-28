@@ -10,6 +10,7 @@ import org.junit.Test
 class ManageCredentialsToolTest {
 
     private class FakePort : CredentialToolPort {
+        var useFailure: CredentialToolPort.Failure? = null
         val stored = mutableListOf<CredentialToolPort.CredentialMeta>()
         override suspend fun list() = stored
         override suspend fun add(
@@ -25,9 +26,14 @@ class ManageCredentialsToolTest {
         override suspend fun requestAdd(
             name: String, server: String, username: String,
             note: String, type: String, reason: String, sessionId: String
-        ) = add(name, server, username, "from-dialog-secret", note, type)
+        ) = CredentialToolPort.RequestAddResult.Added(
+            add(name, server, username, "from-dialog-secret", note, type)
+        )
         override suspend fun requestUse(idOrName: String, purpose: String, sessionId: String) =
-            CredentialToolPort.UseResult("id1", "srv", "HULICODE_CRED_SRV", "source ~/.hulicode/credential-env.sh")
+            useFailure?.let { CredentialToolPort.RequestUseResult.Failed(it) }
+                ?: CredentialToolPort.RequestUseResult.Approved(
+                    CredentialToolPort.UseResult("id1", "srv", "HULICODE_CRED_SRV", "source ~/.hulicode/credential-env.sh")
+                )
         override suspend fun revokeUse() = true
     }
 
@@ -51,6 +57,24 @@ class ManageCredentialsToolTest {
         val result = tool.execute(args("action" to "add", "name" to "srv"))
         assertTrue(result is ToolResult.Error)
         assertTrue((result as ToolResult.Error).message.contains("request_add"))
+    }
+
+    @Test
+    fun useNotFound_notReportedAsUserRejected() = runBlocking {
+        val port = FakePort().apply { useFailure = CredentialToolPort.Failure.NOT_FOUND }
+        val result = ManageCredentialsTool(port).execute(args("action" to "use", "name" to "nope"))
+        assertTrue(result is ToolResult.Error)
+        val message = (result as ToolResult.Error).message
+        assertTrue(message.contains("凭据不存在"))
+        assertTrue(message.contains("不是用户拒绝"))
+    }
+
+    @Test
+    fun useTimeout_notReportedAsUserRejected() = runBlocking {
+        val port = FakePort().apply { useFailure = CredentialToolPort.Failure.TIMEOUT }
+        val result = ManageCredentialsTool(port).execute(args("action" to "use", "name" to "srv"))
+        assertTrue(result is ToolResult.Error)
+        assertTrue((result as ToolResult.Error).message.contains("不是用户拒绝"))
     }
 
     @Test

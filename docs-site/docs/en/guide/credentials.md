@@ -19,7 +19,7 @@ When the AI needs a new credential:
 
 1. It first asks about purpose, server address, whether a username is needed, and type.
 2. Then a form pops up prefilled with known items; you fill only the secret — **the AI never sees plaintext**.
-3. Before use it asks your approval; once approved the secret injects into container environment variables for commands to reference.
+3. Before use it asks your approval (the dialog states the purpose; if the AI gave none it says so explicitly and you decide); once approved the secret injects into container environment variables for commands to reference. Concurrent requests queue and prompt one by one; after a rejection a new request prompts again instead of being silently refused. A dialog left untouched for 5 minutes times out, and the AI reports timeout / credential-not-found as such rather than claiming you rejected it.
 4. If you edit/rename the credential manually, injection auto-refreshes to the latest value; commands just re-`source` the env file.
 5. The approved env file auto-expires and deletes after 2 hours; re-approval is needed after expiry. The AI can revoke injection early when done.
 
