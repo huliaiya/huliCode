@@ -220,7 +220,10 @@ fun SettingsScreen(
     LaunchedEffect(ui.section) {
         onSubTabBarPageVisibleChanged(
             ui.section == SettingsSection.ProviderEditor ||
-                ui.section == SettingsSection.RemoteServers
+                ui.section == SettingsSection.RemoteServers ||
+                ui.section == SettingsSection.Plugins ||
+                ui.section == SettingsSection.Backup ||
+                ui.section == SettingsSection.Log
         )
     }
     DisposableEffect(Unit) {
@@ -693,12 +696,10 @@ fun SettingsScreen(
             // 从胶囊后方透过，末尾内边距保证「关于」能滑到胶囊上方；
             // 其余分区（及大屏右栏）仍留底距，底部按钮/最后一项不被胶囊挡。
             // 按分支各自留距，过渡期间进出两页视口不互相挤压跳变。
-            Box(
-                modifier = Modifier.fillMaxSize().padding(
-                    bottom = if (!expanded && current == SettingsSection.Menu) 0.dp
-                    else bottomBarClearance
-                )
-            ) {
+            // 所有分区视口都铺到屏幕最底部，内容从悬浮胶囊后方滑出（与菜单一致）；
+            // 胶囊占高由各分区滚动列表加进底部内容内边距（LocalBottomBarClearance），
+            // 滚到底最后一项仍能滑到胶囊上方，不再在胶囊上方留一条空白带。
+            Box(modifier = Modifier.fillMaxSize()) {
                 CompositionLocalProvider(LocalSettingsFocusTitle provides focusedSettingTitle) {
                     SettingsSectionContent(
                         current = current,

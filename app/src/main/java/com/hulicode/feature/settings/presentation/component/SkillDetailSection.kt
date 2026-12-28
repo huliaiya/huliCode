@@ -20,6 +20,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.MarkdownContent
 import com.hulicode.feature.agent.domain.skill.SkillScope
 import com.hulicode.core.ui.MarkdownRenderCache
@@ -42,7 +43,7 @@ internal fun SkillDetailSection(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = Spacing.xl),
+            .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         if (entry.scope == SkillScope.PLUGIN) {

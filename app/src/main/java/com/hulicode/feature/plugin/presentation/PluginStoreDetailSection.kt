@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.SegmentedTabs
 import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsGroup
@@ -103,7 +104,9 @@ internal fun PluginStoreDetailSection(
         viewModel.loadRepoStats(latest)
     }
 
-    val contentBottomPadding = if (installError != null) 160.dp else 104.dp
+    // 主胶囊可见时安装栏抬到胶囊上方，内容底距同步加胶囊占高，滚到底最后一项不被安装栏/胶囊挡住。
+    val bottomBarClearance = LocalBottomBarClearance.current
+    val contentBottomPadding = (if (installError != null) 160.dp else 104.dp) + bottomBarClearance
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -154,7 +157,7 @@ internal fun PluginStoreDetailSection(
                 else confirmingUnofficialInstall = true
             },
             onCancel = viewModel::cancelInstall,
-            modifier = Modifier.align(Alignment.BottomCenter)
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomBarClearance)
         )
     }
 

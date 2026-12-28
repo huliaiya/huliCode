@@ -146,7 +146,7 @@ internal fun PluginStoreSection(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = 112.dp),
+            contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = 70.dp),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             when {

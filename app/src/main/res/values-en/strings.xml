@@ -636,7 +636,6 @@
     <string name="chat_picker_search_hint">Search chats</string>
     <string name="chat_picker_empty_hint">No chats yet. Tap New chat to start one.</string>
     <string name="chat_picker_no_results">No matching chats</string>
-    <string name="chat_picker_current">Current</string>
     <string name="chat_picker_running">Running</string>
     <string name="home_container_title">Container status</string>
     <string name="home_container_ready">Ready</string>

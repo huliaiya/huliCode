@@ -49,6 +49,7 @@ import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.BatchDeleteConfirmDialog
 import com.hulicode.core.ui.FloatingSelectionBar
 import com.hulicode.core.ui.ListSelectionState
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.SelectionActionDangerButton
 import com.hulicode.core.ui.SwipeToDeleteRow
 import com.hulicode.feature.agent.domain.prompt.PromptFragment
@@ -201,7 +202,7 @@ private fun PromptList(
             .padding(horizontal = Spacing.lg),
         contentPadding = PaddingValues(
             top = Spacing.xs,
-            bottom = if (selection.isActive) 88.dp else Spacing.xl
+            bottom = (if (selection.isActive) 88.dp else Spacing.xl) + LocalBottomBarClearance.current
         ),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {

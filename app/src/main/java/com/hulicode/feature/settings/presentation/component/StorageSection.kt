@@ -53,6 +53,7 @@ import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.StorageUsagePalette
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.feature.settings.domain.model.CleanupKind
 import com.hulicode.feature.settings.domain.model.StorageCategory
 import com.hulicode.feature.settings.domain.model.StorageDetail
@@ -97,7 +98,8 @@ internal fun StorageSection(
 ) {
     var pendingCleanup by remember { mutableStateOf<List<CleanupKind>?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    // 底部固定清理按钮须停在悬浮主导航胶囊上方；滚动区在其上方，自身底部内边距不变。
+    Column(modifier = Modifier.fillMaxSize().padding(bottom = LocalBottomBarClearance.current)) {
         Column(
             modifier = Modifier
                 .weight(1f)

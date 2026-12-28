@@ -21,6 +21,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.MarkdownContent
 import com.hulicode.feature.agent.domain.prompt.PromptFragment
 import com.hulicode.feature.agent.domain.prompt.PromptFragmentSource
@@ -40,7 +41,7 @@ internal fun PromptDetailSection(fragment: PromptFragment) {
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = Spacing.xl),
+            .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         SettingsGroup {

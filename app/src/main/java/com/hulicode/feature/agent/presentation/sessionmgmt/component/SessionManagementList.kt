@@ -58,6 +58,7 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.FloatingSelectionBar
 import com.hulicode.core.ui.ListSelectionState
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.ModelSearchField
 import com.hulicode.core.ui.SegmentedTabs
 import com.hulicode.core.ui.SelectionActionButton
@@ -159,7 +160,7 @@ internal fun SessionManagementContent(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         top = Spacing.xs,
-                        bottom = if (selection.isActive) 88.dp else Spacing.xl
+                        bottom = (if (selection.isActive) 88.dp else Spacing.xl) + LocalBottomBarClearance.current
                     )
                 ) {
                     filteredBuckets.forEach { bucket ->
@@ -258,7 +259,7 @@ internal fun SessionManagementContent(
                 selectAllText = stringResource(
                     if (allSelected) R.string.provider_models_deselect_all else R.string.provider_models_select_all
                 ),
-                outerPadding = PaddingValues(bottom = Spacing.xs),
+                outerPadding = PaddingValues(bottom = Spacing.xs + LocalBottomBarClearance.current),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
                 if (allBuckets.size > 1) {

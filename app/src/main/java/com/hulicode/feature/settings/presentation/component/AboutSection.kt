@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.feature.settings.data.repository.UpdateChannel
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.AlertCircle
@@ -102,7 +103,7 @@ internal fun AboutSection(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = Spacing.xl),
+            .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
         verticalArrangement = Arrangement.spacedBy(Spacing.md)
     ) {
         AboutHeaderCard(appName = stringResource(R.string.app_name), appIcon = appIcon)

@@ -56,6 +56,7 @@ import com.hulicode.core.theme.isDynamicColorSupported
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.theme.themePackColor
 import com.hulicode.core.ui.ContentWidth
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.feature.plugin.domain.PluginTheme
 import com.hulicode.feature.settings.data.repository.AppearanceConfiguration
 import com.hulicode.feature.terminal.domain.model.TerminalThemePreset
@@ -109,7 +110,7 @@ internal fun ThemePackSettingsSection(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg)
-                .padding(top = Spacing.md, bottom = Spacing.xl),
+                .padding(top = Spacing.md, bottom = Spacing.xl + LocalBottomBarClearance.current),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             SettingsGroup {

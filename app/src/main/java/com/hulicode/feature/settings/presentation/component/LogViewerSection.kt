@@ -132,7 +132,7 @@ internal fun LogViewerSection(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+                .padding(start = Spacing.lg, end = Spacing.lg, top = Spacing.xs, bottom = 70.dp),
             verticalArrangement = Arrangement.spacedBy(Spacing.xs)
         ) {
             // ── 1. 文件选择 + 记录等级药丸 ──

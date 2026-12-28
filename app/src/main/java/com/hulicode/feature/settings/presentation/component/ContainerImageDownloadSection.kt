@@ -55,6 +55,7 @@ import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.BatchDeleteConfirmDialog
 import com.hulicode.core.ui.FloatingSelectionBar
 import com.hulicode.core.ui.ListSelectionState
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.SelectionActionDangerButton
 import com.hulicode.core.ui.SwipeToDeleteRow
 import com.hulicode.feature.execution.domain.ContainerImageEntry
@@ -138,7 +139,7 @@ internal fun ContainerImageDownloadSection(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg)
-                .padding(bottom = if (selection.isActive) 88.dp else Spacing.xl)
+                .padding(bottom = (if (selection.isActive) 88.dp else Spacing.xl) + LocalBottomBarClearance.current)
         ) {
             SettingsGroupHeader(text = stringResource(R.string.container_download_image))
             if (visibleCatalog.isEmpty()) {

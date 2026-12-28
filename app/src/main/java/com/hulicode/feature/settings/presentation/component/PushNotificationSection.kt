@@ -37,6 +37,7 @@ import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.AppTextField
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
@@ -61,7 +62,7 @@ internal fun PushNotificationSection() {
             .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = Spacing.xl),
+            .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         SettingsGroup {

@@ -31,6 +31,7 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.isDynamicColorSupported
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.ContentWidth
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.feature.settings.domain.model.AppThemeMode
 import android.net.Uri
 import com.hulicode.feature.settings.domain.model.FontMode
@@ -75,7 +76,7 @@ internal fun AppearanceSettingsSection(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg)
-                .padding(bottom = Spacing.xl),
+                .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             SettingsGroupHeader(stringResource(R.string.theme_mode_section))

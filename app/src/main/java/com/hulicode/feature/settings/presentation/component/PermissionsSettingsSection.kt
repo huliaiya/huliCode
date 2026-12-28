@@ -49,6 +49,7 @@ import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.AppSwitch
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.SwipeToDeleteRow
 import com.hulicode.feature.agent.domain.permission.PermissionDecision
 import com.hulicode.feature.agent.domain.permission.PermissionRule
@@ -102,7 +103,7 @@ internal fun PermissionsSection(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = Spacing.xl),
+            .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         SettingsGroupHeader(text = stringResource(R.string.perm_safety_group))

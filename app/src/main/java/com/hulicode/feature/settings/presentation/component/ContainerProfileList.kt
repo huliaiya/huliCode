@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.hulicode.R
 import com.hulicode.core.theme.Radius
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.containerOsLogo
 import com.hulicode.core.ui.SwipeToDeleteRow
 import com.hulicode.core.theme.Spacing
@@ -127,9 +128,8 @@ internal fun ContainerProfileList(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = Spacing.lg)
-                .padding(bottom = Spacing.xl),
-            contentPadding = PaddingValues(top = Spacing.sm),
+                .padding(horizontal = Spacing.lg),
+            contentPadding = PaddingValues(top = Spacing.sm, bottom = Spacing.xl + LocalBottomBarClearance.current),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             if (profiles.isEmpty()) {

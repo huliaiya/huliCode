@@ -28,16 +28,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.hulicode.core.theme.semanticColors
 
 /**
- * iOS 风分段控件：中性灰轨道 + 白色（深色下为抬起灰）滑块，选中时滑块弹性滑到对应一段。
+ * 分段控件：材质与选中态跟随外观设置的导航栏风格
+ * （[LocalFloatingTabBarStyle]），与主导航 / 子导航保持一致：
+ * - DEFAULT：中性灰轨道 + 白色（深色下为抬起灰）滑块 + 深色选中字；
+ * - MIUI：选中滑块主题色浅底，选中标签主题色加粗；
+ * - LIQUID_GLASS：轨道半透明白雾面、滑块灰色 pill（与 FloatingTabBar
+ *   液态玻璃同参数），选中标签主题色。
  *
- * 不用主题色填充，让它与下方的扫描式列表协调，只靠中性色与轻阴影表现层次。
- * 侧边栏顶部与 MCP 编辑弹窗共用同一份，切换手感保持一致。
+ * 选中时滑块弹性滑到对应一段；侧边栏顶部与 MCP 编辑弹窗共用同一份，
+ * 切换手感保持一致。[selectedContentColor] 显式传入时优先于风格色。
  *
  * [enabled] == false 时锁定当前选中段：整体置灰且不可点击（用于创建后不可更改的选项，
  * 如容器的本地/远程模式），滑块仍停留在选中位置以展示当前值。
@@ -49,11 +55,29 @@ fun SegmentedTabs(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    selectedContentColor: Color = MaterialTheme.colorScheme.onSurface
+    selectedContentColor: Color = Color.Unspecified
 ) {
+    val style = LocalFloatingTabBarStyle.current
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val trackColor = MaterialTheme.semanticColors.mutedSurface
-    val thumbColor = if (dark) MaterialTheme.semanticColors.capsuleSurface else MaterialTheme.semanticColors.cardSurface
+    val trackColor = when (style) {
+        FloatingTabBarStyle.LIQUID_GLASS ->
+            if (dark) Color(0xFF121212).copy(alpha = 0.55f)
+            else Color(0xFFFAFAFA).copy(alpha = 0.55f)
+        else -> MaterialTheme.semanticColors.mutedSurface
+    }
+    val thumbColor = when (style) {
+        FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        FloatingTabBarStyle.LIQUID_GLASS ->
+            if (dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.10f)
+        FloatingTabBarStyle.DEFAULT ->
+            if (dark) MaterialTheme.semanticColors.capsuleSurface
+            else MaterialTheme.semanticColors.cardSurface
+    }
+    val resolvedSelectedColor = when {
+        selectedContentColor.isSpecified -> selectedContentColor
+        style == FloatingTabBarStyle.DEFAULT -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.primary
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -106,8 +130,12 @@ fun SegmentedTabs(
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isSelected) selectedContentColor else MaterialTheme.colorScheme.onSurfaceVariant
+                        fontWeight = when {
+                            isSelected && style == FloatingTabBarStyle.MIUI -> FontWeight.Bold
+                            isSelected -> FontWeight.SemiBold
+                            else -> FontWeight.Normal
+                        },
+                        color = if (isSelected) resolvedSelectedColor else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

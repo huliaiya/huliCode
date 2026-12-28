@@ -44,6 +44,7 @@ import com.hulicode.feature.plugin.domain.InstalledPlugin
 import com.hulicode.feature.plugin.domain.PluginErrorCode
 import com.hulicode.feature.plugin.domain.PluginStatus
 import com.hulicode.core.ui.LazyGroupItem
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.McpPill
 import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsEmptyState
@@ -79,7 +80,7 @@ internal fun DevPluginsPage(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = 112.dp),
+            contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = 70.dp),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             if (projects.isEmpty()) {
@@ -239,7 +240,7 @@ internal fun PluginDevDetailSection(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.lg)
-            .padding(top = Spacing.md, bottom = Spacing.xl)
+            .padding(top = Spacing.md, bottom = Spacing.xl + LocalBottomBarClearance.current)
     ) {
         DevHeaderCard(project = project, installed = installed, languageTag = languageTag)
 

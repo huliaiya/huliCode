@@ -46,6 +46,7 @@ import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.ProxyConfig
 import com.hulicode.core.net.ProxyType
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.feature.settings.data.repository.MirrorSpeedTestState
 import com.hulicode.feature.settings.presentation.SettingsViewModel.ProxyTestUiState
 import compose.icons.FeatherIcons
@@ -98,7 +99,7 @@ internal fun ProxySection(
             .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = Spacing.xl),
+            .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         // ── 代理设置（开关/类型/服务器/认证/NO_PROXY 合并一张卡片） ──

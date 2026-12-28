@@ -39,6 +39,7 @@ import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.BatchDeleteConfirmDialog
 import com.hulicode.core.ui.FloatingSelectionBar
 import com.hulicode.core.ui.ListSelectionState
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.McpPill
 import com.hulicode.core.ui.SelectionActionButton
 import com.hulicode.core.ui.SelectionActionIconButton
@@ -161,7 +162,7 @@ internal fun SkillsSection(
                 contentPadding = PaddingValues(
                     start = Spacing.lg,
                     end = Spacing.lg,
-                    bottom = if (selection.isActive) 88.dp else Spacing.xl
+                    bottom = (if (selection.isActive) 88.dp else Spacing.xl) + LocalBottomBarClearance.current
                 ),
                 verticalArrangement = Arrangement.spacedBy(Spacing.sm)
             ) {

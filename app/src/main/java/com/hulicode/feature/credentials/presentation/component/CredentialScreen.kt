@@ -54,6 +54,7 @@ import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.FloatingTabBar
 import com.hulicode.core.ui.FloatingTabItem
 import com.hulicode.core.ui.GitPlatformIcon
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.SwipeToDeleteRow
 import com.hulicode.feature.credentials.domain.model.GenericCredential
 import com.hulicode.feature.credentials.domain.model.GitCredential
@@ -187,7 +188,7 @@ fun CredentialScreen(
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         state = credentialListState,
-                        contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = if (credentialsOnly) Spacing.lg else 70.dp),
+                        contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = if (credentialsOnly) Spacing.lg + LocalBottomBarClearance.current else 70.dp),
                         verticalArrangement = Arrangement.spacedBy(Spacing.md)
                     ) {
                         item(key = "generic-header") {

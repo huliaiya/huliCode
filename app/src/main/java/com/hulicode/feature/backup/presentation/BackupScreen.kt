@@ -692,7 +692,7 @@ private fun LocalBackupTab(
             .fillMaxSize()
             .verticalScroll(scrollState)
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = 96.dp)
+            .padding(bottom = 70.dp)
     ) {
         SettingsGroupHeader(text = stringResource(R.string.backup_select_data))
         SettingsGroup {
@@ -1034,7 +1034,7 @@ private fun NetworkBackupTab(
             .fillMaxSize()
             .verticalScroll(scrollState)
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = 96.dp)
+            .padding(bottom = 70.dp)
     ) {
         if (targets.isEmpty()) {
             // 空态与 MCP / 凭据页统一：图标 + 标题 + 提示，新增入口收在右上角「+」。

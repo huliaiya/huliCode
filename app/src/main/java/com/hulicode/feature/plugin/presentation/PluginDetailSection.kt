@@ -54,6 +54,7 @@ import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.ChevronRotationStyle
 import com.hulicode.core.ui.ExpandableChevronIcon
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.McpPill
 import com.hulicode.core.ui.SegmentedTabs
 import com.hulicode.feature.agent.domain.shizuku.ShizukuState
@@ -207,7 +208,7 @@ private fun PluginNativeConfigContent(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = Spacing.xl),
+            .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         Spacer(Modifier.height(Spacing.xs))

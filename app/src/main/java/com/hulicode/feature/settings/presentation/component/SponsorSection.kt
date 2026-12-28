@@ -54,6 +54,7 @@ import com.hulicode.core.net.RepoDataFetcher
 import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.MARKDOWN_MAX_EDGE
 import com.hulicode.core.ui.THUMBNAIL_MAX_EDGE
 import com.hulicode.core.ui.decodeSampledBitmap
@@ -131,7 +132,7 @@ internal fun SponsorSection(
                 start = Spacing.lg,
                 end = Spacing.lg,
                 top = Spacing.xs,
-                bottom = Spacing.xl
+                bottom = Spacing.xl + LocalBottomBarClearance.current
             ),
             horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)

@@ -298,7 +298,12 @@ internal fun HomeScreen(
             modifier = Modifier
                 .widthIn(max = ContentWidth.readable)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(Spacing.lg),
+            contentPadding = PaddingValues(
+                    start = Spacing.lg,
+                    end = Spacing.lg,
+                    top = Spacing.lg,
+                    bottom = Spacing.lg + com.hulicode.core.ui.LocalBottomBarClearance.current
+                ),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             item { LoginNotOpenEntry() }

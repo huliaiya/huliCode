@@ -175,7 +175,7 @@ private fun StyledFloatingTabBar(
                             role = Role.Tab
                         ) { onSelect(index) }
                         .semantics(mergeDescendants = true) {}
-                        .padding(vertical = 6.dp),
+                        .padding(vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically)
                 ) {
@@ -447,7 +447,7 @@ fun FloatingTabBar(
                                     }
                                 }
                             )
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
@@ -455,14 +455,14 @@ fun FloatingTabBar(
                             imageVector = item.icon,
                             contentDescription = null,
                             modifier = Modifier
-                                .size(22.dp)
+                                .size(20.dp)
                                 .graphicsLayer {
                                     scaleX = iconScale
                                     scaleY = iconScale
                                 },
                             tint = fgColor
                         )
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(1.dp))
                         Text(
                             text = item.label,
                             style = MaterialTheme.typography.labelSmall,
@@ -687,7 +687,7 @@ fun FloatingTabBar(
                                 indication = null,
                                 onClick = { onSelect(index) }
                             )
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
@@ -695,14 +695,14 @@ fun FloatingTabBar(
                             imageVector = item.icon,
                             contentDescription = null,
                             modifier = Modifier
-                                .size(22.dp)
+                                .size(20.dp)
                                 .graphicsLayer {
                                     scaleX = iconScale
                                     scaleY = iconScale
                                 },
                             tint = fgColor
                         )
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(1.dp))
                         Text(
                             text = item.label,
                             style = MaterialTheme.typography.labelSmall,

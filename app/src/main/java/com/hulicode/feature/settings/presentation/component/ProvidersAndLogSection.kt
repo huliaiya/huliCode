@@ -46,6 +46,7 @@ import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.BatchDeleteConfirmDialog
 import com.hulicode.core.ui.FloatingSelectionBar
 import com.hulicode.core.ui.ListSelectionState
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.McpPill
 import com.hulicode.core.ui.SelectionActionButton
 import com.hulicode.core.ui.SelectionActionIconButton
@@ -105,7 +106,7 @@ internal fun ProvidersSection(
                 .padding(horizontal = Spacing.lg),
             contentPadding = PaddingValues(
                 top = Spacing.sm,
-                bottom = if (selection.isActive) 88.dp else Spacing.xl
+                bottom = (if (selection.isActive) 88.dp else Spacing.xl) + LocalBottomBarClearance.current
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

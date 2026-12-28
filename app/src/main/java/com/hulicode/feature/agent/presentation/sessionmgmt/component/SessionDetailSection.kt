@@ -61,6 +61,7 @@ import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.AppTextField
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.dialogTextFieldColors
 import com.hulicode.core.workspace.model.Workspace
 import com.hulicode.feature.agent.domain.model.AgentUIMessage
@@ -374,7 +375,7 @@ private fun SessionDetailContent(
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = Spacing.lg),
-            contentPadding = PaddingValues(top = Spacing.sm, bottom = Spacing.xl),
+            contentPadding = PaddingValues(top = Spacing.sm, bottom = Spacing.xl + LocalBottomBarClearance.current),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             item(key = "meta-card") {

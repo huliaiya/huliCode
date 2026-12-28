@@ -64,6 +64,7 @@ import com.hulicode.core.plugin.PluginUiSlots
 import com.hulicode.core.ui.EndModalDrawer
 import com.hulicode.core.ui.FloatingTabBarStyle
 import com.hulicode.core.ui.ImageViewerHost
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.LocalFloatingTabBarStyle
 import com.hulicode.core.ui.LocalImageViewer
 import com.hulicode.core.ui.PAGE_MOTION_MS
@@ -673,14 +674,14 @@ fun AppNavigation(
           drawContent()
       }
       Box(modifier = Modifier.fillMaxSize()) {
+      // 胶囊占高下发给各页：视口铺到最底部、内容从胶囊后方滑出，
+      // 各滚动列表把这段高度加进底部内容内边距（LocalBottomBarClearance）。
+      CompositionLocalProvider(LocalBottomBarClearance provides bottomClearance) {
       Column(
           modifier = Modifier.fillMaxSize()
               .then(if (liquidGlassBackdrop) Modifier.layerBackdrop(backdrop) else Modifier)
       ) {
-        Box(
-            modifier = Modifier.weight(1f)
-                .padding(bottom = if (currentTab == MainTab.SETTINGS) 0.dp else bottomClearance)
-        ) {
+        Box(modifier = Modifier.weight(1f)) {
         NavHost(
             navController = navController,
             startDestination = "home",
@@ -825,6 +826,7 @@ fun AppNavigation(
                   backdrop = if (liquidGlass) backdrop else null
               )
           }
+      }
       }
       }
     }

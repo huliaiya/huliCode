@@ -36,6 +36,7 @@ import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.TokenStatsPalette
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.formatTokenCount
 import com.hulicode.core.util.formatCostUsd
 import com.hulicode.feature.agent.domain.model.CallSummary
@@ -134,7 +135,7 @@ internal fun TokenStatsSection(
         LazyColumn(
             state = lazyListState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = Spacing.xl),
+            contentPadding = PaddingValues(bottom = Spacing.xl + LocalBottomBarClearance.current),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
         // ── 周期切换 ──

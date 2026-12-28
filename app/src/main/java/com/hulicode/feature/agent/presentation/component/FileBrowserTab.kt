@@ -15,6 +15,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -72,6 +73,7 @@ import com.hulicode.feature.execution.domain.WorkspacePathMapper
 import com.hulicode.core.workspace.isValidFileEntryName
 import com.hulicode.core.ui.ChevronRotationStyle
 import com.hulicode.core.ui.ExpandableChevronIcon
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.containerOsLogo
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Clipboard
@@ -267,7 +269,9 @@ internal fun FileBrowserTab(
                             state = listState,
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .horizontalScroll(hScroll)
+                                .horizontalScroll(hScroll),
+                            // 文件页主胶囊占高加进底距，最后一行能滑到胶囊上方；侧栏抽屉里 clearance=0 不受影响。
+                            contentPadding = PaddingValues(bottom = LocalBottomBarClearance.current)
                         ) {
                             items(state.nodes, key = { it.path }) { node ->
                                 FileTreeRow(

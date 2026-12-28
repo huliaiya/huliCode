@@ -33,6 +33,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.preferences.LoopDetectionMode
 import com.hulicode.feature.agent.domain.preferences.ReasoningLoopDefaults
@@ -149,7 +150,7 @@ internal fun GeneralSettingsSection(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = Spacing.xl),
+            .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         SettingsGroupHeader(text = stringResource(R.string.settings_general_models))

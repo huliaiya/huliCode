@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AppSwitch
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.MarkdownContent
 import com.hulicode.feature.agent.domain.subagent.AgentDefinitionScope
 import com.hulicode.feature.agent.domain.subagent.InjectPart
@@ -47,7 +48,7 @@ internal fun SubAgentDetailSection(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = Spacing.xl),
+            .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         if (entry.scope == AgentDefinitionScope.PLUGIN) {

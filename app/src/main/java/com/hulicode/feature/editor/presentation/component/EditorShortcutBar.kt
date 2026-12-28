@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -59,6 +60,8 @@ import androidx.compose.ui.unit.sp
 import com.hulicode.R
 import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.FloatingTabBarStyle
+import com.hulicode.core.ui.LocalFloatingTabBarStyle
 import com.hulicode.feature.editor.domain.model.EditorShortcutAction
 import com.hulicode.feature.editor.domain.model.EditorShortcutBarConfig
 import com.hulicode.feature.editor.domain.model.EditorShortcutBarGroup
@@ -216,19 +219,38 @@ private fun ShortcutGroupTabs(
         items(groups, key = { it.id }) { group ->
             val selected = group.id == activeGroupId
             val label = group.name.ifBlank { stringResource(R.string.editor_shortcut_default_group) }
+            // 分组选中态跟随导航栏风格：MIUI 主题色浅底 pill + 加粗，
+            // 液态玻璃灰 pill，默认保持主题色下划线；尺寸/间距不变。
+            val tabStyle = LocalFloatingTabBarStyle.current
+            val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+            val pillColor = when {
+                !selected -> Color.Transparent
+                tabStyle == FloatingTabBarStyle.MIUI ->
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                tabStyle == FloatingTabBarStyle.LIQUID_GLASS ->
+                    if (dark) Color.White.copy(alpha = 0.10f)
+                    else Color.Black.copy(alpha = 0.10f)
+                else -> Color.Transparent
+            }
             Column(
                 modifier = Modifier
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) { onSelectGroup(group.id) }
+                    .clip(RoundedCornerShape(50))
+                    .background(pillColor)
                     .padding(horizontal = Spacing.md, vertical = Spacing.sm),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    fontWeight = when {
+                        selected && tabStyle == FloatingTabBarStyle.MIUI -> FontWeight.Bold
+                        selected -> FontWeight.SemiBold
+                        else -> FontWeight.Normal
+                    },
                     color = if (selected) {
                         MaterialTheme.colorScheme.primary
                     } else {
@@ -243,7 +265,11 @@ private fun ShortcutGroupTabs(
                         .height(2.dp)
                         .clip(RoundedCornerShape(1.dp))
                         .background(
-                            if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                            if (selected && tabStyle == FloatingTabBarStyle.DEFAULT) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                Color.Transparent
+                            }
                         )
                 )
             }

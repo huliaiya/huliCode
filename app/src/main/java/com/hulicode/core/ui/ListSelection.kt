@@ -214,7 +214,11 @@ fun FloatingSelectionBar(
     selectAllText: String = stringResource(
         if (allSelected) R.string.common_deselect_all else R.string.common_select_all
     ),
-    outerPadding: PaddingValues = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = Spacing.md),
+    outerPadding: PaddingValues = PaddingValues(
+        start = Spacing.lg,
+        end = Spacing.lg,
+        bottom = Spacing.md + LocalBottomBarClearance.current
+    ),
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     BackHandler(enabled = visible) { onExit() }
@@ -227,6 +231,22 @@ fun FloatingSelectionBar(
     ) {
         val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
         val shape = RoundedCornerShape(Radius.lg)
+        // 材质跟随导航栏风格：液态玻璃半透明白雾面（与 FloatingTabBar 同参数），
+        // MIUI 卡片面 + 主题色浅边框，默认保持卡片面 + subtle 边框。
+        val barStyle = LocalFloatingTabBarStyle.current
+        val barColor = when (barStyle) {
+            FloatingTabBarStyle.LIQUID_GLASS ->
+                if (isLight) Color(0xFFFAFAFA).copy(alpha = 0.55f)
+                else Color(0xFF121212).copy(alpha = 0.55f)
+            else -> MaterialTheme.semanticColors.cardSurface
+        }
+        val barBorderColor = when (barStyle) {
+            FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+            FloatingTabBarStyle.LIQUID_GLASS ->
+                if (isLight) Color.White.copy(alpha = 0.65f)
+                else Color.White.copy(alpha = 0.28f)
+            FloatingTabBarStyle.DEFAULT -> MaterialTheme.semanticColors.subtleBorder
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -238,8 +258,8 @@ fun FloatingSelectionBar(
                     spotColor = if (isLight) Color.Black.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.50f)
                 )
                 .clip(shape)
-                .background(MaterialTheme.semanticColors.cardSurface)
-                .border(1.dp, MaterialTheme.semanticColors.subtleBorder, shape)
+                .background(barColor)
+                .border(1.dp, barBorderColor, shape)
                 .padding(horizontal = Spacing.md, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Spacing.sm)

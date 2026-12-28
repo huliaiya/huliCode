@@ -194,7 +194,7 @@ internal fun ChatPickerScreen(
                     contentPadding = PaddingValues(
                         start = Spacing.lg,
                         end = Spacing.lg,
-                        bottom = Spacing.lg
+                        bottom = Spacing.lg + com.hulicode.core.ui.LocalBottomBarClearance.current
                     ),
                     verticalArrangement = Arrangement.spacedBy(Spacing.sm)
                 ) {
@@ -242,14 +242,6 @@ internal fun ChatPickerScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (isCurrent) {
-                                        Spacer(Modifier.width(Spacing.sm))
-                                        Text(
-                                            stringResource(R.string.chat_picker_current),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
                                 }
                                 Spacer(Modifier.size(Spacing.xs))
                                 Text(

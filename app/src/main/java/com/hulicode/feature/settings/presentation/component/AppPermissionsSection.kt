@@ -38,6 +38,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.feature.agent.domain.shizuku.ShizukuState
 import com.hulicode.feature.agent.domain.phone.AccessibilityState
 import com.hulicode.feature.agent.domain.phone.AccessibilityStatus
@@ -118,7 +119,7 @@ internal fun AppPermissionsSection(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = Spacing.xl),
+            .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         SettingsGroupHeader(text = stringResource(R.string.settings_category_system_permissions))
@@ -344,7 +345,7 @@ internal fun BackgroundRunSection(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = Spacing.xl),
+            .padding(bottom = Spacing.xl + LocalBottomBarClearance.current),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         // 后台三件套状态清单：通知权限/电池无限制/自启动此前拆在两页且
