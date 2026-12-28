@@ -2,7 +2,6 @@ package com.hulicode
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -21,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -29,7 +26,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -54,7 +50,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.core.plugin.PluginEntryContext
@@ -67,10 +62,8 @@ import com.hulicode.core.ui.ImageViewerState
 import com.hulicode.core.ui.settingsPageBackground
 import com.hulicode.core.util.ApkInstaller
 import com.hulicode.feature.agent.domain.model.AgentAttachment
-import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.AgentUIState
-import com.hulicode.feature.agent.presentation.WorkspaceSessionGroup
 import com.hulicode.feature.agent.presentation.component.FileTreeTab
 import com.hulicode.feature.agent.presentation.component.FileTreeTabState
 import com.hulicode.feature.agent.presentation.component.openSentAttachment
@@ -83,7 +76,6 @@ import compose.icons.FeatherIcons
 import compose.icons.feathericons.Folder
 import compose.icons.feathericons.Home
 import compose.icons.feathericons.MessageCircle
-import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -103,18 +95,6 @@ internal enum class MainTab(val route: String, val labelRes: Int, val icon: Imag
 /** 对话是否运行中（决定对话 tab 小点）。 */
 internal fun isChatRunning(states: Map<String, AgentUIState>): Boolean =
     states.values.any { it is AgentUIState.Loading || it is AgentUIState.Streaming }
-
-/** 最近会话：跨工作区按更新时间倒序，去重后取前 [limit] 条。 */
-internal data class RecentSession(val session: ChatSession, val group: WorkspaceSessionGroup)
-
-internal fun selectRecentSessions(
-    groups: List<WorkspaceSessionGroup>,
-    limit: Int = 10
-): List<RecentSession> =
-    groups.flatMap { group -> group.sessions.map { RecentSession(it, group) } }
-        .distinctBy { it.session.id }
-        .sortedByDescending { it.session.updatedAt }
-        .take(limit)
 
 /** 底部导航栏，按外观设置切换默认 / 液态玻璃 / MIUI 三种风格。 */
 @Composable
@@ -256,18 +236,14 @@ internal fun TabIcon(
     }
 }
 
-/** 首页：公益站账号/额度、新会话、最近会话快捷入口。 */
+/** 首页：公益站账号、今日免费配额与容器/SSH 状态。 */
 @Composable
 internal fun HomeScreen(
     settingsViewModel: SettingsViewModel,
-    workspaceGroups: List<WorkspaceSessionGroup>,
-    onNewSession: () -> Unit,
-    onOpenSession: (RecentSession) -> Unit,
     reselectSignal: Int = 0,
     onOpenAccount: (() -> Unit)? = null
 ) {
     val providers by settingsViewModel.providers.collectAsStateWithLifecycle()
-    val recent = remember(workspaceGroups) { selectRecentSessions(workspaceGroups) }
     val listState = rememberLazyListState()
     // 底部栏重选「首页」滚回顶部；记住初值避免恢复状态时误滚。
     var lastReselectSignal by remember { mutableStateOf(reselectSignal) }
@@ -299,57 +275,8 @@ internal fun HomeScreen(
                     onOpenAccount = onOpenAccount
                 )
             }
-            item {
-                Button(onClick = onNewSession, modifier = Modifier.fillMaxWidth()) {
-                    Icon(FeatherIcons.Plus, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(Spacing.xs))
-                    Text(stringResource(R.string.home_new_session))
-                }
-            }
-            item {
-                Text(
-                    stringResource(R.string.home_recent_sessions),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = Spacing.sm)
-                )
-            }
-            if (recent.isEmpty()) {
-                item {
-                    Text(
-                        stringResource(R.string.home_no_sessions),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            items(recent, key = { it.session.id }) { item ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                        .clickable { onOpenSession(item) }
-                        .padding(horizontal = Spacing.lg, vertical = Spacing.md),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            item.session.title.ifBlank { stringResource(R.string.home_untitled_session) },
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            item.group.name,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
+            item { HomeQuotaCard(settingsViewModel) }
+            item { HomeEnvironmentCard(settingsViewModel) }
         }
     }
 }

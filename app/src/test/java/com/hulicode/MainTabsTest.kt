@@ -1,9 +1,6 @@
 package com.hulicode
 
-import com.hulicode.core.workspace.model.WorkspaceRef
-import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.presentation.AgentUIState
-import com.hulicode.feature.agent.presentation.WorkspaceSessionGroup
 import com.hulicode.feature.settings.domain.model.NavBarStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,22 +28,6 @@ class MainTabsTest {
         assertFalse(isChatRunning(mapOf("a" to AgentUIState.Idle)))
         assertTrue(isChatRunning(mapOf("a" to AgentUIState.Streaming)))
         assertTrue(isChatRunning(mapOf("a" to AgentUIState.Loading)))
-    }
-
-    @Test
-    fun recent_sessions_sorted_deduped_and_limited() {
-        fun session(id: String, updatedAt: Long) =
-            ChatSession(id = id, title = id, createdAt = 0, updatedAt = updatedAt)
-        val g1 = WorkspaceSessionGroup(
-            ref = WorkspaceRef("b", "w1"), name = "w1", path = "/w1",
-            sessions = listOf(session("a", 10), session("b", 30))
-        )
-        val g2 = WorkspaceSessionGroup(
-            ref = WorkspaceRef("b", "w2"), name = "w2", path = "/w2",
-            sessions = listOf(session("b", 30), session("c", 20))
-        )
-        val recent = selectRecentSessions(listOf(g1, g2), limit = 2)
-        assertEquals(listOf("b", "c"), recent.map { it.session.id })
     }
 
     @Test

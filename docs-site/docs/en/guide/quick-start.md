@@ -73,4 +73,4 @@ Type in the input box and hit send. The mode button on the left of the input box
 
 - The app opens on Home; the bottom bar is Home / Chat / Files / Settings.
 - Without your own key, sign in to Huli Public Site at the top of Home (GitHub or email code); provider and models are added automatically.
-- Home has a New Chat button and recent chats (up to 10).
+- Home shows today's free model quota (calls and tokens) and container status (CPU / memory / load); with SSH as the execution environment it shows the SSH connection status and remote usage.

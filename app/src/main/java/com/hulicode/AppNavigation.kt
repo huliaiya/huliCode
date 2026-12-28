@@ -665,27 +665,11 @@ fun AppNavigation(
             composable("home") {
                 HomeScreen(
                     settingsViewModel = settingsViewModel,
-                    workspaceGroups = workspaceGroups,
                     reselectSignal = homeReselectSignal,
                     onOpenAccount = {
                         if (navController.currentDestination?.route != "account") {
                             navController.navigate("account") { launchSingleTop = true }
                         }
-                    },
-                    onNewSession = {
-                        agentViewModel.newSession()
-                        selectTab(MainTab.CHAT)
-                    },
-                    onOpenSession = { recent ->
-                        // 切换真正放行后才进聊天页：停会话/脏文件任一确认
-                        // 被取消都留在首页，不预先跳页。
-                        workspaceNavigation.requestWorkspaceNavigation(
-                            WorkspaceNavigation(
-                                recent.group.ref, recent.group.path,
-                                sessionId = recent.session.id
-                            ),
-                            onApplied = { selectTab(MainTab.CHAT) }
-                        )
                     }
                 )
             }
