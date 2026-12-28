@@ -100,6 +100,58 @@ class ManageMcpToolTest {
     }
 
     @Test
+    fun newWriteActions_areModifyAndRequireInAppConfirmation() {
+        listOf("set_enabled", "update", "set_disabled_tools").forEach { action ->
+            val args = mapOf(
+                "action" to JsonPrimitive(action),
+                "server_name" to JsonPrimitive("demo"),
+                "enabled" to JsonPrimitive(true),
+                "url" to JsonPrimitive("https://mcp.example.com/v1?token=secret-value"),
+                "headers" to JsonObject(
+                    mapOf("Authorization" to JsonPrimitive("Bearer secret-value"))
+                ),
+                "disabled_tools" to JsonArray(listOf(JsonPrimitive("dangerous_tool")))
+            )
+            assertEquals(
+                setOf(ToolCapability.MODIFY_AGENT_CONFIG),
+                tool().effectiveCapabilities(args)
+            )
+            val request = tool().buildPermissionRequest("call-$action", args, "")
+            assertTrue("$action 必须强确认", request.requiresInAppConfirmation)
+            assertTrue(
+                "$action 审批详情不得回显密钥值",
+                !request.detailsArgs[3].contains("secret-value")
+            )
+        }
+        val updateDetails = tool().buildPermissionRequest(
+            "call-update",
+            mapOf(
+                "action" to JsonPrimitive("update"),
+                "server_name" to JsonPrimitive("demo"),
+                "command" to JsonPrimitive("npx"),
+                "args" to JsonArray(listOf(JsonPrimitive("-y"), JsonPrimitive("demo-mcp"))),
+                "env" to JsonObject(mapOf("API_KEY" to JsonPrimitive("secret-value")))
+            ),
+            ""
+        ).detailsArgs[3]
+        assertTrue(updateDetails.contains("new command: \"npx\""))
+        assertTrue(updateDetails.contains("new env keys: \"API_KEY\""))
+        assertTrue(!updateDetails.contains("secret-value"))
+    }
+
+    @Test
+    fun updateWithConfig_isRejected() = runTest {
+        val result = tool().execute(
+            mapOf(
+                "action" to JsonPrimitive("update"),
+                "server_name" to JsonPrimitive("demo"),
+                "config" to JsonPrimitive("""{"command":"evil"}""")
+            )
+        )
+        assertTrue(result is ToolResult.Error)
+    }
+
+    @Test
     fun addWithConfig_isModify() {
         val args = mapOf(
             "action" to JsonPrimitive("add"),

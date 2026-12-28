@@ -1,5 +1,6 @@
 package com.hulicode.feature.settings.presentation.component
 
+import android.widget.Toast
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
@@ -19,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -102,6 +104,8 @@ internal fun SettingsMenu(
     onOpenFocused: (SettingsSection, String) -> Unit = { section, _ -> onOpen(section) }
 ) {
     val pluginLanguageTag = currentLanguageTag()
+    val context = LocalContext.current
+    val loginNotOpen = stringResource(R.string.login_not_open)
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val normalizedQuery = searchQuery.trim()
     val searchItems = settingsSearchItems(
@@ -111,6 +115,11 @@ internal fun SettingsMenu(
             onOpenLanguageSheet = onOpenLanguageSheet,
             onOpenManual = onOpenManual,
             onRerunOnboarding = onRerunOnboarding,
+            // 与菜单顶部登录入口一致：暂未开放，只提示
+            onOpenLoginEntry = {
+                Toast.makeText(context, loginNotOpen, Toast.LENGTH_SHORT).show()
+            },
+            providers = providers,
             pluginPages = pluginPages,
             pluginLanguageTag = pluginLanguageTag,
             onOpenPluginPage = onOpenPluginPage,
@@ -119,8 +128,15 @@ internal fun SettingsMenu(
             }
         )
     )
-    val searchResults = if (normalizedQuery.isEmpty()) emptyList()
-    else searchItems.filter { it.matches(normalizedQuery) }
+    // 分词 AND 匹配后按相关度降序，同标题+说明去重，封顶展示（总数在结果头标注）
+    val searchTokens = SettingsSearchItem.tokenize(normalizedQuery)
+    val rankedResults = if (searchTokens.isEmpty()) emptyList()
+    else searchItems
+        .mapNotNull { item -> item.score(searchTokens).takeIf { it > 0 }?.let { item to it } }
+        .sortedByDescending { it.second }
+        .map { it.first }
+        .distinctBy { it.title to it.subtitle }
+    val searchResults = rankedResults.take(MAX_SEARCH_RESULTS)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -150,7 +166,13 @@ internal fun SettingsMenu(
             }
         )
         if (normalizedQuery.isNotEmpty()) {
-            SettingsGroupHeader(text = stringResource(R.string.settings_search_results))
+            SettingsGroupHeader(
+                text = if (rankedResults.size > searchResults.size) {
+                    "${stringResource(R.string.settings_search_results)} · ${rankedResults.size}"
+                } else {
+                    stringResource(R.string.settings_search_results)
+                }
+            )
             if (searchResults.isEmpty()) {
                 Text(
                     text = stringResource(R.string.settings_search_empty),
@@ -506,3 +528,6 @@ private fun PluginSettingsRows(
         )
     }
 }
+
+/** 设置搜索结果展示上限：单字等宽泛查询不无限刷屏，超出在结果头标注总数。 */
+private const val MAX_SEARCH_RESULTS = 60

@@ -70,7 +70,7 @@ class ManageMcpTool @Inject constructor(
     }
 
     override val name = "manageMcp"
-    override val description = "管理 Model Context Protocol (MCP) 服务器。支持添加、删除与列表查询。远程 http(s) 地址必须直接使用 add_http，禁止用 npx mcp-remote / mcp-proxy 等本地 stdio 包装；只有本地命令型 server 才用 add_stdio。添加默认写入当前项目作用域、保存后默认停用且不自动连接，须用户在设置页审阅后手动启用；import 一次只导入一个 server，多个须逐条调用逐条审批。不会自动安装 Node/Python 等运行时。"
+    override val description = "管理 Model Context Protocol (MCP) 服务器。支持添加、删除、列表查询、启停（set_enabled）、改配置（update：url/command/args/env/headers/transport，只改传入字段，端点变化自动停用并清除 OAuth 需重新启用）与禁用单个工具（set_disabled_tools）。远程 http(s) 地址必须直接使用 add_http，禁止用 npx mcp-remote / mcp-proxy 等本地 stdio 包装；只有本地命令型 server 才用 add_stdio。添加默认写入当前项目作用域、保存后默认停用且不自动连接；项目级未信任条目即使 set_enabled 开启也不会连接，须用户在设置页审阅信任。import 一次只导入一个 server，多个须逐条调用逐条审批。env/headers 值只写不回显。不会自动安装 Node/Python 等运行时。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG)
 
@@ -87,8 +87,11 @@ class ManageMcpTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作类型：list=列出服务器；add=自动判断添加（远程地址走 HTTP，本地命令走 stdio，推荐）；import=把用户给的配置/提示词原文放进 config 自动解析添加（一次只导入一个 server，多个逐条调用）；add_stdio=添加本地 stdio 服务；add_http=添加远程 HTTP 服务；remove=移除服务器",
-            enum = listOf("list", "add", "import", "add_stdio", "add_http", "remove")
+            description = "操作类型：list=列出服务器；add=自动判断添加（远程地址走 HTTP，本地命令走 stdio，推荐）；import=把用户给的配置/提示词原文放进 config 自动解析添加（一次只导入一个 server，多个逐条调用）；add_stdio=添加本地 stdio 服务；add_http=添加远程 HTTP 服务；remove=移除服务器；set_enabled=启停已有服务器（enabled 必填）；update=改已有服务器配置（url/command/args/env/headers/transport 只改传入字段）；set_disabled_tools=设置禁用工具名单（disabled_tools 数组整体替换，空数组清除）",
+            enum = listOf(
+                "list", "add", "import", "add_stdio", "add_http", "remove",
+                "set_enabled", "update", "set_disabled_tools"
+            )
         ),
         "server_name" to ToolParameter(
             name = "server_name",
@@ -105,39 +108,39 @@ class ManageMcpTool @Inject constructor(
         "command" to ToolParameter(
             name = "command",
             type = ParameterType.STRING,
-            description = "执行命令，如 npx 或 python (仅 add_stdio 必填)",
+            description = "执行命令，如 npx 或 python (add_stdio 必填；update 传则切为 stdio 并改命令)",
             required = false
         ),
         "args" to ToolParameter(
             name = "args",
             type = ParameterType.ARRAY,
-            description = "命令参数数组 (仅 add_stdio 可选)",
+            description = "命令参数数组 (add_stdio 可选；update 传则整体替换 args)",
             required = false,
             itemsSchema = mapOf("type" to "string")
         ),
         "url" to ToolParameter(
             name = "url",
             type = ParameterType.STRING,
-            description = "HTTP 远程服务地址 (仅 add_http 必填)",
+            description = "HTTP 远程服务地址 (add_http 必填；update 传则切为 HTTP 并改地址)",
             required = false
         ),
         "transport" to ToolParameter(
             name = "transport",
             type = ParameterType.STRING,
-            description = "远程传输方式 (仅 add_http 可选)：streamable=Streamable HTTP（默认），sse=旧版 HTTP+SSE",
+            description = "远程传输方式 (add_http/update 可选)：streamable=Streamable HTTP（默认），sse=旧版 HTTP+SSE",
             enum = listOf("streamable", "sse"),
             required = false
         ),
         "headers" to ToolParameter(
             name = "headers",
             type = ParameterType.OBJECT,
-            description = "远程 HTTP 请求头 JSON 对象（仅 add_http 可选），例如 {\"Authorization\": \"Bearer ...\"}",
+            description = "远程 HTTP 请求头 JSON 对象（add_http 可选；update 传则整体替换，空对象清除，值只写不回显），例如 {\"Authorization\": \"Bearer ...\"}",
             required = false
         ),
         "env" to ToolParameter(
             name = "env",
             type = ParameterType.OBJECT,
-            description = "本地 stdio 环境变量 JSON 对象（仅 add_stdio 可选）",
+            description = "本地 stdio 环境变量 JSON 对象（add_stdio 可选；update 传则整体替换，空对象清除，值只写不回显）",
             required = false
         ),
         "scope" to ToolParameter(
@@ -146,6 +149,19 @@ class ManageMcpTool @Inject constructor(
             description = "配置作用域：project（当前项目，默认，仅当前工作区生效）或 global（全局，所有工作区生效；仅在用户明确要求全局时才传）",
             enum = listOf("global", "project"),
             required = false
+        ),
+        "enabled" to ToolParameter(
+            name = "enabled",
+            type = ParameterType.BOOLEAN,
+            description = "启停目标状态（set_enabled 必填）：true 启用并尝试连接（项目级未信任条目仍不连接），false 停用并断开",
+            required = false
+        ),
+        "disabled_tools" to ToolParameter(
+            name = "disabled_tools",
+            type = ParameterType.ARRAY,
+            description = "禁用工具名数组（set_disabled_tools 必填，整体替换；空数组清除全部禁用；工具名是 server 内的原始名，不带 mcp__ 前缀）",
+            required = false,
+            itemsSchema = mapOf("type" to "string")
         )
     )
 
@@ -195,6 +211,43 @@ class ManageMcpTool @Inject constructor(
         val base = buildPermissionRequest(callId, args, argsPreview)
         val action = resolveAction(args)
         if (action == "list" || action == "remove") return base
+        if (action in setOf("set_enabled", "update", "set_disabled_tools")) {
+            // 启停/改配置的审批必须看得见现有端点：启用 stdio 等于执行其
+            // command，同步详情只有目标状态等于盲批。读不到现有配置也保留
+            // 强确认并明示，绝不降级。
+            val existingLines = runCatching {
+                val scope = resolveScope(args)
+                val current = if (scope == McpScope.PROJECT) {
+                    mcpConfigRepository.getProjectServers()
+                } else {
+                    mcpConfigRepository.getGlobalServers()
+                }
+                val name = args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val existing = current.firstOrNull { it.name == name }
+                if (existing == null) {
+                    listOf("existing: (not found in this scope, execution will fail)")
+                } else {
+                    listOf(
+                        "existing enabled: ${existing.enabled}",
+                        "existing disabledTools: " +
+                            existing.disabledTools.sorted().joinToString(", ")
+                                .ifBlank { "(none)" }
+                    ) + serverApprovalLines(existing).map { "existing $it" } +
+                        if (existing.auth != null) listOf("existing auth: oauth") else emptyList()
+                }
+            }.getOrElse {
+                listOf("existing: (read failed, verify in app before approving)")
+            }
+            val details = (base.detailsArgs.getOrNull(3).orEmpty() + "\n" +
+                existingLines.joinToString("\n"))
+                .let { if (it.length > MAX_DETAILS_CHARS) it.take(MAX_DETAILS_CHARS) else it }
+            return base.copy(
+                detailsArgs = base.detailsArgs.toMutableList().also {
+                    while (it.size < 4) it.add("-")
+                    it[3] = details
+                }
+            )
+        }
         // 同名覆盖且端点未变时旧 env/headers/OAuth 会被保留：审批详情必须
         // 明示将保留的键名，否则用户看不到继承的凭据面。
         val retained = runCatching {
@@ -278,6 +331,11 @@ class ManageMcpTool @Inject constructor(
             !args["config"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
         ) {
             return ToolResult.Error("list 是只读操作，不接受 config；导入配置请用 action=import")
+        }
+        if (requested.trim().lowercase() in setOf("set_enabled", "update", "set_disabled_tools") &&
+            !args["config"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+        ) {
+            return ToolResult.Error("该 action 不接受 config 原文；请用结构化参数（url/command/args/env/headers/enabled/disabled_tools）")
         }
         val action = resolveAction(args)
         val scope = resolveScope(args)
@@ -397,6 +455,179 @@ class ManageMcpTool @Inject constructor(
                     addServer(scope, scopeLabel, name, newServer)
                     ToolResult.Success(JsonPrimitive("已添加 $scopeLabel HTTP MCP server：$name，$effectiveNote"))
                 }
+                "set_enabled" -> {
+                    val name = args["server_name"]?.jsonPrimitive?.contentOrNull
+                        ?: return ToolResult.Error("set_enabled 缺少必需参数：server_name")
+                    val enabled = boolArg(args, "enabled")
+                        ?: return ToolResult.Error("set_enabled 缺少必需参数：enabled（true/false）")
+                    val servers = readServers()
+                    val existing = servers.firstOrNull { it.name == name }
+                        ?: return ToolResult.Error("未找到 $scopeLabel MCP server：$name")
+                    writeServers(servers.map {
+                        if (it.name == name) it.copy(enabled = enabled) else it
+                    })
+                    val saved = readServers().firstOrNull { it.name == name }
+                    if (saved?.enabled != enabled) {
+                        return ToolResult.Error("MCP server $name 状态切换后回读不一致（enabled=${saved?.enabled}）")
+                    }
+                    // reloadServer 不带 explicitTrust：项目级未信任条目只落
+                    // UNTRUSTED 不连接，AI 启停不能绕过用户信任审阅。
+                    mcpManager.get().syncServerAfterConfigChangeAsync(name)
+                    ToolResult.Success(JsonPrimitive(
+                        "已${if (enabled) "启用" else "停用"} $scopeLabel MCP server：$name" +
+                            if (enabled && scope == McpScope.PROJECT) {
+                                "；若该项目级条目尚未被用户信任，仍不会连接，须用户在设置页 MCP 列表审阅后点「信任并连接」"
+                            } else if (enabled) {
+                                "；正在按现有配置连接"
+                            } else {
+                                "；连接已断开"
+                            }
+                    ))
+                }
+                "update" -> {
+                    val name = args["server_name"]?.jsonPrimitive?.contentOrNull
+                        ?: return ToolResult.Error("update 缺少必需参数：server_name")
+                    val servers = readServers()
+                    val existing = servers.firstOrNull { it.name == name }
+                        ?: return ToolResult.Error("未找到 $scopeLabel MCP server：$name")
+                    val hasUrl = args.containsKey("url")
+                    val hasCommand = args.containsKey("command")
+                    val hasArgs = args.containsKey("args")
+                    val hasEnv = args.containsKey("env")
+                    val hasHeaders = args.containsKey("headers")
+                    val hasTransport = args.containsKey("transport")
+                    if (!hasUrl && !hasCommand && !hasArgs && !hasEnv && !hasHeaders && !hasTransport) {
+                        return ToolResult.Error("update 至少传一个字段：url/command/args/env/headers/transport")
+                    }
+                    val newUrl = if (hasUrl) {
+                        args["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    } else {
+                        null
+                    }
+                    val newCommand = if (hasCommand) {
+                        args["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    } else {
+                        null
+                    }
+                    if (hasUrl && hasCommand) {
+                        return ToolResult.Error("update 不能同时传 url 与 command（形态二选一）")
+                    }
+                    if (newUrl != null && !isHttpUrl(newUrl)) {
+                        return ToolResult.Error("update 的 url 必须以 http:// 或 https:// 开头（切 stdio 请传 command）")
+                    }
+                    if (newCommand != null && newCommand.isEmpty()) {
+                        return ToolResult.Error("update 的 command 不能为空（切 HTTP 请传 url）")
+                    }
+                    val newArgs = if (hasArgs) strictStringArray(args["args"], "args") else null
+                    val newEnv = if (hasEnv) strictStringMap(args["env"], "env") else null
+                    val newHeaders = if (hasHeaders) strictStringMap(args["headers"], "headers") else null
+                    val newType = if (hasTransport) {
+                        when (args["transport"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()) {
+                            "streamable" -> McpTransportType.STREAMABLE_HTTP
+                            "sse" -> McpTransportType.SSE
+                            else -> return ToolResult.Error("transport 只能 streamable 或 sse")
+                        }
+                    } else {
+                        null
+                    }
+                    // 形态切换清掉对侧字段（显式传入的除外）：stdio 的 env
+                    // 不该带到 HTTP，HTTP 的 headers/auth 不该带到 stdio。
+                    var updated = existing.copy(
+                        url = newUrl ?: existing.url,
+                        command = newCommand ?: existing.command,
+                        args = newArgs ?: existing.args,
+                        env = newEnv ?: existing.env,
+                        headers = newHeaders ?: existing.headers,
+                        type = newType ?: existing.type
+                    )
+                    if (newUrl != null) {
+                        updated = updated.copy(
+                            command = null,
+                            args = newArgs ?: emptyList(),
+                            env = newEnv ?: emptyMap()
+                        )
+                    }
+                    if (newCommand != null) {
+                        updated = updated.copy(
+                            url = null,
+                            headers = newHeaders ?: emptyMap(),
+                            auth = null
+                        )
+                    }
+                    if (updated.isStdio && updated.command.isNullOrBlank()) {
+                        return ToolResult.Error("update 后 stdio server 缺少 command")
+                    }
+                    if (!updated.isStdio && !isHttpUrl(updated.url.orEmpty())) {
+                        return ToolResult.Error("update 后 HTTP server 的 url 不合法")
+                    }
+                    if (updated.isStdio && !newHeaders.isNullOrEmpty()) {
+                        return ToolResult.Error("stdio server 不使用 headers；切 HTTP 请传 url")
+                    }
+                    if (!updated.isStdio && !newEnv.isNullOrEmpty()) {
+                        return ToolResult.Error("HTTP server 不使用 env；切 stdio 请传 command")
+                    }
+                    validateServerLimits(updated)?.let { return ToolResult.Error(it) }
+                    // 端点身份变化（url/command/args 任一变）与 add 覆盖同口径：
+                    // 落停用 + 清 OAuth，旧凭据不继承到新端点，须重新启用审阅。
+                    val endpointChanged = endpointIdentity(existing) != endpointIdentity(updated)
+                    if (endpointChanged) {
+                        updated = updated.copy(enabled = false, auth = null)
+                    }
+                    writeServers(servers.map { if (it.name == name) updated else it })
+                    val saved = readServers().firstOrNull { it.name == name }
+                    if (saved == null || endpointIdentity(saved) != endpointIdentity(updated) ||
+                        saved.enabled != updated.enabled
+                    ) {
+                        return ToolResult.Error("MCP server $name 更新后回读不一致，请 list 核对")
+                    }
+                    mcpManager.get().syncServerAfterConfigChangeAsync(name)
+                    ToolResult.Success(JsonPrimitive(
+                        "已更新 $scopeLabel MCP server：$name" +
+                            "（env 键 ${saved.env.keys.joinToString(", ").ifBlank { "无" }}，" +
+                            "header 键 ${saved.headers.keys.joinToString(", ").ifBlank { "无" }}，值不回显）" +
+                            if (endpointChanged) {
+                                "；端点已变化，已自动停用并清除 OAuth，审阅后用 set_enabled 重新启用" +
+                                    if (scope == McpScope.PROJECT) "（项目级还须用户重新信任）" else ""
+                            } else if (saved.enabled) {
+                                "；已按新配置重连"
+                            } else {
+                                "；当前停用，启用后生效"
+                            }
+                    ))
+                }
+                "set_disabled_tools" -> {
+                    val name = args["server_name"]?.jsonPrimitive?.contentOrNull
+                        ?: return ToolResult.Error("set_disabled_tools 缺少必需参数：server_name")
+                    val raw = args["disabled_tools"]
+                        ?: return ToolResult.Error("set_disabled_tools 缺少必需参数：disabled_tools 数组")
+                    val tools = strictStringArray(raw, "disabled_tools")
+                        .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                    if (tools.size > 256) {
+                        return ToolResult.Error("disabled_tools 最多 256 个")
+                    }
+                    val invalid = tools.firstOrNull {
+                        it.length > 128 || !it.matches(Regex("[A-Za-z0-9_.\\-]+"))
+                    }
+                    if (invalid != null) {
+                        return ToolResult.Error("disabled_tools 工具名不合法（字母/数字/._-，<=128，不带 mcp__ 前缀）：$invalid")
+                    }
+                    val servers = readServers()
+                    if (servers.none { it.name == name }) {
+                        return ToolResult.Error("未找到 $scopeLabel MCP server：$name")
+                    }
+                    writeServers(servers.map {
+                        if (it.name == name) it.copy(disabledTools = tools.toSet()) else it
+                    })
+                    val saved = readServers().firstOrNull { it.name == name }
+                    if (saved?.disabledTools != tools.toSet()) {
+                        return ToolResult.Error("MCP server $name 禁用名单更新后回读不一致")
+                    }
+                    mcpManager.get().syncServerAfterConfigChangeAsync(name)
+                    ToolResult.Success(JsonPrimitive(
+                        "已设置 $scopeLabel MCP server $name 的禁用工具：" +
+                            tools.joinToString(", ").ifBlank { "（无，全部工具可用）" }
+                    ))
+                }
                 else -> ToolResult.Error("未知的 action：$action")
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -429,6 +660,10 @@ class ManageMcpTool @Inject constructor(
                 }
                 if (server.env.isNotEmpty()) {
                     append(" env=[").append(server.env.keys.joinToString(", ")).append("]（值已隐藏）")
+                }
+                if (server.disabledTools.isNotEmpty()) {
+                    append(" disabledTools=[")
+                        .append(server.disabledTools.sorted().joinToString(", ")).append("]")
                 }
                 if (server.auth != null) append(" auth=oauth")
             }
@@ -538,45 +773,96 @@ class ManageMcpTool @Inject constructor(
      * 每个值都经清洗（控制字符、bidi 覆盖、零宽字符一律转义）并加引号，
      * args 边界不可伪造（"a b"+"c" 与 "a"+"b c" 可区分），条数/长度有上限且超限明示。
      */
-    private fun approvalDetails(action: String, args: Map<String, JsonElement>): String {
-        fun serverLines(server: McpServerConfig): List<String> = buildList {
-            add("server: ${quoteForApproval(server.name)}")
-            if (server.isStdio) {
-                add("command: ${quoteForApproval(server.command.orEmpty())}")
-                if (server.args.isEmpty()) {
-                    add("args: (none)")
-                } else {
-                    val shown = server.args.take(MAX_ARGS)
-                    add("args[${server.args.size}]: " + shown.joinToString(" ") { quoteForApproval(it) })
-                    if (server.args.size > MAX_ARGS) {
-                        add("args: …另有 ${server.args.size - MAX_ARGS} 个超出上限，执行将被拒绝")
-                    }
-                }
+    /** 单个 server 的审批展示行（command/args/url 全量转义，env/header 只报键名）。 */
+    private fun serverApprovalLines(server: McpServerConfig): List<String> = buildList {
+        add("server: ${quoteForApproval(server.name)}")
+        if (server.isStdio) {
+            add("command: ${quoteForApproval(server.command.orEmpty())}")
+            if (server.args.isEmpty()) {
+                add("args: (none)")
             } else {
-                add("url: ${quoteForApproval(safeUrlForApproval(server.url.orEmpty()))}")
-                add("transport: ${server.type.name}")
+                val shown = server.args.take(MAX_ARGS)
+                add("args[${server.args.size}]: " + shown.joinToString(" ") { quoteForApproval(it) })
+                if (server.args.size > MAX_ARGS) {
+                    add("args: …另有 ${server.args.size - MAX_ARGS} 个超出上限，执行将被拒绝")
+                }
             }
-            if (server.env.isNotEmpty()) {
-                add("env keys: " + server.env.keys.take(MAX_MAP_ENTRIES)
-                    .joinToString(", ") { quoteForApproval(it) })
-            }
-            if (server.headers.isNotEmpty()) {
-                add("header keys: " + server.headers.keys.take(MAX_MAP_ENTRIES)
-                    .joinToString(", ") { quoteForApproval(it) })
-            }
+        } else {
+            add("url: ${quoteForApproval(safeUrlForApproval(server.url.orEmpty()))}")
+            add("transport: ${server.type.name}")
         }
+        if (server.env.isNotEmpty()) {
+            add("env keys: " + server.env.keys.take(MAX_MAP_ENTRIES)
+                .joinToString(", ") { quoteForApproval(it) })
+        }
+        if (server.headers.isNotEmpty()) {
+            add("header keys: " + server.headers.keys.take(MAX_MAP_ENTRIES)
+                .joinToString(", ") { quoteForApproval(it) })
+        }
+    }
+
+    private fun approvalDetails(action: String, args: Map<String, JsonElement>): String {
+        val serverName = args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val lines = when (action) {
             "add_stdio", "add_http", "import" -> {
                 val proposed = proposedServers(action, args)
                 if (proposed.isEmpty()) {
                     listOf("config: (unparseable, import will fail)")
                 } else {
-                    proposed.flatMap { serverLines(it) }
+                    proposed.flatMap { serverApprovalLines(it) }
                 }
             }
-            "remove" -> listOf(
-                "server: ${quoteForApproval(args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty())}"
+            "remove" -> listOf("server: ${quoteForApproval(serverName)}")
+            "set_enabled" -> listOf(
+                "server: ${quoteForApproval(serverName)}",
+                "set enabled: ${boolArg(args, "enabled")?.toString() ?: "(missing)"}" +
+                    if (boolArg(args, "enabled") == true) {
+                        " (stdio 将执行其 command；项目级未信任条目仍不连接)"
+                    } else {
+                        ""
+                    }
             )
+            "update" -> buildList {
+                add("server: ${quoteForApproval(serverName)}")
+                args["url"]?.jsonPrimitive?.contentOrNull?.let {
+                    add("new url: ${quoteForApproval(safeUrlForApproval(it.trim()))}")
+                }
+                args["command"]?.jsonPrimitive?.contentOrNull?.let {
+                    add("new command: ${quoteForApproval(it.trim())}")
+                }
+                (args["args"] as? kotlinx.serialization.json.JsonArray)?.let { array ->
+                    val values = array.mapNotNull { it.jsonPrimitive.contentOrNull }
+                    add(
+                        "new args[${values.size}]: " +
+                            values.take(MAX_ARGS).joinToString(" ") { quoteForApproval(it) }
+                    )
+                }
+                args["transport"]?.jsonPrimitive?.contentOrNull?.let {
+                    add("new transport: ${quoteForApproval(it.trim())}")
+                }
+                // env/headers 只报键名，值永不进审批详情。
+                if (args.containsKey("env")) {
+                    add("new env keys: " + parseStringMap(args["env"]).keys
+                        .take(MAX_MAP_ENTRIES).joinToString(", ") { quoteForApproval(it) }
+                        .ifBlank { "(cleared)" })
+                }
+                if (args.containsKey("headers")) {
+                    add("new header keys: " + parseStringMap(args["headers"]).keys
+                        .take(MAX_MAP_ENTRIES).joinToString(", ") { quoteForApproval(it) }
+                        .ifBlank { "(cleared)" })
+                }
+                add("note: endpoint change (url/command/args) disables the server and clears OAuth")
+            }
+            "set_disabled_tools" -> {
+                val tools = (args["disabled_tools"] as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+                listOf(
+                    "server: ${quoteForApproval(serverName)}",
+                    "set disabledTools[${tools.size}]: " +
+                        tools.take(64).joinToString(", ") { quoteForApproval(it) }
+                            .ifBlank { "(none)" }
+                )
+            }
             else -> emptyList()
         }
         val joined = lines.joinToString("\n").ifBlank { "-" }
@@ -621,6 +907,42 @@ class ManageMcpTool @Inject constructor(
             McpTransportType.SSE
         } else {
             McpTransportType.STREAMABLE_HTTP
+        }
+    }
+
+    private fun boolArg(args: Map<String, JsonElement>, key: String): Boolean? =
+        (args[key] as? JsonPrimitive)?.let { primitive ->
+            primitive.contentOrNull?.trim()?.lowercase()?.let {
+                when (it) {
+                    "true", "1", "yes", "on" -> true
+                    "false", "0", "no", "off" -> false
+                    else -> null
+                }
+            }
+        }
+
+    /** update/set_disabled_tools 的严格数组解析：元素非字符串一律报错，不静默丢弃。 */
+    private fun strictStringArray(element: JsonElement?, field: String): List<String> {
+        val array = element as? kotlinx.serialization.json.JsonArray
+            ?: throw IllegalArgumentException("$field 必须是字符串数组")
+        return array.map {
+            (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.contentOrNull
+                ?: throw IllegalArgumentException("$field 数组元素必须都是字符串")
+        }
+    }
+
+    /** update 的严格键值解析：值非字符串或掩码占位一律报错。 */
+    private fun strictStringMap(element: JsonElement?, field: String): Map<String, String> {
+        val obj = (element as? JsonObject) ?: (element as? JsonPrimitive)?.contentOrNull?.let { raw ->
+            runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        } ?: throw IllegalArgumentException("$field 必须是字符串键值对象")
+        return obj.mapValues { (key, value) ->
+            val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                ?: throw IllegalArgumentException("$field.$key 的值必须是字符串")
+            if (text == "******" || text.contains("••••")) {
+                throw IllegalArgumentException("$field.$key 是掩码占位，不能写回；传真实新值或省略 $field")
+            }
+            text
         }
     }
 

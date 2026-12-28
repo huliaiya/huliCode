@@ -132,6 +132,8 @@ MCP tools use the same permission mechanism as built-in tools: by default every 
 
 Send complex MCP configuration to the AI as a whole; its native `manageMcp` tool parses the original text into MCP config, for global or project scope (global by default). With a remote `http(s)` address it uses HTTP MCP config directly with `headers` auth, never bridging through local stdio like `npx mcp-remote`; only local-command servers use stdio. Global additions/removals take effect in the **next session**; manual saves or direct config edits reconnect immediately. AI-written project-level config is untrusted by default; review it in the MCP list and tap "Trust and connect" to activate.
 
+The AI can also enable/disable existing servers, update their URL/command/args/env/headers (values never echoed; endpoint changes auto-disable and clear OAuth), and disable individual tools via `manageMcp`; untrusted project-level entries still will not connect until you trust them manually.
+
 `manageMcp` write approvals list the exact command/args/url and env/header key names to be written (values hidden): every value is quoted with control/bidi characters escaped, args count and length are capped, and over-limit writes are refused — what you approve is what gets written.
 
 ## When It Won't Connect

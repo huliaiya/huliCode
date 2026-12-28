@@ -14,16 +14,20 @@ required_tools: [appControl]
 ## 常用设置键（list_settings 返回全部）
 
 - 通用：`general.autoRemoveStaleModels`、`general.startupSessionMode`、`general.defaultSessionMode`、`general.firstByteTimeoutSec`、`general.streamIdleTimeoutSec`、`general.maxNetworkRetries`、`general.retryBaseDelaySec`、`general.retryMaxDelaySec`、`general.sftpChannelLimit`、`general.subagentMaxRunning`、`general.enterToSend`、`general.superIslandEnabled`（系统超级岛，默认开，与 `superIsland.enabled` 同一开关）、`general.runMessageDeliveryMode`（QUEUE / INTERJECT）、`general.autoExpandReasoning`、`general.autoCollapseReasoningDone`、`general.compactionThresholdPercent`、`general.sendFileMaxSizeMb`、`general.goalMaxTurns`、`general.goalMaxTokens`、`general.goalProMode`（目标 Pro 模式，默认关）、`general.maxIterationsPerRun`、`general.sidebarSessionGroupExpansion`（逗号分隔的分组名）、`general.deleteExternalWorkspaceSessions`、`general.sandboxKeepaliveEnabled`（InstaBox 沙箱保活）、`general.remoteSystemStatsEnabled`（远端系统负载轮询展示）
-- 外观：`theme.mode`（AUTO/LIGHT/DARK）、`theme.presetId`、`theme.dynamicColor`、`appearance.backgroundImage`（路径或空串清除）、`appearance.backgroundAlpha`（0~0.2）、`appearance.navBarStyle`（DEFAULT/LIQUID_GLASS/MIUI，底部导航栏风格）
+- 外观：`theme.mode`（AUTO/LIGHT/DARK）、`theme.presetId`、`theme.dynamicColor`、`appearance.backgroundImage`（路径或空串清除）、`appearance.backgroundAlpha`（0~0.2）、`appearance.navBarStyle`（DEFAULT/LIQUID_GLASS/MIUI，底部导航栏风格）、`appearance.personalBackgroundHidden`（隐藏个人背景图展示，不删图）
+- 主题包槽位：先 `action=list_theme_packs` 看已装主题包（`key` 形如 `pluginId:themeId`、各包提供哪些槽位、当前各槽位选择），再用 `themePack.app`、`themePack.icons`、`themePack.editor`、`themePack.terminal`、`themePack.background` 写包 key 应用到单槽位，写 `builtin`（或空串）恢复内置；只有所属插件已启用的包可应用，包不提供该槽位会报错。
 - 字体：`appearance.fontMode`（SYSTEM/SANS_SERIF/SERIF/MONOSPACE/CUSTOM）、`appearance.customFontName`（读为当前自定义字体名；写入字体文件路径导入 ttf/otf/ttc，空串清除）、`appearance.fontScale`（0.85–1.3）、`appearance.lineHeightScale`（0.9–1.5）
 - 编辑器：`editor.fontSizeSp`（10–28）、`editor.wordWrap`、`editor.showIndentGuide`、`editor.showWrapArrow`、`editor.showWhitespace`、`editor.completionEnabled`、`editor.lspEnabled`、`editor.themeId`、`editor.shortcutBarConfig`（快捷栏多分组 JSON，读写同格式，先读后改）、`editor.activeShortcutGroupId`
 - 终端：`terminal.themeId`、`terminal.fontSizeSp`、`terminal.cursorStyle`、`terminal.fontPath`、`terminal.showPluginTabs`
 - 语言与日志：`language.tag`（空串跟随系统）、`log.level`
 - 网络与更新：`proxy.enabled`、`proxy.type`（HTTP/SOCKS5）、`proxy.host`、`proxy.port`、`proxy.username`、`proxy.password`、`proxy.noProxy`、`network.githubMirror`（自定义镜像地址，空串直连）、`network.githubMirrorMode`（AUTO 自动测速 / CUSTOM 自定义 / DIRECT 直连；切 CUSTOM 前先写 `network.githubMirror`）、`update.autoCheck`、`update.channel`（STABLE/LATEST）
 - 后台与通知：`keepalive.enabled`、`screenOn.enabled`、`notifications.agentSound`、`notifications.live`、`notifications.approval`
-- 自动备份：`backup.autoEnabled`、`backup.autoFrequency`（DAILY/WEEKLY）、`backup.autoKeepCount`（1–30）、`backup.autoDirectoryUri`（SAF 目录 URI，空串清除；选目录授权需用户在备份页完成）、`backup.autoLastBackupAt`（只读，上次自动备份时间戳）。自动备份固定剥离密钥（无口令可加密），没有含密钥开关；含密钥备份只能在备份页手动导出并设口令。
+- 自动备份：`backup.autoEnabled`、`backup.autoFrequency`（DAILY/WEEKLY）、`backup.autoKeepCount`（1–30）、`backup.autoDirectoryUri`（SAF 目录 URI，空串清除；选目录授权需用户在备份页完成）、`backup.autoLastBackupAt`（只读，上次自动备份时间戳）、`backup.autoEncrypted`（只读，是否已设自动备份口令）、`backup.autoPlaintextAcknowledged`（只读，用户是否已确认无口令明文备份风险）。口令设置与明文风险确认只能由用户在备份页完成，AI 只能读状态、写这两个键会被拒绝；含密钥备份只能在备份页手动导出并设口令。
 - 插件：`plugins.developerSideload`（开发者侧载开关，敏感）、`plugins.customIndexUrls`（自定义插件商店源，写入逗号或换行分隔的完整 URL 列表、空串清空，敏感；读取只回脱敏形式，脱敏值不能原样写回）
 - AI 群聊：`groupChat.defaultProviderId` / `groupChat.defaultModel`（只读展示当前成对选择）、`groupChat.defaultSelection`（写入用，格式 `providerId|model` 一次写全，空串清除跟随全局默认）、`groupChat.replyMode`（COMMANDER/FREE/MENTION_ONLY）、`groupChat.maxRounds`（1–20）、`groupChat.maxConcurrent`（1–8）、`groupChat.showAvatarNickname`
+- 执行模式：`execution.mode`（LOCAL_PROOT 本地容器 / REMOTE_SSH 远程服务器，切换强确认）、`execution.activeBackendId`（当前后端 ID，内置为 `builtin:local-proot`/`builtin:remote-ssh`，也可写已注册的插件后端 ID，写错会列出可选值；切换后后续命令与文件读写走新后端，远程需先配好远程容器档案 `container.activeProfileId`）
+- FTP 服务：`ftp.port`、`ftp.username`（读为掩码，写传真实新值）、`ftp.password`（只写不读掩码，至少 8 位、不能清空）、`ftp.anonymous`（匿名访问，开启强确认，同局域网免口令）、`ftp.autoStart`（打开软件自动启动，开启强确认）。改配置时若服务运行中会自动重启生效；启停服务本身不在 appControl 内。
+- 浏览器 UA：`browser.uaPreset`（DEFAULT/ANDROID_PHONE/ANDROID_TABLET/DESKTOP_PC/IPHONE/IPAD/CUSTOM，也接受小写 id 如 `desktop_pc`）、`browser.customUa`（写自定义 UA 会自动切到 CUSTOM 预设并应用到已打开标签页，空串清除自定义值）
 
 ## 超级岛与小狐狸悬浮窗
 
@@ -59,18 +63,27 @@ required_tools: [appControl]
 ## 当前聊天会话的深度思考配置
 
 - 读取当前会话思考档位：`action=get_session_reasoning`（返回 `effort`：`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`、`effortName` 与 `fastMode`）。
-- 调整当前会话思考强度：`action=set_session_reasoning` + `effort`（`none` 关闭深度思考，`high`/`xhigh`/`max` 提高强度）；省略 `session_id` 时作用于当前聊天会话，指定 `session_id` 可调整其他会话。
+- 调整当前会话思考强度：`action=set_session_reasoning` + `effort`（`none` 关闭深度思考，`high`/`xhigh`/`max` 提高强度），可选 `fast_mode`（true/false 会话快速模式，OpenAI service_tier=fast，可能更快也更贵）；`effort` 与 `fast_mode` 至少传一个，可只改快速模式。省略 `session_id` 时作用于当前聊天会话，指定 `session_id` 可调整其他会话。
 - 该操作与聊天输入框闪电图标同源：会同步写入会话的 `reasoningEffort` 与「模型默认思考强度」记忆，后续新建会话沿用；实际生效档位仍受模型能力限制。
 - `general.autoExpandReasoning` 只控制思考卡片是否默认展开，不改变请求档位；`set_session_reasoning` 才是调整深度思考强度。
 
 ## 提供商完整配置
 
-- `action=list_providers` 列出所有提供商（含 `hasApiKey` 与多 Key 数量 `apiKeyCount`，不回显 Key）。
-- `action=create_provider` + `config`（JSON 字符串或对象，必填 `name`/`type`/`baseUrl` 且 baseUrl 须 http(s)，可选 `defaultModel`/`models`/`selectedModel`/`apiKey`/`isEnabled`/`useFullUrl`/`useResponseApi`；未知字段会被拒绝，`provider_id` 省略自动生成）新建提供商。
+- `action=list_providers` 列出所有提供商（含 `hasApiKey` 与多 Key 数量 `apiKeyCount`、`keyCooldownMinutes`/`keySwitchStatusCodes`/`anthropicCacheBreakpoints`/`openaiChatCacheKey`/`dashboardScriptPath`/`dashboardRefreshInterval`/`sortOrder`/`vendorProfileId`、代理 `proxyType`/`proxyHost`/`proxyPort`（用户名掩码、密码只报 `hasProxyPassword`）；`customHeaders`/`scriptParams` 只回键名+掩码值，掩码不能原样写回；Key 永不回显）。
+- `action=create_provider` + `config`（JSON 字符串或对象，必填 `name`/`type`/`baseUrl` 且 baseUrl 须 http(s)，可选字段与 `update_provider` 对齐：`defaultModel`/`models`/`selectedModel`/`apiKey`/`apiKeys`/`isEnabled`/`useFullUrl`/`useResponseApi`/`useResponseWebSocket`/`multiKeyEnabled`/`keyRotationStrategy`/`keyCooldownMinutes`/`keySwitchStatusCodes`/`maxConcurrentRequests`/`anthropicCacheBreakpoints`/`openaiChatCacheKey`/`dashboardScriptPath`/`dashboardRefreshInterval`/`customHeaders`/`scriptParams`/`sortOrder`/`vendorProfileId`/`proxyEnabled`/`proxyType`/`proxyHost`/`proxyPort`/`proxyUsername`/`proxyPassword`；未知字段会被拒绝，`provider_id` 省略自动生成）新建提供商。
 - `action=delete_provider` + `provider_id` 删除提供商（含其 API Key，不可恢复，敏感强确认）；指向它的默认/专用模型、子代理档位、辅助判定与群聊默认模型引用会一并清除，审批与回执都会列出。
 - `action=set_provider_enabled` + `provider_id` + `enabled` 启停提供商。
 - 模型页管理：`action=list_models`（可带 `provider_id`，省略列全部）列出各供应商模型及配置（上下文/输入/输出窗口、图片/工具/推理能力、思考档位、价格）；`action=fetch_model_config` + `provider_id` + `model_id` 向供应商拉取该模型配置预览自动填充结果（不写入）；`action=add_model` + `provider_id` + `model_id` 添加模型，默认自动拉取供应商配置并与目录合并填充（`auto_fetch=false` 关闭），`config` 可显式覆盖 `displayName`/`contextTokens`/`inputTokens`/`outputTokens`/`supportsVision`/`supportsTools`/`supportsReasoning`/`supportsImageOutput`/`reasoningLevels`/`reasoningCanDisable`/`inputCostUsdPerM`/`outputCostUsdPerM` 等字段，并可用 `setAsDefault`/`setAsSelected` 设为默认/选中；`action=update_model` + `provider_id` + `model_id` + `config` 改模型配置（`new_model_id` 重命名，`auto_fetch=true` 重新拉取填充）；`action=delete_model` + `provider_id` + `model_id` 删除模型。模型写操作走强确认；供应商密钥只在内部拉取时使用、永不回显，`config` 不接受密钥字段。
-- `action=update_provider` + `provider_id` + `config`（JSON 对象）修改提供商其他字段：`name`、`type`、`baseUrl`、`defaultModel`、`selectedModel`、`models`、`isEnabled`、`multiKeyEnabled`、`keyRotationStrategy`、`keyCooldownMinutes`、`keySwitchStatusCodes`、`maxConcurrentRequests`、`useFullUrl`、`useResponseApi`、`useResponseWebSocket`、`anthropicCacheBreakpoints`、`openaiChatCacheKey`、`dashboardScriptPath`、`dashboardRefreshInterval`、`customHeaders`、`scriptParams`、`proxyEnabled`、`proxyType`、`proxyHost`、`proxyPort`、`proxyUsername`、`proxyPassword`、`apiKey`。
+- `action=update_provider` + `provider_id` + `config`（JSON 对象）修改提供商其他字段：`name`、`type`、`baseUrl`、`defaultModel`、`selectedModel`、`models`、`isEnabled`、`multiKeyEnabled`、`keyRotationStrategy`、`keyCooldownMinutes`、`keySwitchStatusCodes`、`maxConcurrentRequests`、`useFullUrl`、`useResponseApi`、`useResponseWebSocket`、`anthropicCacheBreakpoints`、`openaiChatCacheKey`、`dashboardScriptPath`、`dashboardRefreshInterval`、`customHeaders`、`scriptParams`、`proxyEnabled`、`proxyType`、`proxyHost`、`proxyPort`、`proxyUsername`、`proxyPassword`、`apiKey`、`apiKeys`（多 Key 数组，元素为字符串或 `{value,weight,baseUrl}` 对象，只写不回显、审批与回执只报数量，空数组清空）、`sortOrder`（排序序号，-1 排到末尾）、`vendorProfileId`（厂商档案 id，空串清除，未知 id 会报错并列可选值）。
+
+## 提示词片段与群聊智能体
+
+- `action=list_prompts` 列出提示词片段（编号/标题/来源 PROJECT/GLOBAL/LOCAL/BUILTIN/是否可编辑/摘要；自定义片段回全文供编辑，内置只给摘要）。
+- `action=save_prompt` + `prompt_number`（0–99，决定注入顺序）+ `prompt_content`（完整正文覆盖），可选 `prompt_title`、`prompt_scope`（global/project，省略写当前生效可写层）；同编号其它可写层覆盖会被清掉。强确认，审批展示正文摘要。
+- `action=delete_prompt` + `prompt_number` 删除该编号的自定义覆盖并回退下一层；没有自定义覆盖（纯内置）会报错，整体禁用内置用 `prompts.disableBuiltin`。
+- `action=list_group_agents` 列出群聊智能体（id/名称/描述/系统提示词/绑定模型/技能/启用/主动发言/发言频率/是否内置；头像图片只报有无）。
+- `action=save_group_agent` + `config`（字段 `id`/`name`/`avatar`/`description`/`systemPrompt`/`providerId`/`model`/`skills`/`enabled`/`proactive`/`speakFrequency`（LOW/NORMAL/HIGH）/`colorArgb`；带现有 `id` 或 `agent_id` 为修改、只改传入字段，省略新建且必填 `name`；`providerId`/`model` 写空串跟随默认）。强确认，审批展示系统提示词摘要。
+- `action=delete_group_agent` + `agent_id` 删除智能体并移出各群；内置智能体不能删（可修改或 `enabled=false` 停用）。
 
 ## 插件管理
 
@@ -82,15 +95,15 @@ required_tools: [appControl]
 
 ## 边界
 
-- 密码类设置（如 `proxy.password`、`push.smtpPassword`）只写不读，不要尝试读取或回显；也不要把 API Key 写入对话。
-- MCP 服务器仍使用 `manageMcp` 工具管理，不要直接编辑 `mcp.json`。用户整段给配置/提示词时用 `manageMcp(action="import", config="<原文>")` 自动识别；有远程 http(s) 地址就用 `add_http`（可带 headers），不要套 `npx mcp-remote` / `mcp-proxy` 等本地 stdio 桥接；只有本地命令型才用 `add_stdio`。
+- 密码类设置（如 `proxy.password`、`push.smtpPassword`、`ftp.password`）只写不读，不要尝试读取或回显；也不要把 API Key 写入对话。
+- MCP 服务器使用 `manageMcp` 工具管理，不要直接编辑 `mcp.json`。用户整段给配置/提示词时用 `manageMcp(action="import", config="<原文>")` 自动识别；有远程 http(s) 地址就用 `add_http`（可带 headers），不要套 `npx mcp-remote` / `mcp-proxy` 等本地 stdio 桥接；只有本地命令型才用 `add_stdio`。已有服务器：`manageMcp(action="set_enabled", server_name=..., enabled=true/false)` 启停（启用 stdio 强确认展示 command/args；项目级未信任条目开启也不会连接，须用户在设置页审阅信任）；`manageMcp(action="update", server_name=..., url/command/args/env/headers/transport=...)` 只改传入字段（env/headers 整体替换、空对象清除、值只写不回显；端点变化自动停用并清除 OAuth，须重新启用）；`manageMcp(action="set_disabled_tools", server_name=..., disabled_tools=[...])` 整体替换禁用工具名单（原始工具名不带 `mcp__` 前缀，空数组清除）。
 - 通用凭据（服务器登录/API 密钥）用 `manageCredentials` 工具：`list` 只看元数据与掩码；需要新凭据且用户没给明文时，先用 `askUserQuestion` 提问问清用途、服务器地址、是否需要用户名、凭据类型（已知项不重复问），问完再用 `request_add` 弹窗并预填已知项、让用户只填密钥，不要一上来就弹凭证窗，也不要索要明文粘贴到对话；凭据被用户手动修改/重命名后注入会自动刷新到最新值，无需重新添加，重新 `source` 环境文件即可；用户已明确给明文才用 `add`；使用时用 `use` 请求批准后按返回的 source 命令引用环境变量，不要 cat 环境文件或打印变量值；用完 `revoke`。
 - 修改安全相关设置、安装/卸载插件等操作会改变软件状态，先确认用户明确要求；无法确认操作结果时如实告知。
-- 以下只能由用户在界面/系统设置完成，不要假装已代办：系统权限授予（通知、悬浮窗上层显示、流体云提升、电池/自启动等）、主题包选择与应用、容器档案新建/删除与镜像下载、远程服务器与消息桥接（QQ/微信等）账号凭据、备份导出/恢复与目录授权、权限 ALLOW 规则新增。需要时说明去哪个设置页，并先用只读键/列表动作报当前状态。
+- 以下只能由用户在界面/系统设置完成，不要假装已代办：系统权限授予（通知、悬浮窗上层显示、流体云提升、电池/自启动等）、插件授权授予、容器档案新建/删除与镜像下载、远程服务器与消息桥接（QQ/微信等）账号凭据、备份导出/恢复与目录授权、自动备份口令设置与明文风险确认、项目级 MCP 信任、权限 ALLOW 规则新增、关闭安全拦截。需要时说明去哪个设置页，并先用只读键/列表动作报当前状态。
 
 ## 强确认与脱敏（重要）
 
-- 敏感变更（代理/推送端点、插件源、容器档案、提供商端点/密钥/启用/模型、安装/卸载/启用插件、开启技能/工具/子代理、关闭审批通知、开启目标 Pro 模式、超级岛/小狐狸/实时通知相关键等）走**强确认**：详情只在 App 内审批弹窗完整展示，通知栏与消息桥接只能拒绝、不能批准。被拒或超时不要换通道重试，提示用户回 App 内核对新旧值后再决定。
+- 敏感变更（代理/推送端点、插件源、容器档案、执行模式/后端切换、FTP 配置、浏览器 UA、主题包槽位、提供商端点/密钥/多 Key/启用/模型、提示词片段保存/删除、群聊智能体保存/删除、MCP 启停/改配置/禁用工具、安装/卸载/启用插件、开启技能/工具/子代理、关闭审批通知、开启目标 Pro 模式、超级岛/小狐狸/实时通知相关键等）走**强确认**：详情只在 App 内审批弹窗完整展示，通知栏与消息桥接只能拒绝、不能批准。被拒或超时不要换通道重试，提示用户回 App 内核对新旧值后再决定。
 - `install_plugin` 审批时先预览插件包（名称/版本/发布者/仓库/来源/贡献与权限面），执行只装已预览的包；一次只装一个，多个插件逐个发起。
 - 只读动作回显已脱敏：`list_providers` 的 `baseUrl` 不含 userinfo/查询串，`list_settings` 中邮箱/账号/路径类键只给掩码或文件名，`list_container_profiles` 不回绑定/参数原文。掩码值不能原样写回 `set_setting`/`update_provider`，要改请传真实新值，不改就省略字段。
 - `list_tools` 含 MCP（`mcp__*`）与插件（`plugin__*`）工具并标注 `source`/`toggleable`；这两类不能用 `set_tool_enabled` 开关，分别经 MCP 服务器与插件启停管理。

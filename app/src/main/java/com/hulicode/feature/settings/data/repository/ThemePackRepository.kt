@@ -365,6 +365,25 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
         }
     }
 
+    /** 个人背景图是否被隐藏（图文件保留、只是不展示）；appControl 快照/写入共用。 */
+    internal val personalBackgroundHiddenFlow = preferences
+        .map { it[PERSONAL_BACKGROUND_HIDDEN_KEY] == true }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.IO)
+
+    /** 某槽位恢复内置来源（只清该槽位选择，不动个人背景隐藏标记等其它偏好）。 */
+    internal suspend fun resetSlot(slot: ThemePackSlot) {
+        editAppearance { resetSelection(it, slot) }
+    }
+
+    /** 隐藏/恢复个人背景图展示，不删图文件、不清主题包背景槽位。 */
+    internal suspend fun setPersonalBackgroundHidden(hidden: Boolean) {
+        editAppearance { prefs ->
+            if (hidden) prefs[PERSONAL_BACKGROUND_HIDDEN_KEY] = true
+            else prefs.remove(PERSONAL_BACKGROUND_HIDDEN_KEY)
+        }
+    }
+
     internal suspend fun useBuiltInIcons() {
         editAppearance { resetSelection(it, ThemePackSlot.ICONS) }
     }

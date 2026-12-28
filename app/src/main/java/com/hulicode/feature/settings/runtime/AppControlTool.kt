@@ -20,7 +20,21 @@ import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.KeyRotationStrategy
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.feature.agent.domain.provider.PluginProviderIds
+import com.hulicode.core.theme.ThemePackSlot
 import com.hulicode.feature.agent.domain.prompt.PromptFragmentCatalog
+import com.hulicode.feature.agent.domain.prompt.PromptFragmentSource
+import com.hulicode.feature.agent.domain.provider.model.ProviderKey
+import com.hulicode.feature.agent.domain.provider.model.ProviderProfiles
+import com.hulicode.feature.agent.domain.tool.browser.BrowserManager
+import com.hulicode.feature.agent.domain.tool.browser.BrowserUserAgentPreset
+import com.hulicode.feature.execution.domain.ActiveWorkspacePathSource
+import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
+import com.hulicode.feature.execution.domain.ExecutionMode
+import com.hulicode.feature.execution.domain.ExecutionModeStore
+import com.hulicode.feature.groupchat.domain.GroupAgentProfile
+import com.hulicode.feature.groupchat.domain.GroupSpeakFrequency
+import com.hulicode.feature.settings.data.repository.ThemePackRepository
+import com.hulicode.feature.workspace.domain.remote.ftp.FtpServerManager
 import com.hulicode.feature.agent.data.repository.ModelReasoningEffortRepository
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.core.net.GitHubMirrorMode
@@ -104,6 +118,7 @@ import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -177,12 +192,20 @@ class AppControlTool @Inject constructor(
     private val groupChatRepository: GroupChatRepository,
     private val agentDefinitionRepository: dagger.Lazy<AgentDefinitionRepository>,
     private val pluginGrants: dagger.Lazy<PluginGrantsState>,
-    private val modelActions: AppControlModelActions
+    private val modelActions: AppControlModelActions,
+    // 以下全部 Lazy：FTP/浏览器管理器一实例化就有初始化副作用（加载配置、
+    // autoStart 时启动服务、注册标签清理），只在对应键/action 被访问时才创建。
+    private val executionModeStore: dagger.Lazy<ExecutionModeStore>,
+    private val executionBackendRegistry: dagger.Lazy<ExecutionBackendRegistry>,
+    private val ftpServerManager: dagger.Lazy<FtpServerManager>,
+    private val browserManager: dagger.Lazy<BrowserManager>,
+    private val themePackRepository: dagger.Lazy<ThemePackRepository>,
+    private val workspacePathSource: dagger.Lazy<ActiveWorkspacePathSource>
 ) : AgentTool() {
 
     override val name = "appControl"
     override val description =
-        "控制 HuliCode 软件内的全部设置、当前会话深度思考配置与插件。可列出/读取/修改应用偏好设置（超级岛/流体云与小狐狸悬浮窗、主题外观、编辑器、终端、语言、日志、网络代理、更新、通知、后台保活、自动备份、AI 群聊、模型默认选择、提供商配置、容器配置、安全与同步等），调整当前聊天会话的思考强度，开关技能/工具/子代理，也可搜索/安装/启停/卸载插件。安装插件支持本地 zip 路径、HTTP(S) URL 或插件商店 ID。密钥类只写不回显；系统权限（通知/悬浮窗/流体云提升）只能查看状态、需用户在系统设置授予。"
+        "控制 HuliCode 软件内的全部设置、当前会话深度思考配置与插件。可列出/读取/修改应用偏好设置（超级岛/流体云与小狐狸悬浮窗、主题外观与主题包槽位、编辑器、终端、语言、日志、网络代理、更新、通知、后台保活、自动备份、AI 群聊与群聊智能体、提示词片段、执行模式/后端、FTP 服务、浏览器 UA、模型默认选择、提供商配置、容器配置、安全与同步等），调整当前聊天会话的思考强度与快速模式，开关技能/工具/子代理，也可搜索/安装/启停/卸载插件。安装插件支持本地 zip 路径、HTTP(S) URL 或插件商店 ID。密钥类只写不回显；系统权限（通知/悬浮窗/流体云提升）只能查看状态、需用户在系统设置授予。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG)
 
@@ -224,7 +247,7 @@ class AppControlTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取会话思考强度；set_session_reasoning=调整会话思考强度；list_providers=列出模型提供商；create_provider=新建提供商；update_provider=修改提供商配置；delete_provider=删除提供商；set_provider_enabled=启停提供商；list_models=列出供应商模型及配置；fetch_model_config=拉取模型配置预览自动填充；add_model=添加模型（自动拉取配置填充）；update_model=修改/重命名模型配置；delete_model=删除模型；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_skills=列出技能；set_skill_enabled=开关技能；list_tools=列出工具；set_tool_enabled=开关工具；list_subagents=列出子代理；set_subagent_enabled=开关子代理；list_permission_rules=只读查看权限规则；list_container_profiles=只读查看容器档案",
+            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取会话思考强度；set_session_reasoning=调整会话思考强度；list_providers=列出模型提供商；create_provider=新建提供商；update_provider=修改提供商配置；delete_provider=删除提供商；set_provider_enabled=启停提供商；list_models=列出供应商模型及配置；fetch_model_config=拉取模型配置预览自动填充；add_model=添加模型（自动拉取配置填充）；update_model=修改/重命名模型配置；delete_model=删除模型；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_skills=列出技能；set_skill_enabled=开关技能；list_tools=列出工具；set_tool_enabled=开关工具；list_subagents=列出子代理；set_subagent_enabled=开关子代理；list_permission_rules=只读查看权限规则；list_container_profiles=只读查看容器档案；list_theme_packs=列出已装主题包与各槽位当前选择；list_prompts=列出提示词片段；save_prompt=保存提示词片段覆盖；delete_prompt=删除提示词片段覆盖；list_group_agents=列出群聊智能体；save_group_agent=新建/修改群聊智能体；delete_group_agent=删除群聊智能体",
             enum = listOf(
                 "list_settings", "get_setting", "set_setting",
                 "get_session_reasoning", "set_session_reasoning", "update_provider",
@@ -237,7 +260,10 @@ class AppControlTool @Inject constructor(
                 "list_permission_rules", "list_container_profiles",
                 "create_provider", "delete_provider",
                 "list_models", "fetch_model_config", "add_model",
-                "update_model", "delete_model"
+                "update_model", "delete_model",
+                "list_theme_packs",
+                "list_prompts", "save_prompt", "delete_prompt",
+                "list_group_agents", "save_group_agent", "delete_group_agent"
             )
         ),
         "key" to ToolParameter(
@@ -322,7 +348,7 @@ class AppControlTool @Inject constructor(
         "config" to ToolParameter(
             name = "config",
             type = ParameterType.STRING,
-            description = "配置 JSON 字符串（update_provider / create_provider 用供应商字段；add_model / update_model 用模型字段 displayName/contextTokens/inputTokens/outputTokens/supportsVision/supportsTools/supportsReasoning/supportsImageOutput/reasoningLevels/reasoningCanDisable/inputCostUsdPerM/outputCostUsdPerM/setAsDefault/setAsSelected 等，省略则自动填充；如 \"{\\\"name\\\":\\\"...\\\",\\\"type\\\":\\\"OPENAI\\\",\\\"baseUrl\\\":\\\"https://...\\\",\\\"defaultModel\\\":\\\"...\\\"}\"；直接传 JSON 对象也可。create 必填 name/type/baseUrl；apiKey 可传新 Key，不回显，掩码占位会被拒绝；未知字段会被拒绝）",
+            description = "配置 JSON 字符串（update_provider / create_provider 用供应商字段，含 apiKeys 多 Key 数组（字符串或 {value,weight,baseUrl} 对象，只写不回显）、sortOrder、vendorProfileId、代理/customHeaders/scriptParams 等；save_group_agent 用智能体字段 id/name/avatar/description/systemPrompt/providerId/model/skills/enabled/proactive/speakFrequency/colorArgb；add_model / update_model 用模型字段 displayName/contextTokens/inputTokens/outputTokens/supportsVision/supportsTools/supportsReasoning/supportsImageOutput/reasoningLevels/reasoningCanDisable/inputCostUsdPerM/outputCostUsdPerM/setAsDefault/setAsSelected 等，省略则自动填充；如 \"{\\\"name\\\":\\\"...\\\",\\\"type\\\":\\\"OPENAI\\\",\\\"baseUrl\\\":\\\"https://...\\\",\\\"defaultModel\\\":\\\"...\\\"}\"；直接传 JSON 对象也可。create_provider 必填 name/type/baseUrl；apiKey/apiKeys 可传新 Key，不回显，掩码占位会被拒绝；未知字段会被拒绝）",
             required = false
         ),
         "model_id" to ToolParameter(
@@ -352,7 +378,44 @@ class AppControlTool @Inject constructor(
         "effort" to ToolParameter(
             name = "effort",
             type = ParameterType.STRING,
-            description = "思考强度（set_session_reasoning 用）：none/minimal/low/medium/high/xhigh/max；none 为关闭深度思考",
+            description = "思考强度（set_session_reasoning 用）：none/minimal/low/medium/high/xhigh/max；none 为关闭深度思考；与 fast_mode 至少传一个",
+            required = false
+        ),
+        "fast_mode" to ToolParameter(
+            name = "fast_mode",
+            type = ParameterType.BOOLEAN,
+            description = "会话快速模式（set_session_reasoning 用，可选）：true 开启（OpenAI service_tier=fast，可能更快也更贵）；省略不改，可只传 fast_mode 不传 effort",
+            required = false
+        ),
+        "prompt_number" to ToolParameter(
+            name = "prompt_number",
+            type = ParameterType.INTEGER,
+            description = "提示词片段编号 0-99（save_prompt / delete_prompt 用，list_prompts 返回；编号决定注入顺序）",
+            required = false
+        ),
+        "prompt_title" to ToolParameter(
+            name = "prompt_title",
+            type = ParameterType.STRING,
+            description = "提示词片段标题（save_prompt 用，省略沿用现有标题或默认 fragment）",
+            required = false
+        ),
+        "prompt_content" to ToolParameter(
+            name = "prompt_content",
+            type = ParameterType.STRING,
+            description = "提示词片段完整正文（save_prompt 必填，覆盖该编号当前生效内容；开头 <!-- 摘要 --> 注释为列表摘要）",
+            required = false
+        ),
+        "prompt_scope" to ToolParameter(
+            name = "prompt_scope",
+            type = ParameterType.STRING,
+            description = "提示词写入层（save_prompt 用）：global=全局，project=当前工作区；省略写到当前生效的可写层、无则有工作区写项目层否则全局层",
+            enum = listOf("global", "project"),
+            required = false
+        ),
+        "agent_id" to ToolParameter(
+            name = "agent_id",
+            type = ParameterType.STRING,
+            description = "群聊智能体 ID（delete_group_agent 必填；save_group_agent 改现有智能体时也可放 config.id，省略新建）",
             required = false
         )
     )
@@ -450,6 +513,14 @@ class AppControlTool @Inject constructor(
                             append("\n关闭后 AI 等待审批时不再发通知提醒，可能长时间挂起无人处理。")
                         key == "general.goalpromode" ->
                             append("\n目标 Pro 模式开启后，目标运行遇错将自动重试直到完成或手动停止（受 goal 预算上限约束）。")
+                        key == "execution.mode" || key == "execution.activebackendid" ->
+                            append("\n切换执行后端后，后续命令与文件读写将走新后端（远程 SSH 需已配置远程容器档案与连接）。")
+                        key == "ftp.anonymous" && newRaw.trim().lowercase() in setOf("true", "1", "yes", "on") ->
+                            append("\n开启匿名后，同一局域网内任何人无需口令即可访问 FTP 共享目录。")
+                        key == "ftp.autostart" && newRaw.trim().lowercase() in setOf("true", "1", "yes", "on") ->
+                            append("\n开启后每次打开软件都会自动启动 FTP 服务并监听局域网端口。")
+                        key.startsWith("themepack.") ->
+                            append("\n主题包来自已安装插件，应用后对应槽位（应用/图标/编辑器/终端/背景）外观立即切换；写 builtin 恢复内置。")
                     }
                     append("\n确认后立即持久化生效。")
                 }
@@ -463,6 +534,9 @@ class AppControlTool @Inject constructor(
                 val lines = sensitiveFields.map { field ->
                     val newRaw = obj[field]?.jsonPrimitive?.contentOrNull ?: obj[field].toString()
                     val new = when {
+                        // 多 Key 只报数量，Key 值永不进审批详情/回执。
+                        field == "apiKeys" ->
+                            "••••（新多 Key 共 ${(obj[field] as? JsonArray)?.size ?: 0} 条）"
                         field in SECRET_PROVIDER_FIELDS ->
                             if (newRaw.isBlank()) "（清空）" else "••••（新密钥）"
                         // customHeaders/scriptParams：敏感键名的值掩码，其余值脱敏展示。
@@ -481,6 +555,9 @@ class AppControlTool @Inject constructor(
                     val old = when (field) {
                         "baseUrl" -> displaySafeValue(provider?.baseUrl.orEmpty())
                         "apiKey" -> if (provider?.hasUsableApiKey == true) "••••（已设置）" else "（未设置）"
+                        "apiKeys" -> "••••（现多 Key 共 ${provider?.apiKeys?.size ?: 0} 条）"
+                        "vendorProfileId" -> provider?.vendorProfileId.orEmpty().ifBlank { "（未设置）" }
+                        "sortOrder" -> provider?.sortOrder?.toString().orEmpty()
                         "proxyHost" -> displaySafeValue(provider?.proxyHost.orEmpty())
                         "proxyPort" -> provider?.proxyPort?.toString().orEmpty()
                         "proxyUsername" -> maskAccountName(provider?.proxyUsername.orEmpty())
@@ -583,14 +660,20 @@ class AppControlTool @Inject constructor(
                 val obj = args.configObject() ?: return null
                 val baseUrl = obj["baseUrl"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val hasKey = !obj["apiKey"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+                val apiKeysCount = (obj["apiKeys"] as? JsonArray)?.size ?: 0
                 val models = (obj["models"] as? JsonArray)
                     ?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+                val headerKeys = (obj["customHeaders"] as? JsonObject)?.keys.orEmpty()
+                val proxyHost = obj["proxyHost"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 "⚠ 新建模型提供商\n名称：${obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()}\n" +
                     "ID：${args.stringArg("provider_id") ?: obj["id"]?.jsonPrimitive?.contentOrNull ?: "（自动生成）"}\n" +
                     "类型：${obj["type"]?.jsonPrimitive?.contentOrNull.orEmpty()}\n" +
-                    "端点：${displaySafeValue(baseUrl)}\nAPI Key：${if (hasKey) "••••（新密钥）" else "（未设置）"}\n" +
+                    "端点：${displaySafeValue(baseUrl)}\nAPI Key：${if (hasKey) "••••（新密钥）" else "（未设置）"}" +
+                    (if (apiKeysCount > 0) "，多 Key 共 $apiKeysCount 条（值不展示）" else "") + "\n" +
                     "启用：${obj["isEnabled"]?.jsonPrimitive?.contentOrNull ?: "true"}" +
                     (if (models.isEmpty()) "" else "\n模型：${models.joinToString(", ")}") +
+                    (if (proxyHost.isBlank()) "" else "\n代理：${displaySafeValue(proxyHost)}:${obj["proxyPort"]?.jsonPrimitive?.contentOrNull.orEmpty()}") +
+                    (if (headerKeys.isEmpty()) "" else "\n自定义请求头键：${headerKeys.joinToString(", ")}（值不展示）") +
                     "\n后续请求（含对话内容）可能发往该端点。"
             }
             "delete_provider" -> {
@@ -599,6 +682,60 @@ class AppControlTool @Inject constructor(
                 val refs = providerReferenceLabels(id)
                 "⚠ 删除模型提供商 ${provider?.name ?: id}（含其 API Key 与模型列表，不可恢复）" +
                     if (refs.isEmpty()) "" else "\n将一并清除引用：${refs.joinToString("、")}"
+            }
+            "save_prompt" -> {
+                val number = args.intArg("prompt_number")
+                val content = (args["prompt_content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val existing = number?.let {
+                    withContext(Dispatchers.IO) {
+                        promptFragmentCatalog.fragment(it, workspacePathSource.get().currentPath())
+                    }
+                }
+                "⚠ 保存提示词片段（编号 ${number ?: "缺失"}，作用域 ${args.stringArg("prompt_scope") ?: "当前生效层"}）\n" +
+                    "标题：${args.stringArg("prompt_title") ?: existing?.title ?: "fragment"}\n" +
+                    "当前来源：${existing?.source?.name ?: "（新建）"}，新正文 ${content.length} 字符\n" +
+                    "正文摘要：${displaySafeValue(content.replace('\n', ' '), 200)}\n" +
+                    "保存后该片段将注入后续会话的系统提示词；同编号其它可写层覆盖会被清掉。"
+            }
+            "delete_prompt" -> {
+                val number = args.intArg("prompt_number")
+                val existing = number?.let {
+                    withContext(Dispatchers.IO) {
+                        promptFragmentCatalog.fragment(it, workspacePathSource.get().currentPath())
+                    }
+                }
+                "⚠ 删除提示词片段覆盖（编号 ${number ?: "缺失"}，标题 ${existing?.title ?: "未知"}，" +
+                    "来源 ${existing?.source?.name ?: "未知"}）；删后回退到下一层（本地/内置）内容。"
+            }
+            "save_group_agent" -> {
+                val obj = args.configObject()
+                val id = args.stringArg("agent_id") ?: obj?.get("id")?.jsonPrimitive?.contentOrNull
+                groupChatRepository.ensureLoaded()
+                val existing = id?.let { aid ->
+                    groupChatRepository.snapshot.value.agents.firstOrNull { it.id == aid }
+                }
+                val systemPrompt = obj?.get("systemPrompt")?.jsonPrimitive?.contentOrNull
+                "⚠ ${if (existing == null) "新建" else "修改"}群聊智能体 " +
+                    "${obj?.get("name")?.jsonPrimitive?.contentOrNull ?: existing?.name ?: "（未命名）"}" +
+                    "（${existing?.id ?: id ?: "自动生成 ID"}${if (existing?.builtin == true) "，内置" else ""}）\n" +
+                    "模型：${obj?.get("providerId")?.jsonPrimitive?.contentOrNull ?: existing?.providerId ?: "跟随默认"}" +
+                    " / ${obj?.get("model")?.jsonPrimitive?.contentOrNull ?: existing?.model ?: "-"}\n" +
+                    if (systemPrompt != null) {
+                        "系统提示词（${systemPrompt.length} 字符）摘要：${displaySafeValue(systemPrompt.replace('\n', ' '), 200)}"
+                    } else {
+                        "系统提示词：不改（现 ${existing?.systemPrompt?.length ?: 0} 字符）"
+                    }
+            }
+            "delete_group_agent" -> {
+                val id = args.stringArg("agent_id") ?: args.configObject()
+                    ?.get("id")?.jsonPrimitive?.contentOrNull
+                groupChatRepository.ensureLoaded()
+                val snapshot = groupChatRepository.snapshot.value
+                val existing = snapshot.agents.firstOrNull { it.id == id }
+                val memberGroups = snapshot.groups.count { id != null && id in it.memberIds }
+                "⚠ 删除群聊智能体 ${existing?.name ?: id ?: "（缺失 ID）"}（${id ?: "-"}，" +
+                    "${if (existing?.builtin == true) "内置，删除将被拒绝" else "非内置"}，" +
+                    "现为 $memberGroups 个群的成员，删除后一并移出这些群，不可恢复）"
             }
             else -> null
         }
@@ -846,7 +983,13 @@ class AppControlTool @Inject constructor(
             }
             "set_session_reasoning" -> {
                 val sid = args.stringArg("session_id") ?: sessionUseCase.currentSessionId
-                "调整会话思考强度 ${args["effort"]?.jsonPrimitive?.contentOrNull.orEmpty()}" + if (sid != null) "（会话 $sid）" else ""
+                val parts = listOfNotNull(
+                    args["effort"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?.let { "思考强度 $it" },
+                    args.boolArg("fast_mode")?.let { "快速模式 ${if (it) "开" else "关"}" }
+                )
+                "调整会话" + parts.joinToString("、").ifBlank { "思考配置" } +
+                    if (sid != null) "（会话 $sid）" else ""
             }
             "update_provider" -> {
                 val changed = args.configObject()?.keys.orEmpty()
@@ -865,6 +1008,10 @@ class AppControlTool @Inject constructor(
             "delete_model" -> "删除模型 ${args["model_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}（提供商 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}）"
             "create_provider" -> "新建模型提供商"
             "delete_provider" -> "删除模型提供商 ${args["provider_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "save_prompt" -> "保存提示词片段 ${args["prompt_number"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "delete_prompt" -> "删除提示词片段覆盖 ${args["prompt_number"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "save_group_agent" -> "保存群聊智能体 ${args.configObject()?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "delete_group_agent" -> "删除群聊智能体 ${args["agent_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
             in AppControlActions.READ_ONLY -> "读取/查询应用信息"
             else -> "未知操作：$action"
         }
@@ -931,6 +1078,13 @@ class AppControlTool @Inject constructor(
                 "add_model" -> modelActions.addModel(args)
                 "update_model" -> modelActions.updateModel(args)
                 "delete_model" -> modelActions.deleteModel(args)
+                "list_theme_packs" -> listThemePacks()
+                "list_prompts" -> listPrompts()
+                "save_prompt" -> savePrompt(args)
+                "delete_prompt" -> deletePrompt(args)
+                "list_group_agents" -> listGroupAgents()
+                "save_group_agent" -> saveGroupAgent(args)
+                "delete_group_agent" -> deleteGroupAgent(args)
                 else -> ToolResult.Error("未知 action：$action")
             }
     }
@@ -1301,6 +1455,43 @@ class AppControlTool @Inject constructor(
         put("groupChat.maxRounds", groupChat.maxRounds)
         put("groupChat.maxConcurrent", groupChat.maxConcurrent)
         put("groupChat.showAvatarNickname", groupChat.showAvatarNickname)
+
+        // 执行模式/后端：mode 是内置两档的派生视图，activeBackendId 含插件后端。
+        val executionStore = executionModeStore.get()
+        put("execution.mode", executionStore.executionModeFlow.first().name)
+        put("execution.activeBackendId", executionStore.activeBackendIdFlow.first())
+
+        // FTP 服务配置：口令只写不读掩码，用户名掩码回读。
+        // 首次访问会实例化 FtpServerManager 并等其异步加载落定（口令非空为
+        // 加载完成信号）；autoStart=true 时按其语义会随之启动服务。
+        val ftp = ftpServerManager.get()
+        withTimeoutOrNull(3_000) { ftp.password.first { it.isNotBlank() } }
+        put("ftp.port", ftp.port.value)
+        put("ftp.username", maskAccountName(ftp.username.value))
+        put("ftp.password", if (ftp.password.value.isBlank()) "" else "******")
+        put("ftp.anonymous", ftp.isAnonymous.value)
+        put("ftp.autoStart", ftp.autoStart.value)
+
+        // 浏览器 UA：读 browser_settings 持久化值（与 BrowserManager 同源），
+        // 不为只读快照实例化浏览器管理器；写入走管理器实时应用到标签页。
+        val browserPrefs = context.getSharedPreferences("browser_settings", Context.MODE_PRIVATE)
+        put("browser.uaPreset", BrowserUserAgentPreset.fromId(browserPrefs.getString("ua_preset", null)).name)
+        put("browser.customUa", browserPrefs.getString("custom_ua", "").orEmpty())
+
+        // 主题包槽位：builtin 或插件包标识 pluginId:themeId（list_theme_packs 查可选值）。
+        val themePacks = themePackRepository.get()
+        val themeSelection = themePacks.appearanceFlow.first().selection
+        put("themePack.app", themeSelection.packs[ThemePackSlot.APP]?.key ?: "builtin")
+        put("themePack.icons", themeSelection.packs[ThemePackSlot.ICONS]?.key ?: "builtin")
+        put("themePack.editor", themeSelection.packs[ThemePackSlot.EDITOR]?.key ?: "builtin")
+        put("themePack.terminal", themeSelection.packs[ThemePackSlot.TERMINAL]?.key ?: "builtin")
+        put("themePack.background", themeSelection.packs[ThemePackSlot.BACKGROUND]?.key ?: "builtin")
+        put("appearance.personalBackgroundHidden", themePacks.personalBackgroundHiddenFlow.first())
+
+        // 自动备份口令/明文确认只读状态：口令设置与明文风险确认只能用户在
+        // 备份页完成，AI 不得代设口令或代确认明文。
+        put("backup.autoEncrypted", autoBackup.encrypted)
+        put("backup.autoPlaintextAcknowledged", autoBackup.plaintextAcknowledged)
         return result
     }
 
@@ -1619,6 +1810,90 @@ class AppControlTool @Inject constructor(
             "groupchat.showavatarnickname" -> groupChatRepository.updateSettings {
                 it.copy(showAvatarNickname = bool())
             }
+
+            "execution.mode" -> {
+                val mode = enumValue<ExecutionMode>(value)
+                val backendId = when (mode) {
+                    ExecutionMode.LOCAL_PROOT -> ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID
+                    ExecutionMode.REMOTE_SSH -> ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID
+                }
+                // 与远程连接工具同口径：持久化 + 注册表即时切换，不停当前运行
+                // （UI 路径的清理协调器会停全部 Agent，不能在 AI 工具里用）。
+                executionModeStore.get().setExecutionMode(mode)
+                if (!executionBackendRegistry.get().setActiveBackend(backendId)) {
+                    throw IllegalStateException("执行后端切换失败：$backendId 未注册")
+                }
+            }
+            "execution.activebackendid" -> {
+                val registry = executionBackendRegistry.get()
+                val available = registry.backends.value.map { it.id }
+                if (value !in available) {
+                    throw IllegalArgumentException(
+                        "执行后端不存在：$value，可选：${available.joinToString("/")}"
+                    )
+                }
+                executionModeStore.get().setActiveBackendId(value)
+                if (!registry.setActiveBackend(value)) {
+                    throw IllegalStateException("执行后端切换失败：$value 未注册")
+                }
+            }
+
+            "ftp.port" -> saveFtpConfig {
+                it.copy(port = int().also { p ->
+                    require(p in 1..65535) { "ftp.port 需在 1..65535" }
+                })
+            }
+            "ftp.username" -> saveFtpConfig {
+                it.copy(username = value.also { name ->
+                    require(name.isNotBlank() && name.length <= 64 &&
+                        name.none { ch -> ch.isWhitespace() || ch.isISOControl() }) {
+                        "ftp.username 不能为空、不能含空白/控制字符且 <=64 字符"
+                    }
+                })
+            }
+            "ftp.password" -> saveFtpConfig {
+                it.copy(password = value.also { pw ->
+                    require(pw.length >= 8) {
+                        "ftp.password 至少 8 位且不能清空（传新口令；当前口令只写不读）"
+                    }
+                })
+            }
+            "ftp.anonymous" -> saveFtpConfig { it.copy(anonymous = bool()) }
+            "ftp.autostart" -> saveFtpConfig { it.copy(autoStart = bool()) }
+
+            "browser.uapreset" -> {
+                val preset = BrowserUserAgentPreset.entries.firstOrNull {
+                    it.name.equals(value, ignoreCase = true) || it.id.equals(value, ignoreCase = true)
+                } ?: throw IllegalArgumentException(
+                    "无效 browser.uaPreset：$value，可选：" +
+                        BrowserUserAgentPreset.entries.joinToString("/") { it.name }
+                )
+                val customUa = context.getSharedPreferences("browser_settings", Context.MODE_PRIVATE)
+                    .getString("custom_ua", "").orEmpty()
+                browserManager.get().setUserAgent(preset, customUa)
+            }
+            "browser.customua" -> {
+                require(value.length <= 512 && value.none { it.isISOControl() }) {
+                    "browser.customUa 需 <=512 字符且不能含控制字符/换行"
+                }
+                // 写自定义 UA 即切到 CUSTOM 预设才生效（与浏览器内自定义弹窗同口径）；
+                // 空串清除自定义值，预设保持 CUSTOM 时回退系统 UA。
+                browserManager.get().setUserAgent(BrowserUserAgentPreset.CUSTOM, value)
+            }
+
+            "themepack.app" -> setThemePackSlot(ThemePackSlot.APP, value)
+            "themepack.icons" -> setThemePackSlot(ThemePackSlot.ICONS, value)
+            "themepack.editor" -> setThemePackSlot(ThemePackSlot.EDITOR, value)
+            "themepack.terminal" -> setThemePackSlot(ThemePackSlot.TERMINAL, value)
+            "themepack.background" -> setThemePackSlot(ThemePackSlot.BACKGROUND, value)
+            "appearance.personalbackgroundhidden" ->
+                themePackRepository.get().setPersonalBackgroundHidden(bool())
+
+            // 自动备份口令/明文确认是用户专属决定：只读展示，AI 不得代设/代确认。
+            "backup.autoencrypted", "backup.autoplaintextacknowledged" ->
+                throw IllegalArgumentException(
+                    "该键为只读状态：$key（自动备份口令设置与明文风险确认只能由用户在备份页完成）"
+                )
             else -> {
                 val tierPart = key.removePrefix("models.subagent.").split(".")
                 if (key.startsWith("models.subagent.") && tierPart.size == 2) {
@@ -1665,6 +1940,12 @@ class AppControlTool @Inject constructor(
                 parseBool(value) == true && Build.VERSION.SDK_INT >= 36 &&
                 !canPostPromotedNotifications() ->
                 "⚠ 流体云/实时更新提升权限未授予，可能只显示普通实时通知。"
+            key == "execution.mode" && value.uppercase() == "REMOTE_SSH" ->
+                "⚠ 已切远程 SSH 后端；若远程容器档案/连接未配置，后续命令与文件读写会失败，可用 container.activeProfileId 核对当前档案。"
+            key == "ftp.anonymous" && parseBool(value) == true ->
+                "⚠ FTP 匿名访问已开启：同局域网任何人无需口令即可访问共享目录。"
+            key == "ftp.autostart" && parseBool(value) == true ->
+                "⚠ FTP 自启动已开启：每次打开软件都会自动监听局域网端口。"
             key == "floatingwindow.positionx" || key == "floatingwindow.positiony" -> {
                 val floating = generalSettings.floatingWindowSettingsFlow.first()
                 "当前持久化位置 (${floating.positionX}, ${floating.positionY})" +
@@ -1705,6 +1986,341 @@ class AppControlTool @Inject constructor(
         } else {
             AutoBackupScheduler.cancel(context)
         }
+    }
+
+    /** FTP 配置的当前值快照（口令只在内部流转，永不进工具结果/审批详情）。 */
+    private data class FtpConfig(
+        val port: Int,
+        val username: String,
+        val password: String,
+        val anonymous: Boolean,
+        val autoStart: Boolean
+    )
+
+    /**
+     * FTP 单键写入：等管理器异步加载落定后以当前全量配置改一项再 saveConfig，
+     * 避免加载未完成时用默认值覆盖已存口令/用户名。saveConfig 对弱口令是
+     * 静默拒绝（只写 errorMessage），写后必须回读核对，不得报假成功。
+     */
+    private suspend fun saveFtpConfig(transform: (FtpConfig) -> FtpConfig) {
+        val ftp = ftpServerManager.get()
+        withTimeoutOrNull(3_000) { ftp.password.first { it.isNotBlank() } }
+            ?: throw IllegalStateException("FTP 配置加载超时，未做修改")
+        val current = FtpConfig(
+            port = ftp.port.value,
+            username = ftp.username.value,
+            password = ftp.password.value,
+            anonymous = ftp.isAnonymous.value,
+            autoStart = ftp.autoStart.value
+        )
+        val updated = transform(current)
+        ftp.saveConfig(
+            updated.port, updated.username, updated.password,
+            updated.anonymous, updated.autoStart
+        )
+        val applied = ftp.port.value == updated.port &&
+            ftp.username.value == updated.username &&
+            ftp.password.value == updated.password &&
+            ftp.isAnonymous.value == updated.anonymous &&
+            ftp.autoStart.value == updated.autoStart
+        if (!applied) {
+            throw IllegalStateException(
+                "FTP 配置保存被拒绝：${ftp.errorMessage.value ?: "回读与请求不一致"}"
+            )
+        }
+    }
+
+    /** 主题包槽位写入：builtin/空串恢复内置，其余须为已启用插件的包标识。 */
+    private suspend fun setThemePackSlot(slot: ThemePackSlot, rawValue: String) {
+        val value = rawValue.trim()
+        if (value.isEmpty() || value.equals("builtin", ignoreCase = true) ||
+            value.equals("default", ignoreCase = true) || value.equals("none", ignoreCase = true)
+        ) {
+            themePackRepository.get().resetSlot(slot)
+            return
+        }
+        pluginManager.ensureLoaded()
+        val themes = pluginManager.plugins.value.filter { it.isActive }
+            .flatMap { it.content.themes }
+        val theme = themes.firstOrNull { it.key == value }
+            ?: throw IllegalArgumentException(
+                "主题包不存在或所属插件未启用：$value（先 list_theme_packs 确认，" +
+                    "可选：${themes.joinToString("/") { it.key }.ifBlank { "无" }}）"
+            )
+        if (!theme.spec.supplies(slot)) {
+            throw IllegalArgumentException(
+                "主题包 $value 不提供 ${slot.name} 槽位（提供：" +
+                    ThemePackSlot.entries.filter { theme.spec.supplies(it) }
+                        .joinToString("/") { it.name } + "）"
+            )
+        }
+        if (!pluginManager.applyTheme(theme, setOf(slot))) {
+            throw IllegalStateException("主题包应用失败：$value -> ${slot.name}（包资源可能已失效）")
+        }
+    }
+
+    private suspend fun listThemePacks(): ToolResult {
+        pluginManager.ensureLoaded()
+        val themePacks = themePackRepository.get()
+        val selection = themePacks.appearanceFlow.first().selection
+        fun slotValue(slot: ThemePackSlot): String = selection.packs[slot]?.key ?: "builtin"
+        return ToolResult.Success(buildJsonObject {
+            put("slots", buildJsonObject {
+                put("app", slotValue(ThemePackSlot.APP))
+                put("icons", slotValue(ThemePackSlot.ICONS))
+                put("editor", slotValue(ThemePackSlot.EDITOR))
+                put("terminal", slotValue(ThemePackSlot.TERMINAL))
+                put("background", slotValue(ThemePackSlot.BACKGROUND))
+            })
+            put("personalBackgroundHidden", themePacks.personalBackgroundHiddenFlow.first())
+            put("packs", buildJsonArray {
+                pluginManager.plugins.value.forEach { plugin ->
+                    plugin.content.themes.forEach { theme ->
+                        add(buildJsonObject {
+                            put("key", theme.key)
+                            put("pluginId", theme.pluginId)
+                            put("themeId", theme.localId)
+                            put("name", theme.spec.name)
+                            put("pluginActive", plugin.isActive)
+                            put("slots", JsonArray(
+                                ThemePackSlot.entries.filter { theme.spec.supplies(it) }
+                                    .map { JsonPrimitive(it.name.lowercase()) }
+                            ))
+                        })
+                    }
+                }
+            })
+            put("note", "用 set_setting themePack.app/icons/editor/terminal/background 写包 key 应用到单槽位，写 builtin 恢复内置；只有 pluginActive=true 的包可应用。")
+        })
+    }
+
+    private suspend fun listPrompts(): ToolResult {
+        val projectRoot = workspacePathSource.get().currentPath()
+        val fragments = withContext(Dispatchers.IO) { promptFragmentCatalog.list(projectRoot) }
+        return ToolResult.Success(buildJsonObject {
+            put("builtinDisabled", promptFragmentCatalog.isBuiltinDisabled())
+            put("prompts", buildJsonArray {
+                fragments.forEach { fragment ->
+                    add(buildJsonObject {
+                        put("number", fragment.number)
+                        put("title", fragment.title)
+                        put("source", fragment.source.name)
+                        put("editable", fragment.editable)
+                        put("description", fragment.description)
+                        put("contentChars", fragment.content.length)
+                        // 自定义片段回全文供编辑；内置/本地只给摘要，避免整段系统
+                        // 提示词重复灌进上下文（其内容本就在系统提示词里）。
+                        if (fragment.editable) {
+                            put("content", fragment.content.take(20_000))
+                            if (fragment.content.length > 20_000) put("contentTruncated", true)
+                        }
+                    })
+                }
+            })
+        })
+    }
+
+    private suspend fun savePrompt(args: Map<String, JsonElement>): ToolResult {
+        val number = args.intArg("prompt_number")
+            ?: return ToolResult.Error("save_prompt 缺少 prompt_number（0-99）")
+        if (number !in 0..99) return ToolResult.Error("prompt_number 需在 0-99：$number")
+        val content = (args["prompt_content"] as? JsonPrimitive)?.contentOrNull
+            ?: return ToolResult.Error("save_prompt 缺少 prompt_content")
+        if (content.length > 32_000) {
+            return ToolResult.Error("prompt_content 过长（<=32000 字符）：${content.length}")
+        }
+        val target = when (args.stringArg("prompt_scope")?.lowercase()) {
+            null -> null
+            "global" -> PromptFragmentSource.GLOBAL
+            "project" -> PromptFragmentSource.PROJECT
+            else -> return ToolResult.Error("prompt_scope 只能 global 或 project")
+        }
+        val projectRoot = workspacePathSource.get().currentPath()
+        if (target == PromptFragmentSource.PROJECT && projectRoot.isBlank()) {
+            return ToolResult.Error("当前没有工作区，项目层不可写；改用 prompt_scope=global")
+        }
+        val existing = withContext(Dispatchers.IO) {
+            promptFragmentCatalog.fragment(number, projectRoot)
+        }
+        val title = args.stringArg("prompt_title") ?: existing?.title ?: "fragment"
+        val saved = withContext(Dispatchers.IO) {
+            promptFragmentCatalog.saveOverride(number, title, content, projectRoot, target)
+        }
+        if (!saved) return ToolResult.Error("提示词片段 $number 保存失败")
+        val after = withContext(Dispatchers.IO) {
+            promptFragmentCatalog.fragment(number, projectRoot)
+        }
+        if (after == null || after.content != content) {
+            return ToolResult.Error("提示词片段 $number 保存后回读不一致，请 list_prompts 核对")
+        }
+        return ToolResult.Success(buildJsonObject {
+            put("saved", true)
+            put("number", number)
+            put("title", after.title)
+            put("source", after.source.name)
+            put("contentChars", after.content.length)
+        })
+    }
+
+    private suspend fun deletePrompt(args: Map<String, JsonElement>): ToolResult {
+        val number = args.intArg("prompt_number")
+            ?: return ToolResult.Error("delete_prompt 缺少 prompt_number（0-99）")
+        if (number !in 0..99) return ToolResult.Error("prompt_number 需在 0-99：$number")
+        val projectRoot = workspacePathSource.get().currentPath()
+        val existing = withContext(Dispatchers.IO) {
+            promptFragmentCatalog.fragment(number, projectRoot)
+        } ?: return ToolResult.Error("提示词片段不存在：$number")
+        if (!existing.editable) {
+            return ToolResult.Error(
+                "提示词片段 $number 当前为 ${existing.source.name} 来源、没有自定义覆盖可删；" +
+                    "要改内容用 save_prompt 写覆盖，要整体禁用内置用 prompts.disableBuiltin"
+            )
+        }
+        val deleted = withContext(Dispatchers.IO) {
+            promptFragmentCatalog.deleteOverride(number, projectRoot)
+        }
+        if (!deleted) return ToolResult.Error("提示词片段 $number 覆盖删除失败")
+        val after = withContext(Dispatchers.IO) {
+            promptFragmentCatalog.fragment(number, projectRoot)
+        }
+        return ToolResult.Success(buildJsonObject {
+            put("deleted", true)
+            put("number", number)
+            put("title", existing.title)
+            put("fallbackSource", after?.source?.name ?: "NONE")
+        })
+    }
+
+    private suspend fun listGroupAgents(): ToolResult {
+        groupChatRepository.ensureLoaded()
+        val agents = groupChatRepository.snapshot.value.agents
+        return ToolResult.Success(buildJsonObject {
+            put("agents", buildJsonArray {
+                agents.forEach { agent ->
+                    add(buildJsonObject {
+                        put("id", agent.id)
+                        put("name", agent.name)
+                        put("avatar", agent.avatar)
+                        put("hasAvatarImage", !agent.avatarImagePath.isNullOrBlank())
+                        put("colorArgb", agent.colorArgb)
+                        put("description", agent.description)
+                        put("systemPrompt", agent.systemPrompt.take(8_000))
+                        if (agent.systemPrompt.length > 8_000) {
+                            put("systemPromptTruncated", true)
+                            put("systemPromptChars", agent.systemPrompt.length)
+                        }
+                        put("providerId", agent.providerId)
+                        put("model", agent.model)
+                        put("skills", JsonArray(agent.skills.map { JsonPrimitive(it) }))
+                        put("enabled", agent.enabled)
+                        put("proactive", agent.proactive)
+                        put("speakFrequency", agent.speakFrequency.name)
+                        put("builtin", agent.builtin)
+                    })
+                }
+            })
+        })
+    }
+
+    private suspend fun saveGroupAgent(args: Map<String, JsonElement>): ToolResult {
+        val obj = args.configObject()
+            ?: return ToolResult.Error("save_group_agent 缺少合法 config（JSON 字符串或对象）")
+        val allowedKeys = setOf(
+            "id", "name", "avatar", "description", "systemPrompt", "providerId",
+            "model", "skills", "enabled", "proactive", "speakFrequency", "colorArgb"
+        )
+        val unknown = obj.keys - allowedKeys
+        if (unknown.isNotEmpty()) {
+            return ToolResult.Error("save_group_agent 不支持字段：${unknown.joinToString(", ")}")
+        }
+        fun string(key: String): String? {
+            val raw = obj[key] ?: return null
+            if (raw is JsonNull) return ""
+            return (raw as? JsonPrimitive)?.contentOrNull
+                ?: throw IllegalArgumentException("$key 必须是字符串")
+        }
+        fun bool(key: String): Boolean? {
+            val raw = obj[key] ?: return null
+            return (raw as? JsonPrimitive)?.contentOrNull?.let(::parseBool)
+                ?: throw IllegalArgumentException("$key 必须是布尔值")
+        }
+        groupChatRepository.ensureLoaded()
+        val id = args.stringArg("agent_id") ?: string("id")?.takeIf { it.isNotBlank() }
+        val existing = id?.let { aid ->
+            groupChatRepository.snapshot.value.agents.firstOrNull { it.id == aid }
+        }
+        if (id != null && existing == null) {
+            return ToolResult.Error("群聊智能体不存在：$id（新建请省略 id/agent_id）")
+        }
+        val name = string("name") ?: existing?.name
+            ?: return ToolResult.Error("save_group_agent 新建需要 config.name")
+        if (name.isBlank()) return ToolResult.Error("name 不能为空")
+        val providerId = string("providerId") ?: existing?.providerId
+        if (!providerId.isNullOrBlank() && providerRepository.getProviderById(providerId) == null) {
+            return ToolResult.Error("提供商不存在：$providerId（先 list_providers 确认；清空写空串跟随默认）")
+        }
+        val skills = obj["skills"]?.let { raw ->
+            (raw as? JsonArray)?.map {
+                (it as? JsonPrimitive)?.contentOrNull
+                    ?: return ToolResult.Error("skills 数组元素必须都是字符串")
+            } ?: return ToolResult.Error("skills 必须是字符串数组")
+        }
+        val colorArgb = obj["colorArgb"]?.let { raw ->
+            (raw as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.toInt()
+                ?: return ToolResult.Error("colorArgb 必须是整数（ARGB）")
+        }
+        val base = existing ?: GroupAgentProfile(id = "", name = name)
+        val saved = groupChatRepository.saveAgent(
+            base.copy(
+                name = name,
+                avatar = string("avatar") ?: base.avatar,
+                description = string("description") ?: base.description,
+                systemPrompt = string("systemPrompt") ?: base.systemPrompt,
+                providerId = providerId?.takeIf { it.isNotBlank() },
+                model = (string("model") ?: base.model)?.takeIf { it.isNotBlank() },
+                skills = skills ?: base.skills,
+                enabled = bool("enabled") ?: base.enabled,
+                proactive = bool("proactive") ?: base.proactive,
+                speakFrequency = string("speakFrequency")
+                    ?.let { enumValue<GroupSpeakFrequency>(it) } ?: base.speakFrequency,
+                colorArgb = colorArgb ?: base.colorArgb
+            )
+        )
+        // 仓储在智能体数量达上限时静默拒绝新增：回读确认真的落盘。
+        val persisted = groupChatRepository.snapshot.value.agents
+            .firstOrNull { it.id == saved.id }
+        if (persisted == null) {
+            return ToolResult.Error("群聊智能体保存被拒绝（数量可能已达上限），请 list_group_agents 核对")
+        }
+        return ToolResult.Success(buildJsonObject {
+            put("saved", true)
+            put("created", existing == null)
+            put("id", persisted.id)
+            put("name", persisted.name)
+            put("enabled", persisted.enabled)
+            put("builtin", persisted.builtin)
+        })
+    }
+
+    private suspend fun deleteGroupAgent(args: Map<String, JsonElement>): ToolResult {
+        val id = args.stringArg("agent_id")
+            ?: args.configObject()?.get("id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: return ToolResult.Error("delete_group_agent 缺少 agent_id")
+        groupChatRepository.ensureLoaded()
+        val existing = groupChatRepository.snapshot.value.agents.firstOrNull { it.id == id }
+            ?: return ToolResult.Error("群聊智能体不存在：$id")
+        if (existing.builtin) {
+            return ToolResult.Error("内置群聊智能体不能删除：${existing.name}（可 save_group_agent 修改或 enabled=false 停用）")
+        }
+        groupChatRepository.deleteAgent(id)
+        if (groupChatRepository.snapshot.value.agents.any { it.id == id }) {
+            return ToolResult.Error("群聊智能体删除失败：$id")
+        }
+        return ToolResult.Success(buildJsonObject {
+            put("deleted", true)
+            put("id", id)
+            put("name", existing.name)
+        })
     }
 
     private fun listSubagents(): ToolResult {
@@ -1898,12 +2514,89 @@ class AppControlTool @Inject constructor(
             .forEach { sessionUseCase.updateProviderModel(it.id, null, null) }
     }
 
+    /**
+     * apiKeys 多 Key 解析（create/update 共用）：元素为字符串 Key，或
+     * {value, weight?, baseUrl?} 对象。只写不读：掩码占位拒绝，错误文案
+     * 不回显 Key 值本身。
+     */
+    private fun parseProviderKeys(obj: JsonObject): List<ProviderKey>? {
+        val raw = obj["apiKeys"] ?: return null
+        val array = raw as? JsonArray
+            ?: throw IllegalArgumentException("apiKeys 必须是数组（字符串或 {value,weight,baseUrl} 对象）")
+        if (array.size > 64) throw IllegalArgumentException("apiKeys 最多 64 条")
+        return array.mapIndexed { index, element ->
+            val key = when (element) {
+                is JsonPrimitive -> ProviderKey(
+                    element.contentOrNull?.trim().orEmpty()
+                )
+                is JsonObject -> {
+                    val unknown = element.keys - setOf("value", "weight", "baseUrl")
+                    if (unknown.isNotEmpty()) {
+                        throw IllegalArgumentException(
+                            "apiKeys[$index] 不支持字段：${unknown.joinToString(", ")}"
+                        )
+                    }
+                    val weight = element["weight"]?.let {
+                        (it as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                            ?.takeIf { w -> w in 0..1_000_000 }
+                            ?: throw IllegalArgumentException("apiKeys[$index].weight 必须是 0..1000000 整数")
+                    } ?: 1
+                    val baseUrl = (element["baseUrl"] as? JsonPrimitive)?.contentOrNull
+                        ?.trim().orEmpty()
+                    if (baseUrl.isNotEmpty()) {
+                        val uri = runCatching { java.net.URI(baseUrl) }.getOrNull()
+                        if (uri == null || (uri.scheme != "http" && uri.scheme != "https") ||
+                            uri.host.isNullOrBlank()
+                        ) {
+                            throw IllegalArgumentException("apiKeys[$index].baseUrl 必须是 http(s) 地址")
+                        }
+                    }
+                    ProviderKey(
+                        value = (element["value"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty(),
+                        weight = weight,
+                        baseUrl = baseUrl
+                    )
+                }
+                else -> throw IllegalArgumentException("apiKeys[$index] 必须是字符串或对象")
+            }
+            if (key.value.isBlank()) {
+                throw IllegalArgumentException("apiKeys[$index] 的 Key 不能为空（清空多 Key 传空数组）")
+            }
+            if (key.value == "******" || key.value.contains("••••")) {
+                throw IllegalArgumentException("apiKeys[$index] 是掩码占位，不能写回；传真实新 Key 或省略 apiKeys")
+            }
+            key
+        }
+    }
+
+    /** vendorProfileId 校验：空串清除，非空必须是已知厂商档案 id。 */
+    private fun validateVendorProfileId(raw: String?): String? {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty()) return null
+        if (ProviderProfiles.byId(value) == null) {
+            throw IllegalArgumentException(
+                "未知 vendorProfileId：$value，可选：" +
+                    ProviderProfiles.all.joinToString("/") { it.id }
+            )
+        }
+        return value
+    }
+
     private suspend fun createProvider(args: Map<String, JsonElement>): ToolResult {
         val obj = args.configObject()
             ?: return ToolResult.Error("create_provider 缺少合法 config（JSON 字符串或对象）")
+        // 字段面与 update_provider 对齐：建时即可设代理/headers/多 Key 等，
+        // 不必建完再 update 一次。
         val allowedKeys = setOf(
             "id", "name", "type", "baseUrl", "defaultModel", "models",
-            "selectedModel", "apiKey", "isEnabled", "useFullUrl", "useResponseApi"
+            "selectedModel", "apiKey", "apiKeys", "isEnabled", "useFullUrl",
+            "useResponseApi", "useResponseWebSocket", "multiKeyEnabled",
+            "keyRotationStrategy", "keyCooldownMinutes", "keySwitchStatusCodes",
+            "maxConcurrentRequests", "anthropicCacheBreakpoints", "openaiChatCacheKey",
+            "dashboardScriptPath", "dashboardRefreshInterval", "customHeaders",
+            "scriptParams", "sortOrder", "vendorProfileId",
+            "proxyEnabled", "proxyType", "proxyHost", "proxyPort",
+            "proxyUsername", "proxyPassword"
         )
         val unknown = obj.keys - allowedKeys
         if (unknown.isNotEmpty()) {
@@ -1914,6 +2607,24 @@ class AppControlTool @Inject constructor(
         fun bool(key: String, default: Boolean): Boolean? {
             val raw = obj[key] ?: return default
             return (raw as? JsonPrimitive)?.contentOrNull?.let(::parseBool)
+        }
+        fun int(key: String): Int? {
+            val raw = obj[key] ?: return null
+            return (raw as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                ?: throw IllegalArgumentException("$key 必须是整数")
+        }
+        fun stringMap(key: String): Map<String, String>? {
+            val raw = obj[key] ?: return null
+            val map = raw as? JsonObject
+                ?: throw IllegalArgumentException("$key 必须是字符串键值对象")
+            return map.mapValues { (k, v) ->
+                val value = v.jsonPrimitive.contentOrNull
+                    ?: throw IllegalArgumentException("$key.$k 的值必须是字符串")
+                if (value == "******" || value.contains("••••")) {
+                    throw IllegalArgumentException("$key.$k 是掩码占位，不能写回；传真实新值或省略")
+                }
+                value
+            }
         }
         val name = string("name") ?: return ToolResult.Error("create_provider 需要 config.name")
         if (name.length > 80) return ToolResult.Error("create_provider config.name 过长（<=80）")
@@ -1962,24 +2673,74 @@ class AppControlTool @Inject constructor(
         // 默认/选中模型不在列表里时补进列表，避免建出选不中的提供商。
         val allModels = (models + listOf(defaultModel, selectedModel))
             .filter { it.isNotBlank() }.distinct()
+        val proxyPassword = string("proxyPassword").orEmpty()
+        if (proxyPassword == "******" || proxyPassword.contains("••••")) {
+            return ToolResult.Error("proxyPassword 是掩码占位，不能写回；传真实新值或省略")
+        }
+        val proxyPort = int("proxyPort") ?: 0
+        if (proxyPort !in 0..65535) return ToolResult.Error("proxyPort 必须在 0..65535：$proxyPort")
+        val cooldown = int("keyCooldownMinutes") ?: 5
+        if (cooldown < 0) return ToolResult.Error("keyCooldownMinutes 不能为负：$cooldown")
+        val refresh = int("dashboardRefreshInterval") ?: 5
+        if (refresh < 0) return ToolResult.Error("dashboardRefreshInterval 不能为负：$refresh")
+        val maxConcurrent = int("maxConcurrentRequests")
+            ?: com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
+        if (maxConcurrent !in 0..256) {
+            return ToolResult.Error("maxConcurrentRequests 必须在 0..256（0 表示不限）：$maxConcurrent")
+        }
+        val sortOrder = int("sortOrder") ?: -1
+        if (sortOrder < -1) return ToolResult.Error("sortOrder 需 >= -1（-1 表示排到末尾）：$sortOrder")
+        val statusCodes = (obj["keySwitchStatusCodes"] as? JsonArray)?.map { element ->
+            (element as? JsonPrimitive)?.contentOrNull?.trim()?.toIntOrNull()
+                ?.takeIf { it in 100..599 }
+                ?: return ToolResult.Error("keySwitchStatusCodes 元素必须是 100..599 的状态码")
+        } ?: emptyList()
+        if (obj.containsKey("keySwitchStatusCodes") && obj["keySwitchStatusCodes"] !is JsonArray) {
+            return ToolResult.Error("keySwitchStatusCodes 必须是状态码数组")
+        }
+        fun boolField(key: String, default: Boolean): Boolean =
+            bool(key, default) ?: throw IllegalArgumentException("$key 必须是布尔值")
         val provider = AIProviderConfig(
             id = id,
             name = name,
             type = type,
             apiKey = apiKey,
+            multiKeyEnabled = boolField("multiKeyEnabled", false),
+            apiKeys = parseProviderKeys(obj) ?: emptyList(),
+            keyRotationStrategy = string("keyRotationStrategy")
+                ?.let { enumValue<KeyRotationStrategy>(it) } ?: KeyRotationStrategy.SEQUENTIAL,
+            keyCooldownMinutes = cooldown,
+            keySwitchStatusCodes = statusCodes,
+            maxConcurrentRequests = maxConcurrent,
             baseUrl = baseUrl,
             defaultModel = defaultModel,
             models = allModels,
             selectedModel = selectedModel,
             isEnabled = isEnabled,
             useFullUrl = useFullUrl,
-            useResponseApi = useResponseApi
+            useResponseApi = useResponseApi,
+            useResponseWebSocket = boolField("useResponseWebSocket", false),
+            anthropicCacheBreakpoints = boolField("anthropicCacheBreakpoints", true),
+            openaiChatCacheKey = boolField("openaiChatCacheKey", false),
+            dashboardScriptPath = string("dashboardScriptPath").orEmpty(),
+            dashboardRefreshInterval = refresh,
+            customHeaders = stringMap("customHeaders") ?: emptyMap(),
+            sortOrder = sortOrder,
+            proxyEnabled = boolField("proxyEnabled", false),
+            proxyType = string("proxyType")?.let { enumValue<ProxyType>(it) } ?: ProxyType.HTTP,
+            proxyHost = string("proxyHost").orEmpty(),
+            proxyPort = proxyPort,
+            proxyUsername = string("proxyUsername").orEmpty(),
+            proxyPassword = proxyPassword,
+            scriptParams = stringMap("scriptParams") ?: emptyMap(),
+            vendorProfileId = validateVendorProfileId(string("vendorProfileId"))
         )
         providerRepository.saveProvider(provider)
         val saved = providerRepository.getProviderById(id)
             ?: return ToolResult.Error("提供商保存后回读失败：$id")
         if (saved.name != name || saved.type != type || saved.baseUrl != baseUrl ||
-            saved.isEnabled != isEnabled || saved.hasUsableApiKey != apiKey.isNotBlank()
+            saved.isEnabled != isEnabled || saved.apiKeys.size != provider.apiKeys.size ||
+            saved.hasUsableApiKey != provider.hasUsableApiKey
         ) {
             return ToolResult.Error("提供商保存后回读与请求不一致：$id（请 list_providers 核对）")
         }
@@ -1990,6 +2751,7 @@ class AppControlTool @Inject constructor(
                 put("name", saved.name)
                 put("enabled", saved.isEnabled)
                 put("hasApiKey", saved.hasUsableApiKey)
+                put("apiKeyCount", saved.apiKeys.size)
             }
         )
     }
@@ -2255,22 +3017,37 @@ class AppControlTool @Inject constructor(
     private suspend fun setSessionReasoning(args: Map<String, JsonElement>): ToolResult {
         val sid = resolveSessionId(args)
         val raw = args.stringArg("effort")
-            ?: return ToolResult.Error("set_session_reasoning 缺少 effort")
-        val effort = ReasoningEffort.entries.firstOrNull {
-            it.name.equals(raw, ignoreCase = true) || it.apiValue.equals(raw, ignoreCase = true)
-        } ?: return ToolResult.Error("无效 effort：$raw，可选：${ReasoningEffort.entries.joinToString { it.apiValue }}")
+        val fastMode = args.boolArg("fast_mode")
+        if (raw == null && fastMode == null) {
+            return ToolResult.Error("set_session_reasoning 至少传 effort 或 fast_mode")
+        }
+        val effort = raw?.let { value ->
+            ReasoningEffort.entries.firstOrNull {
+                it.name.equals(value, ignoreCase = true) || it.apiValue.equals(value, ignoreCase = true)
+            } ?: return ToolResult.Error(
+                "无效 effort：$value，可选：${ReasoningEffort.entries.joinToString { it.apiValue }}"
+            )
+        }
         val before = sessionUseCase.getSessionById(sid)
         if (before == null) return ToolResult.Error("未找到会话：$sid（可能已被删除）")
-        sessionUseCase.updateReasoningEffort(sid, effort.name)
+        if (effort != null) sessionUseCase.updateReasoningEffort(sid, effort.name)
+        if (fastMode != null) sessionUseCase.updateFastMode(sid, fastMode)
         val session = sessionUseCase.getSessionById(sid)
         if (session == null) return ToolResult.Error("会话 $sid 写入失败（可能已被删除）")
-        if (!session.providerId.isNullOrBlank() && !session.model.isNullOrBlank()) {
+        if (effort != null && !session.providerId.isNullOrBlank() && !session.model.isNullOrBlank()) {
             modelReasoningEffortRepository.set(session.providerId, session.model, effort.name)
         }
         return ToolResult.Success(buildJsonObject {
             put("sessionId", sid)
-            put("effort", effort.apiValue)
-            put("message", "会话思考强度已设为 ${effort.apiValue}（并同步记忆到该模型默认档位）")
+            put("effort", session.reasoningEffort.apiValue)
+            put("fastMode", session.fastMode)
+            put(
+                "message",
+                listOfNotNull(
+                    effort?.let { "会话思考强度已设为 ${it.apiValue}（并同步记忆到该模型默认档位）" },
+                    fastMode?.let { "快速模式已${if (it) "开启" else "关闭"}" }
+                ).joinToString("；")
+            )
         })
     }
 
@@ -2286,7 +3063,7 @@ class AppControlTool @Inject constructor(
             "useResponseWebSocket", "anthropicCacheBreakpoints", "openaiChatCacheKey",
             "dashboardScriptPath", "dashboardRefreshInterval", "customHeaders", "scriptParams",
             "proxyEnabled", "proxyType", "proxyHost", "proxyPort", "proxyUsername",
-            "proxyPassword", "apiKey"
+            "proxyPassword", "apiKey", "apiKeys", "sortOrder", "vendorProfileId"
         )
         val unknown = obj.keys - allowedKeys
         if (unknown.isNotEmpty()) {
@@ -2350,8 +3127,14 @@ class AppControlTool @Inject constructor(
             val map = raw as? JsonObject
                 ?: throw IllegalArgumentException("$key 必须是字符串键值对象")
             // 值必须是字符串标量；嵌套对象/数组一律报错，不静默保留旧值。
+            // list_providers 回读的是掩码值，原样写回会把真值覆盖成占位符。
             return map.mapValues { (k, v) ->
-                v.jsonPrimitive.contentOrNull ?: throw IllegalArgumentException("$key.$k 的值必须是字符串")
+                val value = v.jsonPrimitive.contentOrNull
+                    ?: throw IllegalArgumentException("$key.$k 的值必须是字符串")
+                if (value == "******" || value.contains("••••")) {
+                    throw IllegalArgumentException("$key.$k 是掩码占位，不能写回；传真实新值或省略该字段")
+                }
+                value
             }
         }
         val proxyPort = int("proxyPort")
@@ -2377,6 +3160,16 @@ class AppControlTool @Inject constructor(
         if (modelList != null && modelList.any { it.isEmpty() }) {
             return ToolResult.Error("models 元素不能为空字符串")
         }
+        val sortOrder = int("sortOrder") ?: provider.sortOrder
+        if (sortOrder < -1) {
+            return ToolResult.Error("sortOrder 需 >= -1（-1 表示排到末尾）：$sortOrder")
+        }
+        val vendorProfileId = if (obj.containsKey("vendorProfileId")) {
+            validateVendorProfileId(string("vendorProfileId"))
+        } else {
+            provider.vendorProfileId
+        }
+        val newApiKeys = parseProviderKeys(obj)
         val updated = provider.copy(
             name = string("name") ?: provider.name,
             type = string("type")?.let { enumValue<ProviderType>(it) } ?: provider.type,
@@ -2405,7 +3198,10 @@ class AppControlTool @Inject constructor(
             proxyPort = proxyPort,
             proxyUsername = string("proxyUsername") ?: provider.proxyUsername,
             proxyPassword = string("proxyPassword") ?: provider.proxyPassword,
-            apiKey = string("apiKey") ?: provider.apiKey
+            apiKey = string("apiKey") ?: provider.apiKey,
+            apiKeys = newApiKeys ?: provider.apiKeys,
+            sortOrder = sortOrder,
+            vendorProfileId = vendorProfileId
         )
         providerRepository.saveProvider(updated)
         // 回读核对：保存被仓储归一化/拒绝时不得报假成功。
@@ -2430,12 +3226,21 @@ class AppControlTool @Inject constructor(
         if (saved.proxyEnabled != updated.proxyEnabled) mismatched += "proxyEnabled"
         if (saved.proxyHost != updated.proxyHost) mismatched += "proxyHost"
         if (saved.proxyPort != updated.proxyPort) mismatched += "proxyPort"
+        if (saved.apiKeys.size != updated.apiKeys.size) mismatched += "apiKeys"
+        if (saved.vendorProfileId != updated.vendorProfileId) mismatched += "vendorProfileId"
+        // sortOrder=-1 时仓储可能分配实际序号排到末尾，不算不一致。
+        if (updated.sortOrder >= 0 && saved.sortOrder != updated.sortOrder) {
+            mismatched += "sortOrder"
+        }
         if (mismatched.isNotEmpty()) {
             return ToolResult.Error(
                 "提供商更新后回读不一致（${mismatched.joinToString(", ")}）：$id，请 list_providers 核对"
             )
         }
-        return ToolResult.Success(JsonPrimitive("提供商 ${updated.name} 配置已更新"))
+        return ToolResult.Success(JsonPrimitive(
+            "提供商 ${updated.name} 配置已更新" +
+                if (newApiKeys != null) "（多 Key 现共 ${saved.apiKeys.size} 条，值不回显）" else ""
+        ))
     }
 
     private suspend fun listProviders(): ToolResult {
@@ -2473,11 +3278,33 @@ class AppControlTool @Inject constructor(
         put("multiKeyEnabled", provider.multiKeyEnabled)
         put("apiKeyCount", provider.apiKeys.size)
         put("keyRotationStrategy", provider.keyRotationStrategy.name)
+        put("keyCooldownMinutes", provider.keyCooldownMinutes)
+        put("keySwitchStatusCodes", JsonArray(
+            provider.keySwitchStatusCodes.map { JsonPrimitive(it) }
+        ))
         put("maxConcurrentRequests", provider.maxConcurrentRequests)
         put("useFullUrl", provider.useFullUrl)
         put("useResponseApi", provider.useResponseApi)
         put("useResponseWebSocket", provider.useResponseWebSocket)
+        put("anthropicCacheBreakpoints", provider.anthropicCacheBreakpoints)
+        put("openaiChatCacheKey", provider.openaiChatCacheKey)
+        put("dashboardScriptPath", displaySafeValue(provider.dashboardScriptPath, 300))
+        put("dashboardRefreshInterval", provider.dashboardRefreshInterval)
+        // headers/scriptParams 只回键名+掩码：值常含令牌，掩码写回会被拒绝。
+        put("customHeaders", buildJsonObject {
+            provider.customHeaders.keys.forEach { put(it, "******") }
+        })
+        put("scriptParams", buildJsonObject {
+            provider.scriptParams.keys.forEach { put(it, "******") }
+        })
+        put("sortOrder", provider.sortOrder)
+        put("vendorProfileId", provider.vendorProfileId)
         put("proxyEnabled", provider.proxyEnabled)
+        put("proxyType", provider.proxyType.name)
+        put("proxyHost", provider.proxyHost)
+        put("proxyPort", provider.proxyPort)
+        put("proxyUsername", maskAccountName(provider.proxyUsername))
+        put("hasProxyPassword", provider.proxyPassword.isNotBlank())
     }
 
     private fun pluginErrorText(error: PluginError): String =
@@ -2493,6 +3320,9 @@ class AppControlTool @Inject constructor(
             ?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
         else -> null
     }
+
+    private fun Map<String, JsonElement>.intArg(key: String): Int? =
+        (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.toIntOrNull()
 
     private fun Map<String, JsonElement>.boolArg(key: String): Boolean? =
         (this[key] as? JsonPrimitive)?.booleanOrNull ?: (this[key] as? JsonPrimitive)?.contentOrNull?.let(::parseBool)
@@ -2515,7 +3345,10 @@ class AppControlTool @Inject constructor(
         val SENSITIVE_SETTING_PREFIXES = listOf(
             "proxy.", "push.", "safety.", "container.", "backup.", "plugins.",
             // 超级岛/小狐狸非开关项（大小/透明度/位置/贴边等）也要新旧值对照。
-            "floatingwindow.", "superisland."
+            "floatingwindow.", "superisland.",
+            // 执行后端切换决定命令/文件去向；FTP 决定局域网暴露面；
+            // 浏览器 UA 是身份伪装面；主题包是插件提供的外观内容。
+            "execution.", "ftp.", "browser.", "themepack."
         )
         val SENSITIVE_SETTING_KEYS = setOf(
             "general.defaultsessionmode",
@@ -2544,7 +3377,8 @@ class AppControlTool @Inject constructor(
             // 实时通知与超级岛是两个开关，改动都要新旧值+权限区分。
             "notifications.live",
             "general.goalmaxturns",
-            "general.goalmaxtokens"
+            "general.goalmaxtokens",
+            "appearance.personalbackgroundhidden"
         )
 
         fun isSensitiveSettingKey(keyLowercase: String): Boolean =
@@ -2575,7 +3409,8 @@ class AppControlTool @Inject constructor(
             "push.webhookurl",
             "push.smtppassword",
             // 插件源 URL 可能带令牌查询串/userinfo，快照与审批都只给脱敏形式。
-            "plugins.customindexurls"
+            "plugins.customindexurls",
+            "ftp.password"
         )
 
         /** 审批/回执不回显明文的键。 */
@@ -2585,7 +3420,7 @@ class AppControlTool @Inject constructor(
         /** 快照只回掩码/脱敏形式的键（PII 与带令牌地址）：原样写回会被拒绝。 */
         val SNAPSHOT_MASKED_KEYS = setOf(
             "push.smtpusername", "push.smtpfrom", "push.smtpto",
-            "proxy.username", "backup.autodirectoryuri",
+            "proxy.username", "ftp.username", "backup.autodirectoryuri",
             "network.githubmirror", "appearance.backgroundimage",
             "terminal.fontpath"
         )
@@ -2596,8 +3431,10 @@ class AppControlTool @Inject constructor(
             "scriptParams", "type",
             // 启用/换模型/改请求形态同样决定请求去向与计费面。
             "isEnabled", "defaultModel", "selectedModel", "models",
-            "multiKeyEnabled", "useFullUrl", "useResponseApi", "useResponseWebSocket"
+            "multiKeyEnabled", "useFullUrl", "useResponseApi", "useResponseWebSocket",
+            // 多 Key 决定凭据面（只报数量），厂商档案决定思考方言注入。
+            "apiKeys", "vendorProfileId"
         )
-        val SECRET_PROVIDER_FIELDS = setOf("apiKey", "proxyPassword")
+        val SECRET_PROVIDER_FIELDS = setOf("apiKey", "proxyPassword", "apiKeys")
     }
 }

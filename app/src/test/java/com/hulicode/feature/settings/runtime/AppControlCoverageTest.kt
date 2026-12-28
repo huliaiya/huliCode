@@ -26,6 +26,9 @@ class AppControlCoverageTest {
         "superisland.devicemanufacturer",
         "floatingwindow.overlaypermissiongranted",
         "backup.autolastbackupat",
+        // 自动备份口令/明文确认是用户专属决定，只读展示、写入抛错。
+        "backup.autoencrypted",
+        "backup.autoplaintextacknowledged",
         // 群聊默认模型成对生效：单键只读展示，写入走 groupChat.defaultSelection。
         "groupchat.defaultproviderid",
         "groupchat.defaultmodel"
@@ -208,6 +211,10 @@ class AppControlCoverageTest {
             emptySet<String>(),
             (localRead + networkRead) - actionEnum()
         )
+        assertTrue(
+            "新只读 action 必须登记 LOCAL_READ",
+            localRead.containsAll(setOf("list_theme_packs", "list_prompts", "list_group_agents"))
+        )
         // 工具能力判定与权限引擎 AUTO 白名单必须共用同一份清单。
         assertTrue(toolSource.contains("in AppControlActions.LOCAL_READ"))
         assertTrue(toolSource.contains("in AppControlActions.NETWORK_READ"))
@@ -230,7 +237,10 @@ class AppControlCoverageTest {
         val masked = Regex(""""([a-z]+\.[a-z]+)"""")
             .findAll(maskedRegion).map { it.groupValues[1] }.toSet()
         assertEquals(
-            setOf("proxy.password", "push.webhookurl", "push.smtppassword", "plugins.customindexurls"),
+            setOf(
+                "proxy.password", "push.webhookurl", "push.smtppassword",
+                "plugins.customindexurls", "ftp.password"
+            ),
             masked
         )
         // 快照里的插件源必须脱敏回读，不得明文 joinToString。
@@ -270,7 +280,11 @@ class AppControlCoverageTest {
             "\"notifications.approval\"", "\"push.notifyonapproval\"",
             "\"general.goalpromode\"",
             // 开技能/开提供商强确认详情入口。
-            "\"set_skill_enabled\"", "\"set_provider_enabled\""
+            "\"set_skill_enabled\"", "\"set_provider_enabled\"",
+            // 执行后端/FTP/浏览器 UA/主题包槽位与结构化 CRUD 强确认。
+            "\"execution.\"", "\"ftp.\"", "\"browser.\"", "\"themepack.\"",
+            "\"save_prompt\"", "\"delete_prompt\"",
+            "\"save_group_agent\"", "\"delete_group_agent\""
         ).forEach { token ->
             assertTrue("敏感清单缺少 $token", token in toolSource)
         }
