@@ -30,7 +30,7 @@ jobs:
         run: npm ci
       - name: Render (VitePress build)
         working-directory: docs-site
-        run: npm run docs:build
+        run: npm run build
       - name: Upload rendered site
         uses: actions/upload-artifact@v4
         with:
