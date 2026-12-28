@@ -124,20 +124,16 @@ internal fun SettingsGroup(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val corner = com.hulicode.core.theme.LocalCardCornerRadiusDp.current.dp
+    val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
     Surface(
         modifier = modifier.fillMaxWidth().then(
-            if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
-                Modifier.border(
-                    1.dp,
-                    com.hulicode.core.ui.navBarGlassBorderBrush(
-                        MaterialTheme.colorScheme.background.luminance() >= 0.5f
-                    ),
-                    RoundedCornerShape(corner)
-                )
-            } else Modifier
+            // 全局液态玻璃：卡片采样背景层真折射，只留低透明提亮，
+            // 间隙无覆盖直接露出背景图；不再整卡白雾。
+            if (glass) Modifier.liquidGlassSurface(RoundedCornerShape(corner), tintAlpha = 0.22f)
+            else Modifier
         ),
         shape = RoundedCornerShape(corner),
-        color = MaterialTheme.semanticColors.cardSurface,
+        color = if (glass) Color.Transparent else MaterialTheme.semanticColors.cardSurface,
         shadowElevation = 0.dp
     ) {
         Column(content = content)
@@ -156,11 +152,17 @@ internal fun LazyGroupItem(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    val corner = RoundedCornerShape(com.hulicode.core.theme.LocalCardCornerRadiusDp.current.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(com.hulicode.core.theme.LocalCardCornerRadiusDp.current.dp))
-            .background(MaterialTheme.semanticColors.cardSurface)
+            .then(
+                if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
+                    Modifier.liquidGlassSurface(corner, tintAlpha = 0.22f)
+                } else {
+                    Modifier.clip(corner).background(MaterialTheme.semanticColors.cardSurface)
+                }
+            )
     ) {
         content()
     }

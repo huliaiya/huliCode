@@ -549,7 +549,7 @@
     <string name="theme_custom_hex_invalid">色值无效：支持 #RGB / #RGBA / #RRGGBB / #AARRGGBB，如 #ffff</string>
     <string name="appearance_personalization_section">个性化调节</string>
     <string name="appearance_liquid_glass_global">全局液态玻璃</string>
-    <string name="appearance_liquid_glass_global_desc">开启后卡片、弹层、输入栏、列表容器与导航控件变为半透明毛玻璃加高光描边；轻量材质实现，不做全屏背景采样，不易卡顿。默认关闭。</string>
+    <string name="appearance_liquid_glass_global_desc">开启后卡片与导航控件采样背景图做液态玻璃折射，卡片间隙直接露出背景；只采样静态背景层，不录入页面内容，不易卡顿。默认关闭。</string>
     <string name="appearance_card_transparency">卡片透明度</string>
     <string name="appearance_card_transparency_desc">作用于全站语义卡面（设置分组、列表卡片等），0% 为完全不透明。</string>
     <string name="appearance_nav_bar_transparency">导航栏透明度</string>

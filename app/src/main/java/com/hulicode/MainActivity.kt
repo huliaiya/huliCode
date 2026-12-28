@@ -12,11 +12,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -54,6 +56,7 @@ import com.hulicode.core.theme.CustomThemeColors
 import com.hulicode.core.theme.customThemePreset
 import com.hulicode.core.theme.ThemeIconSet
 import com.hulicode.core.theme.ThemePackSlot
+import com.hulicode.core.ui.LocalGlassBackdrop
 import com.hulicode.core.ui.TouchLockOverlay
 import com.hulicode.core.ui.resolveTouchLockTargetBrightness
 import com.hulicode.feature.agent.presentation.notification.NotificationSessionIntent
@@ -88,6 +91,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import com.hulicode.R
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -356,6 +361,8 @@ class MainActivity : ComponentActivity() {
                 navBarAlpha = appearance.settings.navBarAlpha,
                 cardCornerRadiusDp = appearance.settings.cardCornerRadiusDp,
                 liquidGlassGlobal = appearance.settings.liquidGlassGlobal,
+                hasCustomBackground = appearance.settings.backgroundPath != null &&
+                    appearance.settings.backgroundAlpha > 0f,
                 dynamicColor = appearance.settings.dynamicColor,
                 packedColors = appearance.settings.selection.packs[ThemePackSlot.APP]?.spec?.app,
                 icons = appearance.icons
@@ -364,9 +371,33 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    // 全局自定义背景图：叠加在所有页面内容之上（水印效果），透明度可调。
-                    // 不拦截触摸事件；弹窗（Dialog 独立窗口）不受层级影响。
+                    // 背景层在内容之后：底色 + 自定义背景图单独录入 Backdrop，
+                    // 页面底色/卡片间隙透明直接露出背景图，玻璃控件（分段/子栏/
+                    // 全局液态玻璃卡片）采样这一静态层做真折射（Kyant0 配对用法）。
+                    // 此前背景图是盖在内容上的水印层，页面与卡片又叠白雾，
+                    // 整页一层白色、间隙也看不到背景。
+                    val pageBaseColor = MaterialTheme.colorScheme.background.copy(alpha = 1f)
+                    val glassBackdrop = rememberLayerBackdrop {
+                        drawRect(pageBaseColor)
+                        drawContent()
+                    }
                     Box(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .layerBackdrop(glassBackdrop)
+                                .background(pageBaseColor)
+                        ) {
+                            BackgroundImageOverlay(
+                                path = appearance.settings.backgroundPath,
+                                imageAlpha = appearance.settings.backgroundAlpha,
+                                blurDp = appearance.settings.backgroundBlurDp,
+                                startupBitmap = appearance.background,
+                                width = screenWidth,
+                                height = screenHeight
+                            )
+                        }
+                        CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
                         AgreementGate(repository = agreementRepository) { agreementAccepted ->
                             AppNavigation(
                                 onboardingRepository = onboardingRepository,
@@ -390,14 +421,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
-                        BackgroundImageOverlay(
-                            path = appearance.settings.backgroundPath,
-                            imageAlpha = appearance.settings.backgroundAlpha,
-                            blurDp = appearance.settings.backgroundBlurDp,
-                            startupBitmap = appearance.background,
-                            width = screenWidth,
-                            height = screenHeight
-                        )
+                        }
                         if (touchLockActive) {
                             TouchLockOverlay(
                                 onUnlock = { touchLockActiveFlow.value = false }
@@ -549,7 +573,8 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * 全局背景图。单独成 composable，拖拽插件弹层时只有这一层跟随矩形重绘，
+ * 全局背景图（内容之后的背景层）。存储值 0~0.2 是滑块百分比的映射，
+ * 渲染时按滑块比例（100% = 背景图完全显示）画在底色之上。单独成 composable，拖拽插件弹层时只有这一层跟随矩形重绘，
  * 不带动整棵导航树重组。
  */
 private data class PreparedAppearance(
@@ -583,7 +608,7 @@ private fun BackgroundImageOverlay(path: String?, imageAlpha: Float, blurDp: Flo
                 .fillMaxSize()
                 // 背景图模糊（个性化调节）；Compose blur 在 Android 12 以下自动无效果。
                 .then(if (blurDp > 0f) Modifier.blur(blurDp.dp) else Modifier)
-                .backgroundWithOverlayHoles(overlayState.bounds, imageAlpha)
+                .backgroundWithOverlayHoles(overlayState.bounds, (imageAlpha / 0.2f).coerceIn(0f, 1f))
         )
     }
 }

@@ -80,7 +80,7 @@ val LocalNavBarAlpha = staticCompositionLocalOf { 1f }
 /** 卡片圆角 dp（外观个性化调节，0~28，默认 14）。 */
 val LocalCardCornerRadiusDp = staticCompositionLocalOf { 14f }
 
-/** 全局液态玻璃开关（默认关）：轻量毛玻璃材质，无全屏 backdrop 采样。 */
+/** 全局液态玻璃开关（默认关）：卡片/导航采样静态背景层 Backdrop 真折射，不录入页面内容。 */
 val LocalLiquidGlassGlobal = staticCompositionLocalOf { false }
 
 val MaterialTheme.semanticColors: AppSemanticColors
@@ -197,6 +197,7 @@ fun AIEditorTheme(
     navBarAlpha: Float = 1f,
     cardCornerRadiusDp: Float = 14f,
     liquidGlassGlobal: Boolean = false,
+    hasCustomBackground: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -215,29 +216,52 @@ fun AIEditorTheme(
     }
 
     // 卡片透明度：语义卡面色统一乘不透明度，全站用 cardSurface/muted/capsule 的卡片同步生效。
-    val semanticColors = remember(themeColors, cardAlpha, liquidGlassGlobal) {
-        // 全局液态玻璃：卡面压到半透明毛玻璃（与卡片透明度取更透的一档），
-        // 只改颜色 alpha + 高光描边（见 SettingsGroup/NavBarMaterial），
-        // 不挂全屏 backdrop 录入层，避免此前对话页流式重录的卡顿/闪退。
-        val glassAlpha = if (liquidGlassGlobal) 0.55f else 1f
+    // 有自定义背景图或开全局液态玻璃时，页面底色必须透明：背景图在内容
+    // 之后的背景层，卡片间隙直接露出背景图，不再整页盖一层白色。
+    // RGB 保留，luminance 深浅判定不受 alpha 影响。
+    val pageTransparent = liquidGlassGlobal || hasCustomBackground
+    val semanticColors = remember(themeColors, cardAlpha, liquidGlassGlobal, pageTransparent) {
+        // 全局液态玻璃卡面只留低透明提亮（折射采样在 GlassBackdrop），
+        // 此前 0.55 白面叠水印背景就是整页白雾；与卡片透明度取更透一档。
+        val glassAlpha = if (liquidGlassGlobal) 0.35f else 1f
         val a = minOf(cardAlpha.coerceIn(0.3f, 1f), glassAlpha)
-        if (a >= 1f) themeColors.semanticColors else themeColors.semanticColors.copy(
+        themeColors.semanticColors.copy(
             cardSurface = themeColors.semanticColors.cardSurface.copy(alpha = a),
             mutedSurface = themeColors.semanticColors.mutedSurface.copy(alpha = a),
             capsuleSurface = themeColors.semanticColors.capsuleSurface.copy(alpha = a),
-            buttonMutedBg = themeColors.semanticColors.buttonMutedBg.copy(alpha = a)
+            buttonMutedBg = themeColors.semanticColors.buttonMutedBg.copy(alpha = a),
+            pageBackground = if (pageTransparent) {
+                themeColors.semanticColors.pageBackground.copy(alpha = 0f)
+            } else themeColors.semanticColors.pageBackground
         )
     }
-    val colorScheme = remember(themeColors, liquidGlassGlobal) {
-        if (!liquidGlassGlobal) themeColors.colorScheme else themeColors.colorScheme.copy(
-            // 弹层/输入栏/列表容器多取 surface 系：统一半透明，文字色不变保证可读。
-            surface = themeColors.colorScheme.surface.copy(alpha = 0.72f),
-            surfaceVariant = themeColors.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-            surfaceContainerLowest = themeColors.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f),
-            surfaceContainerLow = themeColors.colorScheme.surfaceContainerLow.copy(alpha = 0.72f),
-            surfaceContainer = themeColors.colorScheme.surfaceContainer.copy(alpha = 0.72f),
-            surfaceContainerHigh = themeColors.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-            surfaceContainerHighest = themeColors.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+    val colorScheme = remember(themeColors, liquidGlassGlobal, pageTransparent) {
+        themeColors.colorScheme.copy(
+            background = if (pageTransparent) {
+                themeColors.colorScheme.background.copy(alpha = 0f)
+            } else themeColors.colorScheme.background,
+            // 弹层/输入栏/列表容器多取 surface 系：全局玻璃时半透明透出背景。
+            surface = themeColors.colorScheme.surface.copy(
+                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surface.alpha
+            ),
+            surfaceVariant = themeColors.colorScheme.surfaceVariant.copy(
+                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surfaceVariant.alpha
+            ),
+            surfaceContainerLowest = themeColors.colorScheme.surfaceContainerLowest.copy(
+                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surfaceContainerLowest.alpha
+            ),
+            surfaceContainerLow = themeColors.colorScheme.surfaceContainerLow.copy(
+                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surfaceContainerLow.alpha
+            ),
+            surfaceContainer = themeColors.colorScheme.surfaceContainer.copy(
+                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surfaceContainer.alpha
+            ),
+            surfaceContainerHigh = themeColors.colorScheme.surfaceContainerHigh.copy(
+                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surfaceContainerHigh.alpha
+            ),
+            surfaceContainerHighest = themeColors.colorScheme.surfaceContainerHighest.copy(
+                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surfaceContainerHighest.alpha
+            )
         )
     }
     CompositionLocalProvider(

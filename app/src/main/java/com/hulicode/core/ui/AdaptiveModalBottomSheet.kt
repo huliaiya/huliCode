@@ -20,6 +20,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -113,12 +114,16 @@ fun AdaptiveModalBottomSheet(
             properties = properties,
             sheetGesturesEnabled = sheetGesturesEnabled
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .nestedScroll(flingFix)
-            ) {
-                content()
+            // 独立窗口内清掉背景 Backdrop：跨窗口采样主窗口 GraphicsLayer
+            // 不可靠，弹层内玻璃控件走同材质兜底（见 GlassBackdrop）。
+            CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nestedScroll(flingFix)
+                ) {
+                    content()
+                }
             }
         }
     } else {
@@ -137,12 +142,14 @@ fun AdaptiveModalBottomSheet(
                 contentColor = contentColor,
                 tonalElevation = tonalElevation
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = Spacing.md)
-                ) {
-                    content()
+                CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = Spacing.md)
+                    ) {
+                        content()
+                    }
                 }
             }
         }

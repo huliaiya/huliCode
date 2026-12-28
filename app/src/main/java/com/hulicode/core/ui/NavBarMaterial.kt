@@ -17,30 +17,36 @@ import androidx.compose.ui.unit.dp
  *
  * - DEFAULT：实心卡片面 + 中性灰 pill，选中文字/图标主题色；
  * - MIUI：卡片面带主题色微染 + 主题色浅底 pill + 选中加粗；
- * - LIQUID_GLASS：半透明白雾面 + 渐变高光描边 + 选中水滴 pill
- *   （黑/白低透明 + 高光描边，禁止外阴影透过半透明 pill 形成灰块）。
+ * - LIQUID_GLASS：低透明提亮面 + 渐变高光描边 + 选中水滴 pill
+ *   （比轨道更亮的半透明白，不是黑灰块；禁止外阴影透底形成灰矩形）。
  *
- * 主底部导航栏在此之上另有 Kyant0 Backdrop 真采样折射（见
- * LiquidGlassBottomBar）；页面内子栏/分段控件位于内容层内，采样自身所在
- * 录入层会形成反馈环，故用同一套毛玻璃高光材质，不冒充真折射。
+ * 主底部导航栏采样页面内容折射（LiquidGlassBottomBar）；页面内子栏/
+ * 分段控件采样静态背景层折射（GlassBackdrop），两者都不录入自身所在
+ * 内容层，无反馈环。弹层内无 Backdrop 时用本文件颜色兜底。
  * 所有导航控件都从这里取色，禁止再各处复制 FAFAFA/121212 等色值。
  */
 
 @Composable
 fun navBarIsLight(): Boolean = MaterialTheme.colorScheme.background.luminance() >= 0.5f
 
+/** 全局液态玻璃开启时所有导航控件强制液态玻璃材质。 */
+@Composable
+fun effectiveNavBarStyle(style: FloatingTabBarStyle): FloatingTabBarStyle =
+    if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
+        FloatingTabBarStyle.LIQUID_GLASS
+    } else style
+
 /** 导航容器面色：液态玻璃半透明白雾，MIUI 主题色微染，默认用调用方底色。 */
 @Composable
 fun navBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Color {
     val light = navBarIsLight()
     val navAlpha = com.hulicode.core.theme.LocalNavBarAlpha.current
-    val effectiveStyle = if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
-        FloatingTabBarStyle.LIQUID_GLASS
-    } else style
+    val effectiveStyle = effectiveNavBarStyle(style)
     val base = when (effectiveStyle) {
         FloatingTabBarStyle.LIQUID_GLASS ->
-            if (light) Color(0xFFFAFAFA).copy(alpha = 0.55f)
-            else Color(0xFF121212).copy(alpha = 0.55f)
+            // 只做低透明提亮，背景图要透出来；0.55 白雾会整块发白。
+            if (light) Color.White.copy(alpha = 0.28f)
+            else Color.Black.copy(alpha = 0.32f)
         FloatingTabBarStyle.MIUI ->
             MaterialTheme.colorScheme.primary.copy(alpha = if (light) 0.05f else 0.10f)
                 .compositeOver(defaultColor)
@@ -54,13 +60,13 @@ fun navBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Color
 fun navBarPillColor(style: FloatingTabBarStyle, selected: Boolean): Color {
     if (!selected) return Color.Transparent
     val light = navBarIsLight()
-    val effectiveStyle = if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
-        FloatingTabBarStyle.LIQUID_GLASS
-    } else style
+    val effectiveStyle = effectiveNavBarStyle(style)
     return when (effectiveStyle) {
         FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
         FloatingTabBarStyle.LIQUID_GLASS ->
-            if (light) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.14f)
+            // 水滴滑块比轨道亮：浅色半透明白，深色白提亮。
+            // 此前浅色黑 10% 叠白轨道就是截图里的大灰胶囊。
+            if (light) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.20f)
         FloatingTabBarStyle.DEFAULT -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     }
 }
@@ -93,9 +99,7 @@ fun navBarGlassBorderBrush(light: Boolean): Brush = Brush.verticalGradient(
 @Composable
 fun Modifier.navBarBorder(style: FloatingTabBarStyle, shape: Shape): Modifier {
     val light = navBarIsLight()
-    val effectiveStyle = if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
-        FloatingTabBarStyle.LIQUID_GLASS
-    } else style
+    val effectiveStyle = effectiveNavBarStyle(style)
     return when (effectiveStyle) {
         FloatingTabBarStyle.LIQUID_GLASS -> border(1.dp, navBarGlassBorderBrush(light), shape)
         FloatingTabBarStyle.MIUI -> border(

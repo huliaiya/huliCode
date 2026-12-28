@@ -141,10 +141,10 @@ internal fun LiquidGlassBottomBar(
     // 深浅色跟随应用主题（用户可强制深/浅），不能看系统：与其它页面同一判定。
     val isLightTheme = MaterialTheme.colorScheme.background.luminance() >= 0.5f
     val accentColor = MaterialTheme.colorScheme.primary
-    // 白雾面更不透明些（参考视频的悬浮胶囊），背景只在边缘透出折射。
+    // 只做低透明提亮，折射的背景要透出来；0.55 白雾会整块发白。
     val containerColor =
-        if (isLightTheme) Color(0xFFFAFAFA).copy(0.55f)
-        else Color(0xFF121212).copy(0.55f)
+        if (isLightTheme) Color.White.copy(0.28f)
+        else Color.Black.copy(0.32f)
     val contentColor = MaterialTheme.colorScheme.onSurface
     val barHeight = liquidGlassBottomBarHeight(LocalDensity.current.fontScale)
     val sliderHeight = barHeight - 8.dp
@@ -400,7 +400,7 @@ internal fun LiquidGlassBottomBar(
                         onDrawSurface = {
                             val progress = dampedDragAnimation.pressProgress
                             drawRect(
-                                if (isLightTheme) Color.Black.copy(0.1f)
+                                if (isLightTheme) Color.White.copy(0.35f)
                                 else Color.White.copy(0.1f),
                                 alpha = 1f - progress
                             )

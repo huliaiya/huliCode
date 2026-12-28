@@ -37,8 +37,9 @@ import com.hulicode.core.theme.semanticColors
  * （[LocalFloatingTabBarStyle]），与主导航 / 子导航保持一致，三风格齐全：
  * - DEFAULT：中性灰轨道 + 白色（深色下为抬起灰）滑块 + 主题色选中字；
  * - MIUI：主题色微染轨道 + 主题色浅底滑块 + 主题色加粗选中字；
- * - LIQUID_GLASS：半透明白雾轨道 + 高光渐变描边 + 水滴滑块
- *   （低透明 + 高光描边），选中字主题色。
+ * - LIQUID_GLASS：轨道/滑块采样背景层真折射（GlassBackdrop，
+ *   上游 LiquidButton 的 vibrancy+blur+lens 配方），滑块是比轨道亮的
+ *   水滴而不是灰胶囊；弹层内无 Backdrop 时半透明白面兜底。
  *
  * 轨道与滑块均为胶囊圆角；滑块禁止外阴影——半透明滑块下方的阴影会
  * 透底成一块偏移的灰矩形（侧栏「会话 / 文件」曾因此看起来错位盖字）。
@@ -57,7 +58,7 @@ fun SegmentedTabs(
     enabled: Boolean = true,
     selectedContentColor: Color = Color.Unspecified
 ) {
-    val style = LocalFloatingTabBarStyle.current
+    val style = effectiveNavBarStyle(LocalFloatingTabBarStyle.current)
     val safeSelected = selected.coerceIn(0, (labels.size - 1).coerceAtLeast(0))
     val trackColor = navBarContainerColor(style, MaterialTheme.semanticColors.mutedSurface)
     val thumbColor = when (style) {
@@ -73,13 +74,16 @@ fun SegmentedTabs(
     val trackShape = RoundedCornerShape(50)
     val thumbShape = RoundedCornerShape(50)
 
+    val liquid = style == FloatingTabBarStyle.LIQUID_GLASS
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(42.dp)
-            .clip(trackShape)
-            .background(trackColor)
-            .navBarBorder(style, trackShape)
+            .then(
+                if (liquid) Modifier.liquidGlassSurface(trackShape, tintAlpha = 0.18f)
+                else Modifier.clip(trackShape).background(trackColor)
+                    .navBarBorder(style, trackShape)
+            )
             .padding(3.dp)
             .alpha(if (enabled) 1f else 0.55f)
     ) {
@@ -95,9 +99,16 @@ fun SegmentedTabs(
                     .offset(x = segmentWidth * thumbFraction)
                     .width(segmentWidth)
                     .fillMaxHeight()
-                    .clip(thumbShape)
-                    .background(thumbColor)
-                    .navBarPillBorder(style, thumbShape, selected = true)
+                    .then(
+                        if (liquid) {
+                            Modifier.liquidGlassSurface(
+                                thumbShape, tintAlpha = 0.38f, lensScale = 1.4f
+                            )
+                        } else {
+                            Modifier.clip(thumbShape).background(thumbColor)
+                                .navBarPillBorder(style, thumbShape, selected = true)
+                        }
+                    )
             )
         }
         Row(modifier = Modifier.fillMaxSize()) {
