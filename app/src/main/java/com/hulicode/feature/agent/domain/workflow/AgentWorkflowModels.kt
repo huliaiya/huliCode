@@ -89,7 +89,13 @@ data class LlmCallResult(
     val toolCalls: Int,
     val nextAction: AgentAction,
     /** 是否已尝试过剥离思考快照的历史结构恢复；跨 InitRequest 重入保持，成功后清零。 */
-    val snapshotRecoveryTried: Boolean = false
+    val snapshotRecoveryTried: Boolean = false,
+    /**
+     * 本次请求发送前的预测输入量（系统提示词+工具+消息，裁剪前口径）。
+     * 插话重发时工作流以此为锚点只估算新增尾部消息，走快速通道跳过
+     * 全量估算/压缩检查/提示词刷新，不再为重发白等一轮本地前置处理。
+     */
+    val predictedInputTokens: Int = 0
 )
 
 /** 批量工具执行结果：携带 toolCall 元信息，供最后按原始顺序组装 ToolResultMessage。 */

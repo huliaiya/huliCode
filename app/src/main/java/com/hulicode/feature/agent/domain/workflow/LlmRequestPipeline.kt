@@ -178,13 +178,23 @@ class LlmRequestPipeline @Inject constructor(
         overflowRecoveryCount: Int,
         hook: RunHookContext,
         snapshotRecoveryTried: Boolean = false,
+        // 插话重发快速通道：上一请求刚以同一提示词/工具/历史前缀发送过，
+        // 工作流给出锚点预测量+新增尾部增量。>0 且未超预算时跳过固定开销
+        // 估算、请求前压缩检查与首发预压缩——这些在上一请求已判定过，
+        // 重发再跑一遍只会推迟首字节（大上下文时压缩检查/估算尤其明显，
+        // 偶发触发压缩还会多等一轮摘要调用）。超预算则回落完整路径。
+        knownPredictedInput: Int = 0,
         sendEvent: suspend (AgentEvent) -> Unit
     ): LlmCallResult {
         // 压缩会临时改 provider 的 maxOutputTokens/maxNetworkRetries（见 ContextCompactor）：
         // 无专用压缩模型时也装配独立实例，绝不与主对话共享同一实例，
         // 否则并发轮次/子代理会读到被压缩收紧的输出上限与重试数。
-        val compactionProvider = modelResolver.compactionProvider(context.sessionId)
-            ?: modelResolver.effectiveProvider(context)
+        // 懒装配：插话快速通道不走压缩检查，没必要为重发再装配一个
+        // provider 实例（读配置+工厂创建）；真要压缩/恢复时才装配。
+        val compactionProvider by lazy {
+            modelResolver.compactionProvider(context.sessionId)
+                ?: modelResolver.effectiveProvider(context)
+        }
         val roomSessionId = when (val turn = context.turn) {
             null -> context.sessionId
             else -> (turn.sessionRef as? SessionRef.Room)?.opaqueId
@@ -223,7 +233,8 @@ class LlmRequestPipeline @Inject constructor(
             )
         }
 
-        val fixedOverhead = withContext(Dispatchers.Default) {
+        val fastResend = knownPredictedInput in 1 until inputBudget
+        val fixedOverhead = if (fastResend) 0 else withContext(Dispatchers.Default) {
             ContextTokenEstimator.estimate(effectiveSystemPrompt, emptyList(), tools)
         }
         if (fixedOverhead >= inputBudget) {
@@ -264,7 +275,16 @@ class LlmRequestPipeline @Inject constructor(
             )
         }
 
-        if (compactionFailures < MAX_COMPACTION_FAILURES) {
+        if (fastResend) {
+            // 快速通道：预测量直接用锚点值，压缩判定上一请求已做过；
+            // 插话增量已含在 knownPredictedInput 里，未超预算不重新判定。
+            preCompactionEstimate = knownPredictedInput
+            FileLogger.i(
+                TAG,
+                "插话重发快速通道: predictedInput=$knownPredictedInput, inputBudget=$inputBudget, " +
+                    "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+            )
+        } else if (compactionFailures < MAX_COMPACTION_FAILURES) {
             val estimate = withContext(Dispatchers.Default) {
                 ContextTokenEstimator.estimate(effectiveSystemPrompt, currentState.messages, tools)
             }
@@ -300,11 +320,15 @@ class LlmRequestPipeline @Inject constructor(
         var requestEstimate = preCompactionEstimate ?: withContext(Dispatchers.Default) {
             ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
         }
-        var predictedInput = ContextTokenEstimator.calibrated(
-            requestEstimate,
-            currentBaselineEstimate,
-            currentBaselineUsage
-        )
+        var predictedInput = if (fastResend) {
+            knownPredictedInput
+        } else {
+            ContextTokenEstimator.calibrated(
+                requestEstimate,
+                currentBaselineEstimate,
+                currentBaselineUsage
+            )
+        }
         // 预测已超预算（常见于切到小窗口模型）时不直接报错：先多轮强制压缩，
         // 每轮目标预算逐轮收紧（真实上限未知时按 0.7 递减），压到预算内再发请求。
         while (predictedInput >= inputBudget && overflowRecoveries < MAX_OVERFLOW_RECOVERIES) {
@@ -360,7 +384,7 @@ class LlmRequestPipeline @Inject constructor(
         // 首发前预压缩：901k 量级首发即撞网关首字节窗口，等 504 后再压
         // 已经白等一轮网关超时。预测仍处极端区（见 preSlimLevel 3 级）时
         // 先强制压缩到约四成再发；压缩结果落库，后续轮次不再重复撞。
-        if (GatewayTimeoutRecovery.preSlimLevel(predictedInput, inputBudget) >= 3) {
+        if (!fastResend && GatewayTimeoutRecovery.preSlimLevel(predictedInput, inputBudget) >= 3) {
             val preRecovery = runCompactor.recoverFromOverflow(
                 compactedMessages,
                 context,
@@ -715,7 +739,8 @@ class LlmRequestPipeline @Inject constructor(
                         error = "检测到模型输出循环（${aborted.kind}），已中止本轮",
                         reasonCode = LoopKinds.REASONING_LOOP_ERROR_CODE
                     ),
-                    snapshotRecoveryTried = snapshotRecoveryTriedState
+                    snapshotRecoveryTried = snapshotRecoveryTriedState,
+                    predictedInputTokens = predictedInput
                 )
             } catch (gatewayError: Exception) {
                 // 确定性参数错纠正重发（已吐字不重发）：多模态未启用 ->
@@ -1095,7 +1120,8 @@ class LlmRequestPipeline @Inject constructor(
                 )
                 messageUsageForEvent = messageUsage
                 messageUsageStatus = "cancelled"
-                val persisted = CompletableDeferred<Unit>()
+                // 不等落库确认就重发：事件已入 channel，收集方按序落库保序，
+                // 本轮上下文走内存 state 不读库；等 persisted 只推迟首字节。
                 sendEvent(
                     AgentEvent.AssistantText(
                         content = partial,
@@ -1104,11 +1130,10 @@ class LlmRequestPipeline @Inject constructor(
                         inputTokens = messageUsage.inputTokens,
                         outputTokens = messageUsage.outputTokens,
                         messageId = responseMessageId,
-                        persisted = persisted,
+                        persisted = CompletableDeferred(),
                         ttfbMillis = stream.ttfbElapsed?.toInt()
                     )
                 )
-                withTimeoutOrNull(PERSISTED_AWAIT_TIMEOUT_MS) { persisted.await() }
             }
             partial to reasoning
             }
@@ -1237,7 +1262,8 @@ class LlmRequestPipeline @Inject constructor(
             overflowRecoveries,
             hookToolCalls,
             checkNotNull(nextAction),
-            snapshotRecoveryTried = snapshotRecoveryTriedState
+            snapshotRecoveryTried = snapshotRecoveryTriedState,
+            predictedInputTokens = predictedInput
         )
     }
 

@@ -430,6 +430,14 @@ class StatefulAgentWorkflow @Inject constructor(
             if (!prompt.hasEvents || measuredSkills[last.id] == prompt.versions) last.inputTokens else 0
         } else 0
         var firstCall = true
+        // 插话重发快速通道锚点：上一请求预测输入量 + 当时发送的消息条数 +
+        // 上下文构成。重发时只估算新增尾部（部分输出/合成工具结果/插话），
+        // 跳过提示词刷新与全量构成估算，流水线据此跳过压缩检查等前置处理，
+        // 插话一到就发请求，不再多等一轮本地处理才等首字节。
+        var lastPredictedInput = 0
+        var lastSentMessageCount = -1
+        var lastBreakdown: ContextTokenEstimator.Breakdown? = null
+        var interjectionResendPending = false
         var overflowRecoveryCount = 0
         var snapshotRecoveryTried = false
         val maxIterationsPerRun = runCatching { runtimeSettings?.maxIterationsPerRun() }
@@ -449,6 +457,11 @@ class StatefulAgentWorkflow @Inject constructor(
                 break
             }
             val action = actionQueue.removeFirst()
+            if (action is AgentAction.InterjectionInterrupted ||
+                action is AgentAction.ContinueAfterInterjection
+            ) {
+                interjectionResendPending = true
+            }
             val (newState, effects) = reduce(state, action)
             state = newState
 
@@ -494,15 +507,45 @@ class StatefulAgentWorkflow @Inject constructor(
                             }
                             sid?.let { interjectionQueue.ack(it, pendingInterjections.map { item -> item.seq }) }
                         }
-                        if (!firstCall && prompt.hasEvents) {
+                        val fastResend = interjectionResendPending && !firstCall &&
+                            lastPredictedInput > 0 && lastSentMessageCount >= 0 &&
+                            state.messages.size >= lastSentMessageCount
+                        interjectionResendPending = false
+                        if (!fastResend && !firstCall && prompt.hasEvents) {
                             val refreshed = promptProvider.buildForRequest(currentContext, prompt)
                             if (refreshed.versions != prompt.versions) baselineUsage = 0
                             prompt = refreshed
                         }
                         firstCall = false
-                        val parts = withContext(Dispatchers.Default) {
-                            ContextTokenEstimator.breakdown(prompt, state.messages, currentTools)
+                        val tailDelta = if (fastResend) {
+                            withContext(Dispatchers.Default) {
+                                ContextTokenEstimator.estimate(
+                                    "",
+                                    state.messages.drop(lastSentMessageCount),
+                                    emptyList()
+                                )
+                            }
+                        } else {
+                            0
                         }
+                        val knownPredictedInput = if (fastResend) {
+                            (lastPredictedInput.toLong() + tailDelta)
+                                .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                        } else {
+                            0
+                        }
+                        val cachedBreakdown = lastBreakdown
+                        val parts = if (fastResend && cachedBreakdown != null) {
+                            cachedBreakdown.copy(
+                                conversation = cachedBreakdown.conversation + tailDelta
+                            )
+                        } else {
+                            withContext(Dispatchers.Default) {
+                                ContextTokenEstimator.breakdown(prompt, state.messages, currentTools)
+                            }
+                        }
+                        lastBreakdown = parts
+                        val sentMessageCount = state.messages.size
                         var lastUsage: AgentEvent.ContextUsage? = null
                         val result = try {
                             interruptOnInterjection(sid) {
@@ -518,7 +561,8 @@ class StatefulAgentWorkflow @Inject constructor(
                             compactionFailureCount = compactionFailureCount,
                             overflowRecoveryCount = overflowRecoveryCount,
                             hook = hook,
-                            snapshotRecoveryTried = snapshotRecoveryTried
+                            snapshotRecoveryTried = snapshotRecoveryTried,
+                            knownPredictedInput = knownPredictedInput
                         ) { event ->
                                     if (event is AgentEvent.ContextUsage) {
                                         lastUsage = event
@@ -539,6 +583,7 @@ class StatefulAgentWorkflow @Inject constructor(
                             null
                         }
                         if (result == null) {
+                            interjectionResendPending = true
                             actionQueue.addLast(AgentAction.ContinueAfterInterjection)
                         } else {
                         val usage = lastUsage
@@ -550,7 +595,17 @@ class StatefulAgentWorkflow @Inject constructor(
                         }
                         val response = result.nextAction as? AgentAction.LlmResponse
                         if (response != null && prompt.hasEvents) measuredSkills[response.messageId] = prompt.versions
+                        val messagesRewritten = result.state.messages !== state.messages
                         state = result.state
+                        if (result.predictedInputTokens > 0) {
+                            lastPredictedInput = result.predictedInputTokens
+                            // 压缩改写过消息时锚点条数以压缩后为准，尾部增量才对得上。
+                            lastSentMessageCount = if (messagesRewritten) {
+                                result.state.messages.size
+                            } else {
+                                sentMessageCount
+                            }
+                        }
                         baselineEstimate = result.baselineEstimate
                         baselineUsage = result.baselineUsage
                         compactionFailureCount = result.compactionFailureCount
@@ -569,11 +624,63 @@ class StatefulAgentWorkflow @Inject constructor(
                                     currentContext = modeTransitions.applyExternalModeChange(currentContext, newMode)
                                 }
                         }
-                        actionQueue.addLast(
-                            toolPipeline.authorize(
-                                effect.toolCall, currentContext, hook, delegations, availableToolNames
-                            ) { send(it) }
-                        )
+                        // 权限判定/等待弹窗期间插话同样直接打断：此前这段不在
+                        // 打断覆盖内，插话要等用户处理完弹窗、工具批启动后才
+                        // 生效，表现为插入后迟迟没反应（概率性多等）。
+                        try {
+                            actionQueue.addLast(
+                                interruptOnInterjection(currentContext.sessionId) {
+                                    toolPipeline.authorize(
+                                        effect.toolCall, currentContext, hook, delegations,
+                                        availableToolNames
+                                    ) { send(it) }
+                                }
+                            )
+                        } catch (interrupted: CancellationException) {
+                            val sid = currentContext.sessionId
+                            val byInterjection = interrupted is InterjectionInterrupt ||
+                                (sid != null && interjectionQueue.pendingCount(sid) > 0)
+                            if (!currentCoroutineContext().isActive || !byInterjection) {
+                                throw interrupted
+                            }
+                            // 整批未执行：合成中断结果保持 tool 配对，立即带插话
+                            // 重发；已策略拒绝的调用保留原拒绝结果（reducer 优先取）。
+                            val batch = state.batchToolCalls.ifEmpty {
+                                listOf(effect.toolCall)
+                            }
+                            toolPipeline.forgetAuthorized(
+                                hook,
+                                (state.approvedToolCalls + effect.toolCall).map { it.id }
+                            )
+                            val synthetic = batch
+                                .filter { it.id !in state.rejectedToolResults }
+                                .map { call ->
+                                    delegations.remove(call.id)
+                                    ToolBatchResult(
+                                        id = call.id,
+                                        toolName = call.name,
+                                        result = ToolResult.Error(
+                                            "用户插话打断了本批工具的权限确认，该调用未执行；" +
+                                                "请先读用户插话，再决定是否重做。",
+                                            INTERJECTION_INTERRUPTED_CODE
+                                        ).toTransportString(),
+                                        isError = true
+                                    )
+                                }
+                            synthetic.forEach { result ->
+                                send(
+                                    AgentEvent.ToolCallFinished(
+                                        id = result.id,
+                                        toolName = result.toolName,
+                                        result = result.result,
+                                        isError = true,
+                                        persisted = CompletableDeferred()
+                                    )
+                                )
+                            }
+                            interjectionResendPending = true
+                            actionQueue.addLast(AgentAction.ToolBatchFinished(synthetic))
+                        }
                     }
                     is AgentSideEffect.CancelToolBatch -> {
                         toolPipeline.forgetAuthorized(hook, effect.toolCalls.map { it.id })
@@ -650,21 +757,20 @@ class StatefulAgentWorkflow @Inject constructor(
                                     isError = true
                                 )
                             }
+                            // 不逐个等落库确认：事件入 channel 后收集方按序落库，
+                            // 等 persisted 只会把重发首字节往后推（批越大越明显）。
                             synthetic.forEach { result ->
-                                val persisted = CompletableDeferred<Unit>()
                                 send(
                                     AgentEvent.ToolCallFinished(
                                         id = result.id,
                                         toolName = result.toolName,
                                         result = result.result,
                                         isError = true,
-                                        persisted = persisted
+                                        persisted = CompletableDeferred()
                                     )
                                 )
-                                kotlinx.coroutines.withTimeoutOrNull(30_000L) {
-                                    persisted.await()
-                                }
                             }
+                            interjectionResendPending = true
                             actionQueue.addLast(AgentAction.ToolBatchFinished(synthetic))
                         }
                     }

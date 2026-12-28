@@ -282,6 +282,11 @@ class StatefulAgentWorkflowTest {
         )
         assertEquals(0, interjectionQueue.pendingCount("session"))
         assertTrue(events.last() is AgentEvent.Completed)
+        // 快速通道：第二次请求是插话重发，跳过请求前压缩检查，
+        // 压缩判定只在首发做一次，不为重发再等一轮前置处理。
+        coVerify(exactly = 1) {
+            compactor.compactIfNeeded(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        }
     }
 
     @Test
@@ -326,6 +331,58 @@ class StatefulAgentWorkflowTest {
         assertEquals("浏览器不是都打开了吗", injected.content)
         assertTrue(second.indexOf(toolResult) < second.indexOf(injected))
         assertTrue(events.filterIsInstance<AgentEvent.ToolCallFinished>().single().isError)
+        assertEquals(0, interjectionQueue.pendingCount("session"))
+        assertTrue(events.last() is AgentEvent.Completed)
+    }
+
+    @Test
+    fun interjectionDuringPermissionWaitInterruptsAndRequeries() = runTest {
+        // 直接插入覆盖权限确认阶段：弹窗等待期间插话立即打断整批（未执行），
+        // 合成中断结果保持 tool 配对，随即带插话重新请求，不等用户处理弹窗。
+        val tool = mockk<com.hulicode.feature.agent.domain.tool.AgentTool>(relaxed = true)
+        every { tool.name } returns "Bash"
+        every { tools.getTool("Bash") } returns tool
+        coEvery { hooks.beforeToolCall(any(), any(), any(), any(), any(), any(), any(), any()) } returns null
+        coEvery {
+            hooks.reviewPermission(any(), any(), any(), any(), any(), any(), any(), any(), any())
+        } returns com.hulicode.feature.agent.domain.hook.PermissionReviewHookResult(
+            com.hulicode.feature.agent.domain.hook.PermissionReviewDecision.PASS
+        )
+        coEvery { policy.evaluate(tool, "Bash", any(), any()) } returns
+            com.hulicode.feature.agent.domain.permission.ToolPermissionPolicyEngine.EvalResult(
+                com.hulicode.feature.agent.domain.permission.ToolPermissionPolicyEngine.Verdict.ASK,
+                emptyList()
+            )
+        coEvery { permissionManager.awaitApproval(any()) } coAnswers {
+            interjectionQueue.enqueue(
+                "session",
+                com.hulicode.feature.agent.domain.notification.AgentInterjection(
+                    message = "先别跑这个", modelMessage = "先别跑这个",
+                    dbId = "interjection-3"
+                )
+            )
+            awaitCancellation()
+        }
+        val requests = mutableListOf<List<AgentMessage>>()
+        every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returnsMany listOf(
+            flowOf(
+                AIStreamChunk.Final(
+                    AIResponse("", toolCalls = listOf(ToolCall("call", "Bash", emptyMap())))
+                )
+            ),
+            flowOf(AIStreamChunk.Final(AIResponse("done")))
+        )
+
+        val events = collectEvents(context.copy(sessionId = "session"), listOf(tool))
+
+        assertEquals(2, requests.size)
+        val second = requests[1]
+        val toolResult = second.filterIsInstance<AgentMessage.ToolResultMessage>().single()
+        assertTrue(toolResult.result.contains("INTERJECTION_INTERRUPTED"))
+        val injected = second.filterIsInstance<AgentMessage.UserMessage>().last()
+        assertEquals("先别跑这个", injected.content)
+        assertTrue(second.indexOf(toolResult) < second.indexOf(injected))
+        coVerify(exactly = 0) { tool.executeWithContext(any(), any()) }
         assertEquals(0, interjectionQueue.pendingCount("session"))
         assertTrue(events.last() is AgentEvent.Completed)
     }
