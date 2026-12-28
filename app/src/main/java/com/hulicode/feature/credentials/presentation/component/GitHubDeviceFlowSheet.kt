@@ -86,9 +86,10 @@ internal fun GitHubDeviceFlowSheet(
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
 
-    // 成功后短暂展示反馈再自动收起；未安装 App 时保留弹层供用户继续操作
+    // 成功后短暂展示反馈再自动收起；安装有短板（没装/范围受限/缺权限）时
+    // 保留弹层供用户继续补齐，体检轮询确认健康后才自动收起
     LaunchedEffect(state) {
-        if (state is QuickLoginUiState.Success && !state.needsInstall) {
+        if (state is QuickLoginUiState.Success && !state.needsInstallAttention) {
             // 覆盖了手动 PAT 时停留更久，确保提示被看到。
             delay(if (state.replacedExistingToken) 4000 else 1400)
             onSuccessDismiss()
@@ -146,8 +147,11 @@ internal fun GitHubDeviceFlowSheet(
                                 Toast.LENGTH_SHORT
                             ).show()
                             runCatching {
+                                // 预填码链接打开即只需点确认；没有时退回手动输入页
+                                val target = state.verificationUriComplete
+                                    .ifBlank { state.verificationUri }
                                 context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse(state.verificationUri))
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(target))
                                 )
                             }
                         }
@@ -159,6 +163,9 @@ internal fun GitHubDeviceFlowSheet(
                         username = state.username,
                         needsInstall = state.needsInstall,
                         replacedExistingToken = state.replacedExistingToken,
+                        limitedInstallSelection = state.limitedInstallSelection,
+                        missingInstallPermissions = state.missingInstallPermissions,
+                        installSettingsUrl = state.installSettingsUrl,
                         context = context,
                         onSuccessDismiss = onSuccessDismiss
                     )
@@ -467,6 +474,9 @@ private fun SuccessContent(
     username: String,
     needsInstall: Boolean,
     replacedExistingToken: Boolean = false,
+    limitedInstallSelection: Boolean = false,
+    missingInstallPermissions: List<String> = emptyList(),
+    installSettingsUrl: String = "",
     context: Context,
     onSuccessDismiss: () -> Unit
 ) {
@@ -527,7 +537,9 @@ private fun SuccessContent(
             }
         }
 
-        if (needsInstall) {
+        if (needsInstall || limitedInstallSelection ||
+            missingInstallPermissions.isNotEmpty()
+        ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(Radius.lg),
@@ -544,10 +556,32 @@ private fun SuccessContent(
                     verticalArrangement = Arrangement.spacedBy(Spacing.md)
                 ) {
                     Text(
-                        text = stringResource(R.string.credential_device_install_required, username),
+                        text = when {
+                            needsInstall -> stringResource(
+                                R.string.credential_device_install_required, username
+                            )
+                            missingInstallPermissions.isNotEmpty() -> stringResource(
+                                R.string.credential_device_install_missing_permissions,
+                                missingInstallPermissions.joinToString("、")
+                            )
+                            else -> stringResource(
+                                R.string.credential_device_install_limited_selection
+                            )
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    if (!needsInstall && limitedInstallSelection &&
+                        missingInstallPermissions.isNotEmpty()
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.credential_device_install_limited_selection
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -556,15 +590,29 @@ private fun SuccessContent(
                         Button(
                             onClick = {
                                 runCatching {
+                                    // 已安装但有短板时直达该安装的设置页改范围/接受权限
+                                    val target = if (needsInstall) {
+                                        GITHUB_APP_INSTALL_URL
+                                    } else {
+                                        installSettingsUrl.ifBlank { GITHUB_APP_INSTALL_URL }
+                                    }
                                     context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_APP_INSTALL_URL))
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(target))
                                     )
                                 }
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(Radius.mdLarge)
                         ) {
-                            Text(stringResource(R.string.credential_device_install_now))
+                            Text(
+                                stringResource(
+                                    if (needsInstall) {
+                                        R.string.credential_device_install_now
+                                    } else {
+                                        R.string.credential_device_install_manage
+                                    }
+                                )
+                            )
                         }
 
                         TextButton(

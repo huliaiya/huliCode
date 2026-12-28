@@ -4,6 +4,7 @@ import com.hulicode.core.net.AppProxy
 import com.hulicode.feature.credentials.domain.GITHUB_APP_SLUG
 import com.hulicode.feature.credentials.domain.GitHubDeviceCode
 import com.hulicode.feature.credentials.domain.GitHubDeviceFlowPort
+import com.hulicode.feature.credentials.domain.GitHubInstallationStatus
 import com.hulicode.feature.credentials.domain.GitHubTokenPollResult
 import com.hulicode.feature.credentials.domain.OAuthTokens
 import com.hulicode.feature.credentials.domain.model.GitOAuth
@@ -72,12 +73,25 @@ class GitHubDeviceFlowClient @Inject constructor() : GitHubDeviceFlowPort {
             if (deviceCode.isBlank() || userCode.isBlank()) {
                 throw IllegalStateException("invalid_response")
             }
+            // 预填码链接：优先用服务端 verification_uri_complete（须过信任校验），
+            // 没给/不可信时按官方格式自己拼，打开浏览器即只需点确认、不用粘贴。
+            val completeFromServer = obj.str("verification_uri_complete")
+            val verificationUriComplete = when {
+                completeFromServer.isNotBlank() &&
+                    GitOAuth.isTrustedVerificationUri("github", completeFromServer) ->
+                    completeFromServer
+                verificationUri.isNotBlank() ->
+                    verificationUri.trimEnd('/') + "?user_code=" +
+                        java.net.URLEncoder.encode(userCode, "UTF-8")
+                else -> ""
+            }
             GitHubDeviceCode(
                 deviceCode = deviceCode,
                 userCode = userCode,
                 verificationUri = verificationUri,
                 expiresInSeconds = obj.intOr("expires_in", 900),
-                intervalSeconds = obj.intOr("interval", 5)
+                intervalSeconds = obj.intOr("interval", 5),
+                verificationUriComplete = verificationUriComplete
             )
         }
     }
@@ -157,22 +171,52 @@ class GitHubDeviceFlowClient @Inject constructor() : GitHubDeviceFlowPort {
      * 判断当前用户是否已安装本 GitHub App（决定是否需要在登录后引导去安装）。
      * 仅授权而未安装时，令牌没有仓库访问权，需引导用户到安装页选择仓库。
      */
-    override suspend fun isAppInstalled(accessToken: String): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun isAppInstalled(accessToken: String): Boolean =
+        fetchInstallationStatus(accessToken)?.installed ?: false
+
+    /**
+     * 安装体检：一次拉全安装状态——装没装、仓库范围（all/selected）、
+     * 已授予的细粒度权限、安装设置页。授权后立刻体检，范围受限或缺权限时
+     * 当场引导用户补齐，而不是等 AI 建仓/push 时才 403。
+     * 网络/服务端异常返回 null（未知），上层不误报。
+     */
+    override suspend fun fetchInstallationStatus(
+        accessToken: String
+    ): GitHubInstallationStatus? = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url(USER_INSTALLATIONS_URL)
             .header("Accept", "application/vnd.github+json")
             .header("Authorization", "Bearer $accessToken")
+            .header("X-GitHub-Api-Version", "2022-11-28")
             .build()
         SHARED_CLIENT.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@withContext false
+            if (!resp.isSuccessful) return@withContext null
             val installations = parseObject(resp.readBoundedString())
                 ?.get("installations")?.takeIf { it.isJsonArray }?.asJsonArray
-                ?: return@withContext false
-            installations.any { element ->
-                val obj = element.takeIf { it.isJsonObject }?.asJsonObject
-                obj != null && obj.str("app_slug") == GITHUB_APP_SLUG &&
-                    obj.get("suspended_at")?.isJsonNull != false
-            }
+                ?: return@withContext null
+            val mine = installations
+                .mapNotNull { it.takeIf { e -> e.isJsonObject }?.asJsonObject }
+                .firstOrNull { obj ->
+                    obj.str("app_slug") == GITHUB_APP_SLUG &&
+                        obj.get("suspended_at")?.isJsonNull != false
+                }
+                ?: return@withContext GitHubInstallationStatus(installed = false)
+            val permissions = mine.get("permissions")
+                ?.takeIf { it.isJsonObject }?.asJsonObject
+                ?.entrySet()
+                ?.mapNotNull { (key, value) ->
+                    value.takeIf { it.isJsonPrimitive }
+                        ?.let { runCatching { it.asString }.getOrNull() }
+                        ?.let { key to it }
+                }
+                ?.toMap()
+                .orEmpty()
+            GitHubInstallationStatus(
+                installed = true,
+                repositorySelection = mine.str("repository_selection"),
+                permissions = permissions,
+                htmlUrl = mine.str("html_url")
+            )
         }
     }
 

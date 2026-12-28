@@ -13,6 +13,7 @@ const zhDeploySidebarGroup = {
   text: '部署',
   items: [
     { text: '部署总览', link: '/deploy/' },
+    { text: 'GitHub 一键授权配置', link: '/deploy/github-auth' },
     { text: 'Gitee 一键授权配置', link: '/deploy/gitee-auth' },
   ]
 }
@@ -21,6 +22,7 @@ const enDeploySidebarGroup = {
   text: 'Deployment',
   items: [
     { text: 'Deployment Overview', link: '/en/deploy/' },
+    { text: 'GitHub One-tap Authorization', link: '/en/deploy/github-auth' },
     { text: 'Gitee One-tap Authorization', link: '/en/deploy/gitee-auth' },
   ]
 }

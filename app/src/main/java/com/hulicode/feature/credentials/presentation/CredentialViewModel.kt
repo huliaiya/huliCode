@@ -67,7 +67,13 @@ sealed interface QuickLoginUiState {
         val platformId: String, val clientId: String, val hasSecret: Boolean,
         val proxyUrl: String = ""
     ) : QuickLoginUiState
-    data class Awaiting(val userCode: String, val verificationUri: String, val platformId: String = "github") : QuickLoginUiState
+    data class Awaiting(
+        val userCode: String,
+        val verificationUri: String,
+        val platformId: String = "github",
+        /** 预填了设备码的验证链接（GitHub）：打开即只需确认，不用粘贴。 */
+        val verificationUriComplete: String = ""
+    ) : QuickLoginUiState
     // Gitee 授权码：回环端口已监听、浏览器已打开，等待自动回调完成授权。
     // [callbackUnavailable] 为 true 表示回环监听失败/超时，界面才展开
     // 手动粘贴回调链接的兜底入口（正常路径不打扰用户）。
@@ -81,8 +87,19 @@ sealed interface QuickLoginUiState {
         val needsInstall: Boolean,
         val platformId: String = "github",
         /** 本次授权覆盖了同账号此前手动保存的 PAT/令牌时为 true，界面需提示用户。 */
-        val replacedExistingToken: Boolean = false
-    ) : QuickLoginUiState
+        val replacedExistingToken: Boolean = false,
+        /** App 只选了部分仓库：已有仓库可用，新建仓库默认不在安装范围内。 */
+        val limitedInstallSelection: Boolean = false,
+        /** 安装缺失的写权限展示名（如 Contents），非空时建仓/push 会被挡。 */
+        val missingInstallPermissions: List<String> = emptyList(),
+        /** 安装设置页（改范围/接受新权限）；为空时界面用默认安装页。 */
+        val installSettingsUrl: String = ""
+    ) : QuickLoginUiState {
+        /** 授权配置有短板、需要留在弹层引导补齐（不自动收起）。 */
+        val needsInstallAttention: Boolean
+            get() = needsInstall || limitedInstallSelection ||
+                missingInstallPermissions.isNotEmpty()
+    }
     data class Failed(val message: String, val platformId: String = "github") : QuickLoginUiState
 }
 
@@ -541,7 +558,10 @@ class CredentialViewModel @Inject constructor(
             }
             setQuickLogin(
                 generation,
-                QuickLoginUiState.Awaiting(device.userCode, device.verificationUri)
+                QuickLoginUiState.Awaiting(
+                    device.userCode, device.verificationUri,
+                    verificationUriComplete = device.verificationUriComplete
+                )
             )
 
             var interval = device.intervalSeconds.coerceAtLeast(1)
@@ -639,21 +659,35 @@ class CredentialViewModel @Inject constructor(
             )
             return
         }
-        // 仅授权未安装时令牌无仓库访问权：检测失败时按已安装处理，避免误报打扰。
-        val installed = runCatching { gitHubDeviceFlow.isAppInstalled(accessToken) }.getOrDefault(true)
+        // 授权后立刻体检安装：没装/只选部分仓库/缺写权限都会让建仓/push 被挡，
+        // 当场在成功页引导补齐。体检失败（null=未知）按健康处理，避免误报打扰。
+        val install = runCatching { gitHubDeviceFlow.fetchInstallationStatus(accessToken) }
+            .getOrNull()
         runCatching { syncInjectionIfEnabled() }
-        setQuickLogin(
-            generation,
-            QuickLoginUiState.Success(
-                login, needsInstall = !installed, replacedExistingToken = replacedPat
-            )
-        )
-        if (!installed) pollInstallState(accessToken, login, replacedPat, generation)
+        setQuickLogin(generation, githubSuccessState(login, replacedPat, install))
+        if (install != null && !install.isHealthy) {
+            pollInstallState(accessToken, login, replacedPat, generation)
+        }
     }
 
+    /** 由安装体检结果组装成功态；[install] 为 null（未知）时不提示任何短板。 */
+    private fun githubSuccessState(
+        login: String,
+        replacedPat: Boolean,
+        install: com.hulicode.feature.credentials.domain.GitHubInstallationStatus?
+    ): QuickLoginUiState.Success = QuickLoginUiState.Success(
+        username = login,
+        needsInstall = install != null && !install.installed,
+        replacedExistingToken = replacedPat,
+        limitedInstallSelection = install?.limitedSelection == true,
+        missingInstallPermissions = install?.missingWritePermissions().orEmpty(),
+        installSettingsUrl = install?.htmlUrl.orEmpty()
+    )
+
     /**
-     * 未安装时后台轮询安装状态：用户去浏览器装好 hulicode-app 回来后，
-     * 成功页的「去安装」提示自动消失，不必重新授权。最多轮询约 5 分钟。
+     * 安装有短板时后台轮询体检：用户去浏览器装好/改选 All repositories/
+     * 接受新权限回来后，成功页的引导提示自动更新直至消失，不必重新授权。
+     * 最多轮询约 5 分钟。
      */
     private fun pollInstallState(accessToken: String, login: String, replacedPat: Boolean, generation: Int) {
         pollJob?.cancel()
@@ -661,15 +695,11 @@ class CredentialViewModel @Inject constructor(
             repeat(60) {
                 delay(5_000)
                 if (generation != quickLoginGeneration) return@launch
-                val nowInstalled = runCatching { gitHubDeviceFlow.isAppInstalled(accessToken) }
-                    .getOrDefault(false)
-                if (nowInstalled) {
-                    setQuickLogin(
-                        generation,
-                        QuickLoginUiState.Success(login, needsInstall = false, replacedExistingToken = replacedPat)
-                    )
-                    return@launch
-                }
+                val install = runCatching {
+                    gitHubDeviceFlow.fetchInstallationStatus(accessToken)
+                }.getOrNull() ?: return@repeat
+                setQuickLogin(generation, githubSuccessState(login, replacedPat, install))
+                if (install.isHealthy) return@launch
             }
         }
     }

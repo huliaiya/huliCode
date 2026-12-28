@@ -37,8 +37,52 @@ data class GitHubDeviceCode(
     val userCode: String,
     val verificationUri: String,
     val expiresInSeconds: Int,
-    val intervalSeconds: Int
+    val intervalSeconds: Int,
+    /**
+     * 预填了 user_code 的验证链接（verification_uri_complete）：
+     * 打开即只需点确认，不用再复制粘贴 8 位码。服务端没给时由客户端按
+     * 官方格式拼出；为空表示只能走手动输入。
+     */
+    val verificationUriComplete: String = ""
 )
+
+/**
+ * hulicode-app 在当前账号的安装体检结果：授权成功不等于能建仓/push，
+ * 还要看 App 是否安装、仓库范围与细粒度权限是否齐全。
+ */
+data class GitHubInstallationStatus(
+    val installed: Boolean,
+    /** "all" = 全部仓库；"selected" = 只选了部分仓库（新仓默认不在范围内）。 */
+    val repositorySelection: String = "",
+    /** 安装已授予的细粒度权限，如 contents -> write。 */
+    val permissions: Map<String, String> = emptyMap(),
+    /** 安装设置页（改仓库范围/接受新权限），查不到时为空。 */
+    val htmlUrl: String = ""
+) {
+    /** 只选了部分仓库：已有仓库能用，但 AI 新建的仓库默认 push 不了。 */
+    val limitedSelection: Boolean get() = installed && repositorySelection != "all"
+
+    /**
+     * 缺失的写权限（展示名）：push 需 Contents、改工作流需 Workflows、
+     * 建仓需 Repository creation（最小权限）或 Administration 任一。
+     */
+    fun missingWritePermissions(): List<String> {
+        if (!installed) return emptyList()
+        val missing = mutableListOf<String>()
+        if (permissions["contents"] != "write") missing += "Contents"
+        if (permissions["workflows"] != "write") missing += "Workflows"
+        if (permissions["repository_creation"] != "write" &&
+            permissions["administration"] != "write"
+        ) {
+            missing += "Repository creation"
+        }
+        return missing
+    }
+
+    /** 安装、范围、权限全齐：建仓与 push 不会因授权配置被挡。 */
+    val isHealthy: Boolean
+        get() = installed && !limitedSelection && missingWritePermissions().isEmpty()
+}
 
 /** 轮询 GitHub access token 的结果。 */
 sealed interface GitHubTokenPollResult {
@@ -119,4 +163,11 @@ interface GitHubDeviceFlowPort {
     suspend fun refreshAccessToken(refreshToken: String): OAuthTokens
     suspend fun fetchUserLogin(accessToken: String): String
     suspend fun isAppInstalled(accessToken: String): Boolean
+
+    /**
+     * 安装体检（范围 + 权限）；网络/服务端异常时返回 null 表示未知，
+     * 上层按已安装处理、不误报。默认实现只判装没装，真实实现覆盖之。
+     */
+    suspend fun fetchInstallationStatus(accessToken: String): GitHubInstallationStatus? =
+        GitHubInstallationStatus(installed = isAppInstalled(accessToken))
 }

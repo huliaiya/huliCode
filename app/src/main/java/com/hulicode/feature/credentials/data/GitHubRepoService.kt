@@ -80,7 +80,8 @@ class GitHubRepoService @Inject constructor(
             "一键授权是 GitHub App 令牌，权限受 App 设置与安装范围限制：请用户确认 " +
             "① 已安装 hulicode-app 且仓库范围选 All repositories（安装页 $GITHUB_APP_INSTALL_URL）；" +
             "② App 权限已开 Contents: Read and write、Workflows: Read and write、" +
-            "Administration（或 Repository creation）: Read and write，改完权限后在「凭证」页重新授权并接受新权限。" +
+            "Repository creation: Read and write（最小权限；旧的 Administration 写权限也可），" +
+            "改完权限后在安装设置里接受新权限、再在「凭证」页重新授权。" +
             "不要让用户把令牌粘贴到对话。"
     }
 
@@ -104,8 +105,9 @@ class GitHubRepoService @Inject constructor(
                 fun perm(key: String) = perms?.str(key).orEmpty().ifBlank { "无" }
                 appendLine("hulicode-app 已安装，仓库范围：${if (selection == "all") "全部仓库" else "选中的仓库（新仓库需加入安装范围，create 会自动尝试加入）"}")
                 append("权限：Contents=${perm("contents")}，Workflows=${perm("workflows")}，" +
-                    "Administration=${perm("administration")}，Repository creation=${perm("repository_creation")}。" +
-                    "建仓需要 Administration 或 Repository creation 写权限，push 需要 Contents 写权限（改工作流文件另需 Workflows 写权限）；缺哪项请用户去 App 设置补开后重新授权。")
+                    "Repository creation=${perm("repository_creation")}，Administration=${perm("administration")}，" +
+                    "Installation repositories=${perm("installation_repositories")}。" +
+                    "建仓需要 Repository creation（或 Administration）写权限，push 需要 Contents 写权限（改工作流文件另需 Workflows 写权限）；缺哪项请用户去 App 设置补开、在安装设置接受新权限后重新授权。")
             }
         }
     }
