@@ -31,6 +31,10 @@ You can also join the HuliCode QQ group (group number: 992913382 — search the 
 Available models follow the account page's fetched list and QQ group announcements. Do not share your API key with others.
 :::
 
+### Operators: admin console
+
+The site operator can open the gateway's `/admin` page to manage the model allowlist, per-user and site-wide quotas and concurrency, pause the service, inspect each user's daily usage, and disable, individually limit, reset usage for, or delete users. Enabling it requires setting the `ADMIN_TOKEN` secret (admin tables are created automatically after deploy); see "管理后台" in `cloudflare/huli-gateway/README.md` in the repo. After admin adjustments, the default quotas and available models above follow what the account page actually shows.
+
 ## Huli Public Site limits
 
 - Account tokens last 30 days by default; only 1 active token is kept, so signing in on another device signs out the previous one.

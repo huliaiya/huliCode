@@ -8,9 +8,9 @@ huli 公益站账号体系 Cloudflare Worker：GitHub / 邮箱验证码登录、
 
 - `src/index.js`：Worker 入口（无第三方依赖）
 - `wrangler.toml`：部署配置（D1 绑定、非敏感变量）
-- `schema.sql`：D1 表结构（`accounts` / `tokens` / `email_codes` / `usage_daily` / `rate_limits` / `bind_requests` / `account_bind_audit` / `global_usage_daily` / `chat_in_flight`）
+- `schema.sql`：D1 表结构（`accounts` / `tokens` / `email_codes` / `usage_daily` / `rate_limits` / `bind_requests` / `account_bind_audit` / `global_usage_daily` / `chat_in_flight`，及管理后台可选表 `admin_settings` / `account_admin` / `model_usage_daily` / `admin_audit`）
 - `audit-legacy-accounts.sql`：存量账号审计（旧版未验证邮箱合并污染、规范化邮箱重复、一次性邮箱、污染头像），部署前必跑
-- `test/gateway.test.mjs`：自动化测试（`npm test`，node --test + 真实 SQLite 假 D1，覆盖绑定/额度/规范化/发码顺序/health）
+- `test/gateway.test.mjs`：自动化测试（`npm test`，node --test + 真实 SQLite 假 D1，覆盖绑定/额度/规范化/发码顺序/health/管理后台）
 
 ## 部署步骤
 
@@ -76,6 +76,7 @@ npx wrangler secret put UPSTREAM_API_KEY
 npx wrangler secret put MAIL_API_KEY
 npx wrangler secret put EMAIL_CODE_PEPPER   # 部署前必须设置：随机长串，验证码/审计哈希 pepper
 npx wrangler secret put GITHUB_OAUTH_CLIENT_SECRET  # GitHub 登录必填：hulicode-app 的 client secret，未配置时 GitHub 登录 503 fail-closed
+npx wrangler secret put ADMIN_TOKEN  # 可选：管理后台 /admin 登录令牌，至少 16 位、建议 32 位以上随机串
 # npx wrangler secret put TURNSTILE_SECRET_KEY  # 可选，见下「Turnstile」警告
 ```
 
@@ -140,6 +141,8 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 | `POST /auth/logout` | `Authorization: Bearer <huli_令牌>` | 撤销当前令牌 |
 | `GET /v1/models` | `Authorization: Bearer <huli_令牌>` | 上游模型列表（配了 `ALLOWED_MODELS` 时按白名单过滤） |
 | `POST /v1/chat/completions` | `Authorization: Bearer <huli_令牌>` | 上游对话代理，支持流式；模型白名单 + token 预扣/结算 |
+| `GET /admin` | 无（页面内登录） | 管理后台页面（概览/用户/模型/设置/用量/审计） |
+| `/admin/api/*` | `Authorization: Bearer <ADMIN_TOKEN 或白名单账号令牌>` | 管理后台接口，见下「管理后台」 |
 
 登录成功（GitHub / 邮箱）统一返回：
 
@@ -160,6 +163,24 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 ```
 
 `account` 统一带 `github_bound` / `email_bound`。GitHub 登录时若已验证邮箱已有邮箱账号，响应另带 `bind_hint: {type: "email_account_exists", email, suggested_action: "bind", message}`，账号本身独立登录、未合并，App 应提示用户登录后走绑定流程。
+
+## 管理后台
+
+部署后打开 `https://gateway.huliaiya.icu/admin`（或 workers.dev 入口的 `/admin`）即是管理后台页面，手机浏览器也能用。功能：
+
+- **概览**：总用户/今日新增/今日活跃、今日与近 7 天全站请求与 token、进行中对话、今日 Top 用户与 Top 模型、当前生效设置。
+- **用户**：按邮箱/名字/用户 ID/GitHub ID 搜索，按今日/累计用量、注册、最近使用排序分页；点开用户看最近 30 天每日用量、累计、令牌状态，可**停用/解除停用**（停用立即撤销令牌且不能再登录）、**单独日额度**（次数/token，留空恢复全站默认）、备注、**重置今日用量**（同时退还全站今日用量）、**踢下线**、**删除账号**。
+- **模型**：拉上游 `/models` 全量清单，勾选开放哪些模型（显式白名单，禁止 `*` 通配），可手动添加上游未返回的模型 id；每模型显示今日/近 7 天次数与 token。保存后最多 10 秒生效，不用改配置重新部署。
+- **设置**：每用户每日次数/token、单次输出上限、每分钟上限、全站日熔断、单用户/全站并发、**暂停对话（维护）**开关。保存值覆盖 `wrangler.toml` 默认，清空某项或「全部恢复默认」即回退 env。
+- **用量**：近 7/30/90 天全站每日次数/token 图、模型用量合计、用户用量 Top 20。
+- **审计**：最近 100 条后台操作（操作者/动作/目标/摘要），不记令牌与对话内容。
+
+启用步骤：
+
+1. 设置管理员令牌（二选一或同时）：`npx wrangler secret put ADMIN_TOKEN`（至少 16 位、建议 32 位以上随机串，后台页输入它登录）；或在 `wrangler.toml` 填 `ADMIN_EMAILS` / `ADMIN_GITHUB_IDS` 白名单（逗号分隔），管理员账号在 App 登录后用自己的 huli 令牌进后台。两者都没配时后台接口 503 `admin_not_configured`，业务不受影响。令牌只存浏览器 sessionStorage，关闭标签页失效；接口带 IP 限流。
+2. 后台表自动建：`admin_settings` / `account_admin` / `model_usage_daily` / `admin_audit` 已加入在线自动迁移，部署后首次请求（业务或后台）即幂等建齐，无需手动跑 D1。这四张表**故意不进强制迁移清单**：万一建表失败，业务接口也照常（设置回退 env、禁用/单独额度暂不生效），后台只读统计可用、写操作返回 503 `admin_migration_required` 并在页面顶部提示手动迁移命令（`npx wrangler d1 execute huli-gateway --remote --file=./schema.sql`，可重复执行）。
+
+说明：模型维度用量从后台上线后开始记账（预扣记、结算按实际 usage 调整），历史用量只有用户/全站维度不回填；后台设置与单独额度在 `/auth/me`、模型列表、对话预扣/结算中一致生效；停用检查在每次鉴权与签发令牌时执行。
 
 ## 安全与额度规则
 

@@ -54,6 +54,10 @@ let migrationCache = null; // { at: number, db: object, state: object }
 let upstreamModelsCache = null; // { ids: Set<string>, fetchedAt: number, base: string }
 // 清理节流（确定性：每 isolate 至多每分钟跑一次，不靠随机概率）。
 let lastCleanupAt = 0;
+// 管理后台设置缓存（10 秒）：admin_settings 表覆盖 env 默认值；表未迁移
+// 时 ready=false、全部回退 env，业务不受影响（后台表故意不进强制迁移
+// 清单，推送自动部署不会因未跑 D1 迁移把全站打成 503）。
+let adminSettingsCache = null; // { at, db, state: { values, ready } }
 const UPSTREAM_MODELS_CACHE_MS = 5 * 60 * 1000;
 
 class ApiError extends Error {
@@ -125,15 +129,18 @@ function isHttpsUrl(value) {
   }
 }
 
-function dailyLimit(env) {
+function dailyLimit(env, settings) {
+  if (settings && settings.daily_request_limit) return settings.daily_request_limit;
   return parsePositiveInt(env.DAILY_REQUEST_LIMIT, 500);
 }
 
-function dailyTokenLimit(env) {
+function dailyTokenLimit(env, settings) {
+  if (settings && settings.daily_token_limit) return settings.daily_token_limit;
   return parsePositiveInt(env.DAILY_TOKEN_LIMIT, 5_000_000);
 }
 
-function minuteLimit(env) {
+function minuteLimit(env, settings) {
+  if (settings && settings.rate_limit_per_minute) return settings.rate_limit_per_minute;
   return parsePositiveInt(env.RATE_LIMIT_PER_MINUTE, 20);
 }
 
@@ -145,7 +152,8 @@ function maxActiveTokens(env) {
   return parsePositiveInt(env.TOKEN_MAX_ACTIVE, 1);
 }
 
-function maxOutputTokens(env) {
+function maxOutputTokens(env, settings) {
+  if (settings && settings.max_output_tokens) return settings.max_output_tokens;
   return parsePositiveInt(env.MAX_OUTPUT_TOKENS, 16384);
 }
 
@@ -166,11 +174,13 @@ function registrationIpDailyLimit(env) {
 }
 
 // 全站日预算熔断：多开账号再多也烧不过全站上限（env 可调）。
-function globalDailyRequestLimit(env) {
+function globalDailyRequestLimit(env, settings) {
+  if (settings && settings.global_daily_request_limit) return settings.global_daily_request_limit;
   return parsePositiveInt(env.GLOBAL_DAILY_REQUEST_LIMIT, 10_000);
 }
 
-function globalDailyTokenLimit(env) {
+function globalDailyTokenLimit(env, settings) {
+  if (settings && settings.global_daily_token_limit) return settings.global_daily_token_limit;
   return parsePositiveInt(env.GLOBAL_DAILY_TOKEN_LIMIT, 100_000_000);
 }
 
@@ -178,11 +188,13 @@ function globalRegistrationDailyLimit(env) {
   return parsePositiveInt(env.GLOBAL_REGISTRATION_DAILY_LIMIT, 200);
 }
 
-function maxConcurrentPerAccount(env) {
+function maxConcurrentPerAccount(env, settings) {
+  if (settings && settings.max_concurrent_per_account) return settings.max_concurrent_per_account;
   return parsePositiveInt(env.MAX_CONCURRENT_PER_ACCOUNT, 3);
 }
 
-function maxConcurrentGlobal(env) {
+function maxConcurrentGlobal(env, settings) {
+  if (settings && settings.max_concurrent_global) return settings.max_concurrent_global;
   return parsePositiveInt(env.MAX_CONCURRENT_GLOBAL, 50);
 }
 
@@ -200,8 +212,10 @@ function upstreamConfigured(env) {
 // 全部模型（通配语义，不是名为 * 的模型）；"前缀*"（如 gpt-*）表示
 // 上游模型中该前缀的全部。通配必须以上游清单为准过滤，拉不到上游
 // 清单时 fail-closed 503，绝不放行任意模型名。
-function modelAllowlistFromEnv(env) {
-  const raw = typeof env.ALLOWED_MODELS === "string" ? env.ALLOWED_MODELS : "";
+function modelAllowlistFromEnv(env, settings) {
+  const raw = settings && typeof settings.allowed_models === "string"
+    ? settings.allowed_models
+    : typeof env.ALLOWED_MODELS === "string" ? env.ALLOWED_MODELS : "";
   const explicit = new Set();
   const prefixes = [];
   let wildcard = false;
@@ -221,6 +235,131 @@ function modelAllowlistFromEnv(env) {
 function allowedModelsFromEnv(env) {
   const allow = modelAllowlistFromEnv(env);
   return allow.configured ? allow.explicit : null;
+}
+
+// ===== 管理后台设置层 =====
+// admin_settings 里的值覆盖 wrangler.toml/env 默认，保存后最多 10 秒
+// （缓存）全站生效，不用改配置重新部署。数值与模型清单写入前严格校验，
+// 读到非法存量值一律忽略回退 env，绝不让坏设置放大额度或放行通配模型。
+const ADMIN_NUMERIC_SETTINGS = {
+  daily_request_limit: 100_000,
+  daily_token_limit: 1_000_000_000,
+  max_output_tokens: 262_144,
+  rate_limit_per_minute: 10_000,
+  global_daily_request_limit: 10_000_000,
+  global_daily_token_limit: 10_000_000_000,
+  max_concurrent_per_account: 1_000,
+  max_concurrent_global: 10_000,
+};
+
+function normalizeAllowedModelsInput(value) {
+  const items = Array.isArray(value)
+    ? value
+    : typeof value === "string" ? value.split(",") : null;
+  if (!items) return null;
+  const models = [];
+  for (const item of items) {
+    const model = typeof item === "string" ? item.trim() : "";
+    if (!model) continue;
+    if (
+      model.length > 200 || model.includes("*") ||
+      /[\s,\u0000-\u001f\u007f]/.test(model)
+    ) {
+      return null;
+    }
+    if (!models.includes(model)) models.push(model);
+  }
+  return models.length ? models : null;
+}
+
+function parseAdminSettingsRows(rows) {
+  const values = {};
+  for (const row of rows || []) {
+    const key = row && row.key;
+    const raw = row && typeof row.value === "string" ? row.value : "";
+    if (Object.hasOwn(ADMIN_NUMERIC_SETTINGS, key)) {
+      const parsed = Number(raw);
+      if (
+        Number.isSafeInteger(parsed) && parsed > 0 &&
+        parsed <= ADMIN_NUMERIC_SETTINGS[key]
+      ) {
+        values[key] = parsed;
+      }
+    } else if (key === "allowed_models") {
+      const models = normalizeAllowedModelsInput(raw);
+      if (models) values.allowed_models = models.join(",");
+    } else if (key === "chat_enabled") {
+      if (raw === "0") values.chat_enabled = false;
+      else if (raw === "1") values.chat_enabled = true;
+    }
+  }
+  return values;
+}
+
+async function loadAdminSettings(env, force = false) {
+  const now = Date.now();
+  if (
+    !force && adminSettingsCache && adminSettingsCache.db === env.DB &&
+    now - adminSettingsCache.at < 10_000
+  ) {
+    return adminSettingsCache.state;
+  }
+  let state = { values: {}, ready: false };
+  try {
+    const result = await env.DB.prepare(
+      "SELECT key, value FROM admin_settings",
+    ).all();
+    state = { values: parseAdminSettingsRows(result.results), ready: true };
+  } catch {
+    // 表未迁移/读取失败：回退 env 默认，业务照常（后台页会提示迁移）。
+    state = { values: {}, ready: false };
+  }
+  adminSettingsCache = { at: now, db: env.DB, state };
+  return state;
+}
+
+function normalizeAccountAdmin(row) {
+  if (!row) return null;
+  const positiveOrNull = (value, cap) => {
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= cap
+      ? parsed
+      : null;
+  };
+  return {
+    account_id: row.account_id,
+    disabled: Number(row.disabled) === 1,
+    request_limit: positiveOrNull(row.request_limit, 100_000),
+    token_limit: positiveOrNull(row.token_limit, 1_000_000_000),
+    note: typeof row.note === "string" ? row.note : "",
+    updated_at: row.updated_at || null,
+  };
+}
+
+// 后台表未迁移（ready=false）时不查 account_admin，禁用/单独额度不生效
+// 但业务不中断；迁移完成后自动生效。
+async function getAccountAdmin(env, accountId, settingsState) {
+  const state = settingsState || await loadAdminSettings(env);
+  if (!state.ready) return null;
+  try {
+    const row = await env.DB.prepare(
+      "SELECT account_id, disabled, request_limit, token_limit, note, updated_at FROM account_admin WHERE account_id = ?",
+    ).bind(accountId).first();
+    return normalizeAccountAdmin(row);
+  } catch {
+    return null;
+  }
+}
+
+async function assertAccountNotDisabled(env, accountId) {
+  const admin = await getAccountAdmin(env, accountId);
+  if (admin && admin.disabled) {
+    throw new ApiError(
+      403, "该账号已被管理员停用，如有疑问请联系管理员",
+      "authentication_error", "account_disabled",
+    );
+  }
+  return admin;
 }
 
 // 按北京时间（UTC+8，无夏令时）计算自然日与下一次重置时间。
@@ -713,6 +852,22 @@ const AUTO_MIGRATION_TABLES = [
   `CREATE TABLE IF NOT EXISTS chat_in_flight (
      id TEXT PRIMARY KEY, account_id TEXT NOT NULL,
      created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
+  // 管理后台可选表：同样在线自愈建齐，但不进 REQUIRED_TABLES——
+  // 建表万一失败只影响后台写操作，业务不 fail-closed。
+  `CREATE TABLE IF NOT EXISTS admin_settings (
+     key TEXT PRIMARY KEY, value TEXT NOT NULL,
+     updated_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS account_admin (
+     account_id TEXT PRIMARY KEY, disabled INTEGER NOT NULL DEFAULT 0,
+     request_limit INTEGER, token_limit INTEGER, note TEXT,
+     updated_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS model_usage_daily (
+     model TEXT NOT NULL, day TEXT NOT NULL,
+     count INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0,
+     updated_at INTEGER NOT NULL, PRIMARY KEY (model, day))`,
+  `CREATE TABLE IF NOT EXISTS admin_audit (
+     id TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL,
+     target TEXT, detail TEXT, created_at INTEGER NOT NULL)`,
 ];
 const AUTO_MIGRATION_COLUMNS = {
   accounts: { email_canonical: "TEXT" },
@@ -732,6 +887,8 @@ const AUTO_MIGRATION_INDEXES = [
   "CREATE INDEX IF NOT EXISTS idx_account_bind_audit_survivor ON account_bind_audit(survivor_account_id, created_at)",
   "CREATE INDEX IF NOT EXISTS idx_chat_in_flight_account_expires ON chat_in_flight(account_id, expires_at)",
   "CREATE INDEX IF NOT EXISTS idx_chat_in_flight_expires ON chat_in_flight(expires_at)",
+  "CREATE INDEX IF NOT EXISTS idx_model_usage_daily_day ON model_usage_daily(day)",
+  "CREATE INDEX IF NOT EXISTS idx_admin_audit_created_at ON admin_audit(created_at)",
 ];
 // 必需唯一索引：同名但定义不对（旧版仅 email 的验证码索引等）须删后重建，
 // CREATE IF NOT EXISTS 修不了错定义。建不上（存量重复行）保持 fail-closed。
@@ -1542,6 +1699,7 @@ async function readResponseTextBounded(response, limit, timeoutMs) {
 // 签发新令牌并撤销旧令牌（默认只保留最新 1 个，TOKEN_MAX_ACTIVE 可调）。
 // batch 在 D1 内是单个事务，避免并发登录互相撤销或留下多个有效令牌。
 async function issueToken(env, account) {
+  await assertAccountNotDisabled(env, account.id);
   const token = randomToken();
   const tokenHash = await sha256Hex(token);
   const now = Date.now();
@@ -1603,6 +1761,7 @@ async function requireAccount(request, env, ctx) {
       "invalid_token",
     );
   }
+  const accountAdmin = await assertAccountNotDisabled(env, row.account_id);
   const now = Date.now();
   if (!row.last_used_at || now - row.last_used_at > 60 * 60 * 1000) {
     const update = env.DB.prepare(
@@ -1623,6 +1782,7 @@ async function requireAccount(request, env, ctx) {
       provider: row.provider,
     },
     tokenId: row.token_id,
+    accountAdmin,
   };
 }
 
@@ -1783,9 +1943,9 @@ function usageTodayView(usage) {
 
 // 合并后今日用量预览：两账号相加不封顶（封顶会把超额/次日债务洗掉，
 // 合并后超限只是当日不能再发，预扣守卫自然拦截）。
-function mergedUsagePreview(env, initiatorUsage, otherUsage) {
-  const limit = dailyLimit(env);
-  const tokenLimit = dailyTokenLimit(env);
+function mergedUsagePreview(env, initiatorUsage, otherUsage, settings) {
+  const limit = dailyLimit(env, settings);
+  const tokenLimit = dailyTokenLimit(env, settings);
   const rawCount = initiatorUsage.count + (otherUsage ? otherUsage.count : 0);
   const rawTokens =
     initiatorUsage.tokens + (otherUsage ? otherUsage.tokens : 0);
@@ -1817,7 +1977,7 @@ function resultingGithubId(initiator, other, targetGithubId) {
 // 合并预览：两账号资料与今日用量、合并后用量（相加不封顶）、保留方向选项。
 // keep_options 每项给出选它时合并后邮箱与是否新发令牌（保留对方账号时
 // 当前令牌随被合并账号撤销，确认响应会带新令牌，App 必须替换保存）。
-function buildBindPreview(env, { kind, initiator, other, initiatorUsage, otherUsage, target }) {
+function buildBindPreview(env, { kind, initiator, other, initiatorUsage, otherUsage, target, settings }) {
   const targetEmail = kind === "email" ? target.email : null;
   const targetGithubId = kind === "github" ? target.github_id : null;
   const keepCandidates = other ? [initiator, other] : [initiator];
@@ -1851,7 +2011,7 @@ function buildBindPreview(env, { kind, initiator, other, initiatorUsage, otherUs
     target,
     email_conflict: emailConflict,
     requires_keep_choice: Boolean(other),
-    merged_usage_today: mergedUsagePreview(env, initiatorUsage, otherUsage),
+    merged_usage_today: mergedUsagePreview(env, initiatorUsage, otherUsage, settings),
     keep_options: keepCandidates.map((candidate) => {
       const email = resultingEmail(
         candidate,
@@ -2512,6 +2672,7 @@ async function handleBindGithub(request, env, ctx) {
     other: other || null,
     initiatorUsage,
     otherUsage,
+    settings: (await loadAdminSettings(env)).values,
     target: {
       github_id: githubId,
       display_name: targetDisplayName,
@@ -2675,6 +2836,7 @@ async function handleBindEmail(request, env, ctx) {
     other,
     initiatorUsage,
     otherUsage,
+    settings: (await loadAdminSettings(env)).values,
     target: { email: canonical },
   });
   const { bindId, expiresAt } = await createBindRequest(env, {
@@ -3770,10 +3932,13 @@ async function handleEmailVerify(request, env, ctx) {
 }
 
 async function handleMe(request, env, ctx) {
-  const { account } = await requireAccount(request, env, ctx);
+  const { account, accountAdmin } = await requireAccount(request, env, ctx);
   const { day, resetAtMs } = beijingDay();
-  const limit = dailyLimit(env);
-  const tokenLimit = dailyTokenLimit(env);
+  const { values: settings } = await loadAdminSettings(env);
+  const limit = (accountAdmin && accountAdmin.request_limit) ||
+    dailyLimit(env, settings);
+  const tokenLimit = (accountAdmin && accountAdmin.token_limit) ||
+    dailyTokenLimit(env, settings);
   const used = await getUsageToday(env, account.id, day);
   return jsonResponse({
     account: publicAccount(account),
@@ -3861,8 +4026,8 @@ function filterAllowedModels(allow, upstreamIds) {
 // 模型白名单：优先 ALLOWED_MODELS 环境配置（显式/前缀通配/* 全通配）；
 // 通配与未配置都从上游 /models 拉取并缓存后过滤。
 // 拉不到且无缓存时 fail-closed（503），不放行任意模型烧上游额度。
-async function resolveAllowedModels(env) {
-  const allow = modelAllowlistFromEnv(env);
+async function resolveAllowedModels(env, settings) {
+  const allow = modelAllowlistFromEnv(env, settings);
   if (allow.configured && !allow.wildcard && allow.prefixes.length === 0) {
     return allow.explicit;
   }
@@ -3913,7 +4078,7 @@ function nextDayString(day) {
 
 // 单账号 + 全站并发槽位：chat_in_flight 条件插入原子抢占，超限 429。
 // 槽位带过期时间，Worker 异常/客户端断开未释放时自动失效，不永久占位。
-async function claimChatSlot(env, accountId) {
+async function claimChatSlot(env, accountId, settings) {
   const now = Date.now();
   const slotId = crypto.randomUUID();
   const ttlMs = parsePositiveInt(env.CHAT_SLOT_TTL_MS, 30 * 60 * 1000);
@@ -3929,8 +4094,8 @@ async function claimChatSlot(env, accountId) {
     )
       .bind(
         slotId, accountId, now, now + ttlMs,
-        accountId, now, maxConcurrentPerAccount(env),
-        now, maxConcurrentGlobal(env),
+        accountId, now, maxConcurrentPerAccount(env, settings),
+        now, maxConcurrentGlobal(env, settings),
       )
       .run();
   } catch (error) {
@@ -3980,11 +4145,16 @@ async function claimChatSlot(env, accountId) {
 // 预估超日限额时不会先插入再超限。迁移缺失 fail-closed，不退回旧模式。
 async function reserveQuota(
   env, accountId, day, reservedTokens, resetAtMs, estimatedInputTokens,
+  options = {},
 ) {
-  const requestLimit = dailyLimit(env);
-  const tokenLimit = dailyTokenLimit(env);
-  const globalRequestLimit = globalDailyRequestLimit(env);
-  const globalTokenLimit = globalDailyTokenLimit(env);
+  const settings = options.settings;
+  const accountAdmin = options.accountAdmin;
+  const requestLimit = (accountAdmin && accountAdmin.request_limit) ||
+    dailyLimit(env, settings);
+  const tokenLimit = (accountAdmin && accountAdmin.token_limit) ||
+    dailyTokenLimit(env, settings);
+  const globalRequestLimit = globalDailyRequestLimit(env, settings);
+  const globalTokenLimit = globalDailyTokenLimit(env, settings);
   const now = Date.now();
   const retryAfter = Math.max(1, Math.ceil((resetAtMs - now) / 1000));
   if (reservedTokens > tokenLimit) {
@@ -4037,6 +4207,11 @@ async function reserveQuota(
     reservedTokens,
     estimatedInputTokens: estimatedInputTokens || 0,
     settled: false,
+    requestLimit,
+    tokenLimit,
+    globalTokenLimit,
+    model: typeof options.model === "string" ? options.model : null,
+    trackModel: Boolean(options.trackModel && options.model),
   };
   let result;
   try {
@@ -4087,6 +4262,16 @@ async function reserveQuota(
       { "Retry-After": String(retryAfter) },
     );
   }
+  if (reservation.trackModel) {
+    await env.DB.prepare(
+      `INSERT INTO model_usage_daily (model, day, count, tokens, updated_at)
+       VALUES (?, ?, 1, ?, ?)
+       ON CONFLICT(model, day) DO UPDATE
+          SET count = count + 1,
+              tokens = tokens + excluded.tokens,
+              updated_at = excluded.updated_at`,
+    ).bind(reservation.model, day, reservedTokens, now).run().catch(() => {});
+  }
   return reservation;
 }
 
@@ -4101,6 +4286,18 @@ async function refundGlobalQuota(env, reservation) {
     .bind(reservation.reservedTokens, Date.now(), reservation.day)
     .run()
     .catch(() => {});
+}
+
+async function adjustModelUsage(env, reservation, countDelta, tokenDelta) {
+  if (!reservation || !reservation.trackModel) return;
+  await env.DB.prepare(
+    `UPDATE model_usage_daily
+        SET count = MAX(count + ?, 0),
+            tokens = MAX(tokens + ?, 0),
+            updated_at = ?
+      WHERE model = ? AND day = ?`,
+  ).bind(countDelta, tokenDelta, Date.now(), reservation.model, reservation.day)
+    .run().catch(() => {});
 }
 
 // 账号 + 全站同步调整（次数增量、token 增量），结算/退款/失败扣费共用。
@@ -4128,6 +4325,7 @@ async function adjustQuota(env, reservation, countDelta, tokenDelta) {
   } catch {
     // 结算失败不影响已生成的响应；预扣本身已封顶，偏差至多一次请求量级。
   }
+  await adjustModelUsage(env, reservation, countDelta, tokenDelta);
 }
 
 // 上游未接受请求（明确 4xx 参数错误）时全额退还预扣（次数 + token）；只退一次。
@@ -4206,8 +4404,11 @@ async function settleQuota(env, reservation, actualTokens) {
     return;
   }
   const now = Date.now();
-  const tokenLimit = dailyTokenLimit(env);
-  const globalTokenLimit = globalDailyTokenLimit(env);
+  const tokenLimit = reservation.tokenLimit || dailyTokenLimit(env);
+  const globalTokenLimit = reservation.globalTokenLimit ||
+    globalDailyTokenLimit(env);
+  // 模型用量统计按实际量记（不受日限额封顶影响，纯统计）。
+  await adjustModelUsage(env, reservation, 0, delta);
   const accountDebt = await applyCappedDelta(
     env,
     async () => {
@@ -4509,8 +4710,8 @@ function tapStreamUsage(body, onUsage, onChunk, limits = {}) {
 // /v1 放量闸门：ALLOWED_MODELS 必须是显式清单。通配（* / 前缀）会开放
 // 上游全部/整族模型，token 上限不是金额上限，高价模型可烧成本；
 // 未收紧为显式便宜清单前 /v1 fail-closed 503（登录等 /auth 不受影响）。
-function ensureExplicitModels(env) {
-  if (modelAllowlistFromEnv(env).mode !== "explicit") {
+function ensureExplicitModels(env, settings) {
+  if (modelAllowlistFromEnv(env, settings).mode !== "explicit") {
     throw new ApiError(
       503,
       "公益站模型清单尚未配置，请联系管理员",
@@ -4521,7 +4722,8 @@ function ensureExplicitModels(env) {
 }
 
 async function handleModels(request, env, ctx) {
-  ensureExplicitModels(env);
+  const { values: settings } = await loadAdminSettings(env);
+  ensureExplicitModels(env, settings);
   const { account } = await requireAccount(request, env, ctx);
   if (!upstreamConfigured(env)) {
     throw new ApiError(
@@ -4532,7 +4734,7 @@ async function handleModels(request, env, ctx) {
     );
   }
   await enforceRateLimit(
-    env, ctx, "v1_minute", account.id, minuteLimit(env), 60_000,
+    env, ctx, "v1_minute", account.id, minuteLimit(env, settings), 60_000,
     { status: 429, message: "请求过于频繁，请稍后再试", type: "rate_limit_error", code: "rate_limit_exceeded" },
   );
   let upstreamResponse;
@@ -4601,7 +4803,7 @@ async function handleModels(request, env, ctx) {
       "upstream_error",
     );
   }
-  const allowed = await resolveAllowedModels(env);
+  const allowed = await resolveAllowedModels(env, settings);
   return jsonResponse({
     ...payload,
     data: payload.data.filter(
@@ -4921,8 +5123,8 @@ function parseOutputLimitValue(field, value) {
 // 低估），钳制到 cap 后与输出上限相加预扣，总量封顶 2*cap。未传
 // 输出字段时显式写入 cap。思考已启用但无预算字段时按 cap 预扣思考
 // 部分（不注入未知字段，只多预扣、结算退回），防思考独立计费突破。
-function normalizeOutputReserve(payload, env) {
-  const cap = maxOutputTokens(env);
+function normalizeOutputReserve(payload, env, settings) {
+  const cap = maxOutputTokens(env, settings);
   const presentFields = OUTPUT_LIMIT_FIELDS.filter(
     (field) => payload[field] !== undefined && payload[field] !== null,
   );
@@ -4993,7 +5195,14 @@ function thinkingEnabledWithoutBudget(payload) {
 }
 
 async function handleChat(request, env, ctx) {
-  ensureExplicitModels(env);
+  const settingsState = await loadAdminSettings(env);
+  const settings = settingsState.values;
+  ensureExplicitModels(env, settings);
+  if (settings.chat_enabled === false) {
+    throw new ApiError(
+      503, "公益站暂时维护中，请稍后再试", "api_error", "service_paused",
+    );
+  }
   const { account } = await requireAccount(request, env, ctx);
   if (!upstreamConfigured(env)) {
     throw new ApiError(
@@ -5004,7 +5213,7 @@ async function handleChat(request, env, ctx) {
     );
   }
   await enforceRateLimit(
-    env, ctx, "v1_minute", account.id, minuteLimit(env), 60_000,
+    env, ctx, "v1_minute", account.id, minuteLimit(env, settings), 60_000,
     { status: 429, message: "请求过于频繁，请稍后再试", type: "rate_limit_error", code: "rate_limit_exceeded" },
   );
 
@@ -5028,7 +5237,7 @@ async function handleChat(request, env, ctx) {
       "missing_messages",
     );
   }
-  const allowed = await resolveAllowedModels(env);
+  const allowed = await resolveAllowedModels(env, settings);
   if (!allowed.has(model)) {
     throw new ApiError(
       403,
@@ -5044,7 +5253,7 @@ async function handleChat(request, env, ctx) {
   stripUnknownChatFields(payload);
   rejectUnpricedNested(payload);
   rejectRemoteImageUrls(payload);
-  const outputReserve = normalizeOutputReserve(payload, env);
+  const outputReserve = normalizeOutputReserve(payload, env, settings);
   if (payload.n !== undefined && Number(payload.n) !== 1) {
     payload.n = 1;
   }
@@ -5071,7 +5280,7 @@ async function handleChat(request, env, ctx) {
   }
 
   // 并发槽先抢占（单账号/全站），再预扣；任一失败释放已抢占资源。
-  const slot = await claimChatSlot(env, account.id);
+  const slot = await claimChatSlot(env, account.id, settings);
   let reservation;
   try {
     const estimatedInputTokens = estimateInputTokens(payload);
@@ -5079,6 +5288,12 @@ async function handleChat(request, env, ctx) {
     const { day, resetAtMs } = beijingDay();
     reservation = await reserveQuota(
       env, account.id, day, reservedTokens, resetAtMs, estimatedInputTokens,
+      {
+        settings,
+        accountAdmin: rechecked.accountAdmin,
+        model,
+        trackModel: settingsState.ready,
+      },
     );
   } catch (error) {
     await slot.release();
@@ -5242,6 +5457,735 @@ async function handleChat(request, env, ctx) {
   }
 }
 
+// ===== 管理后台 /admin =====
+// 鉴权二选一：secret ADMIN_TOKEN（后台页输入，请求头 Bearer 携带），或
+// ADMIN_EMAILS / ADMIN_GITHUB_IDS 白名单账号的 huli 令牌。未配置任何
+// 一种时后台接口 503 admin_not_configured，业务接口完全不受影响。
+// 后台表（admin_settings/account_admin/model_usage_daily/admin_audit）
+// 未迁移时只读统计照常（设置回退 env），写操作 503 提示先跑 schema.sql。
+const ADMIN_TABLES = [
+  "admin_settings", "account_admin", "model_usage_daily", "admin_audit",
+];
+
+function adminTokenConfigured(env) {
+  return typeof env.ADMIN_TOKEN === "string" &&
+    env.ADMIN_TOKEN.trim().length >= 16;
+}
+
+function adminWhitelistConfigured(env) {
+  return parseCsvEnv(env.ADMIN_EMAILS).length > 0 ||
+    parseCsvEnv(env.ADMIN_GITHUB_IDS).length > 0;
+}
+
+async function adminTablesReady(env) {
+  try {
+    const result = await env.DB.prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${ADMIN_TABLES.map(() => "?").join(", ")})`,
+    ).bind(...ADMIN_TABLES).all();
+    return (result.results || []).length === ADMIN_TABLES.length;
+  } catch {
+    return false;
+  }
+}
+
+async function requireAdmin(request, env, ctx) {
+  if (!adminTokenConfigured(env) && !adminWhitelistConfigured(env)) {
+    throw new ApiError(
+      503,
+      "管理后台尚未启用：请先在 Cloudflare 设置 secret ADMIN_TOKEN（至少 16 位随机串），或填写 ADMIN_EMAILS / ADMIN_GITHUB_IDS 白名单",
+      "api_error", "admin_not_configured",
+    );
+  }
+  const authorization = request.headers.get("Authorization") || "";
+  const match = /^Bearer\s+(.+)$/i.exec(authorization.trim());
+  const presented = match ? match[1].trim() : "";
+  if (presented && adminTokenConfigured(env)) {
+    const [a, b] = await Promise.all([
+      sha256Hex(presented),
+      sha256Hex(env.ADMIN_TOKEN.trim()),
+    ]);
+    if (constantTimeEqual(a, b)) return { actor: "admin_token" };
+  }
+  if (presented && adminWhitelistConfigured(env)) {
+    try {
+      const { account } = await requireAccount(request, env, ctx);
+      const emails = parseCsvEnv(env.ADMIN_EMAILS)
+        .map((value) => canonicalEmail(value));
+      const githubIds = parseCsvEnv(env.ADMIN_GITHUB_IDS)
+        .map((value) => Number(value));
+      if (
+        (account.email && emails.includes(canonicalEmail(account.email))) ||
+        (account.github_id && githubIds.includes(Number(account.github_id)))
+      ) {
+        return { actor: `account:${account.id}`, account };
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "account_disabled") {
+        throw error;
+      }
+      // 不是有效 huli 令牌：落到下面统一 401，不泄露细节。
+    }
+  }
+  throw new ApiError(
+    401, "管理员令牌不正确", "authentication_error", "admin_unauthorized",
+  );
+}
+
+async function adminAudit(env, actor, action, target, detail) {
+  await env.DB.prepare(
+    `INSERT INTO admin_audit (id, actor, action, target, detail, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    crypto.randomUUID(), actor, action, target || null,
+    detail ? JSON.stringify(detail).slice(0, 1000) : null, Date.now(),
+  ).run().catch(() => {});
+}
+
+function adminMigrationRequired() {
+  return new ApiError(
+    503,
+    "后台数据表尚未迁移：请先执行 npx wrangler d1 execute huli-gateway --remote --file=./schema.sql 再使用此功能（业务接口不受影响）",
+    "api_error", "admin_migration_required",
+  );
+}
+
+function effectiveSettingsView(env, settingsState) {
+  const settings = settingsState.values;
+  const allow = modelAllowlistFromEnv(env, settings);
+  return {
+    ready: settingsState.ready,
+    overrides: settings,
+    effective: {
+      allowed_models: [...allow.explicit],
+      allowed_models_mode: allow.mode,
+      daily_request_limit: dailyLimit(env, settings),
+      daily_token_limit: dailyTokenLimit(env, settings),
+      max_output_tokens: maxOutputTokens(env, settings),
+      rate_limit_per_minute: minuteLimit(env, settings),
+      global_daily_request_limit: globalDailyRequestLimit(env, settings),
+      global_daily_token_limit: globalDailyTokenLimit(env, settings),
+      max_concurrent_per_account: maxConcurrentPerAccount(env, settings),
+      max_concurrent_global: maxConcurrentGlobal(env, settings),
+      chat_enabled: settings.chat_enabled !== false,
+    },
+    env_defaults: {
+      allowed_models: [...modelAllowlistFromEnv(env).explicit],
+      daily_request_limit: dailyLimit(env),
+      daily_token_limit: dailyTokenLimit(env),
+      max_output_tokens: maxOutputTokens(env),
+      rate_limit_per_minute: minuteLimit(env),
+      global_daily_request_limit: globalDailyRequestLimit(env),
+      global_daily_token_limit: globalDailyTokenLimit(env),
+      max_concurrent_per_account: maxConcurrentPerAccount(env),
+      max_concurrent_global: maxConcurrentGlobal(env),
+    },
+  };
+}
+
+function dayOffsetString(day, offset) {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
+}
+
+async function adminOverview(env) {
+  const { day, resetAtMs } = beijingDay();
+  const todayStartMs = resetAtMs - DAY_MS;
+  const settingsState = await loadAdminSettings(env);
+  const tablesReady = await adminTablesReady(env);
+  const one = async (sql, ...binds) => {
+    const row = await env.DB.prepare(sql).bind(...binds).first()
+      .catch(() => null);
+    return row || {};
+  };
+  const users = await one(
+    `SELECT COUNT(*) AS total,
+            SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS new_today
+       FROM accounts`,
+    todayStartMs,
+  );
+  const today = await one(
+    `SELECT count, tokens FROM global_usage_daily WHERE day = ?`, day,
+  );
+  const last7 = await one(
+    `SELECT COALESCE(SUM(count), 0) AS count,
+            COALESCE(SUM(tokens), 0) AS tokens
+       FROM global_usage_daily WHERE day >= ? AND day <= ?`,
+    dayOffsetString(day, -6), day,
+  );
+  const activeToday = await one(
+    `SELECT COUNT(*) AS n FROM usage_daily WHERE day = ? AND count > 0`, day,
+  );
+  const inFlight = await one(
+    `SELECT COUNT(*) AS n FROM chat_in_flight WHERE expires_at > ?`,
+    Date.now(),
+  );
+  const topUsersResult = await env.DB.prepare(
+    `SELECT a.id, a.display_name, a.email, a.github_id, a.provider,
+            u.count AS today_count, u.tokens AS today_tokens
+       FROM usage_daily u JOIN accounts a ON a.id = u.account_id
+      WHERE u.day = ? ORDER BY u.tokens DESC LIMIT 10`,
+  ).bind(day).all().catch(() => ({ results: [] }));
+  let topModels = [];
+  if (tablesReady) {
+    const result = await env.DB.prepare(
+      `SELECT model, count, tokens FROM model_usage_daily
+        WHERE day = ? ORDER BY tokens DESC LIMIT 10`,
+    ).bind(day).all().catch(() => ({ results: [] }));
+    topModels = result.results || [];
+  }
+  return {
+    day,
+    reset_at: new Date(resetAtMs).toISOString(),
+    admin_tables_ready: tablesReady,
+    users: {
+      total: Number(users.total) || 0,
+      new_today: Number(users.new_today) || 0,
+      active_today: Number(activeToday.n) || 0,
+    },
+    today: {
+      count: Number(today.count) || 0,
+      tokens: Number(today.tokens) || 0,
+    },
+    last_7_days: {
+      count: Number(last7.count) || 0,
+      tokens: Number(last7.tokens) || 0,
+    },
+    in_flight: Number(inFlight.n) || 0,
+    top_users_today: topUsersResult.results || [],
+    top_models_today: topModels,
+    settings: effectiveSettingsView(env, settingsState),
+    configured: {
+      upstream: upstreamConfigured(env),
+      mail: mailConfigured(env),
+      admin_token: adminTokenConfigured(env),
+      admin_whitelist: adminWhitelistConfigured(env),
+    },
+  };
+}
+
+const ADMIN_USER_SORTS = {
+  today_tokens: "today_tokens DESC",
+  today_count: "today_count DESC",
+  total_tokens: "total_tokens DESC",
+  total_count: "total_count DESC",
+  created: "a.created_at DESC",
+  last_used: "last_used_at DESC",
+};
+
+async function adminListUsers(env, url) {
+  const { day } = beijingDay();
+  const tablesReady = await adminTablesReady(env);
+  const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
+  const sort = ADMIN_USER_SORTS[url.searchParams.get("sort")]
+    ? url.searchParams.get("sort")
+    : "today_tokens";
+  const page = Math.max(1, parsePositiveInt(url.searchParams.get("page"), 1));
+  const pageSize = Math.min(
+    100, parsePositiveInt(url.searchParams.get("page_size"), 20),
+  );
+  const where = q
+    ? `WHERE (a.email LIKE ? OR a.display_name LIKE ? OR a.id = ?
+              OR CAST(a.github_id AS TEXT) = ?)`
+    : "";
+  const whereBinds = q ? [`%${q}%`, `%${q}%`, q, q] : [];
+  const adminJoin = tablesReady
+    ? "LEFT JOIN account_admin aa ON aa.account_id = a.id"
+    : "";
+  const adminCols = tablesReady
+    ? `COALESCE(aa.disabled, 0) AS disabled, aa.request_limit,
+       aa.token_limit, aa.note`
+    : `0 AS disabled, NULL AS request_limit, NULL AS token_limit,
+       NULL AS note`;
+  const countRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM accounts a ${where}`,
+  ).bind(...whereBinds).first();
+  const result = await env.DB.prepare(
+    `SELECT a.id, a.github_id, a.email, a.display_name, a.avatar_url,
+            a.provider, a.created_at, a.updated_at,
+            COALESCE(u.count, 0) AS today_count,
+            COALESCE(u.tokens, 0) AS today_tokens,
+            COALESCE(t.total_count, 0) AS total_count,
+            COALESCE(t.total_tokens, 0) AS total_tokens,
+            tk.last_used_at, COALESCE(tk.active_tokens, 0) AS active_tokens,
+            ${adminCols}
+       FROM accounts a
+       LEFT JOIN usage_daily u ON u.account_id = a.id AND u.day = ?
+       LEFT JOIN (
+         SELECT account_id, SUM(count) AS total_count,
+                SUM(tokens) AS total_tokens
+           FROM usage_daily GROUP BY account_id
+       ) t ON t.account_id = a.id
+       LEFT JOIN (
+         SELECT account_id, MAX(last_used_at) AS last_used_at,
+                SUM(CASE WHEN revoked_at IS NULL AND expires_at > ?
+                         THEN 1 ELSE 0 END) AS active_tokens
+           FROM tokens GROUP BY account_id
+       ) tk ON tk.account_id = a.id
+       ${adminJoin}
+       ${where}
+      ORDER BY ${ADMIN_USER_SORTS[sort]}
+      LIMIT ? OFFSET ?`,
+  ).bind(day, Date.now(), ...whereBinds, pageSize, (page - 1) * pageSize)
+    .all();
+  return {
+    day,
+    page,
+    page_size: pageSize,
+    total: Number(countRow && countRow.n) || 0,
+    users: result.results || [],
+  };
+}
+
+async function adminUserDetail(env, accountId) {
+  const { day } = beijingDay();
+  const account = await env.DB.prepare(
+    `SELECT id, github_id, email, display_name, avatar_url, provider,
+            created_at, updated_at FROM accounts WHERE id = ?`,
+  ).bind(accountId).first();
+  if (!account) {
+    throw new ApiError(404, "用户不存在", "invalid_request_error", "user_not_found");
+  }
+  const usage = await env.DB.prepare(
+    `SELECT day, count, tokens FROM usage_daily
+      WHERE account_id = ? AND day <= ?
+      ORDER BY day DESC LIMIT 30`,
+  ).bind(accountId, day).all();
+  const totals = await env.DB.prepare(
+    `SELECT COALESCE(SUM(count), 0) AS count,
+            COALESCE(SUM(tokens), 0) AS tokens
+       FROM usage_daily WHERE account_id = ?`,
+  ).bind(accountId).first();
+  const tokenInfo = await env.DB.prepare(
+    `SELECT COUNT(*) AS total,
+            SUM(CASE WHEN revoked_at IS NULL AND expires_at > ?
+                     THEN 1 ELSE 0 END) AS active,
+            MAX(last_used_at) AS last_used_at,
+            MAX(expires_at) AS latest_expires_at
+       FROM tokens WHERE account_id = ?`,
+  ).bind(Date.now(), accountId).first();
+  const inFlight = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM chat_in_flight
+      WHERE account_id = ? AND expires_at > ?`,
+  ).bind(accountId, Date.now()).first().catch(() => null);
+  return {
+    account,
+    admin: await getAccountAdmin(env, accountId),
+    usage_last_30_days: usage.results || [],
+    totals: {
+      count: Number(totals && totals.count) || 0,
+      tokens: Number(totals && totals.tokens) || 0,
+    },
+    tokens: {
+      total: Number(tokenInfo && tokenInfo.total) || 0,
+      active: Number(tokenInfo && tokenInfo.active) || 0,
+      last_used_at: tokenInfo ? tokenInfo.last_used_at : null,
+      latest_expires_at: tokenInfo ? tokenInfo.latest_expires_at : null,
+    },
+    in_flight: Number(inFlight && inFlight.n) || 0,
+  };
+}
+
+async function upsertAccountAdmin(env, accountId, fields) {
+  const now = Date.now();
+  const current = await getAccountAdmin(env, accountId);
+  const merged = {
+    disabled: current && current.disabled ? 1 : 0,
+    request_limit: current ? current.request_limit : null,
+    token_limit: current ? current.token_limit : null,
+    note: current ? current.note : "",
+    ...fields,
+  };
+  await env.DB.prepare(
+    `INSERT INTO account_admin
+       (account_id, disabled, request_limit, token_limit, note, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(account_id) DO UPDATE SET
+       disabled = excluded.disabled,
+       request_limit = excluded.request_limit,
+       token_limit = excluded.token_limit,
+       note = excluded.note,
+       updated_at = excluded.updated_at`,
+  ).bind(
+    accountId, merged.disabled, merged.request_limit,
+    merged.token_limit, merged.note || null, now,
+  ).run();
+  return getAccountAdmin(env, accountId);
+}
+
+function parseAdminLimitInput(value, cap, label) {
+  if (value === null || value === undefined || value === "") return null;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > cap) {
+    throw new ApiError(
+      400, `${label}必须是 1 到 ${cap} 之间的整数，或留空恢复默认`,
+      "invalid_request_error", "invalid_limit",
+    );
+  }
+  return parsed;
+}
+
+async function adminUserAction(request, env, actor, accountId) {
+  if (!(await adminTablesReady(env))) throw adminMigrationRequired();
+  const account = await env.DB.prepare(
+    "SELECT id, email, display_name FROM accounts WHERE id = ?",
+  ).bind(accountId).first();
+  if (!account) {
+    throw new ApiError(404, "用户不存在", "invalid_request_error", "user_not_found");
+  }
+  const body = await readJsonBody(request);
+  const action = typeof body.action === "string" ? body.action : "";
+  const now = Date.now();
+  let result = { ok: true, action };
+  if (action === "disable" || action === "enable") {
+    const disabled = action === "disable" ? 1 : 0;
+    result.admin = await upsertAccountAdmin(env, accountId, { disabled });
+    if (disabled) {
+      await env.DB.prepare(
+        "UPDATE tokens SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL",
+      ).bind(now, accountId).run();
+    }
+  } else if (action === "set_limits") {
+    result.admin = await upsertAccountAdmin(env, accountId, {
+      request_limit: parseAdminLimitInput(body.request_limit, 100_000, "每日次数上限"),
+      token_limit: parseAdminLimitInput(body.token_limit, 1_000_000_000, "每日 token 上限"),
+    });
+  } else if (action === "set_note") {
+    const note = typeof body.note === "string" ? body.note.trim() : "";
+    if (note.length > 200) {
+      throw new ApiError(400, "备注不超过 200 字", "invalid_request_error", "invalid_note");
+    }
+    result.admin = await upsertAccountAdmin(env, accountId, { note });
+  } else if (action === "revoke_tokens") {
+    const revoked = await env.DB.prepare(
+      "UPDATE tokens SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL",
+    ).bind(now, accountId).run();
+    result.revoked = changesOf(revoked);
+  } else if (action === "reset_usage") {
+    const { day: today } = beijingDay();
+    const day = typeof body.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.day)
+      ? body.day
+      : today;
+    const used = await env.DB.prepare(
+      "SELECT count, tokens FROM usage_daily WHERE account_id = ? AND day = ?",
+    ).bind(accountId, day).first();
+    const freed = {
+      count: Number(used && used.count) || 0,
+      tokens: Number(used && used.tokens) || 0,
+    };
+    const statements = [
+      env.DB.prepare(
+        `UPDATE global_usage_daily
+            SET count = MAX(count - ?, 0), tokens = MAX(tokens - ?, 0),
+                updated_at = ?
+          WHERE day = ?`,
+      ).bind(freed.count, freed.tokens, now, day),
+      env.DB.prepare(
+        "DELETE FROM usage_daily WHERE account_id = ? AND day = ?",
+      ).bind(accountId, day),
+    ];
+    if (typeof env.DB.batch === "function") await env.DB.batch(statements);
+    else for (const statement of statements) await statement.run();
+    result.day = day;
+    result.freed = freed;
+  } else if (action === "delete") {
+    const inFlight = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM chat_in_flight
+        WHERE account_id = ? AND expires_at > ?`,
+    ).bind(accountId, now).first().catch(() => null);
+    if (inFlight && Number(inFlight.n) > 0) {
+      throw new ApiError(
+        409, "该用户有正在进行的对话，结束后再删除",
+        "invalid_request_error", "user_in_flight_chat",
+      );
+    }
+    const statements = [
+      env.DB.prepare("DELETE FROM tokens WHERE account_id = ?").bind(accountId),
+      env.DB.prepare("DELETE FROM usage_daily WHERE account_id = ?").bind(accountId),
+      env.DB.prepare("DELETE FROM account_admin WHERE account_id = ?").bind(accountId),
+      env.DB.prepare(
+        "DELETE FROM bind_requests WHERE initiator_account_id = ? OR other_account_id = ?",
+      ).bind(accountId, accountId),
+      env.DB.prepare("DELETE FROM chat_in_flight WHERE account_id = ?").bind(accountId),
+      env.DB.prepare("DELETE FROM accounts WHERE id = ?").bind(accountId),
+    ];
+    if (typeof env.DB.batch === "function") await env.DB.batch(statements);
+    else for (const statement of statements) await statement.run();
+    result.deleted = true;
+  } else {
+    throw new ApiError(400, "未知操作", "invalid_request_error", "invalid_action");
+  }
+  await adminAudit(env, actor, `user.${action}`, accountId, {
+    email: account.email || null,
+    ...(action === "set_limits"
+      ? { request_limit: result.admin.request_limit, token_limit: result.admin.token_limit }
+      : {}),
+    ...(action === "reset_usage" ? { day: result.day, freed: result.freed } : {}),
+  });
+  return result;
+}
+
+async function adminUpdateSettings(request, env, actor) {
+  if (!(await adminTablesReady(env))) throw adminMigrationRequired();
+  const body = await readJsonBody(request);
+  const values = body && typeof body.values === "object" && body.values
+    ? body.values
+    : null;
+  if (!values) {
+    throw new ApiError(400, "缺少 values", "invalid_request_error", "invalid_settings");
+  }
+  const updates = new Map(); // key -> string value, null = 删除覆盖
+  for (const [key, value] of Object.entries(values)) {
+    if (Object.hasOwn(ADMIN_NUMERIC_SETTINGS, key)) {
+      updates.set(
+        key,
+        value === null || value === ""
+          ? null
+          : String(parseAdminLimitInput(value, ADMIN_NUMERIC_SETTINGS[key], key)),
+      );
+    } else if (key === "allowed_models") {
+      if (value === null || value === "") {
+        updates.set(key, null);
+      } else {
+        const models = normalizeAllowedModelsInput(value);
+        if (!models) {
+          throw new ApiError(
+            400,
+            "模型清单必须是非空的显式模型 id 列表，不允许 * 通配",
+            "invalid_request_error", "invalid_allowed_models",
+          );
+        }
+        updates.set(key, models.join(","));
+      }
+    } else if (key === "chat_enabled") {
+      updates.set(
+        key,
+        value === null ? null : value === false || value === "0" ? "0" : "1",
+      );
+    } else {
+      throw new ApiError(
+        400, `未知设置项：${key}`, "invalid_request_error", "invalid_settings",
+      );
+    }
+  }
+  const now = Date.now();
+  const statements = [...updates.entries()].map(([key, value]) =>
+    value === null
+      ? env.DB.prepare("DELETE FROM admin_settings WHERE key = ?").bind(key)
+      : env.DB.prepare(
+          `INSERT INTO admin_settings (key, value, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET
+             value = excluded.value, updated_at = excluded.updated_at`,
+        ).bind(key, value, now),
+  );
+  if (statements.length) {
+    if (typeof env.DB.batch === "function") await env.DB.batch(statements);
+    else for (const statement of statements) await statement.run();
+  }
+  adminSettingsCache = null;
+  const settingsState = await loadAdminSettings(env, true);
+  await adminAudit(env, actor, "settings.update", null, {
+    values: Object.fromEntries(updates),
+  });
+  return { ok: true, settings: effectiveSettingsView(env, settingsState) };
+}
+
+async function adminModels(env) {
+  const { day } = beijingDay();
+  const settingsState = await loadAdminSettings(env);
+  const allow = modelAllowlistFromEnv(env, settingsState.values);
+  let upstreamIds = null;
+  let upstreamError = null;
+  if (upstreamConfigured(env)) {
+    try {
+      const response = await fetchWithTimeout(
+        upstreamUrl(env, "/models"),
+        {
+          headers: {
+            Authorization: `Bearer ${env.UPSTREAM_API_KEY}`,
+            Accept: "application/json",
+          },
+        },
+        15_000,
+      );
+      if (!response.ok) throw new Error(`upstream ${response.status}`);
+      const payload = await response.json().catch(() => null);
+      upstreamIds = extractModelIds(payload);
+      if (!upstreamIds) throw new Error("upstream payload invalid");
+      upstreamModelsCache = {
+        ids: upstreamIds,
+        fetchedAt: Date.now(),
+        base: String(env.UPSTREAM_BASE_URL || ""),
+      };
+    } catch (error) {
+      upstreamError = "上游模型列表拉取失败，仅显示当前白名单";
+    }
+  } else {
+    upstreamError = "上游尚未配置";
+  }
+  const usageByModel = new Map();
+  if (await adminTablesReady(env)) {
+    const result = await env.DB.prepare(
+      `SELECT model,
+              SUM(CASE WHEN day = ? THEN count ELSE 0 END) AS today_count,
+              SUM(CASE WHEN day = ? THEN tokens ELSE 0 END) AS today_tokens,
+              SUM(count) AS count_7d, SUM(tokens) AS tokens_7d
+         FROM model_usage_daily
+        WHERE day >= ? AND day <= ?
+        GROUP BY model`,
+    ).bind(day, day, dayOffsetString(day, -6), day).all()
+      .catch(() => ({ results: [] }));
+    for (const row of result.results || []) usageByModel.set(row.model, row);
+  }
+  const ids = new Set([
+    ...(upstreamIds ? [...upstreamIds] : []),
+    ...allow.explicit,
+    ...usageByModel.keys(),
+  ]);
+  const models = [...ids].sort().map((id) => {
+    const usage = usageByModel.get(id) || {};
+    return {
+      id,
+      allowed: allow.explicit.has(id),
+      in_upstream: upstreamIds ? upstreamIds.has(id) : null,
+      today_count: Number(usage.today_count) || 0,
+      today_tokens: Number(usage.today_tokens) || 0,
+      count_7d: Number(usage.count_7d) || 0,
+      tokens_7d: Number(usage.tokens_7d) || 0,
+    };
+  });
+  return {
+    day,
+    allowed_models: [...allow.explicit],
+    allowed_models_mode: allow.mode,
+    upstream_error: upstreamError,
+    models,
+  };
+}
+
+async function adminUsage(env, url) {
+  const { day } = beijingDay();
+  const days = Math.min(
+    90, parsePositiveInt(url.searchParams.get("days"), 30),
+  );
+  const fromDay = dayOffsetString(day, -(days - 1));
+  const globalResult = await env.DB.prepare(
+    `SELECT day, count, tokens FROM global_usage_daily
+      WHERE day >= ? AND day <= ? ORDER BY day`,
+  ).bind(fromDay, day).all();
+  const byDay = new Map(
+    (globalResult.results || []).map((row) => [row.day, row]),
+  );
+  const daily = [];
+  for (let offset = -(days - 1); offset <= 0; offset += 1) {
+    const currentDay = dayOffsetString(day, offset);
+    const row = byDay.get(currentDay) || {};
+    daily.push({
+      day: currentDay,
+      count: Number(row.count) || 0,
+      tokens: Number(row.tokens) || 0,
+    });
+  }
+  let models = [];
+  if (await adminTablesReady(env)) {
+    const result = await env.DB.prepare(
+      `SELECT model, SUM(count) AS count, SUM(tokens) AS tokens
+         FROM model_usage_daily
+        WHERE day >= ? AND day <= ?
+        GROUP BY model ORDER BY tokens DESC LIMIT 50`,
+    ).bind(fromDay, day).all().catch(() => ({ results: [] }));
+    models = result.results || [];
+  }
+  const topUsers = await env.DB.prepare(
+    `SELECT a.id, a.display_name, a.email, a.github_id, a.provider,
+            SUM(u.count) AS count, SUM(u.tokens) AS tokens
+       FROM usage_daily u JOIN accounts a ON a.id = u.account_id
+      WHERE u.day >= ? AND u.day <= ?
+      GROUP BY a.id ORDER BY tokens DESC LIMIT 20`,
+  ).bind(fromDay, day).all().catch(() => ({ results: [] }));
+  return { from_day: fromDay, to_day: day, daily, models, top_users: topUsers.results || [] };
+}
+
+async function handleAdminApi(request, env, ctx, path, url) {
+  // 先触发在线自动迁移自愈（含后台表），后台是部署后第一个请求也能建齐。
+  await checkMigrations(env).catch(() => {});
+  const ip = clientIp(request);
+  if (ip) {
+    await enforceRateLimit(
+      env, ctx, "admin_ip_minute", ip, 300, 60_000,
+      { status: 429, message: "请求过于频繁", type: "rate_limit_error", code: "rate_limit_exceeded" },
+    ).catch((error) => {
+      if (error instanceof ApiError && error.status === 429) throw error;
+    });
+  }
+  if (path === "/admin/api/login" && request.method === "POST") {
+    if (ip) {
+      await enforceRateLimit(
+        env, ctx, "admin_login_ip_hour", ip, 30, HOUR_MS,
+        { status: 429, message: "登录尝试过多，请稍后再试", type: "rate_limit_error", code: "rate_limit_exceeded" },
+      ).catch((error) => {
+        if (error instanceof ApiError && error.status === 429) throw error;
+      });
+    }
+    const body = await readJsonBody(request);
+    const token = typeof body.token === "string" ? body.token.trim() : "";
+    const probe = new Request(request.url, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const { actor } = await requireAdmin(probe, env, ctx);
+    return jsonResponse({ ok: true, actor });
+  }
+  const { actor } = await requireAdmin(request, env, ctx);
+  if (path === "/admin/api/overview" && request.method === "GET") {
+    return jsonResponse(await adminOverview(env));
+  }
+  if (path === "/admin/api/users" && request.method === "GET") {
+    return jsonResponse(await adminListUsers(env, url));
+  }
+  const userMatch = /^\/admin\/api\/users\/([^/]+)$/.exec(path);
+  if (userMatch && request.method === "GET") {
+    return jsonResponse(
+      await adminUserDetail(env, decodeURIComponent(userMatch[1])),
+    );
+  }
+  const actionMatch = /^\/admin\/api\/users\/([^/]+)\/action$/.exec(path);
+  if (actionMatch && request.method === "POST") {
+    return jsonResponse(
+      await adminUserAction(
+        request, env, actor, decodeURIComponent(actionMatch[1]),
+      ),
+    );
+  }
+  if (path === "/admin/api/settings" && request.method === "GET") {
+    return jsonResponse({
+      settings: effectiveSettingsView(env, await loadAdminSettings(env)),
+    });
+  }
+  if (path === "/admin/api/settings" && request.method === "PUT") {
+    return jsonResponse(await adminUpdateSettings(request, env, actor));
+  }
+  if (path === "/admin/api/models" && request.method === "GET") {
+    return jsonResponse(await adminModels(env));
+  }
+  if (path === "/admin/api/usage" && request.method === "GET") {
+    return jsonResponse(await adminUsage(env, url));
+  }
+  if (path === "/admin/api/audit" && request.method === "GET") {
+    if (!(await adminTablesReady(env))) throw adminMigrationRequired();
+    const result = await env.DB.prepare(
+      `SELECT id, actor, action, target, detail, created_at
+         FROM admin_audit ORDER BY created_at DESC LIMIT 100`,
+    ).all();
+    return jsonResponse({ audit: result.results || [] });
+  }
+  throw new ApiError(404, "接口不存在", "invalid_request_error", "not_found");
+}
+
+
+const ADMIN_PAGE_HTML = "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>huli 公益站管理后台</title>\n<style>\n:root{--bg:#0f1115;--card:#1a1e27;--line:#2a3040;--text:#e8ecf3;--muted:#9aa5b5;--accent:#5b8cff;--danger:#ff6b6b;--ok:#3ecf8e}\n*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;font-size:14px}\nheader{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5;flex-wrap:wrap}\nheader h1{font-size:17px;margin:0}\nnav{display:flex;gap:6px;flex-wrap:wrap}\nnav button{background:transparent;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:6px 14px;cursor:pointer}\nnav button.active{background:var(--accent);border-color:var(--accent);color:#fff}\nmain{padding:18px;max-width:1180px;margin:0 auto}\n.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}\n.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}\n.stat .num{font-size:26px;font-weight:700;margin-top:4px}\n.stat .label{color:var(--muted);font-size:12px}\ntable{width:100%;border-collapse:collapse;overflow-x:auto;display:block}\nth,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}\nth{color:var(--muted);font-weight:600;font-size:12px}\ntr.clickable{cursor:pointer}tr.clickable:hover{background:#212735}\ninput,select,textarea{background:#12151d;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:8px 10px}\nbutton.btn{background:var(--accent);color:#fff;border:0;border-radius:9px;padding:8px 16px;cursor:pointer}\nbutton.ghost{background:transparent;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:7px 13px;cursor:pointer}\nbutton.danger{background:transparent;color:var(--danger);border:1px solid var(--danger);border-radius:9px;padding:7px 13px;cursor:pointer}\n.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}\n.muted{color:var(--muted)} .err{color:var(--danger)} .ok{color:var(--ok)}\n.tag{display:inline-block;padding:1px 8px;border-radius:999px;border:1px solid var(--line);font-size:12px;color:var(--muted)}\n.tag.off{color:var(--danger);border-color:var(--danger)} .tag.on{color:var(--ok);border-color:var(--ok)}\n#login{max-width:420px;margin:12vh auto;padding:0 16px}\n.field{margin-bottom:12px}.field label{display:block;color:var(--muted);margin-bottom:5px;font-size:12px}\n.field input{width:100%}\n.bar-row{display:flex;align-items:center;gap:8px;margin:3px 0;font-size:12px}\n.bar-row .d{width:86px;color:var(--muted)} .bar{height:14px;background:var(--accent);border-radius:4px;min-width:2px}\ndialog{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:16px;max-width:720px;width:calc(100% - 32px);max-height:88vh;overflow:auto}\ndialog::backdrop{background:rgba(0,0,0,.6)}\nh2{font-size:15px;margin:0 0 12px} h3{font-size:13px;color:var(--muted);margin:16px 0 8px}\n.hidden{display:none}\n</style>\n</head>\n<body>\n<div id=\"login\" class=\"hidden\">\n  <div class=\"card\">\n    <h2>huli 公益站管理后台</h2>\n    <div class=\"field\"><label>管理员令牌（ADMIN_TOKEN，或白名单账号的 huli 令牌）</label>\n    <input id=\"login-token\" type=\"password\" autocomplete=\"current-password\" placeholder=\"粘贴令牌\"></div>\n    <button class=\"btn\" id=\"login-btn\" style=\"width:100%\">登录</button>\n    <p class=\"err\" id=\"login-err\"></p>\n    <p class=\"muted\">令牌只存在本机浏览器 sessionStorage，关闭标签页即失效。</p>\n  </div>\n</div>\n\n<div id=\"app\" class=\"hidden\">\n<header>\n  <h1>huli 公益站后台</h1>\n  <nav id=\"tabs\">\n    <button data-tab=\"overview\" class=\"active\">概览</button>\n    <button data-tab=\"users\">用户</button>\n    <button data-tab=\"models\">模型</button>\n    <button data-tab=\"settings\">设置</button>\n    <button data-tab=\"usage\">用量</button>\n    <button data-tab=\"audit\">审计</button>\n  </nav>\n  <span style=\"flex:1\"></span>\n  <button class=\"ghost\" id=\"refresh\">刷新</button>\n  <button class=\"ghost\" id=\"logout\">退出</button>\n</header>\n<main>\n  <div id=\"banner\"></div>\n  <section id=\"tab-overview\"></section>\n  <section id=\"tab-users\" class=\"hidden\"></section>\n  <section id=\"tab-models\" class=\"hidden\"></section>\n  <section id=\"tab-settings\" class=\"hidden\"></section>\n  <section id=\"tab-usage\" class=\"hidden\"></section>\n  <section id=\"tab-audit\" class=\"hidden\"></section>\n</main>\n</div>\n\n<dialog id=\"user-dialog\"><div id=\"user-detail\"></div></dialog>\n\n<script>\n\"use strict\";\nconst $=(s)=>document.querySelector(s);\nconst esc=(v)=>String(v??\"\").replace(/[&<>\"']/g,(c)=>({\"&\":\"&amp;\",\"<\":\"&lt;\",\">\":\"&gt;\",'\"':\"&quot;\",\"'\":\"&#39;\"}[c]));\nconst fmt=(n)=>Number(n||0).toLocaleString(\"zh-CN\");\nconst fmtTime=(ms)=>ms?new Date(ms).toLocaleString(\"zh-CN\",{hour12:false}):\"—\";\nlet token=sessionStorage.getItem(\"huli_admin_token\")||\"\";\nlet currentTab=\"overview\";\nlet usersState={q:\"\",sort:\"today_tokens\",page:1,total:0,page_size:20};\n\nasync function api(path,options={}){\n  const res=await fetch(path,{...options,headers:{\"Content-Type\":\"application/json\",Authorization:\"Bearer \"+token,...(options.headers||{})}});\n  const data=await res.json().catch(()=>({}));\n  if(!res.ok){\n    const msg=(data.error&&data.error.message)||(\"请求失败 \"+res.status);\n    if(res.status===401){logout();}\n    throw new Error(msg);\n  }\n  return data;\n}\nfunction showError(el,e){el.innerHTML='<div class=\"card err\">'+esc(e.message||e)+'</div>';}\nfunction banner(html){$(\"#banner\").innerHTML=html||\"\";}\n\nasync function login(){\n  const value=$(\"#login-token\").value.trim();\n  if(!value)return;\n  $(\"#login-err\").textContent=\"\";\n  try{\n    const res=await fetch(\"/admin/api/login\",{method:\"POST\",headers:{\"Content-Type\":\"application/json\"},body:JSON.stringify({token:value})});\n    const data=await res.json().catch(()=>({}));\n    if(!res.ok)throw new Error((data.error&&data.error.message)||\"登录失败\");\n    token=value;sessionStorage.setItem(\"huli_admin_token\",token);\n    enter();\n  }catch(e){$(\"#login-err\").textContent=e.message;}\n}\nfunction logout(){\n  token=\"\";sessionStorage.removeItem(\"huli_admin_token\");\n  $(\"#app\").classList.add(\"hidden\");$(\"#login\").classList.remove(\"hidden\");\n}\nfunction enter(){\n  $(\"#login\").classList.add(\"hidden\");$(\"#app\").classList.remove(\"hidden\");\n  loadTab(currentTab);\n}\n$(\"#login-btn\").onclick=login;\n$(\"#login-token\").addEventListener(\"keydown\",(e)=>{if(e.key===\"Enter\")login();});\n$(\"#logout\").onclick=logout;\n$(\"#refresh\").onclick=()=>loadTab(currentTab);\n$(\"#tabs\").addEventListener(\"click\",(e)=>{\n  const btn=e.target.closest(\"button[data-tab]\");if(!btn)return;\n  currentTab=btn.dataset.tab;\n  document.querySelectorAll(\"#tabs button\").forEach((b)=>b.classList.toggle(\"active\",b===btn));\n  [\"overview\",\"users\",\"models\",\"settings\",\"usage\",\"audit\"].forEach((t)=>{\n    $(\"#tab-\"+t).classList.toggle(\"hidden\",t!==currentTab);\n  });\n  loadTab(currentTab);\n});\nfunction loadTab(tab){\n  banner(\"\");\n  ({overview:loadOverview,users:loadUsers,models:loadModels,settings:loadSettings,usage:loadUsage,audit:loadAudit}[tab])()\n    .catch((e)=>showError($(\"#tab-\"+tab),e));\n}\n\nasync function loadOverview(){\n  const d=await api(\"/admin/api/overview\");\n  if(!d.admin_tables_ready){\n    banner('<div class=\"card err\">后台数据表尚未就绪（自动迁移未成功）：设置/停用/单独额度等写操作暂不可用。可手动执行 <code>npx wrangler d1 execute huli-gateway --remote --file=./schema.sql</code>（在 cloudflare/huli-gateway 目录）。业务接口不受影响。</div>');\n  }\n  const s=d.settings.effective;\n  $(\"#tab-overview\").innerHTML=`\n  <div class=\"grid\">\n    <div class=\"card stat\"><div class=\"label\">总用户</div><div class=\"num\">${fmt(d.users.total)}</div><div class=\"muted\">今日新增 ${fmt(d.users.new_today)} · 今日活跃 ${fmt(d.users.active_today)}</div></div>\n    <div class=\"card stat\"><div class=\"label\">今日请求（${esc(d.day)}）</div><div class=\"num\">${fmt(d.today.count)}</div><div class=\"muted\">全站上限 ${fmt(s.global_daily_request_limit)}</div></div>\n    <div class=\"card stat\"><div class=\"label\">今日 token</div><div class=\"num\">${fmt(d.today.tokens)}</div><div class=\"muted\">全站上限 ${fmt(s.global_daily_token_limit)}</div></div>\n    <div class=\"card stat\"><div class=\"label\">近 7 天</div><div class=\"num\">${fmt(d.last_7_days.count)} 次</div><div class=\"muted\">${fmt(d.last_7_days.tokens)} token</div></div>\n    <div class=\"card stat\"><div class=\"label\">进行中对话</div><div class=\"num\">${fmt(d.in_flight)}</div><div class=\"muted\">服务状态：${s.chat_enabled?'<span class=\"ok\">正常</span>':'<span class=\"err\">已暂停</span>'}</div></div>\n    <div class=\"card stat\"><div class=\"label\">可用模型</div><div class=\"num\">${fmt(s.allowed_models.length)}</div><div class=\"muted\">${esc(s.allowed_models.join(\", \")||\"未配置\")}</div></div>\n  </div>\n  <div class=\"card\"><h2>今日用量 Top 用户</h2>${userTable(d.top_users_today,true)}</div>\n  <div class=\"card\"><h2>今日用量 Top 模型</h2>${modelTable(d.top_models_today)}</div>\n  <p class=\"muted\">额度北京时间午夜重置（${esc(fmtTime(Date.parse(d.reset_at)))}）。上游${d.configured.upstream?\"已配置\":\"未配置\"}，邮件${d.configured.mail?\"已配置\":\"未配置\"}。</p>`;\n  bindUserRows($(\"#tab-overview\"));\n}\nfunction userLabel(u){return esc(u.display_name||u.email||u.id);}\nfunction userTable(users,today){\n  if(!users.length)return '<p class=\"muted\">暂无数据</p>';\n  return `<table><tr><th>用户</th><th>邮箱</th><th>来源</th><th>${today?\"今日次数\":\"次数\"}</th><th>${today?\"今日 token\":\"token\"}</th></tr>`+\n    users.map((u)=>`<tr class=\"clickable\" data-user=\"${esc(u.id)}\"><td>${userLabel(u)}</td><td>${esc(u.email||\"—\")}</td><td>${esc(u.provider||\"\")}${u.github_id?\" · GitHub \"+esc(u.github_id):\"\"}</td><td>${fmt(today?u.today_count:u.count)}</td><td>${fmt(today?u.today_tokens:u.tokens)}</td></tr>`).join(\"\")+\"</table>\";\n}\nfunction modelTable(models){\n  if(!models.length)return '<p class=\"muted\">暂无数据（模型维度统计从后台上线后开始记）</p>';\n  return `<table><tr><th>模型</th><th>次数</th><th>token</th></tr>`+\n    models.map((m)=>`<tr><td>${esc(m.model)}</td><td>${fmt(m.count)}</td><td>${fmt(m.tokens)}</td></tr>`).join(\"\")+\"</table>\";\n}\nfunction bindUserRows(root){\n  root.querySelectorAll(\"[data-user]\").forEach((row)=>{\n    row.onclick=()=>openUser(row.dataset.user);\n  });\n}\n\nasync function loadUsers(){\n  const el=$(\"#tab-users\");\n  el.innerHTML=`<div class=\"card\"><div class=\"row\">\n    <input id=\"user-q\" placeholder=\"搜索邮箱 / 名字 / 用户ID / GitHub ID\" value=\"${esc(usersState.q)}\" style=\"flex:1;min-width:200px\">\n    <select id=\"user-sort\">\n      ${[[\"today_tokens\",\"今日 token\"],[\"today_count\",\"今日次数\"],[\"total_tokens\",\"累计 token\"],[\"total_count\",\"累计次数\"],[\"created\",\"注册时间\"],[\"last_used\",\"最近使用\"]].map(([v,l])=>`<option value=\"${v}\"${usersState.sort===v?\" selected\":\"\"}>${l}</option>`).join(\"\")}\n    </select>\n    <button class=\"btn\" id=\"user-search\">搜索</button></div>\n    <div id=\"user-list\" style=\"margin-top:12px\">加载中…</div>\n    <div class=\"row\" style=\"margin-top:12px\">\n      <button class=\"ghost\" id=\"user-prev\">上一页</button>\n      <span class=\"muted\" id=\"user-page-info\"></span>\n      <button class=\"ghost\" id=\"user-next\">下一页</button>\n    </div></div>`;\n  const reload=async()=>{\n    const params=new URLSearchParams({q:usersState.q,sort:usersState.sort,page:usersState.page,page_size:usersState.page_size});\n    const d=await api(\"/admin/api/users?\"+params);\n    usersState.total=d.total;\n    $(\"#user-page-info\").textContent=`第 ${d.page} 页 · 共 ${fmt(d.total)} 个用户`;\n    $(\"#user-list\").innerHTML=d.users.length?`<table>\n      <tr><th>用户</th><th>邮箱</th><th>来源</th><th>今日次数</th><th>今日 token</th><th>累计 token</th><th>单独额度</th><th>状态</th><th>最近使用</th><th>注册</th></tr>`+\n      d.users.map((u)=>`<tr class=\"clickable\" data-user=\"${esc(u.id)}\">\n        <td>${userLabel(u)}${u.note?' <span class=\"tag\">'+esc(u.note)+\"</span>\":\"\"}</td>\n        <td>${esc(u.email||\"—\")}</td><td>${esc(u.provider||\"\")}</td>\n        <td>${fmt(u.today_count)}</td><td>${fmt(u.today_tokens)}</td><td>${fmt(u.total_tokens)}</td>\n        <td>${u.request_limit||u.token_limit?esc((u.request_limit?fmt(u.request_limit)+\" 次\":\"\")+(u.request_limit&&u.token_limit?\" / \":\"\")+(u.token_limit?fmt(u.token_limit)+\" token\":\"\")):\"默认\"}</td>\n        <td>${u.disabled?'<span class=\"tag off\">已停用</span>':'<span class=\"tag on\">正常</span>'}</td>\n        <td>${esc(fmtTime(u.last_used_at))}</td><td>${esc(fmtTime(u.created_at))}</td></tr>`).join(\"\")+\"</table>\"\n      :'<p class=\"muted\">没有匹配的用户</p>';\n    bindUserRows(el);\n  };\n  $(\"#user-search\").onclick=()=>{usersState.q=$(\"#user-q\").value.trim();usersState.sort=$(\"#user-sort\").value;usersState.page=1;reload().catch((e)=>showError($(\"#user-list\"),e));};\n  $(\"#user-q\").addEventListener(\"keydown\",(e)=>{if(e.key===\"Enter\")$(\"#user-search\").click();});\n  $(\"#user-prev\").onclick=()=>{if(usersState.page>1){usersState.page--;reload().catch((e)=>showError($(\"#user-list\"),e));}};\n  $(\"#user-next\").onclick=()=>{if(usersState.page*usersState.page_size<usersState.total){usersState.page++;reload().catch((e)=>showError($(\"#user-list\"),e));}};\n  await reload();\n}\n\nasync function openUser(id){\n  const dialog=$(\"#user-dialog\");\n  const el=$(\"#user-detail\");\n  el.innerHTML=\"加载中…\";dialog.showModal();\n  try{\n    const d=await api(\"/admin/api/users/\"+encodeURIComponent(id));\n    const a=d.account,admin=d.admin||{};\n    el.innerHTML=`\n    <div class=\"row\"><h2 style=\"flex:1\">${esc(a.display_name||a.email||a.id)}</h2>\n      <button class=\"ghost\" onclick=\"document.querySelector('#user-dialog').close()\">关闭</button></div>\n    <p class=\"muted\">ID ${esc(a.id)}<br>邮箱 ${esc(a.email||\"—\")} · GitHub ${esc(a.github_id||\"—\")} · 来源 ${esc(a.provider)}<br>\n    注册 ${esc(fmtTime(a.created_at))} · 累计 ${fmt(d.totals.count)} 次 / ${fmt(d.totals.tokens)} token ·\n    有效令牌 ${fmt(d.tokens.active)} · 最近使用 ${esc(fmtTime(d.tokens.last_used_at))} · 进行中对话 ${fmt(d.in_flight)}</p>\n    <p>状态：${admin.disabled?'<span class=\"tag off\">已停用</span>':'<span class=\"tag on\">正常</span>'}\n    ${admin.note?' 备注：'+esc(admin.note):\"\"}</p>\n    <h3>单独日额度（留空 = 全站默认）</h3>\n    <div class=\"row\">\n      <input id=\"limit-count\" type=\"number\" min=\"1\" placeholder=\"每日次数\" value=\"${admin.request_limit||\"\"}\">\n      <input id=\"limit-tokens\" type=\"number\" min=\"1\" placeholder=\"每日 token\" value=\"${admin.token_limit||\"\"}\">\n      <button class=\"btn\" id=\"act-limits\">保存额度</button>\n    </div>\n    <h3>备注</h3>\n    <div class=\"row\"><input id=\"user-note\" placeholder=\"备注（200 字内）\" value=\"${esc(admin.note||\"\")}\" style=\"flex:1\">\n      <button class=\"ghost\" id=\"act-note\">保存备注</button></div>\n    <h3>操作</h3>\n    <div class=\"row\">\n      ${admin.disabled?'<button class=\"btn\" id=\"act-enable\">解除停用</button>':'<button class=\"danger\" id=\"act-disable\">停用账号</button>'}\n      <button class=\"ghost\" id=\"act-reset\">重置今日用量</button>\n      <button class=\"ghost\" id=\"act-revoke\">踢下线（撤销令牌）</button>\n      <button class=\"danger\" id=\"act-delete\">删除账号</button>\n    </div>\n    <p class=\"err\" id=\"act-err\"></p>\n    <h3>最近 30 天用量</h3>\n    ${d.usage_last_30_days.length?`<table><tr><th>日期</th><th>次数</th><th>token</th></tr>`+\n      d.usage_last_30_days.map((u)=>`<tr><td>${esc(u.day)}</td><td>${fmt(u.count)}</td><td>${fmt(u.tokens)}</td></tr>`).join(\"\")+\"</table>\"\n      :'<p class=\"muted\">暂无用量记录</p>'}`;\n    const act=async(action,extra={},confirmText)=>{\n      if(confirmText&&!confirm(confirmText))return;\n      try{\n        await api(\"/admin/api/users/\"+encodeURIComponent(id)+\"/action\",{method:\"POST\",body:JSON.stringify({action,...extra})});\n        if(action===\"delete\"){dialog.close();loadTab(currentTab);return;}\n        await openUser(id);\n        if(currentTab===\"users\")loadUsers().catch(()=>{});\n      }catch(e){$(\"#act-err\").textContent=e.message;}\n    };\n    const on=(sel,fn)=>{const n=$(sel);if(n)n.onclick=fn;};\n    on(\"#act-limits\",()=>act(\"set_limits\",{\n      request_limit:$(\"#limit-count\").value?Number($(\"#limit-count\").value):null,\n      token_limit:$(\"#limit-tokens\").value?Number($(\"#limit-tokens\").value):null,\n    }));\n    on(\"#act-note\",()=>act(\"set_note\",{note:$(\"#user-note\").value}));\n    on(\"#act-disable\",()=>act(\"disable\",{},\"停用后该用户令牌立即失效且不能再登录，确定？\"));\n    on(\"#act-enable\",()=>act(\"enable\"));\n    on(\"#act-reset\",()=>act(\"reset_usage\",{},\"清零该用户今日用量（同时退还全站今日用量），确定？\"));\n    on(\"#act-revoke\",()=>act(\"revoke_tokens\",{},\"撤销该用户全部登录令牌，确定？\"));\n    on(\"#act-delete\",()=>act(\"delete\",{},\"永久删除该账号及其用量记录，不可恢复，确定？\"));\n  }catch(e){el.innerHTML='<p class=\"err\">'+esc(e.message)+\"</p>\";}\n}\n\nasync function loadModels(){\n  const d=await api(\"/admin/api/models\");\n  $(\"#tab-models\").innerHTML=`<div class=\"card\">\n    <h2>可用模型（白名单）</h2>\n    ${d.upstream_error?'<p class=\"err\">'+esc(d.upstream_error)+\"</p>\":\"\"}\n    <p class=\"muted\">勾选即开放给用户，保存后最多 10 秒生效。不允许 * 通配，只开放便宜模型。</p>\n    <table><tr><th>开放</th><th>模型</th><th>上游存在</th><th>今日次数</th><th>今日 token</th><th>近7天 token</th></tr>\n    ${d.models.map((m)=>`<tr><td><input type=\"checkbox\" class=\"model-check\" value=\"${esc(m.id)}\"${m.allowed?\" checked\":\"\"}></td>\n      <td>${esc(m.id)}</td><td>${m.in_upstream===null?\"—\":m.in_upstream?\"是\":'<span class=\"err\">否</span>'}</td>\n      <td>${fmt(m.today_count)}</td><td>${fmt(m.today_tokens)}</td><td>${fmt(m.tokens_7d)}</td></tr>`).join(\"\")}\n    </table>\n    <div class=\"row\" style=\"margin-top:12px\">\n      <input id=\"model-custom\" placeholder=\"手动添加模型 id\" style=\"flex:1;min-width:180px\">\n      <button class=\"ghost\" id=\"model-add\">添加并勾选</button>\n      <button class=\"btn\" id=\"model-save\">保存白名单</button>\n      <button class=\"ghost\" id=\"model-clear\">恢复 env 默认</button>\n    </div>\n    <p class=\"err\" id=\"model-err\"></p><p class=\"ok\" id=\"model-ok\"></p>\n  </div>`;\n  $(\"#model-add\").onclick=()=>{\n    const value=$(\"#model-custom\").value.trim();if(!value)return;\n    const table=$(\"#tab-models table\");\n    const row=document.createElement(\"tr\");\n    row.innerHTML=`<td><input type=\"checkbox\" class=\"model-check\" checked></td><td></td><td>手动</td><td>0</td><td>0</td><td>0</td>`;\n    row.querySelector(\".model-check\").value=value;\n    row.children[1].textContent=value;\n    table.appendChild(row);$(\"#model-custom\").value=\"\";\n  };\n  const save=async(values)=>{\n    $(\"#model-err\").textContent=\"\";$(\"#model-ok\").textContent=\"\";\n    try{\n      await api(\"/admin/api/settings\",{method:\"PUT\",body:JSON.stringify({values})});\n      $(\"#model-ok\").textContent=\"已保存，最多 10 秒生效。\";\n      setTimeout(()=>loadModels().catch(()=>{}),600);\n    }catch(e){$(\"#model-err\").textContent=e.message;}\n  };\n  $(\"#model-save\").onclick=()=>{\n    const models=[...document.querySelectorAll(\".model-check:checked\")].map((c)=>c.value);\n    if(!models.length){$(\"#model-err\").textContent=\"至少勾选一个模型（全关请在设置页暂停服务）。\";return;}\n    save({allowed_models:models});\n  };\n  $(\"#model-clear\").onclick=()=>save({allowed_models:null});\n}\n\nconst SETTING_FIELDS=[\n  [\"daily_request_limit\",\"每用户每日次数上限\"],\n  [\"daily_token_limit\",\"每用户每日 token 上限\"],\n  [\"max_output_tokens\",\"单次输出 token 上限\"],\n  [\"rate_limit_per_minute\",\"每用户每分钟请求上限\"],\n  [\"global_daily_request_limit\",\"全站每日次数上限（熔断）\"],\n  [\"global_daily_token_limit\",\"全站每日 token 上限（熔断）\"],\n  [\"max_concurrent_per_account\",\"单用户并发对话上限\"],\n  [\"max_concurrent_global\",\"全站并发对话上限\"],\n];\nasync function loadSettings(){\n  const d=await api(\"/admin/api/settings\");\n  const s=d.settings;\n  $(\"#tab-settings\").innerHTML=`<div class=\"card\">\n    <h2>全站设置</h2>\n    <p class=\"muted\">这里保存的值覆盖 wrangler.toml 默认，最多 10 秒生效；清空某项即恢复默认。模型白名单在「模型」页管理。</p>\n    ${SETTING_FIELDS.map(([key,label])=>`\n      <div class=\"field\"><label>${label}（当前生效 ${fmt(s.effective[key])}，默认 ${fmt(s.env_defaults[key])}${key in s.overrides?\"，已覆盖\":\"\"}）</label>\n      <input id=\"set-${key}\" type=\"number\" min=\"1\" value=\"${key in s.overrides?s.overrides[key]:\"\"}\" placeholder=\"留空用默认 ${fmt(s.env_defaults[key])}\"></div>`).join(\"\")}\n    <div class=\"field\"><label>服务状态</label>\n      <select id=\"set-chat-enabled\">\n        <option value=\"1\"${s.effective.chat_enabled?\" selected\":\"\"}>正常开放</option>\n        <option value=\"0\"${!s.effective.chat_enabled?\" selected\":\"\"}>暂停对话（维护）</option>\n      </select></div>\n    <div class=\"row\"><button class=\"btn\" id=\"settings-save\">保存设置</button>\n    <button class=\"ghost\" id=\"settings-clear\">全部恢复默认</button></div>\n    <p class=\"err\" id=\"settings-err\"></p><p class=\"ok\" id=\"settings-ok\"></p>\n  </div>`;\n  const save=async(values)=>{\n    $(\"#settings-err\").textContent=\"\";$(\"#settings-ok\").textContent=\"\";\n    try{\n      await api(\"/admin/api/settings\",{method:\"PUT\",body:JSON.stringify({values})});\n      $(\"#settings-ok\").textContent=\"已保存，最多 10 秒生效。\";\n      setTimeout(()=>loadSettings().catch(()=>{}),600);\n    }catch(e){$(\"#settings-err\").textContent=e.message;}\n  };\n  $(\"#settings-save\").onclick=()=>{\n    const values={chat_enabled:$(\"#set-chat-enabled\").value===\"1\"};\n    for(const [key] of SETTING_FIELDS){\n      const v=$(\"#set-\"+key).value.trim();\n      values[key]=v?Number(v):null;\n    }\n    save(values);\n  };\n  $(\"#settings-clear\").onclick=()=>{\n    if(!confirm(\"清除全部后台覆盖（含模型白名单与暂停状态），恢复 wrangler.toml 默认？\"))return;\n    const values={allowed_models:null,chat_enabled:null};\n    for(const [key] of SETTING_FIELDS)values[key]=null;\n    save(values);\n  };\n}\n\nasync function loadUsage(){\n  const el=$(\"#tab-usage\");\n  el.innerHTML=`<div class=\"card\"><div class=\"row\">\n    <select id=\"usage-days\"><option value=\"7\">近 7 天</option><option value=\"30\" selected>近 30 天</option><option value=\"90\">近 90 天</option></select>\n    </div><div id=\"usage-body\" style=\"margin-top:12px\">加载中…</div></div>`;\n  const reload=async()=>{\n    const d=await api(\"/admin/api/usage?days=\"+$(\"#usage-days\").value);\n    const max=Math.max(1,...d.daily.map((x)=>x.tokens));\n    $(\"#usage-body\").innerHTML=`\n      <h3>全站每日 token（${esc(d.from_day)} ~ ${esc(d.to_day)}）</h3>\n      ${d.daily.map((x)=>`<div class=\"bar-row\"><span class=\"d\">${esc(x.day)}</span><span class=\"bar\" style=\"width:${Math.max(0.5,x.tokens/max*55)}%\"></span><span>${fmt(x.tokens)} token · ${fmt(x.count)} 次</span></div>`).join(\"\")}\n      <h3>模型用量（期间合计）</h3>${modelTable(d.models)}\n      <h3>用户用量 Top 20（期间合计）</h3>${userTable(d.top_users,false)}`;\n    bindUserRows(el);\n  };\n  $(\"#usage-days\").onchange=()=>reload().catch((e)=>showError($(\"#usage-body\"),e));\n  await reload();\n}\n\nasync function loadAudit(){\n  const d=await api(\"/admin/api/audit\");\n  $(\"#tab-audit\").innerHTML=`<div class=\"card\"><h2>后台操作审计（最近 100 条）</h2>\n  ${d.audit.length?`<table><tr><th>时间</th><th>操作者</th><th>操作</th><th>目标</th><th>详情</th></tr>`+\n    d.audit.map((a)=>`<tr><td>${esc(fmtTime(a.created_at))}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td><td>${esc(a.target||\"—\")}</td><td>${esc(a.detail||\"\")}</td></tr>`).join(\"\")+\"</table>\"\n    :'<p class=\"muted\">暂无记录</p>'}</div>`;\n}\n\nif(token){enter();}else{$(\"#login\").classList.remove(\"hidden\");}\n</script>\n</body>\n</html>\n";
+
 const ROUTES = new Map([
   ["/health", ["GET"]],
   ["/auth/github", ["POST"]],
@@ -5263,6 +6207,27 @@ async function handleRequest(request, env, ctx) {
   const url = new URL(request.url);
   const path =
     url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
+
+  // 管理后台：页面同源访问，API 用 Bearer 令牌鉴权（非 Cookie，无 CSRF 面），
+  // 不受下方 Origin 跨站拦截影响；后台未启用/未迁移不影响业务接口。
+  if (path === "/admin" && request.method === "GET") {
+    return new Response(ADMIN_PAGE_HTML, {
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "X-Frame-Options": "DENY",
+        "Content-Security-Policy":
+          "default-src 'none'; script-src 'unsafe-inline'; " +
+          "style-src 'unsafe-inline'; connect-src 'self'; " +
+          "img-src data: https:; frame-ancestors 'none'; base-uri 'none'",
+      },
+    });
+  }
+  if (path.startsWith("/admin/api/")) {
+    return handleAdminApi(request, env, ctx, path, url);
+  }
 
   if (!ROUTES.has(path)) {
     throw new ApiError(404, "接口不存在", "invalid_request_error", "not_found");
@@ -5306,6 +6271,7 @@ async function handleRequest(request, env, ctx) {
         });
       }
       const migrations = await checkMigrations(env);
+      const { values: adminSettings } = await loadAdminSettings(env);
       const configured = {
         upstream: upstreamConfigured(env),
         mail: mailConfigured(env),
@@ -5315,8 +6281,8 @@ async function handleRequest(request, env, ctx) {
         ).length > 0,
         turnstile_action_check: parseCsvEnv(env.TURNSTILE_EXPECTED_ACTIONS)
           .length > 0,
-        allowed_models: modelAllowlistFromEnv(env).configured,
-        allowed_models_mode: modelAllowlistFromEnv(env).mode,
+        allowed_models: modelAllowlistFromEnv(env, adminSettings).configured,
+        allowed_models_mode: modelAllowlistFromEnv(env, adminSettings).mode,
         email_code_pepper: Boolean(
           typeof env.EMAIL_CODE_PEPPER === "string" &&
             env.EMAIL_CODE_PEPPER.trim(),
@@ -5330,6 +6296,7 @@ async function handleRequest(request, env, ctx) {
         // audience 默认强制，旧 REQUIRE_GITHUB_AUDIENCE 开关不再关闭校验。
         github_audience_required: true,
         config_valid: invalidNumericEnvVars(env).length === 0,
+        admin: adminTokenConfigured(env) || adminWhitelistConfigured(env),
       };
       // ok 是部署放量门槛：迁移完整 + 规范化邮箱回填清零 + pepper 已设
       // + ALLOWED_MODELS 显式填写 + 上游已配置 + GitHub audience 配置

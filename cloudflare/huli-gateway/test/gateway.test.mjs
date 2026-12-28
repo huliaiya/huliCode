@@ -1244,3 +1244,182 @@ test("tombstone consume is atomic: batch failure keeps tombstone for next login"
   assert.equal(usage.tokens, 3000000);
   assert.equal(tombstones(), 0);
 });
+
+// ================= 管理后台 /admin =================
+
+const ADMIN_TOKEN = "test-admin-token-0123456789abcdef";
+
+test("admin: not configured 503, page served, wrong token 401", async (t) => {
+  const h = makeHarness(t);
+  const page = await h.call("GET", "/admin");
+  assert.equal(page.status, 200);
+  assert.match(page.text, /管理后台/);
+  const noConfig = await h.call("GET", "/admin/api/overview", {
+    token: ADMIN_TOKEN,
+  });
+  assert.equal(noConfig.status, 503);
+  assert.equal(noConfig.json.error.code, "admin_not_configured");
+
+  const h2 = makeHarness(t, { ADMIN_TOKEN });
+  const wrong = await h2.call("GET", "/admin/api/overview", {
+    token: "wrong-token-wrong-token",
+  });
+  assert.equal(wrong.status, 401);
+  const login = await h2.call("POST", "/admin/api/login", {
+    body: { token: ADMIN_TOKEN },
+  });
+  assert.equal(login.status, 200);
+  const overview = await h2.call("GET", "/admin/api/overview", {
+    token: ADMIN_TOKEN,
+  });
+  assert.equal(overview.status, 200);
+  assert.equal(overview.json.admin_tables_ready, true);
+  assert.equal(overview.json.settings.effective.daily_request_limit, 500);
+});
+
+test("admin: settings override models/limits/pause, wildcard rejected, clear restores env", async (t) => {
+  const h = makeHarness(t, { ADMIN_TOKEN });
+  await h.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
+  const put = (values) => h.call("PUT", "/admin/api/settings", {
+    token: ADMIN_TOKEN, body: { values },
+  });
+  const wildcard = await put({ allowed_models: ["*"] });
+  assert.equal(wildcard.status, 400);
+
+  const saved = await put({
+    allowed_models: ["other-model"],
+    daily_request_limit: 7,
+    daily_token_limit: 12345,
+  });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.json.settings.effective.allowed_models, ["other-model"]);
+  const me = await h.call("GET", "/auth/me", { token: "huli_tok" });
+  assert.equal(me.json.quota.daily_limit, 7);
+  assert.equal(me.json.quota.daily_token_limit, 12345);
+  // 白名单换掉后旧模型被拒。
+  const denied = await h.call("POST", "/v1/chat/completions", {
+    token: "huli_tok",
+    body: { model: "test-model", messages: [{ role: "user", content: "hi" }] },
+  });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.json.error.code, "model_not_allowed");
+
+  await put({ chat_enabled: false });
+  const paused = await h.call("POST", "/v1/chat/completions", {
+    token: "huli_tok",
+    body: { model: "other-model", messages: [{ role: "user", content: "hi" }] },
+  });
+  assert.equal(paused.status, 503);
+  assert.equal(paused.json.error.code, "service_paused");
+
+  const cleared = await put({
+    allowed_models: null, daily_request_limit: null,
+    daily_token_limit: null, chat_enabled: null,
+  });
+  assert.equal(cleared.status, 200);
+  assert.deepEqual(cleared.json.settings.effective.allowed_models, ["test-model"]);
+  assert.equal(cleared.json.settings.effective.daily_request_limit, 500);
+  assert.equal(cleared.json.settings.effective.chat_enabled, true);
+});
+
+test("admin: user management limits/reset/disable/delete + model usage stats", async (t) => {
+  const h = makeHarness(t, { ADMIN_TOKEN });
+  await h.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
+  await h.seedAccount({ id: "acct2", email: "b@example.com", token: "huli_tok2" });
+  const chat = () => h.call("POST", "/v1/chat/completions", {
+    token: "huli_tok",
+    body: { model: "test-model", messages: [{ role: "user", content: "hi" }] },
+  });
+  assert.equal((await chat()).status, 200);
+  // 模型维度统计按实际 usage 记账。
+  const models = await h.call("GET", "/admin/api/models", { token: ADMIN_TOKEN });
+  const model = models.json.models.find((m) => m.id === "test-model");
+  assert.equal(model.allowed, true);
+  assert.equal(model.today_count, 1);
+  assert.equal(model.today_tokens, 10);
+
+  const users = await h.call("GET", "/admin/api/users?q=a@example.com", {
+    token: ADMIN_TOKEN,
+  });
+  assert.equal(users.json.total, 1);
+  assert.equal(users.json.users[0].today_count, 1);
+  const detail = await h.call("GET", "/admin/api/users/acct", {
+    token: ADMIN_TOKEN,
+  });
+  assert.equal(detail.json.totals.tokens, 10);
+
+  const act = (id, body) => h.call("POST", `/admin/api/users/${id}/action`, {
+    token: ADMIN_TOKEN, body,
+  });
+  // 单独额度 1 次/天：已用 1 次，再发被限。
+  assert.equal((await act("acct", { action: "set_limits", request_limit: 1 })).status, 200);
+  const me = await h.call("GET", "/auth/me", { token: "huli_tok" });
+  assert.equal(me.json.quota.daily_limit, 1);
+  assert.equal((await chat()).status, 429);
+  // 重置今日用量后可再发。
+  const reset = await act("acct", { action: "reset_usage" });
+  assert.equal(reset.json.freed.count, 1);
+  assert.equal((await chat()).status, 200);
+  // 停用：令牌失效且不能重新登录。
+  assert.equal((await act("acct", { action: "disable" })).status, 200);
+  assert.equal((await h.call("GET", "/auth/me", { token: "huli_tok" })).status, 401);
+  await h.call("POST", "/auth/email/request", {
+    body: { email: "a@example.com" }, ip: "9.9.9.1",
+  });
+  const relogin = await h.call("POST", "/auth/email/verify", {
+    body: { email: "a@example.com", code: h.lastMailCode() }, ip: "9.9.9.1",
+  });
+  assert.equal(relogin.status, 403);
+  assert.equal(relogin.json.error.code, "account_disabled");
+  assert.equal((await act("acct", { action: "enable" })).status, 200);
+  // 删除与审计。
+  assert.equal((await act("acct2", { action: "delete" })).status, 200);
+  assert.equal(h.row("SELECT id FROM accounts WHERE id = 'acct2'"), null);
+  const audit = await h.call("GET", "/admin/api/audit", { token: ADMIN_TOKEN });
+  assert.ok(audit.json.audit.some((row) => row.action === "user.delete"));
+  const usage = await h.call("GET", "/admin/api/usage?days=7", {
+    token: ADMIN_TOKEN,
+  });
+  assert.equal(usage.json.daily.length, 7);
+  assert.ok(usage.json.models.some((m) => m.model === "test-model"));
+});
+
+test("admin: whitelist account token can access, others cannot", async (t) => {
+  const h = makeHarness(t, { ADMIN_EMAILS: "boss@example.com" });
+  await h.seedAccount({ id: "boss", email: "boss@example.com", token: "huli_boss" });
+  await h.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
+  assert.equal(
+    (await h.call("GET", "/admin/api/overview", { token: "huli_boss" })).status,
+    200,
+  );
+  assert.equal(
+    (await h.call("GET", "/admin/api/overview", { token: "huli_tok" })).status,
+    401,
+  );
+});
+
+test("admin: missing admin tables self-heal online, business unaffected", async (t) => {
+  const h = makeHarness(t, { ADMIN_TOKEN });
+  for (const table of [
+    "admin_settings", "account_admin", "model_usage_daily", "admin_audit",
+  ]) {
+    h.exec(`DROP TABLE ${table}`);
+  }
+  await h.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
+  const chat = await h.call("POST", "/v1/chat/completions", {
+    token: "huli_tok",
+    body: { model: "test-model", messages: [{ role: "user", content: "hi" }] },
+  });
+  assert.equal(chat.status, 200);
+  const overview = await h.call("GET", "/admin/api/overview", {
+    token: ADMIN_TOKEN,
+  });
+  assert.equal(overview.status, 200);
+  // 在线自动迁移已把后台表建回，写操作直接可用。
+  assert.equal(overview.json.admin_tables_ready, true);
+  const put = await h.call("PUT", "/admin/api/settings", {
+    token: ADMIN_TOKEN, body: { values: { daily_request_limit: 7 } },
+  });
+  assert.equal(put.status, 200);
+  assert.equal(put.json.settings.effective.daily_request_limit, 7);
+});

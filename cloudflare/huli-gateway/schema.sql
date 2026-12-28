@@ -191,6 +191,58 @@ CREATE INDEX IF NOT EXISTS idx_chat_in_flight_account_expires
 CREATE INDEX IF NOT EXISTS idx_chat_in_flight_expires
   ON chat_in_flight(expires_at);
 
+-- ===== 管理后台（可选表：故意不进代码强制迁移清单） =====
+-- 已加入代码在线自动迁移，部署后首次请求幂等建齐；万一建表失败，
+-- 业务接口回退 env 默认照常运行，只有 /admin 写操作提示手动跑本文件。
+-- 启用后台还需设置 secret ADMIN_TOKEN（见 README「管理后台」）。
+
+-- 后台设置覆盖层：key 见代码 ADMIN_NUMERIC_SETTINGS / allowed_models /
+-- chat_enabled，value 为文本；删行即回退 wrangler.toml/env 默认值。
+CREATE TABLE IF NOT EXISTS admin_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- 每用户后台状态：停用、单独日额度（NULL = 用全站默认）、备注。
+-- 不设 accounts 外键，删账号时后台删除流程一并清理本表。
+CREATE TABLE IF NOT EXISTS account_admin (
+  account_id TEXT PRIMARY KEY,
+  disabled INTEGER NOT NULL DEFAULT 0,
+  request_limit INTEGER,
+  token_limit INTEGER,
+  note TEXT,
+  updated_at INTEGER NOT NULL
+);
+
+-- 按模型、按北京时间自然日的用量统计（预扣记账、结算按实际量调整；
+-- 纯统计不参与额度判定）。后台上线前的历史用量没有模型维度，不回填。
+CREATE TABLE IF NOT EXISTS model_usage_daily (
+  model TEXT NOT NULL,
+  day TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  tokens INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (model, day)
+);
+
+CREATE INDEX IF NOT EXISTS idx_model_usage_daily_day
+  ON model_usage_daily(day);
+
+-- 后台操作审计：谁（admin_token / 管理员账号 id）、做了什么、目标与
+-- 变更摘要。不记令牌明文与对话内容。
+CREATE TABLE IF NOT EXISTS admin_audit (
+  id TEXT PRIMARY KEY,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT,
+  detail TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_audit_created_at
+  ON admin_audit(created_at);
+
 -- ===== 唯一索引（文件末尾：建索引失败不中断前面建表） =====
 -- 同邮箱同 purpose 同时至多一个有效验证码（防并发发码产生多码并存、
 -- 放大爆破面；login/bind 两池隔离互不失效）。

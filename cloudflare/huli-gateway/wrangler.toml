@@ -19,6 +19,9 @@ routes = [{ pattern = "gateway.huliaiya.icu", custom_domain = true }]
 #                          用 EMAIL_CODE_PEPPER）
 #   TURNSTILE_SECRET_KEY   Turnstile secret（可选；配置后发码/GitHub 登录必须带
 #                          turnstile_token，App 支持传 token 前不要配置，见 README）
+#   ADMIN_TOKEN            管理后台 /admin 登录令牌（可选，启用后台必填：
+#                          至少 16 位、建议 32 位以上随机串；未设置时后台
+#                          接口 503 admin_not_configured，业务不受影响）
 #   GITHUB_OAUTH_CLIENT_SECRET  GitHub OAuth client secret（GitHub 登录
 #                          必填：audience 默认强制校验，未配置时 GitHub
 #                          登录 503 github_audience_not_configured
@@ -100,6 +103,11 @@ REQUIRE_GITHUB_AUDIENCE = "true"
 # 绑定确认二次证明开关：App 确认请求支持带 github_token/code 后再
 # 改 "true"；为 true 时确认合并前必须重新证明目标身份。
 REQUIRE_BIND_CONFIRM_REPROOF = "false"
+# 管理后台管理员账号白名单（可选，与 ADMIN_TOKEN 二选一或同时用）：
+# 填管理员自己的邮箱 / GitHub 数字 id（逗号分隔），该账号在 App 登录后
+# 用自己的 huli 令牌也能进 /admin；留空则只能用 ADMIN_TOKEN。
+ADMIN_EMAILS = ""
+ADMIN_GITHUB_IDS = ""
 
 [[d1_databases]]
 binding = "DB"
