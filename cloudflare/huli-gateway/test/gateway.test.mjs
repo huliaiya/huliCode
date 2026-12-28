@@ -78,6 +78,7 @@ function makeHarness(t, envOverrides = {}) {
     chatBodies: [],
     chatResponse: null,
     turnstile: { success: true, hostname: "app.example.com", action: "login" },
+    upstreamModels: ["test-model"],
   };
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options = {}) => {
@@ -116,7 +117,9 @@ function makeHarness(t, envOverrides = {}) {
       });
     }
     if (target.endsWith("/models")) {
-      return Response.json({ data: [{ id: "test-model" }] });
+      return Response.json({
+        data: state.upstreamModels.map((id) => ({ id })),
+      });
     }
     throw new Error(`unexpected fetch: ${target}`);
   };
@@ -1254,6 +1257,9 @@ test("admin: not configured 503, page served, wrong token 401", async (t) => {
   const page = await h.call("GET", "/admin");
   assert.equal(page.status, 200);
   assert.match(page.text, /管理后台/);
+  // 侧边栏布局 + 点击不出现蓝色覆盖（tap highlight 关闭）。
+  assert.match(page.text, /<aside class="sidebar">/);
+  assert.match(page.text, /-webkit-tap-highlight-color:transparent/);
   const noConfig = await h.call("GET", "/admin/api/overview", {
     token: ADMIN_TOKEN,
   });
@@ -1523,4 +1529,93 @@ test("admin: registration switch blocks new accounts, existing login ok", async 
     body: { email: "new@example.com" }, ip: "5.5.5.2",
   });
   assert.equal(allowed.status, 200);
+});
+
+test("admin: model auto-sync adds new and removes deleted upstream models", async (t) => {
+  const h = makeHarness(t, { ADMIN_TOKEN });
+  const put = (values) => h.call("PUT", "/admin/api/settings", {
+    token: ADMIN_TOKEN, body: { values },
+  });
+  const models = () => h.call("GET", "/admin/api/models", {
+    token: ADMIN_TOKEN,
+  });
+  // 默认关：上游变化不影响白名单。
+  h.state.upstreamModels = ["test-model", "new-model"];
+  let res = await models();
+  assert.equal(res.json.auto_sync.enabled, false);
+  assert.deepEqual(res.json.allowed_models, ["test-model"]);
+
+  // 开启即同步：上游新增自动开放。
+  const on = await put({ model_auto_sync_enabled: true });
+  assert.equal(on.status, 200);
+  assert.equal(on.json.settings.effective.model_auto_sync_enabled, true);
+  assert.deepEqual(on.json.sync.added, ["new-model"]);
+  assert.deepEqual(
+    [...on.json.settings.effective.allowed_models].sort(),
+    ["new-model", "test-model"],
+  );
+
+  // 上游删掉 test-model 后 Cron 同步自动移除。
+  h.state.upstreamModels = ["new-model", "third-model"];
+  const pending = [];
+  await worker.scheduled({}, h.env, {
+    waitUntil: (promise) => pending.push(Promise.resolve(promise)),
+  });
+  await Promise.allSettled(pending);
+  res = await models();
+  assert.deepEqual(
+    [...res.json.allowed_models].sort(), ["new-model", "third-model"],
+  );
+  assert.deepEqual(res.json.auto_sync.status.removed, ["test-model"]);
+  assert.ok(res.json.auto_sync.last_at > 0);
+
+  // 上游清单为空：保留现有白名单，不清空。
+  h.state.upstreamModels = [];
+  const empty = await h.call("POST", "/admin/api/models/sync", {
+    token: ADMIN_TOKEN, body: {},
+  });
+  assert.equal(empty.status, 502);
+  res = await models();
+  assert.deepEqual(
+    [...res.json.allowed_models].sort(), ["new-model", "third-model"],
+  );
+
+  // 关闭后 Cron 不再同步；手动「立即同步」仍可同步一次。
+  await put({ model_auto_sync_enabled: false });
+  h.state.upstreamModels = ["only-model"];
+  await worker.scheduled({}, h.env, { waitUntil: () => {} });
+  res = await models();
+  assert.deepEqual(
+    [...res.json.allowed_models].sort(), ["new-model", "third-model"],
+  );
+  const manual = await h.call("POST", "/admin/api/models/sync", {
+    token: ADMIN_TOKEN, body: {},
+  });
+  assert.equal(manual.status, 200);
+  assert.deepEqual(manual.json.sync.models, ["only-model"]);
+  assert.deepEqual(
+    [...manual.json.sync.removed].sort(), ["new-model", "third-model"],
+  );
+});
+
+test("admin: users list with frontend query params", async (t) => {
+  const h = makeHarness(t, { ADMIN_TOKEN });
+  await h.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
+  const res = await h.call(
+    "GET",
+    "/admin/api/users?q=&sort=today_tokens&page=1&page_size=20",
+    { token: ADMIN_TOKEN },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.json.total, 1);
+  assert.equal(res.json.users[0].id, "acct");
+  assert.equal(res.json.users[0].disabled, 0);
+  assert.equal(res.json.users[0].active_tokens, 1);
+  for (const sort of ["today_count", "total_tokens", "created", "last_used"]) {
+    const sorted = await h.call(
+      "GET", `/admin/api/users?sort=${sort}&page=1&page_size=20`,
+      { token: ADMIN_TOKEN },
+    );
+    assert.equal(sorted.status, 200, sort);
+  }
 });

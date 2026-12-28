@@ -288,9 +288,24 @@ function parseAdminSettingsRows(rows) {
     } else if (key === "allowed_models") {
       const models = normalizeAllowedModelsInput(raw);
       if (models) values.allowed_models = models.join(",");
-    } else if (key === "chat_enabled" || key === "registration_enabled") {
+    } else if (
+      key === "chat_enabled" || key === "registration_enabled" ||
+      key === "model_auto_sync_enabled"
+    ) {
       if (raw === "0") values[key] = false;
       else if (raw === "1") values[key] = true;
+    } else if (key === "model_auto_sync_last_at") {
+      const parsed = Number(raw);
+      if (Number.isSafeInteger(parsed) && parsed > 0) {
+        values.model_auto_sync_last_at = parsed;
+      }
+    } else if (key === "model_auto_sync_status") {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          values.model_auto_sync_status = parsed;
+        }
+      } catch {}
     }
   }
   return values;
@@ -334,6 +349,18 @@ function registrationClosedError() {
     "注册已关闭，暂时不开放新账号注册，已有账号可正常登录",
     "invalid_request_error", "registration_closed",
   );
+}
+
+// 模型自动同步开关：后台设置覆盖 env MODEL_AUTO_SYNC_ENABLED（默认关）。
+// 开启后定时拉上游 /models：上游新增模型自动开放、上游已删模型自动
+// 从白名单移除（手动勾选会被同步覆盖）；上游拉取失败/清单为空时不
+// 清空现有白名单。
+function modelAutoSyncEnabled(env, settings) {
+  if (settings && typeof settings.model_auto_sync_enabled === "boolean") {
+    return settings.model_auto_sync_enabled;
+  }
+  return String(env.MODEL_AUTO_SYNC_ENABLED ?? "false").trim()
+    .toLowerCase() === "true";
 }
 
 function normalizeAccountAdmin(row) {
@@ -888,10 +915,46 @@ const AUTO_MIGRATION_TABLES = [
      target TEXT, detail TEXT, created_at INTEGER NOT NULL)`,
 ];
 const AUTO_MIGRATION_COLUMNS = {
-  accounts: { email_canonical: "TEXT" },
-  usage_daily: { tokens: "INTEGER NOT NULL DEFAULT 0" },
+  accounts: {
+    email_canonical: "TEXT", github_id: "INTEGER", email: "TEXT",
+    display_name: "TEXT", avatar_url: "TEXT",
+    provider: "TEXT NOT NULL DEFAULT 'email'",
+    created_at: "INTEGER NOT NULL DEFAULT 0",
+    updated_at: "INTEGER NOT NULL DEFAULT 0",
+  },
+  tokens: {
+    revoked_at: "INTEGER", last_used_at: "INTEGER",
+    expires_at: "INTEGER NOT NULL DEFAULT 0",
+    created_at: "INTEGER NOT NULL DEFAULT 0",
+  },
+  usage_daily: {
+    count: "INTEGER NOT NULL DEFAULT 0",
+    tokens: "INTEGER NOT NULL DEFAULT 0",
+    updated_at: "INTEGER NOT NULL DEFAULT 0",
+  },
   bind_requests: { confirm_nonce: "TEXT" },
   email_codes: { purpose: "TEXT NOT NULL DEFAULT 'login'" },
+  // 后台表存量旧版缺列时同样补齐（CREATE TABLE IF NOT EXISTS 修不了
+  // 已有表缺列，后台用户页曾因此整页 500）。
+  admin_settings: {
+    value: "TEXT NOT NULL DEFAULT ''",
+    updated_at: "INTEGER NOT NULL DEFAULT 0",
+  },
+  account_admin: {
+    disabled: "INTEGER NOT NULL DEFAULT 0", request_limit: "INTEGER",
+    token_limit: "INTEGER", note: "TEXT",
+    updated_at: "INTEGER NOT NULL DEFAULT 0",
+  },
+  model_usage_daily: {
+    count: "INTEGER NOT NULL DEFAULT 0",
+    tokens: "INTEGER NOT NULL DEFAULT 0",
+    updated_at: "INTEGER NOT NULL DEFAULT 0",
+  },
+  admin_audit: {
+    actor: "TEXT NOT NULL DEFAULT ''", action: "TEXT NOT NULL DEFAULT ''",
+    target: "TEXT", detail: "TEXT",
+    created_at: "INTEGER NOT NULL DEFAULT 0",
+  },
 };
 const AUTO_MIGRATION_INDEXES = [
   "CREATE INDEX IF NOT EXISTS idx_tokens_account_id ON tokens(account_id)",
@@ -5697,6 +5760,9 @@ function effectiveSettingsView(env, settingsState) {
       max_concurrent_global: maxConcurrentGlobal(env, settings),
       chat_enabled: settings.chat_enabled !== false,
       registration_enabled: registrationEnabled(env, settings),
+      model_auto_sync_enabled: modelAutoSyncEnabled(env, settings),
+      model_auto_sync_last_at: settings.model_auto_sync_last_at || null,
+      model_auto_sync_status: settings.model_auto_sync_status || null,
     },
     env_defaults: {
       allowed_models: [...modelAllowlistFromEnv(env).explicit],
@@ -5709,6 +5775,7 @@ function effectiveSettingsView(env, settingsState) {
       max_concurrent_per_account: maxConcurrentPerAccount(env),
       max_concurrent_global: maxConcurrentGlobal(env),
       registration_enabled: registrationEnabled(env),
+      model_auto_sync_enabled: modelAutoSyncEnabled(env),
     },
   };
 }
@@ -5802,7 +5869,8 @@ const ADMIN_USER_SORTS = {
   total_tokens: "total_tokens DESC",
   total_count: "total_count DESC",
   created: "a.created_at DESC",
-  last_used: "last_used_at DESC",
+  // last_used_at 在拆分查询后合并，主查询先按注册时间取页、再页内重排。
+  last_used: "a.created_at DESC",
 };
 
 async function adminListUsers(env, url) {
@@ -5821,26 +5889,20 @@ async function adminListUsers(env, url) {
               OR CAST(a.github_id AS TEXT) = ?)`
     : "";
   const whereBinds = q ? [`%${q}%`, `%${q}%`, q, q] : [];
-  const adminJoin = tablesReady
-    ? "LEFT JOIN account_admin aa ON aa.account_id = a.id"
-    : "";
-  const adminCols = tablesReady
-    ? `COALESCE(aa.disabled, 0) AS disabled, aa.request_limit,
-       aa.token_limit, aa.note`
-    : `0 AS disabled, NULL AS request_limit, NULL AS token_limit,
-       NULL AS note`;
   const countRow = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM accounts a ${where}`,
   ).bind(...whereBinds).first();
+  // 主查询只 join 今日用量与累计用量两个聚合；令牌状态与后台备注拆成
+  // 按本页 id 的单独查询再合并。旧版一条大 join（令牌子查询 +
+  // account_admin join + LIMIT/OFFSET 绑参）在真实 D1 上整页 500，
+  // 本地 SQLite 却正常，故拆开并把已校验的分页整数直接内联。
   const result = await env.DB.prepare(
     `SELECT a.id, a.github_id, a.email, a.display_name, a.avatar_url,
             a.provider, a.created_at, a.updated_at,
             COALESCE(u.count, 0) AS today_count,
             COALESCE(u.tokens, 0) AS today_tokens,
             COALESCE(t.total_count, 0) AS total_count,
-            COALESCE(t.total_tokens, 0) AS total_tokens,
-            tk.last_used_at, COALESCE(tk.active_tokens, 0) AS active_tokens,
-            ${adminCols}
+            COALESCE(t.total_tokens, 0) AS total_tokens
        FROM accounts a
        LEFT JOIN usage_daily u ON u.account_id = a.id AND u.day = ?
        LEFT JOIN (
@@ -5848,27 +5910,56 @@ async function adminListUsers(env, url) {
                 SUM(tokens) AS total_tokens
            FROM usage_daily GROUP BY account_id
        ) t ON t.account_id = a.id
-       LEFT JOIN (
-         SELECT account_id, MAX(last_used_at) AS last_used_at,
-                SUM(CASE WHEN revoked_at IS NULL AND expires_at > ?
-                         THEN 1 ELSE 0 END) AS active_tokens
-           FROM tokens GROUP BY account_id
-       ) tk ON tk.account_id = a.id
-       ${adminJoin}
        ${where}
       ORDER BY ${ADMIN_USER_SORTS[sort]}
-      LIMIT ? OFFSET ?`,
-  ).bind(day, Date.now(), ...whereBinds, pageSize, (page - 1) * pageSize)
-    .all();
+      LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+  ).bind(day, ...whereBinds).all();
+  const users = result.results || [];
+  if (users.length) {
+    const ids = users.map((user) => user.id);
+    const marks = ids.map(() => "?").join(", ");
+    const tokenRows = await env.DB.prepare(
+      `SELECT account_id, MAX(last_used_at) AS last_used_at,
+              SUM(CASE WHEN revoked_at IS NULL AND expires_at > ?
+                       THEN 1 ELSE 0 END) AS active_tokens
+         FROM tokens WHERE account_id IN (${marks})
+        GROUP BY account_id`,
+    ).bind(Date.now(), ...ids).all().catch(() => ({ results: [] }));
+    const tokenById = new Map(
+      (tokenRows.results || []).map((row) => [row.account_id, row]),
+    );
+    let adminById = new Map();
+    if (tablesReady) {
+      const adminRows = await env.DB.prepare(
+        `SELECT account_id, disabled, request_limit, token_limit, note
+           FROM account_admin WHERE account_id IN (${marks})`,
+      ).bind(...ids).all().catch(() => ({ results: [] }));
+      adminById = new Map(
+        (adminRows.results || []).map((row) => [row.account_id, row]),
+      );
+    }
+    for (const user of users) {
+      const token = tokenById.get(user.id) || {};
+      const admin = adminById.get(user.id) || {};
+      user.last_used_at = token.last_used_at ?? null;
+      user.active_tokens = Number(token.active_tokens) || 0;
+      user.disabled = Number(admin.disabled) === 1 ? 1 : 0;
+      user.request_limit = admin.request_limit ?? null;
+      user.token_limit = admin.token_limit ?? null;
+      user.note = admin.note ?? null;
+    }
+  }
+  if (sort === "last_used") {
+    users.sort((a, b) => (b.last_used_at || 0) - (a.last_used_at || 0));
+  }
   return {
     day,
     page,
     page_size: pageSize,
     total: Number(countRow && countRow.n) || 0,
-    users: result.results || [],
+    users,
   };
 }
-
 async function adminUserDetail(env, accountId) {
   const { day } = beijingDay();
   const account = await env.DB.prepare(
@@ -6089,7 +6180,10 @@ async function adminUpdateSettings(request, env, actor) {
         }
         updates.set(key, models.join(","));
       }
-    } else if (key === "chat_enabled" || key === "registration_enabled") {
+    } else if (
+      key === "chat_enabled" || key === "registration_enabled" ||
+      key === "model_auto_sync_enabled"
+    ) {
       updates.set(
         key,
         value === null ? null : value === false || value === "0" ? "0" : "1",
@@ -6116,46 +6210,172 @@ async function adminUpdateSettings(request, env, actor) {
     else for (const statement of statements) await statement.run();
   }
   adminSettingsCache = null;
-  const settingsState = await loadAdminSettings(env, true);
   await adminAudit(env, actor, "settings.update", null, {
     values: Object.fromEntries(updates),
   });
-  return { ok: true, settings: effectiveSettingsView(env, settingsState) };
+  const result = { ok: true };
+  // 刚打开自动同步：立即同步一次，上游新增自动开放、已删自动移除，
+  // 不用等定时检查；同步失败不回滚开关，错误回给页面提示。
+  if (updates.get("model_auto_sync_enabled") === "1") {
+    try {
+      result.sync = await syncModelsFromUpstream(env, actor);
+    } catch (error) {
+      result.sync_error = error instanceof ApiError
+        ? error.message
+        : "上游模型同步失败";
+    }
+  }
+  const settingsState = await loadAdminSettings(env, true);
+  result.settings = effectiveSettingsView(env, settingsState);
+  return result;
+}
+
+// ===== 模型自动同步上游 =====
+// 开关开启后：Cron 每 10 分钟、业务请求发现距上次同步超 10 分钟、
+// 打开后台模型页、刚打开开关时，都会拉上游 /models 全量清单并把
+// 白名单同步为上游清单（新增自动开放、已删自动移除）。上游拉取
+// 失败或清单为空/全非法时保留现有白名单，绝不清空。
+const MODEL_AUTO_SYNC_INTERVAL_MS = 10 * 60 * 1000;
+let lastModelAutoSyncAttemptAt = 0;
+
+function isValidModelId(model) {
+  return typeof model === "string" && model.trim() === model &&
+    model.length > 0 && model.length <= 200 && !model.includes("*") &&
+    !/[\s,\u0000-\u001f\u007f]/.test(model);
+}
+
+async function fetchUpstreamModelIds(env) {
+  const response = await fetchWithTimeout(
+    upstreamUrl(env, "/models"),
+    {
+      headers: {
+        Authorization: `Bearer ${env.UPSTREAM_API_KEY}`,
+        Accept: "application/json",
+      },
+    },
+    15_000,
+  );
+  if (!response.ok) throw new Error(`upstream ${response.status}`);
+  const payload = await response.json().catch(() => null);
+  const ids = extractModelIds(payload);
+  if (!ids) throw new Error("upstream payload invalid");
+  upstreamModelsCache = {
+    ids,
+    fetchedAt: Date.now(),
+    base: String(env.UPSTREAM_BASE_URL || ""),
+  };
+  return ids;
+}
+
+async function applyModelSync(env, upstreamIds, actor) {
+  if (!(await adminTablesReady(env))) throw adminMigrationRequired();
+  const synced = [...upstreamIds].filter(isValidModelId).sort();
+  if (!synced.length) {
+    throw new ApiError(
+      502,
+      "上游模型清单为空或全部非法，已保留现有白名单",
+      "api_error", "upstream_models_empty",
+    );
+  }
+  const settingsState = await loadAdminSettings(env, true);
+  const current = modelAllowlistFromEnv(env, settingsState.values).explicit;
+  const syncedSet = new Set(synced);
+  const added = synced.filter((id) => !current.has(id));
+  const removed = [...current].filter((id) => !syncedSet.has(id)).sort();
+  const now = Date.now();
+  // 无变化的定时同步不覆盖上次有变化的同步记录（页面要能看到最近
+  // 一次新增/移除了什么），只更新 last_at。
+  const prevStatus = settingsState.values.model_auto_sync_status;
+  const status = !added.length && !removed.length &&
+      actor === "auto-sync" && prevStatus
+    ? prevStatus
+    : { at: now, added, removed, total: synced.length };
+  const statements = [
+    ["allowed_models", synced.join(",")],
+    ["model_auto_sync_last_at", String(now)],
+    ["model_auto_sync_status", JSON.stringify(status)],
+  ].map(([key, value]) =>
+    env.DB.prepare(
+      `INSERT INTO admin_settings (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value = excluded.value, updated_at = excluded.updated_at`,
+    ).bind(key, value, now),
+  );
+  if (typeof env.DB.batch === "function") await env.DB.batch(statements);
+  else for (const statement of statements) await statement.run();
+  adminSettingsCache = null;
+  // 定时同步无变化不刷审计；手动/刚开启开关的同步始终记录。
+  if (added.length || removed.length || actor !== "auto-sync") {
+    await adminAudit(env, actor, "models.auto_sync", null, status);
+  }
+  return { at: now, added, removed, total: synced.length, models: synced };
+}
+
+async function syncModelsFromUpstream(env, actor) {
+  if (!upstreamConfigured(env)) {
+    throw new ApiError(
+      503,
+      "公益站上游服务尚未配置，请联系管理员",
+      "api_error", "upstream_not_configured",
+    );
+  }
+  let upstreamIds;
+  try {
+    upstreamIds = await fetchUpstreamModelIds(env);
+  } catch {
+    throw new ApiError(
+      502,
+      "上游模型列表拉取失败，已保留现有白名单",
+      "api_error", "upstream_models_unavailable",
+    );
+  }
+  return applyModelSync(env, upstreamIds, actor);
+}
+
+// 业务请求顺带检查（不阻塞响应）：开关开启且距上次同步超间隔时
+// 后台同步一次；同 isolate 一分钟内只尝试一次，防并发请求重复拉。
+function maybeAutoSyncModels(env, ctx) {
+  const now = Date.now();
+  if (now - lastModelAutoSyncAttemptAt < 60_000) return;
+  if (!ctx || typeof ctx.waitUntil !== "function") return;
+  lastModelAutoSyncAttemptAt = now;
+  ctx.waitUntil((async () => {
+    const { values: settings } = await loadAdminSettings(env);
+    if (!modelAutoSyncEnabled(env, settings)) return;
+    if (now - (settings.model_auto_sync_last_at || 0) <
+        MODEL_AUTO_SYNC_INTERVAL_MS) return;
+    await syncModelsFromUpstream(env, "auto-sync");
+  })().catch(() => {}));
 }
 
 async function adminModels(env) {
   const { day } = beijingDay();
-  const settingsState = await loadAdminSettings(env);
-  const allow = modelAllowlistFromEnv(env, settingsState.values);
+  let settingsState = await loadAdminSettings(env);
   let upstreamIds = null;
   let upstreamError = null;
+  let sync = null;
   if (upstreamConfigured(env)) {
     try {
-      const response = await fetchWithTimeout(
-        upstreamUrl(env, "/models"),
-        {
-          headers: {
-            Authorization: `Bearer ${env.UPSTREAM_API_KEY}`,
-            Accept: "application/json",
-          },
-        },
-        15_000,
-      );
-      if (!response.ok) throw new Error(`upstream ${response.status}`);
-      const payload = await response.json().catch(() => null);
-      upstreamIds = extractModelIds(payload);
-      if (!upstreamIds) throw new Error("upstream payload invalid");
-      upstreamModelsCache = {
-        ids: upstreamIds,
-        fetchedAt: Date.now(),
-        base: String(env.UPSTREAM_BASE_URL || ""),
-      };
-    } catch (error) {
+      upstreamIds = await fetchUpstreamModelIds(env);
+    } catch {
       upstreamError = "上游模型列表拉取失败，仅显示当前白名单";
     }
   } else {
     upstreamError = "上游尚未配置";
   }
+  // 自动同步开启时，打开模型页即同步一次（新增开放、已删移除）。
+  if (upstreamIds && modelAutoSyncEnabled(env, settingsState.values)) {
+    try {
+      sync = await applyModelSync(env, upstreamIds, "auto-sync");
+      settingsState = await loadAdminSettings(env, true);
+    } catch (error) {
+      upstreamError = error instanceof ApiError
+        ? error.message
+        : "上游模型同步失败，已保留现有白名单";
+    }
+  }
+  const allow = modelAllowlistFromEnv(env, settingsState.values);
   const usageByModel = new Map();
   if (await adminTablesReady(env)) {
     const result = await env.DB.prepare(
@@ -6192,10 +6412,15 @@ async function adminModels(env) {
     allowed_models: [...allow.explicit],
     allowed_models_mode: allow.mode,
     upstream_error: upstreamError,
+    auto_sync: {
+      enabled: modelAutoSyncEnabled(env, settingsState.values),
+      last_at: settingsState.values.model_auto_sync_last_at || null,
+      status: settingsState.values.model_auto_sync_status || null,
+      sync,
+    },
     models,
   };
 }
-
 async function adminUsage(env, url) {
   const { day } = beijingDay();
   const days = Math.min(
@@ -6324,6 +6549,10 @@ async function handleAdminApi(request, env, ctx, path, url) {
   if (path === "/admin/api/models" && request.method === "GET") {
     return jsonResponse(await adminModels(env));
   }
+  if (path === "/admin/api/models/sync" && request.method === "POST") {
+    const sync = await syncModelsFromUpstream(env, actor);
+    return jsonResponse({ ok: true, sync });
+  }
   if (path === "/admin/api/usage" && request.method === "GET") {
     return jsonResponse(await adminUsage(env, url));
   }
@@ -6339,7 +6568,7 @@ async function handleAdminApi(request, env, ctx, path, url) {
 }
 
 
-const ADMIN_PAGE_HTML = "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<script>try{var t=localStorage.getItem(\"huli_admin_theme\");if(t===\"light\"||t===\"dark\")document.documentElement.dataset.theme=t;}catch(e){}</script>\n<title>huli 公益站管理后台</title>\n<style>\n:root{color-scheme:light;--bg:#f4f6fa;--card:#ffffff;--line:#dde3ec;--text:#17202e;--muted:#64748b;--accent:#2f6bff;--danger:#d92d20;--ok:#12805c;--hover:#eef2f8;--input:#ffffff}\n@media (prefers-color-scheme:dark){:root:not([data-theme=\"light\"]){color-scheme:dark;--bg:#0f1115;--card:#1a1e27;--line:#2a3040;--text:#e8ecf3;--muted:#9aa5b5;--accent:#5b8cff;--danger:#ff6b6b;--ok:#3ecf8e;--hover:#212735;--input:#12151d}}\n:root[data-theme=\"dark\"]{color-scheme:dark;--bg:#0f1115;--card:#1a1e27;--line:#2a3040;--text:#e8ecf3;--muted:#9aa5b5;--accent:#5b8cff;--danger:#ff6b6b;--ok:#3ecf8e;--hover:#212735;--input:#12151d}\n*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;font-size:14px}\nheader{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5;flex-wrap:wrap}\nheader h1{font-size:17px;margin:0}\nnav{display:flex;gap:6px;flex-wrap:wrap}\nnav button{background:transparent;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:6px 14px;cursor:pointer}\nnav button.active{background:var(--accent);border-color:var(--accent);color:#fff}\nmain{padding:18px;max-width:1180px;margin:0 auto}\n.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}\n.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}\n.stat .num{font-size:26px;font-weight:700;margin-top:4px}\n.stat .label{color:var(--muted);font-size:12px}\ntable{width:100%;border-collapse:collapse;overflow-x:auto;display:block}\nth,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}\nth{color:var(--muted);font-weight:600;font-size:12px}\ntr.clickable{cursor:pointer}tr.clickable:hover{background:var(--hover)}\ninput,select,textarea{background:var(--input);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:8px 10px}\nbutton.btn{background:var(--accent);color:#fff;border:0;border-radius:9px;padding:8px 16px;cursor:pointer}\nbutton.ghost{background:transparent;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:7px 13px;cursor:pointer}\nbutton.danger{background:transparent;color:var(--danger);border:1px solid var(--danger);border-radius:9px;padding:7px 13px;cursor:pointer}\n.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}\n.muted{color:var(--muted)} .err{color:var(--danger)} .ok{color:var(--ok)}\n.tag{display:inline-block;padding:1px 8px;border-radius:999px;border:1px solid var(--line);font-size:12px;color:var(--muted)}\n.tag.off{color:var(--danger);border-color:var(--danger)} .tag.on{color:var(--ok);border-color:var(--ok)}\n#login{max-width:420px;margin:12vh auto;padding:0 16px}\n.field{margin-bottom:12px}.field label{display:block;color:var(--muted);margin-bottom:5px;font-size:12px}\n.field input{width:100%}\n.bar-row{display:flex;align-items:center;gap:8px;margin:3px 0;font-size:12px}\n.bar-row .d{width:86px;color:var(--muted)} .bar{height:14px;background:var(--accent);border-radius:4px;min-width:2px}\ndialog{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:16px;max-width:720px;width:calc(100% - 32px);max-height:88vh;overflow:auto}\ndialog::backdrop{background:rgba(0,0,0,.6)}\nh2{font-size:15px;margin:0 0 12px} h3{font-size:13px;color:var(--muted);margin:16px 0 8px}\n.hidden{display:none}\ndetails{margin-top:14px}summary{color:var(--muted);cursor:pointer;font-size:13px}\n</style>\n</head>\n<body>\n<div id=\"login\" class=\"hidden\">\n  <div class=\"card\">\n    <div class=\"row\"><h2 style=\"flex:1\">huli 公益站管理后台</h2>\n    <button class=\"ghost theme-toggle\" type=\"button\">跟随系统</button></div>\n    <div class=\"field\"><label>账号</label>\n    <input id=\"login-username\" type=\"text\" autocomplete=\"username\" placeholder=\"账号\"></div>\n    <div class=\"field\"><label>密码</label>\n    <input id=\"login-password\" type=\"password\" autocomplete=\"current-password\" placeholder=\"密码\"></div>\n    <button class=\"btn\" id=\"login-btn\" style=\"width:100%\">登录</button>\n    <details>\n      <summary>使用令牌登录（ADMIN_TOKEN / 白名单账号令牌）</summary>\n      <div class=\"field\" style=\"margin-top:10px\">\n      <input id=\"login-token\" type=\"password\" autocomplete=\"off\" placeholder=\"粘贴令牌\"></div>\n      <button class=\"ghost\" id=\"login-token-btn\" style=\"width:100%\">令牌登录</button>\n    </details>\n    <p class=\"err\" id=\"login-err\"></p>\n    <p class=\"muted\">登录状态只存在本机浏览器 sessionStorage，关闭标签页即失效；外观默认跟随系统深色/浅色，可点右上角切换。</p>\n  </div>\n</div>\n\n<div id=\"app\" class=\"hidden\">\n<header>\n  <h1>huli 公益站后台</h1>\n  <nav id=\"tabs\">\n    <button data-tab=\"overview\" class=\"active\">概览</button>\n    <button data-tab=\"users\">用户</button>\n    <button data-tab=\"models\">模型</button>\n    <button data-tab=\"settings\">设置</button>\n    <button data-tab=\"usage\">用量</button>\n    <button data-tab=\"audit\">审计</button>\n  </nav>\n  <span style=\"flex:1\"></span>\n  <button class=\"ghost theme-toggle\" type=\"button\">跟随系统</button>\n  <button class=\"ghost\" id=\"refresh\">刷新</button>\n  <button class=\"ghost\" id=\"logout\">退出</button>\n</header>\n<main>\n  <div id=\"banner\"></div>\n  <section id=\"tab-overview\"></section>\n  <section id=\"tab-users\" class=\"hidden\"></section>\n  <section id=\"tab-models\" class=\"hidden\"></section>\n  <section id=\"tab-settings\" class=\"hidden\"></section>\n  <section id=\"tab-usage\" class=\"hidden\"></section>\n  <section id=\"tab-audit\" class=\"hidden\"></section>\n</main>\n</div>\n\n<dialog id=\"user-dialog\"><div id=\"user-detail\"></div></dialog>\n\n<script>\n\"use strict\";\nconst $=(s)=>document.querySelector(s);\nconst esc=(v)=>String(v??\"\").replace(/[&<>\"']/g,(c)=>({\"&\":\"&amp;\",\"<\":\"&lt;\",\">\":\"&gt;\",'\"':\"&quot;\",\"'\":\"&#39;\"}[c]));\nconst fmt=(n)=>Number(n||0).toLocaleString(\"zh-CN\");\nconst fmtTime=(ms)=>ms?new Date(ms).toLocaleString(\"zh-CN\",{hour12:false}):\"—\";\nlet token=sessionStorage.getItem(\"huli_admin_token\")||\"\";\nconst THEME_LABELS={auto:\"跟随系统\",light:\"浅色\",dark:\"深色\"};\nlet themeMode=\"auto\";\ntry{const saved=localStorage.getItem(\"huli_admin_theme\");if(saved===\"light\"||saved===\"dark\")themeMode=saved;}catch(e){}\nfunction applyTheme(){\n  if(themeMode===\"auto\")delete document.documentElement.dataset.theme;\n  else document.documentElement.dataset.theme=themeMode;\n  document.querySelectorAll(\".theme-toggle\").forEach((b)=>{b.textContent=THEME_LABELS[themeMode];});\n}\ndocument.querySelectorAll(\".theme-toggle\").forEach((b)=>{\n  b.onclick=()=>{\n    themeMode=themeMode===\"auto\"?\"light\":themeMode===\"light\"?\"dark\":\"auto\";\n    try{\n      if(themeMode===\"auto\")localStorage.removeItem(\"huli_admin_theme\");\n      else localStorage.setItem(\"huli_admin_theme\",themeMode);\n    }catch(e){}\n    applyTheme();\n  };\n});\napplyTheme();\nlet currentTab=\"overview\";\nlet usersState={q:\"\",sort:\"today_tokens\",page:1,total:0,page_size:20};\n\nasync function api(path,options={}){\n  const res=await fetch(path,{...options,headers:{\"Content-Type\":\"application/json\",Authorization:\"Bearer \"+token,...(options.headers||{})}});\n  const data=await res.json().catch(()=>({}));\n  if(!res.ok){\n    const msg=(data.error&&data.error.message)||(\"请求失败 \"+res.status);\n    if(res.status===401){logout();}\n    throw new Error(msg);\n  }\n  return data;\n}\nfunction showError(el,e){el.innerHTML='<div class=\"card err\">'+esc(e.message||e)+'</div>';}\nfunction banner(html){$(\"#banner\").innerHTML=html||\"\";}\n\nasync function postLogin(body){\n  $(\"#login-err\").textContent=\"\";\n  const res=await fetch(\"/admin/api/login\",{method:\"POST\",headers:{\"Content-Type\":\"application/json\"},body:JSON.stringify(body)});\n  const data=await res.json().catch(()=>({}));\n  if(!res.ok)throw new Error((data.error&&data.error.message)||\"登录失败\");\n  return data;\n}\nasync function login(){\n  const username=$(\"#login-username\").value.trim();\n  const password=$(\"#login-password\").value;\n  if(!username||!password){$(\"#login-err\").textContent=\"请输入账号和密码\";return;}\n  try{\n    const data=await postLogin({username,password});\n    token=data.session_token;sessionStorage.setItem(\"huli_admin_token\",token);\n    $(\"#login-password\").value=\"\";\n    enter();\n  }catch(e){$(\"#login-err\").textContent=e.message;}\n}\nasync function loginWithToken(){\n  const value=$(\"#login-token\").value.trim();\n  if(!value)return;\n  try{\n    await postLogin({token:value});\n    token=value;sessionStorage.setItem(\"huli_admin_token\",token);\n    enter();\n  }catch(e){$(\"#login-err\").textContent=e.message;}\n}\nfunction logout(){\n  token=\"\";sessionStorage.removeItem(\"huli_admin_token\");\n  $(\"#app\").classList.add(\"hidden\");$(\"#login\").classList.remove(\"hidden\");\n}\nfunction enter(){\n  $(\"#login\").classList.add(\"hidden\");$(\"#app\").classList.remove(\"hidden\");\n  loadTab(currentTab);\n}\n$(\"#login-btn\").onclick=login;\n$(\"#login-token-btn\").onclick=loginWithToken;\n$(\"#login-password\").addEventListener(\"keydown\",(e)=>{if(e.key===\"Enter\")login();});\n$(\"#login-username\").addEventListener(\"keydown\",(e)=>{if(e.key===\"Enter\")$(\"#login-password\").focus();});\n$(\"#login-token\").addEventListener(\"keydown\",(e)=>{if(e.key===\"Enter\")loginWithToken();});\n$(\"#logout\").onclick=logout;\n$(\"#refresh\").onclick=()=>loadTab(currentTab);\n$(\"#tabs\").addEventListener(\"click\",(e)=>{\n  const btn=e.target.closest(\"button[data-tab]\");if(!btn)return;\n  currentTab=btn.dataset.tab;\n  document.querySelectorAll(\"#tabs button\").forEach((b)=>b.classList.toggle(\"active\",b===btn));\n  [\"overview\",\"users\",\"models\",\"settings\",\"usage\",\"audit\"].forEach((t)=>{\n    $(\"#tab-\"+t).classList.toggle(\"hidden\",t!==currentTab);\n  });\n  loadTab(currentTab);\n});\nfunction loadTab(tab){\n  banner(\"\");\n  ({overview:loadOverview,users:loadUsers,models:loadModels,settings:loadSettings,usage:loadUsage,audit:loadAudit}[tab])()\n    .catch((e)=>showError($(\"#tab-\"+tab),e));\n}\n\nasync function loadOverview(){\n  const d=await api(\"/admin/api/overview\");\n  if(!d.admin_tables_ready){\n    banner('<div class=\"card err\">后台数据表尚未就绪（自动迁移未成功）：设置/停用/单独额度等写操作暂不可用。可手动执行 <code>npx wrangler d1 execute huli-gateway --remote --file=./schema.sql</code>（在 cloudflare/huli-gateway 目录）。业务接口不受影响。</div>');\n  }\n  const s=d.settings.effective;\n  $(\"#tab-overview\").innerHTML=`\n  <div class=\"grid\">\n    <div class=\"card stat\"><div class=\"label\">总用户</div><div class=\"num\">${fmt(d.users.total)}</div><div class=\"muted\">今日新增 ${fmt(d.users.new_today)} · 今日活跃 ${fmt(d.users.active_today)}</div></div>\n    <div class=\"card stat\"><div class=\"label\">今日请求（${esc(d.day)}）</div><div class=\"num\">${fmt(d.today.count)}</div><div class=\"muted\">全站上限 ${fmt(s.global_daily_request_limit)}</div></div>\n    <div class=\"card stat\"><div class=\"label\">今日 token</div><div class=\"num\">${fmt(d.today.tokens)}</div><div class=\"muted\">全站上限 ${fmt(s.global_daily_token_limit)}</div></div>\n    <div class=\"card stat\"><div class=\"label\">近 7 天</div><div class=\"num\">${fmt(d.last_7_days.count)} 次</div><div class=\"muted\">${fmt(d.last_7_days.tokens)} token</div></div>\n    <div class=\"card stat\"><div class=\"label\">进行中对话</div><div class=\"num\">${fmt(d.in_flight)}</div><div class=\"muted\">服务状态：${s.chat_enabled?'<span class=\"ok\">正常</span>':'<span class=\"err\">已暂停</span>'} · 注册：${s.registration_enabled?'<span class=\"ok\">开放</span>':'<span class=\"err\">已关闭</span>'}</div></div>\n    <div class=\"card stat\"><div class=\"label\">可用模型</div><div class=\"num\">${fmt(s.allowed_models.length)}</div><div class=\"muted\">${esc(s.allowed_models.join(\", \")||\"未配置\")}</div></div>\n  </div>\n  <div class=\"card\"><h2>今日用量 Top 用户</h2>${userTable(d.top_users_today,true)}</div>\n  <div class=\"card\"><h2>今日用量 Top 模型</h2>${modelTable(d.top_models_today)}</div>\n  <p class=\"muted\">额度北京时间午夜重置（${esc(fmtTime(Date.parse(d.reset_at)))}）。上游${d.configured.upstream?\"已配置\":\"未配置\"}，邮件${d.configured.mail?\"已配置\":\"未配置\"}。</p>`;\n  bindUserRows($(\"#tab-overview\"));\n}\nfunction userLabel(u){return esc(u.display_name||u.email||u.id);}\nfunction userTable(users,today){\n  if(!users.length)return '<p class=\"muted\">暂无数据</p>';\n  return `<table><tr><th>用户</th><th>邮箱</th><th>来源</th><th>${today?\"今日次数\":\"次数\"}</th><th>${today?\"今日 token\":\"token\"}</th></tr>`+\n    users.map((u)=>`<tr class=\"clickable\" data-user=\"${esc(u.id)}\"><td>${userLabel(u)}</td><td>${esc(u.email||\"—\")}</td><td>${esc(u.provider||\"\")}${u.github_id?\" · GitHub \"+esc(u.github_id):\"\"}</td><td>${fmt(today?u.today_count:u.count)}</td><td>${fmt(today?u.today_tokens:u.tokens)}</td></tr>`).join(\"\")+\"</table>\";\n}\nfunction modelTable(models){\n  if(!models.length)return '<p class=\"muted\">暂无数据（模型维度统计从后台上线后开始记）</p>';\n  return `<table><tr><th>模型</th><th>次数</th><th>token</th></tr>`+\n    models.map((m)=>`<tr><td>${esc(m.model)}</td><td>${fmt(m.count)}</td><td>${fmt(m.tokens)}</td></tr>`).join(\"\")+\"</table>\";\n}\nfunction bindUserRows(root){\n  root.querySelectorAll(\"[data-user]\").forEach((row)=>{\n    row.onclick=()=>openUser(row.dataset.user);\n  });\n}\n\nasync function loadUsers(){\n  const el=$(\"#tab-users\");\n  el.innerHTML=`<div class=\"card\"><div class=\"row\">\n    <input id=\"user-q\" placeholder=\"搜索邮箱 / 名字 / 用户ID / GitHub ID\" value=\"${esc(usersState.q)}\" style=\"flex:1;min-width:200px\">\n    <select id=\"user-sort\">\n      ${[[\"today_tokens\",\"今日 token\"],[\"today_count\",\"今日次数\"],[\"total_tokens\",\"累计 token\"],[\"total_count\",\"累计次数\"],[\"created\",\"注册时间\"],[\"last_used\",\"最近使用\"]].map(([v,l])=>`<option value=\"${v}\"${usersState.sort===v?\" selected\":\"\"}>${l}</option>`).join(\"\")}\n    </select>\n    <button class=\"btn\" id=\"user-search\">搜索</button></div>\n    <div id=\"user-list\" style=\"margin-top:12px\">加载中…</div>\n    <div class=\"row\" style=\"margin-top:12px\">\n      <button class=\"ghost\" id=\"user-prev\">上一页</button>\n      <span class=\"muted\" id=\"user-page-info\"></span>\n      <button class=\"ghost\" id=\"user-next\">下一页</button>\n    </div></div>`;\n  const reload=async()=>{\n    const params=new URLSearchParams({q:usersState.q,sort:usersState.sort,page:usersState.page,page_size:usersState.page_size});\n    const d=await api(\"/admin/api/users?\"+params);\n    usersState.total=d.total;\n    $(\"#user-page-info\").textContent=`第 ${d.page} 页 · 共 ${fmt(d.total)} 个用户`;\n    $(\"#user-list\").innerHTML=d.users.length?`<table>\n      <tr><th>用户</th><th>邮箱</th><th>来源</th><th>今日次数</th><th>今日 token</th><th>累计 token</th><th>单独额度</th><th>状态</th><th>最近使用</th><th>注册</th></tr>`+\n      d.users.map((u)=>`<tr class=\"clickable\" data-user=\"${esc(u.id)}\">\n        <td>${userLabel(u)}${u.note?' <span class=\"tag\">'+esc(u.note)+\"</span>\":\"\"}</td>\n        <td>${esc(u.email||\"—\")}</td><td>${esc(u.provider||\"\")}</td>\n        <td>${fmt(u.today_count)}</td><td>${fmt(u.today_tokens)}</td><td>${fmt(u.total_tokens)}</td>\n        <td>${u.request_limit||u.token_limit?esc((u.request_limit?fmt(u.request_limit)+\" 次\":\"\")+(u.request_limit&&u.token_limit?\" / \":\"\")+(u.token_limit?fmt(u.token_limit)+\" token\":\"\")):\"默认\"}</td>\n        <td>${u.disabled?'<span class=\"tag off\">已停用</span>':'<span class=\"tag on\">正常</span>'}</td>\n        <td>${esc(fmtTime(u.last_used_at))}</td><td>${esc(fmtTime(u.created_at))}</td></tr>`).join(\"\")+\"</table>\"\n      :'<p class=\"muted\">没有匹配的用户</p>';\n    bindUserRows(el);\n  };\n  $(\"#user-search\").onclick=()=>{usersState.q=$(\"#user-q\").value.trim();usersState.sort=$(\"#user-sort\").value;usersState.page=1;reload().catch((e)=>showError($(\"#user-list\"),e));};\n  $(\"#user-q\").addEventListener(\"keydown\",(e)=>{if(e.key===\"Enter\")$(\"#user-search\").click();});\n  $(\"#user-prev\").onclick=()=>{if(usersState.page>1){usersState.page--;reload().catch((e)=>showError($(\"#user-list\"),e));}};\n  $(\"#user-next\").onclick=()=>{if(usersState.page*usersState.page_size<usersState.total){usersState.page++;reload().catch((e)=>showError($(\"#user-list\"),e));}};\n  await reload();\n}\n\nasync function openUser(id){\n  const dialog=$(\"#user-dialog\");\n  const el=$(\"#user-detail\");\n  el.innerHTML=\"加载中…\";dialog.showModal();\n  try{\n    const d=await api(\"/admin/api/users/\"+encodeURIComponent(id));\n    const a=d.account,admin=d.admin||{};\n    el.innerHTML=`\n    <div class=\"row\"><h2 style=\"flex:1\">${esc(a.display_name||a.email||a.id)}</h2>\n      <button class=\"ghost\" onclick=\"document.querySelector('#user-dialog').close()\">关闭</button></div>\n    <p class=\"muted\">ID ${esc(a.id)}<br>邮箱 ${esc(a.email||\"—\")} · GitHub ${esc(a.github_id||\"—\")} · 来源 ${esc(a.provider)}<br>\n    注册 ${esc(fmtTime(a.created_at))} · 累计 ${fmt(d.totals.count)} 次 / ${fmt(d.totals.tokens)} token ·\n    有效令牌 ${fmt(d.tokens.active)} · 最近使用 ${esc(fmtTime(d.tokens.last_used_at))} · 进行中对话 ${fmt(d.in_flight)}</p>\n    <p>状态：${admin.disabled?'<span class=\"tag off\">已停用</span>':'<span class=\"tag on\">正常</span>'}\n    ${admin.note?' 备注：'+esc(admin.note):\"\"}</p>\n    <h3>单独日额度（留空 = 全站默认）</h3>\n    <div class=\"row\">\n      <input id=\"limit-count\" type=\"number\" min=\"1\" placeholder=\"每日次数\" value=\"${admin.request_limit||\"\"}\">\n      <input id=\"limit-tokens\" type=\"number\" min=\"1\" placeholder=\"每日 token\" value=\"${admin.token_limit||\"\"}\">\n      <button class=\"btn\" id=\"act-limits\">保存额度</button>\n    </div>\n    <h3>备注</h3>\n    <div class=\"row\"><input id=\"user-note\" placeholder=\"备注（200 字内）\" value=\"${esc(admin.note||\"\")}\" style=\"flex:1\">\n      <button class=\"ghost\" id=\"act-note\">保存备注</button></div>\n    <h3>操作</h3>\n    <div class=\"row\">\n      ${admin.disabled?'<button class=\"btn\" id=\"act-enable\">解除停用</button>':'<button class=\"danger\" id=\"act-disable\">停用账号</button>'}\n      <button class=\"ghost\" id=\"act-reset\">重置今日用量</button>\n      <button class=\"ghost\" id=\"act-revoke\">踢下线（撤销令牌）</button>\n      <button class=\"danger\" id=\"act-delete\">删除账号</button>\n    </div>\n    <p class=\"err\" id=\"act-err\"></p>\n    <h3>最近 30 天用量</h3>\n    ${d.usage_last_30_days.length?`<table><tr><th>日期</th><th>次数</th><th>token</th></tr>`+\n      d.usage_last_30_days.map((u)=>`<tr><td>${esc(u.day)}</td><td>${fmt(u.count)}</td><td>${fmt(u.tokens)}</td></tr>`).join(\"\")+\"</table>\"\n      :'<p class=\"muted\">暂无用量记录</p>'}`;\n    const act=async(action,extra={},confirmText)=>{\n      if(confirmText&&!confirm(confirmText))return;\n      try{\n        await api(\"/admin/api/users/\"+encodeURIComponent(id)+\"/action\",{method:\"POST\",body:JSON.stringify({action,...extra})});\n        if(action===\"delete\"){dialog.close();loadTab(currentTab);return;}\n        await openUser(id);\n        if(currentTab===\"users\")loadUsers().catch(()=>{});\n      }catch(e){$(\"#act-err\").textContent=e.message;}\n    };\n    const on=(sel,fn)=>{const n=$(sel);if(n)n.onclick=fn;};\n    on(\"#act-limits\",()=>act(\"set_limits\",{\n      request_limit:$(\"#limit-count\").value?Number($(\"#limit-count\").value):null,\n      token_limit:$(\"#limit-tokens\").value?Number($(\"#limit-tokens\").value):null,\n    }));\n    on(\"#act-note\",()=>act(\"set_note\",{note:$(\"#user-note\").value}));\n    on(\"#act-disable\",()=>act(\"disable\",{},\"停用后该用户令牌立即失效且不能再登录，确定？\"));\n    on(\"#act-enable\",()=>act(\"enable\"));\n    on(\"#act-reset\",()=>act(\"reset_usage\",{},\"清零该用户今日用量（同时退还全站今日用量），确定？\"));\n    on(\"#act-revoke\",()=>act(\"revoke_tokens\",{},\"撤销该用户全部登录令牌，确定？\"));\n    on(\"#act-delete\",()=>act(\"delete\",{},\"永久删除该账号及其用量记录，不可恢复，确定？\"));\n  }catch(e){el.innerHTML='<p class=\"err\">'+esc(e.message)+\"</p>\";}\n}\n\nasync function loadModels(){\n  const d=await api(\"/admin/api/models\");\n  $(\"#tab-models\").innerHTML=`<div class=\"card\">\n    <h2>可用模型（白名单）</h2>\n    ${d.upstream_error?'<p class=\"err\">'+esc(d.upstream_error)+\"</p>\":\"\"}\n    <p class=\"muted\">勾选即开放给用户，保存后最多 10 秒生效。不允许 * 通配，只开放便宜模型。</p>\n    <table><tr><th>开放</th><th>模型</th><th>上游存在</th><th>今日次数</th><th>今日 token</th><th>近7天 token</th></tr>\n    ${d.models.map((m)=>`<tr><td><input type=\"checkbox\" class=\"model-check\" value=\"${esc(m.id)}\"${m.allowed?\" checked\":\"\"}></td>\n      <td>${esc(m.id)}</td><td>${m.in_upstream===null?\"—\":m.in_upstream?\"是\":'<span class=\"err\">否</span>'}</td>\n      <td>${fmt(m.today_count)}</td><td>${fmt(m.today_tokens)}</td><td>${fmt(m.tokens_7d)}</td></tr>`).join(\"\")}\n    </table>\n    <div class=\"row\" style=\"margin-top:12px\">\n      <input id=\"model-custom\" placeholder=\"手动添加模型 id\" style=\"flex:1;min-width:180px\">\n      <button class=\"ghost\" id=\"model-add\">添加并勾选</button>\n      <button class=\"btn\" id=\"model-save\">保存白名单</button>\n      <button class=\"ghost\" id=\"model-clear\">恢复 env 默认</button>\n    </div>\n    <p class=\"err\" id=\"model-err\"></p><p class=\"ok\" id=\"model-ok\"></p>\n  </div>`;\n  $(\"#model-add\").onclick=()=>{\n    const value=$(\"#model-custom\").value.trim();if(!value)return;\n    const table=$(\"#tab-models table\");\n    const row=document.createElement(\"tr\");\n    row.innerHTML=`<td><input type=\"checkbox\" class=\"model-check\" checked></td><td></td><td>手动</td><td>0</td><td>0</td><td>0</td>`;\n    row.querySelector(\".model-check\").value=value;\n    row.children[1].textContent=value;\n    table.appendChild(row);$(\"#model-custom\").value=\"\";\n  };\n  const save=async(values)=>{\n    $(\"#model-err\").textContent=\"\";$(\"#model-ok\").textContent=\"\";\n    try{\n      await api(\"/admin/api/settings\",{method:\"PUT\",body:JSON.stringify({values})});\n      $(\"#model-ok\").textContent=\"已保存，最多 10 秒生效。\";\n      setTimeout(()=>loadModels().catch(()=>{}),600);\n    }catch(e){$(\"#model-err\").textContent=e.message;}\n  };\n  $(\"#model-save\").onclick=()=>{\n    const models=[...document.querySelectorAll(\".model-check:checked\")].map((c)=>c.value);\n    if(!models.length){$(\"#model-err\").textContent=\"至少勾选一个模型（全关请在设置页暂停服务）。\";return;}\n    save({allowed_models:models});\n  };\n  $(\"#model-clear\").onclick=()=>save({allowed_models:null});\n}\n\nconst SETTING_FIELDS=[\n  [\"daily_request_limit\",\"每用户每日次数上限\"],\n  [\"daily_token_limit\",\"每用户每日 token 上限\"],\n  [\"max_output_tokens\",\"单次输出 token 上限\"],\n  [\"rate_limit_per_minute\",\"每用户每分钟请求上限\"],\n  [\"global_daily_request_limit\",\"全站每日次数上限（熔断）\"],\n  [\"global_daily_token_limit\",\"全站每日 token 上限（熔断）\"],\n  [\"max_concurrent_per_account\",\"单用户并发对话上限\"],\n  [\"max_concurrent_global\",\"全站并发对话上限\"],\n];\nasync function loadSettings(){\n  const d=await api(\"/admin/api/settings\");\n  const s=d.settings;\n  $(\"#tab-settings\").innerHTML=`<div class=\"card\">\n    <h2>全站设置</h2>\n    <p class=\"muted\">这里保存的值覆盖 wrangler.toml 默认，最多 10 秒生效；清空某项即恢复默认。模型白名单在「模型」页管理。</p>\n    ${SETTING_FIELDS.map(([key,label])=>`\n      <div class=\"field\"><label>${label}（当前生效 ${fmt(s.effective[key])}，默认 ${fmt(s.env_defaults[key])}${key in s.overrides?\"，已覆盖\":\"\"}）</label>\n      <input id=\"set-${key}\" type=\"number\" min=\"1\" value=\"${key in s.overrides?s.overrides[key]:\"\"}\" placeholder=\"留空用默认 ${fmt(s.env_defaults[key])}\"></div>`).join(\"\")}\n    <div class=\"field\"><label>服务状态</label>\n      <select id=\"set-chat-enabled\">\n        <option value=\"1\"${s.effective.chat_enabled?\" selected\":\"\"}>正常开放</option>\n        <option value=\"0\"${!s.effective.chat_enabled?\" selected\":\"\"}>暂停对话（维护）</option>\n      </select></div>\n    <div class=\"field\"><label>开放注册（关闭后新用户无法在软件里注册，已有账号登录不受影响）</label>\n      <select id=\"set-registration-enabled\">\n        <option value=\"1\"${s.effective.registration_enabled?\" selected\":\"\"}>开放注册</option>\n        <option value=\"0\"${!s.effective.registration_enabled?\" selected\":\"\"}>关闭注册</option>\n      </select></div>\n    <div class=\"row\"><button class=\"btn\" id=\"settings-save\">保存设置</button>\n    <button class=\"ghost\" id=\"settings-clear\">全部恢复默认</button></div>\n    <p class=\"err\" id=\"settings-err\"></p><p class=\"ok\" id=\"settings-ok\"></p>\n  </div>`;\n  const save=async(values)=>{\n    $(\"#settings-err\").textContent=\"\";$(\"#settings-ok\").textContent=\"\";\n    try{\n      await api(\"/admin/api/settings\",{method:\"PUT\",body:JSON.stringify({values})});\n      $(\"#settings-ok\").textContent=\"已保存，最多 10 秒生效。\";\n      setTimeout(()=>loadSettings().catch(()=>{}),600);\n    }catch(e){$(\"#settings-err\").textContent=e.message;}\n  };\n  $(\"#settings-save\").onclick=()=>{\n    const values={chat_enabled:$(\"#set-chat-enabled\").value===\"1\",registration_enabled:$(\"#set-registration-enabled\").value===\"1\"};\n    for(const [key] of SETTING_FIELDS){\n      const v=$(\"#set-\"+key).value.trim();\n      values[key]=v?Number(v):null;\n    }\n    save(values);\n  };\n  $(\"#settings-clear\").onclick=()=>{\n    if(!confirm(\"清除全部后台覆盖（含模型白名单与暂停状态），恢复 wrangler.toml 默认？\"))return;\n    const values={allowed_models:null,chat_enabled:null,registration_enabled:null};\n    for(const [key] of SETTING_FIELDS)values[key]=null;\n    save(values);\n  };\n}\n\nasync function loadUsage(){\n  const el=$(\"#tab-usage\");\n  el.innerHTML=`<div class=\"card\"><div class=\"row\">\n    <select id=\"usage-days\"><option value=\"7\">近 7 天</option><option value=\"30\" selected>近 30 天</option><option value=\"90\">近 90 天</option></select>\n    </div><div id=\"usage-body\" style=\"margin-top:12px\">加载中…</div></div>`;\n  const reload=async()=>{\n    const d=await api(\"/admin/api/usage?days=\"+$(\"#usage-days\").value);\n    const max=Math.max(1,...d.daily.map((x)=>x.tokens));\n    $(\"#usage-body\").innerHTML=`\n      <h3>全站每日 token（${esc(d.from_day)} ~ ${esc(d.to_day)}）</h3>\n      ${d.daily.map((x)=>`<div class=\"bar-row\"><span class=\"d\">${esc(x.day)}</span><span class=\"bar\" style=\"width:${Math.max(0.5,x.tokens/max*55)}%\"></span><span>${fmt(x.tokens)} token · ${fmt(x.count)} 次</span></div>`).join(\"\")}\n      <h3>模型用量（期间合计）</h3>${modelTable(d.models)}\n      <h3>用户用量 Top 20（期间合计）</h3>${userTable(d.top_users,false)}`;\n    bindUserRows(el);\n  };\n  $(\"#usage-days\").onchange=()=>reload().catch((e)=>showError($(\"#usage-body\"),e));\n  await reload();\n}\n\nasync function loadAudit(){\n  const d=await api(\"/admin/api/audit\");\n  $(\"#tab-audit\").innerHTML=`<div class=\"card\"><h2>后台操作审计（最近 100 条）</h2>\n  ${d.audit.length?`<table><tr><th>时间</th><th>操作者</th><th>操作</th><th>目标</th><th>详情</th></tr>`+\n    d.audit.map((a)=>`<tr><td>${esc(fmtTime(a.created_at))}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td><td>${esc(a.target||\"—\")}</td><td>${esc(a.detail||\"\")}</td></tr>`).join(\"\")+\"</table>\"\n    :'<p class=\"muted\">暂无记录</p>'}</div>`;\n}\n\nif(token){enter();}else{$(\"#login\").classList.remove(\"hidden\");}\n</script>\n</body>\n</html>\n";
+const ADMIN_PAGE_HTML = "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<script>try{var t=localStorage.getItem(\"huli_admin_theme\");if(t===\"light\"||t===\"dark\")document.documentElement.dataset.theme=t;}catch(e){}</script>\n<title>huli 公益站管理后台</title>\n<style>\n:root{color-scheme:light;--bg:#f4f6fa;--card:#ffffff;--line:#dde3ec;--text:#17202e;--muted:#64748b;--accent:#2f6bff;--danger:#d92d20;--ok:#12805c;--hover:#eef2f8;--input:#ffffff}\n@media (prefers-color-scheme:dark){:root:not([data-theme=\"light\"]){color-scheme:dark;--bg:#0f1115;--card:#1a1e27;--line:#2a3040;--text:#e8ecf3;--muted:#9aa5b5;--accent:#5b8cff;--danger:#ff6b6b;--ok:#3ecf8e;--hover:#212735;--input:#12151d}}\n:root[data-theme=\"dark\"]{color-scheme:dark;--bg:#0f1115;--card:#1a1e27;--line:#2a3040;--text:#e8ecf3;--muted:#9aa5b5;--accent:#5b8cff;--danger:#ff6b6b;--ok:#3ecf8e;--hover:#212735;--input:#12151d}\n*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;font-size:14px}\nbutton,input,select,textarea{font:inherit}\nbutton:focus{outline:none}\nbutton:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}\ninput[type=\"checkbox\"]{accent-color:var(--accent)}\n.layout{display:flex;min-height:100vh}\n.sidebar{width:212px;flex:0 0 212px;border-right:1px solid var(--line);background:var(--card);padding:18px 14px;display:flex;flex-direction:column;gap:16px;position:sticky;top:0;height:100vh}\n.sidebar h1{font-size:17px;margin:0 4px}\nnav{display:flex;flex-direction:column;gap:6px}\nnav button{text-align:left;background:transparent;color:var(--muted);border:1px solid transparent;border-radius:10px;padding:9px 12px;cursor:pointer}\nnav button:hover{background:var(--hover)}\nnav button:active{background:var(--hover)}\nnav button.active{background:var(--accent);border-color:var(--accent);color:#fff}\n.sidebar-foot{margin-top:auto;display:flex;flex-direction:column;gap:8px}\nmain{flex:1;min-width:0;width:100%;padding:18px;max-width:1180px;margin:0 auto}\n@media (max-width:760px){\n.layout{flex-direction:column}\n.sidebar{width:auto;flex:none;height:auto;position:sticky;top:0;z-index:5;border-right:0;border-bottom:1px solid var(--line);padding:12px}\nnav{flex-direction:row;overflow-x:auto}\nnav button{white-space:nowrap;text-align:center}\n.sidebar-foot{flex-direction:row;margin-top:0}\n.sidebar-foot button{flex:1}\nmain{padding:12px}\n}\n.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}\n.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}\n.stat .num{font-size:26px;font-weight:700;margin-top:4px}\n.stat .label{color:var(--muted);font-size:12px}\ntable{width:100%;border-collapse:collapse;overflow-x:auto;display:block}\nth,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}\nth{color:var(--muted);font-weight:600;font-size:12px}\ntr.clickable{cursor:pointer}tr.clickable:hover,tr.clickable:active{background:var(--hover)}\ninput,select,textarea{background:var(--input);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:8px 10px}\nbutton.btn{background:var(--accent);color:#fff;border:0;border-radius:9px;padding:8px 16px;cursor:pointer}\nbutton.ghost{background:transparent;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:7px 13px;cursor:pointer}\nbutton.danger{background:transparent;color:var(--danger);border:1px solid var(--danger);border-radius:9px;padding:7px 13px;cursor:pointer}\n.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}\n.muted{color:var(--muted)} .err{color:var(--danger)} .ok{color:var(--ok)}\n.tag{display:inline-block;padding:1px 8px;border-radius:999px;border:1px solid var(--line);font-size:12px;color:var(--muted)}\n.tag.off{color:var(--danger);border-color:var(--danger)} .tag.on{color:var(--ok);border-color:var(--ok)}\n#login{max-width:420px;margin:12vh auto;padding:0 16px}\n.field{margin-bottom:12px}.field label{display:block;color:var(--muted);margin-bottom:5px;font-size:12px}\n.field input{width:100%}\n.bar-row{display:flex;align-items:center;gap:8px;margin:3px 0;font-size:12px}\n.bar-row .d{width:86px;color:var(--muted)} .bar{height:14px;background:var(--accent);border-radius:4px;min-width:2px}\ndialog{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:16px;max-width:720px;width:calc(100% - 32px);max-height:88vh;overflow:auto}\ndialog::backdrop{background:rgba(0,0,0,.6)}\nh2{font-size:15px;margin:0 0 12px} h3{font-size:13px;color:var(--muted);margin:16px 0 8px}\n.hidden{display:none}\ndetails{margin-top:14px}summary{color:var(--muted);cursor:pointer;font-size:13px}\n</style>\n</head>\n<body>\n<div id=\"login\" class=\"hidden\">\n  <div class=\"card\">\n    <div class=\"row\"><h2 style=\"flex:1\">huli 公益站管理后台</h2>\n    <button class=\"ghost theme-toggle\" type=\"button\">跟随系统</button></div>\n    <div class=\"field\"><label>账号</label>\n    <input id=\"login-username\" type=\"text\" autocomplete=\"username\" placeholder=\"账号\"></div>\n    <div class=\"field\"><label>密码</label>\n    <input id=\"login-password\" type=\"password\" autocomplete=\"current-password\" placeholder=\"密码\"></div>\n    <button class=\"btn\" id=\"login-btn\" style=\"width:100%\">登录</button>\n    <details>\n      <summary>使用令牌登录（ADMIN_TOKEN / 白名单账号令牌）</summary>\n      <div class=\"field\" style=\"margin-top:10px\">\n      <input id=\"login-token\" type=\"password\" autocomplete=\"off\" placeholder=\"粘贴令牌\"></div>\n      <button class=\"ghost\" id=\"login-token-btn\" style=\"width:100%\">令牌登录</button>\n    </details>\n    <p class=\"err\" id=\"login-err\"></p>\n    <p class=\"muted\">登录状态只存在本机浏览器 sessionStorage，关闭标签页即失效；外观默认跟随系统深色/浅色，可点右上角切换。</p>\n  </div>\n</div>\n\n<div id=\"app\" class=\"hidden layout\">\n<aside class=\"sidebar\">\n  <h1>huli 公益站后台</h1>\n  <nav id=\"tabs\">\n    <button data-tab=\"overview\" class=\"active\">概览</button>\n    <button data-tab=\"users\">用户</button>\n    <button data-tab=\"models\">模型</button>\n    <button data-tab=\"settings\">设置</button>\n    <button data-tab=\"usage\">用量</button>\n    <button data-tab=\"audit\">审计</button>\n  </nav>\n  <div class=\"sidebar-foot\">\n    <button class=\"ghost theme-toggle\" type=\"button\">跟随系统</button>\n    <button class=\"ghost\" id=\"refresh\">刷新</button>\n    <button class=\"ghost\" id=\"logout\">退出</button>\n  </div>\n</aside>\n<main>\n  <div id=\"banner\"></div>\n  <section id=\"tab-overview\"></section>\n  <section id=\"tab-users\" class=\"hidden\"></section>\n  <section id=\"tab-models\" class=\"hidden\"></section>\n  <section id=\"tab-settings\" class=\"hidden\"></section>\n  <section id=\"tab-usage\" class=\"hidden\"></section>\n  <section id=\"tab-audit\" class=\"hidden\"></section>\n</main>\n</div>\n\n<dialog id=\"user-dialog\"><div id=\"user-detail\"></div></dialog>\n\n<script>\n\"use strict\";\nconst $=(s)=>document.querySelector(s);\nconst esc=(v)=>String(v??\"\").replace(/[&<>\"']/g,(c)=>({\"&\":\"&amp;\",\"<\":\"&lt;\",\">\":\"&gt;\",'\"':\"&quot;\",\"'\":\"&#39;\"}[c]));\nconst fmt=(n)=>Number(n||0).toLocaleString(\"zh-CN\");\nconst fmtTime=(ms)=>ms?new Date(ms).toLocaleString(\"zh-CN\",{hour12:false}):\"—\";\nlet token=sessionStorage.getItem(\"huli_admin_token\")||\"\";\nconst THEME_LABELS={auto:\"跟随系统\",light:\"浅色\",dark:\"深色\"};\nlet themeMode=\"auto\";\ntry{const saved=localStorage.getItem(\"huli_admin_theme\");if(saved===\"light\"||saved===\"dark\")themeMode=saved;}catch(e){}\nfunction applyTheme(){\n  if(themeMode===\"auto\")delete document.documentElement.dataset.theme;\n  else document.documentElement.dataset.theme=themeMode;\n  document.querySelectorAll(\".theme-toggle\").forEach((b)=>{b.textContent=THEME_LABELS[themeMode];});\n}\ndocument.querySelectorAll(\".theme-toggle\").forEach((b)=>{\n  b.onclick=()=>{\n    themeMode=themeMode===\"auto\"?\"light\":themeMode===\"light\"?\"dark\":\"auto\";\n    try{\n      if(themeMode===\"auto\")localStorage.removeItem(\"huli_admin_theme\");\n      else localStorage.setItem(\"huli_admin_theme\",themeMode);\n    }catch(e){}\n    applyTheme();\n  };\n});\napplyTheme();\nlet currentTab=\"overview\";\nlet usersState={q:\"\",sort:\"today_tokens\",page:1,total:0,page_size:20};\n\nasync function api(path,options={}){\n  const res=await fetch(path,{...options,headers:{\"Content-Type\":\"application/json\",Authorization:\"Bearer \"+token,...(options.headers||{})}});\n  const data=await res.json().catch(()=>({}));\n  if(!res.ok){\n    const msg=(data.error&&data.error.message)||(\"请求失败 \"+res.status);\n    if(res.status===401){logout();}\n    throw new Error(msg);\n  }\n  return data;\n}\nfunction showError(el,e){el.innerHTML='<div class=\"card err\">'+esc(e.message||e)+'</div>';}\nfunction banner(html){$(\"#banner\").innerHTML=html||\"\";}\n\nasync function postLogin(body){\n  $(\"#login-err\").textContent=\"\";\n  const res=await fetch(\"/admin/api/login\",{method:\"POST\",headers:{\"Content-Type\":\"application/json\"},body:JSON.stringify(body)});\n  const data=await res.json().catch(()=>({}));\n  if(!res.ok)throw new Error((data.error&&data.error.message)||\"登录失败\");\n  return data;\n}\nasync function login(){\n  const username=$(\"#login-username\").value.trim();\n  const password=$(\"#login-password\").value;\n  if(!username||!password){$(\"#login-err\").textContent=\"请输入账号和密码\";return;}\n  try{\n    const data=await postLogin({username,password});\n    token=data.session_token;sessionStorage.setItem(\"huli_admin_token\",token);\n    $(\"#login-password\").value=\"\";\n    enter();\n  }catch(e){$(\"#login-err\").textContent=e.message;}\n}\nasync function loginWithToken(){\n  const value=$(\"#login-token\").value.trim();\n  if(!value)return;\n  try{\n    await postLogin({token:value});\n    token=value;sessionStorage.setItem(\"huli_admin_token\",token);\n    enter();\n  }catch(e){$(\"#login-err\").textContent=e.message;}\n}\nfunction logout(){\n  token=\"\";sessionStorage.removeItem(\"huli_admin_token\");\n  $(\"#app\").classList.add(\"hidden\");$(\"#login\").classList.remove(\"hidden\");\n}\nfunction enter(){\n  $(\"#login\").classList.add(\"hidden\");$(\"#app\").classList.remove(\"hidden\");\n  loadTab(currentTab);\n}\n$(\"#login-btn\").onclick=login;\n$(\"#login-token-btn\").onclick=loginWithToken;\n$(\"#login-password\").addEventListener(\"keydown\",(e)=>{if(e.key===\"Enter\")login();});\n$(\"#login-username\").addEventListener(\"keydown\",(e)=>{if(e.key===\"Enter\")$(\"#login-password\").focus();});\n$(\"#login-token\").addEventListener(\"keydown\",(e)=>{if(e.key===\"Enter\")loginWithToken();});\n$(\"#logout\").onclick=logout;\n$(\"#refresh\").onclick=()=>loadTab(currentTab);\n$(\"#tabs\").addEventListener(\"click\",(e)=>{\n  const btn=e.target.closest(\"button[data-tab]\");if(!btn)return;\n  currentTab=btn.dataset.tab;\n  document.querySelectorAll(\"#tabs button\").forEach((b)=>b.classList.toggle(\"active\",b===btn));\n  [\"overview\",\"users\",\"models\",\"settings\",\"usage\",\"audit\"].forEach((t)=>{\n    $(\"#tab-\"+t).classList.toggle(\"hidden\",t!==currentTab);\n  });\n  loadTab(currentTab);\n});\nfunction loadTab(tab){\n  banner(\"\");\n  ({overview:loadOverview,users:loadUsers,models:loadModels,settings:loadSettings,usage:loadUsage,audit:loadAudit}[tab])()\n    .catch((e)=>showError($(\"#tab-\"+tab),e));\n}\n\nasync function loadOverview(){\n  const d=await api(\"/admin/api/overview\");\n  if(!d.admin_tables_ready){\n    banner('<div class=\"card err\">后台数据表尚未就绪（自动迁移未成功）：设置/停用/单独额度等写操作暂不可用。可手动执行 <code>npx wrangler d1 execute huli-gateway --remote --file=./schema.sql</code>（在 cloudflare/huli-gateway 目录）。业务接口不受影响。</div>');\n  }\n  const s=d.settings.effective;\n  $(\"#tab-overview\").innerHTML=`\n  <div class=\"grid\">\n    <div class=\"card stat\"><div class=\"label\">总用户</div><div class=\"num\">${fmt(d.users.total)}</div><div class=\"muted\">今日新增 ${fmt(d.users.new_today)} · 今日活跃 ${fmt(d.users.active_today)}</div></div>\n    <div class=\"card stat\"><div class=\"label\">今日请求（${esc(d.day)}）</div><div class=\"num\">${fmt(d.today.count)}</div><div class=\"muted\">全站上限 ${fmt(s.global_daily_request_limit)}</div></div>\n    <div class=\"card stat\"><div class=\"label\">今日 token</div><div class=\"num\">${fmt(d.today.tokens)}</div><div class=\"muted\">全站上限 ${fmt(s.global_daily_token_limit)}</div></div>\n    <div class=\"card stat\"><div class=\"label\">近 7 天</div><div class=\"num\">${fmt(d.last_7_days.count)} 次</div><div class=\"muted\">${fmt(d.last_7_days.tokens)} token</div></div>\n    <div class=\"card stat\"><div class=\"label\">进行中对话</div><div class=\"num\">${fmt(d.in_flight)}</div><div class=\"muted\">服务状态：${s.chat_enabled?'<span class=\"ok\">正常</span>':'<span class=\"err\">已暂停</span>'} · 注册：${s.registration_enabled?'<span class=\"ok\">开放</span>':'<span class=\"err\">已关闭</span>'}</div></div>\n    <div class=\"card stat\"><div class=\"label\">可用模型</div><div class=\"num\">${fmt(s.allowed_models.length)}</div><div class=\"muted\">${esc(s.allowed_models.join(\", \")||\"未配置\")}<br>自动同步上游：${s.model_auto_sync_enabled?'<span class=\"ok\">已开启</span>':'已关闭'}</div></div>\n  </div>\n  <div class=\"card\"><h2>今日用量 Top 用户</h2>${userTable(d.top_users_today,true)}</div>\n  <div class=\"card\"><h2>今日用量 Top 模型</h2>${modelTable(d.top_models_today)}</div>\n  <p class=\"muted\">额度北京时间午夜重置（${esc(fmtTime(Date.parse(d.reset_at)))}）。上游${d.configured.upstream?\"已配置\":\"未配置\"}，邮件${d.configured.mail?\"已配置\":\"未配置\"}。</p>`;\n  bindUserRows($(\"#tab-overview\"));\n}\nfunction userLabel(u){return esc(u.display_name||u.email||u.id);}\nfunction userTable(users,today){\n  if(!users.length)return '<p class=\"muted\">暂无数据</p>';\n  return `<table><tr><th>用户</th><th>邮箱</th><th>来源</th><th>${today?\"今日次数\":\"次数\"}</th><th>${today?\"今日 token\":\"token\"}</th></tr>`+\n    users.map((u)=>`<tr class=\"clickable\" data-user=\"${esc(u.id)}\"><td>${userLabel(u)}</td><td>${esc(u.email||\"—\")}</td><td>${esc(u.provider||\"\")}${u.github_id?\" · GitHub \"+esc(u.github_id):\"\"}</td><td>${fmt(today?u.today_count:u.count)}</td><td>${fmt(today?u.today_tokens:u.tokens)}</td></tr>`).join(\"\")+\"</table>\";\n}\nfunction modelTable(models){\n  if(!models.length)return '<p class=\"muted\">暂无数据（模型维度统计从后台上线后开始记）</p>';\n  return `<table><tr><th>模型</th><th>次数</th><th>token</th></tr>`+\n    models.map((m)=>`<tr><td>${esc(m.model)}</td><td>${fmt(m.count)}</td><td>${fmt(m.tokens)}</td></tr>`).join(\"\")+\"</table>\";\n}\nfunction bindUserRows(root){\n  root.querySelectorAll(\"[data-user]\").forEach((row)=>{\n    row.onclick=()=>openUser(row.dataset.user);\n  });\n}\n\nasync function loadUsers(){\n  const el=$(\"#tab-users\");\n  el.innerHTML=`<div class=\"card\"><div class=\"row\">\n    <input id=\"user-q\" placeholder=\"搜索邮箱 / 名字 / 用户ID / GitHub ID\" value=\"${esc(usersState.q)}\" style=\"flex:1;min-width:200px\">\n    <select id=\"user-sort\">\n      ${[[\"today_tokens\",\"今日 token\"],[\"today_count\",\"今日次数\"],[\"total_tokens\",\"累计 token\"],[\"total_count\",\"累计次数\"],[\"created\",\"注册时间\"],[\"last_used\",\"最近使用\"]].map(([v,l])=>`<option value=\"${v}\"${usersState.sort===v?\" selected\":\"\"}>${l}</option>`).join(\"\")}\n    </select>\n    <button class=\"btn\" id=\"user-search\">搜索</button></div>\n    <div id=\"user-list\" style=\"margin-top:12px\">加载中…</div>\n    <div class=\"row\" style=\"margin-top:12px\">\n      <button class=\"ghost\" id=\"user-prev\">上一页</button>\n      <span class=\"muted\" id=\"user-page-info\"></span>\n      <button class=\"ghost\" id=\"user-next\">下一页</button>\n    </div></div>`;\n  const reload=async()=>{\n    const params=new URLSearchParams({q:usersState.q,sort:usersState.sort,page:usersState.page,page_size:usersState.page_size});\n    const d=await api(\"/admin/api/users?\"+params);\n    usersState.total=d.total;\n    $(\"#user-page-info\").textContent=`第 ${d.page} 页 · 共 ${fmt(d.total)} 个用户`;\n    $(\"#user-list\").innerHTML=d.users.length?`<table>\n      <tr><th>用户</th><th>邮箱</th><th>来源</th><th>今日次数</th><th>今日 token</th><th>累计 token</th><th>单独额度</th><th>状态</th><th>最近使用</th><th>注册</th></tr>`+\n      d.users.map((u)=>`<tr class=\"clickable\" data-user=\"${esc(u.id)}\">\n        <td>${userLabel(u)}${u.note?' <span class=\"tag\">'+esc(u.note)+\"</span>\":\"\"}</td>\n        <td>${esc(u.email||\"—\")}</td><td>${esc(u.provider||\"\")}</td>\n        <td>${fmt(u.today_count)}</td><td>${fmt(u.today_tokens)}</td><td>${fmt(u.total_tokens)}</td>\n        <td>${u.request_limit||u.token_limit?esc((u.request_limit?fmt(u.request_limit)+\" 次\":\"\")+(u.request_limit&&u.token_limit?\" / \":\"\")+(u.token_limit?fmt(u.token_limit)+\" token\":\"\")):\"默认\"}</td>\n        <td>${u.disabled?'<span class=\"tag off\">已停用</span>':'<span class=\"tag on\">正常</span>'}</td>\n        <td>${esc(fmtTime(u.last_used_at))}</td><td>${esc(fmtTime(u.created_at))}</td></tr>`).join(\"\")+\"</table>\"\n      :'<p class=\"muted\">没有匹配的用户</p>';\n    bindUserRows(el);\n  };\n  $(\"#user-search\").onclick=()=>{usersState.q=$(\"#user-q\").value.trim();usersState.sort=$(\"#user-sort\").value;usersState.page=1;reload().catch((e)=>showError($(\"#user-list\"),e));};\n  $(\"#user-q\").addEventListener(\"keydown\",(e)=>{if(e.key===\"Enter\")$(\"#user-search\").click();});\n  $(\"#user-prev\").onclick=()=>{if(usersState.page>1){usersState.page--;reload().catch((e)=>showError($(\"#user-list\"),e));}};\n  $(\"#user-next\").onclick=()=>{if(usersState.page*usersState.page_size<usersState.total){usersState.page++;reload().catch((e)=>showError($(\"#user-list\"),e));}};\n  await reload();\n}\n\nasync function openUser(id){\n  const dialog=$(\"#user-dialog\");\n  const el=$(\"#user-detail\");\n  el.innerHTML=\"加载中…\";dialog.showModal();\n  try{\n    const d=await api(\"/admin/api/users/\"+encodeURIComponent(id));\n    const a=d.account,admin=d.admin||{};\n    el.innerHTML=`\n    <div class=\"row\"><h2 style=\"flex:1\">${esc(a.display_name||a.email||a.id)}</h2>\n      <button class=\"ghost\" onclick=\"document.querySelector('#user-dialog').close()\">关闭</button></div>\n    <p class=\"muted\">ID ${esc(a.id)}<br>邮箱 ${esc(a.email||\"—\")} · GitHub ${esc(a.github_id||\"—\")} · 来源 ${esc(a.provider)}<br>\n    注册 ${esc(fmtTime(a.created_at))} · 累计 ${fmt(d.totals.count)} 次 / ${fmt(d.totals.tokens)} token ·\n    有效令牌 ${fmt(d.tokens.active)} · 最近使用 ${esc(fmtTime(d.tokens.last_used_at))} · 进行中对话 ${fmt(d.in_flight)}</p>\n    <p>状态：${admin.disabled?'<span class=\"tag off\">已停用</span>':'<span class=\"tag on\">正常</span>'}\n    ${admin.note?' 备注：'+esc(admin.note):\"\"}</p>\n    <h3>单独日额度（留空 = 全站默认）</h3>\n    <div class=\"row\">\n      <input id=\"limit-count\" type=\"number\" min=\"1\" placeholder=\"每日次数\" value=\"${admin.request_limit||\"\"}\">\n      <input id=\"limit-tokens\" type=\"number\" min=\"1\" placeholder=\"每日 token\" value=\"${admin.token_limit||\"\"}\">\n      <button class=\"btn\" id=\"act-limits\">保存额度</button>\n    </div>\n    <h3>备注</h3>\n    <div class=\"row\"><input id=\"user-note\" placeholder=\"备注（200 字内）\" value=\"${esc(admin.note||\"\")}\" style=\"flex:1\">\n      <button class=\"ghost\" id=\"act-note\">保存备注</button></div>\n    <h3>操作</h3>\n    <div class=\"row\">\n      ${admin.disabled?'<button class=\"btn\" id=\"act-enable\">解除停用</button>':'<button class=\"danger\" id=\"act-disable\">停用账号</button>'}\n      <button class=\"ghost\" id=\"act-reset\">重置今日用量</button>\n      <button class=\"ghost\" id=\"act-revoke\">踢下线（撤销令牌）</button>\n      <button class=\"danger\" id=\"act-delete\">删除账号</button>\n    </div>\n    <p class=\"err\" id=\"act-err\"></p>\n    <h3>最近 30 天用量</h3>\n    ${d.usage_last_30_days.length?`<table><tr><th>日期</th><th>次数</th><th>token</th></tr>`+\n      d.usage_last_30_days.map((u)=>`<tr><td>${esc(u.day)}</td><td>${fmt(u.count)}</td><td>${fmt(u.tokens)}</td></tr>`).join(\"\")+\"</table>\"\n      :'<p class=\"muted\">暂无用量记录</p>'}`;\n    const act=async(action,extra={},confirmText)=>{\n      if(confirmText&&!confirm(confirmText))return;\n      try{\n        await api(\"/admin/api/users/\"+encodeURIComponent(id)+\"/action\",{method:\"POST\",body:JSON.stringify({action,...extra})});\n        if(action===\"delete\"){dialog.close();loadTab(currentTab);return;}\n        await openUser(id);\n        if(currentTab===\"users\")loadUsers().catch(()=>{});\n      }catch(e){$(\"#act-err\").textContent=e.message;}\n    };\n    const on=(sel,fn)=>{const n=$(sel);if(n)n.onclick=fn;};\n    on(\"#act-limits\",()=>act(\"set_limits\",{\n      request_limit:$(\"#limit-count\").value?Number($(\"#limit-count\").value):null,\n      token_limit:$(\"#limit-tokens\").value?Number($(\"#limit-tokens\").value):null,\n    }));\n    on(\"#act-note\",()=>act(\"set_note\",{note:$(\"#user-note\").value}));\n    on(\"#act-disable\",()=>act(\"disable\",{},\"停用后该用户令牌立即失效且不能再登录，确定？\"));\n    on(\"#act-enable\",()=>act(\"enable\"));\n    on(\"#act-reset\",()=>act(\"reset_usage\",{},\"清零该用户今日用量（同时退还全站今日用量），确定？\"));\n    on(\"#act-revoke\",()=>act(\"revoke_tokens\",{},\"撤销该用户全部登录令牌，确定？\"));\n    on(\"#act-delete\",()=>act(\"delete\",{},\"永久删除该账号及其用量记录，不可恢复，确定？\"));\n  }catch(e){el.innerHTML='<p class=\"err\">'+esc(e.message)+\"</p>\";}\n}\n\nasync function loadModels(){\n  const d=await api(\"/admin/api/models\");\n  const auto=d.auto_sync||{enabled:false};\n  const lastStatus=auto.status||{};\n  const syncNote=auto.last_at?`上次同步 ${esc(fmtTime(auto.last_at))}，共 ${fmt(lastStatus.total||d.allowed_models.length)} 个模型`+\n    ((lastStatus.added&&lastStatus.added.length)?`，新增开放：${esc(lastStatus.added.join(\", \"))}`:\"\")+\n    ((lastStatus.removed&&lastStatus.removed.length)?`，已移除：${esc(lastStatus.removed.join(\", \"))}`:\"\"):\"尚未同步过\";\n  $(\"#tab-models\").innerHTML=`<div class=\"card\">\n    <h2>可用模型（白名单）</h2>\n    ${d.upstream_error?'<p class=\"err\">'+esc(d.upstream_error)+\"</p>\":\"\"}\n    <div class=\"field\"><label>自动同步上游模型（开启后每 10 分钟自动检查上游：新增模型自动开放，上游删除的模型自动移除；手动勾选会被同步覆盖。上游拉取失败或清单为空时保留现有白名单）</label>\n      <div class=\"row\">\n        <select id=\"model-auto-sync\">\n          <option value=\"1\"${auto.enabled?\" selected\":\"\"}>开启自动同步</option>\n          <option value=\"0\"${!auto.enabled?\" selected\":\"\"}>关闭（手动勾选）</option>\n        </select>\n        <button class=\"ghost\" id=\"model-sync-now\">立即同步上游</button>\n      </div>\n      <p class=\"muted\">${syncNote}</p>\n    </div>\n    <p class=\"muted\">${auto.enabled?\"自动同步已开启，下方清单跟随上游自动更新。\":\"勾选即开放给用户，保存后最多 10 秒生效。不允许 * 通配，只开放便宜模型。\"}</p>\n    <table><tr><th>开放</th><th>模型</th><th>上游存在</th><th>今日次数</th><th>今日 token</th><th>近7天 token</th></tr>\n    ${d.models.map((m)=>`<tr><td><input type=\"checkbox\" class=\"model-check\" value=\"${esc(m.id)}\"${m.allowed?\" checked\":\"\"}${auto.enabled?\" disabled\":\"\"}></td>\n      <td>${esc(m.id)}</td><td>${m.in_upstream===null?\"—\":m.in_upstream?\"是\":'<span class=\"err\">否</span>'}</td>\n      <td>${fmt(m.today_count)}</td><td>${fmt(m.today_tokens)}</td><td>${fmt(m.tokens_7d)}</td></tr>`).join(\"\")}\n    </table>\n    <div class=\"row\" style=\"margin-top:12px\">\n      <input id=\"model-custom\" placeholder=\"手动添加模型 id\" style=\"flex:1;min-width:180px\">\n      <button class=\"ghost\" id=\"model-add\"${auto.enabled?\" disabled\":\"\"}>添加并勾选</button>\n      <button class=\"btn\" id=\"model-save\"${auto.enabled?\" disabled\":\"\"}>保存白名单</button>\n      <button class=\"ghost\" id=\"model-clear\"${auto.enabled?\" disabled\":\"\"}>恢复 env 默认</button>\n    </div>\n    <p class=\"err\" id=\"model-err\"></p><p class=\"ok\" id=\"model-ok\"></p>\n  </div>`;\n  $(\"#model-add\").onclick=()=>{\n    const value=$(\"#model-custom\").value.trim();if(!value)return;\n    const table=$(\"#tab-models table\");\n    const row=document.createElement(\"tr\");\n    row.innerHTML=`<td><input type=\"checkbox\" class=\"model-check\" checked></td><td></td><td>手动</td><td>0</td><td>0</td><td>0</td>`;\n    row.querySelector(\".model-check\").value=value;\n    row.children[1].textContent=value;\n    table.appendChild(row);$(\"#model-custom\").value=\"\";\n  };\n  const save=async(values)=>{\n    $(\"#model-err\").textContent=\"\";$(\"#model-ok\").textContent=\"\";\n    try{\n      await api(\"/admin/api/settings\",{method:\"PUT\",body:JSON.stringify({values})});\n      $(\"#model-ok\").textContent=\"已保存，最多 10 秒生效。\";\n      setTimeout(()=>loadModels().catch(()=>{}),600);\n    }catch(e){$(\"#model-err\").textContent=e.message;}\n  };\n  $(\"#model-save\").onclick=()=>{\n    const models=[...document.querySelectorAll(\".model-check:checked\")].map((c)=>c.value);\n    if(!models.length){$(\"#model-err\").textContent=\"至少勾选一个模型（全关请在设置页暂停服务）。\";return;}\n    save({allowed_models:models});\n  };\n  $(\"#model-clear\").onclick=()=>save({allowed_models:null});\n  $(\"#model-auto-sync\").onchange=async()=>{\n    const enabled=$(\"#model-auto-sync\").value===\"1\";\n    if(enabled&&!confirm(\"开启后白名单将同步为上游模型清单：上游新增自动开放、上游没有的模型（包括手动添加的）会被移除。确定开启？\")){\n      $(\"#model-auto-sync\").value=\"0\";return;\n    }\n    $(\"#model-err\").textContent=\"\";$(\"#model-ok\").textContent=enabled?\"正在开启并立即同步上游…\":\"正在关闭…\";\n    try{\n      const r=await api(\"/admin/api/settings\",{method:\"PUT\",body:JSON.stringify({values:{model_auto_sync_enabled:enabled}})});\n      if(r.sync_error)$(\"#model-err\").textContent=\"自动同步已开启，但本次同步失败：\"+r.sync_error;\n      else if(r.sync)$(\"#model-ok\").textContent=`已同步上游：共 ${r.sync.total} 个模型`+\n        (r.sync.added.length?`，新增开放 ${r.sync.added.join(\", \")}`:\"\")+\n        (r.sync.removed.length?`，已移除 ${r.sync.removed.join(\", \")}`:\"\")+\"。\";\n      else $(\"#model-ok\").textContent=enabled?\"自动同步已开启。\":\"自动同步已关闭，可手动勾选模型。\";\n      setTimeout(()=>loadModels().catch(()=>{}),800);\n    }catch(e){$(\"#model-err\").textContent=e.message;$(\"#model-ok\").textContent=\"\";}\n  };\n  $(\"#model-sync-now\").onclick=async()=>{\n    if(!confirm(\"立即按上游模型清单同步白名单？上游新增自动开放、上游没有的模型会被移除。\"))return;\n    $(\"#model-err\").textContent=\"\";$(\"#model-ok\").textContent=\"正在同步上游…\";\n    try{\n      const r=await api(\"/admin/api/models/sync\",{method:\"POST\",body:\"{}\"});\n      $(\"#model-ok\").textContent=`已同步上游：共 ${r.sync.total} 个模型`+\n        (r.sync.added.length?`，新增开放 ${r.sync.added.join(\", \")}`:\"\")+\n        (r.sync.removed.length?`，已移除 ${r.sync.removed.join(\", \")}`:\"\")+\"。\";\n      setTimeout(()=>loadModels().catch(()=>{}),800);\n    }catch(e){$(\"#model-err\").textContent=e.message;$(\"#model-ok\").textContent=\"\";}\n  };\n}\n\nconst SETTING_FIELDS=[\n  [\"daily_request_limit\",\"每用户每日次数上限\"],\n  [\"daily_token_limit\",\"每用户每日 token 上限\"],\n  [\"max_output_tokens\",\"单次输出 token 上限\"],\n  [\"rate_limit_per_minute\",\"每用户每分钟请求上限\"],\n  [\"global_daily_request_limit\",\"全站每日次数上限（熔断）\"],\n  [\"global_daily_token_limit\",\"全站每日 token 上限（熔断）\"],\n  [\"max_concurrent_per_account\",\"单用户并发对话上限\"],\n  [\"max_concurrent_global\",\"全站并发对话上限\"],\n];\nasync function loadSettings(){\n  const d=await api(\"/admin/api/settings\");\n  const s=d.settings;\n  $(\"#tab-settings\").innerHTML=`<div class=\"card\">\n    <h2>全站设置</h2>\n    <p class=\"muted\">这里保存的值覆盖 wrangler.toml 默认，最多 10 秒生效；清空某项即恢复默认。模型白名单在「模型」页管理。</p>\n    ${SETTING_FIELDS.map(([key,label])=>`\n      <div class=\"field\"><label>${label}（当前生效 ${fmt(s.effective[key])}，默认 ${fmt(s.env_defaults[key])}${key in s.overrides?\"，已覆盖\":\"\"}）</label>\n      <input id=\"set-${key}\" type=\"number\" min=\"1\" value=\"${key in s.overrides?s.overrides[key]:\"\"}\" placeholder=\"留空用默认 ${fmt(s.env_defaults[key])}\"></div>`).join(\"\")}\n    <div class=\"field\"><label>服务状态</label>\n      <select id=\"set-chat-enabled\">\n        <option value=\"1\"${s.effective.chat_enabled?\" selected\":\"\"}>正常开放</option>\n        <option value=\"0\"${!s.effective.chat_enabled?\" selected\":\"\"}>暂停对话（维护）</option>\n      </select></div>\n    <div class=\"field\"><label>开放注册（关闭后新用户无法在软件里注册，已有账号登录不受影响）</label>\n      <select id=\"set-registration-enabled\">\n        <option value=\"1\"${s.effective.registration_enabled?\" selected\":\"\"}>开放注册</option>\n        <option value=\"0\"${!s.effective.registration_enabled?\" selected\":\"\"}>关闭注册</option>\n      </select></div>\n    <div class=\"row\"><button class=\"btn\" id=\"settings-save\">保存设置</button>\n    <button class=\"ghost\" id=\"settings-clear\">全部恢复默认</button></div>\n    <p class=\"err\" id=\"settings-err\"></p><p class=\"ok\" id=\"settings-ok\"></p>\n  </div>`;\n  const save=async(values)=>{\n    $(\"#settings-err\").textContent=\"\";$(\"#settings-ok\").textContent=\"\";\n    try{\n      await api(\"/admin/api/settings\",{method:\"PUT\",body:JSON.stringify({values})});\n      $(\"#settings-ok\").textContent=\"已保存，最多 10 秒生效。\";\n      setTimeout(()=>loadSettings().catch(()=>{}),600);\n    }catch(e){$(\"#settings-err\").textContent=e.message;}\n  };\n  $(\"#settings-save\").onclick=()=>{\n    const values={chat_enabled:$(\"#set-chat-enabled\").value===\"1\",registration_enabled:$(\"#set-registration-enabled\").value===\"1\"};\n    for(const [key] of SETTING_FIELDS){\n      const v=$(\"#set-\"+key).value.trim();\n      values[key]=v?Number(v):null;\n    }\n    save(values);\n  };\n  $(\"#settings-clear\").onclick=()=>{\n    if(!confirm(\"清除全部后台覆盖（含模型白名单与暂停状态），恢复 wrangler.toml 默认？\"))return;\n    const values={allowed_models:null,chat_enabled:null,registration_enabled:null,model_auto_sync_enabled:null};\n    for(const [key] of SETTING_FIELDS)values[key]=null;\n    save(values);\n  };\n}\n\nasync function loadUsage(){\n  const el=$(\"#tab-usage\");\n  el.innerHTML=`<div class=\"card\"><div class=\"row\">\n    <select id=\"usage-days\"><option value=\"7\">近 7 天</option><option value=\"30\" selected>近 30 天</option><option value=\"90\">近 90 天</option></select>\n    </div><div id=\"usage-body\" style=\"margin-top:12px\">加载中…</div></div>`;\n  const reload=async()=>{\n    const d=await api(\"/admin/api/usage?days=\"+$(\"#usage-days\").value);\n    const max=Math.max(1,...d.daily.map((x)=>x.tokens));\n    $(\"#usage-body\").innerHTML=`\n      <h3>全站每日 token（${esc(d.from_day)} ~ ${esc(d.to_day)}）</h3>\n      ${d.daily.map((x)=>`<div class=\"bar-row\"><span class=\"d\">${esc(x.day)}</span><span class=\"bar\" style=\"width:${Math.max(0.5,x.tokens/max*55)}%\"></span><span>${fmt(x.tokens)} token · ${fmt(x.count)} 次</span></div>`).join(\"\")}\n      <h3>模型用量（期间合计）</h3>${modelTable(d.models)}\n      <h3>用户用量 Top 20（期间合计）</h3>${userTable(d.top_users,false)}`;\n    bindUserRows(el);\n  };\n  $(\"#usage-days\").onchange=()=>reload().catch((e)=>showError($(\"#usage-body\"),e));\n  await reload();\n}\n\nasync function loadAudit(){\n  const d=await api(\"/admin/api/audit\");\n  $(\"#tab-audit\").innerHTML=`<div class=\"card\"><h2>后台操作审计（最近 100 条）</h2>\n  ${d.audit.length?`<table><tr><th>时间</th><th>操作者</th><th>操作</th><th>目标</th><th>详情</th></tr>`+\n    d.audit.map((a)=>`<tr><td>${esc(fmtTime(a.created_at))}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td><td>${esc(a.target||\"—\")}</td><td>${esc(a.detail||\"\")}</td></tr>`).join(\"\")+\"</table>\"\n    :'<p class=\"muted\">暂无记录</p>'}</div>`;\n}\n\nif(token){enter();}else{$(\"#login\").classList.remove(\"hidden\");}\n</script>\n</body>\n</html>\n";
 
 const ROUTES = new Map([
   ["/health", ["GET"]],
@@ -6412,6 +6641,8 @@ async function handleRequest(request, env, ctx) {
 
   // 迁移未完成时业务接口 fail-closed；/health 本身可达并暴露迁移状态。
   if (path !== "/health") await ensureMigrated(env);
+  // 模型自动同步顺带检查（后台执行，不阻塞本次请求）。
+  if (path.startsWith("/v1/")) maybeAutoSyncModels(env, ctx);
 
   switch (path) {
     case "/health": {
@@ -6513,6 +6744,18 @@ async function handleRequest(request, env, ctx) {
 }
 
 export default {
+  // Cron（wrangler.toml 每 10 分钟）：模型自动同步开启时拉上游
+  // /models 同步白名单（新增开放、已删移除，失败保留现有清单）。
+  async scheduled(event, env, ctx) {
+    const run = (async () => {
+      await checkMigrations(env).catch(() => {});
+      const { values: settings } = await loadAdminSettings(env, true);
+      if (!modelAutoSyncEnabled(env, settings)) return;
+      await syncModelsFromUpstream(env, "auto-sync");
+    })().catch(() => {});
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(run);
+    await run;
+  },
   async fetch(request, env, ctx) {
     try {
       return await handleRequest(request, env, ctx);

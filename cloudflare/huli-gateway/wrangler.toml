@@ -120,6 +120,15 @@ ADMIN_GITHUB_IDS = ""
 # "false" 时新用户无法在软件里注册（邮箱/GitHub 首登建号均拒绝），
 # 已有账号登录不受影响。
 REGISTRATION_ENABLED = "true"
+# 模型自动同步上游默认开关（后台「模型」页可随时改，覆盖此默认值）：
+# "true" 时每 10 分钟拉上游 /models 同步白名单——上游新增模型自动
+# 开放、上游删除的模型自动移除，手动勾选会被同步覆盖；上游拉取
+# 失败或清单为空时保留现有白名单不清空。默认关闭（手动勾选）。
+MODEL_AUTO_SYNC_ENABLED = "false"
+
+# 定时任务：每 10 分钟检查模型自动同步开关，开启时同步上游模型。
+[triggers]
+crons = ["*/10 * * * *"]
 
 [[d1_databases]]
 binding = "DB"
