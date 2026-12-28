@@ -109,7 +109,7 @@ class FtpSyncClient(
                 }
                 // 数据通道必须 PROT P 加密；任一步失败都不算 TLS 建立，
                 // 绝不带着明文数据通道继续登录传文件。
-                tlsEstablished = FTPReply.isPositiveCompletion(tlsClient.execPBSZ(0)) && FTPReply.isPositiveCompletion(tlsClient.execPROT("P"))
+                tlsEstablished = runCatching { tlsClient.execPBSZ(0); tlsClient.execPROT("P"); FTPReply.isPositiveCompletion(tlsClient.replyCode) }.getOrDefault(false)
             }
         } catch (e: FtpsHostnameMismatchException) {
             throw e
