@@ -297,7 +297,9 @@ class TerminalKeepaliveService : Service() {
      * 获取单把 Wi-Fi 锁。WIFI_MODE_FULL 自 API 29 起废弃且无实际作用
      * （息屏后 Wi-Fi 照样休眠断流），按版本选有效模式：29-33 高性能、
      * 34+ 低延迟（仅亮屏前台有效，后台可靠性仍靠 FGS+唤醒锁+电池无限制）、
-     * 低版本 FULL。带超时获取、每次 ensureForeground/心跳续期。
+     * 低版本 FULL。WifiLock.acquire() 无带超时重载（与 WakeLock 不同），
+     * 非引用计数下重复 acquire 幂等，每次 ensureForeground/心跳确保持有，
+     * 服务停止时 release。
      */
     private fun acquireWifiLocks() {
         runCatching {
@@ -313,7 +315,8 @@ class TerminalKeepaliveService : Service() {
                     .apply { setReferenceCounted(false) }
                 wifiLockInitialized = true
             }
-            wifiLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+            // WifiLock 无 acquire(timeout) 重载，传参会编译失败；无超时持有靠 release 释放。
+            wifiLock?.acquire()
         }.onFailure { FileLogger.w(TAG, "acquireWifiLock failed", it) }
     }
 
