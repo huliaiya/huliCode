@@ -106,6 +106,44 @@ class InvalidParamsErrorTest {
     }
 
     @Test
+    fun penalty_only_zero_allowed_is_deterministic() {
+        // 线上形态：推理模型只许 presence_penalty=0，默认 0.2 每次都撞 400。
+        val e = IllegalStateException(
+            "LLM 调用失败: HTTP 400: invalid presence_penalty: only 0 is allowed " +
+                "for this model (type=invalid_request_error)"
+        )
+        assertTrue(e.isUnsupportedPenaltyError())
+        assertFalse(isRetriableConversationError(e))
+        assertTrue(isDeterministicClientError(e))
+        assertFalse(e.isBadResponseStatusCodeError())
+        // frequency / Gemini 驼峰名 / unsupported 形态同样认。
+        assertTrue(
+            IllegalStateException("invalid frequency_penalty: only 0.0 is allowed")
+                .isUnsupportedPenaltyError()
+        )
+        assertTrue(
+            IllegalStateException("presencePenalty is not supported for this model")
+                .isUnsupportedPenaltyError()
+        )
+        assertTrue(
+            IllegalStateException("Unsupported parameter: 'presence_penalty'")
+                .isUnsupportedPenaltyError()
+        )
+        val body = """{"error":{"message":"invalid presence_penalty: only 0 is allowed",""" +
+            """"type":"invalid_request_error","param":"presence_penalty"}}"""
+        assertTrue(httpErrorWithBody(400, body).isUnsupportedPenaltyError())
+        // 取值越界是设置值问题，不静默吞掉；无关文案不算。
+        assertFalse(
+            IllegalStateException("presence_penalty must be between -2 and 2")
+                .isUnsupportedPenaltyError()
+        )
+        assertFalse(
+            IllegalStateException("temperature is not supported for this model")
+                .isUnsupportedPenaltyError()
+        )
+    }
+
+    @Test
     fun bad_response_status_code_400_is_gateway_transient_not_deterministic() {
         // 线上形态：LLM 调用失败: HTTP 400: openai_error (code=bad_response_status_code)
         val body = """{"error":{"message":"openai_error","type":"openai_error",""" +

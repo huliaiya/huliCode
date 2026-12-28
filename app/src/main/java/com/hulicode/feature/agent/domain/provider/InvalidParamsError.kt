@@ -103,6 +103,7 @@ fun Throwable.isBadResponseStatusCodeError(): Boolean {
     if (isConversationBlocked(this)) return false
     if (isContextOverflowError(this)) return false
     if (isMultimodalNotEnabledError() || maxOutputTokensLimitFromError() != null) return false
+    if (isUnsupportedPenaltyError()) return false
     val statuses = mutableSetOf<Int>()
     var streamCodeHit = false
     var current: Throwable? = this
@@ -196,6 +197,29 @@ fun Throwable.maxOutputTokensLimitFromError(): Int? {
     val match = MAX_OUTPUT_LIMIT_REGEX.find(text) ?: return null
     return match.groupValues[1].replace(",", "").toIntOrNull()?.takeIf { it > 0 }
 }
+
+/**
+ * 模型不接受非零重复惩罚参数，如推理模型的
+ * `HTTP 400: invalid presence_penalty: only 0 is allowed for this model
+ * (type=invalid_request_error)`。默认惩罚值（frequency 0.3 / presence 0.2）
+ * 对这类模型每次请求都会撞同一 400，原样重试必然同样失败；应整组不下发
+ * 惩罚参数再发（frequency_penalty 多半同样只许 0，一并去掉省一次往返）。
+ *
+ * 只认「参数名 + 不支持/只许 0」形态：presence_penalty / frequency_penalty
+ * （含 Gemini 的 presencePenalty，文案已小写化）与 only 0 allowed /
+ * not supported / unsupported / not allowed / unrecognized / unknown 在
+ * 邻近窗口内同现。取值越界（如 must be between -2 and 2）不在此列，
+ * 那是用户设置值本身的问题，不静默吞掉。
+ */
+fun Throwable.isUnsupportedPenaltyError(): Boolean {
+    val text = providerErrorText()
+    return UNSUPPORTED_PENALTY_REGEX.containsMatchIn(text)
+}
+
+private val UNSUPPORTED_PENALTY_REGEX = Regex(
+    """(?:presence_?penalty|frequency_?penalty)[^.\n]{0,80}?(?:only\s+0(?:\.0+)?\s+(?:is\s+)?allowed|not\s+supported|unsupported|not\s+allowed|unrecognized|unknown)""" +
+        """|(?:unsupported|unrecognized|unknown)[^.\n]{0,80}?(?:presence_?penalty|frequency_?penalty)"""
+)
 
 private val MAX_OUTPUT_LIMIT_REGEX = Regex(
     """\b(?:max_tokens|max_output_tokens|max_completion_tokens)\b[^0-9]{0,60}?(?:exceeds?(?:\s+the)?\s+limit\s+of|must\s+be\s*(?:<=|less\s+than\s+or\s+equal\s+to|at\s+most)|maximum(?:\s+value)?\s*(?:is|of|:)?|limit\s*(?:is|of|:)?)\s*([0-9][0-9,]*)"""

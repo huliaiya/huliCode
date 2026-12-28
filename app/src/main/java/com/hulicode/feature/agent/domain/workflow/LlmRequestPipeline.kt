@@ -27,6 +27,7 @@ import com.hulicode.feature.agent.domain.provider.isContextOverflowError
 import com.hulicode.feature.agent.domain.provider.isGatewayTimeoutError
 import com.hulicode.feature.agent.domain.provider.isRecoverableInvalidParamsError
 import com.hulicode.feature.agent.domain.provider.isMultimodalNotEnabledError
+import com.hulicode.feature.agent.domain.provider.isUnsupportedPenaltyError
 import com.hulicode.feature.agent.domain.provider.maxOutputTokensLimitFromError
 import com.hulicode.feature.agent.domain.provider.toRetryErrorInfo
 import com.hulicode.feature.agent.domain.provider.RetryErrorInfo
@@ -699,14 +700,19 @@ class LlmRequestPipeline @Inject constructor(
             } catch (gatewayError: Exception) {
                 // 确定性参数错纠正重发（各一次，不受网络重试次数限制、已吐字不重发）：
                 // 多模态未启用 -> 剥本次发送的全部图片；max_tokens 超上游上限 ->
-                // 按报错明示上限压输出上限。原样自动/手动重试只会重复撞同一错误。
+                // 按报错明示上限压输出上限；惩罚参数只许 0（推理模型）-> 整组
+                // 不下发 frequency/presence penalty。原样自动/手动重试只会重复撞同一错误。
                 if (gatewayError !is CancellationException &&
                     stream.text.isEmpty() && stream.reasoning.isEmpty()
                 ) {
                     val multimodal = !multimodalStripped && gatewayError.isMultimodalNotEnabledError()
                     val tokenLimit = if (maxTokensClamped) null
                         else gatewayError.maxOutputTokensLimitFromError()
-                    if (multimodal || (tokenLimit != null && tokenLimit < outputLimit)) {
+                    val unsupportedPenalty = !disableRepetitionPenalty &&
+                        gatewayError.isUnsupportedPenaltyError()
+                    if (multimodal || unsupportedPenalty ||
+                        (tokenLimit != null && tokenLimit < outputLimit)
+                    ) {
                         if (multimodal) {
                             multimodalStripped = true
                             messagesToSend = sanitizeImagesForModel(messagesToSend, false)
@@ -716,11 +722,16 @@ class LlmRequestPipeline @Inject constructor(
                             maxTokensClamped = true
                             outputLimit = tokenLimit
                         }
+                        if (unsupportedPenalty) {
+                            disableRepetitionPenalty = true
+                        }
                         retriesConsumed++
                         FileLogger.w(
                             TAG,
                             "确定性参数错纠正重试: multimodalStripped=$multimodalStripped, " +
-                                "outputLimit=$outputLimit, model=${provider.model}, " +
+                                "outputLimit=$outputLimit, " +
+                                "disableRepetitionPenalty=$disableRepetitionPenalty, " +
+                                "model=${provider.model}, " +
                                 "sessionId=${hook.sessionId}, runId=${hook.runId}"
                         )
                         stream.onChunk(

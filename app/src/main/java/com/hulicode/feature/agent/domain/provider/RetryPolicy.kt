@@ -434,9 +434,12 @@ fun isRetriableConversationError(t: Throwable): Boolean {
     if (isConversationBlocked(t)) return false
     if (isContextOverflowError(t)) return false
     if (t is ThinkingSignatureInvalidException) return false
-    // 确定性参数错（多模态未启用 / max_tokens 超上游上限）：原样重发必然同样
-    // 失败，交上层剥图片/压输出上限后纠正重发，不在这里烧用户重试次数。
-    if (t.isMultimodalNotEnabledError() || t.maxOutputTokensLimitFromError() != null) return false
+    // 确定性参数错（多模态未启用 / max_tokens 超上游上限 / 惩罚参数只许 0）：
+    // 原样重发必然同样失败，交上层剥图片/压输出上限/关惩罚参数后纠正重发，
+    // 不在这里烧用户重试次数。
+    if (t.isMultimodalNotEnabledError() || t.maxOutputTokensLimitFromError() != null ||
+        t.isUnsupportedPenaltyError()
+    ) return false
     if (t is StreamApiException && t.code.normalizedStreamCode() in NON_RETRYABLE_LOCAL_SIZE_CODES) return false
     return true
 }
@@ -602,7 +605,9 @@ internal fun isPostContentResendable(t: Throwable): Boolean {
  * 次数用完为止。流内明确权限码（permission_error 等）仍是确定性错误。
  */
 fun isDeterministicClientError(t: Throwable): Boolean {
-    if (t.isMultimodalNotEnabledError() || t.maxOutputTokensLimitFromError() != null) return true
+    if (t.isMultimodalNotEnabledError() || t.maxOutputTokensLimitFromError() != null ||
+        t.isUnsupportedPenaltyError()
+    ) return true
     // 网关 opaque 包装 400 不是确定性参数错，按网关类瞬时错误退避重试。
     if (t.isBadResponseStatusCodeError()) return false
     // 先扫硬否决：本地策略/证书、鉴权与参数类流内码、402/403/400 之外的 4xx。
