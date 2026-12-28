@@ -5505,18 +5505,25 @@ async function verifyAdminPassword(env, username, password) {
   if (!adminPasswordConfigured(env)) return false;
   const [, iterationsText, saltB64, hashB64] =
     adminPasswordHash(env).split("$");
-  const key = await crypto.subtle.importKey(
-    "raw", new TextEncoder().encode(password), "PBKDF2", false,
-    ["deriveBits"],
-  );
-  const bits = await crypto.subtle.deriveBits(
-    {
-      name: "PBKDF2", hash: "SHA-256",
-      salt: base64ToBytes(saltB64),
-      iterations: Math.min(Math.max(Number(iterationsText) || 1, 1), 1000000),
-    },
-    key, 256,
-  );
+  // Workers WebCrypto 的 PBKDF2 迭代上限 100000，超限会抛错变 500：
+  // 配置哈希时迭代数不得超过 100000，这里再钳一层并兜底异常。
+  let bits;
+  try {
+    const key = await crypto.subtle.importKey(
+      "raw", new TextEncoder().encode(password), "PBKDF2", false,
+      ["deriveBits"],
+    );
+    bits = await crypto.subtle.deriveBits(
+      {
+        name: "PBKDF2", hash: "SHA-256",
+        salt: base64ToBytes(saltB64),
+        iterations: Math.min(Math.max(Number(iterationsText) || 1, 1), 100000),
+      },
+      key, 256,
+    );
+  } catch {
+    return false;
+  }
   const [userOk, passOk] = await Promise.all([
     sha256Hex(username).then((h) =>
       sha256Hex(adminUsername(env)).then((expected) =>
