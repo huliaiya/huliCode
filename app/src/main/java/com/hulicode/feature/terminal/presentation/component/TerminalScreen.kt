@@ -722,12 +722,16 @@ private fun KeyChip(
             .then(
                 if (repeatOnHold) {
                     Modifier.pointerInput(onClick) {
+                        // AwaitPointerEventScope 是受限挂起作用域，块内不能取
+                        // coroutineContext（顶层 suspend 属性）；先在不受限的
+                        // PointerInputScope 捕获，重复协程父 Job 不变。
+                        val gestureContext = coroutineContext
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             // 重复发送与手势同协程：松手/取消立即 cancel，
                             // 不再有 LaunchedEffect 状态竞态（松手后补发、重复计数）。
                             var sentRepeated = false
-                            val repeatJob = kotlinx.coroutines.CoroutineScope(coroutineContext).launch {
+                            val repeatJob = kotlinx.coroutines.CoroutineScope(gestureContext).launch {
                                 delay(KEY_REPEAT_INITIAL_DELAY_MS)
                                 while (true) {
                                     sentRepeated = true

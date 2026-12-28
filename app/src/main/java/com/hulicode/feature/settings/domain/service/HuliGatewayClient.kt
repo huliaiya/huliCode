@@ -9,6 +9,7 @@ import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -624,12 +625,19 @@ class HuliGatewayClient(
      * （含读响应体阶段），把 cancel 引起的 IOException 还原为
      * [CancellationException]，不误报网络错误、也不触发重试。
      */
+    @OptIn(InternalCoroutinesApi::class)
     private suspend fun <T> executeCancellable(
         call: okhttp3.Call,
         block: (okhttp3.Response) -> T
     ): T {
         val job = currentCoroutineContext()[Job]
-        val handle = job?.invokeOnCancellation { call.cancel() }
+        // Job 无 invokeOnCancellation（那是 CancellableContinuation 的）：
+        // 用 invokeOnCompletion(onCancelling=true)，开始取消时立即
+        // cancel 在途 call（普通 invokeOnCompletion 要等 Job 完成，
+        // 而协程正阻塞在 execute 上，永远等不到）。
+        val handle = job?.invokeOnCompletion(onCancelling = true) { cause ->
+            if (cause is CancellationException) call.cancel()
+        }
         try {
             val result = call.execute().use(block)
             currentCoroutineContext().ensureActive()
