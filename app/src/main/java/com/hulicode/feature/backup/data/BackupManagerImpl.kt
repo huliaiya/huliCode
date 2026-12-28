@@ -123,7 +123,14 @@ class BackupManagerImpl @Inject constructor(
     // syncConcurrencyLimitsFromDb）；默认实例只供单测手工构造，
     // Hilt 注入的是与运行时共用的单例。
     internal val requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter =
-        ProviderRequestConcurrencyLimiter()
+        ProviderRequestConcurrencyLimiter(),
+    // 跨环境备份新增依赖：默认 null 只供单测手工构造，Hilt 注入真实单例。
+    internal val remoteSshConnection: com.hulicode.feature.execution.domain.RemoteSshConnection? = null,
+    internal val navBarStyleRepository:
+        com.hulicode.feature.settings.data.repository.NavBarStyleRepository? = null,
+    internal val backupTargetDao:
+        com.hulicode.feature.backup.data.local.dao.BackupTargetDao? = null,
+    internal val autoBackupSettingsRepository: AutoBackupSettingsRepository? = null
 ) : BackupManager {
 
     /**
@@ -143,6 +150,9 @@ class BackupManagerImpl @Inject constructor(
             )
         }
     }
+
+    /** 还原外观素材时待登记的背景图文件（tar 阶段写入，元数据阶段登记路径）。 */
+    internal var pendingRestoredBackground: File? = null
 
     internal val json = Json {
         ignoreUnknownKeys = true
@@ -318,7 +328,14 @@ class BackupManagerImpl @Inject constructor(
             memory = false,
             prompts = false,
             plugins = false,
-            modelParameters = false
+            modelParameters = false,
+            groupChat = false,
+            appearanceAssets = false,
+            backupTargets = false,
+            sshKeys = false,
+            imBridge = false,
+            sessionAttachments = false,
+            backupSettings = false
         )
 
         const val FILE_METADATA = "metadata.json"
@@ -332,6 +349,10 @@ class BackupManagerImpl @Inject constructor(
         const val FILE_LEGACY_SNAPSHOT = "snapshot.json"
         const val WORKSPACE_PREFIX = "workspaces/"
         const val PLUGIN_PREFIX = "plugins/"
+        const val GROUPCHAT_PREFIX = "groupchat/"
+        const val APPEARANCE_PREFIX = "appearance/"
+        const val SSHKEYS_PREFIX = "sshkeys/"
+        const val ATTACHMENTS_PREFIX = "attachments/"
         const val MAX_PLUGIN_FILE_BYTES = 8L * 1024 * 1024
         const val MAX_PLUGIN_TOTAL_BYTES = 64L * 1024 * 1024
     }

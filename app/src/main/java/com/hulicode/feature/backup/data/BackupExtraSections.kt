@@ -1,0 +1,605 @@
+package com.hulicode.feature.backup.data
+
+import android.content.Context
+import com.hulicode.core.security.KeystoreCipher
+import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.backup.domain.AutoBackupDto
+import com.hulicode.feature.backup.domain.AutoBackupFrequency
+import com.hulicode.feature.backup.domain.BackupOptions
+import com.hulicode.feature.backup.domain.BackupSecurity
+import com.hulicode.feature.backup.domain.BackupTargetDto
+import com.hulicode.feature.backup.domain.ExtraGeneralSettingsDto
+import com.hulicode.feature.backup.domain.ImBridgeDto
+import com.hulicode.feature.backup.domain.SshLoginKeyDto
+import com.hulicode.feature.backup.data.local.entity.BackupTargetEntity
+import kotlinx.coroutines.flow.first
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
+import java.io.File
+
+/**
+ * 备份新增数据段：AI 群聊、外观素材（背景图/自定义字体）、网络备份目标、
+ * SSH 主机指纹与登录私钥、IM 桥接、会话附件、自动备份设置，以及应用设置
+ * 此前漏掉的键（导航栏风格、插话模式、目标 Pro、超级岛/小狐狸等）。
+ *
+ * 密钥口径与既有段一致：只有勾「包含密钥」的加密备份才携带明文秘密，
+ * 未勾时只带结构（账号/目标/索引），还原时保留本地已有秘密。
+ */
+
+internal data class ExtraSectionsMeta(
+    val navBarStyle: String? = null,
+    val extraGeneralSettings: ExtraGeneralSettingsDto? = null,
+    val backupTargets: List<BackupTargetDto> = emptyList(),
+    val imBridge: ImBridgeDto? = null,
+    val sshHostKeys: Map<String, String> = emptyMap(),
+    val sshLoginKeys: List<SshLoginKeyDto> = emptyList(),
+    val autoBackup: AutoBackupDto? = null,
+    val includesGroupChat: Boolean = false,
+    val includesAppearanceAssets: Boolean = false,
+    val includesSessionAttachments: Boolean = false,
+    val customFontName: String? = null
+)
+
+private val IM_SECRET_PREFIXES = listOf(
+    "qq_secret:", "wx_cred:", "wecom_cred:", "tg_token:", "dc_token:",
+    "slack_app:", "slack_bot:", "dt_id:", "dt_secret:", "fs_id:", "fs_secret:",
+    "mx_cred:", "wa_cred:", "wb_id:", "wb_secret:"
+)
+
+/** 采集新增段的元数据部分（二进制文件本体在写 tar 时流式写入）。 */
+internal suspend fun BackupManagerImpl.collectExtraSectionsMeta(
+    options: BackupOptions,
+    includeSecrets: Boolean
+): ExtraSectionsMeta {
+    val navBarStyle = if (options.appSettings) {
+        runCatching { navBarStyleRepository?.snapshot()?.name }.getOrNull()
+    } else null
+    val extraGeneral = if (options.appSettings) {
+        runCatching {
+            val g = generalSettingsRepository
+            val fw = g.floatingWindowSettingsFlow.first()
+            ExtraGeneralSettingsDto(
+                runMessageDeliveryMode = g.runMessageDeliveryModeSnapshot(),
+                goalProMode = g.goalProMode(),
+                goalMaxTurns = g.goalMaxTurns(),
+                goalMaxTokens = g.goalMaxTokens(),
+                maxIterationsPerRun = g.maxIterationsPerRun(),
+                subagentMaxRunning = g.subagentMaxRunning(),
+                autoExpandReasoning = g.autoExpandReasoningFlow.first(),
+                autoCollapseReasoningDone = g.autoCollapseReasoningDoneFlow.first(),
+                superIslandEnabled = g.superIslandEnabledSnapshot(),
+                floatingWindowEnabled = fw.enabled,
+                floatingWindowSizeDp = fw.sizeDp,
+                floatingWindowOpacityPercent = fw.opacityPercent,
+                floatingWindowOnlyInBackground = fw.onlyInBackground,
+                floatingWindowEdgeDock = fw.edgeDockEnabled,
+                floatingWindowShowText = fw.showText,
+                floatingWindowShowStatusDot = fw.showStatusDot
+            )
+        }.getOrNull()
+    } else null
+
+    val targets = if (options.backupTargets) {
+        runCatching {
+            backupTargetDao?.getAll()?.first().orEmpty().map { entity ->
+                BackupTargetDto(
+                    id = entity.id,
+                    name = entity.name,
+                    type = entity.type.name,
+                    endpoint = if (includeSecrets) entity.endpoint
+                    else BackupSecurity.stripUrlSecrets(entity.endpoint),
+                    basePath = entity.basePath,
+                    username = entity.username,
+                    password = if (includeSecrets) decryptOrBlank(entity.password) else "",
+                    accessKey = if (includeSecrets) decryptOrBlank(entity.accessKey) else "",
+                    secretKey = if (includeSecrets) decryptOrBlank(entity.secretKey) else "",
+                    bucket = entity.bucket,
+                    region = entity.region,
+                    pathStyle = entity.pathStyle,
+                    createdAt = entity.createdAt
+                )
+            }
+        }.getOrDefault(emptyList())
+    } else emptyList()
+
+    val imBridge = if (options.imBridge) {
+        runCatching {
+            val prefs = context.getSharedPreferences("im_bridge_prefs", Context.MODE_PRIVATE)
+            val all = prefs.all
+            val configJson = all["config"] as? String ?: ""
+            val bindingsJson = all["bindings"] as? String ?: ""
+            val secrets = if (includeSecrets) {
+                all.entries
+                    .filter { (key, value) ->
+                        value is String && IM_SECRET_PREFIXES.any { key.startsWith(it) }
+                    }
+                    .mapNotNull { (key, value) ->
+                        val plain = runCatching {
+                            KeystoreCipher.decryptString(value as String)
+                        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        key to plain
+                    }.toMap()
+            } else emptyMap()
+            if (configJson.isBlank() && bindingsJson.isBlank() && secrets.isEmpty()) null
+            else ImBridgeDto(configJson, bindingsJson, secrets)
+        }.getOrNull()
+    } else null
+
+    val sshHostKeys = if (options.sshKeys) {
+        runCatching {
+            val prefs = context.getSharedPreferences("ssh_host_keys", Context.MODE_PRIVATE)
+            prefs.all.entries.mapNotNull { (key, value) ->
+                (value as? String)?.takeIf { it.isNotBlank() }?.let { key to it }
+            }.toMap()
+        }.getOrDefault(emptyMap())
+    } else emptyMap()
+
+    val sshLoginKeys = if (options.sshKeys) {
+        runCatching {
+            val prefs = context.getSharedPreferences("ssh_login_keys", Context.MODE_PRIVATE)
+            prefs.all.keys.filter { it.endsWith("_name") }.mapNotNull { raw ->
+                val id = raw.removeSuffix("_name").removePrefix("key_")
+                val name = prefs.getString(raw, null) ?: return@mapNotNull null
+                val path = prefs.getString("key_${id}_path", null) ?: return@mapNotNull null
+                val fileName = if (includeSecrets && path.isNotBlank() && File(path).isFile) {
+                    File(path).name
+                } else ""
+                SshLoginKeyDto(
+                    id = id,
+                    name = name,
+                    fingerprint = prefs.getString("key_${id}_fingerprint", null),
+                    passphrase = if (includeSecrets) {
+                        prefs.getString("key_${id}_passphrase", null)
+                            ?.let { runCatching { KeystoreCipher.decryptString(it) }.getOrNull() }
+                            ?.takeIf { it.isNotBlank() }
+                    } else null,
+                    fileName = fileName
+                )
+            }
+        }.getOrDefault(emptyList())
+    } else emptyList()
+
+    val autoBackup = if (options.backupSettings) {
+        runCatching {
+            val repo = autoBackupSettingsRepository ?: return@runCatching null
+            val settings = repo.settings.first()
+            AutoBackupDto(
+                frequency = settings.frequency.name,
+                keepCount = settings.keepCount,
+                password = if (includeSecrets) {
+                    runCatching { repo.loadPassword() }.getOrNull()
+                        ?.let { String(it) }?.takeIf { it.isNotBlank() }
+                } else null
+            )
+        }.getOrNull()
+    } else null
+
+    val fontName = if (options.appearanceAssets) {
+        runCatching { fontSettingsRepository.snapshot().customFontName }.getOrNull()
+    } else null
+
+    return ExtraSectionsMeta(
+        navBarStyle = navBarStyle,
+        extraGeneralSettings = extraGeneral,
+        backupTargets = targets,
+        imBridge = imBridge,
+        sshHostKeys = sshHostKeys,
+        sshLoginKeys = sshLoginKeys,
+        autoBackup = autoBackup,
+        includesGroupChat = options.groupChat &&
+            File(context.filesDir, "group_chat/state.json").isFile,
+        includesAppearanceAssets = options.appearanceAssets,
+        includesSessionAttachments = options.sessionAttachments,
+        customFontName = fontName
+    )
+}
+
+private fun decryptOrBlank(stored: String): String =
+    if (stored.isBlank()) "" else
+        runCatching { KeystoreCipher.decryptString(stored) }.getOrDefault("")
+
+/** 写新增段的文件本体（群聊/外观素材/SSH 私钥/会话附件）。 */
+internal suspend fun BackupManagerImpl.writeExtraSectionEntries(
+    tar: TarArchiveOutputStream,
+    options: BackupOptions,
+    includeSecrets: Boolean,
+    plaintextExport: Boolean
+) {
+    if (options.groupChat) {
+        val root = File(context.filesDir, "group_chat")
+        if (root.isDirectory) {
+            root.walkTopDown().onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }.filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }.forEach { file ->
+                val relative = file.relativeTo(root).path.replace(File.separatorChar, '/')
+                writeLocalFileEntry(
+                    tar, BackupManagerImpl.GROUPCHAT_PREFIX + relative, file,
+                    plaintextExport
+                )
+            }
+        }
+    }
+    if (options.appearanceAssets) {
+        val backgroundPath = runCatching {
+            backgroundSettingsRepository.imagePathFlow.first()
+        }.getOrNull()
+        backgroundPath?.let { path ->
+            val file = File(path)
+            if (file.isFile) {
+                val ext = file.extension.lowercase().takeIf { it in setOf("jpg", "jpeg", "png", "webp") }
+                    ?: "jpg"
+                writeLocalFileEntry(
+                    tar, BackupManagerImpl.APPEARANCE_PREFIX + "background.$ext", file,
+                    plaintextExport
+                )
+            }
+        }
+        val fontPath = runCatching { fontSettingsRepository.snapshot().customFontPath }
+            .getOrNull()
+        fontPath?.let { path ->
+            val file = File(path)
+            if (file.isFile) {
+                val ext = file.extension.lowercase().takeIf { it in setOf("ttf", "otf", "ttc") }
+                    ?: "ttf"
+                writeLocalFileEntry(
+                    tar, BackupManagerImpl.APPEARANCE_PREFIX + "font.$ext", file,
+                    plaintextExport
+                )
+            }
+        }
+    }
+    if (options.sshKeys && includeSecrets) {
+        val dir = File(context.filesDir, "ssh_keys")
+        if (dir.isDirectory) {
+            dir.listFiles()?.filter { it.isFile }?.forEach { file ->
+                // 私钥本体只进加密备份（includeSecrets 已保证有口令）。
+                writeLocalFileEntry(
+                    tar, BackupManagerImpl.SSHKEYS_PREFIX + file.name, file,
+                    plaintextExport = false
+                )
+            }
+        }
+    }
+    if (options.sessionAttachments) {
+        // 本地工作区的附件本体；SSH 工作区的附件随工作区文件导出覆盖。
+        val workspaces = runCatching { workspaceRepository.workspaces.value }
+            .getOrDefault(emptyList())
+        workspaces.filter { it.type == com.hulicode.core.workspace.model.WorkspaceType.INTERNAL }
+            .forEach { workspace ->
+                val dir = File(workspace.path, ".hulicode/attachments")
+                if (!dir.isDirectory) return@forEach
+                dir.listFiles()?.filter { it.isFile }?.forEach { file ->
+                    writeLocalFileEntry(
+                        tar,
+                        BackupManagerImpl.ATTACHMENTS_PREFIX +
+                            "${workspace.name}/${file.name}",
+                        file, plaintextExport
+                    )
+                }
+            }
+    }
+}
+
+private fun BackupManagerImpl.writeLocalFileEntry(
+    tar: TarArchiveOutputStream,
+    name: String,
+    file: File,
+    plaintextExport: Boolean
+) {
+    val entry = org.apache.commons.compress.archivers.tar.TarArchiveEntry(name).apply {
+        size = file.length()
+        modTime = file.lastModified()
+    }
+    tar.putArchiveEntry(entry)
+    file.inputStream().buffered().use { input ->
+        if (plaintextExport) {
+            val scanner = PlaintextSecretScanner()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                scanner.feed(buffer, read)
+                tar.write(buffer, 0, read)
+            }
+            if (scanner.found) {
+                throw IllegalStateException("plaintext_secret_in_backup_section")
+            }
+        } else {
+            input.copyTo(tar)
+        }
+    }
+    tar.closeArchiveEntry()
+}
+
+/** 还原新增段的元数据部分；返回各段条数。 */
+internal suspend fun BackupManagerImpl.restoreExtraSectionsMeta(
+    meta: com.hulicode.feature.backup.domain.BackupMetadata,
+    selected: Set<com.hulicode.feature.backup.domain.RestoreCategory>?,
+    conflictPolicy: com.hulicode.feature.backup.domain.ConflictPolicy
+): ExtraRestoreCounts {
+    var targets = 0
+    var sshKeys = 0
+    var imAccounts = 0
+    var backupSettings = 0
+    var failures = 0
+
+    fun wanted(category: com.hulicode.feature.backup.domain.RestoreCategory) =
+        selected == null || category in selected
+
+    if (wanted(com.hulicode.feature.backup.domain.RestoreCategory.APP_SETTINGS) &&
+        conflictPolicy != com.hulicode.feature.backup.domain.ConflictPolicy.MERGE
+    ) {
+        meta.navBarStyle?.let { name ->
+            runCatching {
+                val style = com.hulicode.feature.settings.domain.model.NavBarStyle
+                    .entries.firstOrNull { it.name == name } ?: return@runCatching
+                navBarStyleRepository?.setStyle(style)
+            }.onFailure { failures++ }
+        }
+        meta.extraGeneralSettings?.let { extra ->
+            runCatching {
+                val g = generalSettingsRepository
+                extra.runMessageDeliveryMode?.let { g.restoreRunMessageDeliveryMode(it) }
+                g.restoreGoalProMode(extra.goalProMode)
+                if (extra.goalMaxTurns > 0) g.setGoalMaxTurns(extra.goalMaxTurns)
+                if (extra.goalMaxTokens > 0) g.setGoalMaxTokens(extra.goalMaxTokens)
+                if (extra.maxIterationsPerRun > 0) {
+                    g.setMaxIterationsPerRun(extra.maxIterationsPerRun)
+                }
+                if (extra.subagentMaxRunning > 0) {
+                    g.setSubagentMaxRunning(extra.subagentMaxRunning)
+                }
+                g.setAutoExpandReasoning(extra.autoExpandReasoning)
+                g.setAutoCollapseReasoningDone(extra.autoCollapseReasoningDone)
+                g.setSuperIslandEnabled(extra.superIslandEnabled)
+                g.setFloatingWindowEnabled(extra.floatingWindowEnabled)
+                g.setFloatingWindowSizeDp(extra.floatingWindowSizeDp)
+                g.setFloatingWindowOpacityPercent(extra.floatingWindowOpacityPercent)
+                g.setFloatingWindowOnlyInBackground(extra.floatingWindowOnlyInBackground)
+                g.setFloatingWindowEdgeDock(extra.floatingWindowEdgeDock)
+                g.setFloatingWindowShowText(extra.floatingWindowShowText)
+                g.setFloatingWindowShowStatusDot(extra.floatingWindowShowStatusDot)
+            }.onFailure { failures++ }
+        }
+    }
+
+    if (wanted(com.hulicode.feature.backup.domain.RestoreCategory.BACKUP_TARGETS) &&
+        meta.backupTargets.isNotEmpty()
+    ) {
+        val dao = backupTargetDao
+        if (dao == null) {
+            failures += meta.backupTargets.size
+        } else {
+            val existing = runCatching { dao.getAll().first() }.getOrDefault(emptyList())
+                .associateBy { it.id }
+            meta.backupTargets.forEach { dto ->
+                if (conflictPolicy ==
+                    com.hulicode.feature.backup.domain.ConflictPolicy.MERGE &&
+                    dto.id in existing
+                ) return@forEach
+                runCatching {
+                    val old = existing[dto.id]
+                    dao.upsert(
+                        BackupTargetEntity(
+                            id = dto.id,
+                            name = dto.name,
+                            type = com.hulicode.feature.backup.domain.remote.BackupTargetType.entries.firstOrNull { it.name == dto.type } ?: com.hulicode.feature.backup.domain.remote.BackupTargetType.WEBDAV,
+                            endpoint = dto.endpoint,
+                            basePath = dto.basePath,
+                            username = dto.username,
+                            // 未含密钥导出时保留本地已有密文，不抹掉。
+                            password = encryptOrKeep(dto.password, old?.password),
+                            accessKey = encryptOrKeep(dto.accessKey, old?.accessKey),
+                            secretKey = encryptOrKeep(dto.secretKey, old?.secretKey),
+                            bucket = dto.bucket,
+                            region = dto.region,
+                            pathStyle = dto.pathStyle,
+                            createdAt = dto.createdAt
+                        )
+                    )
+                    targets++
+                }.onFailure { failures++ }
+            }
+        }
+    }
+
+    if (wanted(com.hulicode.feature.backup.domain.RestoreCategory.SSH_KEYS)) {
+        if (meta.sshHostKeys.isNotEmpty()) {
+            runCatching {
+                val prefs = context.getSharedPreferences("ssh_host_keys", Context.MODE_PRIVATE)
+                val editor = prefs.edit()
+                meta.sshHostKeys.forEach { (key, value) ->
+                    if (conflictPolicy ==
+                        com.hulicode.feature.backup.domain.ConflictPolicy.MERGE &&
+                        prefs.contains(key)
+                    ) return@forEach
+                    editor.putString(key, value)
+                    sshKeys++
+                }
+                editor.apply()
+            }.onFailure { failures++ }
+        }
+        if (meta.sshLoginKeys.isNotEmpty()) {
+            runCatching {
+                val prefs = context.getSharedPreferences("ssh_login_keys", Context.MODE_PRIVATE)
+                val editor = prefs.edit()
+                meta.sshLoginKeys.forEach { dto ->
+                    val exists = prefs.contains("key_${dto.id}_name")
+                    if (conflictPolicy ==
+                        com.hulicode.feature.backup.domain.ConflictPolicy.MERGE && exists
+                    ) return@forEach
+                    val keyFile = if (dto.fileName.isNotBlank()) {
+                        File(File(context.filesDir, "ssh_keys"), dto.fileName)
+                    } else null
+                    val path = keyFile?.takeIf { it.isFile }?.absolutePath
+                        ?: prefs.getString("key_${dto.id}_path", null)
+                            ?.takeIf { it.isNotBlank() && File(it).isFile }
+                        ?: return@forEach // 私钥本体不在备份且本地没有：跳过不留断链索引
+                    editor.putString("key_${dto.id}_name", dto.name)
+                    editor.putString("key_${dto.id}_path", path)
+                    if (dto.fingerprint != null) {
+                        editor.putString("key_${dto.id}_fingerprint", dto.fingerprint)
+                    }
+                    dto.passphrase?.takeIf { it.isNotBlank() }?.let {
+                        editor.putString(
+                            "key_${dto.id}_passphrase", KeystoreCipher.encryptString(it)
+                        )
+                    }
+                    sshKeys++
+                }
+                editor.apply()
+            }.onFailure { failures++ }
+        }
+    }
+
+    if (wanted(com.hulicode.feature.backup.domain.RestoreCategory.IM_BRIDGE)) {
+        meta.imBridge?.let { dto ->
+            runCatching {
+                val prefs = context.getSharedPreferences("im_bridge_prefs", Context.MODE_PRIVATE)
+                val editor = prefs.edit()
+                if (dto.configJson.isNotBlank()) {
+                    // 还原后账号一律禁用：避免与原设备同时在线抢登录，
+                    // 用户在 IM 桥接页逐个启用。
+                    editor.putString("config", disableImAccounts(dto.configJson))
+                    imAccounts = countImAccounts(dto.configJson)
+                }
+                if (dto.bindingsJson.isNotBlank()) {
+                    editor.putString("bindings", dto.bindingsJson)
+                }
+                dto.secrets.forEach { (key, value) ->
+                    if (IM_SECRET_PREFIXES.any { key.startsWith(it) } && value.isNotBlank()) {
+                        editor.putString(key, KeystoreCipher.encryptString(value))
+                    }
+                }
+                editor.apply()
+            }.onFailure { failures++ }
+        }
+    }
+
+    if (wanted(com.hulicode.feature.backup.domain.RestoreCategory.BACKUP_SETTINGS)) {
+        meta.autoBackup?.let { dto ->
+            runCatching {
+                val repo = autoBackupSettingsRepository ?: return@runCatching
+                val current = repo.settings.first()
+                repo.save(
+                    current.copy(
+                        // 目录授权跨设备无效：还原后先关闭，等用户重新选目录再启用。
+                        enabled = false,
+                        frequency = AutoBackupFrequency.entries
+                            .firstOrNull { it.name == dto.frequency }
+                            ?: AutoBackupFrequency.DAILY,
+                        keepCount = dto.keepCount.coerceIn(1, 30),
+                        directoryUri = null,
+                        plaintextAcknowledged = false
+                    )
+                )
+                dto.password?.takeIf { it.isNotBlank() }?.let {
+                    runCatching { repo.savePassword(it.toCharArray()) }
+                }
+                backupSettings = 1
+            }.onFailure { failures++ }
+        }
+    }
+
+    return ExtraRestoreCounts(targets, sshKeys, imAccounts, backupSettings, failures)
+}
+
+internal data class ExtraRestoreCounts(
+    val backupTargets: Int = 0,
+    val sshKeys: Int = 0,
+    val imBridgeAccounts: Int = 0,
+    val backupSettings: Int = 0,
+    val failures: Int = 0
+)
+
+private fun encryptOrKeep(plain: String, existingCipher: String?): String = when {
+    plain.isNotBlank() -> KeystoreCipher.encryptString(plain)
+    !existingCipher.isNullOrBlank() -> existingCipher
+    else -> ""
+}
+
+private fun disableImAccounts(configJson: String): String = runCatching {
+    val root = org.json.JSONObject(configJson)
+    val accounts = root.optJSONArray("accounts") ?: return@runCatching configJson
+    for (i in 0 until accounts.length()) {
+        accounts.optJSONObject(i)?.put("enabled", false)
+    }
+    root.toString()
+}.getOrDefault(configJson)
+
+private fun countImAccounts(configJson: String): Int = runCatching {
+    org.json.JSONObject(configJson).optJSONArray("accounts")?.length() ?: 0
+}.getOrDefault(0)
+
+/** 还原群聊/外观素材/SSH 私钥的单个 tar 条目（本地文件区段）。 */
+internal fun BackupManagerImpl.restoreExtraFileEntry(
+    entryName: String,
+    content: ByteArray
+): Boolean {
+    val target = when {
+        entryName.startsWith(BackupManagerImpl.GROUPCHAT_PREFIX) -> {
+            val relative = entryName.removePrefix(BackupManagerImpl.GROUPCHAT_PREFIX)
+            if (!isSafeRelativePath(relative)) return false
+            File(File(context.filesDir, "group_chat"), relative)
+        }
+        entryName.startsWith(BackupManagerImpl.APPEARANCE_PREFIX) -> {
+            val name = entryName.removePrefix(BackupManagerImpl.APPEARANCE_PREFIX)
+            when {
+                name.startsWith("background.") -> {
+                    val ext = name.substringAfterLast('.').lowercase()
+                    if (ext !in setOf("jpg", "jpeg", "png", "webp")) return false
+                    File(
+                        File(context.filesDir, "backgrounds"),
+                        "bg_${System.currentTimeMillis()}.$ext"
+                    )
+                }
+                name.startsWith("font.") -> {
+                    val ext = name.substringAfterLast('.').lowercase()
+                    if (ext !in setOf("ttf", "otf", "ttc")) return false
+                    File(File(context.filesDir, "fonts"), "custom.$ext")
+                }
+                else -> return false
+            }
+        }
+        entryName.startsWith(BackupManagerImpl.SSHKEYS_PREFIX) -> {
+            val name = entryName.removePrefix(BackupManagerImpl.SSHKEYS_PREFIX)
+            if (name.isBlank() || name.contains('/') || name.contains('\\')) return false
+            File(File(context.filesDir, "ssh_keys"), name)
+        }
+        else -> return false
+    }
+    target.parentFile?.mkdirs()
+    target.writeBytes(content)
+    when {
+        entryName.startsWith(BackupManagerImpl.APPEARANCE_PREFIX + "background.") -> {
+            // 路径登记在 restoreMeta 阶段做（需挂起调用），这里先记下待登记文件。
+            pendingRestoredBackground = target
+        }
+        entryName.startsWith(BackupManagerImpl.SSHKEYS_PREFIX) -> {
+            runCatching { target.setReadable(false, false) }
+            runCatching { target.setReadable(true, true) }
+            runCatching { target.setWritable(false, false) }
+            runCatching { target.setWritable(true, true) }
+        }
+        entryName == BackupManagerImpl.GROUPCHAT_PREFIX + "state.json" -> {
+            rewriteGroupChatAvatarPaths(target)
+        }
+    }
+    return true
+}
+
+/** 群聊头像绝对路径重写到本机 filesDir。 */
+private fun BackupManagerImpl.rewriteGroupChatAvatarPaths(stateFile: File) {
+    runCatching {
+        val text = stateFile.readText()
+        val rewritten = Regex(""""avatarImagePath"\s*:\s*"[^"]*?/group_chat/([^"]+)"""")
+            .replace(text) { match ->
+                val relative = match.groupValues[1]
+                val local = File(File(context.filesDir, "group_chat"), relative)
+                "\"avatarImagePath\":\"${local.absolutePath}\""
+            }
+        if (rewritten != text) stateFile.writeText(rewritten)
+    }.onFailure { FileLogger.w(BackupManagerImpl.TAG, "群聊头像路径重写失败: ${it.message}") }
+}
+
+internal fun isSafeRelativePath(relative: String): Boolean {
+    if (relative.isBlank() || relative.startsWith("/") || relative.contains('\\')) return false
+    return relative.split('/').none { it == ".." || it.isBlank() }
+}

@@ -301,6 +301,12 @@ internal suspend fun BackupManagerImpl.writeTarGz(
                     onProgress(75)
                 }
                 writePluginArchiveSections(tar, pluginSections)
+                // 新增数据段文件本体：群聊/外观素材/SSH 私钥/会话附件。
+                writeExtraSectionEntries(
+                    tar, options,
+                    includeSecrets = options.includeSecrets,
+                    plaintextExport = plaintextExport
+                )
                 onProgress(95)
             }
         }
@@ -383,10 +389,17 @@ internal class PlaintextSecretScanner {
  * 写入阶段还会对实际写入的字节复检（见 writeWorkspaceEntries），
  * 预检与写入之间的文件变更竞态由写入复检兜底。
  */
-internal fun BackupManagerImpl.workspaceSecretsPresent(): Boolean {
+internal suspend fun BackupManagerImpl.workspaceSecretsPresent(): Boolean {
     var found = false
     backupLocalWorkspaces().forEach { ws ->
         if (found) return@forEach
+        if (ws.type == WorkspaceType.REMOTE) {
+            // 远程工作区同样预检；连接不可用时按含秘密处理拒绝明文导出。
+            found = runCatching {
+                remoteWorkspaceSecretsPresent(ws, listRemoteWorkspaceFiles(ws))
+            }.getOrDefault(true)
+            return@forEach
+        }
         val root = File(ws.path)
         walkWorkspaceFiles(ws) { file, parts ->
             if (found) return@walkWorkspaceFiles
@@ -494,6 +507,7 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
             requireBackupItemLimit("禁用技能", it.size)
         }.toList()
     } else emptyList()
+    val extraSections = collectExtraSectionsMeta(options, includeSecrets)
     if (exportWarnings.isNotEmpty()) {
         com.hulicode.core.util.FileLogger.w(
             BackupManagerImpl.TAG,
@@ -603,7 +617,18 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
         includesRemoteConnections = options.remoteConnections,
         includesProviders = options.providers,
         includesPlugins = options.plugins,
-        exportWarnings = exportWarnings
+        exportWarnings = exportWarnings,
+        navBarStyle = extraSections.navBarStyle,
+        extraGeneralSettings = extraSections.extraGeneralSettings,
+        backupTargets = extraSections.backupTargets,
+        imBridge = extraSections.imBridge,
+        sshHostKeys = extraSections.sshHostKeys,
+        sshLoginKeys = extraSections.sshLoginKeys,
+        autoBackup = extraSections.autoBackup,
+        includesGroupChat = extraSections.includesGroupChat,
+        includesAppearanceAssets = extraSections.includesAppearanceAssets,
+        includesSessionAttachments = extraSections.includesSessionAttachments,
+        customFontName = extraSections.customFontName
     )
 }
 
@@ -916,10 +941,22 @@ internal fun BackupManagerImpl.backupLocalWorkspaces(): List<Workspace> =
  * 可读性：单个不可读文件跳过并写入 [warnings] 报告，不毁整包；
  * 写入阶段竞态失败再由 writeWorkspaceEntries 日志兜底。
  */
-internal fun BackupManagerImpl.collectWorkspaceMetas(
+internal suspend fun BackupManagerImpl.collectWorkspaceMetas(
     warnings: MutableList<String> = mutableListOf()
-): List<WorkspaceBackupMeta> =
-    backupLocalWorkspaces().mapNotNull { ws ->
+): List<WorkspaceBackupMeta> {
+    val result = mutableListOf<WorkspaceBackupMeta>()
+    for (ws in backupLocalWorkspaces()) {
+        if (ws.type == WorkspaceType.REMOTE) {
+            // SSH 工作区经 SFTP 遍历计数；连接不可用直接抛错，
+            // 绝不像旧版那样静默导出 0 文件还不警告。
+            val listing = listRemoteWorkspaceFiles(ws)
+            if (listing.files.isNotEmpty()) {
+                result += WorkspaceBackupMeta(
+                    ws.name, listing.files.size, ws.type.name, ws.path
+                )
+            }
+            continue
+        }
         var count = 0
         val root = File(ws.path)
         walkWorkspaceFiles(ws) { file, parts ->
@@ -939,18 +976,31 @@ internal fun BackupManagerImpl.collectWorkspaceMetas(
                 )}：不可读"
             }
         }
-        if (count > 0) WorkspaceBackupMeta(ws.name, count) else null
+        if (count > 0) {
+            result += WorkspaceBackupMeta(ws.name, count, ws.type.name, ws.path)
+        }
     }
+    return result
+}
 
-/** 第二遍：把各本地工作区文件写入 tar（`workspaces/<name>/<相对路径>`）。 */
-internal fun BackupManagerImpl.writeWorkspaceEntries(
+/** 第二遍：把各工作区文件写入 tar（`workspaces/<name>/<相对路径>`），本地与 SSH 远程同格式。 */
+internal suspend fun BackupManagerImpl.writeWorkspaceEntries(
     tar: TarArchiveOutputStream,
     totalFiles: Int = 0,
     onProgress: (Int) -> Unit = {},
     plaintextExport: Boolean = false
 ) {
     var done = 0
-    backupLocalWorkspaces().forEach { ws ->
+    for (ws in backupLocalWorkspaces()) {
+        if (ws.type == WorkspaceType.REMOTE) {
+            writeRemoteWorkspaceEntries(
+                tar, ws, listRemoteWorkspaceFiles(ws), plaintextExport
+            ) {
+                done++
+                if (totalFiles > 0) onProgress(5 + (done * 30 / totalFiles))
+            }
+            continue
+        }
         val root = File(ws.path)
         if (root.isDirectory && !java.nio.file.Files.isSymbolicLink(root.toPath())) {
             root.walkTopDown().onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }

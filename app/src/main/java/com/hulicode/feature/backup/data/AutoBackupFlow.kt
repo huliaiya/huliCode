@@ -86,7 +86,14 @@ internal suspend fun BackupManagerImpl.runAutoBackupToDirectory(
                         prompts = true,
                         plugins = true,
                         modelParameters = true,
-                        includeSecrets = false
+                        includeSecrets = false,
+                        groupChat = true,
+                        appearanceAssets = true,
+                        backupTargets = true,
+                        sshKeys = true,
+                        imBridge = true,
+                        sessionAttachments = false,
+                        backupSettings = true
                     ),
                     output = output,
                     pluginIds = emptySet(),

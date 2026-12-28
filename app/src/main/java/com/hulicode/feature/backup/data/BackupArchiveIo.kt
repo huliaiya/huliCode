@@ -24,6 +24,10 @@ import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_METADAT
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_SESSIONS
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_TODOS
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.PLUGIN_PREFIX
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.GROUPCHAT_PREFIX
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.APPEARANCE_PREFIX
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.SSHKEYS_PREFIX
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.ATTACHMENTS_PREFIX
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.TAG
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.WORKSPACE_PREFIX
 
@@ -152,6 +156,10 @@ internal fun scanTarEntries(
     var hasLegacy = false
     var unknown = 0
     var sensitiveWorkspaceFiles = 0
+    var groupChatFiles = 0
+    var appearanceAssets = 0
+    var sshKeyFiles = 0
+    var sessionAttachments = 0
     val lineCounts = mutableMapOf<String, Int>()
     val jsonlBudget = JsonlRowBudget()
     var metadataSeen = false
@@ -204,6 +212,18 @@ internal fun scanTarEntries(
                 val segments = entry.name.split("/", limit = 3)
                 if (segments.size == 3 && !entry.isDirectory) pluginIds += segments[1]
             }
+            entry.name.startsWith(GROUPCHAT_PREFIX) -> {
+                if (!entry.isDirectory) groupChatFiles++
+            }
+            entry.name.startsWith(APPEARANCE_PREFIX) -> {
+                if (!entry.isDirectory) appearanceAssets++
+            }
+            entry.name.startsWith(SSHKEYS_PREFIX) -> {
+                if (!entry.isDirectory) sshKeyFiles++
+            }
+            entry.name.startsWith(ATTACHMENTS_PREFIX) -> {
+                if (!entry.isDirectory) sessionAttachments++
+            }
             entry.isDirectory -> Unit
             else -> unknown++
         }
@@ -219,7 +239,11 @@ internal fun scanTarEntries(
         hasTodos = hasTodos,
         hasLegacySnapshot = hasLegacy,
         unknownEntries = unknown,
-        sensitiveWorkspaceFiles = sensitiveWorkspaceFiles
+        sensitiveWorkspaceFiles = sensitiveWorkspaceFiles,
+        groupChatFiles = groupChatFiles,
+        appearanceAssets = appearanceAssets,
+        sshKeyFiles = sshKeyFiles,
+        sessionAttachments = sessionAttachments
     ) to lineCounts
 }
 

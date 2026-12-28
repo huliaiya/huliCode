@@ -70,6 +70,20 @@ class BackgroundSettingsRepository @Inject constructor(
         oldPath?.let { runCatching { File(it).delete() } }
     }
 
+    /** 备份还原：登记已落盘的背景图文件为当前背景（文件须在私有 backgrounds/ 内）。 */
+    suspend fun restoreBackgroundImage(file: File) {
+        if (!file.isFile) return
+        var oldPath: String? = null
+        themePacks.editAppearance {
+            oldPath = it[BACKGROUND_IMAGE_KEY]
+            it[BACKGROUND_IMAGE_KEY] = file.absolutePath
+            it.remove(PERSONAL_BACKGROUND_HIDDEN_KEY)
+            themePacks.resetSelection(it, ThemePackSlot.BACKGROUND)
+        }
+        oldPath?.takeIf { it != file.absolutePath }
+            ?.let { runCatching { File(it).delete() } }
+    }
+
     /** 移除背景：删图片文件并清路径。 */
     suspend fun clearBackground() {
         var oldPath: String? = null

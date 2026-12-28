@@ -198,7 +198,15 @@ data class ImportPreview(
     /** 还原后无法靠回滚完全退回的类别（插件副作用/凭证注入撤销等），还原前须明确确认。 */
     val nonRollbackableCategories: Set<RestoreCategory> = emptySet(),
     /** 导出时跳过单个文件的报告条数（备份不完整），预览展示。 */
-    val exportWarningCount: Int = 0
+    val exportWarningCount: Int = 0,
+    /** 新增数据段条数（群聊文件/外观素材/备份目标/SSH 密钥/IM 账号/附件/自动备份设置）。 */
+    val groupChatCount: Int = 0,
+    val appearanceAssetCount: Int = 0,
+    val backupTargetCount: Int = 0,
+    val sshKeyCount: Int = 0,
+    val imBridgeAccountCount: Int = 0,
+    val sessionAttachmentCount: Int = 0,
+    val includesBackupSettings: Boolean = false
 ) {
     val hasWorkspaceData: Boolean get() = workspaces.isNotEmpty()
 }
@@ -217,7 +225,14 @@ enum class RestoreCategory {
     APP_SETTINGS,
     CREDENTIALS,
     CHAT_HISTORY,
-    WORKSPACE_FILES
+    WORKSPACE_FILES,
+    GROUP_CHAT,
+    APPEARANCE_ASSETS,
+    BACKUP_TARGETS,
+    SSH_KEYS,
+    IM_BRIDGE,
+    SESSION_ATTACHMENTS,
+    BACKUP_SETTINGS
 }
 
 /** 与现有同名/同 id 配置冲突时的处理策略。 */
@@ -277,7 +292,21 @@ data class BackupOptions(
     /** 是否包含密钥（API Key、SSH 密码/私钥口令、代理密码等）；为 true 时必须加密导出。 */
     val includeSecrets: Boolean = false,
     /** 是否包含凭证（通用凭证 + Git 凭据）；默认不勾，为 true 时必须加密导出，绝不明文进备份。 */
-    val includeCredentials: Boolean = false
+    val includeCredentials: Boolean = false,
+    /** AI 群聊（智能体/群/消息/头像）。 */
+    val groupChat: Boolean = true,
+    /** 外观素材（背景图 + 自定义字体文件本体）。 */
+    val appearanceAssets: Boolean = true,
+    /** 网络备份目标（WebDAV/S3；密钥仅勾「包含密钥」时带）。 */
+    val backupTargets: Boolean = true,
+    /** SSH 主机指纹 + 登录私钥（私钥/口令仅勾「包含密钥」时带）。 */
+    val sshKeys: Boolean = true,
+    /** IM 桥接配置与绑定（渠道密钥仅勾「包含密钥」时带；还原后账号默认禁用）。 */
+    val imBridge: Boolean = true,
+    /** 会话附件文件（.hulicode/attachments）；体积不可控，默认不勾。 */
+    val sessionAttachments: Boolean = false,
+    /** 自动备份设置（周期/保留份数；目录授权跨设备无效不带，口令仅勾「包含密钥」时带）。 */
+    val backupSettings: Boolean = true
 )
 
 /** 自动备份周期。 */
@@ -329,6 +358,13 @@ data class RestoreStats(
     val credentials: Int = 0,
     val gitCredentials: Int = 0,
     val genericCredentials: Int = 0,
+    val groupChatFiles: Int = 0,
+    val appearanceAssets: Int = 0,
+    val backupTargets: Int = 0,
+    val sshKeys: Int = 0,
+    val imBridgeAccounts: Int = 0,
+    val sessionAttachments: Int = 0,
+    val backupSettingsRestored: Int = 0,
     val failures: Int = 0
 ) {
     operator fun plus(other: RestoreStats) = RestoreStats(

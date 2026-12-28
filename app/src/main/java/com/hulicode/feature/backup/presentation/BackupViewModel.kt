@@ -228,6 +228,13 @@ class BackupViewModel @Inject constructor(
             .putBoolean(KEY_MODEL_PARAMETERS, options.modelParameters)
             .putBoolean(KEY_INCLUDE_SECRETS, options.includeSecrets)
             .putBoolean(KEY_INCLUDE_CREDENTIALS, options.includeCredentials)
+            .putBoolean(KEY_GROUP_CHAT, options.groupChat)
+            .putBoolean(KEY_APPEARANCE_ASSETS, options.appearanceAssets)
+            .putBoolean(KEY_BACKUP_TARGETS, options.backupTargets)
+            .putBoolean(KEY_SSH_KEYS, options.sshKeys)
+            .putBoolean(KEY_IM_BRIDGE, options.imBridge)
+            .putBoolean(KEY_SESSION_ATTACHMENTS, options.sessionAttachments)
+            .putBoolean(KEY_BACKUP_SETTINGS, options.backupSettings)
             .apply()
     }
 
@@ -245,7 +252,14 @@ class BackupViewModel @Inject constructor(
         plugins = prefs.getBoolean(KEY_PLUGINS, true),
         modelParameters = prefs.getBoolean(KEY_MODEL_PARAMETERS, true),
         includeSecrets = prefs.getBoolean(KEY_INCLUDE_SECRETS, false),
-        includeCredentials = prefs.getBoolean(KEY_INCLUDE_CREDENTIALS, false)
+        includeCredentials = prefs.getBoolean(KEY_INCLUDE_CREDENTIALS, false),
+        groupChat = prefs.getBoolean(KEY_GROUP_CHAT, true),
+        appearanceAssets = prefs.getBoolean(KEY_APPEARANCE_ASSETS, true),
+        backupTargets = prefs.getBoolean(KEY_BACKUP_TARGETS, true),
+        sshKeys = prefs.getBoolean(KEY_SSH_KEYS, true),
+        imBridge = prefs.getBoolean(KEY_IM_BRIDGE, true),
+        sessionAttachments = prefs.getBoolean(KEY_SESSION_ATTACHMENTS, false),
+        backupSettings = prefs.getBoolean(KEY_BACKUP_SETTINGS, true)
     )
 
     /**
@@ -1123,6 +1137,13 @@ class BackupViewModel @Inject constructor(
         private const val KEY_MODEL_PARAMETERS = "model_parameters"
         private const val KEY_INCLUDE_SECRETS = "include_secrets"
         private const val KEY_INCLUDE_CREDENTIALS = "include_credentials"
+        private const val KEY_GROUP_CHAT = "group_chat"
+        private const val KEY_APPEARANCE_ASSETS = "appearance_assets"
+        private const val KEY_BACKUP_TARGETS = "backup_targets"
+        private const val KEY_SSH_KEYS = "ssh_keys"
+        private const val KEY_IM_BRIDGE = "im_bridge"
+        private const val KEY_SESSION_ATTACHMENTS = "session_attachments"
+        private const val KEY_BACKUP_SETTINGS = "backup_settings"
         private const val KEY_PLUGIN_DISABLED = "plugin_disabled"
     }
 }

@@ -836,6 +836,79 @@ private fun LocalBackupTab(
             )
             SettingsDivider()
             SettingsRow(
+                title = stringResource(R.string.backup_data_group_chat),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.groupChat,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(groupChat = it)) }
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_data_appearance_assets),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.appearanceAssets,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(appearanceAssets = it)) }
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_data_backup_targets),
+                subtitle = stringResource(R.string.backup_data_extra_secrets_hint),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.backupTargets,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(backupTargets = it)) }
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_data_ssh_keys),
+                subtitle = stringResource(R.string.backup_data_extra_secrets_hint),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.sshKeys,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(sshKeys = it)) }
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_data_im_bridge),
+                subtitle = stringResource(R.string.backup_data_extra_secrets_hint),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.imBridge,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(imBridge = it)) }
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_data_session_attachments),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.sessionAttachments,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(sessionAttachments = it)) }
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.backup_data_backup_settings),
+                trailing = {
+                    AppSwitch(
+                        checked = exportOptions.backupSettings,
+                        onCheckedChange = { onUpdateOptions(exportOptions.copy(backupSettings = it)) }
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
                 title = stringResource(R.string.backup_data_include_secrets),
                 subtitle = stringResource(R.string.backup_data_include_secrets_hint),
                 trailing = {
@@ -1226,7 +1299,14 @@ private fun RestorePreviewDialog(
         RestoreCategory.APP_SETTINGS to R.string.backup_data_app_settings,
         RestoreCategory.CREDENTIALS to R.string.backup_data_credentials,
         RestoreCategory.CHAT_HISTORY to R.string.backup_data_chat_history,
-        RestoreCategory.WORKSPACE_FILES to R.string.backup_data_workspace
+        RestoreCategory.WORKSPACE_FILES to R.string.backup_data_workspace,
+        RestoreCategory.GROUP_CHAT to R.string.backup_data_group_chat,
+        RestoreCategory.APPEARANCE_ASSETS to R.string.backup_data_appearance_assets,
+        RestoreCategory.BACKUP_TARGETS to R.string.backup_data_backup_targets,
+        RestoreCategory.SSH_KEYS to R.string.backup_data_ssh_keys,
+        RestoreCategory.IM_BRIDGE to R.string.backup_data_im_bridge,
+        RestoreCategory.SESSION_ATTACHMENTS to R.string.backup_data_session_attachments,
+        RestoreCategory.BACKUP_SETTINGS to R.string.backup_data_backup_settings
     )
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1741,6 +1821,13 @@ private fun buildImportSummary(context: android.content.Context, stats: RestoreS
     if (stats.plugins > 0) appendLine(context.getString(R.string.backup_stat_plugins, stats.plugins))
     if (stats.appSettingsRestored > 0) appendLine(context.getString(R.string.backup_stat_app_settings, stats.appSettingsRestored))
     if (stats.credentials > 0) appendLine(context.getString(R.string.backup_stat_credentials, stats.credentials))
+    if (stats.groupChatFiles > 0) appendLine(context.getString(R.string.backup_stat_group_chat, stats.groupChatFiles))
+    if (stats.appearanceAssets > 0) appendLine(context.getString(R.string.backup_stat_appearance_assets, stats.appearanceAssets))
+    if (stats.backupTargets > 0) appendLine(context.getString(R.string.backup_stat_backup_targets, stats.backupTargets))
+    if (stats.sshKeys > 0) appendLine(context.getString(R.string.backup_stat_ssh_keys, stats.sshKeys))
+    if (stats.imBridgeAccounts > 0) appendLine(context.getString(R.string.backup_stat_im_bridge, stats.imBridgeAccounts))
+    if (stats.sessionAttachments > 0) appendLine(context.getString(R.string.backup_stat_session_attachments, stats.sessionAttachments))
+    if (stats.backupSettingsRestored > 0) appendLine(context.getString(R.string.backup_stat_backup_settings))
     if (stats.failures > 0) appendLine(context.getString(R.string.backup_stat_failures, stats.failures))
     append(context.getString(R.string.backup_settings_covered))
 }

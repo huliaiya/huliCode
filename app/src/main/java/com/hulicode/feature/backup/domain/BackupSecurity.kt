@@ -27,7 +27,11 @@ data class BackupTarScan(
     /** 不认识的条目数（忽略但计入总量限制与预览提示）。 */
     val unknownEntries: Int = 0,
     /** 工作区区段中按名判定为秘密文件（.env/.npmrc/id_* 等）的条目数；明文导入据此拒绝。 */
-    val sensitiveWorkspaceFiles: Int = 0
+    val sensitiveWorkspaceFiles: Int = 0,
+    val groupChatFiles: Int = 0,
+    val appearanceAssets: Int = 0,
+    val sshKeyFiles: Int = 0,
+    val sessionAttachments: Int = 0
 ) {
     val hasChatHistory: Boolean get() = hasSessions || hasMessages || hasTodos
 }
@@ -76,6 +80,17 @@ object BackupSecurity {
         }
         if (scan.hasChatHistory) categories += RestoreCategory.CHAT_HISTORY
         if (scan.workspaceFiles.isNotEmpty()) categories += RestoreCategory.WORKSPACE_FILES
+        if (scan.groupChatFiles > 0) categories += RestoreCategory.GROUP_CHAT
+        if (scan.appearanceAssets > 0) categories += RestoreCategory.APPEARANCE_ASSETS
+        if (meta.backupTargets.isNotEmpty()) categories += RestoreCategory.BACKUP_TARGETS
+        if (meta.sshHostKeys.isNotEmpty() || meta.sshLoginKeys.isNotEmpty() || scan.sshKeyFiles > 0) {
+            categories += RestoreCategory.SSH_KEYS
+        }
+        if (meta.imBridge != null && (meta.imBridge.configJson.isNotBlank() ||
+                meta.imBridge.bindingsJson.isNotBlank() || meta.imBridge.secrets.isNotEmpty())
+        ) categories += RestoreCategory.IM_BRIDGE
+        if (scan.sessionAttachments > 0) categories += RestoreCategory.SESSION_ATTACHMENTS
+        if (meta.autoBackup != null) categories += RestoreCategory.BACKUP_SETTINGS
         return categories
     }
 
@@ -97,7 +112,14 @@ object BackupSecurity {
             RestoreCategory.SKILLS,
             // 记忆还原后进入系统提示词摘要，属持久指令注入面，按高危默认不勾选。
             RestoreCategory.MEMORY,
-            RestoreCategory.PROMPTS
+            RestoreCategory.PROMPTS,
+            // 群聊智能体设定属持久指令面；备份目标/SSH 密钥/IM 桥接是
+            // 凭据与信任根，还原默认不勾、二次确认。
+            RestoreCategory.GROUP_CHAT,
+            RestoreCategory.BACKUP_TARGETS,
+            RestoreCategory.SSH_KEYS,
+            RestoreCategory.IM_BRIDGE,
+            RestoreCategory.SESSION_ATTACHMENTS
         ).forEach { if (it in available) high += it }
         // 应用设置本身不高危，但带 AUTO 权限模式时按高危处理。
         if (RestoreCategory.APP_SETTINGS in available && hasAutoPermissionMode(meta)) {
@@ -145,7 +167,10 @@ object BackupSecurity {
             RestoreCategory.CREDENTIALS,
             RestoreCategory.MCP_SERVERS,
             RestoreCategory.APP_SETTINGS,
-            RestoreCategory.WORKSPACE_FILES
+            RestoreCategory.WORKSPACE_FILES,
+            RestoreCategory.GROUP_CHAT,
+            RestoreCategory.SSH_KEYS,
+            RestoreCategory.IM_BRIDGE
         )
     }
 
@@ -180,7 +205,8 @@ object BackupSecurity {
             meta.sftpChannelLimit != 3 || !meta.sandboxKeepaliveEnabled ||
             !meta.remoteSystemStatsEnabled ||
             meta.executionMode != null || meta.activeBackendId != null ||
-            meta.containerConfig != null || meta.proxyConfig != null
+            meta.containerConfig != null || meta.proxyConfig != null ||
+            meta.navBarStyle != null || meta.extraGeneralSettings != null
 
     /** 还原会话权限模式降级：AUTO 一律降为 BUILD，modeBeforePlan 中的 AUTO 一并清除。 */
     fun downgradeAutoMode(mode: String, modeBeforePlan: String?): Pair<String, String?> =
@@ -228,7 +254,9 @@ object BackupSecurity {
             meta.mcpServers.size, meta.globalPermissionRules.size, meta.modelParameters.size,
             meta.modelReasoningEfforts.size, meta.subagentTiers.size, meta.plugins.size,
             meta.gitCredentials.size, meta.genericCredentials.size, meta.workspaces.size,
-            meta.disabledSkills.size, meta.exportWarnings.size
+            meta.disabledSkills.size, meta.exportWarnings.size,
+            meta.backupTargets.size, meta.sshHostKeys.size, meta.sshLoginKeys.size,
+            meta.imBridge?.secrets?.size ?: 0
         )
         if (counts.any { it > MAX_METADATA_ITEMS }) throw BackupCorruptedException()
         val configFiles = meta.skills + meta.agentDefinitions
@@ -616,6 +644,14 @@ object BackupSecurity {
             }
         ) return true
         if (!meta.proxyConfig?.password.isNullOrBlank()) return true
+        if (meta.backupTargets.any {
+                it.password.isNotBlank() || it.accessKey.isNotBlank() || it.secretKey.isNotBlank() ||
+                    stripUrlSecrets(it.endpoint) != it.endpoint
+            }
+        ) return true
+        if (meta.imBridge?.secrets?.values?.any { it.isNotBlank() } == true) return true
+        if (meta.sshLoginKeys.any { !it.passphrase.isNullOrBlank() }) return true
+        if (!meta.autoBackup?.password.isNullOrBlank()) return true
         if (meta.mcpServers.any { mcpSecretsPresent(it) }) return true
         if (meta.containerConfig?.customProfiles.orEmpty().any { profile ->
                 profile.env.values.any { it.isNotBlank() } ||

@@ -59,6 +59,10 @@ import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_SESSION
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.FILE_TODOS
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.PAGE_SIZE
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.PLUGIN_PREFIX
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.GROUPCHAT_PREFIX
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.APPEARANCE_PREFIX
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.SSHKEYS_PREFIX
+import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.ATTACHMENTS_PREFIX
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.TAG
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.WORKSPACE_PREFIX
 import com.hulicode.feature.backup.data.BackupManagerImpl.Companion.AGENTS_DIR
@@ -254,6 +258,8 @@ internal class RestoreJournal(val dir: File) {
     val priorMessages = mutableMapOf<String, AgentMessageEntity?>()
     val priorTodos = mutableMapOf<String, TodoItemEntity?>()
     val workspaceFiles = mutableMapOf<String, File?>()
+    /** 远程工作区文件回滚记录：远程绝对路径 -> 本地副本（null=原本不存在）。 */
+    val remoteWorkspaceFiles = mutableMapOf<String, File?>()
     private var counter = 0
 
     fun recordWorkspaceFile(target: File): Boolean {
@@ -524,6 +530,10 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
             if (journal.workspaceFiles.isNotEmpty()) {
                 report.record("工作区文件", workspaceFailures == 0)
             }
+            if (journal.remoteWorkspaceFiles.isNotEmpty()) {
+                val remoteFailures = rollbackRemoteWorkspaceFiles(journal)
+                report.record("远程工作区文件", remoteFailures == 0)
+            }
         }
     }.onFailure {
         FileLogger.e(TAG, "日志回滚失败", it)
@@ -674,9 +684,16 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
                     rawScan
                 }
                 // 工作区列表以 tar 实际条目为准，不信 metadata.workspaces 自报。
+                val metaByName = meta.workspaces.associateBy { it.name }
                 val workspaces = scan.workspaceFiles.entries
                     .sortedBy { it.key }
-                    .map { WorkspaceBackupMeta(it.key, it.value) }
+                    .map {
+                        WorkspaceBackupMeta(
+                            it.key, it.value,
+                            metaByName[it.key]?.sourceType ?: "",
+                            metaByName[it.key]?.sourcePath ?: ""
+                        )
+                    }
                 ImportPreview(
                     workspaces = workspaces,
                     formatVersion = meta.formatVersion,
@@ -711,7 +728,14 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
                     hasAutoPermissionMode = BackupSecurity.hasAutoPermissionMode(meta),
                     nonRollbackableCategories =
                         BackupSecurity.nonRollbackableCategories(meta, scan),
-                    exportWarningCount = meta.exportWarnings.size
+                    exportWarningCount = meta.exportWarnings.size,
+                    groupChatCount = scan.groupChatFiles,
+                    appearanceAssetCount = scan.appearanceAssets,
+                    backupTargetCount = meta.backupTargets.size,
+                    sshKeyCount = meta.sshHostKeys.size + meta.sshLoginKeys.size,
+                    imBridgeAccountCount = if (meta.imBridge != null) 1 else 0,
+                    sessionAttachmentCount = scan.sessionAttachments,
+                    includesBackupSettings = meta.autoBackup != null
                 )
             }
         }
@@ -745,7 +769,9 @@ internal fun checkLegacyChatLimits(snapshot: BackupSnapshot) {
 internal fun checkLegacyScanShape(scan: BackupTarScan) {
     if (scan.hasLegacySnapshot &&
         (scan.hasChatHistory || scan.workspaceFiles.isNotEmpty() ||
-            scan.pluginIds.isNotEmpty() || scan.unknownEntries > 0)
+            scan.pluginIds.isNotEmpty() || scan.unknownEntries > 0 ||
+            scan.groupChatFiles > 0 || scan.appearanceAssets > 0 ||
+            scan.sshKeyFiles > 0 || scan.sessionAttachments > 0)
     ) {
         throw BackupCorruptedException()
     }
@@ -861,6 +887,11 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
     val importRemote = selected == null || RestoreCategory.REMOTE_CONNECTIONS in selected
     val importWorkspaceFiles = selected == null || RestoreCategory.WORKSPACE_FILES in selected
     val importPlugins = selected == null || RestoreCategory.PLUGINS in selected
+    val importGroupChat = selected == null || RestoreCategory.GROUP_CHAT in selected
+    val importAppearance = selected == null || RestoreCategory.APPEARANCE_ASSETS in selected
+    val importSshKeys = selected == null || RestoreCategory.SSH_KEYS in selected
+    val importAttachments = selected == null || RestoreCategory.SESSION_ATTACHMENTS in selected
+    pendingRestoredBackground = null
     try {
         onProgress(0)
         var entryCount = 0
@@ -914,7 +945,7 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                     var inserted = 0
                     restoreJsonl(tar, ChatSessionDto.serializer(), jsonlBudget) { dtos ->
                         var entities = dtos.map { dto ->
-                            restoreSessionWorkspace(dto, restoreMapping).toEntity()
+                            restoreSessionWorkspace(dto, restoreMapping, metadata).toEntity()
                         }
                         if (conflictPolicy == ConflictPolicy.MERGE) {
                             // MERGE 只补充缺失：已有会话不被备份覆盖。
@@ -939,7 +970,15 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                     }
                     var inserted = 0
                     restoreJsonl(tar, AgentMessageDto.serializer(), jsonlBudget) { dtos ->
-                        var entities = dtos.map { it.toEntity() }
+                        var entities = dtos.map { dto ->
+                            // 附件 localPath 是旧设备绝对路径，全量还原一律清空，
+                            // 靠 containerPath 在目标工作区定位附件本体。
+                            dto.copy(
+                                attachmentsJson = dto.attachmentsJson?.let {
+                                    clearAttachmentLocalPaths(it)
+                                }
+                            ).toEntity()
+                        }
                         if (conflictPolicy == ConflictPolicy.MERGE) {
                             val existing = agentMessageDao.getByIds(
                                 entities.map { it.id }.distinct()
@@ -987,7 +1026,7 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                     }
                             val delta = restoreWorkspaceEntry(
                                 tar, entry.name, selectedWorkspaces, restoreMapping, journal,
-                                conflictPolicy
+                                conflictPolicy, entry.isDirectory, entry.mode, metadata
                             )
                             stats += delta
                             if (delta.workspaceFiles > 0) {
@@ -1011,6 +1050,55 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                             }
                             pluginEntries++
                             onProgress((80 + pluginEntries.coerceAtMost(10)).coerceAtMost(90))
+                        }
+                        entry.name.startsWith(GROUPCHAT_PREFIX) ||
+                            entry.name.startsWith(APPEARANCE_PREFIX) ||
+                            entry.name.startsWith(SSHKEYS_PREFIX) -> {
+                            val wanted = when {
+                                entry.name.startsWith(GROUPCHAT_PREFIX) -> importGroupChat
+                                entry.name.startsWith(APPEARANCE_PREFIX) -> importAppearance
+                                else -> importSshKeys
+                            }
+                            if (!wanted || entry.isDirectory) {
+                                tar.skipEntryBytes()
+                                entry = tar.nextEntry
+                                continue
+                            }
+                            // 新增段单文件封顶 64MiB（背景图/字体/群聊消息足够），
+                            // 超限按损坏包拒绝，不整读撑爆内存。
+                            val content = readEntryCapped(tar, 64L * 1024 * 1024)
+                            val ok = restoreExtraFileEntry(entry.name, content)
+                            stats += when {
+                                !ok -> RestoreStats(failures = 1)
+                                entry.name.startsWith(GROUPCHAT_PREFIX) ->
+                                    RestoreStats(groupChatFiles = 1)
+                                entry.name.startsWith(APPEARANCE_PREFIX) ->
+                                    RestoreStats(appearanceAssets = 1)
+                                else -> RestoreStats(sshKeys = 1)
+                            }
+                        }
+                        entry.name.startsWith(ATTACHMENTS_PREFIX) -> {
+                            if (!importAttachments || entry.isDirectory) {
+                                tar.skipEntryBytes()
+                                entry = tar.nextEntry
+                                continue
+                            }
+                            val segments = entry.name.split("/", limit = 3)
+                            if (segments.size != 3 || segments[2].contains('/')) {
+                                stats += RestoreStats(failures = 1)
+                            } else {
+                                val delta = restoreWorkspaceEntry(
+                                    tar,
+                                    WORKSPACE_PREFIX + segments[1] +
+                                        "/.hulicode/attachments/" + segments[2],
+                                    selectedWorkspaces, restoreMapping, journal,
+                                    conflictPolicy, false, entry.mode, metadata
+                                )
+                                stats += RestoreStats(
+                                    sessionAttachments = delta.workspaceFiles,
+                                    failures = delta.failures
+                                )
+                            }
                         }
                     }
                 }
@@ -1196,6 +1284,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     var restoredModelParameters = 0
     var restoredPlugins = 0
     var restoredAppSettings = 0
+    var extraCounts = ExtraRestoreCounts()
     // 新设备/未装容器时配置目录可能不存在，技能/记忆/MCP/权限等文件写入会 IO 失败；
     // 还原前先建好目录，避免整包在元数据段失败回滚。
     runCatching { containerInstaller.hulicodeDir.mkdirs() }
@@ -1311,11 +1400,16 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         if (full || meta.fontMode != null || meta.fontScale != 1f ||
             meta.fontLineHeightScale != 1f
         ) {
+            val restoredFontFile = listOf("ttf", "otf", "ttc")
+                .map { File(File(context.filesDir, "fonts"), "custom.$it") }
+                .firstOrNull { it.isFile }
             fontSettingsRepository.restore(
                 com.hulicode.feature.settings.domain.model.FontSettings(
                     mode = runCatching {
                         com.hulicode.feature.settings.domain.model.FontMode.valueOf(meta.fontMode ?: "")
                     }.getOrDefault(com.hulicode.feature.settings.domain.model.FontMode.SYSTEM),
+                    customFontPath = restoredFontFile?.absolutePath,
+                    customFontName = meta.customFontName,
                     fontScale = meta.fontScale,
                     lineHeightScale = meta.fontLineHeightScale
                 )
@@ -1679,6 +1773,19 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         }
     }
 
+    // 新增数据段元数据：备份目标/SSH 指纹与私钥索引/IM 桥接/自动备份设置，
+    // 以及导航栏风格与此前漏掉的通用设置键。
+    extraCounts = restoreExtraSectionsMeta(meta, selected, conflictPolicy)
+    restoreFailures += extraCounts.failures
+    // 外观素材背景图登记（tar 阶段已落盘）；未勾外观素材时不登记。
+    if (selected == null || RestoreCategory.APPEARANCE_ASSETS in selected) {
+        pendingRestoredBackground?.let { file ->
+            runCatching { backgroundSettingsRepository.restoreBackgroundImage(file) }
+                .onFailure { restoreFailures++ }
+        }
+    }
+    pendingRestoredBackground = null
+
     } catch (e: CancellationException) {
         throw e
     } catch (e: BackupImportException) {
@@ -1710,6 +1817,10 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         credentials = restoredGitCredentials + restoredGenericCredentials,
         gitCredentials = restoredGitCredentials,
         genericCredentials = restoredGenericCredentials,
+        backupTargets = extraCounts.backupTargets,
+        sshKeys = extraCounts.sshKeys,
+        imBridgeAccounts = extraCounts.imBridgeAccounts,
+        backupSettingsRestored = extraCounts.backupSettings,
         failures = restoreFailures
     )
 }
@@ -1725,7 +1836,10 @@ internal suspend fun BackupManagerImpl.restoreWorkspaceEntry(
     selectedWorkspaces: Set<String>?,
     restoreMapping: MutableMap<String, Workspace>,
     journal: RestoreJournal? = null,
-    conflictPolicy: ConflictPolicy = ConflictPolicy.OVERWRITE
+    conflictPolicy: ConflictPolicy = ConflictPolicy.OVERWRITE,
+    isDirectory: Boolean = false,
+    tarMode: Int = 0,
+    metadata: BackupMetadata? = null
 ): RestoreStats {
     val segments = entryName.split("/", limit = 3)
     if (segments.size != 3) return RestoreStats(failures = 1)
@@ -1740,8 +1854,28 @@ internal suspend fun BackupManagerImpl.restoreWorkspaceEntry(
         relParts.lastOrNull() == ".git-credentials" || relParts.lastOrNull() == ".netrc"
     ) return RestoreStats(failures = 1)
 
-    val ws = resolveWorkspaceForRestore(wsName, restoreMapping)
+    if (relParts.isEmpty() ||
+        relParts.any { it == "." || it == ".." || it.contains('\\') }
+    ) return RestoreStats(failures = 1)
+    val ws = resolveWorkspaceForRestore(wsName, restoreMapping, metadata)
         ?: return RestoreStats(failures = 1)
+    // 跨环境：目标是 SSH 远程工作区时经 SFTP 上传（本地备份 -> SSH 环境）。
+    if (ws.type == WorkspaceType.REMOTE) {
+        return restoreRemoteWorkspaceEntry(
+            tar, ws, relParts, isDirectory, tarMode, journal, conflictPolicy
+        )
+    }
+    if (isDirectory) {
+        val dir = File(File(ws.path), segments[2].trimEnd('/'))
+        if (!isPathInsideWorkspace(File(ws.path), segments[2].trimEnd('/'))) {
+            return RestoreStats(failures = 1)
+        }
+        if (SecureFileIo.hasSymlinkComponent(File(ws.path), dir)) {
+            return RestoreStats(failures = 1)
+        }
+        dir.mkdirs()
+        return if (dir.isDirectory) RestoreStats() else RestoreStats(failures = 1)
+    }
 
     val wsDir = File(ws.path)
     if (!isPathInsideWorkspace(wsDir, segments[2])) return RestoreStats(failures = 1)
@@ -1792,26 +1926,39 @@ internal suspend fun BackupManagerImpl.restoreWorkspaceEntry(
  */
 internal suspend fun BackupManagerImpl.resolveWorkspaceForRestore(
     wsName: String,
-    restoreMapping: MutableMap<String, Workspace>
+    restoreMapping: MutableMap<String, Workspace>,
+    metadata: BackupMetadata? = null
 ): Workspace? {
     restoreMapping[wsName]?.let { return it }
+    val workspaces = workspaceRepository.workspaces.value
     val reservedNames = restoreMapping.values.map { it.name }.toSet()
-    val existing = workspaceRepository.workspaces.value.firstOrNull {
-        it.name == wsName && it.type == WorkspaceType.INTERNAL && it.name !in reservedNames
+    // 当前环境以激活后端为准：SSH 激活时工作区列表为远程，本地激活时为内部。
+    // 跨环境还原落到当前环境同名工作区（SSH 备份->本地容器、本地备份->SSH），
+    // 不再因类型不匹配把文件写进不存在的本地路径而全丢。
+    val currentRemote = executionBackendRegistry.activeBackendId.value ==
+        ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID ||
+        workspaces.any { it.type == WorkspaceType.REMOTE }
+    val wantedType = if (currentRemote) WorkspaceType.REMOTE else WorkspaceType.INTERNAL
+    val existing = workspaces.firstOrNull {
+        it.name == wsName && it.type == wantedType && it.name !in reservedNames
+    } ?: workspaces.firstOrNull {
+        it.name == wsName && it.type != WorkspaceType.EXTERNAL_LOCAL &&
+            it.name !in reservedNames
     }
     val resolved = existing ?: run {
-        val occupied = workspaceRepository.workspaces.value.map { it.name }.toSet() + reservedNames
+        val occupied = workspaces.map { it.name }.toSet() + reservedNames
         val targetName = uniqueName(wsName, occupied)
         workspaceRepository.createWorkspace(targetName) ?: return null
     }
     restoreMapping[wsName] = resolved
-    FileLogger.i(TAG, "导入会话目标工作区：${resolved.name} -> ${resolved.path}")
+    FileLogger.i(TAG, "导入会话目标工作区：${resolved.name} -> ${resolved.path} (${resolved.type})")
     return resolved
 }
 
 internal suspend fun BackupManagerImpl.restoreSessionWorkspace(
     dto: ChatSessionDto,
-    restoreMapping: MutableMap<String, Workspace>
+    restoreMapping: MutableMap<String, Workspace>,
+    metadata: BackupMetadata? = null
 ): ChatSessionDto {
     val sourceRef = dto.backendInstanceId?.let { instance -> dto.workspaceId?.let { WorkspaceRef(instance, it) } }
     val path = dto.workspacePath
@@ -1826,12 +1973,22 @@ internal suspend fun BackupManagerImpl.restoreSessionWorkspace(
             else -> workspaces.singleOrNull { it.path == path }
                 ?: name.takeIf { it.isNotBlank() }?.let { resolveWorkspaceForRestore(it, restoreMapping) }
         }
-    } else if ((sourceRef.backendInstanceId == localBackend || sourceRef.backendInstanceId.startsWith("$localBackend:")) &&
-        workspaces.any { it.backendId == localBackend } && name.isNotBlank()
+    } else if (name.isNotBlank() && shouldRemapSessionAcrossEnvironments(
+            sourceInstanceId = sourceRef.backendInstanceId,
+            metadata = metadata,
+            currentRemote = executionBackendRegistry.activeBackendId.value ==
+                ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID ||
+                workspaces.any { it.type == WorkspaceType.REMOTE }
+        )
     ) {
-        workspaces.singleOrNull { it.path == path } ?: resolveWorkspaceForRestore(name, restoreMapping)
+        // 跨环境（SSH<->本地容器）或同服务器换机 workspaceId 对不上：
+        // 落到当前环境同名工作区，会话不再离线；文件随工作区段同名落位。
+        workspaces.singleOrNull {
+            it.path == path && it.type != WorkspaceType.EXTERNAL_LOCAL
+        } ?: resolveWorkspaceForRestore(name, restoreMapping, metadata)
     } else {
-        // 同路径可能来自另一台 SSH 服务器；没有原身份时保留为离线会话。
+        // 备份来源与当前同为 SSH 但身份对不上（另一台服务器）：保留离线，
+        // 避免把会话误绑到同名但不同服务器的工作区。
         null
     }
     val keepRepoBinding = target != null &&
@@ -1856,6 +2013,35 @@ internal suspend fun BackupManagerImpl.restoreSessionWorkspace(
 }
 
 /**
+ * 会话是否应跨环境重映射到当前环境同名工作区。
+ * 来源环境由 metadata 的 activeBackendId/executionMode 判断；来源与当前
+ * 异类（SSH<->本地）或来源未知时重映射；同为 SSH 时只有实例身份能对上
+ * 服务器（instanceId 含 host/port/用户/远程根）才重映射，防误绑他服。
+ */
+internal fun shouldRemapSessionAcrossEnvironments(
+    sourceInstanceId: String,
+    metadata: BackupMetadata?,
+    currentRemote: Boolean
+): Boolean {
+    val localBackend = ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID
+    val sourceLocal = sourceInstanceId == localBackend ||
+        sourceInstanceId.startsWith("$localBackend:")
+    val sourceRemote = sourceInstanceId.startsWith(
+        ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID
+    )
+    if (!sourceLocal && !sourceRemote) return false
+    if (sourceLocal) return true // 本地会话：当前本地同名落位，当前 SSH 跨环境落位
+    // SSH 来源：
+    if (!currentRemote) return true // SSH 备份 -> 本地容器
+    val metaBackend = metadata?.activeBackendId
+    // 同服务器换机：metadata 激活后端与会话实例同源时可同名落位；
+    // 来源未知（旧备份无 metadata 环境信息）也落位，避免新手机全离线。
+    return metaBackend.isNullOrBlank() ||
+        metaBackend == ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID ||
+        sourceInstanceId.startsWith(metaBackend)
+}
+
+/**
  * 还原后的会话仓库绑定是否在目标设备有效：归属该会话，且位于目标工作区
  * `.hulicode-session-repos/` 下的一级真实目录。备份不单独迁移会话仓库目录，
  * 因此换设备或未带工作区文件时该目录不存在，绑定会被解除。
@@ -1867,6 +2053,7 @@ internal fun isSessionRepoBindingValid(
     repoOwnerSessionId: String?
 ): Boolean {
     if (repoPath.isNullOrBlank() || repoOwnerSessionId != sessionId) return false
+    if (workspace.type == WorkspaceType.REMOTE) return false
     val root = runCatching { File(workspace.path).canonicalFile }.getOrNull() ?: return false
     val repoRoot = File(root, ".hulicode-session-repos").canonicalFile
     val repo = runCatching { File(repoPath).canonicalFile }.getOrNull() ?: return false

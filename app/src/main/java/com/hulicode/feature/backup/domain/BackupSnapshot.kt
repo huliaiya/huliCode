@@ -151,6 +151,70 @@ data class NamedFileDto(
     val content: String
 )
 
+@Serializable
+data class ExtraGeneralSettingsDto(
+    val runMessageDeliveryMode: String? = null,
+    val goalProMode: Boolean = false,
+    val goalMaxTurns: Int = 0,
+    val goalMaxTokens: Int = 0,
+    val maxIterationsPerRun: Int = 0,
+    val subagentMaxRunning: Int = 0,
+    val autoExpandReasoning: Boolean = false,
+    val autoCollapseReasoningDone: Boolean = false,
+    val superIslandEnabled: Boolean = false,
+    val floatingWindowEnabled: Boolean = false,
+    val floatingWindowSizeDp: Int = 56,
+    val floatingWindowOpacityPercent: Int = 100,
+    val floatingWindowOnlyInBackground: Boolean = true,
+    val floatingWindowEdgeDock: Boolean = false,
+    val floatingWindowShowText: Boolean = true,
+    val floatingWindowShowStatusDot: Boolean = true
+)
+
+@Serializable
+data class BackupTargetDto(
+    val id: String,
+    val name: String,
+    val type: String,
+    val endpoint: String,
+    val basePath: String = "",
+    val username: String = "",
+    val password: String = "",
+    val accessKey: String = "",
+    val secretKey: String = "",
+    val bucket: String = "",
+    val region: String = "",
+    val pathStyle: Boolean = true,
+    val createdAt: Long = 0
+)
+
+@Serializable
+data class ImBridgeDto(
+    val configJson: String = "",
+    val bindingsJson: String = "",
+    /** 渠道密钥（键为原 prefs 键名）；仅勾「包含密钥」的加密备份携带。 */
+    val secrets: Map<String, String> = emptyMap()
+)
+
+@Serializable
+data class SshLoginKeyDto(
+    val id: String,
+    val name: String,
+    val fingerprint: String? = null,
+    /** 私钥口令；仅勾「包含密钥」时携带。 */
+    val passphrase: String? = null,
+    /** tar 内 sshkeys/ 下的文件名；未勾密钥时为空（只带索引与指纹）。 */
+    val fileName: String = ""
+)
+
+@Serializable
+data class AutoBackupDto(
+    val frequency: String = "DAILY",
+    val keepCount: Int = 7,
+    /** 自动备份口令；仅勾「包含密钥」时携带。目录授权跨设备无效，不备份。 */
+    val password: String? = null
+)
+
 /**
  * 备份快照：一次导出/导入的完整数据集。各 DTO 与 Room Entity 同构但解耦，避免序列化框架绑定到 Room。
  *
@@ -352,7 +416,20 @@ data class BackupMetadata(
      * 导出时跳过单个文件（二进制/超限/不可读配置文件、工作区不可读文件）
      * 的显式报告：备份不完整但可用，导入预览展示条数。旧备份无此字段。
      */
-    val exportWarnings: List<String> = emptyList()
+    val exportWarnings: List<String> = emptyList(),
+    /** 导航栏风格（DEFAULT/LIQUID_GLASS/MIUI）；旧备份无此字段。 */
+    val navBarStyle: String? = null,
+    val extraGeneralSettings: ExtraGeneralSettingsDto? = null,
+    val backupTargets: List<BackupTargetDto> = emptyList(),
+    val imBridge: ImBridgeDto? = null,
+    val sshHostKeys: Map<String, String> = emptyMap(),
+    val sshLoginKeys: List<SshLoginKeyDto> = emptyList(),
+    val autoBackup: AutoBackupDto? = null,
+    val includesGroupChat: Boolean = false,
+    val includesAppearanceAssets: Boolean = false,
+    val includesSessionAttachments: Boolean = false,
+    /** 自定义字体显示名（字体文件本体走 appearance/ 区段）。 */
+    val customFontName: String? = null
 )
 
 /** 备份元数据中的一个工作区段：名称 + 备份的文件数（用于导入摘要）。 */
@@ -390,7 +467,10 @@ data class GenericCredentialDto(
 @Serializable
 data class WorkspaceBackupMeta(
     val name: String,
-    val fileCount: Int
+    val fileCount: Int,
+    /** 来源环境：INTERNAL（本地容器）/ REMOTE（SSH）；旧备份为空。跨环境还原据此与当前环境对照。 */
+    val sourceType: String = "",
+    val sourcePath: String = ""
 )
 
 fun BackupSnapshot.toMetadata() = BackupMetadata(
