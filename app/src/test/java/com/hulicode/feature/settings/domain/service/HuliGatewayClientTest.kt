@@ -668,6 +668,35 @@ class HuliGatewayClientTest {
                 HuliGatewayException("unauthorized", httpStatus = 401)
             )
         )
+        // 服务端维护类 503 不换线/不整轮重试，直接展示维护提示，
+        // 不拖成「网络连接不稳定」。
+        assertFalse(
+            HuliGatewayClient.isRetryableGatewayStatus(
+                HuliGatewayException(
+                    "服务维护中，请稍后重试",
+                    code = "migration_required",
+                    httpStatus = 503
+                )
+            )
+        )
+        assertFalse(
+            HuliGatewayClient.isRetryableGitHubExchangeError(
+                HuliGatewayException(
+                    "服务维护中，请稍后重试",
+                    code = "migration_required",
+                    httpStatus = 503
+                )
+            )
+        )
+        assertTrue(
+            HuliGatewayClient.isRetryableGitHubExchangeError(
+                HuliGatewayException(
+                    "无法连接 GitHub 验证服务，请稍后重试",
+                    code = "github_unavailable",
+                    httpStatus = 502
+                )
+            )
+        )
     }
 
     @Test

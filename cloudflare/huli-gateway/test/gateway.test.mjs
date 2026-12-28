@@ -253,6 +253,32 @@ test("health ok only with pepper + explicit ALLOWED_MODELS + canonical backfille
   assert.equal(missingRes.json.migrations.email_canonical_missing, 1);
 });
 
+test("auto-migration: missing tables/columns/unique indexes self-heal on health", async (t) => {
+  const h = makeHarness(t);
+  // 模拟漏跑人工 D1 迁移的旧库：新表整张缺失、旧表缺新列、唯一索引缺失。
+  h.db.sqlite.exec(`
+    DROP TABLE chat_in_flight;
+    DROP TABLE global_usage_daily;
+    DROP TABLE account_bind_audit;
+    DROP TABLE bind_requests;
+    ALTER TABLE usage_daily DROP COLUMN tokens;
+    DROP INDEX idx_accounts_email_canonical;
+    DROP INDEX idx_email_codes_one_active;
+    CREATE UNIQUE INDEX idx_email_codes_one_active ON email_codes (email);
+  `);
+  const res = await h.call("GET", "/health");
+  assert.equal(res.status, 200);
+  assert.equal(res.json.ok, true);
+  assert.equal(res.json.migrations.ok, true);
+  // 补齐后 GitHub 登录链路可用（不再 503 migration_required）。
+  const login = await h.call("POST", "/auth/github", {
+    body: { github_token: "gh-token" },
+    ip: "2.2.2.2",
+  });
+  assert.equal(login.status, 200);
+  assert.ok(login.json.token);
+});
+
 // ================= 邮箱规范化 =================
 
 test("canonical: gmail dots/+tag/googlemail/trailing-dot collapse; outlook +tag stripped", async (t) => {

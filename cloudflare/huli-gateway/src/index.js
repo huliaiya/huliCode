@@ -659,6 +659,156 @@ const REQUIRED_INDEXES = [
   "idx_accounts_email_canonical",
 ];
 
+// 在线自动迁移 DDL（与 schema.sql 同定义）：Workers Builds 推代码即部署，
+// 人工先跑 D1 迁移这一步漏掉时，旧库缺新表/列会让全部登录 503
+// migration_required，App 只会报「网络不稳定」。这里在核验前幂等补齐
+// 缺失表/列/索引自愈；逐条执行、失败不中断其余条目，最终仍以下方核验
+// 为准 fail-closed。email_canonical 回填不在此列：存量重复行须先审计
+// 处理，自动回填会掩盖身份分裂（见 schema.sql 迁移顺序）。
+const AUTO_MIGRATION_TABLES = [
+  `CREATE TABLE IF NOT EXISTS accounts (
+     id TEXT PRIMARY KEY, github_id INTEGER UNIQUE, email TEXT UNIQUE,
+     email_canonical TEXT, display_name TEXT, avatar_url TEXT,
+     provider TEXT NOT NULL, created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS tokens (
+     id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
+     token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
+     expires_at INTEGER NOT NULL, revoked_at INTEGER, last_used_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS email_codes (
+     id TEXT PRIMARY KEY, email TEXT NOT NULL,
+     purpose TEXT NOT NULL DEFAULT 'login', code_hash TEXT NOT NULL,
+     request_ip TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+     consumed_at INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS usage_daily (
+     account_id TEXT NOT NULL REFERENCES accounts(id), day TEXT NOT NULL,
+     count INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0,
+     updated_at INTEGER NOT NULL, PRIMARY KEY (account_id, day))`,
+  `CREATE TABLE IF NOT EXISTS rate_limits (
+     key TEXT NOT NULL, window_start INTEGER NOT NULL,
+     count INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL,
+     PRIMARY KEY (key, window_start))`,
+  `CREATE TABLE IF NOT EXISTS bind_requests (
+     id TEXT PRIMARY KEY, initiator_account_id TEXT NOT NULL,
+     kind TEXT NOT NULL, target_github_id INTEGER, target_email TEXT,
+     other_account_id TEXT, target_display_name TEXT, target_avatar_url TEXT,
+     status TEXT NOT NULL, created_at INTEGER NOT NULL,
+     expires_at INTEGER NOT NULL, confirmed_at INTEGER,
+     keep_account_id TEXT, confirm_nonce TEXT)`,
+  `CREATE TABLE IF NOT EXISTS account_bind_audit (
+     id TEXT PRIMARY KEY, bind_id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
+     initiator_account_id TEXT NOT NULL, survivor_account_id TEXT NOT NULL,
+     merged_account_id TEXT, target_github_id INTEGER,
+     target_email_hash TEXT, initiator_count INTEGER NOT NULL DEFAULT 0,
+     initiator_tokens INTEGER NOT NULL DEFAULT 0,
+     other_count INTEGER NOT NULL DEFAULT 0,
+     other_tokens INTEGER NOT NULL DEFAULT 0,
+     merged_count INTEGER NOT NULL DEFAULT 0,
+     merged_tokens INTEGER NOT NULL DEFAULT 0,
+     created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS global_usage_daily (
+     day TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0,
+     tokens INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS chat_in_flight (
+     id TEXT PRIMARY KEY, account_id TEXT NOT NULL,
+     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
+];
+const AUTO_MIGRATION_COLUMNS = {
+  accounts: { email_canonical: "TEXT" },
+  usage_daily: { tokens: "INTEGER NOT NULL DEFAULT 0" },
+  bind_requests: { confirm_nonce: "TEXT" },
+  email_codes: { purpose: "TEXT NOT NULL DEFAULT 'login'" },
+};
+const AUTO_MIGRATION_INDEXES = [
+  "CREATE INDEX IF NOT EXISTS idx_tokens_account_id ON tokens(account_id)",
+  "CREATE INDEX IF NOT EXISTS idx_tokens_account_active ON tokens(account_id, revoked_at, created_at)",
+  "CREATE INDEX IF NOT EXISTS idx_email_codes_email_created ON email_codes(email, created_at)",
+  "CREATE INDEX IF NOT EXISTS idx_email_codes_ip_created ON email_codes(request_ip, created_at)",
+  "CREATE INDEX IF NOT EXISTS idx_rate_limits_window_start ON rate_limits(window_start)",
+  "CREATE INDEX IF NOT EXISTS idx_bind_requests_initiator_status ON bind_requests(initiator_account_id, status)",
+  "CREATE INDEX IF NOT EXISTS idx_bind_requests_expires_at ON bind_requests(expires_at)",
+  "CREATE INDEX IF NOT EXISTS idx_account_bind_audit_created_at ON account_bind_audit(created_at)",
+  "CREATE INDEX IF NOT EXISTS idx_account_bind_audit_survivor ON account_bind_audit(survivor_account_id, created_at)",
+  "CREATE INDEX IF NOT EXISTS idx_chat_in_flight_account_expires ON chat_in_flight(account_id, expires_at)",
+  "CREATE INDEX IF NOT EXISTS idx_chat_in_flight_expires ON chat_in_flight(expires_at)",
+];
+// 必需唯一索引：同名但定义不对（旧版仅 email 的验证码索引等）须删后重建，
+// CREATE IF NOT EXISTS 修不了错定义。建不上（存量重复行）保持 fail-closed。
+const AUTO_MIGRATION_UNIQUE_INDEXES = {
+  idx_email_codes_one_active: {
+    expect: /email_codes\s*\(\s*email\s*,\s*purpose\s*\)/i,
+    create:
+      "CREATE UNIQUE INDEX idx_email_codes_one_active ON email_codes (email, purpose) WHERE consumed_at IS NULL",
+  },
+  idx_accounts_email_canonical: {
+    expect: /accounts\s*\(\s*email_canonical\s*\)/i,
+    create:
+      "CREATE UNIQUE INDEX idx_accounts_email_canonical ON accounts (email_canonical) WHERE email_canonical IS NOT NULL",
+  },
+};
+
+async function applyAutoMigrations(env, objects) {
+  const run = async (sql) => {
+    try {
+      await env.DB.prepare(sql).run();
+    } catch {
+      // 并发 isolate 同时迁移/存量重复行建不上唯一索引等：逐条吞掉，
+      // 由迁移后核验判定是否放行。
+    }
+  };
+  const tables = new Set(
+    (objects || []).filter((r) => r.type === "table").map((r) => r.name),
+  );
+  let changed = false;
+  for (const sql of AUTO_MIGRATION_TABLES) {
+    const name = /CREATE TABLE IF NOT EXISTS (\w+)/.exec(sql)?.[1];
+    if (name && !tables.has(name)) {
+      await run(sql);
+      changed = true;
+    }
+  }
+  for (const [table, columns] of Object.entries(AUTO_MIGRATION_COLUMNS)) {
+    let present;
+    try {
+      const { results } = await env.DB.prepare(
+        `PRAGMA table_info(${table})`,
+      ).all();
+      present = new Set((results || []).map((row) => row.name));
+    } catch {
+      continue;
+    }
+    if (present.size === 0) continue;
+    for (const [column, definition] of Object.entries(columns)) {
+      if (!present.has(column)) {
+        await run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+        changed = true;
+      }
+    }
+  }
+  // 普通索引只在刚补过表/列时顺带建齐，稳态请求不逐条发 DDL。
+  if (changed) {
+    for (const sql of AUTO_MIGRATION_INDEXES) await run(sql);
+  }
+  const indexSql = new Map(
+    (objects || [])
+      .filter((r) => r.type === "index")
+      .map((r) => [r.name, String(r.sql || "")]),
+  );
+  for (const [name, { expect, create }] of Object.entries(
+    AUTO_MIGRATION_UNIQUE_INDEXES,
+  )) {
+    const sql = indexSql.get(name) || "";
+    const ok = /create\s+unique\s+index/i.test(sql) && expect.test(sql);
+    if (!ok) {
+      if (sql) await run(`DROP INDEX IF EXISTS ${name}`);
+      await run(create);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 async function checkMigrations(env) {
   const now = Date.now();
   if (
@@ -684,54 +834,16 @@ async function checkMigrations(env) {
     let { results: objects } = await env.DB.prepare(
       "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
     ).all();
-    // email_codes.purpose 自动迁移：旧库缺列/旧唯一索引（仅 email）时
-    // 在线补齐，避免部署后邮箱登录整体 503 等人工迁移。旧索引保证
-    // 每邮箱至多一行，补 purpose='login' 后建 (email,purpose) 唯一索引
-    // 不会冲突；失败则保持 fail-closed 由下方核验暴露。
+    // 在线自动迁移：缺表/列/唯一索引先幂等补齐再核验（见
+    // applyAutoMigrations），漏跑人工 D1 迁移不再让全部登录 503。
+    // 自动迁移失败不吞核验：下方按实际 schema 判定并 fail-closed。
     try {
-      const hasEmailCodes = (objects || []).some(
-        (row) => row.type === "table" && row.name === "email_codes",
-      );
-      if (hasEmailCodes) {
-        const { results: cols } = await env.DB.prepare(
-          "PRAGMA table_info(email_codes)",
-        ).all();
-        const hasPurpose = (cols || []).some((row) => row.name === "purpose");
-        const idx = (objects || []).find(
-          (row) => row.type === "index" && row.name === "idx_email_codes_one_active",
-        );
-        const idxOk =
-          idx &&
-          /create\s+unique\s+index/i.test(String(idx.sql || "")) &&
-          /email_codes\s*\(\s*email\s*,\s*purpose\s*\)/i.test(String(idx.sql || ""));
-        if (!hasPurpose || !idxOk) {
-          const statements = [];
-          if (!hasPurpose) {
-            statements.push(
-              env.DB.prepare(
-                "ALTER TABLE email_codes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'login'",
-              ),
-            );
-          }
-          statements.push(
-            env.DB.prepare("DROP INDEX IF EXISTS idx_email_codes_one_active"),
-            env.DB.prepare(
-              "CREATE UNIQUE INDEX idx_email_codes_one_active ON email_codes (email, purpose)",
-            ),
-          );
-          if (typeof env.DB.batch === "function") {
-            await env.DB.batch(statements);
-          } else {
-            for (const stmt of statements) await stmt.run();
-          }
-          ({ results: objects } = await env.DB.prepare(
-            "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
-          ).all());
-        }
+      if (await applyAutoMigrations(env, objects)) {
+        ({ results: objects } = await env.DB.prepare(
+          "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+        ).all());
       }
-    } catch {
-      // 自动迁移失败不吞核验：下方按实际 schema 判定并 fail-closed。
-    }
+    } catch {}
     const tables = new Set();
     const indexSql = new Map();
     for (const row of objects || []) {

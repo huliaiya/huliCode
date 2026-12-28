@@ -266,13 +266,24 @@ class HuliGatewayClient(
     @Volatile
     private var lastSuccessfulGitHubRouteIndex: Int? = null
 
+    /**
+     * 网关入口×线路组合的起始偏移：严格非幂等请求单次只试一个组合，
+     * 失败后推进偏移，外层整轮重试自动换入口/线路，而不是在同一条
+     * 被重置的线路上反复撞。成功时记住该组合，下次优先走它。
+     */
+    @Volatile
+    private var gatewayAttemptOffset: Int = 0
+
     /** 用 GitHub access token 换公益站账号令牌。 */
     suspend fun githubLogin(githubToken: String): HuliGatewaySession {
         val body = JsonObject().apply { addProperty("github_token", githubToken) }
-        // 非幂等：登录签发新令牌并撤销旧令牌，响应丢失后无差别重试
-        // 可能把刚签发的令牌撤销，只重试确定未发出的错误。
+        // 按幂等重试全线路：GitHub access token 可重复使用，响应丢失后
+        // 重试签发的新令牌会撤销那张没拿到的令牌，最终到手的一定有效。
+        // 旧口径只重试「确定未发出」，移动网络在 TLS 后连接重置不算
+        // 未发出，第一条线路一重置就整轮失败、外层重试还走同一条，
+        // 表现为授权成功后一直「网络连接不稳定」。
         return parseSession(
-            postJson("auth/github", body, retryOnlyIfNotSent = true, readTimeoutSeconds = 60)
+            postJson("auth/github", body, idempotent = true, readTimeoutSeconds = 60)
         )
     }
 
@@ -582,12 +593,14 @@ class HuliGatewayClient(
         val routes = if (preferred == null) allRoutes else
             List(allRoutes.size) { allRoutes[(preferred + it) % allRoutes.size] }
         val maxAttempts = if (idempotent) MAX_NETWORK_ATTEMPTS else MAX_LOGIN_ATTEMPTS
+        val startOffset = gatewayAttemptOffset
         var attempt = 0
         var lastError: Exception? = null
         while (attempt < maxAttempts) {
             currentCoroutineContext().ensureActive()
-            val base = bases[attempt % bases.size]
-            val route = routes[(attempt / bases.size) % routes.size]
+            val combo = startOffset + attempt
+            val base = bases[combo % bases.size]
+            val route = routes[(combo / bases.size) % routes.size]
             attempt++
             try {
                 return executeCancellable(clientFor(route, readTimeoutSeconds).newCall(build(base))) { resp ->
@@ -595,6 +608,7 @@ class HuliGatewayClient(
                     if (!resp.isSuccessful) throw parseGatewayError(text, resp.code)
                     parseGatewayErrorOrNull(text, resp.code)?.let { throw it }
                     lastSuccessfulBaseUrl = base
+                    gatewayAttemptOffset = combo
                     text
                 }
             } catch (e: HuliGatewayException) {
@@ -602,7 +616,11 @@ class HuliGatewayClient(
                 // 非幂等严格模式：服务端/CDN 已响应，请求可能已处理，不重试。
                 if (retryOnlyIfNotSent || !isRetryableGatewayStatus(e) ||
                     attempt >= maxAttempts
-                ) throw e
+                ) {
+                    // 推进组合偏移：外层整轮重试换入口/线路，不撞同一条。
+                    gatewayAttemptOffset = combo + 1
+                    throw e
+                }
                 delay(retryDelayMs(attempt))
             } catch (e: java.io.IOException) {
                 lastError = e
@@ -611,7 +629,10 @@ class HuliGatewayClient(
                 } else {
                     isTransientNetworkError(e)
                 }
-                if (!retryable || attempt >= maxAttempts) throw networkError(e)
+                if (!retryable || attempt >= maxAttempts) {
+                    gatewayAttemptOffset = combo + 1
+                    throw networkError(e)
+                }
                 runCatching { clientFor(route).connectionPool.evictAll() }
                 delay(retryDelayMs(attempt))
             }
@@ -744,7 +765,17 @@ class HuliGatewayClient(
 
         /** 网关/CDN 瞬时状态可重试；邮件发送失败等业务 502 不重试。 */
         internal fun isRetryableGatewayStatus(e: HuliGatewayException): Boolean =
-            e.httpStatus in setOf(502, 503, 504) && e.code != "mail_send_failed"
+            e.httpStatus in setOf(502, 503, 504) &&
+                e.code != "mail_send_failed" &&
+                // 服务端维护/未配置类 503 换线重试也无用，且会把明确的
+                // 「服务维护中」拖成一分钟后才报的「网络不稳定」。
+                e.code !in MAINTENANCE_ERROR_CODES
+
+        /** 服务端维护/未就绪错误码：不重试，服务端 message 直接展示。 */
+        internal val MAINTENANCE_ERROR_CODES = setOf(
+            "migration_required", "gateway_not_ready",
+            "github_audience_not_configured", "turnstile_misconfigured"
+        )
 
         /**
          * 发码冷却：同邮箱 60 秒内刚发过码，按发送成功处理。
@@ -904,6 +935,7 @@ class HuliGatewayClient(
         /** GitHub 授权成功后换公益站令牌失败是否值得保留授权结果自动重试。 */
         internal fun isRetryableGitHubExchangeError(e: Exception): Boolean {
             val gateway = e as? HuliGatewayException ?: return false
+            if (gateway.code in MAINTENANCE_ERROR_CODES) return false
             return gateway.code == NETWORK_ERROR_CODE ||
                 gateway.code == "github_unavailable" ||
                 gateway.httpStatus in setOf(502, 503, 504)

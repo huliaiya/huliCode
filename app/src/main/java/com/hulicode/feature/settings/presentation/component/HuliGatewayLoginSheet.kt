@@ -420,8 +420,13 @@ internal fun HuliGatewayAccountContent(
      * 不让用户重新填授权码。网关换令牌要回源 GitHub，单次可能较慢，
      * 客户端内部已多线路重试，这里再隔几秒整轮重试几轮。
      */
-    suspend fun <T> retryGitHubExchange(block: suspend () -> T): T {
-        val delays = longArrayOf(3_000L, 8_000L, 15_000L, 30_000L)
+    suspend fun <T> retryGitHubExchange(
+        // 普通登录客户端内部已全入口×线路重试，外层只再整轮两次，
+        // 免得响应丢失时反复打网关烧 GitHub 令牌小时限流；绑定预览
+        // 严格模式单轮只试一个组合，靠外层多轮换组合（默认四轮）。
+        delays: LongArray = longArrayOf(3_000L, 8_000L, 15_000L, 30_000L),
+        block: suspend () -> T
+    ): T {
         var attempt = 0
         while (true) {
             try {
@@ -505,7 +510,9 @@ internal fun HuliGatewayAccountContent(
                             } else {
                                 // 普通 GitHub 登录不自动合并，只登录 GitHub 对应账号。
                                 exchangingGitHub = true
-                                val session = retryGitHubExchange {
+                                val session = retryGitHubExchange(
+                                    delays = longArrayOf(5_000L, 15_000L)
+                                ) {
                                     client.githubLogin(result.accessToken)
                                 }
                                 currentCoroutineContext().ensureActive()
