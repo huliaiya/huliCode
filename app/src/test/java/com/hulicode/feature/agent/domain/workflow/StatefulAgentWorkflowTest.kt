@@ -290,9 +290,9 @@ class StatefulAgentWorkflowTest {
     }
 
     @Test
-    fun interjectionDuringToolExecutionInterruptsBatchAndRequeries() = runTest {
-        // 直接插入：工具（长命令）执行期间插话立即打断本批，不等命令跑完；
-        // 合成中断结果保持 tool 配对，随即带插话重新请求模型。
+    fun interjectionDuringToolExecutionDoesNotInterruptBatch() = runTest {
+        // 工具执行期间插话不打断工具调用（MCP/写文件/命令同理）：本批照常
+        // 跑完拿到真实结果，插话随即在下一次请求模型时进入上下文。
         val tool = mockk<com.hulicode.feature.agent.domain.tool.AgentTool>(relaxed = true)
         every { tool.name } returns "Bash"
         every { tools.getTool("Bash") } returns tool
@@ -301,6 +301,7 @@ class StatefulAgentWorkflowTest {
             com.hulicode.feature.agent.domain.permission.ToolPermissionPolicyEngine.EvalResult(
                 com.hulicode.feature.agent.domain.permission.ToolPermissionPolicyEngine.Verdict.ALLOW, emptyList()
             )
+        var toolFinished = false
         coEvery { tool.executeWithContext(any(), any()) } coAnswers {
             interjectionQueue.enqueue(
                 "session",
@@ -309,7 +310,10 @@ class StatefulAgentWorkflowTest {
                     dbId = "interjection-2"
                 )
             )
-            awaitCancellation()
+            toolFinished = true
+            com.hulicode.feature.agent.domain.tool.ToolResult.Success(
+                kotlinx.serialization.json.JsonPrimitive("tool-ok")
+            )
         }
         val requests = mutableListOf<List<AgentMessage>>()
         every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returnsMany listOf(
@@ -323,22 +327,24 @@ class StatefulAgentWorkflowTest {
 
         val events = collectEvents(context.copy(sessionId = "session"), listOf(tool))
 
+        assertTrue(toolFinished)
         assertEquals(2, requests.size)
         val second = requests[1]
         val toolResult = second.filterIsInstance<AgentMessage.ToolResultMessage>().single()
-        assertTrue(toolResult.result.contains("INTERJECTION_INTERRUPTED"))
+        assertTrue(toolResult.result.contains("tool-ok"))
+        assertFalse(toolResult.result.contains("INTERJECTION_INTERRUPTED"))
         val injected = second.filterIsInstance<AgentMessage.UserMessage>().last()
         assertEquals("浏览器不是都打开了吗", injected.content)
         assertTrue(second.indexOf(toolResult) < second.indexOf(injected))
-        assertTrue(events.filterIsInstance<AgentEvent.ToolCallFinished>().single().isError)
+        assertFalse(events.filterIsInstance<AgentEvent.ToolCallFinished>().single().isError)
         assertEquals(0, interjectionQueue.pendingCount("session"))
         assertTrue(events.last() is AgentEvent.Completed)
     }
 
     @Test
-    fun interjectionDuringPermissionWaitInterruptsAndRequeries() = runTest {
-        // 直接插入覆盖权限确认阶段：弹窗等待期间插话立即打断整批（未执行），
-        // 合成中断结果保持 tool 配对，随即带插话重新请求，不等用户处理弹窗。
+    fun interjectionDuringPermissionWaitDoesNotInterruptBatch() = runTest {
+        // 权限确认等待期间插话同样不打断：弹窗照常等用户批准，批准后工具
+        // 照常执行，插话在本批跑完后的下一次请求模型时进入上下文。
         val tool = mockk<com.hulicode.feature.agent.domain.tool.AgentTool>(relaxed = true)
         every { tool.name } returns "Bash"
         every { tools.getTool("Bash") } returns tool
@@ -361,8 +367,12 @@ class StatefulAgentWorkflowTest {
                     dbId = "interjection-3"
                 )
             )
-            awaitCancellation()
+            com.hulicode.feature.agent.domain.permission.PermissionChoice.ONCE
         }
+        coEvery { tool.executeWithContext(any(), any()) } returns
+            com.hulicode.feature.agent.domain.tool.ToolResult.Success(
+                kotlinx.serialization.json.JsonPrimitive("tool-ok")
+            )
         val requests = mutableListOf<List<AgentMessage>>()
         every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returnsMany listOf(
             flowOf(
@@ -378,11 +388,12 @@ class StatefulAgentWorkflowTest {
         assertEquals(2, requests.size)
         val second = requests[1]
         val toolResult = second.filterIsInstance<AgentMessage.ToolResultMessage>().single()
-        assertTrue(toolResult.result.contains("INTERJECTION_INTERRUPTED"))
+        assertTrue(toolResult.result.contains("tool-ok"))
+        assertFalse(toolResult.result.contains("INTERJECTION_INTERRUPTED"))
         val injected = second.filterIsInstance<AgentMessage.UserMessage>().last()
         assertEquals("先别跑这个", injected.content)
         assertTrue(second.indexOf(toolResult) < second.indexOf(injected))
-        coVerify(exactly = 0) { tool.executeWithContext(any(), any()) }
+        coVerify(exactly = 1) { tool.executeWithContext(any(), any()) }
         assertEquals(0, interjectionQueue.pendingCount("session"))
         assertTrue(events.last() is AgentEvent.Completed)
     }

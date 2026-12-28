@@ -478,8 +478,9 @@ class AgentRunManager @Inject constructor(
 
     /**
      * 把插话落库为普通用户消息（界面显示原文、无系统通知前缀）并入队：
-     * 工作流收到信号立即打断当前模型生成/工具批，保留已产出内容，
-     * 随即带插话重新请求模型（直接插入）；不重开一轮、不取消整轮。
+     * 模型生成阶段工作流立即打断当前生成、保留已产出内容，随即带插话
+     * 重新请求模型（直接插入）；工具阶段（权限确认 + 工具批执行）不打断，
+     * 本批跑完后在下一次请求模型前注入。不重开一轮、不取消整轮。
      */
     private fun deliverUserInterjection(
         sessionId: String,
@@ -536,7 +537,7 @@ class AgentRunManager @Inject constructor(
         // 登记为本地 job：删会话/回滚会取消并等待 localJobs，插话落库不再游离，
         // 不会在删除/截断之后迟到写回。
         synchronized(sessionJobs) { trackLocalJob(sessionId, persistJob); persistJob.start() }
-        // 忙时工作流立即打断当前步骤并带插话重发（或收尾续跑）；已空闲（命令/排队条目插入、
+        // 忙时由工作流消费（生成阶段打断重发、工具阶段本批后注入、或收尾续跑）；已空闲（命令/排队条目插入、
         // 运行刚结束）则立即补发一轮，不能只入队干等下一次发送。
         flushPendingInterjections(sessionId)
     }

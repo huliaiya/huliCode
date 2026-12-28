@@ -54,7 +54,7 @@ Since 1.12.0, when AI-sent files exceed the cap, raise the `sendFile` per-file l
 Under "Settings → General → Preferences → Input", set how text sent while the AI runs is handled:
 
 - **Queue** (default): messages queue and send automatically after the current task ends.
-- **Insert into conversation**: immediately interrupts the current generation/tool run and supplements the running AI so it reads the message and adjusts the current task (output so far is kept).
+- **Insert into conversation**: immediately interrupts the current generation and supplements the running AI; inserting during a tool run does not interrupt the tool — the AI reads the message right after the batch finishes and adjusts the current task (output so far is kept).
 
 While the AI runs you can still pick image/video/file attachments and adjust model and reasoning effort; the workspace icon in the input toolbar quickly switches workspace, adds an external workspace, or creates an internal one.
 

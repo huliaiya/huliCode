@@ -22,7 +22,6 @@ import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.feature.agent.domain.tool.modelToolResultText
 import com.hulicode.feature.agent.domain.tool.toTransportString
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -67,7 +66,6 @@ class StatefulAgentWorkflow @Inject constructor(
         const val USER_REJECTED_CODE = "USER_REJECTED"
         const val RESPONSE_TRUNCATED_CODE = "RESPONSE_TRUNCATED"
         const val RESPONSE_ABORTED_CODE = "RESPONSE_ABORTED"
-        const val INTERJECTION_INTERRUPTED_CODE = "INTERJECTION_INTERRUPTED"
         const val TITLE_GENERATOR_FILE = "agent/title-generator.md"
         const val TITLE_MAX_CHARS = 50
         const val COMMIT_GENERATOR_FILE = "agent/commit-generator.md"
@@ -320,10 +318,14 @@ class StatefulAgentWorkflow @Inject constructor(
     }
 
     /**
-     * 直接插入：[block]（一次模型请求或一批工具执行）运行期间有插话入队，
+     * 直接插入（仅模型请求阶段）：[block]（一次模型请求）运行期间有插话入队，
      * 立即以 [InterjectionInterrupt] 取消该子协程，调用方随即带插话重新
-     * 请求模型——不等工具跑完/回复写完再多等一轮首字节。整轮父协程不取消；
+     * 请求模型——不等回复写完再多等一轮首字节。整轮父协程不取消；
      * 用户点停止时父协程取消照常传播，捕获方以 isActive 区分。
+     *
+     * 工具阶段（权限确认 + 工具批执行，含 MCP、写文件、命令、子代理）不走
+     * 这里：插话只入队，绝不打断正在执行的工具调用，本批自然跑完后在下一次
+     * CallLlm 前注入（见 CallLlm 分支的 peek/ack），模型随即读到。
      */
     private suspend fun <T> interruptOnInterjection(
         sessionId: String?,
@@ -431,7 +433,7 @@ class StatefulAgentWorkflow @Inject constructor(
         } else 0
         var firstCall = true
         // 插话重发快速通道锚点：上一请求预测输入量 + 当时发送的消息条数 +
-        // 上下文构成。重发时只估算新增尾部（部分输出/合成工具结果/插话），
+        // 上下文构成。重发时只估算新增尾部（部分输出/插话），
         // 跳过提示词刷新与全量构成估算，流水线据此跳过压缩检查等前置处理，
         // 插话一到就发请求，不再多等一轮本地处理才等首字节。
         var lastPredictedInput = 0
@@ -480,7 +482,8 @@ class StatefulAgentWorkflow @Inject constructor(
                     }
                     is AgentSideEffect.CallLlm -> {
                         // 运行中插入的消息在请求模型前按序进入上下文，作为普通 user 消息；
-                        // 插入时若正在生成/执行工具，当前步骤已被直接打断（见 interruptOnInterjection）。
+                        // 生成阶段插入会打断当前生成随即重发（见 interruptOnInterjection），
+                        // 工具阶段插入不打断工具，本批跑完走到这里时同样在此注入。
                         val sid = currentContext.sessionId
                         val pendingInterjections = sid?.let { interjectionQueue.peek(it) }.orEmpty()
                         if (pendingInterjections.isNotEmpty()) {
@@ -624,63 +627,15 @@ class StatefulAgentWorkflow @Inject constructor(
                                     currentContext = modeTransitions.applyExternalModeChange(currentContext, newMode)
                                 }
                         }
-                        // 权限判定/等待弹窗期间插话同样直接打断：此前这段不在
-                        // 打断覆盖内，插话要等用户处理完弹窗、工具批启动后才
-                        // 生效，表现为插入后迟迟没反应（概率性多等）。
-                        try {
-                            actionQueue.addLast(
-                                interruptOnInterjection(currentContext.sessionId) {
-                                    toolPipeline.authorize(
-                                        effect.toolCall, currentContext, hook, delegations,
-                                        availableToolNames
-                                    ) { send(it) }
-                                }
-                            )
-                        } catch (interrupted: CancellationException) {
-                            val sid = currentContext.sessionId
-                            val byInterjection = interrupted is InterjectionInterrupt ||
-                                (sid != null && interjectionQueue.pendingCount(sid) > 0)
-                            if (!currentCoroutineContext().isActive || !byInterjection) {
-                                throw interrupted
-                            }
-                            // 整批未执行：合成中断结果保持 tool 配对，立即带插话
-                            // 重发；已策略拒绝的调用保留原拒绝结果（reducer 优先取）。
-                            val batch = state.batchToolCalls.ifEmpty {
-                                listOf(effect.toolCall)
-                            }
-                            toolPipeline.forgetAuthorized(
-                                hook,
-                                (state.approvedToolCalls + effect.toolCall).map { it.id }
-                            )
-                            val synthetic = batch
-                                .filter { it.id !in state.rejectedToolResults }
-                                .map { call ->
-                                    delegations.remove(call.id)
-                                    ToolBatchResult(
-                                        id = call.id,
-                                        toolName = call.name,
-                                        result = ToolResult.Error(
-                                            "用户插话打断了本批工具的权限确认，该调用未执行；" +
-                                                "请先读用户插话，再决定是否重做。",
-                                            INTERJECTION_INTERRUPTED_CODE
-                                        ).toTransportString(),
-                                        isError = true
-                                    )
-                                }
-                            synthetic.forEach { result ->
-                                send(
-                                    AgentEvent.ToolCallFinished(
-                                        id = result.id,
-                                        toolName = result.toolName,
-                                        result = result.result,
-                                        isError = true,
-                                        persisted = CompletableDeferred()
-                                    )
-                                )
-                            }
-                            interjectionResendPending = true
-                            actionQueue.addLast(AgentAction.ToolBatchFinished(synthetic))
-                        }
+                        // 权限判定/等待弹窗期间插话不打断：插话只入队，弹窗与
+                        // 随后的工具执行照常进行，本批跑完后在下一次 CallLlm
+                        // 前注入。用户点停止仍整轮取消（父协程传播）。
+                        actionQueue.addLast(
+                            toolPipeline.authorize(
+                                effect.toolCall, currentContext, hook, delegations,
+                                availableToolNames
+                            ) { send(it) }
+                        )
                     }
                     is AgentSideEffect.CancelToolBatch -> {
                         toolPipeline.forgetAuthorized(hook, effect.toolCalls.map { it.id })
@@ -719,60 +674,15 @@ class StatefulAgentWorkflow @Inject constructor(
                         }
                     }
                     is AgentSideEffect.ExecuteToolBatch -> {
-                        // 工具重复调用不检测不打断；但用户插话直接打断本批执行，
-                        // 立即带插话重新请求模型，不等长命令跑完。
-                        try {
-                            val (updatedContext, batchResults) = interruptOnInterjection(
-                                currentContext.sessionId
-                            ) {
-                                toolPipeline.executeBatch(
-                                    effect.toolCalls, currentContext, delegations, hook
-                                ) { send(it) }
-                            }
-                            currentContext = updatedContext
-                            actionQueue.addLast(AgentAction.ToolBatchFinished(batchResults))
-                        } catch (interrupted: CancellationException) {
-                            val sid = currentContext.sessionId
-                            val byInterjection = interrupted is InterjectionInterrupt ||
-                                (sid != null && interjectionQueue.pendingCount(sid) > 0)
-                            if (!currentCoroutineContext().isActive || !byInterjection) {
-                                throw interrupted
-                            }
-                            // 已完成但结果未回传的调用与未执行的调用一律合成中断结果：
-                            // 保持 assistant(toolCalls) 与 tool 消息配对，并明确告诉
-                            // 模型结果未知、勿假设已生效，需要时按插话重新决定。
-                            toolPipeline.forgetAuthorized(
-                                hook, effect.toolCalls.map { it.id }
-                            )
-                            val synthetic = effect.toolCalls.map { call ->
-                                delegations.remove(call.id)
-                                ToolBatchResult(
-                                    id = call.id,
-                                    toolName = call.name,
-                                    result = ToolResult.Error(
-                                        "用户插话打断了本批工具执行，该调用被中断、结果未知" +
-                                            "（可能已部分生效）；请先读用户插话，再决定是否重做。",
-                                        INTERJECTION_INTERRUPTED_CODE
-                                    ).toTransportString(),
-                                    isError = true
-                                )
-                            }
-                            // 不逐个等落库确认：事件入 channel 后收集方按序落库，
-                            // 等 persisted 只会把重发首字节往后推（批越大越明显）。
-                            synthetic.forEach { result ->
-                                send(
-                                    AgentEvent.ToolCallFinished(
-                                        id = result.id,
-                                        toolName = result.toolName,
-                                        result = result.result,
-                                        isError = true,
-                                        persisted = CompletableDeferred()
-                                    )
-                                )
-                            }
-                            interjectionResendPending = true
-                            actionQueue.addLast(AgentAction.ToolBatchFinished(synthetic))
-                        }
+                        // 工具重复调用不检测不打断，用户插话同样不打断本批执行：
+                        // MCP、写文件、命令、子代理等调用一律跑完拿到真实结果，
+                        // 插话在本批结束后的下一次 CallLlm 前注入，模型读到后
+                        // 再调整后续步骤，不再合成「结果未知」的中断结果。
+                        val (updatedContext, batchResults) = toolPipeline.executeBatch(
+                            effect.toolCalls, currentContext, delegations, hook
+                        ) { send(it) }
+                        currentContext = updatedContext
+                        actionQueue.addLast(AgentAction.ToolBatchFinished(batchResults))
                     }
                 }
             }

@@ -46,8 +46,9 @@ data class InterjectionEnqueueResult(
 
 /**
  * 会话级插话队列：运行中插入的消息按到达顺序暂存，由 [StatefulAgentWorkflow][com.hulicode.feature.agent.domain.workflow.StatefulAgentWorkflow]
- * 注入上下文，注入后才 ack。插话入队即经 [version] 发信号，工作流据此立即打断
- * 当前模型流/工具批（直接插入），不等当前步骤自然跑完再多等一轮首字节。
+ * 注入上下文，注入后才 ack。插话入队即经 [version] 发信号：模型生成阶段
+ * 工作流据此立即打断当前生成带插话重发（直接插入）；工具阶段（权限确认 +
+ * 工具批执行）不打断，插话留在队列，本批跑完后在下一次请求模型前注入。
  *
  * 并发与 [AgentNotificationCenter] 一致：入队来自 UI 协程，peek/ack 来自工作流的 IO 协程，全部加锁。
  *
@@ -70,7 +71,7 @@ class InterjectionQueue @Inject constructor() {
     /** clearAll 的全局丢弃水位，与会话水位取较大者。 */
     private var discardThroughSeqAll = 0L
 
-    /** 入队信号：每次有插话真正进队列递增，工作流挂起等它来打断当前步骤。 */
+    /** 入队信号：每次有插话真正进队列递增，工作流在模型请求阶段挂起等它来打断当前生成。 */
     private val _version = MutableStateFlow(0L)
     val version: StateFlow<Long> = _version
 
